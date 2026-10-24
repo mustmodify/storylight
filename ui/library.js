@@ -244,9 +244,12 @@ async function refreshUndecodable(path, gen, rerender) {
     return;
   }
   if (gen !== scanGen) return; // user moved on
-  const before = Object.keys(undecodable).length;
+  const before = new Set(Object.keys(undecodable));
   undecodable = m || {};
-  if (rerender && Object.keys(undecodable).length !== before) renderCollectionLive(true);
+  // a file fixed while another fails keeps the count and changes the list: compare the files
+  const now = Object.keys(undecodable);
+  const changed = now.length !== before.size || now.some((k) => !before.has(k));
+  if (rerender && changed) renderCollectionLive(true);
 }
 
 // Pick/reject flags for the open collection: lowercased path -> 1 (pick) or -1
@@ -3449,7 +3452,7 @@ function paintFrameSelection(panel) {
   const c = document.querySelector(".stack-loupe [data-sel-count]");
   if (c) c.textContent = frameSelection.size ? `${frameSelection.size} selected` : "";
   if (typeof updatePasteBar === "function") updatePasteBar(); // ...and on the selected photos (#647)
-  paintFlags(panel);
+  paintFlags(panel, { selectionOnly: true });
 }
 
 // ===================================================================== stack loupe
@@ -4723,7 +4726,7 @@ function loupeSubText(g) {
   return `${shown} photo${shown === 1 ? "" : "s"}${hidden ? ` \u00b7 ${hidden} hidden` : ""}`;
 }
 
-function paintFlags(panel) {
+function paintFlags(panel, { selectionOnly = false } = {}) {
   if (drawerOwnsFigures(panel)) {
     drawerRefresh(panel);
   } else {
@@ -4738,6 +4741,8 @@ function paintFlags(panel) {
   paintLabels();
   previewViewPaintFlag(); // the icon under preview-view's photo follows P, X and U at once (#670)
   winnowRefresh(); // pass 2 is the picks: a flag moves a frame in or out of it
+  // A change of selection or cursor moves no flag: the filter (a pass over the whole collection) is for flag and filter changes (LIB-110).
+  if (selectionOnly) return;
   // Under a filter the drawer holds only the frames that pass: a flag that moves one
   // in or out redraws it (#591).
   if (filterOn() && openLoupeG) {
@@ -4991,7 +4996,7 @@ window.addEventListener("keydown", (e) => {
   const lib = document.getElementById("view-library");
   if (!lib || !onScreen("library")) return;
   if (!(e.ctrlKey || e.metaKey)) return;
-  if (e.target.matches("input, textarea")) return;
+  if (e.target.matches("textarea, input:not([type=range])")) return; // (a range input has no text to undo: Ctrl+Z is the library's, as in Develop)
   const k = e.key.toLowerCase();
   if (k === "z" && !e.shiftKey) { e.preventDefault(); stepLibraryHistory(false); }
   else if ((k === "z" && e.shiftKey) || k === "y") { e.preventDefault(); stepLibraryHistory(true); }
