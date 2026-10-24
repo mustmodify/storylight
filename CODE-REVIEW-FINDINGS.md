@@ -1,39 +1,10 @@
 # Code review — foundation implementation (676a62b..HEAD)
 
-> **STATUS, 2026-08-09.** The 19 fixed findings — all ten of Tier 1, plus
-> #11–#18, #20 and #30 — have been **removed** from this file rather than
-> ticked off. What remains below is what is still true. The fixes and their
-> reasoning live in the commit messages, which is where a changelog belongs;
-> leaving them here got them re-read and re-investigated by later sessions.
->
-> Original numbering is kept so the commit messages still resolve. Gaps are
-> fixed items, not lost ones.
->
-> **UPDATE, 2026-08-16.** Second removal batch — the catalog-performance work
-> of 2026-08-16 closed **#22** (import_get → keyed SELECT), **#23**
-> (flags_under → sargable index range), **#24** (quick_check instead of full
-> integrity_check), **#25** (library_set_flag batched in one transaction —
-> this was the same work as the now-done TODO #44), and **#28** (thumbnail
-> cache key computed once). Removed here for the same reason as the first
-> batch. Still-open perf items are #21, #26, #27.
->
-> **UPDATE, 2026-08-23.** Third removal batch: **#19** (`thumb://` URLs now
-> carry `&v=<mtime>` via `thumbVersions` in `ui/main.js` — TODO #99), **#26**
-> (the sidecar drain is woken by the message bus, not a 2 s poll — TODO #98),
-> **#32** (`xmp.rs` writes through `storylight_ingest::write_atomic`) and
-> **#37** (dead code gone; `MigrationStats` now stored as
-> `meta.migrated_summary` — TODO #105). **#29** is trimmed to its residue and
-> **#39** moved to "Noted, not bugs". Still-open perf items are #21 and #27.
-> Line numbers below were re-verified on this date.
->
-> **UPDATE, 2026-08-23.** **#4** closed (the raw wins the shared sidecar —
-> TODO #85), and **#27** removed: it was measured at 2.83 ms on JW-scale data
-> and closed as not worth doing (TODO #98). Still-open perf item: #21.
->
-> **UPDATE, 2026-08-23.** **#34** (the photo-switch sequence, pasted into
-> `openInDevelop` and `stepDevelop` — now `loadDevelopPhoto`; `resetDevelop`
-> was already reduced to `applyDevelop(null)` plus the history switch) and
-> **#40** (the two preload-then-swap loaders — now `whenPaintable`) removed.
+> **STATUS, 2026-10-18.** Open: #19 (Welcome tiles' thumbnail URLs), #21 (sidecar seeding parses before the freshness check), #31 (migrate.rs
+> accessors), #33 (the media predicate's remaining copies), #35 (the DevelopEdit field list; pinned by tests). Every other finding of the review
+> was fixed and removed; the fixes and their reasons are in the commit messages, and the original numbering is kept so those messages still
+> resolve (gaps are fixed items, not lost ones). `TODO #N` below means todo N in the dev store (`todo_list {id: N}`) or, for the early ones,
+> docs/old/TODO-2026-08-29.md. On 2026-10-18 #29, #36 and #38 were found fixed and removed; #19, #21 and #31 were not re-measured.
 
 Adversarial multi-agent review of the GPU-demosaic / thumb:// / catalog+XMP
 commits, 2026-08-08. Ten reviewers (line-by-line, removed-behavior audit,
@@ -60,11 +31,12 @@ None open. (#4, RAW+JPEG sharing one sidecar, closed 2026-08-23: the raw wins �
 ## Tier 2 — correctness / consistency
 
 19. *(Residue only — the main finding is fixed.)* **Welcome tiles' thumb://
-    URLs are still unversioned.** `app/src-tauri/src/main.rs:~1021` serves
-    `max-age=604800, immutable`; the grid/drawer URLs now carry `&v=<mtime>`
-    (`thumbVersions`, `ui/main.js:38-64`), but Welcome tiles pass bare paths
-    with no frame `epoch`, so a changed file there can show a stale thumb until
-    the cache expires.
+    URLs may be unversioned.** The thumbnail handler serves `max-age=604800,
+    immutable`; the grid and drawer URLs carry `&v=<mtime>` (`thumbVersions` and
+    `noteThumbVersions` in `ui/main.js`), but Welcome's tiles pass the path with
+    no frame `epoch`, so a changed file there can show a stale thumbnail until the
+    cache expires. Fix: add `epoch` to the Welcome cards and call
+    `noteThumbVersions` in the Welcome render. Not rechecked in the running app.
 
 ## Tier 3 — performance (measured against this app's own budgets)
 
@@ -80,23 +52,17 @@ None open. (#4, RAW+JPEG sharing one sidecar, closed 2026-08-23: the raw wins �
 
 ## Tier 4 — structure / duplication (fix opportunistically)
 
-29. Display-name fallback: the helper exists (`pathkey::display_name`, used by
-    `ingest_cmds.rs` and `library_cmds.rs:~143`), but the pattern is still
-    hand-rolled at `crates/catalog/src/migrate.rs:~61` and
-    `library_cmds.rs:~1054` / `~1348`.
 31. `migrate.rs` re-implements accessors as raw SQL; already drifted
     (INSERT OR IGNORE vs UPSERT; missing recents cap). Share
     `fn *_tx(&Transaction)` forms.
-33. Media-extension predicate now has five copies — use
-    `storylight_library::is_media_path` or move next to RAW/IMG_EXTS.
-35. DevelopEdit field list exists in 3 unlinked copies (struct, xmp.rs string
-    keys, develop.js sliders) — a renamed slider silently stops exporting to
-    LR. Move the struct to the catalog crate and derive the crs mapping.
-36. XMP write-behind (drain/debounce/flush) lives in the shell; slcli writing
-    flags would dirty rows that never drain. Move a `SidecarWriter` into the
-    catalog crate.
-38. `ingest_import` bypasses the `seed_sidecars` logging wrapper
-    (`ingest_cmds.rs:~277` calls `seed_dir_from_sidecars` directly). TODO #160.
+33. The media-extension predicate: `storylight_ingest::is_media_path` is the public
+    one; `storylight_library`'s private `is_media`, ingest's private extension
+    check and the decodes module's `is_photo` still carry their own. Use the one.
+35. DevelopEdit's field list exists in three places (the struct, xmp.rs's string
+    keys, develop.js's sliders). A renamed slider can no longer stop exporting to
+    Lightroom unnoticed: the drift tests (`ui_facts_are_current`, tools/ui-smoke
+    contract-values.js) fail on it. What remains is the idea of moving the struct
+    to the catalog crate and deriving the crs mapping (todo #774, dropped: no behaviour).
 
 ## Noted, not bugs
 
@@ -106,8 +72,9 @@ None open. (#4, RAW+JPEG sharing one sidecar, closed 2026-08-23: the raw wins �
   keystroke, so the check keeps the log quiet unless the budget is blown.
 
 - Float-raw `*f as u16` truncation (black float DNGs) is pre-existing behavior
-  the plan explicitly said to preserve; file as a future fix with the
-  full-quality demosaic work.
+  the plan explicitly said to preserve. It has not been filed as a todo (it also
+  runs in the full-resolution path now); file it with the full-quality demosaic
+  work.
 - The `xmpDM:pick` LR ≥13.2 interop claim in xmp.rs comments/docs is from
   verified web research but has **not** been confirmed against a real LR
   install — the standing "run the real LR interop test" loose end covers it.
