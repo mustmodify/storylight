@@ -6,7 +6,7 @@
 //! Tauri commands, not bus requests, so a password never reaches the bus log or the undo history.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -17,9 +17,9 @@ use storylight_library as lib;
 use crate::CatalogState;
 
 /// The unlock windows, by the canonical path of the folder that owns the lock. Memory only (never persisted).
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct PrivacyState {
-    unlocked: Mutex<HashMap<String, Instant>>,
+    unlocked: Arc<Mutex<HashMap<String, Instant>>>,
 }
 
 impl PrivacyState {
@@ -54,6 +54,31 @@ impl PrivacyState {
             _ => true,
         }
     }
+}
+
+/// Is `path` (a collection or a photo in one) inside a locked collection whose window is not open? `roots` are the collections that own a lock
+/// (`Catalog::locked_roots`); anything at or under one is locked with it. The pictures' protocols (`thumb`, `rendered`, `preview`) refuse by this.
+pub fn refused_by(roots: &[String], path: &str, state: &PrivacyState, now: Instant) -> bool {
+    roots.iter().any(|r| (ing::pathkey::canon(path) == ing::pathkey::canon(r) || ing::pathkey::is_under(path, r)) && state.remaining(r, now).is_none())
+}
+
+/// The `path` a picture address names (`thumb://localhost/?path=..&px=..`).
+pub fn path_of_uri(uri: &str) -> Option<String> {
+    let url = tauri::Url::parse(uri).ok()?;
+    url.query_pairs().find(|(k, _)| k == "path").map(|(_, v)| v.into_owned())
+}
+
+/// Must this picture address be refused: it names a photo in a locked collection that is not open. A catalog that cannot be read refuses too.
+/// Runs on the async runtime, not the window's thread; the query is one small read, and returns nothing at all when nothing is locked.
+pub fn uri_refused(app: &tauri::AppHandle, uri: &str) -> bool {
+    use tauri::Manager;
+    let Some(path) = path_of_uri(uri) else { return false };
+    let Some(cat) = crate::CATALOG.get() else { return false };
+    let roots = match cat.locked_roots() {
+        Ok(r) => r,
+        Err(_) => return true,
+    };
+    !roots.is_empty() && refused_by(&roots, &path, &app.state::<PrivacyState>(), Instant::now())
 }
 
 /// The collection-set-view a collection with this privacy is listed in: "sensitive", "archived" or "library".
@@ -334,6 +359,27 @@ mod tests {
         }
         // a stored string that is not ours fails the same way
         assert_eq!(check_password("x", "garbage").unwrap_err(), WRONG);
+    }
+
+    #[test]
+    fn a_picture_in_a_locked_collection_is_refused_until_its_window_is_open_and_other_pictures_never_are() {
+        let st = PrivacyState::default();
+        let t0 = Instant::now();
+        let roots = vec!["E:/Photos/Secret".to_string()];
+        assert!(refused_by(&roots, "E:/Photos/Secret/a.cr3", &st, t0), "locked, never opened");
+        assert!(refused_by(&roots, "e:\\photos\\secret\\deep\\b.cr3", &st, t0), "any case, any slash, any depth");
+        assert!(refused_by(&roots, "E:/Photos/Secret", &st, t0), "the collection itself");
+        assert!(!refused_by(&roots, "E:/Photos/Secret2/a.cr3", &st, t0), "a sibling with the same prefix is not inside");
+        assert!(!refused_by(&roots, "E:/Photos/Open/a.cr3", &st, t0));
+        assert!(!refused_by(&[], "E:/Photos/Secret/a.cr3", &st, t0), "nothing locked");
+        st.unlock("E:/Photos/Secret", 10, t0);
+        assert!(!refused_by(&roots, "E:/Photos/Secret/a.cr3", &st, t0 + Duration::from_secs(60)), "open inside the window");
+        assert!(refused_by(&roots, "E:/Photos/Secret/a.cr3", &st, t0 + Duration::from_secs(601)), "refused again when it ends");
+        st.unlock("E:/Photos/Secret", 10, t0);
+        st.relock("E:/Photos/Secret");
+        assert!(refused_by(&roots, "E:/Photos/Secret/a.cr3", &st, t0), "and when it is locked now");
+        assert_eq!(path_of_uri("thumb://localhost/?path=E%3A%5CPhotos%5Ca.cr3&px=320").as_deref(), Some("E:\\Photos\\a.cr3"));
+        assert_eq!(path_of_uri("thumb://localhost/?px=320"), None);
     }
 
     #[test]

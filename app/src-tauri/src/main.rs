@@ -2031,7 +2031,31 @@ async fn rendered_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     }
 }
 
+/// A picture of a locked collection that is not open (#707): refused, and not cached, so it works the moment the lock is opened.
+fn thumb_refused() -> tauri::http::Response<Vec<u8>> {
+    tauri::http::Response::builder()
+        .status(403)
+        .header("Cache-Control", "no-store")
+        .body(Vec::new())
+        .expect("static response parts")
+}
+
+/// `thumb://localhost/?path=&px=` and, with `&blur=1`, the blurred copy of the same thumbnail (#707: the Sensitive set shows covers and
+/// thumbnails blurred; the copy is kept beside the plain one).
 async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
+    let blur = tauri::Url::parse(uri).is_ok_and(|u| u.query_pairs().any(|(k, v)| k == "blur" && v == "1"));
+    let plain = thumb_plain_response(uri).await;
+    if !blur || plain.status() != 200 {
+        return plain;
+    }
+    let bytes = plain.into_body();
+    match tauri::async_runtime::spawn_blocking(move || storylight_ingest::blurred_thumbnail(&bytes)).await {
+        Ok(Ok(out)) => thumb_ok(out),
+        _ => thumb_not_found(),
+    }
+}
+
+async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     let Ok(url) = tauri::Url::parse(uri) else {
         return thumb_not_found();
     };
@@ -2232,23 +2256,26 @@ fn main() {
         // Even this async variant's *closure* runs on the Windows UI thread, so
         // it must do nothing but capture and hop to the async runtime.
         // Winnow's 100% crops: preview://localhost/?path=&cx=&cy=&size= (previews.rs).
-        .register_asynchronous_uri_scheme_protocol("preview", |_ctx, request, responder| {
+        .register_asynchronous_uri_scheme_protocol("preview", |ctx, request, responder| {
             let uri = request.uri().to_string();
+            let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
-                responder.respond(preview_response(&uri).await);
+                responder.respond(if privacy::uri_refused(&app, &uri) { thumb_refused() } else { preview_response(&uri).await });
             });
         })
         // Rendered pictures for full-view: rendered://localhost/?path=&px= (rendered.rs).
-        .register_asynchronous_uri_scheme_protocol("rendered", |_ctx, request, responder| {
+        .register_asynchronous_uri_scheme_protocol("rendered", |ctx, request, responder| {
             let uri = request.uri().to_string();
+            let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
-                responder.respond(rendered_response(&uri).await);
+                responder.respond(if privacy::uri_refused(&app, &uri) { thumb_refused() } else { rendered_response(&uri).await });
             });
         })
-        .register_asynchronous_uri_scheme_protocol("thumb", |_ctx, request, responder| {
+        .register_asynchronous_uri_scheme_protocol("thumb", |ctx, request, responder| {
             let uri = request.uri().to_string();
+            let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
-                responder.respond(thumb_response(&uri).await);
+                responder.respond(if privacy::uri_refused(&app, &uri) { thumb_refused() } else { thumb_response(&uri).await });
             });
         })
         .setup(|app| {
