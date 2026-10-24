@@ -1751,7 +1751,7 @@ fn keymap_get(cat: tauri::State<'_, CatalogState>) -> Result<Option<String>, Str
 /// Dev mode's settings for Settings > Advanced, with the folders they resolve
 /// to (or why they don't). Runs git once, so off the window's thread.
 #[tauri::command(async)]
-fn dev_settings_get(cat: tauri::State<'_, CatalogState>) -> devtools::SettingsView {
+fn dev_settings_get(cat: tauri::State<'_, CatalogState>) -> Result<devtools::SettingsView, String> {
     devtools::view(&cat.0)
 }
 
@@ -1763,7 +1763,7 @@ fn dev_settings_save(
     settings: devtools::DevSettings,
 ) -> Result<devtools::SettingsView, String> {
     devtools::save_settings(&cat.0, &settings)?;
-    Ok(devtools::view(&cat.0))
+    devtools::view(&cat.0)
 }
 
 /// The dev tab's read of the dev store (see `devtools::overview`): read-only,
@@ -2390,7 +2390,7 @@ fn main() {
                 }
                 // Command timing (dev mode only): the collector and the bus sink.
                 timing::init();
-                timing::configure(&devtools::settings(&catalog));
+                timing::configure(&devtools::settings(&catalog).unwrap_or_default());
                 app.manage(UiScreen(screen));
                 // Read the lensfun database (if a folder is set) before the first open
                 // needs it: a startup chore, at below-normal priority.
