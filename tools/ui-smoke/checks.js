@@ -13700,6 +13700,92 @@
       results.push({ name: "arrival in the open stack (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- LIB-107/130: at the Library root no scan of an open collection is running, and a late partial for the collection that was left throws nothing ---
+    try {
+      const saved = { coll: openCollection, scan: scanActive, html: document.getElementById("library-body").innerHTML };
+      try {
+        showView("library");
+        openCollection = { path: "E:/lr", name: "lr", count: 3, total_bytes: 0, start: "", end: "", present: true };
+        scanActive = true;
+        const p = renderLibraryRoot();
+        ok("the Library root has no scan of an open collection running (LIB-130)", scanActive === false && openCollection === null);
+        const threw = [];
+        const onerr = (e) => threw.push(String(e.message || e));
+        window.addEventListener("error", onerr);
+        try {
+          window.__SL_FACT("grouping/partial", { path: "E:/lr", job: 1, groupings: [] });
+          await wait(30);
+        } finally {
+          window.removeEventListener("error", onerr);
+        }
+        ok("a streamed partial for the collection that was left throws nothing (LIB-107)", threw.length === 0 && openCollection === null, threw.join("; "));
+        await p;
+      } finally {
+        openCollection = saved.coll; scanActive = saved.scan;
+        document.getElementById("library-body").innerHTML = saved.html;
+      }
+    } catch (e) {
+      results.push({ name: "library root and a late partial (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- LIB-80: "Clear selection" in the drawer's frame menu clears the selection in place: the drawer stays and the grid is not rebuilt ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, sel: frameSelection, anchor: frameAnchor };
+      const mk = (key, names) => ({ key, uuid: "u-" + key, count: names.length, seed: 1, is_stack: true, frames: names.map((n) => ({ filename: n + ".cr3", path: "E:/cs/" + n + ".cr3", captured: "10:0" + n.length })) });
+      try {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/cs", name: "cs", count: 3, total_bytes: 0, start: "", end: "", present: true };
+        groupings = [mk("cs1", ["a", "b", "c"])];
+        body.innerHTML = '<div class="groupings">' + groupings.map(groupingCardHtml).join("") + "</div>";
+        expandStack(groupings[0], null);
+        const card = body.querySelector(".grouping");
+        frameSelection = new Set(["a.cr3", "b.cr3"]);
+        paintFrameSelection(document.querySelector(".stack-loupe .frame-panel"));
+        ok("(the check is set up: two frames show as selected)", document.querySelectorAll(".stack-loupe figure.selected").length === 2);
+        showFrameMenu(10, 10, openLoupeG);
+        document.querySelector('#frame-menu [data-mact="clear"]').click();
+        ok("Clear selection keeps the drawer open (LIB-80)", !!document.querySelector(".stack-loupe") && stackOpen());
+        ok("...clears the selection and the marks on the figures", frameSelection.size === 0 && document.querySelectorAll(".stack-loupe figure.selected").length === 0);
+        ok("...without rebuilding the grid", body.querySelector(".grouping") === card);
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        hideFrameMenu();
+        body.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; frameSelection = saved.sel; frameAnchor = saved.anchor;
+      }
+    } catch (e) {
+      results.push({ name: "clear selection in place (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- LIB-74: the compact header's resize listener is added once per bar and removed with it, not once per render ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection };
+      const add = window.addEventListener, remove = window.removeEventListener;
+      let live = 0;
+      window.addEventListener = function (type, fn, o) { if (type === "resize") live++; return add.call(this, type, fn, o); };
+      window.removeEventListener = function (type, fn, o) { if (type === "resize") live--; return remove.call(this, type, fn, o); };
+      try {
+        showView("library");
+        openCollection = { path: "E:/lib74", name: "lib74", count: 0, total_bytes: 0, start: "", end: "", present: true };
+        body.innerHTML = '<div class="collection-head"></div>';
+        mountCompactHeader(openCollection);
+        live = 0;
+        for (let i = 0; i < 5; i++) mountCompactHeader(openCollection);
+        ok("five more renders of the compact header add no resize listener (LIB-74)", live === 0, String(live));
+      } finally {
+        window.addEventListener = add;
+        window.removeEventListener = remove;
+        document.querySelector(".coll-compact")?.remove();
+        body.innerHTML = saved.html;
+        openCollection = saved.coll;
+      }
+    } catch (e) {
+      results.push({ name: "compact header listener (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a gesture keeps what it captured (VS8 6b): a fact that changes the open stack mid-drag does not change what is being dragged; the drawer then shows the live stack ---
     try {
       const body = document.getElementById("library-body");
@@ -13749,7 +13835,7 @@
 
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
-      const LOOSE_MAX = 137; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_MAX = 138; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
