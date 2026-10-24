@@ -14051,6 +14051,26 @@
       results.push({ name: "flagging out of the filter (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #707 S2: Settings > Organize > Privacy ---
+    {
+      const was = settings;
+      try {
+        settings = { ...(settings || {}), allow_archiving: true, allow_sensitive: false, allow_locked: true, unlock_minutes: 25 };
+        fillSettingsForm();
+        ok("the Privacy settings are read into the form (#707)", $("allow-archiving").checked && !$("allow-sensitive").checked && $("allow-locked").checked && $("unlock-minutes").value === "25");
+        const back = settingsFromForm();
+        ok("...and read back from it", back.allow_archiving === true && back.allow_sensitive === false && back.allow_locked === true && back.unlock_minutes === 25, JSON.stringify([back.allow_archiving, back.allow_sensitive, back.allow_locked, back.unlock_minutes]));
+        settings = { ...settings, allow_archiving: undefined, allow_sensitive: undefined, allow_locked: undefined, unlock_minutes: undefined };
+        fillSettingsForm();
+        ok("settings from before the feature read as the defaults: Archiving and Sensitive on, Locked off, 10 minutes", $("allow-archiving").checked && $("allow-sensitive").checked && !$("allow-locked").checked && $("unlock-minutes").value === "10");
+        ok("the Locked warning is exactly the ruled sentence and says nothing about encryption", $("locked-warning").textContent.trim() === "Locking only restricts access within Storylight. It doesn't stop anyone opening the files on disk." && !/encrypt/i.test(document.querySelector('[data-section="organize"]').textContent));
+        ok("Privacy sits in Organize, next to Allow Locked", !!document.querySelector('[data-section="organize"] #privacy-heading') && document.querySelector('[data-section="organize"] #allow-locked'));
+      } finally {
+        settings = was;
+        try { fillSettingsForm(); } catch (e) {}
+      }
+    }
+
     // --- #785: the docked collection bar carries the header's menus (Filter, Sort, Stack, Utilities), opening the same cards ---
     try {
       const body = document.getElementById("library-body");
@@ -15235,12 +15255,14 @@
     WRITE_SETTLE_MS = settleWas;
     ok("no key event of the run was dispatched at the document or window, where a handler cannot read its target", documentKeyThrows <= KNOWN_DOCUMENT_KEY_THROWS, `${documentKeyThrows} > ${KNOWN_DOCUMENT_KEY_THROWS}`);
     window.__SL_END = results.length; // the end mark: the last statement of the suite was reached, after this many checks
+    document.documentElement.setAttribute("data-sl-end", String(results.length)); // ...and in the DOM, for a runner that only dumps the page (virtual-run.js)
     window.__SL_DONE = true;
     render();
   })().catch((e) => {
     // the async part threw outside any check's own try: the suite stopped here, and says so
     results.push({ name: `the suite stopped after ${results.length} checks`, pass: false, detail: String((e && e.stack) || e) });
     window.__SL_STOPPED = results.length;
+    document.documentElement.setAttribute("data-sl-stopped", String(results.length));
     window.__SL_DONE = true;
     render();
   });
