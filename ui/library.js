@@ -244,9 +244,12 @@ async function refreshUndecodable(path, gen, rerender) {
     return;
   }
   if (gen !== scanGen) return; // user moved on
-  const before = Object.keys(undecodable).length;
+  const before = new Set(Object.keys(undecodable));
   undecodable = m || {};
-  if (rerender && Object.keys(undecodable).length !== before) renderCollectionLive(true);
+  // a file fixed while another fails keeps the count and changes the list: compare the files
+  const now = Object.keys(undecodable);
+  const changed = now.length !== before.size || now.some((k) => !before.has(k));
+  if (rerender && changed) renderCollectionLive(true);
 }
 
 // Pick/reject flags for the open collection: lowercased path -> 1 (pick) or -1
@@ -1236,7 +1239,7 @@ function onPhotoAdded(p) {
       if (shown.length > 5) el.style.setProperty("--arrive-step", `${250 / shown.length}ms`);
       el.innerHTML = groupingInnerHtml(g);
       container.appendChild(el);
-      wireGrouping(g);
+      wireGrouping(g, el);
     });
     updateGroupingMergeBar();
     paintGridFlags();
@@ -2482,7 +2485,7 @@ function applyPartialLive(next0) {
     requestAnimationFrame(() => el.classList.remove("arriving"));
   }
 
-  for (const g of touched) wireGrouping(g);
+  for (const g of touched) wireGrouping(g, homeOf.get(g));
   updateGroupingMergeBar();
   paintQualityBadges();
   paintGridFlags();
@@ -2703,11 +2706,12 @@ function renderGridCards(grid, shown, only = null) {
     for (const k of [...cardMemo.keys()]) if (!keep.has(k)) cardMemo.delete(k);
   }
   grid.__tpl = made;
+  const byKey = new Map(shown.map((x) => [x.key, x]));
   for (const n of grid.children) {
     if (wiredCards.has(n)) continue;
     wiredCards.add(n);
-    const g = shown.find((x) => x.key === n.dataset.key);
-    if (g) wireGrouping(g);
+    const g = byKey.get(n.dataset.key);
+    if (g) wireGrouping(g, n);
   }
   for (const n of grid.children) {
     n.classList.toggle("selected", selectedGroupings.has(n.dataset.key));
@@ -3309,8 +3313,8 @@ function framePanel(g) {
 
 // Wire a compact stack: rename, drag-to-merge, hover-scrub. Click-to-open the
 // loupe is handled inside wireStackDrag (a click is a drag that never moved).
-function wireGrouping(g) {
-  const root = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
+function wireGrouping(g, card) {
+  const root = card instanceof Element ? card : document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`); // (`card`: the caller has the element, so no search of the document)
   if (!root) return;
   // The stack as it is when the handler runs, not as it was when wired (#310; see wireStackDrag).
   const cur = () => groupings.find((x) => x.key === root.dataset.key) || g;
@@ -3449,7 +3453,7 @@ function paintFrameSelection(panel) {
   const c = document.querySelector(".stack-loupe [data-sel-count]");
   if (c) c.textContent = frameSelection.size ? `${frameSelection.size} selected` : "";
   if (typeof updatePasteBar === "function") updatePasteBar(); // ...and on the selected photos (#647)
-  paintFlags(panel);
+  paintFlags(panel, { selectionOnly: true });
 }
 
 // ===================================================================== stack loupe
@@ -4148,13 +4152,12 @@ window.addEventListener("resize", () => {
   if (stackOpen()) scheduleDrawerLayout();
 });
 
-// Best-of-stack winner of the open drawer's stack, so ranks arriving mid-view can
-// reorder it. Set on open, cleared on close.
-// (openLoupeG, the open stack, is data.stacks[view.library.stack]: ui/state/page.js. It is derived and live; nothing assigns it.)
+// (openLoupeG, the open stack, is the whole stack data.stacks[view.library.stack], not its best-of-stack winner: ui/state/page.js. It is
+// derived and live; nothing assigns it, and it is null when no stack is open.)
 
-// React to "ranks ready" — our own scoring pass, or any other trigger on the bus.
-// If it's the collection we're showing, repaint winner covers on the grid and
-// re-order + re-trophy the open drawer. Uses the scores already in hand.
+// The ranks of the collection on screen are ready (the `quality/ranked` message with neither frames nor done, below): repaint the winner
+// covers on the grid and re-order + re-trophy the open drawer. Uses the scores already in hand, it fetches none: a message from another
+// sender repaints with the scores this page already holds.
 function refreshRanking(path) {
   if (!openCollection || openCollection.path !== path) return;
   updateCovers();
@@ -4723,7 +4726,7 @@ function loupeSubText(g) {
   return `${shown} photo${shown === 1 ? "" : "s"}${hidden ? ` \u00b7 ${hidden} hidden` : ""}`;
 }
 
-function paintFlags(panel) {
+function paintFlags(panel, { selectionOnly = false } = {}) {
   if (drawerOwnsFigures(panel)) {
     drawerRefresh(panel);
   } else {
@@ -4738,6 +4741,8 @@ function paintFlags(panel) {
   paintLabels();
   previewViewPaintFlag(); // the icon under preview-view's photo follows P, X and U at once (#670)
   winnowRefresh(); // pass 2 is the picks: a flag moves a frame in or out of it
+  // A change of selection or cursor moves no flag: the filter (a pass over the whole collection) is for flag and filter changes (LIB-110).
+  if (selectionOnly) return;
   // Under a filter the drawer holds only the frames that pass: a flag that moves one
   // in or out redraws it (#591).
   if (filterOn() && openLoupeG) {
@@ -4991,14 +4996,14 @@ window.addEventListener("keydown", (e) => {
   const lib = document.getElementById("view-library");
   if (!lib || !onScreen("library")) return;
   if (!(e.ctrlKey || e.metaKey)) return;
-  if (e.target.matches("input, textarea")) return;
+  if (e.target.matches("textarea, input:not([type=range])")) return; // (a range input has no text to undo: Ctrl+Z is the library's, as in Develop)
   const k = e.key.toLowerCase();
   if (k === "z" && !e.shiftKey) { e.preventDefault(); stepLibraryHistory(false); }
   else if ((k === "z" && e.shiftKey) || k === "y") { e.preventDefault(); stepLibraryHistory(true); }
 });
 
-/// Right-click a grid card: flag the selection (pick/reject/clear), rename this
-/// stack or single (the single's only naming UI — #129), and merge when 2+ are
+/// Right-click a grid card: flag the selection (pick/reject/clear), name this
+/// stack (offered for a stack only: a single photo is not named), and merge when 2+ are
 /// selected. Reuses the #frame-menu node + its outside-click/Escape dismiss.
 function showGridMenu(x, y, g) {
   hideFrameMenu();

@@ -5576,6 +5576,29 @@
     ok("...and redo likewise", r.length && r[r.length - 1].args.payload.scope === "library");
   });
 
+  section("library undo with a range input focused (LIB-117)", () => {
+    const view0 = activeViewName();
+    const range = document.createElement("input");
+    range.type = "range";
+    const text = document.createElement("input");
+    text.type = "text";
+    document.body.append(range, text);
+    try {
+      showView("library");
+      const press = (el) => el.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }));
+      let n = sent("history.undo").length;
+      press(range);
+      ok("Ctrl+Z with a range input focused undoes in the Library (LIB-117)", sent("history.undo").length === n + 1);
+      n = sent("history.undo").length;
+      press(text);
+      ok("...but not while a text field is being typed in", sent("history.undo").length === n);
+    } finally {
+      range.remove();
+      text.remove();
+      if (view0 && view0 !== "library") showView(view0);
+    }
+  });
+
   section("develop history", () => {
     currentDevelopPath = "E:/Photography/2026/Shoot/a.cr3";
     developEditLoaded = true; // a photo whose open has replied
@@ -13698,6 +13721,86 @@
       }
     } catch (e) {
       results.push({ name: "arrival in the open stack (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- LIB-109: wiring the grid's cards does not look each one up in the document by its key ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive };
+      const mk = (i) => ({ key: "w" + i, uuid: "u-w" + i, count: 2, seed: 1, is_stack: true, frames: [0, 1].map((n) => ({ filename: `w${i}-${n}.cr3`, path: `E:/wr/w${i}-${n}.cr3`, captured: "10:0" + n })) });
+      const realQuery = document.querySelector;
+      let lookups = 0;
+      try {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/wr", name: "wr", count: 120, total_bytes: 0, start: "", end: "", present: true };
+        groupings = Array.from({ length: 60 }, (_, i) => mk(i));
+        body.innerHTML = "";
+        document.querySelector = function (sel) { if (/\.grouping\[data-key=/.test(sel)) lookups++; return realQuery.apply(this, arguments); };
+        renderCollection();
+        document.querySelector = realQuery;
+        ok("the grid is drawn", body.querySelectorAll(".grouping").length === 60, String(body.querySelectorAll(".grouping").length));
+        ok("wiring 60 cards looks up no card by its key in the document (LIB-109)", lookups === 0, String(lookups));
+        ok("...and the cards are wired (rename opens an editor)", (() => { const c = body.querySelector(".grouping"); c.querySelector('[data-act="rename"]').click(); const ok2 = !!c.querySelector(".grouping-name-input"); c.querySelector(".grouping-name-input")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); return ok2; })());
+      } finally {
+        document.querySelector = realQuery;
+        body.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+      }
+    } catch (e) {
+      results.push({ name: "wiring lookups (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- LIB-110: a selection change does not re-run the whole-collection flag filter; a flag change does ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, sel: frameSelection, anchor: frameAnchor, filter: applyFlagFilter };
+      const mk = (key, names) => ({ key, uuid: "u-" + key, count: names.length, seed: 1, is_stack: true, frames: names.map((n) => ({ filename: n + ".cr3", path: "E:/sf/" + n + ".cr3", captured: "10:0" + n.length })) });
+      try {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/sf", name: "sf", count: 3, total_bytes: 0, start: "", end: "", present: true };
+        groupings = [mk("sf1", ["a", "b", "c"])];
+        body.innerHTML = '<div class="groupings">' + groupings.map(groupingCardHtml).join("") + "</div>";
+        expandStack(groupings[0], null);
+        const panel = document.querySelector(".stack-loupe .frame-panel");
+        let filters = 0;
+        applyFlagFilter = function () { filters++; return saved.filter.apply(this, arguments); };
+        frameSelection = new Set(["b.cr3"]);
+        paintFrameSelection(panel);
+        ok("changing the selection does not re-run the flag filter (LIB-110)", filters === 0, String(filters));
+        ok("...and still paints the selection", panel.querySelector('figure[data-file="b.cr3"]').classList.contains("selected"));
+        paintFlags(panel);
+        ok("a flag change does (LIB-110)", filters === 1, String(filters));
+      } finally {
+        applyFlagFilter = saved.filter;
+        try { closeLoupe(); } catch (e) {}
+        body.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; frameSelection = saved.sel; frameAnchor = saved.anchor;
+      }
+    } catch (e) {
+      results.push({ name: "selection change and the flag filter (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- LIB-108: the undecodable list redraws when its FILES change, not only when its count does ---
+    try {
+      const saved = { u: undecodable, canned: CANNED.library_undecodable, redraw: renderCollectionLive, gen: scanGen };
+      let redraws = 0;
+      try {
+        renderCollectionLive = () => { redraws++; };
+        CANNED.library_undecodable = { "e:/x/a.cr3": "bad", "e:/x/c.cr3": "bad" };
+        undecodable = { "e:/x/a.cr3": "bad", "e:/x/b.cr3": "bad" };
+        await refreshUndecodable("E:/x", scanGen, true);
+        ok("one file fixed while another fails (same count) redraws the badges (LIB-108)", redraws === 1 && "e:/x/c.cr3" in undecodable && !("e:/x/b.cr3" in undecodable), String(redraws));
+        await refreshUndecodable("E:/x", scanGen, true);
+        ok("...and the same list again redraws nothing", redraws === 1, String(redraws));
+      } finally {
+        renderCollectionLive = saved.redraw;
+        undecodable = saved.u;
+        if (saved.canned === undefined) delete CANNED.library_undecodable; else CANNED.library_undecodable = saved.canned;
+      }
+    } catch (e) {
+      results.push({ name: "undecodable list change (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- LIB-105: the header's stack count leaves out cards that are going away, and says "1 stack" ---
