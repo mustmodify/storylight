@@ -6,8 +6,7 @@
 //   SL.render(fn)                   fn(next, prev) runs once per frame in which something changed
 //   SL.flagOf(path)                 1 pick, -1 reject, 0 none
 //   SL.actionLog                    the dev action log: the last 500 dispatches { type, ms, frame }
-//   SL.flagProxy                    the old `flagMap` object as a view over the store, kept so existing code and checks that read
-//                                   or write flags by key keep working until the loose variable is deleted (step VS8)
+//   SL.flagProxy                    the page's `flagMap`: a view over the store that reads and writes flags by key
 (function () {
   "use strict";
   // ui-smoke runs a draw at the end of each dispatch (its checks read the screen right after a key press); the app waits for the
@@ -425,7 +424,7 @@
     (path, value, del) => SL.dispatch({ type: "hdr.set", path, value, del })
   );
 
-  // The Analysis view's loose variables, as accessors over the store (until VS8): the photo it shows, the shown report's boxes, the
+  // The Analysis view's loose variables, as accessors over the store: the photo it shows, the shown report's boxes, the
   // subsections opened (a Set over a view array, made on first use as StoreSet is defined further down). Writes draw.
   Object.defineProperty(window, "analysisPath", {
     configurable: true,
@@ -443,7 +442,7 @@
     get: () => (anSubs ||= new SL.StoreSet(() => SL.getState().view.analysis.subsOpen, (ids) => SL.dispatch({ type: "analysis.subs.set", ids }))),
   });
 
-  // The Import screen's loose variables, as accessors over the store (until VS8): the cards found (devices), the card showing (device, by its
+  // The Import screen's loose variables, as accessors over the store: the cards found (devices), the card showing (device, by its
   // volume id in the view), the events on it (groups), the files an import leaves behind (cardSkipped), the events opened and ticked
   // (expanded, selected: Sets over view arrays) and the events importing (importing: a Map over data.import.importing). Writes draw.
   const imp = () => SL.getState().data.import;
@@ -492,14 +491,14 @@
   Object.defineProperty(window, "importing", { configurable: true, get: () => impMap });
 
   // settings: the ingest settings in force, as an accessor over data.settings (null until loaded). Written by a fact; the setter is only for a
-  // write that was missed, and it is a plain dispatch (it draws), not a silent one.
+  // write that was missed, and it is a dispatch like any other.
   Object.defineProperty(window, "settings", {
     configurable: true,
     get: () => SL.getState().data.settings,
     set: (s) => SL.dispatch({ type: "fact/settings.loaded", settings: s }),
   });
 
-  // openGrouping: the open stack's key, as an accessor over view.library.stack (the old loose variable, until VS8).
+  // openGrouping: the open stack's key, as an accessor over view.library.stack (the old loose variable).
   Object.defineProperty(window, "openGrouping", {
     configurable: true,
     get: () => SL.getState().view.library.stack,
@@ -508,7 +507,7 @@
     },
   });
 
-  // focusFile: the cursor's file name, as an accessor over view.library.photo (the old loose variable, until VS8). The view always holds the
+  // focusFile: the cursor's file name, as an accessor over view.library.photo (the old loose variable). The view always holds the
   // photo's PATH (reconcile and data.stackOf look photos up by path, so a bare name would read as gone). The setter finds the frame of
   // that name in the open stack, else anywhere in the open collection; a name nobody has is stored as null, and in dev mode that is a
   // warning naming the caller, so a case that passes a name we do not know shows up instead of hiding.
@@ -556,7 +555,7 @@
   });
 
   // A Set whose members live in the store: the old selectedGroupings (a `const ... = new Set()` the code adds to and deletes from in
-  // place) keeps its Set calls, and each one is a dispatch of the whole new list. Until VS8.
+  // place) keeps its Set calls, and each one is a dispatch of the whole new list.
   class StoreSet extends Set {
     constructor(get, put) {
       super();
@@ -616,7 +615,7 @@
 
   // frameSelection and frameAnchor: the selected photos of the open stack. The code holds FILE NAMES (a Set of them, and the anchor's); the
   // store holds PATHS (view.library.selection.photos and .anchor), as the Tech Lead ruled for the cursor. A name that no frame of the
-  // open collection has is dropped, with the same dev-mode warning as the cursor's. Until VS8.
+  // open collection has is dropped, with the same dev-mode warning as the cursor's.
   const warnUnknown = (what, file) => {
     if (window.Bus && window.Bus.timing && window.Bus.timing.on) {
       const caller = String(new Error().stack || "").split("\n")[3] || "";
@@ -706,7 +705,7 @@
     },
   });
 
-  // The view options (VS4), each an accessor over the store for the loose variable it replaces, until VS8: loupeSize, flagFilter,
+  // The view options (VS4), each an accessor over the store for the loose variable it replaces: loupeSize, flagFilter,
   // drawerJustified and sortKeys.
   const optionAccessor = (name, read, type, arg) => {
     Object.defineProperty(window, name, {
@@ -734,7 +733,7 @@
   );
 
   // winnowState: winnow-view's state, as an object over view.library.winnow (a write to a key is a patch, an assignment replaces it); the
-  // old loose variable, until VS8.
+  // old loose variable.
   const wAt = (k) => SL.getState().view.library.winnow[k];
   const winnowProxy = new Proxy(
     {},
@@ -773,7 +772,7 @@
   };
   SL.dimsProxy = fieldProxy("dims", "dims");
   // The card's other inputs (bracket roles, files that cannot be decoded, copies that failed the verify): the same photo fields, as the old objects.
-  // Assigning a whole map replaces the field everywhere; a write to one key sets that photo's. Plain (drawing) dispatches, not silent ones.
+  // Assigning a whole map replaces the field everywhere; a write to one key sets that photo's. Each is a dispatch.
   const loadedProxy = (name, plural, field, argName) => {
     const at = (k) => (typeof k === "string" ? (photos()[k] || {})[field] : undefined);
     const proxy = new Proxy(
@@ -798,8 +797,8 @@
   loadedProxy("verifyFailed", "verifyfails", "verifyFailed", "verifyFailed");
   SL.labelProxy = fieldProxy("labels", "label");
   SL.scoreProxy = fieldProxy("scores", "score");
-  // developState: the Develop edit of the photo on the bench, as a view over data.edit. A write is a dispatch (silent: the slider code
-  // paints and renders as it always did).
+  // developState: the Develop edit of the photo on the bench, as a view over data.edit. A write is a dispatch (the slider code
+  // still paints and renders itself; the dispatch draws what the store holds).
   const eAt = (k) => (typeof k === "string" ? SL.getState().data.edit[k] : undefined);
   const ePut = (k, value) => (SL.dispatch({ type: "develop/edit.set", key: k, value }), true);
   SL.editProxy = new Proxy(
@@ -829,8 +828,7 @@
   );
 
   // The open collection's stacks. `groupings` is the old loose variable as an accessor over the store: reading it gives the array that
-  // was last set (the same object), writing it loads the store (silently: the writer paints, as before). Removed with the other loose
-  // variables in step VS8, when the readers take the stacks from the store.
+  // was last set (the same object), writing it loads the store (a dispatch like any other).
   const openPath = () => {
     try {
       return (openCollection && openCollection.path) || "";

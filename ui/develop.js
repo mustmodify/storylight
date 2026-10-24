@@ -187,7 +187,7 @@ function isRawPath(path) {
 /// Set from the open reply; the viewport shows `lensOn`.
 // (lensProfile, the photo's lens profile name or null, and lensOn are view.develop.shown: ui/state/page.js)
 
-const developState = SL.editProxy; // data.edit in the store; this is the old object as a view over it (until VS8)
+const developState = SL.editProxy; // data.edit in the store; this is the page's name for it, a view over the store
 DEVELOP_SECTIONS.forEach((s) => s.rows.forEach((r) => (developState[r.k] = r.def)));
 Object.assign(developState, DEVELOP_EXTRA_DEFAULTS);
 // The masks (#147, ui/masks.js): not in DEVELOP_EXTRA_DEFAULTS, which the Shape group's Reset clears. Only
