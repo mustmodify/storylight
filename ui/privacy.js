@@ -7,7 +7,7 @@
 
 /// Whether Locked is offered: "Allow Locked" in Settings and the Locked box on the Utilities card. It was off between S3 and S4 (board 1887: a green
 /// build then would have let a locked collection's pictures through the protocols); S4 covers them and turns it on.
-const LOCKED_AVAILABLE = true; // (S4: the pictures of a locked collection are refused by the protocols, blurred copies exist, tiles show a padlock)
+const LOCKED_AVAILABLE = false; // (S4 refuses the pictures, but a locked collection still opens from search or a restored location: the page gate comes with the sha that turns this on)
 (() => {
   const row = document.getElementById("allow-locked-row");
   if (row) row.hidden = !LOCKED_AVAILABLE;
