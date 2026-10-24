@@ -488,6 +488,23 @@
       delete flagMap[k("b")];
       delete flagMap[k("c")];
 
+      // a DNG is never an automatic cover while the stack has another kind of frame (#792)
+      const dfr = [
+        { filename: "a.dng", path: "E:/x/a.dng", captured: "10:0a" },
+        { filename: "b.cr3", path: "E:/x/b.cr3", captured: "10:0b" },
+        { filename: "c.cr3", path: "E:/x/c.cr3", captured: "10:0c" },
+      ];
+      setQuality({ "a.dng": q(3.9), "b.cr3": q(2.0), "c.cr3": q(1.0) });
+      r = rankFrames(dfr);
+      ok("a DNG that ranks best is not the cover while other frames can be", r.winner === "a.dng" && r.cover === "b.cr3", JSON.stringify([r.winner, r.cover]));
+      ok("...and the stack card's face is the best other frame", sheetOf({ frames: dfr }) === "E:/x/b.cr3", String(sheetOf({ frames: dfr })));
+      ok("...and no DNG is among the card's sheets", !stackCardSheets({ key: "w", uuid: "u-w", is_stack: true, count: 3, frames: dfr }).some((p) => /\.dng$/i.test(p)));
+      const alone = [dfr[0], { filename: "z.DNG", path: "E:/x/z.DNG", captured: "10:0z" }];
+      setQuality({ "a.dng": q(3.9), "z.DNG": q(1.0) });
+      ok("a stack of DNGs only still has a DNG cover", rankFrames(alone).cover === "a.dng" && /\.dng$/i.test(sheetOf({ frames: alone })), JSON.stringify(rankFrames(alone).cover));
+      ok("preferNonDng keeps only the others, or all when there is nothing else", preferNonDng(dfr).length === 2 && preferNonDng(alone).length === 2);
+      setQuality({ "a.cr3": q(3.5), "b.cr3": q(2.0), "c.cr3": q(1.0) });
+
       // a hand score is a rank
       handScores[k("c")] = 4;
       r = rankFrames(fr);

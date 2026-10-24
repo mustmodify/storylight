@@ -273,6 +273,11 @@ const bracketOf = (f) => bracketMap[pathKey((f.path || ""))];
 const isIgnored = (f) => (bracketOf(f) || {}).role === "ignored";
 /// Adobe's DNG, Lightroom's or a camera's: it gets a "DNG" label (JW, 2026-09-06).
 const isDngPath = (p) => /\.dng$/i.test(p || "");
+/// The frames an AUTOMATIC cover or card sheet may come from (#792): the non-DNG ones, unless the stack has nothing else.
+function preferNonDng(frames) {
+  const other = frames.filter((f) => !isDngPath(f.filename || f.path));
+  return other.length ? other : frames;
+}
 function loadBrackets(dir, still) {
   invoke("library_brackets", { dir })
     .then((m) => {
@@ -2088,7 +2093,8 @@ function flyGhost(from, to, src) {
 /// ranking, all sheets are the time-spread sample (the original behaviour).
 function stackCardSheets(g0) {
   // Frames Storylight cannot read are not shown, so they are never a stack's face.
-  const g = Object.assign({}, g0, { frames: g0.frames.filter((f) => !isIgnored(f)) });
+  // A DNG is never a stack's face while it has another kind of frame (#792).
+  const g = Object.assign({}, g0, { frames: preferNonDng(g0.frames.filter((f) => !isIgnored(f))) });
   const n = g.frames.length;
   // A bracket's picture is its mid-exposure raw, whichever frame was sampled or
   // ranked best (an underexposed wing is never the face of a stack).
@@ -3060,7 +3066,10 @@ function rankFrames(frames) {
     .map((x) => x.f);
   const measured = ordered.filter((f) => rankOf(f) != null);
   const winner = measured.find((f) => !f.path || flagOf(f.path) !== -1) || null;
-  const cover = winner || measured[0] || null;
+  // The cover is the winner or the best reject, but never a DNG while the stack has another kind of frame (#792; winner.rs).
+  const hasOther = frames.some((f) => !isDngPath(f.filename || f.path));
+  const pool = hasOther ? measured.filter((f) => !isDngPath(f.filename || f.path)) : measured;
+  const cover = (hasOther ? pool.find((f) => !f.path || flagOf(f.path) !== -1) || pool[0] : winner || measured[0]) || null;
   return { frames: ordered, winner: winner ? winner.filename : null, cover: cover ? cover.filename : null };
 }
 

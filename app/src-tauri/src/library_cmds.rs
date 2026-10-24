@@ -1214,6 +1214,10 @@ fn is_media_file(p: &Path) -> bool {
 fn scene_samples(listing: &[lib::MediaEntry], k: usize, gap_secs: i64) -> Vec<String> {
     // From the folder's one listing (#299): a file with no modification time is left out, as before.
     let mut files: Vec<(i64, PathBuf)> = listing.iter().filter_map(|f| Some((f.mtime?, f.path.clone()))).collect();
+    // A DNG is never a nominee while the folder has another kind of photo (#792).
+    if files.iter().any(|(_, p)| !lib::is_dng(p)) {
+        files.retain(|(_, p)| !lib::is_dng(p));
+    }
     files.sort_by_key(|(e, _)| *e);
     if files.is_empty() {
         return Vec::new();
@@ -1278,9 +1282,23 @@ pub struct HomeData {
     pub unfinished_imports: usize,
 }
 
+/// A stack's file names without the DNGs, unless every file is one (#792: a DNG is never shown for a stack while another kind is).
+fn non_dng_names(files: &[String]) -> Vec<&String> {
+    let other: Vec<&String> = files.iter().filter(|f| !f.to_ascii_lowercase().ends_with(".dng")).collect();
+    if other.is_empty() {
+        files.iter().collect()
+    } else {
+        other
+    }
+}
+
 /// Up to `k` media paths spread evenly across a folder, by sorted filename.
 fn sample_frames(listing: &[lib::MediaEntry], k: usize) -> Vec<String> {
     let mut files: Vec<PathBuf> = listing.iter().map(|f| f.path.clone()).collect();
+    // A DNG is never a sample while the folder has another kind of photo (#792).
+    if files.iter().any(|p| !lib::is_dng(p)) {
+        files.retain(|p| !lib::is_dng(p));
+    }
     files.sort();
     if files.is_empty() {
         return Vec::new();
@@ -1378,11 +1396,14 @@ fn home_data_now(cat: &CatalogState) -> HomeData {
             let base = PathBuf::from(dir);
             // Sample a few evenly across the stack for the stack.
             let n = p.files.len();
-            let sample: Vec<String> = (0..4.min(n))
-                .map(|i| i * (n.saturating_sub(1)) / 3.max(1))
+            // A DNG is never a stack's sample while it has another kind of photo (#792).
+            let pool = non_dng_names(&p.files);
+            let m = pool.len();
+            let sample: Vec<String> = (0..4.min(m))
+                .map(|i| i * (m.saturating_sub(1)) / 3.max(1))
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
-                .map(|i| ing::pathkey::join(&ing::pathkey::from_path(&base), &p.files[i]))
+                .map(|i| ing::pathkey::join(&ing::pathkey::from_path(&base), pool[i]))
                 .filter(|pp| PathBuf::from(pp).is_file())
                 .collect();
             // The stack's own name, or the grouping name the user gave it in the
@@ -3185,6 +3206,23 @@ mod describe_known_tests {
 
     /// #313: opening a collection from Home, Import or a restart described it by its
     /// folder name with no cover, dropping the name it was renamed to and its pin.
+    #[test]
+    fn home_samples_never_show_a_dng_while_the_folder_has_another_kind() {
+        let entry = |name: &str, mtime: i64| lib::MediaEntry { path: PathBuf::from(format!("C:/shoot/{name}")), size: 1, mtime: Some(mtime) };
+        let mixed: Vec<lib::MediaEntry> = (0..12).map(|i| entry(&format!("f{i:02}.{}", if i % 3 == 0 { "dng" } else { "cr3" }), 100 + i * 1000)).collect();
+        let no_dng = |v: &[String]| !v.is_empty() && v.iter().all(|p| !p.to_ascii_lowercase().ends_with(".dng"));
+        assert!(no_dng(&sample_frames(&mixed, 6)), "the collection tile's samples: {:?}", sample_frames(&mixed, 6));
+        assert!(no_dng(&scene_samples(&mixed, 4, 120)), "the scene nominees: {:?}", scene_samples(&mixed, 4, 120));
+        let only: Vec<lib::MediaEntry> = (0..4).map(|i| entry(&format!("d{i}.DNG"), 100 + i * 1000)).collect();
+        assert_eq!(sample_frames(&only, 6).len(), 4, "a folder of DNGs only still has samples");
+        assert!(!scene_samples(&only, 4, 120).is_empty());
+        // a stack's sample on Home
+        let names: Vec<String> = ["a.dng", "b.cr3", "c.DNG", "d.jpg"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(non_dng_names(&names), vec![&names[1], &names[3]]);
+        let all: Vec<String> = ["a.dng", "b.DNG"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(non_dng_names(&all).len(), 2, "all DNG: all of them");
+    }
+
     #[test]
     fn a_registered_collection_keeps_its_display_name_and_cover() {
         let root = std::env::temp_dir().join(format!("sl-describe-known-{}", std::process::id()));
