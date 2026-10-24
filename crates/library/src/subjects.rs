@@ -57,7 +57,7 @@ use crate::blown::BlownArea;
 /// The detection rules below (thresholds, sizes, the tiled pass). Part of the
 /// record's model id, so a change here re-measures rather than mixing old
 /// detections with new.
-pub const RULES_VERSION: u32 = 4;
+pub const RULES_VERSION: u32 = 5;
 /// The shared downscale's long side, px.
 pub const DETECT_LONG_SIDE: u32 = 1280;
 /// RT-DETR `person` confidence kept. Over the 1797 Witchy frames, boxes from
@@ -275,6 +275,12 @@ pub struct Eyes {
     /// before it was measured.
     #[serde(default)]
     pub pitch: Option<f32>,
+    /// The expression numbers (#788 F1). Absent in a record made under rules before 5.
+    #[serde(default)]
+    pub expression: Option<crate::expression::Expression>,
+    /// Head yaw and the irises' places (#788 F2). Absent in a record made under rules before 5.
+    #[serde(default)]
+    pub gaze: Option<crate::expression::Gaze>,
 }
 
 /// What the detectors found in one frame. Stored in the analysis record.
@@ -1084,6 +1090,16 @@ fn read_eyes(mesh: &mut FaceMesh, shapes: &mut Blendshapes, crop: &RgbImage) -> 
         look_down: [bs[b::EYE_LOOK_DOWN_LEFT], bs[b::EYE_LOOK_DOWN_RIGHT]],
         aspect: [m.aspect(&facemesh::EYE_VIEWER_LEFT), m.aspect(&facemesh::EYE_VIEWER_RIGHT)],
         pitch: Some(m.pitch_deg()),
+        expression: Some(crate::expression::Expression {
+            smile: [bs[b::MOUTH_SMILE_LEFT], bs[b::MOUTH_SMILE_RIGHT]],
+            mouth_open: bs[b::JAW_OPEN],
+            squint: [bs[b::EYE_SQUINT_LEFT], bs[b::EYE_SQUINT_RIGHT]],
+            brows: [bs[b::BROW_INNER_UP], bs[b::BROW_OUTER_UP_LEFT], bs[b::BROW_OUTER_UP_RIGHT]],
+        }),
+        gaze: Some({
+            let [l, r] = m.iris_offsets();
+            crate::expression::Gaze { yaw: m.yaw_deg(), across: [l.0, r.0], down: [l.1, r.1] }
+        }),
     })
 }
 
@@ -1537,7 +1553,7 @@ mod tests {
             sharp: None,
             eyes: None,
         };
-        let with = |n: usize, h: u32, cap: usize| Subjects { models: "yunet+facemesh_v2@x+rules4".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: (0..n).map(|_| face(h)).collect(), tiled: false, persons_searched: true, objects: vec![], eye_cap: cap };
+        let with = |n: usize, h: u32, cap: usize| Subjects { models: "yunet+facemesh_v2@x+rules5".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: (0..n).map(|_| face(h)).collect(), tiled: false, persons_searched: true, objects: vec![], eye_cap: cap };
         assert!(with(9, 200, 6).eyes_capped(), "9 faces to read, 6 let through");
         assert!(!with(6, 200, 6).eyes_capped(), "6 faces: all were read");
         assert!(!with(9, 30, 6).eyes_capped(), "9 faces but too small to read: nothing was left unread");

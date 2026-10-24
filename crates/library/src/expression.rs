@@ -1,0 +1,188 @@
+//! What a face is doing: its expression (#788 F1) and where it looks (F2), read from the Face Mesh and Blendshape
+//! numbers the eye pass already computes. Only numbers are stored in the analysis record ([`Expression`], [`Gaze`]);
+//! the words ([`expression_words`], [`gaze_call`]) are worked out when they are shown or searched, so a threshold can
+//! change without measuring every photo again.
+
+use serde::{Deserialize, Serialize};
+
+use crate::rubric::face::{BLINK_SHUT, MIN_MESH_FACE};
+use crate::subjects::Eyes;
+
+/// Blendshape coefficients for the expression, each 0..1 (MediaPipe's names). "Left" and "right" are the
+/// coefficients' own, the viewer's left eye first as in [`Eyes`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Expression {
+    /// `mouthSmileLeft`, `mouthSmileRight`.
+    pub smile: [f32; 2],
+    /// `jawOpen`.
+    pub mouth_open: f32,
+    /// `eyeSquintLeft`, `eyeSquintRight`.
+    pub squint: [f32; 2],
+    /// `browInnerUp`, `browOuterUpLeft`, `browOuterUpRight`.
+    pub brows: [f32; 3],
+}
+
+/// Where the eyes point, as measured: the head's turn (the mesh's relative depth, rough) and where each iris sits in
+/// its eye. The head's pitch is [`Eyes::pitch`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Gaze {
+    /// Head yaw, degrees: positive with the face turned towards the viewer's right (`facemesh::Mesh::yaw_deg`).
+    pub yaw: f32,
+    /// Each iris's distance across its eye from the middle, over the eye's width, positive towards the viewer's
+    /// right; the viewer's left eye first.
+    pub across: [f32; 2],
+    /// Each iris's height below the middle of its lids, over the eye's width, positive down.
+    pub down: [f32; 2],
+}
+
+/// A coefficient at least this strong counts as the thing it names. First values, set by eye on MediaPipe's own
+/// examples (a broad smile reads 0.6-0.9, a neutral face under 0.1); the numbers are stored, so these can move.
+pub const SMILE: f32 = 0.45;
+pub const MOUTH_OPEN: f32 = 0.30;
+pub const SQUINT: f32 = 0.50;
+pub const BROWS_UP: f32 = 0.50;
+/// A smile with the mouth open at least this far is a laugh.
+pub const LAUGH_OPEN: f32 = 0.25;
+
+/// The words for a face's expression, strongest first, `["neutral"]` when none is strong. `eyes_closed` comes from
+/// the blink coefficients, which are the eye pass's own.
+pub fn expression_words(e: &Eyes) -> Vec<&'static str> {
+    let Some(x) = &e.expression else { return Vec::new() };
+    let mut out = Vec::new();
+    let smile = (x.smile[0] + x.smile[1]) / 2.0;
+    let open = x.mouth_open;
+    if e.mesh_face >= MIN_MESH_FACE && e.blink[0].min(e.blink[1]) as f64 >= BLINK_SHUT {
+        out.push("eyes closed");
+    }
+    if smile >= SMILE && open >= LAUGH_OPEN {
+        out.push("laughing");
+    } else if smile >= SMILE {
+        out.push("smiling");
+    }
+    if open >= MOUTH_OPEN && !out.contains(&"laughing") {
+        out.push("mouth open");
+    }
+    if (x.squint[0] + x.squint[1]) / 2.0 >= SQUINT && !out.contains(&"eyes closed") {
+        out.push("squinting");
+    }
+    if x.brows[0].max((x.brows[1] + x.brows[2]) / 2.0) >= BROWS_UP {
+        out.push("brows raised");
+    }
+    if out.is_empty() {
+        out.push("neutral");
+    }
+    out
+}
+
+/// How many degrees of gaze a shift of the iris by one eye width is worth. An eyeball turns about 12 mm in its socket
+/// while the visible eye is about 30 mm wide, so an iris 0.2 eye-widths (6 mm) off centre is asin(6/12) = 30 degrees
+/// of gaze: 150 degrees per eye-width.
+pub const GAZE_DEG_PER_EYE_WIDTH: f32 = 150.0;
+/// Looking at the camera: the gaze within this many degrees of straight across, and within [`CAMERA_VERT_DEG`] up
+/// or down (people look at a lens from a little below as easily as level).
+pub const CAMERA_HORIZ_DEG: f32 = 15.0;
+pub const CAMERA_VERT_DEG: f32 = 20.0;
+
+/// Where a face looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GazeCall {
+    /// At the camera.
+    Camera,
+    /// Away, towards the viewer's `Left`/`Right`, or `Up`/`Down`, whichever is further off.
+    Away(&'static str),
+}
+
+/// The gaze direction in degrees: (across, down), the head's turn plus the eyes' turn in the head. Across is positive
+/// to the viewer's right, down positive down. A head turned right (+) with the irises turned back to the left (-) adds
+/// up to a look at the camera.
+pub fn gaze_degrees(e: &Eyes, g: &Gaze) -> (f32, f32) {
+    let across = g.across.iter().sum::<f32>() / 2.0;
+    let down = g.down.iter().sum::<f32>() / 2.0;
+    (g.yaw + GAZE_DEG_PER_EYE_WIDTH * across, e.pitch.unwrap_or(0.0) + GAZE_DEG_PER_EYE_WIDTH * down)
+}
+
+/// Where the face looks, or `None` without a trusted reading, with the eyes shut (a gaze is not read through a
+/// closed lid), or in a record made before gaze was measured.
+pub fn gaze_call(e: &Eyes) -> Option<GazeCall> {
+    let g = e.gaze.as_ref()?;
+    if e.mesh_face < MIN_MESH_FACE || e.blink[0].max(e.blink[1]) as f64 >= BLINK_SHUT {
+        return None;
+    }
+    let (x, y) = gaze_degrees(e, g);
+    if x.abs() <= CAMERA_HORIZ_DEG && y.abs() <= CAMERA_VERT_DEG {
+        return Some(GazeCall::Camera);
+    }
+    // Whichever overshoots its own limit by more.
+    let (ox, oy) = (x.abs() / CAMERA_HORIZ_DEG, y.abs() / CAMERA_VERT_DEG);
+    Some(GazeCall::Away(match (ox >= oy, x >= 0.0, y >= 0.0) {
+        (true, true, _) => "right",
+        (true, false, _) => "left",
+        (false, _, true) => "down",
+        (false, _, false) => "up",
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eyes(x: Option<Expression>, g: Option<Gaze>) -> Eyes {
+        Eyes { mesh_face: 0.99, blink: [0.05, 0.05], look_down: [0.0; 2], aspect: [0.3; 2], pitch: Some(0.0), expression: x, gaze: g }
+    }
+    fn expr(smile: f32, open: f32, squint: f32, brows: f32) -> Expression {
+        Expression { smile: [smile; 2], mouth_open: open, squint: [squint; 2], brows: [brows; 3] }
+    }
+    fn gaze(yaw: f32, across: f32, down: f32) -> Gaze {
+        Gaze { yaw, across: [across; 2], down: [down; 2] }
+    }
+
+    #[test]
+    fn a_known_blendshape_vector_maps_to_its_words() {
+        assert_eq!(expression_words(&eyes(Some(expr(0.0, 0.0, 0.0, 0.0)), None)), ["neutral"]);
+        assert_eq!(expression_words(&eyes(Some(expr(0.8, 0.0, 0.0, 0.0)), None)), ["smiling"]);
+        assert_eq!(expression_words(&eyes(Some(expr(0.8, 0.5, 0.0, 0.0)), None)), ["laughing"]);
+        assert_eq!(expression_words(&eyes(Some(expr(0.0, 0.6, 0.0, 0.0)), None)), ["mouth open"]);
+        assert_eq!(expression_words(&eyes(Some(expr(0.0, 0.0, 0.7, 0.0)), None)), ["squinting"]);
+        assert_eq!(expression_words(&eyes(Some(expr(0.0, 0.0, 0.0, 0.9)), None)), ["brows raised"]);
+        // Several at once, strongest-first order of the checks; a record without the numbers has no words.
+        assert_eq!(expression_words(&eyes(Some(expr(0.7, 0.1, 0.0, 0.8)), None)), ["smiling", "brows raised"]);
+        assert!(expression_words(&eyes(None, None)).is_empty());
+    }
+
+    #[test]
+    fn shut_eyes_are_a_word_and_not_a_squint() {
+        let mut e = eyes(Some(expr(0.0, 0.0, 0.9, 0.0)), None);
+        e.blink = [0.9, 0.85];
+        assert_eq!(expression_words(&e), ["eyes closed"]);
+        // A mesh that lost the face says nothing about the lids.
+        e.mesh_face = 0.1;
+        assert_eq!(expression_words(&e), ["squinting"]);
+    }
+
+    #[test]
+    fn iris_offsets_map_to_a_gaze() {
+        // Straight at the lens: centred irises, head square on.
+        assert_eq!(gaze_call(&eyes(None, Some(gaze(0.0, 0.0, 0.0)))), Some(GazeCall::Camera));
+        // Irises 0.2 eye-widths to the viewer's right in a face square on: 30 degrees off, to the right.
+        assert_eq!(gaze_call(&eyes(None, Some(gaze(0.0, 0.2, 0.0)))), Some(GazeCall::Away("right")));
+        assert_eq!(gaze_call(&eyes(None, Some(gaze(0.0, -0.2, 0.0)))), Some(GazeCall::Away("left")));
+        // A head turned 30 degrees right with the eyes turned back to the camera is a look at the camera.
+        assert_eq!(gaze_call(&eyes(None, Some(gaze(30.0, -0.2, 0.0)))), Some(GazeCall::Camera));
+        // The same head turn with the irises centred looks away, to the right.
+        assert_eq!(gaze_call(&eyes(None, Some(gaze(30.0, 0.0, 0.0)))), Some(GazeCall::Away("right")));
+        // Irises low in the eyes: down.
+        assert_eq!(gaze_call(&eyes(None, Some(gaze(0.0, 0.0, 0.2)))), Some(GazeCall::Away("down")));
+        assert_eq!(gaze_call(&eyes(None, Some(gaze(0.0, 0.0, -0.2)))), Some(GazeCall::Away("up")));
+    }
+
+    #[test]
+    fn no_gaze_through_a_closed_lid_an_untrusted_mesh_or_an_old_record() {
+        let mut e = eyes(None, Some(gaze(0.0, 0.0, 0.0)));
+        e.blink = [0.9, 0.9];
+        assert_eq!(gaze_call(&e), None, "eyes shut");
+        e.blink = [0.05, 0.05];
+        e.mesh_face = 0.2;
+        assert_eq!(gaze_call(&e), None, "the mesh lost the face");
+        assert_eq!(gaze_call(&eyes(None, None)), None, "measured before gaze existed");
+    }
+}
