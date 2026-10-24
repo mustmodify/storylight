@@ -1,8 +1,6 @@
 //! The catalog remembers a file's content key beside its stamp (#50).
 
-use std::sync::atomic::Ordering;
 use storylight_catalog::Catalog;
-use storylight_ingest::contentkey::HASHED;
 
 fn dir(tag: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("sl-ckey-cat-{tag}-{}", std::process::id()));
@@ -21,12 +19,13 @@ fn a_content_key_is_hashed_once_remembered_and_the_same_for_a_copy() {
     let a = d.join("A.CR3");
     std::fs::write(&a, &data).unwrap();
 
-    let before = HASHED.load(Ordering::Relaxed);
+    // the calling thread's count: another test of this binary hashes on its own thread at the same time
+    let before = storylight_ingest::contentkey::hashed_here();
     let first = cat.content_key(&a).unwrap();
     assert!(first.fresh);
     let second = cat.content_key(&a).unwrap();
     assert!(!second.fresh && second.key == first.key, "the second call is a lookup");
-    assert_eq!(HASHED.load(Ordering::Relaxed) - before, 1, "the file was hashed once");
+    assert_eq!(storylight_ingest::contentkey::hashed_here() - before, 1, "the file was hashed once");
 
     let b = d.join("copy.CR3");
     std::fs::write(&b, &data).unwrap();
