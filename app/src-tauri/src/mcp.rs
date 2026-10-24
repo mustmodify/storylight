@@ -168,13 +168,13 @@ fn history_list(cat: &Catalog, scope: &str, limit: usize) -> Result<Value, Strin
     let mut out = format!(
         "History for '{scope}', newest first. `history_undo` reverses the newest applied step; `history_redo` re-applies the most recently undone.
 
-id | when (unix) | who | what | state
+id | when | who | what | state
 "
     );
     for h in rows {
         let state = if h.undone { "undone (redo-able)" } else { "applied" };
-        out.push_str(&format!("{} | {:.0} | {} | {} | {state}
-", h.id, h.created_at, h.actor, h.label));
+        out.push_str(&format!("{} | {} | {} | {} | {state}
+", h.id, fmt_stamp(Some(h.created_at as i64)), h.actor, h.label));
     }
     Ok(text_reply(out))
 }
@@ -459,7 +459,8 @@ fn grade_histogram(label: &str, scores: &[f32]) -> String {
 fn frame_file(dir: &str, name: &str) -> Option<std::path::PathBuf> {
     let bare = std::path::Path::new(name).file_name() == Some(std::ffi::OsStr::new(name));
     let p = std::path::Path::new(dir).join(name);
-    (bare && p.is_file()).then_some(p)
+    // a photo, not any file in the folder: a sidecar or a stray file would get a flag row (MCP-29)
+    (bare && p.is_file() && storylight_ingest::is_media_path(&p)).then_some(p)
 }
 
 /// The catalog flag as the word the culling UI uses (P/X/U -> pick/reject/-).
@@ -1450,6 +1451,16 @@ fn frame_analysis_get(cat: &Catalog, collection_id: &str, filenames: &[String]) 
 
 /// A tool's `flag` word as the stored flag: pick 1, reject -1, unflagged 0; "any" or anything
 /// else is `None` (no filter).
+/// The `flag` argument of a listing: unset or "any" is no filter; pick, reject or unflagged filter; anything else is refused, not read
+/// as "any" (which returned every frame to a caller who mistyped a filter, MCP-27).
+fn flag_filter_arg(flag: Option<&str>) -> Result<Option<i8>, String> {
+    match flag.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(f) if f.eq_ignore_ascii_case("any") => Ok(None),
+        Some(f) => parse_flag_filter(f).map(Some).ok_or_else(|| format!("flag is pick, reject, unflagged or any, not '{f}'.")),
+    }
+}
+
 fn parse_flag_filter(s: &str) -> Option<i8> {
     match s.trim().to_ascii_lowercase().as_str() {
         "pick" | "picked" | "p" => Some(1),
@@ -3239,13 +3250,16 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     Some(id) => {
                         let sort = text("sort").map(|s| s.trim().to_ascii_lowercase());
                         match sort.as_deref() {
-                            None | Some("name" | "time") => frame_list(
-                                &ctx.catalog,
-                                id,
-                                text("flag").and_then(parse_flag_filter), // "any" / unset: None
-                                sort.as_deref() == Some("time"),
-                                int("limit").unwrap_or(200).clamp(1, 5000) as usize,
-                            ),
+                            None | Some("name" | "time") => match flag_filter_arg(text("flag")) {
+                                Ok(flag) => frame_list(
+                                    &ctx.catalog,
+                                    id,
+                                    flag,
+                                    sort.as_deref() == Some("time"),
+                                    int("limit").unwrap_or(200).clamp(1, 5000) as usize,
+                                ),
+                                Err(e) => Err(e),
+                            },
                             Some(other) => Err(format!("sort is 'name' (the default) or 'time', not '{other}'.")),
                         }
                     }
@@ -3752,11 +3766,14 @@ mod tests {
         let coll = root.join("shoot");
         std::fs::create_dir_all(&coll).unwrap();
         std::fs::write(coll.join("a.cr3"), b"x").unwrap();
+        std::fs::write(coll.join("a.xmp"), b"x").unwrap();
+        std::fs::write(coll.join("notes.txt"), b"x").unwrap();
         std::fs::write(root.join("outside.cr3"), b"x").unwrap();
         let dir = coll.to_string_lossy().into_owned();
 
         assert!(frame_file(&dir, "a.cr3").is_some());
         assert!(frame_file(&dir, "missing.cr3").is_none());
+        assert!(frame_file(&dir, "a.xmp").is_none() && frame_file(&dir, "notes.txt").is_none(), "a sidecar or a stray file is not a frame (MCP-29)");
         for bad in [r"..\outside.cr3", "../outside.cr3", "..", r"sub\a.cr3", "", r"C:\x.cr3"] {
             assert!(frame_file(&dir, bad).is_none(), "{bad:?} must not resolve");
         }
@@ -4563,6 +4580,13 @@ mod tests {
         assert!(!t.contains("b.png"), "a filter on picks leaves the reject out: {t}");
         let (t, _) = call(&ctx, "frame_list", json!({"collection_id": cid}));
         assert!(t.contains("A.png | pick") && t.contains("b.png | reject"), "both flags show without a filter: {t}");
+        // MCP-27: a filter that is not a flag is refused, not read as "any"; "any" and "unflagged" are what they say.
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "flag": "sparkly"}));
+        assert!(e && t.contains("sparkly") && t.contains("unflagged"), "{t}");
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "flag": "any"}));
+        assert!(!e && t.contains("A.png") && t.contains("b.png"), "{t}");
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "flag": "unflagged"}));
+        assert!(!e && !t.contains("A.png | pick") && !t.contains("b.png | reject"), "{t}");
 
         let (t, e) = call(&ctx, "frame_metrics_get", json!({"collection_id": cid, "filenames": ["A.png", "b.png"]}));
         assert!(!e, "{t}");
@@ -4868,6 +4892,9 @@ mod tests {
         // The history names the assistant, and undo walks it back step by step.
         let (t, _) = call(&ctx, "history_list", json!({}));
         assert!(t.contains("assistant"), "history should attribute the edits: {t}");
+        // MCP-44: the time is a date and a time of day, not raw unix seconds.
+        assert!(t.contains("id | when | who"), "{t}");
+        assert!(t.lines().any(|l| l.split(" | ").nth(1).is_some_and(|w| w.len() == 19 && w.as_bytes()[4] == b'-' && w.as_bytes()[13] == b':')), "a row has a formatted time: {t}");
         call(&ctx, "history_undo", json!({}));
         assert_eq!(stacks().len(), 1, "undo restores the dissolved stack");
         assert_eq!(stacks()[0].2.len(), 4);
