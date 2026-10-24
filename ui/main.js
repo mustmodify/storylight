@@ -767,14 +767,9 @@ const fmtBytes = (b) => {
   return Math.round(b / 1e3) + " KB";
 };
 const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+/// "August 29, 2026 · 4:02pm" from "2026-08-08 12:27:46"; "" for a missing time (dayPart and timePart below degrade the same way).
 function prettyDate(s) {
-  // "2026-08-08 12:27:46"
-  const [d, t] = s.split(" ");
-  const [y, m, day] = d.split("-").map(Number);
-  let [hh, mm] = t.split(":").map(Number);
-  const ap = hh >= 12 ? "pm" : "am";
-  hh = hh % 12 || 12;
-  return `${MONTHS[m - 1]} ${day}, ${y} · ${hh}:${String(mm).padStart(2, "0")}${ap}`;
+  return [dayPart(s), timePart(s)].filter(Boolean).join(" · ");
 }
 /// "August 29, 2026 · 4:02pm – 5:30pm", or with both dates when a shoot runs
 /// past midnight. The date belongs here even when it is also the title, because
