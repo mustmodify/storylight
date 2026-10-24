@@ -1,0 +1,145 @@
+//! Collection privacy (#707): a collection can be Archived, Sensitive and/or Locked.
+//!
+//! The flags are the collection's own (`collections.archived`, `.sensitive`, `.lock_hash`) and they INHERIT down the folder tree: locking,
+//! archiving or marking `2025/Private` covers every collection under it, so a locked parent never has visible children. A child can add a flag
+//! of its own and cannot undo one it inherits; a child of a locked parent unlocks with the PARENT's password (the topmost locked folder owns the
+//! lock). Archived and Sensitive exclude each other on one collection; where a folder and something inside it disagree, Sensitive wins (the
+//! stricter), so no collection is both.
+//!
+//! The catalog stores only the hash of a password (`storylight_ingest::password`), never the password. Whether a lock is open right now is
+//! not here at all: the unlock window lives in the app's memory, so a restart locks everything again.
+
+use std::collections::HashMap;
+
+use anyhow::{bail, Result};
+use rusqlite::params;
+use storylight_ingest::pathkey;
+
+use crate::Catalog;
+
+/// What a collection's privacy is, own and inherited.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CollectionPrivacy {
+    /// Archived, by its own flag or an ancestor's (and not Sensitive: Sensitive wins).
+    pub archived: bool,
+    /// Sensitive, by its own flag or an ancestor's.
+    pub sensitive: bool,
+    /// Locked, by its own lock or an ancestor's.
+    pub locked: bool,
+    /// The collection's own flags.
+    pub own_archived: bool,
+    pub own_sensitive: bool,
+    pub own_locked: bool,
+    /// The ancestor an inherited flag comes from (the nearest one), `None` when the flag is the collection's own or not set.
+    pub archived_from: Option<String>,
+    pub sensitive_from: Option<String>,
+    /// The folder whose password unlocks this collection: the topmost locked folder at or above it. `None` when it is not locked.
+    pub lock_owner: Option<String>,
+}
+
+struct Row {
+    path: String,
+    archived: bool,
+    sensitive: bool,
+    lock_hash: Option<String>,
+}
+
+impl Catalog {
+    fn privacy_rows(&self) -> Result<Vec<Row>> {
+        let conn = self.reader();
+        let mut st = conn.prepare("SELECT path, archived, sensitive, lock_hash FROM collections WHERE removed_at IS NULL ORDER BY id")?;
+        let rows = st
+            .query_map([], |r| Ok(Row { path: r.get(0)?, archived: r.get::<_, i64>(1)? != 0, sensitive: r.get::<_, i64>(2)? != 0, lock_hash: r.get(3)? }))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// The privacy of every collection, by canonical path (own flags and what they inherit).
+    pub fn collection_privacy_all(&self) -> Result<HashMap<String, CollectionPrivacy>> {
+        Ok(resolve(&self.privacy_rows()?))
+    }
+
+    /// One collection's privacy. A path the catalog does not know has none.
+    pub fn collection_privacy(&self, path: &str) -> Result<CollectionPrivacy> {
+        Ok(self.collection_privacy_all()?.remove(&pathkey::canon(path)).unwrap_or_default())
+    }
+
+    /// Set the collection's OWN Archived and Sensitive flags. They exclude each other: both true is refused. A flag the collection inherits
+    /// is not touched (clearing the own flag leaves the inherited one). A collection that is Sensitive through a folder above it cannot also
+    /// be Archived; one that is Archived through a folder can be made Sensitive (the stricter), and Sensitive then wins.
+    pub fn set_collection_privacy(&self, path: &str, archived: bool, sensitive: bool) -> Result<()> {
+        if archived && sensitive {
+            bail!("a collection is Archived or Sensitive, not both");
+        }
+        let key = pathkey::canon(path);
+        let now = self.collection_privacy_all()?;
+        let Some(p) = now.get(&key) else { bail!("no collection at {path}") };
+        if archived && p.sensitive_from.is_some() {
+            bail!("{path} is Sensitive through {}; it cannot also be Archived", p.sensitive_from.as_deref().unwrap_or(""));
+        }
+        self.writer().execute(
+            "UPDATE collections SET archived=?2, sensitive=?3 WHERE path=?1 COLLATE NOCASE",
+            params![pathkey::canon_keep_case(path), archived, sensitive],
+        )?;
+        Ok(())
+    }
+
+    /// Lock the collection with `hash` (from `storylight_ingest::password::hash`), or take its own lock off with `None`. A collection under a
+    /// locked folder is already locked by it: giving it a lock of its own is refused.
+    pub fn set_collection_lock(&self, path: &str, hash: Option<&str>) -> Result<()> {
+        let key = pathkey::canon(path);
+        let now = self.collection_privacy_all()?;
+        let Some(p) = now.get(&key) else { bail!("no collection at {path}") };
+        if hash.is_some() {
+            if let Some(owner) = p.lock_owner.as_deref().filter(|o| pathkey::canon(o) != key) {
+                bail!("{path} is already locked by {owner}; unlock it with that folder's password");
+            }
+        }
+        self.writer().execute("UPDATE collections SET lock_hash=?2 WHERE path=?1 COLLATE NOCASE", params![pathkey::canon_keep_case(path), hash])?;
+        Ok(())
+    }
+
+    /// The folder that owns the lock on this collection and the hash its password is checked against, or `None` when it is not locked.
+    pub fn collection_lock(&self, path: &str) -> Result<Option<(String, String)>> {
+        let key = pathkey::canon(path);
+        let rows = self.privacy_rows()?;
+        let owner = resolve(&rows).remove(&key).and_then(|p| p.lock_owner);
+        Ok(owner.and_then(|o| {
+            let ok = pathkey::canon(&o);
+            rows.into_iter().find(|r| pathkey::canon(&r.path) == ok).and_then(|r| r.lock_hash.map(|h| (r.path, h)))
+        }))
+    }
+}
+
+/// Each collection's own flags and what it inherits from the folders above it.
+fn resolve(rows: &[Row]) -> HashMap<String, CollectionPrivacy> {
+    let keys: Vec<String> = rows.iter().map(|r| pathkey::canon(&r.path)).collect();
+    let mut out = HashMap::new();
+    for (i, me) in rows.iter().enumerate() {
+        // the folders above this one that are collections, nearest first (the longest path first)
+        let mut above: Vec<usize> = (0..rows.len()).filter(|&j| j != i && pathkey::is_under(&keys[i], &keys[j])).collect();
+        above.sort_by_key(|&j| std::cmp::Reverse(keys[j].len()));
+        let nearest = |pick: &dyn Fn(&Row) -> bool| above.iter().copied().find(|&j| pick(&rows[j])).map(|j| rows[j].path.clone());
+        let sensitive_from = if me.sensitive { None } else { nearest(&|r: &Row| r.sensitive) };
+        let sensitive = me.sensitive || sensitive_from.is_some();
+        let archived_from = if me.archived || sensitive { None } else { nearest(&|r: &Row| r.archived) };
+        let archived = !sensitive && (me.archived || archived_from.is_some());
+        // the topmost locked folder at or above: the shortest path
+        let owner = above.iter().copied().chain(std::iter::once(i)).filter(|&j| rows[j].lock_hash.is_some()).min_by_key(|&j| keys[j].len()).map(|j| rows[j].path.clone());
+        out.insert(
+            keys[i].clone(),
+            CollectionPrivacy {
+                archived,
+                sensitive,
+                locked: owner.is_some(),
+                own_archived: me.archived,
+                own_sensitive: me.sensitive,
+                own_locked: me.lock_hash.is_some(),
+                archived_from,
+                sensitive_from,
+                lock_owner: owner,
+            },
+        );
+    }
+    out
+}
