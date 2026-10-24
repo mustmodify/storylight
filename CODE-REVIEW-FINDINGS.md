@@ -1,10 +1,10 @@
 # Code review — foundation implementation (676a62b..HEAD)
 
-> **STATUS, 2026-10-18.** Open: #19 (Welcome tiles' thumbnail URLs), #21 (sidecar seeding parses before the freshness check), #31 (migrate.rs
-> accessors), #33 (the media predicate's remaining copies), #35 (the DevelopEdit field list; pinned by tests). Every other finding of the review
+> **STATUS, 2026-10-18.** Open: #19 (Welcome tiles' thumbnail URLs), #31 (migrate.rs, the one-shot ledger import),
+> #33 (the media predicate's remaining copies), #35 (the DevelopEdit field list; pinned by tests). Every other finding of the review
 > was fixed and removed; the fixes and their reasons are in the commit messages, and the original numbering is kept so those messages still
 > resolve (gaps are fixed items, not lost ones). `TODO #N` below means todo N in the dev store (`todo_list {id: N}`) or, for the early ones,
-> docs/old/TODO-2026-08-29.md. On 2026-10-18 #29, #36 and #38 were found fixed and removed; #19, #21 and #31 were not re-measured.
+> docs/old/TODO-2026-08-29.md. On 2026-10-18 #21, #29, #36 and #38 were found fixed and removed; #19 was not re-checked in the running app.
 
 Adversarial multi-agent review of the GPU-demosaic / thumb:// / catalog+XMP
 commits, 2026-08-08. Ten reviewers (line-by-line, removed-behavior audit,
@@ -40,21 +40,14 @@ None open. (#4, RAW+JPEG sharing one sidecar, closed 2026-08-23: the raw wins �
 
 ## Tier 3 — performance (measured against this app's own budgets)
 
-21. **[×3] Sidecar seeding parses every .xmp before the freshness check, on
-    every scan and every structural edit.** `crates/catalog/src/lib.rs:~2046`
-    (`read_sidecar` inside `seed_dir_from_sidecars`, ~2021) via
-    `library_cmds.rs:~229` (`seed_sidecars`) — a fully-culled 1300-frame collection re-reads
-    and XML-parses 1300 sidecars per open/merge/split/rename, partly on the
-    async runtime (blocking thumb:// responses). Fix: batch-fetch updated_at,
-    compare sidecar mtime BEFORE parsing, run in spawn_blocking, and/or a
-    per-dir high-water mtime. (The per-directory writes are now one
-    transaction — TODO #86 — but every sidecar is still parsed first.)
+None open. (#21, sidecar seeding parsing every .xml before the freshness check, is fixed: `seed_dir_from_sidecars` stats every sidecar first,
+skips the folder when its stat signature matches the last seed's gate, parses with no lock held, and writes the folder in one transaction.)
 
 ## Tier 4 — structure / duplication (fix opportunistically)
 
-31. `migrate.rs` re-implements accessors as raw SQL; already drifted
-    (INSERT OR IGNORE vs UPSERT; missing recents cap). Share
-    `fn *_tx(&Transaction)` forms.
+31. `crates/catalog/src/migrate.rs` is the one-shot import of the retired JSON ingest ledger and re-implements the catalog's accessors as raw SQL
+    (INSERT OR IGNORE vs UPSERT; no recents cap). It runs once per old ledger and never again. Under the pre-release rule
+    (nothing to migrate) the cleaner fix is to delete it with the ledger structs, not to share accessors with it. Not done: the call is the Tech Lead's.
 33. The media-extension predicate: `storylight_ingest::is_media_path` is the public
     one; `storylight_library`'s private `is_media`, ingest's private extension
     check and the decodes module's `is_photo` still carry their own. Use the one.
