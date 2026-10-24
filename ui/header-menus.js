@@ -107,6 +107,9 @@ function importUtilitiesCardHtml() {
 
 // ------------------------------------------------------------------ wiring
 
+// loose: which card the docked bar opened (its id), so a re-render of the header (a ticked box redraws it) puts the card under the docked button again
+let dockedMenu = null;
+
 /// Close every open card.
 function closeHeaderMenus() {
   SL.dispatch({ type: "library.menu.set", id: null });
@@ -114,6 +117,45 @@ function closeHeaderMenus() {
     c.hidden = true;
     c.parentElement.querySelector(".hbtn")?.setAttribute("aria-expanded", "false");
   });
+  returnDockedCards();
+}
+
+/// The docked collection bar (#785) opens the header's OWN cards, not copies: a card is moved under the docked button while it is open and
+/// goes back to its place in the full header when it closes (`__home`). With `keepOpen` it stays open there (the full header came back
+/// into view while a card was open: the state, view.library.menu, is the same).
+function returnDockedCards(keepOpen = false) {
+  dockedMenu = null;
+  document.querySelectorAll(".dock-hmenu .hcard").forEach((card) => {
+    const home = card.__home;
+    if (!home || !home.isConnected) {
+      card.remove();
+      return;
+    }
+    home.appendChild(card);
+    if (keepOpen && !card.hidden) home.querySelector(".hbtn")?.setAttribute("aria-expanded", "true");
+  });
+}
+
+/// Put the header card `id` under a docked button `wrap` (a `.dock-hmenu`), open: the card of the full header, moved here.
+function dockCard(id, wrap) {
+  const card = document.getElementById(`card-${id}`);
+  if (!card) return false;
+  card.__home = card.__home || card.parentElement;
+  wrap.appendChild(card);
+  card.hidden = false;
+  wrap.querySelector(".hbtn").setAttribute("aria-expanded", "true");
+  dockedMenu = id;
+  return true;
+}
+
+/// Open (or close) the header card `id` under a docked button `wrap`.
+function toggleDockedMenu(id, wrap) {
+  const card = document.getElementById(`card-${id}`);
+  if (!card) return;
+  const wasOpen = !card.hidden && card.parentElement === wrap;
+  closeHeaderMenus();
+  if (wasOpen) return;
+  if (dockCard(id, wrap)) SL.dispatch({ type: "library.menu.set", id });
 }
 
 /// Is a card open? (Esc closes it before it goes back a level.)
