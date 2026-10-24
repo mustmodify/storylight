@@ -11070,6 +11070,38 @@
           }
         }
 
+        // IMP-44: "Open collection" offers a relink only when the folder is missing; any other failure is reported plainly
+        {
+          const done = { ...ev, key: "smoke|675|done", name: "Done one", imported: { destination: "E:/Photography/2026/Done One", verified: true, imported_at: "2026-10-26 09:00:00", file_count: 1, copies: [] } };
+          const was = { describe: CANNED.library_describe, enter: enterCollection, alert: window.alert, answer: window.__SL_CONFIRM_ANSWER, confirms: window.__SL_CONFIRMS };
+          const alerts = [];
+          try {
+            CANNED.ingest_scan = [done];
+            await scan();
+            window.alert = (m) => alerts.push(String(m));
+            window.__SL_CONFIRM_ANSWER = false;
+            window.__SL_CONFIRMS = [];
+            const open = () => document.querySelector(".event[data-key='smoke|675|done'] [data-act='open']").click();
+            CANNED.library_describe = { path: done.imported.destination, name: "Done One", count: 1, present: true };
+            enterCollection = async () => { throw new Error("catalog busy"); };
+            open();
+            await wait(60);
+            ok("an open that fails for another reason does not offer to relink (IMP-44)", !window.__SL_CONFIRMS.some((c) => /moved/.test(c.message)) && alerts.some((m) => /catalog busy/.test(m)), JSON.stringify({ confirms: window.__SL_CONFIRMS.map((c) => c.message.slice(0, 40)), alerts }));
+            CANNED.library_describe = { path: done.imported.destination, name: "Done One", count: 1, present: false };
+            open();
+            await wait(60);
+            ok("...but a folder that is missing does (IMP-44)", window.__SL_CONFIRMS.some((c) => /moved/.test(c.message)));
+          } finally {
+            if (was.describe === undefined) delete CANNED.library_describe; else CANNED.library_describe = was.describe;
+            enterCollection = was.enter;
+            window.alert = was.alert;
+            window.__SL_CONFIRM_ANSWER = was.answer;
+            window.__SL_CONFIRMS = was.confirms;
+            CANNED.ingest_scan = [ev];
+            await scan();
+          }
+        }
+
         // IMP-56: a count of one reads "1 file", not "1 files"
         ok("a delete summary of one file says '1 file' (IMP-56)", /^Deleted 1 file from the card\./.test(deleteSummary({ deleted: 1, missing: [], failed: [] })) && /^Deleted 2 files /.test(deleteSummary({ deleted: 2, missing: [], failed: [] })));
         CANNED.ingest_devices = [{ ...card, file_count: 1 }];

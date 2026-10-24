@@ -1153,29 +1153,35 @@ function wireGroup(g) {
   const op = act("open");
   if (op)
     op.onclick = async () => {
+      let c;
       try {
-        const c = await invoke("library_describe", { path: g.imported.destination });
-        if (!c.present) throw new Error(`Folder is missing:
-${g.imported.destination}`);
-        await enterCollection(c);
-        showView("library");
+        c = await invoke("library_describe", { path: g.imported.destination });
+        if (c.present) {
+          await enterCollection(c);
+          showView("library");
+          return;
+        }
       } catch (e) {
-        // A moved or renamed folder is recoverable — offer to relink it.
-        const relink = await askUser(
-          `${e}
+        // not a missing folder: nothing moved, so there is nothing to relink
+        alert(`Could not open the collection: ${e}`);
+        return;
+      }
+      // A moved or renamed folder is recoverable — offer to relink it.
+      const relink = await askUser(
+        `Folder is missing:
+${g.imported.destination}
 
 Has this collection moved? Choose its new folder to relink it.`,
-          { kind: "info", okLabel: "Choose folder", cancelLabel: "Not now" }
-        );
-        if (!relink) return;
-        const dir = await open({ directory: true, title: "Locate this collection" });
-        if (!dir) return;
-        try {
-          await invoke("ingest_relink", { key: g.key, newPath: dir });
-          await scan();
-        } catch (e2) {
-          alert(e2);
-        }
+        { kind: "info", okLabel: "Choose folder", cancelLabel: "Not now" }
+      );
+      if (!relink) return;
+      const dir = await open({ directory: true, title: "Locate this collection" });
+      if (!dir) return;
+      try {
+        await invoke("ingest_relink", { key: g.key, newPath: dir });
+        await scan();
+      } catch (e2) {
+        alert(e2);
       }
     };
 
