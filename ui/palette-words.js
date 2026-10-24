@@ -168,24 +168,25 @@ function paletteFlagValue(text) {
   return hit ? { flag: hit[1] } : null;
 }
 
-const PALETTE_SHOW_HELP = "words: pick, unflagged, reject, all; letters: p, u, r (or x), e.g. pu";
+const PALETTE_SHOW_HELP = "words: picked, unflagged, rejected, all, none; letters: p, u, r (or x), e.g. pu";
 
 /// `/show` arguments: any of pick/picked, unflagged, reject/rejected, all, or letters p u r x
 /// (x is the reject key), in any order, several letters in one token. "normal" and the letter n
 /// stay as silent aliases of unflagged and u (#642). A whole word is read
 /// first, so a word is never taken for letters. Returns { letters } = the canonical
-/// string of the flags to show ("pur" = everything), or { error }.
+/// string of the flags to show ("pur" = everything, "" = nothing: `/show none`, or `/show` alone), or { error }.
 function paletteParseShow(text) {
   const tokens = String(text || "").toLowerCase().split(/[\s,]+/).filter(Boolean);
   const words = { pick: "p", picked: "p", unflagged: "u", normal: "u", reject: "r", rejected: "r" };
   const got = new Set();
   for (const tok of tokens) {
     if (tok === "all") return { letters: "pur" };
+    if (tok === "none") return { letters: "" };
     if (tok in words) got.add(words[tok]);
     else if (/^[punrx]+$/.test(tok)) for (const c of tok) got.add(c === "x" ? "r" : c === "n" ? "u" : c);
     else return { error: `"${tok}" is not a flag (${PALETTE_SHOW_HELP})` };
   }
-  if (!got.size) return { letters: "pur" };
+  if (!got.size) return { letters: "" };
   return { letters: ["p", "u", "r"].filter((c) => got.has(c)).join("") };
 }
 

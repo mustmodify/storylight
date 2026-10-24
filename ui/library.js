@@ -2758,7 +2758,7 @@ function renderCollection(keepLoupe = false) {
            header's right edge. -->
       <div class="actions actions-split">
         <div class="actions-main">
-          ${headerMenuHtml("filter", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter), "frame-only")}
+          ${headerMenuHtml("filter", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter, flagCounts()), "frame-only")}
           ${headerMenuHtml("sort", "Sort", "sort", sortCardHtml("collection", sortKeys.collection), "frame-only")}
           ${headerMenuHtml("stack", "Stack", "stack", stackCardHtml({
             distance: groupingParams.max_distance,
@@ -4625,9 +4625,21 @@ const filterOn = () => flagFilter !== "all";
 
 /// The filter for these letters ("pur" = everything): a button's name when one matches.
 const filterForLetters = (letters) => {
-  const l = ["p", "u", "r"].filter((c) => String(letters).replace(/n/g, "u").includes(c)).join("") || "pur";
+  const l = ["p", "u", "r"].filter((c) => String(letters).replace(/n/g, "u").includes(c)).join(""); // "" = no flag chosen: nothing is shown
   return Object.keys(FILTER_LETTERS).find((k) => FILTER_LETTERS[k] === l) || l;
 };
+
+/// How many photos of the whole collection carry each flag (the Filter card's counts: not what the filter shows).
+function flagCounts() {
+  const n = { p: 0, u: 0, r: 0 };
+  for (const g of groupings) {
+    for (const f of g.frames || []) {
+      const v = flagOf(f.path);
+      n[v === 1 ? "p" : v === -1 ? "r" : "u"]++;
+    }
+  }
+  return n;
+}
 
 /// Does one frame survive `filter`?
 const framePassesFilter = (filter, path) => {
@@ -4699,7 +4711,9 @@ function applyFlagFilter() {
   if (empty) {
     const anyVisible = !!empty.querySelector(".grouping");
     empty.classList.toggle("all-filtered", !anyVisible && filterOn());
+    empty.classList.toggle("no-flags", flagFilter === ""); // nothing chosen: the empty state says so (index.html)
   }
+  paintFilterCounts(flagCounts()); // a flag changed (or a stack arrived): the card's counts follow
 }
 
 /// The collection header's photo count: "312 of 1797 photos shown" while a filter is
