@@ -251,8 +251,7 @@ async function refreshUndecodable(path, gen, rerender) {
 
 // Pick/reject flags for the open collection: lowercased path -> 1 (pick) or -1
 // (reject). Loaded when a collection opens; kept in sync as the user flags.
-// The mirror now lives in the store (SL.getState().data.photos); this is the old object as a view over it, for code and checks that
-// still read or write by key (removed with the other loose variables in step VS8).
+// The mirror lives in the store (SL.getState().data.photos); this is the page's name for it, a view over the store that reads and writes by key.
 const flagMap = SL.flagProxy;
 // Stored, display-oriented dimensions for the open collection: lowercased path
 // -> [w, h] (#141). Loaded beside the flags; lets the drawer and the Welcome
