@@ -307,7 +307,7 @@ darktable / RawTherapee / Ansel / HDRMerge are **GPLv3**. Porting their code (ev
 | Phase | Deliverable | Exit criterion |
 |---|---|---|
 | 0 ✅ | **Walking skeleton**: open a raw, GPU demosaic, exposure+contrast sliders, native GPU viewport (SDR, sRGB output assumed: no HDR, 10-bit or monitor profile yet) inside Tauri shell | **Done** — slider-drag render ~3 ms, viewport move + render ~4.5 ms vs a 50 ms target; seam proven |
-| 1 ◐ | Develop v1: full basic panel, tone curves, crop/rotate, history, XMP sidecars<br>*(tone curve, crop/straighten/flip, undo and XMP sidecars built; see @docs/app.md)* | Edit a real shoot start-to-finish |
+| 1 ◐ | Develop v1: full basic panel, tone curves, crop/rotate, history, XMP sidecars<br>*(the parametric tone curve's four region sliders, crop/straighten/flip, undo and XMP sidecars built; point and RGB curves not built; see @docs/app.md)* | Edit a real shoot start-to-finish |
 | 2 ◐ | Library: catalog, import, grid/filmstrip, ratings/flags, collections, folder export<br>*(import + library views built; SQLite catalog built (schema version: `CURRENT_VERSION` in `crates/catalog/src/schema.rs`), flags and colour labels persist; star ratings not yet)* | Replace LR for culling |
 | 3 | **HDR merge Engine 1** + bracket detection + float DNG + HDR display/export | Better merges than LR on your own brackets |
 | 4 | Masks: brush/gradients/ranges + local adjustments | — |

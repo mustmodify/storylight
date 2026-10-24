@@ -83,6 +83,9 @@ Everything the UI can ask Rust to do is a `#[tauri::command]` registered in
   (the live save of an edit is the `develop.edit.set` request, below). The decodes ahead of the open photo are not a command: the UI
   reports its position on the bus (`attention/set`) and the wanted list
   (@app/src-tauri/src/decodes.rs) follows it.
+- **Every command is async** (`async fn` or `#[tauri::command(async)]`), because a plain command runs on the window's thread; the
+  few that stay synchronous are listed with their reasons in @app/src-tauri/src/window_thread_commands.rs and a test fails on any
+  other (CONTRIBUTING 6b).
 - **app plumbing** (@app/src-tauri/src/main.rs) — window title/cursor, logging,
   build info, keymap (`keymap_get`), `tasks_list`, Claude Code
   setup, the UI's small catalog writes (`keymap.set`, `ui.location.set`,

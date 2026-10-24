@@ -93,9 +93,10 @@ cheap; a bare decision can only be overturned by authority.
 JW (and photographers generally) use these interchangeably. The code
 standardizes on the **bold** one — match it in code, tests, and MCP tools.
 
-- **stack** — also *stack*. A run of visually similar frames inside a collection.
-  (Legacy note: the code and some catalog scopes still carry the older word
-  *grouping* for compatibility — read it as "stack".)
+- **stack** — also *pile* (the older word; JW settled on "stack", and P is Pick: @docs/naming.md). A run of visually
+  similar frames inside a collection. (Legacy note: some code identifiers, catalog scopes and the frozen docs in `docs/old`
+  still carry the older words *pile* and *grouping* — read both as "stack".)
+- **frame** — one photo as a stack holds it. The MCP tools say *frame* and *stack*; the file itself is an *image*.
 - **entry** — an element's place in the catalog tree (schema v14): its parent
   (a collection or a stack) and its *position* there. A photo is *in a stack*,
   *loose* (placed directly in the collection), or has *no entry* (grouping
@@ -266,13 +267,14 @@ touches it; skip it unless you're building an album.
   678-frame concert.
 - **Sharpness/quality scoring**: 0–4 per frame (0 worst, 4 best — the same
   report-card score the system-health metrics use, where 4 is an A and 0 an F),
-  validated against hand-labelled examples, structured as a composite of
+  calibrated against hand-labelled frames of one shoot (on two shoots JW flagged, the scores did not predict his picks on
+  people: they are a usability filter, not a ranking of taste; the numbers are in todo #780), structured as a composite of
   "issues" (the frame's score is its weakest issue): soft, blown, and, from the
   person and face passes, subject-blown, face-dark/bright, face-darker-than-
   background, face-uneven-light, face-soft and eyes-closed. It cannot see
   expression, gesture or the moment.
 - The full **Basic develop panel** runs per-pixel in one WGSL shader, fed by a
-  **GPU compute demosaic** (a few ms; the old CPU loop was ~950 ms). Edits
+  **GPU compute demosaic** (a few ms). Edits
   persist per photo in the catalog and mirror to LR-compatible XMP sidecars.
 - **Background work never gets in the way**: index passes run on an isolated
   thread pool, keep running when you navigate away, stream partial results
@@ -314,15 +316,14 @@ Be honest with yourself about these; they're where the dragons are.
   (`catalog.slcat`) with LR-compatible XMP sidecars; Develop edits persist per
   photo. It landed recently — treat its edges (migration, corruption rebuild,
   sidecar interop) as needing real-world mileage. See @docs/architecture/data.md.
-- **Colour is managed now, and it wasn't before.** Until 2026-08-15 the
-  pipeline showed raw camera RGB as though it were already sRGB — no camera
-  matrix at all, which was the single biggest reason a photo looked different
-  here than in another raw developer. It now applies the camera's own measured
-  profile, picks the matrix for the light the photo was shot under, and can
-  read Adobe's `.dcp` profiles complete with their tone curve and
-  hue/saturation tables. Selectable in Develop. @docs/design/color-profiles.md
+- **Colour is camera-profiled, and the display side is not.** The pipeline applies the camera's own measured profile, picks the
+  matrix for the light the photo was shot under, and reads Adobe's `.dcp` profiles with their tone curve and hue/saturation
+  tables (selectable in Develop; @docs/design/color-profiles.md). What is NOT known or done: the viewport is plain SDR sRGB
+  (nothing reads the monitor's ICC profile; no 10-bit or HDR output), the demosaic works in linear sRGB so wide-gamut colour can
+  clip, and the Camera Matching profiles' look (their value-axis encoding and the order of their look table and tone curve)
+  has not been compared with Lightroom (todos #361, #360). @docs/app.md "Known gaps".
 - **The demosaic is GPU but simple** — a WGSL compute pass collapses each Bayer
-  quad to one pixel at half resolution in a few ms (was ~950 ms on the CPU).
+  quad to one pixel at half resolution in a few ms.
   Quality-grade interpolation (AMaZE/RCD) is still ahead.
 - **Texture/Clarity/Dehaze/Encrisp are approximations, not the reference
   algorithms.** They're real neighbour-pixel ops now (a GPU blur pyramid), but
