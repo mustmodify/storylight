@@ -189,8 +189,10 @@ The old JSON ledger migrates automatically on first run.
 ## What is proven, and what is scaffolding
 
 - **Proven:** the viewport seam and its latency; verified import with real
-  data-safety discipline; two-pass similarity grouping (tuned against a real
-  shoot); the sharpness metric (validated against hand-labelled frames); the
+  data-safety discipline; two-pass similarity grouping (calibrated on one real
+  shoot, not yet validated on a held-out collection); the sharpness metric (calibrated against hand-labelled frames of one shoot;
+  on two JW-flagged shoots, Witchy and Into The Orchard, the scores did not predict his picks on people and sharpness alone did on the
+  garden shoot, #780: it is a usability filter, not a ranking of taste); the
   background-work model (isolated index pool, live partial grouping, task
   registry + Tasks button — @docs/async.md); and the `catch_unwind` boundary
   around every third-party raw/thumbnail decode, since `rawler` can *panic*, not

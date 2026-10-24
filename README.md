@@ -126,7 +126,7 @@ Read them off this table:
 
 | Score | Grade | What it means (health language) | Band |
 |------:|:-----:|---|---|
-| 4.3 | A+ | Obnoxiously, unrealistically good — the ceiling; rarely reached | Teal |
+| 4.3 | A+ | Obnoxiously, unrealistically good — the anchor of the colour ramp, **not reachable today**: scores stop at 4.0 | Teal |
 | 4.0 | A | Serious athlete / perfection | Teal |
 | 3.7 | A− | Extraordinarily healthy | Teal |
 | 3.3 | B+ | Healthy, with a little polish left | Green |
@@ -143,8 +143,12 @@ Read them off this table:
 Notes that are load-bearing, not decoration:
 
 - **3.0 / B is the target, not 4.0.** A B is healthy and totally acceptable —
-  a good, desirable score. 4.0 is perfection and 4.3 is unrealistic; don't treat
-  anything under an A as a problem.
+  a good, desirable score. 4.0 is perfection; don't treat anything under an A as a
+  problem.
+- **The code's letters are the five report-card bands, and scores stop at 4.0.** `grade::letter` gives A (3.5 and up), B (2.5),
+  C (1.5), D (0.7) and F; a score is clamped to 0..4 (`crates/metrics`). The plus and minus rows above are the human vocabulary
+  for reading a number, and **A+ (4.3) is not reachable**: the row exists as the top anchor of the continuous colour ramp, which
+  is why it is in the table at all.
 - **There is no F+.** Anything below **0.7** is a complete failure — one grade,
   `F`, all the way down to 0.
 - **Five colour bands**, at these boundaries (the health monitor's traffic
@@ -225,11 +229,11 @@ are:
 - **A Tauri 2 shell** wraps a plain HTML/JS UI (no framework, no bundler) around
   the core, and — the one clever bit — composites a **native GPU window** inside
   the webview for the photo itself. Web tech for the chrome and configurability;
-  a native DirectX surface for colour fidelity and sub-millisecond slider
-  latency. Why this and not a pure browser or pure native app is argued in
+  a native DirectX surface for colour fidelity and single-digit-millisecond
+  slider latency (0.5 ms render, 2.4 ms round trip). Why this and not a pure browser or pure native app is argued in
   @docs/SPEC.md §2; the short answer is that the browser owns your keyboard and
   colour pipeline, and pure-native makes the configurable UI slow to build.
-- **Four views**: Home, Import, Library, Develop.
+- **The views**: Home, Import, Library, Develop and Analysis (plus Settings and the HDR merge screen); the map of them is @docs/architecture/shell.md.
 
 Read @ARCHITECTURE.md next — it's the one-screen map, and it `@`-links down into
 a document per subsystem (@docs/architecture/pipeline.md, ingest.md, library.md,
