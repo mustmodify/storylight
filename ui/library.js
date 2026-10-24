@@ -6850,12 +6850,12 @@ const HOME_GAP = 12; // px gap between cells
 // missing thumbnail never lands in the grid (and there's no flash-then-remove).
 // Results are cached across renders so each candidate is checked at most once.
 // loose: a cache of backend answers, rebuilt when asked: not view or data
-const fillerStatus = new Map(); // path -> "ok" | "bad"
-function validateFiller(path) {
+const thumbStatus = new Map(); // path -> "ok" | "bad"
+function validateThumb(path) {
   return new Promise((resolve) => {
     const im = new Image();
-    im.onload = () => { fillerStatus.set(path, im.naturalWidth > 0 ? "ok" : "bad"); resolve(); };
-    im.onerror = () => { fillerStatus.set(path, "bad"); resolve(); };
+    im.onload = () => { thumbStatus.set(path, im.naturalWidth > 0 ? "ok" : "bad"); resolve(); };
+    im.onerror = () => { thumbStatus.set(path, "bad"); resolve(); };
     im.src = thumbSrc(path);
   });
 }
@@ -6867,8 +6867,8 @@ function validateFiller(path) {
 // unknowns and re-renders, so a broken thumbnail is dropped, not drawn.
 function homeFrames(list) {
   const s = (list || []).filter(homeShowable);
-  const ok = s.filter((p) => fillerStatus.get(p) === "ok");
-  return ok.length ? ok : s.filter((p) => fillerStatus.get(p) !== "bad");
+  const ok = s.filter((p) => thumbStatus.get(p) === "ok");
+  return ok.length ? ok : s.filter((p) => thumbStatus.get(p) !== "bad");
 }
 
 /// Build the 10-bin histogram of per-folder image counts as **equal-frequency
@@ -7198,7 +7198,7 @@ function renderHome() {
   // background and re-render when they resolve, so a broken/missing thumbnail is
   // never drawn (and the grid still fills, since only good ones are counted).
   const shown = [...essential];
-  const good = pool.filter((p) => fillerStatus.get(p) === "ok");
+  const good = pool.filter((p) => thumbStatus.get(p) === "ok");
   for (let i = 0; i < fillersNeeded && i < good.length; i++) {
     shown.push({ type: "filler", path: good[i] });
   }
@@ -7210,14 +7210,14 @@ function renderHome() {
   // marks it `bad` and the re-render swaps it for a good one (or hides it).
   const toValidate = new Set();
   if (good.length < fillersNeeded) {
-    pool.filter((p) => !fillerStatus.has(p)).slice(0, fillersNeeded - good.length + 12).forEach((p) => toValidate.add(p));
+    pool.filter((p) => !thumbStatus.has(p)).slice(0, fillersNeeded - good.length + 12).forEach((p) => toValidate.add(p));
   }
   for (const t of essential) {
     const lists = t.type === "coll" ? [t.c.sample, t.c.stacks] : t.type === "stack" ? [t.p.sample] : [];
-    for (const l of lists) (l || []).filter(homeShowable).slice(0, 8).forEach((p) => { if (!fillerStatus.has(p)) toValidate.add(p); });
+    for (const l of lists) (l || []).filter(homeShowable).slice(0, 8).forEach((p) => { if (!thumbStatus.has(p)) toValidate.add(p); });
   }
   if (toValidate.size) {
-    Promise.all([...toValidate].map(validateFiller)).then(() => {
+    Promise.all([...toValidate].map(validateThumb)).then(() => {
       if (onScreen("home")) renderHome();
     });
   }
