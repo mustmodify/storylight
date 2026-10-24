@@ -488,6 +488,23 @@
       delete flagMap[k("b")];
       delete flagMap[k("c")];
 
+      // a DNG is never an automatic cover while the stack has another kind of frame (#792)
+      const dfr = [
+        { filename: "a.dng", path: "E:/x/a.dng", captured: "10:0a" },
+        { filename: "b.cr3", path: "E:/x/b.cr3", captured: "10:0b" },
+        { filename: "c.cr3", path: "E:/x/c.cr3", captured: "10:0c" },
+      ];
+      setQuality({ "a.dng": q(3.9), "b.cr3": q(2.0), "c.cr3": q(1.0) });
+      r = rankFrames(dfr);
+      ok("a DNG that ranks best is not the cover while other frames can be", r.winner === "a.dng" && r.cover === "b.cr3", JSON.stringify([r.winner, r.cover]));
+      ok("...and the stack card's face is the best other frame", sheetOf({ frames: dfr }) === "E:/x/b.cr3", String(sheetOf({ frames: dfr })));
+      ok("...and no DNG is among the card's sheets", !stackCardSheets({ key: "w", uuid: "u-w", is_stack: true, count: 3, frames: dfr }).some((p) => /\.dng$/i.test(p)));
+      const alone = [dfr[0], { filename: "z.DNG", path: "E:/x/z.DNG", captured: "10:0z" }];
+      setQuality({ "a.dng": q(3.9), "z.DNG": q(1.0) });
+      ok("a stack of DNGs only still has a DNG cover", rankFrames(alone).cover === "a.dng" && /\.dng$/i.test(sheetOf({ frames: alone })), JSON.stringify(rankFrames(alone).cover));
+      ok("preferNonDng keeps only the others, or all when there is nothing else", preferNonDng(dfr).length === 2 && preferNonDng(alone).length === 2);
+      setQuality({ "a.cr3": q(3.5), "b.cr3": q(2.0), "c.cr3": q(1.0) });
+
       // a hand score is a rank
       handScores[k("c")] = 4;
       r = rankFrames(fr);
@@ -14032,6 +14049,26 @@
       }
     } catch (e) {
       results.push({ name: "flagging out of the filter (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #707 S2: Settings > Organize > Privacy ---
+    {
+      const was = settings;
+      try {
+        settings = { ...(settings || {}), allow_archiving: true, allow_sensitive: false, allow_locked: true, unlock_minutes: 25 };
+        fillSettingsForm();
+        ok("the Privacy settings are read into the form (#707)", $("allow-archiving").checked && !$("allow-sensitive").checked && $("allow-locked").checked && $("unlock-minutes").value === "25");
+        const back = settingsFromForm();
+        ok("...and read back from it", back.allow_archiving === true && back.allow_sensitive === false && back.allow_locked === true && back.unlock_minutes === 25, JSON.stringify([back.allow_archiving, back.allow_sensitive, back.allow_locked, back.unlock_minutes]));
+        settings = { ...settings, allow_archiving: undefined, allow_sensitive: undefined, allow_locked: undefined, unlock_minutes: undefined };
+        fillSettingsForm();
+        ok("settings from before the feature read as the defaults: Archiving and Sensitive on, Locked off, 10 minutes", $("allow-archiving").checked && $("allow-sensitive").checked && !$("allow-locked").checked && $("unlock-minutes").value === "10");
+        ok("the Locked warning is exactly the ruled sentence and says nothing about encryption", $("locked-warning").textContent.trim() === "Locking only restricts access within Storylight. It doesn't stop anyone opening the files on disk." && !/encrypt/i.test(document.querySelector('[data-section="organize"]').textContent));
+        ok("Privacy sits in Organize, next to Allow Locked", !!document.querySelector('[data-section="organize"] #privacy-heading') && document.querySelector('[data-section="organize"] #allow-locked'));
+      } finally {
+        settings = was;
+        try { fillSettingsForm(); } catch (e) {}
+      }
     }
 
     // --- #785: the docked collection bar carries the header's menus (Filter, Sort, Stack, Utilities), opening the same cards ---

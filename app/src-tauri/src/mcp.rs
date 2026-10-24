@@ -1165,7 +1165,7 @@ fn stack_rank_get(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, 
             .then(a.name.cmp(&b.name))
     });
     let contenders: Vec<storylight_library::winner::Contender> =
-        rows.iter().map(|r| storylight_library::winner::Contender { rank: (!r.unmeasured).then_some(r.rank), rejected: r.flag == -1 }).collect();
+        rows.iter().map(|r| storylight_library::winner::Contender { rank: (!r.unmeasured).then_some(r.rank), rejected: r.flag == -1, dng: r.name.to_ascii_lowercase().ends_with(".dng") }).collect();
     let winner = storylight_library::winner::decide(&contenders).winner;
 
     let total = rows.len();
