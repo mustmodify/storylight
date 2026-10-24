@@ -37,7 +37,6 @@ mod ui_writes;
 mod work;
 #[cfg(test)]
 mod window_thread_commands;
-#[cfg(test)]
 mod uistate;
 
 // Parallel raw decodes contend in the Windows heap (#575, docs/old/decisions-2026-10.md).
