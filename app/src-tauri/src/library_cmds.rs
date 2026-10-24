@@ -62,20 +62,35 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 #[tauri::command(async)]
 pub fn library_collections(
     cat: tauri::State<'_, CatalogState>,
-) -> Result<Vec<lib::Collection>, String> {
+    state: tauri::State<'_, crate::privacy::PrivacyState>,
+    set: Option<String>,
+) -> Result<Vec<crate::privacy::CollectionTile>, String> {
+    // The collection-set-view to list (#707): "library" (the default), "archived" or "sensitive".
+    let set = set.unwrap_or_else(|| "library".into());
+    if !crate::privacy::SETS.contains(&set.as_str()) {
+        return Err(format!("unknown collection set: {set}"));
+    }
     let rows = cat.0.collections().map_err(err)?;
     let paths: Vec<String> = rows.iter().map(|(p, ..)| ing::pathkey::canon(p)).collect();
+    let all = cat.0.collection_privacy_all().map_err(err)?;
+    let privs: Vec<_> = paths.iter().map(|p| all.get(p).cloned().unwrap_or_default()).collect();
+    // Top level of the set = a member that no other member is an ancestor of (with every collection in the Library, the old rule).
+    let top = crate::privacy::top_of_set(&set, &paths, &privs);
     let entries: Vec<(String, String, Option<String>)> = rows
         .iter()
         .enumerate()
-        .filter(|(i, _)| {
-            // Top level = no other collection is an ancestor of this one.
-            let me = &paths[*i];
-            !paths.iter().enumerate().any(|(j, other)| j != *i && ing::pathkey::is_under(me, other))
-        })
+        .filter(|(i, _)| top[*i])
         .map(|(_, (path, name, _source, cover))| (path.clone(), name.clone(), cover.clone()))
         .collect();
-    Ok(dated_by_exif(&cat.0, lib::collections_from_registry(&entries)))
+    let now = std::time::Instant::now();
+    let tiles = dated_by_exif(&cat.0, lib::collections_from_registry(&entries))
+        .into_iter()
+        .map(|c| {
+            let p = all.get(&ing::pathkey::canon(&c.path)).cloned().unwrap_or_default();
+            crate::privacy::tile(c, &p, &state, now)
+        })
+        .collect();
+    Ok(tiles)
 }
 
 /// `collections` with their EXIF capture dates where the catalog has them, newest
@@ -119,6 +134,9 @@ pub fn library_child_collections(
 
 fn child_cards(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<CollCard>, String> {
     let prefix = ing::pathkey::dir_prefix(path);
+    // A child that is Archived or Sensitive when its parent is not shows in its own set, not under the parent (#707).
+    let privacy = cat.collection_privacy_all().map_err(err)?;
+    let parent = privacy.get(&ing::pathkey::canon(path)).cloned().unwrap_or_default();
     let mut out: Vec<CollCard> = cat
         .collections()
         .map_err(err)?
@@ -128,6 +146,9 @@ fn child_cards(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<Coll
             // that has been deleted should not become an unopenable tile.
             let rest = ing::pathkey::canon(&p).strip_prefix(prefix.as_str())?.to_string();
             if rest.is_empty() || rest.contains('/') || !PathBuf::from(&p).is_dir() {
+                return None;
+            }
+            if !crate::privacy::child_listed_with(&parent, &privacy.get(&ing::pathkey::canon(&p)).cloned().unwrap_or_default()) {
                 return None;
             }
             let files = lib::media_listing(&p); // one read of the folder for all three (#299)
@@ -1327,6 +1348,8 @@ pub async fn home_data(cat: tauri::State<'_, CatalogState>) -> Result<HomeData, 
 }
 
 fn home_data_now(cat: &CatalogState) -> HomeData {
+    // Welcome shows nothing from an Archived, Sensitive or Locked collection (#707): not its tile, its stacks or its recent photos.
+    let hidden = crate::privacy::hidden_from_home(&cat.0.collection_privacy_all().unwrap_or_default());
     let colls = cat.0.collections().unwrap_or_default();
     let known: std::collections::HashMap<String, String> = colls
         .iter()
@@ -1349,7 +1372,7 @@ fn home_data_now(cat: &CatalogState) -> HomeData {
         .recents("collection", 20)
         .unwrap_or_default()
         .iter()
-        .filter(|p| PathBuf::from(p).is_dir())
+        .filter(|p| PathBuf::from(p).is_dir() && !crate::privacy::is_hidden(p, &hidden))
         .take(10)
         .map(|p| {
             // The folder is read ONCE for the description and both samples (#299): it was three reads,
@@ -1385,7 +1408,7 @@ fn home_data_now(cat: &CatalogState) -> HomeData {
     let all_stacks = cat.0.kept_stacks_all().unwrap_or_default();
     let mut stacks: Vec<&ing::GroupingStack> = all_stacks
         .iter()
-        .filter(|p| known.contains_key(&p.collection) && !p.files.is_empty())
+        .filter(|p| known.contains_key(&p.collection) && !p.files.is_empty() && !crate::privacy::is_hidden(&p.collection, &hidden))
         .collect();
     stacks.reverse();
     let random_stacks: Vec<StackCard> = stacks
@@ -1429,7 +1452,7 @@ fn home_data_now(cat: &CatalogState) -> HomeData {
         .recents("photo", 60)
         .unwrap_or_default()
         .iter()
-        .filter(|p| PathBuf::from(p).is_file())
+        .filter(|p| PathBuf::from(p).is_file() && !crate::privacy::is_hidden(p, &hidden))
         .take(48)
         .map(|p| PhotoCard {
             filename: PathBuf::from(p)
