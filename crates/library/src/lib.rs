@@ -2128,6 +2128,23 @@ mod rank_tests {
         assert!(!issues_of(&open).iter().any(|i| i.kind == "eyes-closed"));
     }
 
+    /// #788: one rule for "eyes closed". A one-eye blink on a level head gives the word, the tag and the issue together.
+    #[test]
+    fn a_one_eye_blink_gives_the_word_the_tag_and_the_issue() {
+        let mut e = eyes_pitched(0.05, 0.0).unwrap();
+        e.blink = [0.9, 0.05];
+        e.expression = Some(expression::Expression { smile: [0.0; 2], mouth_open: 0.0, squint: [0.0; 2], brows: [0.0; 3] });
+        let m = with_face(frame(500.0), face(500.0, Some(e.clone())), true);
+        assert!(issues_of(&m).iter().any(|i| i.kind == "eyes-closed"), "the issue");
+        assert_eq!(expression::expression_words(&e), ["eyes closed"], "the word");
+        let s = m.subjects.as_ref().unwrap();
+        assert!(subjects::expression_tags_of(s).contains(&"eyes-closed".to_string()), "the tag");
+        // Both eyes open: none of the three.
+        let open = with_face(frame(500.0), face(500.0, eyes_pitched(0.05, 0.0).map(|mut o| { o.expression = e.expression.clone(); o })), true);
+        assert!(!issues_of(&open).iter().any(|i| i.kind == "eyes-closed"));
+        assert!(!subjects::expression_tags_of(open.subjects.as_ref().unwrap()).contains(&"eyes-closed".to_string()));
+    }
+
     /// Without a judged face the rank is exactly the old whole-frame one.
     #[test]
     fn no_face_ranks_as_before() {

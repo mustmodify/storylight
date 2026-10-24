@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::rubric::face::{BLINK_SHUT, MIN_MESH_FACE};
+use crate::rubric::face::{eyes_shut, MIN_MESH_FACE};
 use crate::subjects::Eyes;
 
 /// Blendshape coefficients for the expression, each 0..1 (MediaPipe's names). "Left" and "right" are the
@@ -44,14 +44,14 @@ pub const BROWS_UP: f32 = 0.50;
 /// A smile with the mouth open at least this far is a laugh.
 pub const LAUGH_OPEN: f32 = 0.25;
 
-/// The words for a face's expression, strongest first, `["neutral"]` when none is strong. `eyes_closed` comes from
-/// the blink coefficients, which are the eye pass's own.
+/// The words for a face's expression, strongest first, `["neutral"]` when none is strong. "eyes closed" is
+/// [`eyes_shut`], the rule the `eyes-closed` issue uses too.
 pub fn expression_words(e: &Eyes) -> Vec<&'static str> {
     let Some(x) = &e.expression else { return Vec::new() };
     let mut out = Vec::new();
     let smile = (x.smile[0] + x.smile[1]) / 2.0;
     let open = x.mouth_open;
-    if e.mesh_face >= MIN_MESH_FACE && e.blink[0].min(e.blink[1]) as f64 >= BLINK_SHUT {
+    if eyes_shut(e) {
         out.push("eyes closed");
     }
     if smile >= SMILE && open >= LAUGH_OPEN {
@@ -70,6 +70,28 @@ pub fn expression_words(e: &Eyes) -> Vec<&'static str> {
     }
     if out.is_empty() {
         out.push("neutral");
+    }
+    out
+}
+
+/// The words that are checked against faces and shipped (#788, the Tech Lead's 1849 rule: 16 of 20 right on JW's faces
+/// before a word becomes a tag). On Witchy with Jo and Into The Orchard (face_words_probe, 2026-10-24): "smiling" read
+/// about 17 of 20 right, and "eyes closed" is the eyes-closed issue's own rule. "laughing" and "mouth open" had too
+/// few faces to judge (3 and 11 over the threshold), and "squinting" (mostly turned or lowered faces), "brows raised"
+/// (about 3 of 20: head turns read as raised brows) and "looking at camera" (about 1 of 10 near the limit: lowered lids
+/// put the iris at the lids' middle) failed. Those stay in this file for later, with their numbers shown in the Analysis
+/// rows, but are no tags and no words in the row.
+pub const SHIPPED_WORDS: [&str; 2] = ["smiling", "eyes closed"];
+
+/// The shipped words only, for a face's row and the tags.
+pub fn shipped_words(e: &Eyes) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for w in expression_words(e) {
+        // A laugh is a smile with the mouth open; the word "laughing" itself is not shipped.
+        let w = if w == "laughing" { "smiling" } else { w };
+        if SHIPPED_WORDS.contains(&w) && !out.contains(&w) {
+            out.push(w);
+        }
     }
     out
 }
@@ -105,7 +127,7 @@ pub fn gaze_degrees(e: &Eyes, g: &Gaze) -> (f32, f32) {
 /// closed lid), or in a record made before gaze was measured.
 pub fn gaze_call(e: &Eyes) -> Option<GazeCall> {
     let g = e.gaze.as_ref()?;
-    if e.mesh_face < MIN_MESH_FACE || e.blink[0].max(e.blink[1]) as f64 >= BLINK_SHUT {
+    if e.mesh_face < MIN_MESH_FACE || eyes_shut(e) {
         return None;
     }
     let (x, y) = gaze_degrees(e, g);
@@ -153,6 +175,9 @@ mod tests {
     fn shut_eyes_are_a_word_and_not_a_squint() {
         let mut e = eyes(Some(expr(0.0, 0.0, 0.9, 0.0)), None);
         e.blink = [0.9, 0.85];
+        assert_eq!(expression_words(&e), ["eyes closed"]);
+        // One eye shut is shut, as the issue has it (the more-closed eye).
+        e.blink = [0.9, 0.05];
         assert_eq!(expression_words(&e), ["eyes closed"]);
         // A mesh that lost the face says nothing about the lids.
         e.mesh_face = 0.1;
