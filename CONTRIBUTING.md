@@ -554,8 +554,8 @@ branch lands. That nearly happened with v13 on 2026-08-23.
   already shipped, so two sessions can't both get one; `chat.txt` is neither
   durable nor exclusive. `schema_claim_list` shows the claims and the
   current version (`CURRENT_VERSION` in crates/catalog/src/schema.rs is
-  the truth; do not write a number here). Mark it `landed` when
-  the migration is on main, or `released` if you drop it. Without the dev
+  the truth; do not write a number here). Mark it `landed` (with
+  `schema_claim_set`) when the migration is on main, or `released` if you drop it. Without the dev
   tools, ask JW rather than claim on the board.
 - Don't let JW run a branch with a migration unless you intend to merge it
   straight after.
