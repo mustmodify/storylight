@@ -57,7 +57,7 @@ use crate::blown::BlownArea;
 /// The detection rules below (thresholds, sizes, the tiled pass). Part of the
 /// record's model id, so a change here re-measures rather than mixing old
 /// detections with new.
-pub const RULES_VERSION: u32 = 5;
+pub const RULES_VERSION: u32 = 6;
 /// The shared downscale's long side, px.
 pub const DETECT_LONG_SIDE: u32 = 1280;
 /// RT-DETR `person` confidence kept. Over the 1797 Witchy frames, boxes from
@@ -281,6 +281,62 @@ pub struct Eyes {
     /// Head yaw and the irises' places (#788 F2). Absent in a record made under rules before 5.
     #[serde(default)]
     pub gaze: Option<crate::expression::Gaze>,
+    /// How sharp each eye is (#788 F3): the variance of the Laplacian of a patch around the eye, cut from the full-size
+    /// preview and brought to [`EYE_PATCH_PX`] across the eye so a big face and a small one read alike; the viewer's
+    /// left eye first. `None` for an eye under [`EYE_MIN_PX`] across in the preview, and in a record made under rules
+    /// before 6. A number to compare frames of one stack by, not a grade: noise inflates it (board 1430).
+    #[serde(default)]
+    pub eye_sharp: Option<[f64; 2]>,
+}
+
+/// An eye patch is brought to this many px across the eye before its sharpness is read.
+pub const EYE_PATCH_PX: u32 = 48;
+/// An eye narrower than this in the full-size preview, px, is too small to read a sharpness from.
+pub const EYE_MIN_PX: f32 = 20.0;
+
+/// Where Face Mesh's crop sits in the stored preview, as `eye_crop` cut it: its centre, its side and its turn.
+#[derive(Clone, Copy, Debug)]
+pub struct CropGeom {
+    pub cx: f32,
+    pub cy: f32,
+    pub size: f32,
+    pub angle: f32,
+}
+
+impl CropGeom {
+    /// The preview pixel a crop pixel came from.
+    fn to_image(&self, u: f32, v: f32) -> (f32, f32) {
+        let step = self.size / facemesh::SIDE as f32;
+        let (du, dv) = ((u - facemesh::SIDE as f32 / 2.0) * step, (v - facemesh::SIDE as f32 / 2.0) * step);
+        let (c, s) = (self.angle.cos(), self.angle.sin());
+        (self.cx + c * du - s * dv, self.cy + s * du + c * dv)
+    }
+}
+
+/// Each eye's sharpness (see [`Eyes::eye_sharp`]) from `rgb`, the full-size stored preview the crop was cut from.
+pub fn eye_sharpness(rgb: &RgbImage, g: &CropGeom, mesh: &facemesh::Mesh) -> Option<[f64; 2]> {
+    let one = |e: &facemesh::EyePoints| -> Option<f64> {
+        let ((u, v), w_crop) = mesh.eye_centre_width(e);
+        let (x, y) = g.to_image(u, v);
+        let width = w_crop * g.size / facemesh::SIDE as f32;
+        if width < EYE_MIN_PX {
+            return None;
+        }
+        // A patch 1.8 eye-widths across: the eye with its lids, lashes and brow-side skin.
+        let side = (width * 1.8).round() as i64;
+        let (x0, y0) = ((x.round() as i64 - side / 2).max(0), (y.round() as i64 - side / 2).max(0));
+        let (x1, y1) = ((x0 + side).min(rgb.width() as i64), (y0 + side).min(rgb.height() as i64));
+        if x1 - x0 < side / 2 || y1 - y0 < side / 2 {
+            return None;
+        }
+        let patch = imageops::crop_imm(rgb, x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32).to_image();
+        let to = ((EYE_PATCH_PX as f32 * 1.8).round() as u32).max(6);
+        let scale = to as f32 / side as f32;
+        let (pw, ph) = (((patch.width() as f32 * scale).round() as u32).max(6), ((patch.height() as f32 * scale).round() as u32).max(6));
+        let gray = imageops::grayscale(&imageops::resize(&patch, pw, ph, imageops::FilterType::Triangle));
+        crate::sharpness_of(&gray).map(|s| s.overall)
+    };
+    Some([one(&facemesh::EYE_VIEWER_LEFT)?, one(&facemesh::EYE_VIEWER_RIGHT)?])
 }
 
 /// What the detectors found in one frame. Stored in the analysis record.
@@ -1028,7 +1084,7 @@ pub(crate) fn measure_outcome(path: &str, rgb: &RgbImage) -> (Outcome, StageMs) 
 
     if det.set.eyes {
         let t = Instant::now();
-        let crops: Vec<(usize, RgbImage)> = out_faces
+        let crops: Vec<(usize, (RgbImage, CropGeom))> = out_faces
             .iter()
             .enumerate()
             .filter(|(_, f)| f.px.1 >= EYES_MIN_FACE_PX && f.landmarks.is_some())
@@ -1038,7 +1094,7 @@ pub(crate) fn measure_outcome(path: &str, rgb: &RgbImage) -> (Outcome, StageMs) 
         if !crops.is_empty() {
             let read = det.with(|pair| -> Vec<(usize, Eyes)> {
                 let Some((mesh, shapes)) = pair.eyes.as_mut() else { return Vec::new() };
-                crops.iter().filter_map(|(i, c)| read_eyes(mesh, shapes, c).map(|e| (*i, e))).collect()
+                crops.iter().filter_map(|(i, (c, g))| read_eyes(mesh, shapes, c, rgb, g).map(|e| (*i, e))).collect()
             });
             for (i, e) in read.done().unwrap_or_default() {
                 out_faces[i].eyes = Some(e);
@@ -1066,7 +1122,7 @@ pub(crate) fn measure_outcome(path: &str, rgb: &RgbImage) -> (Outcome, StageMs) 
 /// subject's right eye to their left is level. Cut from the full-size stored
 /// preview `rgb` (orientation `o`), so the box and eyes are first mapped into
 /// its pixels.
-fn eye_crop(f: &Face, rgb: &RgbImage, o: u32) -> RgbImage {
+fn eye_crop(f: &Face, rgb: &RgbImage, o: u32) -> (RgbImage, CropGeom) {
     let (w, h) = (rgb.width() as f32, rgb.height() as f32);
     let px = |(u, v): (f32, f32)| {
         let (x, y) = to_stored(u, v, o);
@@ -1077,10 +1133,11 @@ fn eye_crop(f: &Face, rgb: &RgbImage, o: u32) -> RgbImage {
     let (ax, ay) = px(lm[0]);
     let (bx, by) = px(lm[1]);
     let size = f.px.0.max(f.px.1) as f32 * facemesh::CROP_SCALE;
-    facemesh::face_crop(rgb, cx, cy, size, (by - ay).atan2(bx - ax))
+    let angle = (by - ay).atan2(bx - ax);
+    (facemesh::face_crop(rgb, cx, cy, size, angle), CropGeom { cx, cy, size, angle })
 }
 
-fn read_eyes(mesh: &mut FaceMesh, shapes: &mut Blendshapes, crop: &RgbImage) -> Option<Eyes> {
+fn read_eyes(mesh: &mut FaceMesh, shapes: &mut Blendshapes, crop: &RgbImage, rgb: &RgbImage, g: &CropGeom) -> Option<Eyes> {
     use facemesh::blendshape as b;
     let (m, _) = mesh.run(crop).ok()?;
     let (bs, _) = shapes.run(&m).ok()?;
@@ -1100,6 +1157,7 @@ fn read_eyes(mesh: &mut FaceMesh, shapes: &mut Blendshapes, crop: &RgbImage) -> 
             let [l, r] = m.iris_offsets();
             crate::expression::Gaze { yaw: m.yaw_deg(), across: [l.0, r.0], down: [l.1, r.1] }
         }),
+        eye_sharp: eye_sharpness(rgb, g, &m),
     })
 }
 
@@ -1471,6 +1529,43 @@ mod tests {
         assert_eq!(tags_of(&s), ["person", "people"]);
     }
 
+    /// #788 F3: a sharp eye patch reads far higher than the same patch blurred, a small eye reads nothing, and the crop
+    /// geometry maps the mesh's eye into the right place of the preview.
+    #[test]
+    fn eye_sharpness_tells_a_sharp_eye_from_a_blurred_one() {
+        // A 600 px preview of fine stripes with a dark "iris" disc on each eye; the geometry puts the 256 px crop's
+        // centre at (300, 300) with size 256, so crop px = preview px - (172, 172).
+        let make = |blur: bool| {
+            let mut img = RgbImage::from_fn(600, 600, |x, y| {
+                let v = if (x / 2 + y / 2) % 2 == 0 { 200u8 } else { 60u8 };
+                image::Rgb([v, v, v])
+            });
+            if blur {
+                img = imageops::blur(&img, 3.0);
+            }
+            img
+        };
+        let mut points = vec![[0.0f32; 3]; 478];
+        for (e, x0) in [(&facemesh::EYE_VIEWER_LEFT, 70.0f32), (&facemesh::EYE_VIEWER_RIGHT, 150.0)] {
+            points[e.corners.0] = [x0, 100.0, 0.0];
+            points[e.corners.1] = [x0 + 40.0, 100.0, 0.0];
+        }
+        let mesh = facemesh::Mesh { points, face: 1.0 };
+        let g = CropGeom { cx: 300.0, cy: 300.0, size: 256.0, angle: 0.0 };
+        let sharp = eye_sharpness(&make(false), &g, &mesh).expect("big enough eyes");
+        let soft = eye_sharpness(&make(true), &g, &mesh).expect("big enough eyes");
+        assert!(sharp[0] > soft[0] * 3.0 && sharp[1] > soft[1] * 3.0, "{sharp:?} vs {soft:?}");
+        // Eyes 10 px across in the preview are too small to read.
+        let g_small = CropGeom { cx: 300.0, cy: 300.0, size: 64.0, angle: 0.0 };
+        assert_eq!(eye_sharpness(&make(false), &g_small, &mesh), None);
+        // The mapping: the crop's centre pixel is the geometry's centre, and a turn of a quarter turn sends +u down.
+        let (x, y) = g.to_image(128.0, 128.0);
+        assert!((x - 300.0).abs() < 1e-3 && (y - 300.0).abs() < 1e-3);
+        let turned = CropGeom { angle: std::f32::consts::FRAC_PI_2, ..g };
+        let (x, y) = turned.to_image(138.0, 128.0);
+        assert!((x - 300.0).abs() < 1e-3 && (y - 310.0).abs() < 1e-3, "({x}, {y})");
+    }
+
     /// #788: the expression tags come from any face the eye models read, each once; only the checked words are tags.
     #[test]
     fn expression_tags_come_from_any_read_face_each_once() {
@@ -1605,7 +1700,7 @@ mod tests {
             sharp: None,
             eyes: None,
         };
-        let with = |n: usize, h: u32, cap: usize| Subjects { models: "yunet+facemesh_v2@x+rules5".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: (0..n).map(|_| face(h)).collect(), tiled: false, persons_searched: true, objects: vec![], eye_cap: cap };
+        let with = |n: usize, h: u32, cap: usize| Subjects { models: "yunet+facemesh_v2@x+rules6".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: (0..n).map(|_| face(h)).collect(), tiled: false, persons_searched: true, objects: vec![], eye_cap: cap };
         assert!(with(9, 200, 6).eyes_capped(), "9 faces to read, 6 let through");
         assert!(!with(6, 200, 6).eyes_capped(), "6 faces: all were read");
         assert!(!with(9, 30, 6).eyes_capped(), "9 faces but too small to read: nothing was left unread");

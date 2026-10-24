@@ -97,6 +97,12 @@ impl Mesh {
         open / width
     }
 
+    /// An eye's centre (the middle of its corners) and its width, in the crop's pixels.
+    pub fn eye_centre_width(&self, e: &EyePoints) -> ((f32, f32), f32) {
+        let (a, b) = (self.points[e.corners.0], self.points[e.corners.1]);
+        (((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0), (b[0] - a[0]).hypot(b[1] - a[1]))
+    }
+
     /// Head pitch against the camera, degrees: how far the line from the top
     /// of the forehead (landmark 10) to the chin (152) leans out of the image
     /// plane. Positive when the chin is further from the camera than the
