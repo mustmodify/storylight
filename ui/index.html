@@ -292,6 +292,22 @@
 
     /* import */
     #view-import { grid-template-rows: 1fr; overflow-y: auto; }
+    /* The import-action-view (#794): with events in the basket the events take about 70% and the panel about 30%. */
+    #view-import.has-basket { grid-template-columns: minmax(0, 7fr) minmax(300px, 3fr); gap: 16px; transition: grid-template-columns .2s ease; }
+    .import-basket { border-left: 1px solid var(--line); padding: 0 0 0 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+    .import-basket[hidden] { display: none; }
+    .basket-head { display: flex; gap: 8px; align-items: center; }
+    .basket-head #basket-title { flex: 1; min-width: 0; font-size: 15px; }
+    .basket-thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(56px, 1fr)); gap: 4px; }
+    .basket-step-head { display: flex; justify-content: space-between; cursor: pointer; padding: 6px 0; border-top: 1px solid var(--line); color: var(--dim); }
+    .basket-step.open .basket-step-head { color: var(--text); }
+    .basket-step .chev { transition: transform .15s; }
+    .basket-step:not(.open) .chev { transform: rotate(-90deg); }
+    .basket-sets { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+    .basket-sets li { display: flex; gap: 8px; align-items: baseline; }
+    .basket-set-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .basket-set-count { color: var(--dim); }
+    .basket-summary { margin-bottom: 8px; color: var(--dim); }
     .import-wrap { padding: 22px 26px 60px; max-width: 1100px; width: 100%; margin: 0 auto; }
     .import-actions { justify-content: flex-end; margin-top: 0; margin-bottom: 10px; }
     .devices { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 22px; }
@@ -398,6 +414,7 @@
     }
 
     .actions { display: flex; gap: 8px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
+    .event > .actions { margin-bottom: 14px; } /* the same space below the event row's buttons as above them (#797) */
     .btn {
       background: var(--raised); color: var(--text); border: 1px solid var(--line);
       border-radius: 5px; padding: 7px 13px; font: inherit; cursor: pointer;
@@ -1914,6 +1931,8 @@
       <div class="devices" id="devices"></div>
       <div id="groups"></div>
     </div>
+    <!-- the import-action-view (ui/import_basket.js, #794): what "Add to Import" collected, beside the events -->
+    <aside id="import-basket" class="import-basket" hidden aria-label="Import"></aside>
   </section>
 
   <!-- ---------------- library ---------------- -->
@@ -2340,6 +2359,7 @@
   <script src="./main.js"></script>
   <script src="./library.js"></script>
   <script src="./privacy.js"></script>
+  <script src="./import_basket.js"></script>
   <script src="./cards.js"></script>
   <script src="./labels.js"></script>
   <script src="./scores.js"></script>
