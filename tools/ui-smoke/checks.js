@@ -14012,6 +14012,57 @@
       results.push({ name: "flagging out of the filter (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #785: the docked collection bar carries the header's menus (Filter, Sort, Stack, Utilities), opening the same cards ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, filter: flagFilter };
+      const mk = (key, names) => ({ key, uuid: "u-" + key, count: names.length, seed: 1, is_stack: true, frames: names.map((n, i) => ({ filename: n + ".cr3", path: "E:/dk/" + n + ".cr3", captured: "10:" + String(10 + i) })) });
+      try {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/dk", name: "dk", count: 80, total_bytes: 0, start: "", end: "", present: true };
+        groupings = Array.from({ length: 40 }, (_, i) => mk("dk" + i, ["p" + i + "a", "p" + i + "b"]));
+        flagFilter = "all";
+        closeHeaderMenus();
+        renderCollection();
+        let bar = document.querySelector(".coll-compact");
+        bar.hidden = false; // (the observer shows it when the header scrolls away; here it is shown by hand)
+        const ids = [...bar.querySelectorAll(".dock-hmenu")].map((w) => w.dataset.menu);
+        const fullIds = [...body.querySelectorAll(".collection-head .hmenu")].map((w) => w.dataset.menu);
+        ok("the docked bar has the header's menus in the header's order (#785)", ids.length >= 4 && ids.join() === fullIds.join() && ids.slice(0, 4).join() === "filter,sort,stack,utilities", `${ids} vs ${fullIds}`);
+        ok("...and no Check sharpness", !bar.querySelector('[data-act="sharpness"]') && !/Check sharpness/.test(bar.textContent), bar.textContent);
+        const view = views.library;
+        view.scrollTop = 200;
+        const top0 = view.scrollTop;
+        bar.querySelector("#dock-menu-filter").click();
+        const card = document.getElementById("card-filter");
+        ok("clicking the docked Filter opens THE Filter card (the same node), under the docked button (#785)", !card.hidden && card.parentElement.classList.contains("dock-hmenu") && SL.getState().view.library.menu === "filter" && bar.querySelector("#dock-menu-filter").getAttribute("aria-expanded") === "true");
+        ok("...with the current boxes, and ticking one changes the filter", card.querySelectorAll("input:checked").length === 3 && (() => { card.querySelector('input[data-flag="r"]').click(); return flagFilter === "keep"; })(), String(flagFilter));
+        // ticking redrew the header: the card is still open under the docked button of the NEW bar
+        bar = document.querySelector(".coll-compact");
+        ok("after the header is redrawn by a tick, the card is still open under the docked button (#785)", !bar.hidden && !!bar.querySelector(".dock-hmenu .hcard:not([hidden])") && bar.querySelector(".dock-hmenu .hcard").id === "card-filter" && bar.querySelector("#dock-menu-filter").getAttribute("aria-expanded") === "true", bar.innerHTML.slice(0, 200));
+        ok("...and the page did not move", view.scrollTop === top0, `${view.scrollTop} vs ${top0}`);
+        // only one card at a time across both headers
+        const sortBtn = body.querySelector("#menu-sort");
+        sortBtn.click();
+        const open = [...document.querySelectorAll(".hcard:not([hidden])")].map((c) => c.id);
+        ok("only one card is open at a time across both headers", open.join() === "card-sort" && SL.getState().view.library.menu === "sort", open.join());
+        ok("...the Filter card went back to the full header", document.getElementById("card-filter").parentElement.classList.contains("hmenu") && !document.getElementById("card-filter").parentElement.classList.contains("dock-hmenu"));
+        // a card open from the bar goes home, still open, when the full header is back in view
+        bar.querySelector("#dock-menu-stack").click();
+        returnDockedCards(true);
+        ok("a card open from the docked bar goes home still open when the header returns", !document.getElementById("card-stack").hidden && document.getElementById("card-stack").parentElement.classList.contains("hmenu") && !document.getElementById("card-stack").parentElement.classList.contains("dock-hmenu"));
+      } finally {
+        closeHeaderMenus();
+        flagFilter = saved.filter;
+        body.innerHTML = saved.html;
+        document.querySelector(".coll-compact")?.remove();
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+      }
+    } catch (e) {
+      results.push({ name: "docked bar menus (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- #784: the empty filter lasts a few seconds and then resets; it never moves the view; Winnow follows a flag out of the filter (#783) ---
     try {
       const body = document.getElementById("library-body");
@@ -14350,7 +14401,7 @@
 
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
-      const LOOSE_MAX = 141; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_MAX = 142; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;

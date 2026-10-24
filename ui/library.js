@@ -5943,9 +5943,32 @@ function mountCompactHeader(c) {
            <span>Grouping <b id="scan-compact-num">…</b> / ${c.count}</span>
            <div class="scan-track"><div class="scan-fill" id="scan-compact-fill"></div></div>
          </div>`
-      : `<span class="spacer"></span>`) +
-    `<button class="btn" data-act="sharpness">Check sharpness</button>`;
+      : `<span class="spacer"></span>`);
   view.appendChild(bar);
+  // The full header's menus, in its order (Filter, Sort, Stack, Utilities): each docked button opens the SAME card (#785)
+  for (const home of $("library-body").querySelectorAll(".collection-head .hmenu")) {
+    const id = home.dataset.menu;
+    if (home.classList.contains("frame-only") && home.closest(".collection-head").classList.contains("no-frames")) continue; // hidden in the full header too
+    const wrap = document.createElement("div");
+    wrap.className = `hmenu dock-hmenu ${home.className.replace(/\bhmenu\b/, "").trim()}`;
+    wrap.dataset.menu = id;
+    const btn = home.querySelector(".hbtn").cloneNode(true);
+    btn.id = `dock-menu-${id}`;
+    btn.setAttribute("aria-expanded", "false");
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      toggleDockedMenu(id, wrap);
+    };
+    wrap.appendChild(btn);
+    bar.appendChild(wrap);
+  }
+  // A card the docked bar had open stays under its button when the header is drawn again (ticking a box redraws it): the bar is shown now
+  // (the observer below sets it right a moment later)
+  if (dockedMenu && SL.getState().view.library.menu === dockedMenu) {
+    const wrap = bar.querySelector(`.dock-hmenu[data-menu="${dockedMenu}"]`);
+    if (wrap && dockCard(dockedMenu, wrap)) bar.hidden = false;
+    else dockedMenu = null;
+  }
 
   const place = () => {
     bar.style.top = `${Math.max(0, Math.round(view.getBoundingClientRect().top))}px`;
@@ -5956,7 +5979,6 @@ function mountCompactHeader(c) {
   window.addEventListener("resize", place);
 
   bar.querySelector(".title").onclick = () => view.scrollTo({ top: 0, behavior: "smooth" });
-  bar.querySelector('[data-act="sharpness"]').onclick = () => $("check-sharpness")?.click();
 
   // Reveal it exactly when the real header leaves, and hide it when it
   // returns — no scroll-position maths, no threshold to tune.
@@ -5964,6 +5986,7 @@ function mountCompactHeader(c) {
     ([entry]) => {
       bar.hidden = entry.isIntersecting;
       if (!bar.hidden) place();
+      else returnDockedCards(true); // the full header is back in view: a card open from the bar goes home, still open
     },
     { root: view, threshold: 0 }
   );
