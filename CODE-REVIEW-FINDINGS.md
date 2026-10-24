@@ -1,10 +1,10 @@
 # Code review — foundation implementation (676a62b..HEAD)
 
-> **STATUS, 2026-10-18.** Open: #19 (Welcome tiles' thumbnail URLs), #31 (migrate.rs, the one-shot ledger import),
+> **STATUS, 2026-10-18.** Open: #19 (Welcome tiles' thumbnail URLs),
 > #33 (the media predicate's remaining copies), #35 (the DevelopEdit field list; pinned by tests). Every other finding of the review
 > was fixed and removed; the fixes and their reasons are in the commit messages, and the original numbering is kept so those messages still
 > resolve (gaps are fixed items, not lost ones). `TODO #N` below means todo N in the dev store (`todo_list {id: N}`) or, for the early ones,
-> docs/old/TODO-2026-08-29.md. On 2026-10-18 #21, #29, #36 and #38 were found fixed and removed; #19 was not re-checked in the running app.
+> docs/old/TODO-2026-08-29.md. On 2026-10-18 #21, #29, #36 and #38 were found fixed and removed, and #31 was fixed by deleting migrate.rs (c8c1c56c); #19 was not re-checked in the running app.
 
 Adversarial multi-agent review of the GPU-demosaic / thumb:// / catalog+XMP
 commits, 2026-08-08. Ten reviewers (line-by-line, removed-behavior audit,
@@ -45,9 +45,6 @@ skips the folder when its stat signature matches the last seed's gate, parses wi
 
 ## Tier 4 — structure / duplication (fix opportunistically)
 
-31. `crates/catalog/src/migrate.rs` is the one-shot import of the retired JSON ingest ledger and re-implements the catalog's accessors as raw SQL
-    (INSERT OR IGNORE vs UPSERT; no recents cap). It runs once per old ledger and never again. Under the pre-release rule
-    (nothing to migrate) the cleaner fix is to delete it with the ledger structs, not to share accessors with it. Not done: the call is the Tech Lead's.
 33. The media-extension predicate: `storylight_ingest::is_media_path` is the public
     one; `storylight_library`'s private `is_media`, ingest's private extension
     check and the decodes module's `is_photo` still carry their own. Use the one.
