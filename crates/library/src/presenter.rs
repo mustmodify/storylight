@@ -1007,6 +1007,17 @@ impl SectionPresenter for FaceSection {
                             "Blink and look-down are MediaPipe's eyeBlinkLeft / Right and eyeLookDownLeft / Right; opening is each eye's lid gap over its width, the viewer's left eye first; mesh confidence is how sure Face Mesh was the crop held a face; head pitch is the head's tilt against the camera from the mesh, positive tipped down (a rough angle).",
                         ),
                         text_row(
+                            &id("eye_sharp"),
+                            "Eye sharpness",
+                            face.eyes.as_ref().and_then(|e| e.eye_sharp).map(|s| {
+                                let face_sharp = face.sharp.filter(|v| *v > 0.0);
+                                let vs = face_sharp.map(|f| format!(", {:.0}% of the face's own sharpness", s[0].max(s[1]) / f * 100.0)).unwrap_or_default();
+                                format!("{:.0} / {:.0}{vs}", s[0], s[1])
+                            }),
+                            None,
+                            "Variance of the Laplacian of a patch around each eye (the viewer's left eye first), cut from the full-size preview and brought to 48 px across the eye so big and small faces read alike. Compare frames of one stack, not photos of different light: noise raises it (a sharp ear with soft eyes reads soft here, because only the eye is read). A dash when the eye models aren't installed, an eye is under 20 px across in the preview, or the frame was measured before eyes were read for sharpness. Numbers only until they are checked against JW's picks.",
+                        ),
+                        text_row(
                             &id("expression"),
                             "Expression",
                             face.eyes.as_ref().and_then(|e| {
@@ -1552,7 +1563,7 @@ mod tests {
     #[test]
     fn a_face_only_record_shows_faces_and_eyes_and_no_people() {
         let mut f = face(140.0);
-        f.eyes = Some(crate::subjects::Eyes { mesh_face: 0.99, blink: [0.8, 0.75], look_down: [0.9, 0.9], aspect: [0.03, 0.04], pitch: Some(2.0), expression: None, gaze: None });
+        f.eyes = Some(crate::subjects::Eyes { mesh_face: 0.99, blink: [0.8, 0.75], look_down: [0.9, 0.9], aspect: [0.03, 0.04], pitch: Some(2.0), expression: None, gaze: None, eye_sharp: None });
         let mut m = with_subjects(vec![], vec![f]);
         m.subjects.as_mut().unwrap().persons_searched = false;
         let r = report(m);
@@ -1568,12 +1579,24 @@ mod tests {
         assert!(matches!(&det, Some(Value::Text(t)) if !t.contains("RT-DETR")), "{det:?}");
     }
 
+    /// #788 F3: the eye sharpness shows as a row, with its share of the face's own number; a record without it shows a dash.
+    #[test]
+    fn eye_sharpness_shows_as_a_row() {
+        let mut f = face(140.0);
+        f.eyes = Some(crate::subjects::Eyes { mesh_face: 0.99, blink: [0.05; 2], look_down: [0.0; 2], aspect: [0.3; 2], pitch: Some(0.0), expression: None, gaze: None, eye_sharp: Some([400.0, 350.0]) });
+        let r = report(with_subjects(vec![], vec![f.clone()]));
+        assert!(matches!(&find(sec(&r, "face"), "face1_eye_sharp").unwrap().value, Some(Value::Text(t)) if t.starts_with("400 / 350")), "{:?}", find(sec(&r, "face"), "face1_eye_sharp").unwrap().value);
+        f.eyes.as_mut().unwrap().eye_sharp = None;
+        let r = report(with_subjects(vec![], vec![f]));
+        assert_eq!(find(sec(&r, "face"), "face1_eye_sharp").unwrap().value, None);
+    }
+
     /// #788 F1/F2: a face whose eyes carry expression and gaze numbers shows them as words, tags the frame, and a record
     /// made before they were measured shows a dash and adds no tag.
     #[test]
     fn expression_and_gaze_show_as_rows_and_tags() {
         use crate::expression::{Expression, Gaze};
-        let eyes = |x, g| Some(crate::subjects::Eyes { mesh_face: 0.99, blink: [0.05, 0.05], look_down: [0.0; 2], aspect: [0.3; 2], pitch: Some(0.0), expression: x, gaze: g });
+        let eyes = |x, g| Some(crate::subjects::Eyes { mesh_face: 0.99, blink: [0.05, 0.05], look_down: [0.0; 2], aspect: [0.3; 2], pitch: Some(0.0), expression: x, gaze: g, eye_sharp: None });
         let mut f = face(140.0);
         f.eyes = eyes(Some(Expression { smile: [0.8, 0.8], mouth_open: 0.5, squint: [0.0; 2], brows: [0.0; 3] }), Some(Gaze { yaw: 0.0, across: [0.0; 2], down: [0.0; 2] }));
         let r = report(with_subjects(vec![], vec![f]));
