@@ -449,6 +449,57 @@
   });
 
 
+  // --- #707: typing a password flags, labels and scores nothing (Code Reviewer, board 1882) ---
+  section("privacy password box keys", () => {
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, labels: { ...labelMap }, focus: focusFile, develop: openInDevelop };
+    const mark = window.__SL_CALLS.length;
+    let libraryWas = true;
+    let pending = null;
+    try {
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      for (const k of Object.keys(labelMap)) delete labelMap[k];
+      const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "pw", uuid: "u-pw", is_stack: true, count: 3, start: 0, end: 0, frames, name: "PW" };
+      expandStack(g, null);
+      openInDevelop = () => {};
+      libraryWas = onScreen("library");
+      setScreen("library"); // the drawer's keys belong to the Library
+      focusFile = "a.cr3";
+      frameSelection.clear();
+      const edits = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && /^photo\.(flag|label|score)\.set$/.test(c.args.topic)).length;
+      const key = (el, k) => el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+      // the control: the same keys on the page DO change the focused photo
+      const before = edits();
+      key(document.body, "p");
+      key(document.body, "7");
+      ok("(control) with no box open, P and 7 on the page flag and label the focused photo", edits() === before + 2, String(edits() - before));
+      // the password box open: every letter and digit a password may hold goes to the field and nowhere else
+      const typed = [..."pxuPXUc0123456789"];
+      pending = askPassword({ title: "Unlock x", text: "y", twice: false, okLabel: "Unlock", submit: async () => {} });
+      const field = $("privacy-password");
+      const again = edits();
+      for (const k of typed) key(field, k);
+      key($("privacy-password-again"), "p");
+      ok("typing p, x, u, c and the digits in the password box flags, labels and scores nothing", edits() === again, String(edits() - again));
+      $("privacy-cancel").click();
+    } finally {
+      if (pending) $("privacy-cancel").click();
+      if ($("privacy-dialog").open) $("privacy-dialog").close();
+      if (fullViewIsOpen()) fullViewClose();
+      goBack();
+      toggleScreen("library", libraryWas);
+      openInDevelop = saved.develop;
+      for (const k of Object.keys(labelMap)) delete labelMap[k];
+      Object.assign(labelMap, saved.labels);
+      frameSelection.clear();
+      openCollection = saved.coll;
+      openGrouping = saved.key;
+      openLoupeG = saved.g;
+      focusFile = saved.focus;
+      window.__SL_CALLS.length = mark;
+    }
+  });
+
   // --- hand scores and the one winner rule (#710) -----------------------------------------
   section("hand scores and the winner rule", () => {
     const saved = { q: { ...qualityScores }, hand: { ...handScores }, flags: { ...flagMap }, coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, develop: openInDevelop };
@@ -14203,6 +14254,27 @@
         ok("the root is named for the set", document.querySelector("#library-body .screen-name").textContent === "Library");
         const lockedCard = [...document.querySelectorAll("#library-body .coll-card")].find((c) => /Secret/.test(c.textContent));
         ok("a locked collection shows a lock and no cover", lockedCard && lockedCard.classList.contains("locked") && !!lockedCard.querySelector(".lock-mark") && !lockedCard.querySelector("img[src]"));
+        ok("...a generic padlock picture stands where the cover was (no img at all)", !!lockedCard.querySelector(".lock-art") && !lockedCard.querySelector("img"));
+        // the Sensitive set shows blurred covers; the Library does not blur
+        CANNED.library_collections = [tile("E:/priv/s1", "Sens", { sensitive: true, cover: "E:/priv/s1/a.cr3" })];
+        SL.dispatch({ type: "library.collectionSet.set", set: "sensitive" });
+        await renderLibraryRoot();
+        const senseImg = document.querySelector("#library-body .coll-card img");
+        ok("in the Sensitive set the cover is the blurred copy (thumb:// with blur=1)", senseImg && /[?&]blur=1/.test(senseImg.getAttribute("src")), senseImg && senseImg.getAttribute("src"));
+        CANNED.library_collections = [tile("E:/priv/a1", "Arch", { archived: true, cover: "E:/priv/a1/a.cr3" })];
+        SL.dispatch({ type: "library.collectionSet.set", set: "archived" });
+        await renderLibraryRoot();
+        ok("the Archived set shows its covers plain (archiving is clutter, not privacy)", !/blur=1/.test(document.querySelector("#library-body .coll-card img").getAttribute("src")));
+        ok("thumbSrc blurs only when asked", /[?&]blur=1/.test(thumbSrc("E:/x/a.cr3", 320, true)) && !/blur/.test(thumbSrc("E:/x/a.cr3", 320)));
+        // a child tile that is locked and shut: name and padlock, no frames
+        const closedChild = { path: "E:/priv/c", name: "Hidden child", count: 0, sample: [], stacks: [], locked: true, closed: true, sensitive: false };
+        const openChild = { ...closedChild, name: "Open child", closed: false, count: 3, sample: ["E:/priv/c/a.cr3"] };
+        ok("a shut locked child tile is a name and a padlock", /lock-art/.test(collectionTile(closedChild, 0, "a", 3)) && !/<img/.test(collectionTile(closedChild, 0, "a", 3)) && /Hidden child/.test(collectionTile(closedChild, 0, "a", 3)));
+        ok("...and an open one is drawn as any other", /<img/.test(collectionTile(openChild, 0, "a", 3)) && !/lock-art/.test(collectionTile(openChild, 0, "a", 3)));
+        ok("isClosedTile: locked and shut only", isClosedTile(closedChild) && !isClosedTile(openChild) && !isClosedTile({ locked: false }) && isClosedTile({ locked: true, unlocked_secs: null }) && !isClosedTile({ locked: true, unlocked_secs: 30 }));
+        CANNED.library_collections = [tile("E:/priv/open", "Open"), tile("E:/priv/secret", "Secret", { locked: true })];
+        SL.dispatch({ type: "library.collectionSet.set", set: "library" });
+        await renderLibraryRoot();
 
         // switching the set
         window.__SL_CALLS.length = 0;
@@ -14214,7 +14286,7 @@
 
         // the password box: a wrong password stays in the box and is cleared; the right one closes it
         const dlg = $("privacy-dialog");
-        lockedCard.click();
+        [...document.querySelectorAll("#library-body .coll-card")].find((c) => /Secret/.test(c.textContent)).click();
         await wait(20);
         const cardNow = [...document.querySelectorAll("#library-body .coll-card")].find((c) => /Secret/.test(c.textContent));
         ok("opening a locked collection asks for its password first", dlg.open && /Unlock Secret/.test($("privacy-title").textContent) && $("privacy-password-again").hidden && !openCollection, String(dlg.open));

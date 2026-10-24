@@ -110,12 +110,12 @@ let thumbVersionsEpoch = 0;
 /// own disk cache (keyed by path+mtime+size) has already regenerated it.
 /// Backend side the extra parameter is ignored, so an unversioned URL still
 /// works.
-const thumbSrc = (path, px = tileDefaultPx()) => {
+const thumbSrc = (path, px = tileDefaultPx(), blur = false) => {
   const v = thumbVersions.get(pathKey(path));
   const r = renderTicks.get(renderTickKey(path));
   // the path in its one spelling (the backend's canon): the same photo from the catalog or from a scan is one address, so one
   // cache entry (#264)
-  return `http://thumb.localhost/?path=${encodeURIComponent(pathKey(path))}&px=${px}${v != null ? `&v=${v}` : ""}${r ? `&r=${r}` : ""}`;
+  return `http://thumb.localhost/?path=${encodeURIComponent(pathKey(path))}&px=${px}${v != null ? `&v=${v}` : ""}${r ? `&r=${r}` : ""}${blur ? "&blur=1" : ""}`;
 };
 
 // ---- face-aware crops (#758) ---------------------------------------------------------------------------------------
