@@ -2093,6 +2093,30 @@
                   reject shows on the picture itself. It is never shown in Develop.</small>
               </label>
             </div>
+            <h3 id="privacy-heading">Privacy</h3>
+            <p class="hint">Which privacy features a collection's Utilities card offers. Switching one off does not clear what is already set.</p>
+            <div class="checkline">
+              <input type="checkbox" id="allow-archiving" />
+              <label for="allow-archiving" style="margin:0">Allow Archiving
+                <small>An Archived collection is kept off Welcome and the Library view and is listed under Utilities &rsaquo; View Collections &rsaquo; Archived. Its photos stay fully searchable.</small>
+              </label>
+            </div>
+            <div class="checkline">
+              <input type="checkbox" id="allow-sensitive" />
+              <label for="allow-sensitive" style="margin:0">Allow Sensitive Collections
+                <small>A Sensitive collection is kept off Welcome and the Library view, shown with blurred pictures under Utilities &rsaquo; View Collections &rsaquo; Sensitive, and its search results wait behind an &ldquo;Other Results&rdquo; banner.</small>
+              </label>
+            </div>
+            <div class="checkline">
+              <input type="checkbox" id="allow-locked" />
+              <label for="allow-locked" style="margin:0">Allow Locked
+                <small id="locked-warning" class="privacy-warning">Locking only restricts access within Storylight. It doesn't stop anyone opening the files on disk.</small>
+              </label>
+            </div>
+            <div class="border-setting"><label for="unlock-minutes">Unlock for</label>
+              <input type="number" id="unlock-minutes" min="1" max="240" step="1" /> <span class="unit">minutes</span>
+              <small>How long a Locked collection stays open after its password is entered. Quitting Storylight locks everything again. 1-240.</small></div>
+            <p class="field-error" data-error="unlock_minutes" hidden></p>
           </section>
 
           <section class="settings-pane" data-section="culling" hidden>

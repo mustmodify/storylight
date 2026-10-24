@@ -2175,6 +2175,23 @@ pub struct Settings {
     /// The gold wash over a selected photo, as a percent (0..=60, default 32; 0 turns it off).
     #[serde(default = "select_wash")]
     pub select_wash: u8,
+    /// Collection privacy (Settings > Organize > Privacy, #707): which of the three features exist. A collection's Utilities card has a
+    /// checkbox only for a feature that is on here. Archiving and Sensitive default on, Locked off (it has a warning to read first).
+    /// Switching a feature off does not clear the flags already set on collections; it only takes the checkbox away.
+    #[serde(default = "yes")]
+    pub allow_archiving: bool,
+    #[serde(default = "yes")]
+    pub allow_sensitive: bool,
+    #[serde(default)]
+    pub allow_locked: bool,
+    /// How long a Locked collection stays open after its password is entered, in minutes (1..=240, default 10). The window is held in the
+    /// app's memory only: a restart locks everything again.
+    #[serde(default = "unlock_minutes")]
+    pub unlock_minutes: u32,
+}
+
+fn unlock_minutes() -> u32 {
+    10
 }
 
 fn border_flagged() -> u8 {
@@ -2214,6 +2231,10 @@ impl Default for Settings {
             border_selected: border_selected(),
             border_active: border_selected(),
             select_wash: select_wash(),
+            allow_archiving: true,
+            allow_sensitive: true,
+            allow_locked: false,
+            unlock_minutes: unlock_minutes(),
         }
     }
 }
@@ -2551,6 +2572,18 @@ mod settings_tests {
         let off = Settings { show_flag_in_preview: false, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
         assert!(!back.show_flag_in_preview, "off is kept");
+    }
+
+    #[test]
+    fn the_privacy_settings_default_to_archiving_and_sensitive_on_locked_off_ten_minutes() {
+        let d = Settings::default();
+        assert!(d.allow_archiving && d.allow_sensitive && !d.allow_locked);
+        assert_eq!(d.unlock_minutes, 10);
+        let old: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
+        assert!(old.allow_archiving && old.allow_sensitive && !old.allow_locked && old.unlock_minutes == 10, "a blob from before #707 reads as the defaults");
+        let on = Settings { allow_locked: true, unlock_minutes: 25, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert!(back.allow_locked && back.unlock_minutes == 25, "a choice survives a round trip");
     }
 }
 
