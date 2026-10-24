@@ -754,6 +754,7 @@ function libraryRootHeadHtml() {
 async function renderLibraryRoot() {
   setWindowTitle("Library");
   openCollection = null;
+  scanActive = false; // no open collection: no scan of one is showing (a late partial for the one left is dropped by its guards)
   visibleKeys.clear();
   publishOpenStack(null); // no collection now: nothing is held behind another
   invoke("library_exif_idle").catch(() => {}); // the list of collections: paused camera-info passes may run (#692)
@@ -5338,7 +5339,10 @@ function showFrameMenu(x, y, g) {
   menu.querySelector('[data-mact="clear"]').onclick = () => {
     hideFrameMenu();
     clearFrameSelection();
-    renderCollection();
+    // in place: the drawer stays and the grid is not rebuilt (LIB-80)
+    const panel = stackOpen() ? document.querySelector(".stack-loupe .frame-panel") : null;
+    if (panel) paintFrameSelection(panel);
+    else renderCollection();
   };
 }
 
@@ -5783,6 +5787,8 @@ function wireStackDrag(g0, stack) {
 /// "Check sharpness" does.
 // loose: a framework handle (observer, directive, animation frame): not state
 let compactObserver = null;
+// loose: the compact header's resize handler, kept so the next bar can remove it
+let compactPlace = null;
 
 function mountCompactHeader(c) {
   if (compactObserver) {
@@ -5813,6 +5819,8 @@ function mountCompactHeader(c) {
     bar.style.top = `${Math.max(0, Math.round(view.getBoundingClientRect().top))}px`;
   };
   place();
+  if (compactPlace) window.removeEventListener("resize", compactPlace); // the last bar's handler goes with the bar
+  compactPlace = place;
   window.addEventListener("resize", place);
 
   bar.querySelector(".title").onclick = () => view.scrollTo({ top: 0, behavior: "smooth" });
