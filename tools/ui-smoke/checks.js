@@ -13700,6 +13700,34 @@
       results.push({ name: "arrival in the open stack (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- LIB-107/130: at the Library root no scan of an open collection is running, and a late partial for the collection that was left throws nothing ---
+    try {
+      const saved = { coll: openCollection, scan: scanActive, html: document.getElementById("library-body").innerHTML };
+      try {
+        showView("library");
+        openCollection = { path: "E:/lr", name: "lr", count: 3, total_bytes: 0, start: "", end: "", present: true };
+        scanActive = true;
+        const p = renderLibraryRoot();
+        ok("the Library root has no scan of an open collection running (LIB-130)", scanActive === false && openCollection === null);
+        const threw = [];
+        const onerr = (e) => threw.push(String(e.message || e));
+        window.addEventListener("error", onerr);
+        try {
+          window.__SL_FACT("grouping/partial", { path: "E:/lr", job: 1, groupings: [] });
+          await wait(30);
+        } finally {
+          window.removeEventListener("error", onerr);
+        }
+        ok("a streamed partial for the collection that was left throws nothing (LIB-107)", threw.length === 0 && openCollection === null, threw.join("; "));
+        await p;
+      } finally {
+        openCollection = saved.coll; scanActive = saved.scan;
+        document.getElementById("library-body").innerHTML = saved.html;
+      }
+    } catch (e) {
+      results.push({ name: "library root and a late partial (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- LIB-80: "Clear selection" in the drawer's frame menu clears the selection in place: the drawer stays and the grid is not rebuilt ---
     try {
       const body = document.getElementById("library-body");

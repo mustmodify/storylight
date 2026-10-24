@@ -754,6 +754,7 @@ function libraryRootHeadHtml() {
 async function renderLibraryRoot() {
   setWindowTitle("Library");
   openCollection = null;
+  scanActive = false; // no open collection: no scan of one is showing (a late partial for the one left is dropped by its guards)
   visibleKeys.clear();
   publishOpenStack(null); // no collection now: nothing is held behind another
   invoke("library_exif_idle").catch(() => {}); // the list of collections: paused camera-info passes may run (#692)
