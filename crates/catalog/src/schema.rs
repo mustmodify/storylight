@@ -24,7 +24,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 28;
+pub const CURRENT_VERSION: i64 = 29;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -129,6 +129,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         26 => v26_collection_removed(tx),
         27 => v27_photos_collection_index(tx),
         28 => v28_collection_walked(tx),
+        29 => v29_collection_privacy(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1109,6 +1110,25 @@ fn v24_search(tx: &Transaction) -> Result<()> {
          INSERT INTO stacks_fts(stacks_fts) VALUES ('rebuild');
          INSERT INTO photos_fts(photos_fts) VALUES ('rebuild');",
 )?;
+    Ok(())
+}
+
+/// v29 — collection privacy (#707): `collections.archived`, `.sensitive` (0 or 1) and `.lock_hash` (the salted slow hash of the collection's
+/// own password, `NULL` for not locked; the password itself is never stored). A collection is Archived or Sensitive, never both: SQLite cannot
+/// add a CHECK across two columns to a table that exists, so two triggers refuse the pair. The flags inherit down the folder tree on read
+/// (`privacy.rs`); a row keeps only its own.
+fn v29_collection_privacy(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE collections ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE collections ADD COLUMN sensitive INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE collections ADD COLUMN lock_hash TEXT;
+         CREATE TRIGGER collections_privacy_xor_update BEFORE UPDATE OF archived, sensitive ON collections
+           WHEN NEW.archived <> 0 AND NEW.sensitive <> 0
+           BEGIN SELECT RAISE(ABORT, 'a collection is Archived or Sensitive, not both'); END;
+         CREATE TRIGGER collections_privacy_xor_insert BEFORE INSERT ON collections
+           WHEN NEW.archived <> 0 AND NEW.sensitive <> 0
+           BEGIN SELECT RAISE(ABORT, 'a collection is Archived or Sensitive, not both'); END;",
+    )?;
     Ok(())
 }
 

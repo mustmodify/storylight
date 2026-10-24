@@ -129,6 +129,8 @@ fn the_starter_label_names_become_colour_words_and_a_renamed_one_stays() {
              UPDATE labels SET name='Mine' WHERE slot=3;
              UPDATE labels SET name='Come back to this' WHERE slot=4;
              UPDATE labels SET name='Special' WHERE slot=5;
+             DROP TRIGGER collections_privacy_xor_update; DROP TRIGGER collections_privacy_xor_insert;
+             ALTER TABLE collections DROP COLUMN archived; ALTER TABLE collections DROP COLUMN sensitive; ALTER TABLE collections DROP COLUMN lock_hash;
              ALTER TABLE photos DROP COLUMN label_clear;
              ALTER TABLE collections DROP COLUMN missing_since;
              DROP TABLE tag_edits; DROP TABLE score_edits; ALTER TABLE collections DROP COLUMN walked; ALTER TABLE collections DROP COLUMN removed_at;

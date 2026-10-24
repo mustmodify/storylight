@@ -9,6 +9,7 @@ pub mod copycheck;
 pub mod export_file;
 pub mod localdata;
 pub mod multiexp;
+pub mod password;
 pub mod pathkey;
 pub mod rendered;
 
