@@ -14,7 +14,7 @@
 //! escaping wrong, and the format cannot survive a port or a web surface at
 //! all. Forward slashes cost nothing to adopt: **Windows file APIs accept them
 //! natively**, so no Win32 or `std` file call needs a converted path. The exceptions are
-`\?`//! what is not a file API: the shell (opening Explorer on a path), `\\?\` extended-length
+//! what is not a file API: the shell (opening Explorer on a path), `\\?\` extended-length
 //! paths, and command lines handed to other programs, which want native separators
 //! (see `display`).
 //!
