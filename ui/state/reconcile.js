@@ -128,7 +128,7 @@
         const target = after[0] || before[before.length - 1] || null;
         if (target) {
           const fs = frames(target);
-          const ordered = root.sortFrames ? root.sortFrames(fs, lib0.sort.stack, flagOf) : fs;
+          const ordered = root.sortFrames ? root.sortFrames(fs, "flag", flagOf) : fs; // a stack opens picks first (SORT_DEFAULTS.stack)
           const names = ordered.filter((f) => passes(f.path)).map((f) => f.filename);
           const first = ordered.find((f) => passes(f.path));
           stack = target.key;

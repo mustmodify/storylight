@@ -4262,6 +4262,44 @@ function neighbourStack(fromKey, dir) {
   return (dir > 0 ? candidates[0] : candidates[candidates.length - 1]) || null;
 }
 
+/// The screen follows a move the store made under a flag filter (#783; the rule is in ui/state/reconcile.js): a flag took the cursor's photo
+/// out of the filter, so the next photo has the cursor (and the preview and the full picture), or took the last passing photo out of the
+/// open stack, so the next stack is open on its first photo, in the same view. Only what the screen does not already show is done: a switch
+/// the user made has set the drawer's key (or `switchTarget`) already.
+SL.render((next, prev) => {
+  const L = next.view.library, P = prev.view.library;
+  if (L.flagFilter === "all" && P.flagFilter === "all") return;
+  if (L.stack === P.stack && L.photo === P.photo && L.full === P.full) return;
+  if (!onScreen("library")) return;
+  const drawn = document.querySelector(".stack-loupe:not(.leaving)");
+  if (P.stack && L.stack !== P.stack) {
+    if (!drawn) return;
+    if (!L.stack) {
+      // no stack has a photo that passes: back to the grid, which says so
+      if (fullViewIsOpen()) fullViewClose(false);
+      closeLoupe();
+      renderCollectionLive();
+      return;
+    }
+    if (switchTarget === L.stack || drawn.dataset.key === L.stack) return; // the screen is there, or on its way
+    const target = groupings.find((x) => x.key === L.stack);
+    if (!target) return;
+    if (fullViewIsOpen()) {
+      // the drawer behind is switched at once, then full-view opens on the photo it landed on (Back returns to this stack)
+      const fromPreview = !!(P.full && P.full.fromPreview);
+      fullViewClose(false);
+      expandStack(target, null, { focus: "first", instant: true, select: true });
+      if (L.photo) fullViewOpen(L.photo, target, { fromPreview });
+      return;
+    }
+    switchStack(target, drawn, { focus: "first", preview: L.level === 3, select: true });
+    return;
+  }
+  // the same stack: the cursor moved to the next photo
+  if (L.photo !== P.photo) previewViewFollow();
+  if (fullViewIsOpen()) fullViewFollow();
+});
+
 /// Say that Ctrl+Right or Ctrl+Left has nowhere to go: in the drawer's header, and as a hint.
 function sayStackEnd(dir) {
   const text = dir > 0 ? "Last stack" : "First stack";
@@ -4456,6 +4494,7 @@ function expandStack(g0, stackEl, keep) {
   const shownFrames = gd.frames.filter((f) => !isIgnored(f) && framePasses(f.path));
   const landOn = keep && keep.focus === "last" ? shownFrames[shownFrames.length - 1] : shownFrames[0];
   focusFile = landOn ? landOn.filename : gd.frames[0] ? gd.frames[0].filename : null;
+  if (keep && keep.select && landOn) frameSelection = new Set([landOn.filename]); // a flag emptied the last stack: the landing photo is selected alone (#783)
   noteStackFocus(); // the frame it opens on is the likeliest Edit
 
   markOpenStack(g.key);
@@ -4473,6 +4512,7 @@ function expandStack(g0, stackEl, keep) {
   $("crumb-coll").onclick = () => closeLoupe();
 
   const loupe = document.createElement("div");
+  loupe.dataset.key = g.key; // which stack this drawer shows (the store's open stack is compared with it)
   // a switch puts the new stack in the drawer as it was: no slide in, the same height, the photos faded in below
   loupe.className = keep ? "stack-loupe" : "stack-loupe entering";
   loupe.innerHTML = `

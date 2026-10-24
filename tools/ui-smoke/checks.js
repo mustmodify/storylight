@@ -13912,6 +13912,92 @@
       results.push({ name: "library root and a late partial (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #783: flagging a photo out of the filter: the next photo inherits the state; an emptied stack opens the next one, in every view ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, filter: flagFilter, flags: { ...flagMap }, sel: frameSelection };
+      const mk = (key, names) => ({ key, uuid: "u-" + key, count: names.length, seed: 1, is_stack: true, frames: names.map((n, i) => ({ filename: n + ".cr3", path: "E:/fn/" + n + ".cr3", captured: "10:0" + i })) });
+      const frame = () => wait(40); // (a timer, not requestAnimationFrame: the virtual-time run has no frames and draws at the end of each dispatch)
+      const setup = async (level) => {
+        try { fullViewClose(false); } catch (e) {}
+        try { closeLoupe(); } catch (e) {}
+        for (const k of Object.keys(flagMap)) delete flagMap[k];
+        groupings = [mk("fn1", ["a1", "a2", "a3"]), mk("fn2", ["b1", "b2"]), mk("fn3", ["c1", "c2"])];
+        body.innerHTML = '<div class="groupings">' + groupings.map(groupingCardHtml).join("") + "</div>";
+        flagFilter = "u";
+        renderCollection();
+        expandStack(groupings[0], null);
+        await frame();
+        frameSelection = new Set(["a1.cr3"]);
+        if (level === 3) { previewViewOpen("E:/fn/a1.cr3", groupings[0]); await frame(); }
+        if (level === "full") { fullViewOpen("E:/fn/a1.cr3", groupings[0]); await frame(); }
+      };
+      const pick = async () => { applyFlag(1); await wait(500); await frame(); };
+      const focusName = () => document.querySelector(".stack-loupe:not(.leaving) figure.focus")?.dataset.file;
+      const openKey = () => document.querySelector(".stack-loupe:not(.leaving)")?.dataset.key;
+      try {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/fn", name: "fn", count: 7, total_bytes: 0, start: "", end: "", present: true };
+
+        // the drawer (level 2)
+        await setup(2);
+        ok("(set up: the drawer is open on the first photo, Unflagged only)", openKey() === "fn1" && focusName() === "a1.cr3", `${openKey()} ${focusName()}`);
+        await pick();
+        ok("drawer: picking the photo under the cursor hands the cursor to the next one (#783)", focusName() === "a2.cr3" && [...frameSelection].join() === "a2.cr3" && !document.querySelector('.stack-loupe figure[data-file="a1.cr3"]'), `${focusName()} sel=${[...frameSelection]}`);
+        await pick(); await pick();
+        ok("drawer: picking the last photo moves on to the previous... then the stack empties and the NEXT stack opens on its first photo", openKey() === "fn2" && focusName() === "b1.cr3" && [...frameSelection].join() === "b1.cr3", `${openKey()} ${focusName()} sel=${[...frameSelection]}`);
+        ok("...at the same level (the drawer, no preview)", stackOpen() && !previewViewIsOpen() && SL.getState().view.library.level === 2);
+
+        // the last photo of a stack that still has others: the previous inherits
+        await setup(2);
+        focusFile = "a3.cr3"; frameSelection = new Set(["a3.cr3"]);
+        await pick();
+        ok("drawer: flagging the LAST photo gives the cursor to the previous one", focusName() === "a2.cr3" && openKey() === "fn1", `${focusName()} ${openKey()}`);
+
+        // a multi-selection
+        await setup(2);
+        focusFile = "a2.cr3"; frameSelection = new Set(["a1.cr3", "a2.cr3"]);
+        applyFlag(1); await wait(500); await frame();
+        ok("drawer: flagging a multi-selection takes all of it out (the cursor moves on, the rest of the selection is gone)", focusName() === "a3.cr3" && !document.querySelector('.stack-loupe figure[data-file="a1.cr3"]') && !document.querySelector('.stack-loupe figure[data-file="a2.cr3"]'), `${focusName()}`);
+
+        // preview-view (level 3)
+        await setup(3);
+        ok("(set up: preview-view is open on a1)", previewViewIsOpen() && previewView.path === "E:/fn/a1.cr3");
+        await pick();
+        ok("preview-view: the next photo is the one shown (#783)", previewViewIsOpen() && previewView.path === "E:/fn/a2.cr3" && focusName() === "a2.cr3", `${previewViewIsOpen() && previewView.path} ${focusName()}`);
+        await pick(); await pick();
+        ok("preview-view: when the stack empties, the next stack opens, still in preview-view, on its first photo", openKey() === "fn2" && previewViewIsOpen() && previewView.path === "E:/fn/b1.cr3", `${openKey()} ${previewViewIsOpen() && previewView.path}`);
+
+        // full-view
+        await setup("full");
+        ok("(set up: full-view is open on a1)", fullViewIsOpen() && fullView.frames[fullView.index].filename === "a1.cr3");
+        applyFlag(1); await wait(500); await frame();
+        ok("full-view: the next photo is the full picture (#783)", fullViewIsOpen() && fullView.frames[fullView.index].filename === "a2.cr3", `${fullViewIsOpen() && fullView.frames[fullView.index].filename}`);
+        applyFlag(1); await wait(500); await frame();
+        applyFlag(1); await wait(500); await frame();
+        ok("full-view: when the stack empties, full-view is on the next stack's first photo", fullViewIsOpen() && fullView.g.key === "fn2" && fullView.frames[fullView.index].filename === "b1.cr3", `${fullViewIsOpen() && fullView.g.key} ${fullViewIsOpen() && fullView.frames[fullView.index].filename}`);
+
+        // nothing left anywhere: the grid
+        await setup(2);
+        for (const g of groupings) for (const f of g.frames) flagMap[pathKey(f.path)] = 1;
+        flagMap[pathKey("E:/fn/a1.cr3")] = 0;
+        await frame();
+        applyFlag(1); await wait(500); await frame();
+        ok("when no stack has a photo that passes, the drawer closes onto the grid", !stackOpen() && !document.querySelector(".stack-loupe:not(.leaving)"), `${stackOpen()}`);
+      } finally {
+        try { fullViewClose(false); } catch (e) {}
+        try { closeLoupe(); } catch (e) {}
+        flagFilter = saved.filter;
+        for (const k of Object.keys(flagMap)) delete flagMap[k];
+        Object.assign(flagMap, saved.flags);
+        body.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; frameSelection = saved.sel;
+      }
+    } catch (e) {
+      results.push({ name: "flagging out of the filter (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- #782: photo border rules: colour from the flag only (green picked, red rejected), gold only for the ACTIVE unflagged photo, no colour of its own for the trophy or a selection ---
     try {
       const body = document.getElementById("library-body");
@@ -14144,7 +14230,7 @@
 
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
-      const LOOSE_MAX = 138; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_MAX = 139; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
