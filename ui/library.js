@@ -4559,7 +4559,11 @@ function expandStack(g0, stackEl, keep) {
       // Delete the stack; its frames become single photos and stay that way
       // (grouping does not take them back). One Ctrl+Z restores the stack.
       // stackUpdate re-renders, which tears the loupe down.
-      await stackUpdate({ uuid: g.uuid, images: null });
+      try {
+        await stackUpdate({ uuid: g.uuid, images: null });
+      } catch (e) {
+        alert(`Could not dissolve this stack: ${e}`);
+      }
     };
   }
   wireFrameFigures(gd, panel);
@@ -5046,7 +5050,11 @@ function showGridMenu(x, y, g) {
   const mergeBtn = menu.querySelector('[data-mact="merge"]');
   if (mergeBtn) mergeBtn.onclick = async () => {
     hideFrameMenu();
-    await mergeAndActivate([...selectedGroupings]);
+    try {
+      await mergeAndActivate([...selectedGroupings]);
+    } catch (e) {
+      alert(`Could not merge these stacks: ${e}`);
+    }
   };
 }
 
