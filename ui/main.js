@@ -968,6 +968,7 @@ function render() {
 /// off) is not unfinished.
 function importUnfinished(g) {
   const r = g.imported;
+  if (importing.has(g.key)) return false; // a running import has no finish time yet: it has not broken off
   return !!r && !r.verified && (!r.imported_at || r.file_count < g.count);
 }
 

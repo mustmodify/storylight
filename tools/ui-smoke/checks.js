@@ -11052,6 +11052,24 @@
         ok("...which looks for cards again", asked(n) === 1);
         ok("...and closes the menu", document.getElementById("card-import-utilities").hidden);
 
+        // IMP-43: an import that is running is not labelled "didn't finish", even though its record has no finish time yet
+        {
+          const running = { ...ev, key: "smoke|675|running", name: "Running one", imported: { destination: "D:/Photos/Running", verified: false, imported_at: null, file_count: 0, copies: [] } };
+          CANNED.ingest_scan = [running];
+          importing.set(running.key, null);
+          try {
+            await scan();
+            ok("a running import is not labelled 'didn't finish' after a rescan (IMP-43)", !document.querySelector(".event[data-key='smoke|675|running'] .import-unfinished"), $("groups").textContent.slice(0, 120));
+            importing.delete(running.key);
+            await scan();
+            ok("...but the same record, not running, is (a broken-off import)", !!document.querySelector(".event[data-key='smoke|675|running'] .import-unfinished"));
+          } finally {
+            importing.delete(running.key);
+            CANNED.ingest_scan = [ev];
+            await scan();
+          }
+        }
+
         // IMP-56: a count of one reads "1 file", not "1 files"
         ok("a delete summary of one file says '1 file' (IMP-56)", /^Deleted 1 file from the card\./.test(deleteSummary({ deleted: 1, missing: [], failed: [] })) && /^Deleted 2 files /.test(deleteSummary({ deleted: 2, missing: [], failed: [] })));
         CANNED.ingest_devices = [{ ...card, file_count: 1 }];
