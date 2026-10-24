@@ -1582,7 +1582,7 @@ mod tests {
             left_right_ev: None,
             top_bottom_ev: None,
             sharp: None,
-            eyes: Some(Eyes { mesh_face: 0.99, blink: [0.05; 2], look_down: [0.0; 2], aspect: [0.3; 2], pitch: Some(0.0), expression: x, gaze: g }),
+            eyes: Some(Eyes { mesh_face: 0.99, blink: [0.05; 2], look_down: [0.0; 2], aspect: [0.3; 2], pitch: Some(0.0), expression: x, gaze: g, eye_sharp: None }),
         };
         let smile = Expression { smile: [0.8; 2], mouth_open: 0.0, squint: [0.0; 2], brows: [0.9; 3] };
         let neutral = Expression { smile: [0.0; 2], mouth_open: 0.0, squint: [0.0; 2], brows: [0.0; 3] };

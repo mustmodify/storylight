@@ -1596,7 +1596,7 @@ mod tests {
     #[test]
     fn expression_and_gaze_show_as_rows_and_tags() {
         use crate::expression::{Expression, Gaze};
-        let eyes = |x, g| Some(crate::subjects::Eyes { mesh_face: 0.99, blink: [0.05, 0.05], look_down: [0.0; 2], aspect: [0.3; 2], pitch: Some(0.0), expression: x, gaze: g });
+        let eyes = |x, g| Some(crate::subjects::Eyes { mesh_face: 0.99, blink: [0.05, 0.05], look_down: [0.0; 2], aspect: [0.3; 2], pitch: Some(0.0), expression: x, gaze: g, eye_sharp: None });
         let mut f = face(140.0);
         f.eyes = eyes(Some(Expression { smile: [0.8, 0.8], mouth_open: 0.5, squint: [0.0; 2], brows: [0.0; 3] }), Some(Gaze { yaw: 0.0, across: [0.0; 2], down: [0.0; 2] }));
         let r = report(with_subjects(vec![], vec![f]));

@@ -42,12 +42,15 @@ fn margins(e: &lib::subjects::Eyes) -> Vec<(&'static str, f32)> {
 fn main() {
     let mut args = std::env::args().skip(1);
     let (mut every, mut per_word, mut out) = (1usize, 10usize, PathBuf::from("face-words-out"));
+    let mut all_faces = false;
     let mut rest = Vec::new();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--every" => every = args.next().unwrap().parse().unwrap(),
             "--per-word" => per_word = args.next().unwrap().parse().unwrap(),
             "--out" => out = args.next().unwrap().into(),
+            // Write a crop of every face read, named with its two eye-sharpness numbers (#788 F3).
+            "--all-faces" => all_faces = true,
             _ => rest.push(a),
         }
     }
@@ -86,6 +89,11 @@ fn main() {
             let Some(e) = &f.eyes else { continue };
             let (Some(x), Some(g)) = (&e.expression, &e.gaze) else { continue };
             read_faces += 1;
+            if all_faces {
+                if let Some(es) = e.eye_sharp {
+                    crop(&path, i, &out, "all", "faces", read_faces, es[0].min(es[1]) as f32);
+                }
+            }
             let words = ex::expression_words(e);
             let call = ex::gaze_call(e);
             let (gx, gy) = ex::gaze_degrees(e, g);
