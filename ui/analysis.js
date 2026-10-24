@@ -308,6 +308,29 @@ function paintAnalysis(report) {
   });
 }
 
+/// While a frame is measured (#535): the cards' shapes without values. When the machine is what holds the measuring up, one plain
+/// line says so ("Waiting: the computer is busy (processor at 95%)."), the same line everywhere something waits on the health gate
+/// (the health tick carries it); with a healthy machine there is no line, only the skeleton.
+function analysisSkeletonHtml() {
+  return (
+    `<div class="an-wait" id="an-wait" role="status"${analysisWaitLine() ? "" : " hidden"}>${esc(analysisWaitLine())}</div>` +
+    `<div class="an-skel" id="an-skel"><div class="an-skel-card"></div><div class="an-skel-card"></div><div class="an-skel-card"></div></div>`
+  );
+}
+
+function analysisWaitLine() {
+  return (typeof lastHealthTick !== "undefined" && lastHealthTick && lastHealthTick.waitLine) || "";
+}
+
+/// The health tick changed: keep the line on a skeleton that is still showing right.
+function refreshAnalysisWaitLine() {
+  const el = $("an-wait");
+  if (!el || !$("an-skel")) return; // the report is in, or nothing is being measured
+  const line = analysisWaitLine();
+  el.textContent = line;
+  el.hidden = !line;
+}
+
 function analysisEmpty(message) {
   analysisPath = null;
   analysisOverlay = null;
@@ -341,7 +364,7 @@ function renderAnalysis() {
     analysisOverlay = null;
     $("analysis-photo").innerHTML = `<img alt="${esc(fname)}" src="${esc(thumbSrc(path, ANALYSIS_PHOTO_PX))}">`;
     $("analysis-photo").querySelector("img").onload = drawAnalysisBoxes;
-    $("analysis-panel").innerHTML = `<div class="dev-note">Measuring&hellip;</div>`;
+    $("analysis-panel").innerHTML = analysisSkeletonHtml();
   }
   const ask = ++analysisAsk;
   invoke("photo_analysis", { path })

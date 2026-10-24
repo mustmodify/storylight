@@ -147,6 +147,8 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
                 "health": serde_json::to_value(&health).unwrap_or(serde_json::Value::Null),
                 "redNotice": red_notice.is_some(),
                 "redReason": red_notice.map(|r| r.as_str()),
+                // The one plain line for anything that waits on the machine (#535), or null when it is healthy.
+                "waitLine": health.wait_line(),
             }),
         );
 

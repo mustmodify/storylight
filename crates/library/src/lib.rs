@@ -1995,9 +1995,9 @@ fn rank_parts_in(m: &analysis::Measured, burst: rubric::face::Burst) -> (f32, f3
 
 /// Debug/tuning: [`rank_parts`] for one frame. Powers the MCP metrics and the
 /// `rank_dump` example so the composite can be eyeballed and the weights tuned
-/// on a real shoot.
+/// on a real shoot. A frame no pass has reached is measured now, detectors included, as an action (#535).
 pub fn rank_breakdown(path: &str) -> (f32, f32, f32, f32, f32) {
-    rank_parts(&quality_inputs(Path::new(path), false))
+    rank_parts(&quality_inputs(Path::new(path), true))
 }
 
 #[cfg(test)]
@@ -2317,9 +2317,9 @@ mod rank_tests {
 }
 
 /// All issues detected for one frame: softness, blown area, and the light and
-/// sharpness of the main person and face.
+/// sharpness of the main person and face. A frame no pass has reached is measured now, detectors included, as an action (#535).
 pub fn frame_issues(path: &str) -> Vec<Issue> {
-    issues_of(&quality_inputs(Path::new(path), false))
+    issues_of(&quality_inputs(Path::new(path), true))
 }
 
 fn issues_of(m: &analysis::Measured) -> Vec<Issue> {
@@ -2743,10 +2743,10 @@ pub(crate) fn measure_many(paths: &[PathBuf], detect: bool) -> Vec<analysis::Mea
 /// The rank and acceptability of one stack's frames, each judged in its burst:
 /// for each of `frames` (full paths with capture times, unix seconds), in the
 /// order given, [`rank_breakdown`]'s five numbers and [`frame_issues`]' issues.
-/// Reads the stored records only (no detection), like those two.
+/// Reads the stored records; a frame no pass has reached is measured now, detectors included, as an action (#535), like those two.
 pub fn rank_stack(frames: &[(String, Option<i64>)]) -> Vec<((f32, f32, f32, f32, f32), Vec<Issue>)> {
     let paths: Vec<PathBuf> = frames.iter().map(|(p, _)| PathBuf::from(p)).collect();
-    let ms = measure_many(&paths, false);
+    let ms = measure_many(&paths, true);
     let bursts = bursts_of(&frames.iter().zip(&ms).map(|((_, t), m)| (*t, m)).collect::<Vec<_>>());
     ms.iter().zip(bursts).map(|(m, b)| (rank_parts_in(m, b), issues_in(m, b))).collect()
 }

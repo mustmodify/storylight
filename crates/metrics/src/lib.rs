@@ -161,6 +161,30 @@ impl Health {
     pub fn low_score(&self) -> Score {
         worst(self.metrics().iter().map(|m| m.score))
     }
+
+    /// The one plain line for "this is waiting on the machine, not the app being slow" (#535), worded from the worst reading that
+    /// is orange or red (a D or an F, where the throttle slows or stops chores), or `None` when the machine is healthy. ONE helper,
+    /// so every place that waits on the health gate says it the same way. The numbers are this sample's own.
+    pub fn wait_line(&self) -> Option<String> {
+        self.wait_cause().map(|c| format!("Waiting: {c}."))
+    }
+
+    /// The cause alone ("the computer is busy (processor at 95%)"), for text that says it in its own sentence (the MCP tools);
+    /// the same reading as [`Health::wait_line`].
+    pub fn wait_cause(&self) -> Option<String> {
+        let (kind, score) = [&self.processor, &self.memory, &self.gpu, &self.storage]
+            .into_iter()
+            .filter(|m| matches!(m.score.band(), Band::Orange | Band::Red))
+            .filter_map(|m| m.score.points().map(|p| (m.kind, p)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        Some(match kind {
+            // The processor score is a straight ramp from 10% busy (4.0) to 90% (0.0): read the percentage back off it.
+            "processor" => format!("the computer is busy (processor at {:.0}%)", 10.0 + 80.0 * (1.0 - score / 4.0)),
+            "memory" => format!("memory is low ({} GB free)", gib(self.available_memory)),
+            "gpu" => "the graphics card is busy".to_string(),
+            _ => "the disk is nearly full".to_string(),
+        })
+    }
 }
 
 // ------------------------------------------------------------ scoring
@@ -392,6 +416,34 @@ mod tests {
     }
 
     use super::*;
+
+    fn metric(kind: &'static str, points: f32) -> Metric {
+        Metric { kind, score: Score::from_points(points), detail: String::new() }
+    }
+    fn health(processor: f32, memory: f32, gpu: f32, storage: f32, available: u64) -> Health {
+        Health { processor: metric("processor", processor), memory: metric("memory", memory), storage: metric("storage", storage), gpu: metric("gpu", gpu), available_memory: available }
+    }
+
+    /// #535: one plain line, worded from the worst unhealthy reading; none for a healthy machine.
+    #[test]
+    fn wait_line_names_the_machine_only_when_it_is_the_hold_up() {
+        let gb = 1u64 << 30;
+        assert_eq!(health(4.0, 3.0, 4.0, 4.0, 8 * gb).wait_line(), None, "healthy: no line");
+        assert_eq!(health(2.0, 2.0, 2.0, 2.0, 8 * gb).wait_line(), None, "a C is not a wait");
+        // 95% busy is below the ramp's end: score 0.
+        assert_eq!(health(0.0, 3.0, 4.0, 4.0, 8 * gb).wait_line().as_deref(), Some("Waiting: the computer is busy (processor at 90%)."));
+        // 50% busy: 4.0 * (1 - 40/80) = 2.0 is a C; 70% busy: score 1.0 is a D, orange.
+        assert_eq!(health(1.0, 3.0, 4.0, 4.0, 8 * gb).wait_line().as_deref(), Some("Waiting: the computer is busy (processor at 70%)."));
+        assert_eq!(health(4.0, 0.5, 4.0, 4.0, gb + gb / 5).wait_line().as_deref(), Some("Waiting: memory is low (1.2 GB free)."));
+        assert_eq!(health(4.0, 3.0, 0.5, 4.0, 8 * gb).wait_line().as_deref(), Some("Waiting: the graphics card is busy."));
+        assert_eq!(health(4.0, 3.0, 4.0, 0.0, 8 * gb).wait_line().as_deref(), Some("Waiting: the disk is nearly full."));
+        // The worst one is named when several are unhealthy.
+        assert_eq!(health(1.0, 0.2, 4.0, 4.0, gb).wait_line().as_deref(), Some("Waiting: memory is low (1.0 GB free)."));
+        // An unreadable subsystem never makes a line.
+        let mut h = health(4.0, 3.0, 4.0, 4.0, gb);
+        h.gpu.score = Score::Unknown;
+        assert_eq!(h.wait_line(), None);
+    }
 
     #[test]
     fn points_round_trip_and_clamp() {

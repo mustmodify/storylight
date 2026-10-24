@@ -12219,6 +12219,28 @@
       await new Promise((r) => setTimeout(r, 30));
       ok("a late answer for the previous photo does not overwrite the panel", document.getElementById("analysis-panel").innerHTML === painted && !/STALE/.test(painted));
 
+      // While a frame is measured (#535): the cards' shapes, and one plain line only when the machine is the hold-up.
+      {
+        const waitEl = () => document.getElementById("an-wait");
+        let release2;
+        CANNED.photo_analysis = new Promise((r) => (release2 = r));
+        window.__SL_EMIT("health://tick", { score: 3.2, band: "green", waitLine: null });
+        developContext.index = 1;
+        renderAnalysis(); // a photo not shown yet, held
+        ok("a frame being measured shows a skeleton, not 'Measuring'", document.querySelectorAll("#analysis-panel .an-skel-card").length === 3 && !/Measuring/.test(document.getElementById("analysis-panel").textContent));
+        ok("with a healthy machine there is no line", waitEl() && waitEl().hidden && waitEl().textContent === "");
+        window.__SL_EMIT("health://tick", { score: 0.5, band: "red", waitLine: "Waiting: the computer is busy (processor at 95%)." });
+        ok("when the machine is the hold-up the skeleton says so", !waitEl().hidden && waitEl().textContent === "Waiting: the computer is busy (processor at 95%).", waitEl().textContent);
+        window.__SL_EMIT("health://tick", { score: 3.2, band: "green", waitLine: null });
+        ok("and the line goes when the machine recovers", waitEl().hidden && waitEl().textContent === "");
+        CANNED.photo_analysis = CANNED.photo_analysis_saved;
+        developContext.index = 0;
+        release2(CANNED.photo_analysis);
+        renderAnalysis();
+        await new Promise((r) => setTimeout(r, 30));
+        ok("the skeleton is replaced by the report", !document.getElementById("an-skel") && document.querySelectorAll("#analysis-panel [data-section]").length > 0);
+      }
+
       // A chip with boxes toggles them over the photo (#677); several at once; the ones on are remembered.
       const boxes = () => [...document.querySelectorAll("#analysis-photo .an-boxes .an-box")].map((b) => b.dataset.box);
       const chip = (tag) => [...document.querySelectorAll('#analysis-panel [data-section="tags"] .an-chip')].find((c) => c.textContent === tag);
@@ -15196,12 +15218,14 @@
     WRITE_SETTLE_MS = settleWas;
     ok("no key event of the run was dispatched at the document or window, where a handler cannot read its target", documentKeyThrows <= KNOWN_DOCUMENT_KEY_THROWS, `${documentKeyThrows} > ${KNOWN_DOCUMENT_KEY_THROWS}`);
     window.__SL_END = results.length; // the end mark: the last statement of the suite was reached, after this many checks
+    document.documentElement.setAttribute("data-sl-end", String(results.length)); // ...and in the DOM, for a runner that only dumps the page (virtual-run.js)
     window.__SL_DONE = true;
     render();
   })().catch((e) => {
     // the async part threw outside any check's own try: the suite stopped here, and says so
     results.push({ name: `the suite stopped after ${results.length} checks`, pass: false, detail: String((e && e.stack) || e) });
     window.__SL_STOPPED = results.length;
+    document.documentElement.setAttribute("data-sl-stopped", String(results.length));
     window.__SL_DONE = true;
     render();
   });

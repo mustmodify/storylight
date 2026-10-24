@@ -441,6 +441,7 @@ function formatScore(s) {
 let lastHealthTick = null;
 function updateHealthPill(h) {
   lastHealthTick = h;
+  if (typeof refreshAnalysisWaitLine === "function") refreshAnalysisWaitLine(); // a measuring skeleton shows the machine's line (#535)
   const pill = $("health-pill");
   const dot = $("health-dot");
   const num = $("health-num");
