@@ -14,8 +14,9 @@ batch), so you sit down in Lightroom once instead of five times. It collects:
 | F | #626 E3, your own Lightroom HDR merge | 1 | yes |
 | G | #544 baseline exposure at four ISOs | 4 | yes |
 | H | #543 the slider ends, -100 and +100 | 28 | yes (small, quick) |
+| I | #361/#360 Camera Matching profile check | 2 | yes (two clicks) |
 
-91 exports are needed, 121 with A+. Nothing here is urgent: the builds that use
+93 exports are needed, 123 with A+. Nothing here is urgent: the builds that use
 them come after your four priorities.
 
 ## Which photos must be exact (JW asked, 2026-09-26: "LR doesn't make it easy to find by filename")
@@ -300,6 +301,24 @@ folder). One slider at a time, the others at 0, and each slider at **-100 and
 Fourteen files per raw, 28 in all, into the one folder; the `end <slider>
 <value>` text in the name is what the builder reads (the embedded settings
 confirm the value). Virtual copies, same export preset as every batch.
+
+## I. Camera Matching profile check (#361, #360; added 2026-10-24)
+
+Two fixes to how Storylight draws Lightroom's Camera Matching profiles
+(Camera Standard, Landscape, ...) are built but held, because nothing has
+compared them with Lightroom yet. One raw, two exports:
+
+- Any Canon R5 raw with colour and a range of tones, for example
+  `E:\Photography\2026\Roadside Flowers\_T1A8270.CR3` (any similar photo is fine;
+  keep its own file name).
+
+| State | File name |
+|---|---|
+| Zeroed, profile **Camera Standard** | `<raw> camera standard zeroed.jpg` |
+| Zeroed, profile **Adobe Standard** | `<raw> adobe standard zeroed.jpg` |
+
+"Zeroed" as above (virtual copy, lens corrections off). Two files, into the one
+folder.
 
 ## When you're done
 
