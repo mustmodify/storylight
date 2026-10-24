@@ -4,7 +4,7 @@ Status (2026-10-11): **research + a recommended shape; the mask substrate
 (#147) is built in the pipeline** (`masks` in `Params`, `masks.rs`, `ui/masks.js`);
 AI masks (#151) are **ON HOLD (#176)**: JW's ruling waits on the findings listed in
 @docs/design/masking-trial.md, the content-aware masking trial. Closes the "fully
-open, no design" note on @TODO.md #73; the work items it produces are #147–#152,
+open, no design" note on todo #73; the work items it produces are #147–#152,
 and the geometry ones it leans on are #142–#146 (#142's overlay fork settled and
 #143 crop + #144 rotate built 2026-08-23 — see §5).
 
@@ -139,7 +139,7 @@ at all**:
 
 This is `src/common/ai/segmentation.h` + `masks/object.c`, and it is a **SAM
 (Segment Anything) deployment on ONNX Runtime**, which is exactly the stack
-@docs/SPEC.md §3 and @TODO.md #80 already commit us to (`ort` + DirectML). Six
+@docs/SPEC.md §3 and todo #80 already commit us to (`ort` + DirectML). Six
 design decisions in it are worth copying outright:
 
 1. **Encoder and decoder are two separate `.onnx` files.** The expensive half is

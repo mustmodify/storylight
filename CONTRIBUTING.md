@@ -560,7 +560,7 @@ branch lands. That nearly happened with v13 on 2026-08-23.
 - Don't let JW run a branch with a migration unless you intend to merge it
   straight after.
 - Never edit a migration that has shipped; add the next one
-  (@ARCHITECTURE.md, crate rules). **"Shipped" means run by any real catalog**,
+  (@ARCHITECTURE.md, "The crate workspace"). **"Shipped" means run by any real catalog**,
   JW's or anyone's: the check is that the main exe is older than the merge and
   there is no `catalog.slcat.pre-vN` beside the catalog (the app writes that
   backup before it migrates, `crates/catalog/src/schema.rs`). Until both hold,
