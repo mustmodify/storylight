@@ -92,6 +92,16 @@ pub const MODELS: &[Model] = &[
         ],
     },
     Model {
+        id: "animal",
+        what: "Animals, finer: a larger object detector (D-FINE-X) for birds and pets; under measurement against the people-and-objects model (#517).",
+        files: &[File {
+            name: "dfine_x_obj2coco.onnx",
+            url: Some("https://huggingface.co/onnx-community/dfine_x_obj2coco-ONNX/resolve/main/onnx/model.onnx"),
+            bytes: 251_138_448,
+            sha256: "486ee1cba40b25f3ea8d6783f664eca88b7c12d01078984834d36834d9b2c802",
+        }],
+    },
+    Model {
         id: "regions",
         what: "Sky, plants, water, ground, buildings and people: the AI masks that select by what is in the photo.",
         files: &[
@@ -270,6 +280,18 @@ mod tests {
 
     fn sum(b: &[u8]) -> String {
         hex(&Sha256::digest(b))
+    }
+
+    /// #517: the animal model is exactly the file the Tech Lead picked (board 1788): its size and sha256 are checked on download.
+    #[test]
+    fn the_animal_model_is_the_picked_file() {
+        let m = find("animal").expect("the animal model is in the list");
+        let f = &m.files[0];
+        assert_eq!(m.files.len(), 1);
+        assert_eq!(f.name, "dfine_x_obj2coco.onnx");
+        assert_eq!(f.url, Some("https://huggingface.co/onnx-community/dfine_x_obj2coco-ONNX/resolve/main/onnx/model.onnx"));
+        assert_eq!((f.bytes, f.sha256), (251_138_448, "486ee1cba40b25f3ea8d6783f664eca88b7c12d01078984834d36834d9b2c802"));
+        assert_eq!(known_sha256("dfine_x_obj2coco.onnx"), Some(f.sha256));
     }
 
     #[test]

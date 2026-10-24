@@ -15,6 +15,8 @@ $models = @(
   @('rtdetr_v2_r18vd.config.json', 'https://huggingface.co/onnx-community/rtdetr_v2_r18vd-ONNX/resolve/main/config.json', '2146837ddc24e4ab5e7c39d96ffe986d1d9048fdd4d02b37a0af5b59b17821c1', 'app'),
   # Eye state: the bundle is converted to facemesh_v2.onnx + blendshapes_v2.onnx by export-face-mesh.py.
   @('face_landmarker.task', 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task', '64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff', 'app'),
+  # Animal detector under measurement (#517): D-FINE-X, Objects365 pretrained, COCO fine-tuned.
+  @('dfine_x_obj2coco.onnx', 'https://huggingface.co/onnx-community/dfine_x_obj2coco-ONNX/resolve/main/onnx/model.onnx', '486ee1cba40b25f3ea8d6783f664eca88b7c12d01078984834d36834d9b2c802', 'trial'),
   @('yolo11n.onnx', 'https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.onnx', '634279b40c07c6391472c51ad45b81ebc48706a9a1fe72dd3396322acd0c053b', 'trial'),
   # Masking trial. The .pt files are inputs to export-seg-models.py, which makes the ONNX files.
   @('birefnet_lite.onnx', 'https://huggingface.co/onnx-community/BiRefNet_lite-ONNX/resolve/main/onnx/model.onnx', '5600024376f572a557870a5eb0afb1e5961636bef4e1e22132025467d0f03333', 'trial'),
