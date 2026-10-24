@@ -134,6 +134,9 @@ pub fn library_child_collections(
 
 fn child_cards(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<CollCard>, String> {
     let prefix = ing::pathkey::dir_prefix(path);
+    // A child that is Archived or Sensitive when its parent is not shows in its own set, not under the parent (#707).
+    let privacy = cat.collection_privacy_all().map_err(err)?;
+    let parent = privacy.get(&ing::pathkey::canon(path)).cloned().unwrap_or_default();
     let mut out: Vec<CollCard> = cat
         .collections()
         .map_err(err)?
@@ -143,6 +146,9 @@ fn child_cards(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<Coll
             // that has been deleted should not become an unopenable tile.
             let rest = ing::pathkey::canon(&p).strip_prefix(prefix.as_str())?.to_string();
             if rest.is_empty() || rest.contains('/') || !PathBuf::from(&p).is_dir() {
+                return None;
+            }
+            if !crate::privacy::child_listed_with(&parent, &privacy.get(&ing::pathkey::canon(&p)).cloned().unwrap_or_default()) {
                 return None;
             }
             let files = lib::media_listing(&p); // one read of the folder for all three (#299)

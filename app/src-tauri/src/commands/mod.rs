@@ -22,7 +22,7 @@ use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
 use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, preset, score, stack, sync, tag};
-use crate::mutations::{collection, photo_collection, photo_export};
+use crate::mutations::{collection, collection_privacy, photo_collection, photo_export};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -151,6 +151,7 @@ pub fn publish_facts(facts: &[Fact], by: &str, actor: Actor, cause: &str) {
             Fact::Tag { path, tag, edit } => tag::publish_changed(path, tag, *edit),
             Fact::Score { path, score } => score::publish_changed(path, *score),
             Fact::Collection { path, name, removed } => collection::publish_changed(path, name, *removed),
+            Fact::Privacy { path, archived, sensitive } => collection_privacy::publish_changed(path, *archived, *sensitive),
             Fact::Moved { from, to, files } => photo_collection::publish_changed(from, to, files),
         }
     }
@@ -536,6 +537,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| cover::run(c.msg),
         mcp: Some(COVER_AGENT),
+    },
+    CommandSpec {
+        id: "collection.privacy.set",
+        label: "Archive or mark a collection Sensitive",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection's folder."},"archived":{"type":"boolean"},"sensitive":{"type":"boolean"},"actor":{"type":"string"}},"required":["path"]}"#,
+        enabled: always,
+        run: |c| collection_privacy::run(c),
+        mcp: None,
     },
     CommandSpec {
         id: "develop.set",

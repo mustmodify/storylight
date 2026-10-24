@@ -2482,7 +2482,6 @@ fn main() {
             ingest_cmds::ingest_reveal,
             library_cmds::library_collections,
             privacy::collection_privacy_get,
-            privacy::collection_privacy_set,
             privacy::collection_lock_set,
             privacy::collection_unlock,
             privacy::collection_relock,

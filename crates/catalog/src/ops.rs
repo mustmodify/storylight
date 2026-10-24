@@ -31,6 +31,7 @@ pub const CAPTION: &str = "caption";
 pub const TAGS: &str = "tags";
 pub const SCORE: &str = "score";
 pub const COLLECTION: &str = "collection";
+pub const PRIVACY: &str = "privacy";
 
 /// The most a hand score can be, in hundredths: the best-of-stack scores run 0 to 4, and a photo scored by hand may sit a
 /// little above the best the measurement gives (#710).
@@ -121,6 +122,8 @@ pub enum Op {
     SetCollectionRemoved { path: String, removed: bool },
     /// A grouping's stored name, and the name of the stack it sits in.
     SetName { scope: String, key: String, name: Option<String>, stack: Option<StackName> },
+    /// A collection's own Archived and Sensitive flags (#707); they exclude each other.
+    SetCollectionPrivacy { path: String, archived: bool, sensitive: bool },
     /// A collection's pinned cover frame.
     SetCover { collection: String, cover: Option<String> },
     /// Put these stacks back exactly as recorded, delete the stacks in `remove`
@@ -245,6 +248,8 @@ pub enum Fact {
     Tag { path: String, tag: String, edit: Option<TagEdit> },
     /// This photo's hand score, now `score` in hundredths (None: the measured score stands).
     Score { path: String, score: Option<u16> },
+    /// This collection's own Archived and Sensitive flags are now these (#707).
+    Privacy { path: String, archived: bool, sensitive: bool },
     /// This collection changed (#55): added, renamed, removed or brought back; `removed` is what it is now.
     Collection { path: String, name: String, removed: bool },
     /// These photos (bare filenames) are now in collection `to`, no longer in `from` (#55).
@@ -402,6 +407,14 @@ impl Op {
                 tx.set_hdr_regions(merge, regions)?;
                 Ok(Op::SetHdrRegions { merge: merge.clone(), regions: before })
             }
+            Op::SetCollectionPrivacy { path, archived, sensitive } => {
+                let Some((was_archived, was_sensitive)) = tx.collection_own_flags(path)? else { anyhow::bail!("no collection at {path}") };
+                if was_archived == *archived && was_sensitive == *sensitive {
+                    return Ok(Op::none());
+                }
+                tx.set_collection_flags(path, *archived, *sensitive)?;
+                Ok(Op::SetCollectionPrivacy { path: path.clone(), archived: was_archived, sensitive: was_sensitive })
+            }
             Op::SetCover { collection, cover } => {
                 let before = tx.cover_of(collection)?;
                 if before == *cover {
@@ -557,6 +570,7 @@ impl Op {
                 }
                 Op::SetLabel { path, .. } => add((path.clone(), LABEL)),
                 Op::SetName { key, .. } => add((name_key(key), NAME)),
+                Op::SetCollectionPrivacy { path, .. } => add((pathkey::canon(path), PRIVACY)),
                 Op::SetCover { collection, .. } => add((cover_key(collection), COVER)),
                 Op::SetHdrRegions { merge, .. } => add((hdr_key(merge), HDR)),
                 Op::SetStacks { stacks, remove, .. } => {
@@ -638,6 +652,9 @@ impl Op {
             (Op::SetName { scope: s, key: k, name: n, .. }, Op::SetName { scope: t, key: l, name: m, .. }) => {
                 s == t && k == l && n == m
             }
+            (Op::SetCollectionPrivacy { path: p, archived: a, sensitive: s }, Op::SetCollectionPrivacy { path: q, archived: b, sensitive: t }) => {
+                pathkey::canon(p) == pathkey::canon(q) && a == b && s == t
+            }
             (Op::SetCover { collection: c, cover: v }, Op::SetCover { collection: d, cover: w }) => {
                 pathkey::canon(c) == pathkey::canon(d) && v == w
             }
@@ -718,6 +735,10 @@ impl Op {
                         removed: remove.iter().filter(|u| existed.contains(&u.as_str())).cloned().collect(),
                     };
                     stacks_of(&mut out, collection, kinds);
+                }
+                Op::SetCollectionPrivacy { path, .. } => {
+                    let (archived, sensitive) = tx.collection_own_flags(path)?.unwrap_or_default();
+                    out.push(Fact::Privacy { path: pathkey::canon(path), archived, sensitive });
                 }
                 Op::SetCover { collection, cover } => {
                     out.push(Fact::Cover { collection: collection.clone(), cover: cover.clone() })

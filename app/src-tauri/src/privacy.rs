@@ -56,6 +56,11 @@ impl PrivacyState {
     }
 }
 
+/// The collection-set-view a collection with this privacy is listed in: "sensitive", "archived" or "library".
+pub fn set_of(p: &CollectionPrivacy) -> &'static str {
+    SETS.iter().copied().find(|s| in_set(s, p)).unwrap_or("library")
+}
+
 /// The three collection-set-views.
 pub const SETS: [&str; 3] = ["library", "archived", "sensitive"];
 
@@ -76,6 +81,13 @@ pub fn top_of_set(set: &str, paths: &[String], privs: &[CollectionPrivacy]) -> V
     (0..paths.len())
         .map(|i| member[i] && !(0..paths.len()).any(|j| j != i && member[j] && ing::pathkey::is_under(&paths[i], &paths[j])))
         .collect()
+}
+
+/// Is a child collection listed when its parent is opened? Only when it is in the parent's own set: a Sensitive or Archived child of a
+/// Library folder shows in its own set and not under the folder (JW: "kept off the Library views"); the children of an Archived folder
+/// are Archived with it, so they still show there.
+pub fn child_listed_with(parent: &CollectionPrivacy, child: &CollectionPrivacy) -> bool {
+    set_of(parent) == set_of(child)
 }
 
 /// The canonical paths Welcome must leave out: Archived, Sensitive and Locked collections (their stacks and photos too).
@@ -171,23 +183,6 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 pub fn collection_privacy_get(cat: tauri::State<'_, CatalogState>, state: tauri::State<'_, PrivacyState>, path: String) -> Result<PrivacyInfo, String> {
     let p = cat.0.collection_privacy(&path).map_err(err)?;
     Ok(info(&p, &state, Instant::now()))
-}
-
-/// Set a collection's own Archived / Sensitive flags (they exclude each other; the catalog refuses both).
-#[tauri::command(async)]
-pub fn collection_privacy_set(cat: tauri::State<'_, CatalogState>, state: tauri::State<'_, PrivacyState>, path: String, archived: bool, sensitive: bool) -> Result<PrivacyInfo, String> {
-    let s = cat.0.settings();
-    if archived && !s.allow_archiving {
-        // Switching the feature off takes the checkbox away; it does not forbid keeping what is set, so only a NEW flag is refused.
-        if !cat.0.collection_privacy(&path).map_err(err)?.own_archived {
-            return Err("Archiving is switched off in Settings > Organize > Privacy.".into());
-        }
-    }
-    if sensitive && !s.allow_sensitive && !cat.0.collection_privacy(&path).map_err(err)?.own_sensitive {
-        return Err("Sensitive collections are switched off in Settings > Organize > Privacy.".into());
-    }
-    cat.0.set_collection_privacy(&path, archived, sensitive).map_err(err)?;
-    changed(&cat, &state, &path)
 }
 
 fn collection_privacy_get_now(cat: &CatalogState, state: &PrivacyState, path: &str) -> Result<PrivacyInfo, String> {
@@ -298,6 +293,18 @@ mod tests {
         // a whole Archived folder lists once
         let nest: Vec<String> = ["c:/x", "c:/x/y"].iter().map(|s| s.to_string()).collect();
         assert_eq!(top_of_set("archived", &nest, &[p(true, false), p(true, false)]), vec![true, false]);
+    }
+
+    #[test]
+    fn a_library_folder_lists_only_its_plain_children_and_the_sensitive_set_lists_the_sensitive_one() {
+        let paths: Vec<String> = ["c:/trip", "c:/trip/day1", "c:/trip/private", "c:/trip/old"].iter().map(|s| s.to_string()).collect();
+        let privs = vec![p(false, false), p(false, false), p(false, true), p(true, false)];
+        let shown: Vec<&str> = (1..4).filter(|&i| child_listed_with(&privs[0], &privs[i])).map(|i| paths[i].as_str()).collect();
+        assert_eq!(shown, vec!["c:/trip/day1"], "only the plain child shows under the Library folder");
+        assert_eq!(top_of_set("sensitive", &paths, &privs), vec![false, false, true, false], "the Sensitive set lists the child");
+        assert_eq!(top_of_set("archived", &paths, &privs), vec![false, false, false, true]);
+        // opened from the Sensitive set, a Sensitive folder lists its (inherited-Sensitive) children
+        assert!(child_listed_with(&p(false, true), &p(false, true)));
     }
 
     #[test]
