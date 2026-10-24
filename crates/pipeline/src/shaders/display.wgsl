@@ -2,7 +2,7 @@
 //
 // The shared per-pixel colour pipeline (white balance through colour boost)
 // lives in pipeline_common.wgsl -- Rust concatenates it onto this file at
-// shader-module build time (see Viewport::new in pipeline.rs), and onto
+// shader-module build time (see `display_pipeline` in lib.rs), and onto
 // histogram.wgsl too, so the two can never drift apart. This file adds the
 // position-dependent finishing touches that only make sense on screen:
 // letterboxing, EXIF orientation, vignette.

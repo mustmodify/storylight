@@ -226,7 +226,7 @@ pub enum Msg<T: Target> {
     Quit,
 }
 
-/// The sending end, managed as Tauri state. Cloneable, `Send + Sync`.
+/// The sending end, managed as Tauri state. `Send + Sync`.
 pub struct Render<T: Target> {
     tx: Sender<Msg<T>>,
 }
