@@ -381,3 +381,15 @@ The grid card's cover and marks read the flags and hand scores (already in `data
 | one stack changed | 14-16 ms | 5.8-8.6 ms |
 
 What is left of the unchanged 6.5 ms: lit's `repeat` over 156 items with the comparisons (3.0-3.4 ms), `tagGroupingFrames` (0.4-0.6), `visibleStacks` (0.3-0.4), the header (0.3). With a flag filter on, `filterStacks` makes new stack objects each time, so the memo misses; that case costs what it did.
+
+### 7.9 VS8 7a, no silent dispatch: the baseline moved, and why (Dev-2, 2026-10-18; two runs each, Chrome, 156 stacks)
+
+| median ms | before 7a | after 7a |
+|---|---|---|
+| renderCollection from nothing | 11.4 / 12.4 | 17-19 |
+| unchanged | 4.9 / 5.2 | 5.3 / 5.9 |
+| one stack changed | 5.1 / 5.2 | 5.4 / 5.6 |
+| P press (grid, drawer, preview-view), 200-frame drawer | 0.3-0.6 | 0.3-0.6 |
+| big stack ctrl-click | 3.5 | 3.6 / 3.9 |
+
+One CPU profile of 40 from-nothing renders on the 7a tree against the same tree with the old (silent) `state.js` and `page.js`: the extra time is `getBoundingClientRect` (251 ms against 1.7 ms, 6 ms a render), called from `place()` in `mountCompactHeader`, which reads the layout of the grid just drawn. Nothing is done twice and no renderer of ours redoes work. The cause is the harness: its setup showed the Library with silent writes, so the view never got its `active` class and the grid was `display: none` (a card measured 0 x 0, scroll height 0); after 7a the setup is drawn, the view is active, the 156 cards are laid out (256 x 324 px, scroll height 12,262 px) and the first read pays for that layout. So the old from-nothing numbers left the layout out, the app always paid it, and the new number is the honest one. The harness now measures a visible Library; the other cases did not move because they never forced a layout.
