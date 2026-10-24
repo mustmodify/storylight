@@ -11051,6 +11051,25 @@
         await wait(60);
         ok("...which looks for cards again", asked(n) === 1);
         ok("...and closes the menu", document.getElementById("card-import-utilities").hidden);
+
+        // IMP-23: one click on a card's chip reads the card once and looks for cards once; a slow answer for an earlier read does not land over a later one
+        const scans = (from) => window.__SL_CALLS.slice(from).filter((c) => c.cmd === "ingest_scan").length;
+        n = window.__SL_CALLS.length;
+        document.querySelector(`.device-chip[data-vol="v-675"]`).click();
+        await wait(80);
+        ok("a click on a card's chip reads the card once (IMP-23)", scans(n) === 1, String(scans(n)));
+        ok("...and looks for cards once", asked(n) === 1, String(asked(n)));
+        const slowEv = { ...ev, key: "smoke|675|slow", name: "Slow read" };
+        const fastEv = { ...ev, key: "smoke|675|fast", name: "Fast read" };
+        let release;
+        CANNED.ingest_scan = new Promise((r) => (release = r)).then(() => [slowEv]); // the first read answers late
+        const first = scan();
+        CANNED.ingest_scan = [fastEv]; // the second answers at once
+        await scan();
+        release();
+        await first;
+        await wait(30);
+        ok("a slow read that answers after a later one is dropped (IMP-23)", groups.length === 1 && groups[0].key === fastEv.key, JSON.stringify(groups.map((g) => g.key)));
       } finally {
         closeHeaderMenus();
         if (saved.devices === undefined) delete CANNED.ingest_devices; else CANNED.ingest_devices = saved.devices;
@@ -13587,7 +13606,7 @@
 
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
-      const LOOSE_MAX = 136; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_MAX = 137; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;

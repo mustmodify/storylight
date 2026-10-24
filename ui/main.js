@@ -882,7 +882,7 @@ async function loadDevices() {
     c.onclick = () => {
       device = devices.find((d) => d.volume_id === c.dataset.vol);
       groups = []; // another card: the events of the last one are not its own
-      loadDevices().then(scan);
+      loadDevices(); // (it ends by reading the chosen card)
     };
   });
   await scan();
@@ -923,15 +923,23 @@ function skippedDeleteWarning(list) {
     `${list.length === 1 ? "is" : "are"} not imported and not touched here. If you format the card afterwards, ${list.length === 1 ? "it is" : "they are"} lost.`;
 }
 
+// loose: a request token: the card read the screen is waiting for, so a slow answer for an earlier read does not land over a later one
+let scanSeq = 0;
 async function scan() {
   if (!device) return;
+  const mine = ++scanSeq;
   if (!groups.length) $("groups").innerHTML = `<div class="empty">Reading ${esc(device.label)}…</div>`; // events already shown stay until the read answers (#675)
   try {
-    groups = await invoke("ingest_scan", { root: device.root, volumeId: device.volume_id });
-    cardSkipped = (await invoke("ingest_skipped", { root: device.root }).catch(() => [])) || [];
+    const read = await invoke("ingest_scan", { root: device.root, volumeId: device.volume_id });
+    const skipped = (await invoke("ingest_skipped", { root: device.root }).catch(() => [])) || [];
+    if (mine !== scanSeq) return; // a later read has been asked for: its answer is the one to show
+    groups = read;
+    cardSkipped = skipped;
     await markRunningImports();
+    if (mine !== scanSeq) return;
     render();
   } catch (e) {
+    if (mine !== scanSeq) return;
     $("groups").innerHTML = `<div class="empty">Could not read the card: ${esc(e)}</div>`;
   }
 }
