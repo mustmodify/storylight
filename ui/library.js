@@ -4152,13 +4152,12 @@ window.addEventListener("resize", () => {
   if (stackOpen()) scheduleDrawerLayout();
 });
 
-// Best-of-stack winner of the open drawer's stack, so ranks arriving mid-view can
-// reorder it. Set on open, cleared on close.
-// (openLoupeG, the open stack, is data.stacks[view.library.stack]: ui/state/page.js. It is derived and live; nothing assigns it.)
+// (openLoupeG, the open stack, is the whole stack data.stacks[view.library.stack], not its best-of-stack winner: ui/state/page.js. It is
+// derived and live; nothing assigns it, and it is null when no stack is open.)
 
-// React to "ranks ready" — our own scoring pass, or any other trigger on the bus.
-// If it's the collection we're showing, repaint winner covers on the grid and
-// re-order + re-trophy the open drawer. Uses the scores already in hand.
+// The ranks of the collection on screen are ready (the `quality/ranked` message with neither frames nor done, below): repaint the winner
+// covers on the grid and re-order + re-trophy the open drawer. Uses the scores already in hand, it fetches none: a message from another
+// sender repaints with the scores this page already holds.
 function refreshRanking(path) {
   if (!openCollection || openCollection.path !== path) return;
   updateCovers();
@@ -5003,8 +5002,8 @@ window.addEventListener("keydown", (e) => {
   else if ((k === "z" && e.shiftKey) || k === "y") { e.preventDefault(); stepLibraryHistory(true); }
 });
 
-/// Right-click a grid card: flag the selection (pick/reject/clear), rename this
-/// stack or single (the single's only naming UI — #129), and merge when 2+ are
+/// Right-click a grid card: flag the selection (pick/reject/clear), name this
+/// stack (offered for a stack only: a single photo is not named), and merge when 2+ are
 /// selected. Reuses the #frame-menu node + its outside-click/Escape dismiss.
 function showGridMenu(x, y, g) {
   hideFrameMenu();
