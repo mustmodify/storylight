@@ -13723,6 +13723,15 @@
       results.push({ name: "arrival in the open stack (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- SHL-63: prettyDate degrades to "" on a missing capture time, like dayPart and timePart, instead of throwing ---
+    {
+      let threw = null, empty, full, noTime;
+      try { empty = prettyDate(""); full = prettyDate("2026-08-29 16:02:49"); noTime = prettyDate("2026-08-29"); } catch (e) { threw = e; }
+      ok("prettyDate of '' is '' and does not throw (SHL-63)", !threw && empty === "", String(threw || empty));
+      ok("...and a full time still reads 'August 29, 2026 · 4:02pm'", full === "August 29, 2026 · 4:02pm", full);
+      ok("...a date with no time reads as the date", noTime === "August 29, 2026", noTime);
+    }
+
     // --- LIB-109: wiring the grid's cards does not look each one up in the document by its key ---
     try {
       const body = document.getElementById("library-body");
