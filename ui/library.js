@@ -1239,7 +1239,7 @@ function onPhotoAdded(p) {
       if (shown.length > 5) el.style.setProperty("--arrive-step", `${250 / shown.length}ms`);
       el.innerHTML = groupingInnerHtml(g);
       container.appendChild(el);
-      wireGrouping(g);
+      wireGrouping(g, el);
     });
     updateGroupingMergeBar();
     paintGridFlags();
@@ -2485,7 +2485,7 @@ function applyPartialLive(next0) {
     requestAnimationFrame(() => el.classList.remove("arriving"));
   }
 
-  for (const g of touched) wireGrouping(g);
+  for (const g of touched) wireGrouping(g, homeOf.get(g));
   updateGroupingMergeBar();
   paintQualityBadges();
   paintGridFlags();
@@ -2706,11 +2706,12 @@ function renderGridCards(grid, shown, only = null) {
     for (const k of [...cardMemo.keys()]) if (!keep.has(k)) cardMemo.delete(k);
   }
   grid.__tpl = made;
+  const byKey = new Map(shown.map((x) => [x.key, x]));
   for (const n of grid.children) {
     if (wiredCards.has(n)) continue;
     wiredCards.add(n);
-    const g = shown.find((x) => x.key === n.dataset.key);
-    if (g) wireGrouping(g);
+    const g = byKey.get(n.dataset.key);
+    if (g) wireGrouping(g, n);
   }
   for (const n of grid.children) {
     n.classList.toggle("selected", selectedGroupings.has(n.dataset.key));
@@ -3312,8 +3313,8 @@ function framePanel(g) {
 
 // Wire a compact stack: rename, drag-to-merge, hover-scrub. Click-to-open the
 // loupe is handled inside wireStackDrag (a click is a drag that never moved).
-function wireGrouping(g) {
-  const root = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
+function wireGrouping(g, card) {
+  const root = card instanceof Element ? card : document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`); // (`card`: the caller has the element, so no search of the document)
   if (!root) return;
   // The stack as it is when the handler runs, not as it was when wired (#310; see wireStackDrag).
   const cur = () => groupings.find((x) => x.key === root.dataset.key) || g;

@@ -13723,6 +13723,34 @@
       results.push({ name: "arrival in the open stack (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- LIB-109: wiring the grid's cards does not look each one up in the document by its key ---
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive };
+      const mk = (i) => ({ key: "w" + i, uuid: "u-w" + i, count: 2, seed: 1, is_stack: true, frames: [0, 1].map((n) => ({ filename: `w${i}-${n}.cr3`, path: `E:/wr/w${i}-${n}.cr3`, captured: "10:0" + n })) });
+      const realQuery = document.querySelector;
+      let lookups = 0;
+      try {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/wr", name: "wr", count: 120, total_bytes: 0, start: "", end: "", present: true };
+        groupings = Array.from({ length: 60 }, (_, i) => mk(i));
+        body.innerHTML = "";
+        document.querySelector = function (sel) { if (/\.grouping\[data-key=/.test(sel)) lookups++; return realQuery.apply(this, arguments); };
+        renderCollection();
+        document.querySelector = realQuery;
+        ok("the grid is drawn", body.querySelectorAll(".grouping").length === 60, String(body.querySelectorAll(".grouping").length));
+        ok("wiring 60 cards looks up no card by its key in the document (LIB-109)", lookups === 0, String(lookups));
+        ok("...and the cards are wired (rename opens an editor)", (() => { const c = body.querySelector(".grouping"); c.querySelector('[data-act="rename"]').click(); const ok2 = !!c.querySelector(".grouping-name-input"); c.querySelector(".grouping-name-input")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); return ok2; })());
+      } finally {
+        document.querySelector = realQuery;
+        body.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+      }
+    } catch (e) {
+      results.push({ name: "wiring lookups (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- LIB-110: a selection change does not re-run the whole-collection flag filter; a flag change does ---
     try {
       const body = document.getElementById("library-body");
