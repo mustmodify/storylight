@@ -5576,6 +5576,29 @@
     ok("...and redo likewise", r.length && r[r.length - 1].args.payload.scope === "library");
   });
 
+  section("library undo with a range input focused (LIB-117)", () => {
+    const view0 = activeViewName();
+    const range = document.createElement("input");
+    range.type = "range";
+    const text = document.createElement("input");
+    text.type = "text";
+    document.body.append(range, text);
+    try {
+      showView("library");
+      const press = (el) => el.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }));
+      let n = sent("history.undo").length;
+      press(range);
+      ok("Ctrl+Z with a range input focused undoes in the Library (LIB-117)", sent("history.undo").length === n + 1);
+      n = sent("history.undo").length;
+      press(text);
+      ok("...but not while a text field is being typed in", sent("history.undo").length === n);
+    } finally {
+      range.remove();
+      text.remove();
+      if (view0 && view0 !== "library") showView(view0);
+    }
+  });
+
   section("develop history", () => {
     currentDevelopPath = "E:/Photography/2026/Shoot/a.cr3";
     developEditLoaded = true; // a photo whose open has replied

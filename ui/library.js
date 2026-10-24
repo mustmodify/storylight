@@ -4994,7 +4994,7 @@ window.addEventListener("keydown", (e) => {
   const lib = document.getElementById("view-library");
   if (!lib || !onScreen("library")) return;
   if (!(e.ctrlKey || e.metaKey)) return;
-  if (e.target.matches("input, textarea")) return;
+  if (e.target.matches("textarea, input:not([type=range])")) return; // (a range input has no text to undo: Ctrl+Z is the library's, as in Develop)
   const k = e.key.toLowerCase();
   if (k === "z" && !e.shiftKey) { e.preventDefault(); stepLibraryHistory(false); }
   else if ((k === "z" && e.shiftKey) || k === "y") { e.preventDefault(); stepLibraryHistory(true); }
