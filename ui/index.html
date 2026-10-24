@@ -1750,6 +1750,7 @@
     .lr-warning .icon-btn, .red-notice .icon-btn { margin-left: auto; align-self: center; color: #c9b888; }
     .checkline { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 14px; }
     .checkline small { display: block; color: var(--dim); }
+    .checkline[hidden] { display: none; }
     .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
     .decode-warn { position: absolute; right: 4px; bottom: 4px; z-index: 30;
       width: 20px; height: 20px; padding: 0; line-height: 18px; text-align: center;
@@ -2133,7 +2134,7 @@
                 <small>A Sensitive collection is kept off Welcome and the Library view, shown with blurred pictures under Utilities &rsaquo; View Collections &rsaquo; Sensitive, and its search results wait behind an &ldquo;Other Results&rdquo; banner.</small>
               </label>
             </div>
-            <div class="checkline">
+            <div class="checkline" id="allow-locked-row" hidden>
               <input type="checkbox" id="allow-locked" />
               <label for="allow-locked" style="margin:0">Allow Locked
                 <small id="locked-warning" class="privacy-warning">Locking only restricts access within Storylight. It doesn't stop anyone opening the files on disk.</small>
