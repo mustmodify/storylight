@@ -995,6 +995,21 @@ pub(crate) mod tests {
         assert!(m.subjects.is_none());
     }
 
+    /// #789: a record from before the scene shares reads, has none, and so gives no scene tag (not "no sky"); a stored one round-trips.
+    #[test]
+    fn a_stored_record_without_the_scene_field_reads_and_gives_no_scene_tag() {
+        let old = r#"{"v":2,"undecodable":false,"sharp":null,"stats":null,"tone":null,"blown":null}"#;
+        let m: Measured = serde_json::from_str(old).unwrap();
+        assert!(m.scene.is_none() && m.scene_failed.is_none());
+        assert!(crate::tags::FrameTags::default().with_scene(m.scene.as_ref()).look.is_empty());
+        let mut c = vec![0.0f32; 150];
+        c[2] = 0.4;
+        let kept = Measured { scene: Some(crate::scene::SceneShares::of_classes(&c)), ..Measured::default() };
+        let back: Measured = serde_json::from_slice(&encode(&kept).unwrap()).unwrap();
+        assert_eq!(back.scene, kept.scene);
+        assert_eq!(crate::tags::FrameTags::default().with_scene(back.scene.as_ref()).look, ["sky"]);
+    }
+
     /// These tests run without the models (`frame` points STORYLIGHT_MODELS at
     /// an empty folder): asking for subjects must then cost no decode, store
     /// nothing, and say why.
