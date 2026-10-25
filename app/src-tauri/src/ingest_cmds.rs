@@ -721,6 +721,9 @@ pub async fn ingest_import(
     // Import N new or Delete from card finds each card file's copy by its new name. A name typed that Windows refuses is refused here.
     let rename_check = if extra_copy { Ok(None) } else { rename.as_deref().filter(|t| !t.trim().is_empty()).map(ing::check_rename_base).transpose() };
     let typed_base = rename_check?;
+    // Room first (#424): an import that would not fit, with the margin left free, starts nothing: no folder, no merge, no copy. The
+    // panel says how much it needs and how much is free; the basket stays as it was.
+    storylight_ingest::diskfree::check_import_space(&shots, &dest, typed_base.is_some(), storylight_ingest::diskfree::disk_space)?;
     prepare_import(&cat.0, &key, &name, &content_hash, &dest, extra_copy)?;
     let names = if extra_copy { None } else { plan_import_rename(&cat.0, &key, &shots, typed_base.as_deref(), &dest)? };
     let destination = dest.to_string_lossy().into_owned();
@@ -1777,6 +1780,7 @@ mod prepare_tests {
         let shots = raf_card(&root.join("card"));
         let dest2 = dest.clone();
         let copier = std::thread::spawn(move || {
+            ing::set_copy_workers_for_tests(Some(1)); // this test reads "one file has landed" when the second is about to start (#288: three at once would not have)
             copy_step("k1", &shots, &dest2, |_| {}, move || {
                 // before each file: the first goes through, the second waits for the gate
                 static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

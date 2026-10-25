@@ -11026,6 +11026,14 @@
       window.render();
       const note = document.querySelector(`.event[data-key="smoke|imp|1"] .progress-note`);
       ok("...and shows the running import's progress", note && /Copying 1 of 1/.test(note.textContent), note && note.textContent);
+      // #793: with the machine the hold-up, the same shared line shows under the progress; with a healthy machine, nothing.
+      const copyWait = () => document.querySelector(`.event[data-key="smoke|imp|1"] [data-role="copy-wait"]`);
+      window.__SL_EMIT("health://tick", { score: 3.2, band: "green", waitLine: null });
+      ok("a copy with a healthy machine shows no wait line", !copyWait() || (copyWait().hidden && copyWait().textContent === ""));
+      window.__SL_EMIT("health://tick", { score: 0.5, band: "red", waitLine: "Waiting: the computer is busy (processor at 95%)." });
+      ok("a copy held by a busy machine shows the shared line under its progress", copyWait() && !copyWait().hidden && copyWait().textContent === "Waiting: the computer is busy (processor at 95%).", copyWait() && copyWait().textContent);
+      window.__SL_EMIT("health://tick", { score: 3.2, band: "green", waitLine: null });
+      ok("...and the line goes when the machine recovers", copyWait().hidden && copyWait().textContent === "");
       btn().click();
       await runImport(g, document.querySelector(`.event[data-key="smoke|imp|1"]`), false);
       ok("...and a second import of it is never sent", imports() - n0 === 1, String(imports() - n0));
@@ -12769,6 +12777,25 @@
         renderAnalysis();
         await new Promise((r) => setTimeout(r, 30));
         ok("the skeleton is replaced by the report", !document.getElementById("an-skel") && document.querySelectorAll("#analysis-panel [data-section]").length > 0);
+      }
+
+      // The Tasks panel (#793): a row held by the machine says why in the shared words; with a healthy machine it says the plain default.
+      {
+        const panel = document.getElementById("tasks-panel");
+        const was = panel.hidden;
+        tasksList = [{ id: 901, kind: "scan", label: "Measuring Witchy", state: "running", waiting: true, cancellable: false, done: 0, total: 5, started_ms: Date.now(), finished_ms: null, detail: "" }];
+        panel.hidden = false;
+        window.__SL_EMIT("health://tick", { score: 0.5, band: "red", waitLine: "Waiting: memory is low (1.2 GB free)." });
+        ok("a held task row shows the shared line", /Waiting: memory is low \(1\.2 GB free\)\./.test(panel.textContent) && !/less busy/.test(panel.textContent), panel.textContent);
+        window.__SL_EMIT("health://tick", { score: 3.2, band: "green", waitLine: null });
+        ok("a held row with a healthy machine says no machine reason", !/Waiting: /.test(panel.textContent) && /less busy/.test(panel.textContent), panel.textContent);
+        tasksList = [{ id: 902, kind: "scan", label: "Measuring", state: "running", waiting: false, cancellable: false, done: 1, total: 5, started_ms: Date.now(), finished_ms: null, detail: "" }];
+        window.__SL_EMIT("health://tick", { score: 0.5, band: "red", waitLine: "Waiting: memory is low (1.2 GB free)." });
+        renderTasksPanel();
+        ok("a running row is not held, so it carries no line", !/Waiting: /.test(panel.textContent), panel.textContent);
+        window.__SL_EMIT("health://tick", { score: 3.2, band: "green", waitLine: null });
+        tasksList = [];
+        panel.hidden = was;
       }
 
       // A chip with boxes toggles them over the photo (#677); several at once; the ones on are remembered.

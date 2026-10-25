@@ -31,8 +31,11 @@ Each is a call only he can make. None blocks work. Ask him one at a time (the Te
 - **Awaiting JW (#176): the masking recommendation (decision 2), ON HOLD** until the findings in @docs/design/masking-trial.md are fixed.
 - **Awaiting JW (#177): analyse recent collections**: a button, or a lowest-priority startup chore (it fits invisible automation). Today analysis runs
   only at import and when a collection is opened in Library.
-- **Awaiting JW (#424): import has no free-space check or disk-full stop.** Import is an action, so the health gate never holds it, and it is the
-  heaviest disk writer.
+- **Built (#424, Tech Lead's ruling 2026-10-25): an import is checked for room before its first byte.** Import is an action, so the health gate
+  never holds it and the disk-full stop does not cover it; instead `storylight_ingest::diskfree` compares the bytes the import will write (each
+  card file once, files already in the folder at their size left out) with the free space of the destination's own volume, keeping 2 GB or 2% of
+  the drive free, whichever is larger. If it does not fit, nothing starts (no folder, no merge, no copy) and the panel says "This import needs
+  85.9 GB and E: has 40.2 GB free." A disk that fills during a run that did fit fails per file, as before. The same reader serves the model download.
 - **Awaiting JW (2026-08-30, audit DEC-2, #232): should the Analysis view detect people and faces on demand?** It does today, and may wait behind the
   quality chore that holds the detectors (about 0.35 s a frame, longer behind the chore). The alternative is to read only stored detections and say
   "not measured yet" for a frame no pass has reached. Recommended: keep detecting on demand, because it is the "look closely at this frame" view.
