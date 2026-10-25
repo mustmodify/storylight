@@ -962,7 +962,7 @@ mod tests {
         let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         // One hue, one saturation step, one value row: saturation x `look_scale`, hue and value unchanged.
         let look_table = Some(Table { dims: [1, 1, 1], data: vec![0.0, look_scale, 1.0], srgb_value: false });
-        Look { cam_to_prophoto: eye, prophoto_to_srgb: eye, hue_sat_map: None, tone_curve: curve, look_table }
+        Look { cam_to_prophoto: eye, prophoto_to_srgb: eye, hue_sat_map: None, tone_curve: curve, look_table, baseline_offset: 0.0 }
     }
 
     /// #360: the look table acts before the tone curve, and the curve keeps a colour's hue (the SDK's order and `RefBaselineRGBTone`).
