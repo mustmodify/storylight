@@ -72,6 +72,14 @@ const PROPHOTO_TO_SRGB: [[f32; 3]; 3] = [
 pub struct Table {
     pub dims: [usize; 3],
     pub data: Vec<f32>,
+    /// The table's value axis is sRGB-encoded (DNG tags 51107 / 51108 = 1): the value is encoded before it indexes the
+    /// grid, as the DNG SDK does (#361). Only matters with more than one value division.
+    pub srgb_value: bool,
+}
+
+/// sRGB encoding of a linear value, the transfer curve the DNG SDK's `dng_function_GammaEncode_sRGB` is.
+pub fn srgb_encode(x: f32) -> f32 {
+    if x <= 0.003_130_8 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
 }
 
 impl Table {
@@ -105,6 +113,7 @@ impl Table {
         let (v0, v1, vt) = if vd <= 1 {
             (0, 0, 0.0)
         } else {
+            let v = if self.srgb_value { srgb_encode(v.max(0.0)) } else { v };
             let vf = v.clamp(0.0, 1.0) * (vd - 1) as f32;
             let a = (vf.floor() as usize).min(vd - 1);
             (a, (a + 1).min(vd - 1), vf - vf.floor())
@@ -206,7 +215,7 @@ pub struct Dcp {
     /// substantially (up to 79 in the corpus), so blending the wrong one is a
     /// gross error, not a quiet one.
     pub hue_sat_map: [Option<Table>; 2],
-    /// Applied after the tone curve rather than before, and always a single
+    /// Applied before the tone curve (DNG spec; the SDK renders hue/sat map, look table, then curve, #360), and always a single
     /// table regardless of illuminant.
     pub look_table: Option<Table>,
     /// EV the profile adds to the camera's baseline exposure (DNG
@@ -254,8 +263,9 @@ impl Dcp {
             (a, b) => if t < 0.5 { a.or(b) } else { b.or(a) },
         };
         let mix_t = |a: &Option<Table>, b: &Option<Table>| match (a, b) {
-            (Some(a), Some(b)) if a.dims == b.dims => Some(Table {
+            (Some(a), Some(b)) if a.dims == b.dims && a.srgb_value == b.srgb_value => Some(Table {
                 dims: a.dims,
+                srgb_value: a.srgb_value,
                 data: a.data.iter().zip(&b.data).map(|(x, y)| x * (1.0 - t) + y * t).collect(),
             }),
             (a, b) => if t < 0.5 { a.clone().or(b.clone()) } else { b.clone().or(a.clone()) },
@@ -316,7 +326,7 @@ impl Dcp {
     /// Camera RGB (white-balanced) all the way to linear sRGB, taste included.
     ///
     /// Order matters and is Adobe's: matrix to the reference space, then the
-    /// hue/sat map, then the tone curve, then the look table, then out to sRGB.
+    /// hue/sat map, then the look table, then the tone curve (hue kept, the SDK's `RefBaselineRGBTone`), then out to sRGB.
     /// The tables operate on the HSV of linear ProPhoto, which is why we detour
     /// through it rather than going straight to sRGB.
     ///
@@ -332,15 +342,11 @@ impl Dcp {
         if let Some(t) = self.hue_sat_map[slot.min(1)].as_ref().or(self.hue_sat_map[0].as_ref()) {
             pp = t.apply(pp);
         }
-        if let Some(curve) = &self.tone_curve {
-            pp = [
-                apply_curve(curve, pp[0]),
-                apply_curve(curve, pp[1]),
-                apply_curve(curve, pp[2]),
-            ];
-        }
         if let Some(t) = &self.look_table {
             pp = t.apply(pp);
+        }
+        if let Some(curve) = &self.tone_curve {
+            pp = crate::acr3_curve::rgb_tone(pp, |x| apply_curve(curve, x));
         }
         Some(mul(&PROPHOTO_TO_SRGB, pp))
     }
@@ -395,11 +401,11 @@ impl Look {
         if let Some(t) = &self.hue_sat_map {
             pp = t.apply(pp);
         }
-        if let Some(c) = &self.tone_curve {
-            pp = [apply_curve(c, pp[0]), apply_curve(c, pp[1]), apply_curve(c, pp[2])];
-        }
         if let Some(t) = &self.look_table {
             pp = t.apply(pp);
+        }
+        if let Some(c) = &self.tone_curve {
+            pp = crate::acr3_curve::rgb_tone(pp, |x| apply_curve(c, x));
         }
         mul(&self.prophoto_to_srgb, pp)
     }
@@ -499,7 +505,7 @@ pub fn read(path: &Path) -> Result<Dcp> {
             _ => None,
         }
     };
-    let table = |dims_tag: DngTag, data_tag: DngTag| -> Option<Table> {
+    let table = |dims_tag: DngTag, data_tag: DngTag, encoding_tag: DngTag| -> Option<Table> {
         let d = longs(dims_tag)?;
         if d.len() < 3 {
             return None;
@@ -514,7 +520,9 @@ pub fn read(path: &Path) -> Result<Dcp> {
         if data.len() != dims[0] * dims[1] * dims[2] * 3 || !data.iter().all(|v| v.is_finite()) {
             return None;
         }
-        Some(Table { dims, data })
+        // Encoding 1 is sRGB, 0 (or no tag) linear.
+        let srgb_value = longs(encoding_tag).and_then(|v| v.first().copied()) == Some(1);
+        Some(Table { dims, data, srgb_value })
     };
 
     let tone_curve = floats(DngTag::ProfileToneCurve).and_then(|f| {
@@ -532,10 +540,10 @@ pub fn read(path: &Path) -> Result<Dcp> {
         illuminant: [short(DngTag::CalibrationIlluminant1), short(DngTag::CalibrationIlluminant2)],
         tone_curve,
         hue_sat_map: [
-            table(DngTag::ProfileHueSatMapDims, DngTag::ProfileHueSatMapData1),
-            table(DngTag::ProfileHueSatMapDims, DngTag::ProfileHueSatMapData2),
+            table(DngTag::ProfileHueSatMapDims, DngTag::ProfileHueSatMapData1, DngTag::ProfileHueSatMapEncoding),
+            table(DngTag::ProfileHueSatMapDims, DngTag::ProfileHueSatMapData2, DngTag::ProfileHueSatMapEncoding),
         ],
-        look_table: table(DngTag::ProfileLookTableDims, DngTag::ProfileLookTableData),
+        look_table: table(DngTag::ProfileLookTableDims, DngTag::ProfileLookTableData, DngTag::ProfileLookTableEncoding),
         baseline_exposure_offset: floats(DngTag::BaselineExposureOffset).and_then(|f| f.first().copied()),
         default_black_render: longs(DngTag::DefaultBlackRender).and_then(|v| v.first().copied()),
     })
@@ -798,7 +806,7 @@ mod tests {
     #[test]
     fn calibrations_blend_with_the_light() {
         let m = |v: f32| [[v, 0.0, 0.0], [0.0, v, 0.0], [0.0, 0.0, v]];
-        let table = |v: f32| Some(Table { dims: [1, 1, 1], data: vec![v, v, v] });
+        let table = |v: f32| Some(Table { dims: [1, 1, 1], data: vec![v, v, v], srgb_value: false });
         let d = Dcp {
             illuminant: [Some(17), Some(21)],
             forward_matrix: [Some(m(1.0)), Some(m(2.0))],
@@ -950,6 +958,73 @@ mod tests {
         }
     }
 
+    fn look_with(look_scale: f32, curve: Option<Vec<[f32; 2]>>) -> Look {
+        let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        // One hue, one saturation step, one value row: saturation x `look_scale`, hue and value unchanged.
+        let look_table = Some(Table { dims: [1, 1, 1], data: vec![0.0, look_scale, 1.0], srgb_value: false });
+        Look { cam_to_prophoto: eye, prophoto_to_srgb: eye, hue_sat_map: None, tone_curve: curve, look_table }
+    }
+
+    /// #360: the look table acts before the tone curve, and the curve keeps a colour's hue (the SDK's order and `RefBaselineRGBTone`).
+    #[test]
+    fn the_look_table_comes_before_the_tone_curve_and_the_curve_keeps_hue() {
+        let curve = vec![[0.0, 0.0], [0.25, 0.4], [0.5, 0.7], [1.0, 1.0]];
+        let px = [0.6f32, 0.3, 0.1];
+        let out = look_with(1.5, Some(curve.clone())).apply(px);
+        // By hand: the table first (saturation x1.5 at the same hue and value), then the curve on the largest and smallest channel.
+        let (h, s, v) = rgb_to_hsv(px);
+        let after_table = hsv_to_rgb(h, (s * 1.5).clamp(0.0, 1.0), v);
+        let want = crate::acr3_curve::rgb_tone(after_table, |x| apply_curve(&curve, x));
+        for c in 0..3 {
+            assert!((out[c] - want[c]).abs() < 1e-5, "channel {c}: {} vs {}", out[c], want[c]);
+        }
+        // Hue kept: the middle channel sits at the same fraction between the other two as before the curve.
+        let frac = |p: [f32; 3]| (p[1] - p[2]) / (p[0] - p[2]);
+        assert!((frac(out) - frac(after_table)).abs() < 1e-4, "{:?} from {:?}", out, after_table);
+        // And the other order gives another answer, so the test would notice a swap.
+        let curved_first = look_with(1.5, None).apply([apply_curve(&curve, px[0]), apply_curve(&curve, px[1]), apply_curve(&curve, px[2])]);
+        assert!((0..3).any(|c| (curved_first[c] - out[c]).abs() > 1e-3), "{curved_first:?} vs {out:?}");
+    }
+
+    /// A two-row value axis whose second row scales the value by 2 (one hue, one saturation step, so only the value axis varies).
+    fn two_value_rows(srgb_value: bool) -> Table {
+        Table { dims: [1, 1, 2], data: vec![0.0, 1.0, 1.0, 0.0, 1.0, 2.0], srgb_value }
+    }
+
+    /// #361: with the value axis sRGB-encoded (tags 51107 / 51108 = 1) a linear 0.18 lands at about 46% of the axis, as in the DNG SDK;
+    /// with no tag it lands at 18%.
+    #[test]
+    fn an_srgb_encoded_value_axis_is_indexed_on_the_encoded_value() {
+        let enc = two_value_rows(true).sample(0.0, 0.5, 0.18)[2];
+        let lin = two_value_rows(false).sample(0.0, 0.5, 0.18)[2];
+        assert!((lin - 1.18).abs() < 1e-4, "linear axis: {lin}");
+        assert!((enc - (1.0 + srgb_encode(0.18))).abs() < 1e-4 && (enc - 1.461).abs() < 2e-3, "encoded axis: {enc}");
+        // The ends of the axis do not move, and a one-row table has no axis to encode.
+        assert!((two_value_rows(true).sample(0.0, 0.5, 1.0)[2] - 2.0).abs() < 1e-5);
+        assert!((two_value_rows(true).sample(0.0, 0.5, 0.0)[2] - 1.0).abs() < 1e-5);
+        assert_eq!(srgb_encode(0.0), 0.0);
+        assert!((srgb_encode(1.0) - 1.0).abs() < 1e-5);
+    }
+
+    /// #361: the tags are read. A Camera Matching profile of the R5 sets 51108 = 1 on its look table (16 value divisions); Adobe Standard's look
+    /// table has no tag and stays linear. Skipped where Lightroom's profiles are not installed.
+    #[test]
+    fn the_encoding_tags_are_read_from_real_profiles() {
+        for root in search_paths() {
+            let std = root.join("Camera/Canon EOS R5/Canon EOS R5 Camera Standard.dcp");
+            if std.is_file() {
+                let d = read(&std).expect("parse");
+                let t = d.look_table.as_ref().expect("a look table");
+                assert!(t.srgb_value && t.dims[2] == 16, "Camera Standard look table: srgb {} dims {:?}", t.srgb_value, t.dims);
+            }
+        }
+        if let Some(d) = r5_adobe_standard() {
+            for t in [d.hue_sat_map[0].as_ref(), d.look_table.as_ref()].into_iter().flatten() {
+                assert!(!t.srgb_value, "Adobe Standard's tables carry no encoding tag: {:?}", t.dims);
+            }
+        }
+    }
+
     /// Sampling exactly on a grid point must return that grid point. A
     /// transposed index order still returns *a* value, so only this catches it
     /// — and the failure mode is subtly wrong colour, never a crash.
@@ -987,7 +1062,7 @@ mod tests {
         assert!(max_sat > 1.2, "saturation scale only reaches {max_sat}; taste would be a no-op");
     }
 
-    /// Through the entire chain — matrix, hue/sat map, tone curve, look table —
+    /// Through the entire chain — matrix, hue/sat map, look table, tone curve —
     /// a neutral must stay neutral. This is the one failure a user would see on
     /// every single photo.
     #[test]
