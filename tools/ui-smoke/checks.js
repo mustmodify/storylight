@@ -11036,6 +11036,89 @@
       results.push({ name: "one import per group (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- never import the same photo twice (#795): files already in the library are greyed out and left out of the import ---
+    try {
+      const st = SL.getState();
+      const saved = { groups, settings, dups: st.data.import.dups, anyway: [...st.view.import.anyway], imp: Object.getOwnPropertyDescriptor(CANNED, "ingest_import"), found: CANNED.ingest_duplicates };
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      try {
+        settings = { ...(settings || {}), library_root: "E:/Photography" };
+        const mk = (key, name, hh, n) => {
+          const shots = Array.from({ length: n }, (_, i) => ({ path: `D:/DCIM/100CANON/${key}-${i}.CR3`, filename: `${key}-${i}.CR3`, captured: `2026-10-05 ${hh}:0${i}:00`, epoch: i, size: 10, is_raw: true }));
+          return { key, name, start: shots[0].captured, end: shots[n - 1].captured, count: n, total_bytes: 10 * n, shots, content_hash: "h-" + key, imported: null, changed_since_import: false };
+        };
+        const a = mk("smoke|dup|a", "Trip", "10", 4), b = mk("smoke|dup|b", "Again", "12", 2);
+        groups = [a, b];
+        const dup = (s, collection, in_locked = false) => ({ [pathKey(s.path)]: { collection, in_locked } });
+        SL.dispatch({ type: "fact/import.dups.loaded", dups: { ...dup(a.shots[0], "Trips"), ...dup(a.shots[1], "", true), ...dup(b.shots[0], "Trips"), ...dup(b.shots[1], "Trips") } });
+        window.render();
+        const row = (k) => document.querySelector(`.event[data-key="${CSS.escape(k)}"]`);
+        const dimmed = (k) => [...row(k).querySelectorAll(".thumb.dup")].map((i) => i.dataset.file);
+        ok("the thumbnails of files already in the library are dimmed", dimmed(a.key).join() === "smoke|dup|a-0.CR3,smoke|dup|a-1.CR3" && dimmed(b.key).length === 2, dimmed(a.key).join());
+        const t = (k, i) => row(k).querySelector(`.thumb[data-file="${CSS.escape(`${k}-${i}.CR3`)}"]`).title;
+        ok("...with the collection named on hover, and no name for a copy in a locked collection", /Already in your library: Trips/.test(t(a.key, 0)) && /Already in your library \(in a locked collection\)/.test(t(a.key, 1)) && !/Already in your library:/.test(t(a.key, 1)) && !/already/i.test(t(a.key, 2)));
+        ok("the event says how many are already there", /2 already in your library/.test(row(a.key).querySelector(".event-meta").textContent));
+        ok("an event with new photos still has Add to Import; one with nothing new does not, and says so", !!row(a.key).querySelector('[data-act="basket-add"]') && !row(b.key).querySelector('[data-act="basket-add"]') && /Every photo here is already in your library/.test(row(b.key).textContent) && row(b.key).classList.contains("all-dup"));
+        ok("both offer 'Import duplicates anyway'", !!row(a.key).querySelector('[data-act="dup-anyway"]') && !!row(b.key).querySelector('[data-act="dup-anyway"]'));
+        ok("importShots leaves the duplicates out", importShots(a).length === 2 && importShots(b).length === 0 && dupAllSkipped(b) && !dupAllSkipped(a));
+
+        // the basket counts and sends only what is new
+        basketClear();
+        row(a.key).querySelector('[data-act="basket-add"]').click();
+        await wait(10);
+        ok("the panel counts the photos that will be copied, not the duplicates", /\b2 photos\b/.test(document.querySelector("#import-basket, .basket, #basket")?.textContent || document.body.textContent), "");
+        CANNED.ingest_duplicates = [];
+        Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, get: () => new Promise(() => {}) });
+        window.__SL_CALLS.length = 0;
+        await window.smokeImport(a.key);
+        await wait(40);
+        const sent = window.__SL_CALLS.filter((c) => c.cmd === "ingest_import").map((c) => c.args.shots.map((s) => s.filename));
+        ok("the import is sent without the duplicates", sent.length === 1 && sent[0].join() === "smoke|dup|a-2.CR3,smoke|dup|a-3.CR3", JSON.stringify(sent));
+        importing.delete(a.key);
+        SL.dispatch({ type: "import.basket.clear" });
+
+        // "Import duplicates anyway": per set, and undone by "Skip duplicates"
+        row(b.key).querySelector('[data-act="dup-anyway"]').click();
+        await wait(5);
+        ok("'anyway' puts the duplicates back for that event only: counted, dim no more, Add to Import is back", dupAnyway(b.key) && !dupAnyway(a.key) && importShots(b).length === 2 && !!row(b.key).querySelector('[data-act="basket-add"]') && dimmed(b.key).length === 0 && !row(b.key).classList.contains("all-dup") && !!row(b.key).querySelector('[data-act="dup-skip"]'));
+        row(b.key).querySelector('[data-act="dup-skip"]').click();
+        await wait(5);
+        ok("'Skip duplicates' leaves them out again", !dupAnyway(b.key) && importShots(b).length === 0);
+
+        // nothing is claimed that is not known: before the answer, and when it fails, every file is new
+        SL.dispatch({ type: "fact/import.dups.loaded", dups: {} });
+        window.render();
+        ok("before the library has answered nothing is greyed", dimmed(a.key).length === 0 && importShots(a).length === 4 && !!row(b.key).querySelector('[data-act="basket-add"]'));
+        window.__SL_INVOKE_FAIL = { ingest_duplicates: "no catalog" };
+        await loadDuplicates();
+        window.__SL_INVOKE_FAIL = null;
+        ok("...and a failed question greys nothing either", dimmed(a.key).length === 0);
+        CANNED.ingest_duplicates = [{ path: a.shots[3].path, library_path: "e:/p/x.cr3", collection: "Trips", in_locked: false }];
+        await loadDuplicates();
+        ok("the answer fills the store, keyed by the card path, and redraws", dimmed(a.key).join() === "smoke|dup|a-3.CR3" && /Already in your library: Trips/.test(t(a.key, 3)), dimmed(a.key).join());
+        // an imported event is not asked about
+        const sentShots = () => window.__SL_CALLS.filter((c) => c.cmd === "ingest_duplicates").slice(-1)[0].args.shots.map((s) => s.filename);
+        groups = [{ ...a, imported: { destination: "E:/x", imported_at: "now", file_count: 4, verified: true, content_hash: "h", copies: [] } }, b];
+        window.__SL_CALLS.length = 0;
+        await loadDuplicates();
+        ok("only the events not imported yet are asked about", sentShots().join() === "smoke|dup|b-0.CR3,smoke|dup|b-1.CR3", sentShots().join());
+      } finally {
+        window.__SL_INVOKE_FAIL = null;
+        if (saved.imp) Object.defineProperty(CANNED, "ingest_import", saved.imp);
+        CANNED.ingest_duplicates = saved.found;
+        SL.dispatch({ type: "fact/import.dups.loaded", dups: saved.dups });
+        for (const k of [...SL.getState().view.import.anyway]) SL.dispatch({ type: "import.anyway.toggle", key: k });
+        for (const k of saved.anyway) SL.dispatch({ type: "import.anyway.toggle", key: k });
+        SL.dispatch({ type: "import.basket.clear" });
+        importing.delete("smoke|dup|a");
+        groups = saved.groups;
+        settings = saved.settings;
+        window.render();
+      }
+    } catch (e) {
+      results.push({ name: "duplicates (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the import-action-view (#794): "Add to Import" builds a basket in a panel; everything in it is ONE import ---
     try {
       const saved = { groups, settings, merge: CANNED.ingest_merge, name: CANNED.ingest_name_set, view: activeViewName(), device, devs: devices };

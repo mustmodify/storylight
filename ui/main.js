@@ -934,6 +934,7 @@ async function scan() {
     await markRunningImports();
     if (mine !== scanSeq) return;
     render();
+    loadDuplicates(); // which of these files the library has already (#795): asked after the events are drawn, so the scan itself is no slower
   } catch (e) {
     if (mine !== scanSeq) return;
     $("groups").innerHTML = `<div class="empty">Could not read the card: ${esc(e)}</div>`;
@@ -967,7 +968,7 @@ function render() {
 function importUnfinished(g) {
   const r = g.imported;
   if (importing.has(g.key)) return false; // a running import has no finish time yet: it has not broken off
-  return !!r && !r.verified && (!r.imported_at || r.file_count < g.count);
+  return !!r && !r.verified && (!r.imported_at || r.file_count < g.count - dupSkippedCount(g)); // (#795: the duplicates an import left out are not missing)
 }
 
 /// The kinds the Library lists as photos: the camera's other kinds an import copies along (HIF, CRM, WAV,
@@ -1005,6 +1006,7 @@ function groupHtml(g) {
     raws && raws !== photos ? ` (${raws} raw)` : ""
   }${others ? `, ${others} other file${others === 1 ? "" : "s"}` : ""}</span>
       <span>${fmtBytes(g.total_bytes)}</span>
+      ${imported ? "" : dupNoteHtml(g)}
       ${badges}
     </div>`;
 
@@ -1013,9 +1015,9 @@ function groupHtml(g) {
       ${shown
         .map(
           (s) =>
-            `<img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(s.path))}"
+            `<img class="thumb ph${dupSkipped(g.key, s) ? " dup" : ""}" loading="lazy" decoding="async" src="${esc(thumbSrc(s.path))}"
                   data-path="${esc(s.path)}" data-file="${esc(s.filename)}"
-                  title="${esc(s.filename)}${isOpen ? " — shift-click to split the event here" : ""}" alt="">`
+                  title="${esc(s.filename)}${dupOf(s.path) ? ` — ${esc(dupTitle(dupOf(s.path)))}${dupAnyway(g.key) ? " (importing it anyway)" : ""}` : ""}${isOpen ? " — shift-click to split the event here" : ""}" alt="">`
         )
         .join("")}
     </div>`;
@@ -1071,19 +1073,23 @@ function groupHtml(g) {
     // "Add to Import" collects the event into the import-action-view's basket (ui/import_basket.js, #794); the Import itself is
     // started from the panel, once, for everything collected.
     const inBasket = basketState().keys.includes(g.key);
+    // an event whose every photo is already in the library has nothing to add (#795): greyed, with the per-set choice
     actions = `
       ${
         inBasket
           ? `<button class="btn" data-act="basket-remove" title="Take this event out of the import">In the import · remove</button>`
+          : dupAllSkipped(g)
+          ? ""
           : `<button class="btn primary" data-act="basket-add" title="Collect this event, with the others you add, into one import">Add to Import</button>`
       }
+      ${dupActionsHtml(g)}
       ${more}
       <button class="link" data-act="forget" title="Undo merges and splits for this event">reset</button>
       <span class="dest" data-role="dest"></span>`;
   }
 
   return `
-    <div class="event ${imported && !g.changed_since_import ? "imported" : ""}" data-key="${esc(g.key)}">
+    <div class="event ${imported && !g.changed_since_import ? "imported" : ""}${!imported && dupAllSkipped(g) ? " all-dup" : ""}" data-key="${esc(g.key)}">
       <div class="event-title ${g.name ? "named" : ""}" data-act="rename"
            title="Click to name this event">${esc(title)}</div>
       ${meta}
@@ -1124,6 +1130,13 @@ function wireGroup(g) {
 
   const add = act("basket-add");
   if (add) add.onclick = () => basketAdd(g.key);
+  for (const name of ["dup-anyway", "dup-skip"]) {
+    const b = act(name);
+    if (b) b.onclick = () => {
+      SL.dispatch({ type: "import.anyway.toggle", key: g.key });
+      render();
+    };
+  }
   const out = act("basket-remove");
   if (out) out.onclick = () => basketRemove(g.key);
   const fin = act("finish");
@@ -1413,7 +1426,7 @@ async function runImport(g, root, extraCopy, finishInto = null, opts = {}) {
       name: g.name || "",
       start: g.start,
       contentHash: g.content_hash,
-      shots: g.shots,
+      shots: opts.shots || (extraCopy || finishInto ? g.shots : importShots(g)), // a new import leaves out the duplicates (#795)
       overrideDest: dest,
       extraCopy,
       forceVerify: !!opts.forceVerify,

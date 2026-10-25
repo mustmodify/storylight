@@ -1506,6 +1506,9 @@
     .privacy-dialog .field-error { min-height: 1.2em; margin: 6px 0; font-size: 12px; }
     .coll-card.locked img { opacity: .5; }
     .lock-mark { font-size: 12px; }
+    .thumb.dup { opacity: .35; filter: grayscale(1); }
+    .event.all-dup { opacity: .6; }
+    .dup-note { color: var(--dim); font-size: 12px; }
     .lock-art { display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 3 / 2; background: var(--panel); color: var(--dim); border-radius: 6px; }
     .home-coll.locked .lock-art { height: 100%; aspect-ratio: auto; }
     .hrow-title { margin: 8px 0 3px; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--dim); }
@@ -2370,6 +2373,7 @@
   <script src="./library.js"></script>
   <script src="./privacy.js"></script>
   <script src="./import_basket.js"></script>
+  <script src="./import_dups.js"></script>
   <script src="./cards.js"></script>
   <script src="./labels.js"></script>
   <script src="./scores.js"></script>

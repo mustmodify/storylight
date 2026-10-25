@@ -78,7 +78,7 @@ function basketNameFromEvent(key, name) {
 }
 
 function basketThumbsHtml(gs) {
-  const shots = gs.flatMap((g) => g.shots || []);
+  const shots = gs.flatMap((g) => importShots(g));
   return sampleAcross(shots, 12)
     .map(
       (s) => `<img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(s.path))}" data-path="${esc(s.path)}" title="${esc(s.filename)}" alt="">`
@@ -87,9 +87,9 @@ function basketThumbsHtml(gs) {
 }
 
 function basketStatsHtml(gs) {
-  const count = gs.reduce((n, g) => n + g.count, 0);
-  const bytes = gs.reduce((n, g) => n + g.total_bytes, 0);
-  const shots = gs.flatMap((g) => g.shots || []);
+  const shots = gs.flatMap((g) => importShots(g)); // without the duplicates the import leaves out (#795)
+  const count = shots.length;
+  const bytes = shots.reduce((n, s) => n + (s.size || 0), 0);
   const raws = shots.filter((s) => s.is_raw).length;
   const others = shots.filter((s) => !PHOTO_EXT.test(s.filename || "")).length;
   const start = gs.map((g) => g.start).sort()[0];
@@ -107,7 +107,7 @@ function basketStepBodyHtml(id, gs, title) {
     return `<ul class="basket-sets">${gs
       .map(
         (g) => `<li data-key="${esc(g.key)}"><span class="basket-set-name">${esc(g.name || prettyDate(g.start))}</span>
-          <span class="basket-set-count">${g.count}</span>
+          <span class="basket-set-count">${importShots(g).length}</span>
           <button class="link" data-basket-remove="${esc(g.key)}" title="Take this event out of the import">remove</button></li>`
       )
       .join("")}</ul>`;
@@ -128,7 +128,7 @@ function basketStepBodyHtml(id, gs, title) {
         <button class="link" data-basket-browse>Choose…</button>
       </div>`;
   }
-  const count = gs.reduce((n, g) => n + g.count, 0);
+  const count = gs.reduce((n, g) => n + importShots(g).length, 0); // (#795: the duplicates are not in it)
   const into = b.target.trim() || (settings.library_root ? settings.library_root.replace(/[\\/]+$/, "") : "your library folder");
   return `<div class="basket-summary">${count} ${count === 1 ? "photo" : "photos"} from ${gs.length} ${gs.length === 1 ? "event" : "events"}
       into one collection, <strong>${esc(title)}</strong>, in ${esc(into)}.${
@@ -167,7 +167,7 @@ function basketRenamePreview(gs, text) {
   // The latest question wins: a slow answer to an earlier text is dropped (the token rides on the element).
   const ask = String((Number(el.dataset.ask) || 0) + 1);
   el.dataset.ask = ask;
-  invoke("ingest_rename_preview", { base: text, shots: gs.flatMap((g) => g.shots || []) })
+  invoke("ingest_rename_preview", { base: text, shots: gs.flatMap((g) => importShots(g)) })
     .then((p) => {
       const now = $("basket-rename-preview");
       if (!now || now.dataset.ask !== ask) return;
@@ -315,7 +315,7 @@ async function importBasket() {
   const rename = snap.renameOn ? snap.renameText.trim() : "";
   if (snap.renameOn) {
     // The same check the import makes, before anything is merged: a name Windows refuses is refused with its reason, here.
-    const p = rename ? await invoke("ingest_rename_preview", { base: rename, shots: gs.flatMap((g) => g.shots || []) }).catch(() => null) : null;
+    const p = rename ? await invoke("ingest_rename_preview", { base: rename, shots: gs.flatMap((g) => importShots(g)) }).catch(() => null) : null;
     if (!rename || (p && p.error)) {
       alert(!rename ? "Type a name for the images, or untick Rename images." : p.error);
       const t = $("basket-rename-text");
@@ -351,8 +351,11 @@ async function importBasket() {
     if (merged) await basketUndoMerge(target.key, ownName, snap);
     return;
   }
-  const opts = { dest: snap.target.trim() || null, forceVerify: snap.deleteAfter, rename: rename || null };
-  if (snap.deleteAfter) deleteAfter.set(target.key, target.shots);
+  // the duplicates are decided per ORIGINAL event, before they merge: what each asked for (#795)
+  const imported = new Set(gs.flatMap((g) => importShots(g).map((s) => s.path)));
+  const shots = target.shots.filter((s) => imported.has(s.path));
+  const opts = { dest: snap.target.trim() || null, forceVerify: snap.deleteAfter, rename: rename || null, shots };
+  if (snap.deleteAfter) deleteAfter.set(target.key, shots);
   SL.dispatch({ type: "import.basket.clear" });
   render();
   const root = document.querySelector(`.event[data-key="${CSS.escape(target.key)}"]`);
