@@ -5097,6 +5097,7 @@ mod tests {
     /// #763: with the flight recorder on, the write connection held is a span, so a long hold (and the writes queued behind it) shows in a trace.
     #[test]
     fn holding_the_write_connection_is_a_flight_recorder_span() {
+        let _recorder = storylight_flight::test_lock();
         storylight_flight::set_enabled(true);
         let dir = std::env::temp_dir().join(format!("sl-flight-writer-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -5108,7 +5109,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(25));
             drop(w);
         }
-        let held = storylight_flight::between(from, storylight_flight::now_us()).into_iter().find(|s| s.name == "catalog.write").expect("the hold is a span");
+        // MINE: with the recorder on, the other catalog tests running beside this one record their own "catalog.write" spans too (a shorter
+        // one picked by name alone failed this test once in parallel, Dev-3 2026-10-25).
+        let me = storylight_flight::this_thread();
+        let held = storylight_flight::between(from, storylight_flight::now_us()).into_iter().find(|s| s.name == "catalog.write" && s.tid == me).expect("the hold is a span");
         assert_eq!(held.cat, "catalog");
         assert!(held.dur_us >= 25_000, "{} us", held.dur_us);
         drop(cat);
