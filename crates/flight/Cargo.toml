@@ -1,0 +1,10 @@
+[package]
+name = "storylight-flight"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+# The flight recorder's ring (#763, docs/design/observability.md O4): spans kept in memory for the last two minutes, written out as a
+# trace only when something was slow. It sits below every crate that has a hot path to span (library, pipeline, catalog, the app) and
+# depends on nothing, so a span costs those crates no new dependency.
+[dependencies]
