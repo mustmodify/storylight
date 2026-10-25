@@ -11414,6 +11414,54 @@
         const imp = calls("ingest_import", n0)[0];
         ok("the import carries the name for the copies", !!imp && imp.args.rename === "colors", JSON.stringify(imp && imp.args.rename));
         importing.delete(a.key);
+        // Auto color correction (#794 S4)
+        groups = [a];
+        window.render();
+        document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-basket-add], .event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
+        ok("Auto color correction is offered, off; Auto WB correction is not offered until it exists (#749)", panel().querySelector("[data-basket-auto-color]").checked === false && !panel().querySelector("[data-basket-auto-wb]"));
+        const ac = panel().querySelector("[data-basket-auto-color]");
+        ac.checked = true;
+        ac.dispatchEvent(new Event("change", { bubbles: true }));
+        ok("ticking Auto color shows in the confirm", basketState().autoColor === true && /Auto color is put on the photos afterwards, as one undoable step/.test(panel().querySelector(".basket-summary").textContent), panel().querySelector(".basket-summary").textContent);
+        n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        const impAuto = calls("ingest_import", n0)[0];
+        ok("the import asks for Auto color after the copy, and not for Auto WB", !!impAuto && impAuto.args.autoColor === true && impAuto.args.autoWb === false, JSON.stringify(impAuto && impAuto.args));
+        importing.delete(a.key);
+        // Import and: go to the collection (default) or stay (#794 S5)
+        groups = [a];
+        window.render();
+        document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
+        ok("Import and: go to the new collection is the default, with stay beside it", panel().querySelector('[data-basket-after="go"]').checked === true && panel().querySelector('[data-basket-after="stay"]').checked === false);
+        let entered = 0;
+        enterCollection = async () => { entered++; };
+        const describeWas = CANNED.library_describe;
+        CANNED.library_describe = { path: "E:/Photography/2026/Colors", name: "Colors", count: 0, present: true };
+        n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        ok("going opens the new collection as the copy starts, and the panel closes", entered === 1 && panel().hidden === true && basketState().stay === false, String(entered));
+        importing.delete(a.key);
+        if (describeWas === undefined) delete CANNED.library_describe; else CANNED.library_describe = describeWas;
+        // the choice is not remembered: the next import starts at go again
+        groups = [a];
+        window.render();
+        document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
+        const stay = panel().querySelector('[data-basket-after="stay"]');
+        stay.checked = true;
+        stay.dispatchEvent(new Event("change", { bubbles: true }));
+        ok("stay is chosen", basketState().stay === true && panel().querySelector('[data-basket-after="stay"]').checked === true);
+        entered = 0;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        ok("staying does not leave the Import screen, and the panel stays, saying it is importing", entered === 0 && panel().hidden === false && /Importing/.test(panel().textContent) && !panel().querySelector("[data-basket-import]"), panel().textContent.slice(-120));
+        window.__SL_EMIT("ingest://done", { key: a.key, destination: "E:/Photography/2026/Colors", outcome: { destination: "E:/Photography/2026/Colors", copied: 3, skipped: 0, verified: false, failures: [], warnings: [] }, record: { destination: "E:/Photography/2026/Colors", imported_at: "2026-10-05 12:00:00", file_count: 3, verified: false, content_hash: "h", copies: [] } });
+        await wait(60);
+        ok("when it ends the panel closes, and the next import starts at go again", panel().hidden === true && basketState().stay === false && basketState().keys.length === 0);
+        importing.delete(a.key);
+        a.imported = null; // the done event put a record on it
+        a.changed_since_import = false;
         // not ticked: no rename is sent
         groups = [a];
         window.render();
@@ -11423,6 +11471,7 @@
         await wait(80);
         const imp2 = calls("ingest_import", n0)[0];
         ok("without the box ticked no rename is sent", !!imp2 && imp2.args.rename === null, JSON.stringify(imp2 && imp2.args.rename));
+        ok("...and no Auto color is asked for", !!imp2 && imp2.args.autoColor === false, JSON.stringify(imp2 && imp2.args.autoColor));
         importing.delete(a.key);
       } finally {
         basketClear();

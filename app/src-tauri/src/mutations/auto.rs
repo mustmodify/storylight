@@ -104,6 +104,49 @@ fn plan(list: &[String], readings: &[(String, f32)], pooled: bool, strength: f64
     (payload, results)
 }
 
+/// The photos of `paths` that have no edit of their own yet. A photo the user has edited (or that came with an edit, from a Lightroom
+/// sidecar) keeps it: Auto on import never writes over what someone chose (#794 S4).
+fn without_edits(paths: Vec<String>, has_edit: impl Fn(&str) -> bool) -> Vec<String> {
+    paths.into_iter().filter(|p| !has_edit(p)).collect()
+}
+
+/// Auto color correction for an import (#794 S4): read each photo (`tick(i)` is called before each, where the caller paces and
+/// reports), then put the sliders on all of them as ONE change in the library history, "Auto on import: <name>, N photos", so one Undo
+/// takes it off every photo and the history is not buried under one step per photo. A photo that has an edit by the time it is reached,
+/// or again just before the change, is skipped: its edit wins. Returns how many got Auto and how many were skipped. The files are never
+/// touched; Auto only sets the library's edit rows.
+pub fn apply_to_import(name: &str, paths: Vec<String>, cancel: &CancelFlag, tick: &mut dyn FnMut(usize)) -> Result<(usize, usize), String> {
+    let cat = crate::CATALOG.get().ok_or("the catalog is not ready")?;
+    let has_edit = |p: &str| cat.develop_get(p).ok().flatten().is_some();
+    let total = paths.len();
+    let mut readings: Vec<(String, f32)> = Vec::new();
+    for (i, path) in paths.iter().enumerate() {
+        tick(i);
+        if cancel.is_set() {
+            return Err("cancelled".into());
+        }
+        if has_edit(path) || !cat.photo_exists(path).unwrap_or(false) {
+            continue;
+        }
+        match crate::export::auto_reading(cat, path, cancel) {
+            Ok(stat) => readings.push((path.clone(), stat)),
+            Err(Failure::Cancelled) => return Err("cancelled".into()),
+            Err(Failure::Failed(_)) => {} // a photo Auto cannot read is left as it is
+        }
+    }
+    // Look again right before the one change: an edit made while the readings ran wins as well.
+    let keep: std::collections::HashSet<String> = without_edits(readings.iter().map(|(p, _)| p.clone()).collect(), has_edit).into_iter().collect();
+    readings.retain(|(p, _)| keep.contains(p));
+    if readings.is_empty() {
+        return Ok((0, total));
+    }
+    let list: Vec<String> = readings.iter().map(|(p, _)| p.clone()).collect();
+    let (mut payload, _) = plan(&list, &readings, false, 100.0, Some(&json!("import")), None);
+    payload["import"] = json!(name);
+    storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(180))?;
+    Ok((readings.len(), total - readings.len()))
+}
+
 /// `develop.auto.run`.
 pub fn run(c: &Ctx) -> Result<Run, String> {
     let p = &c.msg.payload;
@@ -221,6 +264,16 @@ mod tests {
             v[k] = x;
         }
         serde_json::from_value(v).unwrap()
+    }
+
+    /// #794 S4: a photo that already has an edit keeps it; Auto on import goes only on the ones without.
+    #[test]
+    fn auto_on_import_leaves_a_photo_that_has_an_edit_alone() {
+        let edited: std::collections::HashSet<&str> = ["b.cr3", "d.cr3"].into();
+        let all: Vec<String> = ["a.cr3", "b.cr3", "c.cr3", "d.cr3"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(without_edits(all, |p| edited.contains(p)), vec!["a.cr3", "c.cr3"]);
+        assert!(without_edits(Vec::new(), |_| false).is_empty());
+        assert!(without_edits(vec!["x".into()], |_| true).is_empty(), "everything edited: nothing to do");
     }
 
     #[test]

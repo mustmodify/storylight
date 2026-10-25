@@ -5,7 +5,8 @@
 // leaving the Import screen and coming back (docs/design/view-state.md).
 //
 // Steps so far: what is in the import, the options (delete from the card once the import is confirmed, the target folder, and Rename
-// images) and the confirm. Auto WB and colour (S4) and the go/stay choice (S5) come in later slices.
+// images, Auto WB and Auto color) and the confirm, which ends with "Import and: go to the new collection / stay on the import screen"
+// (the default is to go; the choice is not remembered, the next import starts at the default again).
 
 /// The steps of the panel, in order: [id, title].
 const BASKET_STEPS = [
@@ -69,6 +70,18 @@ function basketRestore(snap) {
   SL.dispatch({ type: "import.basket.target.set", target: snap.target });
   SL.dispatch({ type: "import.basket.renameOn.set", on: snap.renameOn });
   SL.dispatch({ type: "import.basket.renameText.set", text: snap.renameText });
+  SL.dispatch({ type: "import.basket.autoWb.set", on: snap.autoWb });
+  SL.dispatch({ type: "import.basket.autoColor.set", on: snap.autoColor });
+  SL.dispatch({ type: "import.basket.stay.set", on: snap.stay });
+}
+
+/// An import that the panel stayed to show has ended: the panel closes (the basket is emptied, so the next import starts at the
+/// defaults). An import that failed leaves it open, with the failure on the event's row.
+function basketImportEnded(key, failed) {
+  const b = basketState();
+  if (failed || !b.stay || !b.keys.includes(key)) return;
+  SL.dispatch({ type: "import.basket.clear" });
+  render();
 }
 
 /// The first event was renamed on the left (beginRename): the import's name follows when the user had set one here.
@@ -122,6 +135,9 @@ function basketStepBodyHtml(id, gs, title) {
              <div id="basket-rename-preview" class="basket-note" role="status"></div>`
           : ""
       }
+      <!-- Auto WB correction (data-basket-auto-wb, state autoWb) is not offered until Auto WB exists (#749): a box that changes nothing would mislead -->
+      <label class="basket-opt"><input type="checkbox" data-basket-auto-color ${b.autoColor ? "checked" : ""}> Auto color correction</label>
+      <div class="basket-note">Lightroom-like Light and Colour sliders on the photos, after the copy, as one undoable step for the import; a photo you have already edited keeps its edit. The files are never changed.</div>
       <label class="basket-field" for="basket-target">Folder</label>
       <div class="basket-target-row">
         <input id="basket-target" class="event-title-input" value="${esc(b.target)}" placeholder="" aria-label="The folder the import goes to" spellcheck="false">
@@ -133,8 +149,18 @@ function basketStepBodyHtml(id, gs, title) {
   return `<div class="basket-summary">${count} ${count === 1 ? "photo" : "photos"} from ${gs.length} ${gs.length === 1 ? "event" : "events"}
       into one collection, <strong>${esc(title)}</strong>, in ${esc(into)}.${
     b.renameOn && b.renameText.trim() ? ` The files are renamed ${esc(b.renameText.trim())}-1, ${esc(b.renameText.trim())}-2 … in the order they were shot.` : ""
-  }${b.deleteAfter ? " The card's originals are deleted afterwards, once every copy is verified." : ""}</div>
-    <button class="btn primary" data-basket-import ${basketNamed(gs) ? "" : 'title="Name the import first: its name is its folder"'}>Import</button>`;
+  }${b.autoColor ? " Auto color is put on the photos afterwards, as one undoable step." : ""}${
+    b.deleteAfter ? " The card's originals are deleted afterwards, once every copy is verified." : ""
+  }</div>
+    ${
+      gs.some((g) => importing.has(g.key))
+        ? `<div class="basket-note" role="status">Importing… its progress is on the left. This panel closes when it is done.</div>`
+        : `<fieldset class="basket-after"><legend>Import and:</legend>
+            <label class="basket-opt"><input type="radio" name="basket-after" data-basket-after="go" ${b.stay ? "" : "checked"}> go to the new collection</label>
+            <label class="basket-opt"><input type="radio" name="basket-after" data-basket-after="stay" ${b.stay ? "checked" : ""}> stay on the import screen</label>
+          </fieldset>
+          <button class="btn primary" data-basket-import ${basketNamed(gs) ? "" : 'title="Name the import first: its name is its folder"'}>Import</button>`
+    }`;
 }
 
 /// The folder the import would go to if the user does not choose one, shown in the folder field as its placeholder.
@@ -244,6 +270,20 @@ function renderBasket() {
       SL.dispatch({ type: "import.basket.deleteAfter.set", on: del.checked });
       renderBasket();
     };
+  for (const [sel, type] of [["[data-basket-auto-wb]", "import.basket.autoWb.set"], ["[data-basket-auto-color]", "import.basket.autoColor.set"]]) {
+    const box = aside.querySelector(sel);
+    if (box)
+      box.onchange = () => {
+        SL.dispatch({ type, on: box.checked });
+        renderBasket();
+      };
+  }
+  aside.querySelectorAll("[data-basket-after]").forEach((r) => {
+    r.onchange = () => {
+      SL.dispatch({ type: "import.basket.stay.set", on: r.dataset.basketAfter === "stay" });
+      renderBasket();
+    };
+  });
   const rn = aside.querySelector("[data-basket-rename]");
   if (rn)
     rn.onchange = () => {
@@ -354,18 +394,22 @@ async function importBasket() {
   // the duplicates are decided per ORIGINAL event, before they merge: what each asked for (#795)
   const imported = new Set(gs.flatMap((g) => importShots(g).map((s) => s.path)));
   const shots = target.shots.filter((s) => imported.has(s.path));
-  const opts = { dest: snap.target.trim() || null, forceVerify: snap.deleteAfter, rename: rename || null, shots };
+  const opts = { dest: snap.target.trim() || null, forceVerify: snap.deleteAfter, rename: rename || null, autoColor: snap.autoColor, autoWb: snap.autoWb, stay: snap.stay, shots };
   if (snap.deleteAfter) deleteAfter.set(target.key, shots);
-  SL.dispatch({ type: "import.basket.clear" });
-  render();
+  // Going to the new collection leaves the screen, so the basket is emptied now; staying keeps the panel up until the import ends.
+  if (!snap.stay) {
+    SL.dispatch({ type: "import.basket.clear" });
+    render();
+  }
   const root = document.querySelector(`.event[data-key="${CSS.escape(target.key)}"]`);
   if (!root) return;
   const r = await runImport(target, root, false, null, opts);
+  if (snap.stay) renderBasket(); // now busy: the panel says so
   // It did not start (the folder could not be made, the backend refused): nothing was copied and no record was made.
   if (r && !r.started && r.failed && !importing.has(target.key)) {
     deleteAfter.delete(target.key);
     if (merged) await basketUndoMerge(target.key, ownName, snap);
-    else basketRestore(snap);
+    else if (!snap.stay) basketRestore(snap);
     render();
     alert(`The import could not start: ${r.failed}`);
   }
