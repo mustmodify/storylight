@@ -27,6 +27,7 @@ pub fn stored_person_boxes(path: &std::path::Path) -> Option<Vec<[f32; 4]>> {
 }
 pub mod subjects;
 pub mod expression;
+pub mod face_rating;
 pub mod ai_mask;
 mod blown;
 pub use blown::{blown_probe, BlownArea};
