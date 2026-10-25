@@ -4484,6 +4484,7 @@ mod tests {
     mod non_raw_open;
     mod raw_reads;
     mod slider_strips;
+    mod texture;
 
     // --- highlight reconstruction (the magenta-sky fix) ---------------------
     // Synthetic: exercise `reconstruct_highlights` directly, no raw file needed.
@@ -5177,15 +5178,16 @@ mod tests {
         let ratio = |v: f32| (v + 0.003) / (0.3 + 0.003);
         // The weight Clarity gives a pixel: a triangle on the square root of its luma.
         let midtone = |v: f32| (1.0 - (2.0 * v.sqrt() - 1.0).abs()).clamp(0.0, 1.0);
-        // (slider, its float, the power of the ratio per unit of amount at a pixel)
-        let rows: [(&str, usize, &dyn Fn(f32) -> f32); 2] =
-            [("Texture", P_TEXTURE, &|_| 2.0), ("Clarity", P_CLARITY, &|v| midtone(v))];
+        // (slider, its float, the power of the ratio per unit of amount at a pixel). Texture's negative side has a gain of its own (#799).
+        let neg_gain = crate::tests::texture::constant("TEXTURE_NEG_GAIN");
+        let rows: [(&str, usize, &dyn Fn(f32, f32) -> f32); 2] =
+            [("Texture", P_TEXTURE, &|_, amount| if amount > 0.0 { 2.0 } else { neg_gain }), ("Clarity", P_CLARITY, &|v, _| midtone(v))];
         let mut wrong = Vec::new();
         for (name, index, power) in rows {
             for amount in [1.0f32, -1.0] {
                 let levels = mip_count_for(side, side);
                 let got = render_rgb_shown(&device, &queue, &rgb, side, side, (side, side), levels, [0.0; 4], 0, &[(index, amount)]);
-                let want = |v: f32| v * ratio(v).powf(amount * power(v));
+                let want = |v: f32| v * ratio(v).powf(amount * power(v, amount));
                 let off = rgb.iter().zip(&got).filter(|&(c, g)| (g[1] - want(c[1])).abs() > 1e-4 + 0.005 * want(c[1])).count();
                 if off > 0 {
                     wrong.push(format!(
@@ -5713,8 +5715,11 @@ mod tests {
         let flipped_p = count(&|i| p_up[i] * p_down[i] < 0.0);
         let alike = count(&|i| p_up[i] * q_up[i] > 0.0);
         let enough = busy.len() * 9 / 10;
+        // The negative side reads a coarser blur at a small gain (#799), so on a pixel near the edge of a feature the two sides can disagree about
+        // which side of its blur it is on: -1 reverses +1 on the great majority, not nearly all.
+        let enough_flipped = busy.len() * 4 / 5;
         assert!(
-            flipped_q >= enough && flipped_p >= enough && alike >= enough,
+            flipped_q >= enough_flipped && flipped_p >= enough_flipped && alike >= enough,
             "of the {} pixels Texture moves at 1:1, -1 reverses +1 on {flipped_q} at 1:1 and {flipped_p} shown four \
              times smaller, and +1 moves the small picture the way it moves 1:1 on {alike}",
             busy.len()
