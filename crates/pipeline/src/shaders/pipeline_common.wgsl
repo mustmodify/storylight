@@ -361,6 +361,15 @@ fn local_contrast_ratio(raw_luma: f32, suv: vec2<f32>, lod: f32) -> f32 {
 const TEXTURE_GAIN = 2.0;
 const CLARITY_GAIN = 1.0;
 
+// Texture BELOW zero smooths, and it is not the same arithmetic run backwards (#799). pow(r, -amount * 2) is the blur squared over the pixel: at
+// -100 it does not smooth, it turns the detail around the blur (a gain of 1 would be the blur itself), so the finest scale kept all of its local
+// contrast (the sunrise's -100: 1.085 of the zero's at sigma 1, Lightroom's 0.71) and the broader ones lost far more than Lightroom's. Lightroom's
+// -100 keeps 0.71-0.89 of the local contrast, the same at sigma 1, 2 and 4, so the negative side reads a coarser blur (level 3, eight texels) at
+// a small gain. Both were chosen on the CPU from the linear source (tools/lr-calibration/texture_neg_sim.py) and checked on the real render
+// (texture_results.txt). Positive Texture is exactly what it was.
+const LOD_TEXTURE_NEG = 3.0;
+const TEXTURE_NEG_GAIN = 0.22;
+
 // Texture: fine-radius local contrast, full tonal range. Clarity: wide-radius,
 // weighted toward the midtones so it doesn't crush blacks or blow whites. The
 // weight is a triangle on the square root of the luma at this point in the
@@ -369,9 +378,12 @@ const CLARITY_GAIN = 1.0;
 // default look at about 79%.
 fn texture_clarity(c: vec3<f32>, raw_luma: f32, suv: vec2<f32>, texture_amt: f32, clarity_amt: f32) -> vec3<f32> {
     var col = c;
-    if (abs(texture_amt) > 0.001) {
+    if (texture_amt > 0.001) {
         let r = local_contrast_ratio(raw_luma, suv, LOD_TEXTURE);
         col = col * pow(r, clamp(texture_amt, -1.0, 1.0) * TEXTURE_GAIN);
+    } else if (texture_amt < -0.001) {
+        let r = local_contrast_ratio(raw_luma, suv, LOD_TEXTURE_NEG);
+        col = col * pow(r, clamp(texture_amt, -1.0, 1.0) * TEXTURE_NEG_GAIN);
     }
     if (abs(clarity_amt) > 0.001) {
         let r = local_contrast_ratio(raw_luma, suv, LOD_CLARITY);
