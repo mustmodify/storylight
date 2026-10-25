@@ -14,6 +14,7 @@
 //! - `STORYLIGHT_STRIP_LABEL`: the last folder, e.g. `before` / `after` (default `run`).
 //! - `STORYLIGHT_STRIP_SLIDER`: which slider (default `contrast`; see the table in the test).
 //! - `STORYLIGHT_STRIP_VALUES`: comma-separated values replacing the slider's list.
+//! - `STORYLIGHT_STRIP_PROFILE`: the DCP profile to render through (default Adobe Standard; e.g. `Camera Standard`).
 //! - `STORYLIGHT_STRIP_RAW`: the raw (default `live-tests/_T1A8048.CR3`, see live-tests/README.md).
 //! - `STORYLIGHT_STRIP_DUMP`: a file to write the linear source to (see `dump_source`), so a
 //!   change to a slider can be tried on the CPU before it is written in the shader.
@@ -42,6 +43,10 @@ struct Source {
     h: u32,
     /// Which profile it went through, for the log.
     profile: String,
+    /// Whether the app gives a raw through this profile the default look (geom.w bit 5): not when the profile has a tone curve
+    /// of its own (`gets_base_look`), as Camera Standard has. The strips used to turn it on for every profile, which put the
+    /// default look's curve on top of Camera Standard's own and read about +49 levels too bright against Lightroom (#495).
+    base_look: bool,
 }
 
 /// Average `rgb` (`w`×`h`, linear) down to `to_w` wide, keeping the aspect.
@@ -104,20 +109,23 @@ fn load_source(path: &Path, width: u32) -> Result<Source> {
     if raw.cpp != 1 {
         return Err(anyhow!("{} is not a Bayer raw", path.display()));
     }
-    // As `load_image` picks it: Adobe Standard when installed for this camera.
+    // As `load_image` picks it: Adobe Standard when installed for this camera, or the profile named by STORYLIGHT_STRIP_PROFILE
+    // (e.g. "Camera Standard", a Camera Matching profile, #360/#361).
     let model = format!("{} {}", raw.clean_make, raw.clean_model);
+    let want = std::env::var("STORYLIGHT_STRIP_PROFILE").unwrap_or_else(|_| color::DEFAULT_PROFILE.to_string());
     let adobe = dcp::for_camera(&model)
-        .get(color::DEFAULT_PROFILE)
+        .get(&want)
         .and_then(|p| dcp::read(p).ok())
         .and_then(|d| color::ColorProfile::from_dcp_for_light(&d, color::daylight_weight(&raw)));
     let (profile, name) = match adobe {
-        Some(p) => (p, color::DEFAULT_PROFILE.to_string()),
+        Some(p) => (p, want),
         None => (color::camera_neutral(&raw), "the camera's matrix".to_string()),
     };
+    let base_look = crate::gets_base_look(&profile);
     let (full, fw, fh) = demosaic_half_with(&raw, &profile)?;
     let (small, sw, sh) = shrink(&full, fw, fh, width);
     let (rgb, w, h) = upright(&small, sw, sh, exif_orientation(path).unwrap_or(1));
-    Ok(Source { rgb, w, h, profile: name })
+    Ok(Source { rgb, w, h, profile: name, base_look })
 }
 
 /// Write the source as the strips render it, for trying a change on the CPU
@@ -246,10 +254,10 @@ fn write_slider_strips(
     for (n, &value) in values.iter().enumerate() {
         let mut set = companions.to_vec();
         set.push((index, value));
-        // The default look is on (geom.w bit 5), as it is for a raw in the app.
+        // The default look is on (geom.w bit 5) exactly where it is for a raw in the app: not for a profile with its own curve.
         let levels = mip_count_for(src.w, src.h);
         let linear =
-            render_rgb_shown(device, queue, &src.rgb, src.w, src.h, (shown_w, shown_h), levels, [0.0; 4], 1 << 5, &set);
+            render_rgb_shown(device, queue, &src.rgb, src.w, src.h, (shown_w, shown_h), levels, [0.0; 4], if src.base_look { 1 << 5 } else { 0 }, &set);
         let rgb8: Vec<u8> = linear
             .iter()
             .flat_map(|p| p.map(|c| (base_tone::srgb_encode(c) * 255.0).round() as u8))
