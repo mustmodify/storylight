@@ -34,6 +34,8 @@ def main():
         print("=" * 90)
         print(f"{photo} {slider}: mean saturation without the slider  LR {s_l0[m_l0 >= 24].mean():.3f}  SL {s_s0[m_s0 >= 24].mean():.3f}")
         for v, stem in sorted(info[slider].items()):
+            if not os.path.exists(os.path.join(SL, photo, slider, f"{slider}_{v:+04d}.png")):
+                continue  # a value Storylight was not rendered at (the +-100 ends of #543 only)
             lr = load(os.path.join(LR, stem + ".png")); sl = load(os.path.join(SL, photo, slider, f"{slider}_{v:+04d}.png"))
             s_l, _ = sat(lr); s_s, _ = sat(sl)
             ml, ms = m_l0 >= 24, m_s0 >= 24

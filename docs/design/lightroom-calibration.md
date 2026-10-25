@@ -171,8 +171,22 @@ needed). The tables apply to raws only (`raw_look`); a JPEG is not touched.
   Vibrance differs by picture is not established.
 - **Exposure at +1.5 and +2.5 EV, the darkest tones**: the one place the Exposure
   comparison does not agree; left as is.
-- **The -100 and +100 ends** of every table are extrapolated until batch H is
-  exported and refitted.
+- **The -100 and +100 ends** (batch H, refitted 2026-10-25): the seven tables now read the measured +-100 rows
+  (`gen_lr_tone.py` and `gen_lr_color.py` extrapolate an end only when it has no export), from two raws (_T1A4597-2,
+  _T1A4849-2). Before and after, per slider and photo, in `tools/lr-calibration/ends_results.txt`: the mean error over the tone bins
+  falls (Blacks 4.9 to 2.0 display levels, Shadows 4.4 to 1.3, Highlights 6.4 to 4.6, Whites 6.0 to 5.0, Contrast 3.3 to 2.8) and
+  Vibrance +100 on the bird comes up from -0.129 to -0.077 of mean saturation. What is left is the two photos disagreeing:
+  Lightroom's Whites +100 lifts the sunrise's median by 36 and the bird's by 19, Contrast +-100 and Highlights differ in the same
+  way, so one table by tone cannot match both (it is their mean). Two fit rules had to give: Blacks -100 moves the brightest tones
+  by about 4 levels (the "leaves pure white alone" test allows 6 at the ends), and a table row that dips below the one before it
+  (Vibrance +100 for the most saturated pixels) is held at the one before.
+- **Clarity, Dehaze and Texture ends** (same file): Clarity +-100 agrees (local contrast within 0.03-0.06 of Lightroom's), positive
+  Dehaze agrees. Negative Dehaze -100 is right for the sunrise (local contrast 0.28-0.40) and too weak by 0.5 against 0.28 there,
+  but about right for the bird (0.57-0.61): a steeper negative curve fitted the sunrise and over-shot the bird (0.38 against 0.57),
+  so the 0.22 scaling stays (the two photos' mean error was no smaller with it). **Texture is not refit**: it is a fine-radius
+  effect, and at 1024 px Lightroom's has been downsampled away while Storylight's is drawn at the 1024 px source (Texture +100:
+  local contrast 2.0-2.5 against Lightroom's 1.1-1.3), so the comparison measures the scale, not the slider. It needs 1:1 crops
+  of full-size exports and renders.
 - **Baseline exposure by ISO (#544)**: fitted on 17 R5 frames (`tools/lr-calibration/baseline_by_iso.py`,
   frames in `baseline_by_iso_frames.tsv`). Before, the EV that made our median match Lightroom's zeroed export was
   about +0.2 at ISO 125 to 200, 0 at ISO 100 (one usable frame), and -0.05 to -0.14 from ISO 400 up; after

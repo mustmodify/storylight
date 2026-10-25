@@ -23,12 +23,15 @@ def pct(img):
     a = crop(np.asarray(img, dtype=np.float64))
     return [np.percentile(a, p) for p in (2, 10, 50, 90, 98)]
 slider = sys.argv[1]
-info = PHOTOS["huntsp"]
+PHOTO = os.environ.get("PHOTO", "huntsp")
+info = PHOTOS[PHOTO]
 lr0 = load_l(os.path.join(LR, info["zero"] + ".png"))
-sl0 = load_l(os.path.join(SL, "huntsp", slider, f"{slider}_+000.png"))
-print(f"huntsp {slider}: local-contrast ratio v/zero at blur sigma 2, 8, 32 px, then luma p2 p10 p50 p90 p98 change")
+sl0 = load_l(os.path.join(SL, PHOTO, slider, f"{slider}_+000.png"))
+print(f"{PHOTO} {slider}: local-contrast ratio v/zero at blur sigma 2, 8, 32 px, then luma p2 p10 p50 p90 p98 change")
 for v, stem in sorted(info[slider].items()):
-    lr = load_l(os.path.join(LR, stem + ".png")); sl = load_l(os.path.join(SL, "huntsp", slider, f"{slider}_{v:+04d}.png"))
+    if not os.path.exists(os.path.join(SL, PHOTO, slider, f"{slider}_{v:+04d}.png")):
+        continue  # a value Storylight was not rendered at (only the +-100 ends are, for #543's ends)
+    lr = load_l(os.path.join(LR, stem + ".png")); sl = load_l(os.path.join(SL, PHOTO, slider, f"{slider}_{v:+04d}.png"))
     lrr = [hp_std(lr, s) / hp_std(lr0, s) for s in (2, 8, 32)]
     slr = [hp_std(sl, s) / hp_std(sl0, s) for s in (2, 8, 32)]
     lp = np.array(pct(lr)) - np.array(pct(lr0)); sp = np.array(pct(sl)) - np.array(pct(sl0))
