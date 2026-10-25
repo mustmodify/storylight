@@ -11335,16 +11335,16 @@
         groups = [a];
         window.render();
         document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-basket-add], .event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
-        ok("Auto WB correction and Auto color correction are offered, off, and the WB box says it stays as shot", panel().querySelector("[data-basket-auto-wb]").checked === false && panel().querySelector("[data-basket-auto-color]").checked === false && /stays as shot/.test(panel().querySelector("[data-basket-auto-wb]").closest("label").nextElementSibling.textContent));
+        ok("Auto color correction is offered, off; Auto WB correction is not offered until it exists (#749)", panel().querySelector("[data-basket-auto-color]").checked === false && !panel().querySelector("[data-basket-auto-wb]"));
         const ac = panel().querySelector("[data-basket-auto-color]");
         ac.checked = true;
         ac.dispatchEvent(new Event("change", { bubbles: true }));
-        ok("ticking Auto color shows in the confirm", basketState().autoColor === true && /Auto color is put on each photo afterwards/.test(panel().querySelector(".basket-summary").textContent), panel().querySelector(".basket-summary").textContent);
+        ok("ticking Auto color shows in the confirm", basketState().autoColor === true && /Auto color is put on the photos afterwards, as one undoable step/.test(panel().querySelector(".basket-summary").textContent), panel().querySelector(".basket-summary").textContent);
         n0 = window.__SL_CALLS.length;
         panel().querySelector("[data-basket-import]").click();
         await wait(80);
         const impAuto = calls("ingest_import", n0)[0];
-        ok("the import asks for Auto color after the copy", !!impAuto && impAuto.args.autoColor === true, JSON.stringify(impAuto && impAuto.args.autoColor));
+        ok("the import asks for Auto color after the copy, and not for Auto WB", !!impAuto && impAuto.args.autoColor === true && impAuto.args.autoWb === false, JSON.stringify(impAuto && impAuto.args));
         importing.delete(a.key);
         // not ticked: no rename is sent
         groups = [a];

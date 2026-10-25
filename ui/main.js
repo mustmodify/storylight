@@ -1419,6 +1419,7 @@ async function runImport(g, root, extraCopy, finishInto = null, opts = {}) {
       forceVerify: !!opts.forceVerify,
       rename: opts.rename || null,
       autoColor: !!opts.autoColor,
+      autoWb: !!opts.autoWb,
     });
   } catch (e) {
     failed = e;

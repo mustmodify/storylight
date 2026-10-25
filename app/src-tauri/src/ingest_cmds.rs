@@ -609,7 +609,11 @@ pub async fn ingest_import(
     force_verify: Option<bool>,
     rename: Option<String>,
     auto_color: Option<bool>,
+    auto_wb: Option<bool>,
 ) -> Result<ImportReply, String> {
+    // Auto WB correction is not built yet (#749: white balance stays as shot), so the option changes nothing; it is kept here and in the
+    // basket so that #749 only has to show its box and act on it.
+    let _ = auto_wb;
     let Some(running) = ImportingKey::take(&key) else {
         return Err(ALREADY_IMPORTING.into());
     };
@@ -692,10 +696,10 @@ fn auto_targets(copied: &[ing::CopiedFile]) -> Vec<String> {
     copied.iter().filter(|c| ing::is_media_path(std::path::Path::new(&c.dest))).map(|c| c.dest.clone()).collect()
 }
 
-/// Auto color correction after an import (#794 S4): ONE `develop.auto.run` per photo, so each photo is its own undoable history step
-/// (made by the import), as a background chore (paced and held at red like the other chores) that starts once the copy has ended. It
-/// only sets the Light and Colour sliders on the library's rows: the files, the originals and the copies, are never changed. A photo
-/// Auto cannot read is skipped and counted, and does not stop the rest.
+/// Auto color correction after an import (#794 S4): as a background chore (paced and held at red like the other chores) that starts once
+/// the copy has ended, Auto is read for each photo and put on all of them as ONE history step ("Auto on import: <name>, N photos"), so
+/// one Undo takes it off the import and the history is not buried. A photo that already has an edit is skipped (its edit wins). It only
+/// sets the library's edit rows: the files, the originals and the copies, are never changed.
 fn start_auto_after_import(label: &str, paths: Vec<String>) {
     if paths.is_empty() {
         return;
@@ -709,24 +713,21 @@ fn start_auto_after_import(label: &str, paths: Vec<String>) {
         total,
         writes_disk: false,
     };
+    let name = label.to_string();
     crate::tasks::spawn_job_task(spec, move |task| {
         let cancel = storylight_pipeline::CancelFlag::default();
         crate::tasks::register_cancel(task, cancel.clone());
         crate::tasks::progress(task, 0);
-        let (mut done, mut skipped) = (0usize, 0usize);
-        for (i, path) in paths.iter().enumerate() {
-            if cancel.is_set() {
-                return Err(anyhow::Error::new(storylight_pipeline::Cancelled));
-            }
+        let mut tick = |i: usize| {
             crate::tasks::throttle_for_item(crate::tasks::Resource::GpuDecode, task, false);
-            let msg = storylight_bus::Message::backend("develop.auto.run", serde_json::json!({ "paths": [path], "actor": "import" }));
-            match storylight_bus::bus().call(msg, std::time::Duration::from_secs(120)) {
-                Ok(_) => done += 1,
-                Err(_) => skipped += 1,
-            }
-            crate::tasks::progress(task, i + 1);
+            crate::tasks::progress(task, i);
+        };
+        match crate::mutations::auto::apply_to_import(&name, paths, &cancel, &mut tick) {
+            Ok((applied, skipped)) if skipped == 0 => Ok(format!("Auto color applied to {applied} photos")),
+            Ok((applied, skipped)) => Ok(format!("Auto color applied to {applied} photos; {skipped} left as they were (edited, or not readable)")),
+            Err(e) if e == "cancelled" => Err(anyhow::Error::new(storylight_pipeline::Cancelled)),
+            Err(e) => Err(anyhow::anyhow!(e)),
         }
-        Ok(if skipped == 0 { format!("Auto color applied to {done} photos") } else { format!("Auto color applied to {done} photos, {skipped} could not be read") })
     });
 }
 
