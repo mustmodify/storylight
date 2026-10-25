@@ -43,6 +43,8 @@ def main():
         info = PHOTOS[photo]
         if slider not in info:
             continue
+        if not os.path.exists(sl_file(photo, slider, 0)):
+            continue  # no Storylight render of this photo in this folder (the ends run renders bird and huntsp only)
         lr0 = central(load(os.path.join(LR, info["zero"] + ".png")))
         sl0 = central(load(sl_file(photo, slider, 0)))
         if lr0.shape != sl0.shape:
@@ -50,11 +52,16 @@ def main():
             continue
         out.append("=" * 100)
         out.append(f"{photo}  {slider}   (zero renders: LR p10/p50/p90 = {np.percentile(luma(lr0),10):.1f}/{np.percentile(luma(lr0),50):.1f}/{np.percentile(luma(lr0),90):.1f}   SL = {np.percentile(luma(sl0),10):.1f}/{np.percentile(luma(sl0),50):.1f}/{np.percentile(luma(sl0),90):.1f})")
-        l0, s0 = luma(lr0), luma(sl0)
+        l0_default, s0 = luma(lr0), luma(sl0)
         for v, stem in sorted(info[slider].items()):
+            if not os.path.exists(sl_file(photo, slider, v)):
+                continue  # a value Storylight was not rendered at (only the +-100 ends, for the after run of #543's ends)
             lr = central(load(os.path.join(LR, stem + ".png")))
             sl = central(load(sl_file(photo, slider, v)))
             l, s = luma(lr), luma(sl)
+            # The +-100 exports were made with the lens corrections off (batch H): measure them against the lens-off
+            # zeroed export of the same raw when there is one (`zero_end`), so the lens gain does not count as the slider.
+            l0 = luma(central(load(os.path.join(LR, info["zero_end"] + ".png")))) if abs(v) == 100 and "zero_end" in info else l0_default
             pl = np.array([np.percentile(l, p) - np.percentile(l0, p) for p in PCTS])
             ps = np.array([np.percentile(s, p) - np.percentile(s0, p) for p in PCTS])
             out.append(f"-- {slider} {v:+d}")

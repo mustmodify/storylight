@@ -33,11 +33,23 @@ def extend(rows):
     pos = sorted([v for v in rows if v > 0])
     def ext(a, b, target):
         return [rows[b][i] + (rows[b][i] - rows[a][i]) * (target - b) / (b - a) for i in range(NB)]
-    rows[-1.0] = ext(neg[-2], neg[-1], -1.0)
-    rows[1.0] = ext(pos[-2], pos[-1], 1.0)
+    # Measured +-100 rows (batch H, #543's ends) are kept; an end with no export is extrapolated as before.
+    if -1.0 not in rows:
+        rows[-1.0] = ext(neg[-2], neg[-1], -1.0)
+    if 1.0 not in rows:
+        rows[1.0] = ext(pos[-2], pos[-1], 1.0)
     # a saturation cannot go below zero: the most a pixel can lose is what it has
     for i, s in enumerate(S_KNOTS):
         rows[-1.0][i] = max(rows[-1.0][i], -s)
+    # More of the slider is never less saturation (lr_tone's test): the measured +100 row of the most saturated bin can
+    # read a little under the +80 row (a pixel near full saturation has no room, and two photos make the mean), so the
+    # row is held at the one before it there, and the same going down.
+    order = sorted(rows)
+    zero = order.index(0.0)
+    for a, b in zip(order[zero:], order[zero + 1:]):
+        rows[b] = [max(x, y) for x, y in zip(rows[b], rows[a])]
+    for a, b in zip(order[zero::-1], order[zero - 1::-1]):
+        rows[b] = [min(x, y) for x, y in zip(rows[b], rows[a])]
     return rows
 
 
