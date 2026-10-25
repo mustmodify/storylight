@@ -991,6 +991,7 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
 
 /// [`measure`], saying why when there is nothing (#370): the analysis pass records a failure only for the frame's own.
 pub(crate) fn measure_outcome(path: &str, rgb: &RgbImage) -> (Outcome, StageMs) {
+    let _span = storylight_flight::span("subjects.detect", "analysis"); // the flight recorder (#763)
     let mut t_ms = StageMs::default();
     let Ok(det) = detectors() else { return (Outcome::Unavailable, t_ms) };
     let o = storylight_ingest::orientation_of(Path::new(path));

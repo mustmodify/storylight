@@ -2,8 +2,8 @@
 //!
 //! `let _s = flight::span("catalog.write", "catalog");` records the span (name, category, thread, start, length) when the guard drops,
 //! into a bounded ring: nothing older than [`WINDOW`] and never more than [`CAP`] spans. There is no file and no network here; a later
-//! slice writes the ring's last 30 s as Chrome-trace JSON when something was slow. A global off switch ([`set_enabled`]) makes every
-//! span a no-op (one atomic load), so the recorder can be off outside dev mode if its cost asks for it.
+//! slice writes the ring's last 30 s as Chrome-trace JSON when something was slow. A global switch ([`set_enabled`]) makes every
+//! span a no-op (one atomic load) while it is off, which is how it starts; the app turns it on in dev mode.
 //!
 //! Times are microseconds since the first use in this process ([`now_us`]), from the monotonic clock.
 
@@ -76,7 +76,8 @@ impl Ring {
     }
 }
 
-static ENABLED: AtomicBool = AtomicBool::new(true);
+/// Off until the app turns it on (dev mode, for now: its cost outside dev mode is measured in #763 S5 before it is on for everyone).
+static ENABLED: AtomicBool = AtomicBool::new(false);
 static EPOCH: OnceLock<Instant> = OnceLock::new();
 static RING: OnceLock<Mutex<Ring>> = OnceLock::new();
 static NEXT_TID: AtomicU64 = AtomicU64::new(1);
@@ -148,6 +149,129 @@ pub fn last(back: Duration) -> Vec<Span> {
 /// The recorded spans overlapping `[from_us, to_us]`, oldest start first.
 pub fn between(from_us: u64, to_us: u64) -> Vec<Span> {
     ring().lock().unwrap_or_else(|e| e.into_inner()).between(from_us, to_us)
+}
+
+/// The most distinct names [`intern`] keeps.
+const INTERN_CAP: usize = 2_000;
+
+/// A `&'static str` for a name that arrives as a String (a command's name, from a stored row), so a span can carry it. The same text gives
+/// the same string; past [`INTERN_CAP`] distinct names the rest are called "other", so a page gone wrong cannot grow memory.
+pub fn intern(name: &str) -> &'static str {
+    static NAMES: OnceLock<Mutex<std::collections::HashMap<String, &'static str>>> = OnceLock::new();
+    let mut names = NAMES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = names.get(name) {
+        return s;
+    }
+    if names.len() >= INTERN_CAP {
+        return "other";
+    }
+    let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
+    names.insert(name.to_string(), leaked);
+    leaked
+}
+
+/// A span from elsewhere (a command the timing store stamped, a long frame the page reported), to go into the same trace as the
+/// recorder's own spans. Owned names, since they come from stored rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Extra {
+    pub name: String,
+    pub cat: String,
+    pub tid: u32,
+    pub start_us: u64,
+    pub dur_us: u64,
+}
+
+/// Unix time in milliseconds, now.
+pub fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// [`now_us`] time of a Unix millisecond (a stamp in the timing store): the recorder's clock lined up with the wall clock at this
+/// call, so a stored row lands where it really was in the ring. A moment before the process started gives 0.
+pub fn us_of_unix_ms(ms: i64) -> u64 {
+    let ago_ms = now_unix_ms() - ms;
+    now_us().saturating_sub((ago_ms.max(0) as u64).saturating_mul(1000))
+}
+
+fn json_str(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Chrome trace JSON (the "X" complete-event form; opens in ui.perfetto.dev and chrome://tracing) of `spans` and `extra`.
+/// `reason` is written as the trace's metadata, so the file says why it was written.
+pub fn trace_json(spans: &[Span], extra: &[Extra], reason: &str) -> String {
+    let mut out = String::with_capacity(64 + (spans.len() + extra.len()) * 96);
+    out.push_str("{\"displayTimeUnit\":\"ms\",\"otherData\":{\"reason\":");
+    json_str(reason, &mut out);
+    out.push_str("},\"traceEvents\":[");
+    let mut first = true;
+    let mut event = |name: &str, cat: &str, tid: u32, ts: u64, dur: u64, out: &mut String| {
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        out.push_str("{\"name\":");
+        json_str(name, out);
+        out.push_str(",\"cat\":");
+        json_str(cat, out);
+        out.push_str(&format!(",\"ph\":\"X\",\"ts\":{ts},\"dur\":{dur},\"pid\":1,\"tid\":{tid}}}"));
+    };
+    for s in spans {
+        event(s.name, s.cat, s.tid, s.start_us, s.dur_us, &mut out);
+    }
+    for e in extra {
+        event(&e.name, &e.cat, e.tid, e.start_us, e.dur_us, &mut out);
+    }
+    out.push_str("]}");
+    out
+}
+
+/// The trace files kept: the newest this many.
+pub const KEEP_FILES: usize = 50;
+
+fn is_trace_file(name: &str) -> bool {
+    name.starts_with("trace-") && name.ends_with(".json")
+}
+
+/// Write the ring's spans overlapping `[from_us, to_us]`, plus `extra`, as a trace file in `dir` (made if missing), and keep only the
+/// newest [`KEEP_FILES`] trace files there. The name is `trace-<unix seconds>-<sequence>-<reason>.json`, so names sort oldest first.
+/// Returns the path. A file that cannot be written is an error for the caller to log, never a panic.
+pub fn write_trace(dir: &std::path::Path, from_us: u64, to_us: u64, extra: &[Extra], reason: &str) -> std::io::Result<std::path::PathBuf> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    std::fs::create_dir_all(dir)?;
+    let spans = between(from_us, to_us);
+    let json = trace_json(&spans, extra, reason);
+    let word: String = reason.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).take(24).collect();
+    let name = format!("trace-{:012}-{:04}-{word}.json", now_unix_ms() / 1000, SEQ.fetch_add(1, Ordering::Relaxed) % 10_000);
+    let path = dir.join(name);
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, &path)?;
+    prune(dir, KEEP_FILES);
+    Ok(path)
+}
+
+/// Delete the oldest trace files in `dir` beyond the newest `keep`.
+pub fn prune(dir: &std::path::Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut names: Vec<String> = rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| is_trace_file(n)).collect();
+    names.sort();
+    let extra = names.len().saturating_sub(keep);
+    for n in names.into_iter().take(extra) {
+        let _ = std::fs::remove_file(dir.join(n));
+    }
 }
 
 #[cfg(test)]
@@ -246,5 +370,100 @@ mod tests {
             let _s = span("test.back-on", "test");
         }
         assert!(between(from, now_us()).iter().any(|s| s.name == "test.back-on"));
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("sl-flight-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    /// #763 S2: the trace is Chrome-trace JSON: parseable, one "X" event per span with its name, category, thread, start and length,
+    /// the other sources' spans in the same file, and awkward characters in a name escaped.
+    #[test]
+    fn the_trace_is_chrome_trace_json_of_the_spans_and_the_extra_ones() {
+        let spans = [Span { name: "catalog.write", cat: "catalog", tid: 3, start_us: 1_000, dur_us: 400_000 }];
+        let extra = [Extra { name: "command \"photo.flag.set\"\n".into(), cat: "command".into(), tid: 0, start_us: 1_200, dur_us: 50 }];
+        let v: serde_json::Value = serde_json::from_str(&trace_json(&spans, &extra, "a 500 ms command")).expect("valid JSON");
+        assert_eq!(v["otherData"]["reason"], "a 500 ms command");
+        let ev = v["traceEvents"].as_array().unwrap();
+        assert_eq!(ev.len(), 2);
+        assert_eq!((ev[0]["name"].as_str(), ev[0]["cat"].as_str(), ev[0]["ph"].as_str()), (Some("catalog.write"), Some("catalog"), Some("X")));
+        assert_eq!((ev[0]["ts"].as_u64(), ev[0]["dur"].as_u64(), ev[0]["tid"].as_u64()), (Some(1_000), Some(400_000), Some(3)));
+        assert_eq!(ev[1]["name"], "command \"photo.flag.set\"\n", "the quote and the newline come back as they went in");
+        let none: serde_json::Value = serde_json::from_str(&trace_json(&[], &[], "")).unwrap();
+        assert!(none["traceEvents"].as_array().unwrap().is_empty());
+    }
+
+    /// The file holds the spans of the window asked for and not the rest of the ring.
+    #[test]
+    fn a_trace_file_holds_only_the_window_asked_for() {
+        let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        set_enabled(true);
+        {
+            let _a = span("test.s2.early", "test");
+        }
+        std::thread::sleep(Duration::from_millis(30));
+        let mid = now_us();
+        std::thread::sleep(Duration::from_millis(30));
+        {
+            let _b = span("test.s2.late", "test");
+        }
+        let dir = scratch("window");
+        let path = write_trace(&dir, mid, now_us(), &[], "stall").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let names: Vec<String> = v["traceEvents"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect();
+        assert!(names.contains(&"test.s2.late".to_string()) && !names.contains(&"test.s2.early".to_string()), "{names:?}");
+        assert!(path.file_name().unwrap().to_string_lossy().ends_with("-stall.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The newest fifty files are kept: the 51st takes the oldest away, and a file that is not a trace is left alone.
+    #[test]
+    fn only_the_newest_fifty_trace_files_are_kept() {
+        let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = scratch("keep");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+        let first = write_trace(&dir, 0, 0, &[], "one").unwrap();
+        for _ in 0..49 {
+            write_trace(&dir, 0, 0, &[], "x").unwrap();
+        }
+        let count = || std::fs::read_dir(&dir).unwrap().filter(|e| is_trace_file(&e.as_ref().unwrap().file_name().to_string_lossy())).count();
+        assert_eq!(count(), 50);
+        assert!(first.exists());
+        let newest = write_trace(&dir, 0, 0, &[], "fifty-first").unwrap();
+        assert_eq!(count(), 50, "the 51st file removes one");
+        assert!(!first.exists(), "the oldest went");
+        assert!(newest.exists());
+        assert!(dir.join("notes.txt").exists(), "a file that is not a trace is never deleted");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An interned name is the same string every time, and a flood of distinct names is capped.
+    #[test]
+    fn interning_gives_the_same_string_and_is_capped() {
+        let a = intern("test.intern.same");
+        let b = intern("test.intern.same");
+        assert!(std::ptr::eq(a, b));
+        assert_eq!(a, "test.intern.same");
+        for i in 0..(INTERN_CAP + 10) {
+            let _ = intern(&format!("test.intern.flood.{i}"));
+        }
+        assert_eq!(intern("test.intern.one-more-after-the-flood"), "other");
+        assert_eq!(intern("test.intern.same"), "test.intern.same", "a name already kept still comes back as itself");
+    }
+
+    /// A stored row's wall-clock time lines up with the ring's clock: a stamp from 20 ms ago lands about 20 ms before now, and one
+    /// from the future is now, never later.
+    #[test]
+    fn a_unix_stamp_lands_where_it_really_was_on_the_rings_clock() {
+        let _ = now_us(); // start the clock
+        std::thread::sleep(Duration::from_millis(50));
+        let stamped = us_of_unix_ms(now_unix_ms() - 20);
+        let now = now_us();
+        let d = now.saturating_sub(stamped);
+        assert!((15_000..200_000).contains(&d), "20 ms ago came out {d} us ago");
+        assert!(us_of_unix_ms(now_unix_ms() + 5_000) <= now_us());
     }
 }

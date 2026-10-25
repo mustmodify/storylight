@@ -323,10 +323,13 @@ fn run(rx: Receiver<Msg>, db: impl Fn() -> Option<PathBuf>) {
         let got = rx.recv_timeout(FLUSH_EVERY);
         let now = Instant::now();
         match got {
-            Ok(Msg::Bus(t, tasks)) => ready.extend(merger.bus_with(t, tasks, now)),
-            Ok(Msg::Ui(r)) => ready.extend(merger.ui(r, now)),
+            Ok(Msg::Bus(t, tasks)) => ready.extend(merger.bus_with(t, tasks, now).inspect(crate::flight_trace::on_command)),
+            Ok(Msg::Ui(r)) => ready.extend(merger.ui(r, now).inspect(crate::flight_trace::on_command)),
             Ok(Msg::Queues(q)) => queues.extend(q),
-            Ok(Msg::LongFrames(f)) => frames.extend(f),
+            Ok(Msg::LongFrames(f)) => {
+                f.iter().for_each(crate::flight_trace::on_long_frame); // the recorder's ring, and a trace when one was long (#763)
+                frames.extend(f)
+            }
             Ok(Msg::Inputs(i)) => inputs.extend(i),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
@@ -432,6 +435,8 @@ pub fn configure(s: &storylight_devtools::DevSettings) {
     if let Some(c) = COLLECTOR.get() {
         c.set_on(on);
     }
+    // The flight recorder (#763) records while dev mode is on; its cost outside dev mode is measured before it is on for everyone (S5).
+    storylight_flight::set_enabled(on);
     if let Some(db) = db {
         let cutoff = storylight_bus::timing::now() - KEEP_DAYS * 86_400.0;
         let _ = std::thread::Builder::new().name("storylight-timing-purge".into()).spawn(move || {

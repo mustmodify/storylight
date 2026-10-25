@@ -550,9 +550,11 @@ where
             k.ensure();
         }
         let mut quit = false;
+        let painting = storylight_flight::span("viewport.batch", "render"); // the flight recorder (#763)
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             apply_batch(batch, &mut k.target, &mut place, &mut k.size, &mut s, &mut quit)
         }));
+        drop(painting);
         if let Err(p) = outcome {
             applog::error(
                 "render",

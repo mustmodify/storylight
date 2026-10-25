@@ -30,6 +30,7 @@ storylight-bus = { path = "../../crates/bus" }
 storylight-metrics = { path = "../../crates/metrics" }
 # The dev store and the dev tools (docs/design/dev-mcp.md); devtools.rs keeps the dev-mode setting and the tab's read.
 storylight-devtools = { path = "../../crates/devtools" }
+storylight-flight = { path = "../../crates/flight" }
 chrono = "0.4"
 # For the MCP surface only: image content in a JSON-RPC reply must be
 # base64. The UI itself still uses no data: URIs (thumbnails go over thumb://).

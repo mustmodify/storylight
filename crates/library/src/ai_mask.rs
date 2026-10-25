@@ -202,6 +202,7 @@ pub fn class_shares_of(picture: &RgbImage) -> Result<ClassShares, String> {
 /// The scene shares (#789) of a preview `rgb` already decoded for the frame at `canon`: the picture the way the masks see it (upright,
 /// at the working size), one run of the region model, the shares of each scene family. Also the model's own run time, in ms.
 pub fn scene_shares_of_decoded(canon: &str, rgb: &RgbImage) -> Result<(crate::scene::SceneShares, f32), String> {
+    let _span = storylight_flight::span("scene.shares", "analysis"); // the flight recorder (#763)
     let o = storylight_ingest::orientation_of(Path::new(canon));
     let picture = crate::subjects::upright(shrink(rgb, Guided::default().work_long), o);
     let c = class_shares_of(&picture)?;

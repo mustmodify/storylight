@@ -468,6 +468,7 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
 
 /// [`measure`]'s body, run with the frame's claim held.
 fn measure_claimed(path: &Path, want: Want, mtime: u64, len: u64, file: &Path) -> Measured {
+    let _span = storylight_flight::span("analysis.measure", "analysis"); // the flight recorder (#763)
     let spelled = path.to_string_lossy();
     let canon = storylight_ingest::pathkey::from_path(path);
     let (mut m, moved) = match read_record(file) {

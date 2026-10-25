@@ -766,6 +766,7 @@ fn bmff_box_at(f: &mut fs::File, at: u64, end: u64) -> Result<Option<([u8; 4], u
 /// is at most `max_px` keeps its own size (`DynamicImage::thumbnail` would
 /// scale it up to `max_px`).
 pub fn thumbnail_jpeg_from_rgb(path: &str, rgb: image::RgbImage, max_px: u32) -> Result<Vec<u8>> {
+    let _span = storylight_flight::span("thumbnail.jpeg", "decode"); // the flight recorder (#763)
     let img = image::DynamicImage::ImageRgb8(rgb);
     let img = if img.width().max(img.height()) > max_px { img.thumbnail(max_px, max_px) } else { img };
     let img = match orientation_of(Path::new(path)) {

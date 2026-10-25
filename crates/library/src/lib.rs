@@ -1623,6 +1623,7 @@ fn sharpness_of(g: &image::GrayImage) -> Option<Sharpness> {
 /// process aborted, which no `catch_unwind` can stop), and catch a decoder
 /// panic so one bad file fails only itself, not the whole pass.
 fn guarded_decode<T>(path: &str, decode: impl FnOnce(&Path) -> Option<T>) -> Option<T> {
+    let _span = storylight_flight::span("decode.preview", "decode"); // the flight recorder (#763)
     let p = Path::new(path);
     let ext = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
     if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) && !storylight_ingest::looks_like_raw(p) {
