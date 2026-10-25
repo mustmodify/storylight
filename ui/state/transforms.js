@@ -57,7 +57,7 @@
       analysis: { photo: null, chips: [], subsOpen: [] }, // the Analysis view: the photo it shows (a path), the box sets switched on (remembered in browser storage), the subsections opened
       // the Import screen: the card showing (its volume id), the events opened, the events ticked to merge, and the import-action-view's
       // basket (#794): the events added, in order (their keys), the import's name when the user typed one (`edited`), the steps open
-      import: { device: null, expanded: [], selected: [], basket: { keys: [], name: "", edited: false, open: ["contents", "options", "confirm"], deleteAfter: false, target: "", renameOn: false, renameText: "" } },
+      import: { device: null, expanded: [], selected: [], anyway: [], basket: { keys: [], name: "", edited: false, open: ["contents", "options", "confirm"], deleteAfter: false, target: "", renameOn: false, renameText: "", autoWb: false, autoColor: false, stay: false } },
       settings: { section: "import" },
       // Per-viewer options that are not a screen's own state: which notices the user dismissed (the red notice's reason, the count of unwritable
       // sidecars, whether the Lightroom warning), which Develop sections are collapsed (section index -> bool), and the controls of the Presets
@@ -92,7 +92,7 @@
       marks: { change: {}, rendered: {}, stale: {} },
       profiles: {}, // camera model -> the names of the colour profiles for it (every photo from that camera shares the list)
       analysis: { overlay: null }, // the shown report's detected boxes (fractions of the upright frame), or null
-      import: { devices: [], groups: [], skipped: [], importing: {}, verifies: {}, doneCards: {} }, // the cards found, the events (groups) on the card showing, the files an import leaves behind, and event key -> its latest copy progress (null before the first) while its import runs
+      import: { devices: [], groups: [], skipped: [], dups: {}, importing: {}, verifies: {}, doneCards: {} }, // the cards found, the events (groups) on the card showing, the files an import leaves behind, and event key -> its latest copy progress (null before the first) while its import runs
       settings: null, // the ingest settings in force (what ingest_settings answered, or the last save that succeeded); null until loaded
       home: { data: null, counts: [] }, // Home: what home_data answered (null until it has), and [[collection path, image count], ...] for the whole catalog
     },
@@ -380,6 +380,14 @@
   });
   def("fact/import.devices.loaded", (v, d, { devices }) => same(v, imp(d, { devices: devices || [] })));
   def("fact/import.groups.loaded", (v, d, { groups }) => same(v, imp(d, { groups: groups || [] })));
+  // The card files already in the library (#795): card path (canonical) -> { collection, in_locked }.
+  def("fact/import.dups.loaded", (v, d, { dups }) => {
+    const next = dups || {};
+    const cur = d.import.dups;
+    const a = Object.keys(next);
+    const same_ = a.length === Object.keys(cur).length && a.every((k) => cur[k] && cur[k].collection === next[k].collection && cur[k].in_locked === next[k].in_locked);
+    return same_ ? same(v, d) : same(v, imp(d, { dups: next }));
+  });
   def("fact/import.skipped.loaded", (v, d, { skipped }) => same(v, imp(d, { skipped: skipped || [] })));
   def("fact/import.progress.set", (v, d, { key, progress }) => {
     const p = progress === undefined ? null : progress;
@@ -394,7 +402,7 @@
   def("import.device.set", (v, d, { volumeId }) => same(with_(v, { import: with_(v.import, { device: volumeId || null }) }), d));
   def("import.expanded.set", (v, d, { keys }) => same(with_(v, { import: with_(v.import, { expanded: sameList(v.import.expanded, keys) ? v.import.expanded : keys.slice() }) }), d));
   // The import-action-view's basket (#794).
-  const emptyBasket = { keys: [], name: "", edited: false, open: ["contents", "options", "confirm"], deleteAfter: false, target: "", renameOn: false, renameText: "" };
+  const emptyBasket = { keys: [], name: "", edited: false, open: ["contents", "options", "confirm"], deleteAfter: false, target: "", renameOn: false, renameText: "", autoWb: false, autoColor: false, stay: false };
   const bsk = (v, patch) => with_(v, { import: with_(v.import, { basket: with_(v.import.basket, patch) }) });
   def("import.basket.add", (v, d, { key }) => same(v.import.basket.keys.includes(key) ? v : bsk(v, { keys: v.import.basket.keys.concat([key]) }), d));
   def("import.basket.remove", (v, d, { key }) => {
@@ -412,10 +420,18 @@
   def("import.basket.deleteAfter.set", (v, d, { on }) => same(v.import.basket.deleteAfter === !!on ? v : bsk(v, { deleteAfter: !!on }), d));
   def("import.basket.renameOn.set", (v, d, { on }) => same(v.import.basket.renameOn === !!on ? v : bsk(v, { renameOn: !!on }), d));
   def("import.basket.renameText.set", (v, d, { text }) => same(v.import.basket.renameText === (text || "") ? v : bsk(v, { renameText: text || "" }), d));
+  def("import.basket.autoWb.set", (v, d, { on }) => same(v.import.basket.autoWb === !!on ? v : bsk(v, { autoWb: !!on }), d));
+  def("import.basket.autoColor.set", (v, d, { on }) => same(v.import.basket.autoColor === !!on ? v : bsk(v, { autoColor: !!on }), d));
+  def("import.basket.stay.set", (v, d, { on }) => same(v.import.basket.stay === !!on ? v : bsk(v, { stay: !!on }), d));
   def("import.basket.target.set", (v, d, { target }) => same(v.import.basket.target === (target || "") ? v : bsk(v, { target: target || "" }), d));
   def("import.basket.step.toggle", (v, d, { id }) => {
     const open = v.import.basket.open;
     return same(bsk(v, { open: open.includes(id) ? open.filter((x) => x !== id) : open.concat([id]) }), d);
+  });
+  // "Import duplicates anyway" for an event (#795): toggled by the event's key.
+  def("import.anyway.toggle", (v, d, { key }) => {
+    const cur = v.import.anyway;
+    return same(with_(v, { import: with_(v.import, { anyway: cur.includes(key) ? cur.filter((k) => k !== key) : cur.concat([key]) }) }), d);
   });
   def("import.selected.set", (v, d, { keys }) => same(with_(v, { import: with_(v.import, { selected: sameList(v.import.selected, keys) ? v.import.selected : keys.slice() }) }), d));
   def("fact/settings.loaded", (v, d, { settings }) => same(v, with_(d, { settings: settings || null })));

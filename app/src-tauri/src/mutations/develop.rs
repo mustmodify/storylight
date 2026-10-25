@@ -243,6 +243,8 @@ fn current_number(stored: &Value, key: &str, is_raw: bool) -> f64 {
 /// over the shared `settings`; with it, `settings` may be empty.
 pub fn many(payload: &Value) -> Result<Run, String> {
     let auto_flag = payload.get("auto").and_then(Value::as_bool).unwrap_or(false);
+    // Auto put on an import's photos (#794 S4): the import's name labels the one history step.
+    let import_name = payload.get("import").and_then(Value::as_str).map(str::to_string);
     let paths: Vec<String> = payload
         .get("paths")
         .and_then(Value::as_array)
@@ -375,7 +377,9 @@ pub fn many(payload: &Value) -> Result<Run, String> {
         seq,
         cause: "update",
         label: Box::new(move |d| {
-            if auto {
+            if auto && import_name.is_some() {
+                label_auto_import(import_name.as_deref().unwrap_or(""), d.facts.len())
+            } else if auto {
                 label_auto(d.facts.len(), actor)
             } else if let Some(name) = &preset {
                 label_preset(name, d.facts.len(), actor)
@@ -387,6 +391,12 @@ pub fn many(payload: &Value) -> Result<Run, String> {
         }),
         reply: Box::new(move |_, d| Ok(json!({ "photos": n, "changed": d.facts.len(), "settings": names, "mode": if add { "add" } else { "set" }, "from": from_reply }))),
     }))
+}
+
+/// "Auto on import: Trip, 8 photos".
+fn label_auto_import(name: &str, n: usize) -> String {
+    let photos = format!("{n} photo{}", if n == 1 { "" } else { "s" });
+    if name.trim().is_empty() { format!("Auto on import: {photos}") } else { format!("Auto on import: {}, {photos}", name.trim()) }
 }
 
 /// "Auto fix on 8 photos".
