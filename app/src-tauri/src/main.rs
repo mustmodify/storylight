@@ -325,6 +325,18 @@ fn lbutton_down(wp: WPARAM) -> bool {
     wp.0 & 0x0001 != 0
 }
 
+/// Whether an idle mouse-move over the photo may go to the front end now: at most once every [`HOVER_EVERY_MS`].
+fn hover_due() -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let last = LAST.load(Ordering::Relaxed);
+    now.saturating_sub(last) >= HOVER_EVERY_MS && LAST.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+}
+
+/// The shortest time between two idle hover events (~20 a second).
+const HOVER_EVERY_MS: u64 = 50;
+
 fn emit_pointer(hwnd: HWND, kind: &'static str, lp: LPARAM, wp: WPARAM) {
     let Some(app) = VIEWPORT_APP.get() else { return };
     // LOWORD/HIWORD of lParam, as *signed* 16-bit: a drag can leave the window
@@ -403,6 +415,8 @@ fn viewport_wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_MOUSEMOVE if CROP_TOOL_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) => {
             emit_pointer(hwnd, "hover", lp, wp)
         }
+        // Otherwise a few a second, for the zoom percentage's quadrant (#624): the front end has nothing else to do with them.
+        WM_MOUSEMOVE if hover_due() => emit_pointer(hwnd, "hover", lp, wp),
         // CSS cursors never reach this window, so serve the one the UI asked
         // for. Returning TRUE is required: DefWindowProc would otherwise put the
         // class cursor straight back.
@@ -1441,6 +1455,11 @@ struct PaneArg {
     label: Option<String>,
     #[serde(default)]
     label_px: f32,
+    /// The zoom percentage drawn over the picture (#624).
+    #[serde(default)]
+    badge: Option<String>,
+    #[serde(default)]
+    badge_px: f32,
 }
 
 /// Set the Develop zoom trail: the zoomed-out levels as context panes in a
@@ -1458,6 +1477,8 @@ fn set_zoom_panes(state: tauri::State<'_, AppState>, panes: Vec<PaneArg>) {
             outline: p.outline,
             label: p.label,
             label_px: p.label_px,
+            badge: p.badge,
+            badge_px: p.badge_px,
         })
         .collect();
     state.render.send(render::Msg::Panes(panes));

@@ -431,6 +431,7 @@ function noteProfile(res) {
   cropDrag = null;
   // Likewise zoom: open_image cleared the panes Rust-side.
   resetZoom(false);
+  zoomBadgeCheck(); // a new photo is a new percent: the badge shows for its time (#624)
   // A new photo starts with everything in the picture. Carrying a bypass
   // across would silently hide a group of the NEXT photo's stored edit.
   bypassTab = null;
@@ -1111,6 +1112,51 @@ function zoomBandPx() {
   return 11 * zoomLabelPx();
 }
 
+// The zoom percentage over the easel (#624): percent of full resolution, drawn by the display shader (the photo is a native window above
+// the page, so no page element can sit over it). It shows for a while after the zoom changes (a zoom, a resize, a new photo; never a pan)
+// and while the mouse is in the easel's bottom-right quadrant; ui/zoompct.js has the number and the timer, full-view's badge uses the same.
+const zoomBadgeState = { on: false, last: "", ms: ZOOM_PCT_MS };
+const zoomBadge = makeZoomBadge({
+  setOn: (on) => {
+    zoomBadgeState.on = on;
+    sendZoomPanes();
+  },
+  hasText: () => zoomPercentNow() !== "",
+  ms: () => zoomBadgeState.ms,
+});
+
+/// The easel's zoom as a percent of full resolution: the picture the easel draws (the window of the photo it shows, fitted into it the
+/// way the display letterboxes), in device px, over the photosites of the same piece of the photo at full resolution. "" when the photo's
+/// size or the viewport's is not known. The same numbers as zoomSizeLabel.
+function zoomPercentNow() {
+  const F = orientedFullDims();
+  if (!F || !(zoomVp.w > 0) || !(zoomVp.h > 0)) return "";
+  const r = cropRect();
+  const n = zoomCentres.length;
+  const win = n ? zoomWindow(n) : { x: 0, y: 0, w: 1, h: 1 };
+  const m = zoomEaselRect();
+  const pw = m.w * zoomVp.w;
+  const ph = m.h * zoomVp.h - (n ? zoomBandPx() : 0);
+  const shownW = Math.min(pw, ph * ((frameAspect() * win.w) / Math.max(1e-6, win.h)));
+  return zoomPercent(shownW, F.w * r.w * win.w);
+}
+
+/// When the percent is not what it was, show the badge for its time. A pan moves the window without changing its size: not a change.
+function zoomBadgeCheck() {
+  const pct = zoomPercentNow();
+  if (pct === zoomBadgeState.last) return;
+  zoomBadgeState.last = pct;
+  if (pct) zoomBadge.show();
+  else zoomBadgeState.on = false;
+}
+
+/// Is the mouse in the easel's bottom-right quadrant? `e` is a viewport pointer event (client px of the native window).
+function zoomInBadgeQuadrant(e) {
+  const m = zoomEaselRect();
+  const x = e.x / Math.max(1, e.w), y = e.y / Math.max(1, e.h);
+  return x >= m.x + m.w / 2 && x <= m.x + m.w && y >= m.y + m.h / 2 && y <= m.y + m.h;
+}
+
 /// What a frame window measures in real output pixels — the same numbers the
 /// crop readout uses (full-resolution, oriented, through the crop).
 function zoomSizeLabel(win) {
@@ -1183,19 +1229,34 @@ function zoomPanes() {
 const asArr = (r) => [r.x, r.y, r.w, r.h];
 
 /// Send the panes to Rust, at most once per frame however fast a pan drags.
+/// The panes as Rust is handed them: the zoom trail's, and the badge's text on the easel (the last pane) while the badge is on.
+function zoomPanesForRust() {
+  const labelPx = zoomLabelPx();
+  // The badge's text is drawn over the easel at 7 CSS px a font pixel (the digits are about 48 CSS px tall) (#624).
+  const pct = zoomBadgeState.on ? zoomPercentNow() : "";
+  const badgePx = Math.max(2, Math.round((window.devicePixelRatio || 1) * 7));
+  const list = zoomPanes();
+  const panes = list.map((p, i) => ({
+    rect: asArr(p.rect),
+    window: asArr(p.win),
+    outline: p.outline ? asArr(p.outline) : null,
+    label: p.label,
+    label_px: labelPx,
+    badge: i === list.length - 1 && pct ? pct : null,
+    badge_px: badgePx,
+  }));
+  // Unzoomed there are no panes (the whole viewport is one); the badge needs one to sit on.
+  if (!panes.length && pct) panes.push({ rect: [0, 0, 1, 1], window: [0, 0, 1, 1], outline: null, label: null, label_px: labelPx, badge: pct, badge_px: badgePx });
+  return panes;
+}
+
 function sendZoomPanes() {
+  zoomBadgeCheck(); // a zoom, a resize or a new photo changed the percent: the badge shows (a pan did not)
   if (zoomSendQueued) return;
   zoomSendQueued = true;
   requestAnimationFrame(() => {
     zoomSendQueued = false;
-    const labelPx = zoomLabelPx();
-    const panes = zoomPanes().map((p) => ({
-      rect: asArr(p.rect),
-      window: asArr(p.win),
-      outline: p.outline ? asArr(p.outline) : null,
-      label: p.label,
-      label_px: labelPx,
-    }));
+    const panes = zoomPanesForRust();
     invoke("set_zoom_panes", { panes }).catch((e) => {
       if (!String(e).includes("viewport not ready")) slog(`zoom: ${e}`, "warn");
     });
@@ -1272,6 +1333,10 @@ function zoomFollowParents() {
 function onZoomPointer(e) {
   if (wbEyedropperOn || cropToolOn || !onScreen("develop")) return;
   zoomVp = { w: e.w, h: e.h };
+  if (e.kind === "hover") {
+    zoomBadge.hover(zoomInBadgeQuadrant(e)); // the percent shows again while the mouse is in its quadrant (#624)
+    return;
+  }
   if (e.kind === "dblclick") {
     // A context click just zoomed out and re-laid the viewport; the second
     // press of that same double-click now lands somewhere else entirely.
@@ -1356,11 +1421,13 @@ listen("viewport://pointer", (ev) => {
   const el = $("viewport");
   if (el) {
     new ResizeObserver(() => {
-      if (!zoomCentres.length) return;
       const r = el.getBoundingClientRect();
       zoomVp = { w: Math.round(r.width * devicePixelRatio), h: Math.round(r.height * devicePixelRatio) };
-      sendZoomPanes();
+      if (zoomCentres.length) sendZoomPanes();
+      else zoomBadgeCheck(); // unzoomed, a resize still changes the percent (#624)
     }).observe(el);
+    // The mouse leaving the photo for the panel is leaving the quadrant (the native window sends no event for it).
+    document.querySelector("#view-develop aside")?.addEventListener("pointerenter", () => zoomBadge.hover(false));
   }
 }
 

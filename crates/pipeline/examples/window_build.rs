@@ -59,8 +59,10 @@ fn main() -> anyhow::Result<()> {
         outline: None,
         label: None,
         label_px: 0.0,
+        badge: None,
+        badge_px: 0.0,
     };
-    let fit = [Pane { rect: [0.0, 0.0, 1.0, 1.0], window: [0.0, 0.0, 1.0, 1.0], outline: None, label: None, label_px: 0.0 }];
+    let fit = [Pane { rect: [0.0, 0.0, 1.0, 1.0], window: [0.0, 0.0, 1.0, 1.0], outline: None, label: None, label_px: 0.0, badge: None, badge_px: 0.0 }];
     let timed = |vp: &mut Viewport| -> f64 {
         let t = Instant::now();
         vp.render().unwrap();

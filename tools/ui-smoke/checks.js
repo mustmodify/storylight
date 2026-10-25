@@ -9974,6 +9974,76 @@
       results.push({ name: "full-view percent timer (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the zoom percentage over Develop's easel (#624) --------------------------------------------
+    // The photo is a native window, so the badge is drawn by the shader: what is asserted here is the number, when the badge is on, and
+    // what is handed to Rust (zoomPanesForRust's easel pane carries the text only while the badge is on).
+    {
+      const wasActive = onScreen("develop");
+      setScreen("develop");
+      const savedMs = zoomBadgeState.ms;
+      const ptr = (kind, x, y, w = 1500, h = 1000) => window.__SL_EMIT("viewport://pointer", { kind, x, y, w, h, buttons: 0 });
+      const lastBadges = () => zoomPanesForRust().map((p) => p.badge); // what Rust is handed now (the send itself waits for a frame)
+      const open = () => {
+        noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, edit: null });
+        fullDims = { w: 6000, h: 4000 }; // noteProfile leaves the photo's size out
+      };
+      try {
+        applyDevelop(null);
+        open();
+        zoomBadgeState.ms = 60;
+        // the number: of the picture the easel draws, over the photosites it shows
+        ptr("hover", 5, 5);
+        ok("(#624) unzoomed, a 1500 x 1000 viewport shows a 3:2 photo 1500 px wide: 25% of 6000", zoomPercentNow() === "25%", zoomPercentNow());
+        ptr("hover", 5, 5, 6000, 4000);
+        ok("...at one device pixel per photosite it reads 100%", zoomPercentNow() === "100%", zoomPercentNow());
+        ptr("hover", 5, 5);
+        // on after a change, off after its time, and a pan changes nothing
+        zoomBadgeState.last = "";
+        zoomBadgeState.on = false;
+        sendZoomPanes();
+        ok("the badge is on after the zoom changed, the shader's pane carrying the percent", zoomBadgeState.on && lastBadges().join() === "25%", JSON.stringify(lastBadges()));
+        await wait(200);
+        ok("...and off after its time: no text goes to the shader", !zoomBadgeState.on && lastBadges().every((b) => b == null), JSON.stringify(lastBadges()));
+        zoomPoppedAt = -Infinity; // a while after any earlier zoom-out
+        ptr("dblclick", 750, 500);
+        const zoomedPct = zoomPercentNow();
+        ok("a double-click zooms and the badge shows the new percent on the easel (the last pane)", zoomCentres.length === 1 && zoomBadgeState.on && lastBadges().slice(-1)[0] === zoomedPct && zoomedPct !== "" && zoomedPct !== "25%", `${zoomedPct} ${JSON.stringify(lastBadges())} levels ${zoomCentres.length} full ${JSON.stringify(orientedFullDims())}`);
+        const fitInEasel = parseFloat(zoomPercent(Math.min(1500, (800 - zoomBandPx()) * 1.5), 6000));
+        ok("...2x in, so about twice the percent of the easel's fit", Math.abs(parseFloat(zoomedPct) - 2 * fitInEasel) <= 1.5, `${zoomedPct} vs 2 x ${fitInEasel}`);
+        ok("...and the trail's other panes carry no text", lastBadges().slice(0, -1).every((b) => b == null));
+        await wait(200);
+        ok("(it goes again)", !zoomBadgeState.on && lastBadges().every((b) => b == null));
+        ptr("down", 750, 600);
+        ptr("move", 850, 600);
+        ptr("up", 850, 600);
+        ok("a pan does not bring the badge back: the window moved, its size did not", !zoomBadgeState.on && zoomPercentNow() === zoomedPct, `${zoomBadgeState.on} ${zoomPercentNow()}`);
+        // the mouse in the easel's bottom-right quadrant holds it on; leaving counts the time again
+        ptr("hover", 1400, 950);
+        ok("the mouse in the easel's bottom-right quadrant shows the badge", zoomBadgeState.on && lastBadges().slice(-1)[0] === zoomedPct, JSON.stringify(lastBadges()));
+        await wait(200);
+        ok("...and holds it past its time", zoomBadgeState.on && zoomBadge.held());
+        ptr("hover", 100, 150);
+        ok("...leaving it starts the count again", zoomBadgeState.on && zoomBadge.timerRunning() && !zoomBadge.held());
+        await wait(200);
+        ok("...and then it goes", !zoomBadgeState.on);
+        ptr("hover", 1400, 150);
+        ok("the strip's corner is not the easel's quadrant", !zoomBadge.held());
+        // zooming all the way out brings the fit percent back
+        ok("Back zooms out", goBack() === undefined && zoomCentres.length === 0);
+        ok("...and the fit percent shows again", zoomBadgeState.on && lastBadges().join() === "25%", JSON.stringify(lastBadges()));
+      } catch (e) {
+        results.push({ name: "zoom percent (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        zoomBadgeState.ms = savedMs;
+        zoomBadgeState.on = false;
+        zoomBadgeState.last = "";
+        zoomBadge.reset();
+        resetZoom(false);
+        applyDevelop(null);
+        if (!wasActive) clearScreen("develop");
+      }
+    }
+
     // --- the badge logic and the percent maths full-view and Develop share (ui/zoompct.js, #624) ------------
     try {
       let on = false;
