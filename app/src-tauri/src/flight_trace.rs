@@ -57,6 +57,70 @@ impl Writer {
     }
 }
 
+impl Writer {
+    /// Write a trace now, whatever came before (the on-demand button): the gap does not apply.
+    pub fn force(&mut self, reason: &str, now: Instant) -> Option<PathBuf> {
+        self.last = None;
+        self.trigger(reason, now)
+    }
+}
+
+/// The folder the traces go to: the app's own data folder, never beside photos.
+fn traces_dir() -> PathBuf {
+    storylight_ingest::localdata::local_data_dir().join("traces")
+}
+
+/// The reason a trace file says it was written for, read from the head of the file (the writer puts it first).
+fn reason_of(path: &std::path::Path) -> String {
+    use std::io::Read;
+    let mut head = [0u8; 600];
+    let n = std::fs::File::open(path).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
+    let head = String::from_utf8_lossy(&head[..n]).into_owned();
+    head.find("\"reason\":")
+        .and_then(|i| serde_json::Deserializer::from_str(&head[i + 9..]).into_iter::<String>().next())
+        .and_then(|r| r.ok())
+        .unwrap_or_default()
+}
+
+/// The newest `limit` trace files in `dir`, newest first: name, path, size, when (unix seconds) and why.
+pub fn list_traces(dir: &std::path::Path, limit: usize) -> Vec<serde_json::Value> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut files: Vec<(String, std::fs::Metadata)> = rd
+        .filter_map(|e| e.ok())
+        .filter_map(|e| Some((e.file_name().to_string_lossy().into_owned(), e.metadata().ok()?)))
+        .filter(|(n, _)| n.starts_with("trace-") && n.ends_with(".json"))
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0)); // names sort oldest first, so newest first is the reverse
+    files
+        .into_iter()
+        .take(limit)
+        .map(|(name, md)| {
+            let path = dir.join(&name);
+            let at = md.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+            serde_json::json!({ "name": name, "path": path.to_string_lossy(), "bytes": md.len(), "at": at, "reason": reason_of(&path) })
+        })
+        .collect()
+}
+
+/// The Efficiency tab's Traces list (dev mode): the newest trace files, and whether the recorder is on.
+#[tauri::command]
+pub async fn flight_traces_list() -> Result<serde_json::Value, String> {
+    crate::tasks::blocking(|| Ok(serde_json::json!({ "on": storylight_flight::enabled(), "dir": traces_dir().to_string_lossy(), "traces": list_traces(&traces_dir(), 20) }))).await
+}
+
+/// "Write a trace now" (dev mode): the last 30 s of the ring, whatever came before. The new file's path.
+#[tauri::command]
+pub async fn flight_trace_now() -> Result<serde_json::Value, String> {
+    if !storylight_flight::enabled() {
+        return Err("The flight recorder records in dev mode only: turn dev mode on in Settings, then try again.".into());
+    }
+    crate::tasks::blocking(|| {
+        let path = with_writer(|w| w.force("on demand", Instant::now())).ok_or_else(|| "The trace could not be written (the log says why).".to_string())?;
+        Ok(serde_json::json!({ "path": path.to_string_lossy(), "name": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }))
+    })
+    .await
+}
+
 /// A request's end-to-end time in seconds: from its start to its last stamp (the UI's paint when it has one). None without stamps.
 pub fn command_total_s(row: &CommandRow) -> Option<f64> {
     let last = row.stamps.iter().map(|s| s.at).filter(|a| a.is_finite()).fold(f64::NEG_INFINITY, f64::max);
@@ -175,6 +239,28 @@ mod tests {
         assert!(handle_long_frame(&mut w, &frame, Instant::now()).is_none(), "a 120 ms frame is recorded, not a trigger");
         assert!(!dir.exists() || files(&dir).is_empty());
         assert_eq!(command_total_s(&CommandRow { stamps: vec![], ..row("test.s3.nostamps", 1.0) }), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #763 S5: "Write a trace now" writes whatever came before, and the list shows the newest first with the reason each was written for.
+    #[test]
+    fn a_trace_on_demand_ignores_the_gap_and_the_list_names_the_reasons_newest_first() {
+        let dir = scratch("ondemand");
+        storylight_flight::set_enabled(true);
+        let mut w = Writer::new(dir.clone(), Duration::from_secs(30));
+        let t0 = Instant::now();
+        let slow = w.trigger("slow command test.s5.slow (700 ms)", t0).expect("the first writes");
+        assert!(w.trigger("again", t0).is_none(), "inside the gap");
+        let forced = w.force("on demand", t0).expect("on demand ignores the gap");
+        assert_ne!(slow, forced);
+        let list = list_traces(&dir, 20);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["reason"], "on demand", "newest first");
+        assert_eq!(list[1]["reason"], "slow command test.s5.slow (700 ms)");
+        assert_eq!(list[0]["path"].as_str().unwrap(), forced.to_string_lossy());
+        assert!(list[0]["bytes"].as_u64().unwrap() > 0);
+        assert!(list_traces(&dir.join("nothing-here"), 20).is_empty(), "no folder, no traces");
+        assert_eq!(list_traces(&dir, 1).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
