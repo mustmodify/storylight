@@ -6,7 +6,7 @@
 //! which the UI only offers after a verified import and which removes only
 //! the photos whose identical copy is found in the imported folder.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use storylight_ingest as ing;
 use tauri::Emitter;
@@ -71,6 +71,98 @@ fn ingest_scan_now(cat: &storylight_catalog::Catalog, root: &str, volume_id: &st
     let mut groups = ing::apply_merges(groups, &merges, volume_id, &names);
     ing::decorate(&mut groups, &names, &imports);
     Ok(groups)
+}
+
+// ------------------------------------------------------------ never import the same photo twice (#795)
+
+/// A card file whose bytes are already in the library: where (Lightroom's "photos already imported").
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub struct DuplicateOf {
+    /// The card file, as the shot named it.
+    pub path: String,
+    /// The library file with the same content.
+    pub library_path: String,
+    /// The collection that holds it (its name); empty when that collection is Locked and shut (the page says only "Already in your library
+    /// (in a locked collection)": no name, no path, Tech Lead 1920).
+    pub collection: String,
+    pub in_locked: bool,
+}
+
+/// When the background key chore was last fed the library's unkeyed photos (it is a scan of the photo table, so not on every card scan).
+static KEYS_QUEUED_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Which of these card files are already somewhere in the library, by CONTENT (size plus a hash of the first and last 256 KB, ingest
+/// `contentkey`), so a renamed copy, a copy in another folder and a folder added by hand all match, and two different photos cannot.
+///
+/// Cheap by construction: the catalog's remembered keys give the sizes in the library, and only a card file whose size is among them is
+/// read (512 KB); most raws are ruled out by size alone, with no read at all. A match must still exist on disk and lie in a collection (the
+/// remembered keys also hold files a cache keyed that are not in the library, a card's thumbnails for one). A library photo with no
+/// remembered key cannot match yet: it is queued for the background key chore and the screen says nothing about it (no false "new").
+fn duplicates_now(cat: &storylight_catalog::Catalog, state: &crate::privacy::PrivacyState, shots: &[ing::Shot]) -> Result<Vec<DuplicateOf>, String> {
+    queue_unkeyed_library_photos(cat);
+    let locked_roots = cat.locked_roots().map_err(err)?;
+    let now = std::time::Instant::now();
+    let index = cat.library_key_index().map_err(err)?;
+    if index.sizes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let collections: Vec<(String, String)> = cat.collections().map_err(err)?.into_iter().map(|(path, name, ..)| (path, name)).collect();
+    let holder = |path: &str| -> Option<&str> {
+        collections
+            .iter()
+            .filter(|(c, _)| ing::pathkey::is_under(path, c))
+            .max_by_key(|(c, _)| c.len())
+            .map(|(_, name)| name.as_str())
+    };
+    let mut out = Vec::new();
+    for shot in shots {
+        if !index.sizes.contains(&shot.size) {
+            continue; // no photo in the library has this size: nothing to read
+        }
+        let Ok(key) = ing::contentkey::content_key(Path::new(&shot.path)) else { continue };
+        let Some(paths) = index.by_key.get(&key) else { continue };
+        let me = ing::pathkey::canon(&shot.path);
+        let found = paths.iter().find(|p| **p != me && std::path::Path::new(p.as_str()).is_file() && holder(p).is_some());
+        if let Some(lib) = found {
+            // a copy inside a shut Locked collection is still a duplicate (greyed, skipped) but says nothing of where
+            if crate::privacy::refused_by(&locked_roots, lib, state, now) {
+                out.push(DuplicateOf { path: shot.path.clone(), library_path: String::new(), collection: String::new(), in_locked: true });
+            } else {
+                out.push(DuplicateOf { path: shot.path.clone(), library_path: lib.clone(), collection: holder(lib).unwrap_or_default().to_string(), in_locked: false });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Feed the background key chore the library photos that have no remembered key (at most 5,000 each time, and not more often than every five
+/// minutes), so the next card scan can match them. Never reads a file here.
+fn queue_unkeyed_library_photos(cat: &storylight_catalog::Catalog) {
+    let mut at = KEYS_QUEUED_AT.lock().unwrap_or_else(|e| e.into_inner());
+    if at.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(300)) {
+        return;
+    }
+    *at = Some(std::time::Instant::now());
+    drop(at);
+    let missing = cat.photos_without_key(5000).unwrap_or_default();
+    // how big the chore is on a real catalog (Tech Lead 1920): one line in the log
+    crate::applog::sys(&format!("import duplicates: {} library photos have no content key yet and were queued for the key chore", missing.len()));
+    for p in &missing {
+        ing::contentkey::queue(Path::new(p));
+    }
+}
+
+/// The card files of `shots` that are already in the library (#795). The page asks after the events are drawn, so the card scan itself is no
+/// slower; a file in the answer is shown greyed and left out of the import unless the user says "Import duplicates anyway" for its set.
+#[tauri::command]
+pub async fn ingest_duplicates(
+    cat: tauri::State<'_, CatalogState>,
+    state: tauri::State<'_, crate::privacy::PrivacyState>,
+    shots: Vec<ing::Shot>,
+) -> Result<Vec<DuplicateOf>, String> {
+    let cat = cat.0.clone();
+    let state = state.inner().clone();
+    crate::tasks::blocking(move || duplicates_now(&cat, &state, &shots)).await
 }
 
 /// Name (or, with an empty name, unname) an event at import. Run by the
@@ -1746,5 +1838,94 @@ mod verify_wanted_tests {
         assert!(verify_wanted(true, None), "the setting");
         assert!(verify_wanted(true, Some(false)), "the setting is not switched off by an import");
         assert!(verify_wanted(false, Some(true)), "an import that deletes from the card afterwards");
+    }
+}
+
+#[cfg(test)]
+mod duplicate_tests {
+    use super::*;
+
+    fn bytes(n: usize, seed: u8) -> Vec<u8> {
+        (0..n).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)).collect()
+    }
+
+    fn shot(path: &std::path::Path) -> ing::Shot {
+        ing::Shot {
+            path: path.to_string_lossy().into_owned(),
+            filename: path.file_name().unwrap().to_string_lossy().into_owned(),
+            captured: String::new(),
+            epoch: 0,
+            size: std::fs::metadata(path).unwrap().len(),
+            is_raw: true,
+        }
+    }
+
+    /// #795: a card file is a duplicate when its BYTES are already in a library collection, whatever it is called or where the copy lies;
+    /// a different file of the same size is not; a size the library does not have is not even read; a library file that is gone matches
+    /// nothing; and a key remembered for a file that is not in a collection (a card's own thumbnail) is not the library.
+    #[test]
+    fn the_same_bytes_anywhere_in_the_library_are_a_duplicate_and_nothing_else_is() {
+        let root = std::env::temp_dir().join(format!("sl-dups-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (trips, other, card) = (root.join("Library").join("Trips"), root.join("Library").join("Other"), root.join("card").join("100CANON"));
+        for d in [&trips, &other, &card] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let cat = storylight_catalog::Catalog::open_at(&root.join("c.slcat"), None).unwrap().0;
+        for (d, name) in [(&trips, "Trips"), (&other, "Other")] {
+            cat.collection_add(&ing::pathkey::canon_keep_case(&d.to_string_lossy()), name, "registered").unwrap();
+        }
+        // the library: one photo in Trips, remembered by key, as the thumbnail cache and the key chore do
+        let orig = trips.join("orig.cr3");
+        std::fs::write(&orig, bytes(700_000, 1)).unwrap();
+        cat.content_key(&orig).unwrap();
+        // the card: the same bytes renamed, the same size with other bytes, a size the library has not got
+        let (a, b, c) = (card.join("IMG_0001.CR3"), card.join("IMG_0002.CR3"), card.join("IMG_0003.CR3"));
+        std::fs::write(&a, bytes(700_000, 1)).unwrap();
+        std::fs::write(&b, bytes(700_000, 2)).unwrap();
+        std::fs::write(&c, bytes(123_456, 1)).unwrap();
+        let shots = [shot(&a), shot(&b), shot(&c)];
+
+        let st = crate::privacy::PrivacyState::default();
+        let before = ing::contentkey::hashed_here();
+        let found = duplicates_now(&cat, &st, &shots).unwrap();
+        let reads = ing::contentkey::hashed_here() - before;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].path, shots[0].path, "the renamed copy is the duplicate");
+        assert_eq!(found[0].collection, "Trips");
+        assert!(found[0].library_path.ends_with("trips/orig.cr3"), "{}", found[0].library_path);
+        assert_eq!(reads, 2, "A and B have a size the library has, so they are read; C is ruled out by its size alone, reading nothing");
+
+        // the same file in ANOTHER collection of the library (added by hand, sets combined differently) matches too
+        let moved = other.join("whatever.cr3");
+        std::fs::rename(&orig, &moved).unwrap();
+        std::fs::write(&moved, bytes(700_000, 1)).unwrap();
+        cat.content_key(&moved).unwrap();
+        let found = duplicates_now(&cat, &st, &shots).unwrap();
+        assert!(found.iter().any(|d| d.path == shots[0].path && d.collection == "Other"), "{found:?}");
+
+        // the copy lies in a Locked collection that is shut: still a duplicate, but no name and no path; open, it names the collection again
+        let other_path = ing::pathkey::canon_keep_case(&other.to_string_lossy());
+        cat.set_collection_lock(&other_path, Some(&ing::password::hash_with("pw", 1000).unwrap())).unwrap();
+        let shut = duplicates_now(&cat, &st, &shots).unwrap();
+        assert!(shut.iter().any(|d| d.path == shots[0].path && d.in_locked && d.collection.is_empty() && d.library_path.is_empty()), "{shut:?}");
+        st.unlock(&other_path, 10, std::time::Instant::now());
+        let open = duplicates_now(&cat, &st, &shots).unwrap();
+        assert!(open.iter().any(|d| d.path == shots[0].path && !d.in_locked && d.collection == "Other"), "{open:?}");
+        cat.set_collection_lock(&other_path, None).unwrap();
+
+        // a library file that is gone matches nothing (the remembered key is stale)
+        std::fs::remove_file(&moved).unwrap();
+        assert!(duplicates_now(&cat, &st, &shots).unwrap().is_empty(), "a file that is no longer there is not a copy");
+
+        // a key remembered for a card file (its thumbnail) is not the library: a second card file with those bytes is new
+        cat.content_key(&b).unwrap();
+        let b2 = card.join("IMG_0004.CR3");
+        std::fs::write(&b2, bytes(700_000, 2)).unwrap();
+        assert!(duplicates_now(&cat, &st, &[shot(&b2)]).unwrap().is_empty(), "the card's own entries are not in a collection");
+
+        // an empty library, or no shots, answers at once
+        assert!(duplicates_now(&cat, &st, &[]).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
