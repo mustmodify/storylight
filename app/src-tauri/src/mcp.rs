@@ -5044,7 +5044,8 @@ mod tests {
             Some(None) => vec![],
             other => panic!("tags: {other:?}"),
         };
-        assert_eq!(shown, ["underexposed", "person", "people", "flat"], "problems, people, look; no EXIF stored, so no camera chips");
+        // "sky" is the region model's (#789): the test picture is mostly one smooth tone, which it calls sky (it measures when the model is there).
+        assert_eq!(shown, ["underexposed", "person", "people", "flat", "sky"], "problems, people, look; no EXIF stored, so no camera chips");
 
         let (p, exif, stats) = cat.analysis_under(&coll.to_string_lossy()).unwrap().into_iter().next().expect("the frame's row");
         let edits = cat.tag_edits_under(&coll.to_string_lossy()).unwrap();
