@@ -24,7 +24,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 30;
+pub const CURRENT_VERSION: i64 = 31;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -131,6 +131,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         28 => v28_collection_walked(tx),
         29 => v29_collection_privacy(tx),
         30 => v30_import_rename(tx),
+        31 => v31_verify_source(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1111,6 +1112,14 @@ fn v24_search(tx: &Transaction) -> Result<()> {
          INSERT INTO stacks_fts(stacks_fts) VALUES ('rebuild');
          INSERT INTO photos_fts(photos_fts) VALUES ('rebuild');",
 )?;
+    Ok(())
+}
+
+/// v31 — which card file a bad copy was made from (#661): `photos.verify_source` is the card file's key, size and hash (tab-separated) beside
+/// the `verify_failed` mark, so a clean re-copy of that same card file can clear the mark, and a clean copy of another photo with the same name
+/// cannot. `NULL` for every mark made before: those are cleared by Dismiss as before.
+fn v31_verify_source(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE photos ADD COLUMN verify_source TEXT;")?;
     Ok(())
 }
 

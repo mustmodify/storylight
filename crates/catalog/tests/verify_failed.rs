@@ -68,3 +68,21 @@ fn a_changed_file_forgets_the_mark() {
     cat.set_mtimes(&[(path.into(), 200)]).unwrap();
     assert!(cat.verify_failed_all().unwrap().is_empty(), "a changed file is a different file");
 }
+/// #661: a clean re-copy of the same card file clears the mark of the bad copy it replaced, once, in the same folder only.
+#[test]
+fn a_replaced_copys_mark_is_cleared_by_the_same_card_file_only() {
+    let cat = catalog();
+    cat.set_flag(r"E:\Photos\Shoot\a.cr3", 1, Actor::User, SeqId::next()).unwrap();
+    cat.set_verify_failed(&[("E:/Photos/Shoot/a.cr3".into(), "differs".into())]).unwrap();
+    assert_eq!(cat.set_verify_sources(&[("E:/Photos/Shoot/a.cr3".into(), "100CANON/a.cr3\t10\th1".into())]).unwrap(), 1);
+    assert!(cat.replace_verify_failed("E:/Photos/Shoot", "101CANON/a.cr3\t10\th2").unwrap().is_empty(), "another card file");
+    assert!(cat.replace_verify_failed("E:/Photos/Other", "100CANON/a.cr3\t10\th1").unwrap().is_empty(), "another folder");
+    assert_eq!(cat.verify_failed_all().unwrap().len(), 1, "still marked");
+    assert_eq!(cat.replace_verify_failed("e:/photos/shoot/", "100CANON/a.cr3\t10\th1").unwrap(), vec![("e:/photos/shoot/a.cr3".to_string(), "a.cr3".to_string())], "any case, any slash");
+    assert!(cat.verify_failed_all().unwrap().is_empty());
+    assert!(cat.replace_verify_failed("E:/Photos/Shoot", "100CANON/a.cr3\t10\th1").unwrap().is_empty(), "nothing left to clear");
+    // a mark made before the source was kept (no source) is only dismissed
+    cat.set_verify_failed(&[("E:/Photos/Shoot/a.cr3".into(), "differs".into())]).unwrap();
+    assert!(cat.replace_verify_failed("E:/Photos/Shoot", "100CANON/a.cr3\t10\th1").unwrap().is_empty());
+    assert_eq!(cat.verify_failed_all().unwrap().len(), 1);
+}

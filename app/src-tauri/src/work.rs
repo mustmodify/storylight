@@ -577,12 +577,16 @@ struct AnalysisRun {
 }
 
 /// How many of the landed photos may be on the queue, or being measured, while the copy is still going.
-/// The copy is what the person waits on, so the analysis gets only the idle moments: a first, cold-source
-/// run of the probe with every landed photo queued at once copied 50 to 70% slower (noisy: other builds
-/// shared the machine); with the source warm the copy took 8.0 s in every mode that held steady, queued at
-/// once or two at a time. Two at a time is the cautious end of that; the rest follow the moment the copy
-/// ends (landing_overlap_probe).
-const LANDING_WINDOW: usize = 2;
+/// The copy is what the person waits on, so the analysis gets only the idle moments. First measure (2026-10, a
+/// cold source, the copy one file at a time, a shared machine): every landed photo queued at once copied 50 to 70%
+/// slower, so the window was 2. Measured again once the copy runs three files at once (#288, #664, 2026-10-25;
+/// landing_overlap_probe --cold --copy-threads 3, 40-file slices of a card, six runs a mode in rotated order): the
+/// copy took 3978 ms with the analysis after it, 5041 ms at a window of 2 (three slow runs while other builds ran;
+/// the clean ones equal) and 4084 ms uncapped, +2.7% over "after", inside the 5% bar, while every photo was measured
+/// about 11% sooner than at 2. The window is 8, not unbounded: the one thing not measured is the interface staying
+/// smooth while a big import is copied, so it stays bounded until JW has run one. If the interface stutters, it goes
+/// back to 2. The rest follow the moment the copy ends.
+const LANDING_WINDOW: usize = 8;
 
 #[derive(Default)]
 struct Window {
@@ -1302,25 +1306,30 @@ mod tests {
     /// person waits on); the next goes on as one is measured, and the rest the moment the copy ends.
     #[test]
     fn while_the_copy_goes_on_only_a_few_landed_photos_are_queued() {
-        let dir = folder("landing-window", &["a.jpg", "b.jpg", "c.jpg", "d.jpg"]);
+        // Two more photos than the window, whatever the window is.
+        let total = LANDING_WINDOW + 2;
+        let names: Vec<String> = (0..total).map(|i| format!("p{i}.jpg")).collect();
+        let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let dir = folder("landing-window", &name_refs);
         let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
         let (q, env) = (WorkQueue::new(), Arc::new(stub_env(&published, &measured)));
         let path = |n: &str| Path::new(&dir).join(n).to_string_lossy().into_owned();
         let landing = landing_on(&q, &dir);
-        landing.add(&[path("a.jpg"), path("b.jpg"), path("c.jpg")]);
-        assert_eq!(q.len(), LANDING_WINDOW, "three landed, the window's worth queued");
+        let first: Vec<String> = names[..LANDING_WINDOW + 1].iter().map(|n| path(n)).collect();
+        landing.add(&first);
+        assert_eq!(q.len(), LANDING_WINDOW, "one more landed than the window holds, the window's worth queued");
         // one is measured: the next takes its place
         let job = q.try_pop_up_to(Lane::Background).unwrap();
         step(&job, &env);
         assert_eq!((measured.load(SeqCst), q.len()), (1, LANDING_WINDOW), "one measured, the next queued");
-        landing.add(&[path("d.jpg")]);
+        landing.add(&[path(&names[total - 1])]);
         assert_eq!(q.len(), LANDING_WINDOW, "a late arrival waits its turn");
         landing.end(false);
-        assert_eq!(q.len(), 3, "the copy is over: everything that waited is queued");
+        assert_eq!(q.len(), total - 1, "the copy is over: everything that waited is queued");
         while let Some(j) = q.try_pop_up_to(Lane::Background) {
             step(&j, &env);
         }
-        assert_eq!(measured.load(SeqCst), 4);
+        assert_eq!(measured.load(SeqCst), total);
         assert!(registry().iter().all(|r| canon(r.collection()) != canon(&dir)), "and the pass ended");
     }
 
