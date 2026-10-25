@@ -85,13 +85,7 @@ function fullViewPointAt(t, px, py) {
   return { x: ((px - t.tx) / t.s - t.left) / t.fw, y: ((py - t.ty) / t.s - t.top) / t.fh };
 }
 
-/// The zoom as JW reads it: percent of full resolution, 100 meaning one device pixel per photosite
-/// of the oriented, cropped picture. Whole percents; one decimal below 10. "" when not known.
-function fullViewPercent(shownDevicePx, fullPx) {
-  if (!(shownDevicePx > 0) || !(fullPx > 0)) return "";
-  const p = (shownDevicePx / fullPx) * 100;
-  return p < 10 ? `${p.toFixed(1)}%` : `${Math.round(p)}%`;
-}
+// (The zoom as JW reads it, zoomPercent, and when its badge is on, makeZoomBadge, are ui/zoompct.js: Develop uses the same two.)
 
 /// The photo's full-resolution size as full-view draws it: the catalog's oriented size, turned and
 /// cropped by the stored edit. Null when the size is not known.
@@ -167,7 +161,7 @@ function fullViewEl() {
   el.addEventListener("pointermove", fullViewPointerMove);
   el.addEventListener("pointerup", fullViewPointerUp);
   el.addEventListener("pointercancel", () => (fullViewDrag = null));
-  el.addEventListener("pointerleave", () => fullViewPctHover(false));
+  el.addEventListener("pointerleave", () => fullViewBadge.hover(false));
   return el;
 }
 
@@ -299,10 +293,10 @@ function fullViewApply(showPct) {
   glow.style.height = `${t.s * t.fh}px`;
   const dpr = window.devicePixelRatio || 1;
   const widthDevice = t.s * t.fw * dpr;
-  const label = fullView.full ? fullViewPercent(widthDevice, fullView.full.w) : "";
+  const label = fullView.full ? zoomPercent(widthDevice, fullView.full.w) : "";
   const pct = el.querySelector(".fv-pct");
   pct.textContent = label;
-  if (label && showPct) fullViewPctShow();
+  if (label && showPct) fullViewBadge.show();
   const longDevice = Math.max(widthDevice, t.s * t.fh * dpr);
   const fullLong = fullView.full ? Math.max(fullView.full.w, fullView.full.h) : Infinity;
   const vis = fullViewVisible(t, vw, vh);
@@ -388,33 +382,15 @@ function fullViewAskDeep() {
 
 // The percentage: on for FV_PCT_MS after a change, held on while the mouse is in the
 // bottom-left quadrant (the Edit button has the bottom right), and counted again from the moment
-// it leaves. It takes no clicks (CSS pointer-events: none).
-// loose: a timer or a request token: bookkeeping for one async job, not state
-let fullViewPctTimer = null;
-// loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
-let fullViewPctHeld = false;
-
-function fullViewPctShow() {
-  const pct = document.querySelector("#fullview .fv-pct");
-  if (!pct) return;
-  pct.classList.add("on");
-  clearTimeout(fullViewPctTimer);
-  fullViewPctTimer = fullViewPctHeld ? null : setTimeout(() => pct.classList.remove("on"), FV_PCT_MS);
-}
-
-function fullViewPctHover(inside) {
-  if (inside === fullViewPctHeld) return;
-  fullViewPctHeld = inside;
-  const pct = document.querySelector("#fullview .fv-pct");
-  if (!pct || !pct.textContent) return;
-  if (inside) {
-    pct.classList.add("on");
-    clearTimeout(fullViewPctTimer);
-    fullViewPctTimer = null;
-  } else {
-    fullViewPctShow(); // eight seconds again from here
-  }
-}
+// it leaves (makeZoomBadge, ui/zoompct.js). It takes no clicks (CSS pointer-events: none).
+const fullViewBadge = makeZoomBadge({
+  setOn: (on) => {
+    const pct = document.querySelector("#fullview .fv-pct");
+    if (pct) pct.classList.toggle("on", on);
+  },
+  hasText: () => !!document.querySelector("#fullview .fv-pct")?.textContent,
+  ms: () => FV_PCT_MS,
+});
 
 // Click to zoom in on the point, drag to pan.
 // loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
@@ -429,7 +405,7 @@ function fullViewPointerDown(e) {
 function fullViewPointerMove(e) {
   if (!fullView) return;
   const el = fullViewEl();
-  fullViewPctHover(e.clientX < el.clientWidth / 2 && e.clientY > el.clientHeight / 2);
+  fullViewBadge.hover(e.clientX < el.clientWidth / 2 && e.clientY > el.clientHeight / 2);
   const d = fullViewDrag;
   if (!d || !fullView.t) return;
   const dx = e.clientX - d.x, dy = e.clientY - d.y;
@@ -533,8 +509,7 @@ function fullViewClose(focus = true) {
   fullView = null;
   SL.dispatch({ type: "full.close" });
   fullViewDrag = null;
-  fullViewPctHeld = false;
-  clearTimeout(fullViewPctTimer);
+  fullViewBadge.reset();
   const el = document.getElementById("fullview");
   if (el) {
     el.hidden = true;
