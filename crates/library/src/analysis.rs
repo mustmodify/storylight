@@ -123,6 +123,14 @@ pub struct Measured {
     /// The scene models id ([`crate::scene::MODELS`]) whose measurement failed on this frame, so it is not run again on every pass.
     #[serde(default)]
     pub(crate) scene_failed: Option<String>,
+    /// The picture's embedding by the image-text model (#790, [`crate::describe`]): the describe-the-photo words are read from it
+    /// on every read. Filled in, with nothing else measured again, by the next pass that wants subjects once the model's file is in
+    /// a models folder; added without bumping `ANALYSIS_VERSION` or the detectors' rules.
+    #[serde(default)]
+    pub(crate) clip: Option<crate::describe::Embedding>,
+    /// The model id ([`crate::describe::MODEL`]) whose embedding failed on this frame, so it is not run again on every pass.
+    #[serde(default)]
+    pub(crate) clip_failed: Option<String>,
     /// The blown area in the raw ([`crate::rawcheck`]): counted on this
     /// frame's sensor data, inferred from a sibling, or unavailable. Written by
     /// the raw check chore and by Develop's decode, never by `measure`. Like
@@ -144,6 +152,8 @@ impl Default for Measured {
             subjects_failed: None,
             scene: None,
             scene_failed: None,
+            clip: None,
+            clip_failed: None,
             raw_blown: None,
         }
     }
@@ -413,6 +423,16 @@ fn needs_scene(m: &Measured) -> bool {
     m.scene.as_ref().map_or(true, |s| !s.is_current()) && m.scene_failed.as_deref() != Some(crate::scene::MODELS) && crate::ai_mask::availability("sky").is_ok()
 }
 
+/// Whether `m` lacks the current image-text embedding, the model's file is there, and the embedding has not already failed on
+/// this frame (#790).
+fn needs_clip(m: &Measured) -> bool {
+    needs_clip_with(m, crate::describe::model_present())
+}
+
+fn needs_clip_with(m: &Measured, model_present: bool) -> bool {
+    model_present && m.clip.as_ref().map_or(true, |e| !e.is_current()) && m.clip_failed.as_deref() != Some(crate::describe::MODEL)
+}
+
 /// Whether the stored record `m` already holds everything `want` asks for, so
 /// [`measure`] would change nothing and decode nothing. Conservative: a frame
 /// that still needs the old sharpness cache or a thumbnail read is not
@@ -423,6 +443,7 @@ fn answers(m: &Measured, want: Want) -> bool {
         && (!want.blown || m.blown.is_some())
         && (!want.subjects || crate::subjects::availability().map_or(true, |id| !needs_subjects(m, &id)))
         && (!want.subjects || !needs_scene(m))
+        && (!want.subjects || !needs_clip(m))
 }
 
 /// The stored measurements for `path`, decoding its preview only when
@@ -474,11 +495,14 @@ fn measure_claimed(path: &Path, want: Want, mtime: u64, len: u64, file: &Path) -
     let need_subjects = subjects_id.as_ref().is_some_and(|id| needs_subjects(&m, id));
     // The scene shares ride on the subjects pass (the same low-priority chore, the same decoded preview).
     let need_scene = want.subjects && needs_scene(&m);
+    // So does the image-text embedding, once the model's file is there (#790): no decode of its own on a machine without it.
+    let need_clip = want.subjects && needs_clip(&m);
     let decode = !m.undecodable
         && ((want.sharp && m.sharp.is_none())
             || (want.blown && m.blown.is_none())
             || need_subjects
             || need_scene
+            || need_clip
             || (need_stats && thumb.is_none()));
     if decode {
         #[cfg(test)]
@@ -512,6 +536,15 @@ fn measure_claimed(path: &Path, want: Want, mtime: u64, len: u64, file: &Path) -
                         m.scene_failed = None;
                     }
                     Err(_) => m.scene_failed = Some(crate::scene::MODELS.to_string()),
+                }
+            }
+            if need_clip {
+                match crate::describe::embed_of_decoded(&canon, &rgb) {
+                    Ok(e) => {
+                        m.clip = Some(e);
+                        m.clip_failed = None;
+                    }
+                    Err(_) => m.clip_failed = Some(crate::describe::MODEL.to_string()),
                 }
             }
             thumb = thumb.or_else(|| storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX));
@@ -993,6 +1026,29 @@ pub(crate) mod tests {
         let old = r#"{"v":1,"undecodable":false,"sharp":null,"stats":null,"tone":null,"blown":null}"#;
         let m: Measured = serde_json::from_str(old).unwrap();
         assert!(m.subjects.is_none());
+    }
+
+    /// #790: a record from before the embedding reads and gives no describe tag; with the model's file absent nothing needs
+    /// embedding (no decode, no tags); with it present a record without the embedding (or with another model's) needs it, and
+    /// nothing else; a failure is remembered per model; a stored embedding round-trips and gives its words.
+    #[test]
+    fn the_embedding_is_filled_in_only_where_the_model_is_and_nothing_else_is_measured_again() {
+        let old = Measured::default();
+        assert!(old.clip.is_none() && old.clip_failed.is_none());
+        assert!(crate::tags::FrameTags::default().with_described(old.clip.as_ref()).look.is_empty());
+        assert!(!needs_clip_with(&old, false), "no model file, no work");
+        assert!(needs_clip_with(&old, true), "model present, no embedding");
+        let word = storylight_vision::clip_words::VECTORS[0];
+        let emb = crate::describe::Embedding { model: crate::describe::MODEL.into(), v: storylight_vision::clip::quantize(&word) };
+        let done = Measured { clip: Some(emb.clone()), ..Measured::default() };
+        assert!(!needs_clip_with(&done, true), "a current embedding is not made again");
+        let other = Measured { clip: Some(crate::describe::Embedding { model: "older".into(), ..emb.clone() }), ..Measured::default() };
+        assert!(needs_clip_with(&other, true), "another model's embedding is made again");
+        let failed = Measured { clip_failed: Some(crate::describe::MODEL.into()), ..Measured::default() };
+        assert!(!needs_clip_with(&failed, true), "a failure is not retried on every pass");
+        let back: Measured = serde_json::from_slice(&serde_json::to_vec(&done).unwrap()).unwrap();
+        assert_eq!(back.clip, Some(emb));
+        assert!(crate::tags::FrameTags::default().with_described(back.clip.as_ref()).look.contains(&"waterfall".to_string()));
     }
 
     /// #789: a record from before the scene shares reads, has none, and so gives no scene tag (not "no sky"); a stored one round-trips.

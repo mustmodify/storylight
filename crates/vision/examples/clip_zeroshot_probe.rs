@@ -17,6 +17,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use image::{imageops, RgbImage};
+use storylight_vision::clip::{preprocess, unit};
 use storylight_vision::provider::{self, OpenOptions, Want};
 
 const WORDS: [&str; 8] = ["waterfall", "river", "sunset", "sunray", "mountain", "clouds", "butterfly", "trees"];
@@ -138,12 +139,6 @@ impl Tokenizer {
 
 // ------------------------------------------------------------------ models
 
-fn unit(mut v: Vec<f32>) -> Vec<f32> {
-    let n = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-9);
-    v.iter_mut().for_each(|x| *x /= n);
-    v
-}
-
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
@@ -178,25 +173,28 @@ fn embed_prompts(opened: &mut provider::Opened, tok: &Tokenizer, texts: &[String
     Ok(unit(sum))
 }
 
-/// The CLIP preprocessing: bicubic to a 224 px short side, centre crop, normalise, NCHW.
-fn preprocess(rgb: &RgbImage) -> Vec<f32> {
-    const MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
-    const STD: [f32; 3] = [0.268_629_54, 0.261_302_6, 0.275_777_1];
-    let (w, h) = (rgb.width() as f32, rgb.height() as f32);
-    let k = 224.0 / w.min(h);
-    let (nw, nh) = (((w * k).round() as u32).max(224), ((h * k).round() as u32).max(224));
-    let small = imageops::resize(rgb, nw, nh, imageops::FilterType::CatmullRom);
-    let (x0, y0) = ((nw - 224) / 2, (nh - 224) / 2);
-    let mut out = vec![0f32; 3 * 224 * 224];
-    for y in 0..224u32 {
-        for x in 0..224u32 {
-            let p = small.get_pixel(x0 + x, y0 + y).0;
-            for c in 0..3 {
-                out[c * 224 * 224 + (y * 224 + x) as usize] = (p[c] as f32 / 255.0 - MEAN[c]) / STD[c];
-            }
-        }
+/// Write `crates/vision/src/clip_words.rs`: the eight words' and the neutral prompt's unit vectors, from the text model.
+fn emit_table(models: &Path, out: &Path) -> Result<()> {
+    let tok = Tokenizer::open(models)?;
+    let mut text = provider::open(&models.join("clip_b32_text_int8.onnx"), Want::Cpu, OpenOptions::default())?;
+    let row = |v: &[f32]| format!("[{}]", v.iter().map(|x| format!("{x:.5}")).collect::<Vec<_>>().join(", "));
+    let mut src = String::new();
+    src.push_str("//! The scene words' unit vectors, baked (#790): made by `clip_zeroshot_probe --emit-table` from the CLIP ViT-B/32 text\n");
+    src.push_str("//! model (`Xenova/clip-vit-base-patch32` `onnx/text_model_int8.onnx`, sha256 18845f2c...3a21). Each word is the mean of the\n");
+    src.push_str("//! prompts \"a photo of {word}\", \"a photograph of {word}\" and \"{word}\"; the neutral prompt is the mean of \"a photo\", \"a picture\",\n");
+    src.push_str("//! \"a photograph\" and \"an image\". The text model is needed only to add a word (run the probe again); the app never loads it.\n\n");
+    src.push_str(&format!("pub const WORDS: [&str; {}] = {:?};\n\n", WORDS.len(), WORDS));
+    src.push_str(&format!("pub const VECTORS: [[f32; 512]; {}] = [\n", WORDS.len()));
+    for w in WORDS {
+        let v = embed_prompts(&mut text, &tok, &TEMPLATES.iter().map(|t| t.replace("{}", w)).collect::<Vec<_>>())?;
+        src.push_str(&format!("    {},\n", row(&v)));
     }
-    out
+    src.push_str("];\n\n");
+    let n = embed_prompts(&mut text, &tok, &NEUTRAL.iter().map(|s| s.to_string()).collect::<Vec<_>>())?;
+    src.push_str(&format!("pub const NEUTRAL: [f32; 512] = {};\n", row(&n)));
+    std::fs::write(out, src)?;
+    println!("wrote {}", out.display());
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -206,6 +204,10 @@ fn main() -> Result<()> {
     let flag = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let models = PathBuf::from(flag("--models").unwrap_or_else(|| "models".into()));
     let providers: Vec<Want> = flag("--providers").unwrap_or_else(|| "gpu".into()).split(',').map(|p| if p == "cpu" { Want::Cpu } else { Want::Gpu }).collect();
+    if let Some(table) = flag("--emit-table") {
+        // Only the baked word table: no photos.
+        return emit_table(&models, &PathBuf::from(table));
+    }
     std::fs::create_dir_all(out_dir.join("thumbs"))?;
     let frames: Vec<String> = std::fs::read_to_string(frames_file)?.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
     let tok = Tokenizer::open(&models)?;
