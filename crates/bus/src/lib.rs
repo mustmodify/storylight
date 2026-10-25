@@ -1101,6 +1101,7 @@ mod tests {
     /// #763: with the flight recorder on, a request's handler is a span named by its topic, as long as the handler took.
     #[test]
     fn a_handler_is_a_flight_recorder_span_named_by_its_topic() {
+        let _recorder = storylight_flight::test_lock();
         storylight_flight::set_enabled(true);
         let from = storylight_flight::now_us();
         let bus = Bus::new();

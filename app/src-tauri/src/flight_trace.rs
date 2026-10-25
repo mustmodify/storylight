@@ -206,6 +206,7 @@ mod tests {
     #[test]
     fn a_forced_stall_writes_one_trace_with_the_stalled_span_and_the_commands_around_it() {
         let dir = scratch("stall");
+        let _recorder = storylight_flight::test_lock();
         storylight_flight::set_enabled(true);
         let mut w = Writer::new(dir.clone(), Duration::from_secs(30));
         let t0 = Instant::now();
@@ -230,6 +231,7 @@ mod tests {
     #[test]
     fn with_no_slow_event_nothing_is_written() {
         let dir = scratch("quiet");
+        let _recorder = storylight_flight::test_lock();
         storylight_flight::set_enabled(true);
         let mut w = Writer::new(dir.clone(), Duration::from_secs(30));
         for i in 0..20 {
@@ -246,6 +248,7 @@ mod tests {
     #[test]
     fn a_trace_on_demand_ignores_the_gap_and_the_list_names_the_reasons_newest_first() {
         let dir = scratch("ondemand");
+        let _recorder = storylight_flight::test_lock();
         storylight_flight::set_enabled(true);
         let mut w = Writer::new(dir.clone(), Duration::from_secs(30));
         let t0 = Instant::now();
@@ -268,6 +271,7 @@ mod tests {
     #[test]
     fn a_storm_of_slow_events_writes_one_trace_and_the_gap_lets_the_next_through() {
         let dir = scratch("storm");
+        let _recorder = storylight_flight::test_lock();
         storylight_flight::set_enabled(true);
         let mut w = Writer::new(dir.clone(), Duration::from_secs(30));
         let t0 = Instant::now();
