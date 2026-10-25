@@ -3196,6 +3196,22 @@ impl Catalog {
         Ok(rec)
     }
 
+    /// The names an import gave its copies (#794), or `None` for an import whose copies kept the card's names.
+    pub fn import_rename_get(&self, key: &str) -> Result<Option<ing::RenameRecord>> {
+        let text: Option<String> = self.reader().query_row("SELECT rename FROM imports WHERE key=?1", [key], |r| r.get(0)).optional()?;
+        match text.as_deref() {
+            None | Some("") => Ok(None),
+            Some(json) => Ok(serde_json::from_str(json).ok()),
+        }
+    }
+
+    /// Keep the names an import gave its copies on its record (it must exist: a primary import writes it as started before any copy).
+    /// `import_put` leaves this column alone, so a record written again (finish, verify, import new) keeps its names.
+    pub fn import_rename_put(&self, key: &str, rec: &ing::RenameRecord) -> Result<()> {
+        self.writer().execute("UPDATE imports SET rename=?2 WHERE key=?1", params![key, serde_json::to_string(rec)?])?;
+        Ok(())
+    }
+
     pub fn import_put(&self, key: &str, rec: &ing::ImportRecord) -> Result<()> {
         self.writer().execute(
             "INSERT INTO imports(key, destination, imported_at, file_count, verified, content_hash, copies)
