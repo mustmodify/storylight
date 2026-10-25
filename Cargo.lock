@@ -5277,6 +5277,9 @@ dependencies = [
 [[package]]
 name = "storylight-flight"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "storylight-grade"

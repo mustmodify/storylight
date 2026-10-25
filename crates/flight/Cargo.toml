@@ -8,3 +8,6 @@ license = "GPL-3.0-or-later"
 # trace only when something was slow. It sits below every crate that has a hot path to span (library, pipeline, catalog, the app) and
 # depends on nothing, so a span costs those crates no new dependency.
 [dependencies]
+
+[dev-dependencies]
+serde_json = "1"
