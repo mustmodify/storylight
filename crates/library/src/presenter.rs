@@ -215,7 +215,7 @@ impl FrameFacts {
         let any = m.sharp.is_some() || m.tone_scores().is_some();
         let parts = crate::rank_parts(&m);
         FrameFacts {
-            tags: crate::tags::FrameTags::of(stored.exif.as_ref(), stored.stats.as_ref(), m.subjects.as_ref()).with_scene(m.scene.as_ref()).corrected(&stored.tag_corrections),
+            tags: crate::tags::FrameTags::of(stored.exif.as_ref(), stored.stats.as_ref(), m.subjects.as_ref()).with_scene(m.scene.as_ref()).with_described(m.clip.as_ref()).corrected(&stored.tag_corrections),
             stored,
             sub: any.then_some((parts.0, parts.1, parts.2, parts.3)),
             rank: any.then_some(parts.4),

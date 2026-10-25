@@ -26,6 +26,7 @@ pub fn stored_person_boxes(path: &std::path::Path) -> Option<Vec<[f32; 4]>> {
     Some(s.persons.iter().map(|p| [p.rect.x1, p.rect.y1, p.rect.x2, p.rect.y2]).collect())
 }
 pub mod subjects;
+pub mod describe;
 pub mod expression;
 pub mod face_rating;
 pub mod ai_mask;
