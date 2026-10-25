@@ -1212,7 +1212,12 @@ fn stack_rank_get(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, 
         .unwrap_or_default();
     let frames: Vec<(String, Option<i64>)> =
         stack.paths.iter().map(|path| (path.clone(), times.get(&pathkey::canon(path)).copied().flatten())).collect();
-    let mut rows: Vec<Row> = storylight_library::rank_stack(&frames)
+    // A client that cancels stops the measuring between frames; what was measured is stored, so asking again goes on from there (#667).
+    let cancel = call_cancel();
+    let Some(ranked) = storylight_library::rank_stack_until(&frames, &|| cancel.is_set()) else {
+        return Err(CANCELLED.into());
+    };
+    let mut rows: Vec<Row> = ranked
         .into_iter()
         .zip(stack.paths.iter().zip(stack.files.iter()))
         .map(|(((sharp, exp, con, col, rank), issues), (path, name))| {
@@ -1476,7 +1481,13 @@ fn frame_metrics_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -
     let hand_scores = cat.scores_under(&dir).unwrap_or_default();
     let mut out = String::new();
     let mut accepts: Vec<f32> = Vec::new();
-    for name in filenames {
+    let cancel = call_cancel();
+    for (i, name) in filenames.iter().enumerate() {
+        // A client that cancels stops it between frames (#667); what it measured is stored.
+        if cancel.is_set() {
+            return Err(CANCELLED.into());
+        }
+        call_progress(i, filenames.len());
         let Some(path) = frame_file(&dir, name) else {
             out.push_str(&format!("{name}: not found in this collection.\n\n"));
             continue;
@@ -1535,7 +1546,13 @@ fn frame_analysis_get(cat: &Catalog, collection_id: &str, filenames: &[String]) 
         return Err("filenames is required (one or more frame filenames in the collection).".into());
     }
     let mut out = String::new();
-    for name in filenames {
+    let cancel = call_cancel();
+    for (i, name) in filenames.iter().enumerate() {
+        // A client that cancels stops it between frames (#667); what it measured is stored.
+        if cancel.is_set() {
+            return Err(CANCELLED.into());
+        }
+        call_progress(i, filenames.len());
         let Some(path) = frame_file(&dir, name) else {
             out.push_str(&format!("{name}: not found in this collection.\n\n"));
             continue;
@@ -4988,6 +5005,39 @@ mod tests {
     /// `frame_analysis_get` returns the grouped report for a real frame: the
     /// blown-area rows measure the patch in it, the catalog's flag shows, and a
     /// missing file is named rather than failing the call.
+    /// #667: a client that cancels while frame_metrics_get or frame_analysis_get is measuring stops it before the next frame, with the
+    /// cancelled answer, and a call afterwards is not poisoned by it.
+    #[test]
+    fn a_cancelled_measuring_tool_answers_cancelled_between_frames_and_the_next_call_works() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-cancel-meas-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        let cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        for n in ["a.png", "b.png"] {
+            image::RgbImage::from_fn(200, 150, |x, _| image::Rgb([(x % 250) as u8, 90, 90])).save(coll.join(n)).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        for tool in ["frame_metrics_get", "frame_analysis_get"] {
+            let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":{"collection_id": cid, "filenames": ["a.png", "b.png"]}}});
+            let flag = storylight_pipeline::CancelFlag::default();
+            flag.set(); // the client cancelled before the first frame was begun
+            let r = respond_cancellable(&msg, &ctx, &flag, None).unwrap();
+            let res = &r["result"];
+            assert_eq!(res["isError"], json!(true), "{tool}: {r}");
+            assert_eq!(res["content"][0]["text"].as_str(), Some(CANCELLED), "{tool}");
+            // not poisoned: the same call, not cancelled, measures
+            let (t, e) = call(&ctx, tool, json!({"collection_id": cid, "filenames": ["a.png", "b.png"]}));
+            assert!(!e && t.contains("a.png") && t.contains("b.png"), "{tool} after a cancel: {t}");
+        }
+        cache.assert_cached_only_here();
+        drop(ctx);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn get_frame_analysis_reports_the_blown_patch_and_the_flag() {
         let root = std::env::temp_dir().join(format!("sl-mcp-analysis-{}", std::process::id()));
