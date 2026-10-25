@@ -35,6 +35,9 @@ use crate::uistate;
 pub struct McpCtx {
     pub catalog: Arc<Catalog>,
     pub screen: uistate::Shared,
+    /// Which Locked collections are unlocked in Storylight right now (#707 item 8): the same in-memory windows the screen uses. Claude cannot
+    /// open one: no tool takes a password.
+    pub privacy: crate::privacy::PrivacyState,
 }
 
 thread_local! {
@@ -521,16 +524,25 @@ fn sheet_flags(cat: &Catalog, paths: &[String]) -> Vec<i8> {
     paths.iter().map(|p| flag_in(&flags, p)).collect()
 }
 
-fn collection_list(cat: &Catalog) -> Result<Value, String> {
+fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState) -> Result<Value, String> {
     let rows = cat.collections_with_ids().map_err(|e| e.to_string())?;
     if rows.is_empty() {
         return Ok(text_reply("The catalog has no collections yet.".into()));
     }
     let mut out = String::from(
-        "collection_id | name | frames | dates | stacks | tags | path\n",
+        "collection_id | name | frames | dates | stacks | tags | path | access\n",
     );
     let mut unopened = 0;
+    let privacy = cat.collection_privacy_all().map_err(|e| e.to_string())?;
+    let now = std::time::Instant::now();
     for (uuid, path, name) in rows {
+        let p = privacy.get(&pathkey::canon(&path)).cloned().unwrap_or_default();
+        let access = crate::privacy::access_words(&p, state, now);
+        // A Locked collection that is not unlocked in Storylight is its name and nothing else: no counts, dates, tags or folder (#707 item 8c)
+        if p.locked && !state.is_open(&p, now) {
+            out.push_str(&format!("{uuid} | {name} | - | - | - | - | - | {access}\n"));
+            continue;
+        }
         let s = cat.photo_summary_in(&path).map_err(|e| e.to_string())?;
         let (stacks, singles) = cat.stack_counts(&uuid).map_err(|e| e.to_string())?;
         if s.photos == 0 {
@@ -550,11 +562,13 @@ fn collection_list(cat: &Catalog) -> Result<Value, String> {
                 (n, i) if i >= n => "yes".to_string(),
                 (n, i) => format!("{i}/{n}"),
             },
-            pathkey::display(&path)
+            format!("{} | {access}", pathkey::display(&path))
         ));
     }
     out.push_str(
-        "\nframes, dates, stacks and tags come from the catalog, so they fill in once a \
+        "\naccess: '-' means nothing special; 'locked' means the user locked it with a password in Storylight, and every tool that touches it is refused until they unlock it there \
+         ('unlocked in Storylight for N more minutes' means it is open now, and closes by itself); 'archived' and 'sensitive' are the user's own marks and change nothing for you. \
+         You cannot unlock anything: ask the user.\n\nframes, dates, stacks and tags come from the catalog, so they fill in once a \
          collection has been opened in Storylight: '-' means not yet. frames counts the photos \
          the catalog has seen, which is fewer than the folder holds until it has been opened \
          (a 1 is usually a flag carried in from a sidecar). dates = EXIF capture range. tags = \
@@ -776,6 +790,23 @@ fn frame_tags_for(path: &str, exif: Option<&str>, stats: Option<&str>, edits: &T
 /// Find photos carrying a tag ([`tags_for`]: camera-fact, develop-state or
 /// subject). Scoped to one collection if given, else the whole catalog.
 /// Read-only.
+/// [`photo_search`] that leaves out the Locked collections that are not unlocked in Storylight, and says how many it did not search (#707 item 8e).
+/// Naming a locked collection is refused before this is reached; this is the whole-catalog search.
+fn photo_search_unlocked(ctx: &McpCtx, collection_id: Option<&str>, tag: Option<&str>, caption: Option<&str>, text: Option<&str>, limit: usize) -> Result<Value, String> {
+    let shut = if collection_id.is_none() { crate::privacy::shut_collections(&ctx.catalog, &ctx.privacy, std::time::Instant::now())? } else { Vec::new() };
+    let skip: Vec<String> = shut.iter().map(|(p, _)| p.clone()).collect();
+    let mut reply = photo_search(&ctx.catalog, collection_id, tag, caption, text, limit, &skip)?;
+    if !shut.is_empty() {
+        let note = format!("\n{} locked collection{} not searched.", shut.len(), if shut.len() == 1 { "" } else { "s" });
+        if let Some(t) = reply.pointer_mut("/content/0/text") {
+            if let Some(s) = t.as_str() {
+                *t = Value::String(format!("{s}{note}"));
+            }
+        }
+    }
+    Ok(reply)
+}
+
 fn photo_search(
     cat: &Catalog,
     collection_id: Option<&str>,
@@ -783,7 +814,9 @@ fn photo_search(
     caption: Option<&str>,
     text: Option<&str>,
     limit: usize,
+    skip: &[String],
 ) -> Result<Value, String> {
+    let skipped = |p: &str| skip.iter().any(|s| pathkey::canon(p) == pathkey::canon(s) || pathkey::is_under(p, s));
     let scope = match collection_id {
         Some(id) => collection_dir(cat, id)?,
         None => String::new(), // whole catalog
@@ -817,7 +850,7 @@ fn photo_search(
         _ => ("", ""),
     };
     let Some(tag) = tag.map(str::trim).filter(|t| !t.is_empty()) else {
-        let found = by_caption.ok_or("tag, caption or text is required.")?;
+        let found: std::collections::BTreeMap<String, String> = by_caption.ok_or("tag, caption or text is required.")?.into_iter().filter(|(p, _)| !skipped(p)).collect();
         let where_ = collection_id.map(|_| pathkey::display(&scope)).unwrap_or_else(|| "the catalog".into());
         let mut out = format!("{} photo(s) in {where_} {} '{}'.\n", found.len(), described.0, described.1);
         if !found.is_empty() {
@@ -839,6 +872,7 @@ fn photo_search(
         .into_iter()
         // With a caption or text too, both must hold.
         .filter(|(p, _)| by_caption.as_ref().map_or(true, |m| m.contains_key(&pathkey::canon(p))))
+        .filter(|(p, _)| !skipped(p))
         .collect();
     if matches.is_empty() {
         let indexing = cat.collections_with_untagged().map(|c| !c.is_empty()).unwrap_or(false);
@@ -3167,9 +3201,16 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 None
             };
 
+            // A Locked collection that is not unlocked in Storylight is closed to every tool that names it, read or write (#707 item 8d): the
+            // whole call is refused with one sentence, no partial result. collection_list, screen_get and command_list name nothing.
+            if !matches!(name, Some("collection_list" | "screen_get" | "command_list")) {
+                if let Some(msg) = crate::privacy::mcp_refusal(&ctx.catalog, &ctx.privacy, args, std::time::Instant::now()) {
+                    return ok(json!({ "content": [{ "type": "text", "text": msg }], "isError": true }));
+                }
+            }
             let result = match name {
                 Some("screen_get") => Ok(text_reply(current_screen(&ctx.screen))),
-                Some("collection_list") => collection_list(&ctx.catalog),
+                Some("collection_list") => collection_list(&ctx.catalog, &ctx.privacy),
                 Some("sheet_list") => match text("collection_id") {
                     Some(id) => sheet_list(&ctx.catalog, id),
                     None => Err("collection_id is required (see collection_list).".into()),
@@ -3213,8 +3254,8 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     })
                 }
                 Some("photo_search") => match (text("tag"), text("caption"), text("text")) {
-                    (tag, caption, words) if tag.is_some() || caption.is_some() || words.is_some() => photo_search(
-                        &ctx.catalog,
+                    (tag, caption, words) if tag.is_some() || caption.is_some() || words.is_some() => photo_search_unlocked(
+                        &ctx,
                         text("collection_id"),
                         tag,
                         caption,
@@ -3660,7 +3701,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sl-mcp-idle-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
-        let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
+        let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default(), privacy: Default::default() };
         let name = format!(r"\\.\pipe\storylight-mcp-test-idle-{}", std::process::id());
         let raw = crate::mcp_pipe::create_instance(&name, true).unwrap().0 as isize;
         let server = std::thread::spawn(move || {
@@ -3751,7 +3792,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sl-mcp-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
-        let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
+        let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default(), privacy: Default::default() };
         for t in listed_tools().as_array().unwrap() {
             let name = t["name"].as_str().unwrap();
             let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
@@ -3772,7 +3813,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sl-mcp-cmdlist-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
-        let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
+        let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default(), privacy: Default::default() };
         let (listing, is_err) = call(&ctx, "command_list", json!({}));
         assert!(!is_err, "{listing}");
         for c in crate::commands::COMMANDS {
@@ -3840,7 +3881,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sl-mcp-serve-{}-{:?}", std::process::id(), std::thread::current().id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
-        let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
+        let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default(), privacy: Default::default() };
         let (to_app, app_in) = std::sync::mpsc::channel::<Vec<u8>>();
         let (from_app, replies) = std::sync::mpsc::channel::<Vec<u8>>();
         let serving = std::thread::spawn(move || serve_lines(std::io::BufReader::new(Wire(app_in, Vec::new())), Replies(from_app), &ctx));
@@ -4011,7 +4052,7 @@ mod tests {
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
-        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let a = pathkey::canon(&coll.join("a.png").to_string_lossy());
         for p in [&a, &pathkey::canon(&coll.join("b.png").to_string_lossy())] {
             cat.set_flag(p, 0, Actor::User, SeqId::next()).unwrap();
@@ -4027,6 +4068,88 @@ mod tests {
         assert!(t.starts_with("0 photo(s)"), "{t}");
         let (t, e) = call(&ctx, "photo_search", json!({}));
         assert!(e && t.contains("tag, caption or text is required"), "{t}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #707 item 8 (g): a Locked collection that is not unlocked in Storylight is listed as locked with nothing of what is inside, every tool
+    /// that names it (by collection id, stack id, or a path) is refused with the one sentence, a whole-catalog search leaves it out and says how
+    /// many it did not search, an unlocked one is open to everything, the window ending closes it again, and no tool takes a password.
+    #[test]
+    fn a_locked_collection_is_closed_to_claude_until_it_is_unlocked_in_storylight() {
+        use std::time::{Duration, Instant};
+        let root = std::env::temp_dir().join(format!("sl-mcp-locked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut ids = Vec::new();
+        std::fs::create_dir_all(&root).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        for name in ["Open", "Secret"] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            image::RgbImage::from_pixel(32, 32, image::Rgb([90, 90, 90])).save(dir.join("a.png")).unwrap();
+            cat.collection_add(&pathkey::canon_keep_case(&dir.to_string_lossy()), name, "registered").unwrap();
+            let p = pathkey::canon(&dir.join("a.png").to_string_lossy());
+            cat.set_flag(&p, 0, Actor::User, SeqId::next()).unwrap();
+            cat.transaction(|tx| tx.set_caption(&p, Some("a cauldron in the mist"))).unwrap();
+        }
+        for (uuid, _, name) in cat.collections_with_ids().unwrap() {
+            ids.push((name, uuid));
+        }
+        let id = |n: &str| ids.iter().find(|(name, _)| name == n).unwrap().1.clone();
+        let secret_path = pathkey::canon_keep_case(&root.join("Secret").to_string_lossy());
+        cat.set_collection_lock(&secret_path, Some(&storylight_ingest::password::hash_with("pw", 1000).unwrap())).unwrap();
+        cat.set_collection_privacy(&pathkey::canon_keep_case(&root.join("Open").to_string_lossy()), false, true).unwrap(); // Open is Sensitive
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let sentence = "Secret is locked. Unlock it in Storylight to let Claude work in it.";
+
+        // listed as locked, with its name and nothing else; the others say what they are
+        let (t, e) = call(&ctx, "collection_list", json!({}));
+        assert!(!e);
+        let secret_row = t.lines().find(|l| l.contains("| Secret |")).unwrap();
+        assert!(secret_row.ends_with("| - | - | - | - | - | locked"), "{secret_row}");
+        assert!(!secret_row.contains("a.png") && !secret_row.contains("Secret/"), "no count, date or folder: {secret_row}");
+        assert!(t.lines().find(|l| l.contains("| Open |")).unwrap().ends_with("| sensitive"), "{t}");
+
+        // every tool that names it is refused with the one sentence, by id, by path and by stack id
+        for (tool, args) in [
+            ("frame_list", json!({"collection_id": id("Secret")})),
+            ("sheet_list", json!({"collection_id": id("Secret")})),
+            ("sheet_get", json!({"collection_id": id("Secret")})),
+            ("capture_time_list", json!({"collection_id": id("Secret")})),
+            ("frame_render", json!({"collection_id": id("Secret"), "filenames": ["a.png"]})),
+            ("photo_search", json!({"collection_id": id("Secret"), "caption": "cauldron"})),
+            ("photo_flag_set", json!({"paths": [format!("{}/a.png", root.join("Secret").to_string_lossy().replace('\\', "/"))], "flag": "pick"})),
+            ("command_run", json!({"id": "photo.flag.set", "params": {"paths": [format!("{}/a.png", root.join("Secret").to_string_lossy().replace('\\', "/"))], "flag": "pick"}})),
+            ("command_run", json!({"id": "photo.flag.set", "params": format!("{{\"paths\":[\"{}/a.png\"],\"flag\":\"pick\"}}", root.join("Secret").to_string_lossy().replace('\\', "/"))})),
+        ] {
+            let (t, e) = call(&ctx, tool, args);
+            assert!(e && t == sentence, "{tool}: {t}");
+        }
+        let (t, _) = call(&ctx, "frame_list", json!({"collection_id": id("Open")}));
+        assert!(t.contains("a.png"), "an unlocked collection is untouched: {t}");
+
+        // a whole-catalog search leaves it out and counts it
+        let (t, e) = call(&ctx, "photo_search", json!({"caption": "cauldron"}));
+        assert!(!e && t.starts_with("1 photo(s) in the catalog") && t.contains("\\open\\") && !t.to_ascii_lowercase().contains("secret") && t.trim_end().ends_with("1 locked collection not searched."), "{t}");
+
+        // unlocked in Storylight: open to everything, and listed with its window
+        ctx.privacy.unlock(&secret_path, 10, Instant::now());
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": id("Secret")}));
+        assert!(!e && t.contains("a.png"), "{t}");
+        let (t, _) = call(&ctx, "collection_list", json!({}));
+        assert!(t.lines().find(|l| l.contains("| Secret |")).unwrap().contains("unlocked in Storylight for 10 more minutes"), "{t}");
+        let (t, _) = call(&ctx, "photo_search", json!({"caption": "cauldron"}));
+        assert!(t.starts_with("2 photo(s) in the catalog") && !t.contains("not searched"), "both found, nothing skipped: {t}");
+
+        // the window ends (or Storylight locks it again): refused again
+        ctx.privacy.relock(&secret_path);
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": id("Secret")}));
+        assert!(e && t == sentence, "{t}");
+
+        // no tool takes a password, and none sets or removes the lock
+        let tools = listed_tools();
+        let text = serde_json::to_string(&tools).unwrap().to_ascii_lowercase();
+        assert!(!text.contains("\"password\""), "no tool has a password argument");
+        assert!(!text.contains("collection_lock") && !text.contains("collection_unlock") && !text.contains("collection.privacy"), "nothing sets or removes Locked, Archived or Sensitive");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -4056,7 +4179,7 @@ mod tests {
         settings.library_root = root.join("lib").to_string_lossy().into_owned();
         cat.save_settings(&settings).unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
-        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let render = |files: Value, dir: &std::path::Path| {
             call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": files, "out_dir": dir.to_string_lossy()}))
         };
@@ -4114,7 +4237,7 @@ mod tests {
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
-        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let render = |files: Value, out: &str| {
             let dir = root.join(out);
             call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": files, "long_edge": 256, "out_dir": dir.to_string_lossy()}))
@@ -4157,7 +4280,7 @@ mod tests {
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
-        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         // Stored the way Develop does, under whatever spelling of the path.
         let save = |file: &str, edit: Value| {
             let spelled = coll.join(file).to_string_lossy().replace('\\', "/").to_ascii_uppercase();
@@ -4256,7 +4379,7 @@ mod tests {
         let at = |f: &str, t: i64| storylight_catalog::LoadedImage { path: path(f), captured_at: Some(t) };
         // Shot in this order: 9999, then the counter wraps to 0001, 0002.
         cat.load_images(&[at("_T1A9999.png", 1_700_000_000), at("_T1A0001.png", 1_700_000_060), at("_T1A0002.png", 1_700_000_120)]).unwrap();
-        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let order = |t: &str| -> Vec<String> {
             t.lines().filter(|l| l.starts_with("_T1A")).map(|l| l.split(" | ").next().unwrap().to_string()).collect()
         };
@@ -4379,7 +4502,7 @@ mod tests {
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, dir, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
-        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let size = |out: &str, f: &str| image::image_dimensions(root.join(out).join(f)).unwrap();
         let bytes = |out: &str, f: &str| std::fs::metadata(root.join(out).join(f)).unwrap().len();
         let run = |out: &str, extra: Value| {
@@ -4451,7 +4574,7 @@ mod tests {
     #[test]
     fn render_frames_arguments_are_checked() {
         let (root, cat, cid, _dir) = flagged_shoot("render-flag-args");
-        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid}));
         assert!(e && t.contains("flag"), "{t}");
         let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": ["_T1A0001.png"], "flag": "pick"}));
@@ -4486,7 +4609,7 @@ mod tests {
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
-        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let spelled = coll.join("pushed.png").to_string_lossy().replace('\\', "/");
         cat.develop_set(&spelled, &json!({"exposure": 1.0}).to_string()).unwrap();
 
@@ -4552,7 +4675,7 @@ mod tests {
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
-        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let (t, e) = call(&ctx, "histogram_get", json!({"collection_id": cid, "filenames": []}));
         assert!(e && t.contains("1 to 16"), "{t}");
         let many: Vec<String> = (0..17).map(|_| "a.png".to_string()).collect();
@@ -4572,7 +4695,7 @@ mod tests {
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&root.join("Shoot").to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
-        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let (t, e) = call(&ctx, "frame_render", json!({"filenames": ["a.png"]}));
         assert!(e && t.contains("collection_id is required"), "{t}");
         let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid}));
@@ -4597,7 +4720,7 @@ mod tests {
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
-        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         // Flagged the way the app does it: by the canonical key.
         cat.set_flag(&pathkey::canon(&coll.join("A.png").to_string_lossy()), 1, Actor::User, SeqId::next()).unwrap();
         cat.set_flag(&pathkey::canon(&coll.join("b.png").to_string_lossy()), -1, Actor::User, SeqId::next()).unwrap();
@@ -4645,7 +4768,7 @@ mod tests {
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
-        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let ask = |names: Value| {
             let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sheet_get","arguments":{"collection_id": cid, "filenames": names, "tile": 120}}});
             respond(&msg, &ctx).unwrap()["result"].clone()
@@ -4684,7 +4807,7 @@ mod tests {
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
-        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
 
         let ask = |args: Value| {
             let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":args}});
@@ -4739,7 +4862,7 @@ mod tests {
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
-        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let spelled = coll.join("dark.png").to_string_lossy().replace('\\', "/");
         cat.develop_set(&spelled, &json!({"exposure": 2.0}).to_string()).unwrap();
         let middle = |kind: Option<&str>| -> (String, u8) {
@@ -4776,7 +4899,7 @@ mod tests {
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
-        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let (t, e) = call(&ctx, "develop_wb_eyedropper_run", json!({"collection_id": cid, "filename": "nope.png", "x": 0.5, "y": 0.5}));
         assert!(e && t.contains("nope.png"), "{t}");
         let (t, e) = call(&ctx, "develop_wb_eyedropper_run", json!({"collection_id": cid, "filename": "a.png", "x": 0.5}));
@@ -4802,7 +4925,7 @@ mod tests {
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
-        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
 
         let (t, e) = call(&ctx, "frame_analysis_get", json!({"collection_id": cid, "filenames": ["a.png", "gone.png"]}));
         assert!(!e, "{t}");
@@ -4887,7 +5010,7 @@ mod tests {
         cat.collection_add(&coll_path, "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         crate::commands::init(cat.clone());
-        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
         let stacks = || cat.stacks_with_ids(cat.collection_row_for_uuid(&cid).unwrap().unwrap()).unwrap();
 
         let (t, e) = call(&ctx, "stack_set", json!({"collection_id": cid, "filenames": ["a.jpg", "b.jpg"]}));

@@ -14347,6 +14347,54 @@
       }
     }
 
+    // --- #707 S5: search (Other Results), and the gate every way into a collection passes ---
+    {
+      const savedPrivacy = CANNED.collection_privacy_get;
+      const savedElse = palette.else;
+      const savedExpanded = new Set(palette.expanded);
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const hit = (name, collection, extra) => ({ kind: "photo", name, path: `${collection}/${name}`, collection, member: null, fuzzy: false, facts: null, sensitive: false, locked: false, ...extra });
+      try {
+        const hits = [hit("beach.cr3", "E:/s/Beach", { sensitive: true }), hit("beach2.cr3", "E:/s/Beach", { sensitive: true }), hit("cove.cr3", "E:/s/Cove", { sensitive: true, locked: true }), hit("plain.cr3", "E:/p/Plain")];
+        const split = splitSensitiveHits(hits);
+        ok("search sorts hits: those in Sensitive collections apart from the rest", split.sensitive.length === 3 && split.plain.length === 1 && split.plain[0].name === "plain.cr3");
+        const closed = sensitiveResultRows(split.sensitive, false);
+        ok("the Sensitive hits are one 'Other Results (3)' row and show no name", closed.length === 1 && closed[0].label === "Other Results (3)" && closed[0].kind === "more" && closed[0].id === "sensitive-results" && !/beach|cove/i.test(JSON.stringify(closed)));
+        const opened = sensitiveResultRows(split.sensitive, true);
+        ok("opened, it says 'This content is marked sensitive.' and offers Go to collection once per collection, a locked one marked", /This content is marked sensitive\./.test(opened[0].label) && opened.filter((r) => r.kind === "else").map((r) => r.label).join("|") === "Go to collection: Beach|Go to collection: Cove (locked)" && !/beach\.cr3|cove\.cr3/.test(JSON.stringify(opened)));
+        // through the palette's own rows
+        palette.else = { q: "x", hits, timer: 0, seq: palette.else.seq + 1, pending: "x" };
+        palette.expanded = new Set();
+        const rows = paletteElseRows("x", { hereCount: 1 });
+        ok("the palette lists the plain hit and the banner, and none of the Sensitive names", rows.some((r) => r.kind === "else" && /plain\.cr3/.test(r.label)) && rows.some((r) => r.kind === "more" && r.label === "Other Results (3)") && !rows.some((r) => /beach|cove/i.test(r.label)));
+        palette.expanded = new Set(["sensitive-results"]);
+        const shown = paletteElseRows("x", { hereCount: 1 });
+        ok("opening the banner lists the collections to go to", shown.filter((r) => /^Go to collection/.test(r.label || "")).length === 2);
+        palette.else = { q: "x", hits: hits.filter((h) => h.sensitive), timer: 0, seq: palette.else.seq + 1, pending: "x" };
+        palette.expanded = new Set();
+        ok("when every hit is Sensitive the palette still shows only the banner", paletteElseRows("x", { hereCount: 1 }).filter((r) => r.kind !== "divider").map((r) => r.label).join("|") === "Other Results (3)");
+
+        // the gate
+        const dlg = $("privacy-dialog");
+        CANNED.collection_privacy_get = { archived: false, sensitive: false, locked: true, own_archived: false, own_sensitive: false, own_locked: true, archived_from: null, sensitive_from: null, lock_owner: "E:/s/Cove", unlocked_secs: null };
+        ok("collectionIsShut: a locked collection that is not open", (await collectionIsShut("E:/s/Cove")) === true);
+        const wasOpen = openCollection;
+        const entering = enterCollection({ path: "E:/s/Cove", name: "Cove", count: 1, present: true });
+        await wait(30);
+        ok("entering a locked collection from anywhere asks the password first", dlg.open && /Unlock Cove/.test($("privacy-title").textContent) && openCollection === wasOpen);
+        $("privacy-cancel").click();
+        await entering;
+        ok("...and cancelling leaves the screen as it was", !dlg.open && openCollection === wasOpen);
+        CANNED.collection_privacy_get = { ...CANNED.collection_privacy_get, unlocked_secs: 120 };
+        ok("an open one passes the gate without asking; so does an unlocked one", (await collectionGate({ path: "E:/s/Cove", name: "Cove" })) === true && !dlg.open && (await collectionIsShut("E:/s/Cove")) === false);
+      } finally {
+        CANNED.collection_privacy_get = savedPrivacy;
+        palette.else = savedElse;
+        palette.expanded = savedExpanded;
+        if ($("privacy-dialog").open) $("privacy-dialog").close();
+      }
+    }
+
     // --- #785: the docked collection bar carries the header's menus (Filter, Sort, Stack, Utilities), opening the same cards ---
     try {
       const body = document.getElementById("library-body");

@@ -1185,10 +1185,12 @@ pub(crate) fn brackets_of(
 #[tauri::command]
 pub async fn library_search(
     cat: tauri::State<'_, CatalogState>,
+    state: tauri::State<'_, crate::privacy::PrivacyState>,
     text: String,
     limit: usize,
-) -> Result<Vec<storylight_catalog::SearchHit>, String> {
+) -> Result<Vec<crate::privacy::PrivacyHit>, String> {
     let catalog = cat.0.clone();
+    let state = state.inner().clone();
     crate::tasks::run_job(
         crate::tasks::Spec {
             kind: "search",
@@ -1198,7 +1200,12 @@ pub async fn library_search(
             total: 0,
             writes_disk: false,
         },
-        move || catalog.search(&text, limit.min(50)),
+        move || {
+            // What a hit may show depends on its collection (#707): nothing from inside a shut lock, Sensitive hits marked for the page
+            let hits = catalog.search(&text, limit.min(50))?;
+            let privs = catalog.collection_privacy_all()?;
+            Ok(crate::privacy::filter_hits(hits, &privs, &state, std::time::Instant::now()))
+        },
     )
     .await
 }

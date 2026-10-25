@@ -83,7 +83,7 @@ mod tests {
                 .expect("git runs");
             assert!(git.status.success());
             let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None).unwrap();
-            Scratch { root, ctx: McpCtx { catalog: Arc::new(cat), screen: Default::default() } }
+            Scratch { root, ctx: McpCtx { catalog: Arc::new(cat), screen: Default::default(), privacy: Default::default() } }
         }
         fn set(&self, dev_mode: bool, max_builds: u32) {
             save_settings(

@@ -221,13 +221,15 @@ function paletteElseRows(q, { divider = true, hereCount = 1 } = {}) {
   if (palette.else.q !== q) return q && !hereCount ? [{ kind: "note", label: `Nothing in this collection; searching the rest of your library\u2026`, spin: true }] : [];
   const rows = divider ? [{ kind: "divider", label: "elsewhere in the library" }] : [];
   if (!palette.else.hits.length) return [...rows, { kind: "note", label: hereCount ? "nothing elsewhere" : `Nothing in your library matches "${q}"` }];
+  if (!palette.else.hits.some((h) => !h.sensitive)) return [...rows, ...sensitiveResultRows(palette.else.hits.filter((h) => h.sensitive), palette.expanded.has("sensitive-results"))];
   // A collection hit that carries its facts is a tile on the command grid (#754), before the rows of stacks and photos.
   const isTile = (h) => h.kind === "collection" && !!h.facts;
   const groups = new Map();
   // collections first, then stacks, then photos
   const order = { collection: 0, stack: 1, photo: 2 };
   // exact hits before loose (typo) ones, then collections, stacks, photos
-  const hits = palette.else.hits.slice().sort((a, b) => (a.fuzzy ? 1 : 0) - (b.fuzzy ? 1 : 0) || (order[a.kind] ?? 3) - (order[b.kind] ?? 3));
+  const split = splitSensitiveHits(palette.else.hits); // hits in Sensitive collections wait behind "Other Results" (#707)
+  const hits = split.plain.slice().sort((a, b) => (a.fuzzy ? 1 : 0) - (b.fuzzy ? 1 : 0) || (order[a.kind] ?? 3) - (order[b.kind] ?? 3));
   for (const h of hits) {
     if (isTile(h)) continue;
     if (!groups.has(h.collection)) groups.set(h.collection, []);
@@ -244,7 +246,8 @@ function paletteElseRows(q, { divider = true, hereCount = 1 } = {}) {
     for (const h of hits.slice(0, open ? hits.length : 3)) shown.push({ kind: "else", hit: h, label: label(h) });
     if (hits.length > 3 && !open) shown.push({ kind: "more", id, label: `+${hits.length - 3} more in ${where(hits[0])}` });
   }
-  return [...rows, ...tiles, ...(palette.expanded.size ? shown : shown.slice(0, PALETTE_ROWS))];
+  const sens = sensitiveResultRows(split.sensitive, palette.expanded.has("sensitive-results"));
+  return [...rows, ...tiles, ...(palette.expanded.size ? shown : shown.slice(0, PALETTE_ROWS)), ...sens];
 }
 
 /// "1,797" and "1 photo": a count with its word.
