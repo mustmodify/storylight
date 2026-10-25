@@ -12089,6 +12089,16 @@
       ok("the done card says Imported and verified once the record says so", text(K1b, ".done-card b") === "Imported and verified", text(K1b, ".done-card"));
       ok("...offers Delete from card", !!part(K1b, '[data-done="delete"]'));
       ok("...and no longer says it is verifying", !/verifying/.test(text(K1b, ".done-card")), text(K1b, ".done-card"));
+      ok("a verify that replaced no bad copy says nothing about one", !part(K1b, '[data-role="replaced"]'), text(K1b, ".done-card"));
+
+      // A clean re-copy of a card file that had a bad copy: the old copy's mark is gone (#661), and the card says so.
+      const K1c = "smoke|vf|1c";
+      const g1c = await freshImport(K1c, { outcome: outcome({}), record: rec({}) });
+      scanGives(g1c, rec({ verified: true }));
+      emitVerified(K1c, { replaced: [{ old: "IMG_0001.CR3", new: "IMG_0001-2.CR3" }] });
+      await wait(30);
+      ok("a clean re-copy says the bad copy is replaced, naming both files", /A bad copy is replaced by a clean one \(IMG_0001\.CR3 by IMG_0001-2\.CR3\)/.test(text(K1c, ".done-card")), text(K1c, ".done-card"));
+      ok("...and that the old file is still there", /the old file is still in the folder, without its mark/.test(text(K1c, ".done-card")), text(K1c, ".done-card"));
 
       // A copy that is not what came off the card.
       const K2 = "smoke|vf|2";
