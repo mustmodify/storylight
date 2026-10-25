@@ -57,7 +57,7 @@ use crate::blown::BlownArea;
 /// The detection rules below (thresholds, sizes, the tiled pass). Part of the
 /// record's model id, so a change here re-measures rather than mixing old
 /// detections with new.
-pub const RULES_VERSION: u32 = 6;
+pub const RULES_VERSION: u32 = 7;
 /// The shared downscale's long side, px.
 pub const DETECT_LONG_SIDE: u32 = 1280;
 /// RT-DETR `person` confidence kept. Over the 1797 Witchy frames, boxes from
@@ -278,9 +278,10 @@ pub struct Eyes {
     /// The expression numbers (#788 F1). Absent in a record made under rules before 5.
     #[serde(default)]
     pub expression: Option<crate::expression::Expression>,
-    /// Head yaw and the irises' places (#788 F2). Absent in a record made under rules before 5.
+    /// The landmarks and blendshapes where the eyes look is worked out from (#788 F2, `crate::expression::gaze_of`).
+    /// Absent in a record made under rules before 7.
     #[serde(default)]
-    pub gaze: Option<crate::expression::Gaze>,
+    pub look: Option<crate::expression::LookData>,
     /// How sharp each eye is (#788 F3): the variance of the Laplacian of a patch around the eye, cut from the full-size
     /// preview and brought to [`EYE_PATCH_PX`] across the eye so a big face and a small one read alike; the viewer's
     /// left eye first. `None` for an eye under [`EYE_MIN_PX`] across in the preview, and in a record made under rules
@@ -1164,9 +1165,32 @@ fn read_eyes(mesh: &mut FaceMesh, shapes: &mut Blendshapes, crop: &RgbImage, rgb
             squint: [bs[b::EYE_SQUINT_LEFT], bs[b::EYE_SQUINT_RIGHT]],
             brows: [bs[b::BROW_INNER_UP], bs[b::BROW_OUTER_UP_LEFT], bs[b::BROW_OUTER_UP_RIGHT]],
         }),
-        gaze: Some({
-            let [l, r] = m.iris_offsets();
-            crate::expression::Gaze { yaw: m.yaw_deg(), across: [l.0, r.0], down: [l.1, r.1] }
+        look: Some({
+            let pt = |i: usize| [m.points[i][0], m.points[i][1]];
+            let lid = |ids: &[usize; 3]| {
+                let n = ids.len() as f32;
+                [ids.iter().map(|i| m.points[*i][0]).sum::<f32>() / n, ids.iter().map(|i| m.points[*i][1]).sum::<f32>() / n]
+            };
+            let eye = |e: &facemesh::EyePoints, iris: usize| crate::expression::EyeLm {
+                corners: [pt(e.corners.0), pt(e.corners.1)],
+                upper: lid(&e.upper),
+                lower: lid(&e.lower),
+                iris: pt(iris),
+            };
+            crate::expression::LookData {
+                eyes: [eye(&facemesh::EYE_VIEWER_LEFT, facemesh::IRIS_VIEWER_LEFT), eye(&facemesh::EYE_VIEWER_RIGHT, facemesh::IRIS_VIEWER_RIGHT)],
+                cheeks: [[m.points[facemesh::CHEEKS.0][0], m.points[facemesh::CHEEKS.0][2]], [m.points[facemesh::CHEEKS.1][0], m.points[facemesh::CHEEKS.1][2]]],
+                blend: [
+                    bs[b::EYE_LOOK_IN_LEFT],
+                    bs[b::EYE_LOOK_IN_RIGHT],
+                    bs[b::EYE_LOOK_OUT_LEFT],
+                    bs[b::EYE_LOOK_OUT_RIGHT],
+                    bs[b::EYE_LOOK_UP_LEFT],
+                    bs[b::EYE_LOOK_UP_RIGHT],
+                    bs[b::EYE_LOOK_DOWN_LEFT],
+                    bs[b::EYE_LOOK_DOWN_RIGHT],
+                ],
+            }
         }),
         eye_sharp: eye_sharpness(rgb, g, &m),
     })
@@ -1580,8 +1604,8 @@ mod tests {
     /// #788: the expression tags come from any face the eye models read, each once; only the checked words are tags.
     #[test]
     fn expression_tags_come_from_any_read_face_each_once() {
-        use crate::expression::{Expression, Gaze};
-        let face_with = |x: Option<Expression>, g: Option<Gaze>| Face {
+        use crate::expression::{test_look, Expression};
+        let face_with = |x: Option<Expression>, g: Option<crate::expression::LookData>| Face {
             rect: Rect { x1: 0.4, y1: 0.2, x2: 0.5, y2: 0.35 },
             score: 0.9,
             landmarks: None,
@@ -1593,12 +1617,12 @@ mod tests {
             left_right_ev: None,
             top_bottom_ev: None,
             sharp: None,
-            eyes: Some(Eyes { mesh_face: 0.99, blink: [0.05; 2], look_down: [0.0; 2], aspect: [0.3; 2], pitch: Some(0.0), expression: x, gaze: g, eye_sharp: None }),
+            eyes: Some(Eyes { mesh_face: 0.99, blink: [0.05; 2], look_down: [0.0; 2], aspect: [0.3; 2], pitch: Some(0.0), expression: x, look: g, eye_sharp: None }),
         };
         let smile = Expression { smile: [0.8; 2], mouth_open: 0.0, squint: [0.0; 2], brows: [0.9; 3] };
         let neutral = Expression { smile: [0.0; 2], mouth_open: 0.0, squint: [0.0; 2], brows: [0.0; 3] };
-        let away = Gaze { yaw: 0.0, across: [0.3; 2], down: [0.0; 2] };
-        let ahead = Gaze { yaw: 0.0, across: [0.0; 2], down: [0.0; 2] };
+        let away = test_look(0.0, 0.3, 0.0);
+        let ahead = test_look(0.0, 0.0, 0.0);
         let s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![face_with(Some(smile.clone()), Some(away)), face_with(Some(smile), Some(ahead.clone())), face_with(Some(neutral), None)], tiled: false, persons_searched: false, objects: vec![], eye_cap: 20 };
         // Brows raised and a look at the camera are measured but not tags (they did not read right on real faces).
         assert_eq!(expression_tags_of(&s), ["smiling"]);
@@ -1711,7 +1735,7 @@ mod tests {
             sharp: None,
             eyes: None,
         };
-        let with = |n: usize, h: u32, cap: usize| Subjects { models: "yunet+facemesh_v2@x+rules6".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: (0..n).map(|_| face(h)).collect(), tiled: false, persons_searched: true, objects: vec![], eye_cap: cap };
+        let with = |n: usize, h: u32, cap: usize| Subjects { models: "yunet+facemesh_v2@x+rules7".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: (0..n).map(|_| face(h)).collect(), tiled: false, persons_searched: true, objects: vec![], eye_cap: cap };
         assert!(with(9, 200, 6).eyes_capped(), "9 faces to read, 6 let through");
         assert!(!with(6, 200, 6).eyes_capped(), "6 faces: all were read");
         assert!(!with(9, 30, 6).eyes_capped(), "9 faces but too small to read: nothing was left unread");

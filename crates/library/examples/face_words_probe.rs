@@ -31,8 +31,8 @@ fn margins(e: &lib::subjects::Eyes) -> Vec<(&'static str, f32)> {
         ("squinting", squint - ex::SQUINT),
         ("brows-raised", brows - ex::BROWS_UP),
     ];
-    if let Some(g) = &e.gaze {
-        let (gx, gy) = ex::gaze_degrees(e, g);
+    if let Some(g) = e.look.as_ref().map(ex::gaze_of) {
+        let (gx, gy) = ex::gaze_degrees(e, &g);
         // Positive inside the limits: how many degrees of room are left on the tighter axis.
         v.push(("looking-at-camera", (ex::CAMERA_HORIZ_DEG - gx.abs()).min(ex::CAMERA_VERT_DEG - gy.abs())));
     }
@@ -44,6 +44,7 @@ fn main() {
     let (mut every, mut per_word, mut out) = (1usize, 10usize, PathBuf::from("face-words-out"));
     let mut all_faces = false;
     let mut time_frames = 0usize;
+    let mut gaze_sheet = false;
     let mut rest = Vec::new();
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -53,6 +54,8 @@ fn main() {
             // Write a crop of every face read, named with its two eye-sharpness numbers (#788 F3).
             "--all-faces" => all_faces = true,
             // Time the first N frames that have faces: the eye stage, the eye-sharpness work inside it, the decode.
+            // Write a crop of every open-eyed face named with its gaze readings (#788 eye contact).
+            "--gaze" => gaze_sheet = true,
             "--time" => time_frames = args.next().unwrap().parse().unwrap(),
             _ => rest.push(a),
         }
@@ -97,16 +100,22 @@ fn main() {
         }
         for (i, f) in s.faces.iter().enumerate() {
             let Some(e) = &f.eyes else { continue };
-            let (Some(x), Some(g)) = (&e.expression, &e.gaze) else { continue };
+            let (Some(x), Some(look)) = (&e.expression, &e.look) else { continue };
+            let g = ex::gaze_of(look);
             read_faces += 1;
+            if gaze_sheet && !lib::rubric::face::eyes_shut(e) {
+                let (gx, gy) = ex::gaze_degrees(e, &g);
+                let b = g.blend;
+                crop(&path, i, &out, "gaze", "faces", read_faces, &format!("gx{gx:+.0}_gy{gy:+.0}_bx{:+.2}_by{:+.2}_yaw{:+.0}", b[0], b[1], g.yaw));
+            }
             if all_faces {
                 if let Some(es) = e.eye_sharp {
-                    crop(&path, i, &out, "all", "faces", read_faces, es[0].min(es[1]) as f32);
+                    crop(&path, i, &out, "all", "faces", read_faces, &format!("m{:+.2}", es[0].min(es[1])));
                 }
             }
             let words = ex::expression_words(e);
             let call = ex::gaze_call(e);
-            let (gx, gy) = ex::gaze_degrees(e, g);
+            let (gx, gy) = ex::gaze_degrees(e, &g);
             let _ = writeln!(
                 csv,
                 "{name},{i},{}x{},{:.2},{:.2},{:.2},{:.2},{:.2},{:+.0},{gx:+.0},{gy:+.0},{},{}",
@@ -161,7 +170,7 @@ fn main() {
         let under: Vec<_> = v.iter().rev().filter(|c| c.0 < 0.0).take(per_word).cloned().collect();
         for (kind, set) in [("above", above), ("under", under)] {
             for (n, (m, path, i)) in set.iter().enumerate() {
-                if let Some(file) = crop(&path, *i, &out, w, kind, n, *m) {
+                if let Some(file) = crop(&path, *i, &out, w, kind, n, &format!("m{m:+.2}")) {
                     let _ = writeln!(summary, "  {file}");
                 }
             }
@@ -172,7 +181,7 @@ fn main() {
 }
 
 /// Save the face `i` of `path` with a margin as a JPEG named for the word, side of the threshold, rank and margin.
-fn crop(path: &str, i: usize, out: &std::path::Path, word: &str, kind: &str, n: usize, margin: f32) -> Option<String> {
+fn crop(path: &str, i: usize, out: &std::path::Path, word: &str, kind: &str, n: usize, label: &str) -> Option<String> {
     let (s, _, _) = lib::subjects::subjects_probe(path)?;
     let f = s?.faces.get(i)?.clone();
     let (rgba, w, h) = storylight_ingest::preview_rgba8(path).ok()?;
@@ -187,7 +196,7 @@ fn crop(path: &str, i: usize, out: &std::path::Path, word: &str, kind: &str, n: 
     let crop = image::imageops::crop_imm(&img, x0, y0, x1 - x0, y1 - y0).to_image();
     let rgb = image::DynamicImage::ImageRgba8(crop).into_rgb8();
     let stem = std::path::Path::new(path).file_stem()?.to_string_lossy().to_string();
-    let file = format!("{word}_{kind}_{n:02}_{stem}_f{i}_m{margin:+.2}.jpg");
+    let file = format!("{word}_{kind}_{n:02}_{stem}_f{i}_{label}.jpg");
     rgb.save(out.join("crops").join(&file)).ok()?;
     Some(file)
 }
