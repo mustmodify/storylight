@@ -1806,6 +1806,12 @@ pub struct Pane {
     pub label: Option<String>,
     /// Device pixels per font pixel; the band is [`LABEL_BAND_UNITS`] of them tall.
     pub label_px: f32,
+    /// The zoom percentage (#624), drawn over the picture in the pane's bottom-right corner at half strength on a dim backing: digits,
+    /// '%' and '.' only, at most [`LABEL_MAX`] characters. None for none. The photo is a native window above the page, so no page element
+    /// can sit over it; this is drawn by the display shader, in the pane's own draw.
+    pub badge: Option<String>,
+    /// Device pixels per font pixel of the badge's text (the digits are seven of them tall).
+    pub badge_px: f32,
 }
 
 impl Pane {
@@ -1815,6 +1821,8 @@ impl Pane {
         outline: None,
         label: None,
         label_px: 0.0,
+        badge: None,
+        badge_px: 0.0,
     };
 }
 
@@ -1867,7 +1875,7 @@ pub const LABEL_MAX: usize = 12;
 pub const LABEL_BAND_UNITS: f32 = 11.0;
 
 /// Pack a label into the shader's glyph codes: 0-9 digits, 10 '×', 11 space,
-/// 15 end. Six codes per float, 4 bits each — 24 bits, which an f32 holds
+/// 12 '%', 13 '.', 15 end. Six codes per float, 4 bits each — 24 bits, which an f32 holds
 /// exactly. Anything the font lacks becomes a space; past LABEL_MAX is cut.
 fn encode_label(text: &str) -> [f32; 2] {
     let mut codes = [15u32; LABEL_MAX];
@@ -1875,6 +1883,8 @@ fn encode_label(text: &str) -> [f32; 2] {
         *slot = match ch {
             '0'..='9' => ch as u32 - '0' as u32,
             '×' | 'x' | 'X' => 10,
+            '%' => 12,
+            '.' => 13,
             _ => 11,
         };
     }
@@ -1886,7 +1896,7 @@ fn encode_label(text: &str) -> [f32; 2] {
 struct PaneUniform {
     view: [f32; 4],
     outline: [f32; 4],
-    /// x, y: packed glyphs; z: px per font pixel; w: 1 = draw the label band.
+    /// x, y: packed glyphs; z: px per font pixel; w: 1 = draw the label band, 2 = a photo draw with the zoom percentage over it.
     label: [f32; 4],
     /// The label band, in framebuffer px.
     band: [f32; 4],
@@ -2636,6 +2646,8 @@ impl Viewport {
                     outline: None,
                     label: None,
                     label_px: 0.0,
+                    badge: None,
+                    badge_px: 0.0,
                 }];
                 let t_render = Instant::now();
                 self.render()?;
@@ -2692,6 +2704,8 @@ impl Viewport {
             outline: None,
             label: None,
             label_px: 0.0,
+            badge: None,
+            badge_px: 0.0,
         }];
         let t_render = Instant::now();
         self.render()?;
@@ -3783,7 +3797,18 @@ impl Viewport {
             if has_sensor && magnification > 1.0 {
                 enlarged.push((draws.len(), geometry.image_rect(win)));
             }
-            draws.push(([px, py, pw, ih], scale, PaneUniform { view: win, outline, ..PaneUniform::WHOLE }));
+            let mut photo = PaneUniform { view: win, outline, ..PaneUniform::WHOLE };
+            // The zoom percentage (#624): the shader draws it inside this pane's own draw, over the photo. The backing is the text and
+            // one font pixel round it; the badge sits two font pixels in from the picture's bottom-right corner.
+            if let (Some(text), true) = (pane.badge.as_deref().filter(|t| !t.is_empty()), pane.badge_px >= 1.0) {
+                let [a, b] = encode_label(text);
+                let (n, s) = (text.chars().count().min(LABEL_MAX) as f32, pane.badge_px);
+                let (bw, bh) = ((n * 6.0 - 1.0) * s + 2.0 * s, 9.0 * s);
+                let (bx, by) = ((px + pw - bw - 2.0 * s).max(px), (py + ih - bh - 2.0 * s).max(py));
+                photo.label = [a, b, s, 2.0];
+                photo.band = [bx, by, bw, bh];
+            }
+            draws.push(([px, py, pw, ih], scale, photo));
             if let (Some(text), true) = (&pane.label, band >= 1.0) {
                 let [a, b] = encode_label(text);
                 draws.push((
@@ -7380,6 +7405,8 @@ mod tests {
             outline: None,
             label: None,
             label_px: 0.0,
+            badge: None,
+            badge_px: 0.0,
         }];
         drawn(&mut vp);
         let (window_copy, _) = window(&vp).expect("zoomed in: the window's copy");
@@ -7399,6 +7426,75 @@ mod tests {
         vp.panes.clear();
         drawn(&mut vp);
         assert!(vp.detail.is_none(), "zoomed out: the window is dropped");
+    }
+
+    /// #624: the zoom percentage is drawn over the photo, in the pane's bottom-right corner, and only there: the pixels outside its rectangle
+    /// are the photo exactly as without it, the digits are lighter than the photo under them and the backing around them darker.
+    #[test]
+    fn the_zoom_badge_is_drawn_over_the_photo_and_changes_nothing_else() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(512)).expect("load");
+        drawn(&mut vp);
+        let plain = vp.read_offscreen().expect("the photo alone");
+        let pane = |badge: Option<&str>| Pane {
+            rect: [0.0, 0.0, 1.0, 1.0],
+            window: [0.0, 0.0, 1.0, 1.0],
+            outline: None,
+            label: None,
+            label_px: 0.0,
+            badge: badge.map(str::to_string),
+            badge_px: 4.0,
+        };
+        vp.panes = vec![pane(Some("47%"))];
+        drawn(&mut vp);
+        let with = vp.read_offscreen().expect("the photo with the badge");
+        // three characters at 4 px a font pixel: (3 * 6 - 1) * 4 + 2 * 4 = 76 wide, 9 * 4 = 36 tall, 8 px in from the corner
+        let (bx, by, bw, bh) = (256 - 76 - 8, 256 - 36 - 8, 76, 36);
+        let at = |buf: &[u8], x: usize, y: usize| {
+            let i = (y * 256 + x) * 4;
+            [buf[i] as i32, buf[i + 1] as i32, buf[i + 2] as i32]
+        };
+        let (mut outside_changed, mut lighter, mut darker) = (0, 0, 0);
+        for y in 0..256usize {
+            for x in 0..256usize {
+                let inside = x >= bx && x < bx + bw && y >= by && y < by + bh;
+                let (a, b) = (at(&plain, x, y), at(&with, x, y));
+                let lum = |c: [i32; 3]| c[0] + c[1] + c[2];
+                if !inside && a != b {
+                    outside_changed += 1;
+                } else if inside && lum(b) > lum(a) + 6 {
+                    lighter += 1;
+                } else if inside && lum(b) + 6 < lum(a) {
+                    darker += 1;
+                }
+            }
+        }
+        assert_eq!(outside_changed, 0, "the photo outside the badge's rectangle is untouched");
+        assert!(lighter > 100, "the digits are drawn lighter than the photo ({lighter} pixels)");
+        assert!(darker > 100, "the backing round them is darker ({darker} pixels)");
+        // no badge text (or an empty one): the photo as it was
+        vp.panes = vec![pane(Some(""))];
+        drawn(&mut vp);
+        assert_eq!(vp.read_offscreen().unwrap(), plain, "an empty badge draws nothing");
+        vp.panes = vec![pane(None)];
+        drawn(&mut vp);
+        assert_eq!(vp.read_offscreen().unwrap(), plain, "no badge draws nothing");
+    }
+
+    /// The badge's glyphs: '%' and '.' have codes, and every other character the font lacks is a space.
+    #[test]
+    fn the_label_font_has_a_percent_sign_and_a_point() {
+        assert_eq!(encode_label("4.9%"), encode_label("4.9%"));
+        let codes = |t: &str| {
+            let [a, b] = encode_label(t);
+            let (a, b) = (a as u32, b as u32);
+            (0..12).map(|i| if i < 6 { (a >> (4 * i)) & 15 } else { (b >> (4 * (i - 6))) & 15 }).collect::<Vec<u32>>()
+        };
+        assert_eq!(&codes("4.9%")[..5], &[4, 13, 9, 12, 15], "digits, point, percent, then the end code");
+        assert_eq!(&codes("a")[..2], &[11, 15], "a letter the font lacks is a space");
     }
 
     /// #78 1a, measured: Luminance noise reduction reaches the 100% picture, not just the fit

@@ -1563,10 +1563,10 @@
       ok("a window is asked for by its fractions, at 1:1", renderedWindowSrc("E:/x/a.cr3", [0.38, 0.38, 0.24, 0.24]) === "http://rendered.localhost/?path=e%3A%2Fx%2Fa.cr3&win=0.38,0.38,0.24,0.24");
       const at = fullViewPointAt(fullViewTransform(1200, 800, 1.5, 1, 0.5, 0.5), 600, 400);
       ok("the window's centre is the picture's centre at any zoom", Math.abs(at.x - 0.5) < 1e-9 && Math.abs(at.y - 0.5) < 1e-9);
-      ok("2560 px of an 8192 px photo reads 31%", fullViewPercent(2560, 8192) === "31%");
-      ok("one device pixel per photosite reads 100%", fullViewPercent(8192, 8192) === "100%");
-      ok("below 10% there is a decimal", fullViewPercent(400, 8192) === "4.9%");
-      ok("an unknown size reads nothing", fullViewPercent(2560, 0) === "" && fullViewPercent(0, 8192) === "");
+      ok("2560 px of an 8192 px photo reads 31%", zoomPercent(2560, 8192) === "31%");
+      ok("one device pixel per photosite reads 100%", zoomPercent(8192, 8192) === "100%");
+      ok("below 10% there is a decimal", zoomPercent(400, 8192) === "4.9%");
+      ok("an unknown size reads nothing", zoomPercent(2560, 0) === "" && zoomPercent(0, 8192) === "");
       const sz = fullViewFullSize([6000, 4000], { rotate_quarters: 1, crop_left: 0.1, crop_right: 0.1, crop_top: 0, crop_bottom: 0.5 });
       ok("the full size is turned and cropped by the stored edit", sz.w === 3200 && sz.h === 3000, JSON.stringify(sz));
       ok("...the plain size without one, and nothing without dimensions", JSON.stringify(fullViewFullSize([6000, 4000], null)) === '{"w":6000,"h":4000}' && fullViewFullSize(null, null) === null);
@@ -1589,7 +1589,7 @@
       const dpr = window.devicePixelRatio || 1;
       const fit = fullViewFit(vw, vh, fullViewAspect());
       ok("opened unzoomed, the percent is how much of the full resolution the fitted picture is",
-        fullView.level === 0 && pct.textContent === fullViewPercent(fit.fw * dpr, 8192) && pct.classList.contains("on"), `${pct.textContent} ${pct.className}`);
+        fullView.level === 0 && pct.textContent === zoomPercent(fit.fw * dpr, 8192) && pct.classList.contains("on"), `${pct.textContent} ${pct.className}`);
       ok("...large, half transparent and never in the way of a click",
         parseFloat(getComputedStyle(pct).fontSize) >= 40 && getComputedStyle(pct).pointerEvents === "none");
       ok("...and has no deep render asked for yet", fullView.deepAsks === 0 && !el.querySelector(".fv-deep").getAttribute("src"));
@@ -1616,7 +1616,7 @@
       else el.dataset.flag = wasGlow.flag;
       fullViewApply(false);
       ok("...on the point clicked: it was right of and above the centre", fullView.cx > 0.5 && fullView.cy < 0.5, `${fullView.cx},${fullView.cy}`);
-      ok("...and the percent doubles", pct.textContent === fullViewPercent(2 * fit.fw * dpr, 8192), pct.textContent);
+      ok("...and the percent doubles", pct.textContent === zoomPercent(2 * fit.fw * dpr, 8192), pct.textContent);
 
       const cx0 = fullView.cx, cy0 = fullView.cy;
       ptr("pointerdown", 400, 300);
@@ -1652,9 +1652,9 @@
       fullView.full = fullViewFullSize([8192, 5464], null);
       fullViewApply(true);
       ptr("pointermove", vw * 0.2, vh * 0.8);
-      ok("the mouse in the bottom-left quadrant holds the percent on (no timer running)", pct.classList.contains("on") && fullViewPctTimer === null);
+      ok("the mouse in the bottom-left quadrant holds the percent on (no timer running)", pct.classList.contains("on") && !fullViewBadge.timerRunning());
       ptr("pointermove", vw * 0.8, vh * 0.2);
-      ok("...and leaving it starts the count again", pct.classList.contains("on") && fullViewPctTimer !== null);
+      ok("...and leaving it starts the count again", pct.classList.contains("on") && fullViewBadge.timerRunning());
       ptr("pointerdown", 5, 5, 2);
       ptr("pointerup", 5, 5, 2);
       ok("a right press does not zoom", fullView.level === 0);
@@ -9993,6 +9993,101 @@
       }
     } catch (e) {
       results.push({ name: "full-view percent timer (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the zoom percentage over Develop's easel (#624) --------------------------------------------
+    // The photo is a native window, so the badge is drawn by the shader: what is asserted here is the number, when the badge is on, and
+    // what is handed to Rust (zoomPanesForRust's easel pane carries the text only while the badge is on).
+    {
+      const wasActive = onScreen("develop");
+      setScreen("develop");
+      const savedMs = zoomBadgeState.ms;
+      const ptr = (kind, x, y, w = 1500, h = 1000) => window.__SL_EMIT("viewport://pointer", { kind, x, y, w, h, buttons: 0 });
+      const lastBadges = () => zoomPanesForRust().map((p) => p.badge); // what Rust is handed now (the send itself waits for a frame)
+      const open = () => {
+        noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, edit: null });
+        fullDims = { w: 6000, h: 4000 }; // noteProfile leaves the photo's size out
+      };
+      try {
+        applyDevelop(null);
+        open();
+        zoomBadgeState.ms = 60;
+        // the number: of the picture the easel draws, over the photosites it shows
+        ptr("hover", 5, 5);
+        ok("(#624) unzoomed, a 1500 x 1000 viewport shows a 3:2 photo 1500 px wide: 25% of 6000", zoomPercentNow() === "25%", zoomPercentNow());
+        ptr("hover", 5, 5, 6000, 4000);
+        ok("...at one device pixel per photosite it reads 100%", zoomPercentNow() === "100%", zoomPercentNow());
+        ptr("hover", 5, 5);
+        // on after a change, off after its time, and a pan changes nothing
+        zoomBadgeState.last = "";
+        zoomBadgeState.on = false;
+        sendZoomPanes();
+        ok("the badge is on after the zoom changed, the shader's pane carrying the percent", zoomBadgeState.on && lastBadges().join() === "25%", JSON.stringify(lastBadges()));
+        await wait(200);
+        ok("...and off after its time: no text goes to the shader", !zoomBadgeState.on && lastBadges().every((b) => b == null), JSON.stringify(lastBadges()));
+        zoomPoppedAt = -Infinity; // a while after any earlier zoom-out
+        ptr("dblclick", 750, 500);
+        const zoomedPct = zoomPercentNow();
+        ok("a double-click zooms and the badge shows the new percent on the easel (the last pane)", zoomCentres.length === 1 && zoomBadgeState.on && lastBadges().slice(-1)[0] === zoomedPct && zoomedPct !== "" && zoomedPct !== "25%", `${zoomedPct} ${JSON.stringify(lastBadges())} levels ${zoomCentres.length} full ${JSON.stringify(orientedFullDims())}`);
+        const fitInEasel = parseFloat(zoomPercent(Math.min(1500, (800 - zoomBandPx()) * 1.5), 6000));
+        ok("...2x in, so about twice the percent of the easel's fit", Math.abs(parseFloat(zoomedPct) - 2 * fitInEasel) <= 1.5, `${zoomedPct} vs 2 x ${fitInEasel}`);
+        ok("...and the trail's other panes carry no text", lastBadges().slice(0, -1).every((b) => b == null));
+        await wait(200);
+        ok("(it goes again)", !zoomBadgeState.on && lastBadges().every((b) => b == null));
+        ptr("down", 750, 600);
+        ptr("move", 850, 600);
+        ptr("up", 850, 600);
+        ok("a pan does not bring the badge back: the window moved, its size did not", !zoomBadgeState.on && zoomPercentNow() === zoomedPct, `${zoomBadgeState.on} ${zoomPercentNow()}`);
+        // the mouse in the easel's bottom-right quadrant holds it on; leaving counts the time again
+        ptr("hover", 1400, 950);
+        ok("the mouse in the easel's bottom-right quadrant shows the badge", zoomBadgeState.on && lastBadges().slice(-1)[0] === zoomedPct, JSON.stringify(lastBadges()));
+        await wait(200);
+        ok("...and holds it past its time", zoomBadgeState.on && zoomBadge.held());
+        ptr("hover", 100, 150);
+        ok("...leaving it starts the count again", zoomBadgeState.on && zoomBadge.timerRunning() && !zoomBadge.held());
+        await wait(200);
+        ok("...and then it goes", !zoomBadgeState.on);
+        ptr("hover", 1400, 150);
+        ok("the strip's corner is not the easel's quadrant", !zoomBadge.held());
+        // zooming all the way out brings the fit percent back
+        ok("Back zooms out", goBack() === undefined && zoomCentres.length === 0);
+        ok("...and the fit percent shows again", zoomBadgeState.on && lastBadges().join() === "25%", JSON.stringify(lastBadges()));
+      } catch (e) {
+        results.push({ name: "zoom percent (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        zoomBadgeState.ms = savedMs;
+        zoomBadgeState.on = false;
+        zoomBadgeState.last = "";
+        zoomBadge.reset();
+        resetZoom(false);
+        applyDevelop(null);
+        if (!wasActive) clearScreen("develop");
+      }
+    }
+
+    // --- the badge logic and the percent maths full-view and Develop share (ui/zoompct.js, #624) ------------
+    try {
+      let on = false;
+      const badge = makeZoomBadge({ setOn: (v) => (on = v), ms: () => 40 });
+      badge.show();
+      ok("(#624) the shared badge is on after a change, and counting", on && badge.timerRunning());
+      await wait(120);
+      ok("...and off after its time", !on && !badge.timerRunning());
+      badge.show();
+      badge.hover(true);
+      await wait(120);
+      ok("...held on while the mouse is in its quadrant, however long", on && badge.held() && !badge.timerRunning());
+      badge.hover(false);
+      ok("...and leaving it starts the count again", on && badge.timerRunning());
+      await wait(120);
+      ok("...and then it goes", !on);
+      on = false;
+      makeZoomBadge({ setOn: (v) => (on = v), hasText: () => false, ms: () => 40 }).hover(true);
+      ok("a badge with no number is not held on by the mouse", !on);
+      ok("the percent of a crop is of the cropped width (half of 8192 kept: 2560 px shown reads 63%)", zoomPercent(2560, fullViewFullSize([8192, 5464], { crop_left: 0.25, crop_right: 0.25 }).w) === "63%");
+      ok("...of a turned photo, of its turned width (5464 px): 2560 px reads 47%, 5464 px reads 100%", zoomPercent(2560, fullViewFullSize([8192, 5464], { rotate_quarters: 1 }).w) === "47%" && zoomPercent(5464, fullViewFullSize([8192, 5464], { rotate_quarters: 1 }).w) === "100%");
+    } catch (e) {
+      results.push({ name: "shared zoom badge (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the render fill: started after grouping, an edit draws the photo again (#645) ----
