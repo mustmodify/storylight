@@ -363,6 +363,7 @@ impl Dcp {
                 .or_else(|| self.hue_sat_map[0].clone()),
             tone_curve: self.tone_curve.clone(),
             look_table: self.look_table.clone(),
+            baseline_offset: self.baseline_exposure_offset.filter(|o| o.is_finite()).unwrap_or(0.0),
         })
     }
 
@@ -382,6 +383,9 @@ pub struct Look {
     pub hue_sat_map: Option<Table>,
     pub tone_curve: Option<Vec<[f32; 2]>>,
     pub look_table: Option<Table>,
+    /// The DCP's `BaselineExposureOffset`, in stops (0 when it has none): added to the camera's baseline before the tone
+    /// curve, for a profile that carries one (#495).
+    pub baseline_offset: f32,
 }
 
 impl Look {

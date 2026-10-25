@@ -710,6 +710,28 @@ pub(crate) fn profile_request(profile: Option<&str>) -> (bool, Option<&str>) {
     (camera_by_name, wanted)
 }
 
+/// The stops a profile with its own tone curve adds before the curve, beyond what every profile gets by ISO
+/// (`iso_baseline_gain`): the camera's baseline that the default look would have carried, and the profile's own
+/// `BaselineExposureOffset`. Only the Canon R5 (the one body the baseline was measured on); 0 for a profile without a curve
+/// (Adobe Standard takes it through the default look) and for any other camera.
+fn curve_profile_stops(r5: bool, look: Option<&dcp::Look>) -> f32 {
+    let Some(look) = look.filter(|l| l.tone_curve.is_some()) else { return 0.0 };
+    if !r5 {
+        return 0.0;
+    }
+    #[cfg(test)]
+    if let Some(v) = std::env::var("STORYLIGHT_CURVE_BASELINE_STOPS").ok().and_then(|v| v.trim().parse::<f32>().ok()) {
+        return v;
+    }
+    base_tone::BAKED_BASELINE_STOPS + look.baseline_offset
+}
+
+/// [`baseline_gain`] and, for a profile with its own tone curve, the stops [`curve_profile_stops`] adds.
+fn baseline_gain_for(raw: &rawler::RawImage, profile: &color::ColorProfile) -> f32 {
+    let r5 = raw.clean_make == "Canon" && raw.clean_model == "EOS R5";
+    baseline_gain(raw) * curve_profile_stops(r5, profile.look.as_ref()).exp2()
+}
+
 /// Whether a raw developed through prof gets the default look: only when the
 /// profile has no tone curve of its own (that one is applied in the demosaic).
 fn gets_base_look(prof: &color::ColorProfile) -> bool {
@@ -4110,7 +4132,7 @@ fn demosaic_uniform(
     let wb_ = if wb[2].is_finite() && wb[2] > 0.0 { wb[2] / g } else { 1.5 };
     let (r_off, b_off) = cfa_quad_offsets(&raw.camera.cfa);
     let (_, mut u) = pack_look(profile);
-    let gain = baseline_gain(raw);
+    let gain = baseline_gain_for(raw, profile);
     u.wb = [wr * gain, gain, wb_ * gain, 0.0];
     // A float raw's samples reach the GPU as half floats (`DecodedRaw::bayer`).
     let float = matches!(raw.data, rawler::RawImageData::Float(_)) as u32 as f32;
@@ -4401,7 +4423,7 @@ pub fn demosaic_half_with(
     // White balance from camera as-shot multipliers, normalized to green.
     let wb = raw.wb_coeffs;
     let g = if wb[1].is_finite() && wb[1] > 0.0 { wb[1] } else { 1.0 };
-    let gain = baseline_gain(raw);
+    let gain = baseline_gain_for(raw, profile);
     let (wr, wg, wb_) = (
         if wb[0].is_finite() && wb[0] > 0.0 { wb[0] / g } else { 2.0 } * gain,
         gain,
@@ -5814,6 +5836,26 @@ mod tests {
         with_curve.tone_curve = Some(vec![[0.0, 0.0], [0.5, 0.6], [1.0, 1.0]]);
         let curved = color::ColorProfile::from_dcp(&with_curve, 0).expect("profile");
         assert!(!gets_base_look(&curved), "a DCP with its own curve");
+    }
+
+    /// #495: a profile with its own tone curve is lifted by the camera's baseline before the curve, which the default look
+    /// would have carried; a profile without a curve (Adobe Standard) and any other camera are left as they were.
+    #[test]
+    fn a_curve_profile_on_an_r5_gets_the_baseline_before_its_curve_and_nothing_else_does() {
+        let mut d = dcp::Dcp {
+            illuminant: [Some(21), None],
+            forward_matrix: [Some([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]), None],
+            baseline_exposure_offset: Some(-0.05),
+            ..Default::default()
+        };
+        let plain = color::ColorProfile::from_dcp(&d, 0).expect("profile");
+        assert_eq!(curve_profile_stops(true, plain.look.as_ref()), 0.0, "no curve: the default look carries the baseline");
+        d.tone_curve = Some(vec![[0.0, 0.0], [0.5, 0.6], [1.0, 1.0]]);
+        let curved = color::ColorProfile::from_dcp(&d, 0).expect("profile");
+        let stops = curve_profile_stops(true, curved.look.as_ref());
+        assert!((stops - (base_tone::BAKED_BASELINE_STOPS - 0.05)).abs() < 1e-6, "the baked baseline plus the profile's offset: {stops}");
+        assert_eq!(curve_profile_stops(false, curved.look.as_ref()), 0.0, "another camera was not measured");
+        assert_eq!(curve_profile_stops(true, None), 0.0, "the camera's own matrix has no look");
     }
 
     /// The shader's default look for a raw (geom.w bit 5) is the CPU's

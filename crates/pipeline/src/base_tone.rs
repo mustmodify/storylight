@@ -59,6 +59,13 @@ pub const PROPHOTO_TO_SRGB: [[f32; 3]; 3] = [
 pub const ISO_BASELINE: [(f32, f32); 7] =
     [(100.0, 0.05), (125.0, 0.20), (200.0, 0.20), (250.0, -0.05), (400.0, -0.07), (3200.0, -0.07), (12800.0, -0.13)];
 
+/// The R5's own baseline exposure that the curve above has baked in, in stops (#495). The curve was fitted against Lightroom
+/// at ISO 800, and [`ISO_BASELINE`] is only the residual by ISO on top of it. A profile that carries its own tone curve gets
+/// no default look, so this baked part is added back before its curve. Evidence: the baseline Lightroom wrote into its Smart
+/// Previews (DNG tag 50730), minus the residual row at the same ISO, is 0.47 (ISO 100), 0.41 (125 to 200), 0.46 (250) and
+/// 0.46 (400): about 0.45 whatever the ISO. A Canon R5 only.
+pub const BAKED_BASELINE_STOPS: f32 = 0.45;
+
 /// [`ISO_BASELINE`] at `iso`, in stops. Below the first row and above the last, the row's value.
 pub fn iso_baseline_stops(iso: f32) -> f32 {
     let t = &ISO_BASELINE;
