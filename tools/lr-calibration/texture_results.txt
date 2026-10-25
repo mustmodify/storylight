@@ -65,3 +65,91 @@ local-contrast ratio (value / zero) at blur sigma 1 px, 2 px, 4 px
    Lightroom  1.352 1.289 1.204
    Storylight 2.657 2.560 2.331
    SL/LR of the EFFECT (ratio - 1) 4.71 5.39 6.53
+
+================ AFTER (2026-10-25, Dev-2): Texture's negative side reads blur level 3 at a gain of 0.22 (positive side unchanged: TEXTURE_GAIN 2.0, level 2). The renders of Texture +100 and 0 at W = 4096, 2048, 1024 on both photos are byte-identical before and after (12 of 12 PNGs, same SHA-1). Only the -100 rows change; read them in the output below. ================
+
+bird at 4096 px wide: Lightroom 4096x2732 (shrunk from its export), Storylight 4096x2732, centre crop 1024 px
+local-contrast ratio (value / zero) at blur sigma 1 px, 2 px, 4 px
+-- texture -100
+   Lightroom  0.878 0.884 0.891
+   Storylight 0.809 0.818 0.836
+   SL/LR of the EFFECT (ratio - 1) 1.57 1.57 1.51
+-- texture +100
+   Lightroom  1.142 1.135 1.127
+   Storylight 2.316 2.099 1.831
+   SL/LR of the EFFECT (ratio - 1) 9.24 8.15 6.54
+
+bird at 2048 px wide: Lightroom 2048x1366 (shrunk from its export), Storylight 2048x1366, centre crop 1024 px
+local-contrast ratio (value / zero) at blur sigma 1 px, 2 px, 4 px
+-- texture -100
+   Lightroom  0.883 0.887 0.900
+   Storylight 0.817 0.824 0.840
+   SL/LR of the EFFECT (ratio - 1) 1.56 1.56 1.60
+-- texture +100
+   Lightroom  1.138 1.134 1.120
+   Storylight 2.226 2.076 1.857
+   SL/LR of the EFFECT (ratio - 1) 8.88 8.05 7.13
+
+bird at 1024 px wide: Lightroom 1024x683 (shrunk from its export), Storylight 1024x683, centre crop 1024 px
+local-contrast ratio (value / zero) at blur sigma 1 px, 2 px, 4 px
+-- texture -100
+   Lightroom  0.889 0.902 0.928
+   Storylight 0.821 0.830 0.852
+   SL/LR of the EFFECT (ratio - 1) 1.61 1.74 2.04
+-- texture +100
+   Lightroom  1.135 1.120 1.089
+   Storylight 2.189 2.068 1.837
+   SL/LR of the EFFECT (ratio - 1) 8.84 8.92 9.41
+
+huntsp at 4096 px wide: Lightroom 4096x2732 (shrunk from its export), Storylight 4096x2732, centre crop 1024 px
+local-contrast ratio (value / zero) at blur sigma 1 px, 2 px, 4 px
+-- texture -100
+   Lightroom  0.707 0.724 0.749
+   Storylight 0.790 0.798 0.818
+   SL/LR of the EFFECT (ratio - 1) 0.72 0.73 0.73
+-- texture +100
+   Lightroom  1.380 1.338 1.308
+   Storylight 2.737 2.482 2.073
+   SL/LR of the EFFECT (ratio - 1) 4.58 4.38 3.49
+
+huntsp at 2048 px wide: Lightroom 2048x1366 (shrunk from its export), Storylight 2048x1366, centre crop 1024 px
+local-contrast ratio (value / zero) at blur sigma 1 px, 2 px, 4 px
+-- texture -100
+   Lightroom  0.678 0.707 0.755
+   Storylight 0.792 0.797 0.810
+   SL/LR of the EFFECT (ratio - 1) 0.65 0.69 0.77
+-- texture +100
+   Lightroom  1.376 1.347 1.293
+   Storylight 2.687 2.514 2.209
+   SL/LR of the EFFECT (ratio - 1) 4.48 4.36 4.13
+
+huntsp at 1024 px wide: Lightroom 1024x683 (shrunk from its export), Storylight 1024x683, centre crop 1024 px
+local-contrast ratio (value / zero) at blur sigma 1 px, 2 px, 4 px
+-- texture -100
+   Lightroom  0.705 0.757 0.830
+   Storylight 0.794 0.799 0.820
+   SL/LR of the EFFECT (ratio - 1) 0.70 0.83 1.06
+-- texture +100
+   Lightroom  1.352 1.289 1.204
+   Storylight 2.657 2.560 2.331
+   SL/LR of the EFFECT (ratio - 1) 4.71 5.39 6.53
+
+================ IS THE +100 EFFECT LINEAR IN THE GAIN? (texture_pos_sim.py: the shader arithmetic on the linear source, displayed as luma^(1/2.2); no tone curve, so it over-states the real render by about 20%: gain 2.0 simulates 2.85 / 2.56 / 2.20 for the bird where the render gave 2.32 / 2.10 / 1.83) ================
+
+bird: Lightroom +100 (1.142, 1.135, 1.127)
+  +100 gain 2.00: 2.846 2.562 2.197
+  +100 gain 1.00: 1.869 1.746 1.570
+  +100 gain 0.50: 1.428 1.368 1.279
+  +100 gain 0.35: 1.299 1.257 1.194
+  +100 gain 0.25: 1.213 1.183 1.138
+  +100 gain 0.15: 1.127 1.109 1.083
+
+huntsp: Lightroom +100 (1.38, 1.338, 1.308)
+  +100 gain 2.00: 3.710 3.070 2.422
+  +100 gain 1.00: 2.100 1.874 1.600
+  +100 gain 0.50: 1.508 1.409 1.279
+  +100 gain 0.35: 1.348 1.281 1.191
+  +100 gain 0.25: 1.246 1.198 1.135
+  +100 gain 0.15: 1.145 1.118 1.080
+
+Reading: ratio - 1 at sigma 1 for the bird is 0.13 / 0.21 / 0.30 / 0.43 / 0.87 / 1.85 at gains 0.15 / 0.25 / 0.35 / 0.5 / 1.0 / 2.0: linear in the gain up to 1, steeper above. Lightroom's +100 is 1.142 (bird) and 1.380 (sunrise): the gain that matches is about 0.15 on the bird and 0.5 on the sunrise in the simulation, so about 0.3-0.4 for their mean after the 20% correction. IF JW CHOOSES 'MATCH LIGHTROOM', TEXTURE_GAIN = 0.35 is the number to try first (a look change: render +-100 and compare again).
