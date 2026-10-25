@@ -975,6 +975,11 @@ fn finish_verify(cat: &storylight_catalog::Catalog, job: &VerifyJob, report: &in
         if let Err(e) = cat.set_verify_failed(&marks) {
             crate::applog::warn("proc", &format!("verify: could not mark the bad copies on their photos: {e}"));
         }
+        // ...with the card file each was made from, so a clean re-copy of that same file can clear it (#661).
+        let sources: Vec<(String, String)> = report.bad.iter().filter_map(|b| job.files.iter().find(|f| f.dest == b.dest).map(|f| (b.dest.clone(), source_of(f)))).collect();
+        if let Err(e) = cat.set_verify_sources(&sources) {
+            crate::applog::warn("proc", &format!("verify: could not note which card files the bad copies came from: {e}"));
+        }
     }
     if !report.moved.is_empty() {
         crate::applog::warn(
@@ -982,6 +987,7 @@ fn finish_verify(cat: &storylight_catalog::Catalog, job: &VerifyJob, report: &in
             &format!("verify: {} copies moved or removed since the copy, not checked: {}", report.moved.len(), listed(report.moved.clone())),
         );
     }
+    let replaced = clear_replaced_marks(cat, job, report);
     // An extra copy counts once its verify passed: every file hashed clean, and none failed to copy (#290).
     if job.extra_copy && !job.had_failures && report.checked > 0 && report.bad.is_empty() {
         if let Err(e) = cat.import_add_copy(&job.key, &job.destination) {
@@ -997,7 +1003,45 @@ fn finish_verify(cat: &storylight_catalog::Catalog, job: &VerifyJob, report: &in
             crate::applog::warn("proc", &format!("verify: could not mark {} verified: {e}", job.key));
         }
     }
-    verified_event(&job.key, &job.destination, report)
+    let mut event = verified_event(&job.key, &job.destination, report);
+    event["replaced"] = serde_json::json!(replaced.iter().map(|(old, new)| serde_json::json!({ "old": old, "new": new })).collect::<Vec<_>>());
+    event
+}
+
+/// What identifies the card file a copy was made from: its key (folder on the card and name), size and the hash taken as it came off (#661).
+fn source_of(f: &ing::CopiedFile) -> String {
+    format!("{}\t{}\t{}", f.source, f.size, f.hash)
+}
+
+/// A clean re-copy of a card file that had a bad copy clears that copy's failed-copy mark (#661). Copy again puts a differing file under a
+/// numbered name (`IMG_0001-2.CR3`, or `colors-7-2.CR3` after a rename) and leaves the bad one where it is, so its amber mark stayed until
+/// the user dismissed it. A mark goes only when the clean copy is of the SAME card file as the bad one (the same key, size and hash): the
+/// `IMG_0001` of 100CANON and the `IMG_0001` of 101CANON are two photos, and the second's clean copy at `IMG_0001-2` clears nothing of the
+/// first. The bad file itself is never touched. Returns `(old name, new name)` for each mark cleared, so the row can say "replaced by".
+fn clear_replaced_marks(cat: &storylight_catalog::Catalog, job: &VerifyJob, report: &ing::VerifyReport) -> Vec<(String, String)> {
+    let same = |a: &str, b: &str| storylight_ingest::pathkey::canon(a) == storylight_ingest::pathkey::canon(b);
+    let mut cleared = Vec::new();
+    for f in &job.files {
+        if report.bad.iter().any(|b| same(&b.dest, &f.dest)) || report.moved.iter().any(|m| same(m, &f.dest)) {
+            continue; // not a clean copy
+        }
+        let dest = std::path::Path::new(&f.dest);
+        let (Some(folder), Some(landed)) = (dest.parent().and_then(|d| d.to_str()), dest.file_name().and_then(|n| n.to_str())) else { continue };
+        match cat.replace_verify_failed(folder, &source_of(f)) {
+            Ok(paths) => {
+                for (old_path, old_name) in paths {
+                    if !same(&old_path, &f.dest) {
+                        cleared.push((old_name, landed.to_string()));
+                    }
+                }
+            }
+            Err(e) => crate::applog::warn("proc", &format!("verify: could not clear a failed-copy mark for {}: {e}", f.dest)),
+        }
+    }
+    if !cleared.is_empty() {
+        crate::applog::proc(&format!("verify: {} failed-copy marks cleared, replaced by a clean copy: {}", cleared.len(), listed(cleared.iter().map(|(o, n)| format!("{o} by {n}")).collect())));
+    }
+    cleared
 }
 
 /// Permanently remove a group's frames from the card. Refuses unless a verified
@@ -1232,7 +1276,7 @@ mod verify_tests {
     }
 
     fn copied(name: &str) -> ing::CopiedFile {
-        ing::CopiedFile { name: name.into(), dest: format!("{DEST}/{name}"), size: 10, hash: "00".into() }
+        ing::CopiedFile { name: name.into(), dest: format!("{DEST}/{name}"), size: 10, hash: "00".into(), source: format!("100CANON/{name}") }
     }
 
     /// What `import_group` returned: `fresh` files copied, `skipped` found there.
@@ -1379,6 +1423,51 @@ mod verify_tests {
         let marked = cat.verify_failed_all().unwrap();
         assert_eq!(marked.keys().cloned().collect::<Vec<_>>(), vec!["e:/photography/2026/shoot/img_0001.cr3".to_string()]);
         assert!(marked.values().all(|why| why.contains("differs")), "{marked:?}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// #661: a clean re-copy of the SAME card file clears the mark on the bad copy it replaces, and says so; another photo with the same
+    /// name does not, a first copy does not, and the bad file stays.
+    #[test]
+    fn a_clean_recopy_of_the_same_card_file_clears_the_bad_copys_mark_and_says_so() {
+        let (cat, dir) = catalog("recopy");
+        for name in ["IMG_0001.CR3", "IMG_0001-2.CR3", "colors-7.CR3", "colors-7-2.CR3", "IMG_0005.CR3", "IMG_0005-2.CR3"] {
+            cat.set_flag(&format!("{DEST}/{name}"), 0, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        }
+        let written = record(DEST, WHEN);
+        cat.import_put(KEY, &written).unwrap();
+        let file = |source: &str, hash: &str, landed: &str| ing::CopiedFile { name: "IMG.CR3".into(), dest: format!("{DEST}/{landed}"), size: 10, hash: hash.into(), source: source.into() };
+        let job = |files: Vec<ing::CopiedFile>| VerifyJob { key: KEY.into(), destination: DEST.into(), extra_copy: false, written: written.clone(), had_failures: false, files };
+        let bad = |names: &[&str]| report(names.len() + 1, names, &[]);
+        // the first import: three copies come out bad (a plain name, a renamed one, one that will be re-copied wrong again)
+        finish_verify(&cat, &job(vec![file("100CANON/IMG_0001.CR3", "h1", "IMG_0001.CR3"), file("100CANON/IMG_0007.CR3", "h7", "colors-7.CR3"), file("100CANON/IMG_0005.CR3", "h5", "IMG_0005.CR3")]), &bad(&["IMG_0001.CR3", "colors-7.CR3", "IMG_0005.CR3"]));
+        assert_eq!(cat.verify_failed_all().unwrap().len(), 3);
+
+        // Copy again: IMG_0001 of 101CANON, ANOTHER photo with the same name, lands clean at IMG_0001-2: the mark stays
+        let event = finish_verify(&cat, &job(vec![file("101CANON/IMG_0001.CR3", "h1b", "IMG_0001-2.CR3")]), &report(1, &[], &[]));
+        assert_eq!(cat.verify_failed_all().unwrap().len(), 3, "another photo's clean copy clears nothing");
+        assert_eq!(event["replaced"], serde_json::json!([]));
+
+        // the same card file of the renamed import, clean at colors-7-2; and IMG_0001 itself, clean at IMG_0001-2 this time; IMG_0005 bad again
+        let event = finish_verify(
+            &cat,
+            &job(vec![file("100CANON/IMG_0007.CR3", "h7", "colors-7-2.CR3"), file("100CANON/IMG_0001.CR3", "h1", "IMG_0001-2.CR3"), file("100CANON/IMG_0005.CR3", "h5", "IMG_0005-2.CR3")]),
+            &report(3, &["IMG_0005-2.CR3"], &[]),
+        );
+        let marked: Vec<String> = cat.verify_failed_all().unwrap().keys().cloned().collect();
+        assert!(!marked.iter().any(|p| p.ends_with("/colors-7.cr3") || p.ends_with("/img_0001.cr3")), "the same card files' marks go: {marked:?}");
+        assert!(marked.iter().any(|p| p.ends_with("/img_0005.cr3")), "IMG_0005's stays, its re-copy failed too: {marked:?}");
+        assert!(marked.iter().any(|p| p.ends_with("/img_0005-2.cr3")), "and the new bad copy is marked: {marked:?}");
+        let mut replaced: Vec<String> = event["replaced"].as_array().unwrap().iter().map(|r| format!("{} by {}", r["old"].as_str().unwrap(), r["new"].as_str().unwrap())).collect();
+        replaced.sort();
+        assert_eq!(replaced.iter().map(|r| r.to_lowercase()).collect::<Vec<_>>(), vec!["colors-7.cr3 by colors-7-2.cr3".to_string(), "img_0001.cr3 by img_0001-2.cr3".to_string()], "the old name as the catalog holds it, the new as it landed");
+
+        // a clean copy of the same card file lands at the plain name: it replaces the bad re-copy beside it, and is not reported as replacing its own path
+        let event = finish_verify(&cat, &job(vec![file("100CANON/IMG_0005.CR3", "h5", "IMG_0005.CR3")]), &report(1, &[], &[]));
+        assert_eq!(event["replaced"].as_array().map(|r| r.len()), Some(1), "{event}");
+        assert!(event["replaced"][0]["old"].as_str().is_some_and(|o| o.eq_ignore_ascii_case("IMG_0005-2.CR3")), "{event}");
+        let marked: Vec<String> = cat.verify_failed_all().unwrap().keys().cloned().collect();
+        assert!(marked.is_empty(), "both copies of that card file are clean now, so neither keeps a mark: {marked:?}");
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -1994,7 +2083,7 @@ mod auto_after_import_tests {
     use storylight_ingest as ing;
 
     fn copied(dest: &str) -> ing::CopiedFile {
-        ing::CopiedFile { name: "x".into(), dest: dest.into(), size: 1, hash: String::new() }
+        ing::CopiedFile { name: "x".into(), dest: dest.into(), size: 1, hash: String::new(), source: String::new() }
     }
 
     /// #794 S4: Auto color goes on the photos the run copied, in the order copied; a video or a voice memo that rode along is not one.
