@@ -1824,6 +1824,8 @@ function openSettings(section) {
   renderKeymapEditor();
   // develop.js, likewise loaded after this file.
   renderTechOrderEditor();
+  // labels.js, likewise: the names of the five color labels.
+  renderLabelNames();
   showView("settings");
 }
 // Ctrl+, (the keymap's openSettings, rebindable) and the openSettings command open the tab.

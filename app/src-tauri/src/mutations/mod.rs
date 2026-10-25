@@ -16,6 +16,7 @@
 pub mod auto;
 pub mod caption;
 pub mod label;
+pub mod label_name;
 pub mod cover;
 pub mod develop;
 pub mod flag;

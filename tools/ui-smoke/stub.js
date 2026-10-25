@@ -147,6 +147,10 @@ const CANNED = {
   library_flags: {},
   library_grouping_params: { gap_secs: 120, max_distance: 12 }, // the Similarity value chosen for a collection (#304); the default when none was
   library_labels: {},
+  library_label_names: [ // #665: the five color labels, as the catalog seeds them
+    { slot: 1, color: "red", name: "Red" }, { slot: 2, color: "yellow", name: "Yellow" }, { slot: 3, color: "green", name: "Green" },
+    { slot: 4, color: "blue", name: "Blue" }, { slot: 5, color: "purple", name: "Purple" },
+  ],
   library_scores: {},
   library_dims: {},
   frames_tags: {}, // the palette's tag search; a check sets __SL_CANNED.frames_tags

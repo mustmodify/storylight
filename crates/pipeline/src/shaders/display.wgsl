@@ -213,11 +213,11 @@ fn crop_guides(c: vec3<f32>, t: vec2<f32>, crop: vec4<f32>) -> vec3<f32> {
     return col;
 }
 
-// A 5×7 pixel font for the zoom trail's size labels — just what a size needs:
-// 0-9, then '×' (10) and space (11). Seven rows per glyph, top first, 5 bits
+// A 5×7 pixel font for the zoom trail's size labels and the zoom percentage — just what they need:
+// 0-9, then '×' (10), space (11), '%' (12) and '.' (13). Seven rows per glyph, top first, 5 bits
 // per row with the leftmost pixel in bit 4. A font file and a text renderer
 // would be a lot of machinery for twelve glyphs.
-var<private> FONT: array<u32, 84> = array<u32, 84>(
+var<private> FONT: array<u32, 98> = array<u32, 98>(
     0x0Eu, 0x11u, 0x13u, 0x15u, 0x19u, 0x11u, 0x0Eu, // 0
     0x04u, 0x0Cu, 0x04u, 0x04u, 0x04u, 0x04u, 0x0Eu, // 1
     0x0Eu, 0x11u, 0x01u, 0x02u, 0x04u, 0x08u, 0x1Fu, // 2
@@ -230,6 +230,8 @@ var<private> FONT: array<u32, 84> = array<u32, 84>(
     0x0Eu, 0x11u, 0x11u, 0x0Fu, 0x01u, 0x02u, 0x0Cu, // 9
     0x00u, 0x11u, 0x0Au, 0x04u, 0x0Au, 0x11u, 0x00u, // ×
     0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, // space
+    0x19u, 0x19u, 0x02u, 0x04u, 0x08u, 0x13u, 0x13u, // %
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x0Cu, 0x0Cu, // .
 );
 
 fn label_code(i: u32) -> u32 {
@@ -262,11 +264,43 @@ fn label_band(pos: vec2<f32>, bg: vec4<f32>) -> vec4<f32> {
     if (gi >= n || cx >= 5u || cy >= 7u) {
         return bg;
     }
-    let row = FONT[min(label_code(gi), 11u) * 7u + cy];
+    let row = FONT[min(label_code(gi), 13u) * 7u + cy];
     if (((row >> (4u - cx)) & 1u) == 1u) {
         return vec4<f32>(0.82, 0.82, 0.84, 1.0);
     }
     return bg;
+}
+
+// The zoom percentage (#624), over the photo: light digits at half strength on a dim backing, so they read on any picture. A photo draw
+// with `params.label.w == 2` carries it: `label` is the glyph codes and the size of a font pixel, `band` the badge's rectangle in
+// framebuffer px (the text and one font pixel round it). Every other draw leaves `col` as it is.
+fn badge_over(pos: vec2<f32>, col: vec4<f32>) -> vec4<f32> {
+    if (params.label.w < 1.5) { return col; }
+    let r = params.band;
+    let local = pos - r.xy;
+    if (local.x < 0.0 || local.y < 0.0 || local.x >= r.z || local.y >= r.w) {
+        return col;
+    }
+    var n = 0u;
+    for (var i = 0u; i < 12u; i = i + 1u) {
+        if (label_code(i) == 15u) { break; }
+        n = i + 1u;
+    }
+    let s = max(params.label.z, 1.0);
+    let t = local - vec2<f32>(s, s);
+    let text_w = f32(n) * 6.0 * s - s;
+    if (t.x >= 0.0 && t.y >= 0.0 && t.x < text_w && t.y < 7.0 * s) {
+        let gi = u32(t.x / (6.0 * s));
+        let cx = u32((t.x - f32(gi) * 6.0 * s) / s);
+        let cy = u32(t.y / s);
+        if (gi < n && cx < 5u && cy < 7u) {
+            let row = FONT[min(label_code(gi), 13u) * 7u + cy];
+            if (((row >> (4u - cx)) & 1u) == 1u) {
+                return vec4<f32>(mix(col.rgb, vec3<f32>(1.0), 0.5), 1.0);
+            }
+        }
+    }
+    return vec4<f32>(mix(col.rgb, vec3<f32>(0.0), 0.3), 1.0);
 }
 
 // Lens correction (#604; lens.rs is the same maths on the CPU). Everything is in
@@ -301,9 +335,15 @@ fn lens_read(suv: vec2<f32>, tca: bool, scale: vec3<f32>) -> vec2<f32> {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let bg = vec4<f32>(0.055, 0.055, 0.062, 1.0);
-    if (params.label.w > 0.5) {
+    if (params.label.w > 0.5 && params.label.w < 1.5) {
         return label_band(in.pos.xy, bg);
     }
+    return badge_over(in.pos.xy, photo_pixel(in));
+}
+
+// The photo (or the dark between panes) at one fragment: everything the display draws except the label bands and the badge over it.
+fn photo_pixel(in: VsOut) -> vec4<f32> {
+    let bg = vec4<f32>(0.055, 0.055, 0.062, 1.0);
     let scale = params.ev_contrast.zw;
 
     // `tv` spans what this pane shows (`params.view`), letterboxed into it.

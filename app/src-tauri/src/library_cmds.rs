@@ -1086,6 +1086,12 @@ pub fn library_labels(
     cat.0.labels_under(&dir).map_err(err)
 }
 
+/// The five colour labels as the catalog has them: slot, colour word and the user's name for it (#665).
+#[tauri::command(async)]
+pub fn library_label_names(cat: tauri::State<'_, CatalogState>) -> Result<Vec<storylight_catalog::Label>, String> {
+    cat.0.labels().map_err(err)
+}
+
 /// The hand scores of the photos under a collection folder, keyed like [`library_flags`], as the number (0 to 4.3, #710).
 /// Only photos that have one are in it.
 #[tauri::command(async)]

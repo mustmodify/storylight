@@ -123,6 +123,8 @@ fn main() -> anyhow::Result<()> {
         outline: None,
         label: None,
         label_px: 0.0,
+        badge: None,
+        badge_px: 0.0,
     }];
     develop.render()?;
     println!("GPU memory, Develop's viewport at 1:1: {}", mb(develop.gpu_memory_bytes()));

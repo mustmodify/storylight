@@ -90,6 +90,9 @@ pub fn color_word_slot(word: &str) -> Option<u8> {
     ["red", "yellow", "green", "blue", "purple"].iter().position(|w| w.eq_ignore_ascii_case(word.trim())).map(|i| i as u8 + 1)
 }
 
+/// The most characters a colour label's name may have (#665).
+pub const LABEL_NAME_MAX: usize = 40;
+
 pub fn appdata_dir() -> PathBuf {
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
     PathBuf::from(base).join("Storylight")
@@ -582,6 +585,41 @@ impl CatalogTx<'_> {
             "UPDATE photos SET label_slot=?2, label_clear=?3, xmp_dirty=1 WHERE path=?1",
             params![pathkey::canon(path), slot, slot.is_none() as i64],
         )?;
+        Ok(())
+    }
+
+    /// The name of colour label slot `slot` (None when the catalog has no such slot).
+    pub fn label_name_of(&self, slot: u8) -> Result<Option<String>> {
+        Ok(self.tx.query_row("SELECT name FROM labels WHERE slot=?1", [slot], |r| r.get::<_, String>(0)).optional()?)
+    }
+
+    /// Name a colour label slot (#665). The name is what the sidecar writes as `xmp:Label` for every photo carrying the
+    /// slot, so those photos are marked for a sidecar write again (and their stamp moves, so a write already in flight
+    /// does not mark them clean). Refused, with the reason, when the name is empty, longer than [`LABEL_NAME_MAX`], has a
+    /// control character, or is another slot's name (whatever the case: Lightroom matches the words that way).
+    pub fn set_label_name(&self, slot: u8, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            anyhow::bail!("a label needs a name: it is empty");
+        }
+        if name.chars().count() > LABEL_NAME_MAX {
+            anyhow::bail!("a label name is at most {LABEL_NAME_MAX} characters");
+        }
+        if name.chars().any(char::is_control) {
+            anyhow::bail!("a label name cannot hold a control character");
+        }
+        if self.label_name_of(slot)?.is_none() {
+            anyhow::bail!("there is no colour label in slot {slot}");
+        }
+        let clash: Option<String> = self
+            .tx
+            .query_row("SELECT name FROM labels WHERE slot != ?1 AND lower(name) = lower(?2)", params![slot, name], |r| r.get(0))
+            .optional()?;
+        if let Some(other) = clash {
+            anyhow::bail!("another label is already called {other}");
+        }
+        self.tx.execute("UPDATE labels SET name=?2, updated_at=unixepoch() WHERE slot=?1", params![slot, name])?;
+        self.tx.execute("UPDATE photos SET xmp_dirty=1, edited_at=unixepoch('subsec') WHERE label_slot=?1", [slot])?;
         Ok(())
     }
 
