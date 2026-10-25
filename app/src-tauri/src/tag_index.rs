@@ -92,8 +92,15 @@ pub fn init(cat: Arc<Catalog>) {
     });
     let _ = SUBSCRIPTIONS.set(vec![ranked, edited]);
 
-    let todo = cat.collections_with_untagged().unwrap_or_default();
+    // The rules changed since the lines were written (#530): every line is rewritten from the stored records, collection by collection.
+    let rules = storylight_library::tags::TAG_RULES;
+    let stale = cat.tag_rules_stale(rules).unwrap_or(false);
+    let mut todo = if stale { cat.collection_paths_with_facts().unwrap_or_default() } else { cat.collections_with_untagged().unwrap_or_default() };
+    todo.dedup();
     if todo.is_empty() {
+        if stale {
+            let _ = cat.tag_rules_done(rules);
+        }
         return;
     }
     let spec = crate::tasks::Spec {
@@ -109,6 +116,9 @@ pub fn init(cat: Arc<Catalog>) {
         for (i, dir) in todo.iter().enumerate() {
             changed += refresh_under(&cat, dir);
             crate::tasks::progress(task, i + 1);
+        }
+        if stale {
+            let _ = cat.tag_rules_done(rules);
         }
         Ok(format!("{changed} photos"))
     });

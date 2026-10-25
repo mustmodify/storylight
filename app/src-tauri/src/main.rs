@@ -2489,6 +2489,8 @@ fn main() {
             timing::timing_report,
             timing::long_frames_report,
             timing::dev_long_frames,
+            flight_trace::flight_traces_list,
+            flight_trace::flight_trace_now,
             timing::inputs_report,
             timing::dev_inputs,
             timing::dev_timings,

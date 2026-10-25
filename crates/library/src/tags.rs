@@ -28,6 +28,11 @@ use storylight_ingest::capture::ExifFacts;
 use crate::subjects::Subjects;
 use crate::ImageStats;
 
+/// The version of the rules that turn stored numbers into tags (#530): every threshold and word list behind [`FrameTags`]. The catalog's tags
+/// lines are stored with the version that wrote them; raise this number in the same change that alters any rule (a threshold, a new tag,
+/// a renamed one) and the app rewrites every line in the background from the stored records, with no decode and no re-measure.
+pub const TAG_RULES: u32 = 1;
+
 /// One kind of tag, as the Analysis report names it.
 pub struct TagKind {
     pub id: &'static str,
@@ -459,5 +464,47 @@ mod tests {
         assert_eq!(t.removed, ["sky"]);
         assert!(["sky", "flower", "beach"].iter().all(|w| kind_of(w).id == "look" && vocabulary().contains(&w.to_string())));
         assert!(tip_of(&LOOK, "flower").contains("a tenth"));
+    }
+}
+
+/// The rules behind every tag are pinned (#530): the tags lines in the catalog follow [`TAG_RULES`], so a rule changed without a new version
+/// would leave stale lines that nothing rewrites. This hashes the source of each rule (every cut and word list; comments and spacing do not
+/// count) and compares it with the hash pinned below, to be updated in the same change that bumps `TAG_RULES`.
+#[cfg(test)]
+mod rules_pin {
+    /// A region of `src` from the first `start` to the next `end` (or the end of the file when `end` is empty), with whole-line comments and
+    /// all whitespace taken out.
+    fn region(name: &str, src: &str, start: &str, end: &str) -> String {
+        let src = &src.replace("\r\n", "\n");
+        let at = src.find(start).unwrap_or_else(|| panic!("{name}: no `{start}`; update the tag-rules pin to follow the move"));
+        let rest = &src[at..];
+        let stop = if end.is_empty() { rest.len() } else { rest.find(end).unwrap_or_else(|| panic!("{name}: no `{end}`; update the tag-rules pin to follow the move")) };
+        rest[..stop].lines().filter(|l| !l.trim_start().starts_with("//")).flat_map(|l| l.split_whitespace()).collect::<Vec<_>>().concat()
+    }
+
+    fn fnv(text: &str) -> u64 {
+        text.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+    }
+
+    /// Update this together with `TAG_RULES` when the test below fails.
+    const PINNED: (u32, u64) = (1, 12639269602914524157);
+
+    #[test]
+    fn a_changed_tag_rule_comes_with_a_new_tag_rules_version() {
+        let rules = [
+            region("camera facts", include_str!("../../ingest/src/capture.rs"), "pub fn tags_from_exif", "#[cfg(test)]"),
+            region("develop state", include_str!("lib.rs"), "pub fn tags_from_stats", "/// The 512 x 512 copy"),
+            region("people and objects", include_str!("subjects.rs"), "pub fn tags_of(s: &Subjects)", "#[cfg(test)]\nmod pool_tests"),
+            region("scene shares", include_str!("scene.rs"), "pub const FAMILIES", "#[cfg(test)]"),
+            region("described words", include_str!("describe.rs"), "pub const CUTS", "/// Whether the image model's file"),
+            region("face words", include_str!("expression.rs"), "pub const SMILE", "/// How many degrees of gaze"),
+        ];
+        let hash = fnv(&rules.concat());
+        assert!(
+            PINNED == (super::TAG_RULES, hash),
+            "tag rules changed: bump TAG_RULES and update the pinned hash. Now TAG_RULES = {}, hash = {hash}; pinned {:?}",
+            super::TAG_RULES,
+            PINNED
+        );
     }
 }
