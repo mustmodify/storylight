@@ -1431,7 +1431,9 @@ async function runImport(g, root, extraCopy, finishInto = null, opts = {}) {
   if (!started) importing.delete(g.key);
   const { root: now } = live();
   if (started) {
-    await openImportingCollection(res.destination, g.key, g.count);
+    // "Import and: go to the new collection" (the default) opens it as the copy starts; "stay" leaves the Import screen as it is, its
+    // panel showing the import until it ends (#794 S5).
+    if (!opts.stay) await openImportingCollection(res.destination, g.key, g.count);
   } else if (res) {
     await importFinished(g, res, extraCopy);
   } else if ((await invoke("ingest_importing").catch(() => [])).includes(g.key)) {
@@ -1495,6 +1497,7 @@ listen("ingest://done", async (e) => {
   const d = e.payload;
   importing.delete(d.key);
   importEnded(d.destination, d.key);
+  if (typeof basketImportEnded === "function") basketImportEnded(d.key, !!d.error); // a panel that stayed to show it closes (ui/import_basket.js)
   const g = groups.find((x) => x.key === d.key);
   if (!g) return; // this screen was reloaded meanwhile: the next scan shows the record
   const root = document.querySelector(`.event[data-key="${CSS.escape(d.key)}"]`);
