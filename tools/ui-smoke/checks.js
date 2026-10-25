@@ -449,59 +449,6 @@
   });
 
 
-  // --- naming the color labels (#665) ----------------------------------------------------
-  section("color label names", async () => {
-    const host = document.getElementById("label-names");
-    const err = document.getElementById("label-names-error");
-    const mark = window.__SL_CALLS.length;
-    const rows = () => Array.from(document.querySelectorAll("#label-names input"));
-    const sent = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === "labels.rename").map((c) => c.args.payload);
-    const type = (input, text) => {
-      input.value = text;
-      input.dispatchEvent(new Event("change", { bubbles: true }));
-    };
-    const settle = () => new Promise((r) => setTimeout(r, 30));
-    try {
-      ok("Settings > Culling has the label names card, with the Lightroom help line", !!host && /Lightroom shows the colour only if its own label set uses the same name/.test(document.getElementById("color-label-names").textContent));
-      await renderLabelNames();
-      ok("five rows, one per colour, each showing its name", rows().map((i) => `${i.dataset.color}:${i.value}`).join(" ") === "red:Red yellow:Yellow green:Green blue:Blue purple:Purple", rows().map((i) => i.value).join(","));
-      ok("...each with its colour swatch", host.querySelectorAll(".label-name-row[data-label] .label-swatch").length === 5);
-
-      type(rows()[0], "  Keepers ");
-      await settle();
-      ok("a new name is one labels.rename request with the colour and the trimmed name", sent().length === 1 && sent()[0].color === "red" && sent()[0].name === "Keepers", JSON.stringify(sent()));
-      ok("...and the field shows the name", rows()[0].value === "Keepers" && err.hidden);
-
-      type(rows()[0], "Keepers");
-      await settle();
-      ok("the same name sends nothing", sent().length === 1);
-
-      window.__SL_BUS_FAIL = window.__SL_BUS_FAIL || {};
-      window.__SL_BUS_FAIL["labels.rename"] = "another label is already called Yellow";
-      type(rows()[0], "yellow");
-      await settle();
-      ok("a refused name is shown in words", !err.hidden && /already called Yellow/.test(err.textContent), err.textContent);
-      ok("...and the field goes back to the label's own name", rows()[0].value === "Keepers");
-      delete window.__SL_BUS_FAIL["labels.rename"];
-      type(rows()[1], "Maybe");
-      await settle();
-      ok("the next good rename clears the message", err.hidden && sent().slice(-1)[0].name === "Maybe");
-
-      window.__SL_EMIT("bus://message", { topic: "labels.name.changed", payload: { color: "green", name: "Print" }, origin: "backend" });
-      ok("a rename made by anything else (Claude, an undo) shows at once", rows()[2].value === "Print" && rows()[2].dataset.was === "Print");
-      let heard = 0;
-      const listen = () => heard++;
-      document.body.addEventListener("keydown", listen);
-      rows()[2].dispatchEvent(new KeyboardEvent("keydown", { key: "6", bubbles: true, cancelable: true }));
-      document.body.removeEventListener("keydown", listen);
-      ok("typing in a name field is not heard as a label key", heard === 0);
-    } finally {
-      if (window.__SL_BUS_FAIL) delete window.__SL_BUS_FAIL["labels.rename"];
-      window.__SL_CALLS.length = mark;
-      await renderLabelNames();
-    }
-  });
-
   // --- #707: typing a password flags, labels and scores nothing (Code Reviewer, board 1882) ---
   section("privacy password box keys", () => {
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, labels: { ...labelMap }, focus: focusFile, develop: openInDevelop };
@@ -12600,6 +12547,59 @@
       openCollection = saved.coll; groupings = saved.g; scanActive = saved.scan;
     } catch (e) {
       results.push({ name: "failed reorder (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- naming the color labels (#665) ----------------------------------------------------
+    {
+      const host = document.getElementById("label-names");
+      const err = document.getElementById("label-names-error");
+      const mark = window.__SL_CALLS.length;
+      const rows = () => Array.from(document.querySelectorAll("#label-names input"));
+      const sent = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === "label.name.set").map((c) => c.args.payload);
+      const type = (input, text) => {
+        input.value = text;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+      const settle = () => new Promise((r) => setTimeout(r, 30));
+      try {
+        ok("Settings > Culling has the label names card, with the Lightroom help line", !!host && /Lightroom shows the colour only if its own label set uses the same name/.test(document.getElementById("color-label-names").textContent));
+        await renderLabelNames();
+        ok("five rows, one per colour, each showing its name", rows().map((i) => `${i.dataset.color}:${i.value}`).join(" ") === "red:Red yellow:Yellow green:Green blue:Blue purple:Purple", rows().map((i) => i.value).join(","));
+        ok("...each with its colour swatch", host.querySelectorAll(".label-name-row[data-label] .label-swatch").length === 5);
+
+        type(rows()[0], "  Keepers ");
+        await settle();
+        ok("a new name is one label.name.set request with the colour and the trimmed name", sent().length === 1 && sent()[0].color === "red" && sent()[0].name === "Keepers", JSON.stringify(sent()));
+        ok("...and the field shows the name", rows()[0].value === "Keepers" && err.hidden);
+
+        type(rows()[0], "Keepers");
+        await settle();
+        ok("the same name sends nothing", sent().length === 1);
+
+        window.__SL_BUS_FAIL = window.__SL_BUS_FAIL || {};
+        window.__SL_BUS_FAIL["label.name.set"] = "another label is already called Yellow";
+        type(rows()[0], "yellow");
+        await settle();
+        ok("a refused name is shown in words", !err.hidden && /already called Yellow/.test(err.textContent), err.textContent);
+        ok("...and the field goes back to the label's own name", rows()[0].value === "Keepers");
+        delete window.__SL_BUS_FAIL["label.name.set"];
+        type(rows()[1], "Maybe");
+        await settle();
+        ok("the next good rename clears the message", err.hidden && sent().slice(-1)[0].name === "Maybe");
+
+        window.__SL_EMIT("bus://message", { topic: "label.name.changed", payload: { color: "green", name: "Print" }, origin: "backend" });
+        ok("a rename made by anything else (Claude, an undo) shows at once", rows()[2].value === "Print" && rows()[2].dataset.was === "Print");
+        let heard = 0;
+        const listen = () => heard++;
+        document.body.addEventListener("keydown", listen);
+        rows()[2].dispatchEvent(new KeyboardEvent("keydown", { key: "6", bubbles: true, cancelable: true }));
+        document.body.removeEventListener("keydown", listen);
+        ok("typing in a name field is not heard as a label key", heard === 0);
+      } finally {
+        if (window.__SL_BUS_FAIL) delete window.__SL_BUS_FAIL["label.name.set"];
+        window.__SL_CALLS.length = mark;
+        await renderLabelNames();
+      }
     }
 
     // --- requests settle on their reply message; nothing waits (TODO #169) --

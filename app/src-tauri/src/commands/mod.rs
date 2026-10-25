@@ -404,7 +404,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: Some(LABEL_AGENT),
     },
     CommandSpec {
-        id: "labels.rename",
+        id: "label.name.set",
         label: "Name a color label",
         menu: &[],
         bindings: &[],

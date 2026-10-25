@@ -115,7 +115,7 @@ function paintDevelopLabel() {
 }
 
 // The names of the five labels (#665), in Settings > Culling. The colours are fixed (they are Lightroom's words); the name is the
-// user's, and goes to each labelled photo's sidecar as xmp:Label. One labels.rename request per change, one undo step; a refusal
+// user's, and goes to each labelled photo's sidecar as xmp:Label. One label.name.set request per change, one undo step; a refusal
 // (empty, another label's name, too long) is shown in words and the field goes back to the name the label has.
 function labelNameRows() {
   return Array.from(document.querySelectorAll("#label-names .label-name-row"));
@@ -168,7 +168,7 @@ function renameLabel(input) {
     return Promise.resolve();
   }
   showLabelNameError("");
-  return Bus.request("labels.rename", { color, name })
+  return Bus.request("label.name.set", { color, name })
     .then((r) => {
       input.dataset.was = (r && r.name) || name;
       input.value = input.dataset.was;
@@ -180,7 +180,7 @@ function renameLabel(input) {
 }
 
 // A rename made by anything else (Claude, an undo, a redo) arrives as a fact and shows at once.
-if (window.Bus) window.Bus.on("labels.name.changed", (p) => {
+if (window.Bus) window.Bus.on("label.name.changed", (p) => {
   if (!p || !p.color) return;
   const input = document.querySelector(`#label-names input[data-color="${p.color}"]`);
   if (!input) return;

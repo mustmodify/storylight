@@ -1,4 +1,4 @@
-//! `labels.rename` — name a colour label (#665).
+//! `label.name.set` — name a colour label (#665).
 //!
 //! Request payload: `{ "color": "red" | "yellow" | "green" | "blue" | "purple", "name": "…", "actor"?: "user" }`. The five
 //! slots keep their colours (which are Lightroom's words); only the NAME is the user's. The name is what the sidecar of every
@@ -15,9 +15,9 @@ use super::history;
 use super::label::{slot_of_word, word_of_slot};
 use crate::commands::{Change, Run};
 
-pub const TOPIC: &str = "labels.rename";
+pub const TOPIC: &str = "label.name.set";
 /// The fact: `{ "color", "name" }`.
-pub const CHANGED: &str = "labels.name.changed";
+pub const CHANGED: &str = "label.name.changed";
 
 /// Parse the request into the change it asks for.
 pub fn run(msg: &Message) -> Result<Run, String> {
@@ -86,7 +86,7 @@ mod tests {
         cat.set_flag(a, 1, Actor::User, SeqId::next()).unwrap();
         let label = Message::backend("photo.label.set", json!({"paths": [a], "label": "red"}));
         execute(find("photo.label.set").unwrap(), &cat, storylight_bus::bus(), &label).unwrap();
-        let spec = find(TOPIC).expect("labels.rename is a command");
+        let spec = find(TOPIC).expect("label.name.set is a command");
         let send = |color: &str, name: &str| execute(spec, &cat, storylight_bus::bus(), &Message::backend(TOPIC, json!({"color": color, "name": name})));
         let steps = |c: &Catalog| c.history_list("library", 20).unwrap().len();
         let before = steps(&cat);
