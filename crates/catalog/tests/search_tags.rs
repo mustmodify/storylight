@@ -83,3 +83,47 @@ fn collections_with_photos_that_have_facts_but_no_tags_yet_are_listed_for_the_re
     tag(&cat, &format!("{A}/one.cr3"), "");
     assert!(cat.collections_with_untagged().unwrap().is_empty(), "an empty line is tagged (it has no tags)");
 }
+
+/// #530: a tag search over a 10k-photo catalog (measured; the bar is 20 ms).
+#[test]
+fn tag_search_over_ten_thousand_photos_is_fast() {
+    let cat = open("tenk");
+    let words = ["daylight", "low-light", "bird", "tall", "night", "smiling", "sky", "flower", "beach", "portrait"];
+    for c in 0..100usize {
+        let dir = format!("e:/photography/2026/c{c:03}");
+        cat.collection_add(&dir, &format!("C{c}"), "import").unwrap();
+        let photos: Vec<(String, i64)> = (0..100usize).map(|i| (format!("{dir}/img{i:04}.CR3"), (c * 100 + i) as i64)).collect();
+        cat.photo_add(&photos).unwrap();
+        let rows: Vec<(String, String)> = (0..100usize)
+            .map(|i| (format!("{dir}/img{i:04}.cr3"), format!("{} {} {}", words[(c + i) % 10], words[(c * 3 + i * 7) % 10], words[(i / 3) % 10])))
+            .collect();
+        cat.set_photo_tags(&rows).unwrap();
+    }
+    cat.photos_with_tag("", "flower").unwrap();
+    let t = std::time::Instant::now();
+    let n = cat.photos_with_tag("", "flower").unwrap().len();
+    let whole = t.elapsed();
+    let t = std::time::Instant::now();
+    let m = cat.photos_with_tag("e:/photography/2026/c050", "flower").unwrap().len();
+    let one = t.elapsed();
+    eprintln!("TAGBENCH whole catalog: {n} hits in {whole:?}; one collection: {m} hits in {one:?}");
+    assert!(n > 1000);
+    assert!(whole < std::time::Duration::from_millis(20), "the bar is 20 ms for the whole catalog: {whole:?}");
+    assert!(one < std::time::Duration::from_millis(20), "and for one collection: {one:?}");
+}
+
+#[test]
+fn the_tags_are_stale_until_the_rules_version_is_recorded_and_again_when_it_changes() {
+    let cat = two_collections("rules");
+    assert!(cat.tag_rules_stale(1).unwrap(), "nothing recorded: the lines predate the version");
+    cat.tag_rules_done(1).unwrap();
+    assert!(!cat.tag_rules_stale(1).unwrap());
+    assert!(cat.tag_rules_stale(2).unwrap(), "new rules: the lines are rewritten");
+    cat.tag_rules_done(2).unwrap();
+    assert!(!cat.tag_rules_stale(2).unwrap());
+    // collections that a rewrite visits: the ones with facts, tagged or not
+    assert!(cat.collection_paths_with_facts().unwrap().is_empty());
+    cat.set_exif_rows(&[ExifRow { path: format!("{A}/one.cr3"), model: Some("R5".into()), exif_json: Some("{}".into()), captured_at: None, width: Some(10), height: Some(8) }]).unwrap();
+    tag(&cat, &format!("{A}/one.cr3"), "daylight");
+    assert_eq!(cat.collection_paths_with_facts().unwrap(), vec![A.to_string()], "a tagged collection is still rewritten");
+}

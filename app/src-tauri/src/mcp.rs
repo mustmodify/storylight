@@ -4130,6 +4130,7 @@ mod tests {
             let p = pathkey::canon(&dir.join("a.png").to_string_lossy());
             cat.set_flag(&p, 0, Actor::User, SeqId::next()).unwrap();
             cat.transaction(|tx| tx.set_caption(&p, Some("a cauldron in the mist"))).unwrap();
+            cat.set_photo_tags(&[(p, "daylight smiling".to_string())]).unwrap(); // the tags line the tag index searches (#530)
         }
         for (uuid, _, name) in cat.collections_with_ids().unwrap() {
             ids.push((name, uuid));
@@ -4184,8 +4185,16 @@ mod tests {
         let (t, e) = call(&ctx, "photo_search", json!({"caption": "cauldron"}));
         assert!(!e && t.starts_with("1 photo(s) in the catalog") && t.contains("\\open\\") && !t.to_ascii_lowercase().contains("secret") && t.trim_end().ends_with("1 locked collection not searched."), "{t}");
 
+        // ...and so does a search by tag, which reads the tag index (#530): the shut collection's rows never come back
+        let (t, e) = call(&ctx, "photo_search", json!({"tag": "smiling"}));
+        assert!(!e && t.starts_with("1 photo(s) in the catalog tagged 'smiling'") && !t.to_ascii_lowercase().contains("secret") && t.trim_end().ends_with("1 locked collection not searched."), "{t}");
+        let (t, e) = call(&ctx, "photo_search", json!({"collection_id": id("Secret"), "tag": "smiling"}));
+        assert!(e && t == sentence, "a tag search naming the shut collection is refused: {t}");
+
         // unlocked in Storylight: open to everything, and listed with its window
         ctx.privacy.unlock(&secret_path, 10, Instant::now());
+        let (t, _) = call(&ctx, "photo_search", json!({"tag": "smiling"}));
+        assert!(t.starts_with("2 photo(s) in the catalog tagged 'smiling'") && !t.contains("not searched"), "unlocked: both rows: {t}");
         let (t, e) = call(&ctx, "frame_list", json!({"collection_id": id("Secret")}));
         assert!(!e && t.contains("a.png"), "{t}");
         let (t, _) = call(&ctx, "collection_list", json!({}));
