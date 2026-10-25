@@ -1,0 +1,67 @@
+Texture at a matching scale, BEFORE any change (todo #799, 2026-10-25, Dev-2). measure_texture.py: local-contrast ratio value/zero (std of luma - Gaussian blur) at blur sigma 1, 2, 4 px over the central 1024 px; Lightroom's 8192 px export shrunk to W by a box filter, Storylight from slider_strips at W (the half-resolution demosaic: W is at most 4096 for an R5). Photos bird = _T1A4849-2, huntsp = _T1A4597-2; TEXTURE_GAIN = 2.0.
+
+bird at 4096 px wide: Lightroom 4096x2732 (shrunk from its export), Storylight 4096x2732, centre crop 1024 px
+local-contrast ratio (value / zero) at blur sigma 1 px, 2 px, 4 px
+-- texture -100
+   Lightroom  0.878 0.884 0.891
+   Storylight 0.883 0.787 0.675
+   SL/LR of the EFFECT (ratio - 1) 0.96 1.83 2.99
+-- texture +100
+   Lightroom  1.142 1.135 1.127
+   Storylight 2.316 2.099 1.831
+   SL/LR of the EFFECT (ratio - 1) 9.24 8.15 6.54
+
+bird at 2048 px wide: Lightroom 2048x1366 (shrunk from its export), Storylight 2048x1366, centre crop 1024 px
+local-contrast ratio (value / zero) at blur sigma 1 px, 2 px, 4 px
+-- texture -100
+   Lightroom  0.883 0.887 0.900
+   Storylight 0.873 0.827 0.760
+   SL/LR of the EFFECT (ratio - 1) 1.08 1.54 2.39
+-- texture +100
+   Lightroom  1.138 1.134 1.120
+   Storylight 2.226 2.076 1.857
+   SL/LR of the EFFECT (ratio - 1) 8.88 8.05 7.13
+
+bird at 1024 px wide: Lightroom 1024x683 (shrunk from its export), Storylight 1024x683, centre crop 1024 px
+local-contrast ratio (value / zero) at blur sigma 1 px, 2 px, 4 px
+-- texture -100
+   Lightroom  0.889 0.902 0.928
+   Storylight 0.877 0.859 0.819
+   SL/LR of the EFFECT (ratio - 1) 1.10 1.44 2.50
+-- texture +100
+   Lightroom  1.135 1.120 1.089
+   Storylight 2.189 2.068 1.837
+   SL/LR of the EFFECT (ratio - 1) 8.84 8.92 9.41
+
+huntsp at 4096 px wide: Lightroom 4096x2732 (shrunk from its export), Storylight 4096x2732, centre crop 1024 px
+local-contrast ratio (value / zero) at blur sigma 1 px, 2 px, 4 px
+-- texture -100
+   Lightroom  0.707 0.724 0.749
+   Storylight 1.085 0.968 0.826
+   SL/LR of the EFFECT (ratio - 1) -0.29 0.12 0.69
+-- texture +100
+   Lightroom  1.380 1.338 1.308
+   Storylight 2.737 2.482 2.073
+   SL/LR of the EFFECT (ratio - 1) 4.58 4.38 3.49
+
+huntsp at 2048 px wide: Lightroom 2048x1366 (shrunk from its export), Storylight 2048x1366, centre crop 1024 px
+local-contrast ratio (value / zero) at blur sigma 1 px, 2 px, 4 px
+-- texture -100
+   Lightroom  0.678 0.707 0.755
+   Storylight 1.064 1.004 0.919
+   SL/LR of the EFFECT (ratio - 1) -0.20 -0.01 0.33
+-- texture +100
+   Lightroom  1.376 1.347 1.293
+   Storylight 2.687 2.514 2.209
+   SL/LR of the EFFECT (ratio - 1) 4.48 4.36 4.13
+
+huntsp at 1024 px wide: Lightroom 1024x683 (shrunk from its export), Storylight 1024x683, centre crop 1024 px
+local-contrast ratio (value / zero) at blur sigma 1 px, 2 px, 4 px
+-- texture -100
+   Lightroom  0.705 0.757 0.830
+   Storylight 1.056 1.055 1.031
+   SL/LR of the EFFECT (ratio - 1) -0.19 -0.23 -0.19
+-- texture +100
+   Lightroom  1.352 1.289 1.204
+   Storylight 2.657 2.560 2.331
+   SL/LR of the EFFECT (ratio - 1) 4.71 5.39 6.53
