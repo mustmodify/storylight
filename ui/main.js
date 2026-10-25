@@ -1616,6 +1616,13 @@ function showDone(g, root, outcome, wasCopy) {
             ? `<small>${ended.moved.length} moved or removed since the copy, not checked</small>`
             : ""
         }
+        ${
+          ended?.replaced?.length
+            ? `<small data-role="replaced">${ended.replaced.length === 1 ? "A bad copy is" : `${ended.replaced.length} bad copies are`} replaced by a clean one (${esc(
+                ended.replaced.slice(0, 3).map((r) => `${r.old} by ${r.new}`).join(", ")
+              )}${ended.replaced.length > 3 ? `, and ${ended.replaced.length - 3} more` : ""}); the old file is still in the folder, without its mark</small>`
+            : ""
+        }
         ${run && !ended ? `<small data-role="verifying">${verifyingText(run)}</small>` : ""}
       </div>
       ${

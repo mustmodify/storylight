@@ -1346,6 +1346,9 @@ pub struct CopiedFile {
     pub size: u64,
     /// blake3 of the bytes read from the source, as hex.
     pub hash: String,
+    /// The card file it was copied from ([`card_key`]: its folder on the card and its name), so a re-copy of the same card file can be
+    /// told from another photo with the same name (#661).
+    pub source: String,
 }
 
 /// Copy a group's files to `dest_dir`, preserving modification times. Never
@@ -1644,6 +1647,7 @@ where
                             dest: dest.to_string_lossy().into_owned(),
                             size: len,
                             hash: copied_hash.to_hex().to_string(),
+                            source: card_key(shot),
                         }))
                     }
                     // Another import got here first. Read this slot again:
@@ -4090,6 +4094,7 @@ mod copy_check_tests {
                 dest: dest.join(format!("IMG_000{i}.CR3")).to_string_lossy().into_owned(),
                 size: b.len() as u64,
                 hash: blake3::hash(b).to_hex().to_string(),
+                source: card_key(&shots[i]),
             })
             .collect();
         assert_eq!(first.copied_files, want);

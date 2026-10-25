@@ -2442,8 +2442,40 @@ impl Catalog {
 
     /// Dismiss a photo's failed-copy mark.
     pub fn clear_verify_failed(&self, path: &str) -> Result<()> {
-        self.writer().execute("UPDATE photos SET verify_failed=NULL WHERE path=?1", [pathkey::canon(path)])?;
+        self.writer().execute("UPDATE photos SET verify_failed=NULL, verify_source=NULL WHERE path=?1", [pathkey::canon(path)])?;
         Ok(())
+    }
+
+    /// Remember which card file each marked copy was made from (#661): `(path, source)`, the source being the card file's key, size and
+    /// hash. Only a photo that has a mark takes one.
+    pub fn set_verify_sources(&self, rows: &[(String, String)]) -> Result<usize> {
+        let conn = self.writer();
+        let mut n = 0;
+        for (path, source) in rows {
+            n += conn.execute("UPDATE photos SET verify_source=?2 WHERE path=?1 AND verify_failed IS NOT NULL", params![pathkey::canon(path), source])?;
+        }
+        Ok(n)
+    }
+
+    /// A clean copy of the card file `source` now sits in `folder` (#661): clear the failed-copy mark of every copy in that folder that was
+    /// made from the same card file (the same key, size and hash). Another photo with the same name has another source and keeps its mark.
+    /// Returns the path and file name of each cleared. The files are untouched, and so are `edited_at` and the sidecar.
+    pub fn replace_verify_failed(&self, folder: &str, source: &str) -> Result<Vec<(String, String)>> {
+        let conn = self.writer();
+        let folder = pathkey::canon(folder);
+        let mut st = conn.prepare("SELECT path, filename FROM photos WHERE verify_source=?1 AND verify_failed IS NOT NULL")?;
+        let found = st.query_map([source], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(st);
+        let mut cleared = Vec::new();
+        for (path, filename) in found {
+            let path = pathkey::canon(&path);
+            if path.rsplit_once('/').map(|(d, _)| d) != Some(folder.trim_end_matches('/')) {
+                continue;
+            }
+            conn.execute("UPDATE photos SET verify_failed=NULL, verify_source=NULL WHERE path=?1", [&path])?;
+            cleared.push((path, filename));
+        }
+        Ok(cleared)
     }
 
     /// The photos under `dir` whose copy failed the verify, by canonical path, with the reason.

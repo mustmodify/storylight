@@ -130,6 +130,7 @@ fn the_starter_label_names_become_colour_words_and_a_renamed_one_stays() {
              UPDATE labels SET name='Come back to this' WHERE slot=4;
              UPDATE labels SET name='Special' WHERE slot=5;
              DROP TRIGGER collections_privacy_xor_update; DROP TRIGGER collections_privacy_xor_insert;
+             ALTER TABLE photos DROP COLUMN verify_source;
              ALTER TABLE imports DROP COLUMN rename;
              ALTER TABLE collections DROP COLUMN archived; ALTER TABLE collections DROP COLUMN sensitive; ALTER TABLE collections DROP COLUMN lock_hash;
              ALTER TABLE photos DROP COLUMN label_clear;
