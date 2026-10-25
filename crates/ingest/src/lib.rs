@@ -6,6 +6,7 @@
 pub mod capture;
 pub mod contentkey;
 pub mod copycheck;
+pub mod diskfree;
 pub mod export_file;
 pub mod localdata;
 pub mod multiexp;
