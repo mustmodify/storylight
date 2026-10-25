@@ -1438,6 +1438,36 @@ mod pool_tests {
         assert_eq!(p.opened(), 0);
     }
 
+    /// #667: a measuring call stopped between frames leaves no detector pair lent out. Each frame's pair goes back when the frame ends, so
+    /// after the stop the next lender (a user action, urgent) gets one at once instead of waiting for a pair that never comes back.
+    #[test]
+    fn a_stopped_measure_pass_leaves_no_pair_lent() {
+        let p = pool();
+        let begun = std::sync::atomic::AtomicUsize::new(0);
+        let paths: Vec<std::path::PathBuf> = (0..6).map(|i| std::path::PathBuf::from(format!("c:/x/IMG_{i}.CR3"))).collect();
+        let p2 = p.clone();
+        let (out, stopped) = crate::measure_many_with(
+            &paths,
+            2,
+            |_path| {
+                let _ = p2.lend(false, || Ok(0u32), |_| {
+                    begun.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(40)); // the frame is being detected: the pair is lent
+                });
+                Default::default()
+            },
+            &|| begun.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+        );
+        assert!(stopped && out.iter().filter(|m| m.is_some()).count() == 2, "the pass stopped after the two frames in flight");
+        let (tx, rx) = mpsc::channel();
+        let p3 = p.clone();
+        std::thread::spawn(move || {
+            let r = p3.lend(true, || Ok(0u32), |_| ());
+            tx.send(done(&r)).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_secs(5)).expect("the next lender was left waiting for a pair that never came back"));
+    }
+
     /// QLT-43: a pair that comes back while another caller is opening a second one (which fails) is taken, not waited past.
     #[test]
     fn a_pair_returned_during_a_failing_open_is_used() {
