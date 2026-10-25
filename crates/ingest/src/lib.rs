@@ -4799,6 +4799,7 @@ mod card_time_tests {
 #[cfg(test)]
 mod rename_tests {
     use super::*;
+    use crate::copycheck::sample;
 
     fn tmp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("sl-rename-{tag}-{}", std::process::id()));
@@ -4830,8 +4831,8 @@ mod rename_tests {
         let names = plan_renames(&shots, "colors", &tmp("b"), &BTreeMap::new());
         assert_eq!(names[0], "colors-1.CR3");
         assert_eq!(names[1], "colors-1.JPG", "the pair keeps one number");
-        assert_eq!(names[2], "colors-3.CR3", "the same name in another folder is another photo; a tie goes by the name");
-        assert_eq!(names[3], "colors-2.CR3");
+        assert_eq!(names[2], "colors-2.CR3", "the same name in another folder is another photo; a tie goes by the card's name (IMG_0001 before IMG_0002)");
+        assert_eq!(names[3], "colors-3.CR3");
     }
 
     /// Import N new into a renamed import: the files the record names keep their names, a new one continues from the highest
