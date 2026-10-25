@@ -157,6 +157,13 @@ fn shrink(img: &RgbImage, long: u32) -> RgbImage {
 
 /// The soft map of group `g` over `picture`, at the model's output size.
 fn label(dir: &Path, picture: &RgbImage, g: usize) -> Result<Map, String> {
+    let (out, kind) = run_semantic(dir, picture)?;
+    let mut maps = group_probs(&out.scores, out.classes, out.w, out.h, kind, &group_of_class(), GROUPS.len());
+    Ok(maps.swap_remove(g))
+}
+
+/// One run of the ADE20K region model over `picture` (its landscape or portrait session, opened once and kept): the class scores.
+fn run_semantic(dir: &Path, picture: &RgbImage) -> Result<(storylight_vision::segment::SemanticOut, Scores), String> {
     let landscape = picture.width() >= picture.height();
     let mut sessions = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
     if !sessions.iter().any(|(l, _)| *l == landscape) {
@@ -170,8 +177,47 @@ fn label(dir: &Path, picture: &RgbImage, g: usize) -> Result<Map, String> {
     let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.run(picture)))
         .map_err(|_| "the segmentation model panicked".to_string())?
         .map_err(|e| format!("running the segmentation model: {e}"))?;
-    let mut maps = group_probs(&out.scores, out.classes, out.w, out.h, s.kind, &group_of_class(), GROUPS.len());
-    Ok(maps.swap_remove(g))
+    Ok((out, s.kind))
+}
+
+/// What the region model says a picture is made of (#789): the share of its pixels in each of ADE20K's 150 classes (each pixel in
+/// the class the model scores highest), summing to 1, over the EXIF-upright working picture. The scene tags (sky, mountain, water,
+/// waterfall, flower, beach, trees ...) are read from these shares, so a threshold can move without measuring a photo again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClassShares {
+    pub shares: Vec<f32>,
+    /// The model's own run time on this picture, milliseconds (the decode and the resize are not in it).
+    pub run_ms: f32,
+}
+
+/// The class shares of a picture already decoded (see [`picture`]).
+pub fn class_shares_of(picture: &RgbImage) -> Result<ClassShares, String> {
+    let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
+    let dir = crate::subjects::models_dir_for(model)?;
+    let (out, _) = run_semantic(&dir, picture)?;
+    let labels = storylight_vision::segment::argmax(&out.scores, out.classes, out.w, out.h);
+    Ok(ClassShares { shares: shares_of_labels(&labels, out.classes), run_ms: out.timing.run_ms as f32 })
+}
+
+/// The scene shares (#789) of a preview `rgb` already decoded for the frame at `canon`: the picture the way the masks see it (upright,
+/// at the working size), one run of the region model, the shares of each scene family. Also the model's own run time, in ms.
+pub fn scene_shares_of_decoded(canon: &str, rgb: &RgbImage) -> Result<(crate::scene::SceneShares, f32), String> {
+    let o = storylight_ingest::orientation_of(Path::new(canon));
+    let picture = crate::subjects::upright(shrink(rgb, Guided::default().work_long), o);
+    let c = class_shares_of(&picture)?;
+    Ok((crate::scene::SceneShares::of_classes(&c.shares), c.run_ms))
+}
+
+/// Each class's share of `labels` (a class index per pixel).
+pub fn shares_of_labels(labels: &[u8], classes: usize) -> Vec<f32> {
+    let mut counts = vec![0u32; classes.max(1)];
+    for &l in labels {
+        if let Some(c) = counts.get_mut(l as usize) {
+            *c += 1;
+        }
+    }
+    let total = labels.len().max(1) as f32;
+    counts.into_iter().map(|c| c as f32 / total).collect()
 }
 
 static FOREGROUND: Mutex<Option<Foreground>> = Mutex::new(None);
@@ -220,6 +266,18 @@ pub fn refine_to_raster(picture: &RgbImage, map: &Map) -> (u32, u32, Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #789: the shares are counts over the pixels, sum to 1, and a class that is not there is 0.
+    #[test]
+    fn class_shares_count_the_pixels_of_each_class() {
+        let labels = [2u8, 2, 2, 16, 21, 21, 4, 4, 4, 4];
+        let s = shares_of_labels(&labels, 150);
+        assert_eq!(s.len(), 150);
+        assert!((s[2] - 0.3).abs() < 1e-6 && (s[16] - 0.1).abs() < 1e-6 && (s[21] - 0.2).abs() < 1e-6 && (s[4] - 0.4).abs() < 1e-6);
+        assert_eq!(s[0], 0.0);
+        assert!((s.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        assert_eq!(shares_of_labels(&[], 3), vec![0.0, 0.0, 0.0], "an empty picture has no shares");
+    }
 
     #[test]
     fn group_names_are_the_trials_and_plants_is_foliage() {

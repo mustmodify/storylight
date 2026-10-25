@@ -29,6 +29,7 @@ pub mod subjects;
 pub mod expression;
 pub mod face_rating;
 pub mod ai_mask;
+pub mod scene;
 mod blown;
 pub use blown::{blown_probe, BlownArea};
 mod rawclip;

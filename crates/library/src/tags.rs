@@ -54,7 +54,7 @@ pub const PROBLEMS: TagKind = TagKind {
 pub const LOOK: TagKind = TagKind {
     id: "look",
     title: "Look",
-    note: "From the same measures of the camera's embedded preview (not of the edit): flat or high-contrast, low-key or high-key, muted or vivid, warm-cast or cool-cast. Often on purpose, so never a problem by itself.",
+    note: "From the same measures of the camera's embedded preview (not of the edit): flat or high-contrast, low-key or high-key, muted or vivid, warm-cast or cool-cast; and, from the region model's stored share of the picture in each scene family, sky (a fifth of the frame or more), flower (a tenth or more) and beach (a tenth or more sand). Often on purpose, so never a problem by itself.",
 };
 
 pub const PEOPLE: TagKind = TagKind {
@@ -119,7 +119,7 @@ pub fn normalise_tag(word: &str) -> Result<String, String> {
 
 /// The kinds' own words, for putting a hand-added tag where its kind already owns the word.
 const PEOPLE_WORDS: [&str; 6] = ["person", "people", "face", "no-people", "smiling", "eyes-closed"];
-const LOOK_WORDS: [&str; 8] = ["flat", "high-contrast", "low-key", "high-key", "muted", "vivid", "warm-cast", "cool-cast"];
+const LOOK_WORDS: [&str; 11] = ["flat", "high-contrast", "low-key", "high-key", "muted", "vivid", "warm-cast", "cool-cast", "sky", "flower", "beach"];
 const CAMERA_WORDS: [&str; 9] = ["wide", "tall", "wide-angle", "telephoto", "low-light", "long-exposure", "action", "daylight", "night"];
 
 /// The kind that owns `tag`: a word a kind knows, else Objects (what a hand-added word mostly is).
@@ -166,6 +166,18 @@ impl FrameTags {
         }
     }
 
+    /// These tags with the scene tags (sky, flower, beach) of the stored scene shares added to the look (#789).
+    pub fn with_scene(mut self, scene: Option<&crate::scene::SceneShares>) -> FrameTags {
+        if let Some(s) = scene {
+            for t in crate::scene::tags_of(s) {
+                if !self.look.contains(&t) {
+                    self.look.push(t);
+                }
+            }
+        }
+        self
+    }
+
     /// The tags of the frame at `path` from what is stored about it: the
     /// catalog's EXIF and stats blobs (as JSON, as the catalog holds them), the
     /// frame's analysis record, and the user's hand corrections of this photo's
@@ -173,8 +185,12 @@ impl FrameTags {
     pub fn stored(path: &str, exif_json: Option<&str>, stats_json: Option<&str>, corrections: &TagCorrections) -> FrameTags {
         let exif = exif_json.and_then(|j| serde_json::from_str::<ExifFacts>(j).ok());
         let stats = stats_json.and_then(|j| serde_json::from_str::<ImageStats>(j).ok());
-        let subjects = crate::analysis::stored(Path::new(path)).and_then(|m| m.subjects);
-        FrameTags::of(exif.as_ref(), stats.as_ref(), subjects.as_ref()).corrected(corrections)
+        let m = crate::analysis::stored(Path::new(path));
+        let (subjects, scene) = match m {
+            Some(m) => (m.subjects, m.scene),
+            None => (None, None),
+        };
+        FrameTags::of(exif.as_ref(), stats.as_ref(), subjects.as_ref()).with_scene(scene.as_ref()).corrected(corrections)
     }
 
     fn list_mut(&mut self, kind: &TagKind) -> &mut Vec<String> {
@@ -261,6 +277,9 @@ pub fn tip_of(kind: &TagKind, tag: &str) -> String {
         "vivid" => Some(format!("Vivid: mean saturation above 35%, {preview}.")),
         "warm-cast" => Some(format!("Warm cast: red runs more than 25 above blue on average, {preview}.")),
         "cool-cast" => Some(format!("Cool cast: blue runs more than 25 above red on average, {preview}.")),
+        "sky" => Some("Sky: the region model puts a fifth or more of the picture in sky, measured on the camera's embedded preview.".into()),
+        "flower" => Some("Flower: the region model puts a tenth or more of the picture in flowers, measured on the camera's embedded preview.".into()),
+        "beach" => Some("Beach: the region model puts a tenth or more of the picture in sand, measured on the camera's embedded preview.".into()),
         "person" => Some("Person: the person detector found at least one (or a face with no person box). Click to show the boxes.".into()),
         "people" => Some("People: the person detector found two or more. Click to show the boxes.".into()),
         "face" => Some("Face: the face detector found at least one. Click to show the boxes and landmarks.".into()),
@@ -401,5 +420,27 @@ mod tests {
         assert_eq!(t.all().last().map(String::as_str), Some("low-light"), "camera facts come last");
         assert_eq!(t.all()[0], "underexposed", "problems come first");
         assert_eq!(FrameTags::of(None, None, None), FrameTags::default());
+    }
+
+    /// #789: the scene tags (sky, flower, beach) are derived from the stored shares into the look, by hand-added words too.
+    #[test]
+    fn the_scene_tags_are_read_from_the_stored_shares_into_the_look() {
+        let mut classes = vec![0.0f32; 150];
+        classes[2] = 0.3; // sky
+        classes[46] = 0.15; // sand
+        let shares = crate::scene::SceneShares::of_classes(&classes);
+        let t = FrameTags::default().with_scene(Some(&shares));
+        assert_eq!(t.look, ["sky", "beach"]);
+        assert_eq!(t.all(), ["sky", "beach"]);
+        assert_eq!(FrameTags::default().with_scene(None), FrameTags::default(), "no stored shares, no scene tags");
+        // twice is the same as once
+        assert_eq!(t.clone().with_scene(Some(&shares)).look, ["sky", "beach"]);
+        // a hand removal survives a re-measure, and the words are the look's own
+        let c = TagCorrections { add: vec![], remove: vec!["sky".into()] };
+        let t = t.corrected(&c);
+        assert_eq!(t.look, ["beach"]);
+        assert_eq!(t.removed, ["sky"]);
+        assert!(["sky", "flower", "beach"].iter().all(|w| kind_of(w).id == "look" && vocabulary().contains(&w.to_string())));
+        assert!(tip_of(&LOOK, "flower").contains("a tenth"));
     }
 }

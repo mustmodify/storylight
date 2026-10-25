@@ -57,7 +57,10 @@ use crate::blown::BlownArea;
 /// The detection rules below (thresholds, sizes, the tiled pass). Part of the
 /// record's model id, so a change here re-measures rather than mixing old
 /// detections with new.
-pub const RULES_VERSION: u32 = 7;
+///
+/// 8: the scene shares (#789, `crate::scene`) are filled in by the same pass, so one re-measure of every photo gives both; the
+/// detection rules themselves did not change.
+pub const RULES_VERSION: u32 = 8;
 /// The shared downscale's long side, px.
 pub const DETECT_LONG_SIDE: u32 = 1280;
 /// RT-DETR `person` confidence kept. Over the 1797 Witchy frames, boxes from
