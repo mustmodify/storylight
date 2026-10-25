@@ -181,8 +181,8 @@ needed). The tables apply to raws only (`raw_look`); a JPEG is not touched.
   by about 4 levels (the "leaves pure white alone" test allows 6 at the ends), and a table row that dips below the one before it
   (Vibrance +100 for the most saturated pixels) is held at the one before.
 - **Clarity, Dehaze and Texture ends** (same file): Clarity +-100 agrees (local contrast within 0.03-0.06 of Lightroom's), positive
-  Dehaze agrees. Negative Dehaze -100 is right for the sunrise (local contrast 0.28-0.40) and too weak by 0.5 against 0.28 there,
-  but about right for the bird (0.57-0.61): a steeper negative curve fitted the sunrise and over-shot the bird (0.38 against 0.57),
+  Dehaze agrees. Negative Dehaze -100 is too weak for the sunrise (Storylight's local contrast 0.53 against Lightroom's 0.28-0.40)
+  but about right for the bird (0.53 against 0.57-0.61): a steeper negative curve fitted the sunrise and over-shot the bird (0.38 against 0.57),
   so the 0.22 scaling stays (the two photos' mean error was no smaller with it). **Texture is not refit**: it is a fine-radius
   effect, and at 1024 px Lightroom's has been downsampled away while Storylight's is drawn at the 1024 px source (Texture +100:
   local contrast 2.0-2.5 against Lightroom's 1.1-1.3), so the comparison measures the scale, not the slider. It needs 1:1 crops
