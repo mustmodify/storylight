@@ -78,6 +78,19 @@ function sortStacks(stacks, key, flagOf) {
   return sortedBy(stacks, compareStackTime);
 }
 
+/// The order a drag starts from when the collection is not shown in hand order (#620): `list` is the stored hand order and `shown` the
+/// stacks the screen draws, in the order it draws them (sorted by time, rating or flag, a flag filter possibly hiding some). The stacks
+/// on screen are laid into the slots they hold in `list`, in the order they are shown; a stack that is not shown (a filter hid it)
+/// keeps its slot. So the order a drop is applied to is the one the user is looking at, and no other stack moves on screen. Pure;
+/// `list` is not changed; the result holds the stacks of `list`, never the reduced copies a filter makes.
+function adoptDisplayedOrder(list, shown) {
+  const byKey = new Map(list.map((g) => [g.key, g]));
+  const inOrder = shown.map((g) => byKey.get(g.key)).filter(Boolean);
+  const slots = new Set(inOrder.map((g) => g.key));
+  let k = 0;
+  return list.map((g) => (slots.has(g.key) ? inOrder[k++] : g));
+}
+
 /// One stack's frames in the order `key` asks for. `flagOf` as above; `rankFrames(frames)`
 /// gives the frames best-first for "rating" (the quality ranking, kept apart because it
 /// needs the scores the page has). The input is not changed.
