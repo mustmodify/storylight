@@ -5226,6 +5226,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "storylight-flight",
  "uuid",
 ]
 
@@ -5239,6 +5240,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "storylight-flight",
  "storylight-ingest",
  "storylight-library",
  "uuid",
@@ -5299,6 +5301,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "storylight-flight",
  "walkdir",
  "windows 0.61.3",
 ]
@@ -5318,6 +5321,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "storylight-flight",
  "storylight-grade",
  "storylight-ingest",
  "storylight-vision",

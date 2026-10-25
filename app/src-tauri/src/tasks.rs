@@ -868,6 +868,7 @@ where
         // async runtime. The task is already registered above; while the throttle
         // holds it at red it is marked `waiting`, so the panel says so.
         throttle_for_job(resource, class, task, writes_disk);
+        let _span = storylight_flight::span(spec.kind, "task"); // the flight recorder (#763): the pass's own run, not its wait
         // A panic in the work is an error that says what panicked (#760: "panicked" alone hid why every model download failed)
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(task))).unwrap_or_else(|p| Err(panicked(&spec.label, &*p)));
         (active, r)

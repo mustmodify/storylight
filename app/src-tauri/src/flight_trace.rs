@@ -142,6 +142,7 @@ mod tests {
     #[test]
     fn a_forced_stall_writes_one_trace_with_the_stalled_span_and_the_commands_around_it() {
         let dir = scratch("stall");
+        storylight_flight::set_enabled(true);
         let mut w = Writer::new(dir.clone(), Duration::from_secs(30));
         let t0 = Instant::now();
         // a command just before, the stall itself (a span that ran 400 ms), a command just after
@@ -165,6 +166,7 @@ mod tests {
     #[test]
     fn with_no_slow_event_nothing_is_written() {
         let dir = scratch("quiet");
+        storylight_flight::set_enabled(true);
         let mut w = Writer::new(dir.clone(), Duration::from_secs(30));
         for i in 0..20 {
             assert!(handle_command(&mut w, &row(&format!("test.s3.fast{i}"), 0.1 + i as f64 * 0.01), Instant::now()).is_none());
@@ -180,6 +182,7 @@ mod tests {
     #[test]
     fn a_storm_of_slow_events_writes_one_trace_and_the_gap_lets_the_next_through() {
         let dir = scratch("storm");
+        storylight_flight::set_enabled(true);
         let mut w = Writer::new(dir.clone(), Duration::from_secs(30));
         let t0 = Instant::now();
         assert!(handle_command(&mut w, &row("test.s3.storm1", 0.7), t0).is_some());
