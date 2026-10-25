@@ -11331,6 +11331,21 @@
         const imp = calls("ingest_import", n0)[0];
         ok("the import carries the name for the copies", !!imp && imp.args.rename === "colors", JSON.stringify(imp && imp.args.rename));
         importing.delete(a.key);
+        // Auto color correction (#794 S4)
+        groups = [a];
+        window.render();
+        document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-basket-add], .event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
+        ok("Auto WB correction and Auto color correction are offered, off, and the WB box says it stays as shot", panel().querySelector("[data-basket-auto-wb]").checked === false && panel().querySelector("[data-basket-auto-color]").checked === false && /stays as shot/.test(panel().querySelector("[data-basket-auto-wb]").closest("label").nextElementSibling.textContent));
+        const ac = panel().querySelector("[data-basket-auto-color]");
+        ac.checked = true;
+        ac.dispatchEvent(new Event("change", { bubbles: true }));
+        ok("ticking Auto color shows in the confirm", basketState().autoColor === true && /Auto color is put on each photo afterwards/.test(panel().querySelector(".basket-summary").textContent), panel().querySelector(".basket-summary").textContent);
+        n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        const impAuto = calls("ingest_import", n0)[0];
+        ok("the import asks for Auto color after the copy", !!impAuto && impAuto.args.autoColor === true, JSON.stringify(impAuto && impAuto.args.autoColor));
+        importing.delete(a.key);
         // not ticked: no rename is sent
         groups = [a];
         window.render();
@@ -11340,6 +11355,7 @@
         await wait(80);
         const imp2 = calls("ingest_import", n0)[0];
         ok("without the box ticked no rename is sent", !!imp2 && imp2.args.rename === null, JSON.stringify(imp2 && imp2.args.rename));
+        ok("...and no Auto color is asked for", !!imp2 && imp2.args.autoColor === false, JSON.stringify(imp2 && imp2.args.autoColor));
         importing.delete(a.key);
       } finally {
         basketClear();

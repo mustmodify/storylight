@@ -608,6 +608,7 @@ pub async fn ingest_import(
     extra_copy: bool,
     force_verify: Option<bool>,
     rename: Option<String>,
+    auto_color: Option<bool>,
 ) -> Result<ImportReply, String> {
     let Some(running) = ImportingKey::take(&key) else {
         return Err(ALREADY_IMPORTING.into());
@@ -639,8 +640,15 @@ pub async fn ingest_import(
     tauri::async_runtime::spawn(async move {
         let _running = running; // held until the import has ended
         let app2 = app.clone();
+        let label = name.clone();
         let event = match run_import(app, cat2, key2.clone(), name, content_hash, shots, names, dest, false, verify).await {
-            Ok(done) => serde_json::json!({ "key": key2, "destination": dest_str, "outcome": done.outcome, "record": done.record }),
+            Ok(done) => {
+                // Auto color correction (#794 S4): after the copy, as background work, on the photos this run copied.
+                if auto_color.unwrap_or(false) {
+                    start_auto_after_import(&label, auto_targets(&done.outcome.copied_files));
+                }
+                serde_json::json!({ "key": key2, "destination": dest_str, "outcome": done.outcome, "record": done.record })
+            }
             Err(e) => {
                 crate::applog::warn("proc", &format!("import of {dest_str} failed: {e}"));
                 serde_json::json!({ "key": key2, "destination": dest_str, "error": e })
@@ -675,6 +683,51 @@ fn plan_import_rename(
     }
     cat.import_rename_put(key, &ing::RenameRecord { base, names: all }).map_err(err)?;
     Ok(Some(names))
+}
+
+/// The photos Auto color correction is applied to after an import: the files this run freshly copied that the Library lists as photos
+/// (a video, an HIF or a voice memo is copied along and is not one), in the order they were copied. A file found already in the folder
+/// is not here: an earlier import already had its Auto, or chose not to.
+fn auto_targets(copied: &[ing::CopiedFile]) -> Vec<String> {
+    copied.iter().filter(|c| ing::is_media_path(std::path::Path::new(&c.dest))).map(|c| c.dest.clone()).collect()
+}
+
+/// Auto color correction after an import (#794 S4): ONE `develop.auto.run` per photo, so each photo is its own undoable history step
+/// (made by the import), as a background chore (paced and held at red like the other chores) that starts once the copy has ended. It
+/// only sets the Light and Colour sliders on the library's rows: the files, the originals and the copies, are never changed. A photo
+/// Auto cannot read is skipped and counted, and does not stop the rest.
+fn start_auto_after_import(label: &str, paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    let total = paths.len();
+    let spec = crate::tasks::Spec {
+        kind: "auto",
+        label: format!("Auto color on {total} photos of {}", if label.trim().is_empty() { "the import" } else { label.trim() }),
+        resource: crate::tasks::Resource::GpuDecode,
+        class: crate::tasks::Class::Chore,
+        total,
+        writes_disk: false,
+    };
+    crate::tasks::spawn_job_task(spec, move |task| {
+        let cancel = storylight_pipeline::CancelFlag::default();
+        crate::tasks::register_cancel(task, cancel.clone());
+        crate::tasks::progress(task, 0);
+        let (mut done, mut skipped) = (0usize, 0usize);
+        for (i, path) in paths.iter().enumerate() {
+            if cancel.is_set() {
+                return Err(anyhow::Error::new(storylight_pipeline::Cancelled));
+            }
+            crate::tasks::throttle_for_item(crate::tasks::Resource::GpuDecode, task, false);
+            let msg = storylight_bus::Message::backend("develop.auto.run", serde_json::json!({ "paths": [path], "actor": "import" }));
+            match storylight_bus::bus().call(msg, std::time::Duration::from_secs(120)) {
+                Ok(_) => done += 1,
+                Err(_) => skipped += 1,
+            }
+            crate::tasks::progress(task, i + 1);
+        }
+        Ok(if skipped == 0 { format!("Auto color applied to {done} photos") } else { format!("Auto color applied to {done} photos, {skipped} could not be read") })
+    });
 }
 
 /// What the Rename images field shows under it: the first and last names, or why the text is refused.
@@ -1746,5 +1799,23 @@ mod verify_wanted_tests {
         assert!(verify_wanted(true, None), "the setting");
         assert!(verify_wanted(true, Some(false)), "the setting is not switched off by an import");
         assert!(verify_wanted(false, Some(true)), "an import that deletes from the card afterwards");
+    }
+}
+
+#[cfg(test)]
+mod auto_after_import_tests {
+    use super::auto_targets;
+    use storylight_ingest as ing;
+
+    fn copied(dest: &str) -> ing::CopiedFile {
+        ing::CopiedFile { name: "x".into(), dest: dest.into(), size: 1, hash: String::new() }
+    }
+
+    /// #794 S4: Auto color goes on the photos the run copied, in the order copied; a video or a voice memo that rode along is not one.
+    #[test]
+    fn auto_goes_on_the_copied_photos_only() {
+        let files = vec![copied("E:/lib/Trip/trip-1.CR3"), copied("E:/lib/Trip/trip-1.JPG"), copied("E:/lib/Trip/clip.MP4"), copied("E:/lib/Trip/note.WAV"), copied("E:/lib/Trip/trip-2.CR3")];
+        assert_eq!(auto_targets(&files), vec!["E:/lib/Trip/trip-1.CR3", "E:/lib/Trip/trip-1.JPG", "E:/lib/Trip/trip-2.CR3"]);
+        assert!(auto_targets(&[]).is_empty());
     }
 }
