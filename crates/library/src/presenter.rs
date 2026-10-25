@@ -1035,9 +1035,10 @@ impl SectionPresenter for FaceSection {
                         text_row(
                             &id("gaze"),
                             "Looking",
-                            face.eyes.as_ref().and_then(|e| e.gaze.as_ref().map(|g| {
-                                let (x, y) = crate::expression::gaze_degrees(e, g);
-                                format!("{x:+.0} across, {y:+.0} down (head yaw {:+.0} deg)", g.yaw)
+                            face.eyes.as_ref().and_then(|e| e.look.as_ref().map(|l| {
+                                let g = crate::expression::gaze_of(l);
+                                let (x, y) = crate::expression::gaze_degrees(e, &g);
+                                format!("{x:+.0} across, {y:+.0} down (head yaw {:+.0} deg; MediaPipe's own look {:+.2} across, {:+.2} down)", g.yaw, g.blend[0], g.blend[1])
                             })),
                             None,
                             "A rough estimate in degrees from straight at the lens, positive to the viewer's right and down: the head's turn from the mesh plus where the irises sit in the eyes. Numbers only: as a 'looking at the camera' call it was wrong on most faces near its limit (lowered lids put the iris at the lids' middle), so it is not a tag.",
@@ -1563,7 +1564,7 @@ mod tests {
     #[test]
     fn a_face_only_record_shows_faces_and_eyes_and_no_people() {
         let mut f = face(140.0);
-        f.eyes = Some(crate::subjects::Eyes { mesh_face: 0.99, blink: [0.8, 0.75], look_down: [0.9, 0.9], aspect: [0.03, 0.04], pitch: Some(2.0), expression: None, gaze: None, eye_sharp: None });
+        f.eyes = Some(crate::subjects::Eyes { mesh_face: 0.99, blink: [0.8, 0.75], look_down: [0.9, 0.9], aspect: [0.03, 0.04], pitch: Some(2.0), expression: None, look: None, eye_sharp: None });
         let mut m = with_subjects(vec![], vec![f]);
         m.subjects.as_mut().unwrap().persons_searched = false;
         let r = report(m);
@@ -1583,7 +1584,7 @@ mod tests {
     #[test]
     fn eye_sharpness_shows_as_a_row() {
         let mut f = face(140.0);
-        f.eyes = Some(crate::subjects::Eyes { mesh_face: 0.99, blink: [0.05; 2], look_down: [0.0; 2], aspect: [0.3; 2], pitch: Some(0.0), expression: None, gaze: None, eye_sharp: Some([400.0, 350.0]) });
+        f.eyes = Some(crate::subjects::Eyes { mesh_face: 0.99, blink: [0.05; 2], look_down: [0.0; 2], aspect: [0.3; 2], pitch: Some(0.0), expression: None, look: None, eye_sharp: Some([400.0, 350.0]) });
         let r = report(with_subjects(vec![], vec![f.clone()]));
         assert!(matches!(&find(sec(&r, "face"), "face1_eye_sharp").unwrap().value, Some(Value::Text(t)) if t.starts_with("400 / 350")), "{:?}", find(sec(&r, "face"), "face1_eye_sharp").unwrap().value);
         f.eyes.as_mut().unwrap().eye_sharp = None;
@@ -1595,10 +1596,10 @@ mod tests {
     /// made before they were measured shows a dash and adds no tag.
     #[test]
     fn expression_and_gaze_show_as_rows_and_tags() {
-        use crate::expression::{Expression, Gaze};
-        let eyes = |x, g| Some(crate::subjects::Eyes { mesh_face: 0.99, blink: [0.05, 0.05], look_down: [0.0; 2], aspect: [0.3; 2], pitch: Some(0.0), expression: x, gaze: g, eye_sharp: None });
+        use crate::expression::Expression;
+        let eyes = |x, g| Some(crate::subjects::Eyes { mesh_face: 0.99, blink: [0.05, 0.05], look_down: [0.0; 2], aspect: [0.3; 2], pitch: Some(0.0), expression: x, look: g, eye_sharp: None });
         let mut f = face(140.0);
-        f.eyes = eyes(Some(Expression { smile: [0.8, 0.8], mouth_open: 0.5, squint: [0.0; 2], brows: [0.0; 3] }), Some(Gaze { yaw: 0.0, across: [0.0; 2], down: [0.0; 2] }));
+        f.eyes = eyes(Some(Expression { smile: [0.8, 0.8], mouth_open: 0.5, squint: [0.0; 2], brows: [0.0; 3] }), Some(crate::expression::test_look(0.0, 0.0, 0.0)));
         let r = report(with_subjects(vec![], vec![f]));
         let face_sec = sec(&r, "face");
         assert!(matches!(&find(face_sec, "face1_expression").unwrap().value, Some(Value::Text(t)) if t.starts_with("smiling: smile 0.80 / 0.80, jaw open 0.50")), "{:?}", find(face_sec, "face1_expression").unwrap().value);
