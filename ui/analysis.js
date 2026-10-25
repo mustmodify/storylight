@@ -319,7 +319,7 @@ function analysisSkeletonHtml() {
 }
 
 function analysisWaitLine() {
-  return (typeof lastHealthTick !== "undefined" && lastHealthTick && lastHealthTick.waitLine) || "";
+  return typeof machineWaitLine === "function" ? machineWaitLine() : "";
 }
 
 /// The health tick changed: keep the line on a skeleton that is still showing right.

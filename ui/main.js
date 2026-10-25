@@ -439,9 +439,50 @@ function formatScore(s) {
 
 // loose: the last health report heard: a timing report
 let lastHealthTick = null;
+
+/// The one plain line for when the machine is what holds work up ("Waiting: the computer is busy (processor at 95%)."), from the
+/// health tick, which takes it from the one helper in the backend (metrics Health::wait_line); "" when the machine is healthy. The
+/// Analysis skeleton, the Tasks panel's held rows and the Import screen all show this, so the words cannot drift (#535, #793).
+function machineWaitLine() {
+  return (lastHealthTick && lastHealthTick.waitLine) || "";
+}
+
+/// Put `line` in a small note right after `anchor` (made on first use), hidden when `line` is empty.
+function setWaitNoteAfter(anchor, role, line) {
+  let el = anchor.nextElementSibling;
+  if (!el || el.dataset.role !== role) {
+    if (!line) return;
+    el = document.createElement("div");
+    el.className = "an-wait";
+    el.dataset.role = role;
+    el.setAttribute("role", "status");
+    anchor.after(el);
+  }
+  el.textContent = line;
+  el.hidden = !line;
+}
+
+/// The Import screen (#793): while a copy or a verify is running and the machine is the hold-up, the same line shows under its progress;
+/// with a healthy machine, or nothing running, there is none.
+function refreshImportWaitLines() {
+  const line = machineWaitLine();
+  document.querySelectorAll(".event").forEach((root) => {
+    const note = root.querySelector(".progress-note");
+    const copying = !!note && note.style.display === "block" && root.querySelector(".progress-block")?.style.display === "block";
+    if (note && (copying || (note.nextElementSibling && note.nextElementSibling.dataset.role === "copy-wait"))) {
+      setWaitNoteAfter(note, "copy-wait", copying ? line : "");
+    }
+    const verifying = root.querySelector('[data-role="verifying"]');
+    if (verifying) setWaitNoteAfter(verifying, "verify-wait", line);
+  });
+}
+
 function updateHealthPill(h) {
   lastHealthTick = h;
   if (typeof refreshAnalysisWaitLine === "function") refreshAnalysisWaitLine(); // a measuring skeleton shows the machine's line (#535)
+  refreshImportWaitLines();
+  const tasksPanel = $("tasks-panel");
+  if (tasksPanel && !tasksPanel.hidden && tasksList.some((t) => t.waiting)) renderTasksPanel(); // a held row shows the line as it changes (#793)
   const pill = $("health-pill");
   const dot = $("health-dot");
   const num = $("health-num");
@@ -1317,7 +1358,10 @@ listen("ingest://verify-progress", (e) => {
   const line =
     card?.outcome.destination === p.destination &&
     document.querySelector(`.event[data-key="${CSS.escape(p.key)}"] [data-role="verifying"]`);
-  if (line) line.textContent = verifyingText(v);
+  if (line) {
+    line.textContent = verifyingText(v);
+    refreshImportWaitLines();
+  }
 });
 
 listen("ingest://verified", async (e) => {
@@ -1377,6 +1421,7 @@ function paintProgress(root, p) {
   const pct = (n) => `${(n / Math.max(p.bytes_total, 1)) * 100}%`;
   copyBar.style.width = pct(p.bytes_done);
   verifyBar.style.width = pct(p.bytes_verified);
+  refreshImportWaitLines();
 
   if (p.phase === "done") {
     note.textContent = `${p.total} of ${p.total} — finishing…`;
@@ -2300,7 +2345,7 @@ function renderTasksPanel() {
         ? "waiting"
         : t.state === "running" ? `${t.done} / ${t.total}` : t.state === "done" ? "✓ done" : "✗ failed";
       const body = waiting
-        ? `<div class="task-detail">Waiting until the machine is less busy · ${secs}s</div>`
+        ? `<div class="task-detail">${esc(machineWaitLine() || "Waiting until the machine is less busy")} · ${secs}s</div>`
         : t.state === "running"
           ? `<div class="scan-track"><div class="scan-fill" style="width:${pct}%"></div></div>`
           : `<div class="task-detail">${esc(t.detail || "")} · ${secs}s</div>`;
