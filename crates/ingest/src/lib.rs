@@ -1443,9 +1443,225 @@ where
     F: FnMut(ImportProgress),
     P: FnMut(),
     L: FnMut(Landed),
-    S: Fn(&Path, &Path) -> Result<(PathBuf, blake3::Hash, u64)>,
+    S: Fn(&Path, &Path) -> Result<(PathBuf, blake3::Hash, u64)> + Sync,
 {
     import_group_core(key, shots, None, dest_dir, verify, on_progress, pace, on_landed, stage)
+}
+
+/// What one file's copy came to: `Ok(Some(copied))` copied and published, `Ok(None)` found already there and compared, `Err` failed;
+/// with the warning to report if the card's own file is broken, and where the file is now when it landed.
+struct FileResult {
+    outcome: Result<Option<CopiedFile>, String>,
+    warning: Option<String>,
+    landed_at: Option<PathBuf>,
+}
+
+impl FileResult {
+    fn failed(why: &str) -> Self {
+        FileResult { outcome: Err(why.to_string()), warning: None, landed_at: None }
+    }
+}
+
+thread_local! {
+    /// A test's choice of how many files are copied at once (the import thread reads it; the environment is shared by every test).
+    static WORKERS_FOR_TEST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// For tests in other crates that read an import's progress one file at a time: this thread's imports copy `n` files at once (None: by the
+/// drive). Not for the app.
+#[doc(hidden)]
+pub fn set_copy_workers_for_tests(n: Option<usize>) {
+    WORKERS_FOR_TEST.with(|c| c.set(n));
+}
+
+/// How many files an import copies at once (#288). The drive decides: a solid-state or unreported drive takes three streams; one that
+/// reports a seek penalty (a spinning disk, where three streams could thrash the heads) takes one, as the import always did. An unreported
+/// drive (a USB bridge that does not say) takes two. `STORYLIGHT_COPY_WORKERS` sets it by hand (1 to 8).
+fn copy_workers(dest_dir: &Path) -> usize {
+    if let Some(n) = WORKERS_FOR_TEST.with(|c| c.get()) {
+        return n.clamp(1, 8);
+    }
+    if let Some(n) = std::env::var("STORYLIGHT_COPY_WORKERS").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+        return n.clamp(1, 8);
+    }
+    match seek_penalty(dest_dir) {
+        Some(true) => 1,
+        Some(false) => 3,
+        None => 2,
+    }
+}
+
+/// Does the drive `path` is on report that a seek costs time (a spinning disk)? `None` when it does not say. Read once per drive.
+fn seek_penalty(path: &Path) -> Option<bool> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static KNOWN: OnceLock<Mutex<HashMap<String, Option<bool>>>> = OnceLock::new();
+    let root = match path.components().next() {
+        Some(std::path::Component::Prefix(p)) => p.as_os_str().to_string_lossy().to_ascii_uppercase(),
+        _ => return None,
+    };
+    let known = KNOWN.get_or_init(Default::default);
+    if let Some(&v) = known.lock().unwrap_or_else(|e| e.into_inner()).get(&root) {
+        return v;
+    }
+    let v = query_seek_penalty(&root);
+    known.lock().unwrap_or_else(|e| e.into_inner()).insert(root, v);
+    v
+}
+
+#[cfg(windows)]
+fn query_seek_penalty(drive: &str) -> Option<bool> {
+    // "C:" -> \\.\C: ; IOCTL_STORAGE_QUERY_PROPERTY with StorageDeviceSeekPenaltyProperty (7).
+    #[repr(C)]
+    struct Query {
+        property_id: u32,
+        query_type: u32,
+        extra: [u8; 1],
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct SeekPenalty {
+        version: u32,
+        size: u32,
+        incurs_seek_penalty: u8,
+    }
+    extern "system" {
+        fn CreateFileW(name: *const u16, access: u32, share: u32, security: *const u8, disposition: u32, flags: u32, template: isize) -> isize;
+        fn DeviceIoControl(h: isize, code: u32, input: *const u8, in_len: u32, output: *mut u8, out_len: u32, returned: *mut u32, overlapped: *mut u8) -> i32;
+        fn CloseHandle(h: isize) -> i32;
+    }
+    let wide: Vec<u16> = format!("\\\\.\\{drive}").encode_utf16().chain(std::iter::once(0)).collect();
+    const SHARE_READ_WRITE: u32 = 3;
+    const OPEN_EXISTING: u32 = 3;
+    const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+    // SAFETY: the name is NUL-terminated and outlives the call; the buffers are the sizes the call is told; the handle is closed.
+    unsafe {
+        let h = CreateFileW(wide.as_ptr(), 0, SHARE_READ_WRITE, std::ptr::null(), OPEN_EXISTING, 0, 0);
+        if h == -1 || h == 0 {
+            return None;
+        }
+        let q = Query { property_id: 7, query_type: 0, extra: [0] };
+        let mut out = SeekPenalty::default();
+        let mut got = 0u32;
+        let ok = DeviceIoControl(
+            h,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            &q as *const Query as *const u8,
+            std::mem::size_of::<Query>() as u32,
+            &mut out as *mut SeekPenalty as *mut u8,
+            std::mem::size_of::<SeekPenalty>() as u32,
+            &mut got,
+            std::ptr::null_mut(),
+        );
+        CloseHandle(h);
+        (ok != 0 && got as usize >= std::mem::size_of::<u32>() * 2 + 1).then_some(out.incurs_seek_penalty != 0)
+    }
+}
+
+#[cfg(not(windows))]
+fn query_seek_penalty(_drive: &str) -> Option<bool> {
+    None
+}
+
+/// One file of an import: look for its slot in the destination folder, copy it (or recognise it as already there), check the staged copy and
+/// publish it. Everything that was once the body of the import loop, for one file; it shares nothing with the other files' copies but the
+/// folder, where the publish never replaces a file and a lost race moves on to the next name.
+fn copy_one<S>(shot: &Shot, planned: &std::result::Result<u32, String>, dest_name: &str, dest_dir: &Path, stage: &S) -> FileResult
+where
+    S: Fn(&Path, &Path) -> Result<(PathBuf, blake3::Hash, u64)>,
+{
+    let src = Path::new(&shot.path);
+    let mut slot = match planned {
+        Ok(n) => *n,
+        Err(e) => return FileResult { outcome: Err(e.clone()), warning: None, landed_at: None },
+    };
+    let mut src_hash: Option<blake3::Hash> = None;
+    let ext = ext_of(Path::new(&shot.filename)).unwrap_or_default();
+    // Set while the copy that is about to be published is of a broken card file.
+    let mut warning: Option<String> = None;
+
+    // Publish at the planned slot, but look again right before writing:
+    // another import into this folder may have taken the name since the
+    // plan was made, and publishing never replaces a file, so a lost race
+    // moves on to the next slot instead of costing anyone a photo.
+    let mut races = 0u32;
+    // Where the file is once it has landed (copied here, or found here).
+    let mut landed_at: Option<PathBuf> = None;
+    let outcome = loop {
+        if slot > MAX_SLOT {
+            break Err("no free name left for this photo".to_string());
+        }
+        let dest = dest_dir.join(slot_name(dest_name, slot));
+        match slot_status(src, shot.size, &mut src_hash, &dest) {
+            Slot::Match => {
+                landed_at = Some(dest.clone());
+                break Ok(None);
+            }
+            Slot::Diff => {
+                slot += 1;
+                races = 0;
+                continue;
+            }
+            Slot::Unreadable(e) => break Err(e),
+            // The leftover of an aborted earlier copy of this very photo.
+            Slot::Stub => {
+                // Held open or read-only: say so, rather than copy again
+                // into a slot that will refuse the result.
+                if let Err(e) = fs::remove_file(&dest) {
+                    break Err(format!("{}: cannot clear the aborted copy ({e})", dest.display()));
+                }
+            }
+            Slot::Free => {}
+        }
+        match stage(src, &dest) {
+            Ok((tmp, copied_hash, len)) => {
+                // Check the staged copy's size and header *before*
+                // publishing it at its real name, so a copy cut short or
+                // with a broken header never appears at `dest`. Only a few
+                // bytes are read; the whole file is read again by
+                // `verify_copies`. The exception is a header that fails
+                // exactly as the card's own file does (0 bytes, or cut
+                // short when the card was pulled): the copy is faithful to
+                // a file nothing can make whole, so it is published as it
+                // is and warned about. A wrong size, or a header that fails
+                // differently from the source's, is a damaged copy.
+                warning = match copycheck::check_copy(&tmp, len, &ext) {
+                    Ok(()) => None,
+                    Err(copycheck::CopyFault::Header(why)) if copycheck::check_header(src, &ext).is_err_and(|s| s == why) => {
+                        Some(format!("{}: the file on the card is itself broken ({why}); copied as it is", shot.filename))
+                    }
+                    Err(e) => {
+                        let _ = fs::remove_file(&tmp);
+                        break Err(e.to_string());
+                    }
+                };
+                match commit_temp(&tmp, &dest) {
+                    Ok(()) => {
+                        landed_at = Some(dest.clone());
+                        break Ok(Some(CopiedFile {
+                            name: shot.filename.clone(),
+                            dest: dest.to_string_lossy().into_owned(),
+                            size: len,
+                            hash: copied_hash.to_hex().to_string(),
+                        }))
+                    }
+                    // Another import got here first. Read this slot again:
+                    // its copy of this same photo is a match, a different
+                    // one sends us on to the next slot.
+                    Err(e) if is_already_exists(&e) => {
+                        races += 1;
+                        if races > MAX_RACES_PER_SLOT {
+                            break Err(format!("{}: the destination keeps changing", dest.display()));
+                        }
+                        continue;
+                    }
+                    Err(e) => break Err(e.to_string()),
+                }
+            }
+            Err(e) => break Err(e.to_string()),
+        }
+    };
+    FileResult { outcome, warning, landed_at }
 }
 
 /// The import itself: `names`, when given, are the destination names (one per shot); else each file keeps its own.
@@ -1464,7 +1680,7 @@ where
     F: FnMut(ImportProgress),
     P: FnMut(),
     L: FnMut(Landed),
-    S: Fn(&Path, &Path) -> Result<(PathBuf, blake3::Hash, u64)>,
+    S: Fn(&Path, &Path) -> Result<(PathBuf, blake3::Hash, u64)> + Sync,
 {
     fs::create_dir_all(dest_dir)
         .with_context(|| format!("cannot create {}", dest_dir.display()))?;
@@ -1494,149 +1710,88 @@ where
             bytes_total,
         })
     });
-    for (i, shot) in shots.iter().enumerate() {
-        let emit = |phase: &str, done: usize, bd: u64, bv: u64, cur: &str, f: &mut F| {
-            f(ImportProgress {
-                key: key.to_string(),
-                phase: phase.to_string(),
-                done,
-                total,
-                current: cur.to_string(),
-                bytes_done: bd,
-                bytes_verified: bv,
-                bytes_total,
-            })
-        };
-
-        // Progress first, so the UI names the file it's waiting to copy.
-        emit("copy", i, bytes_done, bytes_verified, &shot.filename, &mut on_progress);
-        pace();
-
-        let src = Path::new(&shot.path);
-        let mut slot = match &plan[i] {
-            Ok(n) => *n,
-            Err(e) => {
-                failures.push(format!("{}: {e}", shot.filename));
+    // Up to `workers` files are copied at once (#288): while one is flushed to the drive the next are already being read and written, which
+    // the one-file-at-a-time loop never did (measured 195-208 MB/s with one file, 276-289 with two, 359 with three, on a CFexpress card to a
+    // SATA SSD). Each file is handled exactly as before (`copy_one`); only the order they FINISH in can differ, so their results are taken
+    // back and counted IN THE ORDER OF `shots`: progress, `on_landed`, failures, warnings and `copied_files` keep that order.
+    let workers = copy_workers(dest_dir);
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, FileResult)>();
+        let mut results: std::collections::BTreeMap<usize, FileResult> = Default::default();
+        let (mut next, mut flying, mut counted) = (0usize, 0usize, 0usize);
+        while counted < total {
+            while next < total && flying < workers {
+                let (i, shot) = (next, &shots[next]);
+                // Progress first, so the UI names the file it's waiting to copy.
+                on_progress(ImportProgress {
+                    key: key.to_string(),
+                    phase: "copy".to_string(),
+                    done: i,
+                    total,
+                    current: shot.filename.clone(),
+                    bytes_done,
+                    bytes_verified,
+                    bytes_total,
+                });
+                pace();
+                let (planned, name) = (&plan[i], dest_name(i));
+                if workers == 1 {
+                    // One at a time, as it always was: the file is counted before the next one is announced.
+                    results.insert(i, copy_one(shot, planned, name, dest_dir, &stage));
+                    next += 1;
+                    break;
+                } else {
+                    let (tx, stage) = (tx.clone(), &stage);
+                    scope.spawn(move || {
+                        // A copy that panics is that file's failure, not the import's.
+                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| copy_one(shot, planned, name, dest_dir, stage)))
+                            .unwrap_or_else(|_| FileResult::failed("the copy stopped unexpectedly"));
+                        let _ = tx.send((i, r));
+                    });
+                    flying += 1;
+                }
+                next += 1;
+            }
+            if flying > 0 {
+                let (i, r) = rx.recv().expect("a copy worker answers");
+                flying -= 1;
+                results.insert(i, r);
+            }
+            while let Some(r) = results.remove(&counted) {
+                let shot = &shots[counted];
                 bytes_done += shot.size;
-                continue;
-            }
-        };
-        let mut src_hash: Option<blake3::Hash> = None;
-        let ext = ext_of(Path::new(&shot.filename)).unwrap_or_default();
-        // Set while the copy that is about to be published is of a broken card file.
-        let mut warning: Option<String> = None;
-
-        // Publish at the planned slot, but look again right before writing:
-        // another import into this folder may have taken the name since the
-        // plan was made, and publishing never replaces a file, so a lost race
-        // moves on to the next slot instead of costing anyone a photo.
-        let mut races = 0u32;
-        // Where the file is once it has landed (copied here, or found here).
-        let mut landed_at: Option<PathBuf> = None;
-        let outcome = loop {
-            if slot > MAX_SLOT {
-                break Err("no free name left for this photo".to_string());
-            }
-            let dest = dest_dir.join(slot_name(dest_name(i), slot));
-            match slot_status(src, shot.size, &mut src_hash, &dest) {
-                Slot::Match => {
-                    landed_at = Some(dest.clone());
-                    break Ok(None);
-                }
-                Slot::Diff => {
-                    slot += 1;
-                    races = 0;
-                    continue;
-                }
-                Slot::Unreadable(e) => break Err(e),
-                // The leftover of an aborted earlier copy of this very photo.
-                Slot::Stub => {
-                    // Held open or read-only: say so, rather than copy again
-                    // into a slot that will refuse the result.
-                    if let Err(e) = fs::remove_file(&dest) {
-                        break Err(format!("{}: cannot clear the aborted copy ({e})", dest.display()));
+                let landed = r.outcome.is_ok();
+                match r.outcome {
+                    // Copied, and its size and header checked: that adds nothing to
+                    // `bytes_verified`, which counts only bytes whose hash has been
+                    // compared. With `verify` the verify pass below counts it.
+                    Ok(Some(fresh)) => {
+                        copied += 1;
+                        copied_files.push(fresh);
+                        if let Some(w) = r.warning {
+                            warnings.push(w);
+                        }
                     }
-                }
-                Slot::Free => {}
-            }
-            match stage(src, &dest) {
-                Ok((tmp, copied_hash, len)) => {
-                    // Check the staged copy's size and header *before*
-                    // publishing it at its real name, so a copy cut short or
-                    // with a broken header never appears at `dest`. Only a few
-                    // bytes are read; the whole file is read again by
-                    // `verify_copies`. The exception is a header that fails
-                    // exactly as the card's own file does (0 bytes, or cut
-                    // short when the card was pulled): the copy is faithful to
-                    // a file nothing can make whole, so it is published as it
-                    // is and warned about. A wrong size, or a header that fails
-                    // differently from the source's, is a damaged copy.
-                    warning = match copycheck::check_copy(&tmp, len, &ext) {
-                        Ok(()) => None,
-                        Err(copycheck::CopyFault::Header(why)) if copycheck::check_header(src, &ext).is_err_and(|s| s == why) => {
-                            Some(format!("{}: the file on the card is itself broken ({why}); copied as it is", shot.filename))
-                        }
-                        Err(e) => {
-                            let _ = fs::remove_file(&tmp);
-                            break Err(e.to_string());
-                        }
-                    };
-                    match commit_temp(&tmp, &dest) {
-                        Ok(()) => {
-                            landed_at = Some(dest.clone());
-                            break Ok(Some(CopiedFile {
-                                name: shot.filename.clone(),
-                                dest: dest.to_string_lossy().into_owned(),
-                                size: len,
-                                hash: copied_hash.to_hex().to_string(),
-                            }))
-                        }
-                        // Another import got here first. Read this slot again:
-                        // its copy of this same photo is a match, a different
-                        // one sends us on to the next slot.
-                        Err(e) if is_already_exists(&e) => {
-                            races += 1;
-                            if races > MAX_RACES_PER_SLOT {
-                                break Err(format!("{}: the destination keeps changing", dest.display()));
-                            }
-                            continue;
-                        }
-                        Err(e) => break Err(e.to_string()),
+                    // Found already there, and both sides hashed.
+                    Ok(None) => {
+                        skipped += 1;
+                        bytes_verified += shot.size;
                     }
+                    Err(e) => failures.push(format!("{}: {e}", shot.filename)),
                 }
-                Err(e) => break Err(e.to_string()),
-            }
-        };
-        bytes_done += shot.size;
-        let landed = outcome.is_ok();
-        match outcome {
-            // Copied, and its size and header checked: that adds nothing to
-            // `bytes_verified`, which counts only bytes whose hash has been
-            // compared. With `verify` the verify pass below counts it.
-            Ok(Some(fresh)) => {
-                copied += 1;
-                copied_files.push(fresh);
-                if let Some(w) = warning {
-                    warnings.push(w);
+                // Announced the moment it is in the folder, in the order of `shots`.
+                if let (true, Some(at)) = (landed, r.landed_at) {
+                    let mtime = fs::metadata(&at)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs() as i64);
+                    on_landed(Landed { path: at.to_string_lossy().into_owned(), mtime });
                 }
+                counted += 1;
             }
-            // Found already there, and both sides hashed.
-            Ok(None) => {
-                skipped += 1;
-                bytes_verified += shot.size;
-            }
-            Err(e) => failures.push(format!("{}: {e}", shot.filename)),
         }
-        // Announced the moment it is in the folder, in the order of `shots`.
-        if let (true, Some(at)) = (landed, landed_at) {
-            let mtime = fs::metadata(&at)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64);
-            on_landed(Landed { path: at.to_string_lossy().into_owned(), mtime });
-        }
-    }
+    });
 
     // Whether the fresh copies, if there are any, were read back: the verify
     // hashed at least one of them.
@@ -3575,7 +3730,7 @@ mod copy_check_tests {
 
     /// The real staging step, then `damage` done to the staged file: a drive
     /// that lost or changed something between the write and the publish.
-    fn staged_then(damage: impl Fn(&Path)) -> impl Fn(&Path, &Path) -> Result<(PathBuf, blake3::Hash, u64)> {
+    fn staged_then(damage: impl Fn(&Path) + Sync) -> impl Fn(&Path, &Path) -> Result<(PathBuf, blake3::Hash, u64)> + Sync {
         move |src, dest| {
             let staged = copy_to_temp(src, dest)?;
             damage(&staged.0);
@@ -3763,7 +3918,7 @@ mod copy_check_tests {
             b.push(0);
             fs::write(tmp, b).unwrap();
         };
-        type Damage = Box<dyn Fn(&Path)>;
+        type Damage = Box<dyn Fn(&Path) + Sync>;
         let cases: [(&str, &str, Vec<u8>, Damage); 2] = [
             ("header fails differently", "IMG_0001.CR3", cut_short, Box::new(zero_head)),
             ("header fails alike, size differs", "IMG_0002.DNG", no_byte_order, Box::new(one_byte_more)),
@@ -3877,6 +4032,7 @@ mod copy_check_tests {
     /// it does not fail the verify or keep the import from counting as verified.
     #[test]
     fn a_copy_moved_away_before_the_verify_does_not_fail_it() {
+        WORKERS_FOR_TEST.with(|c| c.set(Some(1))); // these read the progress of one file at a time (#288: three at once announce a file before its neighbour is counted)
         let (src, dest) = (scratch("gone-src"), scratch("gone-dest"));
         let shots: Vec<Shot> = (0..3u8).map(|i| card_file(&src, &format!("IMG_000{i}.CR3"), &sample::file("cr3", &[i + 1; 1000]))).collect();
         // `pace` runs before each file; the first file is moved away before the third.
@@ -3955,6 +4111,7 @@ mod copy_check_tests {
     /// copy time adds nothing: a fresh copy is shown as copied (`bytes_done`).
     #[test]
     fn the_verified_bar_counts_only_bytes_that_were_hashed_back() {
+        WORKERS_FOR_TEST.with(|c| c.set(Some(1))); // these read the progress of one file at a time (#288: three at once announce a file before its neighbour is counted)
         let (src, dest, dest2) = (scratch("bar-src"), scratch("bar-dest"), scratch("bar-dest2"));
         let shots: Vec<Shot> = (0..3u8).map(|i| card_file(&src, &format!("IMG_000{i}.CR3"), &sample::file("cr3", &[i; 1000]))).collect();
         let total: u64 = shots.iter().map(|s| s.size).sum();
@@ -4926,5 +5083,242 @@ mod rename_tests {
         assert_eq!(r.deleted, 1, "{r:?}");
         assert!(!Path::new(&shots[0].path).exists(), "100CANON's original went, against its own copy");
         assert!(Path::new(&shots[1].path).exists(), "101CANON's original stays: its own copy is damaged, and the other photo's good copy does not stand in for it");
+    }
+}
+
+/// #288: several files copied at once, counted in the order of the shots.
+#[cfg(test)]
+mod copy_overlap_tests {
+    use super::*;
+    use crate::copycheck::sample;
+
+    struct Scratch(PathBuf);
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn scratch(tag: &str) -> Scratch {
+        let d = std::env::temp_dir().join(format!("sl-overlap-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        Scratch(d)
+    }
+
+    fn card(dir: &Path, name: &str, payload: &[u8]) -> Shot {
+        fs::create_dir_all(dir).unwrap();
+        let p = dir.join(name);
+        let bytes = sample::file("cr3", payload);
+        fs::write(&p, &bytes).unwrap();
+        Shot { path: p.to_string_lossy().into_owned(), filename: name.to_string(), captured: String::new(), epoch: 0, size: bytes.len() as u64, is_raw: true }
+    }
+
+    fn six(src: &Path) -> Vec<Shot> {
+        (0..6).map(|k| card(src, &format!("IMG_{k:04}.CR3"), format!("photo number {k} {}", "x".repeat(200 * (k + 1))).as_bytes())).collect()
+    }
+
+    fn run(
+        shots: &[Shot],
+        dest: &Path,
+        workers: usize,
+        stage: impl Fn(&Path, &Path) -> Result<(PathBuf, blake3::Hash, u64)> + Sync,
+    ) -> (ImportOutcome, Vec<String>, Vec<usize>) {
+        WORKERS_FOR_TEST.with(|c| c.set(Some(workers)));
+        let (mut landed, mut copy_progress) = (Vec::new(), Vec::new());
+        let out = import_group_core(
+            "k",
+            shots,
+            None,
+            dest,
+            false,
+            |p| {
+                if p.phase == "copy" {
+                    copy_progress.push(p.done);
+                }
+            },
+            || {},
+            |l| landed.push(Path::new(&l.path).file_name().unwrap().to_string_lossy().into_owned()),
+            stage,
+        )
+        .unwrap();
+        WORKERS_FOR_TEST.with(|c| c.set(None));
+        (out, landed, copy_progress)
+    }
+
+    /// Files that finish in the opposite order they started are still announced, counted and listed in the order of the shots; one at a time
+    /// and three at a time leave the same folder, the same counts and the same order.
+    #[test]
+    fn files_copied_at_once_are_counted_and_announced_in_the_order_of_the_shots() {
+        let src = scratch("order-src");
+        let shots = six(&src);
+        // the first files are the slowest to stage, so the last ones finish first
+        let slow_first = |s: &Path, d: &Path| {
+            let n: u64 = s.file_stem().unwrap().to_string_lossy()[4..].parse().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis((6 - n) * 40));
+            copy_to_temp(s, d)
+        };
+        let (d1, d3) = (scratch("order-one"), scratch("order-three"));
+        let (one, landed1, prog1) = run(&shots, &d1, 1, copy_to_temp);
+        let (three, landed3, prog3) = run(&shots, &d3, 3, slow_first);
+        let want: Vec<String> = shots.iter().map(|s| s.filename.clone()).collect();
+        assert_eq!(landed1, want);
+        assert_eq!(landed3, want, "announced in the order of the shots, though the last finished first");
+        assert_eq!((one.copied, three.copied), (6, 6));
+        assert_eq!(three.copied_files.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), want, "the copied list keeps the order of the shots too");
+        assert!(one.failures.is_empty() && three.failures.is_empty());
+        assert_eq!(prog1, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(prog3, vec![0, 1, 2, 3, 4, 5], "each file is announced as it starts, in order");
+        for s in &shots {
+            assert_eq!(fs::read(d1.join(&s.filename)).unwrap(), fs::read(d3.join(&s.filename)).unwrap(), "{}", s.filename);
+            assert_eq!(fs::read(d3.join(&s.filename)).unwrap(), fs::read(&s.path).unwrap());
+        }
+        assert_eq!(
+            three.copied_files.iter().map(|c| c.hash.clone()).collect::<Vec<_>>(),
+            one.copied_files.iter().map(|c| c.hash.clone()).collect::<Vec<_>>()
+        );
+    }
+
+    /// A file that fails does not stop the ones after it, and is the only thing reported; the files before and after it land in order.
+    #[test]
+    fn a_failed_file_among_files_copied_at_once_stops_nothing_else() {
+        let src = scratch("fail-src");
+        let shots = six(&src);
+        let dest = scratch("fail-dest");
+        let broken = |s: &Path, d: &Path| {
+            if s.file_name().unwrap().to_string_lossy().contains("0002") {
+                anyhow::bail!("the card gave up on this one")
+            }
+            copy_to_temp(s, d)
+        };
+        let (out, landed, _) = run(&shots, &dest, 3, broken);
+        assert_eq!(out.copied, 5);
+        assert_eq!(out.failures.len(), 1, "{:?}", out.failures);
+        assert!(out.failures[0].starts_with("IMG_0002.CR3:") && out.failures[0].contains("gave up"));
+        assert_eq!(landed, ["IMG_0000.CR3", "IMG_0001.CR3", "IMG_0003.CR3", "IMG_0004.CR3", "IMG_0005.CR3"]);
+        assert!(!dest.join("IMG_0002.CR3").exists());
+        assert!(fs::read_dir(&*dest).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains(".tmp.")), "no staged leftover");
+    }
+
+    /// Two files with one name (two card folders) copied at once never replace one another: they take distinct names.
+    #[test]
+    fn two_files_with_one_name_copied_at_once_take_distinct_names() {
+        let (a, b) = (scratch("same-a"), scratch("same-b"));
+        let shots = vec![card(&a, "IMG_0001.CR3", b"first photo of the name"), card(&b, "IMG_0001.CR3", b"second photo of the same name")];
+        let dest = scratch("same-dest");
+        let (out, _, _) = run(&shots, &dest, 3, copy_to_temp);
+        assert_eq!((out.copied, out.failures.len()), (2, 0), "{:?}", out.failures);
+        let mut got: Vec<Vec<u8>> = fs::read_dir(&*dest).unwrap().map(|e| fs::read(e.unwrap().path()).unwrap()).collect();
+        got.sort();
+        let mut want = vec![fs::read(&shots[0].path).unwrap(), fs::read(&shots[1].path).unwrap()];
+        want.sort();
+        assert_eq!(got, want, "both photos are in the folder, neither replaced the other");
+    }
+
+    /// The count follows the drive, and a hand-set count is clamped to 1..8.
+    #[test]
+    fn the_worker_count_follows_the_drive_and_is_clamped() {
+        // (the real query is read for the temp drive; whatever it says, the answer is one of the three counts)
+        let n = copy_workers(&std::env::temp_dir());
+        assert!((1..=3).contains(&n), "{n}");
+        WORKERS_FOR_TEST.with(|c| c.set(Some(99)));
+        assert_eq!(copy_workers(&std::env::temp_dir()), 8);
+        WORKERS_FOR_TEST.with(|c| c.set(Some(0)));
+        assert_eq!(copy_workers(&std::env::temp_dir()), 1);
+        WORKERS_FOR_TEST.with(|c| c.set(None));
+    }
+
+    /// Never more files in flight than the count, and `pace` (where the app slows an import down, or holds it while the disk is full) is asked
+    /// once per file, before that file starts, in order.
+    #[test]
+    fn at_most_the_count_of_files_are_in_flight_and_pace_comes_before_each_start() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let src = scratch("flight-src");
+        let shots = six(&src);
+        let dest = scratch("flight-dest");
+        let (now, peak, started) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+        let gauge = |s: &Path, d: &Path| {
+            started.fetch_add(1, Ordering::SeqCst);
+            let n = now.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(n, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let r = copy_to_temp(s, d);
+            now.fetch_sub(1, Ordering::SeqCst);
+            r
+        };
+        WORKERS_FOR_TEST.with(|c| c.set(Some(3)));
+        let mut paced_with_started = Vec::new();
+        let out = import_group_core("k", &shots, None, &dest, false, |_| {}, || paced_with_started.push(started.load(Ordering::SeqCst)), |_| {}, gauge).unwrap();
+        WORKERS_FOR_TEST.with(|c| c.set(None));
+        assert_eq!(out.copied, 6);
+        assert!(peak.load(Ordering::SeqCst) <= 3, "peak {}", peak.load(Ordering::SeqCst));
+        assert!(peak.load(Ordering::SeqCst) >= 2, "they really overlap: peak {}", peak.load(Ordering::SeqCst));
+        assert_eq!(paced_with_started.len(), 6, "pace once per file");
+        assert!(paced_with_started.windows(2).all(|w| w[0] <= w[1]) && paced_with_started[0] == 0, "pace is asked BEFORE the file it holds back starts: {paced_with_started:?}");
+    }
+
+    /// An import that stopped part-way, with a later file published and an earlier one not (three at once make that the normal way to be
+    /// cut short): finishing it copies the missing file, skips the published one byte for byte, and leaves no staged leftover.
+    #[test]
+    fn finishing_an_import_cut_short_copies_only_what_is_missing() {
+        let src = scratch("cut-src");
+        let shots = six(&src);
+        let dest = scratch("cut-dest");
+        // file 4 never made it (the stage gave up); files 3 and 5 did
+        let dies = |s: &Path, d: &Path| {
+            if s.file_name().unwrap().to_string_lossy().contains("0004") {
+                anyhow::bail!("the drive went away")
+            }
+            copy_to_temp(s, d)
+        };
+        let (first, _, _) = run(&shots, &dest, 3, dies);
+        assert_eq!((first.copied, first.failures.len()), (5, 1));
+        assert!(dest.join("IMG_0005.CR3").exists() && !dest.join("IMG_0004.CR3").exists(), "5 is published, 4 is not");
+        let published = fs::read(dest.join("IMG_0005.CR3")).unwrap();
+        let stamp = fs::metadata(dest.join("IMG_0005.CR3")).unwrap().modified().unwrap();
+        let (again, landed, _) = run(&shots, &dest, 3, copy_to_temp);
+        assert_eq!((again.copied, again.skipped, again.failures.len()), (1, 5, 0), "{:?}", again.failures);
+        assert_eq!(landed.len(), 6, "every file is announced, the missing one copied and the others found");
+        assert_eq!(fs::read(dest.join("IMG_0004.CR3")).unwrap(), fs::read(&shots[4].path).unwrap());
+        assert_eq!(fs::read(dest.join("IMG_0005.CR3")).unwrap(), published, "the published file is as it was");
+        assert_eq!(fs::metadata(dest.join("IMG_0005.CR3")).unwrap().modified().unwrap(), stamp, "and was not written again");
+        assert!(fs::read_dir(&*dest).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains(".tmp.")));
+    }
+
+    /// A full disk part-way: the files that could not be written fail and leave nothing behind (no stub at the real name, no staged file),
+    /// the ones in flight beside them still succeed, and nothing is half-published.
+    #[test]
+    fn a_full_disk_mid_run_fails_those_files_and_publishes_nothing_half_written() {
+        let src = scratch("full-src");
+        let shots = six(&src);
+        let dest = scratch("full-dest");
+        let full = |s: &Path, d: &Path| {
+            let name = s.file_name().unwrap().to_string_lossy().into_owned();
+            if name.contains("0003") || name.contains("0004") {
+                // the write started, filled the drive, and gave up part-way
+                let tmp = d.with_file_name(format!("{}.tmp.stub", d.file_name().unwrap().to_string_lossy()));
+                fs::write(&tmp, b"half of a photo").unwrap();
+                let _ = fs::remove_file(&tmp);
+                anyhow::bail!("There is not enough space on the disk. (os error 112)")
+            }
+            copy_to_temp(s, d)
+        };
+        let (out, landed, _) = run(&shots, &dest, 3, full);
+        assert_eq!(out.copied, 4);
+        assert_eq!(out.failures.len(), 2, "{:?}", out.failures);
+        assert!(out.failures.iter().all(|f| f.contains("not enough space")));
+        assert_eq!(landed, ["IMG_0000.CR3", "IMG_0001.CR3", "IMG_0002.CR3", "IMG_0005.CR3"]);
+        for name in ["IMG_0003.CR3", "IMG_0004.CR3"] {
+            assert!(!dest.join(name).exists(), "{name} must not be there, whole or half");
+        }
+        for ok in ["IMG_0000.CR3", "IMG_0001.CR3", "IMG_0002.CR3", "IMG_0005.CR3"] {
+            let i: usize = ok[4..8].parse().unwrap();
+            assert_eq!(fs::read(dest.join(ok)).unwrap(), fs::read(&shots[i].path).unwrap(), "{ok} is whole");
+        }
     }
 }

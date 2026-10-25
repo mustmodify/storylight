@@ -1780,6 +1780,7 @@ mod prepare_tests {
         let shots = raf_card(&root.join("card"));
         let dest2 = dest.clone();
         let copier = std::thread::spawn(move || {
+            ing::set_copy_workers_for_tests(Some(1)); // this test reads "one file has landed" when the second is about to start (#288: three at once would not have)
             copy_step("k1", &shots, &dest2, |_| {}, move || {
                 // before each file: the first goes through, the second waits for the gate
                 static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
