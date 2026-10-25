@@ -588,6 +588,7 @@ pub async fn ingest_import(
     shots: Vec<ing::Shot>,
     override_dest: Option<String>,
     extra_copy: bool,
+    force_verify: Option<bool>,
 ) -> Result<ImportReply, String> {
     let Some(running) = ImportingKey::take(&key) else {
         return Err(ALREADY_IMPORTING.into());
@@ -602,7 +603,7 @@ pub async fn ingest_import(
     };
     prepare_import(&cat.0, &key, &name, &content_hash, &dest, extra_copy)?;
     let destination = dest.to_string_lossy().into_owned();
-    let verify = settings.verify_after_copy;
+    let verify = verify_wanted(settings.verify_after_copy, force_verify);
 
     if extra_copy {
         let done = run_import(app, cat.0.clone(), key, name, content_hash, shots, dest, true, verify).await?;
@@ -624,6 +625,12 @@ pub async fn ingest_import(
         let _ = app2.emit("ingest://done", event);
     });
     Ok(ImportReply { destination, outcome: None, record: None })
+}
+
+/// Whether an import's fresh copies are verified: the setting says so, or this import asks for it (#794: an import that is to delete
+/// the card's originals afterwards is verified whatever the setting).
+fn verify_wanted(setting: bool, force: Option<bool>) -> bool {
+    setting || force.unwrap_or(false)
 }
 
 /// Run `f` on a plain thread of its own at the lowest OS priority, like the
@@ -1643,5 +1650,20 @@ mod prepare_tests {
         assert_eq!(collection_names(&cat), vec!["Zoo"], "one collection, not two");
         assert_eq!(cat.images_of(&dest_str).unwrap().len(), 6, "it grew by the second event's files");
         std::fs::remove_dir_all(root).ok();
+    }
+}
+
+#[cfg(test)]
+mod verify_wanted_tests {
+    use super::verify_wanted;
+
+    /// #794: the setting alone, or an import that asks for it, verifies; neither does not.
+    #[test]
+    fn an_import_that_asks_is_verified_whatever_the_setting() {
+        assert!(!verify_wanted(false, None));
+        assert!(!verify_wanted(false, Some(false)));
+        assert!(verify_wanted(true, None), "the setting");
+        assert!(verify_wanted(true, Some(false)), "the setting is not switched off by an import");
+        assert!(verify_wanted(false, Some(true)), "an import that deletes from the card afterwards");
     }
 }

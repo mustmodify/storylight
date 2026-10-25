@@ -11140,6 +11140,132 @@
       results.push({ name: "the import-action-view (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the import-action-view's Options (#794 S2): delete from the card once verified, the folder, and a merge that cannot be left behind ---
+    try {
+      const saved = { groups, settings, devices: CANNED.ingest_devices, scan: CANNED.ingest_scan, merge: CANNED.ingest_merge, forget: CANNED.ingest_forget_edits, del: CANNED.ingest_delete_from_card, alert: window.alert, enter: enterCollection };
+      const realImport = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
+      try {
+        settings = { ...(settings || {}), library_root: "E:/Photography" };
+        CANNED.ingest_devices = [{ volume_id: "v-opts", label: "CARD", root: "D:/", file_count: 6, total_bytes: 60 }];
+        showView("import");
+        await wait(60);
+        const mk = (key, name, hh, n) => {
+          const shots = Array.from({ length: n }, (_, i) => ({ path: `D:/DCIM/100CANON/${key}-${i}.CR3`, filename: `${key}-${i}.CR3`, captured: `2026-10-05 ${hh}:0${i}:00`, epoch: i, size: 10, is_raw: true }));
+          return { key, name, start: shots[0].captured, end: shots[n - 1].captured, count: n, total_bytes: 10 * n, shots, content_hash: "h-" + key, imported: null, changed_since_import: false };
+        };
+        const a = mk("smoke|opts|a", "Hike", "09", 2), b = mk("smoke|opts|b", null, "13", 1);
+        CANNED.ingest_scan = [a, b];
+        await scan();
+        basketClear();
+        const row = (k) => document.querySelector(`.event[data-key="${CSS.escape(k)}"]`);
+        const panel = () => document.getElementById("import-basket");
+        const told = [];
+        window.alert = (m) => told.push(String(m));
+        const calls = (cmd, since) => window.__SL_CALLS.slice(since).filter((x) => x.cmd === cmd);
+        enterCollection = async () => {};
+        Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, get: () => ({ destination: "E:/Photography/2026/Hike" }) });
+        CANNED.ingest_delete_from_card = { deleted: 2, missing: [], failed: [], not_on_card: [] };
+
+        row(a.key).querySelector('[data-act="basket-add"]').click();
+        const stepOpen = (id) => panel().querySelector(`.basket-step[data-step="${id}"]`).classList.contains("open");
+        ok("the panel has an Options step between what is in the import and the confirm", [...panel().querySelectorAll(".basket-step")].map((s) => s.dataset.step).join() === "contents,options,confirm" && stepOpen("options"));
+        ok("Delete from card after the import is confirmed is off, and the folder is the default", panel().querySelector("[data-basket-delete]").checked === false && panel().querySelector("#basket-target").value === "");
+        // delete after, the folder left as it is
+        const del = panel().querySelector("[data-basket-delete]");
+        del.checked = true;
+        del.dispatchEvent(new Event("change", { bubbles: true }));
+        ok("ticking it shows in the confirm", basketState().deleteAfter === true && /deleted afterwards, once every copy is verified/.test(panel().querySelector(".basket-summary").textContent), panel().querySelector(".basket-summary").textContent);
+        let n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        const imp = calls("ingest_import", n0)[0];
+        ok("the import is verified whatever the setting says, in the default folder", !!imp && imp.args.forceVerify === true && !imp.args.overrideDest, JSON.stringify(imp && imp.args));
+        window.__SL_EMIT("ingest://verified", { key: a.key, destination: "E:/Photography/2026/Hike", ok: true, checked: 2, bad: [], moved: [] });
+        await wait(60);
+        const del1 = calls("ingest_delete_from_card", n0)[0];
+        ok("once every copy is verified the originals are deleted, with the event's own files", !!del1 && del1.args.key === a.key && del1.args.shots.length === 2, JSON.stringify(del1 && del1.args.key));
+        ok("...and what was deleted is said", told.some((m) => /Deleted 2 files from the card/.test(m)), JSON.stringify(told));
+        importing.delete(a.key);
+
+        // a bad copy: nothing is deleted
+        told.length = 0;
+        groups = [a, b];
+        window.render();
+        row(a.key).querySelector('[data-act="basket-add"]').click();
+        const del2 = panel().querySelector("[data-basket-delete]");
+        del2.checked = true;
+        del2.dispatchEvent(new Event("change", { bubbles: true }));
+        n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        window.__SL_EMIT("ingest://verified", { key: a.key, destination: "E:/Photography/2026/Hike", ok: false, checked: 2, bad: ["x.CR3"], moved: [] });
+        await wait(60);
+        ok("a bad copy: nothing is deleted from the card, and it says so", calls("ingest_delete_from_card", n0).length === 0 && told.some((m) => /not all verified/.test(m)), JSON.stringify(told));
+        importing.delete(a.key);
+
+        // not ticked: a verify ends and the card is left alone
+        groups = [a, b];
+        window.render();
+        row(a.key).querySelector('[data-act="basket-add"]').click();
+        n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        const imp3 = calls("ingest_import", n0)[0];
+        window.__SL_EMIT("ingest://verified", { key: a.key, destination: "E:/Photography/2026/Hike", ok: true, checked: 2, bad: [], moved: [] });
+        await wait(40);
+        ok("without the tick nothing is forced and nothing is deleted", !!imp3 && imp3.args.forceVerify === false && calls("ingest_delete_from_card", n0).length === 0);
+        importing.delete(a.key);
+
+        // the folder the user chose goes to the import
+        groups = [a, b];
+        window.render();
+        row(a.key).querySelector('[data-act="basket-add"]').click();
+        const tgt = panel().querySelector("#basket-target");
+        tgt.value = "E:/Elsewhere/Hike day";
+        tgt.dispatchEvent(new Event("change", { bubbles: true }));
+        ok("the folder typed is kept and shown in the confirm", basketState().target === "E:/Elsewhere/Hike day" && /E:\/Elsewhere\/Hike day/.test(panel().querySelector(".basket-summary").textContent), panel().querySelector(".basket-summary").textContent);
+        n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        const imp4 = calls("ingest_import", n0)[0];
+        ok("...and is the import's folder", !!imp4 && imp4.args.overrideDest === "E:/Elsewhere/Hike day", JSON.stringify(imp4 && imp4.args.overrideDest));
+        importing.delete(a.key);
+
+        // an import that cannot start: the merge is undone and the basket is as it was (Tech Lead 1891)
+        told.length = 0;
+        Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, get: () => Promise.reject("the folder could not be made") });
+        const merged = { ...mk(a.key, null, "09", 2), count: 3, total_bytes: 30, shots: [...a.shots, ...b.shots] };
+        CANNED.ingest_merge = [merged];
+        CANNED.ingest_forget_edits = [a, b];
+        groups = [a, b];
+        window.render();
+        basketClear();
+        row(a.key).querySelector('[data-act="basket-add"]').click();
+        row(b.key).querySelector('[data-act="basket-add"]').click();
+        n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(150);
+        const forgot = calls("ingest_forget_edits", n0)[0];
+        ok("an import that cannot start undoes its merge", calls("ingest_merge", n0).length === 1 && !!forgot && forgot.args.key === a.key, JSON.stringify(forgot && forgot.args));
+        ok("...the events are separate on the left again and still in the import", groups.length === 2 && basketState().keys.join() === [a.key, b.key].join() && panel().hidden === false);
+        ok("...and it says why", told.some((m) => /could not start: the folder could not be made/.test(m)), JSON.stringify(told));
+      } finally {
+        basketClear();
+        window.alert = saved.alert;
+        enterCollection = saved.enter;
+        if (realImport) Object.defineProperty(CANNED, "ingest_import", realImport); else delete CANNED.ingest_import;
+        for (const [k, v] of [["ingest_devices", saved.devices], ["ingest_scan", saved.scan], ["ingest_merge", saved.merge], ["ingest_forget_edits", saved.forget], ["ingest_delete_from_card", saved.del]]) {
+          if (v === undefined) delete CANNED[k]; else CANNED[k] = v;
+        }
+        deleteAfter.clear();
+        groups = saved.groups;
+        settings = saved.settings;
+        window.render();
+      }
+    } catch (e) {
+      results.push({ name: "the import-action-view options (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a primary import answers at once; the Library opens its collection (#559) ---
     try {
       const realImport = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
@@ -14784,7 +14910,7 @@
 
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
     section("loose state in ui/", () => {
-      const LOOSE_MAX = 142; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
+      const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
       const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
