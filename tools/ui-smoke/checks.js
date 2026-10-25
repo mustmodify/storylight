@@ -11266,6 +11266,99 @@
       results.push({ name: "the import-action-view options (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the import-action-view's Rename images (#794 S3): a name for the copies, previewed, refused with its reason, passed to the import ---
+    try {
+      const saved = { groups, settings, devices: CANNED.ingest_devices, scan: CANNED.ingest_scan, preview: CANNED.ingest_rename_preview, alert: window.alert, enter: enterCollection };
+      const realImport = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
+      try {
+        settings = { ...(settings || {}), library_root: "E:/Photography" };
+        CANNED.ingest_devices = [{ volume_id: "v-ren", label: "CARD", root: "D:/", file_count: 3, total_bytes: 30 }];
+        showView("import");
+        await wait(60);
+        const shots = Array.from({ length: 3 }, (_, i) => ({ path: `D:/DCIM/100CANON/IMG_000${i}.CR3`, filename: `IMG_000${i}.CR3`, captured: `2026-10-05 10:0${i}:00`, epoch: i, size: 10, is_raw: true }));
+        const a = { key: "smoke|ren|a", name: "Colors", start: shots[0].captured, end: shots[2].captured, count: 3, total_bytes: 30, shots, content_hash: "h", imported: null, changed_since_import: false };
+        CANNED.ingest_scan = [a];
+        await scan();
+        basketClear();
+        const panel = () => document.getElementById("import-basket");
+        const told = [];
+        window.alert = (m) => told.push(String(m));
+        enterCollection = async () => {};
+        Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, get: () => ({ destination: "E:/Photography/2026/Colors" }) });
+        const calls = (cmd, since) => window.__SL_CALLS.slice(since).filter((x) => x.cmd === cmd);
+        document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
+        ok("Rename images is off, with no field, by default", panel().querySelector("[data-basket-rename]").checked === false && !panel().querySelector("#basket-rename-text"));
+        const box = panel().querySelector("[data-basket-rename]");
+        box.checked = true;
+        box.dispatchEvent(new Event("change", { bubbles: true }));
+        ok("ticking it shows the name field", basketState().renameOn === true && !!panel().querySelector("#basket-rename-text"));
+        // typing shows the first and last names the backend gives
+        let n0 = window.__SL_CALLS.length;
+        const field = () => panel().querySelector("#basket-rename-text");
+        field().value = "colors";
+        field().dispatchEvent(new Event("input", { bubbles: true }));
+        await wait(40);
+        const asked = calls("ingest_rename_preview", n0).slice(-1)[0];
+        ok("the preview asks the backend with the text and the files", !!asked && asked.args.base === "colors" && asked.args.shots.length === 3, JSON.stringify(asked && asked.args.base));
+        ok("...and shows the first and last names", /colors-1\.CR3 … colors-3\.CR3 \(3 files\)/.test(panel().querySelector("#basket-rename-preview").textContent), panel().querySelector("#basket-rename-preview").textContent);
+        // a name Windows refuses is shown with its reason, and the import is not made
+        CANNED.ingest_rename_preview = { error: "A name can't contain \"/\".", first: "", last: "", count: 0 };
+        field().value = "a/b";
+        field().dispatchEvent(new Event("input", { bubbles: true }));
+        await wait(40);
+        ok("a refused name shows why", panel().querySelector("#basket-rename-preview").classList.contains("bad") && /can't contain/.test(panel().querySelector("#basket-rename-preview").textContent));
+        field().dispatchEvent(new Event("change", { bubbles: true }));
+        n0 = window.__SL_CALLS.length;
+        told.length = 0;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(60);
+        ok("...and the import is refused with the reason, before anything is merged or copied", calls("ingest_import", n0).length === 0 && calls("ingest_merge", n0).length === 0 && told.some((m) => /can't contain/.test(m)), JSON.stringify(told));
+        // an empty name with the box ticked is asked for
+        field().value = "";
+        field().dispatchEvent(new Event("change", { bubbles: true }));
+        told.length = 0;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(40);
+        ok("an empty name with Rename images on is asked for", told.some((m) => /Type a name for the images/.test(m)) && calls("ingest_import", n0).length === 0, JSON.stringify(told));
+        // a good name goes to the import
+        CANNED.ingest_rename_preview = { error: null, first: "colors-1.CR3", last: "colors-3.CR3", count: 3 };
+        field().value = "colors";
+        field().dispatchEvent(new Event("change", { bubbles: true }));
+        ok("the name is kept in the view and shown in the confirm", basketState().renameText === "colors" && /renamed colors-1, colors-2/.test(panel().querySelector(".basket-summary").textContent), panel().querySelector(".basket-summary").textContent);
+        n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        const imp = calls("ingest_import", n0)[0];
+        ok("the import carries the name for the copies", !!imp && imp.args.rename === "colors", JSON.stringify(imp && imp.args.rename));
+        importing.delete(a.key);
+        // not ticked: no rename is sent
+        groups = [a];
+        window.render();
+        document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
+        n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        const imp2 = calls("ingest_import", n0)[0];
+        ok("without the box ticked no rename is sent", !!imp2 && imp2.args.rename === null, JSON.stringify(imp2 && imp2.args.rename));
+        importing.delete(a.key);
+      } finally {
+        basketClear();
+        window.alert = saved.alert;
+        enterCollection = saved.enter;
+        if (realImport) Object.defineProperty(CANNED, "ingest_import", realImport); else delete CANNED.ingest_import;
+        CANNED.ingest_rename_preview = saved.preview;
+        for (const [k, v] of [["ingest_devices", saved.devices], ["ingest_scan", saved.scan]]) {
+          if (v === undefined) delete CANNED[k]; else CANNED[k] = v;
+        }
+        deleteAfter.clear();
+        groups = saved.groups;
+        settings = saved.settings;
+        window.render();
+      }
+    } catch (e) {
+      results.push({ name: "the import-action-view rename (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a primary import answers at once; the Library opens its collection (#559) ---
     try {
       const realImport = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
@@ -14470,6 +14563,54 @@
         document.getElementById("privacy-rows")?.remove();
         lbNow.innerHTML = saved707.html; openCollection = saved707.coll; collections = saved707.collections; scanActive = saved707.scan; childCollections = saved707.kids;
         setScreen(saved707.screen);
+      }
+    }
+
+    // --- #707 S5: search (Other Results), and the gate every way into a collection passes ---
+    {
+      const savedPrivacy = CANNED.collection_privacy_get;
+      const savedElse = palette.else;
+      const savedExpanded = new Set(palette.expanded);
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const hit = (name, collection, extra) => ({ kind: "photo", name, path: `${collection}/${name}`, collection, member: null, fuzzy: false, facts: null, sensitive: false, locked: false, ...extra });
+      try {
+        const hits = [hit("beach.cr3", "E:/s/Beach", { sensitive: true }), hit("beach2.cr3", "E:/s/Beach", { sensitive: true }), hit("cove.cr3", "E:/s/Cove", { sensitive: true, locked: true }), hit("plain.cr3", "E:/p/Plain")];
+        const split = splitSensitiveHits(hits);
+        ok("search sorts hits: those in Sensitive collections apart from the rest", split.sensitive.length === 3 && split.plain.length === 1 && split.plain[0].name === "plain.cr3");
+        const closed = sensitiveResultRows(split.sensitive, false);
+        ok("the Sensitive hits are one 'Other Results (3)' row and show no name", closed.length === 1 && closed[0].label === "Other Results (3)" && closed[0].kind === "more" && closed[0].id === "sensitive-results" && !/beach|cove/i.test(JSON.stringify(closed)));
+        const opened = sensitiveResultRows(split.sensitive, true);
+        ok("opened, it says 'This content is marked sensitive.' and offers Go to collection once per collection, a locked one marked", /This content is marked sensitive\./.test(opened[0].label) && opened.filter((r) => r.kind === "else").map((r) => r.label).join("|") === "Go to collection: Beach|Go to collection: Cove (locked)" && !/beach\.cr3|cove\.cr3/.test(JSON.stringify(opened)));
+        // through the palette's own rows
+        palette.else = { q: "x", hits, timer: 0, seq: palette.else.seq + 1, pending: "x" };
+        palette.expanded = new Set();
+        const rows = paletteElseRows("x", { hereCount: 1 });
+        ok("the palette lists the plain hit and the banner, and none of the Sensitive names", rows.some((r) => r.kind === "else" && /plain\.cr3/.test(r.label)) && rows.some((r) => r.kind === "more" && r.label === "Other Results (3)") && !rows.some((r) => /beach|cove/i.test(r.label)));
+        palette.expanded = new Set(["sensitive-results"]);
+        const shown = paletteElseRows("x", { hereCount: 1 });
+        ok("opening the banner lists the collections to go to", shown.filter((r) => /^Go to collection/.test(r.label || "")).length === 2);
+        palette.else = { q: "x", hits: hits.filter((h) => h.sensitive), timer: 0, seq: palette.else.seq + 1, pending: "x" };
+        palette.expanded = new Set();
+        ok("when every hit is Sensitive the palette still shows only the banner", paletteElseRows("x", { hereCount: 1 }).filter((r) => r.kind !== "divider").map((r) => r.label).join("|") === "Other Results (3)");
+
+        // the gate
+        const dlg = $("privacy-dialog");
+        CANNED.collection_privacy_get = { archived: false, sensitive: false, locked: true, own_archived: false, own_sensitive: false, own_locked: true, archived_from: null, sensitive_from: null, lock_owner: "E:/s/Cove", unlocked_secs: null };
+        ok("collectionIsShut: a locked collection that is not open", (await collectionIsShut("E:/s/Cove")) === true);
+        const wasOpen = openCollection;
+        const entering = enterCollection({ path: "E:/s/Cove", name: "Cove", count: 1, present: true });
+        await wait(30);
+        ok("entering a locked collection from anywhere asks the password first", dlg.open && /Unlock Cove/.test($("privacy-title").textContent) && openCollection === wasOpen);
+        $("privacy-cancel").click();
+        await entering;
+        ok("...and cancelling leaves the screen as it was", !dlg.open && openCollection === wasOpen);
+        CANNED.collection_privacy_get = { ...CANNED.collection_privacy_get, unlocked_secs: 120 };
+        ok("an open one passes the gate without asking; so does an unlocked one", (await collectionGate({ path: "E:/s/Cove", name: "Cove" })) === true && !dlg.open && (await collectionIsShut("E:/s/Cove")) === false);
+      } finally {
+        CANNED.collection_privacy_get = savedPrivacy;
+        palette.else = savedElse;
+        palette.expanded = savedExpanded;
+        if ($("privacy-dialog").open) $("privacy-dialog").close();
       }
     }
 

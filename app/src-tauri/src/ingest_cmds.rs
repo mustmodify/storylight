@@ -373,7 +373,23 @@ fn copy_step<F: FnMut(ing::ImportProgress), P: FnMut(), L: FnMut(ing::Landed)>(
     pace: P,
     on_landed: L,
 ) -> anyhow::Result<ing::ImportOutcome> {
-    ing::import_group_landing(key, shots, dest, false, on_progress, pace, on_landed)
+    copy_step_named(key, shots, None, dest, on_progress, pace, on_landed)
+}
+
+/// [`copy_step`] with the copies given new names (an import with Rename images, #794): `names[i]` is the name of `shots[i]`'s copy.
+fn copy_step_named<F: FnMut(ing::ImportProgress), P: FnMut(), L: FnMut(ing::Landed)>(
+    key: &str,
+    shots: &[ing::Shot],
+    names: Option<&[String]>,
+    dest: &std::path::Path,
+    on_progress: F,
+    pace: P,
+    on_landed: L,
+) -> anyhow::Result<ing::ImportOutcome> {
+    match names {
+        Some(names) => ing::import_group_landing_named(key, shots, names, dest, false, on_progress, pace, on_landed),
+        None => ing::import_group_landing(key, shots, dest, false, on_progress, pace, on_landed),
+    }
 }
 
 /// What an import does before its first byte (#559, import-flow.md section
@@ -449,6 +465,7 @@ async fn run_import(
     name: String,
     content_hash: String,
     shots: Vec<ing::Shot>,
+    names: Option<Vec<String>>,
     dest: PathBuf,
     extra_copy: bool,
     verify_after_copy: bool,
@@ -490,9 +507,10 @@ async fn run_import(
                     std::time::Instant::now(),
                 ))
             });
-            let outcome = copy_step(
+            let outcome = copy_step_named(
                 &key2,
                 &shots,
+                names.as_deref(),
                 &dest2,
                 |p| {
                     note_import_progress(task, &p);
@@ -589,6 +607,7 @@ pub async fn ingest_import(
     override_dest: Option<String>,
     extra_copy: bool,
     force_verify: Option<bool>,
+    rename: Option<String>,
 ) -> Result<ImportReply, String> {
     let Some(running) = ImportingKey::take(&key) else {
         return Err(ALREADY_IMPORTING.into());
@@ -601,12 +620,17 @@ pub async fn ingest_import(
         Some(d) => PathBuf::from(d),
         None => ing::destination_for(&settings, &name, &start),
     };
+    // Rename images (#794): the copies' names are planned before the first byte and kept on the record, so a later Finish, Verify,
+    // Import N new or Delete from card finds each card file's copy by its new name. A name typed that Windows refuses is refused here.
+    let rename_check = if extra_copy { Ok(None) } else { rename.as_deref().filter(|t| !t.trim().is_empty()).map(ing::check_rename_base).transpose() };
+    let typed_base = rename_check?;
     prepare_import(&cat.0, &key, &name, &content_hash, &dest, extra_copy)?;
+    let names = if extra_copy { None } else { plan_import_rename(&cat.0, &key, &shots, typed_base.as_deref(), &dest)? };
     let destination = dest.to_string_lossy().into_owned();
     let verify = verify_wanted(settings.verify_after_copy, force_verify);
 
     if extra_copy {
-        let done = run_import(app, cat.0.clone(), key, name, content_hash, shots, dest, true, verify).await?;
+        let done = run_import(app, cat.0.clone(), key, name, content_hash, shots, names, dest, true, verify).await?;
         drop(running);
         return Ok(ImportReply { destination, outcome: Some(done.outcome), record: Some(done.record) });
     }
@@ -615,7 +639,7 @@ pub async fn ingest_import(
     tauri::async_runtime::spawn(async move {
         let _running = running; // held until the import has ended
         let app2 = app.clone();
-        let event = match run_import(app, cat2, key2.clone(), name, content_hash, shots, dest, false, verify).await {
+        let event = match run_import(app, cat2, key2.clone(), name, content_hash, shots, names, dest, false, verify).await {
             Ok(done) => serde_json::json!({ "key": key2, "destination": dest_str, "outcome": done.outcome, "record": done.record }),
             Err(e) => {
                 crate::applog::warn("proc", &format!("import of {dest_str} failed: {e}"));
@@ -625,6 +649,59 @@ pub async fn ingest_import(
         let _ = app2.emit("ingest://done", event);
     });
     Ok(ImportReply { destination, outcome: None, record: None })
+}
+
+/// The names an import gives its copies (#794): `None` when its copies keep the card's names. An import that renamed before keeps its
+/// base and every name it gave (a file the record names keeps that name; a new one continues from the highest number in the folder),
+/// so Finish import and Import N new go on where it left off; otherwise `typed` starts one. The result is kept on the record.
+fn plan_import_rename(
+    cat: &storylight_catalog::Catalog,
+    key: &str,
+    shots: &[ing::Shot],
+    typed: Option<&str>,
+    dest: &std::path::Path,
+) -> Result<Option<Vec<String>>, String> {
+    let prior = cat.import_rename_get(key).map_err(err)?;
+    let base = match (&prior, typed) {
+        (Some(p), _) => p.base.clone(),
+        (None, Some(t)) => t.to_string(),
+        (None, None) => return Ok(None),
+    };
+    let known = prior.map(|p| p.names).unwrap_or_default();
+    let names = ing::plan_renames(shots, &base, dest, &known);
+    let mut all = known;
+    for (s, n) in shots.iter().zip(&names) {
+        all.insert(ing::card_key(s), n.clone());
+    }
+    cat.import_rename_put(key, &ing::RenameRecord { base, names: all }).map_err(err)?;
+    Ok(Some(names))
+}
+
+/// What the Rename images field shows under it: the first and last names, or why the text is refused.
+#[derive(serde::Serialize, Default)]
+pub struct RenamePreview {
+    pub error: Option<String>,
+    pub first: String,
+    pub last: String,
+    pub count: usize,
+}
+
+/// The preview of a rename (#794): the names the files of `shots` would get, in capture order, from 1.
+#[tauri::command(async)]
+pub fn ingest_rename_preview(base: String, shots: Vec<ing::Shot>) -> RenamePreview {
+    let base = match ing::check_rename_base(&base) {
+        Ok(b) => b,
+        Err(error) => return RenamePreview { error: Some(error), ..Default::default() },
+    };
+    let names = ing::plan_renames(&shots, &base, std::path::Path::new(""), &Default::default());
+    let mut order: Vec<usize> = (0..shots.len()).collect();
+    order.sort_by(|&a, &b| shots[a].epoch.cmp(&shots[b].epoch).then(shots[a].filename.cmp(&shots[b].filename)));
+    RenamePreview {
+        error: None,
+        first: order.first().map(|&i| names[i].clone()).unwrap_or_default(),
+        last: order.last().map(|&i| names[i].clone()).unwrap_or_default(),
+        count: shots.len(),
+    }
 }
 
 /// Whether an import's fresh copies are verified: the setting says so, or this import asks for it (#794: an import that is to delete
@@ -811,6 +888,10 @@ pub async fn ingest_delete_from_card(
     // The probing (a lookup of every lettered drive, a canonicalize) runs inside
     // the task, off the async workers; a refusal comes back as `refused`.
     let volume_id = key.split('|').next().unwrap_or_default().to_string();
+    // An import that renamed its copies is matched through its record: each card file's copy carries the name the record gave it.
+    let names: Option<Vec<String>> = cat.0.import_rename_get(&key).map_err(err)?.map(|rn| {
+        shots.iter().map(|s| rn.names.get(&ing::card_key(s)).cloned().unwrap_or_else(|| s.filename.clone())).collect()
+    });
     let report = crate::tasks::run_job(
         crate::tasks::Spec {
             kind: "delete-from-card",
@@ -835,7 +916,7 @@ pub async fn ingest_delete_from_card(
                     dest.display()
                 ));
             }
-            Ok(ing::delete_verified_from_card(&shots, &dest, &roots))
+            Ok(ing::delete_verified_from_card_named(&shots, names.as_deref(), &dest, &roots))
         },
     )
     .await?;

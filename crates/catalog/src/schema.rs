@@ -24,7 +24,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 29;
+pub const CURRENT_VERSION: i64 = 30;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -130,6 +130,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         27 => v27_photos_collection_index(tx),
         28 => v28_collection_walked(tx),
         29 => v29_collection_privacy(tx),
+        30 => v30_import_rename(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1110,6 +1111,14 @@ fn v24_search(tx: &Transaction) -> Result<()> {
          INSERT INTO stacks_fts(stacks_fts) VALUES ('rebuild');
          INSERT INTO photos_fts(photos_fts) VALUES ('rebuild');",
 )?;
+    Ok(())
+}
+
+/// v30 — the names an import gave its copies (#794, Rename images): `imports.rename` is the JSON of a `RenameRecord` (the name typed and, for
+/// each card file, the name of its copy), or '' for an import whose copies kept the card's names. It is how Finish import, Verify, Import N
+/// new and Delete from card find a card file's copy after a rename. No existing row changes meaning: '' is every import so far.
+fn v30_import_rename(tx: &Transaction) -> Result<()> {
+    tx.execute_batch("ALTER TABLE imports ADD COLUMN rename TEXT NOT NULL DEFAULT '';")?;
     Ok(())
 }
 
