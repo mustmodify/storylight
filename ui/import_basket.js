@@ -5,7 +5,7 @@
 // leaving the Import screen and coming back (docs/design/view-state.md).
 //
 // Steps so far: what is in the import, the options (delete from the card once the import is confirmed, the target folder, and Rename
-// images) and the confirm. Auto WB and colour (S4) and the go/stay choice (S5) come in later slices.
+// images, Auto WB and Auto color) and the confirm. The go/stay choice (S5) comes in a later slice.
 
 /// The steps of the panel, in order: [id, title].
 const BASKET_STEPS = [
@@ -69,6 +69,8 @@ function basketRestore(snap) {
   SL.dispatch({ type: "import.basket.target.set", target: snap.target });
   SL.dispatch({ type: "import.basket.renameOn.set", on: snap.renameOn });
   SL.dispatch({ type: "import.basket.renameText.set", text: snap.renameText });
+  SL.dispatch({ type: "import.basket.autoWb.set", on: snap.autoWb });
+  SL.dispatch({ type: "import.basket.autoColor.set", on: snap.autoColor });
 }
 
 /// The first event was renamed on the left (beginRename): the import's name follows when the user had set one here.
@@ -122,6 +124,9 @@ function basketStepBodyHtml(id, gs, title) {
              <div id="basket-rename-preview" class="basket-note" role="status"></div>`
           : ""
       }
+      <!-- Auto WB correction (data-basket-auto-wb, state autoWb) is not offered until Auto WB exists (#749): a box that changes nothing would mislead -->
+      <label class="basket-opt"><input type="checkbox" data-basket-auto-color ${b.autoColor ? "checked" : ""}> Auto color correction</label>
+      <div class="basket-note">Lightroom-like Light and Colour sliders on the photos, after the copy, as one undoable step for the import; a photo you have already edited keeps its edit. The files are never changed.</div>
       <label class="basket-field" for="basket-target">Folder</label>
       <div class="basket-target-row">
         <input id="basket-target" class="event-title-input" value="${esc(b.target)}" placeholder="" aria-label="The folder the import goes to" spellcheck="false">
@@ -133,7 +138,9 @@ function basketStepBodyHtml(id, gs, title) {
   return `<div class="basket-summary">${count} ${count === 1 ? "photo" : "photos"} from ${gs.length} ${gs.length === 1 ? "event" : "events"}
       into one collection, <strong>${esc(title)}</strong>, in ${esc(into)}.${
     b.renameOn && b.renameText.trim() ? ` The files are renamed ${esc(b.renameText.trim())}-1, ${esc(b.renameText.trim())}-2 … in the order they were shot.` : ""
-  }${b.deleteAfter ? " The card's originals are deleted afterwards, once every copy is verified." : ""}</div>
+  }${b.autoColor ? " Auto color is put on the photos afterwards, as one undoable step." : ""}${
+    b.deleteAfter ? " The card's originals are deleted afterwards, once every copy is verified." : ""
+  }</div>
     <button class="btn primary" data-basket-import ${basketNamed(gs) ? "" : 'title="Name the import first: its name is its folder"'}>Import</button>`;
 }
 
@@ -244,6 +251,14 @@ function renderBasket() {
       SL.dispatch({ type: "import.basket.deleteAfter.set", on: del.checked });
       renderBasket();
     };
+  for (const [sel, type] of [["[data-basket-auto-wb]", "import.basket.autoWb.set"], ["[data-basket-auto-color]", "import.basket.autoColor.set"]]) {
+    const box = aside.querySelector(sel);
+    if (box)
+      box.onchange = () => {
+        SL.dispatch({ type, on: box.checked });
+        renderBasket();
+      };
+  }
   const rn = aside.querySelector("[data-basket-rename]");
   if (rn)
     rn.onchange = () => {
@@ -351,7 +366,7 @@ async function importBasket() {
     if (merged) await basketUndoMerge(target.key, ownName, snap);
     return;
   }
-  const opts = { dest: snap.target.trim() || null, forceVerify: snap.deleteAfter, rename: rename || null };
+  const opts = { dest: snap.target.trim() || null, forceVerify: snap.deleteAfter, rename: rename || null, autoColor: snap.autoColor, autoWb: snap.autoWb };
   if (snap.deleteAfter) deleteAfter.set(target.key, target.shots);
   SL.dispatch({ type: "import.basket.clear" });
   render();
