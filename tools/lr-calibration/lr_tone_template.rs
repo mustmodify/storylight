@@ -169,11 +169,14 @@ mod tests {
         }
     }
 
-    /// Blacks and Shadows leave a pure white alone; Whites and Highlights leave the deep shadows alone.
+    /// Blacks and Shadows leave a pure white nearly alone; Whites and Highlights leave the deep shadows alone. At the
+    /// +-100 ends (measured from Lightroom's exports, batch H) Blacks does move the brightest tones, by about 4 levels
+    /// at -100 (Lightroom's Blacks reaches up into the highlights a little), so the limit there is 6.
     #[test]
     fn each_slider_stays_in_its_part_of_the_range() {
         for v in [-1.0f32, -0.6, 0.4, 1.0] {
-            assert!(BLACKS.at(v, 1.0).abs() * 255.0 < 3.0 && BLACKS.at(v, 0.95).abs() * 255.0 < 3.0, "blacks {v}");
+            let blacks_limit = if v.abs() > 0.99 { 6.0 } else { 3.0 };
+            assert!(BLACKS.at(v, 1.0).abs() * 255.0 < blacks_limit && BLACKS.at(v, 0.95).abs() * 255.0 < blacks_limit, "blacks {v}");
             assert!(SHADOWS.at(v, 1.0).abs() * 255.0 < 3.0, "shadows {v}");
             assert!(WHITES.at(v, 0.03).abs() * 255.0 < 3.0, "whites {v}");
             assert!(HIGHLIGHTS.at(v, 0.03).abs() * 255.0 < 3.0, "highlights {v}");

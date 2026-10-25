@@ -42,8 +42,12 @@ def extend(rows):
     pos = [v for v in vs if v > 0]
     def ext(a, b, target):  # slope between the two outermost measured rows on one side
         return [rows[b][i] + (rows[b][i] - rows[a][i]) * (target - b) / (b - a) for i in range(NT)]
-    rows[-1.0] = ext(neg[-2], neg[-1], -1.0) if False else ext(sorted(neg, reverse=True)[-2], sorted(neg, reverse=True)[-1], -1.0)
-    rows[1.0] = ext(pos[-2], pos[-1], 1.0)
+    # The +-100 rows are measured now (batch H, #543's ends); only a slider with no export at an end is extrapolated
+    # from the slope of its last two measured rows, as the first fit had to do for every slider.
+    if -1.0 not in rows:
+        rows[-1.0] = ext(sorted(neg, reverse=True)[-2], sorted(neg, reverse=True)[-1], -1.0)
+    if 1.0 not in rows:
+        rows[1.0] = ext(pos[-2], pos[-1], 1.0)
     return rows
 
 

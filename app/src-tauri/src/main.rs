@@ -2497,6 +2497,7 @@ fn main() {
             ingest_cmds::ingest_devices,
             ingest_cmds::ingest_settings,
             ingest_cmds::ingest_scan,
+            ingest_cmds::ingest_duplicates,
             ingest_cmds::ingest_rename_preview,
             ingest_cmds::ingest_skipped,
             ingest_cmds::ingest_importing,

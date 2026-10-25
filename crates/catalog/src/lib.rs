@@ -1965,6 +1965,41 @@ impl Catalog {
         stored.strip_prefix(&format!("{mtime}:{}:", md.len())).map(str::to_string)
     }
 
+    /// Every content key the catalog remembers (#795), read on a reader: `content key -> the paths that have it` and the set of sizes among
+    /// them (a key starts with its size in hex). Entries are whatever was ever keyed, library photos AND any other file a cache keyed (a
+    /// card's, for its thumbnails): the caller keeps only what lies in a collection. The sizes let a card file whose size is not here be ruled
+    /// out without reading it.
+    pub fn library_key_index(&self) -> Result<LibraryKeys> {
+        let conn = self.reader();
+        // "content_key:" up to the next character (';' follows ':'): an index range, not a scan of the meta table
+        let mut st = conn.prepare("SELECT key, value FROM meta WHERE key >= 'content_key:' AND key < 'content_key;'")?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out = LibraryKeys::default();
+        for (slot, value) in rows {
+            let Some(path) = slot.strip_prefix("content_key:") else { continue };
+            // "<mtime>:<size>:<key>"
+            let Some(key) = value.splitn(3, ':').nth(2) else { continue };
+            if let Some(size) = key.split('-').next().and_then(|h| u64::from_str_radix(h, 16).ok()) {
+                out.sizes.insert(size);
+            }
+            out.by_key.entry(key.to_string()).or_default().push(path.to_string());
+        }
+        Ok(out)
+    }
+
+    /// The paths of photos in the catalog that have no remembered content key, at most `limit` (#795): the Import screen queues them for the
+    /// background key chore, so a card file can be matched against them later.
+    pub fn photos_without_key(&self, limit: usize) -> Result<Vec<String>> {
+        let conn = self.reader();
+        let mut st = conn.prepare(
+            "SELECT p.path FROM photos p WHERE NOT EXISTS (SELECT 1 FROM meta m WHERE m.key = 'content_key:' || lower(replace(p.path, char(92), '/'))) LIMIT ?1",
+        )?;
+        let rows = st.query_map([limit as i64], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
         self.writer().execute(
             "INSERT INTO meta(key,value) VALUES(?1,?2)
@@ -4912,6 +4947,13 @@ fn prefix_upper(prefix: &pathkey::DirPrefix) -> Option<String> {
 /// column `col` (`ExifFacts.captured_at`, unix seconds), or NULL. `json_valid`
 /// first, so one malformed blob reads as "no EXIF time" instead of failing the
 /// whole statement (and the transaction around it).
+/// The content keys the catalog remembers ([`Catalog::library_key_index`]).
+#[derive(Debug, Default, Clone)]
+pub struct LibraryKeys {
+    pub by_key: std::collections::HashMap<String, Vec<String>>,
+    pub sizes: std::collections::HashSet<u64>,
+}
+
 /// A file's content key and whether this call had to compute it ([`Catalog::content_key`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentKey {
