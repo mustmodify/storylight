@@ -4,7 +4,13 @@
 //!   - `after`: is queued once the copy has ended (today's order), or
 //!   - `overlap`: is queued per file as each one lands, at the Background lane.
 //!
-//!   cargo run --release -p storylight-library --example landing_overlap_probe -- <source folder> [--n 300] [--rounds 2] [--modes after,overlap,1,2]
+//!   cargo run --release -p storylight-library --example landing_overlap_probe -- <source folder> [--n 300] [--rounds 2] [--modes after,overlap,1,2] [--cold] [--skip 0] [--copy-threads 3]
+//!
+//! `--cold` (#664, 2026-10-25): no warm-up read of the source, and every run copies its OWN slice of `--n` files (run k takes
+//! files k*n .. (k+1)*n of the sorted list), so no run reads a file an earlier run touched; the card's read speed is then
+//! part of every run, as in a real import. `--copy-threads T` copies up to T files at once, in order, as the importer does
+//! since #288 (default 1, one at a time, as before). `--skip K` starts the cold slices at file K, for a second invocation
+//! that must not touch what the first one read.
 //!
 //! Reads the first `--n` media files of the source (read-only; it may be JW's library) and copies them one at a
 //! time into a folder of its own under the temp folder, which it removes after each run. Each run has cold
@@ -21,7 +27,7 @@ use storylight_library::work::{Job, Lane, Want, WorkQueue, Workers};
 
 /// `cap`: None = the analysis waits for the copy to end; Some(0) = every landed file is queued at once;
 /// Some(k) = at most k analysis jobs are outstanding while the copy goes on, the rest wait until it ends.
-fn run(files: &[PathBuf], dest: &std::path::Path, cap: Option<usize>, cache: &std::path::Path) -> (f64, f64) {
+fn run(files: &[PathBuf], dest: &std::path::Path, cap: Option<usize>, cache: &std::path::Path, copy_threads: usize) -> (f64, f64) {
     std::fs::create_dir_all(cache).unwrap();
     std::env::set_var("LOCALAPPDATA", cache);
     std::fs::create_dir_all(dest).unwrap();
@@ -70,11 +76,19 @@ fn run(files: &[PathBuf], dest: &std::path::Path, cap: Option<usize>, cache: &st
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
         });
-        for f in files.iter() {
-            let to = dest.join(f.file_name().unwrap());
-            std::fs::copy(f, &to).unwrap();
-            landed.lock().unwrap().push(to);
-        }
+        // Up to `copy_threads` files at once, each started in order; a file lands when its copy ends.
+        let next_file = AtomicUsize::new(0);
+        std::thread::scope(|c| {
+            for _ in 0..copy_threads.max(1) {
+                c.spawn(|| loop {
+                    let i = next_file.fetch_add(1, SeqCst);
+                    let Some(f) = files.get(i) else { break };
+                    let to = dest.join(f.file_name().unwrap());
+                    std::fs::copy(f, &to).unwrap();
+                    landed.lock().unwrap().push(to);
+                });
+            }
+        });
         copy_ms = t0.elapsed().as_secs_f64() * 1000.0;
         copying.store(false, SeqCst);
         feeder.join().unwrap();
@@ -95,11 +109,15 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let source = args.next().expect("usage: landing_overlap_probe <source folder> [--n 300] [--rounds 2] [--modes after,overlap,1,2]");
     let (mut n, mut rounds) = (300usize, 2usize);
+    let (mut cold, mut copy_threads, mut skip) = (false, 1usize, 0usize);
     let mut modes: Vec<Option<usize>> = vec![None, Some(0)];
     while let Some(a) = args.next() {
         match a.as_str() {
             "--n" => n = args.next().unwrap().parse().unwrap(),
             "--rounds" => rounds = args.next().unwrap().parse().unwrap(),
+            "--cold" => cold = true,
+            "--skip" => skip = args.next().unwrap().parse().unwrap(),
+            "--copy-threads" => copy_threads = args.next().unwrap().parse().unwrap(),
             // e.g. --modes after,overlap,1,2 (a number is the cap; overlap is uncapped)
             "--modes" => {
                 modes = args
@@ -119,12 +137,17 @@ fn main() {
     let mut files: Vec<PathBuf> =
         std::fs::read_dir(&source).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file() && lib::is_media_path(p)).collect();
     files.sort();
+    let all_files = files.clone();
     files.truncate(n);
     let bytes: u64 = files.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
     println!("{} files, {:.1} GB, {} workers", files.len(), bytes as f64 / 1e9, lib::work::default_workers());
     // Read the source once so every run copies from the OS cache: the runs differ in what the analysis does, not in how cold the card was.
-    for f in &files {
-        let _ = std::fs::read(f);
+    if !cold {
+        for f in &files {
+            let _ = std::fs::read(f);
+        }
+    } else {
+        assert!(all_files.len() >= skip + n * rounds * modes.len(), "--cold needs {} files, the source has {}", n * rounds * modes.len(), all_files.len());
     }
     let mut results: std::collections::BTreeMap<String, Vec<(f64, f64)>> = Default::default();
     let root = std::env::temp_dir().join(format!("sl-landing-probe-{}", std::process::id()));
@@ -132,7 +155,9 @@ fn main() {
     for round in 0..rounds {
         for cap in modes.iter().copied() {
             k += 1;
-            let (copy, ranked) = run(&files, &root.join(format!("dest{k}")), cap, &root.join(format!("cache{k}")));
+            // Cold: this run's own slice, so nothing it reads was read before.
+            let slice: &[PathBuf] = if cold { &all_files[skip + (k - 1) * n..skip + k * n] } else { &files };
+            let (copy, ranked) = run(slice, &root.join(format!("dest{k}")), cap, &root.join(format!("cache{k}")), copy_threads);
             let label = match cap {
                 None => "after".to_string(),
                 Some(0) => "overlap".to_string(),

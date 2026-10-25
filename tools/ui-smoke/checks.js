@@ -3811,6 +3811,28 @@
     ok("a selection moves together, in its own order", keys(reorderGroupings(list, new Set(["a", "c"]), "d", true)) === "bdac",
       keys(reorderGroupings(list, new Set(["a", "c"]), "d", true)));
 
+    // #620: in a view sorted by something other than hand order, a drag starts from the order on screen
+    {
+      const S = (key, captured) => ({ key, uuid: `u-${key}`, frames: [{ filename: `${key}.cr3`, path: `E:/h/${key}.cr3`, captured, epoch: 0 }] });
+      const hand = [S("c", "2026-01-03"), S("a", "2026-01-01"), S("d", "2026-01-04"), S("b", "2026-01-02")];
+      const none = () => 0;
+      const onScreen = sortStacks(hand, "time", none);
+      ok("(#620) sorted by time the screen shows a b c d though the hand order is c a d b", keys(onScreen) === "abcd" && keys(hand) === "cadb");
+      const start = adoptDisplayedOrder(hand, onScreen);
+      ok("...a drag starts from that order, the stacks of the stored list", keys(start) === "abcd" && start.every((g) => hand.includes(g)));
+      const dropped = reorderGroupings(start, new Set(["d"]), "b", false);
+      ok("...dropping d before b leaves every other stack where it was on screen (a, b, c in the same order)", keys(dropped) === "adbc" && keys(dropped).replace("d", "") === "abc", keys(dropped));
+      ok("...where moving it in the stored hand order put them all back in c a d b, every stack jumping", keys(reorderGroupings(hand, new Set(["d"]), "b", false)) === "cadb", keys(reorderGroupings(hand, new Set(["d"]), "b", false)));
+      ok("in hand order the order on screen is the stored one: nothing is adopted", keys(adoptDisplayedOrder(hand, sortStacks(hand, "hand", none))) === "cadb");
+      // a flag filter hid b: it keeps its slot; the others take the displayed order around it
+      const shownNoB = onScreen.filter((g) => g.key !== "b");
+      const adoptedNoB = adoptDisplayedOrder(hand, shownNoB);
+      ok("a stack a filter hides keeps its slot; the ones shown take their slots in the order shown", keys(adoptedNoB) === "acdb" && adoptedNoB[3] === hand[3], keys(adoptedNoB));
+      // reduced copies (what a filter draws) put the real stacks back
+      const reduced = shownNoB.map((g) => ({ ...g, hidden: 1 }));
+      ok("the copies a filter draws never replace the stacks themselves", adoptDisplayedOrder(hand, reduced).every((g) => hand.includes(g)));
+    }
+
     ok("a stack is named by uuid, a loose photo by filename",
       JSON.stringify(orderElement(list[0])) === '{"stack":"u-a"}' && JSON.stringify(orderElement(list[1])) === '{"photo":"b.cr3"}');
     ok("a cluster the scan hasn't stored yet isn't named", orderElement(G("x", ["x1.cr3", "x2.cr3"])) === null);
@@ -3881,6 +3903,18 @@
       ok("once grouping is done, a reorder sends the whole order",
         last && JSON.stringify(last.order) === '[{"photo":"b.cr3"},{"stack":"u-a"}]' && last.actor === "user",
         JSON.stringify(last));
+
+      // #620: the view is sorted, so the screen shows b then a while the stored hand order is a then b. A drop that leaves the screen as
+      // it was sends nothing; a drop that moves a stack sends the order on screen with the move applied.
+      groupings = list;
+      const shown = [list[1], list[0]];
+      const m = sent("stack.order.set").length;
+      reorderTo(shown, false, shown);
+      ok("(#620) a drop that leaves the order on screen as it was sends nothing, though the stored order differs", sent("stack.order.set").length === m);
+      reorderTo([list[0], list[1]], false, shown);
+      const t = sent("stack.order.set");
+      const lastT = t.length > m ? t[t.length - 1].args.payload : null;
+      ok("...and a drop that moves one sends the order on screen with the move applied", lastT && JSON.stringify(lastT.order) === '[{"stack":"u-a"},{"photo":"b.cr3"}]', JSON.stringify(lastT));
     } finally {
       openCollection = savedColl;
       groupings = savedGroupings;

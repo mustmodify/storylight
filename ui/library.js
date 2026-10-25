@@ -1530,11 +1530,12 @@ function applyHeldOrder(list, held) {
 }
 
 /// Show `next` as the collection's order, and keep it: sent now, or held until
-/// the grouping scan is done.
-async function reorderTo(next, keepLoupe = false) {
+/// the grouping scan is done. `shown` is the order the screen shows now (the stored order unless the view is sorted, #620): a drop
+/// that leaves it as it is sends nothing.
+async function reorderTo(next, keepLoupe = false, shown = groupings) {
   if (!openCollection) return;
   const path = openCollection.path;
-  if (next.length === groupings.length && next.every((g, i) => g.key === groupings[i].key)) return; // dropped where it was
+  if (next.length === shown.length && next.every((g, i) => g.key === shown[i].key)) return; // dropped where it was
   const prev = groupings;
   groupings = next;
   groupingsCache.set(path, groupings);
@@ -5915,7 +5916,10 @@ function wireStackDrag(g0, stack) {
       }
       pendingRegroup = false;
       // in the stack column (levels 2 and 3) the drop is the column's: the level and the open stack stay (#750)
-      await reorderTo(reorderGroupings(groupings, moved, targetKey, state.insert.after), !!stackCol);
+      // A drag in a view sorted by time, rating or flag starts from the order on screen, not the stored hand order, so no other stack
+      // jumps (#620); in hand order the two are the same.
+      const shown = adoptDisplayedOrder(groupings, visibleStacks(groupings));
+      await reorderTo(reorderGroupings(shown, moved, targetKey, state.insert.after), !!stackCol, shown);
       selectedGroupings.clear();
       return;
     }
