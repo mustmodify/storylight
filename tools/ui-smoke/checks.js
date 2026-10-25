@@ -6377,6 +6377,27 @@
       ok("...the bus's line is named in words and shows now and the most at once", !!dispRow && /Announcements waiting/.test(dispRow.textContent) && dispRow.cells[1].textContent === "0" && dispRow.cells[2].textContent === "100", dispRow && dispRow.textContent);
       ok("...a request lane is named for its topic", /Requests waiting for stack\.set/.test(line && line.textContent), line && line.textContent.slice(0, 300));
       ok("...it asked for the same window", calls("dev_queues").length >= 1 && typeof calls("dev_queues")[0].args.since === "number", JSON.stringify(calls("dev_queues").map((c) => c.args)));
+      // #802: the machine's own words in the held-back lane and on the requests it slowed, nothing when it is healthy.
+      {
+        const savedQueues = devEff.queues;
+        const held = { name: "throttle:disk", last_depth: 2, max_peak: 5, series: [[1, 5], [2, 2]] };
+        devEff.queues = { queues: [held, { ...held, name: "dispatcher" }] };
+        window.__SL_EMIT("health://tick", { score: 3.2, band: "green", waitLine: null });
+        const healthyQueues = renderDevQueues();
+        ok("(#802) with a healthy machine the held-back lane says nothing about the machine", !/data-role="queue-wait"/.test(healthyQueues));
+        window.__SL_EMIT("health://tick", { score: 0.5, band: "red", waitLine: "Waiting: the computer is busy (processor at 95%)." });
+        const heldQueues = renderDevQueues();
+        ok("...held, the lane carries the shared line, once", (heldQueues.match(/data-role="queue-wait">Waiting: the computer is busy \(processor at 95%\)\./g) || []).length === 1, heldQueues.slice(0, 400));
+        devEff.queues = { queues: [{ ...held, last_depth: 0 }] };
+        ok("...a lane with nothing waiting in it does not", !/data-role="queue-wait"/.test(renderDevQueues()));
+        devEff.queues = savedQueues;
+        const nowS = Date.now() / 1000;
+        const req = (id, startedAgo, ms) => ({ id, command: "x", initiated_at: nowS - startedAgo, lane: null, ahead: null, values: { "end to end": ms } });
+        const rows = devSlowest({ requests: [req("during", 0.5, 800), req("before", 600, 800)] });
+        ok("(#802) a slow request that ran while the machine was held carries its line", /data-slow="during">[\s\S]*?data-role="slow-wait">Waiting: the computer is busy/.test(rows), rows.slice(0, 400));
+        ok("...one that ran long before it does not", !/data-slow="before">[\s\S]*?slow-wait[\s\S]*?<\/tr>/.test(rows.replace(/<tr data-slow="during">[\s\S]*?<\/tr>/, "")), rows.slice(0, 500));
+        window.__SL_EMIT("health://tick", { score: 3.2, band: "green", waitLine: null });
+      }
       // #762 O2b: the headline: key presses and clicks over 200 ms to the next paint.
       const sin = view.querySelector("[data-inputs-section]");
       ok("(#762) the Efficiency tab has a Slow inputs headline: how many took over 200 ms, over 500, and a rate an hour",

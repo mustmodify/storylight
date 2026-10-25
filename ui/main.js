@@ -447,6 +447,26 @@ function machineWaitLine() {
   return (lastHealthTick && lastHealthTick.waitLine) || "";
 }
 
+/// The lines the machine had for the last hour, one per health tick that had one, so the dev board can say what a request that is
+/// already over was waiting on (#802). The words are [`machineWaitLine`]'s own, taken from the same tick.
+const machineWaitHistory = (() => {
+  const log = []; // {at (unix seconds), line}
+  const keep = 3600;
+  return {
+    note(h, nowSeconds) {
+      const now = nowSeconds == null ? Date.now() / 1000 : nowSeconds;
+      if (h && h.waitLine) log.push({ at: now, line: h.waitLine });
+      while (log.length && log[0].at < now - keep) log.shift();
+    },
+    /// What the machine said while a request was in flight (`from` to `to`, unix seconds), or "": the first line a health tick (every
+    /// second and a half) had in that time, with a tick's width either side. Healthy through the whole request: nothing.
+    during(from, to) {
+      const hit = log.find((w) => w.at >= from - 1.5 && w.at <= to + 1.5);
+      return hit ? hit.line : "";
+    },
+  };
+})();
+
 /// Put `line` in a small note right after `anchor` (made on first use), hidden when `line` is empty.
 function setWaitNoteAfter(anchor, role, line) {
   let el = anchor.nextElementSibling;
@@ -479,6 +499,7 @@ function refreshImportWaitLines() {
 
 function updateHealthPill(h) {
   lastHealthTick = h;
+  machineWaitHistory.note(h);
   if (typeof refreshAnalysisWaitLine === "function") refreshAnalysisWaitLine(); // a measuring skeleton shows the machine's line (#535)
   refreshImportWaitLines();
   const tasksPanel = $("tasks-panel");
