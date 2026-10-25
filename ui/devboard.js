@@ -380,7 +380,12 @@ function renderDevQueues() {
   const list = q.queues || [];
   const body = list.length
     ? `<table data-queue-table><tr><th>Queue</th><th>Waiting now</th><th>Most at once</th></tr>${list
-        .map((x) => `<tr data-queue="${esc(x.name)}"><td>${esc(devQueueLabel(x.name))}</td><td>${Number(x.last_depth)}</td><td>${Number(x.max_peak)}</td></tr>`)
+        .map((x) => {
+          // Work held back at red is held by the machine: say what it is now, in the shared words (#802). Nothing when it is healthy.
+          const now = x.name.startsWith("throttle:") && Number(x.last_depth) > 0 && typeof machineWaitLine === "function" ? machineWaitLine() : "";
+          const machine = now ? `<br><small data-role="queue-wait">${esc(now)}</small>` : "";
+          return `<tr data-queue="${esc(x.name)}"><td>${esc(devQueueLabel(x.name))}${machine}</td><td>${Number(x.last_depth)}</td><td>${Number(x.max_peak)}</td></tr>`;
+        })
         .join("")}</table>
       <div class="dev-eff-graphs">${list
         .slice(0, 6)
@@ -421,7 +426,10 @@ function devSlowest(d) {
   return top
     .map((r) => {
       const place = r.lane == null || r.ahead == null ? "-" : `${esc(devQueueLabel(r.lane))}: ${r.ahead === 0 ? "first in line" : `${r.ahead + 1}${["th", "st", "nd", "rd"][(r.ahead + 1) % 100 > 10 && (r.ahead + 1) % 100 < 14 ? 0 : (r.ahead + 1) % 10 < 4 ? (r.ahead + 1) % 10 : 0]} in line`}`;
-      return `<tr data-slow="${esc(r.id)}"><td>${esc(r.command)}</td><td>${devMs(e2e(r))}</td><td>${place}</td></tr>`;
+      // ...and, when the machine was what held it up while it ran, the same words as everywhere else (#802).
+      const why = typeof machineWaitHistory !== "undefined" && r.initiated_at != null ? machineWaitHistory.during(r.initiated_at, r.initiated_at + e2e(r) / 1000) : "";
+      const machine = why ? `<br><small data-role="slow-wait">${esc(why)}</small>` : "";
+      return `<tr data-slow="${esc(r.id)}"><td>${esc(r.command)}</td><td>${devMs(e2e(r))}</td><td>${place}${machine}</td></tr>`;
     })
     .join("");
 }
