@@ -7,7 +7,7 @@
 
 /// Whether Locked is offered: "Allow Locked" in Settings and the Locked box on the Utilities card. It was off between S3 and S4 (board 1887: a green
 /// build then would have let a locked collection's pictures through the protocols); S4 covers them and turns it on.
-const LOCKED_AVAILABLE = false; // (S4 refuses the pictures, but a locked collection still opens from search or a restored location: the page gate comes with the sha that turns this on)
+const LOCKED_AVAILABLE = true; // (the page gate for opening a locked collection and the MCP rules are in: S5 and S6, with S4's refusals)
 (() => {
   const row = document.getElementById("allow-locked-row");
   if (row) row.hidden = !LOCKED_AVAILABLE;
@@ -258,6 +258,58 @@ function askPassword({ title, text, warning = "", twice = false, okLabel = "OK",
     }
     pw.focus();
   });
+}
+
+/// The gate every way into a collection passes (enterCollection): a Locked collection that is not open asks its password first, whether it
+/// was reached from the list, a child tile, a search hit or anything else. Resolves true when it may be shown. A privacy read that fails
+/// lets the page go on: the pictures are refused by the backend regardless.
+async function collectionGate(c) {
+  if (!c || !c.path) return true;
+  let info;
+  try {
+    info = await invoke("collection_privacy_get", { path: c.path });
+  } catch (e) {
+    slog(`collection_privacy_get failed: ${e}`, "error");
+    return true;
+  }
+  if (!info || !info.locked || info.unlocked_secs) return true;
+  return unlockCollectionIfNeeded({ ...c, locked: true, unlocked_secs: null });
+}
+
+/// Is this collection Locked and shut now: true when a restored location must not be opened by itself at start-up (nobody typed a password).
+async function collectionIsShut(path) {
+  try {
+    const info = await invoke("collection_privacy_get", { path });
+    return !!(info && info.locked && !info.unlocked_secs);
+  } catch (_) {
+    return false;
+  }
+}
+
+/// The palette's "Other Results" (#707): hits inside Sensitive collections, hidden behind one banner row. `hits` are library_search rows.
+/// Returns { sensitive, plain }: the Sensitive hits and the rest.
+function splitSensitiveHits(hits) {
+  const sensitive = [];
+  const plain = [];
+  for (const h of hits) (h.sensitive ? sensitive : plain).push(h);
+  return { sensitive, plain };
+}
+
+/// The rows for the Sensitive hits: the banner while closed; opened, the warning and one "Go to collection" row per collection. No filename,
+/// stack name or picture of a Sensitive collection is in these rows.
+function sensitiveResultRows(sensitiveHits, open) {
+  if (!sensitiveHits.length) return [];
+  const rows = [{ kind: "more", id: "sensitive-results", label: `Other Results (${sensitiveHits.length})` }];
+  if (!open) return rows;
+  rows.length = 0;
+  rows.push({ kind: "note", label: `Other Results (${sensitiveHits.length}): This content is marked sensitive.` });
+  const seen = new Map();
+  for (const h of sensitiveHits) if (!seen.has(h.collection)) seen.set(h.collection, h);
+  for (const [collection, h] of seen) {
+    const name = String(collection).split(/[\\/]/).filter(Boolean).pop() || collection;
+    rows.push({ kind: "else", hit: { kind: "collection", name, path: collection, collection, member: null, fuzzy: false, facts: null }, label: `Go to collection: ${name}${h.locked ? " (locked)" : ""}` });
+  }
+  return rows;
 }
 
 /// Open a locked collection: ask for its password unless it is open. Resolves true when it can be shown.

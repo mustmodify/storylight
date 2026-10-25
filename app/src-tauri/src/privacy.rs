@@ -125,6 +125,192 @@ pub fn is_hidden(path: &str, hidden: &HashSet<String>) -> bool {
     hidden.iter().any(|h| ing::pathkey::canon(path) == *h || ing::pathkey::is_under(path, h))
 }
 
+// ------------------------------------------------------------------ Claude (the MCP tools), #707 item 8
+
+/// The message a tool call is refused with when it touches a Locked collection that is not unlocked in Storylight: one sentence naming the
+/// collection, no hint of what is inside.
+pub fn locked_message(name: &str) -> String {
+    format!("{name} is locked. Unlock it in Storylight to let Claude work in it.")
+}
+
+/// Every string in a tool call's arguments, however deep (a `params` that is itself JSON text is read too).
+fn string_leaves<'a>(v: &'a serde_json::Value, out: &mut Vec<std::borrow::Cow<'a, str>>) {
+    match v {
+        serde_json::Value::String(s) => {
+            out.push(std::borrow::Cow::Borrowed(s));
+            let t = s.trim_start();
+            if t.starts_with('{') || t.starts_with('[') {
+                if let Ok(inner) = serde_json::from_str::<serde_json::Value>(s) {
+                    let mut nested = Vec::new();
+                    string_leaves(&inner, &mut nested);
+                    out.extend(nested.into_iter().map(|c| std::borrow::Cow::Owned(c.into_owned())));
+                }
+            }
+        }
+        serde_json::Value::Array(a) => a.iter().for_each(|x| string_leaves(x, out)),
+        serde_json::Value::Object(m) => m.values().for_each(|x| string_leaves(x, out)),
+        _ => {}
+    }
+}
+
+/// The collections (path, name) that are locked and shut now: at or under a lock whose window is not open. A catalog that cannot be read
+/// says so as `Err`, and the caller refuses.
+pub fn shut_collections(cat: &storylight_catalog::Catalog, state: &PrivacyState, now: Instant) -> Result<Vec<(String, String)>, String> {
+    let roots = cat.locked_roots().map_err(|e| e.to_string())?;
+    if roots.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = cat.collections_with_ids().map_err(|e| e.to_string())?;
+    Ok(rows.into_iter().filter(|(_, path, _)| refused_by(&roots, path, state, now)).map(|(_, path, name)| (path, name)).collect())
+}
+
+/// Does this tool call touch a Locked collection that is not unlocked in Storylight? Looks at every string in the arguments: a collection id,
+/// a stack id, a photo or collection path, a command's parameters. `Some(message)` refuses the whole call (no partial result), naming the
+/// collection that is locked. No tool takes a password, and nothing here ever opens a lock.
+pub fn mcp_refusal(cat: &storylight_catalog::Catalog, state: &PrivacyState, args: Option<&serde_json::Value>, now: Instant) -> Option<String> {
+    let roots = match cat.locked_roots() {
+        Ok(r) => r,
+        Err(_) => return Some("Storylight could not check which collections are locked, so this call was refused.".into()),
+    };
+    if roots.is_empty() {
+        return None;
+    }
+    let shut: Vec<&String> = roots.iter().filter(|r| state.remaining(r, now).is_none()).collect();
+    if shut.is_empty() {
+        return None;
+    }
+    let rows = cat.collections_with_ids().unwrap_or_default();
+    let mut leaves = Vec::new();
+    string_leaves(args?, &mut leaves);
+    for leaf in &leaves {
+        let mut candidates: Vec<String> = vec![leaf.to_string()];
+        if let Some((_, path, _)) = rows.iter().find(|(uuid, ..)| uuid == leaf.as_ref()) {
+            candidates.push(path.clone());
+        } else if leaf.len() == 36 && leaf.matches('-').count() == 4 {
+            if let Ok(Some(stack)) = cat.stack_by_uuid(leaf) {
+                candidates.extend(stack.paths.first().cloned());
+            }
+        }
+        for c in &candidates {
+            if let Some(root) = shut.iter().find(|r| ing::pathkey::canon(c) == ing::pathkey::canon(r) || ing::pathkey::is_under(c, r)) {
+                let name = rows.iter().find(|(_, p, _)| ing::pathkey::canon(p) == ing::pathkey::canon(root)).map(|(_, _, n)| n.clone()).unwrap_or_else(|| ing::pathkey::display_name(root));
+                return Some(locked_message(&name));
+            }
+        }
+    }
+    None
+}
+
+/// Where a history step is, as far as the privacy of Claude's tools is concerned.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StepPlace {
+    /// Nothing locked is shut, or the step is in collections that are open or not locked.
+    Free,
+    /// The step is in this shut Locked collection (its name).
+    Shut(String),
+    /// A collection is shut and the step's collection cannot be told from its row. Treated as shut (the safe side, JW's rule 8d).
+    Unknown,
+}
+
+/// The paths a history row speaks of: every string in its operation and its scope, a `develop:` prefix and a `dir|anchor` key split apart.
+fn step_paths(entry: &storylight_catalog::HistoryEntry) -> Vec<String> {
+    let mut leaves = Vec::new();
+    let op = serde_json::to_value(&entry.op).unwrap_or_default();
+    string_leaves(&op, &mut leaves);
+    let scope = serde_json::Value::String(entry.scope.clone());
+    string_leaves(&scope, &mut leaves);
+    let mut out = Vec::new();
+    for l in leaves {
+        for part in l.split('|') {
+            let part = part.trim();
+            let part = match part.split_once(':') {
+                Some((head, rest)) if head.len() > 1 && head.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && (rest.starts_with('/') || rest.starts_with('\\') || rest.chars().nth(1) == Some(':')) => rest,
+                _ => part,
+            };
+            // a path: a drive letter, or rooted
+            let b = part.as_bytes();
+            let looks = (b.len() > 2 && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')) || part.starts_with('/') || part.starts_with("\\\\");
+            if looks {
+                out.push(part.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Is this history step inside a shut Locked collection (or can it not be told while one is shut)? The row's operation names the photos or
+/// the collection it acts on; none of them is a path only for the few steps with no target at all.
+pub fn step_place(cat: &storylight_catalog::Catalog, state: &PrivacyState, entry: &storylight_catalog::HistoryEntry, now: Instant) -> StepPlace {
+    let shut = match shut_collections(cat, state, now) {
+        Ok(s) if s.is_empty() => return StepPlace::Free,
+        Ok(s) => s,
+        Err(_) => return StepPlace::Unknown,
+    };
+    let paths = step_paths(entry);
+    if paths.is_empty() {
+        return StepPlace::Unknown;
+    }
+    for p in &paths {
+        if let Some((_, name)) = shut.iter().find(|(root, _)| ing::pathkey::canon(p) == ing::pathkey::canon(root) || ing::pathkey::is_under(p, root)) {
+            return StepPlace::Shut(name.clone());
+        }
+    }
+    StepPlace::Free
+}
+
+/// The message Claude's undo or redo is refused with when the step cannot be touched.
+pub const UNKNOWN_STEP: &str = "A collection is locked, and Storylight can't tell which collection that step is in. Unlock it in Storylight to let Claude undo or redo.";
+
+/// "locked", "unlocked in Storylight for N more minutes", "archived", "sensitive", joined: what `collection_list` says about a collection.
+pub fn access_words(p: &CollectionPrivacy, state: &PrivacyState, now: Instant) -> String {
+    let mut w: Vec<String> = Vec::new();
+    if p.locked {
+        match p.lock_owner.as_deref().and_then(|o| state.remaining(o, now)) {
+            Some(left) => {
+                let mins = (left.as_secs() + 59) / 60;
+                w.push(format!("unlocked in Storylight for {mins} more minute{}", if mins == 1 { "" } else { "s" }));
+            }
+            None => w.push("locked".into()),
+        }
+    }
+    if p.archived {
+        w.push("archived".into());
+    }
+    if p.sensitive {
+        w.push("sensitive".into());
+    }
+    if w.is_empty() { "-".into() } else { w.join(", ") }
+}
+
+/// A search hit and the privacy of the collection it is in (#707 S5).
+#[derive(Serialize, Clone, Debug)]
+pub struct PrivacyHit {
+    #[serde(flatten)]
+    pub hit: storylight_catalog::SearchHit,
+    /// In a Sensitive collection: the page hides it behind "Other Results" and "This content is marked sensitive."
+    pub sensitive: bool,
+    /// In a Locked collection (open now, or only its name is here).
+    pub locked: bool,
+}
+
+/// What a search may show of each hit. A hit inside a Locked collection that is not open is dropped, except the collection's own row, which
+/// keeps its name and loses its facts (cover, counts, dates): no filename, stack name or number from inside a shut lock. Everything else
+/// passes, with its collection's Sensitive / Locked marks so the page can sort it.
+pub fn filter_hits(hits: Vec<storylight_catalog::SearchHit>, privs: &HashMap<String, CollectionPrivacy>, state: &PrivacyState, now: Instant) -> Vec<PrivacyHit> {
+    hits.into_iter()
+        .filter_map(|mut hit| {
+            let p = privs.get(&ing::pathkey::canon(&hit.collection)).cloned().unwrap_or_default();
+            if p.locked && !state.is_open(&p, now) {
+                if hit.kind != storylight_catalog::SearchKind::Collection {
+                    return None;
+                }
+                hit.facts = None;
+            }
+            Some(PrivacyHit { hit, sensitive: p.sensitive, locked: p.locked })
+        })
+        .collect()
+}
+
 /// A collection tile: the library crate's description plus its privacy.
 #[derive(Serialize, Clone, Debug)]
 pub struct CollectionTile {
@@ -362,6 +548,37 @@ mod tests {
     }
 
     #[test]
+    fn a_history_step_is_placed_by_the_paths_in_its_row() {
+        use storylight_catalog::{HistoryEntry, Op};
+        let cat_dir = std::env::temp_dir().join(format!("sl-priv-step-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cat_dir);
+        std::fs::create_dir_all(&cat_dir).unwrap();
+        let cat = storylight_catalog::Catalog::open_at(&cat_dir.join("c.slcat"), None).unwrap().0;
+        let (secret, open) = (cat_dir.join("Secret"), cat_dir.join("Open"));
+        for d in [&secret, &open] {
+            std::fs::create_dir_all(d).unwrap();
+            cat.collection_add(&ing::pathkey::canon_keep_case(&d.to_string_lossy()), "x", "registered").unwrap();
+        }
+        let secret_path = ing::pathkey::canon_keep_case(&secret.to_string_lossy());
+        cat.set_collection_lock(&secret_path, Some(&ing::password::hash_with("pw", 1000).unwrap())).unwrap();
+        let entry = |op: Op, scope: &str| HistoryEntry { id: 1, scope: scope.into(), msg_id: "m".into(), topic: "t".into(), actor: "assistant".into(), label: "L".into(), op: op.clone(), inverse: op, prev: Vec::new(), undone: false, created_at: 0.0 };
+        let in_secret = entry(Op::SetFlag { path: format!("{}/a.cr3", ing::pathkey::canon(&secret.to_string_lossy())), flag: 1 }, "library");
+        let in_open = entry(Op::SetFlag { path: format!("{}/a.cr3", ing::pathkey::canon(&open.to_string_lossy())), flag: 1 }, "library");
+        let develop = entry(Op::SetCaption { path: "x".into(), caption: None }, &format!("develop:{}/b.cr3", ing::pathkey::canon(&secret.to_string_lossy())));
+        let untargeted = entry(Op::SetCaption { path: "x".into(), caption: None }, "library");
+        let st = PrivacyState::default();
+        let t0 = Instant::now();
+        assert_eq!(step_place(&cat, &st, &in_secret, t0), StepPlace::Shut("x".into()), "a flag on a photo in the shut collection");
+        assert_eq!(step_place(&cat, &st, &develop, t0), StepPlace::Shut("x".into()), "a Develop step is placed by its scope");
+        assert_eq!(step_place(&cat, &st, &in_open, t0), StepPlace::Free, "a step elsewhere is unaffected");
+        assert_eq!(step_place(&cat, &st, &untargeted, t0), StepPlace::Unknown, "a step with no path, while a lock is shut, is treated as shut");
+        st.unlock(&secret_path, 10, t0);
+        assert_eq!(step_place(&cat, &st, &in_secret, t0), StepPlace::Free, "unlocked: free");
+        assert_eq!(step_place(&cat, &st, &untargeted, t0), StepPlace::Free, "...and an untargeted step is free when nothing is shut");
+        let _ = std::fs::remove_dir_all(&cat_dir);
+    }
+
+    #[test]
     fn a_picture_in_a_locked_collection_is_refused_until_its_window_is_open_and_other_pictures_never_are() {
         let st = PrivacyState::default();
         let t0 = Instant::now();
@@ -380,6 +597,47 @@ mod tests {
         assert!(refused_by(&roots, "E:/Photos/Secret/a.cr3", &st, t0), "and when it is locked now");
         assert_eq!(path_of_uri("thumb://localhost/?path=E%3A%5CPhotos%5Ca.cr3&px=320").as_deref(), Some("E:\\Photos\\a.cr3"));
         assert_eq!(path_of_uri("thumb://localhost/?px=320"), None);
+    }
+
+    #[test]
+    fn search_hides_what_is_inside_a_shut_lock_and_marks_sensitive_hits() {
+        use storylight_catalog::{CollectionHitFacts, SearchHit, SearchKind};
+        let hit = |kind, name: &str, collection: &str| SearchHit {
+            kind,
+            name: name.into(),
+            path: format!("{collection}/{name}"),
+            collection: collection.into(),
+            member: None,
+            fuzzy: false,
+            facts: Some(CollectionHitFacts { cover: Some("c:/x/cover.jpg".into()), first_at: Some(1), photos: 9, stacks: 3 }),
+        };
+        let mut privs = HashMap::new();
+        privs.insert("c:/lock".to_string(), locked("c:/lock"));
+        privs.insert("c:/sens".to_string(), p(false, true));
+        privs.insert("c:/arch".to_string(), p(true, false));
+        let hits = vec![
+            hit(SearchKind::Collection, "Lock", "c:/lock"),
+            hit(SearchKind::Photo, "secret.cr3", "c:/lock"),
+            hit(SearchKind::Stack, "secret stack", "c:/lock"),
+            hit(SearchKind::Photo, "beach.cr3", "c:/sens"),
+            hit(SearchKind::Photo, "old.cr3", "c:/arch"),
+            hit(SearchKind::Photo, "plain.cr3", "c:/plain"),
+        ];
+        let st = PrivacyState::default();
+        let t0 = Instant::now();
+        let shut = filter_hits(hits.clone(), &privs, &st, t0);
+        let names: Vec<&str> = shut.iter().map(|h| h.hit.name.as_str()).collect();
+        assert_eq!(names, ["Lock", "beach.cr3", "old.cr3", "plain.cr3"], "nothing from inside the shut lock but its own name");
+        assert!(shut[0].locked && shut[0].hit.facts.is_none(), "the collection row keeps its name and loses cover and counts");
+        assert!(shut[1].sensitive && !shut[1].locked && shut[1].hit.facts.is_some(), "a Sensitive hit is marked");
+        assert!(!shut[2].sensitive && !shut[3].sensitive, "Archived and plain hits are plain: fully searchable");
+        st.unlock("c:/lock", 10, t0);
+        let open = filter_hits(hits, &privs, &st, t0 + Duration::from_secs(5));
+        assert_eq!(open.len(), 6, "open for its window: everything is found");
+        assert!(open[0].hit.facts.is_some() && open[1].locked);
+        let json = serde_json::to_value(&shut[1]).unwrap();
+        assert_eq!(json["sensitive"], true);
+        assert_eq!(json["name"], "beach.cr3", "the hit's own fields stay flat");
     }
 
     #[test]

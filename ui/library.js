@@ -725,6 +725,8 @@ async function restoreLocationOnce() {
     // A folder that is gone (an unplugged drive) lands at the root, not in a
     // collection of dead thumbnails with no message (#325).
     if (!c.present) return false;
+    // A Locked collection is not opened by itself at start-up: nobody has typed its password (#707)
+    if (await collectionIsShut(c.path)) return false;
     await enterCollection(c);
     slog(`restored last location: ${c.name}`);
     if (onScreen("library") && openCollection && openCollection.path === c.path) {
@@ -1578,6 +1580,8 @@ const pendingFocus = new PathMap();
 /// soon as the scan resolves — the Home "stack" tile uses this so clicking a
 /// stack there jumps straight to it instead of landing on the collection root.
 async function enterCollection(c, focusFrame) {
+  // A Locked collection asks its password before it is shown, however it was reached (#707)
+  if (!(await collectionGate(c))) return;
   // Entry points include the Home tiles, which are on another view — make sure
   // the Library view is the one showing.
   showView("library");

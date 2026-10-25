@@ -2402,7 +2402,7 @@ fn main() {
                 // own thread (it blocks on connections forever); holds only clones
                 // of the catalog Arc and the live screen state.
                 {
-                    let ctx = mcp::McpCtx { catalog: catalog.clone(), screen: screen.clone() };
+                    let ctx = mcp::McpCtx { catalog: catalog.clone(), screen: screen.clone(), privacy: app.state::<privacy::PrivacyState>().inner().clone() };
                     std::thread::spawn(move || mcp::serve_pipe(ctx));
                 }
                 // Command timing (dev mode only): the collector and the bus sink.
