@@ -22,7 +22,7 @@ use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
 use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, preset, score, stack, sync, tag};
-use crate::mutations::{collection, collection_privacy, photo_collection, photo_export};
+use crate::mutations::{collection, collection_privacy, label_name, photo_collection, photo_export};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -148,6 +148,7 @@ pub fn publish_facts(facts: &[Fact], by: &str, actor: Actor, cause: &str) {
             Fact::HdrRegions { merge } => hdr_region::publish_changed(merge),
             Fact::Caption { path, caption } => caption::publish_changed(path, caption.as_deref()),
             Fact::Label { path, slot } => label::publish_changed(path, *slot),
+            Fact::LabelName { slot, name } => label_name::publish_changed(*slot, name),
             Fact::Tag { path, tag, edit } => tag::publish_changed(path, tag, *edit),
             Fact::Score { path, score } => score::publish_changed(path, *score),
             Fact::Collection { path, name, removed } => collection::publish_changed(path, name, *removed),
@@ -401,6 +402,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| label::run(c.msg),
         mcp: Some(LABEL_AGENT),
+    },
+    CommandSpec {
+        id: "labels.rename",
+        label: "Name a color label",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"color":{"type":"string","enum":["red","yellow","green","blue","purple"],"description":"The label's colour: its slot, which keeps Lightroom's colour word."},"name":{"type":"string","description":"The label's new name, up to 40 characters, different from the other four (whatever the case)."},"actor":{"type":"string"}},"required":["color","name"]}"#,
+        enabled: always,
+        run: |c| label_name::run(c.msg),
+        mcp: None,
     },
     CommandSpec {
         id: "photo.caption.set",
