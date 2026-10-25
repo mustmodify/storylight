@@ -1633,6 +1633,66 @@ mod crop_interop_tests {
         }
     }
 
+    /// XMP-8 by hand, one case per quarter-turn and per flip, for a landscape raw (EXIF 1) cropped 0.10 left, 0.20 top, 0.30 right, 0.05 bottom of
+    /// the picture the user sees. The expected numbers are worked out on paper from the rule Lightroom's own portrait sidecar proved (above): the
+    /// kept rectangle's corners (0.10, 0.20) and (0.70, 0.95) of the picture shown go back to the camera's frame through the inverse of the
+    /// orientation shown, and `tiff:Orientation` is that orientation. A quarter-turn clockwise of EXIF 1 is 6, a half-turn 3, three quarters 8;
+    /// a left-right flip is 2, a top-bottom flip 4.
+    #[test]
+    fn each_quarter_turn_and_flip_writes_the_orientation_and_the_crop_worked_out_by_hand() {
+        // (user transform, tiff:Orientation, CropLeft, CropTop, CropRight, CropBottom)
+        let cases: [(&str, u32, [&str; 4]); 6] = [
+            (r#""rotate_quarters":1"#, 6, ["0.200000", "0.300000", "0.950000", "0.900000"]),
+            (r#""rotate_quarters":2"#, 3, ["0.300000", "0.050000", "0.900000", "0.800000"]),
+            (r#""rotate_quarters":3"#, 8, ["0.050000", "0.100000", "0.800000", "0.700000"]),
+            (r#""flip_h":true"#, 2, ["0.300000", "0.200000", "0.900000", "0.950000"]),
+            (r#""flip_v":true"#, 4, ["0.100000", "0.050000", "0.700000", "0.800000"]),
+            (r#""rotate_quarters":0"#, 1, ["0.100000", "0.200000", "0.700000", "0.950000"]),
+        ];
+        for (turn, shown, [l, t, r, b]) in cases {
+            let json = format!(r#"{{"crop_left":0.1,"crop_top":0.2,"crop_right":0.3,"crop_bottom":0.05,{turn}}}"#);
+            let x = fresh_sidecar(&state_for(1, &json));
+            assert!(x.contains(&format!(r#"tiff:Orientation="{shown}""#)), "{turn}: {x}");
+            for (name, want) in [("CropLeft", l), ("CropTop", t), ("CropRight", r), ("CropBottom", b)] {
+                assert!(x.contains(&format!(r#"crs:{name}="{want}""#)), "{turn}: crs:{name} should be {want}: {x}");
+            }
+        }
+    }
+
+    /// The straighten angle is written as it is and read back as it is under every orientation the photo can be shown with, together with a
+    /// crop: 8 file orientations x the user's turns and flips x a crop x a straighten (#92 XMP-8). Whether Lightroom measures the angle in the
+    /// turned picture or in the camera's frame is for JW's Lightroom check (a rotated and a straightened sidecar); the writer and the reader
+    /// agree with each other here, which is what the round trip can prove.
+    #[test]
+    fn a_straighten_survives_every_orientation_with_a_crop() {
+        for exif in 1..=8u32 {
+            for (q, fh, fv) in [(0, false, false), (1, false, false), (2, false, false), (3, false, false), (0, true, false), (0, false, true), (1, true, false), (3, false, true)] {
+                for angle in [-7.25f64, 0.5, 12.0] {
+                    let json = format!(
+                        r#"{{"crop_left":0.1,"crop_top":0.2,"crop_right":0.3,"crop_bottom":0.05,"straighten":{angle},"rotate_quarters":{q},"flip_h":{fh},"flip_v":{fv}}}"#
+                    );
+                    let x = fresh_sidecar(&state_for(exif, &json));
+                    assert!(x.contains(&format!(r#"crs:CropAngle="{angle:.4}""#)), "exif {exif} q{q} {fh} {fv} angle {angle}: {x}");
+                    let dir = std::env::temp_dir().join(format!("sl-xmp-ang-{}-{exif}-{q}-{fh}-{fv}-{}", std::process::id(), (angle * 100.0) as i64));
+                    let _ = std::fs::create_dir_all(&dir);
+                    let media = dir.join("IMG_1.CR3");
+                    let cut = x.find(" storylight:Params=\"").map(|i| {
+                        let end = x[i + 21..].find('"').unwrap() + i + 21 + 1;
+                        format!("{}{}", &x[..i], &x[end..])
+                    });
+                    std::fs::write(sidecar_path(&media), cut.as_deref().unwrap_or(&x)).unwrap();
+                    let r = read_sidecar(&media).expect("our sidecar");
+                    let g = geometry_from_sidecar(&r.crs_params.clone().expect("crs"), r.orientation, exif);
+                    let got = g.get("straighten").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    assert!((got - angle).abs() < 1e-3, "exif {exif} q{q} {fh} {fv}: wrote {angle}, read {got}: {g:?}");
+                    let get = |k: &str| g.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    assert!(near(get("crop_left"), 0.1) && near(get("crop_top"), 0.2) && near(get("crop_right"), 0.3) && near(get("crop_bottom"), 0.05), "{g:?}");
+                    let _ = std::fs::remove_dir_all(&dir);
+                }
+            }
+        }
+    }
+
     /// The composition agrees with the pipeline's `compose_quarter_turns` (1 -> 6 -> 3 -> 8, 2 -> 7 -> 4 -> 5 under a clockwise turn).
     #[test]
     fn a_clockwise_quarter_turn_walks_the_exif_cycles_the_pipeline_uses() {
