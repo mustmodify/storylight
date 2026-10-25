@@ -28,6 +28,11 @@ use storylight_ingest::capture::ExifFacts;
 use crate::subjects::Subjects;
 use crate::ImageStats;
 
+/// The version of the rules that turn stored numbers into tags (#530): every threshold and word list behind [`FrameTags`]. The catalog's tags
+/// lines are stored with the version that wrote them; raise this number in the same change that alters any rule (a threshold, a new tag,
+/// a renamed one) and the app rewrites every line in the background from the stored records, with no decode and no re-measure.
+pub const TAG_RULES: u32 = 1;
+
 /// One kind of tag, as the Analysis report names it.
 pub struct TagKind {
     pub id: &'static str,

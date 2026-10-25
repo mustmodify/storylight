@@ -233,6 +233,28 @@ impl Catalog {
         })
     }
 
+    /// Whether the stored tags lines were written by other rules than `rules` (#530): true when none is recorded, or another version is.
+    /// Photos with no line yet are the refill's, not this.
+    pub fn tag_rules_stale(&self, rules: u32) -> Result<bool> {
+        Ok(self.meta_get(TAG_RULES_KEY)?.as_deref() != Some(rules.to_string().as_str()))
+    }
+
+    /// Record that every stored tags line now follows `rules`.
+    pub fn tag_rules_done(&self, rules: u32) -> Result<()> {
+        self.meta_set(TAG_RULES_KEY, &rules.to_string())
+    }
+
+    /// Collections with a photo that has facts (EXIF or stats): what a rules change rewrites.
+    pub fn collection_paths_with_facts(&self) -> Result<Vec<String>> {
+        let conn = self.reader();
+        let mut st = conn.prepare(
+            "SELECT DISTINCT c.path FROM photos ph JOIN collections c ON c.id = ph.collection_id \
+             WHERE ph.exif IS NOT NULL OR ph.stats IS NOT NULL ORDER BY c.path",
+        )?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// Collections with a photo that has facts (EXIF or stats) and no tags line yet: what the background refill works through.
     pub fn collections_with_untagged(&self) -> Result<Vec<String>> {
         let conn = self.reader();
@@ -320,6 +342,8 @@ impl Catalog {
     }
 }
 
+/// The meta key holding the version of the tag rules the stored tags lines follow.
+const TAG_RULES_KEY: &str = "tag_rules";
 /// How many loose (typo) searches one search may run.
 const MAX_LOOSE_QUERIES: usize = 8;
 /// A vocabulary this old is built again, so a caption or tag written since is in it.
