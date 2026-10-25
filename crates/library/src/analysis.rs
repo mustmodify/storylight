@@ -115,6 +115,14 @@ pub struct Measured {
     /// Other models (a new id) try again.
     #[serde(default)]
     pub(crate) subjects_failed: Option<String>,
+    /// What the region model says the picture is made of: the share in each scene family (#789, [`crate::scene`]). The scene
+    /// tags are read from it on every read, so a cut moves without measuring again. Like `subjects`, added without bumping
+    /// `ANALYSIS_VERSION`; a record without it is filled in by the next decode that wants subjects.
+    #[serde(default)]
+    pub(crate) scene: Option<crate::scene::SceneShares>,
+    /// The scene models id ([`crate::scene::MODELS`]) whose measurement failed on this frame, so it is not run again on every pass.
+    #[serde(default)]
+    pub(crate) scene_failed: Option<String>,
     /// The blown area in the raw ([`crate::rawcheck`]): counted on this
     /// frame's sensor data, inferred from a sibling, or unavailable. Written by
     /// the raw check chore and by Develop's decode, never by `measure`. Like
@@ -134,6 +142,8 @@ impl Default for Measured {
             blown: None,
             subjects: None,
             subjects_failed: None,
+            scene: None,
+            scene_failed: None,
             raw_blown: None,
         }
     }
@@ -397,6 +407,12 @@ fn needs_subjects(m: &Measured, id: &str) -> bool {
     m.subjects.as_ref().map_or(true, |s| s.models != id || s.eyes_capped()) && m.subjects_failed.as_deref() != Some(id)
 }
 
+/// Whether `m` lacks the scene shares of the current family table, the region model is there to measure them, and they
+/// have not already failed on it (#789).
+fn needs_scene(m: &Measured) -> bool {
+    m.scene.as_ref().map_or(true, |s| !s.is_current()) && m.scene_failed.as_deref() != Some(crate::scene::MODELS) && crate::ai_mask::availability("sky").is_ok()
+}
+
 /// Whether the stored record `m` already holds everything `want` asks for, so
 /// [`measure`] would change nothing and decode nothing. Conservative: a frame
 /// that still needs the old sharpness cache or a thumbnail read is not
@@ -406,6 +422,7 @@ fn answers(m: &Measured, want: Want) -> bool {
         && (!want.stats || m.current_stats().is_some())
         && (!want.blown || m.blown.is_some())
         && (!want.subjects || crate::subjects::availability().map_or(true, |id| !needs_subjects(m, &id)))
+        && (!want.subjects || !needs_scene(m))
 }
 
 /// The stored measurements for `path`, decoding its preview only when
@@ -455,10 +472,13 @@ fn measure_claimed(path: &Path, want: Want, mtime: u64, len: u64, file: &Path) -
     // failed on this frame.
     let subjects_id = if want.subjects { crate::subjects::availability().ok() } else { None };
     let need_subjects = subjects_id.as_ref().is_some_and(|id| needs_subjects(&m, id));
+    // The scene shares ride on the subjects pass (the same low-priority chore, the same decoded preview).
+    let need_scene = want.subjects && needs_scene(&m);
     let decode = !m.undecodable
         && ((want.sharp && m.sharp.is_none())
             || (want.blown && m.blown.is_none())
             || need_subjects
+            || need_scene
             || (need_stats && thumb.is_none()));
     if decode {
         #[cfg(test)]
@@ -484,6 +504,15 @@ fn measure_claimed(path: &Path, want: Want, mtime: u64, len: u64, file: &Path) -
             }
             if need_subjects {
                 apply_outcome(&mut m, crate::subjects::measure_outcome(&canon, &rgb).0, &subjects_id);
+            }
+            if need_scene {
+                match crate::ai_mask::scene_shares_of_decoded(&canon, &rgb) {
+                    Ok((s, _ms)) => {
+                        m.scene = Some(s);
+                        m.scene_failed = None;
+                    }
+                    Err(_) => m.scene_failed = Some(crate::scene::MODELS.to_string()),
+                }
             }
             thumb = thumb.or_else(|| storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX));
             if thumb.is_none() {
