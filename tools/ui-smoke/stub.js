@@ -217,6 +217,16 @@ CANNED.dev_queues = {
   ],
 };
 
+// The Efficiency tab's Traces list (the flight recorder, #763).
+CANNED.flight_traces_list = {
+  on: true,
+  dir: "C:/Users/jw/AppData/Local/Storylight/traces",
+  traces: [
+    { name: "trace-000001783000-0002-on-demand.json", path: "C:/Users/jw/AppData/Local/Storylight/traces/trace-000001783000-0002-on-demand.json", bytes: 2097152, at: 1783000.0, reason: "on demand" },
+    { name: "trace-000001782900-0001-slow-command-stack-set--7.json", path: "C:/Users/jw/AppData/Local/Storylight/traces/trace-000001782900-0001-slow-command-stack-set--7.json", bytes: 4096, at: 1782900.0, reason: "slow command stack.set (712 ms)" },
+  ],
+};
+CANNED.flight_trace_now = { path: "C:/Users/jw/AppData/Local/Storylight/traces/trace-000001783100-0003-on-demand.json", name: "trace-000001783100-0003-on-demand.json" };
 // The Efficiency tab's "Long frames" read (devtools timings::long_frames, #762).
 CANNED.dev_long_frames = {
   count: 3,

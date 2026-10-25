@@ -284,6 +284,11 @@ async function devEffRefresh() {
     } catch (e) {
       devEff.inputs = null;
     }
+    try {
+      devEff.traces = await invoke("flight_traces_list");
+    } catch (e) {
+      devEff.traces = null;
+    }
     if (mine !== devEff.gen) return;
   } catch (e) {
     if (mine !== devEff.gen) return;
@@ -338,6 +343,23 @@ function renderDevLongFrames() {
         .join("")}</table>`
     : `<p class="dev-empty" data-frames-empty>No frame took over 50 ms in this window.</p>`;
   return `<section class="dev-section" data-frames-section><h3>Long frames <small>${Number(f.count)} over 50 ms, worst ${devMs(f.worst_ms)} ms: the page was busy and could not draw</small></h3>${body}</section>`;
+}
+
+/// "Traces" (#763): the timeline files the flight recorder wrote when something was slow, newest first, each opening in the file
+/// manager (drop it on ui.perfetto.dev to see what ran in those seconds), and a button to write one now.
+function renderDevTraces() {
+  const t = devEff.traces;
+  if (!t) return "";
+  const when = (at) => new Date(at * 1000).toLocaleTimeString();
+  const kb = (b) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
+  const rows = (t.traces || [])
+    .map((x) => `<tr data-trace="${esc(x.name)}"><td>${esc(when(x.at))}</td><td>${esc(x.reason || "")}</td><td>${kb(x.bytes)}</td><td><button type="button" class="icon-btn" data-trace-show="${esc(x.path)}">Show file</button></td></tr>`)
+    .join("");
+  const body = (t.traces || []).length
+    ? `<table data-trace-list><tr><th>When</th><th>Why</th><th>Size</th><th></th></tr>${rows}</table>`
+    : `<p class="dev-empty" data-traces-empty>${t.on ? "Nothing was slow enough to write a trace yet." : "The flight recorder is off (it records in dev mode)."}</p>`;
+  return `<section class="dev-section" data-traces-section><h3>Traces <small>what ran around a slow moment: a command over 500 ms or a frame over 250 ms writes one; open a file at ui.perfetto.dev</small></h3>
+    <div class="dev-toolbar"><button type="button" class="icon-btn" data-trace-now>Write a trace now</button><span data-trace-note class="dev-store">${esc(devEff.traceNote || "")}</span></div>${body}</section>`;
 }
 
 /// A queue's name for people: the bus's own line, or one request lane's (#765).
@@ -417,7 +439,7 @@ function renderDevEff() {
         <td>${Number(r.count)}</td><td>${devMs(r.median_ms)}</td><td>${devMs(r.p95_ms)}</td><td>${devMs(r.max_ms)}</td></tr>`
     )
     .join("");
-  host.innerHTML = `${renderDevFilters()}${renderDevInputs()}${renderDevLongFrames()}${renderDevQueues()}<section class="dev-section" data-eff-section><h3>Efficiency <small>${Number(d.count)} requests</small></h3>
+  host.innerHTML = `${renderDevFilters()}${renderDevTraces()}${renderDevInputs()}${renderDevLongFrames()}${renderDevQueues()}<section class="dev-section" data-eff-section><h3>Efficiency <small>${Number(d.count)} requests</small></h3>
     <div class="dev-toolbar">
       <select data-eff-command aria-label="Command">${opts([["", "All commands"], ...d.commands.map((c) => [c, c])], devEff.command)}</select>
       <select data-eff-window aria-label="Window">${opts(DEV_EFF_WINDOWS.map((w) => [w[0], w[1]]), devEff.window)}</select>
@@ -446,6 +468,22 @@ function renderDevEff() {
       devEffRefresh();
     };
   });
+  host.querySelectorAll("[data-trace-show]").forEach((b) => {
+    b.onclick = () => invoke("ingest_reveal", { path: b.dataset.traceShow }).catch(() => {});
+  });
+  const traceNow = q("[data-trace-now]");
+  if (traceNow) {
+    traceNow.onclick = async () => {
+      try {
+        const r = await invoke("flight_trace_now");
+        devEff.traceNote = `Wrote ${r.name}`; // kept across the redraw the refresh makes
+        devEffRefresh();
+      } catch (e) {
+        devEff.traceNote = String(e);
+        q("[data-trace-note]").textContent = devEff.traceNote;
+      }
+    };
+  }
   q("[data-eff-command]").onchange = (e) => ((devEff.command = e.target.value), devEffRefresh());
   q("[data-eff-window]").onchange = (e) => ((devEff.window = e.target.value), devEffRefresh());
   q("[data-eff-focus]").onchange = (e) => ((devEff.focus = e.target.value), renderDevEff());

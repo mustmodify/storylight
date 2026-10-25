@@ -6371,6 +6371,15 @@
       await tickFilter("idle10", false);
       await tickFilter("task", false);
       ok("...unticking them all asks for none again", lastArgs("dev_timings") === "[]", lastArgs("dev_timings"));
+      // #763: "Traces": the flight recorder's files, newest first with why each was written, and a button to write one now.
+      const tr = view.querySelector("[data-traces-section]");
+      ok("(#763) the Efficiency tab lists the trace files newest first with the reason each was written", !!tr && tr.querySelectorAll("[data-trace-list] tr[data-trace]").length === 2 && /on demand/.test(tr.querySelector("tr[data-trace]").textContent) && /slow command stack\.set \(712 ms\)/.test(tr.textContent), tr && tr.innerHTML.slice(0, 300));
+      tr.querySelector("[data-trace-show]").click();
+      ok("...Show file opens it in the file manager", calls("ingest_reveal").slice(-1)[0]?.args.path.endsWith("on-demand.json"), JSON.stringify(calls("ingest_reveal").slice(-1)[0]?.args));
+      const nTr = calls("flight_trace_now").length;
+      tr.querySelector("[data-trace-now]").click();
+      await wait(40);
+      ok("...Write a trace now asks the app for one and says which file", calls("flight_trace_now").length === nTr + 1 && /Wrote trace-/.test(view.querySelector("[data-trace-note]").textContent), view.querySelector("[data-trace-note]")?.textContent);
       // #762: "Long frames": the script that held up most frames first, then the worst frames with their scripts.
       const lf = view.querySelector("[data-frames-section]");
       ok("(#762) the Efficiency tab has a Long frames section naming the script that held up most frames",
