@@ -11,7 +11,7 @@
 //! Downloads go to the user's own models folder (`%APPDATA%\Storylight\models`,
 //! `storylight_library::subjects::user_models_dir`), which the model lookups search last.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{json, Value};
 use storylight_vision::models::{self, Model};
@@ -28,35 +28,11 @@ pub const CHANGED: &str = "models.changed";
 /// leases keep, #633).
 pub const FLOOR_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 
-#[cfg(windows)]
-mod disk {
-    extern "system" {
-        pub fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
-    }
-}
-
 /// Bytes free to this user on the drive holding `path` (its nearest existing folder); None when unreadable
-/// (then nothing is refused: a broken check must not stop a download the user asked for).
+/// (then nothing is refused: a broken check must not stop a download the user asked for). The one reader is shared with the
+/// import's free-space check (`storylight_ingest::diskfree`, #424).
 pub fn free_bytes(path: &Path) -> Option<u64> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        let mut p = PathBuf::from(path);
-        while !p.exists() {
-            if !p.pop() {
-                return None;
-            }
-        }
-        let wide: Vec<u16> = p.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-        let mut avail = 0u64;
-        let ok = unsafe { disk::GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, std::ptr::null_mut(), std::ptr::null_mut()) };
-        (ok != 0).then_some(avail)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = path;
-        None
-    }
+    storylight_ingest::diskfree::free_bytes(path)
 }
 
 /// Why a download of `bytes` to a drive with `free` bytes free is refused, if it is.
