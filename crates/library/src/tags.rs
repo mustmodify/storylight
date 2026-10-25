@@ -119,7 +119,8 @@ pub fn normalise_tag(word: &str) -> Result<String, String> {
 
 /// The kinds' own words, for putting a hand-added tag where its kind already owns the word.
 const PEOPLE_WORDS: [&str; 6] = ["person", "people", "face", "no-people", "smiling", "eyes-closed"];
-const LOOK_WORDS: [&str; 11] = ["flat", "high-contrast", "low-key", "high-key", "muted", "vivid", "warm-cast", "cool-cast", "sky", "flower", "beach"];
+const LOOK_WORDS: [&str; 15] =
+    ["flat", "high-contrast", "low-key", "high-key", "muted", "vivid", "warm-cast", "cool-cast", "sky", "flower", "beach", "waterfall", "river", "sunset", "clouds"];
 const CAMERA_WORDS: [&str; 9] = ["wide", "tall", "wide-angle", "telephoto", "low-light", "long-exposure", "action", "daylight", "night"];
 
 /// The kind that owns `tag`: a word a kind knows, else Objects (what a hand-added word mostly is).
@@ -178,6 +179,18 @@ impl FrameTags {
         self
     }
 
+    /// These tags with the describe-the-photo words (waterfall, river, sunset, clouds) of the stored embedding added to the look (#790).
+    pub fn with_described(mut self, e: Option<&crate::describe::Embedding>) -> FrameTags {
+        if let Some(e) = e {
+            for t in crate::describe::tags_of(e) {
+                if !self.look.contains(&t) {
+                    self.look.push(t);
+                }
+            }
+        }
+        self
+    }
+
     /// The tags of the frame at `path` from what is stored about it: the
     /// catalog's EXIF and stats blobs (as JSON, as the catalog holds them), the
     /// frame's analysis record, and the user's hand corrections of this photo's
@@ -186,11 +199,11 @@ impl FrameTags {
         let exif = exif_json.and_then(|j| serde_json::from_str::<ExifFacts>(j).ok());
         let stats = stats_json.and_then(|j| serde_json::from_str::<ImageStats>(j).ok());
         let m = crate::analysis::stored(Path::new(path));
-        let (subjects, scene) = match m {
-            Some(m) => (m.subjects, m.scene),
-            None => (None, None),
+        let (subjects, scene, clip) = match m {
+            Some(m) => (m.subjects, m.scene, m.clip),
+            None => (None, None, None),
         };
-        FrameTags::of(exif.as_ref(), stats.as_ref(), subjects.as_ref()).with_scene(scene.as_ref()).corrected(corrections)
+        FrameTags::of(exif.as_ref(), stats.as_ref(), subjects.as_ref()).with_scene(scene.as_ref()).with_described(clip.as_ref()).corrected(corrections)
     }
 
     fn list_mut(&mut self, kind: &TagKind) -> &mut Vec<String> {
@@ -280,6 +293,10 @@ pub fn tip_of(kind: &TagKind, tag: &str) -> String {
         "sky" => Some("Sky: the region model puts a fifth or more of the picture in sky, measured on the camera's embedded preview.".into()),
         "flower" => Some("Flower: the region model puts a tenth or more of the picture in flowers, measured on the camera's embedded preview.".into()),
         "beach" => Some("Beach: the region model puts a tenth or more of the picture in sand, measured on the camera's embedded preview.".into()),
+        "waterfall" => Some("Waterfall: the image-text model finds the picture closer to \"waterfall\" than to a plain \"a photo\" (a margin of 2 or more), measured on the camera's embedded preview. A cascade often has river too.".into()),
+        "river" => Some("River: the image-text model finds the picture closer to \"river\" than to a plain \"a photo\" (a margin of 2 or more), measured on the camera's embedded preview.".into()),
+        "sunset" => Some("Sunset: the image-text model finds the picture closer to \"sunset\" than to a plain \"a photo\" (a margin of 1.5 or more), measured on the camera's embedded preview; a sunrise counts too.".into()),
+        "clouds" => Some("Clouds: the image-text model finds the picture closer to \"clouds\" than to a plain \"a photo\" (a margin of 1.5 or more), measured on the camera's embedded preview.".into()),
         "person" => Some("Person: the person detector found at least one (or a face with no person box). Click to show the boxes.".into()),
         "people" => Some("People: the person detector found two or more. Click to show the boxes.".into()),
         "face" => Some("Face: the face detector found at least one. Click to show the boxes and landmarks.".into()),
