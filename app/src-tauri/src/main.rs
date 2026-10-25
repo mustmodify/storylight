@@ -32,6 +32,7 @@ mod lens;
 mod library_cmds;
 mod render;
 mod tag_index;
+mod flight_trace;
 mod tasks;
 mod timing;
 mod ui_writes;

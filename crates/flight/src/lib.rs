@@ -150,6 +150,25 @@ pub fn between(from_us: u64, to_us: u64) -> Vec<Span> {
     ring().lock().unwrap_or_else(|e| e.into_inner()).between(from_us, to_us)
 }
 
+/// The most distinct names [`intern`] keeps.
+const INTERN_CAP: usize = 2_000;
+
+/// A `&'static str` for a name that arrives as a String (a command's name, from a stored row), so a span can carry it. The same text gives
+/// the same string; past [`INTERN_CAP`] distinct names the rest are called "other", so a page gone wrong cannot grow memory.
+pub fn intern(name: &str) -> &'static str {
+    static NAMES: OnceLock<Mutex<std::collections::HashMap<String, &'static str>>> = OnceLock::new();
+    let mut names = NAMES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = names.get(name) {
+        return s;
+    }
+    if names.len() >= INTERN_CAP {
+        return "other";
+    }
+    let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
+    names.insert(name.to_string(), leaked);
+    leaked
+}
+
 /// A span from elsewhere (a command the timing store stamped, a long frame the page reported), to go into the same trace as the
 /// recorder's own spans. Owned names, since they come from stored rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -418,6 +437,20 @@ mod tests {
         assert!(newest.exists());
         assert!(dir.join("notes.txt").exists(), "a file that is not a trace is never deleted");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An interned name is the same string every time, and a flood of distinct names is capped.
+    #[test]
+    fn interning_gives_the_same_string_and_is_capped() {
+        let a = intern("test.intern.same");
+        let b = intern("test.intern.same");
+        assert!(std::ptr::eq(a, b));
+        assert_eq!(a, "test.intern.same");
+        for i in 0..(INTERN_CAP + 10) {
+            let _ = intern(&format!("test.intern.flood.{i}"));
+        }
+        assert_eq!(intern("test.intern.one-more-after-the-flood"), "other");
+        assert_eq!(intern("test.intern.same"), "test.intern.same", "a name already kept still comes back as itself");
     }
 
     /// A stored row's wall-clock time lines up with the ring's clock: a stamp from 20 ms ago lands about 20 ms before now, and one

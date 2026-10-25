@@ -5206,6 +5206,7 @@ dependencies = [
  "storylight-bus",
  "storylight-catalog",
  "storylight-devtools",
+ "storylight-flight",
  "storylight-ingest",
  "storylight-library",
  "storylight-metrics",
