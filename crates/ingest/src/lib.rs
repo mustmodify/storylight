@@ -4895,4 +4895,35 @@ mod rename_tests {
         let r = delete_verified_from_card(&shots, &dest, &[card]);
         assert_eq!(r.deleted, 0);
     }
+
+    /// Two card folders hold a file of the same name (100CANON and 101CANON both have IMG_0001.CR3). Both are renamed; the record keys
+    /// them by folder AND name, so each original is matched only against ITS OWN copy: with one copy damaged, only that original stays.
+    #[test]
+    fn two_card_folders_with_one_file_name_are_matched_each_to_its_own_copy() {
+        let root = tmp("e");
+        let card = root.join("card");
+        let dest = root.join("lib");
+        let mut shots = Vec::new();
+        for (folder, body, epoch) in [("100CANON", "the first photo", 100i64), ("101CANON", "the second photo", 200)] {
+            fs::create_dir_all(card.join(folder)).unwrap();
+            let p = card.join(folder).join("IMG_0001.CR3");
+            fs::write(&p, sample::file("cr3", body.as_bytes())).unwrap();
+            shots.push(Shot { path: p.to_string_lossy().into_owned(), filename: "IMG_0001.CR3".into(), captured: String::new(), epoch, size: fs::metadata(&p).unwrap().len(), is_raw: true });
+        }
+        assert_ne!(card_key(&shots[0]), card_key(&shots[1]), "the record key holds the card folder");
+        let names = plan_renames(&shots, "trip", &dest, &BTreeMap::new());
+        assert_eq!(names, vec!["trip-1.CR3", "trip-2.CR3"]);
+        // the record as the app keeps it, and the names read back from it by key
+        let record: BTreeMap<String, String> = shots.iter().zip(&names).map(|(s, n)| (card_key(s), n.clone())).collect();
+        assert_eq!(record.len(), 2, "two files, two entries");
+        let from_record: Vec<String> = shots.iter().map(|s| record[&card_key(s)].clone()).collect();
+        let out = import_group_landing_named("k", &shots, &from_record, &dest, true, |_| {}, || {}, |_| {}).unwrap();
+        assert_eq!((out.copied, out.failures.len()), (2, 0), "{:?}", out.failures);
+        // damage the copy of the SECOND photo (101CANON): its original must stay, the first goes
+        fs::write(dest.join("trip-2.CR3"), b"damaged").unwrap();
+        let r = delete_verified_from_card_named(&shots, Some(&from_record), &dest, &[card.clone()]);
+        assert_eq!(r.deleted, 1, "{r:?}");
+        assert!(!Path::new(&shots[0].path).exists(), "100CANON's original went, against its own copy");
+        assert!(Path::new(&shots[1].path).exists(), "101CANON's original stays: its own copy is damaged, and the other photo's good copy does not stand in for it");
+    }
 }
