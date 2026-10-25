@@ -2,8 +2,8 @@
 //!
 //! `let _s = flight::span("catalog.write", "catalog");` records the span (name, category, thread, start, length) when the guard drops,
 //! into a bounded ring: nothing older than [`WINDOW`] and never more than [`CAP`] spans. There is no file and no network here; a later
-//! slice writes the ring's last 30 s as Chrome-trace JSON when something was slow. A global off switch ([`set_enabled`]) makes every
-//! span a no-op (one atomic load), so the recorder can be off outside dev mode if its cost asks for it.
+//! slice writes the ring's last 30 s as Chrome-trace JSON when something was slow. A global switch ([`set_enabled`]) makes every
+//! span a no-op (one atomic load) while it is off, which is how it starts; the app turns it on in dev mode.
 //!
 //! Times are microseconds since the first use in this process ([`now_us`]), from the monotonic clock.
 
@@ -76,7 +76,8 @@ impl Ring {
     }
 }
 
-static ENABLED: AtomicBool = AtomicBool::new(true);
+/// Off until the app turns it on (dev mode, for now: its cost outside dev mode is measured in #763 S5 before it is on for everyone).
+static ENABLED: AtomicBool = AtomicBool::new(false);
 static EPOCH: OnceLock<Instant> = OnceLock::new();
 static RING: OnceLock<Mutex<Ring>> = OnceLock::new();
 static NEXT_TID: AtomicU64 = AtomicU64::new(1);

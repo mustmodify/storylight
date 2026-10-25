@@ -606,7 +606,9 @@ impl Shared {
             } else {
                 storylight_pipeline::restore_current_thread_priority();
             }
+            let decoding = storylight_flight::span("decode.job", "decode"); // the flight recorder (#763)
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.decode)(&job, &flag)));
+            drop(decoding);
             self.finish(&job, id, outcome);
         }
     }

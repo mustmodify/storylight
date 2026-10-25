@@ -593,10 +593,13 @@ impl Bus {
                     let t = req.topic.clone();
                     let received_at = timing::now();
                     let t0 = std::time::Instant::now();
+                    // The flight recorder (#763): the handler's own time, named by its topic.
+                    let handling = storylight_flight::span(storylight_flight::intern(&t), "handler");
                     let (reply, handler_log_events, size) = timing::scope(|| {
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(&req)))
                             .unwrap_or_else(|_| Err(format!("the '{t}' receiver panicked")))
                     });
+                    drop(handling);
                     let handled_at = timing::now();
                     let took = t0.elapsed();
                     if took > SLOW_REQUEST {
@@ -1093,6 +1096,23 @@ mod tests {
         // Observers see the request itself, then the failed reply naming it.
         assert_eq!(rx.recv_timeout(WAIT).unwrap(), ("thing/do".into(), None));
         assert_eq!(rx.recv_timeout(WAIT).unwrap(), ("thing/do/failed".into(), Some(id)));
+    }
+
+    /// #763: with the flight recorder on, a request's handler is a span named by its topic, as long as the handler took.
+    #[test]
+    fn a_handler_is_a_flight_recorder_span_named_by_its_topic() {
+        storylight_flight::set_enabled(true);
+        let from = storylight_flight::now_us();
+        let bus = Bus::new();
+        let _r = bus.receive("flightspan/do", |_m| {
+            std::thread::sleep(Duration::from_millis(25));
+            Ok(Value::Null)
+        });
+        let pending = bus.request_with_reply(Message::backend("flightspan/do", Value::Null)).unwrap();
+        assert_eq!(pending.wait(WAIT), Ok(Value::Null));
+        let span = storylight_flight::between(from, storylight_flight::now_us()).into_iter().find(|s| s.name == "flightspan/do").expect("the handler is a span");
+        assert_eq!(span.cat, "handler");
+        assert!(span.dur_us >= 25_000, "{} us", span.dur_us);
     }
 
     /// #378: at exit the app waits for the requests still queued or running, so an edit

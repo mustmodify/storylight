@@ -1383,6 +1383,8 @@ pub struct Catalog {
 struct WriterGuard<'a> {
     guard: std::sync::MutexGuard<'a, Connection>,
     checkpointer: &'a checkpoint::Checkpointer,
+    /// The flight recorder's span (#763): how long the write connection was held.
+    _held: storylight_flight::Guard,
 }
 
 impl std::ops::Deref for WriterGuard<'_> {
@@ -1851,7 +1853,7 @@ impl Catalog {
         let guard = self.lock_conn();
         drop(line);
         timing::acquired(asked);
-        WriterGuard { guard, checkpointer: &self.checkpointer }
+        WriterGuard { guard, checkpointer: &self.checkpointer, _held: storylight_flight::span("catalog.write", "catalog") }
     }
 
     /// The write connection's guard, recovered if a panic inside a transaction
@@ -5021,6 +5023,27 @@ mod tests {
 
     static LOCK_HELD_AT_READ: AtomicUsize = AtomicUsize::new(0);
     static LOCK_FREE_AT_READ: AtomicUsize = AtomicUsize::new(0);
+
+    /// #763: with the flight recorder on, the write connection held is a span, so a long hold (and the writes queued behind it) shows in a trace.
+    #[test]
+    fn holding_the_write_connection_is_a_flight_recorder_span() {
+        storylight_flight::set_enabled(true);
+        let dir = std::env::temp_dir().join(format!("sl-flight-writer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
+        let from = storylight_flight::now_us();
+        {
+            let w = cat.writer();
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            drop(w);
+        }
+        let held = storylight_flight::between(from, storylight_flight::now_us()).into_iter().find(|s| s.name == "catalog.write").expect("the hold is a span");
+        assert_eq!(held.cat, "catalog");
+        assert!(held.dur_us >= 25_000, "{} us", held.dur_us);
+        drop(cat);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// #215. Seeding a directory from its sidecars listed, stat'ed and XML-parsed
     /// every sidecar while holding the single writer lock, and the window's own

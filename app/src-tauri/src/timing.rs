@@ -435,6 +435,8 @@ pub fn configure(s: &storylight_devtools::DevSettings) {
     if let Some(c) = COLLECTOR.get() {
         c.set_on(on);
     }
+    // The flight recorder (#763) records while dev mode is on; its cost outside dev mode is measured before it is on for everyone (S5).
+    storylight_flight::set_enabled(on);
     if let Some(db) = db {
         let cutoff = storylight_bus::timing::now() - KEEP_DAYS * 86_400.0;
         let _ = std::thread::Builder::new().name("storylight-timing-purge".into()).spawn(move || {
