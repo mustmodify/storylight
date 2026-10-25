@@ -1676,6 +1676,10 @@
     [data-label="green"] { --label-color: var(--label-green); }
     [data-label="blue"] { --label-color: var(--label-blue); }
     [data-label="purple"] { --label-color: var(--label-purple); }
+    .label-names { display: grid; gap: 6px; max-width: 420px; }
+    .label-name-row { display: flex; align-items: center; gap: 8px; }
+    .label-swatch { flex: none; width: 14px; height: 14px; border-radius: 3px; background: var(--label-color); }
+    .label-name-row input { flex: 1; min-width: 0; }
     /* The pick or reject icon and the trophy are the right end of the line under a photo (#719), not overlays. */
     .flag-badge { font-size: 14px; line-height: 14px; width: 14px; text-align: center; pointer-events: none; }
     .frame-grid figure.pick .flag-badge { color: var(--good); }
@@ -2208,6 +2212,12 @@
                 <input type="number" id="select-wash" min="0" max="60" step="1" /> <span class="unit">%</span>
                 <small>The gold tint over a selected photo. 0 turns it off. 0-60.</small></div>
               <p class="field-error" data-error="select_wash" hidden></p>
+            </div>
+            <div class="field" id="color-label-names">
+              <label>Color labels</label>
+              <div class="dest" style="margin:0 0 6px">The five labels keep their colours (keys 6 to 9 label a photo); you choose what each is called. The name goes into each labelled photo's Lightroom sidecar. Lightroom shows the colour only if its own label set uses the same name.</div>
+              <div id="label-names" class="label-names"></div>
+              <p class="field-error" id="label-names-error" role="alert" hidden></p>
             </div>
             <div class="field">
               <label>Culling shortcuts</label>

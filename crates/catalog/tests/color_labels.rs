@@ -149,3 +149,54 @@ fn the_starter_label_names_become_colour_words_and_a_renamed_one_stays() {
     let names: Vec<String> = cat.labels().unwrap().into_iter().map(|l| l.name).collect();
     assert_eq!(names, vec!["Red", "Yellow", "Mine", "Blue", "Purple"]);
 }
+
+const B: &str = "e:/photography/2026/zoo/img_0002.cr3";
+
+/// Naming a slot (#665): the op renames it, its inverse puts the old name back, the sidecars of the photos carrying that
+/// slot (and only those) are written again with the new name, and the fact says which slot has which name.
+#[test]
+fn renaming_a_label_slot_round_trips_and_rewrites_only_its_photos_sidecars() {
+    let (cat, _) = catalog_with_photo("rename");
+    cat.transaction(|tx| tx.set_flag(B, 0, Actor::User, SeqId::next())).unwrap();
+    for (p, s) in [(A, 1), (B, 2)] {
+        cat.transaction(|tx| Op::SetLabel { path: p.into(), slot: Some(s) }.apply(tx, &by())).unwrap();
+        let (_, stamps) = cat.sidecar_state(p).unwrap();
+        cat.sidecar_mark_clean(p, &stamps).unwrap();
+    }
+    assert!(cat.sidecar_dirty().unwrap().is_empty(), "both sidecars are written");
+
+    let rename = |slot, name: &str| Op::SetLabelName { slot, name: name.into() };
+    let inv = cat.transaction(|tx| rename(1, "Keepers").apply(tx, &by())).unwrap();
+    assert_eq!(inv, rename(1, "Red"), "the inverse is the old name");
+    assert_eq!(cat.labels().unwrap()[0].name, "Keepers");
+    assert_eq!(cat.labels().unwrap()[0].color, "red", "the colour stays: only the name is the user's");
+    assert_eq!(cat.sidecar_state(A).unwrap().0.label.as_deref(), Some("Keepers"), "the next sidecar write carries the new name");
+    assert_eq!(cat.sidecar_state(B).unwrap().0.label.as_deref(), Some("Yellow"), "another slot is not touched");
+    assert_eq!(cat.sidecar_dirty().unwrap(), vec![A.to_string()], "only the photo carrying the slot is written again");
+
+    assert!(cat.transaction(|tx| rename(1, "Keepers").apply(tx, &by())).unwrap().is_empty(), "the same name is no change");
+    let facts = cat.transaction(|tx| rename(1, "Keepers").facts(&rename(1, "Red"), tx)).unwrap();
+    assert_eq!(facts, vec![Fact::LabelName { slot: 1, name: "Keepers".into() }]);
+
+    cat.transaction(|tx| inv.apply(tx, &by())).unwrap(); // undo
+    assert_eq!(cat.labels().unwrap()[0].name, "Red");
+    assert_eq!(cat.sidecar_state(A).unwrap().0.label.as_deref(), Some("Red"), "undone: written back");
+}
+
+/// An empty name, a name another slot has (whatever the case), a slot the catalog does not have, and a name too long to
+/// be a label are refused with a reason; nothing changes.
+#[test]
+fn a_label_name_that_is_empty_taken_or_too_long_is_refused_with_a_reason() {
+    let (cat, _) = catalog_with_photo("rename-refused");
+    let try_it = |slot, name: &str| cat.transaction(|tx| Op::SetLabelName { slot, name: name.into() }.apply(tx, &by())).unwrap_err().to_string();
+    assert!(try_it(1, "   ").contains("empty"), "empty");
+    assert!(try_it(1, "yellow").contains("already") && try_it(1, "yellow").contains("Yellow"), "another slot's name, whatever the case");
+    assert!(try_it(1, &"x".repeat(41)).contains("40"), "too long");
+    assert!(try_it(9, "Nine").contains("slot 9"), "no such slot");
+    assert!(try_it(1, "bad\u{7}name").contains("character"), "a control character");
+    let names: Vec<String> = cat.labels().unwrap().into_iter().map(|l| l.name).collect();
+    assert_eq!(names, ["Red", "Yellow", "Green", "Blue", "Purple"], "nothing changed");
+    // A slot may keep its own name with another case: that is a rename, not a clash.
+    cat.transaction(|tx| Op::SetLabelName { slot: 1, name: "RED".into() }.apply(tx, &by())).unwrap();
+    assert_eq!(cat.labels().unwrap()[0].name, "RED");
+}

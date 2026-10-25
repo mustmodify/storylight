@@ -37,6 +37,7 @@ pub const PRIVACY: &str = "privacy";
 /// little above the best the measurement gives (#710).
 pub const MAX_HAND_SCORE: u16 = 430;
 pub const LABEL: &str = "label";
+pub const LABELNAME: &str = "labelname";
 pub const DEVELOP: &str = "develop";
 pub const HDR: &str = "hdr";
 
@@ -106,6 +107,8 @@ pub enum Op {
     SetFlag { path: String, flag: i8 },
     /// A photo's colour label (#111), by slot; `None` clears it.
     SetLabel { path: String, slot: Option<u8> },
+    /// The name of a colour label slot (#665), 1 to 5: what the sidecars of the photos carrying it say as `xmp:Label`.
+    SetLabelName { slot: u8, name: String },
     /// A photo's caption (#529); `None` clears it.
     SetCaption { path: String, caption: Option<String> },
     /// One hand correction of one tag on a photo (#691); `None` clears it, back to the analysis's word.
@@ -244,6 +247,8 @@ pub enum Fact {
     Caption { path: String, caption: Option<String> },
     /// This photo's colour label, now `slot` (None: no label).
     Label { path: String, slot: Option<u8> },
+    /// Colour label slot `slot` is now called `name` (#665).
+    LabelName { slot: u8, name: String },
     /// This photo's correction of `tag`, now `edit` (None: no correction).
     Tag { path: String, tag: String, edit: Option<TagEdit> },
     /// This photo's hand score, now `score` in hundredths (None: the measured score stands).
@@ -320,6 +325,14 @@ impl Op {
                 }
                 tx.set_label(path, *slot)?;
                 Ok(Op::SetLabel { path: path.clone(), slot: before })
+            }
+            Op::SetLabelName { slot, name } => {
+                let Some(before) = tx.label_name_of(*slot)? else { anyhow::bail!("there is no colour label in slot {slot}") };
+                if before == name.trim() {
+                    return Ok(Op::none());
+                }
+                tx.set_label_name(*slot, name)?;
+                Ok(Op::SetLabelName { slot: *slot, name: before })
             }
             Op::SetCaption { path, caption } => {
                 let before = tx.caption_of(path)?;
@@ -569,6 +582,7 @@ impl Op {
                     add((pathkey::canon(path), COLLECTION))
                 }
                 Op::SetLabel { path, .. } => add((path.clone(), LABEL)),
+                Op::SetLabelName { slot, .. } => add((format!("labelname:{slot}"), LABELNAME)),
                 Op::SetName { key, .. } => add((name_key(key), NAME)),
                 Op::SetCollectionPrivacy { path, .. } => add((pathkey::canon(path), PRIVACY)),
                 Op::SetCover { collection, .. } => add((cover_key(collection), COVER)),
@@ -649,6 +663,7 @@ impl Op {
             (Op::SetLabel { path: p, slot: a }, Op::SetLabel { path: q, slot: b }) => {
                 pathkey::canon(p) == pathkey::canon(q) && a == b
             }
+            (Op::SetLabelName { slot: a, name: n }, Op::SetLabelName { slot: b, name: m }) => a == b && n.trim() == m.trim(),
             (Op::SetName { scope: s, key: k, name: n, .. }, Op::SetName { scope: t, key: l, name: m, .. }) => {
                 s == t && k == l && n == m
             }
@@ -746,6 +761,7 @@ impl Op {
                 Op::SetHdrRegions { merge, .. } => out.push(Fact::HdrRegions { merge: merge.clone() }),
                 Op::SetCaption { path, caption } => out.push(Fact::Caption { path: pathkey::canon(path), caption: caption.clone() }),
                 Op::SetLabel { path, slot } => out.push(Fact::Label { path: pathkey::canon(path), slot: *slot }),
+                Op::SetLabelName { slot, name } => out.push(Fact::LabelName { slot: *slot, name: name.trim().to_string() }),
                 Op::SetTag { path, tag, edit } => out.push(Fact::Tag { path: pathkey::canon(path), tag: tag.clone(), edit: *edit }),
                 Op::SetScore { path, score } => out.push(Fact::Score { path: pathkey::canon(path), score: *score }),
                 Op::AddCollection { path, .. } | Op::RenameCollection { path, .. } | Op::SetCollectionRemoved { path, .. } => {

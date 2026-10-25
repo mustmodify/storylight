@@ -114,6 +114,80 @@ function paintDevelopLabel() {
   if (el && typeof currentDevelopPath === "string" && currentDevelopPath) el.textContent = labelOf(currentDevelopPath) || "none";
 }
 
+// The names of the five labels (#665), in Settings > Culling. The colours are fixed (they are Lightroom's words); the name is the
+// user's, and goes to each labelled photo's sidecar as xmp:Label. One label.name.set request per change, one undo step; a refusal
+// (empty, another label's name, too long) is shown in words and the field goes back to the name the label has.
+function labelNameRows() {
+  return Array.from(document.querySelectorAll("#label-names .label-name-row"));
+}
+
+function showLabelNameError(text) {
+  const el = document.getElementById("label-names-error");
+  if (!el) return;
+  el.textContent = text || "";
+  el.hidden = !text;
+}
+
+/// Draw the five rows from what the catalog has (read once, and again after each rename fact).
+function renderLabelNames() {
+  const host = document.getElementById("label-names");
+  if (!host) return Promise.resolve();
+  return invoke("library_label_names")
+    .then((labels) => {
+      host.textContent = "";
+      for (const l of labels || []) {
+        const row = document.createElement("div");
+        row.className = "label-name-row";
+        row.dataset.label = l.color;
+        const swatch = document.createElement("span");
+        swatch.className = "label-swatch";
+        const input = document.createElement("input");
+        input.type = "text";
+        input.maxLength = 40;
+        input.value = l.name;
+        input.dataset.color = l.color;
+        input.dataset.was = l.name;
+        input.setAttribute("aria-label", `Name of the ${l.color} label`);
+        input.addEventListener("change", () => renameLabel(input));
+        input.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") input.blur();
+          e.stopPropagation(); // typing a name is not a label key
+        });
+        row.append(swatch, input);
+        host.append(row);
+      }
+    })
+    .catch(() => {});
+}
+
+function renameLabel(input) {
+  const color = input.dataset.color;
+  const name = input.value.trim();
+  if (name === input.dataset.was) {
+    input.value = input.dataset.was;
+    return Promise.resolve();
+  }
+  showLabelNameError("");
+  return Bus.request("label.name.set", { color, name })
+    .then((r) => {
+      input.dataset.was = (r && r.name) || name;
+      input.value = input.dataset.was;
+    })
+    .catch((e) => {
+      input.value = input.dataset.was;
+      showLabelNameError(String((e && e.message) || e).replace(/^Error:\s*/, ""));
+    });
+}
+
+// A rename made by anything else (Claude, an undo, a redo) arrives as a fact and shows at once.
+if (window.Bus) window.Bus.on("label.name.changed", (p) => {
+  if (!p || !p.color) return;
+  const input = document.querySelector(`#label-names input[data-color="${p.color}"]`);
+  if (!input) return;
+  input.dataset.was = p.name;
+  input.value = p.name;
+});
+
 // Every label change, whoever made it (this screen, Claude, an undo, a redo) arrives as one photo.label.changed fact.
 if (window.Bus) window.Bus.on("photo.label.changed", (p) => {
   if (!p || !p.path) return;
