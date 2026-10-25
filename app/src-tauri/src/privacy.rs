@@ -201,6 +201,66 @@ pub fn mcp_refusal(cat: &storylight_catalog::Catalog, state: &PrivacyState, args
     None
 }
 
+/// Where a history step is, as far as the privacy of Claude's tools is concerned.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StepPlace {
+    /// Nothing locked is shut, or the step is in collections that are open or not locked.
+    Free,
+    /// The step is in this shut Locked collection (its name).
+    Shut(String),
+    /// A collection is shut and the step's collection cannot be told from its row. Treated as shut (the safe side, JW's rule 8d).
+    Unknown,
+}
+
+/// The paths a history row speaks of: every string in its operation and its scope, a `develop:` prefix and a `dir|anchor` key split apart.
+fn step_paths(entry: &storylight_catalog::HistoryEntry) -> Vec<String> {
+    let mut leaves = Vec::new();
+    let op = serde_json::to_value(&entry.op).unwrap_or_default();
+    string_leaves(&op, &mut leaves);
+    let scope = serde_json::Value::String(entry.scope.clone());
+    string_leaves(&scope, &mut leaves);
+    let mut out = Vec::new();
+    for l in leaves {
+        for part in l.split('|') {
+            let part = part.trim();
+            let part = match part.split_once(':') {
+                Some((head, rest)) if head.len() > 1 && head.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && (rest.starts_with('/') || rest.starts_with('\\') || rest.chars().nth(1) == Some(':')) => rest,
+                _ => part,
+            };
+            // a path: a drive letter, or rooted
+            let b = part.as_bytes();
+            let looks = (b.len() > 2 && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')) || part.starts_with('/') || part.starts_with("\\\\");
+            if looks {
+                out.push(part.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Is this history step inside a shut Locked collection (or can it not be told while one is shut)? The row's operation names the photos or
+/// the collection it acts on; none of them is a path only for the few steps with no target at all.
+pub fn step_place(cat: &storylight_catalog::Catalog, state: &PrivacyState, entry: &storylight_catalog::HistoryEntry, now: Instant) -> StepPlace {
+    let shut = match shut_collections(cat, state, now) {
+        Ok(s) if s.is_empty() => return StepPlace::Free,
+        Ok(s) => s,
+        Err(_) => return StepPlace::Unknown,
+    };
+    let paths = step_paths(entry);
+    if paths.is_empty() {
+        return StepPlace::Unknown;
+    }
+    for p in &paths {
+        if let Some((_, name)) = shut.iter().find(|(root, _)| ing::pathkey::canon(p) == ing::pathkey::canon(root) || ing::pathkey::is_under(p, root)) {
+            return StepPlace::Shut(name.clone());
+        }
+    }
+    StepPlace::Free
+}
+
+/// The message Claude's undo or redo is refused with when the step cannot be touched.
+pub const UNKNOWN_STEP: &str = "A collection is locked, and Storylight can't tell which collection that step is in. Unlock it in Storylight to let Claude undo or redo.";
+
 /// "locked", "unlocked in Storylight for N more minutes", "archived", "sensitive", joined: what `collection_list` says about a collection.
 pub fn access_words(p: &CollectionPrivacy, state: &PrivacyState, now: Instant) -> String {
     let mut w: Vec<String> = Vec::new();
@@ -485,6 +545,37 @@ mod tests {
         }
         // a stored string that is not ours fails the same way
         assert_eq!(check_password("x", "garbage").unwrap_err(), WRONG);
+    }
+
+    #[test]
+    fn a_history_step_is_placed_by_the_paths_in_its_row() {
+        use storylight_catalog::{HistoryEntry, Op};
+        let cat_dir = std::env::temp_dir().join(format!("sl-priv-step-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cat_dir);
+        std::fs::create_dir_all(&cat_dir).unwrap();
+        let cat = storylight_catalog::Catalog::open_at(&cat_dir.join("c.slcat"), None).unwrap().0;
+        let (secret, open) = (cat_dir.join("Secret"), cat_dir.join("Open"));
+        for d in [&secret, &open] {
+            std::fs::create_dir_all(d).unwrap();
+            cat.collection_add(&ing::pathkey::canon_keep_case(&d.to_string_lossy()), "x", "registered").unwrap();
+        }
+        let secret_path = ing::pathkey::canon_keep_case(&secret.to_string_lossy());
+        cat.set_collection_lock(&secret_path, Some(&ing::password::hash_with("pw", 1000).unwrap())).unwrap();
+        let entry = |op: Op, scope: &str| HistoryEntry { id: 1, scope: scope.into(), msg_id: "m".into(), topic: "t".into(), actor: "assistant".into(), label: "L".into(), op: op.clone(), inverse: op, prev: Vec::new(), undone: false, created_at: 0.0 };
+        let in_secret = entry(Op::SetFlag { path: format!("{}/a.cr3", ing::pathkey::canon(&secret.to_string_lossy())), flag: 1 }, "library");
+        let in_open = entry(Op::SetFlag { path: format!("{}/a.cr3", ing::pathkey::canon(&open.to_string_lossy())), flag: 1 }, "library");
+        let develop = entry(Op::SetCaption { path: "x".into(), caption: None }, &format!("develop:{}/b.cr3", ing::pathkey::canon(&secret.to_string_lossy())));
+        let untargeted = entry(Op::SetCaption { path: "x".into(), caption: None }, "library");
+        let st = PrivacyState::default();
+        let t0 = Instant::now();
+        assert_eq!(step_place(&cat, &st, &in_secret, t0), StepPlace::Shut("x".into()), "a flag on a photo in the shut collection");
+        assert_eq!(step_place(&cat, &st, &develop, t0), StepPlace::Shut("x".into()), "a Develop step is placed by its scope");
+        assert_eq!(step_place(&cat, &st, &in_open, t0), StepPlace::Free, "a step elsewhere is unaffected");
+        assert_eq!(step_place(&cat, &st, &untargeted, t0), StepPlace::Unknown, "a step with no path, while a lock is shut, is treated as shut");
+        st.unlock(&secret_path, 10, t0);
+        assert_eq!(step_place(&cat, &st, &in_secret, t0), StepPlace::Free, "unlocked: free");
+        assert_eq!(step_place(&cat, &st, &untargeted, t0), StepPlace::Free, "...and an untargeted step is free when nothing is shut");
+        let _ = std::fs::remove_dir_all(&cat_dir);
     }
 
     #[test]

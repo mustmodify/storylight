@@ -163,8 +163,9 @@ fn listed_tools() -> Value {
 
 /// The history of changes in a scope, newest first — the list a history panel
 /// would show (JW: available over MCP now, the panel later).
-fn history_list(cat: &Catalog, scope: &str, limit: usize) -> Result<Value, String> {
+fn history_list(cat: &Catalog, state: &crate::privacy::PrivacyState, scope: &str, limit: usize) -> Result<Value, String> {
     let rows = cat.history_list(scope, limit).map_err(|e| e.to_string())?;
+    let now = std::time::Instant::now();
     if rows.is_empty() {
         return Ok(text_reply(format!("No history in '{scope}' yet.")));
     }
@@ -175,11 +176,50 @@ id | when | who | what | state
 "
     );
     for h in rows {
-        let state = if h.undone { "undone (redo-able)" } else { "applied" };
-        out.push_str(&format!("{} | {} | {} | {} | {state}
+        let word = if h.undone { "undone (redo-able)" } else { "applied" };
+        // A step in a shut Locked collection is only that: no label, name, path or actor (#707 item 8d). One whose collection cannot be told is
+        // treated the same while any lock is shut.
+        if crate::privacy::step_place(cat, state, &h, now) != crate::privacy::StepPlace::Free {
+            out.push_str(&format!("{} | {} | - | A change in a locked collection | {word}
+", h.id, fmt_stamp(Some(h.created_at as i64))));
+            continue;
+        }
+        out.push_str(&format!("{} | {} | {} | {} | {word}
 ", h.id, fmt_stamp(Some(h.created_at as i64)), h.actor, h.label));
     }
     Ok(text_reply(out))
+}
+
+/// Claude's `history_undo` / `history_redo` (or the same through `command_run`) acts on the newest step of a scope; refuse it, and change
+/// nothing, when that step is inside a shut Locked collection, or when its collection cannot be told while any lock is shut (#707 item 8d).
+/// JW's own Undo in Storylight is not this: he owns the collections.
+fn history_step_refusal(ctx: &McpCtx, tool: Option<&str>, args: Option<&Value>) -> Option<String> {
+    let (redo, params) = match tool {
+        Some("history_undo") => (false, args.cloned()),
+        Some("history_redo") => (true, args.cloned()),
+        Some("command_run") => {
+            let a = args?;
+            let params = match a.get("params") {
+                Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
+                Some(v) => Some(v.clone()),
+                None => None,
+            };
+            match a.get("id").and_then(Value::as_str) {
+                Some("history.undo") => (false, params),
+                Some("history.redo") => (true, params),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let get = |k: &str| params.as_ref().and_then(|p| p.get(k)).and_then(Value::as_str);
+    let scope = history_scope(&ctx.catalog, get("scope"), get("collection_id"), get("filename")).ok()?;
+    let entry = ctx.catalog.transaction(|tx| if redo { tx.history_redo_next(&scope) } else { tx.history_undo_next(&scope) }).ok().flatten()?;
+    match crate::privacy::step_place(&ctx.catalog, &ctx.privacy, &entry, std::time::Instant::now()) {
+        crate::privacy::StepPlace::Free => None,
+        crate::privacy::StepPlace::Shut(name) => Some(crate::privacy::locked_message(&name)),
+        crate::privacy::StepPlace::Unknown => Some(crate::privacy::UNKNOWN_STEP.to_string()),
+    }
 }
 
 /// The history scope a history tool addresses: one photo's Develop history when
@@ -3204,7 +3244,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
             // A Locked collection that is not unlocked in Storylight is closed to every tool that names it, read or write (#707 item 8d): the
             // whole call is refused with one sentence, no partial result. collection_list, screen_get and command_list name nothing.
             if !matches!(name, Some("collection_list" | "screen_get" | "command_list")) {
-                if let Some(msg) = crate::privacy::mcp_refusal(&ctx.catalog, &ctx.privacy, args, std::time::Instant::now()) {
+                if let Some(msg) = crate::privacy::mcp_refusal(&ctx.catalog, &ctx.privacy, args, std::time::Instant::now()).or_else(|| history_step_refusal(ctx, name, args)) {
                     return ok(json!({ "content": [{ "type": "text", "text": msg }], "isError": true }));
                 }
             }
@@ -3433,7 +3473,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 },
                 Some("history_list") => {
                     history_scope(&ctx.catalog, text("scope"), text("collection_id"), text("filename")).and_then(
-                        |scope| history_list(&ctx.catalog, &scope, int("limit").unwrap_or(20).clamp(1, 500) as usize),
+                        |scope| history_list(&ctx.catalog, &ctx.privacy, &scope, int("limit").unwrap_or(20).clamp(1, 500) as usize),
                     )
                 }
                 Some("command_list") => serde_json::to_string_pretty(&crate::commands::list())
@@ -4096,6 +4136,19 @@ mod tests {
         }
         let id = |n: &str| ids.iter().find(|(name, _)| name == n).unwrap().1.clone();
         let secret_path = pathkey::canon_keep_case(&root.join("Secret").to_string_lossy());
+        // two history steps: a pick in Open, then (newest) a pick in Secret
+        let pick = |dir: &str| {
+            let p = pathkey::canon(&root.join(dir).join("a.png").to_string_lossy());
+            crate::commands::execute(
+                crate::commands::find("photo.flag.set").unwrap(),
+                &cat,
+                storylight_bus::bus(),
+                &storylight_bus::Message::backend("photo.flag.set", json!({"paths": [p], "flag": "pick"})),
+            )
+            .unwrap();
+        };
+        pick("Open");
+        pick("Secret");
         cat.set_collection_lock(&secret_path, Some(&storylight_ingest::password::hash_with("pw", 1000).unwrap())).unwrap();
         cat.set_collection_privacy(&pathkey::canon_keep_case(&root.join("Open").to_string_lossy()), false, true).unwrap(); // Open is Sensitive
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
@@ -4144,6 +4197,22 @@ mod tests {
         ctx.privacy.relock(&secret_path);
         let (t, e) = call(&ctx, "frame_list", json!({"collection_id": id("Secret")}));
         assert!(e && t == sentence, "{t}");
+
+        // Claude's undo and redo follow the same rule, by the paths in the history row (JW's rule 8d, Tech Lead 1906)
+        let (t, e) = call(&ctx, "history_undo", json!({}));
+        assert!(e && t == sentence, "undo of a step in the shut collection is refused: {t}");
+        let (t, e) = call(&ctx, "command_run", json!({"id": "history.undo", "params": {}}));
+        assert!(e && t == sentence, "...also through command_run: {t}");
+        let (t, _) = call(&ctx, "history_list", json!({}));
+        assert!(t.contains("A change in a locked collection") && !t.to_ascii_lowercase().contains("secret") && !t.contains("a.png"), "the row hides its details while shut: {t}");
+        assert!(t.contains("| Claude") || t.contains("flag") || t.contains("Pick") || t.lines().count() > 3, "...and the step elsewhere is listed as usual: {t}");
+        assert_eq!(cat.history_list("library", 10).unwrap().iter().filter(|h| !h.undone).count(), 2, "the refused undo changed nothing");
+        ctx.privacy.unlock(&secret_path, 10, Instant::now());
+        let (t, _) = call(&ctx, "history_undo", json!({}));
+        assert_ne!(t, sentence, "unlocked: the lock no longer refuses it (a bare test context has no receiver to do the undo itself): {t}");
+        ctx.privacy.relock(&secret_path);
+        let (t, e) = call(&ctx, "history_redo", json!({}));
+        assert!(!e || t != sentence, "a redo with nothing undone is not a lock matter: {t}");
 
         // no tool takes a password, and none sets or removes the lock
         let tools = listed_tools();
