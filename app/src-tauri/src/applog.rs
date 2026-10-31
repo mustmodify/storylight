@@ -15,6 +15,14 @@
 //! Files live in `%LOCALAPPDATA%\Storylight\logs\storylight-YYYY-MM-DD.log`.
 //! One file per day; anything older than `RETENTION_DAYS` is deleted on startup,
 //! so the directory stays small without anyone tending it.
+//!
+//! Beside each day's text file is `events-YYYY-MM-DD.jsonl` (#818): the same log as data, one JSON object per line, for counting
+//! rather than reading. Every line has `v` (the format's version, 1), `t` (local time with milliseconds and the UTC offset), `mono`
+//! (milliseconds on this process's monotonic clock, so two sources join exactly) and `ev` (the event's name); an event adds `ms` (how
+//! long it took), `id` (the correlation id that ties a click to everything it caused), `coll`, `n`, `photo`, `build`, and its own
+//! fields. ONE call writes both files: [`event`] makes the text line from the same fields as the JSON line, and every plain text line
+//! ([`proc`], [`perf`], [`warn`] and the rest) is mirrored as an `ev: "log"` line with its level, bucket and message, so the JSONL is
+//! a superset of the text log and the two cannot disagree.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -40,6 +48,8 @@ static SINK: OnceLock<Mutex<Sink>> = OnceLock::new();
 /// A log line (or a flush marker) on its way to the writer thread.
 enum Msg {
     Line(String),
+    /// One line of the JSONL event file (#818), written by the same thread in the same order as the text lines.
+    Json(String),
     Flush(Sender<()>),
 }
 
@@ -61,7 +71,12 @@ const QUEUE_LINES: usize = 8192;
 const SLOW_WRITE: Duration = Duration::from_millis(50);
 
 /// Start the writer thread. `write_line` writes one line and says how long its stderr echo and its file write each took.
-fn spawn_writer(mut write_line: impl FnMut(&str) -> (Duration, Duration) + Send + 'static) -> Writer {
+fn spawn_writer(write_line: impl FnMut(&str) -> (Duration, Duration) + Send + 'static) -> Writer {
+    spawn_writer_with(write_line, |_| {})
+}
+
+/// [`spawn_writer`] with a second sink for the JSONL event file.
+fn spawn_writer_with(mut write_line: impl FnMut(&str) -> (Duration, Duration) + Send + 'static, mut write_json: impl FnMut(&str) + Send + 'static) -> Writer {
     let (tx, rx) = sync_channel::<Msg>(QUEUE_LINES);
     let writer = Writer { tx, dropped: AtomicU64::new(0) };
     std::thread::Builder::new()
@@ -82,6 +97,7 @@ fn spawn_writer(mut write_line: impl FnMut(&str) -> (Duration, Duration) + Send 
                             ));
                         }
                     }
+                    Msg::Json(line) => write_json(&line),
                     Msg::Flush(done) => {
                         let _ = done.send(());
                     }
@@ -142,12 +158,23 @@ fn flush_writer(w: &Writer, bound: Duration) -> bool {
 
 /// Hand a line to the writer. Never blocks; a full queue drops the line and counts it.
 fn enqueue(w: &Writer, line: String) {
-    match w.tx.try_send(Msg::Line(line)) {
+    send(w, Msg::Line(line));
+}
+
+/// Hand a JSONL line to the writer, the same way.
+fn enqueue_json(w: &Writer, line: String) {
+    send(w, Msg::Json(line));
+}
+
+fn send(w: &Writer, msg: Msg) {
+    match w.tx.try_send(msg) {
         Ok(()) => {
             let n = w.dropped.swap(0, Ordering::Relaxed);
             if n > 0 {
                 let ts = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
                 let _ = w.tx.try_send(Msg::Line(format!("{ts} WARN  perf log queue was full: {n} line(s) dropped")));
+                // ...and the event file says it as an event, with the count, so a counter can add it up
+                let _ = w.tx.try_send(Msg::Json(json_of(&Event::new("log.dropped").n(n), &Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false), mono_ms())));
             }
         }
         Err(TrySendError::Full(_)) => {
@@ -157,16 +184,158 @@ fn enqueue(w: &Writer, line: String) {
     }
 }
 
+/// Milliseconds on this process's monotonic clock (from its first use), for joining two sources exactly (#821).
+fn mono_ms() -> f64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
+/// One event (#818): what happened and, where it applies, how long it took and what it belongs to. Build one with [`Event::new`] and
+/// the setters, and hand it to [`event`].
+pub struct Event<'a> {
+    pub ev: &'a str,
+    pub ms: Option<f64>,
+    /// The correlation id: the click's, carried by everything the click caused.
+    pub id: Option<&'a str>,
+    pub coll: Option<&'a str>,
+    pub n: Option<u64>,
+    pub photo: Option<&'a str>,
+    /// Further fields of this event, as a JSON object (merged into the line at the top level; a name that is already one of the above
+    /// is ignored).
+    pub extra: Option<serde_json::Value>,
+}
+
+impl<'a> Event<'a> {
+    pub fn new(ev: &'a str) -> Event<'a> {
+        Event { ev, ms: None, id: None, coll: None, n: None, photo: None, extra: None }
+    }
+    pub fn ms(mut self, ms: f64) -> Self {
+        self.ms = Some(ms);
+        self
+    }
+    pub fn id(mut self, id: &'a str) -> Self {
+        self.id = Some(id);
+        self
+    }
+    pub fn coll(mut self, coll: &'a str) -> Self {
+        self.coll = Some(coll);
+        self
+    }
+    pub fn n(mut self, n: u64) -> Self {
+        self.n = Some(n);
+        self
+    }
+    pub fn photo(mut self, photo: &'a str) -> Self {
+        self.photo = Some(photo);
+        self
+    }
+    pub fn extra(mut self, extra: serde_json::Value) -> Self {
+        self.extra = Some(extra);
+        self
+    }
+}
+
+/// The JSON line for an event: `t` and `mono` are the caller's, taken when it happened.
+fn json_of(e: &Event, t: &str, mono: f64) -> String {
+    let mut m = serde_json::Map::new();
+    m.insert("v".into(), 1.into());
+    m.insert("t".into(), t.into());
+    m.insert("mono".into(), serde_json::Number::from_f64((mono * 1000.0).round() / 1000.0).map(Into::into).unwrap_or_default());
+    m.insert("ev".into(), e.ev.into());
+    if let Some(ms) = e.ms.filter(|v| v.is_finite()) {
+        m.insert("ms".into(), serde_json::Number::from_f64((ms * 100.0).round() / 100.0).map(Into::into).unwrap_or_default());
+    }
+    if let Some(v) = e.id {
+        m.insert("id".into(), v.into());
+    }
+    if let Some(v) = e.coll {
+        m.insert("coll".into(), v.into());
+    }
+    if let Some(v) = e.n {
+        m.insert("n".into(), v.into());
+    }
+    if let Some(v) = e.photo {
+        m.insert("photo".into(), v.into());
+    }
+    m.insert("build".into(), env!("SL_BUILD_HASH").into());
+    if let Some(serde_json::Value::Object(extra)) = &e.extra {
+        for (k, v) in extra {
+            m.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+    serde_json::Value::Object(m).to_string()
+}
+
+/// The text line's message for an event, made from the same fields as its JSON line: `open.stack 142 ms id=c12 coll=7 n=48`.
+fn text_of(e: &Event) -> String {
+    let mut s = e.ev.to_string();
+    if let Some(ms) = e.ms.filter(|v| v.is_finite()) {
+        s.push_str(&format!(" {ms:.0} ms"));
+    }
+    if let Some(v) = e.id {
+        s.push_str(&format!(" id={v}"));
+    }
+    if let Some(v) = e.coll {
+        s.push_str(&format!(" coll={v}"));
+    }
+    if let Some(v) = e.n {
+        s.push_str(&format!(" n={v}"));
+    }
+    if let Some(v) = e.photo {
+        s.push_str(&format!(" photo={v}"));
+    }
+    if let Some(serde_json::Value::Object(extra)) = &e.extra {
+        for (k, v) in extra {
+            if !matches!(k.as_str(), "v" | "t" | "mono" | "ev" | "ms" | "id" | "coll" | "n" | "photo" | "build") {
+                s.push_str(&format!(" {k}={}", v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())));
+            }
+        }
+    }
+    s
+}
+
+/// Write an event to both files, with one call: its text line and its JSON line, from the same fields, taken at the same moment.
+fn emit(w: &Writer, e: &Event) {
+    let now = Local::now();
+    let mono = mono_ms();
+    enqueue(w, format!("{} INFO  evt  {}", now.format("%Y-%m-%d %H:%M:%S%.3f"), text_of(e)));
+    enqueue_json(w, json_of(e, &now.to_rfc3339_opts(chrono::SecondsFormat::Millis, false), mono));
+}
+
+/// Record an event (#818): one text line and one JSONL line. Never blocks; a full queue drops it and counts it.
+pub fn event(e: &Event) {
+    if let Some(w) = WRITER.get() {
+        emit(w, e);
+    }
+}
+
+/// A plain text line, mirrored into the event file as `ev: "log"`.
+fn mirror(w: &Writer, now: &chrono::DateTime<Local>, level: &str, cat: &str, msg: &str) {
+    let line = Event::new("log").extra(serde_json::json!({ "lvl": level, "cat": cat, "msg": msg }));
+    enqueue_json(w, json_of(&line, &now.to_rfc3339_opts(chrono::SecondsFormat::Millis, false), mono_ms()));
+}
+
 fn file_for(dir: &Path, day: NaiveDate) -> PathBuf {
     dir.join(format!("storylight-{}.log", day.format("%Y-%m-%d")))
 }
 
+/// The day's event file (#818), beside the text log.
+fn json_file_for(dir: &Path, day: NaiveDate) -> PathBuf {
+    dir.join(format!("events-{}.jsonl", day.format("%Y-%m-%d")))
+}
+
+static JSINK: OnceLock<Mutex<Sink>> = OnceLock::new();
+
 /// Make `sink` the file for `today`: a session that crosses midnight starts the new day's
 /// file instead of going on with the one it opened at startup (MSG-17).
 fn rotate(sink: &mut Sink, dir: &Path, today: NaiveDate) {
+    rotate_with(sink, dir, today, file_for);
+}
+
+fn rotate_with(sink: &mut Sink, dir: &Path, today: NaiveDate, file_of: fn(&Path, NaiveDate) -> PathBuf) {
     if sink.day != today {
         let _ = fs::create_dir_all(dir);
-        sink.file = OpenOptions::new().create(true).append(true).open(file_for(dir, today)).ok();
+        sink.file = OpenOptions::new().create(true).append(true).open(file_of(dir, today)).ok();
         sink.day = today;
     }
 }
@@ -190,7 +359,9 @@ pub fn init() {
     let day = Local::now().date_naive();
     let file = OpenOptions::new().create(true).append(true).open(file_for(&dir, day)).ok();
     let _ = SINK.set(Mutex::new(Sink { day, file }));
-    let _ = WRITER.set(spawn_writer(write_to_sink));
+    let jfile = OpenOptions::new().create(true).append(true).open(json_file_for(&dir, day)).ok();
+    let _ = JSINK.set(Mutex::new(Sink { day, file: jfile }));
+    let _ = WRITER.set(spawn_writer_with(write_to_sink, write_json_to_sink));
     install_panic_hook();
 
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0);
@@ -210,7 +381,8 @@ fn prune(dir: &Path, today: NaiveDate) {
     for e in rd.flatten() {
         let name = e.file_name();
         let name = name.to_string_lossy();
-        if let Some(date) = name.strip_prefix("storylight-").and_then(|s| s.strip_suffix(".log")) {
+        let stamp = name.strip_prefix("storylight-").and_then(|s| s.strip_suffix(".log")).or_else(|| name.strip_prefix("events-").and_then(|s| s.strip_suffix(".jsonl")));
+        if let Some(date) = stamp {
             if let Ok(d) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") {
                 if d <= cutoff {
                     let _ = fs::remove_file(e.path());
@@ -243,11 +415,26 @@ fn write_to_sink(line: &str) -> (Duration, Duration) {
     (echo, t.elapsed())
 }
 
+/// One line to the event file. Flushed each line like the text log, so a crash keeps the tail.
+fn write_json_to_sink(line: &str) {
+    if let Some(m) = JSINK.get() {
+        if let Ok(mut guard) = m.lock() {
+            rotate_with(&mut guard, &logs_dir(), Local::now().date_naive(), json_file_for);
+            if let Some(f) = guard.file.as_mut() {
+                let _ = writeln!(f, "{line}");
+                let _ = f.flush();
+            }
+        }
+    }
+}
+
 fn write(level: &str, cat: &str, msg: &str) {
     let Some(w) = WRITER.get() else { return };
     // The time is the caller's, not the writer's: a line that waits its turn still says when it happened.
-    let ts = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+    let now = Local::now();
+    let ts = now.format("%Y-%m-%d %H:%M:%S%.3f");
     enqueue(w, format!("{ts} {level:<5} {cat:<4} {msg}"));
+    mirror(w, &now, level, cat, msg);
 }
 
 // -- bucket helpers ---------------------------------------------------------
@@ -423,6 +610,129 @@ mod tests {
         enqueue(&writer, "quick".into());
         assert!(flush_writer(&writer, Duration::from_secs(5)));
         assert_eq!(wrote.lock().unwrap().len(), n + 1, "a quick write makes no note");
+    }
+
+    /// A writer that records the text lines and the JSON lines apart, in the order the thread wrote them (both kinds, tagged).
+    fn recording_writer() -> (Writer, Arc<StdMutex<Vec<(char, String)>>>) {
+        let wrote: Arc<StdMutex<Vec<(char, String)>>> = Arc::new(StdMutex::new(Vec::new()));
+        let (a, b) = (wrote.clone(), wrote.clone());
+        let writer = spawn_writer_with(
+            move |l| {
+                a.lock().unwrap().push(('T', l.to_string()));
+                (Duration::ZERO, Duration::ZERO)
+            },
+            move |l| b.lock().unwrap().push(('J', l.to_string())),
+        );
+        (writer, wrote)
+    }
+
+    fn json_lines(wrote: &Arc<StdMutex<Vec<(char, String)>>>) -> Vec<serde_json::Value> {
+        wrote.lock().unwrap().iter().filter(|(k, _)| *k == 'J').map(|(_, l)| serde_json::from_str(l).expect("every JSONL line is JSON")).collect()
+    }
+
+    /// #818: an event is one text line and one JSON line, from the same fields, and each JSON line carries the version, the times and
+    /// the build.
+    #[test]
+    fn one_call_writes_the_text_line_and_the_json_line_from_the_same_fields() {
+        let (w, wrote) = recording_writer();
+        emit(&w, &Event::new("open.stack").ms(142.4).id("c12").coll("7").n(48).photo("IMG_0001.CR3").extra(serde_json::json!({ "how": "click" })));
+        assert!(flush_writer(&w, Duration::from_secs(5)));
+        let all = wrote.lock().unwrap().clone();
+        let text: Vec<&String> = all.iter().filter(|(k, _)| *k == 'T').map(|(_, l)| l).collect();
+        assert_eq!(text.len(), 1);
+        assert!(text[0].contains(" INFO  evt  open.stack 142 ms id=c12 coll=7 n=48 photo=IMG_0001.CR3 how=click"), "{}", text[0]);
+        let j = json_lines(&wrote);
+        assert_eq!(j.len(), 1);
+        let v = &j[0];
+        assert_eq!(
+            (v["v"].as_i64(), v["ev"].as_str(), v["ms"].as_f64(), v["id"].as_str(), v["coll"].as_str(), v["n"].as_u64(), v["photo"].as_str(), v["how"].as_str()),
+            (Some(1), Some("open.stack"), Some(142.4), Some("c12"), Some("7"), Some(48), Some("IMG_0001.CR3"), Some("click")),
+            "{v}"
+        );
+        assert!(v["t"].as_str().is_some_and(|t| t.len() >= 24 && t.contains('T')), "ISO time with ms and an offset: {}", v["t"]);
+        assert!(v["mono"].as_f64().is_some_and(|m| m >= 0.0), "{v}");
+        assert!(v["build"].as_str().is_some_and(|b| !b.is_empty()), "{v}");
+        // the same moment: the text line's clock time is the JSON line's, to the minute
+        assert_eq!(&text[0][11..16], &v["t"].as_str().unwrap()[11..16]);
+    }
+
+    /// A field an event does not have is not in its line, and an extra cannot overwrite a standard one.
+    #[test]
+    fn a_missing_field_is_absent_and_an_extra_never_overwrites_a_standard_one() {
+        let (w, wrote) = recording_writer();
+        emit(&w, &Event::new("tick").extra(serde_json::json!({ "ev": "hijack", "v": 9, "id": "x", "n": 3 })));
+        assert!(flush_writer(&w, Duration::from_secs(5)));
+        let v = json_lines(&wrote).remove(0);
+        let keys: std::collections::BTreeSet<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["build", "ev", "id", "mono", "n", "t", "v"].into_iter().collect(), "{v}");
+        assert_eq!((v["ev"].as_str(), v["v"].as_i64()), (Some("tick"), Some(1)), "{v}");
+        assert_eq!((v["id"].as_str(), v["n"].as_u64()), (Some("x"), Some(3)), "the extra added what the event did not have");
+    }
+
+    /// Every plain text line is mirrored into the event file with its level, bucket and message.
+    #[test]
+    fn a_plain_text_line_is_mirrored_as_a_log_event() {
+        let (w, wrote) = recording_writer();
+        let now = Local::now();
+        mirror(&w, &now, "WARN", "perf", "grouping 900 ms \"quoted\" (over 500 ms budget)");
+        assert!(flush_writer(&w, Duration::from_secs(5)));
+        let v = json_lines(&wrote).remove(0);
+        assert_eq!(
+            (v["ev"].as_str(), v["lvl"].as_str(), v["cat"].as_str(), v["msg"].as_str()),
+            (Some("log"), Some("WARN"), Some("perf"), Some("grouping 900 ms \"quoted\" (over 500 ms budget)")),
+            "{v}"
+        );
+    }
+
+    /// A stalled disk does not hold up the caller; the lines it could not take are counted and the count is an event.
+    #[test]
+    fn events_under_a_stalled_disk_never_block_and_the_drops_are_counted_in_the_event_file() {
+        let wrote: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+        let w2 = wrote.clone();
+        let w = spawn_writer_with(
+            |_| (Duration::ZERO, Duration::ZERO),
+            move |l| {
+                std::thread::sleep(Duration::from_micros(300));
+                w2.lock().unwrap().push(l.to_string());
+            },
+        );
+        let t = Instant::now();
+        for i in 0..QUEUE_LINES * 2 {
+            emit(&w, &Event::new("flood").n(i as u64));
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(w.dropped.load(Ordering::Relaxed) > 0, "some were refused and counted");
+        // the next line to get in carries the count into the event file
+        for _ in 0..400 {
+            std::thread::sleep(Duration::from_millis(5));
+            emit(&w, &Event::new("after"));
+            if w.dropped.load(Ordering::Relaxed) == 0 {
+                break;
+            }
+        }
+        assert!(flush_writer(&w, Duration::from_secs(30)));
+        let counted: u64 = wrote.lock().unwrap().iter().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter(|v| v["ev"] == "log.dropped").filter_map(|v| v["n"].as_u64()).sum();
+        assert!(counted > 0, "a log.dropped event says how many were lost");
+    }
+
+    /// The event file rotates at midnight like the text file, and is pruned with it.
+    #[test]
+    fn the_event_file_rotates_at_midnight_and_is_pruned_with_the_text_log() {
+        let dir = scratch("jrotate");
+        let mut sink = Sink { day: day("2026-10-25"), file: None };
+        rotate_with(&mut sink, &dir, day("2026-10-26"), json_file_for);
+        writeln!(sink.file.as_mut().unwrap(), "{{\"after\":1}}").unwrap();
+        assert!(fs::read_to_string(json_file_for(&dir, day("2026-10-26"))).unwrap().contains("after"));
+        for d in 20..=26 {
+            fs::write(json_file_for(&dir, day(&format!("2026-10-{d}"))), b"{}").unwrap();
+            fs::write(file_for(&dir, day(&format!("2026-10-{d}"))), b"x").unwrap();
+        }
+        prune(&dir, day("2026-10-26"));
+        let mut left: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left.len(), 10, "five days of each kind: {left:?}");
+        assert_eq!(left[0], "events-2026-10-22.jsonl");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// MSG-17: five days kept, today included (it kept six).
