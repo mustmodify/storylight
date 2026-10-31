@@ -1389,6 +1389,27 @@ if (window.Bus) window.Bus.on("collection.changed", () => {
   if (onScreen("library") && !openCollection && $("add-collection")) renderLibraryRoot();
 });
 
+// Photos moved between collections from anywhere but this page's own move (Ctrl+Z or Ctrl+Y of a move, Claude's `photo.collection.set`):
+// what is showing is read again, so the photos come back into (or leave) the open collection's grid and the collection the move made
+// appears on (or goes from) the Library list, with no reload (#485). The page's own move repaints itself when it ends.
+// loose: a count of this page's own moves in flight: bookkeeping, not state
+let ownMoves = 0;
+if (window.Bus) window.Bus.on("photo.collection.changed", (p) => {
+  if (ownMoves > 0 || !p || !onScreen("library")) return;
+  if (!openCollection) {
+    if ($("add-collection")) renderLibraryRoot();
+    return;
+  }
+  const here = openCollection.path;
+  if (!samePath(p.from, here) && !samePath(p.to, here)) return;
+  readAfterMove(here).then((g) => {
+    if (!openCollection || !samePath(openCollection.path, here)) return; // the user left while it read
+    groupings = g;
+    openGrouping = null;
+    renderCollection();
+  }).catch(() => {});
+});
+
 // A cover change from anywhere (an undo, Claude) — keep the in-memory copies
 // in step; the tiles themselves refetch whenever Home / the library root open.
 if (window.Bus) window.Bus.on("collection.cover.changed", (p) => {
@@ -5537,6 +5558,7 @@ async function moveToNewCollection(files, afterMove) {
   const name = prompt(`Name the new collection (${n} photos):`, "");
   if (!name || !name.trim()) return;
   const path = openCollection.path; // the user may leave while the move runs
+  ownMoves++; // its own fact is not a reason to read again: this repaints itself below
   try {
     const c = await invoke("library_new_collection", {
       sourcePath: path,
@@ -5557,6 +5579,8 @@ async function moveToNewCollection(files, afterMove) {
     );
   } catch (e) {
     alert(`Could not create collection: ${e}`);
+  } finally {
+    ownMoves--;
   }
 }
 

@@ -2240,6 +2240,35 @@
     }
   });
 
+  // --- an undone or redone move repaints the Library (#485) ------------------------------------------------
+  // `photo.collection.changed` (the fact of any move, Ctrl+Z and Ctrl+Y of one included) makes the page read what is showing again:
+  // the open collection when it is the source or the new one, the Library list otherwise; a collection it does not touch is left alone.
+  section("an undone move repaints the library", () => {
+    const saved = { coll: openCollection, groupings, grouping: openGrouping };
+    let libraryWas = true;
+    try {
+      libraryWas = onScreen("library");
+      setScreen("library");
+      openCollection = { path: "E:/mv/src", name: "src", count: 3, total_bytes: 0, start: "", end: "", present: true };
+      const calls = window.__SL_CALLS;
+      const emit = (from, to) => window.__SL_EMIT("bus://message", { topic: "photo.collection.changed", payload: { from, to, files: ["a.cr3"] }, origin: "backend" });
+      let mark = calls.length;
+      emit("e:/mv/new", "e:/mv/src"); // an undo: the photos come back into the open collection
+      ok("the open collection is read again when photos came back into it", calls.slice(mark).some((c) => c.cmd === "library_open" && /mv\/src/i.test(c.args.path)));
+      mark = calls.length;
+      emit("e:/mv/src", "e:/mv/new"); // a redo: they leave it again
+      ok("...and when they left it", calls.slice(mark).some((c) => c.cmd === "library_open" && /mv\/src/i.test(c.args.path)));
+      mark = calls.length;
+      emit("e:/other/a", "e:/other/b");
+      ok("a move between two other collections reads nothing", !calls.slice(mark).some((c) => c.cmd === "library_open"));
+    } finally {
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      openGrouping = saved.grouping;
+      toggleScreen("library", libraryWas);
+    }
+  });
+
   // --- photo borders (#719; replaces #610's flag borders and #669's thick current-frame borders) ------------
   // Colour from the flag only (#782): red for a reject, green for a pick; gold only for the ACTIVE (focus) photo when it is unflagged;
   // the trophy and a selection have no colour of their own; 2px on a SELECTED photo and on the ACTIVE one (#772), 1px on a photo that is
