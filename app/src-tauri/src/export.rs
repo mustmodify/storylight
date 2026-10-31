@@ -62,9 +62,34 @@ static KEPT_GEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize
 #[cfg(test)]
 pub(crate) static WINDOW_LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// #826: who touched the process-wide engine, newest last: (thread name, what, ms since the first), for a failing test to print.
+#[cfg(test)]
+static TRACE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn trace(what: &str) {
+    static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let ms = T0.get_or_init(Instant::now).elapsed().as_millis();
+    let name = std::thread::current().name().unwrap_or("?").to_string();
+    let mut t = TRACE.lock().unwrap_or_else(|e| e.into_inner());
+    t.push(format!("{ms:>7} ms  {name}: {what}"));
+    if t.len() > 200 {
+        t.remove(0);
+    }
+}
+
+/// The last `n` entries of [`trace`], joined.
+#[cfg(test)]
+pub(crate) fn trace_tail(n: usize) -> String {
+    let t = TRACE.lock().unwrap_or_else(|e| e.into_inner());
+    t[t.len().saturating_sub(n)..].join("\n")
+}
+
 /// Full-view moved to another photo or closed: let go of the window engine's photo (its memory
 /// is the 400 MB a 45 MP raw holds). The engine itself parks, as after an export.
 pub fn release_window_engine() {
+    #[cfg(test)]
+    trace("release_window_engine");
     KEPT_GEN.fetch_add(1, SeqCst);
     if let Some(k) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).take() {
         park(k.vp);
@@ -74,6 +99,8 @@ pub fn release_window_engine() {
 /// Keep `vp` (holding the photo `key`) for the next window, and make sure something lets go of
 /// it once nobody has asked for [`KEEP`].
 fn keep_window_engine(key: String, vp: Viewport) {
+    #[cfg(test)]
+    trace("keep_window_engine");
     *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Kept { key, vp, since: Instant::now() });
     if !KEPT_REAPER.swap(true, SeqCst) {
         let _ = std::thread::Builder::new().name("window-engine-idle".into()).spawn(|| loop {
@@ -100,6 +127,8 @@ fn keep_window_engine(key: String, vp: Viewport) {
 /// The offscreen viewport: the parked one, else a new one. A failure is a plain message, never
 /// a panic, and never a fall back to Develop's device.
 fn take_engine() -> Result<Viewport, String> {
+    #[cfg(test)]
+    trace("take_engine");
     if let Some(p) = ENGINE.lock().unwrap_or_else(|e| e.into_inner()).take() {
         if p.vp.lost().is_none() {
             return Ok(p.vp);
@@ -138,6 +167,8 @@ fn wgpu_rgba8() -> storylight_pipeline::TextureFormat {
 
 /// Put the viewport back with no photo in it, and make sure something will drop it.
 fn park(mut vp: Viewport) {
+    #[cfg(test)]
+    trace("park");
     if vp.lost().is_some() {
         return; // a lost device is not worth keeping
     }

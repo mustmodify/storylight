@@ -484,23 +484,25 @@ impl Run for StatsRun {
         Lane::Collection
     }
     fn record(&self, photo: &str, m: &lib::Measured, _env: &Env) -> (bool, bool) {
+        // The photo is taken off the list and its row put with the waiting rows under ONE hold of the rows' lock (#825): another worker
+        // that takes the last photo sees the list empty, ends the pass and stores what waits, and that must include this row. With the
+        // two steps apart, the row could arrive after the pass had stored its rest, and was never stored.
+        let mut pending = lock(&self.pending);
         let (was, over) = self.body.take(photo);
         if !was {
             return (false, false);
         }
-        if let Some(s) = m.stats() {
-            let ready = {
-                let mut pending = lock(&self.pending);
-                pending.0.push((storylight_ingest::pathkey::key_from_path(Path::new(photo)), *s));
-                let first = *pending.1.get_or_insert_with(Instant::now);
-                (pending.0.len() >= self.rows || first.elapsed() >= self.every).then(|| {
-                    pending.1 = None;
-                    std::mem::take(&mut pending.0)
-                })
-            };
-            if let Some(batch) = ready {
-                self.flush(batch);
-            }
+        let ready = m.stats().and_then(|s| {
+            pending.0.push((storylight_ingest::pathkey::key_from_path(Path::new(photo)), *s));
+            let first = *pending.1.get_or_insert_with(Instant::now);
+            (pending.0.len() >= self.rows || first.elapsed() >= self.every).then(|| {
+                pending.1 = None;
+                std::mem::take(&mut pending.0)
+            })
+        });
+        drop(pending);
+        if let Some(batch) = ready {
+            self.flush(batch);
         }
         tasks::progress(self.body.task, self.body.done_count(self.total));
         (true, over)
@@ -1086,7 +1088,7 @@ mod tests {
     fn eventually(what: &str, f: impl Fn() -> bool) {
         let t = Instant::now();
         while !f() {
-            assert!(t.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+            assert!(t.elapsed() < Duration::from_secs(60), "timed out waiting for {what}"); // only ends a hung test: a loaded machine is slow, not hung
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -1402,7 +1404,8 @@ mod tests {
         let (q, env) = (WorkQueue::new(), Arc::new(stats_env(&published, &measured)));
         let batches = Arc::new(Mutex::new(Vec::<usize>::new()));
         let b = batches.clone();
-        begin_stats(&q, &dir, &HashSet::new(), Box::new(move |rows| b.lock().unwrap().push(rows.len())));
+        // only the SIZE decides here (#825): the production time limit would split a batch whenever a loaded machine was slow
+        begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(move |rows| b.lock().unwrap().push(rows.len())), 200, Duration::from_secs(3600), Duration::ZERO);
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
             move |j| step(&j, &env)

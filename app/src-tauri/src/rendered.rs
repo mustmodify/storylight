@@ -346,7 +346,7 @@ mod tests {
 
         // Another user of the engine takes the window engine's device and its photo goes.
         assert!(crate::export::gpu_or_skip("a_window_engine_keeps_its_photo"));
-        assert!(!crate::export::window_engine_kept(), "an export-style user takes the engine over");
+        assert!(!crate::export::window_engine_kept(), "an export-style user takes the engine over; who touched the engine last:\n{}", crate::export::trace_tail(30));
         render_window(&cat, &a, left).unwrap();
         assert_eq!(loads() - start, 6);
         crate::export::release_window_engine();
