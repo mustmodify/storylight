@@ -848,9 +848,9 @@
     }
     .grouping { }
     /* A selected stack card (#772): the accent outline at the selected width with a 1px gap, and a wash over its picture (--select-wash,
-       0 drops it); the open one, the active card, at the active width (#719). Both are on the card's own box, never faded with it. */
+       0 drops it) only while MORE THAN ONE card is selected (#805: one selected card has its outline alone); the open one, the active card, at the active width (#719). Both are on the card's own box, never faded with it. */
     .grouping.selected .stack { outline: var(--photo-border-w-selected) solid var(--accent); outline-offset: 1px; border-radius: 4px; }
-    .grouping.selected .stack::before { content: ""; position: absolute; inset: 0; z-index: 7; border-radius: 4px; background: rgb(217 164 65 / var(--select-wash)); pointer-events: none; }
+    .multi .grouping.selected .stack::before { content: ""; position: absolute; inset: 0; z-index: 7; border-radius: 4px; background: rgb(217 164 65 / var(--select-wash)); pointer-events: none; }
     /* "Marked for change" (#747): the top-left corner of the photo; the top-right is the flag line, Winnow's number and a stack's count.
        A dark ring so it reads on light and dark photos; a slow pulse, none when the user asks for less motion. */
     .change-dot {
@@ -1691,7 +1691,8 @@
        otherwise 1px"; the third mockup, "YES! Perfect. Do it."). It REPLACES #610's flag border and #669's thick borders.
        #772 (JW 2026-10-11: "selected or active images have a thicker border"; the wash: "a wash. That's a good idea", "we can try
        that"): the width below is now 2px for a SELECTED photo as well as the ACTIVE one, 1px for a photo that is only flagged, and
-       a SELECTED photo also gets a flat gold wash over the picture (--select-wash, an alpha; 0 drops it). The active photo has no
+       a SELECTED photo also gets a flat gold wash over the picture (--select-wash, an alpha; 0 drops it) but only while MORE THAN ONE photo
+       is selected (#805, the renderer sets `.multi` on the loupe from the selection count; one selected photo has its border alone). The active photo has no
        wash unless it is also selected. Widths are variables: --photo-border-w-flagged, -selected, -active.
          colour: from the FLAG only (JW 2026-10-18, #782): red (--bad) for a rejected photo, green (--good) for a picked one;
                  gold (--accent) only for the ACTIVE photo (the focus cursor) when it is unflagged; otherwise no border. A
@@ -1742,7 +1743,7 @@
       border: var(--bw) solid var(--photo-border); border-radius: calc(var(--bw) + 4px);
     }
     /* The wash of a selected photo: over the photo's own box only (the border's box less the gap and the width), not the gap or the line. */
-    .stack-loupe .frame-grid figure.selected::before {
+    .stack-loupe.multi .frame-grid figure.selected::before {
       background: linear-gradient(rgb(217 164 65 / var(--select-wash)), rgb(217 164 65 / var(--select-wash))) no-repeat;
       background-origin: border-box; background-position: calc(2px + var(--bw)) calc(2px + var(--bw));
       background-size: calc(100% - 2 * (2px + var(--bw))) calc(100% - 2 * (2px + var(--bw)));

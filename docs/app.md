@@ -324,7 +324,7 @@ drawer, Winnow, preview-view, the grid's stack cards). The only colours come fro
 icon on the line under the photo is its mark), and a selection shows by the wash and the width, not gold. A SELECTED photo or stack card and the ACTIVE photo (the focus cursor, the photo
 preview-view shows, the open stack card) have a 2px border in their colour (#772, JW 2026-10-11: "selected or active images have a
 thicker border"), a photo that is only flagged 1px; the widths are `--photo-border-w-flagged`, `-selected` and `-active`. A selected
-photo or stack card also has a flat gold wash over its picture (`--select-wash`, an alpha, .32; 0 drops it; JW: "a wash. That's a
+photo or stack card also has, while MORE THAN ONE is selected (#805; one alone has its border only), a flat gold wash over its picture (`--select-wash`, an alpha, .32; 0 drops it; JW: "a wash. That's a
 good idea"; the active photo has none unless it is also selected). Nothing thicker, no growth on hover, no outline, ring or shadow
 besides it. There is always a 2px gap between the photo and its border, and the photo is inset 4px in its tile (the gap plus the
 widest border), so nothing moves when a flag or the focus changes. A flagged photo is never gold. This replaced #610's

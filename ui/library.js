@@ -2744,6 +2744,7 @@ function renderGridCards(grid, shown, only = null) {
   }
   for (const n of grid.children) {
     n.classList.toggle("selected", selectedGroupings.has(n.dataset.key));
+    n.parentElement.closest("#library-body")?.classList.toggle("multi", selectedGroupings.size >= 2);
     if (n.__away) {
       n.__away = false; // a stack that was taken out for a merge and is still here (the merge was undone)
       n.style.display = "";
@@ -3476,7 +3477,15 @@ function clearFrameSelection() {
   hideFrameMenu();
 }
 
+// #805: the selection wash shows only when MORE THAN ONE item is selected (one selected item has its border alone). The renderer sets
+// one class from the store's selection count: `multi` on #library-body for stack cards, on every .stack-loupe for photos.
+function syncMulti() {
+  const lb = document.getElementById("library-body");
+  if (lb) lb.classList.toggle("multi", selectedGroupings.size >= 2);
+  document.querySelectorAll(".stack-loupe").forEach((l) => l.classList.toggle("multi", frameSelection.size >= 2));
+}
 function paintFrameSelection(panel) {
+  syncMulti();
   if (!drawerOwnsFigures(panel)) {
     panel.querySelectorAll("figure").forEach((fig) => {
       fig.classList.toggle("selected", frameSelection.has(fig.dataset.file));
@@ -5156,9 +5165,7 @@ function showGridMenu(x, y, g) {
   if (!selectedGroupings.has(g.key)) {
     selectedGroupings.clear();
     selectedGroupings.add(g.key);
-    document.querySelectorAll("#library-body .grouping").forEach((el) => {
-      el.classList.toggle("selected", selectedGroupings.has(el.dataset.key));
-    });
+    paintGroupingSelection();
     updateGroupingMergeBar();
   }
   const n = selectedGroupings.size;
@@ -6181,6 +6188,7 @@ function beginLoupeRename(g, loupe) {
 
 /// Repaint the selection outline on every card and refresh the merge bar.
 function paintGroupingSelection() {
+  syncMulti();
   document.querySelectorAll("#library-body .grouping").forEach((el) => {
     el.classList.toggle("selected", selectedGroupings.has(el.dataset.key));
   });
@@ -6748,6 +6756,7 @@ document.addEventListener(
           nowGrid().querySelectorAll(".grouping").forEach((el) => {
             el.classList.toggle("selected", selectedGroupings.has(el.dataset.key));
           });
+          syncMulti();
           updateGroupingMergeBar();
         },
         tileSelector: ".grouping",
@@ -7612,9 +7621,7 @@ function paletteGoTo(path) {
   }
   selectedGroupings.clear();
   selectedGroupings.add(g.key);
-  document.querySelectorAll("#library-body .grouping").forEach((el) => {
-    el.classList.toggle("selected", selectedGroupings.has(el.dataset.key));
-  });
+  paintGroupingSelection();
   updateGroupingMergeBar();
   document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`)?.scrollIntoView({ block: "nearest" });
   return true;
