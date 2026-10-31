@@ -356,7 +356,7 @@ fn rotate_with(sink: &mut Sink, dir: &Path, today: NaiveDate, file_of: fn(&Path,
     }
 }
 
-fn logs_dir() -> PathBuf {
+pub fn logs_dir() -> PathBuf {
     storylight_ingest::localdata::local_data_dir().join("logs")
 }
 
@@ -397,7 +397,8 @@ fn prune(dir: &Path, today: NaiveDate) {
     for e in rd.flatten() {
         let name = e.file_name();
         let name = name.to_string_lossy();
-        let stamp = name.strip_prefix("storylight-").and_then(|s| s.strip_suffix(".log")).or_else(|| name.strip_prefix("events-").and_then(|s| s.strip_suffix(".jsonl")));
+        // only the text logs: the event files live 90 days and their rollups two years, kept by `rollup::housekeeping` (#819)
+        let stamp = name.strip_prefix("storylight-").and_then(|s| s.strip_suffix(".log"));
         if let Some(date) = stamp {
             if let Ok(d) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") {
                 if d <= cutoff {
@@ -733,7 +734,7 @@ mod tests {
 
     /// The event file rotates at midnight like the text file, and is pruned with it.
     #[test]
-    fn the_event_file_rotates_at_midnight_and_is_pruned_with_the_text_log() {
+    fn the_event_file_rotates_at_midnight_and_is_left_to_the_event_keepers_longer_retention() {
         let dir = scratch("jrotate");
         let mut sink = Sink { day: day("2026-10-25"), file: None };
         rotate_with(&mut sink, &dir, day("2026-10-26"), json_file_for);
@@ -746,8 +747,8 @@ mod tests {
         prune(&dir, day("2026-10-26"));
         let mut left: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         left.sort();
-        assert_eq!(left.len(), 10, "five days of each kind: {left:?}");
-        assert_eq!(left[0], "events-2026-10-22.jsonl");
+        assert_eq!(left.iter().filter(|n| n.starts_with("storylight-")).count(), 5, "five days of the text log: {left:?}");
+        assert_eq!(left.iter().filter(|n| n.starts_with("events-")).count(), 7, "the event files are the keeper's (90 days), not this prune's: {left:?}");
         let _ = fs::remove_dir_all(&dir);
     }
 
