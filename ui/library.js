@@ -2800,7 +2800,6 @@ function renderCollection(keepLoupe = false) {
           }), "frame-only")}
         </div>
         <div class="actions-more">
-          <button class="btn frame-only" id="check-sharpness">Check sharpness</button>
           ${headerMenuHtml("utilities", "Utilities", "utilities", utilitiesCardHtml())}
         </div>
       </div>
@@ -2896,11 +2895,6 @@ function renderCollection(keepLoupe = false) {
       $(`menu-${openMenu}`).setAttribute("aria-expanded", "true");
     }
   }
-  const cs = $("check-sharpness");
-  if (Object.keys(qualityScores).length) {
-    cs.textContent = "Sharpness ✓";
-  }
-  cs.onclick = () => ensureQuality(c.path);
   mountCompactHeader(c);
   updateGroupingMergeBar();
   // Re-apply badges to any expanded grid after a re-render.
@@ -2967,19 +2961,12 @@ const qualityRerun = new Set();
 async function ensureQuality(path) {
   if (qualityRunning.has(path)) return;
   qualityRunning.add(path);
-  const btn = $("check-sharpness");
-  // The button belongs to the open collection; a pass for one the user has
-  // left (afterGrouping) mustn't relabel it.
-  if (btn && (!openCollection || openCollection.path === path)) {
-    btn.disabled = true;
-    btn.textContent = "Checking sharpness…";
-  }
   try {
     await invoke("library_quality", { path });
   } catch (e) {
+    // Nothing on screen waits for this pass (it runs by itself since #535): a failure is for the log, and a later open asks again.
     qualityRunning.delete(path);
-    // Only on this collection's own button (review of 09a8440).
-    if (btn && (!openCollection || openCollection.path === path)) btn.textContent = "Sharpness check failed";
+    slog(`sharpness pass failed for ${path}: ${e}`, "error");
     console.error(e);
   }
 }
@@ -3001,15 +2988,6 @@ function qualityDone(path) {
       return;
     }
     qualityRerun.delete(path);
-  }
-  // The button belongs to whichever collection is open now; if that is no
-  // longer this one, its own pass owns the button.
-  const btn = $("check-sharpness");
-  const stillOpen = !openCollection || openCollection.path === path;
-  if (stillOpen && btn && qualityScores && Object.keys(qualityScores).length) {
-    btn.textContent = "Sharpness ✓";
-  } else if (stillOpen && btn) {
-    btn.disabled = false;
   }
   refreshRanking(path);
 }
@@ -3060,7 +3038,40 @@ function paintQualityBadges() {
       badge.remove();
     }
   });
+  paintSoftCount();
   if (typeof paintInfoQuality === "function") paintInfoQuality(); // the Info card's Quality row follows the scores
+}
+
+/// How many of the open collection's frames score 0-2 of 4: the same cut as the drawer's badges (a score rounds to 0, 1 or 2), so the
+/// collection and the stacks agree on what "soft" is (#807).
+function softCount() {
+  let n = 0;
+  for (const g of groupings) {
+    for (const f of g.frames || []) {
+      const q = qualityOf(f);
+      if (q && typeof q.score === "number" && Math.round(q.score) <= 2) n++;
+    }
+  }
+  return n;
+}
+
+/// The collection's meta line says "N soft" when any frame is, and nothing when none is. Measuring is automatic, so this is the whole
+/// result of the sharpness pass at collection level: the badges, the trophy and the covers live in the stacks (#807).
+function paintSoftCount() {
+  const meta = document.querySelector("#library-body .collection-head .event-meta");
+  if (!meta) return;
+  const n = openCollection ? softCount() : 0;
+  let el = meta.querySelector("#soft-count");
+  if (!n) {
+    if (el) el.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement("span");
+    el.id = "soft-count";
+    meta.append(el);
+  }
+  el.textContent = `${n} soft`;
 }
 
 // Best-of-stack ranking (docs/design/best-of-stack.md). Order a stack's frames
@@ -5959,7 +5970,7 @@ function wireStackDrag(g0, stack) {
 /// the name, whatever progress is running, and the actions worth reaching
 /// without scrolling back up. The buttons delegate to the real ones rather
 /// than duplicating their handlers, so there is one definition of what
-/// "Check sharpness" does.
+/// each does.
 // loose: a framework handle (observer, directive, animation frame): not state
 let compactObserver = null;
 // loose: the compact header's resize handler, kept so the next bar can remove it
