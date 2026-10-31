@@ -2537,6 +2537,18 @@ pub fn delete_verified_from_card(shots: &[Shot], dest_dir: &Path, card_roots: &[
 /// (from the import's rename record, [`RenameRecord`]), and each card file is deleted only after the file of THAT name holds
 /// its exact bytes. A renamed copy that differs, or is missing, keeps its original on the card.
 pub fn delete_verified_from_card_named(shots: &[Shot], names: Option<&[String]>, dest_dir: &Path, card_roots: &[PathBuf]) -> CardDelete {
+    delete_verified_from_card_progress(shots, names, dest_dir, card_roots, |_| {})
+}
+
+/// [`delete_verified_from_card_named`] telling `on_file` how many card files have been dealt with (kept, failed or deleted) after
+/// each one, so a long delete (minutes, 2,000 raws) shows its progress (#487 5).
+pub fn delete_verified_from_card_progress(
+    shots: &[Shot],
+    names: Option<&[String]>,
+    dest_dir: &Path,
+    card_roots: &[PathBuf],
+    mut on_file: impl FnMut(usize),
+) -> CardDelete {
     use std::collections::HashSet;
     let mut out = CardDelete::default();
     let Some(dest_canon) = fs::canonicalize(dest_dir).ok() else {
@@ -2555,6 +2567,7 @@ pub fn delete_verified_from_card_named(shots: &[Shot], names: Option<&[String]>,
         .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_lowercase()).collect())
         .unwrap_or_default();
     for (i, s) in shots.iter().enumerate() {
+        let _tick = Tick(&mut on_file, i + 1);
         let src = Path::new(&s.path);
         if !on_card(src) {
             out.not_on_card.push(s.filename.clone());
@@ -2615,6 +2628,14 @@ pub fn delete_verified_from_card_named(shots: &[Shot], names: Option<&[String]>,
         }
     }
     out
+}
+
+/// Calls `f(n)` when dropped: the end of one file's turn, whichever way the loop left it.
+struct Tick<'a, F: FnMut(usize)>(&'a mut F, usize);
+impl<F: FnMut(usize)> Drop for Tick<'_, F> {
+    fn drop(&mut self) {
+        (self.0)(self.1);
+    }
 }
 
 /// The card file opened to be hashed and then deleted through the SAME handle: readers may share it, writers and deleters may not, so
@@ -4347,6 +4368,24 @@ mod card_delete_tests {
 
     /// #487 (1): the card file is held open from the hash to the delete, so nobody can change or replace it in between; the file that was
     /// checked is the file deleted.
+    /// #487 (5): the delete reports each file as it is dealt with, kept ones and skipped ones included, in order.
+    #[test]
+    fn a_delete_reports_progress_per_file() {
+        let card = scratch("card-prog");
+        let dest = scratch("dest-prog");
+        let a = shot(&card, "IMG_0001.CR3", b"first photo");
+        let b = shot(&card, "IMG_0002.CR3", b"second photo");
+        let c = shot(&card, "IMG_0003.CR3", b"third photo");
+        fs::write(dest.join("IMG_0001.CR3"), b"first photo").unwrap();
+        fs::write(dest.join("IMG_0003.CR3"), b"third photo").unwrap();
+        let mut seen = Vec::new();
+        let r = delete_verified_from_card_progress(&[a, b, c], None, &dest, &[card.clone()], |n| seen.push(n));
+        assert_eq!((r.deleted, r.missing.len()), (2, 1), "{r:?}");
+        assert_eq!(seen, vec![1, 2, 3], "one report per file, the kept one too");
+        fs::remove_dir_all(&card).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
     #[cfg(windows)]
     #[test]
     fn the_card_file_cannot_be_changed_or_replaced_between_the_hash_and_the_delete() {
