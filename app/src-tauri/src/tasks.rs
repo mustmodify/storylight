@@ -962,11 +962,21 @@ where
     F: FnOnce(u64) -> anyhow::Result<String> + Send + 'static,
 {
     let (resource, class, writes_disk) = (spec.resource, spec.class, spec.writes_disk);
+    spawn_job_task_gated(spec, move |task| throttle_for_job(resource, class, task, writes_disk), f)
+}
+
+/// [`spawn_job_task`] with the health gate passed in, which the job waits at before it runs (the real one is [`throttle_for_job`]),
+/// so a test can hold it shut and see the work wait.
+pub(crate) fn spawn_job_task_gated<G, F>(spec: Spec, gate: G, f: F) -> u64
+where
+    G: FnOnce(u64) + Send + 'static,
+    F: FnOnce(u64) -> anyhow::Result<String> + Send + 'static,
+{
     let active = Active::start(&spec);
     let task = active.id();
     let label = spec.label.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        throttle_for_job(resource, class, task, writes_disk);
+        gate(task);
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(task))) {
             Ok(Ok(detail)) => active.finish(&detail),
             Ok(Err(e)) if e.downcast_ref::<storylight_pipeline::Cancelled>().is_some() => active.fail("cancelled"),

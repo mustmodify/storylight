@@ -905,7 +905,7 @@ program).
 |---|---|
 | Everything persistent (names, merges, splits, imports, flags, stacks, recents, settings, develop edits, **per-photo camera info (EXIF) + develop-state analysis**) | `%APPDATA%\Storylight\catalog.slcat` (WAL SQLite; see docs/architecture/data.md) |
 | Flags + develop edits, mirrored for interop/recovery | `IMG_1234.xmp` sidecars next to each raw |
-| Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` |
+| Thumbnail cache (capped at 2 GiB, trimmed oldest first down to 80% once per launch, with the analysis records and the rendered pictures, by three background chores in the Tasks panel: #91, #499) | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` |
 | Per-frame analysis (sharpness, the tone measurement `stats` that the develop-state tags and the rank read, blown area in the preview and the raw, people and faces: measurements only, scored on read) | `%LOCALAPPDATA%\Storylight\analysis\<hash>.json` (the older `sharpness\<hash>.txt` is still read for frames measured before it) |
 | Catalog backups | `%APPDATA%\Storylight\catalog-backups\catalog-<yyyy-mm-dd-hhmmss>-<exit|startup|pre-vN>.slcat` (see below) |
 | Breadcrumb / label defaults | `library-root.txt`, `label-defaults.json` in `%APPDATA%\Storylight` |
