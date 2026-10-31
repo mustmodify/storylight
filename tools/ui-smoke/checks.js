@@ -2142,6 +2142,56 @@
     ok("the defaults: the collection by shoot time, a stack picks first", SORT_DEFAULTS.collection === "time" && SORT_DEFAULTS.stack === "flag");
   });
 
+  // --- the selection wash needs more than one (#805) -----------------------------------------------------
+  // One selected photo or stack card has its border alone; the gold wash comes only while MORE THAN ONE is selected. The renderer sets
+  // one class from the store's count: `multi` on every .stack-loupe (photos) and on #library-body (cards).
+  section("the selection wash needs more than one", () => {
+    const washed = (el) => { const cs = getComputedStyle(el, "::before"); return cs.content !== "none" && /rgba\(217, 164, 65, 0\.32\)/.test(cs.backgroundImage + cs.backgroundColor); };
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile };
+    const body = document.getElementById("library-body");
+    const cards = document.createElement("div");
+    cards.innerHTML = '<div class="grouping selected" data-key="wA"><div class="stack" style="position:relative;width:100px;height:80px"></div></div><div class="grouping selected" data-key="wB"><div class="stack" style="position:relative;width:100px;height:80px"></div></div>';
+    body.appendChild(cards);
+    const savedG = [...selectedGroupings];
+    let libraryWas = true;
+    try {
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "wsh", uuid: "u-wsh", is_stack: true, count: 3, start: 0, end: 0, frames, name: "WSH" };
+      expandStack(g, null);
+      libraryWas = onScreen("library");
+      setScreen("library");
+      const loupe = document.querySelector(".stack-loupe");
+      const panel = loupe.querySelector(".frame-panel");
+      const fig = (n) => loupe.querySelector(`figure[data-file="${n}.cr3"]`);
+      const [c1, c2] = [...cards.querySelectorAll(".stack")];
+      frameSelection.clear(); selectedGroupings.clear();
+      frameSelection.add("a.cr3"); selectedGroupings.add("wA");
+      paintFrameSelection(panel); paintGroupingSelection();
+      ok("one selected photo: its border, no wash", !loupe.classList.contains("multi") && fig("a").classList.contains("selected") && !washed(fig("a")) && getComputedStyle(fig("a"), "::before").content !== "none");
+      ok("one selected card: its outline, no wash", !body.classList.contains("multi") && !washed(c1) && getComputedStyle(c1).outlineStyle !== "none");
+      frameSelection.add("b.cr3"); selectedGroupings.add("wB");
+      paintFrameSelection(panel); paintGroupingSelection();
+      ok("two selected photos: both are washed", loupe.classList.contains("multi") && washed(fig("a")) && washed(fig("b")) && !washed(fig("c")));
+      ok("two selected cards: both are washed", body.classList.contains("multi") && washed(c1) && washed(c2));
+      frameSelection.delete("b.cr3"); selectedGroupings.delete("wB");
+      paintFrameSelection(panel); paintGroupingSelection();
+      ok("back to one photo: the wash goes", !loupe.classList.contains("multi") && !washed(fig("a")));
+      ok("back to one card: the wash goes", !body.classList.contains("multi") && !washed(c1));
+    } finally {
+      frameSelection.clear(); selectedGroupings.clear();
+      savedG.forEach((k) => selectedGroupings.add(k));
+      cards.remove();
+      toggleScreen("library", libraryWas);
+      openCollection = saved.coll;
+      openGrouping = saved.key;
+      openLoupeG = saved.g;
+      focusFile = saved.focus;
+      document.querySelectorAll(".stack-loupe").forEach((l) => l.remove());
+      syncMulti();
+    }
+  });
+
   // --- photo borders (#719; replaces #610's flag borders and #669's thick current-frame borders) ------------
   // Colour from the flag only (#782): red for a reject, green for a pick; gold only for the ACTIVE (focus) photo when it is unflagged;
   // the trophy and a selection have no colour of their own; 2px on a SELECTED photo and on the ACTIVE one (#772), 1px on a photo that is
@@ -2149,7 +2199,7 @@
   // nothing else (no outline, ring, shadow or hover growth). Read from computed styles, in the drawer and in Winnow.
   section("photo borders", () => {
     const host = document.createElement("div");
-    host.className = "stack-loupe";
+    host.className = "stack-loupe multi"; // (#805: the wash needs more than one selected)
     host.style.cssText = "position:fixed;left:0;top:0;width:900px;visibility:hidden";
     const states = [
       ["", "none"], ["selected", "2 clear"], ["focus", "2 gold"], ["focus selected", "2 gold"],
@@ -2224,6 +2274,7 @@
   section("grid card borders", () => {
     const host = document.createElement("div");
     host.style.cssText = "position:fixed;left:0;top:0;width:600px;visibility:hidden";
+    host.className = "multi"; // (#805: the wash needs more than one selected)
     host.innerHTML = ['', 'selected', 'open-stack'].map((c) => `<div class="grouping ${c}"><div class="stack" style="width:100px;height:80px"></div></div>`).join("");
     document.body.appendChild(host);
     try {
@@ -13726,7 +13777,7 @@
       const root = document.documentElement;
       const varOf = (n) => getComputedStyle(root).getPropertyValue(n).trim();
       const host = document.createElement("div");
-      host.className = "stack-loupe";
+      host.className = "stack-loupe multi"; // (#805: the wash needs more than one selected)
       host.style.cssText = "position:fixed;left:0;top:0;width:900px;visibility:hidden";
       const tile = (c) => `<figure class="${c}" style="width:100px;height:80px"><img alt=""><div class="tile-line"><span class="tl-name">x</span><span class="tl-mark"></span></div></figure>`;
       host.innerHTML = `<div class="frame-grid">${["pick", "selected", "focus", "pick selected"].map(tile).join("")}</div>`;
@@ -15350,6 +15401,7 @@
         const good = rgb("good"), bad = rgb("bad"), gold = rgb("accent");
         const look = (...classes) => {
           fig.className = "";
+          fig.closest(".stack-loupe").classList.add("multi"); // (#805: the wash needs more than one selected)
           fig.classList.add(...classes);
           const cs = getComputedStyle(fig, "::before");
           const has = cs.content !== "none" && parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== "none" && !/^rgba\(0, 0, 0, 0\)$|transparent/.test(cs.borderTopColor);
@@ -16198,7 +16250,7 @@
     try {
       const g = { key: "num", uuid: "u-num", count: 4, seed: 1, start: 0, end: 0, is_stack: true, frames: ["w", "x", "y", "z"].map((n) => ({ filename: `${n}.cr3`, path: `E:/num/${n}.cr3`, captured: "10:00" })) };
       const host = document.createElement("div");
-      host.className = "stack-loupe";
+      host.className = "stack-loupe multi"; // (#805: the wash needs more than one selected)
       host.style.cssText = "position:fixed;left:0;top:0;width:600px;height:300px;z-index:-1";
       host.innerHTML = framePanel(g);
       document.body.appendChild(host);
