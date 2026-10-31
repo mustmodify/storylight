@@ -28,6 +28,7 @@ mod resume;
 mod exif_queue;
 mod ingest_cmds;
 mod landing;
+mod launch_sweeps;
 mod lens;
 mod library_cmds;
 mod render;
@@ -2248,31 +2249,10 @@ fn main() {
             2000.0,
         );
     });
-    // Trim the thumbnail cache if it has outgrown its cap (#91). A chore by
-    // every measure — nobody is waiting on it, it only touches our own
-    // disposable cache — so it gets its own low-priority thread and never holds
-    // up the window. Once per launch is enough: the cache only grows while the
-    // app is running, and a launch is the cheapest moment to notice.
-    let _ = std::thread::Builder::new().name("thumb-sweep".into()).spawn(|| {
-        let (n, bytes) = storylight_ingest::thumb_cache_sweep(
-            storylight_ingest::THUMB_CACHE_MAX_BYTES,
-        );
-        if n > 0 {
-            applog::sys(&format!(
-                "thumbnail cache swept: {n} file(s), {} MB freed",
-                bytes / (1024 * 1024)
-            ));
-        }
-    });
-    // The analysis and signature records: capped so the records of changed and deleted files cannot pile up (#50).
-    let _ = std::thread::Builder::new().name("record-sweep".into()).spawn(|| {
-        let (n, bytes) = storylight_library::sweep_record_caches();
-        if n > 0 {
-            applog::sys(&format!("record caches swept: {n} file(s), {} MB freed", bytes / (1024 * 1024)));
-        }
-    });
-    // The same for the rendered pictures of full-view and the preview-view (#605).
-    let _ = rendered::sweep_on_launch(storylight_ingest::rendered::RENDERED_MAX_BYTES);
+    // The three cache sweeps (the thumbnails #91, the analysis and signature records #50, the rendered pictures #605), once per launch:
+    // Io chores at background priority in the task system, so they show in the Tasks panel and wait for the health gate like every
+    // other chore (#499).
+    launch_sweeps::start();
     tauri::Builder::default()
         // Single-instance guard, registered first so it runs before anything
         // else. A second launch triggers this callback in the *running* instance

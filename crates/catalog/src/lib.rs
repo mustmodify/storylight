@@ -5151,10 +5151,11 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(25));
             drop(w);
         }
-        // MINE: with the recorder on, the other catalog tests running beside this one record their own "catalog.write" spans too (a shorter
+        // MINE, and the LONGEST of mine: this thread holds the writer more than once in the window (a 47 us span shorter than the hold was
+        // found first in 2 of 48 runs under 16 copies at once, Dev-3 2026-10-25). With the recorder on, the other catalog tests running beside this one record their own "catalog.write" spans too (a shorter
         // one picked by name alone failed this test once in parallel, Dev-3 2026-10-25).
         let me = storylight_flight::this_thread();
-        let held = storylight_flight::between(from, storylight_flight::now_us()).into_iter().find(|s| s.name == "catalog.write" && s.tid == me).expect("the hold is a span");
+        let held = storylight_flight::between(from, storylight_flight::now_us()).into_iter().filter(|s| s.name == "catalog.write" && s.tid == me).max_by_key(|s| s.dur_us).expect("the hold is a span");
         assert_eq!(held.cat, "catalog");
         assert!(held.dur_us >= 25_000, "{} us", held.dur_us);
         drop(cat);
@@ -5424,47 +5425,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Poll `f` for up to five seconds.
+    /// Poll `f` until it holds. The limit only ends a test that can never pass, so it is long: a loaded machine (other builds, a link)
+    /// stalls a test for seconds, and a short one made `settle` fail with "never happened" under load (#735, #632).
     fn eventually(what: &str, mut f: impl FnMut() -> bool) {
         let t = std::time::Instant::now();
         while !f() {
-            assert!(t.elapsed() < std::time::Duration::from_secs(5), "never happened: {what}");
+            assert!(t.elapsed() < std::time::Duration::from_secs(120), "never happened: {what}");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
 
-    /// Wait until the checkpoint thread has nothing left from earlier writes: neither its wake
-    /// count nor its run count moves for 150 ms (a checkpoint the burst started can finish after
-    /// its last wake, on a busy machine).
+    /// Wait until the checkpoint thread has nothing left from earlier writes. The writes the caller made are all announced
+    /// (`note_write` runs as each write call lets the connection go, before the call returns), so a thread that is idle, with no wake
+    /// pending and none being worked on, has taken them all: that is a proof, not a guess, and it needs no stretch of quiet to
+    /// confirm it. A checkpoint in flight is not idle, however still the counts are while it runs (#659).
     fn settle(cat: &super::Catalog) {
-        let mut last = (u64::MAX, u64::MAX);
-        eventually("the thread settled", || {
-            let now = (cat.checkpointer.wakes(), cat.checkpointer.runs());
-            let held = now == last;
-            last = now;
-            std::thread::sleep(std::time::Duration::from_millis(150));
-            // Idle too: a checkpoint in flight changes no count while it runs (#659).
-            held && cat.checkpointer.is_idle() && (cat.checkpointer.wakes(), cat.checkpointer.runs()) == now
-        });
+        eventually("the thread settled", || cat.checkpointer.is_idle());
     }
 
-    /// #659: `settle` does not return while the thread is inside a checkpoint, even one that holds every count still for longer than its
-    /// two looks (here 800 ms), and a write that arrived meanwhile has counted its wake by the time it does.
+    /// #659: `settle` does not return while the thread is inside a checkpoint, even one that holds every count still while `settle` looks
+    /// (the thread is held until a helper lets it go, a little after `settle` has begun), and a write that arrived meanwhile has counted
+    /// its wake by the time it does. A `settle` that returned early would see the hold still on; how long the helper waits changes only
+    /// how sharp that is, never whether a good `settle` passes (#632).
     #[test]
     fn settle_waits_for_a_checkpoint_in_flight() {
         let (cat, dir) = bulk_catalog("cp-settle", 1000);
         settle(&cat);
-        cat.checkpointer.pause_inside_checkpoints(800);
+        cat.checkpointer.hold_inside_checkpoints();
         grow_the_log(&cat, 1000);
         eventually("the thread is inside its checkpoint", || cat.checkpointer.is_paused());
         // a write while it is stuck: its wake is pending, and counts only when the checkpoint ends
         cat.set_flag("c:/bench/shoot/img_00001.cr3", 1, super::Actor::User, super::SeqId::next()).unwrap();
-        cat.checkpointer.pause_inside_checkpoints(0);
+        let let_go = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let helper = {
+            let (cat, let_go) = (cat.clone(), let_go.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                let_go.store(true, std::sync::atomic::Ordering::SeqCst);
+                cat.checkpointer.release();
+            })
+        };
         settle(&cat);
+        assert!(let_go.load(std::sync::atomic::Ordering::SeqCst), "settle returned while the thread was still held inside its checkpoint");
         assert!(cat.checkpointer.is_idle(), "settled with the thread still working");
-        let (runs, wakes) = (cat.checkpointer.runs(), cat.checkpointer.wakes());
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert_eq!((cat.checkpointer.runs(), cat.checkpointer.wakes()), (runs, wakes), "nothing moved after settle returned");
+        helper.join().unwrap();
+        // Nothing moves after settle returned: a count changes only with a write, and there is none.
+        let cp = &cat.checkpointer;
+        let (runs, wakes, notes) = (cp.runs(), cp.wakes(), cp.notes());
+        for _ in 0..50 {
+            assert_eq!((cp.runs(), cp.wakes(), cp.notes()), (runs, wakes, notes), "nothing moved after settle returned");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5495,15 +5506,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Event-driven: nothing wakes the thread while nothing is written.
+    /// Event-driven: nothing wakes the thread while nothing is written. Stated without a clock (#735, #632): once the thread is idle
+    /// (no wake pending, none being worked on) every write announced so far has been taken, so from then on a wake needs a NEW
+    /// announcement and a checkpoint needs a wake. The test looks for as long as it likes, reading the catalog meanwhile, and holds
+    /// `wakes` to `notes` and `runs` to `wakes`; a machine that is slow only makes it look at fewer moments, never wrongly, and a
+    /// thread that woke by itself (a poll, a timer) breaks the first line whatever the load.
     #[test]
     fn an_idle_catalog_does_no_checkpoint_work() {
         let (cat, dir) = bulk_catalog("cp-idle", 1000);
         grow_the_log(&cat, 1000);
         settle(&cat);
-        let (runs, wakes) = (cat.checkpointer.runs(), cat.checkpointer.wakes());
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert_eq!((cat.checkpointer.runs(), cat.checkpointer.wakes()), (runs, wakes), "no wake-ups and no checkpoints while idle");
+        let cp = &cat.checkpointer;
+        // The baseline, taken while idle; idle again after reading it, so no wake slipped in between the reads.
+        let (runs0, wakes0, notes0) = loop {
+            let (r, w, n) = (cp.runs(), cp.wakes(), cp.notes());
+            if cp.is_idle() && (cp.runs(), cp.wakes(), cp.notes()) == (r, w, n) {
+                break (r, w, n);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        for _ in 0..100 {
+            // Reads do not wake it (only the writer's guard does).
+            let _ = cat.labels().unwrap();
+            let _ = cat.photo_exists("c:/bench/shoot/img_00001.cr3").unwrap();
+            // Read in this order: a run follows its wake and a wake follows a note, so each count is read before the one it is held to.
+            let (runs, wakes, notes) = (cp.runs(), cp.wakes(), cp.notes());
+            assert!(runs - runs0 <= wakes - wakes0, "a checkpoint ran without a wake: {runs0}->{runs} runs, {wakes0}->{wakes} wakes");
+            assert!(wakes - wakes0 <= notes - notes0, "the thread woke without a write to wake it: {wakes0}->{wakes} wakes, {notes0}->{notes} writes announced");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5599,23 +5630,34 @@ mod tests {
     #[test]
     fn a_checkpoint_in_progress_does_not_hold_the_writer() {
         let (cat, dir) = bulk_catalog("cp-free", 4000);
-        // Let the setup's own writes settle, then make the next checkpoint a long one.
+        // Let the setup's own writes settle, then make the next checkpoint one the test ends: it holds the thread inside until
+        // `release`, however long that takes on a loaded machine (#632; it was a timed pause that a slow run could outlast).
         settle(&cat);
-        cat.checkpointer.pause_inside_checkpoints(60_000);
+        cat.checkpointer.hold_inside_checkpoints();
         grow_the_log(&cat, 4000);
-        // Wait for the pause itself, not for a wake count: a wake from the setup's writes can
-        // still be in flight when the pause is set and reach it first, and the count of the
+        // Wait for the hold itself, not for a wake count: a wake from the setup's writes can
+        // still be in flight when the hold is set and reach it first, and the count of the
         // wake this test caused would then never move.
         eventually("the thread is inside its checkpoint", || cat.checkpointer.is_paused());
-        // The count is read only once the thread is known to be inside the pause: a checkpoint that was
-        // already under way when the pause was set can finish (and count) before it, so a count taken
-        // earlier raced with it (34 against 33 under load). From here the thread is stuck, so the count
-        // cannot move until the pause ends.
+        // The count is read only once the thread is known to be inside the hold: from here it is stuck, so the count cannot
+        // move until the test lets it go.
         let runs = cat.checkpointer.runs();
-        let t = std::time::Instant::now();
-        cat.set_flag("c:/bench/shoot/img_00001.cr3", 1, super::Actor::User, super::SeqId::next()).unwrap();
-        assert!(t.elapsed() < std::time::Duration::from_secs(20), "the press did not wait for the checkpoint (it is paused for 60 s: a press that waited would take that long)");
-        assert!(cat.checkpointer.is_paused() && cat.checkpointer.runs() == runs, "the thread was inside its checkpoint the whole time the press went through");
+        // The press goes on its own thread: a press that waited for the checkpoint would wait for ever (nothing ends the hold but
+        // this test), so the test waits for it a long time and names the failure instead of hanging.
+        let (done, pressed) = std::sync::mpsc::channel();
+        let presser = {
+            let cat = cat.clone();
+            std::thread::spawn(move || {
+                let r = cat.set_flag("c:/bench/shoot/img_00001.cr3", 1, super::Actor::User, super::SeqId::next());
+                let _ = done.send(r.is_ok());
+            })
+        };
+        let went_through = pressed.recv_timeout(std::time::Duration::from_secs(60));
+        let still_inside = cat.checkpointer.is_paused() && cat.checkpointer.runs() == runs;
+        cat.checkpointer.release();
+        presser.join().unwrap();
+        assert_eq!(went_through, Ok(true), "the press did not get through while the thread was inside its checkpoint (it waited for it, or failed)");
+        assert!(still_inside, "the thread was inside its checkpoint the whole time the press went through");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

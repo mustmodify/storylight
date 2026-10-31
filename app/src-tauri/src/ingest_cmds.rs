@@ -863,7 +863,7 @@ fn verify_wanted(setting: bool, force: Option<bool>) -> bool {
 /// library's chore pools, and give back what it returns (a panic in `f` unwinds
 /// on the caller). The lowering ends with the thread, so the caller, a pooled
 /// blocking thread, is never left lowered.
-fn on_lowest_priority_thread<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+pub(crate) fn on_lowest_priority_thread<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|s| {
         s.spawn(move || {
             storylight_library::lowest_current_thread_priority();

@@ -277,8 +277,10 @@ Storylight calibrated sharpening/NR against a Lightroom export
   backups and gallery apps ignore it), key = content hash + settings hash +
   size bucket {128,256,384,512} + render version + camera-profile key; 2 GiB
   budget, LRU by mtime to 80%; one writer thread capped at 128 MiB queued.
-  Storylight's thumb cache "never evicts" (known gap) and is keyed by path
-  hash; the content-hash key is what makes a relinked file keep its thumbs.
+  Storylight's thumb cache is trimmed once per launch (#91, #499): over its
+  2 GiB cap the oldest go first, down to 80%, as a background chore. It is
+  keyed by path hash; the content-hash key is what makes a relinked file keep
+  its thumbs.
 - **Grid**: virtualised; priority 10 for intersecting cells, 5 within one
   screen; unedited raws whose embedded JPEG covers the tile never decode the
   sensor (motivation: 8.3 GB of traffic for 149 RAFs on a share).
