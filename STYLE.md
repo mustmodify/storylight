@@ -94,6 +94,10 @@ pagination
   outermost. They end at the header's right edge, the same edge as the other
   header rows (the flag legend, the S/M/L picker); first tried over the
   right-most photo (#672), JW, 2026-10-11: header edge (#736).
+- **Utilities is on the right on every screen** (JW, 2026-10-25, "Right everywhere", #804): the everyday actions are on the left of the
+  actions row and Utilities (the rare ones: Show in Explorer, privacy, View Collections, Rescan) is alone at the right end of the same row. That
+  is the Library root and its Archived and Sensitive sets, a collection's header, the stack drawer, the Import screen and Develop. In the docked
+  collection bar, Utilities stays last. ui-smoke checks each screen's header row.
 - Auto is called **Auto fix** wherever it is a button (Utilities in the stack
   drawer and in Develop). Its Strength slider sits right under the buttons in
   the Utilities panel (JW, 2026-10-11, #737).

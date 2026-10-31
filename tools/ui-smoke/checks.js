@@ -15172,6 +15172,61 @@
       results.push({ name: "docked bar left behind (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #804: Utilities is alone at the right end of its header row on every screen (JW: "Right everywhere") ---------------
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, colls: collections, crumbs: $("library-crumbs").innerHTML, view: activeViewName() };
+      const rect = (el) => el.getBoundingClientRect();
+      // `util` is to the right of every other control of `row`, and ends at the row's right edge
+      const rightmost = (row, util) => {
+        const u = rect(util);
+        const others = [...row.querySelectorAll(".btn, .hbtn, button")].filter((b) => !util.contains(b) && b.offsetParent !== null);
+        const behind = others.filter((b) => rect(b).right > u.left + 1);
+        return { ok: others.length > 0 && behind.length === 0 && Math.abs(rect(row).right - u.right) <= 6, detail: `util ${Math.round(u.left)}-${Math.round(u.right)} row right ${Math.round(rect(row).right)}; not left of it: ${behind.map((b) => b.id || b.textContent.trim()).join()}` };
+      };
+      try {
+        // the Library root, and its Archived and Sensitive sets
+        showView("library");
+        for (const set of ["library", "archived", "sensitive"]) {
+          SL.dispatch({ type: "library.collectionSet.set", set });
+          await renderLibraryRoot();
+          const row = body.querySelector(".screen-head .actions");
+          const r = row && rightmost(row, row.querySelector(".hmenu"));
+          ok(`(#804) the ${set} root: Utilities is alone at the right end, + Add collection and Synchronize on the left`, !!r && r.ok, r && r.detail);
+        }
+        SL.dispatch({ type: "library.collectionSet.set", set: "library" });
+        // a collection's header
+        scanActive = false;
+        openCollection = { path: "E:/ur", name: "ur", count: 4, total_bytes: 0, start: "", end: "", present: true };
+        groupings = Array.from({ length: 4 }, (_, i) => ({ key: "ur" + i, uuid: "u-ur" + i, count: 1, seed: 1, is_stack: true, frames: [{ filename: "p" + i + ".cr3", path: "E:/ur/p" + i + ".cr3", captured: "10:1" + i }] }));
+        renderCollection();
+        const crow = body.querySelector(".collection-head .actions");
+        const cr = rightmost(crow, crow.querySelector(".actions-more .hmenu"));
+        ok("(#804) a collection's header: Utilities is the last control of the row (after Check sharpness)", cr.ok, cr.detail);
+        // the Import screen
+        showView("import");
+        const irow = $("import-actions");
+        const ir = rightmost(irow, irow.querySelector(".hmenu"));
+        ok("(#804) the Import screen: Utilities is at the right end of its row", ir.detail && Math.abs(rect(irow).right - rect(irow.querySelector(".hmenu")).right) <= 6, ir.detail);
+        // Develop: Before / After on the left, Utilities alone at the right end
+        setScreen("develop");
+        developTab = "color";
+        renderGroupActions();
+        const grow = $("group-actions");
+        const gr = rightmost(grow, grow.querySelector(".hmenu"));
+        ok("(#804) Develop: Before / After on the left, Utilities alone at the right end of its row", gr.ok, gr.detail);
+      } finally {
+        document.querySelector(".coll-compact")?.remove();
+        closeHeaderMenus();
+        body.innerHTML = saved.html;
+        $("library-crumbs").innerHTML = saved.crumbs;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; collections = saved.colls;
+        if (saved.view) showView(saved.view);
+      }
+    } catch (e) {
+      results.push({ name: "utilities on the right (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- #784: the empty filter lasts a few seconds and then resets; it never moves the view; Winnow follows a flag out of the filter (#783) ---
     try {
       const body = document.getElementById("library-body");

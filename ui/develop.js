@@ -1919,7 +1919,8 @@ function renderGroupActions() {
   if (!host) return;
   host.hidden = false;
   // Info has nothing to hold back, so no Before / After there; the menu stays (Copy settings and the presets work from it).
-  host.innerHTML = headerMenuHtml("develop-utilities", "Utilities", "utilities", developUtilitiesCardHtml()) + (developTab === "info" ? "" : bypassButtonHtml());
+  // Before / After on the left, Utilities alone at the right end of the row (#804, STYLE.md).
+  host.innerHTML = (developTab === "info" ? "" : bypassButtonHtml()) + headerMenuHtml("develop-utilities", "Utilities", "utilities", developUtilitiesCardHtml());
   wireHeaderMenus(host);
   const menu = host.querySelector(".hmenu");
   const card = menu.querySelector(".hcard");

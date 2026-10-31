@@ -757,9 +757,10 @@ function libraryRootHeadHtml() {
   // The name is the collection-set-view showing (#707): Library, Archived or Sensitive; Utilities > View Collections switches it.
   return (
     `<div class="screen-head"><h2 class="screen-name">${esc(collectionSetLabel(currentCollectionSet()))}</h2>` +
-    `<div class="actions"><button class="btn" id="add-collection">+ Add collection</button>` +
-    `<button class="btn" id="sync-library">Synchronize</button>` +
-    headerMenuHtml("library-utilities", "Utilities", "utilities", viewCollectionsCardHtml()) +
+    // The everyday actions on the left, Utilities alone at the right end of the row, as on every screen (#804, STYLE.md).
+    `<div class="actions actions-split"><div class="actions-main"><button class="btn" id="add-collection">+ Add collection</button>` +
+    `<button class="btn" id="sync-library">Synchronize</button></div>` +
+    `<div class="actions-more">${headerMenuHtml("library-utilities", "Utilities", "utilities", viewCollectionsCardHtml())}</div>` +
     `</div></div>`
   );
 }
@@ -2797,8 +2798,8 @@ function renderCollection(keepLoupe = false) {
           }), "frame-only")}
         </div>
         <div class="actions-more">
-          ${headerMenuHtml("utilities", "Utilities", "utilities", utilitiesCardHtml())}
           <button class="btn frame-only" id="check-sharpness">Check sharpness</button>
+          ${headerMenuHtml("utilities", "Utilities", "utilities", utilitiesCardHtml())}
         </div>
       </div>
     </div>`;
