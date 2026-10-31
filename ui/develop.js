@@ -143,7 +143,7 @@ const DEVELOP_SECTIONS = [
     title: "Vignette",
     rows: [
       { k: "vignette_amount", label: "Shading", tip: "darken (−) or lighten (+) the corners", min: -100, max: 100, def: 0 },
-      { k: "vignette_midpoint", label: "Spread", tip: "how far in the shading reaches", min: 0, max: 100, def: 50 },
+      { k: "vignette_midpoint", label: "Midpoint", tip: "where the shading starts, from the centre outward", min: 0, max: 100, def: 50 },
       { k: "vignette_feather", label: "Softness", min: 0, max: 100, def: 50 },
       { k: "vignette_roundness", label: "Roundness", tip: "boxy ↔ circular", min: -100, max: 100, def: 0 },
     ],

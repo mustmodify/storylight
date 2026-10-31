@@ -8547,6 +8547,16 @@
       results.push({ name: "welcome thumbnail versions (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the vignette's third row is Midpoint, as in Lightroom (#616) ----------------------------------------
+    try {
+      const row = DEVELOP_SECTIONS.flatMap((s) => s.rows || []).find((r) => r.k === "vignette_midpoint");
+      ok("(#616) the vignette's third row is called Midpoint, not Spread", !!row && row.label === "Midpoint" && !DEVELOP_SECTIONS.flatMap((s) => s.rows || []).some((r) => r.label === "Spread"), JSON.stringify(row));
+      ok("...its tip says where the shading starts, from the centre outward (a higher value starts it farther out, as Lightroom's does)", !!row && row.tip === "where the shading starts, from the centre outward", JSON.stringify(row));
+      ok("...and the default and range are as they were: 0 to 100, at 50", !!row && row.min === 0 && row.max === 100 && row.def === 50);
+    } catch (e) {
+      results.push({ name: "vignette midpoint row (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- Home says an import did not finish (#551) ---------------------------------------------------------
     try {
       const saved = { data: homeNow().data, html: $("home-body").innerHTML, wasActive: onScreen("home") };
