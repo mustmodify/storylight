@@ -1341,6 +1341,16 @@ pub struct HomeData {
     pub has_any: bool,
     /// Imports that never finished (the app closed or crashed mid-copy): the Import tile says so (#551).
     pub unfinished_imports: usize,
+    /// The modification time (unix seconds) of every photo a tile draws (covers, strips, stack sheets, recent photos), by canonical path.
+    /// The page notes them before it draws, so the tile's thumbnail URL carries the version and a photo changed on disk gets a new
+    /// address instead of its old picture, which the webview keeps for the whole session (thumb:// is `immutable`, #245).
+    pub versions: std::collections::BTreeMap<String, i64>,
+}
+
+/// A file's modification time in unix seconds, as `media_listing` reads it (so a tile and a frame list version a photo alike).
+fn file_mtime(path: &str) -> Option<i64> {
+    let t = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(chrono::DateTime::<chrono::Local>::from(t).timestamp())
 }
 
 /// A stack's file names without the DNGs, unless every file is one (#792: a DNG is never shown for a stack while another kind is).
@@ -1407,6 +1417,7 @@ fn home_data_now(cat: &CatalogState) -> HomeData {
     };
     let grouping_names = cat.0.names(SCOPE).unwrap_or_default();
 
+    let mut versions: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
     let recent_collections: Vec<CollCard> = cat
         .0
         .recents("collection", 20)
@@ -1420,7 +1431,9 @@ fn home_data_now(cat: &CatalogState) -> HomeData {
             let files = lib::media_listing(p);
             let mut c = lib::describe_collection_from(p, &name_of(p), cover_of(p).as_deref(), &files);
             apply_exif_dates(&cat.0, &mut c); // #60: real EXIF dates on the tile
-            CollCard {
+            let mtimes: std::collections::HashMap<String, i64> =
+                files.iter().filter_map(|f| Some((ing::pathkey::canon(&ing::pathkey::from_path(&f.path)), f.mtime?))).collect();
+            let card = CollCard {
                 path: c.path,
                 name: c.name,
                 count: c.count,
@@ -1439,7 +1452,15 @@ fn home_data_now(cat: &CatalogState) -> HomeData {
                 locked: false, // (Welcome leaves Locked collections out altogether)
                 closed: false,
                 sensitive: false,
+            };
+            // The versions of the photos this tile draws, from the listing already read (no stat per file).
+            for p in card.sample.iter().chain(&card.stacks) {
+                let k = ing::pathkey::canon(p);
+                if let Some(m) = mtimes.get(&k) {
+                    versions.insert(k, *m);
+                }
             }
+            card
         })
         .collect();
 
@@ -1472,6 +1493,11 @@ fn home_data_now(cat: &CatalogState) -> HomeData {
                 .map(|i| ing::pathkey::join(&ing::pathkey::from_path(&base), pool[i]))
                 .filter(|pp| PathBuf::from(pp).is_file())
                 .collect();
+            for pp in &sample {
+                if let Some(m) = file_mtime(pp) {
+                    versions.insert(ing::pathkey::canon(pp), m);
+                }
+            }
             // The stack's own name, or the grouping name the user gave it in the
             // library view (keyed by "dir|anchor"; the anchor is one of the
             // stack's files) — older renames only wrote the latter.
@@ -1497,18 +1523,23 @@ fn home_data_now(cat: &CatalogState) -> HomeData {
         .iter()
         .filter(|p| PathBuf::from(p).is_file() && !crate::privacy::is_hidden(p, &hidden))
         .take(48)
-        .map(|p| PhotoCard {
-            filename: PathBuf::from(p)
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            path: p.clone(),
+        .map(|p| {
+            if let Some(m) = file_mtime(p) {
+                versions.insert(ing::pathkey::canon(p), m);
+            }
+            PhotoCard {
+                filename: PathBuf::from(p)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                path: p.clone(),
+            }
         })
         .collect();
 
     let has_any = !known.is_empty();
     let unfinished_imports = crate::resume::unfinished_imports(&cat.0).len();
-    HomeData { recent_collections, random_stacks, recent_photos, has_any, unfinished_imports }
+    HomeData { recent_collections, random_stacks, recent_photos, has_any, unfinished_imports, versions }
 }
 
 /// Image count per collection for the whole catalog, counted **on disk** — the
@@ -3518,6 +3549,45 @@ mod brackets_tests {
         let (root, cat, dir) = catalog_with("nan", &[("A.CR3", "1/125", 1000), ("B.CR3", "1/0", 1001), ("C.CR3", "1/30", 1002)]);
         let tags = brackets_of(&cat, &dir).expect("an impossible shutter is not an error");
         assert!(tags.is_empty(), "{tags:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod home_versions_tests {
+    use super::*;
+
+    /// #245: Welcome's data carries each tile photo's mtime. A photo whose file changed has a new version (so the page gives its tile a
+    /// new thumbnail address), and one that did not keeps its version.
+    #[test]
+    fn home_carries_each_tile_photos_mtime_and_a_changed_file_gets_a_new_one() {
+        let root = std::env::temp_dir().join(format!("sl-home-versions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("Shoot");
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |secs: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        for (name, secs) in [("a.jpg", 1_700_000_000u64), ("b.jpg", 1_700_000_100), ("c.jpg", 1_700_000_200)] {
+            let f = std::fs::File::create(dir.join(name)).unwrap();
+            f.set_modified(at(secs)).unwrap();
+        }
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap();
+        let dir_s = dir.to_string_lossy().replace('\\', "/");
+        cat.collection_add(&dir_s, "Shoot", "registered").unwrap();
+        cat.record_recent("collection", &dir_s, 20).unwrap();
+        let state = CatalogState(std::sync::Arc::new(cat));
+
+        let before = home_data_now(&state);
+        let key = |n: &str| ing::pathkey::canon(&format!("{dir_s}/{n}"));
+        assert!(!before.recent_collections.is_empty(), "the collection is on Welcome");
+        for (n, secs) in [("a.jpg", 1_700_000_000i64), ("b.jpg", 1_700_000_100), ("c.jpg", 1_700_000_200)] {
+            assert_eq!(before.versions.get(&key(n)), Some(&secs), "{n}: its mtime travels with the tile data: {:?}", before.versions);
+        }
+        // a.jpg is edited elsewhere: its mtime moves; b and c do not
+        std::fs::File::options().write(true).open(dir.join("a.jpg")).unwrap().set_modified(at(1_700_009_999)).unwrap();
+        let after = home_data_now(&state);
+        assert_eq!(after.versions.get(&key("a.jpg")), Some(&1_700_009_999), "a changed photo has a new version");
+        assert_eq!(after.versions.get(&key("b.jpg")), before.versions.get(&key("b.jpg")), "an unchanged one keeps its version");
+        assert_eq!(after.versions.get(&key("c.jpg")), before.versions.get(&key("c.jpg")));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

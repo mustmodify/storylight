@@ -8339,6 +8339,34 @@
       results.push({ name: "next and previous stack (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- Welcome's tiles version their thumbnails by the photo's mtime (#245) -------------------------------
+    try {
+      const saved = { data: homeNow().data, html: $("home-body").innerHTML, wasActive: onScreen("home") };
+      try {
+        setScreen("home");
+        const p = "E:/Photography/2026/Versions Smoke/a.jpg";
+        const q = "E:/Photography/2026/Versions Smoke/b.jpg";
+        const coll = { path: "E:/Photography/2026/Versions Smoke", name: "Versions Smoke", count: 2, start: "2026-01-01", end: "2026-01-02", sample: [p, q], stacks: [], portrait: null, locked: false, closed: false, sensitive: false };
+        const home = (versions) => ({ recent_collections: [coll], random_stacks: [], recent_photos: [], has_any: true, unfinished_imports: 0, versions });
+        const srcOf = (path) => [...document.querySelectorAll("#home-body img[data-path]")].map((i) => i.getAttribute("src")).find((s) => s && s.includes(encodeURIComponent(pathKey(path)))) || "";
+        SL.dispatch({ type: "fact/home.loaded", home: home({ [pathKey(p)]: 1111, [pathKey(q)]: 2222 }) });
+        renderHome();
+        const first = [srcOf(p), srcOf(q)];
+        ok("(#245) a Welcome tile's thumbnail address carries the photo's version", /[?&]v=1111(?!\d)/.test(first[0]) && /[?&]v=2222(?!\d)/.test(first[1]), JSON.stringify(first));
+        SL.dispatch({ type: "fact/home.loaded", home: home({ [pathKey(p)]: 1111, [pathKey(q)]: 3333 }) });
+        renderHome();
+        const second = [srcOf(p), srcOf(q)];
+        ok("...a photo whose mtime changed gets a new address", /[?&]v=3333(?!\d)/.test(second[1]) && second[1] !== first[1], JSON.stringify(second));
+        ok("...and one that did not keeps its address (no reload churn)", second[0] === first[0] && second[0] !== "", JSON.stringify([first[0], second[0]]));
+      } finally {
+        SL.dispatch({ type: "fact/home.loaded", home: saved.data });
+        $("home-body").innerHTML = saved.html;
+        if (!saved.wasActive) clearScreen("home");
+      }
+    } catch (e) {
+      results.push({ name: "welcome thumbnail versions (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- Home says an import did not finish (#551) ---------------------------------------------------------
     try {
       const saved = { data: homeNow().data, html: $("home-body").innerHTML, wasActive: onScreen("home") };
