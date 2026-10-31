@@ -254,6 +254,15 @@ mod tests {
 
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// [`wait_for`] with a limit that only ends a test that can never pass (a loaded machine takes seconds to schedule a thread).
+    fn wait_for_long(what: &str, mut ok: impl FnMut() -> bool) {
+        let t = Instant::now();
+        while !ok() {
+            assert!(t.elapsed() < Duration::from_secs(120), "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
         let t = Instant::now();
         while !ok() {
@@ -290,24 +299,45 @@ mod tests {
         assert_eq!(line.read(false), (0, 3), "taken: nothing waits, the peak is remembered");
     }
 
+    /// #761 A: a window that is busy does not hold up the other subscribers. Proved by ORDER, with a latch the test holds, not by a time
+    /// (#816: a band of 20 ms failed on a loaded machine, 2 of 24 runs). The window's handler blocks on the latch; with it shut, the
+    /// other subscriber must hear the next two messages, and the window must have been sent nothing yet. A bridge that was serial again
+    /// would make the publishes wait for the latch for ever, so the test gives them a long deadline and fails by name, every time.
     #[test]
-    fn a_window_that_blocks_for_400_ms_does_not_hold_up_the_other_subscribers() {
+    fn a_window_that_blocks_does_not_hold_up_the_other_subscribers() {
         let sent: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
         let s = sent.clone();
+        let latch = Arc::new(Mutex::new(()));
+        let held = latch.lock().unwrap(); // the window is busy until this is let go
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (l, e) = (latch.clone(), entered.clone());
         let (bus, seen) = rig(move |batch| {
-            std::thread::sleep(Duration::from_millis(400)); // the window is busy
+            e.store(true, Ordering::SeqCst);
+            drop(l.lock().unwrap()); // blocked here until the test lets go
             s.lock().unwrap().push(batch.into_iter().map(|m| m.topic).collect());
         });
+        let bus = Arc::new(bus);
         bus.publish(Message::backend("fact/one", Value::Null));
-        std::thread::sleep(Duration::from_millis(60)); // the bridge is now inside its blocked send
-        let t0 = Instant::now();
-        bus.publish(Message::backend("fact/two", Value::Null));
-        bus.publish(Message::backend("fact/three/done", Value::Null));
-        wait_for("the other subscriber to hear both", || seen.lock().unwrap().iter().filter(|(t, _)| t == "fact/two" || t == "fact/three/done").count() == 2);
-        let late = seen.lock().unwrap().iter().filter(|(t, _)| t == "fact/two" || t == "fact/three/done").map(|(_, at)| at.duration_since(t0)).max().unwrap();
-        assert!(late < Duration::from_millis(20), "the other subscriber waited {late:?} behind the window");
+        wait_for_long("the bridge to be inside its blocked send", || entered.load(Ordering::SeqCst));
+        let (done, published) = std::sync::mpsc::channel();
+        let publisher = {
+            let bus = Arc::clone(&bus);
+            std::thread::spawn(move || {
+                bus.publish(Message::backend("fact/two", Value::Null));
+                bus.publish(Message::backend("fact/three/done", Value::Null));
+                let _ = done.send(());
+            })
+        };
+        let went = published.recv_timeout(Duration::from_secs(60));
+        let heard = seen.lock().unwrap().iter().filter(|(t, _)| t == "fact/two" || t == "fact/three/done").count();
+        let window_got = sent.lock().unwrap().concat().len();
+        drop(held); // let the window go, whatever the checks found, so no thread is left blocked
+        publisher.join().unwrap();
+        assert!(went.is_ok(), "publishing waited for the blocked window: the bridge is serial again");
+        assert_eq!(heard, 2, "the other subscriber heard both while the window was still blocked");
+        assert_eq!(window_got, 0, "the window was still blocked when the other subscriber had them");
         // and the window still gets everything, in order, once it is free
-        wait_for("the window to be sent all three", || sent.lock().unwrap().concat().len() == 3);
+        wait_for_long("the window to be sent all three", || sent.lock().unwrap().concat().len() == 3);
         assert_eq!(sent.lock().unwrap().concat(), ["fact/one", "fact/two", "fact/three/done"]);
     }
 
