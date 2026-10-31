@@ -7291,6 +7291,8 @@ function renderHome() {
   const d = homeNow().data;
   const host = $("home-body");
   if (!d) return;
+  // Each tile photo's file version, before anything is drawn: a photo changed on disk gets a new thumbnail address (#245).
+  noteThumbVersions(Object.entries(d.versions || {}).map(([path, mtime]) => ({ path, mtime })));
 
   if (!d.has_any) {
     host.innerHTML =
@@ -7350,19 +7352,20 @@ function renderHome() {
   // alone are often empty). Prefer recent photos, then per-scene stack nominees,
   // then evenly-spread samples; skip frames already on screen as a cover or strip
   // thumbnail so the wall doesn't repeat itself.
-  const onScreen = new Set();
+  // (not `onScreen`: that is the function the validation below calls to ask whether Home is still the screen)
+  const covered = new Set();
   for (const t of essential) {
     if (t.type === "coll") {
-      (t.c.sample || []).slice(0, 2).forEach((p) => p && onScreen.add(p));
-      (t.c.stacks || []).slice(0, sizeOf(t.i, t.c).thumbs).forEach((p) => p && onScreen.add(p));
+      (t.c.sample || []).slice(0, 2).forEach((p) => p && covered.add(p));
+      (t.c.stacks || []).slice(0, sizeOf(t.i, t.c).thumbs).forEach((p) => p && covered.add(p));
     } else if (t.type === "stack") {
-      (t.p.sample || []).forEach((p) => p && onScreen.add(p));
+      (t.p.sample || []).forEach((p) => p && covered.add(p));
     }
   }
   const pool = [];
   const seen = new Set();
   const addFiller = (p) => {
-    if (p && !seen.has(p) && !onScreen.has(p) && homeShowable(p)) { seen.add(p); pool.push(p); }
+    if (p && !seen.has(p) && !covered.has(p) && homeShowable(p)) { seen.add(p); pool.push(p); }
   };
   d.recent_photos.forEach((ph) => addFiller(ph.path));
   d.recent_collections.forEach((c) => (c.stacks || []).forEach(addFiller));
