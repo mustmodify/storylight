@@ -153,3 +153,14 @@ huntsp: Lightroom +100 (1.38, 1.338, 1.308)
   +100 gain 0.15: 1.145 1.118 1.080
 
 Reading: ratio - 1 at sigma 1 for the bird is 0.13 / 0.21 / 0.30 / 0.43 / 0.87 / 1.85 at gains 0.15 / 0.25 / 0.35 / 0.5 / 1.0 / 2.0: linear in the gain up to 1, steeper above. Lightroom's +100 is 1.142 (bird) and 1.380 (sunrise): the gain that matches is about 0.15 on the bird and 0.5 on the sunrise in the simulation, so about 0.3-0.4 for their mean after the 20% correction. IF JW CHOOSES 'MATCH LIGHTROOM', TEXTURE_GAIN = 0.35 is the number to try first (a look change: render +-100 and compare again).
+
+================ #823 (2026-10-31, Dev-2): +100 IS LIGHTROOM'S +100, AND +200 IS WHAT +100 WAS ================
+Texture above zero is now a gain of TEXTURE_GAIN * amount up to the slider's +100, then climbs in a straight line to TEXTURE_GAIN_TOP = 2.0 (the old gain) at +200 (TEXTURE_MAX = 2). Same measure as above (measure_texture.py, W = 4096, centre crop 1024 px), the real render. Lightroom's own +100 is photo-dependent (effect at sigma 1: bird 0.142, sunrise 0.380: 2.7 times apart), so no one gain matches both; the gain that splits the difference is the geometric mean of the per-photo gains that would match each one at each of the three sigmas (0.18-0.26 for the bird, 0.41-0.58 for the sunrise): about 0.31.
+
+SL/LR of the +100 EFFECT (ratio - 1), sigma 1 / 2 / 4 px:
+  TEXTURE_GAIN 0.35   bird 1.92 1.72 1.36   sunrise 0.85 0.80 0.61
+  TEXTURE_GAIN 0.30   bird 1.66 1.48 1.17   sunrise 0.73 0.69 0.52   <- chosen: Storylight is 1.2-1.7 times Lightroom's on the bird and 0.5-0.7 times on the sunrise, evenly either side
+(before: bird 9.24 8.15 6.54, sunrise 4.58 4.38 3.49 at the old gain 2.0)
+Local contrast ratio value/zero at 0.30:  bird LR 1.142 1.135 1.127, SL 1.236 1.199 1.149;  sunrise LR 1.380 1.338 1.308, SL 1.276 1.233 1.160.
+
++200 against the old +100: the renders of both photos at W = 4096 are byte-identical to the "before" renders in texture-scales/before (0 of 11.2 million pixels differ, per channel max difference 0).

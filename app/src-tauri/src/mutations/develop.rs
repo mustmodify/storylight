@@ -186,7 +186,9 @@ pub fn range_of(key: &str) -> Option<(f64, f64)> {
         "sharpen_radius" => (0.5, 3.0),
         "sharpen_masking" | "noise_luminance" | "noise_color" | "vignette_midpoint" | "vignette_feather" => (0.0, 100.0),
         "straighten" => (-45.0, 45.0),
-        "contrast" | "temp" | "tint" | "highlights" | "shadows" | "whites" | "blacks" | "texture" | "clarity" | "dehaze"
+        // Texture goes to +200: +100 is Lightroom's +100, and 100 to 200 reaches the strength Storylight's +100 had before (#823).
+        "texture" => (-100.0, 200.0),
+        "contrast" | "temp" | "tint" | "highlights" | "shadows" | "whites" | "blacks" | "clarity" | "dehaze"
         | "encrisp" | "vibrance" | "saturation" | "curve_highlights" | "curve_lights" | "curve_darks" | "curve_shadows"
         | "vignette_amount" | "vignette_roundness" => (-100.0, 100.0),
         _ => return None,

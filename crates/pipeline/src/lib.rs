@@ -73,6 +73,10 @@ use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
 };
 
+/// The most Texture's amount can be: the slider's +200. 1 (+100) is Lightroom's +100; above it the strength climbs to what Storylight's
+/// +100 was before (#823). The shader's `TEXTURE_MAX` is the same number (a test pins it).
+pub const TEXTURE_MAX: f32 = 2.0;
+
 /// An edit as the passes read it: the Develop sliders' values, mapped from the UI's units by `apply_edit` (the app) to the
 /// ranges the shaders use. Texture/Clarity/Dehaze are the local-contrast ops: they read the working image's GPU mip chain (built
 /// once per `load_image`) as a real neighbour-pixel blur, not a per-pixel fake. Noise reduction is `DenoisePass`, a pass of its
@@ -87,7 +91,7 @@ pub struct PipelineParams {
     pub shadows: f32,     // -1..1
     pub whites: f32,      // -1..1
     pub blacks: f32,      // -1..1
-    pub texture: f32,     // -1..1, fine-radius local contrast
+    pub texture: f32,     // -1..TEXTURE_MAX (+200 on the slider), fine-radius local contrast; 1 is Lightroom's +100
     pub clarity: f32,     // -1..1, wide-radius, midtone-weighted local contrast
     pub dehaze: f32,      // -1..1, deepen and clean (+) / add haze (-), plus local contrast
     pub dehaze_adaptive: f32, // -1..1, "Encrisp" — per-pixel dark-channel-prior-style dehaze
@@ -5192,7 +5196,7 @@ mod tests {
     /// drawn 1:1 with its whole chain. Every level from the second up is the
     /// plain mean, 0.3, so each pixel's ratio to its blur is (pixel + 0.003) /
     /// (0.3 + 0.003) whichever level a slider reads, and Texture raises it to
-    /// twice the amount, Clarity to the amount times its midtone weight. The two
+    /// Texture's gain times the amount, Clarity to the amount times its midtone weight. The two
     /// sliders differ on every pixel, so a float that reaches the other (or
     /// Dehaze, which reads the same blur) is wrong.
     #[test]
@@ -5206,10 +5210,11 @@ mod tests {
         let ratio = |v: f32| (v + 0.003) / (0.3 + 0.003);
         // The weight Clarity gives a pixel: a triangle on the square root of its luma.
         let midtone = |v: f32| (1.0 - (2.0 * v.sqrt() - 1.0).abs()).clamp(0.0, 1.0);
-        // (slider, its float, the power of the ratio per unit of amount at a pixel). Texture's negative side has a gain of its own (#799).
+        // (slider, its float, the power of the ratio per unit of amount at a pixel). Texture's two sides have a gain of their own (#799, #823).
         let neg_gain = crate::tests::texture::constant("TEXTURE_NEG_GAIN");
+        let pos_gain = crate::tests::texture::constant("TEXTURE_GAIN");
         let rows: [(&str, usize, &dyn Fn(f32, f32) -> f32); 2] =
-            [("Texture", P_TEXTURE, &|_, amount| if amount > 0.0 { 2.0 } else { neg_gain }), ("Clarity", P_CLARITY, &|v, _| midtone(v))];
+            [("Texture", P_TEXTURE, &|_, amount| if amount > 0.0 { pos_gain } else { neg_gain }), ("Clarity", P_CLARITY, &|v, _| midtone(v))];
         let mut wrong = Vec::new();
         for (name, index, power) in rows {
             for amount in [1.0f32, -1.0] {
@@ -5591,10 +5596,10 @@ mod tests {
         assert!(wrong.is_empty(), "dehaze:\n{}", wrong.join("\n"));
     }
 
-    /// Texture is strong at fit view and never cuts an edge to black (JW,
-    /// 2026-08-30: Texture should be "much stronger"). A picture of fine detail
-    /// (thin dark lines on grey, a 2 px fine texture) is drawn 1:1 with its whole
-    /// mip chain, Texture at 0 and at +1: +1 must change the picture by clearly
+    /// Texture's top is strong at fit view and never cuts an edge to black (JW,
+    /// 2026-08-30: Texture should be "much stronger"; since #823 that strength is the slider's +200, and +100 is Lightroom's). A picture of
+    /// fine detail (thin dark lines on grey, a 2 px fine texture) is drawn 1:1 with its whole
+    /// mip chain, Texture at 0 and at its top: the top must change the picture by clearly
     /// more than the old strength did, thin dark lines must come out darker but
     /// never black (a linear mix with a large gain goes negative at a thin dark
     /// edge and the clamp makes it pure black), and no pixel may be NaN.
@@ -5621,18 +5626,21 @@ mod tests {
                 .map(|p| p[1])
                 .collect()
         };
-        let (off, on) = (render(0.0), render(1.0));
-        assert!(on.iter().all(|v| v.is_finite()), "Texture +1 produced a NaN");
+        let (off, on, lr) = (render(0.0), render(TEXTURE_MAX), render(1.0));
+        assert!(on.iter().all(|v| v.is_finite()), "Texture at its top produced a NaN");
         let inner = |i: usize| (i as u32 % w) >= 8 && (i as u32 % w) < w - 8 && (i as u32 / w) >= 8 && (i as u32 / w) < h - 8;
         let idx: Vec<usize> = (0..pic.len()).filter(|&i| inner(i)).collect();
         let mean_change = idx.iter().map(|&i| (on[i] - off[i]).abs()).sum::<f32>() / idx.len() as f32;
         // The linear mix at gain 0.6, the strength before this was made stronger,
         // changes this picture by about 0.0120 on average.
-        assert!(mean_change > 0.0170, "Texture +1 changes the picture by {mean_change} on average; it must be clearly stronger than 0.0120");
+        assert!(mean_change > 0.0170, "Texture at its top changes the picture by {mean_change} on average; it must be clearly stronger than 0.0120");
+        // +100 is Lightroom's strength: it does something, and well under the top.
+        let lr_change = idx.iter().map(|&i| (lr[i] - off[i]).abs()).sum::<f32>() / idx.len() as f32;
+        assert!(lr_change > 0.002 && lr_change < 0.6 * mean_change, "Texture +100 changes the picture by {lr_change}, the top by {mean_change}");
         // The thin dark lines (their middle column) come out darker, and not black.
         let line_px: Vec<usize> = idx.iter().copied().filter(|&i| (i as u32 % w) % 32 == 1).collect();
         let darker = line_px.iter().filter(|&&i| on[i] < off[i] * 0.85).count();
-        assert!(darker * 10 >= line_px.len() * 9, "Texture +1 should darken a thin dark line: {darker} of {} did", line_px.len());
+        assert!(darker * 10 >= line_px.len() * 9, "Texture at its top should darken a thin dark line: {darker} of {} did", line_px.len());
         let floor = line_px.iter().map(|&i| on[i]).fold(f32::MAX, f32::min);
         assert!(floor > 0.003, "a thin dark edge went to {floor}: Texture must not cut an edge to black");
     }

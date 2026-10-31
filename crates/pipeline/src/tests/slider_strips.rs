@@ -398,3 +398,50 @@ fn slider_strips() {
     assert_eq!(stats.len(), values.len());
     assert!(dir.join(format!("{slider}_strip.png")).exists());
 }
+
+/// Texture samples for #823: each raw of a list drawn at Texture values side by side, as a 1:1 crop of the 4096 px working image and
+/// as the whole frame at fit, into `STORYLIGHT_TEX_DIR/<label>/`. `STORYLIGHT_TEX_LIST` is a text file, one line a photo:
+/// `label|path of the raw|centre x of the crop|centre y` (the centre as a 0..1 fraction of the picture, upright; `#` starts a comment).
+/// `STORYLIGHT_STRIP_VALUES` replaces the values (default `0,1,1.5,2`: nothing, Lightroom's +100, halfway, the top).
+#[test]
+#[ignore = "writes pictures from real raws: see texture_samples in slider_strips.rs"]
+fn texture_samples() {
+    let (device, queue) = gpu_device().expect("no DX12 adapter");
+    let list = std::fs::read_to_string(std::env::var("STORYLIGHT_TEX_LIST").expect("STORYLIGHT_TEX_LIST")).expect("read the list");
+    let out = PathBuf::from(std::env::var("STORYLIGHT_TEX_DIR").expect("STORYLIGHT_TEX_DIR"));
+    let values: Vec<f32> = std::env::var("STORYLIGHT_STRIP_VALUES")
+        .unwrap_or_else(|_| "0,1,1.5,2".to_string())
+        .split(',')
+        .map(|v| v.trim().parse().expect("STORYLIGHT_STRIP_VALUES: numbers"))
+        .collect();
+    let (crop_w, crop_h, fit_w) = (1200u32, 800u32, 1366u32);
+    for line in list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let parts: Vec<&str> = line.split('|').collect();
+        assert!(parts.len() == 4, "label|raw|cx|cy: {line}");
+        let (label, raw) = (parts[0], Path::new(parts[1]));
+        let (cx, cy): (f32, f32) = (parts[2].parse().expect("cx"), parts[3].parse().expect("cy"));
+        let src = load_source(raw, 4096).unwrap_or_else(|e| panic!("{}: {e}", raw.display()));
+        let dir = out.join(label);
+        std::fs::create_dir_all(&dir).unwrap();
+        let levels = mip_count_for(src.w, src.h);
+        let encode = |linear: &[[f32; 3]]| -> Vec<u8> {
+            linear.iter().flat_map(|p| p.map(|c| (base_tone::srgb_encode(c) * 255.0).round() as u8)).collect()
+        };
+        let fit_h = ((src.h as u64 * fit_w as u64 + src.w as u64 / 2) / src.w as u64) as u32;
+        for &v in &values {
+            let tag = format!("{:+04}", (v * 100.0).round() as i32);
+            // 1:1: the picture at its own width, then the crop of it
+            let full = render_rgb_shown(&device, &queue, &src.rgb, src.w, src.h, (src.w, src.h), levels, [0.0; 4], 1 << 5, &[(P_TEXTURE, v)]);
+            let rgb8 = encode(&full);
+            let img = image::RgbImage::from_raw(src.w, src.h, rgb8).expect("pixels");
+            let (cw, ch) = (crop_w.min(src.w), crop_h.min(src.h));
+            let x0 = ((cx * src.w as f32) as i64 - cw as i64 / 2).clamp(0, (src.w - cw) as i64) as u32;
+            let y0 = ((cy * src.h as f32) as i64 - ch as i64 / 2).clamp(0, (src.h - ch) as i64) as u32;
+            image::imageops::crop_imm(&img, x0, y0, cw, ch).to_image().save(dir.join(format!("crop_{tag}.png"))).unwrap();
+            // fit: drawn minified, as in an easel smaller than the photo
+            let fit = render_rgb_shown(&device, &queue, &src.rgb, src.w, src.h, (fit_w, fit_h), levels, [0.0; 4], 1 << 5, &[(P_TEXTURE, v)]);
+            image::RgbImage::from_raw(fit_w, fit_h, encode(&fit)).expect("pixels").save(dir.join(format!("fit_{tag}.png"))).unwrap();
+        }
+        eprintln!("{label}: {}x{} done", src.w, src.h);
+    }
+}
