@@ -3571,7 +3571,7 @@ mod home_versions_tests {
             f.set_modified(at(secs)).unwrap();
         }
         let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap();
-        let dir_s = dir.to_string_lossy().replace('\', "/");
+        let dir_s = dir.to_string_lossy().replace('\\', "/");
         cat.collection_add(&dir_s, "Shoot", "registered").unwrap();
         cat.record_recent("collection", &dir_s, 20).unwrap();
         let state = CatalogState(std::sync::Arc::new(cat));
