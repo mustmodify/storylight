@@ -304,10 +304,14 @@ fn raw_metadata(p: &Path) -> Option<(rawler::decoders::RawMetadata, Option<(u32,
 
 /// Read a raw's camera facts from its metadata alone — no pixel decode, so it's
 /// cheap enough for a background index pass. Raws only for now (the library is
-/// raws); a non-raw returns `None`. `catch_unwind`-guarded for the same reason
+/// raws); a still picture that is not a raw gets its size and EXIF basics from its header ([`read_image_facts`], #244), any other
+/// file returns `None`. `catch_unwind`-guarded for the same reason
 /// as the other rawler calls here: rawler can *panic* on an unusual file.
 pub fn read_exif(p: &Path) -> Option<ExifFacts> {
-    let (meta, dims, multi_exposure) = raw_metadata(p)?;
+    let Some((meta, dims, multi_exposure)) = raw_metadata(p) else {
+        // Not a raw (or not one rawler can read): a still picture still gets the facts its header holds (#244).
+        return read_image_facts(p);
+    };
     let ex = &meta.exif;
     Some(ExifFacts {
         make: clean_str(&meta.make),
@@ -324,6 +328,46 @@ pub fn read_exif(p: &Path) -> Option<ExifFacts> {
         height: dims.map(|d| d.1),
         multi_exposure,
     })
+}
+
+/// The camera facts of a still picture that is not a raw (a JPEG, PNG or TIFF), from its header alone (#244): its display-oriented
+/// size (the EXIF orientation applied, as for a raw), and what `kamadak-exif` finds: make, model, ISO, orientation and capture time.
+/// `None` for anything else (a movie, a damaged file, a file no reader opens), so such a file is tried again by the next pass, not
+/// given made-up facts. Guarded against a decoder panic like the raw readers.
+fn read_image_facts(p: &Path) -> Option<ExifFacts> {
+    let ext = crate::ext_of(p)?;
+    if !crate::IMG_EXTS.contains(&ext.as_str()) {
+        return None;
+    }
+    let owned = p.to_path_buf();
+    let _quiet = PanicQuiet::new();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let (w, h) = image::ImageReader::open(&owned).ok()?.with_guessed_format().ok()?.into_dimensions().ok()?;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let mut facts = ExifFacts::default();
+        if let Ok(file) = fs::File::open(&owned) {
+            if let Ok(ex) = exif::Reader::new().read_from_container(&mut std::io::BufReader::new(file)) {
+                let text = |tag: exif::Tag| {
+                    ex.get_field(tag, exif::In::PRIMARY).and_then(|f| clean_str(f.display_value().to_string().trim_matches('"')))
+                };
+                facts.make = text(exif::Tag::Make);
+                facts.model = text(exif::Tag::Model);
+                facts.lens = text(exif::Tag::LensModel);
+                facts.iso = ex.get_field(exif::Tag::PhotographicSensitivity, exif::In::PRIMARY).and_then(|f| f.value.get_uint(0));
+                facts.orientation = ex.get_field(exif::Tag::Orientation, exif::In::PRIMARY).and_then(|f| f.value.get_uint(0)).map(|v| v as u16);
+            }
+        }
+        facts.captured_at = capture_time_exif(&owned);
+        let turned = matches!(facts.orientation, Some(5 | 6 | 7 | 8));
+        let (w, h) = if turned { (h, w) } else { (w, h) };
+        facts.width = Some(w);
+        facts.height = Some(h);
+        Some(facts)
+    }))
+    .ok()
+    .flatten()
 }
 
 /// Every label [`read_shot_info`] can emit. The UI orders the Technical card by
@@ -964,4 +1008,115 @@ pub fn classify_drift(secs: i64, tolerance: i64, hours_within: i64) -> Drift {
         return Drift::ClockOffset;
     }
     Drift::Copied
+}
+
+/// #244: a picture file that is not a raw (a JPEG, PNG or TIFF) gets its dimensions stored too, from its header alone.
+#[cfg(test)]
+mod image_facts_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("sl-imgfacts-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn jpeg(path: &Path, w: u32, h: u32) {
+        image::RgbImage::from_pixel(w, h, image::Rgb([120, 60, 30])).save(path).unwrap();
+    }
+
+    /// The same JPEG with an EXIF block (little-endian TIFF: Orientation, then DateTime) put in after its start marker.
+    fn with_exif(path: &Path, orientation: u16, datetime: &str) {
+        let bytes = std::fs::read(path).unwrap();
+        assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
+        let mut tiff: Vec<u8> = vec![b'I', b'I', 42, 0, 8, 0, 0, 0];
+        tiff.extend_from_slice(&2u16.to_le_bytes());
+        // Orientation: tag 0x0112, SHORT, one value, held in the entry
+        tiff.extend_from_slice(&[0x12, 0x01, 3, 0, 1, 0, 0, 0]);
+        tiff.extend_from_slice(&orientation.to_le_bytes());
+        tiff.extend_from_slice(&[0, 0]);
+        // DateTime: tag 0x0132, ASCII, 20 bytes at offset 38 (8 header + 2 count + 24 entries + 4 next)
+        tiff.extend_from_slice(&[0x32, 0x01, 2, 0, 20, 0, 0, 0, 38, 0, 0, 0]);
+        tiff.extend_from_slice(&[0, 0, 0, 0]);
+        let mut text = datetime.as_bytes().to_vec();
+        text.push(0);
+        assert_eq!(text.len(), 20, "EXIF dates are 19 characters and a NUL");
+        tiff.extend_from_slice(&text);
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend_from_slice(&tiff);
+        let mut out = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        out.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
+        out.extend_from_slice(&app1);
+        out.extend_from_slice(&bytes[2..]);
+        std::fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn a_plain_jpeg_gets_its_dimensions_from_the_header() {
+        let dir = scratch("plain");
+        let f = dir.join("a.jpg");
+        jpeg(&f, 40, 20);
+        let facts = read_exif(&f).expect("a JPEG's size is a fact");
+        assert_eq!((facts.width, facts.height), (Some(40), Some(20)));
+        assert_eq!((facts.orientation, facts.captured_at), (None, None), "no EXIF, so nothing is invented");
+        assert!(!facts.multi_exposure);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_dimensions_are_as_displayed_so_a_quarter_turn_swaps_them() {
+        let dir = scratch("turned");
+        let f = dir.join("p.jpg");
+        jpeg(&f, 40, 20);
+        with_exif(&f, 6, "2026:03:04 05:06:07");
+        let facts = read_exif(&f).unwrap();
+        assert_eq!(facts.orientation, Some(6));
+        assert_eq!((facts.width, facts.height), (Some(20), Some(40)), "orientation 6 turns a 40x20 file into a 20x40 picture");
+        let g = dir.join("q.jpg");
+        jpeg(&g, 40, 20);
+        with_exif(&g, 3, "2026:03:04 05:06:07");
+        let upside_down = read_exif(&g).unwrap();
+        assert_eq!((upside_down.width, upside_down.height), (Some(40), Some(20)), "a half turn keeps the shape");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_jpegs_capture_time_is_stored_with_it() {
+        let dir = scratch("time");
+        let f = dir.join("t.jpg");
+        jpeg(&f, 8, 8);
+        with_exif(&f, 1, "2026:03:04 05:06:07");
+        let facts = read_exif(&f).unwrap();
+        assert_eq!(facts.captured_at, capture_time(&f), "the same time capture_time reads");
+        assert!(facts.captured_at.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_png_and_a_tiff_get_theirs_too() {
+        let dir = scratch("others");
+        let (png, tif) = (dir.join("a.png"), dir.join("b.tif"));
+        image::RgbImage::from_pixel(7, 5, image::Rgb([1, 2, 3])).save(&png).unwrap();
+        image::RgbImage::from_pixel(9, 4, image::Rgb([1, 2, 3])).save(&tif).unwrap();
+        let (a, b) = (read_exif(&png).unwrap(), read_exif(&tif).unwrap());
+        assert_eq!((a.width, a.height), (Some(7), Some(5)));
+        assert_eq!((b.width, b.height), (Some(9), Some(4)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_picture_gets_no_dimensions_and_no_panic() {
+        let dir = scratch("junk");
+        let f = dir.join("x.jpg");
+        std::fs::write(&f, b"this is not a jpeg").unwrap();
+        assert!(read_exif(&f).is_none(), "a broken file is left to the pass that retries it, not given made-up facts");
+        let empty = dir.join("e.png");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(read_exif(&empty).is_none());
+        let video = dir.join("v.mp4");
+        std::fs::write(&video, b"not a movie").unwrap();
+        assert!(read_exif(&video).is_none(), "only still pictures are read this way");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
