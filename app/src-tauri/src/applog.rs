@@ -192,6 +192,7 @@ fn mono_ms() -> f64 {
 
 /// One event (#818): what happened and, where it applies, how long it took and what it belongs to. Build one with [`Event::new`] and
 /// the setters, and hand it to [`event`].
+#[derive(Clone)]
 pub struct Event<'a> {
     pub ev: &'a str,
     pub ms: Option<f64>,

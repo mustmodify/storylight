@@ -62,7 +62,7 @@ const EvLog = (() => {
   function click(ev, f = {}) {
     const id = `c${++seq}`;
     current = { id, t0: performance.now(), at: Date.now() };
-    push(clean({ ev, at: current.at, id, path: f.path, n: f.n, photo: f.photo, extra: f.extra }));
+    push(clean({ ev, at: current.at, id, click: true, path: f.path, n: f.n, photo: f.photo, extra: f.extra }));
     return id;
   }
 
