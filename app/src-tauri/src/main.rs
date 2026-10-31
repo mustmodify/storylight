@@ -3457,3 +3457,75 @@ mod exit_wait_tests {
         assert_eq!(EXIT_LANE_WAIT, Duration::from_secs(5));
     }
 }
+
+
+/// #820's measurement, on a real folder of raws (read only): what opening a stack costs with the wanted list decoding one photo at a time
+/// and with it decoding up to three side by side. Not run by default.
+///
+///   set STORYLIGHT_DECODE_BENCH to a folder of raws (STORYLIGHT_DECODE_BENCH_COUNT = 12 photos by default), then run the ignored test
+///   `a_stack_open_decodes_sooner_side_by_side` of the app bin through the build script with --ignored --nocapture.
+#[cfg(test)]
+mod decode_bench {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// This process's CPU time so far (kernel + user), in ms.
+    fn process_cpu_ms() -> f64 {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        // SAFETY: a pseudo-handle to this process and four valid out-pointers.
+        unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u).ok() };
+        let t = |f: FILETIME| (((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64) as f64 / 10_000.0; // 100 ns units to ms
+        t(k) + t(u)
+    }
+
+    #[test]
+    #[ignore = "a measurement on a real folder: set STORYLIGHT_DECODE_BENCH"]
+    fn a_stack_open_decodes_sooner_side_by_side() {
+        let Ok(dir) = std::env::var("STORYLIGHT_DECODE_BENCH") else {
+            eprintln!("set STORYLIGHT_DECODE_BENCH to a folder of raws");
+            return;
+        };
+        let count: usize = std::env::var("STORYLIGHT_DECODE_BENCH_COUNT").ok().and_then(|v| v.parse().ok()).unwrap_or(12);
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| storylight_ingest::is_media_path(p) && !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg")))
+            .collect();
+        files.sort();
+        files.truncate(count);
+        let keys: Vec<String> = files.iter().map(|p| storylight_ingest::pathkey::canon(&p.to_string_lossy())).collect();
+        let n = keys.len();
+        assert!(n >= 2, "need a few raws in {dir}");
+        let cores = std::thread::available_parallelism().map_or(1, |c| c.get());
+        println!("{n} raws from {dir}; {cores} cores; workers at an idle processor: {}", decodes::DecodePool::workers(cores, 4.0));
+        println!("{:<22} {:>12} {:>12} {:>14} {:>12} {:>10}", "run", "first (ms)", "all (ms)", "CPU time (ms)", "avg cores", "MB held");
+        for (label, parallel) in [("side by side", true), ("one at a time", false), ("side by side", true), ("one at a time", false), ("side by side", true), ("one at a time", false)] {
+            let pool = decodes::DecodePool::start(decode_job, move || decodes::DecodePool::workers(cores, 4.0), || 16usize << 30);
+            pool.set_stack_parallel(parallel);
+            let cpu0 = process_cpu_ms();
+            let t0 = Instant::now();
+            pool.set_position(decodes::Position { screen: decodes::Screen::Stack, current: Some(keys[0].clone()), sequence: keys.clone(), index: Some(0) });
+            let (mut first, mut all) = (None, None);
+            while t0.elapsed() < Duration::from_secs(180) {
+                let held = pool.held_count();
+                if held >= 1 && first.is_none() {
+                    first = Some(t0.elapsed());
+                }
+                if held >= n {
+                    all = Some(t0.elapsed());
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let held_mb = pool.held_bytes() >> 20;
+            let cpu_ms = process_cpu_ms() - cpu0;
+            let ms = |d: Option<Duration>| d.map_or("-".to_string(), |d| format!("{:.0}", d.as_secs_f64() * 1000.0));
+            let cores_used = all.map_or(f64::NAN, |a| cpu_ms / (a.as_secs_f64() * 1000.0));
+            println!("{label:<22} {:>12} {:>12} {:>14.0} {:>12.1} {:>10}", ms(first), ms(all), cpu_ms, cores_used, held_mb);
+            drop(pool);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+}

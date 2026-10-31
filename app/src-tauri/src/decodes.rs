@@ -353,6 +353,10 @@ struct State {
     /// How many photos after the current one in the stack may decode beside it
     /// while it is pending (`DecodePool::set_beside`; 0 is alone).
     beside: usize,
+    /// In an open stack the photos decode side by side, up to the pool's count, nearest first (#820): nobody is waiting for the focused
+    /// photo as an open waits for its own (#575), so nothing holds the neighbours back. On by default; off, a stack is held to the rule an
+    /// open in Develop has (`DecodePool::set_stack_parallel`, for the measurement and the tests).
+    stack_parallel: bool,
 }
 
 impl State {
@@ -369,6 +373,7 @@ impl State {
             running: 0,
             shutdown: false,
             beside: 0,
+            stack_parallel: true,
         }
     }
 
@@ -465,7 +470,12 @@ impl State {
     /// The current photo has a decode, queued or running: the user is waiting for
     /// it, and nothing else is decoded until it is made or has failed.
     fn current_pending(&self) -> bool {
-        self.pos.current.as_ref().is_some_and(|c| self.jobs.iter().any(|j| j.key == *c))
+        !self.stack_is_parallel() && self.pos.current.as_ref().is_some_and(|c| self.jobs.iter().any(|j| j.key == *c))
+    }
+
+    /// The open stack decodes its photos side by side (#820): the user is looking at a stack, not waiting for one photo to open.
+    fn stack_is_parallel(&self) -> bool {
+        self.stack_parallel && self.pos.screen == Screen::Stack
     }
 
     /// A worker is decoding the current photo.
@@ -500,7 +510,9 @@ impl State {
             (Some(at), Some(of)) => at.abs_diff(of) <= 1,
             _ => false,
         };
-        let below_normal = !is_current && !near;
+        // In an open stack every photo but the focused one is ahead work, so it runs below normal priority and the focused one is not slowed
+        // by its neighbours more than the processor makes it (#820).
+        let below_normal = !is_current && (!near || self.stack_is_parallel());
         let job = &mut self.jobs[i];
         job.running = true;
         job.ahead = !is_current;
@@ -726,6 +738,18 @@ impl DecodePool {
     /// For the measurement of #575 and the tests.
     pub fn set_beside(&self, beside: usize) {
         self.0.shared.lock().beside = beside;
+    }
+
+    /// Whether an open stack decodes its photos side by side (#820; on as the pool starts). For the measurement and the tests.
+    pub fn set_stack_parallel(&self, on: bool) {
+        let shared = &self.0.shared;
+        shared.lock().stack_parallel = on;
+        shared.wake.notify_all();
+    }
+
+    /// How many decodes the store holds (a measurement reads it).
+    pub fn held_count(&self) -> usize {
+        self.0.shared.lock().store.entries.len()
     }
 
     /// The user moved (`attention/set`): the list again for the new position.
@@ -1150,6 +1174,11 @@ mod tests {
         Position { screen: Screen::Develop, current: Some(sequence[index].clone()), sequence, index: Some(index) }
     }
 
+    /// A position in an open stack of `n`, focused on photo `index`.
+    fn open_stack(n: usize, index: usize) -> Position {
+        Position { screen: Screen::Stack, ..develop(n, index) }
+    }
+
     /// Decrements a counter when dropped, panics included.
     struct Leaving<'a>(&'a AtomicUsize);
     impl Drop for Leaving<'_> {
@@ -1354,6 +1383,69 @@ mod tests {
         wait_for("the current photo to start again", || h.fake.starts_of(5).len() == 2);
         settle();
         assert!(!h.fake.flag_of(5).is_set(), "the current photo is never cancelled, whatever the budget");
+    }
+
+    /// #820: an open stack decodes its photos side by side, nearest first, up to the pool's count, and never more: with three workers the
+    /// focused photo and the next two nearest (5 then 3 of a stack focused on 4) start together; a decode that ends lets the next start.
+    #[test]
+    fn an_open_stack_decodes_up_to_the_workers_at_once_nearest_first() {
+        let h = harness(3, 20);
+        h.pool.set_position(open_stack(20, 4));
+        wait_for("three decodes to start", || h.fake.started() == [3, 4, 5]);
+        settle();
+        assert_eq!(h.fake.started(), [3, 4, 5], "the focused photo and the two nearest, and no fourth: three at once");
+        h.fake.release(4);
+        wait_for("the next nearest to start when one ends", || h.fake.started() == [3, 4, 5, 6]);
+        settle();
+        assert_eq!(h.fake.started(), [3, 4, 5, 6], "one in, one out: still three in flight");
+    }
+
+    /// #820: the number in flight follows the pool's count, which follows the processor's health (3 idle, 2 busy, 1 saturated): with one
+    /// the stack decodes one at a time, as before, and the count read afresh when a worker looks for work.
+    #[test]
+    fn the_decodes_of_an_open_stack_in_flight_follow_the_workers_count() {
+        let h = harness(1, 20);
+        h.pool.set_position(open_stack(20, 4));
+        wait_for("the focused photo to start", || h.fake.started() == [4]);
+        settle();
+        assert_eq!(h.fake.started(), [4], "a saturated processor: one at a time");
+        h.workers.store(2, SeqCst);
+        h.fake.release(4);
+        wait_for("two to start after the count rose", || h.fake.started() == [3, 4, 5]);
+        settle();
+        assert_eq!(h.fake.started(), [3, 4, 5], "the one that ended is replaced by the next two nearest, two in flight");
+    }
+
+    /// #820: the memory budget still holds: with room for two decodes only two are listed, however many workers there are.
+    #[test]
+    fn an_open_stack_never_decodes_past_the_memory_budget() {
+        let h = harness(3, 2);
+        h.pool.set_position(open_stack(20, 4));
+        wait_for("the two that fit to start", || h.fake.started() == [4, 5]);
+        settle();
+        assert_eq!(h.fake.started(), [4, 5], "room for two: the focused photo and the nearest, not three");
+    }
+
+    /// #820: a stack closed mid-decode (the user leaves it) cancels what has not started: the photos still queued are dropped, never decoded.
+    #[test]
+    fn leaving_an_open_stack_cancels_the_decodes_that_have_not_started() {
+        let h = harness(1, 20);
+        h.pool.set_position(open_stack(20, 4));
+        wait_for("the focused photo to start", || h.fake.started() == [4]);
+        h.pool.set_position(Position { screen: Screen::Home, current: None, sequence: Vec::new(), index: None });
+        h.fake.release(4);
+        settle();
+        assert_eq!(h.fake.started(), [4], "nothing queued behind it was ever started");
+    }
+
+    /// #820: an open in Develop is still the user waiting for one photo: the stack's side-by-side rule does not reach it (#575 stands).
+    #[test]
+    fn an_open_in_develop_still_decodes_the_current_photo_alone() {
+        let h = harness(3, 20);
+        h.pool.set_position(develop(20, 4));
+        wait_for("the current photo to start", || h.fake.started() == [4]);
+        settle();
+        assert_eq!(h.fake.started(), [4], "alone, as before");
     }
 
     /// Plan test 11. A photo that moved or was removed is no longer in the sequence:
