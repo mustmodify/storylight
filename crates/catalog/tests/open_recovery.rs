@@ -67,3 +67,50 @@ fn a_set_aside_that_fails_stops_the_start_and_deletes_nothing() {
     assert_eq!(names(&d), vec!["catalog.slcat".to_string()], "and nothing else was made");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// #87: a damaged catalog leaves a note the user is shown until they dismiss it: where the damaged copy is, in words, kept in the NEW
+/// catalog so it survives a restart. A sound catalog leaves none. Dismissing clears it for good and never touches the damaged file.
+#[test]
+fn a_damaged_catalog_leaves_a_note_that_stays_until_dismissed() {
+    let d = scratch("note");
+    let db = d.join("catalog.slcat");
+    std::fs::write(&db, GARBAGE).unwrap();
+    let aside_path;
+    {
+        let (cat, _) = Catalog::open_at(&db, None).unwrap();
+        let note = cat.damage_note().unwrap().expect("the note is stored when the catalog was rebuilt");
+        let all = names(&d);
+        let aside = all.iter().find(|n| n.starts_with("catalog.slcat.corrupt-")).expect("the damaged copy").clone();
+        aside_path = d.join(&aside);
+        assert_eq!(note.aside, aside_path.to_string_lossy(), "the note names the damaged copy");
+        assert!(!note.why.is_empty() && !note.at.is_empty());
+        let text = note.text();
+        assert!(text.starts_with("Storylight's catalog was damaged, so it was set aside and rebuilt from your photos and their sidecars."), "{text}");
+        assert!(text.contains("may be missing") && text.ends_with(&format!("The damaged copy is kept: {}.", note.aside)), "{text}");
+    }
+    {
+        // restarted: still there (it is in the catalog, not only in this run), and not made again
+        let (cat, recovery) = Catalog::open_at(&db, None).unwrap();
+        assert!(recovery.is_none(), "the second open found a sound catalog");
+        assert!(cat.damage_note().unwrap().is_some(), "the note stays until it is dismissed");
+        cat.dismiss_damage_note().unwrap();
+        assert!(cat.damage_note().unwrap().is_none(), "dismissed");
+    }
+    {
+        let (cat, _) = Catalog::open_at(&db, None).unwrap();
+        assert!(cat.damage_note().unwrap().is_none(), "dismissed for good: a restart does not bring it back");
+    }
+    assert_eq!(std::fs::read(&aside_path).unwrap(), GARBAGE, "dismissing never touches the damaged copy");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A catalog that was never damaged shows nothing.
+#[test]
+fn a_sound_catalog_leaves_no_note() {
+    let d = scratch("sound");
+    let db = d.join("catalog.slcat");
+    let (cat, recovery) = Catalog::open_at(&db, None).unwrap();
+    assert!(recovery.is_none());
+    assert!(cat.damage_note().unwrap().is_none());
+    let _ = std::fs::remove_dir_all(&d);
+}

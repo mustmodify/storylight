@@ -1937,6 +1937,19 @@ pub struct BuildInfo {
     epoch: u64,
 }
 
+/// The note a damaged-and-rebuilt catalog left for the user (#87): the words to show and the damaged copy's path, or null. The page
+/// asks once at start and shows it on every screen until it is dismissed.
+#[tauri::command(async)]
+fn catalog_damage_get(cat: tauri::State<'_, CatalogState>) -> Option<serde_json::Value> {
+    cat.0.damage_note().ok().flatten().map(|n| serde_json::json!({ "text": n.text(), "path": n.aside, "at": n.at }))
+}
+
+/// Dismiss the damage note for good. The damaged copy is never touched.
+#[tauri::command(async)]
+fn catalog_damage_dismiss(cat: tauri::State<'_, CatalogState>) -> Result<(), String> {
+    cat.0.dismiss_damage_note().map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn build_info() -> BuildInfo {
     BuildInfo {
@@ -2475,6 +2488,8 @@ fn main() {
             quit_app,
             close_ready,
             build_info,
+            catalog_damage_get,
+            catalog_damage_dismiss,
             lightroom_running,
             ui_screen_report,
             claude_code_status,

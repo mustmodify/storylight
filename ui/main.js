@@ -595,6 +595,35 @@ $("sidecar-notice-close")?.addEventListener("click", () => {
   $("sidecar-notice").hidden = true;
 });
 
+// A damaged catalog that was set aside and rebuilt (#87): the app keeps a note in the new catalog, and the page shows it on every screen until
+// the user dismisses it, with a button to show the damaged copy (never deleted, never restored automatically).
+async function startCatalogNotice() {
+  const el = $("catalog-notice");
+  if (!el) return;
+  let note = null;
+  try {
+    note = await invoke("catalog_damage_get");
+  } catch (_) {
+    return; // an older build without the command: nothing to say
+  }
+  if (!note) {
+    el.hidden = true;
+    return;
+  }
+  $("catalog-notice-text").textContent = note.text;
+  $("catalog-notice-show").onclick = () => invoke("ingest_reveal", { path: note.path }).catch(() => {});
+  $("catalog-notice-close").onclick = async () => {
+    try {
+      await invoke("catalog_damage_dismiss");
+    } catch (e) {
+      slog(`dismissing the catalog notice failed: ${e}`, "warn");
+      return;
+    }
+    el.hidden = true;
+  };
+  el.hidden = false;
+}
+
 // The component-score dropdown: click the pill to open a small panel listing
 // each subsystem's score (coloured by the same SLScore mapping) and its raw
 // reading. No nav — just the numbers behind the whole-machine score.
@@ -2492,6 +2521,7 @@ async function startApp() {
 function startMain() {
   buildDevelopPanel();
   startBuildInfo();
+  startCatalogNotice();
   startScreenReports();
   startViewportObserver();
   startApp();

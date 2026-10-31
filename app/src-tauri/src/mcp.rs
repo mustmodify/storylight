@@ -3266,7 +3266,14 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 }
             }
             let result = match name {
-                Some("screen_get") => Ok(text_reply(current_screen(&ctx.screen))),
+                Some("screen_get") => {
+                    let mut said = current_screen(&ctx.screen);
+                    // A damaged-and-rebuilt catalog the user has not dismissed (#87): said here too, so Claude can tell them.
+                    if let Some(note) = ctx.catalog.damage_note().ok().flatten() {
+                        said.push_str(&format!("\n\nNote for the user (not yet dismissed): {}", note.text()));
+                    }
+                    Ok(text_reply(said))
+                }
                 Some("collection_list") => collection_list(&ctx.catalog, &ctx.privacy),
                 Some("sheet_list") => match text("collection_id") {
                     Some(id) => sheet_list(&ctx.catalog, id),
@@ -5035,6 +5042,29 @@ mod tests {
         }
         cache.assert_cached_only_here();
         drop(ctx);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #87: screen_get tells Claude about a damaged-and-rebuilt catalog until the user dismisses it, with the same words the banner shows
+    /// and the path of the damaged copy; a sound catalog adds nothing.
+    #[test]
+    fn screen_get_mentions_a_damaged_catalog_until_it_is_dismissed() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-damage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let db = root.join("t.slcat");
+        std::fs::write(&db, b"this is not a database, it is a long enough run of bytes for sqlite to call it a file that is not a database at all").unwrap();
+        let cat = Arc::new(Catalog::open_at(&db, None).unwrap().0);
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let (t, e) = call(&ctx, "screen_get", json!({}));
+        assert!(!e, "{t}");
+        let note = cat.damage_note().unwrap().expect("the rebuilt catalog left a note");
+        assert!(t.contains("Storylight's catalog was damaged") && t.contains(&note.aside), "screen_get says it, with the path of the damaged copy: {t}");
+        cat.dismiss_damage_note().unwrap();
+        let (t, _) = call(&ctx, "screen_get", json!({}));
+        assert!(!t.contains("was damaged"), "dismissed: said no more: {t}");
+        drop(ctx);
+        drop(cat);
         let _ = std::fs::remove_dir_all(&root);
     }
 
