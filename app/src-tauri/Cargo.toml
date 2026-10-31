@@ -32,6 +32,7 @@ storylight-metrics = { path = "../../crates/metrics" }
 storylight-devtools = { path = "../../crates/devtools" }
 storylight-flight = { path = "../../crates/flight" }
 chrono = "0.4"
+flate2 = "1"
 # For the MCP surface only: image content in a JSON-RPC reply must be
 # base64. The UI itself still uses no data: URIs (thumbnails go over thumb://).
 base64 = "0.22"

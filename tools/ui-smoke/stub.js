@@ -223,6 +223,8 @@ CANNED.dev_queues = {
 
 // A damaged-and-rebuilt catalog's note (#87): none unless a check sets CANNED.catalog_damage_get.
 CANNED.catalog_damage_get = null;
+// The page's batched events for the event log (#818): the backend writes them; the stub just takes them (checks read window.__SL_CALLS).
+CANNED.log_events = null;
 CANNED.catalog_damage_dismiss = null;
 // The Efficiency tab's Traces list (the flight recorder, #763).
 CANNED.flight_traces_list = {

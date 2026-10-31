@@ -5209,7 +5209,8 @@ mod tests {
         assert_eq!(stacks().len(), 1, "undo restores the dissolved stack");
         assert_eq!(stacks()[0].2.len(), 4);
         call(&ctx, "history_undo", json!({}));
-        assert_eq!(stacks().len(), 2, "undo splits the merge back out");
+        let (hist, _) = call(&ctx, "history_list", json!({}));
+        assert_eq!(stacks().len(), 2, "undo splits the merge back out; stacks now {:?}; {hist}", stacks());
 
         // A dissolved stack's frames stay visible: sheet_list lists them as
         // unstacked, and one undo brings the stack back (#563).

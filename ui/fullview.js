@@ -202,6 +202,7 @@ function fullViewOpen(path, g, { fromPreview = false } = {}) {
     });
   }
   SL.dispatch({ type: "full.open", stack: g.key, paths: frames.map((f) => f.path), index, level: 0, cx: 0.5, cy: 0.5, fromPreview });
+  EvLog.click("open.fullview", { path: openCollection ? openCollection.path : undefined, photo: path.split(/[\\/]/).pop() });
   fullViewEl().hidden = false;
   applyBodyClasses();
   slog(`full-view open: ${path.split(/[\\/]/).pop()}`);
@@ -245,6 +246,12 @@ function fullViewShow() {
   fullView.level = 0;
   fullView.cx = fullView.cy = 0.5;
   fullView.full = null;
+  // the picture appearing, for the event log (#818): the thumbnail first, then the rendered one over it
+  const seenAs = (src) => () => {
+    if (fvShown === f.path) EvLog.visible("fullview", { path: openCollection ? openCollection.path : undefined, photo: f.filename || f.path.split(/[\\/]/).pop(), extra: { src } });
+  };
+  el.querySelector(".fv-thumb").addEventListener("load", seenAs("thumb"), { once: true });
+  pic.addEventListener("load", seenAs("rendered"), { once: true });
   el.querySelector(".fv-thumb").src = thumbSrc(f.path, 1024);
   pic.src = renderedSrc(f.path);
   el.querySelector(".fv-name").textContent = f.filename || f.path.split(/[\\/]/).pop();

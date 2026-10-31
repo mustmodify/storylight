@@ -29,6 +29,9 @@ mod exif_queue;
 mod ingest_cmds;
 mod landing;
 mod launch_sweeps;
+mod event_read;
+mod page_events;
+mod rollup;
 mod lens;
 mod library_cmds;
 mod render;
@@ -1937,6 +1940,12 @@ pub struct BuildInfo {
     epoch: u64,
 }
 
+/// The page's batched events for the event log (#818): a plain command, not a bus message, so a slow request cannot hold the log up.
+#[tauri::command(async)]
+fn log_events(cat: tauri::State<'_, CatalogState>, privacy: tauri::State<'_, privacy::PrivacyState>, events: Vec<page_events::PageEvent>) {
+    page_events::record(&cat.0, &privacy, events);
+}
+
 /// The note a damaged-and-rebuilt catalog left for the user (#87): the words to show and the damaged copy's path, or null. The page
 /// asks once at start and shows it on every screen until it is dismissed.
 #[tauri::command(async)]
@@ -2414,6 +2423,10 @@ fn main() {
                 ui_writes::init(catalog.clone());
                 // Before the MCP server below takes a clone of it (#707): managed after it, every launch panicked.
                 app.manage(privacy::PrivacyState::default());
+                // The backend's events in the event log name a collection by id, and know a shut one (#818): after the state exists.
+                page_events::init(catalog.clone(), app.state::<privacy::PrivacyState>().inner().clone());
+                // The event log's keeper: rolls finished days up, compresses them, expires the old (#819); a low-priority thread, after a pause.
+                rollup::spawn_keeper(catalog.clone());
                 // The MCP server, hosted in THIS process (never a second app),
                 // reached over a named pipe by the thin `storylight-mcp` relay. Its
                 // own thread (it blocks on connections forever); holds only clones
@@ -2488,6 +2501,7 @@ fn main() {
             quit_app,
             close_ready,
             build_info,
+            log_events,
             catalog_damage_get,
             catalog_damage_dismiss,
             lightroom_running,

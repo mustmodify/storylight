@@ -86,6 +86,9 @@ mod tests {
             Scratch { root, ctx: McpCtx { catalog: Arc::new(cat), screen: Default::default(), privacy: Default::default() } }
         }
         fn set(&self, dev_mode: bool, max_builds: u32) {
+            // Saving the settings turns the process-wide flight recorder on or off (timing::configure). The recorder's own tests hold this lock
+            // for the whole test and expect it on, so this waits for them (#810: a test of the recorder failed when this ran beside it).
+            let _recorder = storylight_flight::test_lock();
             save_settings(
                 &self.ctx.catalog,
                 &DevSettings {

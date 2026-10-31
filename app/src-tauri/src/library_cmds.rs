@@ -1017,6 +1017,11 @@ pub(crate) async fn scan_job(
             "job": job,
         }),
     );
+    // the event log (#818): the stacks are saved and confirmed, this long after the scan began
+    crate::page_events::event_in(
+        &path,
+        crate::applog::Event::new("stacks.confirmed").ms(t0.elapsed().as_secs_f64() * 1000.0).n(final_result.len() as u64).extra(serde_json::json!({ "frames": total })),
+    );
     Ok(final_result)
 }
 
