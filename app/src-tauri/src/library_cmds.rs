@@ -2839,6 +2839,32 @@ mod new_collection_tests {
         }
     }
 
+    /// #485: "Move photos to a new collection" from the UI is one step in the library history, so one undo puts the photos, their
+    /// sidecars and their flags back in the source and takes the collection it made out of the library; redo makes it again.
+    #[test]
+    fn a_move_to_a_new_collection_is_undone_in_one_step_and_the_new_collection_goes() {
+        let (root, cat, src, dest) = setup("undo485");
+        let bin = to_bin(&root.0);
+        let key = |d: &Path, f: &str| storylight_catalog::pathkey::canon(&d.join(f).to_string_lossy());
+        let steps = || cat.history_list("library", 50).unwrap().len();
+        let before = steps();
+        move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &bin, Some(true)).unwrap();
+        assert_eq!(steps(), before + 1, "the move is one history step");
+        assert_eq!(names(&src), vec!["IMG_0003.CR3"]);
+        assert!(cat.collections().unwrap().iter().any(|c| storylight_catalog::pathkey::canon(&c.0) == storylight_catalog::pathkey::canon(&dest.to_string_lossy())), "the new collection is registered");
+
+        let disk = crate::mutations::photo_collection::Disk { recycler: &bin, same_volume: Some(true) };
+        let e = cat.transaction(|tx| tx.history_undo_next("library")).unwrap().unwrap();
+        let m = crate::mutations::photo_collection::step_disk(&e, false, &disk).unwrap();
+        crate::mutations::history::step(&cat, "library", false, Actor::User).unwrap();
+        assert!(m.finish(&disk).is_empty());
+        assert_eq!(names(&src), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "IMG_0003.CR3", "img_0001.xmp"], "photos and sidecars are back");
+        assert!(names(&dest).is_empty(), "nothing is left in the new folder");
+        assert_eq!(cat.transaction(|tx| tx.flag_of(&src.join("IMG_0001.CR3").to_string_lossy())).unwrap(), 1, "the pick is back at the old path");
+        assert!(!cat.collections().unwrap().iter().any(|c| storylight_catalog::pathkey::canon(&c.0) == storylight_catalog::pathkey::canon(&dest.to_string_lossy())), "the collection the move made is gone from the library");
+        let _ = key;
+    }
+
     /// #55: a move never deletes an original for good: what leaves the source is in the bin, byte for byte, and a drive
     /// with no bin leaves both copies and says so.
     #[test]
