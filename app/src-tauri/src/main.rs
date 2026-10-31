@@ -2421,6 +2421,8 @@ fn main() {
                 ui_writes::init(catalog.clone());
                 // Before the MCP server below takes a clone of it (#707): managed after it, every launch panicked.
                 app.manage(privacy::PrivacyState::default());
+                // The backend's events in the event log name a collection by id, and know a shut one (#818): after the state exists.
+                page_events::init(catalog.clone(), app.state::<privacy::PrivacyState>().inner().clone());
                 // The MCP server, hosted in THIS process (never a second app),
                 // reached over a named pipe by the thin `storylight-mcp` relay. Its
                 // own thread (it blocks on connections forever); holds only clones
