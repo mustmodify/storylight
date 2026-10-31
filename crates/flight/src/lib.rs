@@ -90,6 +90,19 @@ fn ring() -> &'static Mutex<Ring> {
     RING.get_or_init(|| Mutex::new(Ring::new(WINDOW, CAP)))
 }
 
+/// The number [`Span::tid`] gives the calling thread: a test that reads its own spans back picks them by this, since while the recorder
+/// is on, every other thread of the process records into the same ring (a parallel test's catalog write is also a "catalog.write").
+pub fn this_thread() -> u32 {
+    TID.with(|t| *t)
+}
+
+/// A lock for the tests of one binary that switch the recorder or read the ring: held for the whole test, so one test's [`set_enabled`]
+/// cannot land in the middle of another's. (The recorder is process-wide; a test binary runs its tests on parallel threads.)
+pub fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Microseconds since the recorder's first use in this process.
 pub fn now_us() -> u64 {
     EPOCH.get_or_init(Instant::now).elapsed().as_micros() as u64
@@ -325,11 +338,11 @@ mod tests {
 
     /// The global recorder: a span records its name, its thread and a length that holds the work, and nests inside its parent.
     /// (The tests below share the global ring and the switch, so they run one at a time and pick their own spans by name.)
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    use super::test_lock as one_at_a_time;
 
     #[test]
     fn a_span_records_its_length_thread_and_nesting() {
-        let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = one_at_a_time();
         set_enabled(true);
         let from = now_us();
         {
@@ -357,7 +370,7 @@ mod tests {
     /// Off, a span records nothing and costs one atomic load; on again, it records.
     #[test]
     fn off_records_nothing() {
-        let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = one_at_a_time();
         set_enabled(false);
         let from = now_us();
         {
@@ -398,7 +411,7 @@ mod tests {
     /// The file holds the spans of the window asked for and not the rest of the ring.
     #[test]
     fn a_trace_file_holds_only_the_window_asked_for() {
-        let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = one_at_a_time();
         set_enabled(true);
         {
             let _a = span("test.s2.early", "test");
@@ -421,7 +434,7 @@ mod tests {
     /// The newest fifty files are kept: the 51st takes the oldest away, and a file that is not a trace is left alone.
     #[test]
     fn only_the_newest_fifty_trace_files_are_kept() {
-        let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = one_at_a_time();
         let dir = scratch("keep");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("notes.txt"), "mine").unwrap();

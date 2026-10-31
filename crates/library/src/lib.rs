@@ -2766,24 +2766,57 @@ fn bursts_of(frames: &[(Option<i64>, &analysis::Measured)]) -> Vec<rubric::face:
 /// `analysis::measure`: the record is read before the claim, a frame a chore is
 /// decoding is waited for rather than decoded twice, the poison-file guards apply.
 /// A path that cannot be read gives an empty measurement, as it does one by one.
+#[cfg(test)]
 pub(crate) fn measure_many(paths: &[PathBuf], detect: bool) -> Vec<analysis::Measured> {
-    let threads = paths.len().min(work::default_workers());
+    measure_many_until(paths, detect, &|| false).0.into_iter().map(Option::unwrap_or_default).collect()
+}
+
+/// [`measure_many`] that a caller can stop (#667): `stop` is asked before each frame is begun, and once it says yes no more are. The
+/// frames it measured are `Some` (each one's record is stored by `analysis::measure` as it finishes, so a stopped call keeps its work and
+/// the next call reads it); the ones it never began are `None`. The flag says whether it stopped before the end. A frame already
+/// being measured finishes: a decode cannot be interrupted, and it returns whatever detector pair it borrowed when it does.
+pub(crate) fn measure_many_until(paths: &[PathBuf], detect: bool, stop: &(dyn Fn() -> bool + Sync)) -> (Vec<Option<analysis::Measured>>, bool) {
+    measure_many_with(paths, paths.len().min(work::default_workers()), |p| quality_inputs(p, detect), stop)
+}
+
+/// [`measure_many_until`] with the worker count and the measuring of one frame passed in, so a test can use a stub that blocks per frame.
+pub(crate) fn measure_many_with(
+    paths: &[PathBuf],
+    threads: usize,
+    measure: impl Fn(&Path) -> analysis::Measured + Sync,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> (Vec<Option<analysis::Measured>>, bool) {
+    let stopped = std::sync::atomic::AtomicBool::new(false);
     if threads <= 1 {
-        return paths.iter().map(|p| quality_inputs(p, detect)).collect();
+        let mut out = Vec::with_capacity(paths.len());
+        for p in paths {
+            if stopped.load(std::sync::atomic::Ordering::SeqCst) || stop() {
+                stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+                out.push(None);
+                continue;
+            }
+            out.push(Some(measure(p)));
+        }
+        return (out, stopped.load(std::sync::atomic::Ordering::SeqCst));
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let out: std::sync::Mutex<Vec<Option<analysis::Measured>>> = std::sync::Mutex::new(paths.iter().map(|_| None).collect());
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| loop {
+                // Asked before a frame is taken, not after: a frame taken is a frame measured.
+                if stopped.load(std::sync::atomic::Ordering::SeqCst) || stop() {
+                    stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+                    break;
+                }
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let Some(p) = paths.get(i) else { break };
-                let m = quality_inputs(p, detect);
+                let m = measure(p);
                 out.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(m);
             });
         }
     });
-    out.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().map(Option::unwrap_or_default).collect()
+    (out.into_inner().unwrap_or_else(|e| e.into_inner()), stopped.load(std::sync::atomic::Ordering::SeqCst))
 }
 
 /// The rank and acceptability of one stack's frames, each judged in its burst:
@@ -2791,10 +2824,20 @@ pub(crate) fn measure_many(paths: &[PathBuf], detect: bool) -> Vec<analysis::Mea
 /// order given, [`rank_breakdown`]'s five numbers and [`frame_issues`]' issues.
 /// Reads the stored records; a frame no pass has reached is measured now, detectors included, as an action (#535), like those two.
 pub fn rank_stack(frames: &[(String, Option<i64>)]) -> Vec<((f32, f32, f32, f32, f32), Vec<Issue>)> {
+    rank_stack_until(frames, &|| false).unwrap_or_default()
+}
+
+/// [`rank_stack`] that a caller can stop (#667, the MCP's stack_rank_get when its client cancels): `stop` is asked before each frame
+/// is measured; stopped, it gives None. What it had measured is stored, so asking again does not start over.
+pub fn rank_stack_until(frames: &[(String, Option<i64>)], stop: &(dyn Fn() -> bool + Sync)) -> Option<Vec<((f32, f32, f32, f32, f32), Vec<Issue>)>> {
     let paths: Vec<PathBuf> = frames.iter().map(|(p, _)| PathBuf::from(p)).collect();
-    let ms = measure_many(&paths, true);
+    let (ms, stopped) = measure_many_until(&paths, true, stop);
+    if stopped {
+        return None;
+    }
+    let ms: Vec<analysis::Measured> = ms.into_iter().map(Option::unwrap_or_default).collect();
     let bursts = bursts_of(&frames.iter().zip(&ms).map(|((_, t), m)| (*t, m)).collect::<Vec<_>>());
-    ms.iter().zip(bursts).map(|(m, b)| (rank_parts_in(m, b), issues_in(m, b))).collect()
+    Some(ms.iter().zip(bursts).map(|(m, b)| (rank_parts_in(m, b), issues_in(m, b))).collect())
 }
 
 #[cfg(test)]
@@ -3507,5 +3550,80 @@ mod crop_hint_tests {
         assert_eq!(h.faces, vec![[0.4, 0.08, 0.6, 0.2], [0.7, 0.3, 0.75, 0.35]]);
         assert_eq!(h.persons, vec![[0.3, 0.05, 0.7, 0.95]]);
         assert_eq!(crop_hints_of(&subjects(vec![], vec![])), None, "nobody found: nothing to keep inside");
+    }
+}
+
+/// #667: a measuring call a client cancels stops between frames, keeps what it measured and leaves nothing lent out.
+#[cfg(test)]
+mod measure_stop_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    fn paths(n: usize) -> Vec<PathBuf> {
+        (0..n).map(|i| PathBuf::from(format!("c:/x/IMG_{i:03}.CR3"))).collect()
+    }
+
+    /// A measurement that says which frame it is (its tone's first number is the frame's number).
+    fn marked(p: &Path) -> analysis::Measured {
+        let n: f32 = p.file_stem().unwrap().to_string_lossy().trim_start_matches("IMG_").parse().unwrap();
+        analysis::Measured { tone: Some((n, 0.0, 0.0)), ..Default::default() }
+    }
+
+    /// Two workers, a stub that takes 40 ms a frame, and a stop that says yes once two frames have begun: the two in flight finish and
+    /// are kept, in their places; the other six are never begun.
+    #[test]
+    fn a_stop_between_frames_keeps_what_was_measured_and_begins_no_more() {
+        let begun = AtomicUsize::new(0);
+        let ps = paths(8);
+        let (out, stopped) = measure_many_with(
+            &ps,
+            2,
+            |p| {
+                begun.fetch_add(1, SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                marked(p)
+            },
+            &|| begun.load(SeqCst) >= 2,
+        );
+        assert!(stopped, "it says it stopped before the end");
+        assert_eq!(begun.load(SeqCst), 2, "no frame was begun after the stop");
+        assert_eq!(out.len(), 8, "one place for every frame");
+        let kept: Vec<usize> = out.iter().enumerate().filter(|(_, m)| m.is_some()).map(|(i, _)| i).collect();
+        assert_eq!(kept.len(), 2, "the two frames in flight were kept: {kept:?}");
+        for i in kept {
+            assert_eq!(out[i].as_ref().unwrap().tone.unwrap().0 as usize, i, "each kept measurement is in its own frame's place");
+        }
+    }
+
+    /// One worker takes the same path: stopped after three, three kept, the rest not begun.
+    #[test]
+    fn one_worker_stops_between_frames_too() {
+        let begun = AtomicUsize::new(0);
+        let ps = paths(6);
+        let (out, stopped) = measure_many_with(&ps, 1, |p| { begun.fetch_add(1, SeqCst); marked(p) }, &|| begun.load(SeqCst) >= 3);
+        assert!(stopped);
+        assert_eq!(out.iter().filter(|m| m.is_some()).count(), 3);
+        assert!(out[..3].iter().all(|m| m.is_some()) && out[3..].iter().all(|m| m.is_none()));
+    }
+
+    /// Nobody stops it: every frame, in order, and it does not say it stopped.
+    #[test]
+    fn without_a_stop_every_frame_is_measured_in_order() {
+        let ps = paths(7);
+        for threads in [1, 3] {
+            let (out, stopped) = measure_many_with(&ps, threads, marked, &|| false);
+            assert!(!stopped);
+            assert_eq!(out.iter().map(|m| m.as_ref().unwrap().tone.unwrap().0 as usize).collect::<Vec<_>>(), (0..7).collect::<Vec<_>>());
+        }
+    }
+
+    /// Already cancelled when the call begins: nothing is measured at all.
+    #[test]
+    fn a_call_cancelled_before_it_starts_measures_nothing() {
+        let called = AtomicUsize::new(0);
+        let ps = paths(4);
+        let (out, stopped) = measure_many_with(&ps, 2, |p| { called.fetch_add(1, SeqCst); marked(p) }, &|| true);
+        assert!(stopped && called.load(SeqCst) == 0 && out.iter().all(|m| m.is_none()));
+        assert!(rank_stack_until(&[("c:/x/IMG_000.CR3".to_string(), None)], &|| true).is_none(), "a stack rank that was cancelled answers nothing");
     }
 }

@@ -46,11 +46,17 @@ pub(crate) struct Checkpointer {
     /// Checkpoints run, and times the thread woke: for the tests (an idle catalog changes neither).
     runs: AtomicU64,
     wakes: AtomicU64,
+    /// Times the writer's guard said a write may have happened. A wake needs one: the tests hold `wakes` to `notes`, which
+    /// needs no clock (an idle catalog gets none, so it wakes nothing).
+    notes: AtomicU64,
     /// Set when the thread has exited.
     ended: AtomicBool,
     /// A pause inside a checkpoint, in milliseconds, so a test can show the writer is free meanwhile.
     #[cfg(test)]
     pause_ms: AtomicU64,
+    /// A hold inside a checkpoint that ends when the test says so, not after a time: while it is set the thread stays inside.
+    #[cfg(test)]
+    hold: AtomicBool,
     /// True while the thread is inside such a pause: a test waits on this, not on a count, so it
     /// knows the thread really is stuck before it presses.
     #[cfg(test)]
@@ -68,9 +74,12 @@ impl Checkpointer {
             cv: Condvar::new(),
             runs: AtomicU64::new(0),
             wakes: AtomicU64::new(0),
+            notes: AtomicU64::new(0),
             ended: AtomicBool::new(false),
             #[cfg(test)]
             pause_ms: AtomicU64::new(0),
+            #[cfg(test)]
+            hold: AtomicBool::new(false),
             #[cfg(test)]
             paused: AtomicBool::new(false),
         }
@@ -79,6 +88,7 @@ impl Checkpointer {
     /// The write connection was let go: a write may have grown the log. Cheap, and it never
     /// waits for the thread.
     pub(crate) fn note_write(&self) {
+        self.notes.fetch_add(1, Relaxed);
         let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if !s.wake {
             s.wake = true;
@@ -99,6 +109,12 @@ impl Checkpointer {
         self.wakes.load(Relaxed)
     }
 
+    /// Times a write was announced to the thread (see the field).
+    #[cfg(test)]
+    pub(crate) fn notes(&self) -> u64 {
+        self.notes.load(Relaxed)
+    }
+
     pub(crate) fn ended(&self) -> bool {
         self.ended.load(Relaxed)
     }
@@ -106,6 +122,18 @@ impl Checkpointer {
     #[cfg(test)]
     pub(crate) fn pause_inside_checkpoints(&self, ms: u64) {
         self.pause_ms.store(ms, Relaxed);
+    }
+
+    /// Keep the thread inside its next checkpoint until [`Self::release`] (or the catalog drops): a test that needs the thread
+    /// stuck for exactly as long as it takes to look, however loaded the machine is, holds it and lets go.
+    #[cfg(test)]
+    pub(crate) fn hold_inside_checkpoints(&self) {
+        self.hold.store(true, Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn release(&self) {
+        self.hold.store(false, Relaxed);
     }
 
     /// The thread is asleep with nothing pending: no wake waiting and none being worked on. A test that wants "nothing more will happen"
@@ -155,8 +183,8 @@ impl Checkpointer {
             {
                 let ms = self.pause_ms.load(Relaxed);
                 let t = std::time::Instant::now();
-                self.paused.store(ms > 0, Relaxed);
-                while t.elapsed() < Duration::from_millis(ms) && !self.state.lock().unwrap_or_else(|p| p.into_inner()).stop {
+                self.paused.store(ms > 0 || self.hold.load(Relaxed), Relaxed);
+                while (t.elapsed() < Duration::from_millis(ms) || self.hold.load(Relaxed)) && !self.state.lock().unwrap_or_else(|p| p.into_inner()).stop {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 self.paused.store(false, Relaxed);
