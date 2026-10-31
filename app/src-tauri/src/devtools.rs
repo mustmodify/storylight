@@ -175,6 +175,8 @@ mod tests {
         assert_eq!(value("max_builds"), Some("2".to_string()));
         assert_eq!(value("worktree_root"), Some(w.root.join("wt").to_string_lossy().into_owned()));
         // And a settings save with no repo to write into still saves.
+        // (this save too turns the process-wide recorder off, with no repo to find a store in: under the recorder's lock like `set` above, #810)
+        let _recorder = storylight_flight::test_lock();
         save_settings(&w.ctx.catalog, &DevSettings { dev_mode: true, repo: w.root.join("nope").to_string_lossy().into_owned(), ..Default::default() }).unwrap();
         assert!(settings(&w.ctx.catalog).unwrap().dev_mode);
     }

@@ -168,20 +168,29 @@ fn enqueue_json(w: &Writer, line: String) {
 
 fn send(w: &Writer, msg: Msg) {
     match w.tx.try_send(msg) {
-        Ok(()) => {
-            let n = w.dropped.swap(0, Ordering::Relaxed);
-            if n > 0 {
-                let ts = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
-                let _ = w.tx.try_send(Msg::Line(format!("{ts} WARN  perf log queue was full: {n} line(s) dropped")));
-                // ...and the event file says it as an event, with the count, so a counter can add it up
-                let _ = w.tx.try_send(Msg::Json(json_of(&Event::new("log.dropped").n(n), &Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false), mono_ms())));
-            }
-        }
+        Ok(()) => report_drops(w),
         Err(TrySendError::Full(_)) => {
             w.dropped.fetch_add(1, Ordering::Relaxed);
         }
         Err(TrySendError::Disconnected(_)) => {}
     }
+}
+
+/// Say how many lines were refused since the last time, now that one got in. If the note itself finds the queue full again, the count is
+/// PUT BACK for the next line to carry (it was lost before: the log never said how many it dropped). The event file's note goes in only
+/// when the text note did, so one count is never said twice.
+fn report_drops(w: &Writer) {
+    let n = w.dropped.swap(0, Ordering::Relaxed);
+    if n == 0 {
+        return;
+    }
+    let ts = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+    if w.tx.try_send(Msg::Line(format!("{ts} WARN  perf log queue was full: {n} line(s) dropped"))).is_err() {
+        w.dropped.fetch_add(n, Ordering::Relaxed);
+        return;
+    }
+    // ...and the event file says it as an event, with the count, so a counter can add it up
+    let _ = w.tx.try_send(Msg::Json(json_of(&Event::new("log.dropped").n(n), &Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false), mono_ms())));
 }
 
 /// Milliseconds on this process's monotonic clock (from its first use), for joining two sources exactly (#821).
@@ -750,6 +759,31 @@ mod tests {
         assert_eq!(left.iter().filter(|n| n.starts_with("storylight-")).count(), 5, "five days of the text log: {left:?}");
         assert_eq!(left.iter().filter(|n| n.starts_with("events-")).count(), 7, "the event files are the keeper's (90 days), not this prune's: {left:?}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// #824: a drop count is never lost. When the line that gets in is followed by a note that finds the queue full again, the count goes
+    /// back, and the next line that gets in carries it. No clock and no writer thread: the queue is held full by hand.
+    #[test]
+    fn a_drop_count_survives_a_note_that_finds_the_queue_full() {
+        let (tx, rx) = sync_channel::<Msg>(1);
+        let w = Writer { tx, dropped: AtomicU64::new(5) };
+        // room for exactly one message: the line gets in, the note after it does not
+        enqueue(&w, "a line".into());
+        assert_eq!(w.dropped.load(Ordering::Relaxed), 5, "the note found no room: the count is back, not lost");
+        assert!(matches!(rx.try_recv(), Ok(Msg::Line(l)) if l == "a line"));
+        // room for one again: the line takes it, the note finds it full, the count is still owed
+        enqueue(&w, "another".into());
+        assert!(matches!(rx.try_recv(), Ok(Msg::Line(l)) if l == "another"));
+        assert_eq!(w.dropped.load(Ordering::Relaxed), 5, "still owed: the queue was full again");
+        // the next time there is room for the line and its note
+        let (tx2, rx2) = sync_channel::<Msg>(3);
+        let w2 = Writer { tx: tx2, dropped: AtomicU64::new(5) };
+        enqueue(&w2, "third".into());
+        let got: Vec<Msg> = std::iter::from_fn(|| rx2.try_recv().ok()).collect();
+        assert_eq!(got.len(), 3, "the line, the text note and the event-file note");
+        assert!(matches!(&got[1], Msg::Line(l) if l.contains("5 line(s) dropped")));
+        assert!(matches!(&got[2], Msg::Json(j) if j.contains("\"log.dropped\"") && j.contains("\"n\":5")));
+        assert_eq!(w2.dropped.load(Ordering::Relaxed), 0, "said, so cleared");
     }
 
     /// MSG-17: five days kept, today included (it kept six).
