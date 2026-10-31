@@ -1027,7 +1027,9 @@ mod tests {
 
     #[test]
     fn history_survives_reopening_the_catalog() {
-        let d = std::env::temp_dir().join("storylight-history-test-reopen");
+        // One folder per test process: a fixed name was shared by copies of the test binary run at once (a loaded sweep ran 8), and two
+        // of them opening the same catalog file at once failed the schema migration (#811).
+        let d = std::env::temp_dir().join(format!("storylight-history-test-reopen-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let path = d.join("catalog.slcat");
@@ -1039,5 +1041,7 @@ mod tests {
         assert_eq!(c.history_list(LIBRARY, 10).unwrap().len(), 1);
         step(&c, LIBRARY, false, Actor::User).unwrap();
         assert_eq!(flag_of(&c, A), 0);
+        drop(c);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

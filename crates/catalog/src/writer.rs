@@ -289,7 +289,10 @@ mod tests {
             let _ = tx.send(n);
         });
         writer.wake();
-        let n = rx.recv_timeout(Duration::from_secs(10)).expect("the thread drains after its debounce");
+        // Waits for the drain's own signal, not for a time: the thread sleeps its 2 s debounce and then drains, and a machine running many
+        // copies of this test at once took longer than the 10 s this used to allow (4 of 24 loaded runs, #814). The limit only ends a
+        // test whose thread never drains.
+        let n = rx.recv_timeout(Duration::from_secs(120)).expect("the thread drains after its debounce");
         assert_eq!(n, 1);
         assert!(crate::xmp::sidecar_path(&media).is_file());
         let _ = std::fs::remove_dir_all(&dir);
