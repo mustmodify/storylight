@@ -4635,12 +4635,24 @@
       const close = R('[data-act="back"]');
       ok("the close button is on the name row, with no full-height button beside it (#705)",
         close.top >= name.top - 1 && close.bottom <= name.bottom + 1 && !document.querySelector('.stack-loupe [data-act="full"]'), JSON.stringify([name.top, close.top]));
-      // the close button ends at the header's right edge: the same edge as the flag legend and the S/M/L picker (#736)
+      // the close button ends at the header's right edge: the same edge as the S/M/L picker (#736); the flag legend is not on that edge any
+      // more: it follows the photo count (#806)
       const headEdge = (label) => {
-        const c = R('[data-act="back"]'), picker = R(".loupe-head .size-picker"), legend = R(".loupe-head .flag-legend");
-        ok(`the close button ends where the S/M/L picker and the flag legend end${label}`, near(c.right, picker.right) && near(c.right, legend.right), `${c.right} vs ${picker.right} vs ${legend.right}`);
+        const c = R('[data-act="back"]'), picker = R(".loupe-head .size-picker");
+        ok(`the close button ends where the S/M/L picker ends${label}`, near(c.right, picker.right), `${c.right} vs ${picker.right}`);
       };
       headEdge("");
+      // #806: the flag legend is part of the count line, and nothing is left at the old spot (the top right of the meta row)
+      {
+        const metaEl = loupe.querySelector(".loupe-meta"), sub = metaEl.querySelector(".loupe-sub"), lg = metaEl.querySelector(".flag-legend");
+        const plain = (lg.textContent || "").replace(/ /g, " ").replace(/\s+/g, " ").trim();
+        ok("(#806) the flag legend sits in the count line, right after the photo count", !!lg && lg.parentElement === sub.parentElement && sub.nextElementSibling === lg, metaEl.innerHTML.slice(0, 300));
+        const rs = sub.getBoundingClientRect(), rl = lg.getBoundingClientRect();
+        ok("...on the same row, to the right of the count", Math.abs(rs.top - rl.top) < 4 && rl.left >= rs.right - 1, JSON.stringify([rs.top, rl.top, rs.right, rl.left]));
+        ok("...reading '· P pick · X reject · U unflag', the third word 'unflag' and not 'clear'", /^· P pick · X reject · U unflag$/.test(plain) && !/clear/i.test(plain), plain);
+        ok("...dimmed like the count", getComputedStyle(lg).color === getComputedStyle(sub).color, `${getComputedStyle(lg).color} vs ${getComputedStyle(sub).color}`);
+        ok("...and nothing of it is left at the old spot: the meta row's own children are the count line, the spacer and the selection count", [...metaEl.children].map((c) => c.className || c.dataset.selCount !== undefined && "sel-count" || "spacer").join() === "loupe-line,spacer,sel-count", [...metaEl.children].map((c) => c.className).join());
+      }
       ok("there is no separate Winnow button on the header", !loupe.querySelector(".winnow-btn"));
       const card = loupe.querySelector("#card-stack-utilities");
       ok("a Utilities menu holds Winnow and Dissolve stack", !!card && !!card.querySelector('[data-act="winnow"]') && !!card.querySelector('[data-act="dissolve"]'));
@@ -5266,7 +5278,7 @@
       legend.className = "flag-legend";
       host.appendChild(legend);
       paintFlagLegends();
-      ok("the drawer legend shows the default keys", /P\W+pick/.test(legend.textContent) && /X\W+reject/.test(legend.textContent) && /U\W+clear/.test(legend.textContent), legend.textContent);
+      ok("the drawer legend shows the default keys", /P\W+pick/.test(legend.textContent) && /X\W+reject/.test(legend.textContent) && /U\W+unflag/.test(legend.textContent) && !/clear/i.test(legend.textContent), legend.textContent);
       setKeyBinding("pick", ["q"]);
       ok("rebinding Pick to Q changes the legend", /Q\W+pick/.test(legend.textContent), legend.textContent);
       setKeyBinding("pick", ["p"]);

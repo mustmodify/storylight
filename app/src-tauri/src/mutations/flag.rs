@@ -119,13 +119,13 @@ pub fn publish_changed(changes: &[Change], by: &str, actor: Actor) {
     }
 }
 
-/// "Pick 3 frames", "Claude: Reject 1 frame", "Clear flag on 2 frames".
+/// "Pick 3 frames", "Claude: Reject 1 frame", "Unflag 2 frames".
 fn label(flag: i8, n: usize, actor: Actor) -> String {
     let frames = if n == 1 { "1 frame".to_string() } else { format!("{n} frames") };
     let what = match flag {
         1 => format!("Pick {frames}"),
         -1 => format!("Reject {frames}"),
-        _ => format!("Clear flag on {frames}"),
+        _ => format!("Unflag {frames}"),
     };
     match actor {
         Actor::Assistant => format!("Claude: {what}"),

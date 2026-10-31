@@ -438,7 +438,7 @@ async function setKeyBinding(action, keys) {
 const KEYMAP_LABELS = {
   pick: "Pick",
   reject: "Reject",
-  unflag: "Clear flag",
+  unflag: "Unflag",
   red: "Red label",
   yellow: "Yellow label",
   green: "Green label",
@@ -469,10 +469,11 @@ const KEYMAP_LABELS = {
   photoCopy: "Copy photo to clipboard",
 };
 
-/// The drawer's flag legend, "P pick  X reject  U clear", from the keymap so it says what the keys really are.
+/// The drawer's flag legend, " · P pick · X reject · U unflag", from the keymap so it says what the keys really are. It follows the
+/// photo count on the same line, in the count's dim (#806); the leading dot is part of it so the count alone has none.
 function flagLegendHtml() {
   const k = (act) => esc(keyLabel((KEYMAP[act] || [""])[0])).replace(/ /g, "&nbsp;");
-  return `<b class="pick">⚑</b>&nbsp;${k("pick")}&nbsp;pick&nbsp;&nbsp;<b class="rej">✕</b>&nbsp;${k("reject")}&nbsp;reject&nbsp;&nbsp;${k("unflag")}&nbsp;clear`;
+  return ` &middot; ${k("pick")}&nbsp;pick &middot; ${k("reject")}&nbsp;reject &middot; ${k("unflag")}&nbsp;unflag`;
 }
 
 /// How a stored key reads on screen. The table holds DOM `KeyboardEvent.key`
@@ -4580,10 +4581,9 @@ function expandStack(g0, stackEl, keep) {
         <button class="icon-btn" data-act="back" title="Close the stack (Esc)">✕</button>
       </div>
       <div class="loupe-row loupe-meta">
-        <span class="loupe-sub">${loupeSubText(g)}</span>
+        <span class="loupe-line"><span class="loupe-sub">${loupeSubText(g)}</span><span class="flag-legend">${flagLegendHtml()}</span></span>
         <span style="flex:1"></span>
         <span class="sel-count" data-sel-count></span>
-        <span class="flag-legend">${flagLegendHtml()}</span>
       </div>
       <div class="loupe-row loupe-actions">
         ${headerMenuHtml("sort-stack", "Sort", "sort", sortCardHtml("stack", sortKeys.stack))}
@@ -5166,7 +5166,7 @@ function showGridMenu(x, y, g) {
   const items = [
     { label: `Pick ${n} ${noun}`, act: "pick" },
     { label: `Reject ${n} ${noun}`, act: "reject" },
-    { label: "Clear flag", act: "unflag" },
+    { label: "Unflag", act: "unflag" },
   ];
   // Stacks can be named from here (singles don't need a name — JW). Stacks also
   // still name via clicking their grid label; this is the parallel entry point.
