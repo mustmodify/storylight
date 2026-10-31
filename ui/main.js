@@ -1735,6 +1735,10 @@ function deleteSummary(r) {
   let msg = `Deleted ${plural(r.deleted, "file")} from the card.`;
   if (r.missing.length)
     msg += `\n\nKept ${r.missing.length} on the card, because there is no identical copy of them in the imported folder: ${list(r.missing)}. They were left on the card.`;
+  if ((r.unreadable || []).length)
+    msg += `
+
+Kept ${r.unreadable.length} on the card, because they or their copies could not be read to compare, so nobody knows whether a copy is there: ${list(r.unreadable.map((u) => u.filename))}. ${r.unreadable[0].why}`;
   if ((r.not_on_card || []).length)
     msg += `\n\nSkipped ${r.not_on_card.length} that are not on a card: ${list(r.not_on_card)}.`;
   if (r.failed.length) msg += `\n\nCould not remove ${r.failed.length} from the card: ${list(r.failed)}.`;

@@ -2317,13 +2317,23 @@ fn hash_file(p: &Path) -> Result<blake3::Hash> {
     Ok(hasher.finalize())
 }
 
+/// A card file kept because it or its copy could not be read, and why (the path and the system's words).
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct UnreadableFile {
+    pub filename: String,
+    pub why: String,
+}
+
 /// What a delete from the card did.
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct CardDelete {
     /// Card files removed.
     pub deleted: usize,
-    /// Filenames kept because no identical copy was found in the destination.
+    /// Filenames kept because no identical copy was found in the destination: the copy is absent or holds other bytes.
     pub missing: Vec<String>,
+    /// Filenames kept because a file could not be READ to compare (locked, permissions, a bad sector), with the reason (#487): not
+    /// the same as `missing`, where the answer is known to be "no identical copy". The card file stays either way.
+    pub unreadable: Vec<UnreadableFile>,
     /// Filenames with a verified copy whose card file could not be removed.
     pub failed: Vec<String>,
     /// Filenames whose path is not on a card (not under any card root), so
@@ -2540,13 +2550,30 @@ pub fn delete_verified_from_card_named(shots: &[Shot], names: Option<&[String]>,
         }
         let mut src_hash = None;
         let copy_name = names.map_or(s.filename.as_str(), |n| n[i].as_str());
-        let has_copy = (1..=MAX_SLOT).any(|n| {
+        let mut has_copy = false;
+        let mut unreadable: Option<String> = None;
+        for n in 1..=MAX_SLOT {
             let name = slot_name(copy_name, n);
-            listing.contains(&name.to_lowercase())
-                && matches!(slot_status(src, s.size, &mut src_hash, &dest_canon.join(&name)), Slot::Match)
-        });
+            if !listing.contains(&name.to_lowercase()) {
+                continue;
+            }
+            match slot_status(src, s.size, &mut src_hash, &dest_canon.join(&name)) {
+                Slot::Match => {
+                    has_copy = true;
+                    break;
+                }
+                Slot::Unreadable(why) => {
+                    unreadable.get_or_insert(why);
+                }
+                _ => {}
+            }
+        }
         if !has_copy {
-            out.missing.push(s.filename.clone());
+            // A file that could not be read is not "no identical copy": say which it was.
+            match unreadable {
+                Some(why) => out.unreadable.push(UnreadableFile { filename: s.filename.clone(), why }),
+                None => out.missing.push(s.filename.clone()),
+            }
         } else if fs::remove_file(src).is_ok() {
             out.deleted += 1;
         } else {
@@ -4188,6 +4215,33 @@ mod card_delete_tests {
         assert_eq!(r.missing, vec!["IMG_0003.CR3".to_string()]);
         assert!(!Path::new(&a.path).exists() && !Path::new(&b.path).exists(), "copied photos left the card");
         assert!(Path::new(&c.path).exists(), "the photo with no copy stays on the card");
+        fs::remove_dir_all(&card).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// #487 (2): a copy that cannot be read is kept on the card and reported as UNREADABLE, with the reason, not as "no identical copy".
+    #[cfg(windows)]
+    #[test]
+    fn an_unreadable_copy_is_reported_as_unreadable_not_as_missing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let card = scratch("card-unreadable");
+        let dest = scratch("dest-unreadable");
+        let a = shot(&card, "IMG_0001.CR3", b"first photo");
+        let b = shot(&card, "IMG_0002.CR3", b"second photo");
+        fs::write(dest.join("IMG_0001.CR3"), b"first photo").unwrap();
+        fs::write(dest.join("IMG_0002.CR3"), b"second photo").unwrap();
+        let c = shot(&card, "IMG_0003.CR3", b"third photo"); // never imported
+        // Another program holds the first copy open exclusively: it cannot be read to compare.
+        let _lock = fs::OpenOptions::new().read(true).share_mode(0).open(dest.join("IMG_0001.CR3")).unwrap();
+        let r = delete_verified_from_card(&[a.clone(), b.clone(), c.clone()], &dest, &[card.clone()]);
+        assert_eq!(r.deleted, 1, "{r:?}");
+        assert_eq!(r.missing, vec!["IMG_0003.CR3".to_string()], "only the never-imported photo has no copy: {r:?}");
+        assert_eq!(r.unreadable.len(), 1, "{r:?}");
+        assert_eq!(r.unreadable[0].filename, "IMG_0001.CR3");
+        assert!(r.unreadable[0].why.contains("IMG_0001.CR3"), "the reason names the file: {:?}", r.unreadable[0].why);
+        assert!(Path::new(&a.path).exists() && Path::new(&c.path).exists(), "both stay on the card");
+        assert!(!Path::new(&b.path).exists(), "the readable, identical one went");
+        drop(_lock);
         fs::remove_dir_all(&card).ok();
         fs::remove_dir_all(&dest).ok();
     }
