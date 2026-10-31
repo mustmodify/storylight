@@ -1,0 +1,60 @@
+storylight: 24 runs, 6 with a failed test, 0 without a result
+          3 test flight_trace::tests::a_storm_of_slow_events_writes_one_trace_and_the_gap_lets_the_next_through ... FAILED
+          1 test mcp::tests::every_listed_tool_is_dispatched ... FAILED
+          2 test mutations::history::tests::history_survives_reopening_the_catalog ... FAILED
+          2 test render::tests::a_load_reports_how_long_a_blank_frame_was_on_screen ... FAILED
+storylight_bus: 24 runs, 0 with a failed test, 0 without a result
+storylight_catalog: 24 runs, 4 with a failed test, 0 without a result
+          4 test writer::tests::the_writer_thread_writes_a_flag_when_woken ... FAILED
+backtrace_lines: 24 runs, 0 with a failed test, 0 without a result
+backups: 24 runs, 0 with a failed test, 0 without a result
+camera_info_queue: 24 runs, 0 with a failed test, 0 without a result
+capture_dates: 24 runs, 0 with a failed test, 0 without a result
+catalog_accessors: 24 runs, 0 with a failed test, 0 without a result
+collection_summary: 24 runs, 0 with a failed test, 0 without a result
+color_labels: 24 runs, 0 with a failed test, 0 without a result
+content_key: 24 runs, 0 with a failed test, 0 without a result
+decode_error_forget: 24 runs, 0 with a failed test, 0 without a result
+decode_errors_under: 24 runs, 0 with a failed test, 0 without a result
+develop_backup: 24 runs, 0 with a failed test, 0 without a result
+grouping_rekey: 24 runs, 0 with a failed test, 0 without a result
+hdr_mosaic: 24 runs, 0 with a failed test, 0 without a result
+images_of: 24 runs, 0 with a failed test, 0 without a result
+import_rename: 24 runs, 0 with a failed test, 0 without a result
+import_verified: 24 runs, 0 with a failed test, 0 without a result
+lens_snapshot: 24 runs, 0 with a failed test, 0 without a result
+mask_raster: 24 runs, 0 with a failed test, 0 without a result
+new_collection: 24 runs, 0 with a failed test, 0 without a result
+open_recovery: 24 runs, 0 with a failed test, 0 without a result
+photo_add: 24 runs, 0 with a failed test, 0 without a result
+photo_forget: 24 runs, 0 with a failed test, 0 without a result
+poison: 24 runs, 0 with a failed test, 0 without a result
+privacy: 24 runs, 0 with a failed test, 0 without a result
+prune_collections: 24 runs, 0 with a failed test, 0 without a result
+relink_import: 24 runs, 0 with a failed test, 0 without a result
+schema_ladder: 24 runs, 0 with a failed test, 0 without a result
+search: 24 runs, 0 with a failed test, 0 without a result
+search_fts: 24 runs, 0 with a failed test, 0 without a result
+search_tags: 24 runs, 0 with a failed test, 0 without a result
+settings_blob: 24 runs, 0 with a failed test, 0 without a result
+sidecar_reseed: 24 runs, 0 with a failed test, 0 without a result
+stack_rename: 24 runs, 0 with a failed test, 0 without a result
+stacks: 24 runs, 0 with a failed test, 0 without a result
+sync_library: 24 runs, 0 with a failed test, 0 without a result
+temp_dirs: 24 runs, 0 with a failed test, 0 without a result
+timestamps: 24 runs, 0 with a failed test, 0 without a result
+verify_failed: 24 runs, 0 with a failed test, 0 without a result
+walk_register: 24 runs, 0 with a failed test, 0 without a result
+slcli: 24 runs, 0 with a failed test, 0 without a result
+storylight_devtools: 24 runs, 5 with a failed test, 0 without a result
+          3 test tests::lease_run_at_the_cap_leaves_no_process_of_the_tree_alive ... FAILED
+          2 test tests::lease_run_stops_its_command_at_the_cap_and_records_every_run ... FAILED
+registration: 24 runs, 0 with a failed test, 0 without a result
+server: 24 runs, 0 with a failed test, 0 without a result
+storylight_flight: 24 runs, 0 with a failed test, 0 without a result
+storylight_grade: 24 runs, 0 with a failed test, 0 without a result
+storylight_ingest: 24 runs, 0 with a failed test, 0 without a result
+capture_drift: 24 runs, 0 with a failed test, 0 without a result
+storylight_library: 24 runs, 0 with a failed test, 0 without a result
+storylight_mcp: 24 runs, 0 with a failed test, 0 without a result
+storylight_metrics: 24 runs, 0 with a failed test, 0 without a result
