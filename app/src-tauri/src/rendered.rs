@@ -174,18 +174,14 @@ pub fn render_window(cat: &Catalog, path: &str, win: [f32; 4]) -> Result<Vec<u8>
 /// Trim the rendered-picture folder to `max_bytes` once, on its own low-priority thread (#605): a
 /// chore by every measure, nobody waits on it, and it only touches our own disposable cache. Once
 /// per launch is enough, as for the thumbnails (main.rs). The handle is for the test.
-pub fn sweep_on_launch(max_bytes: u64) -> std::io::Result<std::thread::JoinHandle<(usize, u64)>> {
-    // Nothing written from here on is taken, however late the thread runs or small the cap: the
-    // render fill draws pictures this session, and a sweep that took them would have them drawn
-    // again at the next launch.
-    let started = std::time::SystemTime::now();
-    std::thread::Builder::new().name("rendered-sweep".into()).spawn(move || {
-        let (n, bytes) = storylight_ingest::rendered::rendered_sweep(max_bytes, started);
-        if n > 0 {
-            crate::applog::sys(&format!("rendered-picture cache swept: {n} file(s), {} MB freed", bytes / (1024 * 1024)));
-        }
-        (n, bytes)
-    })
+pub fn sweep_now(max_bytes: u64, started: std::time::SystemTime) -> (usize, u64) {
+    // Nothing written since `started` (the moment of the launch) is taken, however late the chore runs or small the cap: the
+    // render fill draws pictures this session, and a sweep that took them would have them drawn again at the next launch.
+    let (n, bytes) = storylight_ingest::rendered::rendered_sweep(max_bytes, started);
+    if n > 0 {
+        crate::applog::sys(&format!("rendered-picture cache swept: {n} file(s), {} MB freed", bytes / (1024 * 1024)));
+    }
+    (n, bytes)
 }
 
 /// The picture if it is already drawn: a file read, no graphics device.
@@ -415,9 +411,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(30)); // distinct write times
         }
         let left = || std::fs::read_dir(storylight_ingest::rendered::rendered_dir()).unwrap().count();
-        assert_eq!(sweep_on_launch(10_000).unwrap().join().unwrap(), (0, 0), "under its cap: nothing goes");
+        let launched = std::time::SystemTime::now();
+        assert_eq!(sweep_now(10_000, launched), (0, 0), "under its cap: nothing goes");
         assert_eq!(left(), 3);
-        let (n, freed) = sweep_on_launch(2_500).unwrap().join().unwrap();
+        let (n, freed) = sweep_now(2_500, launched);
         assert_eq!((n, freed, left()), (1, 1000, 2), "over its cap: the oldest goes, down to 80% of it");
         assert!(rendered_try("k1").is_none() && rendered_try("k3").is_some(), "the oldest is the one gone");
         let _ = std::fs::remove_dir_all(&root);
