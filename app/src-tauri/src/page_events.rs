@@ -106,6 +106,62 @@ fn id_ok(id: &str) -> bool {
     !id.is_empty() && id.len() <= 32 && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
+/// The collection a path is in (its id) and whether that collection is Locked and shut: the deepest collection the path is under.
+pub fn coll_of(path: &str, collections: &[(String, String)], shut: &[String]) -> (Option<String>, bool) {
+    let p = pathkey::canon(path);
+    let under = |root: &str| p == root || p.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'));
+    let coll = collections.iter().map(|(id, root)| (id, pathkey::canon(root))).filter(|(_, root)| under(root)).max_by_key(|(_, root)| root.len()).map(|(id, _)| id.clone());
+    let is_shut = shut.iter().any(|s| under(&pathkey::canon(s)));
+    (coll, is_shut)
+}
+
+/// The backend's way to name a collection: set once the catalog and the privacy state exist. `snapshot` is (when taken, (id, folder) of
+/// every collection, folders of the shut ones), taken again after SNAPSHOT_TTL.
+struct Resolver {
+    cat: std::sync::Arc<Catalog>,
+    privacy: PrivacyState,
+    snapshot: Mutex<Option<(Instant, Vec<(String, String)>, Vec<String>)>>,
+}
+
+static RESOLVER: std::sync::OnceLock<Resolver> = std::sync::OnceLock::new();
+const SNAPSHOT_TTL: Duration = Duration::from_secs(5);
+
+/// Give the backend's events the means to name a collection by id (and to know a shut one). Once, after the privacy state is managed.
+pub fn init(cat: std::sync::Arc<Catalog>, privacy: PrivacyState) {
+    let _ = RESOLVER.set(Resolver { cat, privacy, snapshot: Mutex::new(None) });
+}
+
+/// A backend event about something in the folder or file `path`: it carries the collection's id; if that collection is Locked and shut, its
+/// photo name and nothing else private is written. Without [`init`] (a test) it is [`event`] with no collection.
+pub fn event_in(path: &str, e: crate::applog::Event) {
+    let (coll, shut) = match RESOLVER.get() {
+        Some(r) => {
+            let (collections, shut) = {
+                let mut snap = r.snapshot.lock().unwrap_or_else(|p| p.into_inner());
+                if snap.as_ref().is_none_or(|(t, _, _)| t.elapsed() > SNAPSHOT_TTL) {
+                    let colls: Vec<(String, String)> = r.cat.collections_with_ids().unwrap_or_default().into_iter().map(|(id, p, _)| (id, p)).collect();
+                    // when the shut list cannot be read, treat every collection as shut
+                    let shut = match crate::privacy::shut_collections(&r.cat, &r.privacy, Instant::now()) {
+                        Ok(v) => v.into_iter().map(|(p, _)| p).collect(),
+                        Err(_) => colls.iter().map(|(_, p)| p.clone()).collect(),
+                    };
+                    *snap = Some((Instant::now(), colls, shut));
+                }
+                let s = snap.as_ref().expect("just set");
+                (s.1.clone(), s.2.clone())
+            };
+            coll_of(path, &collections, &shut)
+        }
+        None => (None, false),
+    };
+    let mut e: crate::applog::Event = e; // (a shorter life than the caller's: the id borrowed from `coll`)
+    if shut {
+        e.photo = None;
+    }
+    e.coll = coll.as_deref();
+    event(e);
+}
+
 /// Make the events writable. `collections` is (id, folder) for every collection, `shut` the folders of those Locked and shut now.
 pub fn prepare(events: Vec<PageEvent>, collections: &[(String, String)], shut: &[String]) -> Vec<Prepared> {
     let canon_colls: Vec<(&str, String)> = collections.iter().map(|(id, p)| (id.as_str(), pathkey::canon(p))).collect();
@@ -215,6 +271,16 @@ mod tests {
         let out = prepare(vec![e, open], &colls(), &["E:/Photography/Secret".to_string()]);
         assert_eq!((out[0].photo.as_deref(), out[0].extra.as_ref(), out[0].ms, out[0].id.as_deref(), out[0].coll.as_deref()), (None, None, Some(412.0), Some("c12"), Some("c-sec-sub")));
         assert_eq!((out[1].photo.as_deref(), out[1].extra.is_some()), (Some("IMG_2.CR3"), true), "an open collection keeps them");
+    }
+
+    /// A path's collection is its id, the deepest one wins, and a shut collection is reported as shut; a path in none is neither.
+    #[test]
+    fn a_backend_path_is_named_by_the_deepest_collections_id_and_a_shut_one_is_flagged() {
+        let c = colls();
+        let shut = vec!["E:/Photography/Secret".to_string()];
+        assert_eq!(coll_of(r"E:\Photography\Open\IMG_1.CR3", &c, &shut), (Some("c-open".into()), false));
+        assert_eq!(coll_of("e:/photography/secret/sub/IMG_2.CR3", &c, &shut), (Some("c-sec-sub".into()), true));
+        assert_eq!(coll_of("E:/Elsewhere/x.CR3", &c, &shut), (None, false));
     }
 
     /// The backend's events carry the page's latest click while it is live (30 s) and not after; a click newer than another replaces it.
