@@ -162,11 +162,14 @@ function analysisChipsHtml(s) {
         if (c.edit === "remove") {
           return `<span class="an-chip an-chip-${esc(c.group)} an-chip-removed" title="${esc(c.tip)}" data-tag-restore="${esc(c.tag)}" role="button" tabindex="0">${esc(c.tag)}</span>`;
         }
-        const btn = c.boxes ? ` an-chip-btn${on.has(c.boxes) ? " on" : ""}` : "";
+        const btn = c.boxes ? ` an-chip-btn${on.has(c.boxes) ? " on" : ""}` : " an-chip-find";
         const hand = c.edit === "add" ? ` an-chip-hand` : "";
         const pencil = c.edit === "add" ? `<span class="an-chip-pencil" aria-hidden="true"></span>` : "";
+        // #182: a chip without boxes searches for its tag when clicked; a chip with boxes keeps its click for the boxes and shows a
+        // small search mark on hover instead.
+        const find = c.boxes ? `<span class="an-chip-search" data-tag-find="${esc(c.tag)}" role="button" tabindex="0" aria-label="Find photos tagged ${esc(c.tag)}" title="Find photos tagged ${esc(c.tag)}"></span>` : "";
         const x = `<span class="an-chip-x" data-tag-remove="${esc(c.tag)}" role="button" aria-label="Remove ${esc(c.tag)}" title="Remove this tag"></span>`;
-        return `<span class="an-chip an-chip-${esc(c.group)}${btn}${hand}" title="${esc(c.tip)}"${c.boxes ? ` data-boxes="${esc(c.boxes)}" role="button" tabindex="0"` : ""}>${pencil}${esc(c.tag)}${x}</span>`;
+        return `<span class="an-chip an-chip-${esc(c.group)}${btn}${hand}" title="${esc(c.tip)}"${c.boxes ? ` data-boxes="${esc(c.boxes)}" role="button" tabindex="0"` : ` data-tag-find="${esc(c.tag)}" role="button" tabindex="0"`}>${pencil}${esc(c.tag)}${find}${x}</span>`;
       })
       .join("") +
     add +
@@ -264,6 +267,21 @@ function paintAnalysis(report) {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
         toggle();
+      }
+    };
+  });
+  // Find photos with this tag: the command palette, opened with the tag typed in, so it is the palette's own tag search (current collection
+  // first, "+N more" for the rest, Locked and Sensitive as everywhere).
+  panel.querySelectorAll("[data-tag-find]").forEach((el) => {
+    const find = (e) => {
+      e.stopPropagation();
+      paletteOpenWith(el.dataset.tagFind);
+    };
+    el.onclick = find;
+    el.onkeydown = (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        find(e);
       }
     };
   });

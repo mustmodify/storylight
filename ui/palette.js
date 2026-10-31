@@ -804,6 +804,16 @@ function paletteOpen() {
   }
 }
 
+/// Open the palette with `text` already typed, as if the user had typed it (a tag chip in Analysis searches by its tag, #182).
+function paletteOpenWith(text) {
+  paletteOpen();
+  const input = $("palette-input");
+  input.value = text;
+  paletteDraw();
+  paletteWatch();
+  input.focus();
+}
+
 function paletteClose() {
   if (!palette.open) return;
   palette.open = false;

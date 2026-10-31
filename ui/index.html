@@ -268,7 +268,12 @@
     .an-addchip { display: inline-block; padding: 1px 9px; border-radius: 10px; font-size: 12px; color: var(--dim); border: 1px dashed var(--dim); cursor: pointer; }
     .an-addchip::before { content: "+"; }
     .an-chip-input { width: 110px; font: inherit; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--dim); background: transparent; color: inherit; }
-    .an-chip-btn { cursor: pointer; }
+    .an-chip-btn, .an-chip-find { cursor: pointer; }
+    .an-chip-find:hover { filter: brightness(1.2); }
+    .an-chip-search { display: none; margin-left: 5px; cursor: pointer; opacity: .7; }
+    .an-chip:hover .an-chip-search { display: inline; }
+    .an-chip-search:hover { opacity: 1; }
+    .an-chip-search::before { content: "\2315"; font-size: .95em; }
     .an-chip-btn:hover { filter: brightness(1.2); }
     .an-chip-btn.on { background: var(--chip-c) !important; color: #111 !important; }
     .an-box-object { border-color: #7be08a; }

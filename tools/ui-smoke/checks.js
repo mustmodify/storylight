@@ -13195,6 +13195,26 @@
       ok("every chip carries its own tooltip", chipEls().every((c) => c.title.length > 5) && /preview/.test(chipEls().find((c) => c.textContent === "underexposed").title));
       ok("only a chip with boxes is clickable", chipEls().filter((c) => c.classList.contains("an-chip-btn")).map((c) => c.textContent).join() === "person,face,dog", chipEls().filter((c) => c.classList.contains("an-chip-btn")).map((c) => c.textContent).join());
 
+      // #182: a chip without boxes searches by its tag (the palette opens with the tag typed in); a chip with boxes keeps its click for the
+      // boxes and has a search mark for the search; the cross still removes.
+      const searched = () => (palette.open ? $("palette-input").value : null);
+      paletteClose();
+      chipEls().find((c) => c.textContent === "underexposed").click();
+      ok("a click on a chip with no boxes opens the palette with its tag typed in", searched() === "underexposed", String(searched()));
+      paletteClose();
+      chipEls().find((c) => c.textContent === "wide").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      ok("...and so does Enter on it", searched() === "wide", String(searched()));
+      paletteClose();
+      const personChip = chipEls().find((c) => c.textContent === "person");
+      ok("a chip with boxes has a search mark, a chip without has none", !!personChip.querySelector(".an-chip-search") && !chipEls().find((c) => c.textContent === "wide").querySelector(".an-chip-search"));
+      const showing = personChip.classList.contains("on");
+      personChip.click();
+      ok("a click on a chip with boxes toggles the boxes and opens no search", personChip.classList.contains("on") !== showing && searched() === null);
+      personChip.click();
+      personChip.querySelector(".an-chip-search").click();
+      ok("its search mark opens the palette with its tag, and does not toggle the boxes", searched() === "person" && personChip.classList.contains("on") === showing, String(searched()));
+      paletteClose();
+
       document.querySelector('[data-an-toggle="light"]').click();
       ok("a section collapses on its header", document.querySelector('[data-section="light"]').classList.contains("collapsed"));
       document.querySelector('[data-an-toggle="light"]').click();
