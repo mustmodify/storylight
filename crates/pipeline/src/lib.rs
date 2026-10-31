@@ -5089,6 +5089,31 @@ mod tests {
         assert!(wrong.is_empty(), "a Params float does not move its own slider:\n{}", wrong.join("\n"));
     }
 
+    /// #616: a higher vignette Midpoint starts the shading farther from the centre, so it shades LESS of the frame (Lightroom's Midpoint;
+    /// the row said "Spread, how far in the shading reaches", the opposite). Drawn on a flat grey, Amount -100: the share of pixels the
+    /// shading touches, and the mean, at Midpoint 20 and 80 (Develop's 0 to 100 is the float's 0 to 1).
+    #[test]
+    fn a_higher_vignette_midpoint_shades_less_of_the_frame() {
+        let Some((device, queue)) = gpu_device() else {
+            crate::tests::no_gpu("DX12 adapter");
+            return;
+        };
+        let (side, grey) = (33u32, 0.4f32);
+        let flat = vec![[grey; 3]; (side * side) as usize];
+        let draw = |midpoint: f32| -> Vec<f32> {
+            render_rgb_with(&device, &queue, &flat, side, side, [0.0; 4], 0, &[(P_VIGNETTE_AMOUNT, -1.0), (P_VIGNETTE_MIDPOINT, midpoint), (P_VIGNETTE_FEATHER, 0.5)])
+                .into_iter()
+                .map(|p| p[1])
+                .collect()
+        };
+        let (low, high) = (draw(0.2), draw(0.8));
+        let shaded = |v: &[f32]| v.iter().filter(|&&x| x < grey - 0.01).count();
+        let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+        assert!(shaded(&high) < shaded(&low), "Midpoint 80 shades fewer pixels than 20: {} against {}", shaded(&high), shaded(&low));
+        assert!(mean(&high) > mean(&low), "...and leaves the frame lighter: mean {} against {}", mean(&high), mean(&low));
+        assert!(shaded(&low) > 0 && (low[(side * side / 2) as usize] - grey).abs() < 0.01, "the shading is in the corners, the centre is untouched");
+    }
+
     /// The four vignette floats each shape their own part of the vignette
     /// (#504). They need a picture of their own: the shading depends on where a
     /// pixel is, and with Amount at 0 nothing shows, so every row but the first
