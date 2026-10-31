@@ -1947,6 +1947,15 @@ fn verify_copy(c: &CopiedFile) -> Verdict {
 /// (or two processes) copying the same dest from racing on one temp name — the
 /// discipline [`write_atomic`] documents (CODE-REVIEW-FINDINGS.md #5).
 fn copy_to_temp(src: &Path, dest: &Path) -> Result<(PathBuf, blake3::Hash, u64)> {
+    copy_to_temp_flushing(src, dest, flush_and_stamp)
+}
+
+/// [`copy_to_temp`] with the flush-and-stamp step passed in, so a test can make the flush fail (#487 3) and see the frame fail.
+fn copy_to_temp_flushing(
+    src: &Path,
+    dest: &Path,
+    flush: impl Fn(&fs::File, SystemTime) -> std::io::Result<()>,
+) -> Result<(PathBuf, blake3::Hash, u64)> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -1976,7 +1985,7 @@ fn copy_to_temp(src: &Path, dest: &Path) -> Result<(PathBuf, blake3::Hash, u64)>
         writer.flush()?;
         // Durability before the publish makes the bytes visible at the real
         // name, and the original's capture time (a plain copy stamps today's).
-        flush_and_stamp(&writer, mtime)?;
+        flush(&writer, mtime)?;
         Ok(hasher.finalize())
     };
 
@@ -3958,6 +3967,31 @@ mod copy_check_tests {
         assert_eq!(listed, vec!["IMG_0000.CR3", "IMG_0002.CR3"], "a failed file is not in `copied_files`");
         assert!(!out.verified, "one failure and the import is not verified");
         assert_eq!(names(&dest), vec!["IMG_0000.CR3", "IMG_0002.CR3"], "the bad one left nothing, not even a staged file");
+    }
+
+    /// #487 (3): a flush that fails fails the FRAME at the import_group level. A `copy_to_temp` that swallowed the flush error (`.ok()`)
+    /// would publish the file and count it copied; the others of the group are unaffected and nothing is left behind.
+    #[test]
+    fn a_failing_flush_fails_the_frame_and_publishes_nothing_for_it() {
+        let (src, dest) = (scratch("flushfail-src"), scratch("flushfail-dest"));
+        let shots: Vec<Shot> = (0..3u8).map(|i| card_file(&src, &format!("IMG_000{i}.CR3"), &sample::file("cr3", &[i + 1; 2000]))).collect();
+        let flush_fails_for_the_middle = |s: &Path, d: &Path| {
+            copy_to_temp_flushing(s, d, |w, t| {
+                if d.file_name().unwrap().to_string_lossy() == "IMG_0001.CR3" {
+                    Err(std::io::Error::other("the drive refused the flush"))
+                } else {
+                    flush_and_stamp(w, t)
+                }
+            })
+        };
+        let out = import_group_via("k", &shots, &dest, false, |_| {}, || {}, |_| {}, flush_fails_for_the_middle).unwrap();
+        assert_eq!(out.copied, 2, "the files either side are copied");
+        assert_eq!(out.failures.len(), 1, "{:?}", out.failures);
+        assert!(out.failures[0].starts_with("IMG_0001.CR3: ") && out.failures[0].contains("refused the flush"), "{:?}", out.failures);
+        let listed: Vec<&str> = out.copied_files.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(listed, vec!["IMG_0000.CR3", "IMG_0002.CR3"], "the frame whose flush failed is not announced");
+        assert!(!out.verified, "a failed frame leaves the import unverified");
+        assert_eq!(names(&dest), vec!["IMG_0000.CR3", "IMG_0002.CR3"], "nothing for it, not even a staged file");
     }
 
     /// A card file that is itself broken (0 bytes, or cut short because the card
