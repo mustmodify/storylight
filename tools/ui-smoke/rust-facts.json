@@ -19,7 +19,7 @@
       "keys": [
         "u"
       ],
-      "label": "Clear flag"
+      "label": "Unflag"
     },
     {
       "action": "red",

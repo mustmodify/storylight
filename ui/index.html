@@ -1627,10 +1627,9 @@
     }
     .loupe-sub { color: var(--dim); }
     .loupe-head .sel-count { color: var(--accent); font-variant-numeric: tabular-nums; }
-    .flag-legend { color: var(--faint); font-size: 12px; white-space: nowrap; }
-    .flag-legend b { font-weight: 700; }
-    .flag-legend b.pick { color: var(--good); }
-    .flag-legend b.rej { color: var(--bad); }
+    /* the flag legend is part of the count line, dim like the count (#806) */
+    .loupe-line { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .flag-legend { color: var(--dim); white-space: nowrap; }
     /* The scrollbar's room is always reserved: layoutDrawer fills the grid's width
        exactly, so a scrollbar appearing after the layout would narrow the grid and
        wrap each row's last tile into the next row (#531). */

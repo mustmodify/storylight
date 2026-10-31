@@ -379,7 +379,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         bindings: &[
             Binding { action: "pick", label: "Pick", keys: &["p"], params: r#"{"flag":"pick"}"# },
             Binding { action: "reject", label: "Reject", keys: &["x"], params: r#"{"flag":"reject"}"# },
-            Binding { action: "unflag", label: "Clear flag", keys: &["u"], params: r#"{"flag":null}"# },
+            Binding { action: "unflag", label: "Unflag", keys: &["u"], params: r#"{"flag":null}"# },
         ],
         params: FLAG_PARAMS,
         enabled: always,

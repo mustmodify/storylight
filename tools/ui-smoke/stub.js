@@ -173,7 +173,7 @@ const CANNED = {
       bindings: [
         { action: "pick", label: "Pick (registry)", keys: ["p"], params: { flag: 1 } },
         { action: "reject", label: "Reject", keys: ["x"], params: { flag: -1 } },
-        { action: "unflag", label: "Clear flag", keys: ["u"], params: { flag: 0 } },
+        { action: "unflag", label: "Unflag", keys: ["u"], params: { flag: 0 } },
       ],
     },
     { id: "photo.score.set", bindings: [] }, // /rescore (#710); the palette drops a word whose command the registry lacks
