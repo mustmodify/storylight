@@ -216,17 +216,8 @@ fn the_histogram_reads_the_corrected_tones() {
     vp.load_decoded_image(&img).expect("load");
     let mut near_modal = |lens: Option<LensCorrection>| {
         vp.set_lens_correction(lens);
-        let mut tries = 0;
-        let h = loop {
-            match vp.histogram() {
-                Ok(h) => break h,
-                Err(e) => {
-                    tries += 1;
-                    assert!(tries < 200, "the histogram never came ready: {e}");
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-            }
-        };
+        vp.wait_for_histogram_pipeline(); // the compile's own signal: no 10 s deadline for a loaded machine to pass (#815)
+        let h = vp.histogram().expect("the histogram");
         let total: u32 = h.luma.iter().sum();
         let modal = (0..256).max_by_key(|i| h.luma[*i]).unwrap();
         let near: u32 = (modal.saturating_sub(1)..=(modal + 1).min(255)).map(|i| h.luma[i]).sum();

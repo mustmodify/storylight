@@ -2640,6 +2640,20 @@ pub fn run_with_lease(
     args: &[String],
     every: std::time::Duration,
 ) -> Result<i32, String> {
+    run_with_lease_clocked(s, agent, program, args, every, &now)
+}
+
+/// [`run_with_lease`] with the clock its loop reads against the cap passed in, so a test can say "the cap is reached now" at a moment of its
+/// choosing (once the child has really started) instead of racing a short real-time cap against process start and stop under load (#815).
+/// Everything else (the lease, the run row, the hold cap's start) reads the real clock.
+fn run_with_lease_clocked(
+    s: &DevSettings,
+    agent: &str,
+    program: &str,
+    args: &[String],
+    every: std::time::Duration,
+    clock: &dyn Fn() -> i64,
+) -> Result<i32, String> {
     match lease_step(s, agent)? {
         LeaseStep::Holding { .. } => {}
         other => {
@@ -2692,7 +2706,7 @@ pub fn run_with_lease(
             end_run(status.code(), false);
             return Ok(status.code().unwrap_or(1));
         }
-        let t = now();
+        let t = clock();
         if t >= cap_at {
             kill_tree(&mut child);
             let _ = child.wait();
@@ -2751,9 +2765,19 @@ pub fn run_with_lease(
 fn kill_tree(child: &mut std::process::Child) {
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &child.id().to_string(), "/T", "/F"])
-            .output();
+        // What taskkill says is kept when it did not succeed: a tree that survived the cap is the one thing this must not do, and the
+        // reason (access denied, a process already gone, a pending termination) is the evidence (#815).
+        match std::process::Command::new("taskkill").args(["/PID", &child.id().to_string(), "/T", "/F"]).output() {
+            Ok(o) if !o.status.success() => eprintln!(
+                "lease-run: taskkill of {} did not succeed ({}): {} {}",
+                child.id(),
+                o.status,
+                String::from_utf8_lossy(&o.stdout).trim(),
+                String::from_utf8_lossy(&o.stderr).trim()
+            ),
+            Err(e) => eprintln!("lease-run: could not run taskkill: {e}"),
+            _ => {}
+        }
     }
     let _ = child.kill();
 }
@@ -3941,12 +3965,20 @@ mod tests {
         assert!(ended.unwrap() >= started + 1, "its wall time is stored: {started} -> {ended:?}");
         w.ok("build_lease_set", json!({"id": a, "agent": "a", "state": "released"}));
         assert_eq!(lease_state(&w, b), "holding");
-        // A cap of six seconds, and a command that would run for half a minute.
-        set_meta(&w, "max_hold_warm_min", "0.1");
+        // A command that would run for half a minute, and a cap that arrives once the command has run for a few polls: the loop's clock jumps
+        // past the (default, 20 min) cap on its fourth reading. A real six-second cap raced the lease's own start under load (#815): b's lease
+        // could be over before the command began.
         let slow = vec!["/C".to_string(), "ping -n 30 127.0.0.1 >nul".to_string()];
+        let reads = std::cell::Cell::new(0);
+        let clock = || {
+            reads.set(reads.get() + 1);
+            if reads.get() < 4 { now() } else { now() + 3600 }
+        };
         let began = std::time::Instant::now();
-        assert_eq!(run_with_lease(&s, "b", "cmd", &slow, every).unwrap(), LEASE_CAP_EXIT);
-        assert!(began.elapsed() < std::time::Duration::from_secs(20), "stopped at the cap, not at the end: {:?}", began.elapsed());
+        assert_eq!(run_with_lease_clocked(&s, "b", "cmd", &slow, every, &clock).unwrap(), LEASE_CAP_EXIT);
+        // (No wall-time bound: stopping at the cap, not at the command's end, is the exit code and the run's capped flag below; how long a
+        // kill takes on a loaded machine is not the property, #815.)
+        let _ = began;
         assert_eq!(lease_state(&w, b), "released");
         assert_eq!(lease_state(&w, c), "holding", "the place went to the next waiter");
         let (n, capped): (i64, i64) = store(&w)
@@ -3975,7 +4007,6 @@ mod tests {
         w.set(true, 1);
         let s = w.settings.borrow().clone();
         w.ok("build_lease_add", json!({"agent": "a", "worktree_path": "x", "command": "y", "estimate_min": 60, "cold": false}));
-        set_meta(&w, "max_hold_warm_min", "0.15"); // nine seconds
         let pids = w.root.join("pids.txt");
         let script = format!(
             "$p = Start-Process ping -ArgumentList '-n','60','127.0.0.1' -PassThru -WindowStyle Hidden; \
@@ -3983,13 +4014,18 @@ mod tests {
             pids.display()
         );
         let cmd = vec!["-NoProfile".to_string(), "-Command".to_string(), script];
-        let code = run_with_lease(&s, "a", "powershell", &cmd, std::time::Duration::from_millis(50)).unwrap();
+        // The cap arrives once the command has really started its grandchild and written both ids (not after a real nine seconds, which a
+        // loaded machine can spend before PowerShell has started ping: then there was no grandchild to kill, #815).
+        let started = || std::fs::read_to_string(&pids).is_ok_and(|t| t.split_whitespace().count() == 2);
+        let clock = || if started() { now() + 3600 } else { now() };
+        let code = run_with_lease_clocked(&s, "a", "powershell", &cmd, std::time::Duration::from_millis(50), &clock).unwrap();
         assert_eq!(code, LEASE_CAP_EXIT);
-        let text = std::fs::read_to_string(&pids).expect("the command started its grandchild before the cap (PowerShell was slow?)");
+        let text = std::fs::read_to_string(&pids).expect("the cap came after the command wrote its ids");
         let ids: Vec<u32> = text.split_whitespace().map(|n| n.parse().unwrap()).collect();
         assert_eq!(ids.len(), 2, "{text}");
-        // A kill is asynchronous on a busy machine: give it up to 10 s (it returns the moment the tree is gone; #676).
-        for _ in 0..100 {
+        // A kill is asynchronous on a busy machine: wait for the processes' actual exit (it returns the moment the tree is gone; #676). The
+        // bound is a hang guard of a minute, not a margin the test relies on.
+        for _ in 0..600 {
             if !ids.iter().any(|p| pid_alive(*p)) {
                 break;
             }

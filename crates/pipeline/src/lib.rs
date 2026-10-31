@@ -4034,6 +4034,18 @@ impl Viewport {
         self.queue.write_buffer(&self.masks_buf, 0, bytemuck::cast_slice(&masks::pack(&self.masks)));
     }
 
+    /// For a test: block until the histogram shader's background compile has finished (the thread `new` starts sets the pipeline), so the
+    /// test reads on the compile's own signal, not a deadline that a loaded machine can pass (#815). Polls without a deadline of its own; a
+    /// compile that never ends is the test run's hang to see.
+    #[cfg(test)]
+    pub(crate) fn wait_for_histogram_pipeline(&self) {
+        if let Some(hp) = &self.histogram {
+            while hp.pipeline.get().is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    }
+
     /// Compute a 256-bucket RGB+luma histogram of the current image under the
     /// current params — the same `graded_color` pipeline `render` paints,
     /// minus the vignette (position-dependent, not part of the tonal edit),
