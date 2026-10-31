@@ -31,6 +31,7 @@ mod landing;
 mod launch_sweeps;
 mod event_read;
 mod page_events;
+mod rollup;
 mod lens;
 mod library_cmds;
 mod render;
@@ -2424,6 +2425,8 @@ fn main() {
                 app.manage(privacy::PrivacyState::default());
                 // The backend's events in the event log name a collection by id, and know a shut one (#818): after the state exists.
                 page_events::init(catalog.clone(), app.state::<privacy::PrivacyState>().inner().clone());
+                // The event log's keeper: rolls finished days up, compresses them, expires the old (#819); a low-priority thread, after a pause.
+                rollup::spawn_keeper(catalog.clone());
                 // The MCP server, hosted in THIS process (never a second app),
                 // reached over a named pipe by the thin `storylight-mcp` relay. Its
                 // own thread (it blocks on connections forever); holds only clones
