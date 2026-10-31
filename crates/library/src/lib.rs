@@ -1617,6 +1617,240 @@ fn sharpness_of(g: &image::GrayImage) -> Option<Sharpness> {
     Some(Sharpness { overall, best_region })
 }
 
+/// #822 step 1 (measure only, probe code): one frame read by every strategy the Tech Lead listed, from ONE decode and ONE region-model run.
+#[derive(Debug, Clone)]
+pub struct Strategies {
+    /// (strategy name, its reading or `None` when almost nothing is left, the share of the frame it judged 0..1).
+    pub rows: Vec<(String, Option<Sharpness>, f32)>,
+    /// Per scene family and "other": (name, share of the frame, variance of the Laplacian over it, `None` under 0.5% of the frame).
+    pub families: Vec<(String, f32, Option<f64>)>,
+    pub model_ms: f32,
+}
+
+/// Variance-of-Laplacian style reading of `vals` (one per pixel of a `w` x `h` grid, row by row) over the pixels `keep` whose whole
+/// `margin` neighbourhood is kept and which are not on the grid's border; the 6 x 4 tiles and the second-highest tile as
+/// [`sharpness_of`] does, a tile counting when a quarter of it is kept. Returns the reading (`None` under 1000 pixels) and the kept share.
+fn reading_over(vals: &[f32], w: i64, h: i64, keep: &[bool], margin: i64) -> (Option<Sharpness>, f32) {
+    // erode the keep mask by `margin` (square), separably
+    let mut eroded = keep.to_vec();
+    if margin > 0 {
+        let mut tmp = vec![false; keep.len()];
+        for y in 0..h {
+            for x in 0..w {
+                let mut ok = true;
+                for d in -margin..=margin {
+                    let nx = x + d;
+                    if nx < 0 || nx >= w || !keep[(y * w + nx) as usize] {
+                        ok = false;
+                        break;
+                    }
+                }
+                tmp[(y * w + x) as usize] = ok;
+            }
+        }
+        for y in 0..h {
+            for x in 0..w {
+                let mut ok = true;
+                for d in -margin..=margin {
+                    let ny = y + d;
+                    if ny < 0 || ny >= h || !tmp[(ny * w + x) as usize] {
+                        ok = false;
+                        break;
+                    }
+                }
+                eroded[(y * w + x) as usize] = ok;
+            }
+        }
+    }
+    const GX: i64 = 6;
+    const GY: i64 = 4;
+    let mut tiles: Vec<(f64, f64, f64)> = vec![(0.0, 0.0, 0.0); (GX * GY) as usize];
+    let (mut on, mut omean, mut om2) = (0f64, 0f64, 0f64);
+    for y in 1..h - 1 {
+        let ty = (y * GY / h).min(GY - 1);
+        for x in 1..w - 1 {
+            if !eroded[(y * w + x) as usize] {
+                continue;
+            }
+            let v = vals[(y * w + x) as usize] as f64;
+            on += 1.0;
+            let d = v - omean;
+            omean += d / on;
+            om2 += d * (v - omean);
+            let tx = (x * GX / w).min(GX - 1);
+            let t = &mut tiles[(ty * GX + tx) as usize];
+            t.0 += 1.0;
+            let td = v - t.1;
+            t.1 += td / t.0;
+            t.2 += td * (v - t.1);
+        }
+    }
+    let share = on as f32 / (w * h) as f32;
+    if on < 1000.0 {
+        return (None, share);
+    }
+    let tile_area = (w / GX * (h / GY)) as f64;
+    let overall = om2 / on;
+    let mut vols: Vec<f64> = tiles.iter().filter(|t| t.0 > 4.0 && t.0 >= tile_area * 0.25).map(|t| t.2 / t.0).collect();
+    vols.sort_by(|a, b| b.partial_cmp(a).unwrap());
+    let best_region = vols.get(1).or_else(|| vols.first()).copied().unwrap_or(overall);
+    (Some(Sharpness { overall: overall * SHRINK_GAIN, best_region: best_region * SHRINK_GAIN }), share)
+}
+
+/// ADE20K class -> index of its scene family in [`scene::FAMILIES`], 255 for none.
+fn family_of_class() -> [u8; 150] {
+    let mut out = [255u8; 150];
+    for (i, (_, classes)) in scene::FAMILIES.iter().enumerate() {
+        for &c in classes.iter() {
+            out[c] = i as u8;
+        }
+    }
+    out
+}
+
+/// #822 step 1: see [`Strategies`]. Not for the app.
+#[doc(hidden)]
+pub fn sharpness_strategies(path: &str, overlay: bool) -> Option<(Strategies, Option<image::RgbImage>)> {
+    let rgb = guarded_decode(path, preview_full_rgb_inner)?;
+    let small = analysis_small(&rgb);
+    let grid = luma_for_sharpness(&small_luma(path, &small));
+    let (w, h) = (grid.width() as i64, grid.height() as i64);
+    let n = (w * h) as usize;
+    let canon = storylight_ingest::pathkey::from_path(Path::new(path));
+    let (labels, lw, lh, model_ms) = ai_mask::labels_in_preview_orientation(&canon, &rgb).ok()?;
+    let fam_of = family_of_class();
+    let nfam = scene::FAMILIES.len();
+    // the family index of every grid pixel (255 none)
+    let mut fam = vec![255u8; n];
+    for y in 0..h {
+        let sy = (y as u64 * lh as u64 / h as u64) as usize;
+        for x in 0..w {
+            let sx = (x as u64 * lw as u64 / w as u64) as usize;
+            let c = labels[sy * lw as usize + sx] as usize;
+            fam[(y * w + x) as usize] = fam_of.get(c).copied().unwrap_or(255);
+        }
+    }
+    let name_idx = |name: &str| scene::FAMILIES.iter().position(|(nm, _)| *nm == name).map(|i| i as u8);
+    let (i_water, i_fall, i_sky) = (name_idx("water"), name_idx("waterfall"), name_idx("sky"));
+    let is_water: Vec<bool> = fam.iter().map(|&f| Some(f) == i_water || Some(f) == i_fall).collect();
+    let is_sky: Vec<bool> = fam.iter().map(|&f| Some(f) == i_sky).collect();
+    // the second derivatives of the luma, and the Laplacian
+    let at = |x: i64, y: i64| grid.get_pixel(x as u32, y as u32).0[0] as f32;
+    let (mut lap, mut d2x, mut d2y) = (vec![0f32; n], vec![0f32; n], vec![0f32; n]);
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let c = at(x, y);
+            let (gx, gy) = (at(x - 1, y) + at(x + 1, y) - 2.0 * c, at(x, y - 1) + at(x, y + 1) - 2.0 * c);
+            let i = (y * w + x) as usize;
+            d2x[i] = gx;
+            d2y[i] = gy;
+            lap[i] = -(gx + gy);
+        }
+    }
+    // featureless: a 20 x 20 block whose spread of the second derivative is small in BOTH directions (the larger of the two std devs)
+    const B: i64 = 20;
+    let (bw, bh) = ((w + B - 1) / B, (h + B - 1) / B);
+    let mut block_tex = vec![0f32; (bw * bh) as usize];
+    let mut block_ex = vec![0f64; (bw * bh) as usize];
+    let mut block_ey = vec![0f64; (bw * bh) as usize];
+    for by in 0..bh {
+        for bx in 0..bw {
+            let (mut sx2, mut sy2, mut cnt) = (0f64, 0f64, 0f64);
+            for y in (by * B).max(1)..((by + 1) * B).min(h - 1) {
+                for x in (bx * B).max(1)..((bx + 1) * B).min(w - 1) {
+                    let i = (y * w + x) as usize;
+                    sx2 += (d2x[i] * d2x[i]) as f64;
+                    sy2 += (d2y[i] * d2y[i]) as f64;
+                    cnt += 1.0;
+                }
+            }
+            let k = (by * bw + bx) as usize;
+            if cnt > 0.0 {
+                block_tex[k] = (sx2 / cnt).max(sy2 / cnt).sqrt() as f32;
+                block_ex[k] = sx2;
+                block_ey[k] = sy2;
+            }
+        }
+    }
+    let featureless_at = |t: f32| -> Vec<bool> { (0..n).map(|i| block_tex[((i as i64 / w) / B * bw + (i as i64 % w) / B) as usize] < t).collect() };
+    let (feat_lo, feat_hi) = (featureless_at(1.5), featureless_at(3.0));
+    // directional values: in water, the second derivative across the flow (the larger-energy direction of a 40 px block), elsewhere the Laplacian
+    const DB: i64 = 40;
+    let (dbw, dbh) = ((w + DB - 1) / DB, (h + DB - 1) / DB);
+    let (mut dex, mut dey) = (vec![0f64; (dbw * dbh) as usize], vec![0f64; (dbw * dbh) as usize]);
+    for i in 0..n {
+        let (y, x) = (i as i64 / w, i as i64 % w);
+        let k = ((y / DB) * dbw + x / DB) as usize;
+        dex[k] += (d2x[i] * d2x[i]) as f64;
+        dey[k] += (d2y[i] * d2y[i]) as f64;
+    }
+    let dir: Vec<f32> = (0..n)
+        .map(|i| {
+            if !is_water[i] {
+                return lap[i];
+            }
+            let (y, x) = (i as i64 / w, i as i64 % w);
+            let k = ((y / DB) * dbw + x / DB) as usize;
+            if dex[k] >= dey[k] { d2x[i] } else { d2y[i] }
+        })
+        .collect();
+    let all = vec![true; n];
+    let not = |a: &[bool]| a.iter().map(|&b| !b).collect::<Vec<bool>>();
+    let and = |a: &[bool], b: &[bool]| a.iter().zip(b).map(|(&x, &y)| x && y).collect::<Vec<bool>>();
+    let no_water = not(&is_water);
+    let no_sky = not(&is_sky);
+    let no_feat_lo = not(&feat_lo);
+    let no_feat_hi = not(&feat_hi);
+    let mut rows = Vec::new();
+    let mut push = |name: &str, vals: &[f32], keep: &[bool], margin: i64| {
+        let (s, share) = reading_over(vals, w, h, keep, margin);
+        rows.push((name.to_string(), s, share));
+    };
+    push("1_whole", &lap, &all, 0);
+    push("2_no_water", &lap, &no_water, 2);
+    push("3a_no_featureless_1.5", &lap, &no_feat_lo, 0);
+    push("3b_no_featureless_3.0", &lap, &no_feat_hi, 0);
+    push("4_water_across_flow", &dir, &all, 0);
+    push("4b_across_flow_no_featureless_1.5", &dir, &no_feat_lo, 0);
+    push("5_no_sky_label", &lap, &no_sky, 2);
+    push("5b_no_sky_no_water", &lap, &and(&no_sky, &no_water), 2);
+    let mut families = Vec::new();
+    for f in 0..=nfam {
+        let (name, keep): (String, Vec<bool>) = if f < nfam {
+            (scene::FAMILIES[f].0.to_string(), fam.iter().map(|&v| v as usize == f).collect())
+        } else {
+            ("other".to_string(), fam.iter().map(|&v| v == 255).collect())
+        };
+        let share = keep.iter().filter(|&&b| b).count() as f32 / n as f32;
+        let (s, _) = reading_over(&lap, w, h, &keep, 1);
+        families.push((name, share, if share >= 0.005 { s.map(|s| s.overall) } else { None }));
+    }
+    let picture = overlay.then(|| {
+        let long = 480u32;
+        let (sw, sh) = (small.width(), small.height());
+        let k = long as f32 / sw.max(sh) as f32;
+        let (ow, oh) = (((sw as f32 * k) as u32).max(1), ((sh as f32 * k) as u32).max(1));
+        let mut img = image::imageops::resize(&*small, ow, oh, image::imageops::FilterType::Triangle);
+        for y in 0..oh {
+            for x in 0..ow {
+                let (gx, gy) = ((x as u64 * w as u64 / ow as u64) as usize, (y as u64 * h as u64 / oh as u64) as usize);
+                let i = gy * w as usize + gx;
+                let p = img.get_pixel_mut(x, y);
+                // blue: featureless (std under 1.5); green: water family; red: sky family
+                if feat_lo[i] {
+                    p.0 = [(p.0[0] as u16 / 3) as u8, (p.0[1] as u16 / 3) as u8, ((p.0[2] as u16 + 2 * 255) / 3) as u8];
+                } else if is_water[i] {
+                    p.0 = [(p.0[0] as u16 / 2) as u8, ((p.0[1] as u16 + 255) / 2) as u8, (p.0[2] as u16 / 2) as u8];
+                } else if is_sky[i] {
+                    p.0 = [((p.0[0] as u16 + 255) / 2) as u8, (p.0[1] as u16 / 2) as u8, (p.0[2] as u16 / 2) as u8];
+                }
+            }
+        }
+        subjects::upright(img, storylight_ingest::orientation_of(Path::new(&canon)))
+    });
+    Some((Strategies { rows, families, model_ms }, picture))
+}
+
 /// Run a third-party decode of `path` with the poison-file guards
 /// (#165(a), README "Lessons learned"): skip a raw whose header isn't
 /// recognisable before rawler sees it (the #127 file made it allocate until the

@@ -209,6 +209,34 @@ pub fn scene_shares_of_decoded(canon: &str, rgb: &RgbImage) -> Result<(crate::sc
     Ok((crate::scene::SceneShares::of_classes(&c.shares), c.run_ms))
 }
 
+/// The EXIF orientation that undoes `o` (turning the preview upright was `o`; this turns it back).
+fn inverse_orientation(o: u32) -> u32 {
+    match o {
+        6 => 8,
+        8 => 6,
+        other => other,
+    }
+}
+
+/// #822: the region model's class for every pixel of a decoded preview, as a plane in the PREVIEW's own orientation (the one the
+/// sharpness grid is made in, not the upright one the model is run on), with its size and the model's run time in ms. The model sees
+/// the picture the way the masks do (upright, at the working size); the labels are then turned back and the caller scales them to
+/// whatever grid it measures on.
+pub fn labels_in_preview_orientation(canon: &str, rgb: &RgbImage) -> Result<(Vec<u8>, u32, u32, f32), String> {
+    let _span = storylight_flight::span("scene.labels", "analysis");
+    let o = storylight_ingest::orientation_of(Path::new(canon));
+    let picture = crate::subjects::upright(shrink(rgb, Guided::default().work_long), o);
+    let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
+    let dir = crate::subjects::models_dir_for(model)?;
+    let (out, _) = run_semantic(&dir, &picture)?;
+    let labels = storylight_vision::segment::argmax(&out.scores, out.classes, out.w, out.h);
+    let (w, h) = (out.w as u32, out.h as u32);
+    let plane = RgbImage::from_fn(w, h, |x, y| image::Rgb([labels[y as usize * out.w + x as usize], 0, 0]));
+    let back = crate::subjects::upright(plane, inverse_orientation(o));
+    let (bw, bh) = (back.width(), back.height());
+    Ok((back.pixels().map(|p| p.0[0]).collect(), bw, bh, out.timing.run_ms as f32))
+}
+
 /// Each class's share of `labels` (a class index per pixel).
 pub fn shares_of_labels(labels: &[u8], classes: usize) -> Vec<f32> {
     let mut counts = vec![0u32; classes.max(1)];
