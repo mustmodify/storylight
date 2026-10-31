@@ -329,7 +329,14 @@ mod tests {
             })
         };
         let went = published.recv_timeout(Duration::from_secs(60));
-        let heard = seen.lock().unwrap().iter().filter(|(t, _)| t == "fact/two" || t == "fact/three/done").count();
+        // a publish returns before the other subscriber's handler has necessarily run (delivery is not synchronous with it), so wait,
+        // with the window STILL blocked, until it has heard both: a serial bridge never gets there and the deadline names the failure
+        let count_heard = || seen.lock().unwrap().iter().filter(|(t, _)| t == "fact/two" || t == "fact/three/done").count();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while count_heard() < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let heard = count_heard();
         let window_got = sent.lock().unwrap().concat().len();
         drop(held); // let the window go, whatever the checks found, so no thread is left blocked
         publisher.join().unwrap();
