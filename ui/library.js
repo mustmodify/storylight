@@ -774,6 +774,7 @@ function wireLibraryRootHead() {
 async function renderLibraryRoot() {
   const showing = currentCollectionSet();
   setWindowTitle(collectionSetLabel(showing));
+  unmountCompactHeader(); // the collection's docked bar and its open menu go with the collection (#803)
   openCollection = null;
   scanActive = false; // no open collection: no scan of one is showing (a late partial for the one left is dropped by its guards)
   visibleKeys.clear();
@@ -5956,6 +5957,22 @@ let compactObserver = null;
 // loose: the compact header's resize handler, kept so the next bar can remove it
 let compactPlace = null;
 
+/// The docked bar goes away with the collection (#803): its observer, its resize handler, the bar itself and any card it had open. It
+/// belongs to a collection being shown, so every screen that is not one (the root, a set of collections, Home) calls this, and the bar's
+/// own observer does too when the header it watches has left the page. Safe to call when there is no bar.
+function unmountCompactHeader() {
+  if (compactObserver) {
+    compactObserver.disconnect();
+    compactObserver = null;
+  }
+  if (compactPlace) {
+    window.removeEventListener("resize", compactPlace);
+    compactPlace = null;
+  }
+  closeHeaderMenus(); // the card the bar had open goes home or goes with it, and view.library.menu is cleared
+  document.querySelector(".coll-compact")?.remove();
+}
+
 function mountCompactHeader(c) {
   if (compactObserver) {
     compactObserver.disconnect();
@@ -6018,6 +6035,11 @@ function mountCompactHeader(c) {
   // returns — no scroll-position maths, no threshold to tune.
   compactObserver = new IntersectionObserver(
     ([entry]) => {
+      // The header it watches left the page with its collection (the root was drawn): not "scrolled away", so nothing to show (#803).
+      if (!sentinel.isConnected || !openCollection) {
+        unmountCompactHeader();
+        return;
+      }
       bar.hidden = entry.isIntersecting;
       if (!bar.hidden) place();
       else returnDockedCards(true); // the full header is back in view: a card open from the bar goes home, still open

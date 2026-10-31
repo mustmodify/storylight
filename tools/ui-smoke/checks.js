@@ -15104,6 +15104,74 @@
       results.push({ name: "docked bar menus (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #803: leaving the collection removes the docked bar and closes its menu, by every way out -------------------------------
+    // JW opened a collection, ticked Sensitive in Utilities and pressed the mouse's Back: the root Library showed the collection's docked bar
+    // (its title, Filter, Sort, Stack, Utilities) over its own heading. The bar belongs to a collection being shown: nothing is left of it, or
+    // of the menu it had open, once the root (or any other screen) is.
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, filter: flagFilter, crumbs: $("library-crumbs").innerHTML };
+      const mk = (key, names) => ({ key, uuid: "u-" + key, count: names.length, seed: 1, is_stack: true, frames: names.map((n, i) => ({ filename: n + ".cr3", path: "E:/dg/" + n + ".cr3", captured: "10:" + String(10 + i) })) });
+      const open = () => {
+        showView("library");
+        scanActive = false;
+        openCollection = { path: "E:/dg", name: "dg", count: 80, total_bytes: 0, start: "", end: "", present: true };
+        groupings = Array.from({ length: 40 }, (_, i) => mk("dg" + i, ["p" + i + "a", "p" + i + "b"]));
+        flagFilter = "all";
+        closeHeaderMenus();
+        renderCollection();
+        libraryCrumbs(openCollection);
+        const bar = document.querySelector(".coll-compact");
+        bar.hidden = false; // the header has scrolled away
+        bar.querySelector("#dock-menu-utilities").click(); // Utilities opened from the docked bar
+        return bar;
+      };
+      const left = () => !document.querySelector(".coll-compact") && !document.querySelector(".dock-hmenu") && SL.getState().view.library.menu === null && !document.querySelector(".hcard:not([hidden])");
+      const state = () => `bar ${!!document.querySelector(".coll-compact")} menu ${SL.getState().view.library.menu} open cards ${document.querySelectorAll(".hcard:not([hidden])").length}`;
+      const esc = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      const ways = {
+        // (with a card open the first Back closes the card and the second leaves the collection)
+        "Back": () => { goBack(); if (openCollection) goBack(); },
+        "the mouse's side button": () => {
+          const side = () => window.dispatchEvent(new MouseEvent("mouseup", { button: 3, bubbles: true, cancelable: true }));
+          side();
+          if (openCollection) side();
+        },
+        "the breadcrumb": () => $("crumb-catalog").click(),
+        "the root drawn directly (the palette's /back, Utilities > View Collections)": () => renderLibraryRoot(),
+      };
+      try {
+        for (const [way, leave] of Object.entries(ways)) {
+          const bar = open();
+          ok(`(#803) before ${way}: the docked bar is up with its Utilities card open`, !bar.hidden && SL.getState().view.library.menu === "utilities" && !!bar.querySelector(".dock-hmenu .hcard:not([hidden])"), state());
+          leave();
+          await wait(80);
+          ok(`...after ${way}: no docked bar, no docked menu, no card open`, left(), state());
+          ok(`...and the root's own heading is what shows`, /Library|Archived|Sensitive/.test(body.querySelector(".screen-name")?.textContent || ""), body.innerHTML.slice(0, 120));
+        }
+        // Esc closes the open card and nothing else: the collection is still shown, so its docked bar stays (it is not removed by closing a menu)
+        {
+          const bar = open();
+          esc();
+          ok("Esc closes the docked bar's card and the bar stays while the collection is shown", SL.getState().view.library.menu === null && !!document.querySelector(".coll-compact") && openCollection !== null, state());
+        }
+        // the bar's observer firing when the header it watches has gone (the browser does that when its element leaves the page) shows nothing
+        open();
+        $("library-body").innerHTML = "<div>the root</div>";
+        await wait(80);
+        ok("a header removed from the page does not leave the bar up (the observer firing for it shows nothing)", !document.querySelector(".coll-compact") || document.querySelector(".coll-compact").hidden, state());
+      } finally {
+        document.querySelector(".coll-compact")?.remove();
+      }
+      closeHeaderMenus();
+      flagFilter = saved.filter;
+      body.innerHTML = saved.html;
+      $("library-crumbs").innerHTML = saved.crumbs;
+      openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+    } catch (e) {
+      results.push({ name: "docked bar left behind (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- #784: the empty filter lasts a few seconds and then resets; it never moves the view; Winnow follows a flag out of the filter (#783) ---
     try {
       const body = document.getElementById("library-body");
