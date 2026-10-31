@@ -783,17 +783,31 @@ fn apply_batch<T, P>(
     }
     let blank_ms = if rendered.is_ok() && !p.loads.is_empty() { s.blank_shown.take().map(|b| b.elapsed().as_millis()) } else { None };
     let ms = start.elapsed().as_secs_f32() * 1000.0;
+    // the event log (#818): a slow render after an edit is an event (a fast one is the norm and would be sixty lines a second while a
+    // slider moves); each photo load that drew is an event, below
+    if rendered.is_ok() && !p.params.is_empty() && ms >= SLOW_RENDER_MS {
+        crate::page_events::event(crate::applog::Event::new("render.slow").ms(f64::from(ms)).n(p.params.len() as u64));
+    }
     for r in p.params {
         let _ = r.send(rendered.clone().map(|_| ms));
     }
     answer_tiles(target, tiles);
     for (reply, stats, queue_ms, t0) in p.loads {
+        // the event log (#818): a photo's picture drawn in Develop: how long it waited for the render thread and how long it took
+        crate::page_events::event(crate::applog::Event::new("develop.photo.drawn").ms(t0.elapsed().as_secs_f64() * 1000.0).extra(serde_json::json!({
+            "queue_ms": queue_ms as u64,
+            "blank_ms": blank_ms.map(|b| b as u64),
+            "ok": rendered.is_ok(),
+        })));
         let _ = reply.send(match &rendered {
             Ok(()) => Ok(Loaded { stats, queue_ms, gpu_ms: t0.elapsed().as_millis(), blank_ms }),
             Err(e) => Err(e.clone()),
         });
     }
 }
+
+/// A render after an edit that takes this long is written to the event log (#818); quicker ones are the norm.
+const SLOW_RENDER_MS: f32 = 40.0;
 
 #[cfg(test)]
 mod tests {

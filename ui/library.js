@@ -357,6 +357,7 @@ function flagForRequest(n) {
 let flagRequests = 0;
 function flagSet(paths, flag, what) {
   const id = `flag${++flagRequests}`;
+  EvLog.click("flag", { path: openCollection ? openCollection.path : undefined, n: paths.length, extra: { flag: flagForRequest(flag) } });
   SL.dispatch({ type: "request/photo.flag.set", id, paths, flag });
   Bus.request("photo.flag.set", { paths, flag: flagForRequest(flag) }).then(
     () => SL.dispatch({ type: "request/confirmed", id }),
@@ -1610,6 +1611,7 @@ async function enterCollection(c, focusFrame) {
   // Entry points include the Home tiles, which are on another view — make sure
   // the Library view is the one showing.
   showView("library");
+  EvLog.click("open.collection", { path: c.path, n: c.count });
   openCollection = c;
   openGrouping = null;
   sortKeys.collection = SORT_DEFAULTS.collection; // a collection opens by shoot time
@@ -2775,7 +2777,17 @@ function renderGridCards(grid, shown, only = null) {
   tagGroupingFrames();
 }
 
+/// The grid drawn, timed for the event log (#818): how long the page took to draw it, and (the first time after a click) how long after the
+/// click the stacks were on screen.
 function renderCollection(keepLoupe = false) {
+  const t0 = performance.now();
+  renderCollectionNow(keepLoupe);
+  if (!openCollection) return;
+  EvLog.event("draw.grid", { ms: performance.now() - t0, path: openCollection.path, n: groupings.length });
+  if (groupings.length) EvLog.sinceOnce("stacks.shown", { path: openCollection.path, n: groupings.length });
+}
+
+function renderCollectionNow(keepLoupe = false) {
   if (!openCollection) return; // the user left the collection while a rename or a request was pending: nothing to draw
   // A render in the background (a partial, a ranking) must not take the title from the screen
   // the user is on.
@@ -4574,6 +4586,8 @@ function expandStack(g0, stackEl, keep) {
   // The real stack, whatever reduced one the tile was drawn from (#591).
   const g = groupings.find((x) => x.key === g0.key) || g0;
   const prev = document.querySelector(".stack-loupe:not(.leaving)");
+  // opening one (not closing the open one) is a click for the event log (#818)
+  if (!keep && !(openGrouping === g.key && prev)) EvLog.click("open.stack", { path: openCollection ? openCollection.path : undefined, n: (g.frames || []).length });
   // Clicking the stack that is already open closes it.
   if (!keep && openGrouping === g.key && prev) {
     if (performance.now() - lastSwitchAt < 700) return; // the other half of a double-click that just switched to it

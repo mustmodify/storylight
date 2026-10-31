@@ -434,6 +434,7 @@ function previewViewOpen(path, g) {
     SL.dispatch({ type: "library.level.set", level: 3 }); // preview-view open is level 3
     previewViewEl();
     applyBodyClasses();
+    EvLog.click("open.preview", { path: openCollection ? openCollection.path : undefined, photo: frameNameOf(path) });
     slog("preview-view open");
     previewViewShow(path);
     layoutDrawer(); // the drawer is the frame column now
@@ -472,6 +473,12 @@ function previewViewShow(path) {
   const el = previewViewEl();
   const pic = el.querySelector(".pv-pic");
   pic.classList.remove("shown");
+  // the picture appearing, for the event log (#818)
+  const seenAs = (src) => () => {
+    if (pvShown === path) EvLog.visible("preview", { path: openCollection ? openCollection.path : undefined, photo: frameNameOf(path), extra: { src } });
+  };
+  el.querySelector(".pv-thumb").addEventListener("load", seenAs("thumb"), { once: true });
+  pic.addEventListener("load", seenAs("rendered"), { once: true });
   el.querySelector(".pv-thumb").src = thumbSrc(path, 1024);
   pic.src = renderedSrc(path);
   el.querySelector(".pv-name").textContent = frameNameOf(path);

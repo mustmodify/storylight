@@ -607,8 +607,16 @@ impl Shared {
                 storylight_pipeline::restore_current_thread_priority();
             }
             let decoding = storylight_flight::span("decode.job", "decode"); // the flight recorder (#763)
+            let began = std::time::Instant::now();
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.decode)(&job, &flag)));
             drop(decoding);
+            // the event log (#818): how long this decode took and whether it worked; the photo is a tag, never a name (a Locked
+            // collection's photos are not named while it is shut)
+            crate::page_events::event_in(&job.key, crate::applog::Event::new("decode.preview").ms(began.elapsed().as_secs_f64() * 1000.0).extra(serde_json::json!({
+                "photo_tag": crate::page_events::photo_tag(&job.key),
+                "ok": matches!(&outcome, Ok(Ok(_))),
+                "below_normal": job.below_normal,
+            })));
             self.finish(&job, id, outcome);
         }
     }

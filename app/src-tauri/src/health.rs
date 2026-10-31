@@ -21,7 +21,7 @@
 //! on every dispatch — it does not need a message per sample.
 
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use storylight_metrics::{Band, Health, Monitor};
 use tauri::Emitter;
@@ -59,6 +59,40 @@ pub fn init(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         .expect("spawn storylight-health monitor");
 }
 
+/// The longest the event log goes without a health sample while nothing changes (#818, #821): the machine's state is always known to
+/// within this, and a quiet machine costs one line in this many seconds, not one every sample.
+const HEALTH_HEARTBEAT: Duration = Duration::from_secs(10);
+
+/// What the event log keeps of one health sample: each subsystem's score (0-4, the processor's a ramp of its busy share) to a tenth,
+/// the free memory to a tenth of a GB. `None` for a subsystem the monitor could not read.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct SampleKey {
+    cpu: Option<i32>,
+    mem: Option<i32>,
+    disk: Option<i32>,
+    gpu: Option<i32>,
+    mem_free_dgb: i64,
+}
+
+fn sample_key(h: &Health) -> SampleKey {
+    let tenth = |m: &storylight_metrics::Metric| m.score.points().map(|p| (p * 10.0).round() as i32);
+    SampleKey { cpu: tenth(&h.processor), mem: tenth(&h.memory), disk: tenth(&h.storage), gpu: tenth(&h.gpu), mem_free_dgb: (h.available_memory as f64 / 1e8).round() as i64 }
+}
+
+/// Whether to write this sample: the first, any that differs from the last written at the tenth, and one after the heartbeat of quiet.
+fn should_log(last: Option<(SampleKey, Instant)>, now: SampleKey, at: Instant) -> bool {
+    match last {
+        None => true,
+        Some((k, t)) => k != now || at.saturating_duration_since(t) >= HEALTH_HEARTBEAT,
+    }
+}
+
+/// The sample as the event log's fields (#818): scores are 0-4 (higher is healthier), `disk` is the working drive's.
+fn sample_event(k: SampleKey, band: Band) -> serde_json::Value {
+    let score = |v: Option<i32>| v.map(|t| serde_json::json!(f64::from(t) / 10.0)).unwrap_or(serde_json::Value::Null);
+    serde_json::json!({ "cpu": score(k.cpu), "mem": score(k.mem), "disk": score(k.disk), "gpu": score(k.gpu), "mem_free_gb": k.mem_free_dgb as f64 / 10.0, "band": band })
+}
+
 fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
     let mut mon = Monitor::new(working_path);
     // Prime: the first CPU reading needs a baseline to delta against, so the
@@ -69,6 +103,7 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
     let mut last_band: Option<Band> = None;
     let mut last_bus = storylight_bus::BusStats::default();
     let mut last_red_notice: Option<crate::tasks::RedNotice> = None;
+    let mut last_logged: Option<(SampleKey, Instant)> = None;
     loop {
         // The bus's own health rides the same tick: a drop or a slow delivery
         // since the last look is logged and announced once, not every tick.
@@ -106,6 +141,12 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
 
         let health = mon.sample();
         let band = health.low_score().band();
+        // the event log (#818): what loaded the machine, line by line with what the user waited on (#821)
+        let key = sample_key(&health);
+        if should_log(last_logged, key, Instant::now()) {
+            crate::applog::event(&crate::applog::Event::new("health.sample").extra(sample_event(key, band)));
+            last_logged = Some((key, Instant::now()));
+        }
         if let Ok(mut cell) = latest_cell().lock() {
             *cell = Some(health.clone());
         }
@@ -167,5 +208,41 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
             last_band = Some(band);
         }
         std::thread::sleep(SAMPLE_EVERY);
+    }
+}
+
+#[cfg(test)]
+mod event_log_tests {
+    use super::*;
+    use storylight_metrics::{Metric, Score};
+
+    fn health(cpu: f32, mem: f32, free_bytes: u64) -> Health {
+        let m = |kind, p: f32| Metric { kind, score: Score::from_points(p), detail: String::new() };
+        Health { processor: m("processor", cpu), memory: m("memory", mem), storage: m("storage", 4.0), gpu: m("gpu", 4.0), available_memory: free_bytes }
+    }
+
+    /// #818/#821: a sample is written when it is the first, when any reading moved by a tenth, and after the heartbeat of quiet; not
+    /// otherwise, so a quiet machine is a line every ten seconds.
+    #[test]
+    fn a_sample_is_written_when_it_changes_and_on_the_heartbeat_not_otherwise() {
+        let t0 = Instant::now();
+        let a = sample_key(&health(3.00, 4.0, 8_000_000_000));
+        assert!(should_log(None, a, t0), "the first is written");
+        assert!(!should_log(Some((a, t0)), sample_key(&health(3.02, 4.0, 8_010_000_000)), t0 + Duration::from_secs(2)), "within a tenth: not written");
+        assert!(should_log(Some((a, t0)), sample_key(&health(2.80, 4.0, 8_000_000_000)), t0 + Duration::from_secs(2)), "the processor moved two tenths");
+        assert!(should_log(Some((a, t0)), sample_key(&health(3.0, 4.0, 7_000_000_000)), t0 + Duration::from_secs(2)), "free memory moved by a GB");
+        assert!(should_log(Some((a, t0)), a, t0 + HEALTH_HEARTBEAT), "ten quiet seconds: the heartbeat");
+        assert!(!should_log(Some((a, t0)), a, t0 + HEALTH_HEARTBEAT - Duration::from_millis(1)));
+    }
+
+    /// The event's fields: the four scores (0-4), the free memory in GB and the band; a subsystem that could not be read is null.
+    #[test]
+    fn the_sample_event_has_the_four_scores_the_free_memory_and_the_band() {
+        let mut h = health(1.5, 3.2, 6_400_000_000);
+        h.gpu.score = Score::Unknown;
+        let v = sample_event(sample_key(&h), h.low_score().band());
+        assert_eq!((v["cpu"].as_f64(), v["mem"].as_f64(), v["disk"].as_f64(), v["mem_free_gb"].as_f64()), (Some(1.5), Some(3.2), Some(4.0), Some(6.4)), "{v}");
+        assert!(v["gpu"].is_null(), "{v}");
+        assert!(v.get("band").is_some());
     }
 }
