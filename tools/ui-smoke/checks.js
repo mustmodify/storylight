@@ -10065,6 +10065,36 @@
       }
     }
 
+    // --- a damaged catalog that was set aside and rebuilt is said on every screen until it is dismissed (#87) ----------------
+    try {
+      const el = $("catalog-notice");
+      const reveals = () => window.__SL_CALLS.filter((c) => c.cmd === "ingest_reveal");
+      const dismissals = () => window.__SL_CALLS.filter((c) => c.cmd === "catalog_damage_dismiss");
+      ok("(#87) a sound catalog shows no catalog notice", !!el && el.hidden === true);
+      const path = "C:/Users/jw/AppData/Local/Storylight/catalog.slcat.corrupt-20261110-080000";
+      CANNED.catalog_damage_get = { text: `Storylight's catalog was damaged, so it was set aside and rebuilt from your photos and their sidecars. Flags, ratings and edits saved in sidecars are back. Stacks you made by hand, names and anything only in the catalog may be missing. The damaged copy is kept: ${path}.`, path, at: "20261110-080000" };
+      await startCatalogNotice();
+      ok("a rebuilt catalog shows the note with the damaged copy's path", !el.hidden && /catalog was damaged/.test(el.textContent) && el.textContent.includes(path), el.textContent.slice(0, 120));
+      ok("...with its two buttons", $("catalog-notice-show").textContent === "Show the damaged copy" && $("catalog-notice-close").textContent === "Dismiss");
+      const n = reveals().length;
+      $("catalog-notice-show").click();
+      ok("Show the damaged copy reveals that file", reveals().length === n + 1 && reveals().slice(-1)[0].args.path === path, JSON.stringify(reveals().slice(-1)[0]?.args));
+      ok("...and the note stays", !el.hidden);
+      const d = dismissals().length;
+      $("catalog-notice-close").click();
+      await wait(30);
+      ok("Dismiss asks the app to forget the note and hides it", dismissals().length === d + 1 && el.hidden);
+      CANNED.catalog_damage_get = null; // the app forgot it: a later start says nothing
+      await startCatalogNotice();
+      ok("...for good: the next start shows nothing", el.hidden === true);
+    } catch (e) {
+      results.push({ name: "catalog damage notice (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      CANNED.catalog_damage_get = null;
+      const el = $("catalog-notice");
+      if (el) el.hidden = true;
+    }
+
     // --- the badge logic and the percent maths full-view and Develop share (ui/zoompct.js, #624) ------------
     try {
       let on = false;

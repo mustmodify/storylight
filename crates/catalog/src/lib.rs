@@ -1392,6 +1392,28 @@ impl CatalogTx<'_> {
     }
 }
 
+/// The `meta` key the damage note is kept under ([`Catalog::damage_note`]).
+const DAMAGE_KEY: &str = "catalog_damage_note";
+
+/// What a damaged-and-rebuilt catalog tells the user (#87): why it was judged damaged, where the damaged copy was set aside, and when.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DamageNote {
+    pub why: String,
+    /// The damaged file, kept: `catalog.slcat.corrupt-<timestamp>`. Never deleted.
+    pub aside: String,
+    pub at: String,
+}
+
+impl DamageNote {
+    /// The words shown to the user, on Welcome and Library alike and in the MCP's screen_get, so they cannot drift.
+    pub fn text(&self) -> String {
+        format!(
+            "Storylight's catalog was damaged, so it was set aside and rebuilt from your photos and their sidecars. Flags, ratings and edits saved in sidecars are back. Stacks you made by hand, names and anything only in the catalog may be missing. The damaged copy is kept: {}.",
+            self.aside
+        )
+    }
+}
+
 pub struct Catalog {
     /// The single **write** connection. WAL allows exactly one writer, so
     /// serializing writes on this mutex is correct (and is the depth-1 write
@@ -1593,6 +1615,7 @@ impl Catalog {
     /// default label names file (seeded with built-ins when absent).
     pub fn open_at(db_path: &Path, label_defaults: Option<&Path>) -> Result<(Self, Option<String>)> {
         let mut recovery = None;
+        let mut damaged: Option<DamageNote> = None;
 
         // A corrupt catalog is set aside, never silently zeroed (the old
         // ledger's failure mode). The sidecars + a library walk re-seed most of
@@ -1619,6 +1642,7 @@ impl Catalog {
                     )
                 })?;
                 recovery = Some(format!("catalog failed its integrity check ({why}); set aside as {} and rebuilt fresh", aside.display()));
+                damaged = Some(DamageNote { why, aside: aside.to_string_lossy().into_owned(), at: ts.to_string() });
             }
         }
 
@@ -1686,8 +1710,26 @@ impl Catalog {
         if recovery.is_some() {
             cat.rebuild_collections_from_breadcrumb();
         }
+        // The user is told, on every screen, until they dismiss it (#87): the fact is kept in the new catalog's meta, not only logged.
+        if let Some(note) = &damaged {
+            if let Ok(json) = serde_json::to_string(note) {
+                let _ = cat.meta_set(DAMAGE_KEY, &json);
+            }
+        }
 
         Ok((cat, recovery))
+    }
+
+    /// The note a damaged-and-rebuilt catalog left for the user (#87), until they dismiss it. None for a catalog that was never damaged
+    /// or whose note was dismissed.
+    pub fn damage_note(&self) -> Result<Option<DamageNote>> {
+        Ok(self.meta_get(DAMAGE_KEY)?.and_then(|j| serde_json::from_str(&j).ok()))
+    }
+
+    /// Dismiss the damage note for good. The damaged copy itself is never touched.
+    pub fn dismiss_damage_note(&self) -> Result<()> {
+        self.meta_take(DAMAGE_KEY)?;
+        Ok(())
     }
 
     /// Make every stored grouping key canonical.

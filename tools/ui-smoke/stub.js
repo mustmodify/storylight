@@ -221,6 +221,9 @@ CANNED.dev_queues = {
   ],
 };
 
+// A damaged-and-rebuilt catalog's note (#87): none unless a check sets CANNED.catalog_damage_get.
+CANNED.catalog_damage_get = null;
+CANNED.catalog_damage_dismiss = null;
 // The Efficiency tab's Traces list (the flight recorder, #763).
 CANNED.flight_traces_list = {
   on: true,
