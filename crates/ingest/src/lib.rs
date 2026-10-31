@@ -2304,7 +2304,10 @@ pub fn copy_verified(src: &Path, dest: &Path) -> Result<()> {
 }
 
 fn hash_file(p: &Path) -> Result<blake3::Hash> {
-    let mut f = fs::File::open(p)?;
+    hash_reader(&mut fs::File::open(p)?)
+}
+
+fn hash_reader(f: &mut impl Read) -> Result<blake3::Hash> {
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
@@ -2552,6 +2555,24 @@ pub fn delete_verified_from_card_named(shots: &[Shot], names: Option<&[String]>,
         let copy_name = names.map_or(s.filename.as_str(), |n| n[i].as_str());
         let mut has_copy = false;
         let mut unreadable: Option<String> = None;
+        // The card file is held open from here to its deletion (#487 1): nobody can write to it or replace it between the hash that is
+        // compared with the copy and the delete, so the file that was checked is the file deleted. Opened only when a copy of that
+        // name is there to compare with. If it cannot be held (another program has it open), the copy is still looked for the usual
+        // way, and a verified copy then reports the delete as failed, never as done.
+        let any_copy = (1..=MAX_SLOT).any(|n| listing.contains(&slot_name(copy_name, n).to_lowercase()));
+        let mut held = None;
+        if any_copy {
+            match open_for_delete(src) {
+                Ok(mut f) => match hash_reader(&mut f) {
+                    Ok(h) => {
+                        src_hash = Some(h);
+                        held = Some(f);
+                    }
+                    Err(e) => unreadable = Some(format!("{}: {e}", src.display())),
+                },
+                Err(_) => {} // read the usual way below
+            }
+        }
         for n in 1..=MAX_SLOT {
             let name = slot_name(copy_name, n);
             if !listing.contains(&name.to_lowercase()) {
@@ -2574,13 +2595,57 @@ pub fn delete_verified_from_card_named(shots: &[Shot], names: Option<&[String]>,
                 Some(why) => out.unreadable.push(UnreadableFile { filename: s.filename.clone(), why }),
                 None => out.missing.push(s.filename.clone()),
             }
-        } else if fs::remove_file(src).is_ok() {
+        } else if match held.take() {
+            // the handle that was hashed deletes: its close removes the file, and only if the delete was marked
+            Some(f) => mark_delete(&f, src).is_ok() && { drop(f); !src.exists() },
+            None => false,
+        } {
             out.deleted += 1;
         } else {
             out.failed.push(s.filename.clone());
         }
     }
     out
+}
+
+/// The card file opened to be hashed and then deleted through the SAME handle: readers may share it, writers and deleters may not, so
+/// it cannot change or be swapped while it is held (#487).
+#[cfg(windows)]
+fn open_for_delete(p: &Path) -> std::io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const FILE_SHARE_READ: u32 = 1;
+    fs::OpenOptions::new().access_mode(GENERIC_READ | DELETE).share_mode(FILE_SHARE_READ).open(p)
+}
+
+#[cfg(not(windows))]
+fn open_for_delete(p: &Path) -> std::io::Result<fs::File> {
+    fs::File::open(p)
+}
+
+/// Mark the held file for deletion: it goes when the handle closes.
+#[cfg(windows)]
+fn mark_delete(f: &fs::File, _path: &Path) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO};
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true.into() };
+    // SAFETY: the handle is open for DELETE and lives through the call; `info` is the struct the class names, with its size.
+    unsafe {
+        SetFileInformationByHandle(
+            HANDLE(f.as_raw_handle()),
+            FileDispositionInfo,
+            &info as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    }
+    .map_err(|e| std::io::Error::other(e.to_string()))
+}
+
+#[cfg(not(windows))]
+fn mark_delete(_f: &fs::File, path: &Path) -> std::io::Result<()> {
+    fs::remove_file(path)
 }
 
 /// Push a finished copy to the drive and give it the original's timestamp.
@@ -4244,6 +4309,26 @@ mod card_delete_tests {
         drop(_lock);
         fs::remove_dir_all(&card).ok();
         fs::remove_dir_all(&dest).ok();
+    }
+
+    /// #487 (1): the card file is held open from the hash to the delete, so nobody can change or replace it in between; the file that was
+    /// checked is the file deleted.
+    #[cfg(windows)]
+    #[test]
+    fn the_card_file_cannot_be_changed_or_replaced_between_the_hash_and_the_delete() {
+        let card = scratch("card-hold");
+        let p = card.join("IMG_0001.CR3");
+        fs::write(&p, b"photo").unwrap();
+        let held = open_for_delete(&p).unwrap();
+        assert!(fs::OpenOptions::new().write(true).open(&p).is_err(), "no writer while it is held");
+        assert!(fs::remove_file(&p).is_err(), "no other delete while it is held");
+        assert!(fs::rename(&p, card.join("moved.CR3")).is_err(), "no swap by rename while it is held");
+        assert_eq!(fs::read(&p).unwrap(), b"photo", "readers are welcome");
+        mark_delete(&held, &p).unwrap();
+        assert!(p.exists(), "marked, not yet gone: the handle's close removes it");
+        drop(held);
+        assert!(!p.exists(), "closing the handle that was hashed deleted that file");
+        fs::remove_dir_all(&card).ok();
     }
 
     #[test]
