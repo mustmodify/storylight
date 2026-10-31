@@ -221,6 +221,45 @@ pub fn store_value(db: &Path, key: &str) -> Option<String> {
         .filter(|v| !v.trim().is_empty())
 }
 
+/// One build or test run the dev tools made, from the lease store: who ran what, and when (Unix seconds; `end` is None while it is still
+/// running). The event log's readers use it to say whether a slow moment was beside a build (#821): merged when READING, never stored
+/// per event, and never writing to the store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildRun {
+    pub who: String,
+    pub command: String,
+    pub start: i64,
+    pub end: Option<i64>,
+}
+
+/// The runs that overlap `[from, to]` (Unix seconds), oldest first, read-only. EMPTY, at the cost of one `exists` check, when there is no
+/// store (a machine nobody builds on), the store is unreadable, or it has no `lease_runs` table: "no store" reads as "no builds".
+pub fn build_runs(db: &Path, from: i64, to: i64) -> Vec<BuildRun> {
+    if !db.exists() {
+        return Vec::new();
+    }
+    let Ok(conn) = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return Vec::new() };
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
+    let Ok(mut st) = conn.prepare(
+        "SELECT COALESCE(l.agent, '?'), r.command, r.started_at, r.ended_at
+         FROM lease_runs r LEFT JOIN leases l ON l.id = r.lease_id
+         WHERE r.started_at <= ?2 AND COALESCE(r.ended_at, ?2) >= ?1
+         ORDER BY r.started_at",
+    ) else {
+        return Vec::new();
+    };
+    let rows = st.query_map(params![from, to], |r| Ok(BuildRun { who: r.get(0)?, command: r.get(1)?, start: r.get(2)?, end: r.get(3)? }));
+    match rows {
+        Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Was a build or test running at `at` (Unix seconds)? A run still going counts until `now`.
+pub fn build_running_at(runs: &[BuildRun], at: i64, now: i64) -> bool {
+    runs.iter().any(|r| r.start <= at && at <= r.end.unwrap_or(now))
+}
+
 /// Write the settings the app and every server share into the store's `meta`
 /// (`max_builds`, and `worktree_root` unless empty, which removes it), creating
 /// the store if the first dev tool has not yet. The app calls this when its
@@ -4979,5 +5018,33 @@ mod tests {
         let row = v["questions"].as_array().expect("questions").iter().find(|r| r["id"] == json!(q)).expect("the new one");
         assert_eq!((row["status"].as_str(), row["answer"].as_str(), row["asked_by"].as_str()), (Some("answered"), Some("yes"), Some("agent-q")));
         assert_eq!(row["recommendation"], json!("yes"));
+    }
+
+    /// #821: a run of a build under a lease marks the moments inside it; a moment outside, or before it started, is not; a run still going
+    /// counts until now.
+    #[test]
+    fn a_lease_run_marks_the_moments_inside_it_and_a_missing_store_reads_as_no_builds() {
+        let w = World::new("build-runs");
+        let db = resolve(&w.stored()).unwrap().db;
+        let conn = open(&db).unwrap();
+        conn.execute("INSERT INTO leases(id, agent, worktree_path, command, estimate_min, state, created_at) VALUES (7, 'Dev-9', 'C:/wt/x', 'build test', 10, 'released', 900)", []).unwrap();
+        conn.execute("INSERT INTO lease_runs(lease_id, command, started_at, ended_at, exit_code) VALUES (7, 'build test -p x', 1000, 1100, 0)", []).unwrap();
+        conn.execute("INSERT INTO lease_runs(lease_id, command, started_at, ended_at) VALUES (7, 'build check', 1500, NULL)", []).unwrap();
+        drop(conn);
+        let runs = build_runs(&db, 900, 2000);
+        assert_eq!(runs.len(), 2);
+        assert_eq!((runs[0].who.as_str(), runs[0].command.as_str(), runs[0].start, runs[0].end), ("Dev-9", "build test -p x", 1000, Some(1100)));
+        assert_eq!(runs[1].end, None, "a run in progress has no end");
+        for (at, want) in [(999, false), (1000, true), (1050, true), (1100, true), (1101, false), (1499, false), (1500, true), (1800, true)] {
+            assert_eq!(build_running_at(&runs, at, 1900), want, "at {at}");
+        }
+        assert!(!build_running_at(&runs, 1950, 1900), "a run still going counts only until now");
+        // only the runs that overlap the window
+        assert_eq!(build_runs(&db, 1200, 1400).len(), 0);
+        assert_eq!(build_runs(&db, 1090, 1200).len(), 1);
+        // no store: nothing, and nothing is made
+        let none = std::env::temp_dir().join(format!("sl-no-store-{}", std::process::id())).join("never.db");
+        assert!(build_runs(&none, 0, i64::MAX).is_empty());
+        assert!(!none.exists(), "reading never creates the store");
     }
 }
