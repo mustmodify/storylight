@@ -1175,20 +1175,30 @@ mod tests {
     #[test]
     fn a_load_reports_how_long_a_blank_frame_was_on_screen() {
         let _g = gen_lock();
-        let (r, _log) = start(0);
+        let (r, log) = start(0);
         rect(&r, 10.0, 10.0);
         let gen = OPEN_GEN.fetch_add(1, SeqCst) + 1;
         let (tx, load) = oneshot::channel();
         r.send(Msg::Load { gen, path: "a".into(), decoded: (), lens: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
         assert_eq!(wait(load).unwrap().blank_ms, None, "no blank, nothing to report");
 
+        // The blank frame is presented alone. The test waits until it HAS been (the fake's render logs it), not for a time: on a loaded
+        // machine the render thread can take longer than any fixed wait to get to it, and the load then reported less than the wait (#812).
+        let _ = log.take();
         r.send(Msg::Blank);
-        std::thread::sleep(Duration::from_millis(80)); // the blank frame is presented, alone
+        let t = Instant::now();
+        while !log.0.lock().unwrap().iter().any(|e| e == "render") {
+            assert!(t.elapsed() < Duration::from_secs(120), "the blank frame was never presented");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::thread::sleep(Duration::from_millis(120)); // the blank stays up this long from here on, however late it was drawn
         let gen = OPEN_GEN.fetch_add(1, SeqCst) + 1;
         let (tx, load) = oneshot::channel();
         r.send(Msg::Load { gen, path: "b".into(), decoded: (), lens: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
         let ms = wait(load).unwrap().blank_ms.expect("a blank frame was on screen before the load");
-        assert!((60..1000).contains(&ms), "about the 80 ms it waited, got {ms}");
+        // The blank was up from before the test saw it drawn, so at least the wait after that (a little under, for the moment between
+        // the fake's log line and the renderer's own clock). No upper band: how long a loaded machine takes to answer is not the claim.
+        assert!(ms >= 60, "the blank was up at least the ~120 ms the test waited after it was drawn, got {ms}");
     }
 
     /// A preview asked for before an open that has since loaded would cover
