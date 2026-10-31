@@ -357,6 +357,54 @@
     }
   });
 
+  // --- the sharpness result is in words on the collection (#807) ----------------------------
+  // Measuring is automatic, so there is no "Check sharpness" button; the collection's meta line says "N soft" when any frame scores
+  // 0-2 of 4 (the cut of the drawer's badges) and nothing when none does.
+  section("sharpness result in words", () => {
+    const saved = { coll: openCollection, groupings, scan: scanActive, scores: { ...qualityScores }, filter: flagFilter, library: onScreen("library"), body: $("library-body").innerHTML, bodyClass: document.body.className };
+    const calls = window.__SL_CALLS.length;
+    try {
+      setScreen("library");
+      scanActive = false;
+      flagFilter = "all";
+      openCollection = { path: "E:/sw", name: "sw", count: 6, total_bytes: 0, start: "", end: "", present: true };
+      const st = (i, names) => ({ key: "sw" + i, uuid: "u-sw" + i, count: names.length, seed: 1, is_stack: true, frames: names.map((n) => ({ filename: n + ".cr3", path: `E:/sw/${n}.cr3`, captured: "10:0" + i })) });
+      groupings = [st(0, ["a", "b"]), st(1, ["c", "d"]), st(2, ["e", "f"])];
+      const score = (v) => ({ score: v, rank_score: v, issues: [] });
+      setQuality({ "a.cr3": score(4), "b.cr3": score(3.6), "c.cr3": score(3), "d.cr3": score(3.4), "e.cr3": score(3.9), "f.cr3": score(4) });
+      renderCollection();
+      const head = () => document.querySelector("#library-body .collection-head");
+      ok("(#807) there is no Check sharpness button on the collection's header", !document.getElementById("check-sharpness") && !/Check sharpness/.test(head().textContent), head().textContent.slice(0, 160));
+      ok("...and no 'Sharpness ✓' either", !/Sharpness ✓|Checking sharpness/.test(head().textContent));
+      ok("with no soft frame the meta line says nothing about it", !document.getElementById("soft-count") && !/soft/.test(head().querySelector(".event-meta").textContent), head().querySelector(".event-meta").textContent);
+      // two frames at 2 and one at 0, the cut of the drawer's badges (they round to 0-2); 2.4 rounds to 2, 2.6 to 3
+      setQuality({ "a.cr3": score(4), "b.cr3": score(2.4), "c.cr3": score(3), "d.cr3": score(0), "e.cr3": score(2.6), "f.cr3": score(4) });
+      paintQualityBadges();
+      const soft = document.getElementById("soft-count");
+      ok("with soft frames it says how many, in the meta line", !!soft && soft.textContent === "2 soft" && !!head().querySelector(".event-meta #soft-count"), soft && soft.textContent);
+      setQuality({ "a.cr3": score(1), "b.cr3": score(2.4), "c.cr3": score(2), "d.cr3": score(0), "e.cr3": score(2.6), "f.cr3": score(0.4) });
+      paintQualityBadges();
+      ok("...and follows the scores as they arrive", document.getElementById("soft-count")?.textContent === "5 soft", document.getElementById("soft-count")?.textContent);
+      setQuality({ "a.cr3": score(4), "b.cr3": score(4), "c.cr3": score(4), "d.cr3": score(4), "e.cr3": score(4), "f.cr3": score(4) });
+      paintQualityBadges();
+      ok("...and goes when none is soft", !document.getElementById("soft-count"));
+      // the docked bar has no sharpness button either
+      const bar = document.querySelector(".coll-compact");
+      ok("the docked bar has none", !bar || !/Check sharpness|check-sharpness/.test(bar.outerHTML));
+    } finally {
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      scanActive = saved.scan;
+      flagFilter = saved.filter;
+      for (const k of Object.keys(qualityScores)) delete qualityScores[k];
+      setQuality(saved.scores);
+      $("library-body").innerHTML = saved.body; // the page shows what it showed
+      document.body.className = saved.bodyClass;
+      toggleScreen("library", saved.library);
+      window.__SL_CALLS.length = calls;
+    }
+  });
+
   // --- a frame that could not be measured never wins (#373) --------------------------------
   section("unmeasured frames", () => {
     const saved = { ...qualityScores };
@@ -6116,7 +6164,7 @@
       renderCollection();
       const text = $("library-body").textContent;
       ok("a folder with no photos says so", text.includes(EMPTY_COLLECTION_TEXT.noPhotos), text.slice(0, 200));
-      ok("...and hides the controls that need frames", [$("check-sharpness"), $("menu-filter").parentElement, $("menu-sort").parentElement, $("menu-stack").parentElement].every((el) => getComputedStyle(el).display === "none") && getComputedStyle($("menu-utilities").parentElement).display !== "none", $("library-body").querySelector(".collection-head").className);
+      ok("...and hides the controls that need frames", [$("menu-filter").parentElement, $("menu-sort").parentElement, $("menu-stack").parentElement].every((el) => getComputedStyle(el).display === "none") && getComputedStyle($("menu-utilities").parentElement).display !== "none", $("library-body").querySelector(".collection-head").className);
       childCollections = [{ name: "Inner", path: "E:/empty/inner", count: 2, total_bytes: 2, start: "", end: "", present: true, cover: null }];
       renderCollection();
       ok("a folder with only sub-collections says that", $("library-body").textContent.includes(EMPTY_COLLECTION_TEXT.onlySubCollections), $("library-body").textContent.slice(0, 200));
@@ -15267,7 +15315,7 @@
         renderCollection();
         const crow = body.querySelector(".collection-head .actions");
         const cr = rightmost(crow, crow.querySelector(".actions-more .hmenu"));
-        ok("(#804) a collection's header: Utilities is the last control of the row (after Check sharpness)", cr.ok, cr.detail);
+        ok("(#804) a collection's header: Utilities is the last control of the row", cr.ok, cr.detail);
         // the Import screen
         showView("import");
         const irow = $("import-actions");
