@@ -282,7 +282,7 @@ mod tests {
         assert_eq!(w.suppressed, 2);
         assert_eq!(files(&dir).len(), 1);
         let later = handle_long_frame(&mut w, &frame, t0 + Duration::from_secs(31)).expect("after the gap a long frame writes");
-        assert!(names_in(&later).iter().any(|n| n == "ui.long-frame"));
+        assert!(names_in(&later).iter().any(|n| n == "ui.long-frame"), "recorder enabled now: {}; names: {:?}", storylight_flight::enabled(), names_in(&later));
         assert_eq!(w.suppressed, 0);
         assert_eq!(files(&dir).len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
