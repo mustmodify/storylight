@@ -1085,7 +1085,9 @@ pub async fn ingest_delete_from_card(
     let names: Option<Vec<String>> = cat.0.import_rename_get(&key).map_err(err)?.map(|rn| {
         shots.iter().map(|s| rn.names.get(&ing::card_key(s)).cloned().unwrap_or_else(|| s.filename.clone())).collect()
     });
-    let report = crate::tasks::run_job(
+    // A refusal, or a delete that did not do what it was asked, ends the task as that and never as "done" (#487 5): the Tasks panel
+    // says what happened. Progress is per card file, not 0/N for the whole run.
+    let report = crate::tasks::run_job_task_noting(
         crate::tasks::Spec {
             kind: "delete-from-card",
             label: "Checking copies, then deleting from the card".to_string(),
@@ -1094,11 +1096,11 @@ pub async fn ingest_delete_from_card(
             total,
             writes_disk: false,
         },
-        move || {
+        move |task| {
             // The card this event was imported from, found by the volume id in
             // its key. If it is not attached (or a different card is), there is
             // nothing to delete.
-            let refuse = |why: String| Ok(ing::CardDelete { refused: Some(why), ..Default::default() });
+            let refuse = |why: String| Err(anyhow::anyhow!(why));
             let Some(card) = ing::card_dcim_for_volume(&volume_id) else {
                 return refuse("The card this event came from is not attached. Insert it and rescan.".into());
             };
@@ -1109,14 +1111,32 @@ pub async fn ingest_delete_from_card(
                     dest.display()
                 ));
             }
-            Ok(ing::delete_verified_from_card_named(&shots, names.as_deref(), &dest, &roots))
+            let r = ing::delete_verified_from_card_progress(&shots, names.as_deref(), &dest, &roots, |n| crate::tasks::progress(task, n));
+            match r.refused.clone() {
+                Some(why) => refuse(why),
+                None => Ok(r),
+            }
         },
+        |r| delete_note(r),
     )
     .await?;
-    if let Some(why) = report.refused.clone() {
-        return Err(why);
-    }
     Ok(report)
+}
+
+/// What a finished delete-from-card task says, in numbers: the Tasks panel shows it instead of a bare "done".
+fn delete_note(r: &ing::CardDelete) -> String {
+    let mut s = format!("{} deleted from the card", r.deleted);
+    for (n, what) in [
+        (r.missing.len(), "kept for want of an identical copy"),
+        (r.unreadable.len(), "kept because they could not be read"),
+        (r.failed.len(), "had a copy but could not be removed"),
+        (r.not_on_card.len(), "not on the card"),
+    ] {
+        if n > 0 {
+            s.push_str(&format!(", {n} {what}"));
+        }
+    }
+    s
 }
 
 #[tauri::command(async)]

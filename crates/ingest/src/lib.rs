@@ -1947,6 +1947,15 @@ fn verify_copy(c: &CopiedFile) -> Verdict {
 /// (or two processes) copying the same dest from racing on one temp name — the
 /// discipline [`write_atomic`] documents (CODE-REVIEW-FINDINGS.md #5).
 fn copy_to_temp(src: &Path, dest: &Path) -> Result<(PathBuf, blake3::Hash, u64)> {
+    copy_to_temp_flushing(src, dest, flush_and_stamp)
+}
+
+/// [`copy_to_temp`] with the flush-and-stamp step passed in, so a test can make the flush fail (#487 3) and see the frame fail.
+fn copy_to_temp_flushing(
+    src: &Path,
+    dest: &Path,
+    flush: impl Fn(&fs::File, SystemTime) -> std::io::Result<()>,
+) -> Result<(PathBuf, blake3::Hash, u64)> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -1976,7 +1985,7 @@ fn copy_to_temp(src: &Path, dest: &Path) -> Result<(PathBuf, blake3::Hash, u64)>
         writer.flush()?;
         // Durability before the publish makes the bytes visible at the real
         // name, and the original's capture time (a plain copy stamps today's).
-        flush_and_stamp(&writer, mtime)?;
+        flush(&writer, mtime)?;
         Ok(hasher.finalize())
     };
 
@@ -2304,7 +2313,10 @@ pub fn copy_verified(src: &Path, dest: &Path) -> Result<()> {
 }
 
 fn hash_file(p: &Path) -> Result<blake3::Hash> {
-    let mut f = fs::File::open(p)?;
+    hash_reader(&mut fs::File::open(p)?)
+}
+
+fn hash_reader(f: &mut impl Read) -> Result<blake3::Hash> {
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
@@ -2317,13 +2329,23 @@ fn hash_file(p: &Path) -> Result<blake3::Hash> {
     Ok(hasher.finalize())
 }
 
+/// A card file kept because it or its copy could not be read, and why (the path and the system's words).
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct UnreadableFile {
+    pub filename: String,
+    pub why: String,
+}
+
 /// What a delete from the card did.
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct CardDelete {
     /// Card files removed.
     pub deleted: usize,
-    /// Filenames kept because no identical copy was found in the destination.
+    /// Filenames kept because no identical copy was found in the destination: the copy is absent or holds other bytes.
     pub missing: Vec<String>,
+    /// Filenames kept because a file could not be READ to compare (locked, permissions, a bad sector), with the reason (#487): not
+    /// the same as `missing`, where the answer is known to be "no identical copy". The card file stays either way.
+    pub unreadable: Vec<UnreadableFile>,
     /// Filenames with a verified copy whose card file could not be removed.
     pub failed: Vec<String>,
     /// Filenames whose path is not on a card (not under any card root), so
@@ -2515,6 +2537,18 @@ pub fn delete_verified_from_card(shots: &[Shot], dest_dir: &Path, card_roots: &[
 /// (from the import's rename record, [`RenameRecord`]), and each card file is deleted only after the file of THAT name holds
 /// its exact bytes. A renamed copy that differs, or is missing, keeps its original on the card.
 pub fn delete_verified_from_card_named(shots: &[Shot], names: Option<&[String]>, dest_dir: &Path, card_roots: &[PathBuf]) -> CardDelete {
+    delete_verified_from_card_progress(shots, names, dest_dir, card_roots, |_| {})
+}
+
+/// [`delete_verified_from_card_named`] telling `on_file` how many card files have been dealt with (kept, failed or deleted) after
+/// each one, so a long delete (minutes, 2,000 raws) shows its progress (#487 5).
+pub fn delete_verified_from_card_progress(
+    shots: &[Shot],
+    names: Option<&[String]>,
+    dest_dir: &Path,
+    card_roots: &[PathBuf],
+    mut on_file: impl FnMut(usize),
+) -> CardDelete {
     use std::collections::HashSet;
     let mut out = CardDelete::default();
     let Some(dest_canon) = fs::canonicalize(dest_dir).ok() else {
@@ -2533,6 +2567,7 @@ pub fn delete_verified_from_card_named(shots: &[Shot], names: Option<&[String]>,
         .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_lowercase()).collect())
         .unwrap_or_default();
     for (i, s) in shots.iter().enumerate() {
+        let _tick = Tick(&mut on_file, i + 1);
         let src = Path::new(&s.path);
         if !on_card(src) {
             out.not_on_card.push(s.filename.clone());
@@ -2540,20 +2575,107 @@ pub fn delete_verified_from_card_named(shots: &[Shot], names: Option<&[String]>,
         }
         let mut src_hash = None;
         let copy_name = names.map_or(s.filename.as_str(), |n| n[i].as_str());
-        let has_copy = (1..=MAX_SLOT).any(|n| {
+        let mut has_copy = false;
+        let mut unreadable: Option<String> = None;
+        // The card file is held open from here to its deletion (#487 1): nobody can write to it or replace it between the hash that is
+        // compared with the copy and the delete, so the file that was checked is the file deleted. Opened only when a copy of that
+        // name is there to compare with. If it cannot be held (another program has it open), the copy is still looked for the usual
+        // way, and a verified copy then reports the delete as failed, never as done.
+        let any_copy = (1..=MAX_SLOT).any(|n| listing.contains(&slot_name(copy_name, n).to_lowercase()));
+        let mut held = None;
+        if any_copy {
+            match open_for_delete(src) {
+                Ok(mut f) => match hash_reader(&mut f) {
+                    Ok(h) => {
+                        src_hash = Some(h);
+                        held = Some(f);
+                    }
+                    Err(e) => unreadable = Some(format!("{}: {e}", src.display())),
+                },
+                Err(_) => {} // read the usual way below
+            }
+        }
+        for n in 1..=MAX_SLOT {
             let name = slot_name(copy_name, n);
-            listing.contains(&name.to_lowercase())
-                && matches!(slot_status(src, s.size, &mut src_hash, &dest_canon.join(&name)), Slot::Match)
-        });
+            if !listing.contains(&name.to_lowercase()) {
+                continue;
+            }
+            match slot_status(src, s.size, &mut src_hash, &dest_canon.join(&name)) {
+                Slot::Match => {
+                    has_copy = true;
+                    break;
+                }
+                Slot::Unreadable(why) => {
+                    unreadable.get_or_insert(why);
+                }
+                _ => {}
+            }
+        }
         if !has_copy {
-            out.missing.push(s.filename.clone());
-        } else if fs::remove_file(src).is_ok() {
+            // A file that could not be read is not "no identical copy": say which it was.
+            match unreadable {
+                Some(why) => out.unreadable.push(UnreadableFile { filename: s.filename.clone(), why }),
+                None => out.missing.push(s.filename.clone()),
+            }
+        } else if match held.take() {
+            // the handle that was hashed deletes: its close removes the file, and only if the delete was marked
+            Some(f) => mark_delete(&f, src).is_ok() && { drop(f); !src.exists() },
+            None => false,
+        } {
             out.deleted += 1;
         } else {
             out.failed.push(s.filename.clone());
         }
     }
     out
+}
+
+/// Calls `f(n)` when dropped: the end of one file's turn, whichever way the loop left it.
+struct Tick<'a, F: FnMut(usize)>(&'a mut F, usize);
+impl<F: FnMut(usize)> Drop for Tick<'_, F> {
+    fn drop(&mut self) {
+        (self.0)(self.1);
+    }
+}
+
+/// The card file opened to be hashed and then deleted through the SAME handle: readers may share it, writers and deleters may not, so
+/// it cannot change or be swapped while it is held (#487).
+#[cfg(windows)]
+fn open_for_delete(p: &Path) -> std::io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const FILE_SHARE_READ: u32 = 1;
+    fs::OpenOptions::new().access_mode(GENERIC_READ | DELETE).share_mode(FILE_SHARE_READ).open(p)
+}
+
+#[cfg(not(windows))]
+fn open_for_delete(p: &Path) -> std::io::Result<fs::File> {
+    fs::File::open(p)
+}
+
+/// Mark the held file for deletion: it goes when the handle closes.
+#[cfg(windows)]
+fn mark_delete(f: &fs::File, _path: &Path) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO};
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true.into() };
+    // SAFETY: the handle is open for DELETE and lives through the call; `info` is the struct the class names, with its size.
+    unsafe {
+        SetFileInformationByHandle(
+            HANDLE(f.as_raw_handle()),
+            FileDispositionInfo,
+            &info as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    }
+    .map_err(|e| std::io::Error::other(e.to_string()))
+}
+
+#[cfg(not(windows))]
+fn mark_delete(_f: &fs::File, path: &Path) -> std::io::Result<()> {
+    fs::remove_file(path)
 }
 
 /// Push a finished copy to the drive and give it the original's timestamp.
@@ -3868,6 +3990,31 @@ mod copy_check_tests {
         assert_eq!(names(&dest), vec!["IMG_0000.CR3", "IMG_0002.CR3"], "the bad one left nothing, not even a staged file");
     }
 
+    /// #487 (3): a flush that fails fails the FRAME at the import_group level. A `copy_to_temp` that swallowed the flush error (`.ok()`)
+    /// would publish the file and count it copied; the others of the group are unaffected and nothing is left behind.
+    #[test]
+    fn a_failing_flush_fails_the_frame_and_publishes_nothing_for_it() {
+        let (src, dest) = (scratch("flushfail-src"), scratch("flushfail-dest"));
+        let shots: Vec<Shot> = (0..3u8).map(|i| card_file(&src, &format!("IMG_000{i}.CR3"), &sample::file("cr3", &[i + 1; 2000]))).collect();
+        let flush_fails_for_the_middle = |s: &Path, d: &Path| {
+            copy_to_temp_flushing(s, d, |w, t| {
+                if d.file_name().unwrap().to_string_lossy() == "IMG_0001.CR3" {
+                    Err(std::io::Error::other("the drive refused the flush"))
+                } else {
+                    flush_and_stamp(w, t)
+                }
+            })
+        };
+        let out = import_group_via("k", &shots, &dest, false, |_| {}, || {}, |_| {}, flush_fails_for_the_middle).unwrap();
+        assert_eq!(out.copied, 2, "the files either side are copied");
+        assert_eq!(out.failures.len(), 1, "{:?}", out.failures);
+        assert!(out.failures[0].starts_with("IMG_0001.CR3: ") && out.failures[0].contains("refused the flush"), "{:?}", out.failures);
+        let listed: Vec<&str> = out.copied_files.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(listed, vec!["IMG_0000.CR3", "IMG_0002.CR3"], "the frame whose flush failed is not announced");
+        assert!(!out.verified, "a failed frame leaves the import unverified");
+        assert_eq!(names(&dest), vec!["IMG_0000.CR3", "IMG_0002.CR3"], "nothing for it, not even a staged file");
+    }
+
     /// A card file that is itself broken (0 bytes, or cut short because the card
     /// was pulled or the battery died) has a faithful copy that fails the same
     /// header rule. Nothing can make the card's file whole, so the copy is
@@ -4190,6 +4337,71 @@ mod card_delete_tests {
         assert!(Path::new(&c.path).exists(), "the photo with no copy stays on the card");
         fs::remove_dir_all(&card).ok();
         fs::remove_dir_all(&dest).ok();
+    }
+
+    /// #487 (2): a copy that cannot be read is kept on the card and reported as UNREADABLE, with the reason, not as "no identical copy".
+    #[cfg(windows)]
+    #[test]
+    fn an_unreadable_copy_is_reported_as_unreadable_not_as_missing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let card = scratch("card-unreadable");
+        let dest = scratch("dest-unreadable");
+        let a = shot(&card, "IMG_0001.CR3", b"first photo");
+        let b = shot(&card, "IMG_0002.CR3", b"second photo");
+        fs::write(dest.join("IMG_0001.CR3"), b"first photo").unwrap();
+        fs::write(dest.join("IMG_0002.CR3"), b"second photo").unwrap();
+        let c = shot(&card, "IMG_0003.CR3", b"third photo"); // never imported
+        // Another program holds the first copy open exclusively: it cannot be read to compare.
+        let _lock = fs::OpenOptions::new().read(true).share_mode(0).open(dest.join("IMG_0001.CR3")).unwrap();
+        let r = delete_verified_from_card(&[a.clone(), b.clone(), c.clone()], &dest, &[card.clone()]);
+        assert_eq!(r.deleted, 1, "{r:?}");
+        assert_eq!(r.missing, vec!["IMG_0003.CR3".to_string()], "only the never-imported photo has no copy: {r:?}");
+        assert_eq!(r.unreadable.len(), 1, "{r:?}");
+        assert_eq!(r.unreadable[0].filename, "IMG_0001.CR3");
+        assert!(r.unreadable[0].why.contains("IMG_0001.CR3"), "the reason names the file: {:?}", r.unreadable[0].why);
+        assert!(Path::new(&a.path).exists() && Path::new(&c.path).exists(), "both stay on the card");
+        assert!(!Path::new(&b.path).exists(), "the readable, identical one went");
+        drop(_lock);
+        fs::remove_dir_all(&card).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// #487 (1): the card file is held open from the hash to the delete, so nobody can change or replace it in between; the file that was
+    /// checked is the file deleted.
+    /// #487 (5): the delete reports each file as it is dealt with, kept ones and skipped ones included, in order.
+    #[test]
+    fn a_delete_reports_progress_per_file() {
+        let card = scratch("card-prog");
+        let dest = scratch("dest-prog");
+        let a = shot(&card, "IMG_0001.CR3", b"first photo");
+        let b = shot(&card, "IMG_0002.CR3", b"second photo");
+        let c = shot(&card, "IMG_0003.CR3", b"third photo");
+        fs::write(dest.join("IMG_0001.CR3"), b"first photo").unwrap();
+        fs::write(dest.join("IMG_0003.CR3"), b"third photo").unwrap();
+        let mut seen = Vec::new();
+        let r = delete_verified_from_card_progress(&[a, b, c], None, &dest, &[card.clone()], |n| seen.push(n));
+        assert_eq!((r.deleted, r.missing.len()), (2, 1), "{r:?}");
+        assert_eq!(seen, vec![1, 2, 3], "one report per file, the kept one too");
+        fs::remove_dir_all(&card).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_card_file_cannot_be_changed_or_replaced_between_the_hash_and_the_delete() {
+        let card = scratch("card-hold");
+        let p = card.join("IMG_0001.CR3");
+        fs::write(&p, b"photo").unwrap();
+        let held = open_for_delete(&p).unwrap();
+        assert!(fs::OpenOptions::new().write(true).open(&p).is_err(), "no writer while it is held");
+        assert!(fs::remove_file(&p).is_err(), "no other delete while it is held");
+        assert!(fs::rename(&p, card.join("moved.CR3")).is_err(), "no swap by rename while it is held");
+        assert_eq!(fs::read(&p).unwrap(), b"photo", "readers are welcome");
+        mark_delete(&held, &p).unwrap();
+        assert!(p.exists(), "marked, not yet gone: the handle's close removes it");
+        drop(held);
+        assert!(!p.exists(), "closing the handle that was hashed deleted that file");
+        fs::remove_dir_all(&card).ok();
     }
 
     #[test]

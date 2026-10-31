@@ -12533,6 +12533,8 @@
       ok("...frames that would not delete are named", /Could not remove 1.*IMG_0003\.CR3/s.test(part), part);
       const strays = deleteSummary({ deleted: 0, missing: [], failed: [], not_on_card: ["IMG_9.CR3"] });
       ok("...paths that are not on a card are named as skipped", /Skipped 1 that are not on a card.*IMG_9/s.test(strays), strays);
+      const unread = deleteSummary({ deleted: 1, missing: [], failed: [], unreadable: [{ filename: "IMG_4.CR3", why: "E:/x/IMG_4.CR3: The process cannot access the file" }] });
+      ok("...a file that could not be read is named apart from one with no copy, with the reason (#487)", /Kept 1 on the card.*could not be read.*IMG_4\.CR3.*cannot access/s.test(unread) && !/no identical copy/.test(unread), unread);
       const many = deleteSummary({ deleted: 0, missing: ["a", "b", "c", "d", "e", "f", "g"], failed: [] });
       ok("...a long list is cut short", /and 2 more/.test(many), many);
     } catch (e) {
