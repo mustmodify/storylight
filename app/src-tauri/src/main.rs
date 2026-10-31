@@ -2397,6 +2397,8 @@ fn main() {
                 // server's tool calls included (MSG-24).
                 commands::init(catalog.clone());
                 ui_writes::init(catalog.clone());
+                // Before the MCP server below takes a clone of it (#707): managed after it, every launch panicked.
+                app.manage(privacy::PrivacyState::default());
                 // The MCP server, hosted in THIS process (never a second app),
                 // reached over a named pipe by the thin `storylight-mcp` relay. Its
                 // own thread (it blocks on connections forever); holds only clones
@@ -2428,7 +2430,6 @@ fn main() {
                 storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
                 render::note_settings(&catalog.settings());
                 app.manage(CatalogState(catalog));
-                app.manage(privacy::PrivacyState::default());
                 let window = app.get_webview_window("main").expect("main window");
                 let parent = HWND(window.hwnd()?.0);
                 let child = create_viewport_child(parent)?;
