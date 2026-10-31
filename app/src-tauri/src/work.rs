@@ -1086,7 +1086,7 @@ mod tests {
     fn eventually(what: &str, f: impl Fn() -> bool) {
         let t = Instant::now();
         while !f() {
-            assert!(t.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+            assert!(t.elapsed() < Duration::from_secs(60), "timed out waiting for {what}"); // only ends a hung test: a loaded machine is slow, not hung
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -1402,7 +1402,8 @@ mod tests {
         let (q, env) = (WorkQueue::new(), Arc::new(stats_env(&published, &measured)));
         let batches = Arc::new(Mutex::new(Vec::<usize>::new()));
         let b = batches.clone();
-        begin_stats(&q, &dir, &HashSet::new(), Box::new(move |rows| b.lock().unwrap().push(rows.len())));
+        // only the SIZE decides here (#825): the production time limit would split a batch whenever a loaded machine was slow
+        begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(move |rows| b.lock().unwrap().push(rows.len())), 200, Duration::from_secs(3600), Duration::ZERO);
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
             move |j| step(&j, &env)
