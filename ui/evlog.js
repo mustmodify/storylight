@@ -1,0 +1,101 @@
+// The page's events for the event log (#818): the click, the grid drawn, the photo visible, timed here and sent to Rust in batches.
+//
+// `EvLog.click(name, fields)` marks a click or keypress and gives it an id; the events that follow it (the stacks shown, the grid drawn,
+// a photo visible) carry that id while the click is still the latest one (CLICK_KEEP_MS), so "open stack" ties to what it caused.
+// Nothing here waits: an event is a push to a queue, the queue goes to the `log_events` command a quarter second later, and a queue that
+// has grown past MAX_QUEUE drops its oldest events and says how many in the next batch. Names are bare ("open.stack"); Rust writes them
+// as `ui.open.stack`. A collection goes as its folder (Rust turns it into the collection's id and never writes the folder); a photo goes
+// as its file name (Rust leaves it out for a Locked collection while it is shut).
+
+const EvLog = (() => {
+  const FLUSH_MS = 250;
+  const MAX_QUEUE = 400;
+  const CLICK_KEEP_MS = 30000;
+  let queue = [];
+  let dropped = 0;
+  let timer = 0;
+  let seq = 0;
+  let current = null; // the latest click: { id, t0 (performance.now), at (unix ms) }
+  const seen = new Set(); // "click id|where|photo": a photo is visible once per click and place
+
+  const unixAt = (perfMs) => Date.now() - (performance.now() - perfMs);
+  const clean = (o) => {
+    const out = {};
+    for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== null) out[k] = v;
+    return out;
+  };
+  const live = () => (current && performance.now() - current.t0 < CLICK_KEEP_MS ? current : null);
+
+  function flush() {
+    clearTimeout(timer);
+    timer = 0;
+    if (!queue.length && !dropped) return;
+    const events = queue;
+    queue = [];
+    if (dropped) {
+      events.push({ ev: "evlog.dropped", at: Date.now(), n: dropped });
+      dropped = 0;
+    }
+    try {
+      window.__TAURI__.core.invoke("log_events", { events }).catch(() => {});
+    } catch (_) {
+      // no backend (a test page without one): the events are gone, which is all the page can do
+    }
+  }
+
+  function push(e) {
+    if (queue.length >= MAX_QUEUE) {
+      queue.shift();
+      dropped++;
+    }
+    queue.push(e);
+    if (!timer) timer = setTimeout(flush, FLUSH_MS);
+  }
+
+  /// An event now (or at `at`, performance.now time). The latest live click's id is on it unless `id` is given.
+  function event(ev, f = {}) {
+    const c = live();
+    push(clean({ ev, at: f.at !== undefined ? unixAt(f.at) : Date.now(), ms: f.ms, id: f.id || (c && c.id), path: f.path, n: f.n, photo: f.photo, extra: f.extra }));
+  }
+
+  /// A click or keypress: its own event, and the id the events after it carry. Returns the id.
+  function click(ev, f = {}) {
+    const id = `c${++seq}`;
+    current = { id, t0: performance.now(), at: Date.now() };
+    push(clean({ ev, at: current.at, id, path: f.path, n: f.n, photo: f.photo, extra: f.extra }));
+    return id;
+  }
+
+  /// An event that says how long after the latest click it happened (the `ms`). Nothing is written when there is no live click.
+  function since(ev, f = {}) {
+    const c = live();
+    if (!c) return false;
+    event(ev, { ...f, ms: performance.now() - c.t0 });
+    return true;
+  }
+
+  /// [`since`], but only the first time for the latest click (the stacks are shown once per click, however often the grid is drawn again).
+  function sinceOnce(ev, f = {}) {
+    const c = live();
+    if (!c) return false;
+    const key = `${c.id}|once|${ev}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return since(ev, f);
+  }
+
+  /// A photo's picture is on screen: how long after the click, once per click, place and photo. `where` is "fullview", "preview" or
+  /// "develop"; `src` says which picture it was (the thumbnail, the rendered one, the sharp one).
+  function visible(where, f = {}) {
+    const c = live();
+    if (!c) return false;
+    const key = `${c.id}|${where}|${f.photo || f.path || ""}|${(f.extra && f.extra.src) || ""}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    if (seen.size > 500) seen.delete(seen.values().next().value);
+    event("photo.visible", { ...f, ms: performance.now() - c.t0, extra: { ...(f.extra || {}), where } });
+    return true;
+  }
+
+  return { click, event, since, sinceOnce, visible, flush, get queued() { return queue.length; }, get current() { return live(); } };
+})();

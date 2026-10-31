@@ -29,6 +29,7 @@ mod exif_queue;
 mod ingest_cmds;
 mod landing;
 mod launch_sweeps;
+mod page_events;
 mod lens;
 mod library_cmds;
 mod render;
@@ -1937,6 +1938,12 @@ pub struct BuildInfo {
     epoch: u64,
 }
 
+/// The page's batched events for the event log (#818): a plain command, not a bus message, so a slow request cannot hold the log up.
+#[tauri::command(async)]
+fn log_events(cat: tauri::State<'_, CatalogState>, privacy: tauri::State<'_, privacy::PrivacyState>, events: Vec<page_events::PageEvent>) {
+    page_events::record(&cat.0, &privacy, events);
+}
+
 /// The note a damaged-and-rebuilt catalog left for the user (#87): the words to show and the damaged copy's path, or null. The page
 /// asks once at start and shows it on every screen until it is dismissed.
 #[tauri::command(async)]
@@ -2488,6 +2495,7 @@ fn main() {
             quit_app,
             close_ready,
             build_info,
+            log_events,
             catalog_damage_get,
             catalog_damage_dismiss,
             lightroom_running,
