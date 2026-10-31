@@ -2289,6 +2289,7 @@
     ok("one flush is one log_events call with every event", calls.slice(mark).filter((c) => c.cmd === "log_events").length === 1 && batch.length === 6, String(batch.length));
     ok("each event carries the click's id", batch.every((e) => e.id === id), JSON.stringify(batch.map((e) => e.id)));
     ok("the click has no ms, the later ones do", batch[0].ev === "open.stack" && batch[0].ms === undefined && batch.slice(1).every((e) => typeof e.ms === "number"));
+    ok("only the click is marked as one, for the backend's events to carry its id", batch[0].click === true && batch.slice(1).every((e) => e.click === undefined));
     const vis = batch.filter((e) => e.ev === "photo.visible");
     ok("photo.visible says where and which picture, and when after the click", vis.length === 2 && vis[0].extra.where === "fullview" && vis[0].extra.src === "thumb" && vis[1].extra.src === "rendered" && vis[0].photo === "a.cr3" && vis[0].ms >= 0);
     ok("every event has the moment it happened", batch.every((e) => Number.isFinite(e.at) && Math.abs(e.at - Date.now()) < 5000));

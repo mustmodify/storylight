@@ -136,6 +136,10 @@ fn start(spec: &Spec) -> u64 {
         "task/started",
         serde_json::json!({ "id": id, "kind": spec.kind, "label": spec.label, "total": spec.total }),
     );
+    // the event log (#818): each background pass and import step starts here, with the click that caused it when one is live
+    crate::page_events::event(
+        crate::applog::Event::new("task.start").n(spec.total as u64).extra(serde_json::json!({ "kind": spec.kind, "task": id, "class": format!("{:?}", spec.class).to_lowercase() })),
+    );
     emit(true);
     id
 }
@@ -181,10 +185,18 @@ pub fn set_total(id: u64, total: usize) {
 
 /// Mark a running task as held by the throttle (or released from it).
 fn set_waiting(id: u64, waiting: bool) {
+    let mut kind = None;
     if let Ok(mut v) = TASKS.lock() {
         if let Some(t) = v.iter_mut().find(|t| t.id == id) {
+            if t.waiting != waiting {
+                kind = Some(t.kind.clone());
+            }
             t.waiting = waiting;
         }
+    }
+    // the event log (#818): a health pause starts when the throttle holds a task and ends when it lets it go
+    if let Some(kind) = kind {
+        crate::page_events::event(crate::applog::Event::new(if waiting { "health.pause.start" } else { "health.pause.end" }).extra(serde_json::json!({ "kind": kind, "task": id })));
     }
     emit(true);
 }
@@ -200,6 +212,7 @@ pub fn fail(id: u64, err: &str) {
 fn end(id: u64, state: &str, detail: &str) {
     let mut line = None;
     let mut label = None;
+    let mut ended: Option<(String, f64, usize, usize)> = None;
     if let Ok(mut v) = TASKS.lock() {
         if let Some(t) = v.iter_mut().find(|t| t.id == id) {
             // A task reaches a terminal state exactly once. `Active`'s Drop is a
@@ -215,8 +228,15 @@ fn end(id: u64, state: &str, detail: &str) {
                 t.done = t.total;
             }
             label = Some(t.label.clone());
+            ended = Some((t.kind.clone(), now_ms().saturating_sub(t.started_ms) as f64, t.done, t.total));
             line = Some(format!("task {state}: {} — {detail}", t.label));
         }
+    }
+    if let Some((kind, ms, done, total)) = ended {
+        // the event log (#818): how long the task took, how far it got, and how it ended
+        crate::page_events::event(
+            crate::applog::Event::new("task.end").ms(ms).n(done as u64).extra(serde_json::json!({ "kind": kind, "task": id, "state": state, "total": total })),
+        );
     }
     if let Some(l) = line {
         if state == "error" {

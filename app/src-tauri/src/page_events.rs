@@ -7,7 +7,8 @@
 //! What the page may NOT make the log say: a collection is named by its id (never its path), and a photo's name is left out when the
 //! collection is Locked and shut (#707), as are any further fields of that event. A name that is not a plain dotted word is refused.
 
-use std::time::Instant;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -17,6 +18,43 @@ use crate::privacy::PrivacyState;
 
 /// The most events one call may carry; a page gone wrong cannot flood the log.
 pub const MAX_PER_CALL: usize = 200;
+
+/// How long a click is "the latest" for the backend's events: what it caused happens inside this.
+pub const CLICK_WINDOW: Duration = Duration::from_secs(30);
+
+/// The page's latest click (its id and when it reached us). The backend's events carry it, so a click ties to the decodes, tasks and
+/// renders it started. A heuristic by design: two clicks inside the window share the later one's id for what comes after.
+static LATEST_CLICK: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+fn note_click_at(id: &str, now: Instant) {
+    if let Ok(mut c) = LATEST_CLICK.lock() {
+        *c = Some((id.to_string(), now));
+    }
+}
+
+fn click_at(now: Instant) -> Option<String> {
+    let c = LATEST_CLICK.lock().ok()?;
+    c.as_ref().filter(|(_, t)| now.saturating_duration_since(*t) <= CLICK_WINDOW).map(|(id, _)| id.clone())
+}
+
+/// A short stable tag for a photo's path, so a backend event can say "the same photo as that other event" without naming it: a Locked
+/// collection's photos must not be named in the log while it is shut, and the backend does not know which are.
+pub fn photo_tag(path: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    pathkey::canon(path).hash(&mut h);
+    format!("{:08x}", h.finish() as u32)
+}
+
+/// Record a backend event (#818): written to the event log with the latest click's id when it has none of its own and a click is live.
+pub fn event(e: crate::applog::Event) {
+    let cur = if e.id.is_none() { click_at(Instant::now()) } else { None };
+    let mut e = e;
+    if let Some(c) = cur.as_deref() {
+        e.id = Some(c);
+    }
+    crate::applog::event(&e);
+}
 
 /// One event as the page sends it.
 #[derive(Deserialize, Debug, Clone)]
@@ -38,11 +76,15 @@ pub struct PageEvent {
     pub photo: Option<String>,
     #[serde(default)]
     pub extra: Option<Value>,
+    /// This event is a click or keypress: its id is the latest click's, for the backend's events to carry.
+    #[serde(default)]
+    pub click: bool,
 }
 
 /// An event ready to write: the name made safe, the collection as an id, a shut collection's private fields removed.
 #[derive(Debug, PartialEq)]
 pub struct Prepared {
+    pub click: bool,
     pub ev: String,
     pub at_ms: f64,
     pub ms: Option<f64>,
@@ -82,6 +124,7 @@ pub fn prepare(events: Vec<PageEvent>, collections: &[(String, String)], shut: &
             let coll = path.as_deref().and_then(|p| canon_colls.iter().filter(|(_, root)| under(p, root)).max_by_key(|(_, root)| root.len()).map(|(id, _)| id.to_string()));
             let is_shut = path.as_deref().is_some_and(|p| canon_shut.iter().any(|s| under(p, s)));
             Some(Prepared {
+                click: e.click,
                 ev,
                 at_ms: e.at,
                 ms: e.ms.filter(|v| v.is_finite()),
@@ -107,6 +150,9 @@ pub fn record(cat: &Catalog, privacy: &PrivacyState, events: Vec<PageEvent>) {
         Err(_) => collections.iter().map(|(_, p)| p.clone()).collect(),
     };
     for p in prepare(events, &collections, &shut) {
+        if let (true, Some(id)) = (p.click, p.id.as_deref()) {
+            note_click_at(id, Instant::now());
+        }
         let mut e = crate::applog::Event::new(&p.ev);
         e.ms = p.ms;
         e.id = p.id.as_deref();
@@ -123,7 +169,7 @@ mod tests {
     use super::*;
 
     fn ev(name: &str) -> PageEvent {
-        PageEvent { ev: name.into(), at: 1_700_000_000_000.0, ms: None, id: None, path: None, n: None, photo: None, extra: None }
+        PageEvent { ev: name.into(), at: 1_700_000_000_000.0, ms: None, id: None, path: None, n: None, photo: None, extra: None, click: false }
     }
 
     fn colls() -> Vec<(String, String)> {
@@ -169,6 +215,25 @@ mod tests {
         let out = prepare(vec![e, open], &colls(), &["E:/Photography/Secret".to_string()]);
         assert_eq!((out[0].photo.as_deref(), out[0].extra.as_ref(), out[0].ms, out[0].id.as_deref(), out[0].coll.as_deref()), (None, None, Some(412.0), Some("c12"), Some("c-sec-sub")));
         assert_eq!((out[1].photo.as_deref(), out[1].extra.is_some()), (Some("IMG_2.CR3"), true), "an open collection keeps them");
+    }
+
+    /// The backend's events carry the page's latest click while it is live (30 s) and not after; a click newer than another replaces it.
+    #[test]
+    fn the_latest_click_is_live_for_thirty_seconds() {
+        let t0 = Instant::now();
+        note_click_at("c1", t0);
+        assert_eq!(click_at(t0 + Duration::from_secs(29)).as_deref(), Some("c1"));
+        assert_eq!(click_at(t0 + Duration::from_secs(31)), None, "a click that old caused nothing now");
+        note_click_at("c2", t0 + Duration::from_secs(40));
+        assert_eq!(click_at(t0 + Duration::from_secs(45)).as_deref(), Some("c2"), "the newer click replaces it");
+    }
+
+    /// A photo's tag is the same for the same photo however the path is spelled, differs for another, and names nothing.
+    #[test]
+    fn a_photo_tag_is_stable_across_spellings_and_hides_the_name() {
+        assert_eq!(photo_tag("E:\\Shoot\\IMG_1.CR3"), photo_tag("e:/shoot/img_1.cr3"));
+        assert_ne!(photo_tag("E:/Shoot/IMG_1.CR3"), photo_tag("E:/Shoot/IMG_2.CR3"));
+        assert!(photo_tag("E:/Shoot/IMG_1.CR3").len() == 8 && !photo_tag("E:/Shoot/IMG_1.CR3").contains("IMG"));
     }
 
     /// A call carries at most MAX_PER_CALL events; an id that is not short and plain is dropped; extras must be an object.
