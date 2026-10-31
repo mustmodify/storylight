@@ -159,15 +159,9 @@ function winnowMount(loupe, g) {
   const details = winnowState.details;
   winnowState = { on: false, page: 0, pass: 1, id: g.uuid || g.key, title: g.name || timeRange(g.start, g.end), details };
   applyBodyClasses();
-  // The Utilities card's Winnow row (#672): a plain action, the same as the W key.
-  const row = loupe.querySelector('[data-act="winnow"]');
-  if (row) {
-    row.title = WINNOW_WORDS.buttonTitle;
-    row.onclick = () => {
-      closeHeaderMenus();
-      winnowToggle(true);
-    };
-  }
+  // The View card's Winnow choice (#808; it was the Utilities card's Winnow row, #672) opens winnow-view like the W key; library.js wires it.
+  const choice = loupe.querySelector('[data-view-mode="winnow"]');
+  if (choice && choice.parentElement) choice.parentElement.title = WINNOW_WORDS.buttonTitle;
   winnowPaintHeader();
 }
 
@@ -244,6 +238,7 @@ function winnowWake() {
 function winnowPaintHeader() {
   const loupe = document.querySelector(".stack-loupe");
   if (!loupe) return;
+  if (typeof paintViewCard === "function") paintViewCard(); // the View card's Grid / Winnow follows the W key (#808)
   const pages = winnowState.on ? winnowPages(winnowPassFigures()).length || 1 : 0;
   const page = Math.min(winnowState.page, Math.max(0, pages - 1)) + 1;
   // The title names the page while Winnow is on (#586).

@@ -39,6 +39,8 @@ const HEADER_ICONS = {
   bookmark: _svg('<path d="M18 7v14l-6 -4l-6 4v-14a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4z"/>'),
   eye: _svg('<path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/>'),
   eyeOff: _svg('<path d="M10.585 10.587a2 2 0 0 0 2.829 2.828"/><path d="M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87"/><path d="M3 3l18 18"/>'),
+  // Tabler's ti-layout-grid: the stack header's View card (#808)
+  view: _svg('<path d="M4 4h6v6h-6z"/><path d="M14 4h6v6h-6z"/><path d="M4 14h6v6h-6z"/><path d="M14 14h6v6h-6z"/>'),
   // Tabler's ti-tool
   utilities: _svg('<path d="M7 10h3v-3l-3.5 -3.5a6 6 0 0 1 8 8l6 6a2 2 0 0 1 -3 3l-6 -6a6 6 0 0 1 -8 -8l3.5 3.5"/>'),
 };
@@ -79,6 +81,19 @@ function sortCardHtml(which, key) {
     ({ key: k, label }) =>
       `<label class="hrow"><input type="radio" name="sort-${which}" data-sort="${k}"${k === key ? " checked" : ""}> ${label}</label>`
   ).join("");
+}
+
+/// The View card of the stack header (#808), beside Sort: how the open stack is shown. Size (the photos' size, Small / Medium / Large) and
+/// Grid or Winnow (the normal layout against winnow-view, which the W key also toggles). `size` is "s", "m" or "l"; `winnow` whether
+/// winnow-view is on. A third control, Show Sharpness (a colour layer of where each photo is sharp), goes at the end of this card the day a
+/// measure passes #187's bar, as one more row: there is no box that does nothing until then (#798's rule).
+function viewCardHtml({ size = "s", winnow = false } = {}) {
+  const sizes = [["s", "Small"], ["m", "Medium"], ["l", "Large"]]
+    .map(([k, name]) => `<label class="hrow"><input type="radio" name="view-size" data-view-size="${k}"${k === size ? " checked" : ""}> ${name}</label>`)
+    .join("");
+  return `<div class="hgroup-title">Size</div>${sizes}<div class="hsep"></div>` +
+    `<label class="hrow"><input type="radio" name="view-mode" data-view-mode="grid"${winnow ? "" : " checked"}> Grid</label>` +
+    `<label class="hrow"><input type="radio" name="view-mode" data-view-mode="winnow"${winnow ? " checked" : ""}> Winnow <kbd>W</kbd></label>`;
 }
 
 /// The Stack card: the similarity slider, Reset to drafts, and the count of stacks by kind.

@@ -4734,11 +4734,11 @@
       const close = R('[data-act="back"]');
       ok("the close button is on the name row, with no full-height button beside it (#705)",
         close.top >= name.top - 1 && close.bottom <= name.bottom + 1 && !document.querySelector('.stack-loupe [data-act="full"]'), JSON.stringify([name.top, close.top]));
-      // the close button ends at the header's right edge: the same edge as the S/M/L picker (#736); the flag legend is not on that edge any
-      // more: it follows the photo count (#806)
+      // the close button ends at the header's right edge: the same edge as the Utilities button, now the last on the actions row (#736); the
+      // size squares are not on that edge any more: they are the View card's Size (#808), and the flag legend follows the photo count (#806)
       const headEdge = (label) => {
-        const c = R('[data-act="back"]'), picker = R(".loupe-head .size-picker");
-        ok(`the close button ends where the S/M/L picker ends${label}`, near(c.right, picker.right), `${c.right} vs ${picker.right}`);
+        const c = R('[data-act="back"]'), last = R("#menu-stack-utilities");
+        ok(`the close button ends where the Utilities button ends${label}`, near(c.right, last.right), `${c.right} vs ${last.right}`);
       };
       headEdge("");
       // #806: the flag legend is part of the count line, and nothing is left at the old spot (the top right of the meta row)
@@ -4753,8 +4753,38 @@
         ok("...and nothing of it is left at the old spot: the meta row's own children are the count line, the spacer and the selection count", [...metaEl.children].map((c) => c.className || c.dataset.selCount !== undefined && "sel-count" || "spacer").join() === "loupe-line,spacer,sel-count", [...metaEl.children].map((c) => c.className).join());
       }
       ok("there is no separate Winnow button on the header", !loupe.querySelector(".winnow-btn"));
+      // #808: the View card, beside Sort: Size and Grid / Winnow
+      {
+        const vb = loupe.querySelector("#menu-view-stack"), vc = loupe.querySelector("#card-view-stack"), sb = loupe.querySelector("#menu-sort-stack");
+        ok("(#808) the stack header has a View button right beside Sort", !!vb && !!sb && sb.closest(".hmenu").nextElementSibling === vb.closest(".hmenu"));
+        ok("...the size squares are gone from the header", !loupe.querySelector(".size-picker, .size-btn"));
+        ok("...its card is closed until View is pressed", !!vc && vc.hidden);
+        vb.click();
+        const radios = (k) => [...vc.querySelectorAll(`[data-view-${k}]`)].map((r) => r.dataset[k === "size" ? "viewSize" : "viewMode"]).join();
+        ok("...View opens a card with Size (Small, Medium, Large) and Grid / Winnow, and no Show Sharpness box (that waits for a measure that passes)", !vc.hidden && radios("size") === "s,m,l" && radios("mode") === "grid,winnow" && !/sharp/i.test(vc.textContent), vc.textContent);
+        const choose = (kind, v) => { const r = vc.querySelector(`[data-view-${kind}="${v}"]`); r.checked = true; r.dispatchEvent(new Event("change", { bubbles: true })); };
+        const gridEl = () => loupe.querySelector(".frame-grid");
+        const rowH = () => parseInt(gridEl().children[0].style.height, 10);
+        // (how big S, M and L come out is the layout's own test, above: this stack fills the drawer at every size)
+        const realLayout = window.layoutDrawer;
+        let laidOut = 0;
+        window.layoutDrawer = (...a) => { laidOut++; return realLayout(...a); };
+        choose("size", "s");
+        choose("size", "l");
+        window.layoutDrawer = realLayout;
+        const large = rowH();
+        ok("Size sets the photo size and lays the drawer out again", loupeSize === "l" && laidOut >= 2, `${loupeSize} laid out ${laidOut} times`);
+        ok("...the card shows the choice, and it is remembered", vc.querySelector('[data-view-size="l"]').checked && !vc.querySelector('[data-view-size="s"]').checked && (() => { try { return localStorage.getItem("loupeSize") === "l"; } catch (e) { return true; } })());
+        removeLoupe();
+        expandStack(groupings[0], null);
+        document.querySelector(".stack-loupe").classList.remove("entering");
+        layoutDrawer();
+        ok("...and the next drawer opens at that size, with the card on it", document.querySelector('.stack-loupe [data-view-size="l"]').checked && parseInt(document.querySelector(".stack-loupe .frame-grid").children[0].style.height, 10) === large);
+        setLoupeSize("s");
+        ok("the card follows a size set any other way", document.querySelector('.stack-loupe [data-view-size="s"]').checked && !document.querySelector('.stack-loupe [data-view-size="l"]').checked);
+      }
       const card = loupe.querySelector("#card-stack-utilities");
-      ok("a Utilities menu holds Winnow and Dissolve stack", !!card && !!card.querySelector('[data-act="winnow"]') && !!card.querySelector('[data-act="dissolve"]'));
+      ok("a Utilities menu holds Dissolve stack, and Winnow is no longer in it (#808: it is the View card's)", !!card && !card.querySelector('[data-act="winnow"]') && !!card.querySelector('[data-act="dissolve"]'));
       ok("...and the Dissolve link is not on the header outside it", !loupe.querySelector('.loupe-head [data-act="dissolve"]:not(#card-stack-utilities *)'));
       // Auto (#71) from the drawer: the whole stack pooled, or the selected frames one by one
       ok("the Utilities menu holds Auto fix: whole stack and Auto fix: selected photos, and the old 'Auto:' labels are gone",
@@ -4821,13 +4851,19 @@
       const lp = document.querySelector(".stack-loupe");
       ok("...with at least one row of photos showing", photos().length > 0 && photos()[0].getBoundingClientRect().height > 20);
 
-      // Utilities > Winnow is a plain action, the same as the W key (#751)
-      const row = document.querySelector('.stack-loupe [data-act="winnow"]');
-      ok("the Utilities menu's Winnow is a button, not a checked row", !!row && row.tagName === "BUTTON" && !document.querySelector('.stack-loupe [data-util="winnow"]'));
-      row.click();
-      ok("Utilities > Winnow opens winnow-view, like W", winnowOn() && document.body.classList.contains("winnow-view"), String(winnowOn()));
+      // The View card's Winnow choice is the same as the W key (#751, #808)
+      const viewRadio = (kind, v) => document.querySelector(`.stack-loupe #card-view-stack [data-view-${kind}="${v}"]`);
+      const choose = (kind, v) => { const r = viewRadio(kind, v); r.checked = true; r.dispatchEvent(new Event("change", { bubbles: true })); };
+      ok("the View card's Winnow is a radio of the Grid / Winnow pair, and the Utilities card has no Winnow row", !!viewRadio("mode", "winnow") && viewRadio("mode", "winnow").type === "radio" && !document.querySelector('.stack-loupe [data-act="winnow"]'));
+      choose("mode", "winnow");
+      ok("View > Winnow opens winnow-view, like W", winnowOn() && document.body.classList.contains("winnow-view"), String(winnowOn()));
+      ok("...and the card says Winnow", viewRadio("mode", "winnow").checked && !viewRadio("mode", "grid").checked);
       press("w");
       ok("W again closes it, and nothing of winnow-view stays", !winnowOn() && !document.body.classList.contains("winnow-view") && document.querySelector(".loupe-foot").hidden);
+      ok("...and the card is back on Grid (W and the card agree)", viewRadio("mode", "grid").checked && !viewRadio("mode", "winnow").checked);
+      press("w");
+      ok("W opens it, and the card follows to Winnow", winnowOn() && viewRadio("mode", "winnow").checked);
+      press("w");
     } finally {
       removeLoupe();
       try { if (winnowOn()) winnowToggle(false); } catch (e) {}
@@ -5037,8 +5073,12 @@
 
       // entry: Utilities > Winnow and W; nothing but the photos is on the screen
       open(groupings[0], 0.6667);
-      document.querySelector('.stack-loupe [data-act="winnow"]').click();
-      ok("Utilities > Winnow opens winnow-view", winnowOn() && document.body.classList.contains("winnow-view"));
+      {
+        const r = document.querySelector('.stack-loupe [data-view-mode="winnow"]');
+        r.checked = true;
+        r.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      ok("View > Winnow opens winnow-view", winnowOn() && document.body.classList.contains("winnow-view"));
       ok("...with no app header, banner, stack column, stack header or preview-view on the screen", !vis(document.querySelector("body > header")) && !vis(document.getElementById("banners")) && !vis(document.getElementById("lr-warning")) && !vis(document.getElementById("library-body")) && !vis(document.querySelector(".stack-loupe .loupe-head")) && !vis(document.getElementById("preview-view")));
       const loupe = document.querySelector(".stack-loupe");
       const lr = loupe.getBoundingClientRect();
@@ -8034,7 +8074,7 @@
         ok("level 3 has no bar either: crumbs hidden, the frame column and the stack column start at the view's top, and the header's first row is the collection link (#729)", getComputedStyle($("library-crumbs")).display === "none" && near(dr3.top, view.top, 8) && near(col3.top, view.top, 8) && !!drawer().querySelector(".loupe-head > .loupe-collrow .loupe-coll") && getComputedStyle(drawer().querySelector(".loupe-collrow")).display !== "none", JSON.stringify([dr3.top, col3.top, view.top]));
         ok("...right of the stack column", fr[0].left >= col3.right - 1 && near(dr3.left, col3.right, 16));
         ok("...and preview-view takes the rest: its left edge is right of the frame column, its right edge the view's", pv.left >= dr3.right - 1 && near(pv.right, view.right, 1) && pv.width > 100, `${JSON.stringify(pv)} drawer ${dr3.right}`);
-        ok("...the drawer's header shows the name, the close button and the stack's Sort (#741), and nothing else of the actions row", getComputedStyle(drawer().querySelector(".loupe-meta")).display === "none" && getComputedStyle(drawer().querySelector(".loupe-title")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-actions")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-sort-stack")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-stack-utilities").closest(".hmenu")).display === "none" && getComputedStyle(drawer().querySelector(".size-picker")).display === "none");
+        ok("...the drawer's header shows the name, the close button and the stack's Sort (#741), and nothing else of the actions row", getComputedStyle(drawer().querySelector(".loupe-meta")).display === "none" && getComputedStyle(drawer().querySelector(".loupe-title")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-actions")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-sort-stack")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-stack-utilities").closest(".hmenu")).display === "none" && getComputedStyle(drawer().querySelector("#menu-view-stack").closest(".hmenu")).display === "none");
         {
           // #741: the Sort on the frame column's header re-sorts the frames in place; the previewed frame stays shown and in view
           const dg = () => drawer().querySelector(".frame-grid");
