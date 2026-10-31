@@ -29,6 +29,7 @@ mod exif_queue;
 mod ingest_cmds;
 mod landing;
 mod launch_sweeps;
+mod event_read;
 mod page_events;
 mod lens;
 mod library_cmds;
