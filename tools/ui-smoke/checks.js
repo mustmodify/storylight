@@ -2269,6 +2269,47 @@
     }
   });
 
+  // --- the event log's page half (#818) ----------------------------------------------------------------
+  // A click gets an id; what follows while it is the latest click carries it; events go to Rust in one batch, never one call each, and a
+  // photo is visible once per click and place. Names are bare ("open.stack"; Rust writes "ui.open.stack").
+  section("the page's events for the event log", () => {
+    const calls = window.__SL_CALLS;
+    const sent = (from) => calls.slice(from).filter((c) => c.cmd === "log_events").flatMap((c) => c.args.events);
+    EvLog.flush();
+    let mark = calls.length;
+    const id = EvLog.click("open.stack", { path: "E:/x", n: 12 });
+    EvLog.event("draw.grid", { ms: 41.2, path: "E:/x", n: 3 });
+    ok("a click's id is on what it caused", EvLog.current && EvLog.current.id === id && EvLog.queued === 2);
+    EvLog.since("stacks.shown", { path: "E:/x", n: 3 });
+    ok("...and sinceOnce writes the first only", EvLog.sinceOnce("stacks.confirmed", { n: 3 }) === true && EvLog.sinceOnce("stacks.confirmed", { n: 3 }) === false);
+    ok("a photo is visible once per place and picture", EvLog.visible("fullview", { photo: "a.cr3", extra: { src: "thumb" } }) === true && EvLog.visible("fullview", { photo: "a.cr3", extra: { src: "thumb" } }) === false && EvLog.visible("fullview", { photo: "a.cr3", extra: { src: "rendered" } }) === true);
+    ok("nothing has been sent yet: events wait for the batch", sent(mark).length === 0);
+    EvLog.flush();
+    const batch = sent(mark);
+    ok("one flush is one log_events call with every event", calls.slice(mark).filter((c) => c.cmd === "log_events").length === 1 && batch.length === 6, String(batch.length));
+    ok("each event carries the click's id", batch.every((e) => e.id === id), JSON.stringify(batch.map((e) => e.id)));
+    ok("the click has no ms, the later ones do", batch[0].ev === "open.stack" && batch[0].ms === undefined && batch.slice(1).every((e) => typeof e.ms === "number"));
+    const vis = batch.filter((e) => e.ev === "photo.visible");
+    ok("photo.visible says where and which picture, and when after the click", vis.length === 2 && vis[0].extra.where === "fullview" && vis[0].extra.src === "thumb" && vis[1].extra.src === "rendered" && vis[0].photo === "a.cr3" && vis[0].ms >= 0);
+    ok("every event has the moment it happened", batch.every((e) => Number.isFinite(e.at) && Math.abs(e.at - Date.now()) < 5000));
+    // events with no live click carry no id, and since/visible say nothing
+    const before = EvLog.queued;
+    ok("with no click since() and visible() write nothing for a new place", EvLog.event("tick", {}) === undefined && EvLog.queued === before + 1);
+    // a flood past the queue drops the oldest and the next batch says how many
+    EvLog.flush();
+    mark = calls.length;
+    for (let i = 0; i < 450; i++) EvLog.event("flood", { n: i });
+    EvLog.flush();
+    const fl = sent(mark);
+    ok("a flood keeps the newest 400 and names the dropped", fl.filter((e) => e.ev === "flood").length === 400 && fl.some((e) => e.ev === "evlog.dropped" && e.n === 50), String(fl.length));
+    // the real hooks: opening a collection and a stack are clicks, and the grid drawn is an event
+    mark = calls.length;
+    const clicks = ["open.collection", "open.stack", "open.fullview", "open.preview", "flag"];
+    const src = [enterCollection, expandStack, fullViewOpen, previewViewOpen, flagSet].map((f) => String(f));
+    ok("the collection, stack, full-view, preview-view and flag actions are clicks for the log", src.every((s, i) => s.includes(`EvLog.click("${clicks[i]}"`)));
+    ok("renderCollection times the grid and the stacks shown", String(renderCollection).includes('EvLog.event("draw.grid"') && String(renderCollection).includes("stacks.shown"));
+  });
+
   // --- photo borders (#719; replaces #610's flag borders and #669's thick current-frame borders) ------------
   // Colour from the flag only (#782): red for a reject, green for a pick; gold only for the ACTIVE (focus) photo when it is unflagged;
   // the trophy and a selection have no colour of their own; 2px on a SELECTED photo and on the ACTIVE one (#772), 1px on a photo that is

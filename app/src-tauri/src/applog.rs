@@ -296,10 +296,25 @@ fn text_of(e: &Event) -> String {
 
 /// Write an event to both files, with one call: its text line and its JSON line, from the same fields, taken at the same moment.
 fn emit(w: &Writer, e: &Event) {
-    let now = Local::now();
-    let mono = mono_ms();
-    enqueue(w, format!("{} INFO  evt  {}", now.format("%Y-%m-%d %H:%M:%S%.3f"), text_of(e)));
-    enqueue_json(w, json_of(e, &now.to_rfc3339_opts(chrono::SecondsFormat::Millis, false), mono));
+    emit_at(w, e, Local::now());
+}
+
+/// [`emit`] for something that happened at `at` (the page timed it, then sent it in a batch): the lines carry that moment, and `mono`
+/// is the monotonic clock then.
+fn emit_at(w: &Writer, e: &Event, at: chrono::DateTime<Local>) {
+    let ago_ms = (Local::now() - at).num_milliseconds().max(0) as f64;
+    let mono = (mono_ms() - ago_ms).max(0.0);
+    enqueue(w, format!("{} INFO  evt  {}", at.format("%Y-%m-%d %H:%M:%S%.3f"), text_of(e)));
+    enqueue_json(w, json_of(e, &at.to_rfc3339_opts(chrono::SecondsFormat::Millis, false), mono));
+}
+
+/// Record an event that happened at `at_unix_ms` (a page's, batched). Never blocks.
+pub fn event_at(e: &Event, at_unix_ms: f64) {
+    use chrono::TimeZone;
+    if let Some(w) = WRITER.get() {
+        let at = Local.timestamp_millis_opt(at_unix_ms as i64).single().unwrap_or_else(Local::now);
+        emit_at(w, e, at);
+    }
 }
 
 /// Record an event (#818): one text line and one JSONL line. Never blocks; a full queue drops it and counts it.
