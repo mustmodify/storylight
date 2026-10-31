@@ -3934,11 +3934,26 @@ function scheduleDrawerLayout() {
 // `loupeSize` is an accessor over view.library.size (ui/state/page.js); the remembered size, else small
 loupeSize = "s";
 try { loupeSize = localStorage.getItem("loupeSize") || "s"; } catch (e) {}
+/// Set the open stack's photo size (S, M or L) and remember it: the View card's Size choice comes through here (#808).
+function setLoupeSize(size) {
+  loupeSize = size;
+  try { localStorage.setItem("loupeSize", loupeSize); } catch (e) {}
+  paintViewCard();
+  layoutDrawer();
+}
+
+/// Keep the View card's choices equal to the state: the drawer's size, and whether winnow-view is on (the W key moves the second).
+function paintViewCard() {
+  const card = document.querySelector("#card-view-stack");
+  if (!card) return;
+  card.querySelectorAll("[data-view-size]").forEach((r) => (r.checked = r.dataset.viewSize === loupeSize));
+  card.querySelectorAll("[data-view-mode]").forEach((r) => (r.checked = (r.dataset.viewMode === "winnow") === !!winnowState.on));
+}
+
 /// The Utilities card of the stack drawer (#672): Winnow, like the W key, and Dissolve stack, for a stack that has
 /// a uuid (a kept stack and an automatic one both have one; a loose photo has not).
 function stackUtilitiesCardHtml(g) {
-  return `<button type="button" class="btn hrow-btn" data-act="winnow">Winnow <kbd>W</kbd></button>` +
-    `<button type="button" class="btn hrow-btn" data-act="auto-stack" title="Auto fix on every frame of the stack, one set of values for all of them so the frames do not flicker against each other (white balance is left alone; Ctrl+Z undoes it)">Auto fix: whole stack</button>` +
+  return `<button type="button" class="btn hrow-btn" data-act="auto-stack" title="Auto fix on every frame of the stack, one set of values for all of them so the frames do not flicker against each other (white balance is left alone; Ctrl+Z undoes it)">Auto fix: whole stack</button>` +
     `<button type="button" class="btn hrow-btn" data-act="auto-selected" title="Auto fix on the selected frames, each its own values (white balance is left alone; Ctrl+Z undoes it)">Auto fix: selected photos</button>` +
     `<label class="hrow auto-fix-strength" title="${esc(AUTO_WORDS.strengthTitle)}">${esc(AUTO_WORDS.strength)} <input type="range" data-util="auto-strength" min="0" max="100" step="5" value="${autoFixStrength}"> <output data-util="auto-strength-out">${autoFixStrength}%</output></label>` +
     (g.uuid
@@ -4607,13 +4622,9 @@ function expandStack(g0, stackEl, keep) {
       </div>
       <div class="loupe-row loupe-actions">
         ${headerMenuHtml("sort-stack", "Sort", "sort", sortCardHtml("stack", sortKeys.stack))}
+        ${headerMenuHtml("view-stack", "View", "view", viewCardHtml({ size: loupeSize, winnow: winnowState.on }))}
         <span style="flex:1"></span>
         ${headerMenuHtml("stack-utilities", "Utilities", "utilities", stackUtilitiesCardHtml(g))}
-        <span class="size-picker">
-          <button class="size-btn" data-size="s" title="Small photos"><i></i></button>
-          <button class="size-btn" data-size="m" title="Medium photos"><i></i></button>
-          <button class="size-btn" data-size="l" title="Large photos"><i></i></button>
-        </span>
       </div>
     </header>
     <div class="loupe-scroll"></div>
@@ -4645,15 +4656,16 @@ function expandStack(g0, stackEl, keep) {
   loupe.querySelector('[data-act="back"]').onclick = () => (previewViewIsOpen() ? previewViewClose() : closeLoupe());
   wireHeaderMenus(loupe);
   loupe.querySelector("#card-sort-stack").onchange = (e) => e.target.dataset.sort && setSortKey("stack", e.target.dataset.sort);
-  const sizeBtns = loupe.querySelectorAll(".size-btn");
-  const paintSize = () => sizeBtns.forEach((b) => b.classList.toggle("on", b.dataset.size === loupeSize));
-  sizeBtns.forEach((b) => b.onclick = () => {
-    loupeSize = b.dataset.size;
-    try { localStorage.setItem("loupeSize", loupeSize); } catch (e) {}
-    paintSize();
-    layoutDrawer();
-  });
-  paintSize();
+  // the View card (#808): Size sets the photos' size, Grid / Winnow the layout (the W key and the card agree: paintViewCard)
+  loupe.querySelector("#card-view-stack").onchange = (e) => {
+    const t = e.target;
+    if (t.dataset.viewSize) setLoupeSize(t.dataset.viewSize);
+    else if (t.dataset.viewMode) {
+      closeHeaderMenus();
+      winnowToggle(t.dataset.viewMode === "winnow");
+    }
+  };
+  paintViewCard();
   // Click the title to name/rename the stack — the same act as on the grid.
   loupe.querySelector(".loupe-title").onclick = () => beginLoupeRename(g, loupe);
   loupe.querySelector(".loupe-rename").onclick = () => {

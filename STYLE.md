@@ -92,7 +92,7 @@ pagination
 - The size or dock buttons (full height, full width) and the close button are
   right-aligned **on the name's row**, not on a row of their own. Close is the
   outermost. They end at the header's right edge, the same edge as the other
-  header rows (the flag legend, the S/M/L picker); first tried over the
+  header rows (the Utilities button; the S/M/L picker is the View card's Size now, #808); first tried over the
   right-most photo (#672), JW, 2026-10-11: header edge (#736).
 - **Utilities is on the right on every screen** (JW, 2026-10-25, "Right everywhere", #804): the everyday actions are on the left of the
   actions row and Utilities (the rare ones: Show in Explorer, privacy, View Collections, Rescan) is alone at the right end of the same row. That

@@ -1600,14 +1600,9 @@
     .sort-btn { background: none; border: 0; color: var(--dim); padding: 3px 10px; cursor: pointer; font: inherit; font-size: 12px; }
     .sort-btn:hover { background: var(--raised); }
     .sort-btn.on { background: var(--raised); color: var(--accent); }
-    .size-picker { display: flex; align-items: center; gap: 4px; }
-    .size-btn { background: none; border: 0; padding: 3px; cursor: pointer; display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 4px; }
-    .size-btn:hover { background: var(--raised); }
-    .size-btn i { display: block; border: 1.5px solid var(--dim); border-radius: 2px; }
-    .size-btn[data-size="s"] i { width: 7px; height: 7px; }
-    .size-btn[data-size="m"] i { width: 11px; height: 11px; }
-    .size-btn[data-size="l"] i { width: 16px; height: 16px; }
-    .size-btn.on i { border-color: var(--accent); background: var(--accent); }
+    /* the View card's group title and divider (#808); the size squares that were on the header live in the card now */
+    .hgroup-title { padding: 4px 8px 2px; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
+    .hsep { margin: 6px 4px; border-top: 1px solid var(--line); }
     .loupe-rename { margin-left: -8px; color: var(--dim); }
     .stack-loupe.entering, .stack-loupe.leaving { opacity: 0; transform: translateX(100%); }
     /* Rows, top to bottom (STYLE.md "Screen layout", #672): name [size] [close], metadata, actions | utilities.
