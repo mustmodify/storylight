@@ -4054,12 +4054,13 @@ mod tests {
         for id in 1..=3 {
             to_app.send(format!("{}
 ", json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"screen_get","arguments":{}}})).into_bytes()).unwrap();
-            let reply = next_reply(&replies, std::time::Duration::from_secs(3)).expect("answered");
+            // a deadline for a hang, not a speed claim: a run of the whole bin took 132 s on a machine under 8 copies at once (#827), and 3 s expired
+            let reply = next_reply(&replies, std::time::Duration::from_secs(60)).expect("answered");
             assert_eq!(reply["id"], id);
         }
         to_app.send(b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}
 ".to_vec()).unwrap();
-        assert_eq!(next_reply(&replies, std::time::Duration::from_secs(3)).unwrap()["id"], 9);
+        assert_eq!(next_reply(&replies, std::time::Duration::from_secs(60)).unwrap()["id"], 9);
         drop(to_app);
         serving.join().unwrap();
     }
