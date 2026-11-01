@@ -13953,6 +13953,63 @@
 
 
 
+    // --- #844 part 3: Develop -> Back, again and again, keeps the stack column the same size ----------------------------------------
+    // Back re-renders the grid (removeLoupe -> leaveStackColumn starts a FLIP that scales every card from about half) and opens the stack in the
+    // same tick (enterStackColumn measures a stack tile): a painted rect while the FLIP runs is about half, so each Back halved the column.
+    {
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, ctx: developContext, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML };
+      const wasLib = onScreen("library");
+      try {
+        setScreen("library");
+        openCollection = { name: "c844c", path: "E:/c844c" };
+        const frames = Array.from({ length: 6 }, (_, i) => ({ filename: `s${i}.cr3`, path: `E:/c844c/s${i}.cr3`, captured: `10:${i}`, epoch: 1000 + i }));
+        const g = { key: "k844c", uuid: "u-844c", is_stack: true, count: 6, start: 0, end: 0, frames, name: "K844C" };
+        for (const f of frames) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+        groupings = [g];
+        $("library-body").innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`; // the cards the FLIP scales
+        paintGridFlags();
+        expandStack(g, document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`));
+        document.querySelector(".stack-loupe").getAnimations().forEach((a) => a.finish());
+        previewViewOpen(frames[1].path, g);
+        const card = () => parseFloat(document.body.style.getPropertyValue("--sc-card")) || 0;
+        // the column is entered while the tiles are mid-FLIP (the first frame of the grow-back scales every card to about half): its size is the
+        // LAYOUT width of a tile, not its painted width
+        const tiles = () => [...document.querySelectorAll("#library-body .grouping .stack")];
+        leaveStackColumn();
+        enterStackColumn();
+        const plain = card();
+        leaveStackColumn();
+        tiles().forEach((t) => { t.style.transform = "scale(.5)"; t.style.transformOrigin = "0 0"; });
+        enterStackColumn();
+        const midFlip = card();
+        tiles().forEach((t) => { t.style.transform = ""; t.style.transformOrigin = ""; });
+        ok("the column entered while the tiles are scaled to half (a FLIP's first frame) is the same size as at rest (#844 part 3)", Math.abs(midFlip - plain) <= 1 && plain >= SC_TINY, JSON.stringify({ plain, midFlip }));
+        const cards = [card()];
+        for (let i = 0; i < 5; i++) {
+          developContext = { collection: openCollection, key: g.key, title: "K844C", frames, index: 1, fromPreviewView: true };
+          showView("develop");
+          await new Promise((r) => setTimeout(r, 40));
+          backToGrouping();
+          await new Promise((r) => setTimeout(r, 120)); // inside the FLIP (250 ms), where a painted rect is scaled
+          cards.push(card());
+          await new Promise((r) => setTimeout(r, 400));
+        }
+        ok("Develop -> Back five times: the stack column's card is the same width each time (within 1 px; it used to halve) (#844)",
+          Math.max(...cards) - Math.min(...cards) <= 1 && Math.min(...cards) >= SC_TINY, JSON.stringify({ cards, reduced: prefersReducedMotion(), anims: document.getAnimations().length }));
+      } catch (e) {
+        results.push({ name: "repeated Develop -> Back (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { if (previewViewIsOpen()) previewViewClose(); removeLoupe(); } catch (e) {}
+        developContext = saved.ctx;
+        groupings = saved.groupings;
+        openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+        for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+        Object.assign(dimsMap, saved.dims);
+        $("library-body").innerHTML = saved.html;
+        toggleScreen("library", wasLib);
+      }
+    }
+
     // --- the Analysis view ---------------------------------------------------
     try {
       const saved = developContext;
