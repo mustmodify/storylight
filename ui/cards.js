@@ -79,7 +79,7 @@ function singleFlagMarkT(c) {
 /// A single photo's shortlist mark (see singleShortlistMarkHtml), or nothing.
 function singleShortlistMarkT(g) {
   const { html, nothing } = cardLit();
-  return g.frames.length === 1 && shortlistedOf(g.frames[0].path) && shortlistMarkShown("stacks") ? html`<span class="sl-mark" title=${SHORTLIST_MARK_TITLE}></span>` : nothing;
+  return g.frames.length === 1 && shortlistedOf(g.frames[0].path) && shortlistMarkShown("stacks") ? html`<span class="shortlist-mark" title=${SHORTLIST_MARK_TITLE}></span>` : nothing;
 }
 
 /// The HDR badge on a stack that holds bracketed frames, or nothing.
@@ -186,7 +186,7 @@ function figureT(f, i, ctx) {
                  ${photoNumberT(i + 1)}${badgeRowT(f)}
                  <img class="thumb ph" loading="lazy" decoding="async" src=${thumbSrc(f.path)} draggable="false" data-path=${f.path} alt="">
                  ${decodeBadgeT(f.path)}${verifyBadgeT(f.path)}
-                 <div class="tile-line"><span class="tl-name">${f.filename}</span><span class="tl-mark">${st.trophy ? html`<span class="trophy-badge" title=${st.trophyTitle}>🏆</span>` : nothing}<span class="sl-mark" title=${SHORTLIST_MARK_TITLE} aria-hidden="true"></span><span class="flag-badge" aria-hidden="true">${st.mark}</span></span></div>
+                 <div class="tile-line"><span class="tl-name">${f.filename}</span><span class="tl-mark">${st.trophy ? html`<span class="trophy-badge" title=${st.trophyTitle}>🏆</span>` : nothing}<span class="shortlist-mark" title=${SHORTLIST_MARK_TITLE} aria-hidden="true"></span><span class="flag-badge" aria-hidden="true">${st.mark}</span></span></div>
                </figure>`;
 }
 
