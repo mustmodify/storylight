@@ -426,6 +426,20 @@ function paletteStageB(entry, rest, p, spaced = false) {
       marks: [],
     };
   }
+  if (entry.view === "info") {
+    const extra = rest.trim();
+    const shown = pvInfoShown();
+    const now = pvInfoMode();
+    const next = shown || now === "on" ? "off" : "on";
+    return {
+      p,
+      rows: [{ kind: "note", label: next === "off" ? "hide the details in preview-view (kept for next time)" : "show the details in preview-view, over the photo when there is no room (kept for next time)" }],
+      plan: extra ? need("info takes nothing after it") : { run: () => pvInfoModeSet(next), what: next === "off" ? "hide details" : "show details", word },
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
   if (entry.view === "winnow") {
     const ok = onScreen("library") && !!paletteOpenStack();
     return {
