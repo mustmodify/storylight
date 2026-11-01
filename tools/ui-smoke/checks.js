@@ -14420,7 +14420,7 @@
           const shownKeys = () => [...el.querySelectorAll(".pv-details .pv-drow .pv-dk")].map((k) => k.textContent);
           const total = (el._pvRows || []).length;
           size(1600, 1000);
-          ok("with room, every row is shown (a wide pane)", el.dataset.details === "all" && shownKeys().length === total && total === 9, `${el.dataset.details} ${shownKeys()} of ${total}`);
+          ok("with room, every row is shown (a wide pane)", el.dataset.details === "all" && shownKeys().length === total && total === 9, `${el.dataset.details} ${shownKeys()} of ${total} ${el.dataset.layout} info ${Math.round(el.querySelector(".pv-info").clientWidth)}x${Math.round(el.querySelector(".pv-info").clientHeight)} scroll ${el.querySelector(".pv-info").scrollHeight} pane ${el.clientWidth}x${el.clientHeight}`);
           let some = null, hidden = null, prev = null;
           for (let h = 1000; h >= 120; h -= 10) {
             size(1600, h);
