@@ -62,9 +62,16 @@ function previewViewEl() {
   const pic = el.querySelector(".pv-pic");
   pic.addEventListener("load", () => {
     pic.classList.add("shown");
+    pic.dataset.loaded = pic.getAttribute("src"); // the picture asked for has arrived (#837)
+    renderPillSyncViews();
     paintStale(); // a stale tile of this photo can borrow this picture (#699)
   });
-  pic.addEventListener("error", () => pic.classList.remove("shown"));
+  pic.addEventListener("error", () => {
+    pic.classList.remove("shown");
+    pic.dataset.failed = pic.getAttribute("src");
+    slog(`preview-view: the rendered picture did not load (${(pvShown || "").split(/[\\/]/).pop()}); the camera's stays`, "warn");
+    renderPillSyncViews();
+  });
   // A photo whose dimensions the catalog has not given yet: the thumbnail's own shape sizes the box (once).
   const thumb = el.querySelector(".pv-thumb");
   thumb.addEventListener("load", () => {
@@ -480,7 +487,8 @@ function previewViewShow(path) {
   el.querySelector(".pv-thumb").addEventListener("load", seenAs("thumb"), { once: true });
   pic.addEventListener("load", seenAs("rendered"), { once: true });
   el.querySelector(".pv-thumb").src = thumbSrc(path, 1024);
-  pic.src = renderedSrc(path);
+  renderPicAsk(pic, renderedSrc(path), true);
+  renderPillSyncViews();
   el.querySelector(".pv-name").textContent = frameNameOf(path);
   const at = typeof openLoupeG !== "undefined" && openLoupeG && openLoupeG.frames ? openLoupeG.frames.findIndex((f) => f.path === path) : -1;
   el.querySelector(".photo-num text").textContent = at >= 0 ? String(at + 1) : ""; // /numbers: its place in the stack, as on the drawer's tiles
