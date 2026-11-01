@@ -332,7 +332,7 @@
   });
   libProp("scanActive", "scanning", false); // a scan of the open collection is running (the folder's grouping job)
   libProp("childCollections", "children", []);
-  libProp("groupingParams", "params", { gap_secs: 120, max_distance: 12 });
+  libProp("stackingParams", "params", { gap_secs: 120, max_distance: 12 });
   const heldMap = mapOver(() => lib().held, "fact/library.set", "held");
   Object.defineProperty(window, "heldOrders", { configurable: true, get: () => heldMap });
   window.patchOpenCollection = (patch) => SL.dispatch({ type: "fact/library.open.patch", patch });

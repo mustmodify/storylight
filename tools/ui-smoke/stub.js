@@ -145,7 +145,7 @@ const CANNED = {
   ingest_duplicates: [], // the card files already in the library (#795)
   collection_privacy_get: { archived: false, sensitive: false, locked: false, own_archived: false, own_sensitive: false, own_locked: false, archived_from: null, sensitive_from: null, lock_owner: null, unlocked_secs: null }, // #707
   library_flags: {},
-  library_grouping_params: { gap_secs: 120, max_distance: 12 }, // the Similarity value chosen for a collection (#304); the default when none was
+  library_stacking_params: { gap_secs: 120, max_distance: 12 }, // the Similarity value chosen for a collection (#304); the default when none was
   library_labels: {},
   library_label_names: [ // #665: the five color labels, as the catalog seeds them
     { slot: 1, color: "red", name: "Red" }, { slot: 2, color: "yellow", name: "Yellow" }, { slot: 3, color: "green", name: "Green" },
@@ -303,18 +303,18 @@ window.__TAURI__ = {
       // real one: `<topic>/done` (or `/failed`) with reply_to = the request id.
       // A check can set __SL_BUS_FAIL[topic] = "why" or __SL_BUS_SILENT[topic]
       // = true to exercise the failure and no-reply paths.
-      // grouping.ensure (#168): the owner's job, played from the canned value. CANNED["grouping.ensure"] is the folder's stacks, or a
-      // promise of them (a rejection is grouping/failed); when it settles, the end is heard as grouping/done or grouping/failed,
+      // stacking.ensure (#168): the owner's job, played from the canned value. CANNED["stacking.ensure"] is the folder's stacks, or a
+      // promise of them (a rejection is stacking/failed); when it settles, the end is heard as stacking/done or stacking/failed,
       // with this ask's job number (window.__SL_JOBS[path]). Each ask is its own job, as each scan command was.
-      if (cmd === "bus_request" && args && args.topic === "grouping.ensure") {
+      if (cmd === "bus_request" && args && args.topic === "stacking.ensure") {
         const payload = args.payload || {};
-        window.__SL_CALLS.push({ cmd: "grouping.ensure", args: payload });
+        window.__SL_CALLS.push({ cmd: "stacking.ensure", args: payload });
         const jobs = (window.__SL_JOBS = window.__SL_JOBS || {});
         const job = (jobs[payload.path] = (jobs[payload.path] || 0) + 1);
-        const value = Object.prototype.hasOwnProperty.call(CANNED, "grouping.ensure") ? CANNED["grouping.ensure"] : [];
+        const value = Object.prototype.hasOwnProperty.call(CANNED, "stacking.ensure") ? CANNED["stacking.ensure"] : [];
         Promise.resolve(value).then(
-          (stacks) => window.__SL_FACT("grouping/done", { path: payload.path, job, stacks: stacks || [], skipped: false }),
-          (error) => window.__SL_FACT("grouping/failed", { path: payload.path, job, error: String(error) })
+          (stacks) => window.__SL_FACT("stacking/done", { path: payload.path, job, stacks: stacks || [], skipped: false }),
+          (error) => window.__SL_FACT("stacking/failed", { path: payload.path, job, error: String(error) })
         );
         return Promise.resolve(args.id);
       }
@@ -404,7 +404,7 @@ window.__TAURI__ = {
 };
 window.__SL_LISTENERS = {};
 window.__SL_SYNC_DRAW = true; // the store draws at the end of each dispatch, so a check reads the screen right after a key press
-// A backend fact on the bus, as the bridge delivers it: window.__SL_FACT("grouping/partial", { path, job, groupings }).
+// A backend fact on the bus, as the bridge delivers it: window.__SL_FACT("stacking/partial", { path, job, groupings }).
 window.__SL_FACT = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });
 window.__SL_EMIT = (topic, payload) =>
   (window.__SL_LISTENERS[topic] || []).forEach((f) => f({ payload }));

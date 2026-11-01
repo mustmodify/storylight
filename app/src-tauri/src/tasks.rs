@@ -29,7 +29,7 @@ const EMIT_EVERY_MS: u64 = 250;
 #[derive(Serialize, Clone)]
 pub struct TaskInfo {
     pub id: u64,
-    /// Machine-readable kind: "grouping", "sharpness", …
+    /// Machine-readable kind: "stacking", "sharpness", …
     pub kind: String,
     /// Human label: "Stacking Maple Morning 25".
     pub label: String,
@@ -307,7 +307,7 @@ pub enum Class {
 
 /// What a unit of work declares about itself.
 pub struct Spec {
-    /// Machine-readable kind for the Tasks panel: "grouping", "sharpness", …
+    /// Machine-readable kind for the Tasks panel: "stacking", "sharpness", …
     pub kind: &'static str,
     /// Human label: "Sharpness Maple Morning 25".
     pub label: String,
@@ -1543,7 +1543,7 @@ mod progress_tests {
     /// detail.
     #[test]
     fn a_registered_run_shows_in_the_task_list_while_it_runs_and_records_how_it_ended() {
-        let spec = Spec { kind: "grouping", label: "Re-stacking a registered run".into(), resource: Resource::IndexCpu, class: Class::Action, total: 0, writes_disk: true, };
+        let spec = Spec { kind: "stacking", label: "Re-stacking a registered run".into(), resource: Resource::IndexCpu, class: Class::Action, total: 0, writes_disk: true, };
         let state_of = |id: u64| list().into_iter().find(|t| t.id == id).map(|t| (t.state, t.detail));
         let mut seen = None;
         let r = run_registered(&spec, |id| {

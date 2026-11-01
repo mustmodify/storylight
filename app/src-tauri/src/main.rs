@@ -21,7 +21,7 @@ mod previews;
 mod process_lock;
 mod rendered;
 mod fill;
-mod grouping;
+mod stacking;
 mod pause;
 mod privacy;
 mod resume;
@@ -2558,7 +2558,7 @@ fn main() {
             library_cmds::library_open,
             clipboard::photo_clipboard_set,
             library_cmds::library_seed_sidecars,
-            library_cmds::library_grouping_params,
+            library_cmds::library_stacking_params,
             library_cmds::library_pause_background,
             library_cmds::library_flags,
             library_cmds::library_labels,
@@ -3404,12 +3404,12 @@ mod tests {
             .map(|(id, name, keys)| json!({ "id": id, "name": name, "on": crate::mutations::develop::DEFAULT_GROUPS.contains(id), "keys": keys }))
             .collect();
         let crs: Vec<&str> = storylight_catalog::xmp::CRS_MAPPED.iter().chain(storylight_catalog::xmp::CRS_IMPORT_ONLY).map(|(k, _)| *k).collect();
-        let grouping = storylight_library::GroupingParams::default();
+        let grouping = storylight_library::StackingParams::default();
         json!({
             "bindings": bindings,
             "crs_keys": crs,
             "develop_fields": fields,
-            "grouping_params": { "gap_secs": grouping.gap_secs, "max_distance": grouping.max_distance },
+            "stacking_params": { "gap_secs": grouping.gap_secs, "max_distance": grouping.max_distance },
             "raw_color_nr_default": super::DEFAULT_RAW_COLOR_NR,
             "raw_exts": storylight_ingest::RAW_EXTS,
             "raw_sharpen_default": super::DEFAULT_RAW_SHARPEN,

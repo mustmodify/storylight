@@ -147,7 +147,7 @@ fn collapse_brackets(items: Vec<(Frame, Signature)>) -> Vec<Unit> {
     // units sorted by (first, first member filename)
 }
 
-pub fn cluster_items(dir: &str, items: Vec<(Frame, Signature)>, params: &GroupingParams) -> Vec<Grouping> {
+pub fn cluster_items(dir: &str, items: Vec<(Frame, Signature)>, params: &StackingParams) -> Vec<Grouping> {
     let units = collapse_brackets(items);
     let clusters: Vec<Vec<Unit>> = cluster_units(units, params);   // passes 1 and 2, verbatim logic over units
     clusters.into_iter().map(|c| {

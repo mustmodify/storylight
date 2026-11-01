@@ -100,7 +100,7 @@ pub fn handle_reset(
     if keep_kept && scanned.is_ok() {
         if let Some(p) = msg.payload.get("params") {
             if let (Some(d), Some(g)) = (p.get("max_distance").and_then(Value::as_u64), p.get("gap_secs").and_then(Value::as_i64)) {
-                if let Err(e) = cat.grouping_params_set(path, d as u32, g) {
+                if let Err(e) = cat.stacking_params_set(path, d as u32, g) {
                     crate::applog::warn("proc", &format!("the Similarity value for {} was not kept: {e}", pathkey::display(path)));
                 }
             }
@@ -511,7 +511,7 @@ mod tests {
         handle_reset(&bus, &c, &msg, &fresh).unwrap();
         assert_eq!(kept_uuids(&c, &coll), vec![kept.clone()], "the kept stack is untouched, same uuid");
         assert_eq!(c.stacks_of(&coll).unwrap().iter().filter(|s| s.draft).count(), 2, "the drafts were re-clustered");
-        assert_eq!(c.grouping_params_get(&coll).unwrap(), Some((5, 120)), "the value is kept for the collection");
+        assert_eq!(c.stacking_params_get(&coll).unwrap(), Some((5, 120)), "the value is kept for the collection");
         assert_eq!(recover_resets(&c), 0, "nothing was forgotten, so nothing is pending");
         // One undo brings the old drafts back and still has the kept stack.
         assert!(matches!(super::history::step(&c, super::history::LIBRARY, false, Actor::User).unwrap(), super::history::Outcome::Applied { .. }));
@@ -523,11 +523,11 @@ mod tests {
     #[test]
     fn a_collection_with_no_chosen_similarity_has_none_and_an_unregistered_one_keeps_nothing() {
         let (c, coll, _kept) = kept_shoot("simdefault");
-        assert_eq!(c.grouping_params_get(&coll).unwrap(), None, "none chosen: the default applies");
-        c.grouping_params_set("C:/not/registered", 9, 60).unwrap();
-        assert_eq!(c.grouping_params_get("C:/not/registered").unwrap(), None);
-        c.grouping_params_set(&coll, 20, 90).unwrap();
-        assert_eq!(c.grouping_params_get(&coll).unwrap(), Some((20, 90)));
+        assert_eq!(c.stacking_params_get(&coll).unwrap(), None, "none chosen: the default applies");
+        c.stacking_params_set("C:/not/registered", 9, 60).unwrap();
+        assert_eq!(c.stacking_params_get("C:/not/registered").unwrap(), None);
+        c.stacking_params_set(&coll, 20, 90).unwrap();
+        assert_eq!(c.stacking_params_get(&coll).unwrap(), Some((20, 90)));
     }
 
     #[test]

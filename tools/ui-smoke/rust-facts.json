@@ -199,10 +199,6 @@
     "vignette_roundness",
     "whites"
   ],
-  "grouping_params": {
-    "gap_secs": 120,
-    "max_distance": 12
-  },
   "raw_color_nr_default": 25.0,
   "raw_exts": [
     "cr2",
@@ -417,5 +413,9 @@
       -100.0,
       100.0
     ]
+  },
+  "stacking_params": {
+    "gap_secs": 120,
+    "max_distance": 12
   }
 }

@@ -33,7 +33,7 @@ fn main() {
             "scan" => {
                 let counter = AtomicUsize::new(0);
                 let buf = lib::ScanBuffer::default();
-                lib::scan_collection_into(&dir, lib::GroupingParams::default(), &counter, &buf, &HashSet::new())
+                lib::scan_collection_into(&dir, lib::StackingParams::default(), &counter, &buf, &HashSet::new())
                     .map(|g| g.iter().map(|x| x.frames.len()).sum())
                     .unwrap_or(0)
             }
