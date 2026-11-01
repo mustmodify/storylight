@@ -4237,6 +4237,40 @@
       ok("...the header counts what is shown", shownCountText() === "3 of 12 photos shown", shownCountText());
       ok("...and the drawer's count follows the same rule", loupeSubText(g) === "3 photos \u00b7 9 hidden", loupeSubText(g));
 
+      // #836: the hover scrub shows what the tile shows. With Picks only and one stack of three picks, the scrub's frames are those three, never a
+      // rejected one; with the filter off they come from all twelve; and a filter changed after the wiring counts at the next hover.
+      {
+        // The warm-up of the scrub frames is `new Image().src = thumbSrc(p)`: an Image that remembers what it was asked to load shows which frames
+        const RealImage = window.Image;
+        const asked = [];
+        window.Image = class extends RealImage {
+          set src(v) { asked.push(decodeURIComponent(String(v))); super.src = v; }
+          get src() { return super.src; }
+        };
+        try {
+          g.frames.forEach((f, i) => { f.epoch = 1000 + i * 10; }); // sampleAcross spreads by capture time
+          const card = body.querySelector(".grouping");
+          wireGrouping(g, card);
+          const stack = card.querySelector(".stack");
+          const hoverOnce = () => {
+            asked.length = 0;
+            stack.dispatchEvent(new PointerEvent("pointerenter", { bubbles: false }));
+            const frames = [...new Set(asked.map((u) => (u.match(/E:\/x\/f\d+\.cr3/i) || [])[0]).filter(Boolean))];
+            stack.dispatchEvent(new PointerEvent("pointerleave", { bubbles: false }));
+            return frames;
+          };
+          const shown = hoverOnce();
+          ok("Picks only: hovering the stack scrubs through its three picks, never a rejected frame (#836)",
+            shown.length >= 2 && shown.every((p) => ["e:/x/f9.cr3", "e:/x/f10.cr3", "e:/x/f11.cr3"].includes(p)), JSON.stringify(shown));
+          flagFilter = "all"; // changed after the wiring, no repaint
+          const all = hoverOnce();
+          ok("...and with the filter off again, the next hover samples the whole stack", all.some((p) => !["e:/x/f9.cr3", "e:/x/f10.cr3", "e:/x/f11.cr3"].includes(p)), JSON.stringify(all));
+          flagFilter = "picks";
+        } finally {
+          window.Image = RealImage;
+        }
+      }
+
       // Hide rejects, with two unflagged frames.
       delete flagMap["e:/x/f0.cr3"];
       delete flagMap["e:/x/f1.cr3"];
@@ -4262,6 +4296,43 @@
       paint();
       ok("filter off again: exactly the original tile", cap().includes("12 images") === false && label() === "12 images" && !cap().includes("hidden") && shownCountText() === "12 photos", `${cap()} | ${label()} | ${shownCountText()}`);
     } finally {
+      flagFilter = saved.filter;
+      body.innerHTML = saved.html;
+      groupings = saved.groupings;
+      setFlags(saved.flagMap);
+      setQuality(saved.qualityScores);
+      openCollection = saved.coll;
+    }
+  });
+
+  // --- #835: a card in the stack column that is too small for a badge shows a dot, not the badge ------------------
+  section("tiny stack cards drop their badge and name", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, coll: openCollection, filter: flagFilter, cls: document.body.className };
+    try {
+      const frames = (n) => Array.from({ length: n }, (_, i) => ({ filename: `t${i}.cr3`, path: `E:/x/t${i}.cr3` }));
+      const g = { key: "k835", uuid: "u835", count: 4, seed: 3, frames: frames(4), start: "2026-01-01 10:00:00", end: "2026-01-01 10:05:00" };
+      openCollection = { path: "E:/x", name: "x", count: 4 };
+      groupings = [g];
+      setQuality({});
+      setFlags({});
+      g.frames.forEach((f) => { flagMap[f.path.toLowerCase()] = 1; });
+      flagFilter = "all";
+      body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
+      paintGridFlags();
+      const count = () => body.querySelector(".stack .count");
+      const name = () => body.querySelector(".grouping-name");
+      ok("the rule: a column card is half a level-1 card, and 64 px is the line below which the badge goes (#835)",
+        stackColumnPlan(1400, 256).card >= SC_TINY && stackColumnPlan(1400, 100).card < SC_TINY, `${stackColumnPlan(1400, 256).card} ${stackColumnPlan(1400, 100).card} ${SC_TINY}`);
+      document.body.classList.add("stack-col");
+      const big = count().getBoundingClientRect();
+      ok("a normal column card keeps its badge: a pill with its text and its name", big.width > 14 && count().textContent.trim() !== "" && getComputedStyle(name()).display !== "none", `${big.width} ${getComputedStyle(name()).display}`);
+      document.body.classList.add("sc-tiny");
+      const small = count().getBoundingClientRect();
+      ok("a tiny card's badge is a small dot: no text size, about 10 px, its colour kept", small.width <= 12 && small.height <= 12 && parseFloat(getComputedStyle(count()).fontSize) === 0 && getComputedStyle(count()).backgroundColor !== "rgba(0, 0, 0, 0)", `${small.width}x${small.height} ${getComputedStyle(count()).backgroundColor}`);
+      ok("...and a tiny card shows no cut-off name", getComputedStyle(name()).display === "none");
+    } finally {
+      document.body.className = saved.cls;
       flagFilter = saved.filter;
       body.innerHTML = saved.html;
       groupings = saved.groupings;
