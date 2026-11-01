@@ -180,10 +180,10 @@ function fullViewOpen(path, g, { fromPreview = false } = {}) {
   // fromPreview: it was opened from preview-view (level 3), which is where Back returns to (#743)
   // The plumbing (the frames, the decoded pictures, the timers) is this object; where the viewer is (the photo's index, the zoom level
   // and the centre) is in the store, view.library.full, and reads and writes of those four go there.
-  if (!SL.getState().data.stacks[g.key]) SL.dispatch({ type: "fact/stack.put", stack: g }); // the stack it steps through is among the stacks
+  if (g.key !== SLState.SHORTLIST_KEY && !SL.getState().data.stacks[g.key]) SL.dispatch({ type: "fact/stack.put", stack: g }); // the stack it steps through is among the stacks (the Shortlist view's synthetic one is derived instead, #839)
   fullView = { full: null, deep: null, deepAsks: 0, deepUrl: "", deepTimer: null, deepSeq: 0, deepHeld: false };
   let fvMemo = { g: null, paths: null, frames: null };
-  Object.defineProperty(fullView, "g", { enumerable: true, configurable: true, get: () => SL.getState().data.stacks[(SL.getState().view.library.full || {}).stack] });
+  Object.defineProperty(fullView, "g", { enumerable: true, configurable: true, get: () => { const st = SL.getState(); return SLState.stackByKey(st.view, st.data, (st.view.library.full || {}).stack); } });
   Object.defineProperty(fullView, "fromPreview", { enumerable: true, configurable: true, get: () => !!(SL.getState().view.library.full || {}).fromPreview });
   Object.defineProperty(fullView, "frames", {
     enumerable: true,
