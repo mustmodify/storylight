@@ -13245,6 +13245,23 @@
       ok("a value that could not be measured shows a dash", cell("lens", ".an-val") === "\u2014");
       ok("a text value is shown as it is", cell("flag", ".an-val") === "pick");
       ok("a row's note is its tooltip", rowOf("blown_largest").title === "on the preview");
+      // #195: the raw's blown count arriving for the photo on screen asks for the report again; for another photo, or off this screen, it asks for nothing
+      {
+        const before = asked(n0).length;
+        window.Bus.publish("analysis/raw-blown", { path: "E:/Photography/b.cr3" });
+        await new Promise((r) => setTimeout(r, 30));
+        ok("the raw blown count of another photo asks for nothing (#195)", asked(n0).length === before, String(asked(n0).length - before));
+        window.Bus.publish("analysis/raw-blown", { path: "E:/Photography/a.cr3" });
+        await new Promise((r) => setTimeout(r, 30));
+        ok("...of the photo on screen it asks for that photo's report again", asked(n0).length === before + 1 && asked(n0).slice(-1)[0] === "E:/Photography/a.cr3", asked(n0).join());
+        showView("library");
+        const off = asked(n0).length;
+        window.Bus.publish("analysis/raw-blown", { path: "E:/Photography/a.cr3" });
+        await new Promise((r) => setTimeout(r, 30));
+        ok("...and off the Analysis screen it asks for nothing", asked(n0).length === off, String(asked(n0).length - off));
+        showView("analysis");
+        await new Promise((r) => setTimeout(r, 30));
+      }
       const tagsCard = document.querySelector('#analysis-panel [data-section="tags"]');
       const chipEls = () => [...tagsCard.querySelectorAll(".an-chip")];
       ok("the Tags card is one line of chips in the report's order, escaped", chipEls().map((c) => c.textContent).join("|") === "underexposed|person|face|dog|<b>|muted|wide" && !tagsCard.querySelector("b"), chipEls().map((c) => c.textContent).join("|"));
