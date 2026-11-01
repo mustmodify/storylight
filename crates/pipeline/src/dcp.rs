@@ -614,7 +614,16 @@ type Index = HashMap<String, HashMap<String, PathBuf>>;
 /// once per process by [`build_index`], which re-reads only the profiles that
 /// changed since the last launch.
 fn index() -> &'static Index {
-    INDEX.get_or_init(|| build_index(&search_paths(), &index_cache_path()).0)
+    INDEX.get_or_init(|| build_index_at(&search_paths(), CACHE_FILE.get().map(PathBuf::as_path)).0)
+}
+
+static CACHE_FILE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Where the index is remembered between launches (#520): the app says, once, before the index is built (`local_data_dir()/dcp-index.tsv`,
+/// which the tests redirect). A process that never says (a test, an example) builds the index in memory and writes no file: this crate
+/// has no business knowing the per-user folder, and a test that built the index used to write into the real one.
+pub fn set_cache_file(path: PathBuf) {
+    let _ = CACHE_FILE.set(path);
 }
 
 /// What one index build cost — logged by the shell so a slow launch says why.
@@ -648,14 +657,6 @@ pub fn warm_index(on_done: impl FnOnce(IndexStats) + Send + 'static) {
         .ok();
 }
 
-/// Where the index is remembered between launches.
-fn index_cache_path() -> PathBuf {
-    let base = std::env::var("LOCALAPPDATA")
-        .or_else(|_| std::env::var("APPDATA"))
-        .unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("Storylight").join("dcp-index.tsv")
-}
-
 /// One profile file as indexed: enough to skip parsing it next launch.
 #[derive(Debug, Clone, PartialEq)]
 struct Entry {
@@ -679,8 +680,13 @@ const CACHE_HEADER: &str = "storylight-dcp-index v1";
 /// files was the cost. Now only new or changed files are read. A missing,
 /// unreadable or stale cache just means a full scan, as before.
 fn build_index(roots: &[PathBuf], cache: &Path) -> (Index, IndexStats) {
+    build_index_at(roots, Some(cache))
+}
+
+/// [`build_index`] with no cache file at all when `cache` is None: everything is read, nothing is remembered or written.
+fn build_index_at(roots: &[PathBuf], cache: Option<&Path>) -> (Index, IndexStats) {
     let t = std::time::Instant::now();
-    let old = load_cache(cache);
+    let old = cache.map(load_cache).unwrap_or_default();
     let mut entries: Vec<(PathBuf, Entry)> = Vec::new();
     let mut parsed = 0usize;
     for root in roots {
@@ -707,7 +713,7 @@ fn build_index(roots: &[PathBuf], cache: &Path) -> (Index, IndexStats) {
     }
     // Rewrite only when it would say something different: a file was read, or
     // one the cache knew about is gone.
-    if parsed > 0 || entries.len() != old.len() {
+    if let Some(cache) = cache.filter(|_| parsed > 0 || entries.len() != old.len()) {
         save_cache(cache, &entries);
     }
     let mut by_model: Index = HashMap::new();
@@ -892,6 +898,27 @@ mod tests {
         std::fs::remove_file(root.join("sub/b.dcp")).unwrap();
         let (_, s4) = build_index(&[root.clone()], &cache);
         assert_eq!((s4.files, s4.parsed), (2, 0), "a removed file drops out");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #520: with no cache file (a process nobody called `set_cache_file` in: every test, every example) the index is built in memory:
+    /// everything is read every time and nothing is written anywhere, the per-user folder included.
+    #[test]
+    fn an_index_with_no_cache_file_writes_nothing() {
+        let d = temp_dir("nocache");
+        let root = d.join("profiles");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("broken.dcp"), b"not a profile").unwrap();
+        let real_cache = std::env::var("LOCALAPPDATA").or_else(|_| std::env::var("APPDATA")).ok().map(|b| PathBuf::from(b).join("Storylight").join("dcp-index.tsv"));
+        let before = real_cache.as_ref().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
+        for _ in 0..2 {
+            let (_, s) = build_index_at(&[root.clone()], None);
+            assert_eq!((s.files, s.parsed), (1, 1), "nothing is remembered, so every build reads the file");
+        }
+        let after = real_cache.as_ref().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
+        assert_eq!(before, after, "the per-user dcp-index.tsv was not touched");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "no cache file appeared beside the profiles");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "...nor in the profile folder");
         let _ = std::fs::remove_dir_all(&d);
     }
 
