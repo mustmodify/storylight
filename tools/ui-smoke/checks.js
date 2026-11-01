@@ -13801,6 +13801,9 @@
       const rowOf = (id) => document.querySelector(`#analysis-panel [data-row="${id}"]`);
       const cell = (id, cls) => rowOf(id).querySelector(cls).textContent.trim();
       const asked = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "photo_analysis").map((c) => c.args.path);
+      // asks closer than the 150 ms gap are coalesced to the last (#179): a check that needs one to go out at once lets the gap pass first
+      const gap = () => new Promise((r) => setTimeout(r, 200));
+      renderAnalysis.gapMs = 0; // the checks below step and re-ask in the same instant; the arrow-key check sets the real gap
       ok("Analysis has its own tab beside Develop", !!document.getElementById("tab-analysis") && !!views.analysis);
 
       developContext = null;
@@ -13839,6 +13842,7 @@
         window.Bus.publish("analysis/raw-blown", { path: "E:/Photography/b.cr3" });
         await new Promise((r) => setTimeout(r, 30));
         ok("the raw blown count of another photo asks for nothing (#195)", asked(n0).length === before, String(asked(n0).length - before));
+        await new Promise((r) => setTimeout(r, 250)); // past the 150 ms gap between asks (#179)
         window.Bus.publish("analysis/raw-blown", { path: "E:/Photography/a.cr3" });
         await new Promise((r) => setTimeout(r, 30));
         ok("...of the photo on screen it asks for that photo's report again", asked(n0).length === before + 1 && asked(n0).slice(-1)[0] === "E:/Photography/a.cr3", asked(n0).join());
@@ -13849,6 +13853,36 @@
         ok("...and off the Analysis screen it asks for nothing", asked(n0).length === off, String(asked(n0).length - off));
         showView("analysis");
         await new Promise((r) => setTimeout(r, 30));
+      }
+      // #179: holding an arrow (one step per key repeat) asks for the first photo at once and then only for the one it stops on, not one
+      // decode per photo stepped through
+      {
+        const keep = developContext;
+        developContext = {
+          collection: { name: "Shoot" }, key: "k", title: "Stack",
+          frames: Array.from({ length: 25 }, (_, i) => ({ path: `E:/Photography/s${i + 1}.cr3` })), index: 0,
+        };
+        renderAnalysis.gapMs = ANALYSIS_ASK_GAP_MS;
+        await new Promise((r) => setTimeout(r, 250)); // past the gap since the last ask
+        const n1 = window.__SL_CALLS.length;
+        renderAnalysis();
+        // 20 steps 30 ms apart (a held arrow's key repeat), longer than the gap in all: exactly the first ask and the one for where it stops
+        for (let i = 0; i < 20; i++) {
+          await new Promise((r) => setTimeout(r, 30));
+          stepAnalysis(1);
+        }
+        await new Promise((r) => setTimeout(r, 400));
+        const got = asked(n1);
+        ok("holding an arrow for 20 steps asks exactly twice: the first photo and the one it stops on (#179)",
+          got.join() === "E:/Photography/s1.cr3,E:/Photography/s21.cr3", got.join());
+        ok("...and what is shown is the photo it stopped on", /s21\.cr3/i.test(decodeURIComponent(document.querySelector("#analysis-photo img").src)), document.querySelector("#analysis-photo img").src);
+        renderAnalysis.gapMs = 0;
+        n0 = window.__SL_CALLS.length;
+        developContext = keep;
+        await new Promise((r) => setTimeout(r, 250));
+        renderAnalysis();
+        await new Promise((r) => setTimeout(r, 60));
+        ok("one step after a pause is asked for at once", asked(n0).join() === "E:/Photography/a.cr3", asked(n0).join());
       }
       const tagsCard = document.querySelector('#analysis-panel [data-section="tags"]');
       const chipEls = () => [...tagsCard.querySelectorAll(".an-chip")];
@@ -13885,6 +13919,7 @@
       ok("a section collapses on its header", document.querySelector('[data-section="light"]').classList.contains("collapsed"));
       document.querySelector('[data-an-toggle="light"]').click();
 
+      await gap();
       n0 = window.__SL_CALLS.length;
       document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
       await new Promise((r) => setTimeout(r, 30));
@@ -13895,8 +13930,10 @@
       const pending = new Promise((r) => (release = r));
       CANNED.photo_analysis_saved = CANNED.photo_analysis;
       CANNED.photo_analysis = pending;
+      await gap();
       renderAnalysis(); // asks for b, held
       CANNED.photo_analysis = CANNED.photo_analysis_saved;
+      await gap();
       developContext.index = 0;
       renderAnalysis(); // asks for a, answers at once
       await new Promise((r) => setTimeout(r, 30));
@@ -13912,6 +13949,7 @@
         CANNED.photo_analysis = new Promise((r) => (release2 = r));
         window.__SL_EMIT("health://tick", { score: 3.2, band: "green", waitLine: null });
         developContext.index = 1;
+        await gap();
         renderAnalysis(); // a photo not shown yet, held
         ok("a frame being measured shows a skeleton, not 'Measuring'", document.querySelectorAll("#analysis-panel .an-skel-card").length === 3 && !/Measuring/.test(document.getElementById("analysis-panel").textContent));
         ok("with a healthy machine there is no line", waitEl() && waitEl().hidden && waitEl().textContent === "");
@@ -13922,6 +13960,7 @@
         CANNED.photo_analysis = CANNED.photo_analysis_saved;
         developContext.index = 0;
         release2(CANNED.photo_analysis);
+        await gap();
         renderAnalysis();
         await new Promise((r) => setTimeout(r, 30));
         ok("the skeleton is replaced by the report", !document.getElementById("an-skel") && document.querySelectorAll("#analysis-panel [data-section]").length > 0);
