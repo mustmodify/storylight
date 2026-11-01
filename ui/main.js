@@ -729,9 +729,6 @@ document.addEventListener("pointerdown", (e) => {
   if (dd.contains(e.target) || $("health-pill").contains(e.target)) return;
   closeHealthDropdown();
 });
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") closeHealthDropdown();
-});
 
 // ------------------------------------------------------------------ views
 
@@ -2470,9 +2467,29 @@ window.addEventListener("pointerdown", (e) => {
   const btn = $("tasks-btn");
   if (!$("tasks-panel").contains(e.target) && !(btn && btn.contains(e.target))) closeTasksPanel();
 });
+
+/// ONE rule for Esc (#847): whatever consumes an Esc says so, so no screen also goes back on the same key. A floating thing that is open
+/// (a header card, the health dropdown, the Tasks panel, the Copy settings or Presets card) takes the Esc FIRST, here, in the capture
+/// phase, and stops it for every other handler; the screen's own back handlers (Develop, HDR, the drawer, preview-view, Winnow) never
+/// see that key. True when one closed. goBack asks it too, so the mouse's Back button closes the overlay before it leaves the screen.
+function closeTopOverlay() {
+  if (headerMenuOpen()) { closeHeaderMenus(); return true; }
+  const dd = $("health-dropdown");
+  if (dd && !dd.hidden) { closeHealthDropdown(); return true; }
+  const tp = $("tasks-panel");
+  if (tp && !tp.hidden) { closeTasksPanel(); return true; }
+  if (document.getElementById("copy-card")) { closeCopyCard(); return true; }
+  if (document.getElementById("preset-card")) { closePresetCard(); return true; }
+  return false;
+}
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") closeTasksPanel();
-});
+  if (e.key !== "Escape" || e.isComposing) return;
+  if (SL.getState().view.palette.open) return; // the palette has its own Esc (palette.js), first among equals
+  if (closeTopOverlay()) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+}, true);
 
 // ------------------------------------------- Lightroom-is-also-running warning
 

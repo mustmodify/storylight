@@ -3683,13 +3683,13 @@ function applyBodyClasses() {
   cl.toggle("shortlist-view", v.stack === SLState.SHORTLIST_KEY); // (not the const of ui/shortlist.js: this runs while library.js loads) the Shortlist view (#839): the drawer is the page, there is no stack column
   cl.toggle("preview-view-open", v.level === 3);
   cl.toggle("fullview-open", !!v.full);
-  cl.toggle("winnow-view", !!(v.winnow && v.winnow.on));
+  cl.toggle("winnow-view", !!(v.winnow && v.winnow.on) && SL.getState().view.screen === "library"); // only while the library is the screen: Develop, Settings, Home... keep their header (#846); Winnow stays on underneath and returns on Back
   cl.toggle("stack-col", !!stackCol);
   cl.toggle("sc-one-wide", !!(stackCol && stackCol.oneWide));
   cl.toggle("sc-tiny", !!(stackCol && stackCol.tiny)); // the cards are too small for a badge (#835)
 }
 SL.render((next, prev) => {
-  if (next.view.library === prev.view.library) return;
+  if (next.view.library === prev.view.library && next.view.screen === prev.view.screen) return;
   applyBodyClasses();
 });
 
@@ -6834,7 +6834,7 @@ tabs.library.onclick = () => showLibrary();
 // with the two levels those don't cover: a collection's grid back to the
 // collections list, and any non-Home view back to Home.
 function goBack() {
-  if (headerMenuOpen()) { closeHeaderMenus(); return; }
+  if (closeTopOverlay()) return; // a card, the health dropdown or the Tasks panel takes the Back first (#847)
   if (fullViewIsOpen()) { fullViewBack(); return; } // zoomed out one level first (#605)
   if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
   if (previewViewIsOpen() && onScreen("library")) { previewViewClose(); return; }
