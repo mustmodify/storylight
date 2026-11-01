@@ -14073,6 +14073,7 @@
           }
           pvInfoModeSet("auto"); size(1600, 1000);
           const word = { words: ["info"], view: "info" };
+          ok("/info is the word (no second name for it)", !PALETTE_WORDS.some((w) => w.words.includes("details")) && PALETTE_WORDS.some((w) => w.view === "info" && w.words.length === 1 && w.words[0] === "info"));
           paletteStageB(word, "", "info").plan.run();
           ok("the /info word turns the details off when they show, and it is kept (storylight.pvInfo)", pvInfoMode() === "off" && localStorage.getItem("storylight.pvInfo") === "off" && el.dataset.details === "off", `${pvInfoMode()} ${el.dataset.details}`);
           paletteStageB(word, "", "info").plan.run();
