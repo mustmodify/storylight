@@ -14,6 +14,7 @@
   // view: what the screen should show. data: mirrors of the catalog, changed only by facts and their replies.
   S.initial = () => ({
     view: {
+      from: "", // the screen that showed before this one (Back from Analysis, Settings, Import or Dev goes there, #850)
       screen: "home", // home | import | library | develop | analysis | hdr | settings | dev; "" when none is showing (a check can ask for that)
       library: {
         collection: null, // the open collection's uuid; null at the library root
@@ -194,7 +195,7 @@
   const SCREENS = ["home", "import", "library", "develop", "analysis", "hdr", "settings", "dev", ""];
   def("screen.set", (v, d, { screen }) => {
     if (!SCREENS.includes(screen)) throw new Error(`${screen} is not a screen`);
-    return same(v.screen === screen ? v : Object.assign({}, v, { screen }), d);
+    return same(v.screen === screen ? v : Object.assign({}, v, { screen, from: v.screen || v.from }), d);
   });
 
   // --- view: the library ---

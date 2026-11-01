@@ -838,6 +838,7 @@ async function renderLibraryRoot() {
       .join("") +
     "</div>";
   wireLibraryRootHead();
+  if (renderLibraryRoot.keep != null) { views.library.scrollTop = renderLibraryRoot.keep; renderLibraryRoot.keep = null; }
   document.querySelectorAll(".coll-card").forEach((el) => {
     el.onclick = async () => {
       const c = collections[Number(el.dataset.i)];
@@ -847,6 +848,7 @@ async function renderLibraryRoot() {
       }
       // A locked collection asks its password first (the backend keeps the unlock window; the page only asks)
       if (!(await unlockCollectionIfNeeded(c))) return;
+      renderLibraryRoot.keep = views.library.scrollTop; // Back from the collection finds the list where it was left (#850)
       enterCollection(c);
     };
   });
@@ -6840,7 +6842,12 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-tabs.library.onclick = () => showLibrary();
+// The Library tab from Develop or the HDR screen goes back to the drawer (and preview-view) that was open, not to a closed grid (#850).
+tabs.library.onclick = () => {
+  if (onScreen("hdr")) { hdrClose(); return; }
+  if (onScreen("develop") && developContext && !developContext.home && developContext.collection) { backToGrouping(); return; }
+  showLibrary();
+};
 
 // One level out, wherever "here" is — the same priority order Escape already
 // uses in each context (context menu, then loupe, then develop), extended
@@ -6857,6 +6864,15 @@ function goBack() {
   if (onScreen("develop") && zoomOutOne()) return;
   if (onScreen("develop") && developContext) { backToGrouping(); return; }
   if (onScreen("library") && openCollection) { renderLibraryRoot(); return; }
+  // Analysis is a side trip from Develop; Settings, Import and Dev go back to the screen the user came from (#850)
+  if (onScreen("analysis") && developContext) { tabs.develop.onclick(); return; }
+  const from = SL.getState().view.from;
+  if ((onScreen("settings") || onScreen("import") || onScreen("dev") || onScreen("analysis")) && from && from !== SL.getState().view.screen) {
+    if (from === "develop") tabs.develop.onclick();
+    else if (from === "home") showHome();
+    else showView(from);
+    return;
+  }
   if (!onScreen("home")) { showHome(); return; }
 }
 

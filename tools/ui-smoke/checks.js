@@ -8014,6 +8014,65 @@
         removeLoupe(); grid();
         await leaveAndBack(one[0].path, gs);
         ok("a single photo opened from the grid: Back is the grid, not a one-photo drawer", !document.querySelector(".stack-loupe") && !!document.querySelector('.grouping[data-key="k850s"]'), `${!!document.querySelector(".stack-loupe")}`);
+        // (e): the Library tab from Develop returns to the drawer and its preview-view that were open
+        removeLoupe(); grid();
+        expandStack(g, document.querySelector(`.grouping[data-key="k850"] .stack`));
+        previewViewOpen(many[7].path, g);
+        openInDevelop(many[7].path, g);
+        await wait(60);
+        tabs.library.onclick();
+        await wait(60);
+        ok("the Library tab from Develop returns to the open drawer and its preview-view (it used to close both)", onScreen("library") && !!document.querySelector(".stack-loupe") && previewViewIsOpen(), `${onScreen("library")} ${!!document.querySelector(".stack-loupe")} ${previewViewIsOpen()}`);
+        // (f): Back from Analysis goes to Develop; from Import goes to where the user came from
+        removeLoupe(); grid();
+        expandStack(g, document.querySelector(`.grouping[data-key="k850"] .stack`));
+        openInDevelop(many[2].path, g);
+        await wait(60);
+        showView("analysis");
+        goBack();
+        await wait(30);
+        ok("Back from Analysis goes to Develop, not Home", onScreen("develop"), SL.getState().view.screen);
+        showView("library");
+        showView("import");
+        goBack();
+        ok("Back from Import goes to the screen the user came from (the library), not Home", onScreen("library"), SL.getState().view.screen);
+        showView("develop");
+        showView("dev");
+        goBack();
+        ok("...and from the Dev screen to Develop", onScreen("develop"), SL.getState().view.screen);
+        showView("library");
+        // (h): Develop by its tab, from a drawer with preview-view open: Back goes to THAT drawer as it is now
+        removeLoupe(); grid();
+        expandStack(g, document.querySelector(`.grouping[data-key="k850"] .stack`));
+        openInDevelop(many[4].path, g);
+        await wait(60);
+        backToGrouping();
+        await wait(60);
+        previewViewOpen(many[4].path, g);
+        sortKeys.stack = "rating";
+        tabs.develop.onclick();
+        await wait(30);
+        ok("Develop entered by its tab from an open drawer: its way back is the drawer as it is now (preview-view, sort)", !!developContext && developContext.fromPreviewView === true && developContext.stackSort === "rating", JSON.stringify(developContext && { p: developContext.fromPreviewView, s: developContext.stackSort }));
+        showView("library");
+        // (g): Back from a collection to the list finds the list scrolled where it was left
+        {
+          const was = CANNED.library_collections;
+          CANNED.library_collections = Array.from({ length: 60 }, (_, i) => ({ name: `Coll ${i}`, path: `E:/coll850/${i}`, count: 3, total_bytes: 3000, start: "", end: "", present: true, cover: null }));
+          try {
+            removeLoupe(); openCollection = null;
+            await renderLibraryRoot();
+            const v = views.library;
+            v.scrollTop = 500;
+            const at = v.scrollTop;
+            document.querySelector('.coll-card[data-i="20"]').click();
+            await wait(80);
+            goBack();
+            await wait(120);
+            ok("Back from a collection to the list keeps the list's scroll", at > 100 && Math.abs(views.library.scrollTop - at) <= 2, `${at} -> ${views.library.scrollTop}`);
+          } finally {
+            CANNED.library_collections = was;
+          }
+        }
       } catch (e) {
         results.push({ name: "Back from Develop keeps the place (threw)", pass: false, detail: String((e && e.stack) || e) });
       } finally {
