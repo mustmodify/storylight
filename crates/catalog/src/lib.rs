@@ -547,7 +547,7 @@ impl CatalogTx<'_> {
             "INSERT INTO photos(path, collection_id, filename, flag, edited_at, xmp_dirty)
              VALUES(?1, ?2, ?3, ?4, unixepoch('subsec'), 1)
              ON CONFLICT(path) DO UPDATE SET flag=excluded.flag,
-               edited_at=unixepoch('subsec'), xmp_dirty=1",
+               edited_at=max(unixepoch('subsec'), edited_at + 0.001), xmp_dirty=1",
             params![key, coll, filename, flag.clamp(-1, 1)],
         )?;
         Ok(())
@@ -619,7 +619,7 @@ impl CatalogTx<'_> {
             anyhow::bail!("another label is already called {other}");
         }
         self.tx.execute("UPDATE labels SET name=?2, updated_at=unixepoch() WHERE slot=?1", params![slot, name])?;
-        self.tx.execute("UPDATE photos SET xmp_dirty=1, edited_at=unixepoch('subsec') WHERE label_slot=?1", [slot])?;
+        self.tx.execute("UPDATE photos SET xmp_dirty=1, edited_at=max(unixepoch('subsec'), edited_at + 0.001) WHERE label_slot=?1", [slot])?;
         Ok(())
     }
 
@@ -1114,7 +1114,7 @@ impl CatalogTx<'_> {
             "INSERT INTO develop_edits(path, params, params_version, edited_at, xmp_dirty)
              VALUES(?1, ?2, 1, unixepoch('subsec'), 1)
              ON CONFLICT(path) DO UPDATE SET params=excluded.params,
-               edited_at=unixepoch('subsec'), xmp_dirty=1",
+               edited_at=max(unixepoch('subsec'), edited_at + 0.001), xmp_dirty=1",
             params![pathkey::canon(path), params_json],
         )?;
         Ok(())
@@ -4111,7 +4111,7 @@ impl Catalog {
             "INSERT INTO develop_edits(path, params, params_version, edited_at, xmp_dirty)
              VALUES(?1, ?2, 1, unixepoch('subsec'), 1)
              ON CONFLICT(path) DO UPDATE SET params=excluded.params,
-               edited_at=unixepoch('subsec'), xmp_dirty=1",
+               edited_at=max(unixepoch('subsec'), edited_at + 0.001), xmp_dirty=1",
             params![path, params_json],
         )?;
         Ok(())
