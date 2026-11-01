@@ -32,6 +32,7 @@ const HDR_WORDS = {
   base: "Base",
   baseTitle: "The reference frame: the mid exposure, the one the others are lined up to",
   merge: "Merge HDR",
+  mergeElsewhere: (name) => `A merge is running for ${name}. Merge is here once it ends.`,
   mergeNote: "Nothing is computed until you press Merge HDR.",
   mergeTitle: "Merge these exposures into one picture, saved next to them",
   working: "Merging\u2026",
@@ -194,12 +195,14 @@ function hdrSources(frames, bracketFor, bracketId) {
 // merge (photo, problems or compare), the lower-resolution merge made on opening (#723 step 6), and the camera's own HDR JPG of the bracket if it
 // has one. `hdrState` is a deep proxy over it, so the code below reads and changes it as it always did and every change is a dispatch.
 const hdrState = SL.hdrProxy;
+/// The merge that is still running for a bracket that is no longer open (#848): a plain copy (hdrState.merge is a view of the store and would read the next bracket's). One merge at a time.
+const hdrBg = { merge: null };
 
 /// The Eligibility tab's state: which merge's mosaic it shows, the regions, the picture, the pick.
 const hdrNewElig = () => ({ merge: null, status: "idle", task: null, done: 0, total: 0, regions: [], limits: { clipped: 20, crushed: 20, moved: 25 }, map: null, image: null, crop: null, selected: null, picked: [], dragUntil: 0, note: "", sources: 0, filter: null, weights: null, bias: [1, 1], behind: false, saving: null, savingDone: 0, savingTotal: 0 });
 hdrState.elig = hdrNewElig();
 
-const hdrNewMerge = () => ({ status: "idle", task: null, by: null, done: 0, total: 0, message: "", result: null, problems: null });
+const hdrNewMerge = () => ({ status: "idle", task: null, bracket: null, title: "", by: null, done: 0, total: 0, message: "", result: null, problems: null });
 
 function hdrEl() {
   return $("hdr");
@@ -403,9 +406,9 @@ function hdrRenderSide() {
     $("hdr-panel").innerHTML = `<h3>${esc(t.name)}</h3>${hdrEligHtml()}`;
     hdrEligWire();
     const go = $("hdr-merge");
-    go.disabled = m.status === "running" || m.status === "done";
+    go.disabled = m.status === "running" || m.status === "done" || !!hdrBg.merge;
     go.title = HDR_WORDS.mergeTitle;
-    $("hdr-merge-note").textContent = "";
+    $("hdr-merge-note").textContent = hdrBg.merge ? HDR_WORDS.mergeElsewhere(hdrBg.merge.title) : "";
     return;
   }
   let body = `<p>${esc(HDR_WORDS.automaticHelp)}</p>`;
@@ -432,9 +435,9 @@ function hdrRenderSide() {
   const cancel = $("hdr-cancel");
   if (cancel) cancel.onclick = () => hdrCancelMerge();
   const go = $("hdr-merge");
-  go.disabled = m.status === "running" || m.status === "done";
+  go.disabled = m.status === "running" || m.status === "done" || !!hdrBg.merge;
   go.title = HDR_WORDS.mergeTitle;
-  $("hdr-merge-note").textContent = m.status === "idle" && !m.message ? HDR_WORDS.mergeNote : "";
+  $("hdr-merge-note").textContent = hdrBg.merge ? HDR_WORDS.mergeElsewhere(hdrBg.merge.title) : m.status === "idle" && !m.message ? HDR_WORDS.mergeNote : "";
 }
 
 // ------------------------------------------------------------------ the Eligibility tab (4c)
@@ -1015,6 +1018,10 @@ async function hdrStartPreview() {
       base: base.path,
     });
     if (hdrState.preview !== p) return; // the screen was opened on another bracket meanwhile
+    if (p.status !== "running") { // the screen was closed (or a merge began) while the ask was on its way: the task it started is not wanted (#848)
+      if (r && r.task != null) Bus.request("task.cancel", { task: r.task }).catch(() => {});
+      return;
+    }
     p.task = r && r.task != null ? r.task : null;
     if (p.task == null) p.status = "failed";
   } catch (e) {
@@ -1051,10 +1058,10 @@ Bus.on("task/error", (p) => {
 /// Ask for the merge of the open bracket and follow its task.
 async function hdrStartMerge() {
   const m = hdrState.merge;
-  if (m.status === "running" || !hdrState.sources.length) return;
+  if (m.status === "running" || hdrBg.merge || !hdrState.sources.length) return; // one merge at a time, whichever bracket it is for (#848)
   const base = hdrState.sources.find((s) => s.base) || hdrState.sources[0];
   hdrStopPreview();
-  Object.assign(m, hdrNewMerge(), { status: "running" });
+  Object.assign(m, hdrNewMerge(), { status: "running", bracket: hdrState.bracketId, title: base.filename || "" });
   hdrState.view = "photo";
   hdrRenderSide();
   try {
@@ -1066,6 +1073,7 @@ async function hdrStartMerge() {
     });
     m.task = r && r.task != null ? r.task : null;
     m.by = r && r.by ? r.by : null;
+    if (hdrBg.merge && hdrBg.merge.bracket === m.bracket && hdrBg.merge.task == null) Object.assign(hdrBg.merge, { task: m.task, by: m.by }); // the screen moved to another bracket before the answer came (#848)
   } catch (e) {
     Object.assign(m, { status: "failed", message: HDR_WORDS.failed(String((e && e.message) || e)) });
     hdrRenderSide();
@@ -1079,16 +1087,26 @@ function hdrCancelMerge() {
 }
 
 // The task's own facts: progress (a fifth at a time), then done with the file, or error.
+/// The merge a task's answer belongs to: the open bracket's, or the one still running for the bracket that was left (#848).
+const hdrMergeOf = (p) => [hdrState.merge, hdrBg.merge].find((x) => x && x.status === "running" && p && x.task != null && p.id === x.task) || null;
+/// The merge for a bracket that is no longer open ended: its file is in that bracket's stack; the open screen shows nothing of it.
+function hdrBackgroundEnded(m) {
+  if (hdrBg.merge !== m) return false;
+  hdrBg.merge = null;
+  hdrRenderSide();
+  return true;
+}
 Bus.on("task/progress", (p) => {
-  const m = hdrState.merge;
-  if (!p || m.status !== "running" || p.id !== m.task) return;
+  const m = hdrMergeOf(p);
+  if (!m || m === hdrBg.merge) return; // the other bracket's progress is not shown here
   m.done = p.done;
   m.total = p.total;
   hdrRenderSide();
 });
 Bus.on("task/done", (p) => {
-  const m = hdrState.merge;
-  if (!p || m.status !== "running" || p.id !== m.task) return;
+  const m = hdrMergeOf(p);
+  if (!m) return;
+  if (hdrBackgroundEnded(m)) return;
   Object.assign(m, { status: "done", result: String(p.detail || ""), message: "" });
   hdrState.shown = m.result;
   hdrRenderSources();
@@ -1112,8 +1130,9 @@ async function hdrFetchResult(m) {
   }
 }
 Bus.on("task/error", (p) => {
-  const m = hdrState.merge;
-  if (!p || m.status !== "running" || p.id !== m.task) return;
+  const m = hdrMergeOf(p);
+  if (!m) return;
+  if (hdrBackgroundEnded(m)) return;
   const cancelled = p.detail === "cancelled";
   Object.assign(m, { status: cancelled ? "idle" : "failed", message: cancelled ? HDR_WORDS.cancelled : HDR_WORDS.failed(String(p.detail || "")) });
   hdrRenderSide();
@@ -1145,7 +1164,11 @@ function hdrOpen(bracketId) {
   hdrState.tab = "auto";
   hdrState.elig = hdrNewElig();
   // Opening a bracket starts from before any merge; one still running keeps running.
-  if (hdrState.merge.status !== "running") hdrState.merge = hdrNewMerge();
+  // (#848) A merge still running for ANOTHER bracket keeps running behind this one: its progress and its result are not this bracket's, and Merge waits for it.
+  const bg = hdrBg.merge;
+  if (bg && bg.bracket === bracketId) { hdrState.merge = { ...bg }; hdrBg.merge = null; } // back to the bracket that is merging
+  else if (hdrState.merge.status === "running" && hdrState.merge.bracket !== bracketId) { hdrBg.merge = { ...hdrState.merge }; hdrState.merge = hdrNewMerge(); }
+  else if (hdrState.merge.status !== "running") hdrState.merge = hdrNewMerge();
   hdrState.view = "photo";
   hdrStopPreview();
   hdrState.preview = { status: "idle", task: null, image: null };
@@ -1172,6 +1195,12 @@ function hdrOpen(bracketId) {
 
 /// Back to the stack the screen was opened from.
 function hdrClose() {
+  hdrStopPreview(); // a preview still being made is cancelled: a late answer redraws a hidden screen (#848)
+  const e = hdrState.elig;
+  if (e.status === "opening" && e.task != null) {
+    Bus.request("task.cancel", { task: e.task }).catch(() => {});
+    Object.assign(e, { status: "idle", task: null });
+  }
   showView("library");
   if (typeof setWindowTitle === "function" && typeof openCollection !== "undefined" && openCollection) setWindowTitle(openCollection.name);
 }
