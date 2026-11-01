@@ -3881,7 +3881,9 @@ function enterStackColumn() {
   if (!body) return;
   const stackTile = body.querySelector(".grouping .stack");
   const sb = view.offsetWidth - view.clientWidth;
-  const measured = stackTile ? stackTile.getBoundingClientRect().width : 0;
+  // the LAYOUT width (offsetWidth), never the painted rect: Back re-renders the grid and its FLIP scales every card to about half for the first frames, and a
+  // rect measured then halved the column on each Develop -> Back (120 -> 60 -> 30 -> 15 px: slivers, and the frameColumnPlan hang of #842) (#844)
+  const measured = stackTile ? stackTile.offsetWidth : 0;
   const l1 = measured > 0 ? measured : level1CardWidth(view.offsetWidth - sb); // a tile not laid out (0 wide) falls back to what the grid would give
   const first = cardRects();
   stackCol = { l1, sb, viewScroll: view.scrollTop };
@@ -4100,7 +4102,7 @@ function alignDrawerChrome() {
 /// A shrunk stack card's width (and height: the tile is square), 0 at level 1.
 function stackColumnCardWidth() {
   const tile = document.querySelector("body.stack-col #library-body .grouping .stack");
-  const w = tile ? tile.getBoundingClientRect().width : parseFloat(document.body.style.getPropertyValue("--sc-card")) || 0;
+  const w = tile ? tile.offsetWidth : parseFloat(document.body.style.getPropertyValue("--sc-card")) || 0; // layout width: a card mid enter-FLIP reads about 2x as a painted rect (#844)
   return w;
 }
 
