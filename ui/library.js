@@ -733,9 +733,10 @@ async function restoreLocationOnce() {
     if (!c.present) return false;
     // A Locked collection is not opened by itself at start-up: nobody has typed its password (#707)
     if (await collectionIsShut(c.path)) return false;
+    if (wentElsewhere()) return true; // the user moved on while the lock was asked about: the saved place does not pull them back (#851)
     await enterCollection(c);
     slog(`restored last location: ${c.name}`);
-    if (onScreen("library") && openCollection && openCollection.path === c.path) {
+    if (onScreen("library") && openCollection && openCollection.path === c.path && !stackOpen()) { // a stack the user opened meanwhile is theirs: the saved one does not toggle it shut or switch it (#851)
       const plan = SLState.restore.plan(saved, SL.getState().data);
       try {
         applyRestorePlan(plan);
@@ -4714,7 +4715,7 @@ function expandStack(g0, stackEl, keep) {
   // Ctrl+Left arrives on the previous stack's LAST photo (the ones the filter hides do not count), Ctrl+Right and a
   // plain open on the first (#657)
   const shownFrames = gd.frames.filter((f) => !isIgnored(f) && framePasses(f.path));
-  const landOn = keep && keep.focus === "last" ? shownFrames[shownFrames.length - 1] : shownFrames[0];
+  const landOn = keep && keep.file ? shownFrames.find((f) => f.filename === keep.file) || shownFrames[0] : keep && keep.focus === "last" ? shownFrames[shownFrames.length - 1] : shownFrames[0]; // keep.file: the palette went to this photo of another stack (#851)
   focusFile = landOn ? landOn.filename : gd.frames[0] ? gd.frames[0].filename : null;
   if (keep && keep.select && landOn) frameSelection = new Set([landOn.filename]); // a flag emptied the last stack: the landing photo is selected alone (#783)
   noteStackFocus(); // the frame it opens on is the likeliest Edit
@@ -6456,7 +6457,20 @@ function updateGroupingMergeBar() {
 // the stack without returning to the grid each time.
 // (developContext is view.develop.context in the store: ui/state/page.js. Change its fields with patchDevelopContext, never by assignment.)
 
+/// Edit: put the rendered picture on the viewport (open_preview), THEN open Develop. The user may have moved on while that was asked (Esc, the
+/// drawer closed, Home, or Edit on another photo): then Develop is not opened (#851). `still` says whether what the Edit came from is still up.
+async function editInDevelop(path, g, flags, still) {
+  const mine = ++editInDevelop.seq;
+  const key = openGrouping;
+  const screen = SL.getState().view.screen;
+  await invoke("open_preview", { path }).catch(() => {});
+  if (mine !== editInDevelop.seq || SL.getState().view.screen !== screen || openGrouping !== key || (still && !still())) return;
+  openInDevelop(path, g, flags);
+}
+editInDevelop.seq = 0;
+
 async function openInDevelop(path, grouping, { fromFullView = false, fromPreviewView = false, fromFullViewPreview = false } = {}) {
+  if (typeof previewViewCancelOpen === "function") previewViewCancelOpen(); // a first click's pending preview-view must not open behind Develop (#851)
   slog(`develop open: ${path.split(/[\\/]/).pop()}`);
   Bus.send("recent.photo.add", { path });
   if (grouping) {
@@ -7873,6 +7887,11 @@ function paletteGoTo(path) {
   }
   if (g.frames.length > 1 || g.count > 1) {
     if (openGrouping !== g.key || !stackOpen()) {
+      const prev = document.querySelector(".stack-loupe:not(.leaving)");
+      if (prev && stackOpen()) { // another stack is open: the drawer switches (a timer), and the switch lands on THIS photo, not the stack's first (#851)
+        switchStack(g, prev, { focus: "file", file: frame.filename, select: true, preview: previewViewIsOpen() });
+        return true;
+      }
       const tile = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`);
       expandStack(g, tile);
     }

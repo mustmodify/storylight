@@ -8207,6 +8207,125 @@
       }
     }
 
+    // --- #851: a late answer does not move the user after they have left ---------------------------------------------------------
+    {
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, ctx: developContext, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML, open: openInDevelop };
+      const wasLib = onScreen("library");
+      try {
+        setScreen("library");
+        openCollection = { name: "c851", path: "E:/c851" };
+        const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/c851/${n}.cr3`, captured: "10:00", epoch: 1000 }));
+        const g = { key: "k851", uuid: "u-851", is_stack: true, count: 3, start: 0, end: 0, frames, name: "K851" };
+        for (const f of frames) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+        groupings = [g];
+        const opened = [];
+        openInDevelop = (p) => opened.push(p);
+        expandStack(g, null);
+        previewViewOpen(frames[0].path, g);
+        // (a) Edit on A, then at once on B: only B opens
+        previewViewEdit();
+        previewViewShow(frames[1].path);
+        previewViewEdit();
+        await wait(60);
+        ok("Edit on A and quickly on B opens only B in Develop", opened.length === 1 && opened[0] === frames[1].path, JSON.stringify(opened));
+        // (a) Esc (the preview closes) while open_preview is on its way: Develop does not open
+        opened.length = 0;
+        previewViewShow(frames[0].path);
+        previewViewEdit();
+        previewViewClose();
+        await wait(60);
+        ok("Edit, then the preview closes before the answer: Develop is not opened", opened.length === 0, JSON.stringify(opened));
+        // (a) the drawer is closed meanwhile
+        previewViewOpen(frames[2].path, g);
+        previewViewEdit();
+        closeLoupe();
+        await wait(60);
+        ok("...nor when the drawer closes", opened.length === 0, JSON.stringify(opened));
+        // (b) a first click's pending open does not open the preview behind Develop
+        openInDevelop = saved.open;
+        removeLoupe(); expandStack(g, null);
+        previewViewClick(frames[0].path, g); // the 260 ms single-click timer starts
+        openInDevelop(frames[0].path, g); // E / Enter
+        await wait(400);
+        ok("a first click's pending preview-view is cancelled by opening Develop (it opened behind it)", !previewViewIsOpen(), String(previewViewIsOpen()));
+      } catch (e) {
+        results.push({ name: "late answers (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        openInDevelop = saved.open;
+        try { if (previewViewIsOpen()) previewViewClose(); removeLoupe(); } catch (e) {}
+        developContext = saved.ctx;
+        groupings = saved.groupings;
+        openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+        for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+        Object.assign(dimsMap, saved.dims);
+        $("library-body").innerHTML = saved.html;
+        toggleScreen("library", wasLib);
+        if (onScreen("develop")) showView("library");
+      }
+    }
+
+
+    // --- #851 (e): a screen report that failed is sent again ---------------------------------------------------------------------
+    try {
+      const reports = () => window.__SL_CALLS.filter((c) => c.cmd === "ui_screen_report").length;
+      const wasLast = lastScreen, wasFail = window.__SL_INVOKE_FAIL;
+      try {
+        lastScreen = null;
+        window.__SL_INVOKE_FAIL = { ui_screen_report: "no" };
+        const n0 = reports();
+        screenReportTick();
+        await wait(20);
+        ok("a screen report that fails does not count as sent: the next tick asks again", reports() === n0 + 1 && lastScreen === null, `${reports() - n0} ${lastScreen}`);
+        // (f) the hue picker's armed state goes with Develop
+        const wasScreen = SL.getState().view.screen;
+        showView("develop");
+        huePick = { mi: 0, ci: 0 };
+        showView("home");
+        ok("the colour picker is not left armed after leaving Develop", huePick === null, JSON.stringify(huePick));
+        setScreen(wasScreen);
+        window.__SL_INVOKE_FAIL = wasFail;
+        screenReportTick();
+        await wait(20);
+        screenReportTick();
+        ok("...and once it goes through, it is not repeated", reports() === n0 + 2 && lastScreen !== null, String(reports() - n0));
+      } finally {
+        lastScreen = wasLast;
+        window.__SL_INVOKE_FAIL = wasFail;
+      }
+    } catch (e) {
+      results.push({ name: "screen report resend (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #851 (d): the palette goes to a photo of ANOTHER stack and lands on that photo ------------------------------------------
+    {
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML };
+      const wasLib = onScreen("library");
+      try {
+        setScreen("library");
+        openCollection = { name: "c851d", path: "E:/c851d" };
+        const mk = (k, n) => ({ key: k, uuid: `u-${k}`, is_stack: true, count: n, start: 0, end: 0, name: k, frames: Array.from({ length: n }, (_, i) => ({ filename: `${k}${i}.cr3`, path: `E:/c851d/${k}${i}.cr3`, captured: `10:0${i}`, epoch: 1000 + i })) });
+        const A = mk("sa", 5), B = mk("sb", 6);
+        for (const f of [...A.frames, ...B.frames]) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+        groupings = [A, B];
+        $("library-body").innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
+        tagGroupingFrames();
+        expandStack(A, document.querySelector('.grouping[data-key="sa"] .stack'));
+        paletteGoTo(B.frames[4].path);
+        await wait(500);
+        ok("the palette to a photo of another stack lands on THAT photo (it used to land on the new stack's first)", openGrouping === "sb" && focusFile === "sb4.cr3" && [...frameSelection].join() === "sb4.cr3", `${openGrouping} ${focusFile}`);
+      } catch (e) {
+        results.push({ name: "palette to another stack (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { removeLoupe(); } catch (e) {}
+        groupings = saved.groupings;
+        openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+        for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+        Object.assign(dimsMap, saved.dims);
+        $("library-body").innerHTML = saved.html;
+        toggleScreen("library", wasLib);
+      }
+    }
+
     // --- #848: a merge belongs to its bracket; closing the screen lets go of its preview ----------------------------------------
     try {
       const saved = { map: bracketMap, open: openLoupeG, coll: openCollection, reply: window.__SL_BUS_REPLY, body: document.body.style.cssText };
