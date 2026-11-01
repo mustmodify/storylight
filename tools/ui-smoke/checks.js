@@ -7918,6 +7918,64 @@
     }
 
 
+    // --- #848: a merge belongs to its bracket; closing the screen lets go of its preview ----------------------------------------
+    try {
+      const saved = { map: bracketMap, open: openLoupeG, coll: openCollection, reply: window.__SL_BUS_REPLY, body: document.body.style.cssText };
+      const fr = (name) => ({ path: `C:/p/${name}`, filename: name });
+      const tag = (id, role, ev) => ({ id, role, size: 4, ev });
+      const fact = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });
+      const requests = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+      try {
+        bracketMap = {
+          "c:/p/m1.cr3": tag("m1.CR3", "base", 8), "c:/p/m2.cr3": tag("m1.CR3", "wing", 10), "c:/p/m3.cr3": tag("m1.CR3", "wing", 6),
+          "c:/p/n1.cr3": tag("n1.CR3", "base", 8), "c:/p/n2.cr3": tag("n1.CR3", "wing", 10), "c:/p/n3.cr3": tag("n1.CR3", "wing", 6),
+        };
+        openLoupeG = { frames: ["m1.CR3", "m2.CR3", "m3.CR3", "n1.CR3", "n2.CR3", "n3.CR3"].map(fr) };
+        openCollection = { path: "C:/p", name: "p" };
+        window.__SL_CALLS.length = 0;
+        window.__SL_BUS_REPLY = { "hdr.preview.run": { task: 61 }, "hdr.merge.run": { task: 62, by: "req-62" }, "task.cancel": { cancelled: true } };
+        hdrState.merge = hdrNewMerge();
+        hdrBg.merge = null;
+        hdrOpen("m1.CR3");
+        await wait(30);
+        $("hdr-merge").click();
+        await wait(30);
+        ok("(set up: a merge is running for bracket m1)", hdrState.merge.status === "running" && hdrState.merge.bracket === "m1.CR3" && hdrState.merge.task === 62, JSON.stringify(hdrState.merge));
+        hdrOpen("n1.CR3");
+        await wait(30);
+        ok("opening ANOTHER bracket does not show the running merge as its own: the merge is idle, no progress, nothing to cancel", hdrState.merge.status === "idle" && !$("hdr-cancel") && !/Working/.test($("hdr-panel").textContent), JSON.stringify(hdrState.merge));
+        ok("...Merge waits, and says which bracket's merge is running", $("hdr-merge").disabled && /A merge is running for m1\.CR3/.test($("hdr-merge-note").textContent), $("hdr-merge-note").textContent);
+        fact("task/progress", { id: 62, done: 4, total: 5 });
+        ok("...the other bracket's progress is not drawn here", hdrState.merge.done === 0);
+        fact("task/done", { id: 62, label: "HDR merge", detail: "C:/lib/m1-SL-HDR.dng" });
+        await wait(30);
+        ok("...and its result is not this bracket's: no merge, no shown file, no result fetched for it; Merge is open again", hdrState.merge.status === "idle" && hdrState.merge.result === null && hdrState.shown !== "C:/lib/m1-SL-HDR.dng" && requests("hdr.merge.get").length === 0 && !$("hdr-merge").disabled, `${hdrState.merge.status} ${hdrState.shown}`);
+        // the screen closing lets go of its preview and the Eligibility task
+        window.__SL_BUS_REPLY["hdr.preview.run"] = { task: 63 };
+        hdrState.merge = hdrNewMerge();
+        hdrOpen("n1.CR3");
+        await wait(30);
+        ok("(set up: a preview is being made)", hdrState.preview.status === "running" && hdrState.preview.task === 63, JSON.stringify(hdrState.preview));
+        hdrClose();
+        await wait(20);
+        ok("closing the screen cancels the preview task", requests("task.cancel").some((x) => x.task === 63) && hdrState.preview.status !== "running", JSON.stringify(requests("task.cancel")));
+        fact("task/done", { id: 63, label: "HDR preview", detail: "C:/lib/late-preview.jpg" });
+        await wait(20);
+        ok("...and a late answer for the closed screen is dropped: nothing shown, no image kept", hdrState.preview.status !== "done" && !hdrState.preview.image && hdrState.shown !== HDR_PREVIEW_KEY, JSON.stringify(hdrState.preview));
+      } finally {
+        bracketMap = saved.map;
+        openLoupeG = saved.open;
+        openCollection = saved.coll;
+        if (saved.reply === undefined) delete window.__SL_BUS_REPLY; else window.__SL_BUS_REPLY = saved.reply;
+        document.body.style.cssText = saved.body;
+        hdrBg.merge = null;
+        hdrState.merge = hdrNewMerge();
+        if (onScreen("hdr")) showView("library");
+      }
+    } catch (e) {
+      results.push({ name: "HDR merge belongs to its bracket (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- HDR Eligibility (WP4 4c-3): the tab opens the merge's Draft, shows its regions, edits choices ----
     // hdr.mosaic.open answers { task }, the task's facts drive "Preparing the Draft", then hdr.mosaic.get
     // (regions and a coarse map of which region is where) and hdr.mosaic.render (the picture, over thumb://);
