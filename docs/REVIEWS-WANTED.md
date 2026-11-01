@@ -36,8 +36,7 @@ Reviewed 2026-08-30 by the reviewer. **Owner: unassigned**, because the authorin
 - **Subjects** (`ffa0667`..`0af5822`):
   - **LOW-MED, checked 2026-10-18 (#189):** DirectML is hard-linked (a normal import of the exe, no delay-load), and left as is: ort's copy-dylibs puts `DirectML.dll` beside the exe, and a future bundle must carry it (#175).
   - **LOW:** the provider default differs between two places (#191). `fetch-models.ps1` now fetches the ~92 MB analysis set, and the 1.4 GB trial set only with `-Trial` (#190, fixed).
-- **Analysis view / blown area** (`3993197`, `a002671`, `967127c`):
-  - **MED-HIGH:** blown area is measured on the embedded JPEG and caps exposure and acceptability with a hard `min`, so highlights the raw can recover score as unusable. JW to rule on the interim behaviour.
+- **Analysis view** (`3993197`, `a002671`, `967127c`; the blown-area question is settled: the score reads the raw when the frame has a raw check and the preview only as a fallback, JW's ruling of 2026-08-30 in DECISIONS-TO-REVIEW; what counts as blown in the raw is #192):
   - **MED:** arrow-stepping the Analysis view queues decodes that are never cancelled.
   - **LOW-MED:** old collections re-decode on their first rank pass, and the `stack_rank_get` text is stale.
 - **Masking trial** (`f0c2061`..`d85912e`):

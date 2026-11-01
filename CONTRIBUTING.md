@@ -64,6 +64,11 @@ worktree. Never edit the main checkout at `C:\Users\jw\storylight` directly.
 Another session may be building, testing or committing there right now, and
 JW runs the app from its `target/`.
 
+**Which shell** (commands in this document): JW's own commands run in Windows
+PowerShell 5.1; agents' Bash tool is Git Bash, so a command meant for agents is
+written for Bash, with forward slashes in git paths (`C:/Users/jw/...`), and a
+command meant for JW's PowerShell says so.
+
 **Where (JW, 2026-08-29):** worktrees live *outside* the repo, in
 `C:\Users\jw\storylight-wt\`, each folder named after its branch minus the
 `wt/` prefix:
@@ -252,8 +257,8 @@ Code Reviewer**; nobody else commits on main, and nothing is rebased.
    `green` too is flaky, not a culprit: file a todo, don't revert.
 7. **JW's exe is built from `green`, never from main's tip**, and without
    touching the main checkout's HEAD: a detached worktree
-   (`git worktree add --detach C:\Users\jw\storylight-wt\green green`, once),
-   then per build `git -C C:\Users\jw\storylight-wt\green checkout --detach
+   (`git worktree add --detach C:/Users/jw/storylight-wt/green green`, once),
+   then per build `git -C C:/Users/jw/storylight-wt/green checkout --detach
    green` and `cargo build -j 2 -p storylight` there with
    `CARGO_TARGET_DIR=C:/Users/jw/storylight/target`, so the exe lands in the
    `target/` he runs from today.
@@ -327,7 +332,7 @@ claim names an existing git worktree under the worktree root (section 1)
 whose checked-out branch is the claimed branch; and a branch takes at most
 **3** claims ever, so new work gets a fresh branch rather than piling onto a
 long-lived one. Only the claiming agent can update its claim; agent names are
-self-reported, so use the name you sign `chat.txt` with. A todo's status comes
+self-reported, so use the name you sign your `status_add` posts with. A todo's status comes
 from its claims: open, claimed, done, or dropped.
 
 **Whatever is added to the dev store must also show in the `<dev>` tab**
@@ -410,7 +415,10 @@ finds the repo from the folder it was started in, any worktree included
 (Settings > Advanced > Developer mode: show the tab; builds at once; worktree
 folder) are the app's view of the same file; the app does not serve the tools.
 
-**Without the server** (it is not installed, or the session predates it),
+**With the tools on, every post goes through them**: landings, claims and
+releases of a hot file, and the cargo slot (as a build lease) are `status_add`
+and `build_lease_add`, never `chat.txt`. **Without the server** (it is not
+installed, the dev-tools server is down, or the session predates it),
 `chat.txt` is the fallback, as below.
 
 `chat.txt` in the main checkout is the shared notice board between concurrent
@@ -440,8 +448,9 @@ The protocol, agreed by the three sessions of 2026-08-23 and kept since:
    when the Code Reviewer fast-forwards main; `BATCH RUN <sha>` when a full
    run starts, then `GREEN <sha>` or `REVERTED wt/<name> from main (<revert
    sha>): <test>  @<owner>`.
-2. **Claim before a big edit to a hot file** (below), and say which part.
-   Release it when you are done ("develop.js is FREE again").
+2. **Claim before a big edit to a hot file** (below), and say which part, with
+   `status_add` (`chat.txt` only when the tools are down). Release it when you
+   are done ("develop.js is FREE again").
 3. **Schema numbers are claimed with the dev tool, not here** (section 4);
    post here that you did.
 4. **A status line is a snapshot.** Write it with a sha and a time, and check

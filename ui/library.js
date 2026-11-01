@@ -14,9 +14,10 @@ const selectedGroupings = SL.selectedStacks; // the selected cards' keys: view.l
 /// (`GroupingParams::default()`; a test checks it): this is what every scan sends.
 // (groupingParams is data.library.params)
 
-// Files in the open collection the decoder refused: lowercased full canonical
-// PATH -> reason. Populated per collection; empty for everything else. No thumbnail
-// will ever appear for these, and a bare placeholder just looks broken.
+// Files the decoder refused: lowercased full canonical PATH (never the file name) -> reason.
+// Filled per collection in Library (the open collection's files) and with the whole catalog's
+// on Home (`library_undecodable` with no path). No thumbnail will ever appear for these, and a
+// bare placeholder just looks broken.
 // (undecodable, the files that cannot be decoded, canonical path -> reason, is data.photos[path].undecodable: ui/state/page.js)
 /// Photos whose copy failed the background verify after an import (#565): canonical path -> reason. A bad
 /// copy is still the best file there is, so nothing is blocked; the badge says so and offers to copy again.
