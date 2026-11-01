@@ -118,6 +118,46 @@ const thumbSrc = (path, px = tileDefaultPx(), blur = false) => {
   return `http://thumb.localhost/?path=${encodeURIComponent(pathKey(path))}&px=${px}${v != null ? `&v=${v}` : ""}${r ? `&r=${r}` : ""}${blur ? "&blur=1" : ""}`;
 };
 
+// ---- a tile picture that did not come (#841) ------------------------------------------------------------------------------
+// The merged HDR DNG's tile stayed blank for hours (JW, 2026-11-01, Elk Falls): the backend had made its thumbnails within half a second of the
+// file being written (the cache has them, they decode), yet the page never showed one, and nothing in the log said so. An <img> that fails
+// (a 404, a file that was locked a moment) shows as nothing, and the webview keeps a failed address for the page's life, so the tile never
+// asks again. Now the failure is logged, once per address, and the tile asks again under a fresh one (`&t=n`, which the backend ignores) after a
+// moment, up to THUMB_RETRIES times; the log says when a retry brought the picture.
+const THUMB_RETRIES = 2;
+const THUMB_RETRY_MS = 1500;
+const thumbName = (src) => {
+  try {
+    return decodeURIComponent(/[?&]path=([^&]*)/.exec(src)[1]).split("/").pop();
+  } catch (e) {
+    return String(src).slice(-40);
+  }
+};
+document.addEventListener("error", (e) => {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement) || !img.classList.contains("thumb")) return;
+  const src = img.getAttribute("src") || "";
+  if (!src.startsWith("http://thumb.localhost/")) return;
+  const tried = +img.dataset.thumbRetry || 0;
+  const px = (/[?&]px=(\d+)/.exec(src) || [])[1];
+  if (tried >= THUMB_RETRIES) {
+    slog(`tile picture failed to load after ${tried} more ask(s): ${thumbName(src)} @${px}px`, "error");
+    return;
+  }
+  slog(`tile picture failed to load: ${thumbName(src)} @${px}px; asking again in ${THUMB_RETRY_MS} ms`, "warn");
+  setTimeout(() => {
+    if (!img.isConnected || img.getAttribute("src") !== src) return; // the tile moved on to another address by itself
+    img.dataset.thumbRetry = String(tried + 1);
+    img.src = src.replace(/&t=\d+/, "") + `&t=${tried + 1}`;
+  }, THUMB_RETRY_MS);
+}, true);
+document.addEventListener("load", (e) => {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement) || !img.dataset.thumbRetry) return;
+  slog(`tile picture came after ${img.dataset.thumbRetry} more ask(s): ${thumbName(img.getAttribute("src") || "")}`, "info");
+  delete img.dataset.thumbRetry;
+}, true);
+
 // ---- face-aware crops (#758) ---------------------------------------------------------------------------------------
 // Wherever a thumbnail is cropped to fill a box (`object-fit: cover`), the crop window is placed so the eyes in the photo
 // are inside it, then the faces, then the heads, using the detections already stored. The rule is `cropFocus`, one pure
