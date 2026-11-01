@@ -40,8 +40,9 @@ pub fn resume_background(path: &str) {
     crate::bus_bridge::publish(TOPIC_PAUSE, serde_json::json!({ "path": path, "paused": false }));
 }
 
-/// The mailbox key for a collection: its canonical key, so the UI's path matches
-/// the scan's whatever the slashes, the case or a trailing separator.
+/// The key a collection's scan matches pause messages against (`TOPIC_PAUSE`'s `path`): its canonical key, so the
+/// UI's path matches the scan's whatever the slashes, the case or a trailing separator. (There is no per-scan mailbox
+/// any more; the scan listens on the bus.)
 pub(crate) fn pathkey_of(path: &str) -> String {
     ing::pathkey::canon(path)
 }

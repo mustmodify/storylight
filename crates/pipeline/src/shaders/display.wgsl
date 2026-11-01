@@ -271,9 +271,11 @@ fn label_band(pos: vec2<f32>, bg: vec4<f32>) -> vec4<f32> {
     return bg;
 }
 
-// The zoom percentage (#624), over the photo: light digits at half strength on a dim backing, so they read on any picture. A photo draw
+// The zoom percentage (#624), over the photo: white digits on a dark backing (#832: the photo darkened by BADGE_BACKING, the same
+// 55% black as the full view's pill), so they read on any picture, light and busy ones included. A photo draw
 // with `params.label.w == 2` carries it: `label` is the glyph codes and the size of a font pixel, `band` the badge's rectangle in
 // framebuffer px (the text and one font pixel round it). Every other draw leaves `col` as it is.
+const BADGE_BACKING = 0.55;
 fn badge_over(pos: vec2<f32>, col: vec4<f32>) -> vec4<f32> {
     if (params.label.w < 1.5) { return col; }
     let r = params.band;
@@ -296,11 +298,11 @@ fn badge_over(pos: vec2<f32>, col: vec4<f32>) -> vec4<f32> {
         if (gi < n && cx < 5u && cy < 7u) {
             let row = FONT[min(label_code(gi), 13u) * 7u + cy];
             if (((row >> (4u - cx)) & 1u) == 1u) {
-                return vec4<f32>(mix(col.rgb, vec3<f32>(1.0), 0.5), 1.0);
+                return vec4<f32>(1.0, 1.0, 1.0, 1.0);
             }
         }
     }
-    return vec4<f32>(mix(col.rgb, vec3<f32>(0.0), 0.3), 1.0);
+    return vec4<f32>(mix(col.rgb, vec3<f32>(0.0), BADGE_BACKING), 1.0);
 }
 
 // Lens correction (#604; lens.rs is the same maths on the CPU). Everything is in
