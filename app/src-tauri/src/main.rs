@@ -1271,7 +1271,7 @@ impl MaskEdit {
                 tint: n(l.tint),
                 saturation: n(l.saturation),
                 vibrance: n(l.vibrance),
-                texture: n(l.texture),
+                texture: (l.texture / 100.0).clamp(-1.0, storylight_pipeline::TEXTURE_MAX),
                 clarity: n(l.clarity),
             },
         }

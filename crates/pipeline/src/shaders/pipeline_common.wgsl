@@ -358,15 +358,27 @@ fn local_contrast_ratio(raw_luma: f32, suv: vec2<f32>, lod: f32) -> f32 {
 // gets softer at a negative amount, without being cut to black (a linear mix
 // toward r = 5 at a negative amount goes below zero). Clarity's gain is also
 // scaled by its midtone weight.
-const TEXTURE_GAIN = 2.0;
 const CLARITY_GAIN = 1.0;
+
+// Texture ABOVE zero (#823). Up to the slider's +100 the gain is TEXTURE_GAIN times the amount, and TEXTURE_GAIN is the number at which +100 is
+// Lightroom's +100 (measured against its exports at the same scale, tools/lr-calibration/texture_results.txt). Storylight's +100 used to be a gain
+// of 2.0, four to nine times Lightroom's, so the slider goes on above +100 (to TEXTURE_MAX, +200) and the gain climbs from there to
+// TEXTURE_GAIN_TOP, which is that old strength: +200 draws what +100 drew before. The top is provisional until JW has seen samples.
+const TEXTURE_GAIN = 0.30;
+const TEXTURE_GAIN_TOP = 2.0;
+const TEXTURE_MAX = 2.0;
+
+fn texture_gain(amount: f32) -> f32 {
+    let a = clamp(amount, 0.0, TEXTURE_MAX);
+    return select(TEXTURE_GAIN * a, TEXTURE_GAIN + (TEXTURE_GAIN_TOP - TEXTURE_GAIN) * (a - 1.0), a > 1.0);
+}
 
 // Texture BELOW zero smooths, and it is not the same arithmetic run backwards (#799). pow(r, -amount * 2) is the blur squared over the pixel: at
 // -100 it does not smooth, it turns the detail around the blur (a gain of 1 would be the blur itself), so the finest scale kept all of its local
 // contrast (the sunrise's -100: 1.085 of the zero's at sigma 1, Lightroom's 0.71) and the broader ones lost far more than Lightroom's. Lightroom's
 // -100 keeps 0.71-0.89 of the local contrast, the same at sigma 1, 2 and 4, so the negative side reads a coarser blur (level 3, eight texels) at
 // a small gain. Both were chosen on the CPU from the linear source (tools/lr-calibration/texture_neg_sim.py) and checked on the real render
-// (texture_results.txt). Positive Texture is exactly what it was.
+// (texture_results.txt).
 const LOD_TEXTURE_NEG = 3.0;
 const TEXTURE_NEG_GAIN = 0.22;
 
@@ -380,7 +392,7 @@ fn texture_clarity(c: vec3<f32>, raw_luma: f32, suv: vec2<f32>, texture_amt: f32
     var col = c;
     if (texture_amt > 0.001) {
         let r = local_contrast_ratio(raw_luma, suv, LOD_TEXTURE);
-        col = col * pow(r, clamp(texture_amt, -1.0, 1.0) * TEXTURE_GAIN);
+        col = col * pow(r, texture_gain(texture_amt));
     } else if (texture_amt < -0.001) {
         let r = local_contrast_ratio(raw_luma, suv, LOD_TEXTURE_NEG);
         col = col * pow(r, clamp(texture_amt, -1.0, 1.0) * TEXTURE_NEG_GAIN);
