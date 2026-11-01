@@ -36,6 +36,8 @@ mark (`data-sl-end` on `<html>`, set by the suite's last statement): a page that
 passes so far and used to look green ("1117/1117 passed" of ~2,570, 2026-10-24). Drop the mark from a copy of the page, or add
 `await new Promise(() => {})` before it, and the runner exits 1 and says so; `realframe-run.js` has the same guard for the real-time run.
 
+`--motion` opens the page with `#motion`: stub.js then answers "no reduced motion" for the whole run, so the real FLIP animations are created (at their first frame, under virtual time). The suite is reduced-motion by default, which is how a halving on every Develop -> Back passed 3000 checks (#844); the Develop -> Back x5 check turns motion on for itself, and a full `--motion` run is green too.
+
 The page's size is the runner's (headless Chrome's page is about 1576 x 901, Edge's smaller). Checks must not assume it:
 set up what they need (enough stacks to run past the first screen, a one-card stack column, a scrollbar that is always there)
 instead of reading it off the window. Seven that did (#733) now do. The page passes at 800 x 600, 1000 x 600, 2194 x 1234 (JW's
@@ -109,6 +111,4 @@ flaked) prints "async checks still running…" next to the count. That means the
 budget ran out, not that a check hung: raise the budget (30000 is comfortable),
 and keep new `wait()`s short. Do not shorten a product timeout to fit: the
 open path's `WRITE_SETTLE_MS` (2 s, for a slow drive) is lowered by `checks.js`
-for its own run and restored at the end.
-
-`--motion` opens the page with `#motion`: stub.js then answers "no reduced motion" for the whole run, so the real FLIP animations are created (at their first frame, under virtual time). The suite is reduced-motion by default, which is how a halving on every Develop -> Back passed 3000 checks (#844); the Develop -> Back x5 check turns motion on for itself, and a full `--motion` run is green too.
+for its own run and restored at the end.
