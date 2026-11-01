@@ -81,7 +81,7 @@ fn parse_args() -> Result<Args> {
         gff_radius: 8,
         gff_eps: 1e-4,
         key_radius: 128,
-        key_sigma: 0.2,
+        key_sigma: 0.35,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -348,7 +348,8 @@ fn sample_window(m: &Map, fw: u32, fh: u32, x0: u32, y0: u32, cw: u32, ch: u32) 
 /// plus the margin, clamped at the frame's edges), which is what a time per megapixel has to be divided by (#375): with the colour
 /// key the margin is much wider than the guided filter's alone, so a divisor from the filter's margin overstated the key's cost.
 fn full_res_gf(m: &Map, full: &RgbImage, x0: u32, y0: u32, cw: u32, ch: u32, r: usize, eps: f32, key: Option<(usize, f32)>) -> (Map, f64) {
-    let margin = 2 * r as u32 + 2 + key.map(|k| k.0 as u32).unwrap_or(0);
+    // The key is three dependent box passes of its radius (reference, two re-estimates), so the window needs three radii (#176, QLT-58).
+    let margin = 2 * r as u32 + 2 + key.map(|k| 3 * k.0 as u32).unwrap_or(0);
     let ex0 = x0.saturating_sub(margin);
     let ey0 = y0.saturating_sub(margin);
     let ex1 = (x0 + cw + margin).min(full.width());

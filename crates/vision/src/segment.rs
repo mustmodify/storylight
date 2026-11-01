@@ -64,6 +64,10 @@ pub enum Scores {
 pub fn group_probs(scores: &[f32], classes: usize, w: usize, h: usize, kind: Scores, group_of: &[Option<usize>], groups: usize) -> Vec<Map> {
     let plane = w * h;
     let mut out: Vec<Map> = (0..groups).map(|_| Map::new(w, h, 0.0)).collect();
+    // A tensor shorter than `classes * w * h` (a model that returned another shape) used to index past its end and panic (#176): no class, no group.
+    if classes == 0 || scores.len() < classes * plane {
+        return out;
+    }
     let mut p = vec![0f32; classes];
     for i in 0..plane {
         let mut total: f32;
@@ -105,6 +109,9 @@ pub fn group_probs(scores: &[f32], classes: usize, w: usize, h: usize, kind: Sco
 /// The most likely class at each pixel of a `[classes, h, w]` score tensor.
 pub fn argmax(scores: &[f32], classes: usize, w: usize, h: usize) -> Vec<u8> {
     let plane = w * h;
+    if classes == 0 || scores.len() < classes * plane {
+        return vec![0; plane];
+    }
     (0..plane)
         .map(|i| {
             let mut best = 0usize;
@@ -113,7 +120,7 @@ pub fn argmax(scores: &[f32], classes: usize, w: usize, h: usize) -> Vec<u8> {
                     best = c;
                 }
             }
-            best as u8
+            best.min(255) as u8
         })
         .collect()
 }
@@ -137,6 +144,7 @@ pub fn imagenet_nchw(img: &RgbImage) -> Vec<f32> {
 /// scaled to keep the aspect ratio and rounded up to a multiple of 32.
 /// Returns (width, height).
 pub fn short_side_size(w: u32, h: u32, short: u32) -> (u32, u32) {
+    let (w, h, short) = (w.max(1), h.max(1), short.max(1));
     let up32 = |x: f32| ((x / 32.0).ceil() as u32) * 32;
     if h <= w {
         (up32(w as f32 / h as f32 * short as f32), short)
@@ -183,6 +191,9 @@ impl Semantic {
     /// Run on `img` (any size; it is stretched to the session's input size,
     /// which callers choose to match the image's aspect ratio).
     pub fn run(&mut self, img: &RgbImage) -> Result<SemanticOut> {
+        if img.width() == 0 || img.height() == 0 || self.size.0 == 0 || self.size.1 == 0 {
+            return Err(anyhow!("a semantic model needs a non-empty photo and a session size above 0 (got {}x{} at {:?})", img.width(), img.height(), self.size));
+        }
         let t = Instant::now();
         let (w, h) = self.size;
         let resized = if img.dimensions() == (w, h) { img.clone() } else { imageops::resize(img, w, h, imageops::FilterType::Triangle) };
@@ -194,10 +205,14 @@ impl Semantic {
         let (shape, scores) = first_output(&outputs)?;
         drop(outputs);
         let run_ms = ms_since(t);
-        if shape.len() != 4 {
+        if shape.len() != 4 || shape.iter().any(|&d| d <= 0) {
             return Err(anyhow!("expected [1, classes, h, w], got {shape:?}"));
         }
-        Ok(SemanticOut { scores, classes: shape[1] as usize, h: shape[2] as usize, w: shape[3] as usize, timing: Timing { pre_ms, run_ms, post_ms: 0.0 } })
+        let (classes, oh, ow) = (shape[1] as usize, shape[2] as usize, shape[3] as usize);
+        if scores.len() != classes * oh * ow {
+            return Err(anyhow!("output {shape:?} holds {} values, not {}", scores.len(), classes * oh * ow));
+        }
+        Ok(SemanticOut { scores, classes, h: oh, w: ow, timing: Timing { pre_ms, run_ms, post_ms: 0.0 } })
     }
 }
 
@@ -218,6 +233,9 @@ impl Foreground {
     /// The foreground probability at the model's input size (the image is
     /// stretched to a square, as BiRefNet's preprocessing does).
     pub fn run(&mut self, img: &RgbImage) -> Result<(Map, Timing)> {
+        if self.size == 0 || img.width() == 0 || img.height() == 0 {
+            return Err(anyhow!("BiRefNet needs a non-empty photo and a size above 0 (got {}x{} at {})", img.width(), img.height(), self.size));
+        }
         let t = Instant::now();
         let n = self.size;
         let resized = imageops::resize(img, n, n, imageops::FilterType::Triangle);
@@ -231,7 +249,13 @@ impl Foreground {
         drop(outputs);
         let run_ms = ms_since(t);
         let t = Instant::now();
+        if shape.len() < 2 || shape[shape.len() - 2] <= 0 || shape[shape.len() - 1] <= 0 {
+            return Err(anyhow!("expected [.., h, w] logits, got {shape:?}"));
+        }
         let (h, w) = (shape[shape.len() - 2] as usize, shape[shape.len() - 1] as usize);
+        if logits.len() < h * w {
+            return Err(anyhow!("output {shape:?} holds {} values, fewer than {}", logits.len(), h * w));
+        }
         let v = logits.iter().map(|&x| 1.0 / (1.0 + (-x).exp())).collect();
         Ok((Map { w, h, v }, Timing { pre_ms, run_ms, post_ms: ms_since(t) }))
     }
@@ -275,6 +299,22 @@ mod tests {
         let g = group_probs(&probs, 3, 2, 1, Scores::Probs, &group_of, 1);
         assert!((g[0].v[0] - 0.6 / 0.9).abs() < 1e-6, "{:?}", g[0].v);
         assert!((g[0].v[1] - 1.0).abs() < 1e-6, "{:?}", g[0].v);
+    }
+
+    #[test]
+    fn short_tensors_and_empty_sizes_do_not_panic() {
+        // The scores hold 3 classes x 2 pixels, the caller says 3 x 4 pixels: no panic, no class.
+        let g = group_probs(&scores(), 3, 4, 1, Scores::Logits, &[Some(0), Some(0), Some(0)], 1);
+        assert_eq!(g[0].v, vec![0.0; 4]);
+        assert_eq!(argmax(&scores(), 3, 4, 1), vec![0; 4]);
+        assert_eq!(argmax(&scores(), 0, 2, 1), vec![0; 2]);
+        // 300 classes: the class number stops at 255 and does not wrap to a smaller one.
+        let many: Vec<f32> = (0..300).map(|c| if c == 299 { 1.0 } else { 0.0 }).collect();
+        assert_eq!(argmax(&many, 300, 1, 1), vec![255]);
+        // A zero side gave a zero-size input; now it is a size of at least one 32 multiple.
+        let (w, h) = short_side_size(0, 700, 512);
+        assert!(w >= 32 && h >= 32, "{w}x{h}");
+        assert_eq!(short_side_size(1000, 0, 0).1, 1);
     }
 
     #[test]
