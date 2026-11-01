@@ -1485,6 +1485,54 @@
     }
   });
 
+  // --- a bracket's result is never tucked, and the preview walks what the drawer shows (#841) ------------
+  section("a bracket's result stays in the drawer; the preview counts what the drawer shows", () => {
+    const mapWas = bracketMap, openWas = openLoupeG, collWas = openCollection, keyWas = openGrouping, expWas = new Set(expandedBrackets);
+    const wasLib = onScreen("library");
+    try {
+      const fr = (n) => ({ filename: n, path: `E:/x/${n}`, captured: "10:00" });
+      const frames = ["r1.CR3", "r2.CR3", "r3.CR3", "r1-SL-HDR.dng", "r1.JPG", "other.CR3"].map(fr);
+      const tag = (id, role, ev) => ({ id, role, size: 3, ev });
+      bracketMap = {
+        "e:/x/r1.cr3": tag("r1.CR3", "base", 8), "e:/x/r2.cr3": tag("r1.CR3", "wing", 10), "e:/x/r3.cr3": tag("r1.CR3", "wing", 6),
+        "e:/x/r1-sl-hdr.dng": tag("r1.CR3", "result", null), "e:/x/r1.jpg": tag("r1.CR3", "result", null),
+      };
+      expandedBrackets.clear();
+      const names = (a) => drawerFrames(a).map((x) => x.filename).sort().join(",");
+      ok("the raws fold behind the base; the merged DNG, the camera's JPEG and an unrelated frame stay", names(frames) === "other.CR3,r1-SL-HDR.dng,r1.CR3,r1.JPG", names(frames));
+      openLoupeG = { frames };
+      const info = bracketBadgeInfo(frames[0]);
+      ok("the badge counts 3 raws and 2 results beside them (HDR 3+2)", !!info && info.raws === 3 && info.extra === 2 && !info.open, JSON.stringify(info));
+      expandedBrackets.add("r1.CR3");
+      ok("opened, the badge shows the raws too", names(frames) === "other.CR3,r1-SL-HDR.dng,r1.CR3,r1.JPG,r2.CR3,r3.CR3", names(frames));
+      expandedBrackets.clear();
+
+      // The preview walks exactly the tiles the drawer shows, in the same order, and counts them.
+      showView("library");
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      const g = { key: "res841", uuid: "u-res841", is_stack: true, count: frames.length, start: 0, end: 0, frames, name: "R841" };
+      expandStack(g, null);
+      const figs = () => [...document.querySelectorAll(".stack-loupe .frame-grid figure[data-file]")].map((x) => x.dataset.file);
+      ok("the drawer shows the result tiles", figs().includes("r1-SL-HDR.dng") && figs().includes("r1.JPG") && !figs().includes("r2.CR3"), figs().join(","));
+      previewViewOpen(frames[0].path, g);
+      ok("the preview's 'n of m' counts the tiles the drawer shows (4 of them, the shown photo among them)", pvCaptionDefault() === `${figs().indexOf("r1.CR3") + 1} of ${figs().length}` && figs().length === 4, `${pvCaptionDefault()} / ${figs().join(",")}`);
+      ok("...and loupeFrames, which the preview steps through, is that list in that order", loupeFrames.map((f) => f.filename).join(",") === figs().join(","), `${loupeFrames.map((f) => f.filename)} vs ${figs()}`);
+      expandedBrackets.add("r1.CR3");
+      reorderOpenDrawer();
+      ok("opening the badge adds the raws to the drawer and to the walk", figs().length === 6 && pvCaptionDefault().endsWith(" of 6") && loupeFrames.length === 6, `${figs().length} ${pvCaptionDefault()} ${loupeFrames.length}`);
+    } finally {
+      previewViewClose();
+      removeLoupe();
+      expandedBrackets.clear();
+      for (const id of expWas) expandedBrackets.add(id);
+      bracketMap = mapWas;
+      openLoupeG = openWas;
+      openCollection = collWas;
+      openGrouping = keyWas;
+      toggleScreen("library", wasLib);
+    }
+  });
+
   // --- masks: brightness ranges with local sliders, in the edit (#147, #149) -------------------
   section("the Masks tab", () => {
     const sentTo = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
@@ -13907,6 +13955,27 @@
       box.remove();
     } catch (e) {
       results.push({ name: "a tile picture that does not come (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a stack change (an HDR merge adds a member) reads the brackets again (#841) -------------------------------
+    try {
+      const saved = { coll: openCollection, last: lastStackFact, canned: { ...window.__SL_CANNED } };
+      try {
+        openCollection = { path: "E:/x", name: "x" };
+        lastStackFact = { by: null, path: null };
+        const mark = window.__SL_CALLS.length;
+        window.__SL_CANNED.library_open = [];
+        await onStackFact({ path: "E:/x", by: "merge-841", cause: "update" });
+        await new Promise((r) => setTimeout(r, 30));
+        ok("a stack.changed fact for the open collection asks for its brackets again", window.__SL_CALLS.slice(mark).some((c) => c.cmd === "library_brackets" && c.args && c.args.dir === "E:/x"), JSON.stringify(window.__SL_CALLS.slice(mark).map((c) => c.cmd)));
+      } finally {
+        openCollection = saved.coll;
+        lastStackFact = saved.last;
+        for (const k of Object.keys(window.__SL_CANNED)) delete window.__SL_CANNED[k]; // (the stub holds this very object: restore it in place)
+        Object.assign(window.__SL_CANNED, saved.canned);
+      }
+    } catch (e) {
+      results.push({ name: "a stack change reads the brackets again (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the cover pin: shown at once, put back if refused ---------------

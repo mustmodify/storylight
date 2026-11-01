@@ -1139,6 +1139,9 @@ async function onStackFact(p) {
   if (p.by && p.by === lastStackFact.by && samePath(p.path, lastStackFact.path)) return;
   lastStackFact = { by: p.by || null, path: p.path };
   const path = openCollection.path;
+  // The stack changed (an HDR merge adds a member): the brackets are read again, so the new file has its role at once (a result, not a frame with none
+  // until the next launch: the badge said 3+1 before a restart and 3+2 after, and the tucking differed with it; #841)
+  loadBrackets(path, () => !!openCollection && samePath(openCollection.path, path));
   try {
     const persisted = await invoke("library_open", { path });
     const wasOpen = stackOpen();
@@ -3205,7 +3208,8 @@ function drawerFrames(frames) {
   // sort, no bracket tucked behind its base (#839)
   if (shortlistViewOpen()) return frames;
   const ordered = sortFrames(frames, sortKeys.stack, flagOf, rankFrames);
-  // Tuck a bracket's other frames behind its base, unless the user opened it.
+  // Tuck a bracket's other RAWS behind its base, unless the user opened it. A bracket's result (the merged DNG, the camera's JPEG) is what the
+  // bracket is for, and never tucked (#841: it vanished behind the badge after a restart, "merge is gone").
   // A bracket whose base is not in this stack (it was split) stays as it is.
   const bases = new Set();
   for (const f of frames) {
@@ -3214,7 +3218,7 @@ function drawerFrames(frames) {
   }
   return ordered.filter((f) => {
     const b = bracketOf(f);
-    return !b || b.role === "base" || !bases.has(b.id) || expandedBrackets.has(b.id);
+    return !b || b.role === "base" || b.role === "result" || !bases.has(b.id) || expandedBrackets.has(b.id);
   });
 }
 /// Every frame of the open stack that is part of the same bracket as one of
