@@ -1525,6 +1525,7 @@ mod tests {
             spread_ev: Some(2.0),
             left_right_ev: Some(0.1),
             top_bottom_ev: Some(-0.2),
+            clip_any: None,
             sharp: Some(200.0),
             eyes: None,
         }

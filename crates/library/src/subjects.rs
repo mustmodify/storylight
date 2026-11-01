@@ -60,7 +60,7 @@ use crate::blown::BlownArea;
 ///
 /// 8: the scene shares (#789, `crate::scene`) are filled in by the same pass, so one re-measure of every photo gives both; the
 /// detection rules themselves did not change.
-pub const RULES_VERSION: u32 = 8;
+pub const RULES_VERSION: u32 = 9;
 /// The shared downscale's long side, px.
 pub const DETECT_LONG_SIDE: u32 = 1280;
 /// RT-DETR `person` confidence kept. Over the 1797 Witchy frames, boxes from
@@ -248,6 +248,10 @@ pub struct Face {
     /// The top half against the bottom half (split at the nose), in stops;
     /// below 0 is a darker top (a hat brim's shadow).
     pub top_bottom_ev: Option<f32>,
+    /// The share of the face box's pixels (full-size preview) with ANY channel at or above [`CLIP_LEVEL`] (#833): skin usually clips in
+    /// red first, so a face can be burnt out while few pixels clip in ALL channels (the frame's own blown measure). 0..1.
+    #[serde(default)]
+    pub clip_any: Option<f32>,
     /// Variance of the Laplacian inside the face box, at the 1000 x 1000
     /// grid's scale (the frame's own sharpness measure).
     pub sharp: Option<f64>,
@@ -1088,6 +1092,7 @@ pub(crate) fn measure_outcome(path: &str, rgb: &RgbImage) -> (Outcome, StageMs) 
                 spread_ev: None,
                 left_right_ev: None,
                 top_bottom_ev: None,
+                clip_any: None,
                 sharp: None,
                 eyes: None,
             };
@@ -1218,6 +1223,20 @@ impl Lin {
     }
 }
 
+/// A channel at or above this (of 255) counts as clipped for [`Face::clip_any`]: 250 is a level a sensor's highlight reaches only when
+/// it is burnt out, and the preview's JPEG rounding does not take a clipped channel below it.
+pub const CLIP_LEVEL: u8 = 250;
+
+/// The share of `img`'s pixels with any channel at or above [`CLIP_LEVEL`].
+pub fn clipped_share(img: &RgbImage) -> f32 {
+    let n = img.width() as u64 * img.height() as u64;
+    if n == 0 {
+        return 0.0;
+    }
+    let clipped = img.pixels().filter(|p| p.0.iter().any(|c| *c >= CLIP_LEVEL)).count() as u64;
+    (clipped as f64 / n as f64) as f32
+}
+
 fn measure_face(face: &mut Face, rgb: &RgbImage, small: &Lin, o: u32) {
     let stored = rect_to_stored(&face.rect, o);
     let (x, y, w, h) = px_rect(&stored, rgb.width(), rgb.height());
@@ -1225,6 +1244,7 @@ fn measure_face(face: &mut Face, rgb: &RgbImage, small: &Lin, o: u32) {
         return;
     }
     let crop = imageops::crop_imm(rgb, x, y, w, h).to_image();
+    face.clip_any = Some(clipped_share(&crop));
 
     // Sharpness: the face box at the 1000 x 1000 grid's scale.
     let (gw, gh) = (
@@ -1557,6 +1577,22 @@ mod pool_tests {
 
 #[cfg(test)]
 mod tests {
+    /// #833: the share of a crop's pixels with ANY channel at 250 or more: red alone counts, 249 in every channel does not.
+    #[test]
+    fn the_clipped_share_counts_a_pixel_when_any_channel_is_at_the_top() {
+        let mut img = image::RgbImage::from_pixel(10, 10, image::Rgb([200, 150, 120]));
+        assert_eq!(super::clipped_share(&img), 0.0);
+        for i in 0..54u32 {
+            img.put_pixel(i % 10, i / 10, image::Rgb([255, 190, 170])); // skin clipped in red only
+        }
+        assert!((super::clipped_share(&img) - 0.54).abs() < 1e-6, "{}", super::clipped_share(&img));
+        let near = image::RgbImage::from_pixel(10, 10, image::Rgb([249, 249, 249]));
+        assert_eq!(super::clipped_share(&near), 0.0, "249 in every channel is not clipped");
+        let blue = image::RgbImage::from_pixel(4, 4, image::Rgb([10, 10, 250]));
+        assert_eq!(super::clipped_share(&blue), 1.0, "any channel counts");
+        assert_eq!(super::clipped_share(&image::RgbImage::new(0, 0)), 0.0);
+    }
+
     use super::*;
 
     #[test]
@@ -1650,6 +1686,7 @@ mod tests {
             spread_ev: None,
             left_right_ev: None,
             top_bottom_ev: None,
+            clip_any: None,
             sharp: None,
             eyes: Some(Eyes { mesh_face: 0.99, blink: [0.05; 2], look_down: [0.0; 2], aspect: [0.3; 2], pitch: Some(0.0), expression: x, look: g, eye_sharp: None }),
         };
@@ -1680,6 +1717,7 @@ mod tests {
             spread_ev: None,
             left_right_ev: None,
             top_bottom_ev: None,
+            clip_any: None,
             sharp: None,
             eyes: None,
         };
@@ -1742,6 +1780,7 @@ mod tests {
             spread_ev: None,
             left_right_ev: None,
             top_bottom_ev: None,
+            clip_any: None,
             sharp: None,
             eyes: None,
         };
@@ -1766,6 +1805,7 @@ mod tests {
             spread_ev: None,
             left_right_ev: None,
             top_bottom_ev: None,
+            clip_any: None,
             sharp: None,
             eyes: None,
         };

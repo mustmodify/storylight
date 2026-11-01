@@ -107,6 +107,14 @@ pub const MIN_MESH_FACE: f32 = 0.5;
 pub const BLINK_OPEN: f64 = 0.5;
 pub const BLINK_SHUT: f64 = 0.7;
 
+/// Share of the face box with ANY channel clipped (`Face::clip_any`, #833): 4 up to `CLIP_GOOD`, 0 from `CLIP_BAD`. Skin clips in red
+/// first, so the all-channel "blown" measure and the mean brightness miss a burnt face: JW's blown-out portrait (_T1A9541) has 54% of
+/// its face box clipped and passes face-brightness (mean 198 of 255); his tack-sharp, well-lit face (_T1A0186) has 10%. Tentative: the
+/// ends are set from those two (Tech Lead 2428: pass up to about 20%, fail from about 40%, linear between) and PROVISIONAL until the
+/// labelled set and the shoots' distribution settle them (the todo says where).
+pub const CLIP_GOOD: f64 = 0.20;
+pub const CLIP_BAD: f64 = 0.40;
+
 pub struct FaceBrightness;
 
 impl Rubric for FaceBrightness {
@@ -122,6 +130,20 @@ impl Rubric for FaceBrightness {
         } else {
             ramp(v.max(BRIGHT_GOOD), BRIGHT_GOOD, BRIGHT_BAD)
         }
+    }
+}
+
+pub struct FaceClipped;
+
+impl Rubric for FaceClipped {
+    fn id(&self) -> &'static str {
+        "face-clipped"
+    }
+    fn unit(&self) -> Unit {
+        Unit::SubjectFraction
+    }
+    fn judge(&self, v: f64) -> Score {
+        ramp(v.max(CLIP_GOOD), CLIP_GOOD, CLIP_BAD)
     }
 }
 
@@ -433,6 +455,8 @@ pub(crate) fn group_eyes(s: &Subjects, burst: Burst) -> GroupEyes {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FaceScores {
     pub brightness: Option<Score>,
+    /// A burnt-out face: any channel clipped over much of the box (#833). A light grade too.
+    pub clipped: Option<Score>,
     pub against_rest: Option<Score>,
     /// The worse of left-right and spread.
     pub uneven: Option<Score>,
@@ -440,10 +464,10 @@ pub struct FaceScores {
 }
 
 impl FaceScores {
-    /// The light grades only (brightness, against the rest, uneven): what may
+    /// The light grades only (brightness, clipped, against the rest, uneven): what may
     /// cap the rank's exposure sub-score.
     pub fn light_min(&self) -> Option<Score> {
-        [self.brightness, self.against_rest, self.uneven].into_iter().flatten().reduce(|a, b| if b < a { b } else { a })
+        [self.brightness, self.clipped, self.against_rest, self.uneven].into_iter().flatten().reduce(|a, b| if b < a { b } else { a })
     }
 }
 
@@ -459,6 +483,7 @@ pub fn score_face(f: &Face) -> FaceScores {
     let q = |v: Option<f32>, u: Unit| v.map(|v| Quantity::new(v as f64, u));
     FaceScores {
         brightness: q(f.luma, Unit::MeanBrightness).and_then(|q| FaceBrightness.score(q)),
+        clipped: q(f.clip_any, Unit::SubjectFraction).and_then(|q| FaceClipped.score(q)),
         against_rest: q(f.vs_rest_ev, Unit::Stops).and_then(|q| FaceAgainstRest.score(q)),
         uneven: worse(
             q(f.left_right_ev, Unit::Stops).and_then(|q| FaceSides.score(q)),
@@ -485,6 +510,7 @@ mod tests {
             spread_ev: Some(2.0),
             left_right_ev: Some(0.2),
             top_bottom_ev: Some(0.0),
+            clip_any: None,
             sharp: Some(200.0),
             eyes: None,
         }
@@ -575,6 +601,10 @@ mod tests {
 
     #[test]
     fn brightness_is_judged_on_both_sides_in_levels() {
+        let c = |v: f64| FaceClipped.score(Quantity::new(v, Unit::SubjectFraction)).unwrap().get();
+        assert_eq!((c(0.0), c(0.10), c(CLIP_GOOD), c(CLIP_BAD), c(0.54)), (4.0, 4.0, 4.0, 0.0, 0.0), "JW's tack face (10%) passes, his blown one (54%) fails");
+        assert!((c(0.30) - 2.0).abs() < 1e-5, "{}", c(0.30));
+        assert_eq!(FaceClipped.score(Quantity::new(0.5, Unit::Stops)), None, "stops are not a share");
         let b = |v: f64| FaceBrightness.score(Quantity::new(v, Unit::MeanBrightness)).unwrap().get();
         assert_eq!(b(DARK_BAD - 5.0), 0.0);
         assert_eq!(b(BRIGHT_BAD + 5.0), 0.0);
