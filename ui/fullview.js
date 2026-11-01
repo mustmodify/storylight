@@ -591,8 +591,7 @@ async function fullViewEdit() {
   const { frames, index, g, fromPreview } = fullView;
   const path = frames[index].path;
   fullViewClose(false);
-  await invoke("open_preview", { path }).catch(() => {});
-  openInDevelop(path, g, { fromFullView: true, fromFullViewPreview: fromPreview });
+  await editInDevelop(path, g, { fromFullView: true, fromFullViewPreview: fromPreview });
 }
 
 // Keys while it is open. Capture phase and stopped: the drawer's and Develop's handlers, which

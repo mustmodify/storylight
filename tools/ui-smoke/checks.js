@@ -8043,6 +8043,63 @@
       }
     }
 
+    // --- #851: a late answer does not move the user after they have left ---------------------------------------------------------
+    {
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, ctx: developContext, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML, open: openInDevelop };
+      const wasLib = onScreen("library");
+      try {
+        setScreen("library");
+        openCollection = { name: "c851", path: "E:/c851" };
+        const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/c851/${n}.cr3`, captured: "10:00", epoch: 1000 }));
+        const g = { key: "k851", uuid: "u-851", is_stack: true, count: 3, start: 0, end: 0, frames, name: "K851" };
+        for (const f of frames) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+        groupings = [g];
+        const opened = [];
+        openInDevelop = (p) => opened.push(p);
+        expandStack(g, null);
+        previewViewOpen(frames[0].path, g);
+        // (a) Edit on A, then at once on B: only B opens
+        previewViewEdit();
+        previewViewShow(frames[1].path);
+        previewViewEdit();
+        await wait(60);
+        ok("Edit on A and quickly on B opens only B in Develop", opened.length === 1 && opened[0] === frames[1].path, JSON.stringify(opened));
+        // (a) Esc (the preview closes) while open_preview is on its way: Develop does not open
+        opened.length = 0;
+        previewViewShow(frames[0].path);
+        previewViewEdit();
+        previewViewClose();
+        await wait(60);
+        ok("Edit, then the preview closes before the answer: Develop is not opened", opened.length === 0, JSON.stringify(opened));
+        // (a) the drawer is closed meanwhile
+        previewViewOpen(frames[2].path, g);
+        previewViewEdit();
+        closeLoupe();
+        await wait(60);
+        ok("...nor when the drawer closes", opened.length === 0, JSON.stringify(opened));
+        // (b) a first click's pending open does not open the preview behind Develop
+        openInDevelop = saved.open;
+        removeLoupe(); expandStack(g, null);
+        previewViewClick(frames[0].path, g); // the 260 ms single-click timer starts
+        openInDevelop(frames[0].path, g); // E / Enter
+        await wait(400);
+        ok("a first click's pending preview-view is cancelled by opening Develop (it opened behind it)", !previewViewIsOpen(), String(previewViewIsOpen()));
+      } catch (e) {
+        results.push({ name: "late answers (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        openInDevelop = saved.open;
+        try { if (previewViewIsOpen()) previewViewClose(); removeLoupe(); } catch (e) {}
+        developContext = saved.ctx;
+        groupings = saved.groupings;
+        openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+        for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+        Object.assign(dimsMap, saved.dims);
+        $("library-body").innerHTML = saved.html;
+        toggleScreen("library", wasLib);
+        if (onScreen("develop")) showView("library");
+      }
+    }
+
     // --- #848: a merge belongs to its bracket; closing the screen lets go of its preview ----------------------------------------
     try {
       const saved = { map: bracketMap, open: openLoupeG, coll: openCollection, reply: window.__SL_BUS_REPLY, body: document.body.style.cssText };

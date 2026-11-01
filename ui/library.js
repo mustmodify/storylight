@@ -6450,7 +6450,20 @@ function updateGroupingMergeBar() {
 // the stack without returning to the grid each time.
 // (developContext is view.develop.context in the store: ui/state/page.js. Change its fields with patchDevelopContext, never by assignment.)
 
+/// Edit: put the rendered picture on the viewport (open_preview), THEN open Develop. The user may have moved on while that was asked (Esc, the
+/// drawer closed, Home, or Edit on another photo): then Develop is not opened (#851). `still` says whether what the Edit came from is still up.
+async function editInDevelop(path, g, flags, still) {
+  const mine = ++editInDevelop.seq;
+  const key = openGrouping;
+  const screen = SL.getState().view.screen;
+  await invoke("open_preview", { path }).catch(() => {});
+  if (mine !== editInDevelop.seq || SL.getState().view.screen !== screen || openGrouping !== key || (still && !still())) return;
+  openInDevelop(path, g, flags);
+}
+editInDevelop.seq = 0;
+
 async function openInDevelop(path, grouping, { fromFullView = false, fromPreviewView = false, fromFullViewPreview = false } = {}) {
+  if (typeof previewViewCancelOpen === "function") previewViewCancelOpen(); // a first click's pending preview-view must not open behind Develop (#851)
   slog(`develop open: ${path.split(/[\\/]/).pop()}`);
   Bus.send("recent.photo.add", { path });
   if (grouping) {

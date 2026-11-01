@@ -685,8 +685,7 @@ function previewViewClose(quiet) {
 async function previewViewEdit() {
   if (!previewView) return;
   const { g, path } = previewView;
-  await invoke("open_preview", { path }).catch(() => {});
-  openInDevelop(path, g, { fromPreviewView: true });
+  await editInDevelop(path, g, { fromPreviewView: true }, () => !!previewView);
 }
 
 window.addEventListener("resize", () => placePreviewView());
