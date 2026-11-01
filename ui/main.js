@@ -325,10 +325,12 @@ const renderTickKey = (path) => pathKey(path);
 /// webview dedups images by address for the life of the page, so an address that does not change when the edit does keeps showing
 /// the picture from before the crop. A new edit is a new address, and asking for it draws the photo as it is now.
 const renderEditTick = (path) => renderTicks.get("edit:" + renderTickKey(path)) || 0;
-const renderEditVersion = (path) => {
-  const e = renderEditTick(path);
-  return e ? `&e=${e}` : "";
-};
+/// The address's version is `<this launch>.<edit count>` and is on EVERY rendered address, edited or not (the Code Reviewer's restart
+/// note on #834): the edit count restarts at 0 each launch, so on its own `&e=1` would name a different picture in a later launch, and an
+/// unversioned address could be served from the webview's disk cache from a launch before the crop. A launch stamp in front makes
+/// every launch's addresses its own: nothing carries over from an earlier one (the server's render cache answers the first ask at once).
+const RENDER_LAUNCH = Date.now().toString(36);
+const renderEditVersion = (path) => `&e=${RENDER_LAUNCH}.${renderEditTick(path)}`;
 
 // A tile asks for a picture at least as large as it is drawn, on this screen (#645 step 0: the
 // drawer's tiles are about 430 x 640 CSS px and were being given the 320 px thumbnail, which
