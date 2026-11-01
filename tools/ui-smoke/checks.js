@@ -10374,13 +10374,19 @@
         ok("...and the trail's other panes carry no text", lastBadges().slice(0, -1).every((b) => b == null));
         await wait(200);
         ok("(it goes again)", !zoomBadgeState.on && lastBadges().every((b) => b == null));
+        // #840: the percent is read and the badge brought up to date RIGHT BEFORE the pan, so the check is about the pan alone: an async
+        // answer of an earlier check (a profile, a crop) that lands between the double-click and here moves the percent for its own
+        // reasons, and used to fail this check on a loaded machine (1 run of 3). The pan must change nothing.
+        const beforePan = zoomPercentNow();
+        zoomBadgeState.last = beforePan;
+        zoomBadgeState.on = false;
         ptr("down", 750, 600);
         ptr("move", 850, 600);
         ptr("up", 850, 600);
-        ok("a pan does not bring the badge back: the window moved, its size did not", !zoomBadgeState.on && zoomPercentNow() === zoomedPct, `${zoomBadgeState.on} ${zoomPercentNow()}`);
+        ok("a pan does not bring the badge back: the window moved, its size did not", !zoomBadgeState.on && zoomPercentNow() === beforePan, `${zoomBadgeState.on} ${zoomPercentNow()} before ${beforePan} dblclick ${zoomedPct}`);
         // the mouse in the easel's bottom-right quadrant holds it on; leaving counts the time again
         ptr("hover", 1400, 950);
-        ok("the mouse in the easel's bottom-right quadrant shows the badge", zoomBadgeState.on && lastBadges().slice(-1)[0] === zoomedPct, JSON.stringify(lastBadges()));
+        ok("the mouse in the easel's bottom-right quadrant shows the badge", zoomBadgeState.on && lastBadges().slice(-1)[0] === beforePan, JSON.stringify(lastBadges()));
         await wait(200);
         ok("...and holds it past its time", zoomBadgeState.on && zoomBadge.held());
         ptr("hover", 100, 150);
