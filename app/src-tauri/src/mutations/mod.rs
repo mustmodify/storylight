@@ -76,7 +76,7 @@ pub(crate) fn scan(cat: &Catalog, path: &str, params: Option<&serde_json::Value>
     // chore: the user asked for it and the reply waits for it, so the throttle never holds it.
     let spec = crate::tasks::Spec {
         kind: "grouping",
-        label: format!("Re-grouping {}", crate::applog::base(path)),
+        label: format!("Re-stacking {}", crate::applog::base(path)),
         resource: crate::tasks::Resource::IndexCpu,
         class: crate::tasks::Class::Action,
         total: 0,
