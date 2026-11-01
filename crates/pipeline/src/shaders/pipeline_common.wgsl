@@ -607,6 +607,8 @@ var<private> G_LOCAL: LocalAdj = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
 var<private> G_MASK_V: f32 = 0.0;
 var<private> G_MASK_H: f32 = 0.0;
 var<private> G_MASK_S: f32 = 0.0;
+// Each mask's alpha at this pixel, in block order, as apply_masks computes it: a mask that reads another mask reads this.
+var<private> G_ALPHA: array<f32, 8>;
 // Where this pixel is in the picture's own space (0..1 of the EXIF-oriented, uncropped image; the user's
 // quarter-turns are not in it, so a gradient stays on its content when the picture is turned), for the
 // gradients; the display and the histogram set it before graded_color.
@@ -694,11 +696,17 @@ fn mask_alpha(i: u32, v: f32, h: f32, s: f32) -> f32 {
             let aspect = max(params.masks.w, 1e-6);
             let q = vec2<f32>((G_POS.x - cb.x) * aspect / max(cb.z, 1e-6), (G_POS.y - cb.y) / max(cb.w, 1e-6));
             w = ease_down(1.0 - ca.w, 1.0, length(q));
-        } else {
+        } else if (ca.z < 4.5) {
             // a stored raster: layer `ca.w`
             // (a layer past the last is nothing: a mask whose raster is not on one selects nothing)
             if (ca.w < 7.5) {
                 w = raster_alpha(i32(ca.w + 0.5), G_POS);
+            }
+        } else {
+            // another mask (#150): the alpha of the block `ca.w`, which the host packed before this one (255: none)
+            let s = u32(ca.w + 0.5);
+            if (s < i) {
+                w = G_ALPHA[s];
             }
         }
         if (ca.y > 0.5) {
@@ -735,6 +743,7 @@ fn apply_masks(raw: vec3<f32>) {
     G_MASK_S = hs.y;
     for (var i = 0u; i < n; i = i + 1u) {
         let a = mask_alpha(i, v, hs.x, hs.y);
+        G_ALPHA[i] = a;
         if (a > 0.0) {
             let b = mask_set.blocks[i];
             G_LOCAL.ev = G_LOCAL.ev + a * b.l1.x;
