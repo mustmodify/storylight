@@ -1736,6 +1736,20 @@
     .stack-loupe .frame-grid .tl-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .stack-loupe .frame-grid figure.reject .tl-name { color: var(--bad); }
     .stack-loupe .frame-grid .tl-mark { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; }
+    /* The shortlist mark (#839): a small bookmark. In the drawer it is on the line under the photo beside the flag badge (it covers no
+       pixel of the picture), shown while the figure is on the shortlist; on a single card it is in the top right group, left of the flag
+       badge; the preview-view and full-view say "Shortlisted" in words. Cards under 64 px (#835) drop it like the other badges. */
+    .sl-mark { display: inline-block; flex: 0 0 auto; width: 8px; height: 12px; background: var(--accent); clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 70%, 0 100%); pointer-events: none; }
+    .stack-loupe .frame-grid .sl-mark { display: none; }
+    .stack-loupe .frame-grid figure.shortlisted .sl-mark { display: inline-block; }
+    .stack > .sl-mark { position: absolute; right: 0; top: -6px; z-index: 20; width: 10px; height: 15px; }
+    .stack:has(> .count) > .sl-mark { right: 24px; }
+    body.stack-col .stack > .sl-mark { transform: scale(.8); transform-origin: top right; }
+    body.stack-col.sc-tiny .stack > .sl-mark { display: none; }
+    .preview-view .pv-flagctl { display: flex; align-items: center; gap: 12px; }
+    .preview-view .pv-shortlisted { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--accent); }
+    .preview-view .pv-shortlisted[hidden] { display: none; }
+    .fullview .fv-sl { color: var(--accent); }
     .stack-loupe .frame-grid figure.focus { --photo-border: var(--accent); }
     :root { --photo-border-w-flagged: 1px; --photo-border-w-selected: 2px; --photo-border-w-active: 2px; --select-wash: .32;
       /* the photo's inset in its tile: the 2px gap plus the widest border, so nothing moves when a flag, a selection or the focus changes (#719);
@@ -2411,6 +2425,7 @@
   <script src="./cards.js"></script>
   <script src="./labels.js"></script>
   <script src="./scores.js"></script>
+  <script src="./shortlist.js"></script>
   <script src="./winnow.js"></script>
   <script src="./fullview.js"></script>
   <script src="./previewview.js"></script>

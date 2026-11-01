@@ -141,7 +141,7 @@ function fullViewEl() {
     `<img class="fv-pic" alt="" draggable="false">` +
     `<img class="fv-deep" alt="" draggable="false">` +
     `</div>` +
-    `<div class="fv-bar"><span class="fv-name"></span><span class="fv-pos"></span><span class="fv-flag"></span></div>` +
+    `<div class="fv-bar"><span class="fv-name"></span><span class="fv-pos"></span><span class="fv-flag"></span><span class="fv-sl" title="${SHORTLIST_MARK_TITLE}" hidden>Shortlisted</span></div>` +
     `<div class="fv-pct"></div>` +
     `<button class="fv-edit" type="button" title="Open in Develop (Enter, E)">Edit</button>`;
   document.body.appendChild(el);
@@ -476,6 +476,8 @@ window.addEventListener("resize", () => fullViewApply(false));
 function fullViewPaintFlag() {
   if (!fullView) return;
   fullViewPaintLabel();
+  const sl = document.querySelector("#fullview .fv-sl");
+  if (sl) sl.hidden = !(shortlistedOf(fullView.frames[fullView.index].path) && shortlistMarkShown("stacks"));
   const el = document.querySelector("#fullview .fv-flag");
   if (!el) return;
   const word = flagWord(fullView.frames[fullView.index].path);
@@ -503,6 +505,13 @@ function fullViewLabel(word) {
 function fullViewScore(value) {
   if (!fullView) return;
   sendScore([fullView.frames[fullView.index].path], value, "score set in full-view");
+}
+
+/// Put the photo shown on the shortlist, or take it off (#839): S, through the same request as the drawer's.
+function fullViewShortlist() {
+  if (!fullView) return;
+  const path = fullView.frames[fullView.index].path;
+  shortlistSet([path], shortlistToggled([path]), "shortlist set in full-view");
 }
 
 function fullViewStep(delta) {
@@ -605,6 +614,7 @@ window.addEventListener(
     else if (act === "rejectNext") { fullViewFlag(-1); fullViewStep(1); }
     else if (labelWordOf(act)) fullViewLabel(labelWordOf(act));
     else if (act === "unlabel") fullViewLabel();
+    else if (act === "shortlist") fullViewShortlist();
     else if (scoreValueOf(act) != null) fullViewScore(scoreValueOf(act));
     else if (act === "edit") fullViewEdit();
     else if (act === "back") fullViewBack();

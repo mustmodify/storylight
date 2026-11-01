@@ -478,7 +478,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         id: "photo.shortlist.set",
         label: "Shortlist",
         menu: &[],
-        bindings: &[],
+        bindings: &[Binding { action: "shortlist", label: "Shortlist", keys: &["s"], params: "{}" }],
         params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"on":{"type":"boolean","description":"true puts them on their collection's shortlist, false takes them off."},"actor":{"type":"string"}},"required":["paths","on"]}"#,
         enabled: always,
         run: |c| shortlist::run(c),
@@ -1111,7 +1111,7 @@ mod tests {
     /// compared in tools/ui-smoke/contract-values.js (#779), against the bindings written to tools/ui-smoke/rust-facts.json. This keeps the
     /// registry's side: the bound actions are these, and each binding's params is a JSON object.
     #[test]
-    fn the_default_bindings_are_the_twenty_actions_and_take_object_params() {
+    fn the_default_bindings_are_the_twenty_one_actions_and_take_object_params() {
         let mut seen = 0;
         for c in COMMANDS {
             for b in c.bindings {
@@ -1120,7 +1120,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 20, "pick, reject, unflag, the six color label actions, the five score actions (#710), cover, copy settings, paste settings, the crop tool, the eyedropper and open Settings are the bound actions");
+        assert_eq!(seen, 21, "pick, reject, unflag, the six color label actions, the five score actions (#710), shortlist (#839), cover, copy settings, paste settings, the crop tool, the eyedropper and open Settings are the bound actions");
     }
 
     /// A flag and the undo sent right after it are served in that order, every

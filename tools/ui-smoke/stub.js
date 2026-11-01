@@ -152,6 +152,7 @@ const CANNED = {
     { slot: 4, color: "blue", name: "Blue" }, { slot: 5, color: "purple", name: "Purple" },
   ],
   library_scores: {},
+  library_shortlist: [], // #839: the canonical paths on the collection's shortlist; a check sets __SL_CANNED.library_shortlist
   library_dims: {},
   frames_tags: {}, // the palette's tag search; a check sets __SL_CANNED.frames_tags
   crop_hints: {}, // where the eyes, faces and heads are (#758); a check sets __SL_CANNED.crop_hints
@@ -176,6 +177,7 @@ const CANNED = {
         { action: "unflag", label: "Unflag", keys: ["u"], params: { flag: 0 } },
       ],
     },
+    { id: "photo.shortlist.set", bindings: [{ action: "shortlist", label: "Shortlist", keys: ["s"], params: {} }] }, // S (#839)
     { id: "photo.score.set", bindings: [] }, // /rescore (#710); the palette drops a word whose command the registry lacks
     { id: "photo.caption.set", bindings: [] }, // /caption (#529)
     { id: "trace.run", bindings: [] }, // /trace: Write a trace now (#763)
