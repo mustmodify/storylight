@@ -7614,7 +7614,9 @@ mod tests {
         // an offscreen viewport has no histogram (only the window's has): the pass itself is made on its device, as the window's is
         let pass = HistogramPass::new(&vp.device);
         let t = std::time::Instant::now();
-        while SAID.load(std::sync::atomic::Ordering::SeqCst) == 0 && t.elapsed() < std::time::Duration::from_secs(60) {
+        // The hook is process-wide, so another test's pass (the full run is parallel) can call it first: wait for THIS pass's pipeline as
+        // well as for a call, or the assert below would look at a pass that has not landed yet.
+        while (SAID.load(std::sync::atomic::Ordering::SeqCst) == 0 || pass.pipeline.get().is_none()) && t.elapsed() < std::time::Duration::from_secs(60) {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(SAID.load(std::sync::atomic::Ordering::SeqCst) >= 1, "the hook was called once the shader had compiled");
