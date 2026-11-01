@@ -575,15 +575,15 @@
 
       ok("S is the shortlist: the keymap, its label and Settings > Culling say so, and the stack action has no key", KEYMAP.shortlist.join() === "s" && KEYMAP.stack.length === 0 && KEYMAP_LABELS.shortlist === "Shortlist" && CULLING_ACTIONS.includes("shortlist"), JSON.stringify([KEYMAP.shortlist, KEYMAP.stack]));
       ok("the registry's binding agrees (the stub's command_list carries it)", registryBindings.some((b) => b.action === "shortlist" && b.keys.join() === "s" && b.command === "photo.shortlist.set"));
-      ok("no mark on any frame to begin with", !shown(fig("a").querySelector(".sl-mark")) && !fig("a").classList.contains("shortlisted"));
+      ok("no mark on any frame to begin with", !shown(fig("a").querySelector(".shortlist-mark")) && !fig("a").classList.contains("shortlisted"));
 
       // the drawer
       press("s");
       ok("S shortlists the focused frame in the store", shortlistMap["e:/x/a.cr3"] === true && shortlistedOf("E:/x/a.cr3"), JSON.stringify(shortlistMap));
-      ok("...its figure wears the bookmark, on the line under the photo beside the flag badge, and no other frame does", fig("a").classList.contains("shortlisted") && shown(fig("a").querySelector(".tl-mark .sl-mark")) && !shown(fig("b").querySelector(".sl-mark")));
+      ok("...its figure wears the bookmark, on the line under the photo beside the flag badge, and no other frame does", fig("a").classList.contains("shortlisted") && shown(fig("a").querySelector(".tl-mark .shortlist-mark")) && !shown(fig("b").querySelector(".shortlist-mark")));
       ok("...as one photo.shortlist.set request {paths, on}", sent().length === 1 && sent()[0].on === true && sent()[0].paths.join() === "E:/x/a.cr3" && sent()[0].actor === "user", JSON.stringify(sent()));
       press("s");
-      ok("S again takes it off (every target was on): on false, the mark gone", !shortlistedOf("E:/x/a.cr3") && sent()[1].on === false && !fig("a").classList.contains("shortlisted") && !shown(fig("a").querySelector(".sl-mark")), JSON.stringify(sent()));
+      ok("S again takes it off (every target was on): on false, the mark gone", !shortlistedOf("E:/x/a.cr3") && sent()[1].on === false && !fig("a").classList.contains("shortlisted") && !shown(fig("a").querySelector(".shortlist-mark")), JSON.stringify(sent()));
       frameSelection.clear();
       frameSelection.add("a.cr3");
       frameSelection.add("b.cr3");
@@ -626,9 +626,9 @@
       // a change from elsewhere (Claude, an undo, a redo) arrives as a fact and shows
       for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
       fact("E:/x/c.cr3", true);
-      ok("a photo.shortlist.changed fact paints the frame", shortlistedOf("E:/x/c.cr3") && fig("c").classList.contains("shortlisted") && shown(fig("c").querySelector(".sl-mark")));
+      ok("a photo.shortlist.changed fact paints the frame", shortlistedOf("E:/x/c.cr3") && fig("c").classList.contains("shortlisted") && shown(fig("c").querySelector(".shortlist-mark")));
       fact("E:/x/c.cr3", false);
-      ok("...and the fact that takes it off removes the mark", !shortlistedOf("E:/x/c.cr3") && !fig("c").classList.contains("shortlisted") && !shown(fig("c").querySelector(".sl-mark")));
+      ok("...and the fact that takes it off removes the mark", !shortlistedOf("E:/x/c.cr3") && !fig("c").classList.contains("shortlisted") && !shown(fig("c").querySelector(".shortlist-mark")));
 
       // the right-click item (slice 4): its text follows the toggle rule, and it sends the same request as S
       {
@@ -705,11 +705,11 @@
       press("s");
       ok("with a stack and a single selected, a mixed selection is put on", sent().slice(-1)[0].paths.length === 4 && sent().slice(-1)[0].on === true && shortlistedOf("E:/x/d.cr3"));
       const card = (k) => document.querySelector(`.grouping[data-key="${k}"] .stack`);
-      ok("...the single card wears the bookmark in its corner, and the stack card none (no per-stack mark)", !!card("k2").querySelector(":scope > .sl-mark") && !card("k1").querySelector(":scope > .sl-mark"));
+      ok("...the single card wears the bookmark in its corner, and the stack card none (no per-stack mark)", !!card("k2").querySelector(":scope > .shortlist-mark") && !card("k1").querySelector(":scope > .shortlist-mark"));
       flagMap["e:/x/d.cr3"] = 1;
-      ok("...left of its flag badge, which is still there", !!card("k2").querySelector(":scope > .count[data-single]") && !!card("k2").querySelector(":scope > .sl-mark"));
+      ok("...left of its flag badge, which is still there", !!card("k2").querySelector(":scope > .count[data-single]") && !!card("k2").querySelector(":scope > .shortlist-mark"));
       fact("E:/x/d.cr3", false);
-      ok("a fact that takes the single off removes its mark", !card("k2").querySelector(":scope > .sl-mark"));
+      ok("a fact that takes the single off removes its mark", !card("k2").querySelector(":scope > .shortlist-mark"));
       press("s");
       ok("S on the grid again, with every frame on but one, puts all on (the single again)", sent().slice(-1)[0].on === true);
       press("s");
@@ -4864,6 +4864,26 @@
       setFlags(saved.flagMap);
       setQuality(saved.qualityScores);
       openCollection = saved.coll;
+    }
+  });
+
+  // --- #843: the splash wordmark keeps its own class; the shortlist's bookmark has another ----------------------------------
+  section("the splash wordmark is not the bookmark", () => {
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;left:0;top:0;opacity:0;pointer-events:none";
+    host.innerHTML = '<div class="sl-splash"><div class="sl-mark">story<span>light</span></div></div>';
+    document.body.appendChild(host);
+    try {
+      const mark = host.querySelector(".sl-mark");
+      const r = mark.getBoundingClientRect(), cs = getComputedStyle(mark);
+      ok("the splash's wordmark is a wordmark: wider than 100 px, no clip-path (#843)", r.width > 100 && cs.clipPath === "none", `${Math.round(r.width)}x${Math.round(r.height)} clip ${cs.clipPath}`);
+      const bm = document.createElement("span");
+      bm.className = "shortlist-mark";
+      host.appendChild(bm);
+      const b = bm.getBoundingClientRect(), bcs = getComputedStyle(bm);
+      ok("...and the shortlist's mark is the small clipped bookmark under its own class", b.width <= 12 && b.height <= 16 && bcs.clipPath !== "none", `${Math.round(b.width)}x${Math.round(b.height)} clip ${bcs.clipPath}`);
+    } finally {
+      host.remove();
     }
   });
 
@@ -16517,7 +16537,7 @@
         body.innerHTML = '<div class="groupings">' + groupings.map(groupingCardHtml).join("") + "</div>";
         renderCollection();
         await wait(40);
-        const slMark = (k) => body.querySelector(`.grouping[data-key="${k}"] .stack > .sl-mark`);
+        const slMark = (k) => body.querySelector(`.grouping[data-key="${k}"] .stack > .shortlist-mark`);
         ok("(no bookmark on a card of a photo that is not on the shortlist)", !slMark("s1") && !slMark("s2"));
         window.__SL_EMIT("bus://message", { topic: "photo.shortlist.changed", payload: { path: "E:/em/z1.cr3", on: true }, origin: "backend" });
         window.__SL_EMIT("bus://message", { topic: "photo.shortlist.changed", payload: { path: "E:/em/z2.cr3", on: true }, origin: "backend" });
