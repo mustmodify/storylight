@@ -7972,6 +7972,63 @@
       }
     }
 
+    // --- #850: Back from Develop returns to the exact place the user left ---------------------------------------------------------
+    {
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, ctx: developContext, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML, sort: sortKeys.stack };
+      const wasLib = onScreen("library");
+      try {
+        setScreen("library");
+        openCollection = { name: "c850", path: "E:/c850" };
+        const many = Array.from({ length: 60 }, (_, i) => ({ filename: `s${String(i).padStart(2, "0")}.cr3`, path: `E:/c850/s${String(i).padStart(2, "0")}.cr3`, captured: `10:${String(i).padStart(2, "0")}`, epoch: 1000 + i }));
+        const one = [{ filename: "solo.cr3", path: "E:/c850/solo.cr3", captured: "11:00", epoch: 5000 }];
+        const g = { key: "k850", uuid: "u-850", is_stack: true, count: 60, start: 0, end: 0, frames: many, name: "K850" };
+        const gs = { key: "k850s", uuid: "u-850s", is_stack: false, count: 1, start: 0, end: 0, frames: one, name: "Solo" };
+        for (const f of [...many, ...one]) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+        groupings = [g, gs];
+        const grid = () => { $("library-body").innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`; tagGroupingFrames(); };
+        grid();
+        const leaveAndBack = async (path, grp) => {
+          openInDevelop(path, grp);
+          await wait(60);
+          backToGrouping();
+          await wait(60);
+        };
+        // (a) + (b): a big stack, a sort the user chose, a photo far down the list
+        expandStack(g, document.querySelector(`.grouping[data-key="k850"] .stack`));
+        document.querySelector(".stack-loupe").getAnimations().forEach((a) => a.finish());
+        sortKeys.stack = "hand";
+        const far = many[55];
+        await leaveAndBack(far.path, g);
+        const scroller = document.querySelector(".stack-loupe .loupe-scroll");
+        const fig = document.querySelector(`.stack-loupe figure[data-file="${far.filename}"]`);
+        const sr = scroller && scroller.getBoundingClientRect(), fr = fig && fig.getBoundingClientRect();
+        ok("Back from Develop scrolls the drawer to the photo left (a 60-photo stack does not come back at the top)", !!fr && fr.bottom > sr.top && fr.top < sr.bottom, JSON.stringify({ s: sr && [sr.top, sr.bottom], f: fr && [fr.top, fr.bottom] }));
+        ok("...with the sort the user had chosen, not the default", sortKeys.stack === "hand", sortKeys.stack);
+        // (d): a preview-view that was open, whichever route opened Develop (no flag passed)
+        removeLoupe(); grid();
+        expandStack(g, document.querySelector(`.grouping[data-key="k850"] .stack`));
+        previewViewOpen(many[3].path, g);
+        await leaveAndBack(many[3].path, g);
+        ok("Develop opened without a from-flag from a drawer with preview-view open: Back returns to preview-view", previewViewIsOpen(), String(previewViewIsOpen()));
+        // (c): a single photo opened from the grid comes back to the grid
+        removeLoupe(); grid();
+        await leaveAndBack(one[0].path, gs);
+        ok("a single photo opened from the grid: Back is the grid, not a one-photo drawer", !document.querySelector(".stack-loupe") && !!document.querySelector('.grouping[data-key="k850s"]'), `${!!document.querySelector(".stack-loupe")}`);
+      } catch (e) {
+        results.push({ name: "Back from Develop keeps the place (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { if (previewViewIsOpen()) previewViewClose(); removeLoupe(); } catch (e) {}
+        sortKeys.stack = saved.sort;
+        developContext = saved.ctx;
+        groupings = saved.groupings;
+        openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+        for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+        Object.assign(dimsMap, saved.dims);
+        $("library-body").innerHTML = saved.html;
+        toggleScreen("library", wasLib);
+      }
+    }
+
     // --- #848: a merge belongs to its bracket; closing the screen lets go of its preview ----------------------------------------
     try {
       const saved = { map: bracketMap, open: openLoupeG, coll: openCollection, reply: window.__SL_BUS_REPLY, body: document.body.style.cssText };

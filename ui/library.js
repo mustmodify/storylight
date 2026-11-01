@@ -4689,7 +4689,7 @@ function expandStack(g0, stackEl, keep) {
   openGrouping = g.key;
   // A stack that is not among the open collection's (one built outside the scan: a lone photo's) is put there, so the open stack is always the store's.
   if (!openLoupeG) SL.dispatch({ type: "fact/stack.put", stack: g });
-  sortKeys.stack = SORT_DEFAULTS.stack; // a stack opens picks first
+  sortKeys.stack = keep && keep.sort ? keep.sort : SORT_DEFAULTS.stack; // a stack opens picks first (Back from Develop: the order the user left, #850)
   publishOpenStack();
   // Best-of-stack: render the stack best-first when scores exist (trophy + order
   // appear on the open after scoring completes). g stays in canonical capture
@@ -6447,7 +6447,12 @@ async function openInDevelop(path, grouping, { fromFullView = false, fromPreview
   slog(`develop open: ${path.split(/[\\/]/).pop()}`);
   Bus.send("recent.photo.add", { path });
   if (grouping) {
+    // where the user is leaving from, so Back returns to exactly that (#850): a drawer of this stack (and its preview-view) or the grid, and the drawer's sort
+    const drawer = openGrouping === grouping.key && stackOpen();
+    fromPreviewView = fromPreviewView || (drawer && previewViewIsOpen());
     developContext = {
+      stackSort: sortKeys.stack,
+      fromGrid: !drawer && !fromFullView && !fromPreviewView,
       collection: openCollection,
       key: grouping.key,
       title: grouping.name || timeRange(grouping.start, grouping.end),
@@ -6664,13 +6669,18 @@ function backToGrouping() {
   }
   const g = cur && groupings.find((x) => x.frames.some((f) => f.path === cur.path));
   if (!g) return;
-  expandStack(g, document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`));
+  if (developContext.fromGrid) { // it was opened from the grid (a single photo's card): Back is the grid, the card in view, not a one-photo drawer (#850)
+    document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`)?.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  expandStack(g, document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`), { sort: developContext.stackSort });
   const panel = document.querySelector(".stack-loupe .frame-panel");
   if (panel) {
     focusFile = cur.filename;
     frameSelection = new Set([focusFile]);
     frameAnchor = focusFile;
     paintFrameSelection(panel);
+    panel.querySelector(`figure[data-file="${CSS.escape(focusFile)}"]`)?.scrollIntoView({ block: "nearest" }); // a big stack comes back at the photo, not at the top (#850)
   }
   if (developContext.fromFullView) {
     if (developContext.fromFullViewPreview) previewViewOpen(cur.path, g);
