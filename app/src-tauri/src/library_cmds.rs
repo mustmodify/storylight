@@ -123,8 +123,10 @@ fn portrait_of(cat: &storylight_catalog::Catalog, path: &str) -> Option<bool> {
 /// first and its own stacks below, and the child tiles are the same tiles the
 /// Welcome screen uses, so a collection looks like itself wherever you meet it.
 ///
-/// Direct children only: `Safari/Butterflies` is Safari's child, but anything
-/// deeper belongs to whichever collection actually contains it.
+/// A child is a collection whose NEAREST collection above it is `path` (#61): `Safari/Butterflies` is Safari's child, and so is
+/// `Safari/2025/Day 3/Birds` when `Safari/2025` and `Safari/2025/Day 3` are plain folders, not collections (the library root hides
+/// every collection that has a collection above it, so such a one would show nowhere). A collection with another collection between
+/// it and `path` belongs to that one, not to this.
 #[tauri::command(async)]
 pub fn library_child_collections(
     cat: tauri::State<'_, CatalogState>,
@@ -134,21 +136,32 @@ pub fn library_child_collections(
     child_cards(&cat.0, &state, &path)
 }
 
+/// The collection nearest above `p` (the longest of `all` that is a folder above it), if any. Both in the canonical spelling (`pathkey::canon`).
+fn nearest_collection_above<'a>(all: &'a [String], p: &str) -> Option<&'a str> {
+    all.iter().map(String::as_str).filter(|a| *a != p && p.strip_prefix(*a).is_some_and(|rest| rest.starts_with('/'))).max_by_key(|a| a.len())
+}
+
 fn child_cards(cat: &storylight_catalog::Catalog, state: &crate::privacy::PrivacyState, path: &str) -> Result<Vec<CollCard>, String> {
     let prefix = ing::pathkey::dir_prefix(path);
+    let me = ing::pathkey::canon(path);
+    let registered = cat.collections().map_err(err)?;
+    // `path` counts as a collection above its children whether or not it is registered (the strip is asked for the open collection)
+    let mut all: Vec<String> = registered.iter().map(|(p, ..)| ing::pathkey::canon(p)).collect();
+    if !all.contains(&me) {
+        all.push(me.clone());
+    }
     // A child that is Archived or Sensitive when its parent is not shows in its own set, not under the parent (#707).
     let privacy = cat.collection_privacy_all().map_err(err)?;
     let parent = privacy.get(&ing::pathkey::canon(path)).cloned().unwrap_or_default();
     let now = std::time::Instant::now();
-    let mut out: Vec<CollCard> = cat
-        .collections()
-        .map_err(err)?
+    let mut out: Vec<CollCard> = registered
         .into_iter()
         .filter_map(|(p, name, _source, cover)| {
-            // One level down, and still on disk — a stale row for a folder
-            // that has been deleted should not become an unopenable tile.
-            let rest = ing::pathkey::canon(&p).strip_prefix(prefix.as_str())?.to_string();
-            if rest.is_empty() || rest.contains('/') || !PathBuf::from(&p).is_dir() {
+            // Below `path` with no other collection between (folders that are not collections are not levels), and still on disk:
+            // a stale row for a folder that has been deleted should not become an unopenable tile.
+            let canon = ing::pathkey::canon(&p);
+            let rest = canon.strip_prefix(prefix.as_str())?.to_string();
+            if rest.is_empty() || nearest_collection_above(&all, &canon) != Some(me.as_str()) || !PathBuf::from(&p).is_dir() {
                 return None;
             }
             if !crate::privacy::child_listed_with(&parent, &privacy.get(&ing::pathkey::canon(&p)).cloned().unwrap_or_default()) {
@@ -3430,6 +3443,38 @@ mod tile_dates_tests {
         assert_eq!(names, ["New", "Old"], "sorted by the shoot date");
         assert!(cards[0].start.starts_with("2023-11"), "{}", cards[0].start);
         assert_eq!(cards[0].portrait, Some(true), "the stored dimensions say portrait");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #61: a collection with plain folders between it and its parent is the parent's child (it was hidden from the root, because a
+    /// collection is above it, and not listed under the parent either); one with another COLLECTION between belongs to that one.
+    #[test]
+    fn a_collection_below_plain_folders_is_the_parents_child_and_one_below_a_collection_is_that_ones() {
+        let (root, cat, parent) = catalog("nested");
+        let st = crate::privacy::PrivacyState::default();
+        cat.collection_add(&parent, "Parent", "registered").unwrap();
+        let mk = |rel: &str, name: &str| {
+            let dir = format!("{parent}/{rel}");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::File::create(format!("{dir}/b.cr3")).unwrap();
+            cat.collection_add(&dir, name, "registered").unwrap();
+            dir
+        };
+        mk("2026/Day 3/Deep", "Deep"); // 2026 and Day 3 are folders, not collections
+        let inside_old = mk("Old/inner/Grand", "Grand"); // Old is a collection
+        let names = |of: &str| child_cards(&cat, &st, of).unwrap().into_iter().map(|c| c.name).collect::<Vec<_>>();
+        let mut under_parent = names(&parent);
+        under_parent.sort();
+        assert_eq!(under_parent, ["Deep", "New", "Old"], "Deep is the parent's child through the plain folders; Grand is not");
+        assert_eq!(names(&format!("{parent}/Old")), ["Grand"], "Grand belongs to Old, the collection nearest above it");
+        assert!(names(&inside_old).is_empty());
+        // the helper: the nearest of several, never itself, and a folder's prefix is not enough ("Old" is not above "Older/x")
+        let all: Vec<String> = ["e:/a", "e:/a/b", "e:/a/bc"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(nearest_collection_above(&all, "e:/a/b/c/d"), Some("e:/a/b"));
+        assert_eq!(nearest_collection_above(&all, "e:/a/bc/x"), Some("e:/a/bc"));
+        assert_eq!(nearest_collection_above(&all, "e:/a/b"), Some("e:/a"));
+        assert_eq!(nearest_collection_above(&all, "e:/a"), None);
+        assert_eq!(nearest_collection_above(&all, "e:/z/y"), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 
