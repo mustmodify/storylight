@@ -1104,9 +1104,15 @@
     .preview-view .pv-cap-edit { display: block; width: 100%; box-sizing: border-box; padding: 6px 8px; font: inherit; line-height: 18px; color: var(--text); background: rgba(0,0,0,.25); border: 1px solid var(--line, #3a3a40); border-radius: 4px; resize: none; overflow: hidden; }
     .preview-view .pv-cap-edit:focus { outline: 1px solid var(--accent, #d9a441); }
     .preview-view[data-layout="under"] .pv-cap:not(.editing) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .preview-view .pv-details { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--dim); }
-    .preview-view .pv-details > [hidden] { display: none; }
-    .preview-view[data-layout="under"] .pv-details { display: none; }
+    /* The details are labelled rows (#845): label dim, value in the text colour, the type size set from the window (--pv-fs, previewview.js). Beside the
+       photo they are one column; under it they use the width, as many columns of rows as fit. */
+    .preview-view .pv-details { display: grid; grid-template-columns: repeat(auto-fill, minmax(15em, 1fr)); gap: 2px 1.6em; font-size: var(--pv-fs, 13px); }
+    .preview-view .pv-details[hidden] { display: none; }
+    .preview-view .pv-details.over { position: absolute; left: 10px; bottom: 10px; z-index: 6; grid-template-columns: auto; padding: 8px 12px; border-radius: 8px; background: rgba(10,9,14,.78); }
+    .preview-view .pv-drow { display: flex; gap: .6em; min-width: 0; }
+    .preview-view .pv-dk { flex: 0 0 6.2em; color: var(--dim); }
+    .preview-view .pv-dv { min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+    .preview-view .pv-name { font-size: calc(var(--pv-fs, 13px) * 1.25); font-weight: 600; }
     /* One flag control (#731): a word, not an icon; its keys show only when the menu is open. */
     .preview-view .pv-flagctl { position: relative; align-self: flex-start; }
     .preview-view .pv-flagbtn { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px; font: inherit; color: var(--dim); background: transparent; border: 1px solid var(--line, #3a3a40); border-radius: 6px; cursor: pointer; }

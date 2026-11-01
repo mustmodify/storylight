@@ -44,6 +44,7 @@ const PALETTE_WORDS = [
   { words: ["full"], view: "full", label: "Full-view of the focused photo", takes: "none" , needs: "collection" },
   { words: ["back"], view: "back", label: "Back one level (Esc, the side button)", takes: "none" , needs: "collection" },
   { words: ["numbers", "number"], view: "numbers", label: "Numbers over the photos", takes: "none" , needs: "collection" },
+  { words: ["info", "details"], view: "info", label: "Details beside the photo in preview-view: on / off", takes: "none" , needs: "collection" },
   { words: ["show"], view: "show", label: "Show only some flags", takes: "none", value: "flags" , needs: "collection" },
   { words: ["border"], view: "border", label: "Photo border widths and the selection wash", takes: "none", value: "text" },
   { words: ["trace", "traces"], command: "trace.run", params: {}, label: "Write a trace now", takes: "none", generic: true },
