@@ -5806,7 +5806,7 @@
         r.dispatchEvent(new Event("change", { bubbles: true }));
       }
       ok("View > Winnow opens winnow-view", winnowOn() && document.body.classList.contains("winnow-view"));
-      ok("...with no app header, banner, stack column, stack header or preview-view on the screen", !vis(document.querySelector("body > header")) && !vis(document.getElementById("banners")) && !vis(document.getElementById("lr-warning")) && !vis(document.getElementById("library-body")) && !vis(document.querySelector(".stack-loupe .loupe-head")) && !vis(document.getElementById("preview-view")));
+      ok("...with no app header, banner, stack column, stack header or preview-view on the screen", !vis(document.querySelector("body > header")) && ![...document.querySelectorAll("#banners > :not(#palette)")].some(vis) && !vis(document.getElementById("lr-warning")) && !vis(document.getElementById("library-body")) && !vis(document.querySelector(".stack-loupe .loupe-head")) && !vis(document.getElementById("preview-view")));
       const loupe = document.querySelector(".stack-loupe");
       const lr = loupe.getBoundingClientRect();
       ok("...the drawer is the whole window", Math.abs(lr.left) <= 1 && Math.abs(lr.top) <= 1 && Math.abs(lr.right - innerWidth) <= 1 && Math.abs(lr.bottom - innerHeight) <= 1, JSON.stringify(lr));
@@ -5814,6 +5814,25 @@
       ok("Esc closes it and shows the stack view again", !winnowOn() && !document.body.classList.contains("winnow-view") && vis(document.querySelector(".stack-loupe .loupe-head")));
       press("w");
       ok("W opens it too", winnowOn());
+
+      // #846: Winnow's header hiding is the library screen's, not the app's: every other screen shows its header, and Back finds Winnow again
+      {
+        const pageBefore = winnowState.page;
+        const away = Object.keys(views).filter((n) => n !== "library");
+        const bad = [];
+        for (const n of away) {
+          setScreen(n); SL.flush();
+          if (document.body.classList.contains("winnow-view") || !vis(document.querySelector("body > header"))) bad.push(n);
+        }
+        ok("with Winnow on, every other screen (" + away.join(", ") + ") has the app header and not winnow-view", away.length >= 3 && bad.length === 0, bad.join(","));
+        setScreen("library"); SL.flush();
+        ok("...and coming back to the library finds Winnow on, header hidden, same page", winnowOn() && document.body.classList.contains("winnow-view") && !vis(document.querySelector("body > header")) && winnowState.page === pageBefore);
+        paletteOpen();
+        const pal = document.getElementById("palette");
+        ok("the command palette is on screen in Winnow, in the window (not under a hidden banner area)", vis(pal) && pal.getBoundingClientRect().top >= 0 && pal.getBoundingClientRect().top < 4 && document.body.classList.contains("winnow-view"), JSON.stringify(pal.getBoundingClientRect()));
+        paletteClose();
+        ok("...and the banners are still hidden", !vis(document.getElementById("lr-warning")));
+      }
 
       // bare: 5 portraits, each photo is its own box, nothing between them, and they fill the window
       const figs = shown();
