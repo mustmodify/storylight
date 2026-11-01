@@ -1821,7 +1821,7 @@ function afterGrouping(path) {
 function scanProgressHtml(count) {
   return `
     <div class="scan-progress">
-      <div class="scan-label" id="scan-label" data-count="${count}">Grouping <b id="scan-num">0</b> / ${count} photos by similarity…</div>
+      <div class="scan-label" id="scan-label" data-count="${count}">Stacking <b id="scan-num">0</b> / ${count} photos by similarity…</div>
       <div class="scan-track"><div class="scan-fill" id="scan-fill"></div></div>
     </div>`;
 }
@@ -1863,7 +1863,7 @@ function showScanPhase(phase) {
   } else if (label) {
     // Restore the determinate label; the progress listener fills in the count.
     const n = label.dataset.count || "";
-    label.innerHTML = `Grouping <b id="scan-num">0</b> / ${esc(n)} photos by similarity…`;
+    label.innerHTML = `Stacking <b id="scan-num">0</b> / ${esc(n)} photos by similarity…`;
     if (fill) fill.classList.remove("indeterminate");
   }
 }
@@ -1914,7 +1914,7 @@ async function checkGroupingAlive(path) {
     endGroupingWait(path);
     if (openCollection && samePath(openCollection.path, path)) {
       const label = $("scan-label");
-      if (label) label.textContent = "Grouping stalled";
+      if (label) label.textContent = "Stacking stalled";
       const fill = $("scan-fill");
       if (fill) fill.classList.add("indeterminate");
     }
@@ -6072,7 +6072,7 @@ function mountCompactHeader(c) {
     `<span class="title" title="Back to the top">${esc(c.name)}</span>` +
     (scanActive
       ? `<div class="scan-strip">
-           <span>Grouping <b id="scan-compact-num">…</b> / ${c.count}</span>
+           <span>Stacking <b id="scan-compact-num">…</b> / ${c.count}</span>
            <div class="scan-track"><div class="scan-fill" id="scan-compact-fill"></div></div>
          </div>`
       : `<span class="spacer"></span>`);

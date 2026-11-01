@@ -45,7 +45,7 @@ the user asked for — so it is a chore even though an action started it. (This
 will get sticky: some day a user will explicitly ask for a scan and mean it.
 Revisit the taxonomy then rather than pretending it is already settled.)
 **Reset to drafts is that day** (#458). Its re-cluster is run as an **action**: the user asked for it and the reply waits for
-it, so it is registered as a task ("Re-grouping <collection>", kind `grouping`, class action: the Tasks panel shows it and how
+it, so it is registered as a task ("Re-stacking <collection>", kind `grouping`, class action: the Tasks panel shows it and how
 it ended, and the throttle never holds it). It is not pausable by `control/pause`, because that exists so an action can be
 served ahead of a chore, and this is the action. Tech Lead ruled 2026-10-11: an action, because the user waits on it, and
 pausing it would only make them wait longer; partial stacks would flash a half-made grouping.
@@ -232,7 +232,7 @@ tasks. Capping threads would not have fixed that; isolation does.
   ignores a fact from a job number it has seen end (late), and paints nothing for a
   folder that is not on screen. A job it has heard nothing from for 10 s is logged,
   checked against `tasks_list` (running: keep waiting; not: ask again), and after three
-  silent spells in a row the bar says "Grouping stalled" and an error is logged. Stale
+  silent spells in a row the bar says "Stacking stalled" and an error is logged. Stale
   results are suppressed at the paint, never at the work. The bridge keeps only the
   newest `grouping/partial` and `grouping/progress` of a folder in a batch for the
   window, which is safe only because a partial is a whole snapshot of the stacks so
