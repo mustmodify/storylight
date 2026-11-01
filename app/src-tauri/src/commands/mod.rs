@@ -361,6 +361,11 @@ const SCORE_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"score":{"type":["number","null"],"minimum":0,"maximum":4.3,"description":"The score, 0 to 4.3; null clears it."},"dry_run":{"type":"boolean","description":"Report what would change, write nothing."}},"required":["collection_id","filenames","score"],"additionalProperties":false}"#,
 };
 
+const SHORTLIST_AGENT: Agent = Agent {
+    about: "Put photos on a collection's shortlist (the photos to publish, picked from what remains after the cull), or take them off with on: false. The shortlist is its own thing: independent of stacks and flags, kept in the catalog (not the Lightroom sidecar), and shown by the app as a bookmark on the photo and in its Shortlist view; frame_list shows a `shortlist` column once a collection has any. Pass `filenames` (the photos of one collection) and `on`. One undoable step in the library history for the whole call (history_undo, no scope). Changes the user's library - use it only when they asked to shortlist photos.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"on":{"type":"boolean","description":"true puts them on the shortlist, false takes them off."}},"required":["collection_id","filenames","on"],"additionalProperties":false}"#,
+};
+
 const TAG_AGENT: Agent = Agent {
     about: "Correct the tags of photos by hand: `add` gives photos a tag the analysis did not (bird, spoon: a word the detectors do not know is fine), `remove` takes away one it gave (a wrong dark-corners or person), `clear` puts a tag back to what the analysis says. Tags are lower case with hyphens (Sports Ball is sports-ball). Corrections live in the catalog (not the Lightroom sidecar), survive re-measuring, and show in photo_search, frame_list (a hand-added tag reads `bird (yours)`, a removed one `removed: bear`) and the Analysis Tags card. Pass `filenames` (the photos of one collection). `dry_run` reports what would change and writes nothing. One undoable step in the library history for the whole call (history_undo, no scope). Changes the user's library - use it only when they asked to correct tags.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"add":{"type":"array","items":{"type":"string"},"description":"Tags to give the photos."},"remove":{"type":"array","items":{"type":"string"},"description":"Tags to take away."},"clear":{"type":"array","items":{"type":"string"},"description":"Tags to put back to the analysis's own word."},"dry_run":{"type":"boolean","description":"Report what would change, write nothing."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
@@ -482,7 +487,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"on":{"type":"boolean","description":"true puts them on their collection's shortlist, false takes them off."},"actor":{"type":"string"}},"required":["paths","on"]}"#,
         enabled: always,
         run: |c| shortlist::run(c),
-        mcp: None,
+        mcp: Some(SHORTLIST_AGENT),
     },
     CommandSpec {
         id: "photo.score.set",

@@ -28,6 +28,16 @@ Each is a call only he can make. None blocks work. Ask him one at a time (the Te
   the database, for example in the `storylight:` XMP namespace. AI recommendation: (a) now, (b) if
   backups ever prove thin. Reverse: either way is a doc edit plus, for (b), a sidecar writer.
 
+- **Awaiting JW (2026-11-01, #839, Q1): what opens a stack from the keyboard now that S is the shortlist key?** The `stack` action has no default key until
+  you pick one (Space? Enter is Edit; or is a double click enough). A key you bind to it still opens and closes the stack. See @docs/design/shortlist.md Q1.
+- **Awaiting JW (2026-11-01, #839): do you want the shortlist and the stack views to mix at all?** Your words: "I'm not actually sure right now that I want
+  shortlisted and stack views to mix at all. But we can try what we have for now." So today the bookmark mark shows on stack tiles and frames too. The mark
+  is behind ONE condition, `shortlistMarkShown(view)` in ui/shortlist.js: dropping it from the Stacks view is changing that one line.
+- **Not now (2026-11-01, #839, your note): named shortlists.** One shortlist per collection today; several (a "web" list, a "print" list) are later.
+- **Not now (2026-11-01, #839): a catalog-wide shortlist** across collections. Today the shortlist is per collection.
+- **Not now (2026-11-01, #839): a target count** ("15 of 20": a number to shortlist toward, shown in the header). Today the header shows the count only.
+- **Not now (2026-11-01, #839): export of the shortlist** (one step from the shortlist to the export folder or a publish set).
+- **Not now (2026-11-01, #839): drag-to-reorder the shortlist** (the publishing order). Today the Shortlist view follows the collection's Sort order.
 - **Awaiting JW (#176): the masking recommendation (decision 2), ON HOLD** until the findings in @docs/design/masking-trial.md are fixed.
 - **Awaiting JW (#177): analyse recent collections**: a button, or a lowest-priority startup chore (it fits invisible automation). Today analysis runs
   only at import and when a collection is opened in Library.

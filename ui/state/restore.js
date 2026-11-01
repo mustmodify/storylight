@@ -21,7 +21,7 @@
     const lib = view.library;
     if (!collectionPath) return { v: VERSION };
     const out = { v: VERSION, path: collectionPath };
-    if (lib.stack) {
+    if (lib.stack && lib.stack !== S.SHORTLIST_KEY) { // the Shortlist view's synthetic stack (#839) is not one to find again: a restore lands on the grid
       out.stack = lib.stack;
       out.level = lib.level;
       if (lib.photo) out.photo = lib.photo;

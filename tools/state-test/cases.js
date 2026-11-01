@@ -105,6 +105,18 @@ const cases = [
     args: { ids: ["b1", "b2"] }, touches: ["view.library"], expect: (o) => { eq(o.view.library.expandedBrackets, ["b1", "b2"]); } },
   { type: "library.numbers.set", name: "turns the numbers on", before: state(), args: { on: true }, touches: ["view.library"], expect: (o) => { eq(o.view.library.numbers, true); } },
   { type: "library.numbers.set", name: "on when already on changes nothing", before: state((s) => { s.view.library.numbers = true; }), args: { on: true }, touches: [], expect: (o, b) => { is(o.view === b.view); } },
+  // The Shortlist view (#839): the drawer opened on a synthetic stack that is derived from the photos, never one of data.stacks
+  { type: "library.view.set", name: "shortlist opens the synthetic stack at level 2, the cursor empty, and puts nothing among the stacks", before: state((s) => { withStacks(s); s.view.library.stack = "a"; s.view.library.level = 3; s.view.library.photo = "e:/x/a1.cr3"; }),
+    args: { view: "shortlist" }, touches: ["view.library"], expect: (o, b) => { eq([o.view.library.view, o.view.library.stack, o.view.library.level, o.view.library.photo], ["shortlist", S.SHORTLIST_KEY, 2, null]); is(o.data === b.data, "data is the same object"); is(!o.data.stacks[S.SHORTLIST_KEY] && !Object.values(o.data.stackOf).includes(S.SHORTLIST_KEY), "not among the stacks"); } },
+  { type: "library.view.set", name: "stacks closes the synthetic stack back to the grid", before: state((s) => { s.view.library.stack = S.SHORTLIST_KEY; s.view.library.view = "shortlist"; s.view.library.level = 3; s.view.library.photo = "e:/x/a1.cr3"; }),
+    args: { view: "stacks" }, touches: ["view.library"], expect: (o) => { eq([o.view.library.view, o.view.library.stack, o.view.library.level, o.view.library.photo], ["stacks", null, 1, null]); } },
+  { type: "library.view.set", name: "stacks with a real stack open leaves it open; stacks already changes nothing", before: state((s) => { withStacks(s); s.view.library.stack = "a"; s.view.library.level = 2; }),
+    args: { view: "stacks" }, touches: [], expect: (o, b) => { is(o.view === b.view); eq(o.view.library.stack, "a"); } },
+  { type: "library.view.set", name: "any other view is refused", before: state(), args: { view: "wall" }, touches: [], throws: /not a collection view/, expect: () => {} },
+  { type: "library.stack.open", name: "a real stack opened over the Shortlist view puts the view back to stacks", before: state((s) => { withStacks(s); s.view.library.stack = S.SHORTLIST_KEY; s.view.library.view = "shortlist"; s.view.library.level = 2; }),
+    args: { key: "a" }, touches: ["view.library"], expect: (o) => { eq([o.view.library.view, o.view.library.stack], ["stacks", "a"]); } },
+  { type: "fact/stack.put", name: "the Shortlist view's synthetic stack is never put among the stacks or the photo index", before: state((s) => { withStacks(s); }),
+    args: { stack: { key: "(shortlist)", frames: [{ filename: "a1.cr3", path: "e:/x/a1.cr3" }] } }, touches: [], expect: (o, b) => { is(o.data === b.data, "data unchanged"); eq(o.data.stackOf["e:/x/a1.cr3"], "a"); } },
   { type: "library.justified.set", name: "turns the justified rows on", before: state(), args: { on: true }, touches: ["view.library"], expect: (o) => { eq(o.view.library.justified, true); } },
   { type: "palette.open", name: "opens with an empty line", before: state(), args: {}, touches: ["view.palette"], expect: (o) => { eq([o.view.palette.open, o.view.palette.query], [true, ""]); } },
   { type: "palette.close", name: "closes", before: state((s) => { s.view.palette.open = true; }), args: {}, touches: ["view.palette"], expect: (o) => { eq(o.view.palette.open, false); } },
@@ -304,6 +316,9 @@ const cases = [
 
 // ---- reconcile: each rule on its own ------------------------------------------------------------------------------------
 const reconcileCases = [
+  { name: "the Shortlist view's synthetic stack is not one of the stacks: a change of stacks leaves the view on it, the cursor where it is (#839)", build: (s) => { withStacks(s); s.view.library.level = 3; s.view.library.stack = S.SHORTLIST_KEY; s.view.library.view = "shortlist"; s.view.library.photo = "e:/x/a2.cr3"; },
+    change: (d) => { d.stacks = { b: d.stacks.b, c: d.stacks.c }; d.order = { u1: ["b", "c"] }; },
+    expect: (o, b) => { is(o === b.view); eq([o.library.stack, o.library.level, o.library.photo], [S.SHORTLIST_KEY, 3, "e:/x/a2.cr3"]); } },
   { name: "nothing structural changed: the view comes back as it is", build: (s) => { withStacks(s); s.view.library.level = 2; s.view.library.stack = "a"; s.view.library.photo = "e:/x/a1.cr3"; },
     change: () => {}, expect: (o, b) => { is(o === b.view); } },
   { name: "the open stack is removed: the stack that now holds the cursor's photo opens", build: (s) => { withStacks(s); s.view.library.level = 2; s.view.library.stack = "a"; s.view.library.photo = "e:/x/a2.cr3"; },
