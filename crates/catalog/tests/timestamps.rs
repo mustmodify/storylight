@@ -215,6 +215,43 @@ fn edited_at_is_fractional_seconds_not_milliseconds() {
     assert!(second > first, "a second edit must produce a later stamp ({first} -> {second})");
 }
 
+/// #658: a stamp never goes backwards and never stands still. With the old stamp put AHEAD of the clock (so "now" cannot beat it, as
+/// two writes in one millisecond cannot), each kind of write still gives the row a later stamp: the update triggers of `photos` and
+/// `develop_edits`, and the upserts that stamp the row themselves (a flag, a develop edit).
+#[test]
+fn a_write_in_the_same_millisecond_still_gets_a_later_stamp() {
+    let db = tmpdir("mono").join("catalog.slcat");
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
+    cat.develop_set("e:/photos/shoot/a.cr3", "{}").unwrap();
+    drop(cat);
+    let conn = Connection::open(&db).unwrap();
+    conn.execute("INSERT OR IGNORE INTO photos(path, filename, edited_at) VALUES('e:/photos/shoot/a.cr3', 'a.cr3', 0)", []).unwrap();
+    let ahead = 4_000_000_000.0_f64; // far in the future: the clock cannot beat it, like the same millisecond
+    let stamp = |table: &str| -> f64 {
+        conn.query_row(&format!("SELECT edited_at FROM {table} WHERE path='e:/photos/shoot/a.cr3'"), [], |r| r.get(0)).unwrap()
+    };
+    // the triggers
+    for (table, edit) in [
+        ("photos", "UPDATE photos SET flag=1 WHERE path='e:/photos/shoot/a.cr3'"),
+        ("develop_edits", r#"UPDATE develop_edits SET params='{"exposure":1.0}' WHERE path='e:/photos/shoot/a.cr3'"#),
+    ] {
+        conn.execute(&format!("UPDATE {table} SET edited_at={ahead} WHERE path='e:/photos/shoot/a.cr3'"), []).unwrap();
+        conn.execute(edit, []).unwrap();
+        let after = stamp(table);
+        assert!(after > ahead, "{table}: the update trigger stamps later than the old stamp ({ahead} -> {after})");
+        assert!(after < ahead + 1.0, "{table}: ...by a millisecond, not by jumping ({after})");
+    }
+    // the upserts that stamp the row themselves
+    conn.execute(&format!("UPDATE develop_edits SET edited_at={ahead}"), []).unwrap();
+    drop(conn);
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
+    cat.develop_set("e:/photos/shoot/a.cr3", r#"{"exposure":2.0}"#).unwrap();
+    drop(cat);
+    let conn = Connection::open(&db).unwrap();
+    let after: f64 = conn.query_row("SELECT edited_at FROM develop_edits", [], |r| r.get(0)).unwrap();
+    assert!(after > ahead && after < ahead + 1.0, "a develop upsert stamps later than the old stamp ({after})");
+}
+
 #[test]
 fn a_legacy_catalog_is_backfilled_from_the_stamps_it_already_had() {
     let db = tmpdir("backfill").join("catalog.slcat");

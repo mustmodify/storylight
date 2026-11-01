@@ -24,7 +24,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 32;
+pub const CURRENT_VERSION: i64 = 33;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -133,6 +133,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         30 => v30_import_rename(tx),
         31 => v31_verify_source(tx),
         32 => v32_shortlist(tx),
+        33 => v33_monotonic_edited_at(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1188,6 +1189,24 @@ fn v32_shortlist(tx: &Transaction) -> Result<()> {
              at   REAL NOT NULL DEFAULT (unixepoch('subsec'))
          ) WITHOUT ROWID;",
     )?;
+    Ok(())
+}
+
+/// v33 — `edited_at` never goes backwards or stands still (#658). Two writes to one `photos` or `develop_edits` row inside the same
+/// millisecond used to share a stamp, so `sidecar_mark_clean`'s match on `edited_at` could clear the dirty bit for the newer change.
+/// The two update triggers now stamp `max(now, the old stamp + 1 ms)`. (The upserts in `lib.rs` that set `edited_at` themselves say the
+/// same in their own statement.) The triggers keep their column lists: `photos_edited` is v19's, `develop_edits_edited` v9's.
+fn v33_monotonic_edited_at(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(&format!(
+        "DROP TRIGGER IF EXISTS photos_edited;
+         CREATE TRIGGER photos_edited AFTER UPDATE OF path, mtime, size, flag, label_slot, decode_error, caption ON photos
+           WHEN NEW.edited_at IS OLD.edited_at
+           BEGIN UPDATE photos SET edited_at = max({NOW_SUBSEC}, OLD.edited_at + 0.001) WHERE rowid = NEW.rowid; END;
+         DROP TRIGGER IF EXISTS develop_edits_edited;
+         CREATE TRIGGER develop_edits_edited AFTER UPDATE OF params, params_version ON develop_edits
+           WHEN NEW.edited_at IS OLD.edited_at
+           BEGIN UPDATE develop_edits SET edited_at = max({NOW_SUBSEC}, OLD.edited_at + 0.001) WHERE rowid = NEW.rowid; END;"
+    ))?;
     Ok(())
 }
 
