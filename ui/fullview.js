@@ -44,7 +44,8 @@ function fullViewStepTarget(index, delta, count) {
 }
 
 /// The rendered picture's address: the same origin form as `thumbSrc`, long edge by `px`.
-const renderedSrc = (path, px = FV_RENDER_PX) => `http://rendered.localhost/?path=${encodeURIComponent(pathKey(path))}&px=${px}`;
+/// It carries the photo's edit version (`renderEditVersion`, #834): a new edit is a new address.
+const renderedSrc = (path, px = FV_RENDER_PX) => `http://rendered.localhost/?path=${encodeURIComponent(pathKey(path))}&px=${px}${renderEditVersion(path)}`;
 
 /// The full-resolution window `win` (x, y, w, h as fractions of the picture) of a photo, at 1:1.
 const renderedWindowSrc = (path, win) => `http://rendered.localhost/?path=${encodeURIComponent(pathKey(path))}&win=${win.map((v) => +v.toFixed(5)).join(",")}`;
@@ -148,11 +149,16 @@ function fullViewEl() {
   const pic = el.querySelector(".fv-pic");
   pic.addEventListener("load", () => {
     pic.classList.add("shown");
+    pic.dataset.loaded = pic.getAttribute("src"); // the picture asked for has arrived (#837: the "Rendering…" pill goes)
+    renderPillSyncViews();
     fullViewApply(false); // its own shape may differ from the stand-in's
   });
   pic.addEventListener("error", () => {
     // Nothing could be drawn (an unplugged card, a format that does not draw): the stand-in stays.
     pic.classList.remove("shown");
+    pic.dataset.failed = pic.getAttribute("src");
+    slog(`full-view: the rendered picture did not load (${(fvShown || "").split(/[\\/]/).pop()}); the camera's stays`, "warn");
+    renderPillSyncViews();
   });
   const deep = el.querySelector(".fv-deep");
   deep.style.inset = "auto"; // placed by fullViewApply, over the part of the picture it was drawn for
@@ -253,7 +259,8 @@ function fullViewShow() {
   el.querySelector(".fv-thumb").addEventListener("load", seenAs("thumb"), { once: true });
   pic.addEventListener("load", seenAs("rendered"), { once: true });
   el.querySelector(".fv-thumb").src = thumbSrc(f.path, 1024);
-  pic.src = renderedSrc(f.path);
+  renderPicAsk(pic, renderedSrc(f.path), true);
+  renderPillSyncViews();
   el.querySelector(".fv-name").textContent = f.filename || f.path.split(/[\\/]/).pop();
   el.querySelector(".fv-pos").textContent = frames.length > 1 ? `${index + 1} of ${frames.length}` : "";
   fullViewPaintFlag();
@@ -376,13 +383,23 @@ function fullViewAskDeep() {
   const seq = ++fullView.deepSeq;
   slog(`full-view zoom past ${FV_RENDER_PX} px: asking for the raw, ${path.split(/[\\/]/).pop()}`);
   const img = new Image();
+  fullView.deepLoading = true; // the window is being drawn: "Rendering…" (#837)
+  renderPillSyncViews();
   img.onload = () => {
     if (!fullView || fullView.deepSeq !== seq) return; // the view moved on, or another photo
     const deep = el.querySelector(".fv-deep");
     fullView.deep = win;
+    fullView.deepLoading = false;
     deep.src = url;
     deep.classList.add("shown");
     fullViewDeepPlace();
+    renderPillSyncViews();
+  };
+  img.onerror = () => {
+    if (!fullView || fullView.deepSeq !== seq) return;
+    fullView.deepLoading = false;
+    slog("full-view: the full-resolution window did not load; the rendered picture stays", "warn");
+    renderPillSyncViews();
   };
   img.src = url;
 }
