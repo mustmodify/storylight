@@ -8218,6 +8218,13 @@
         screenReportTick();
         await wait(20);
         ok("a screen report that fails does not count as sent: the next tick asks again", reports() === n0 + 1 && lastScreen === null, `${reports() - n0} ${lastScreen}`);
+        // (f) the hue picker's armed state goes with Develop
+        const wasScreen = SL.getState().view.screen;
+        showView("develop");
+        huePick = { mi: 0, ci: 0 };
+        showView("home");
+        ok("the colour picker is not left armed after leaving Develop", huePick === null, JSON.stringify(huePick));
+        setScreen(wasScreen);
         window.__SL_INVOKE_FAIL = wasFail;
         screenReportTick();
         await wait(20);

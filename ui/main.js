@@ -804,6 +804,7 @@ function showView(name) {
     closeCopyCard();
     closePresetCard();
     closeHeaderMenus(); // Develop's Utilities card
+    if (typeof huePick !== "undefined" && huePick) setHuePick(null); // the colour picker's cross cursor does not stay armed after Develop (#851)
   }
   if (name !== "library" && typeof fullViewIsOpen === "function" && fullViewIsOpen()) fullViewClose(false); // the full-view sheet is the library's: it does not stay over (or under) another screen (#849)
   SL.dispatch({ type: "screen.set", screen: name });

@@ -733,9 +733,10 @@ async function restoreLocationOnce() {
     if (!c.present) return false;
     // A Locked collection is not opened by itself at start-up: nobody has typed its password (#707)
     if (await collectionIsShut(c.path)) return false;
+    if (wentElsewhere()) return true; // the user moved on while the lock was asked about: the saved place does not pull them back (#851)
     await enterCollection(c);
     slog(`restored last location: ${c.name}`);
-    if (onScreen("library") && openCollection && openCollection.path === c.path) {
+    if (onScreen("library") && openCollection && openCollection.path === c.path && !stackOpen()) { // a stack the user opened meanwhile is theirs: the saved one does not toggle it shut or switch it (#851)
       const plan = SLState.restore.plan(saved, SL.getState().data);
       try {
         applyRestorePlan(plan);
