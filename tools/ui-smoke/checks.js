@@ -2533,7 +2533,7 @@
       setPane(500, 800, [4000, 6000]);
       ph = R(pvPhoto); inf = R(pvEl.querySelector(".pv-info"));
       const lineTops = [".pv-l1", ".pv-cap", ".pv-flagctl"].map((q) => R(pvEl.querySelector(q)).top);
-      ok("a narrow pane: the info is under the photo at least as wide as it, in three lines and no details", pvEl.dataset.layout === "under" && inf.top >= ph.bottom && Math.abs(inf.width - Math.max(ph.width, PV_INFO_W)) <= 1 && lineTops[0] < lineTops[1] && lineTops[1] < lineTops[2] && getComputedStyle(pvEl.querySelector(".pv-details")).display === "none", JSON.stringify([pvEl.dataset.layout, ph, inf, lineTops]));
+      ok("a narrow pane: the info is under the photo at least as wide as it, in three lines (the details sit under them now, #845: they were hidden here until #845)", pvEl.dataset.layout === "under" && inf.top >= ph.bottom && Math.abs(inf.width - Math.max(ph.width, PV_INFO_W)) <= 1 && lineTops[0] < lineTops[1] && lineTops[1] < lineTops[2], JSON.stringify([pvEl.dataset.layout, ph, inf, lineTops]));
       setPane(1000, 800, [6000, 4000]);
       ok("a wide photo: the info goes under it too", pvEl.dataset.layout === "under", pvEl.dataset.layout);
       const longCap = "a long caption that cannot fit on one line of the narrow block ".repeat(3);
@@ -13952,6 +13952,56 @@
     }
 
 
+
+    // --- #845: the preview view's details are labelled rows ----------------------------------------------------------------------
+    {
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML };
+      const wasLib = onScreen("library");
+      try {
+        setScreen("library");
+        openCollection = { name: "c845", path: "E:/c845" };
+        const mk = (n, size) => ({ filename: n, path: `E:/c845/${n}`, captured: "2026-11-16 10:23", epoch: 1000, size });
+        const frames = [mk("a.CR3", 61_400_000), mk("m-SL-HDR.dng", 83_000_000), mk("p.jpg", 5_300_000), mk("n.CR3", 0)];
+        const g = { key: "k845", uuid: "u-845", is_stack: true, count: 4, start: 0, end: 0, frames, name: "K845" };
+        for (const f of frames) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+        groupings = [g];
+        expandStack(g, null);
+        const rowsOf = (path, rows, layout) => {
+          pvShotCache.set(pathKey(path), rows);
+          previewViewOpen(path, g);
+          const el = document.getElementById("preview-view");
+          el.dataset.layout = layout;
+          pvDetailsShow(path);
+          return [...el.querySelectorAll(".pv-details .pv-drow")].map((r) => [r.querySelector(".pv-dk").textContent, r.querySelector(".pv-dv").textContent]);
+        };
+        const shot = [["Shutter", "1 s"], ["Aperture", "f/20"], ["ISO", "100"], ["Focal length", "24 mm"], ["Lens", "RF24-105mm F4 L IS USM"], ["Camera", "Canon EOS R5"]];
+        const label = (rows, k) => (rows.find((r) => r[0] === k) || [])[1];
+        for (const layout of ["beside", "under"]) {
+          const rows = rowsOf(frames[0].path, shot, layout);
+          ok(`a CR3 shows the labelled rows, ${layout} the photo (#845)`, ["Taken", "Shutter", "Aperture", "ISO", "Focal length", "Lens", "Camera", "File type", "File size"].every((k) => label(rows, k)) && label(rows, "ISO") === "100", JSON.stringify(rows));
+          ok(`...its file type is CR3 and its size 61.4 MB, ${layout} the photo`, label(rows, "File type") === "CR3" && label(rows, "File size") === "61.4 MB", JSON.stringify(rows));
+          const shown = getComputedStyle(document.querySelector("#preview-view .pv-details")).display !== "none";
+          ok(`...and the details are not hidden ${layout} the photo`, shown);
+        }
+        const merge = rowsOf(frames[1].path, shot, "under");
+        ok("a merge DNG says HDR merge (DNG) and its size", label(merge, "File type") === "HDR merge (DNG)" && label(merge, "File size") === "83.0 MB", JSON.stringify(merge));
+        const jpg = rowsOf(frames[2].path, [["Shutter", "1/250"], ["Aperture", "f/8"]], "beside");
+        ok("a row with no value is left out: a JPG with no ISO, lens or camera shows no such row, and nothing says undefined or a dash", !label(jpg, "ISO") && !label(jpg, "Lens") && !label(jpg, "Camera") && label(jpg, "Shutter") === "1/250" && !/undefined|null|—|^-$/.test(document.querySelector("#preview-view .pv-details").textContent), JSON.stringify(jpg));
+        const nosz = rowsOf(frames[3].path, [], "beside");
+        ok("a file with no known size leaves its size row out", !label(nosz, "File size") && label(nosz, "File type") === "CR3", JSON.stringify(nosz));
+        ok("the type size follows the window: larger at 2560 wide than at 1280, between 13 and 18 px", pvDetailsFontPx(2560) > pvDetailsFontPx(1280) && pvDetailsFontPx(1280) >= 13 && pvDetailsFontPx(2560) <= 18, `${pvDetailsFontPx(1280)} ${pvDetailsFontPx(2560)}`);
+      } catch (e) {
+        results.push({ name: "preview details rows (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { if (previewViewIsOpen()) previewViewClose(); removeLoupe(); } catch (e) {}
+        groupings = saved.groupings;
+        openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+        for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+        Object.assign(dimsMap, saved.dims);
+        $("library-body").innerHTML = saved.html;
+        toggleScreen("library", wasLib);
+      }
+    }
 
     // --- the Analysis view ---------------------------------------------------
     try {

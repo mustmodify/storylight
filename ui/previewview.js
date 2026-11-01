@@ -47,7 +47,7 @@ function previewViewEl() {
     `<div class="pv-info">` +
     `<div class="pv-l1"><span class="pv-name"></span><span class="pv-trophy" title="Best of this stack">🏆</span></div>` +
     `<div class="pv-cap"></div>` +
-    `<div class="pv-details"><div class="pv-d-time"></div><div class="pv-d-exp"></div><div class="pv-d-lens"></div></div>` +
+    `<div class="pv-details"></div>` +
     `<div class="pv-flagctl"><button class="pv-flagbtn" type="button" aria-haspopup="menu" aria-expanded="false"><span class="pv-flagword">Unflagged</span><span class="pv-chev">▾</span></button>` +
     `<span class="pv-shortlisted" hidden><span class="shortlist-mark" aria-hidden="true"></span>Shortlisted</span>` +
     `<div class="pv-flagmenu" role="menu" hidden></div></div>` +
@@ -274,6 +274,46 @@ function pvCaptionEnd(keep) {
 }
 
 // ---- the details: when it was taken and how (the Technical card's rows) --------------------------------------------
+/// The type size of the details for a window `w` px wide (#845, JW: "scaled to the screen size"): 13 px up to 1100 px wide, 18 px from 2600, in between on a line.
+function pvDetailsFontPx(w) {
+  return Math.round(Math.max(13, Math.min(18, 13 + ((w - 1100) * 5) / 1500)) * 10) / 10;
+}
+/// Sets the details' type size (--pv-fs on the info block, so the name follows too) from the window; again on every resize.
+function pvDetailsScale() {
+  const info = document.querySelector("#preview-view .pv-info");
+  if (info) info.style.setProperty("--pv-fs", `${pvDetailsFontPx(window.innerWidth)}px`);
+}
+window.addEventListener("resize", pvDetailsScale);
+/// A file's size the way Explorer's details pane says it: decimal units ("61.4 MB").
+function pvFileSize(bytes) {
+  if (!(bytes > 0)) return "";
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
+}
+/// The file type for the details: the extension in capitals; a merge Storylight wrote (-SL-HDR.dng) says so (#845).
+function pvFileType(path) {
+  const name = String(path || "").split(/[\/]/).pop() || "";
+  const ext = (name.match(/\.([A-Za-z0-9]+)$/) || [])[1];
+  if (!ext) return "";
+  return /-SL-HDR\.dng$/i.test(name) ? "HDR merge (DNG)" : ext.toUpperCase();
+}
+/// The labelled rows, in the order JW reads them, a row with no value left out (never "undefined" or a dash): [[label, value], ...].
+function pvDetailRows(rows, f, path) {
+  const val = (k) => (rows.find((r) => r[0] === k) || [])[1];
+  const all = [
+    ["Taken", f && f.captured],
+    ["Shutter", val("Shutter")],
+    ["Aperture", val("Aperture")],
+    ["ISO", val("ISO")],
+    ["Focal length", val("Focal length")],
+    ["Lens", val("Lens")],
+    ["Camera", val("Camera")],
+    ["File type", pvFileType(path)],
+    ["File size", f && pvFileSize(f.size)],
+  ];
+  return all.filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== "");
+}
 // loose: a cache of backend answers, rebuilt when asked: not view or data
 const pvShotCache = new Map(); // path key -> rows of photo_shot_info
 // loose: a timer or a request token: bookkeeping for one async job, not state
@@ -282,18 +322,12 @@ function pvDetailsShow(path) {
   const ask = ++pvShotAsk;
   const el = document.getElementById("preview-view");
   const paint = (rows) => {
-    const row = (k) => (rows.find((r) => r[0] === k) || [])[1];
     const f = frameOf(path);
-    const exp = ["Shutter", "Aperture", "ISO"].map(row).filter(Boolean).join(" · ");
-    const lens = [row("Lens"), row("Focal length")].filter(Boolean).join(" · ");
-    const set = (sel, text) => {
-      const n = el.querySelector(sel);
-      n.textContent = text || "";
-      n.hidden = !text;
-    };
-    set(".pv-d-time", f && f.captured);
-    set(".pv-d-exp", exp);
-    set(".pv-d-lens", lens);
+    const box = el.querySelector(".pv-details");
+    pvDetailsScale(); // follows the window (#845)
+    box.innerHTML = pvDetailRows(rows, f, path)
+      .map(([k, v]) => `<div class="pv-drow"><span class="pv-dk">${esc(k)}</span><span class="pv-dv">${esc(v)}</span></div>`)
+      .join("");
   };
   const hit = pvShotCache.get(pathKey(path));
   paint(hit || []);
