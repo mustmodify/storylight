@@ -128,16 +128,27 @@ function pvGeometry(W, H, ar, extraH = 0) {
 }
 
 const pvPx = (n) => `${Math.round(n)}px`;
-function pvPlaceInside(el) {
+function pvPlaceInside(el, again = true, bonus = 0) {
   if (!previewView) return;
   const W = el.clientWidth, H = el.clientHeight;
   if (!W || !H) return;
-  const g = pvGeometry(W, H, pvKnownAspect(previewView.path) || pvThumbAspect || 1.5, pvDetailsWantH(el, W));
+  const ar = pvKnownAspect(previewView.path) || pvThumbAspect || 1.5;
+  // The rows' height depends on how many columns the block under the photo has, which depends on the photo's width, which depends on the room the
+  // rows take: settle it in a few passes (bounded; each pass is one pure calculation) (#845)
+  let g = pvGeometry(W, H, ar, pvDetailsWantH(el, W) + bonus);
+  for (let i = 0; i < 3 && g.layout === "under"; i++) {
+    const next = pvGeometry(W, H, ar, pvDetailsWantH(el, g.info.w + 2 * PV_MARGIN) + bonus);
+    const same = next.info.h === g.info.h && next.info.w === g.info.w;
+    g = next;
+    if (same) break;
+  }
   el.dataset.layout = g.layout;
   const put = (n, r) => Object.assign(n.style, { left: pvPx(r.x), top: pvPx(r.y), width: pvPx(r.w), height: pvPx(r.h) });
   put(el.querySelector(".pv-photo"), g.photo);
   put(el.querySelector(".pv-info"), g.info);
-  pvDetailsFit(el);
+  const short = pvDetailsFit(el);
+  // under the photo with every row painted the block was too short by `short` px (fonts and gaps differ from the estimate): give the block exactly that and place once more (once: no loop)
+  if (again && g.layout === "under" && short > 0) pvPlaceInside(el, false, short + 2);
 }
 
 // ---- the caption: reads as text, click to edit (#731) -----------------------------------------------------------
@@ -334,7 +345,9 @@ function pvDetailsWantH(el, W) {
   if (!n || pvInfoMode() === "off") return 0;
   const fs = pvDetailsFontPx(window.innerWidth);
   const cols = Math.max(1, Math.min(3, Math.floor((W - 2 * PV_MARGIN) / (15 * fs))));
-  return Math.ceil(n / cols) * (fs * 1.45 + 2) + 8;
+  const row = el.querySelector(".pv-details .pv-drow"); // a row as the page really draws it (fonts differ), else the estimate
+  const rowH = (row && row.offsetHeight) || fs * 1.45;
+  return Math.ceil(n / cols) * (rowH + 2) + 10;
 }
 /// Shows the rows the info block's room holds, dropping the least used first (bounded: one row per pass); when none fits the details
 /// are hidden, or, when /info forced them on, shown over the photo on a dark pill.
@@ -350,17 +363,18 @@ function pvDetailsFit(el) {
   };
   if (box.parentElement !== info) info.insertBefore(box, info.querySelector(".pv-flagctl"));
   box.classList.remove("over");
-  if (mode === "off" || !all.length) { paint([]); box.hidden = true; el.dataset.details = mode === "off" ? "off" : "hidden"; return; }
+  if (mode === "off" || !all.length) { paint([]); box.hidden = true; el.dataset.details = mode === "off" ? "off" : "hidden"; return 0; }
   box.hidden = false;
   let rows = all.slice();
   paint(rows);
   const over = () => info.scrollHeight > info.clientHeight + 1;
+  const short = Math.max(0, info.scrollHeight - info.clientHeight); // how far the block is too short for every row
   while (rows.length && over()) {
     const k = PV_ROW_DROP.find((d) => rows.some((r) => r[0] === d)) || rows[rows.length - 1][0];
     rows = rows.filter((r) => r[0] !== k);
     paint(rows);
   }
-  if (rows.length) { el.dataset.details = rows.length === all.length ? "all" : "some"; return; }
+  if (rows.length) { el.dataset.details = rows.length === all.length ? "all" : "some"; return short; }
   if (mode === "on") {
     paint(all);
     photo.appendChild(box);
@@ -371,6 +385,7 @@ function pvDetailsFit(el) {
     box.hidden = true;
     el.dataset.details = "hidden";
   }
+  return short;
 }
 // loose: a cache of backend answers, rebuilt when asked: not view or data
 const pvShotCache = new Map(); // path key -> rows of photo_shot_info

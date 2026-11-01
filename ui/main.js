@@ -892,6 +892,11 @@ function startScreenReports() {
 tabs.import.onclick = () => showView("import");
 // The one handler of the Develop tab (analysis.js and library.js define what it calls, at click time).
 tabs.develop.onclick = () => {
+  // Coming from a library with a drawer open: Back goes to THAT drawer, as it is now (its preview, its sort), not to where the context was made (#850)
+  const cur850 = developContext && developContext.frames[developContext.index];
+  if (onScreen("library") && cur850 && !developContext.home && stackOpen() && openLoupeG && openLoupeG.frames.some((f) => f.path === cur850.path)) {
+    patchDevelopContext({ fromPreviewView: previewViewIsOpen(), stackSort: sortKeys.stack, fromGrid: false });
+  }
   showView("develop");
   syncDevelopToContext(); // a different photo opens itself (and clears the debt below)
   if (viewportReopenOwed && currentDevelopPath) reopenForRebuiltViewport();

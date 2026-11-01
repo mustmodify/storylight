@@ -46,7 +46,7 @@ const is = (cond, msg) => {
 
 // ---- one case (or more) per transformation ----------------------------------------------------------------------------
 const cases = [
-  { type: "screen.set", name: "shows another screen", before: state(), args: { screen: "develop" }, touches: ["view.screen"], expect: (o) => { eq(o.view.screen, "develop"); } },
+  { type: "screen.set", name: "shows another screen", before: state(), args: { screen: "develop" }, touches: ["view.screen", "view.from"], expect: (o, b) => { eq(o.view.screen, "develop"); eq(o.view.from, b.view.screen); } },
   { type: "screen.set", name: "the screen that is showing changes nothing; an unknown one is refused", before: state(), args: { screen: "home" }, touches: [], expect: (o, b) => { is(o.view === b.view); } },
   { type: "screen.set", name: "an unknown screen is refused", before: state(), args: { screen: "nowhere" }, touches: [], throws: /not a screen/ },
   { type: "library.stack.open", name: "opens the stack at level 2 with the cursor on its first photo", before: state(withStacks), args: { key: "b" },

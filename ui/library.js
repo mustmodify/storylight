@@ -838,6 +838,7 @@ async function renderLibraryRoot() {
       .join("") +
     "</div>";
   wireLibraryRootHead();
+  if (renderLibraryRoot.keep != null) { views.library.scrollTop = renderLibraryRoot.keep; renderLibraryRoot.keep = null; }
   document.querySelectorAll(".coll-card").forEach((el) => {
     el.onclick = async () => {
       const c = collections[Number(el.dataset.i)];
@@ -847,6 +848,7 @@ async function renderLibraryRoot() {
       }
       // A locked collection asks its password first (the backend keeps the unlock window; the page only asks)
       if (!(await unlockCollectionIfNeeded(c))) return;
+      renderLibraryRoot.keep = views.library.scrollTop; // Back from the collection finds the list where it was left (#850)
       enterCollection(c);
     };
   });
@@ -4700,7 +4702,7 @@ function expandStack(g0, stackEl, keep) {
   openGrouping = g.key;
   // A stack that is not among the open collection's (one built outside the scan: a lone photo's) is put there, so the open stack is always the store's.
   if (!openLoupeG) SL.dispatch({ type: "fact/stack.put", stack: g });
-  sortKeys.stack = SORT_DEFAULTS.stack; // a stack opens picks first
+  sortKeys.stack = keep && keep.sort ? keep.sort : SORT_DEFAULTS.stack; // a stack opens picks first (Back from Develop: the order the user left, #850)
   publishOpenStack();
   // Best-of-stack: render the stack best-first when scores exist (trophy + order
   // appear on the open after scoring completes). g stays in canonical capture
@@ -6458,7 +6460,12 @@ async function openInDevelop(path, grouping, { fromFullView = false, fromPreview
   slog(`develop open: ${path.split(/[\\/]/).pop()}`);
   Bus.send("recent.photo.add", { path });
   if (grouping) {
+    // where the user is leaving from, so Back returns to exactly that (#850): a drawer of this stack (and its preview-view) or the grid, and the drawer's sort
+    const drawer = openGrouping === grouping.key && stackOpen();
+    fromPreviewView = fromPreviewView || (drawer && previewViewIsOpen());
     developContext = {
+      stackSort: sortKeys.stack,
+      fromGrid: !drawer && !fromFullView && !fromPreviewView,
       collection: openCollection,
       key: grouping.key,
       title: grouping.name || timeRange(grouping.start, grouping.end),
@@ -6675,13 +6682,18 @@ function backToGrouping() {
   }
   const g = cur && groupings.find((x) => x.frames.some((f) => f.path === cur.path));
   if (!g) return;
-  expandStack(g, document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`));
+  if (developContext.fromGrid) { // it was opened from the grid (a single photo's card): Back is the grid, the card in view, not a one-photo drawer (#850)
+    document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`)?.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  expandStack(g, document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`), { sort: developContext.stackSort });
   const panel = document.querySelector(".stack-loupe .frame-panel");
   if (panel) {
     focusFile = cur.filename;
     frameSelection = new Set([focusFile]);
     frameAnchor = focusFile;
     paintFrameSelection(panel);
+    panel.querySelector(`figure[data-file="${CSS.escape(focusFile)}"]`)?.scrollIntoView({ block: "nearest" }); // a big stack comes back at the photo, not at the top (#850)
   }
   if (developContext.fromFullView) {
     if (developContext.fromFullViewPreview) previewViewOpen(cur.path, g);
@@ -6841,7 +6853,12 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-tabs.library.onclick = () => showLibrary();
+// The Library tab from Develop or the HDR screen goes back to the drawer (and preview-view) that was open, not to a closed grid (#850).
+tabs.library.onclick = () => {
+  if (onScreen("hdr")) { hdrClose(); return; }
+  if (onScreen("develop") && developContext && !developContext.home && developContext.collection) { backToGrouping(); return; }
+  showLibrary();
+};
 
 // One level out, wherever "here" is — the same priority order Escape already
 // uses in each context (context menu, then loupe, then develop), extended
@@ -6858,6 +6875,15 @@ function goBack() {
   if (onScreen("develop") && zoomOutOne()) return;
   if (onScreen("develop") && developContext) { backToGrouping(); return; }
   if (onScreen("library") && openCollection) { renderLibraryRoot(); return; }
+  // Analysis is a side trip from Develop; Settings, Import and Dev go back to the screen the user came from (#850)
+  if (onScreen("analysis") && developContext) { tabs.develop.onclick(); return; }
+  const from = SL.getState().view.from;
+  if ((onScreen("settings") || onScreen("import") || onScreen("dev") || onScreen("analysis")) && from && from !== SL.getState().view.screen) {
+    if (from === "develop") tabs.develop.onclick();
+    else if (from === "home") showHome();
+    else showView(from);
+    return;
+  }
   if (!onScreen("home")) { showHome(); return; }
 }
 
