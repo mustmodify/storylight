@@ -49,7 +49,7 @@ function previewViewEl() {
     `<div class="pv-cap"></div>` +
     `<div class="pv-details"><div class="pv-d-time"></div><div class="pv-d-exp"></div><div class="pv-d-lens"></div></div>` +
     `<div class="pv-flagctl"><button class="pv-flagbtn" type="button" aria-haspopup="menu" aria-expanded="false"><span class="pv-flagword">Unflagged</span><span class="pv-chev">▾</span></button>` +
-    `<span class="pv-shortlisted" hidden><span class="sl-mark" aria-hidden="true"></span>Shortlisted</span>` +
+    `<span class="pv-shortlisted" hidden><span class="shortlist-mark" aria-hidden="true"></span>Shortlisted</span>` +
     `<div class="pv-flagmenu" role="menu" hidden></div></div>` +
     `</div>` +
     `<button class="pv-edit" type="button" title="Open in Develop (Enter, E)">Edit</button>`;

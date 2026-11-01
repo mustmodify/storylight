@@ -2237,7 +2237,7 @@ function singleFlagMarkHtml(c) {
 }
 /// A single photo's shortlist mark (#839), in the top right group left of its flag badge: the bookmark, or nothing. `g` is the tile's stack.
 function singleShortlistMarkHtml(g) {
-  return g.frames.length === 1 && shortlistedOf(g.frames[0].path) && shortlistMarkShown("stacks") ? `<span class="sl-mark" title="${SHORTLIST_MARK_TITLE}"></span>` : "";
+  return g.frames.length === 1 && shortlistedOf(g.frames[0].path) && shortlistMarkShown("stacks") ? `<span class="shortlist-mark" title="${SHORTLIST_MARK_TITLE}"></span>` : "";
 }
 
 /// What a stack's HDR badge says, or null when it holds no bracket: { cls, text, title }.
@@ -3400,7 +3400,7 @@ function framePanel(g) {
                  ${photoNumberHtml(i + 1)}${badgeRow(f)}
                  <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(f.path))}" draggable="false" data-path="${esc(f.path)}" alt="">
                  ${decodeBadge(f.path)}${verifyBadge(f.path)}
-                 <div class="tile-line"><span class="tl-name">${esc(f.filename)}</span><span class="tl-mark">${st.trophy ? `<span class="trophy-badge" title="${esc(st.trophyTitle)}">🏆</span>` : ""}<span class="sl-mark" title="${SHORTLIST_MARK_TITLE}" aria-hidden="true"></span><span class="flag-badge" aria-hidden="true">${st.mark}</span></span></div>
+                 <div class="tile-line"><span class="tl-name">${esc(f.filename)}</span><span class="tl-mark">${st.trophy ? `<span class="trophy-badge" title="${esc(st.trophyTitle)}">🏆</span>` : ""}<span class="shortlist-mark" title="${SHORTLIST_MARK_TITLE}" aria-hidden="true"></span><span class="flag-badge" aria-hidden="true">${st.mark}</span></span></div>
                </figure>`;
             }
           )
@@ -5207,11 +5207,11 @@ function paintGridFlagsInPlace(onlyKeys) {
     }
     // A single photo: its flag is the same badge in the same corner as a stack's (#752, JW: "I'm confused about why the X changes from
     // left to right here"): a pick is the green done badge with a flag, a reject the white-on-red cross, an unflagged photo has none.
-    let mk = stack.querySelector(":scope > .sl-mark"); // its shortlist mark (#839), left of the flag badge
+    let mk = stack.querySelector(":scope > .shortlist-mark"); // its shortlist mark (#839), left of the flag badge
     const wantMark = singleShortlistMarkHtml(g) !== "";
     if (wantMark && !mk) {
       mk = document.createElement("span");
-      mk.className = "sl-mark";
+      mk.className = "shortlist-mark";
       mk.title = SHORTLIST_MARK_TITLE;
       stack.appendChild(mk);
     } else if (!wantMark && mk) {

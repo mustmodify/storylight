@@ -1746,13 +1746,13 @@
     /* The shortlist mark (#839): a small bookmark. In the drawer it is on the line under the photo beside the flag badge (it covers no
        pixel of the picture), shown while the figure is on the shortlist; on a single card it is in the top right group, left of the flag
        badge; the preview-view and full-view say "Shortlisted" in words. Cards under 64 px (#835) drop it like the other badges. */
-    .sl-mark { display: inline-block; flex: 0 0 auto; width: 8px; height: 12px; background: var(--accent); clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 70%, 0 100%); pointer-events: none; }
-    .stack-loupe .frame-grid .sl-mark { display: none; }
-    .stack-loupe .frame-grid figure.shortlisted .sl-mark { display: inline-block; }
-    .stack > .sl-mark { position: absolute; right: 0; top: -6px; z-index: 20; width: 10px; height: 15px; }
-    .stack:has(> .count) > .sl-mark { right: 24px; }
-    body.stack-col .stack > .sl-mark { transform: scale(.8); transform-origin: top right; }
-    body.stack-col.sc-tiny .stack > .sl-mark { display: none; }
+    .shortlist-mark { display: inline-block; flex: 0 0 auto; width: 8px; height: 12px; background: var(--accent); clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 70%, 0 100%); pointer-events: none; }
+    .stack-loupe .frame-grid .shortlist-mark { display: none; }
+    .stack-loupe .frame-grid figure.shortlisted .shortlist-mark { display: inline-block; }
+    .stack > .shortlist-mark { position: absolute; right: 0; top: -6px; z-index: 20; width: 10px; height: 15px; }
+    .stack:has(> .count) > .shortlist-mark { right: 24px; }
+    body.stack-col .stack > .shortlist-mark { transform: scale(.8); transform-origin: top right; }
+    body.stack-col.sc-tiny .stack > .shortlist-mark { display: none; }
     .preview-view .pv-flagctl { display: flex; align-items: center; gap: 12px; }
     .preview-view .pv-shortlisted { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--accent); }
     .preview-view .pv-shortlisted[hidden] { display: none; }
