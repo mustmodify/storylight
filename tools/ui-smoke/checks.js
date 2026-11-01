@@ -799,6 +799,9 @@
       ok("...showing the rendered picture of that photo, with the thumbnail under it until it arrives",
         pic.src.startsWith("http://rendered.localhost/?path=" + encodeURIComponent("e:/x/b.cr3")) && el.querySelector(".fv-thumb").src.includes("thumb.localhost"), pic.src);
       ok("...and says where it is in the stack", el.querySelector(".fv-pos").textContent === "2 of 3" && el.querySelector(".fv-name").textContent === "b.cr3");
+      // #832: the name and the count sit on dark pills of their own, since the bar's gradient is nothing over a bright photo
+      const nameBg = getComputedStyle(el.querySelector(".fv-name")).backgroundColor, posBg = getComputedStyle(el.querySelector(".fv-pos")).backgroundColor;
+      ok("...the name and the count each on a dark backing (#832)", nameBg !== "rgba(0, 0, 0, 0)" && posBg !== "rgba(0, 0, 0, 0)", `${nameBg} ${posBg}`);
 
       press("ArrowRight");
       ok("an arrow steps to the next frame", shown() === "c.cr3");
@@ -1638,8 +1641,12 @@
       const fit = fullViewFit(vw, vh, fullViewAspect());
       ok("opened unzoomed, the percent is how much of the full resolution the fitted picture is",
         fullView.level === 0 && pct.textContent === zoomPercent(fit.fw * dpr, 8192) && pct.classList.contains("on"), `${pct.textContent} ${pct.className}`);
-      ok("...large, half transparent and never in the way of a click",
+      ok("...large, never in the way of a click",
         parseFloat(getComputedStyle(pct).fontSize) >= 40 && getComputedStyle(pct).pointerEvents === "none");
+      // #832: over a busy photo the number needs a backing, not just a shadow: a dark, non-transparent pill (the shown badge's own opacity is a transition, so it is not read here)
+      const pctCss = getComputedStyle(pct);
+      ok("...on a dark rounded backing, so it reads over any photo (#832)",
+        pctCss.backgroundColor !== "rgba(0, 0, 0, 0)" && pctCss.backgroundColor !== "transparent" && parseFloat(pctCss.borderTopLeftRadius) >= 8, `${pctCss.backgroundColor} ${pctCss.borderTopLeftRadius}`);
       ok("...and has no deep render asked for yet", fullView.deepAsks === 0 && !el.querySelector(".fv-deep").getAttribute("src"));
 
       ptr("pointerdown", vw * 0.7, vh * 0.4);

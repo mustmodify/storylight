@@ -7508,6 +7508,19 @@ mod tests {
         assert_eq!(outside_changed, 0, "the photo outside the badge's rectangle is untouched");
         assert!(lighter > 100, "the digits are drawn lighter than the photo ({lighter} pixels)");
         assert!(darker > 100, "the backing round them is darker ({darker} pixels)");
+        // #832: the backing is a real dark pill (55% black), not a hint: most of the rectangle is at 45% of the photo or less, so
+        // the white digits read over a light, busy photo as well
+        let mut backed = 0;
+        for y in by..by + bh {
+            for x in bx..bx + bw {
+                let lum = |c: [i32; 3]| c[0] + c[1] + c[2];
+                let (a, b) = (at(&plain, x, y), at(&with, x, y));
+                if lum(b) * 100 <= lum(a) * 47 + 12 {
+                    backed += 1;
+                }
+            }
+        }
+        assert!(backed > bw * bh / 2, "the backing darkens at least half the badge's rectangle to 45% of the photo ({backed} of {})", bw * bh);
         // no badge text (or an empty one): the photo as it was
         vp.panes = vec![pane(Some(""))];
         drawn(&mut vp);

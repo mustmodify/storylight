@@ -1059,9 +1059,13 @@
     .fullview .fv-pic.shown, .fullview .fv-deep.shown { opacity: 1; }
     /* The zoom as a percent of full resolution (#624): big, half transparent, never takes a click.
        Bottom left, since the Edit button has the bottom right. */
-    .fullview .fv-pct { position: absolute; left: 28px; bottom: 22px; font-size: 48px; font-weight: 600; line-height: 1; color: #fff; text-shadow: 0 0 6px rgba(0,0,0,.9), 0 2px 10px rgba(0,0,0,.8); opacity: 0; transition: opacity .25s; pointer-events: none; }
-    .fullview .fv-pct.on { opacity: .5; }
+    /* #832: on a dark rounded pill, so it reads over light, busy detail too; the whole pill fades in and out as before. */
+    .fullview .fv-pct { position: absolute; left: 28px; bottom: 22px; font-size: 48px; font-weight: 600; line-height: 1; color: #fff; background: rgba(0,0,0,.55); padding: 4px 12px; border-radius: 10px; opacity: 0; transition: opacity .25s; pointer-events: none; }
+    .fullview .fv-pct.on { opacity: .9; }
     .fullview .fv-bar { position: absolute; left: 0; right: 0; top: 0; display: flex; gap: 14px; padding: 10px 16px; font-size: 13px; color: var(--dim); background: linear-gradient(rgba(0,0,0,.65), transparent); pointer-events: none; }
+    /* #832: each part of the name line on its own dark pill (the gradient alone is nothing over a bright photo); an empty flag has none. */
+    .fullview .fv-bar > span { background: rgba(0,0,0,.55); padding: 3px 10px; border-radius: 10px; color: var(--text); }
+    .fullview .fv-bar > span:empty { display: none; }
     .fullview .fv-name { color: var(--text); }
     .fullview .fv-flag[data-flag="pick"] { color: var(--good); }
     .fullview .fv-flag[data-flag="reject"] { color: var(--bad); }
