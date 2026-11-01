@@ -13860,18 +13860,22 @@
         const keep = developContext;
         developContext = {
           collection: { name: "Shoot" }, key: "k", title: "Stack",
-          frames: [1, 2, 3, 4, 5, 6].map((i) => ({ path: `E:/Photography/s${i}.cr3` })), index: 0,
+          frames: Array.from({ length: 25 }, (_, i) => ({ path: `E:/Photography/s${i + 1}.cr3` })), index: 0,
         };
         renderAnalysis.gapMs = ANALYSIS_ASK_GAP_MS;
         await new Promise((r) => setTimeout(r, 250)); // past the gap since the last ask
         const n1 = window.__SL_CALLS.length;
         renderAnalysis();
-        for (let i = 0; i < 4; i++) stepAnalysis(1);
+        // 20 steps 30 ms apart (a held arrow's key repeat), longer than the gap in all: exactly the first ask and the one for where it stops
+        for (let i = 0; i < 20; i++) {
+          await new Promise((r) => setTimeout(r, 30));
+          stepAnalysis(1);
+        }
         await new Promise((r) => setTimeout(r, 400));
         const got = asked(n1);
-        ok("holding an arrow asks for the first photo and the one it stops on, not every photo stepped through (#179)",
-          got.join() === "E:/Photography/s1.cr3,E:/Photography/s5.cr3", got.join());
-        ok("...and what is shown is the photo it stopped on", /s5\.cr3/i.test(decodeURIComponent(document.querySelector("#analysis-photo img").src)), document.querySelector("#analysis-photo img").src);
+        ok("holding an arrow for 20 steps asks exactly twice: the first photo and the one it stops on (#179)",
+          got.join() === "E:/Photography/s1.cr3,E:/Photography/s21.cr3", got.join());
+        ok("...and what is shown is the photo it stopped on", /s21\.cr3/i.test(decodeURIComponent(document.querySelector("#analysis-photo img").src)), document.querySelector("#analysis-photo img").src);
         renderAnalysis.gapMs = 0;
         n0 = window.__SL_CALLS.length;
         developContext = keep;

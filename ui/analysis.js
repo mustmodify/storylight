@@ -24,8 +24,8 @@ const ANALYSIS_COLLAPSED_KEY = "sl.analysis.collapsed";
 const ANALYSIS_PHOTO_PX = 1024;
 // loose: a timer or a request token: bookkeeping for one async job, not state
 let analysisAsk = 0; // which photo a late answer belongs to
-// (the pending ask of the latest photo while the stepping is fast, and when an ask last went out, are renderAnalysis.askTimer and
-// renderAnalysis.lastAskAt: #179; no new top-level state)
+// (the pending ask of the latest photo while the stepping is fast, and when renderAnalysis was last called, are renderAnalysis.askTimer
+// and renderAnalysis.lastCallAt: #179; no new top-level state)
 const ANALYSIS_ASK_GAP_MS = 150; // asks closer together than this are coalesced to the last one
 // (analysisPath, the photo the view is showing, and analysisOverlay, the shown report's boxes, are in the store: ui/state/page.js)
 const ANALYSIS_CHIPS_KEY = "sl.analysis.chips";
@@ -398,7 +398,6 @@ function renderAnalysis() {
   const ask = ++analysisAsk;
   const run = () => {
     renderAnalysis.askTimer = null;
-    renderAnalysis.lastAskAt = performance.now();
     invoke("photo_analysis", { path })
       .then((report) => {
         if (ask !== analysisAsk) return; // stepped on while this was measuring
@@ -410,13 +409,17 @@ function renderAnalysis() {
         $("analysis-panel").innerHTML = `<div class="an-status">Couldn't analyse this photo: ${esc(String(e))}</div>`;
       });
   };
-  // Latest wins (#179): the first ask goes out at once, but one right after another (an arrow held down: one step per key repeat) waits
-  // until the stepping pauses, and only the last photo is asked for. Each ask is a decode the backend cannot take back, so asking for
-  // every photo stepped through queued a decode per step.
+  // Latest wins (#179): the first call after a pause asks at once; a call soon after the LAST CALL (an arrow held down: one step per key
+  // repeat, ~30 ms) only arms a timer for the gap after it, so while the stepping goes on nothing is asked and when it stops one ask goes
+  // out, for the photo it stopped on. The time is taken from every call, not from the last ask: measured from the ask, a held arrow still
+  // asked every gap. Each ask is a decode the backend cannot take back.
+  const now = performance.now();
+  const gap = renderAnalysis.gapMs ?? ANALYSIS_ASK_GAP_MS;
+  const sinceLastCall = now - (renderAnalysis.lastCallAt ?? -Infinity);
+  renderAnalysis.lastCallAt = now;
   clearTimeout(renderAnalysis.askTimer);
-  const wait = (renderAnalysis.gapMs ?? ANALYSIS_ASK_GAP_MS) - (performance.now() - (renderAnalysis.lastAskAt ?? -Infinity));
-  if (wait <= 0) run();
-  else renderAnalysis.askTimer = setTimeout(run, wait);
+  if (sinceLastCall >= gap) run();
+  else renderAnalysis.askTimer = setTimeout(run, gap);
 }
 
 /// Step to the previous or next frame of the same stack Develop is in. Develop's
