@@ -2533,7 +2533,7 @@
       setPane(500, 800, [4000, 6000]);
       ph = R(pvPhoto); inf = R(pvEl.querySelector(".pv-info"));
       const lineTops = [".pv-l1", ".pv-cap", ".pv-flagctl"].map((q) => R(pvEl.querySelector(q)).top);
-      ok("a narrow pane: the info is under the photo at least as wide as it, in three lines and no details", pvEl.dataset.layout === "under" && inf.top >= ph.bottom && Math.abs(inf.width - Math.max(ph.width, PV_INFO_W)) <= 1 && lineTops[0] < lineTops[1] && lineTops[1] < lineTops[2] && getComputedStyle(pvEl.querySelector(".pv-details")).display === "none", JSON.stringify([pvEl.dataset.layout, ph, inf, lineTops]));
+      ok("a narrow pane: the info is under the photo at least as wide as it, in three lines (the details sit under them now, #845: they were hidden here until #845)", pvEl.dataset.layout === "under" && inf.top >= ph.bottom && Math.abs(inf.width - Math.max(ph.width, PV_INFO_W)) <= 1 && lineTops[0] < lineTops[1] && lineTops[1] < lineTops[2], JSON.stringify([pvEl.dataset.layout, ph, inf, lineTops]));
       setPane(1000, 800, [6000, 4000]);
       ok("a wide photo: the info goes under it too", pvEl.dataset.layout === "under", pvEl.dataset.layout);
       const longCap = "a long caption that cannot fit on one line of the narrow block ".repeat(3);
@@ -14007,6 +14007,93 @@
 
 
 
+    // --- #845: the preview view's details are labelled rows ----------------------------------------------------------------------
+    {
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML };
+      const wasLib = onScreen("library");
+      try {
+        setScreen("library");
+        openCollection = { name: "c845", path: "E:/c845" };
+        const mk = (n, size) => ({ filename: n, path: `E:/c845/${n}`, captured: "2026-11-16 10:23", epoch: 1000, size });
+        const frames = [mk("a.CR3", 61_400_000), mk("m-SL-HDR.dng", 83_000_000), mk("p.jpg", 5_300_000), mk("n.CR3", 0)];
+        const g = { key: "k845", uuid: "u-845", is_stack: true, count: 4, start: 0, end: 0, frames, name: "K845" };
+        for (const f of frames) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+        groupings = [g];
+        expandStack(g, null);
+        const rowsOf = (path, rows, layout) => {
+          pvShotCache.set(pathKey(path), rows);
+          previewViewOpen(path, g);
+          const el = document.getElementById("preview-view");
+          el.dataset.layout = layout;
+          pvDetailsShow(path);
+          return (el._pvRows || []).map((r) => [r[0], r[1]]); // every row with a value (what is SHOWN depends on the room: tested below)
+        };
+        const shot = [["Shutter", "1 s"], ["Aperture", "f/20"], ["ISO", "100"], ["Focal length", "24 mm"], ["Lens", "RF24-105mm F4 L IS USM"], ["Camera", "Canon EOS R5"]];
+        const label = (rows, k) => (rows.find((r) => r[0] === k) || [])[1];
+        for (const layout of ["beside", "under"]) {
+          const rows = rowsOf(frames[0].path, shot, layout);
+          ok(`a CR3 shows the labelled rows, ${layout} the photo (#845)`, ["Taken", "Shutter", "Aperture", "ISO", "Focal length", "Lens", "Camera", "File type", "File size"].every((k) => label(rows, k)) && label(rows, "ISO") === "100", JSON.stringify(rows));
+          ok(`...its file type is CR3 and its size 61.4 MB, ${layout} the photo`, label(rows, "File type") === "CR3" && label(rows, "File size") === "61.4 MB", JSON.stringify(rows));
+        }
+        const merge = rowsOf(frames[1].path, shot, "under");
+        ok("a merge DNG says HDR merge (DNG) and its size", label(merge, "File type") === "HDR merge (DNG)" && label(merge, "File size") === "83.0 MB", JSON.stringify(merge));
+        const jpg = rowsOf(frames[2].path, [["Shutter", "1/250"], ["Aperture", "f/8"]], "beside");
+        ok("a row with no value is left out: a JPG with no ISO, lens or camera shows no such row, and nothing says undefined or a dash", !label(jpg, "ISO") && !label(jpg, "Lens") && !label(jpg, "Camera") && label(jpg, "Shutter") === "1/250" && !/undefined|null|—|^-$/.test(document.querySelector("#preview-view .pv-details").textContent), JSON.stringify(jpg));
+        const nosz = rowsOf(frames[3].path, [], "beside");
+        ok("a file with no known size leaves its size row out", !label(nosz, "File size") && label(nosz, "File type") === "CR3", JSON.stringify(nosz));
+        ok("the type size follows the window: larger at 2560 wide than at 1280, between 13 and 18 px", pvDetailsFontPx(2560) > pvDetailsFontPx(1280) && pvDetailsFontPx(1280) >= 13 && pvDetailsFontPx(2560) <= 18, `${pvDetailsFontPx(1280)} ${pvDetailsFontPx(2560)}`);
+
+        // slice 2: the rows the room holds, the least used first to go; /info; hidden only when none fit (#845)
+        const modeWas = pvInfoMode();
+        const paneW0 = document.getElementById("preview-view").style.cssText;
+        try {
+          pvInfoModeSet("auto");
+          const path = frames[0].path;
+          const el = (() => { pvShotCache.set(pathKey(path), shot); previewViewOpen(path, g); pvDetailsShow(path); return document.getElementById("preview-view"); })();
+          const size = (w, h) => { Object.assign(el.style, { right: "auto", bottom: "auto", width: `${w}px`, height: `${h}px` }); pvPlaceInside(el); };
+          const shownKeys = () => [...el.querySelectorAll(".pv-details .pv-drow .pv-dk")].map((k) => k.textContent);
+          const total = (el._pvRows || []).length;
+          size(1600, 1000);
+          ok("with room, every row is shown (a wide pane)", el.dataset.details === "all" && shownKeys().length === total && total === 9, `${el.dataset.details} ${shownKeys()} of ${total}`);
+          let some = null, hidden = null, prev = null;
+          for (let h = 1000; h >= 120; h -= 10) {
+            size(1600, h);
+            if (!some && el.dataset.details === "some") some = { h, keys: shownKeys() };
+            if (el.dataset.details === "hidden") { hidden = h; break; }
+            prev = h;
+          }
+          ok("a cramped pane drops the LEAST used rows first (Camera, Lens, Focal length), never a Shutter / Aperture / ISO while one of those is kept", !!some && some.keys.length < total && (!some.keys.includes("Camera") || some.keys.includes("Lens")) && ["Shutter", "Aperture", "ISO"].every((k) => some.keys.includes(k)), JSON.stringify(some));
+          ok("...and a pane with no room at all hides the details (auto), the name and the flag control stay", hidden !== null && getComputedStyle(el.querySelector(".pv-details")).display === "none" && !!el.querySelector(".pv-flagctl"), String(hidden));
+          if (hidden) {
+            pvInfoModeSet("on"); size(1600, hidden);
+            const box = el.querySelector(".pv-details");
+            ok("/info on forces them on, over the photo on a dark pill when there is no room", el.dataset.details === "over" && box.classList.contains("over") && box.parentElement === el.querySelector(".pv-photo") && box.querySelectorAll(".pv-drow").length === total && getComputedStyle(box).backgroundColor !== "rgba(0, 0, 0, 0)", `${el.dataset.details} ${box.querySelectorAll(".pv-drow").length}`);
+            pvInfoModeSet("off"); size(1600, 1000);
+            ok("/info off hides them even with room", el.dataset.details === "off" && el.querySelector(".pv-details").hidden && shownKeys().length === 0, el.dataset.details);
+          }
+          pvInfoModeSet("auto"); size(1600, 1000);
+          const word = { words: ["info"], view: "info" };
+          paletteStageB(word, "", "info").plan.run();
+          ok("the /info word turns the details off when they show, and it is kept (storylight.pvInfo)", pvInfoMode() === "off" && localStorage.getItem("storylight.pvInfo") === "off" && el.dataset.details === "off", `${pvInfoMode()} ${el.dataset.details}`);
+          paletteStageB(word, "", "info").plan.run();
+          ok("...and /info again turns them on", pvInfoMode() === "on" && el.dataset.details === "all", `${pvInfoMode()} ${el.dataset.details}`);
+        } finally {
+          pvInfoModeSet(modeWas);
+          document.getElementById("preview-view").style.cssText = paneW0;
+        }
+      } catch (e) {
+        results.push({ name: "preview details rows (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { if (previewViewIsOpen()) previewViewClose(); removeLoupe(); } catch (e) {}
+        groupings = saved.groupings;
+        openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+        for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+        Object.assign(dimsMap, saved.dims);
+        $("library-body").innerHTML = saved.html;
+        toggleScreen("library", wasLib);
+      }
+    }
+
     // --- #844 part 3: Develop -> Back, again and again, keeps the stack column the same size ----------------------------------------
     // Back re-renders the grid (removeLoupe -> leaveStackColumn starts a FLIP that scales every card from about half) and opens the stack in the
     // same tick (enterStackColumn measures a stack tile): a painted rect while the FLIP runs is about half, so each Back halved the column.
@@ -16951,7 +17038,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["autoFixStrength", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
+      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];
