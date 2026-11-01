@@ -1617,6 +1617,7 @@ async function enterCollection(c, focusFrame) {
   // the Library view is the one showing.
   showView("library");
   EvLog.click("open.collection", { path: c.path, n: c.count });
+  removeLoupe(); // the old collection's drawer, preview and stack column go at once, whether or not the new one's stacks are cached (#849)
   openCollection = c;
   openGrouping = null;
   armRememberedView(c); // a collection left in the Shortlist view opens in it again, once its shortlist and stacks are read (#839)
@@ -3695,7 +3696,8 @@ SL.render((next, prev) => {
 
 function removeLoupe(keepColumn) {
   previewViewClose(true);
-  if (!keepColumn) winnowRelease(); // Winnow cannot outlive its drawer: left on with no drawer, winnow-view hides the library and the screen is blank (#846)
+  // Winnow cannot outlive its drawer: left on with no drawer, winnow-view hides the library and the screen is blank (#846); a switch still fading out must not open the old collection's stack (#849)
+  if (!keepColumn) { winnowRelease(); switchSeq++; }
   document.querySelectorAll(".stack-loupe").forEach((l) => l.remove());
   markOpenStack(null);
   openGrouping = null;
