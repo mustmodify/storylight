@@ -102,6 +102,7 @@ function flushRenderReady() {
   }
   paintStale();
   paintStandins();
+  renderPillSyncViews(); // the photo's render is no longer out of date: its pill goes (#837)
 }
 
 /// Ask the backend to draw what the open collection is missing, and learn what it already has.
@@ -167,6 +168,10 @@ function paintStale(root = document) {
 function scheduleRenderRefresh(path) {
   const k = renderTickKey(path);
   renderStale.set(k, false);
+  // the rendered picture's address changes with the edit (#834): the big picture on screen asks again at once, under the new
+  // address, and keeps the old one until it has loaded (with the "Rendering…" pill meanwhile)
+  renderTicks.set("edit:" + k, renderEditTick(path) + 1);
+  renderPicturesAsk(path);
   paintStale();
   clearTimeout(renderRefreshTimers.get(k));
   renderRefreshTimers.set(
@@ -181,6 +186,92 @@ function scheduleRenderRefresh(path) {
       invoke("rendered_refresh", { paths: [path] }).catch(() => {});
     }, RENDER_REFRESH_MS)
   );
+}
+
+// ---- the big picture asks again, and says it is coming (#834, #837) --------------------------------------------------
+
+/// Point `pic` (the full view's or the preview view's rendered picture) at `src`. The old picture stays on screen until the new
+/// address has loaded: an <img> keeps what it shows while its next src loads. `force` sets it even when it is the address asked
+/// for already (a view being shown again waits for its own load event).
+function renderPicAsk(pic, src, force = false) {
+  if (!pic || (!force && pic.dataset.asked === src)) return false;
+  pic.dataset.asked = src;
+  delete pic.dataset.loaded;
+  delete pic.dataset.failed;
+  pic.src = src;
+  return true;
+}
+
+/// An edit settled on `path`: the big picture of that photo, if one is on screen, asks for the new address.
+function renderPicturesAsk(path) {
+  const k = renderTickKey(path);
+  const fv = document.getElementById("fullview");
+  if (fv && fullViewIsOpen() && fvShown && renderTickKey(fvShown) === k) renderPicAsk(fv.querySelector(".fv-pic"), renderedSrc(fvShown));
+  const pv = document.getElementById("preview-view");
+  if (pv && previewView && pvShown && renderTickKey(pvShown) === k) renderPicAsk(pv.querySelector(".pv-pic"), renderedSrc(pvShown));
+  renderPillSyncViews();
+}
+
+// The "Rendering…" pill: shown while the picture on screen is a stand-in and a better one has been asked for.
+const RENDER_PILL_AFTER_MS = 150; // a picture that arrives sooner never shows it
+/// How long it may stay: none stays for ever. (A test shortens it by setting window.__SL_RENDER_PILL_GIVE_UP_MS.)
+const renderPillGiveUpMs = () => window.__SL_RENDER_PILL_GIVE_UP_MS || 20000;
+
+/// Is the picture `pic` asked for still on its way? (asked, and neither loaded nor failed)
+const renderPicPending = (pic) => !!pic && !!pic.dataset.asked && pic.dataset.loaded !== pic.dataset.asked && pic.dataset.failed !== pic.dataset.asked;
+
+/// Show or hide the pill of one view: `root` holds `pic`; `path` is the photo shown; `visible` says the view is on screen; `deep` that its
+/// full-resolution window is loading; `host` is where the pill sits. It wants to be on while the rendered picture is pending, or the
+/// photo's render is out of date after an edit (`renderStale`), or the window is loading; it appears after RENDER_PILL_AFTER_MS, goes the
+/// moment none of those holds, and gives up (hides, and says why in the log) after renderPillGiveUpMs.
+function renderPillSync(root, pic, path, visible, deep, host) {
+  if (!root || !pic) return;
+  const want = () => visible && !!path && (renderPicPending(pic) || renderStale.has(renderTickKey(path)) || !!deep);
+  const st = root._renderPill || (root._renderPill = { show: 0, giveUp: 0, gaveUp: false });
+  const paint = (on) => {
+    let pill = (host || root).querySelector(":scope > .render-pill");
+    if (!pill && on) {
+      pill = document.createElement("div");
+      pill.className = "render-pill";
+      pill.setAttribute("role", "status");
+      pill.textContent = "Rendering\u2026";
+      (host || root).appendChild(pill);
+    }
+    if (pill) pill.classList.toggle("on", on);
+  };
+  if (!want()) {
+    clearTimeout(st.show);
+    clearTimeout(st.giveUp);
+    st.show = st.giveUp = 0;
+    st.gaveUp = false;
+    paint(false);
+    return;
+  }
+  if (st.gaveUp) return;
+  const pill = (host || root).querySelector(":scope > .render-pill");
+  if (!st.show && !(pill && pill.classList.contains("on"))) {
+    st.show = setTimeout(() => {
+      st.show = 0;
+      if (want() && !st.gaveUp) paint(true);
+    }, RENDER_PILL_AFTER_MS);
+  }
+  if (!st.giveUp) {
+    st.giveUp = setTimeout(() => {
+      st.giveUp = 0;
+      if (!want()) return;
+      st.gaveUp = true;
+      paint(false);
+      slog(`"Rendering..." hidden after ${renderPillGiveUpMs() / 1000} s: ${String(path).split(/[\\/]/).pop()} still waits for its picture (asked ${pic.dataset.asked ? "yes" : "no"}, stale ${renderStale.has(renderTickKey(path))})`, "warn");
+    }, renderPillGiveUpMs());
+  }
+}
+
+/// Sync the pill of the full view and of the preview view (each is a no-op when it is not on screen).
+function renderPillSyncViews() {
+  const fv = document.getElementById("fullview");
+  if (fv) renderPillSync(fv, fv.querySelector(".fv-pic"), fvShown, fullViewIsOpen(), !!(fullView && fullView.deepLoading), fv);
+  const pv = document.getElementById("preview-view");
+  if (pv) renderPillSync(pv, pv.querySelector(".pv-pic"), pvShown, !!previewView, false, pv.querySelector(".pv-photo"));
 }
 
 if (window.Bus) {

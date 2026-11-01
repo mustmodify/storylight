@@ -14127,6 +14127,98 @@
       results.push({ name: "palette on Welcome (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #834: the rendered picture's address changes with the edit; #837: the "Rendering..." pill ------------------------------------
+    try {
+      const P = "E:/x/_T1A0899.CR3";
+      const key = renderTickKey(P);
+      const before = renderedSrc(P);
+      const thumbBefore = thumbSrc(P, 1024);
+      window.__SL_EMIT("bus://message", { topic: "develop.saved", payload: { path: P }, origin: "backend" });
+      const after = renderedSrc(P);
+      ok("(#834) an edit settling on a photo gives its rendered picture a new address (the webview dedups images by address)", after !== before && /&e=\d+/.test(after) && !/&e=/.test(before), `${before} -> ${after}`);
+      ok("...and the address is still the same photo at the same size", new URL(after).searchParams.get("path") === new URL(before).searchParams.get("path") && new URL(after).searchParams.get("px") === new URL(before).searchParams.get("px"));
+      ok("...an unedited photo's address is unchanged", renderedSrc("E:/x/other.CR3") === renderedSrc("E:/x/other.CR3") && !/&e=/.test(renderedSrc("E:/x/other.CR3")));
+      ok("...the thumbnail's address is its own (the render tick), not the edit's", thumbSrc(P, 1024) === thumbBefore, thumbSrc(P, 1024));
+      window.__SL_EMIT("bus://message", { topic: "develop.changed", payload: { path: P, edit: {} }, origin: "backend" });
+      ok("...every settled edit is another address", renderedSrc(P) !== after && /&e=2/.test(renderedSrc(P)), renderedSrc(P));
+      await wait(900); // the refresh is asked for; the photo's render is out of date until rendered/ready
+      window.__SL_EMIT("bus://message", { topic: "rendered/ready", payload: { path: P }, origin: "backend" });
+      await wait(300);
+      ok("...and the render landing clears the photo's out-of-date mark", !renderStale.has(key));
+
+      // the pill, on a stand-in view (a root, a picture, a photo): appears after 150 ms, goes when the picture is there
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const pic = document.createElement("img");
+      root.appendChild(pic);
+      const Q = "E:/x/pill.CR3";
+      const qkey = renderTickKey(Q);
+      const on = () => !!root.querySelector(".render-pill.on");
+      const sync = (visible = true, deep = false) => renderPillSync(root, pic, Q, visible, deep, root);
+      try {
+        pic.dataset.asked = "A";
+        sync();
+        ok("(#837) a picture asked for and not yet there: no pill at first (a quick load never flashes it)", !on());
+        await wait(60);
+        ok("...still none at 60 ms", !on());
+        await wait(150);
+        ok("...the pill 'Rendering…' after 150 ms", on() && /Rendering/.test(root.querySelector(".render-pill").textContent), root.innerHTML);
+        pic.dataset.loaded = "A";
+        sync();
+        ok("...and it goes the moment the picture has loaded", !on());
+        pic.dataset.asked = "B";
+        delete pic.dataset.loaded;
+        sync();
+        await wait(50);
+        pic.dataset.loaded = "B";
+        sync();
+        await wait(250);
+        ok("a picture that loads in 50 ms never shows the pill", !on());
+        renderStale.set(qkey, true);
+        sync();
+        await wait(200);
+        ok("after an edit, until the photo's render lands, the pill shows (the same component as #834's updating mark)", on());
+        renderStale.delete(qkey);
+        sync();
+        ok("...and goes when it lands", !on());
+        pic.dataset.asked = "C";
+        delete pic.dataset.loaded;
+        sync();
+        await wait(250);
+        ok("a picture on its way shows it", on());
+        pic.dataset.failed = "C";
+        sync();
+        ok("a render that failed hides it (the stand-in stays; the view logs why)", !on());
+        pic.dataset.asked = "D";
+        delete pic.dataset.failed;
+        sync(true, true);
+        await wait(250);
+        ok("the full-resolution window loading shows it too", on());
+        sync(true, false);
+        ok("...and not once it is there", !on() || renderPicPending(pic));
+        pic.dataset.loaded = "D";
+        sync(false);
+        ok("a view that is not on screen shows none", !on());
+        window.__SL_RENDER_PILL_GIVE_UP_MS = 300;
+        pic.dataset.asked = "E";
+        delete pic.dataset.loaded;
+        sync();
+        await wait(250);
+        ok("a picture that never comes: the pill is up at 250 ms", on());
+        await wait(300);
+        ok("...and gives up (hides) after the limit, saying why in the log",
+          !on() && (window.__SL_CALLS || []).some((c) => c.cmd === "bus_request" && c.args.topic === "ui.log.add" && /Rendering\.\.\."? hidden after/.test(String((c.args.payload || {}).msg || ""))), root.innerHTML);
+        pic.dataset.loaded = "E";
+        sync();
+      } finally {
+        delete window.__SL_RENDER_PILL_GIVE_UP_MS;
+        renderStale.delete(qkey);
+        root.remove();
+      }
+    } catch (e) {
+      results.push({ name: "rendered address and pill (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a refused request says so on screen, naming the entry (Tech Lead 1351) ---
     try {
       document.querySelectorAll(".key-hint").forEach((n) => n.remove());

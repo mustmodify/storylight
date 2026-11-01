@@ -320,6 +320,15 @@ function pathKey(path) {
   return key.replace(/[A-Z]/g, (c) => c.toLowerCase());
 }
 const renderTickKey = (path) => pathKey(path);
+/// How many times a photo's EDIT has settled this session (#834), kept in the same map as the render ticks under `edit:<key>`
+/// (no new state). It is part of the rendered picture's address (`renderedSrc`): the response is served `immutable` and the
+/// webview dedups images by address for the life of the page, so an address that does not change when the edit does keeps showing
+/// the picture from before the crop. A new edit is a new address, and asking for it draws the photo as it is now.
+const renderEditTick = (path) => renderTicks.get("edit:" + renderTickKey(path)) || 0;
+const renderEditVersion = (path) => {
+  const e = renderEditTick(path);
+  return e ? `&e=${e}` : "";
+};
 
 // A tile asks for a picture at least as large as it is drawn, on this screen (#645 step 0: the
 // drawer's tiles are about 430 x 640 CSS px and were being given the 320 px thumbnail, which
