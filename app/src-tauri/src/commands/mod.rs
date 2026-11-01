@@ -704,6 +704,22 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: None,
     },
     CommandSpec {
+        id: "trace.run",
+        label: "Write a trace now",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        // the flight recorder (#763) runs in every build: this writes the last 30 s of what ran, shows the file, and says its name
+        run: |_| {
+            let path = crate::flight_trace::write_now()?;
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let _ = crate::ingest_cmds::ingest_reveal(path.to_string_lossy().into_owned());
+            Ok(Run::Done(json!({ "path": path.to_string_lossy(), "name": name })))
+        },
+        mcp: None,
+    },
+    CommandSpec {
         id: "develop.copy.open",
         label: "Copy settings",
         menu: &[],

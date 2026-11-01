@@ -1,9 +1,11 @@
 //! The flight recorder's triggers (#763 S3, docs/design/observability.md O4): when something was slow, write what ran around it.
 //!
-//! The ring itself is `storylight_flight` (the last two minutes of spans, in memory). Here the timing collector (dev mode) feeds it the
-//! commands it merges and the page's long frames as spans, and a slow one writes the ring's last 30 s as a Chrome-trace file in the app's
-//! own data folder (`<local data>/traces`, never beside photos), newest 50 kept. A storm of slow events writes one file, not one each:
-//! at most one trace per [`MIN_GAP`]. Nothing is written when nothing was slow.
+//! The ring itself is `storylight_flight` (the last two minutes of spans, in memory), on in EVERY build, dev mode or not (#763). Here the
+//! timing collector feeds it the commands it merges and the page's long frames as spans, and a slow one writes the ring's last 30 s as a
+//! Chrome-trace file in the app's own data folder (`<local data>/traces`, never beside photos). A storm of slow events writes one file,
+//! not one each: at most one automatic trace per [`MIN_GAP`] (a trace asked for is never limited). The folder keeps the newest
+//! [`storylight_flight::KEEP_FILES`] files or [`storylight_flight::KEEP_BYTES`], automatic ones deleted first, pruned at startup and
+//! after each write. Nothing is written when nothing was slow.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -17,8 +19,8 @@ pub const SLOW_COMMAND_S: f64 = 0.5;
 pub const LONG_FRAME_MS: f64 = 250.0;
 /// How much of the ring a trace holds, back from the slow moment.
 pub const WINDOW: Duration = Duration::from_secs(30);
-/// The least time between two traces.
-pub const MIN_GAP: Duration = Duration::from_secs(30);
+/// The least time between two automatic traces.
+pub const MIN_GAP: Duration = Duration::from_secs(60);
 
 /// Writes traces into one folder, at most one per `min_gap`.
 pub struct Writer {
@@ -66,7 +68,7 @@ impl Writer {
 }
 
 /// The folder the traces go to: the app's own data folder, never beside photos.
-fn traces_dir() -> PathBuf {
+pub fn traces_dir() -> PathBuf {
     storylight_ingest::localdata::local_data_dir().join("traces")
 }
 
@@ -102,20 +104,30 @@ pub fn list_traces(dir: &std::path::Path, limit: usize) -> Vec<serde_json::Value
         .collect()
 }
 
+/// Delete the traces beyond the folder's caps (at startup; each write prunes too). Traces are caches: nothing to back up.
+pub fn prune_at_startup() {
+    storylight_flight::prune(&traces_dir(), storylight_flight::KEEP_FILES, storylight_flight::KEEP_BYTES);
+}
+
+/// Write a trace on demand now (any build, dev mode or not): the last 30 s of the ring, whatever came before. The path, or why not.
+pub fn write_now() -> Result<PathBuf, String> {
+    if !storylight_flight::enabled() {
+        return Err("The flight recorder is off.".into());
+    }
+    with_writer(|w| w.force("on demand", Instant::now())).ok_or_else(|| "The trace could not be written (the log says why).".to_string())
+}
+
 /// The Efficiency tab's Traces list (dev mode): the newest trace files, and whether the recorder is on.
 #[tauri::command]
 pub async fn flight_traces_list() -> Result<serde_json::Value, String> {
     crate::tasks::blocking(|| Ok(serde_json::json!({ "on": storylight_flight::enabled(), "dir": traces_dir().to_string_lossy(), "traces": list_traces(&traces_dir(), 20) }))).await
 }
 
-/// "Write a trace now" (dev mode): the last 30 s of the ring, whatever came before. The new file's path.
+/// "Write a trace now": the last 30 s of the ring, whatever came before. The new file's path.
 #[tauri::command]
 pub async fn flight_trace_now() -> Result<serde_json::Value, String> {
-    if !storylight_flight::enabled() {
-        return Err("The flight recorder records in dev mode only: turn dev mode on in Settings, then try again.".into());
-    }
     crate::tasks::blocking(|| {
-        let path = with_writer(|w| w.force("on demand", Instant::now())).ok_or_else(|| "The trace could not be written (the log says why).".to_string())?;
+        let path = write_now()?;
         Ok(serde_json::json!({ "path": path.to_string_lossy(), "name": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }))
     })
     .await
@@ -152,16 +164,16 @@ static WRITER: Mutex<Option<Writer>> = Mutex::new(None);
 
 fn with_writer<T>(f: impl FnOnce(&mut Writer) -> T) -> T {
     let mut g = WRITER.lock().unwrap_or_else(|e| e.into_inner());
-    let w = g.get_or_insert_with(|| Writer::new(storylight_ingest::localdata::local_data_dir().join("traces"), MIN_GAP));
+    let w = g.get_or_insert_with(|| Writer::new(traces_dir(), MIN_GAP));
     f(w)
 }
 
-/// The timing collector's merged command (dev mode): recorded, and a slow one writes a trace.
+/// The timing collector's merged command: recorded, and a slow one writes a trace.
 pub fn on_command(row: &CommandRow) {
     with_writer(|w| handle_command(w, row, Instant::now()));
 }
 
-/// The timing collector's page long frame (dev mode): recorded, and a long one writes a trace.
+/// The timing collector's page long frame: recorded, and a long one writes a trace.
 pub fn on_long_frame(f: &LongFrame) {
     with_writer(|w| handle_long_frame(w, f, Instant::now()));
 }
@@ -264,6 +276,25 @@ mod tests {
         assert!(list[0]["bytes"].as_u64().unwrap() > 0);
         assert!(list_traces(&dir.join("nothing-here"), 20).is_empty(), "no folder, no traces");
         assert_eq!(list_traces(&dir, 1).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #763 (the Tech Lead's condition 1): ten slow commands in five seconds, on a fake clock, write ONE trace; a minute later the next
+    /// one writes; "Write a trace now" is never limited.
+    #[test]
+    fn ten_slow_commands_in_five_seconds_write_one_trace_and_one_a_minute_later_writes_another() {
+        let dir = scratch("ratelimit");
+        let _recorder = storylight_flight::test_lock();
+        storylight_flight::set_enabled(true);
+        let mut w = Writer::new(dir.clone(), MIN_GAP);
+        let t0 = Instant::now();
+        let written: usize = (0..10u64).filter(|i| handle_command(&mut w, &row(&format!("test.rate{i}"), 0.8), t0 + Duration::from_millis(500 * i)).is_some()).count();
+        assert_eq!(written, 1, "ten slow commands in 5 s: one trace");
+        assert_eq!(w.suppressed, 9);
+        assert_eq!(files(&dir).len(), 1);
+        assert!(handle_command(&mut w, &row("test.rate.late", 0.8), t0 + Duration::from_secs(59)).is_none(), "59 s later is still inside the minute");
+        assert!(handle_command(&mut w, &row("test.rate.after", 0.8), t0 + Duration::from_secs(61)).is_some(), "a minute later writes again");
+        assert!(w.force("on demand", t0 + Duration::from_secs(62)).is_some(), "on demand is never limited");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

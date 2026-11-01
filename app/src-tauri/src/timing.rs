@@ -4,8 +4,12 @@
 //! [`report`] through its sink; the UI sends its own half (`ui_sync`,
 //! `ui_paint`) with the [`timing_report`] command. A `storylight-timing` thread
 //! merges the two halves by request id and writes them to the dev store in
-//! batches, so the receiver and the dispatcher do no I/O for this. Off dev mode
-//! nothing is sent and the thread sleeps.
+//! batches, so the receiver and the dispatcher do no I/O for this.
+//!
+//! Off dev mode (#763) the collector still sends the bus's half of every request and the page's long frames to the thread, because the
+//! flight recorder's ring and its triggers (a slow command, a long frame) run in every build: the thread feeds them and writes NOTHING to
+//! a dev store (there is none), does not wait for the page's half of a request (the page sends none), and does not look at the task list.
+//! Queue depths and slow inputs stay dev-only.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -114,8 +118,8 @@ enum Msg {
     Inputs(Vec<InputRow>),
 }
 
-/// The sending side. Dev mode off: [`Collector::report`] and [`Collector::ui`]
-/// return at once and send nothing.
+/// The sending side. `on` is dev mode (the dev store takes the rows): off, only the bus half and the long frames are sent, for the flight
+/// recorder (#763), and [`Collector::ui`], the queues and the inputs return at once.
 pub struct Collector {
     on: AtomicBool,
     tx: Mutex<Sender<Msg>>,
@@ -132,10 +136,9 @@ impl Collector {
     }
 
     pub fn report(&self, t: Timed) {
-        if self.on.load(Relaxed) {
-            let tasks = tasks_running();
-            let _ = self.tx.lock().map(|tx| tx.send(Msg::Bus(t, tasks)));
-        }
+        // the task list is the dev store's context: not looked at when nothing stores it
+        let tasks = if self.on.load(Relaxed) { tasks_running() } else { String::new() };
+        let _ = self.tx.lock().map(|tx| tx.send(Msg::Bus(t, tasks)));
     }
 
     pub fn ui(&self, r: UiReport) {
@@ -146,10 +149,10 @@ impl Collector {
 
     /// The page's long frames (#762): stored as they come, one report a second at most from the page.
     pub fn long_frames(&self, frames: Vec<UiLongFrame>) {
-        if !self.on.load(Relaxed) || frames.is_empty() {
+        if frames.is_empty() {
             return;
         }
-        let tasks = tasks_running();
+        let tasks = if self.on.load(Relaxed) { tasks_running() } else { String::new() };
         let rows: Vec<LongFrame> = frames
             .into_iter()
             .take(LONG_FRAMES_PER_REPORT)
@@ -216,17 +219,19 @@ struct Merger {
     halves: HashMap<String, (Instant, Option<Timed>, Option<UiReport>)>,
     /// The tasks running when each request finished, until its row is made.
     tasks: HashMap<String, String>,
+    /// Whether a request made by the UI waits for the UI's half: dev mode on. Off, the page sends none, and the row is made at once.
+    wait_ui: bool,
 }
 
 impl Merger {
     fn new() -> Merger {
-        Merger { halves: HashMap::new(), tasks: HashMap::new() }
+        Merger { halves: HashMap::new(), tasks: HashMap::new(), wait_ui: true }
     }
 
-    /// A request made by the UI has a UI half to wait for; any other origin
+    /// A request made by the UI has a UI half to wait for (in dev mode); any other origin
     /// (an MCP tool, a test, Rust code) has none.
-    fn waits_for_ui(t: &Timed) -> bool {
-        t.origin == Origin::Frontend
+    fn waits_for_ui(&self, t: &Timed) -> bool {
+        self.wait_ui && t.origin == Origin::Frontend
     }
 
     /// Take the bus half; the finished row if it is complete.
@@ -236,7 +241,7 @@ impl Merger {
 
     /// [`Merger::bus`], with the background tasks that were running (#762 O3).
     fn bus_with(&mut self, t: Timed, tasks: String, now: Instant) -> Option<CommandRow> {
-        if !Merger::waits_for_ui(&t) {
+        if !self.waits_for_ui(&t) {
             return Some(row(&t, &tasks, None));
         }
         let id = t.id.clone();
@@ -322,6 +327,7 @@ fn run(rx: Receiver<Msg>, db: impl Fn() -> Option<PathBuf>) {
     loop {
         let got = rx.recv_timeout(FLUSH_EVERY);
         let now = Instant::now();
+        merger.wait_ui = COLLECTOR.get().map_or(true, |c| c.on.load(Relaxed));
         match got {
             Ok(Msg::Bus(t, tasks)) => ready.extend(merger.bus_with(t, tasks, now).inspect(crate::flight_trace::on_command)),
             Ok(Msg::Ui(r)) => ready.extend(merger.ui(r, now).inspect(crate::flight_trace::on_command)),
@@ -435,8 +441,8 @@ pub fn configure(s: &storylight_devtools::DevSettings) {
     if let Some(c) = COLLECTOR.get() {
         c.set_on(on);
     }
-    // The flight recorder (#763) records while dev mode is on; its cost outside dev mode is measured before it is on for everyone (S5).
-    storylight_flight::set_enabled(on);
+    // The flight recorder (#763) records in every build, dev mode or not: its spans are 89 ns each and its triggers need no store.
+    storylight_flight::set_enabled(true);
     if let Some(db) = db {
         let cutoff = storylight_bus::timing::now() - KEEP_DAYS * 86_400.0;
         let _ = std::thread::Builder::new().name("storylight-timing-purge".into()).spawn(move || {
@@ -664,12 +670,27 @@ mod tests {
         assert_eq!(tasks_running(), "");
     }
 
+    /// #763: off dev mode the bus half still goes to the thread (the flight recorder's triggers need it) without the task list, the UI's
+    /// half is not taken, and the thread does not wait for it: the row is made at once and, with no store, written nowhere.
     #[test]
-    fn off_dev_mode_nothing_is_reported_or_written() {
+    fn off_dev_mode_the_bus_half_is_sent_for_the_recorder_but_nothing_is_stored() {
         let (c, rx) = Collector::new();
         c.report(timed("a", Origin::Frontend));
+        match rx.try_recv() {
+            Ok(Msg::Bus(t, tasks)) => assert_eq!((t.id.as_str(), tasks.as_str()), ("a", ""), "no task list looked at while nothing stores it"),
+            _ => panic!("the bus half is sent in every build"),
+        }
         c.ui(ui("a"));
-        assert!(rx.try_recv().is_err(), "nothing is sent while dev mode is off");
+        assert!(rx.try_recv().is_err(), "the UI's half is not taken while dev mode is off");
+        // the merger of an off-dev collector makes the row at once, even for a request made by the page
+        let mut m = Merger::new();
+        m.wait_ui = false;
+        let r = m.bus_with(timed("a", Origin::Frontend), String::new(), Instant::now()).expect("no UI half to wait for");
+        assert_eq!(r.stamps.len(), 7);
+        assert!(m.halves.is_empty());
+        // ... and so a request slow on the bus side alone is one the recorder's trigger sees
+        let total = crate::flight_trace::command_total_s(&r).expect("a total from the bus stamps");
+        assert!((total - 0.031).abs() < 1e-6, "{total}");
 
         c.set_on(true);
         c.report(timed("b", Origin::Frontend));
@@ -684,13 +705,17 @@ mod tests {
         assert!(ready.is_empty());
     }
 
-    /// #762: the page's long frames are kept only in dev mode, a nonsense frame is dropped, and a report is capped.
+    /// #762: the page's long frames go to the thread in every build (#763: the recorder's trigger), a nonsense frame is dropped, and a
+    /// report is capped.
     #[test]
-    fn long_frames_are_sent_only_in_dev_mode_and_a_report_is_capped_and_cleaned() {
+    fn long_frames_are_sent_and_a_report_is_capped_and_cleaned() {
         let (c, rx) = Collector::new();
         let f = |ms: f64| UiLongFrame { at: 5.0, duration_ms: ms, blocking_ms: -3.0, render_ms: 4.0, culprit: "x".repeat(500), scripts: serde_json::json!([{"fn": "paintGridFlags"}]), ctx: None };
         c.long_frames(vec![f(80.0)]);
-        assert!(rx.try_recv().is_err(), "nothing is sent while dev mode is off");
+        match rx.try_recv() {
+            Ok(Msg::LongFrames(rows)) => assert_eq!((rows.len(), rows[0].ctx.tasks.clone()), (1, Some(String::new())), "sent with dev mode off, no task list"),
+            _ => panic!("a long frame is sent in every build"),
+        }
         c.set_on(true);
         c.long_frames(vec![f(0.0), f(f64::NAN)]);
         assert!(rx.try_recv().is_err(), "a frame with no length is not a frame");
@@ -725,6 +750,40 @@ mod tests {
         u.log_events.push(UiLogEvent { log_event: "input_handling".into(), at: 100.15 });
         let r = row(&timed("a", Origin::Frontend), "", Some(&u));
         assert!(r.stamps.iter().any(|s| s.log_event == "input_handling" && s.at == 100.15), "the page's input_handling stamp is stored");
+    }
+
+    /// #763: what the recorder costs a request with dev mode OFF, measured (cargo test ... -- --ignored --nocapture cost_of_a_request_with_dev_mode_off):
+    /// the sending side (what the bus's reply path pays: one report, which clones nothing and looks at no task list) and the thread's side
+    /// (merge + the recorder's span + the trigger check; nothing is written). Debug-optimised test profile; the printout is the evidence.
+    #[test]
+    #[ignore]
+    fn cost_of_a_request_with_dev_mode_off() {
+        let (c, rx) = Collector::new();
+        let n = 200_000u32;
+        let ts: Vec<Timed> = (0..n).map(|i| timed(&format!("r{i}"), Origin::Frontend)).collect();
+        let t = Instant::now();
+        for x in ts {
+            c.report(x);
+        }
+        let send = t.elapsed();
+        // the thread's side: the same messages, merged without waiting for a UI half, then handed to the recorder's trigger
+        let _g = storylight_flight::test_lock();
+        storylight_flight::set_enabled(true);
+        let mut m = Merger::new();
+        m.wait_ui = false;
+        let mut w = crate::flight_trace::Writer::new(std::env::temp_dir().join(format!("sl-cost-{}", std::process::id())), crate::flight_trace::MIN_GAP);
+        let now = Instant::now();
+        let t = Instant::now();
+        let mut rows = 0u32;
+        while let Ok(Msg::Bus(t, tasks)) = rx.try_recv() {
+            if let Some(r) = m.bus_with(t, tasks, now) {
+                crate::flight_trace::handle_command(&mut w, &r, now);
+                rows += 1;
+            }
+        }
+        let thread = t.elapsed();
+        assert_eq!(rows, n);
+        println!("dev mode OFF: sending side {} ns per request, thread side {} ns per request ({} requests)", send.as_nanos() / n as u128, thread.as_nanos() / n as u128, n);
     }
 
     #[test]

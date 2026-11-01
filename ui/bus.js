@@ -285,11 +285,12 @@
     });
   }
 
-  // -- long frames (dev mode; docs/design/observability.md O2a, #762) -----------
+  // -- long frames (every build; docs/design/observability.md O2a, #762, #763) ---
   //
   // A frame the page took over 50 ms to produce, from the browser's own long-animation-frame record: how long, how long it
   // blocked input, how much was rendering, and which scripts ran in it. Where that is not offered, a long task (duration
-  // only). Recorded while dev mode is on; batched, one report a second at most, never a bus message per frame.
+  // only). Watched in EVERY build now (#763: the flight recorder writes a trace when one is long, dev mode or not; the dev store keeps
+  // them in dev mode only); batched, one report a second at most, and nothing is sent while no frame was long.
   const LONG_FRAME_FLUSH_MS = 1000;
   const LONG_FRAME_KEEP = 100;
   const SCRIPTS_KEPT = 5;
@@ -387,30 +388,31 @@
       }
     }
   }
-  function stopLongFrames() {
-    if (longObserver) longObserver.disconnect();
-    longObserver = null;
+  // Dev mode off: the slow inputs stop (they are the dev store's alone); the long frames go on, for the flight recorder.
+  function stopInputs() {
     if (inputObserver) inputObserver.disconnect();
     inputObserver = null;
-    longFrames = [];
     slowInputs = [];
-    clearTimeout(longFlush);
-    longFlush = 0;
   }
 
   window.Bus.timing = {
     now: stampNow,
+    // Watch the long frames again from scratch (the check that feeds the observer its own entries needs it; nothing else calls it).
+    restartLongFrames() {
+      if (longObserver) longObserver.disconnect();
+      longObserver = null;
+      startLongFrames();
+    },
     get on() {
       return timingOn; // dev mode: whether timings are being taken (the store's dev warnings ask)
     },
     set on(v) {
       timingOn = !!v;
-      if (timingOn) {
-        startLongFrames();
-        startInputs();
-      } else stopLongFrames();
+      if (timingOn) startInputs();
+      else stopInputs();
     },
   };
+  startLongFrames(); // every build: a long frame is what the flight recorder's trigger is for (#763)
 
   // -- the message-review panel (Ctrl+Shift+M) -----------------------------
   //

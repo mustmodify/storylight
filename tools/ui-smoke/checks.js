@@ -4393,7 +4393,9 @@
       clearScreen("library");
       setScreen("home");
       r.slash();
-      ok("it does not open on Home", !r.isOpen());
+      ok("it opens on Home too (#831: Welcome is where you start and want to find something)", r.isOpen());
+      r.key("Escape");
+      ok("...and Esc closes it there", !r.isOpen());
       clearScreen("home");
       setScreen("library");
       const dlg = document.createElement("dialog");
@@ -13888,7 +13890,7 @@
       results.push({ name: "preview caption (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- long frames (#762): the browser's long-animation-frame entries become rows naming the function ---
+    // --- long frames (#762, every build since #763): the browser's long-animation-frame entries become rows naming the function ---
     // The run's clock is virtual, so a real busy loop cannot be timed here: the browser's observer is replaced by one this check
     // feeds (tools/ui-smoke/longframe-real.js shows Chrome itself produces the entries).
     const RealObserver = window.PerformanceObserver;
@@ -13908,9 +13910,13 @@
           { duration: ms - 12, invoker: "TimerHandler:setTimeout", sourceFunctionName: fn, sourceURL: "file:///app/ui/library.js?v=3", sourceCharPosition: 5120, forcedStyleAndLayoutDuration: 12 },
         ],
       });
+      window.Bus.timing.on = false;
+      window.Bus.timing.restartLongFrames(); // the page starts it at load in every build; this starts it again with the check's observer in place
+      await wait(1100); // whatever the real observer had queued before goes out now, not into this check's count
       const before = sent().length;
-      window.Bus.timing.on = true; // dev mode on: the observer starts
-      ok("dev mode on starts the long-frame observer and the event-timing one (threshold 16 ms)",
+      ok("(#763) with dev mode OFF the long-frame observer runs and the event-timing one does not", watchers.length === 1 && watchers[0].type === "long-animation-frame", JSON.stringify(watchers.map((w) => w.type)));
+      window.Bus.timing.on = true; // dev mode on: the event-timing observer starts as well
+      ok("dev mode on adds the event-timing observer (threshold 16 ms) to the long-frame one",
         watchers.length === 2 && watchers.some((w) => w.type === "long-animation-frame") && watchers.some((w) => w.type === "event" && w.opts.durationThreshold === 16), JSON.stringify(watchers.map((w) => w.type)));
       const frameWatcher = watchers.find((w) => w.type === "long-animation-frame");
       const eventWatcher = watchers.find((w) => w.type === "event");
@@ -13940,12 +13946,90 @@
         JSON.stringify(gotIn));
       ok("...and so does a slow input", !!gotIn[0] && !!gotIn[0].ctx && typeof gotIn[0].ctx.focused === "boolean" && typeof gotIn[0].ctx.idle_s === "number", JSON.stringify(gotIn[0] && gotIn[0].ctx));
       window.Bus.timing.on = false;
-      ok("dev mode off stops both observers", watchers.length === 0, String(watchers.length));
+      ok("dev mode off stops the event-timing observer and leaves the long-frame one", watchers.length === 1 && watchers[0].type === "long-animation-frame", JSON.stringify(watchers.map((w) => w.type)));
       window.PerformanceObserver = RealObserver;
+      window.Bus.timing.restartLongFrames(); // the real one again
     } catch (e) {
       window.Bus.timing.on = false;
       window.PerformanceObserver = RealObserver;
+      window.Bus.timing.restartLongFrames();
       results.push({ name: "long frames (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #831: "/" opens the palette on Welcome, and Welcome leads with finding ---------------------------------------------------
+    try {
+      const was = { screen: SL.getState().view.screen, coll: CANNED.library_collections, search: CANNED.library_search, desc: CANNED.library_describe, enter: enterCollection, open: openCollection, groupings };
+      const slash = (t = document.body) => t.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
+      const isOpen = () => !document.getElementById("palette").hidden;
+      const line = document.getElementById("palette-input");
+      const key = (k) => line.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+      const type = (t) => { line.value = t; line.dispatchEvent(new Event("input", { bubbles: true })); };
+      const rowList = () => [...document.querySelectorAll("#palette-list .palette-row")];
+      const coll = (name, path, count) => ({ name, path, count, total_bytes: 1, start: "", end: "", present: true, cover: `${path}/a.cr3`, locked: false, sensitive: false, archived: false });
+      const opened = [];
+      try {
+        CANNED.library_collections = [coll("Into The Orchard", "E:/garden", 883), coll("Witchy Photo Shoot with Jo", "E:/witchy", 1797)];
+        CANNED.library_describe = coll("Into The Orchard", "E:/garden", 883);
+        enterCollection = async (c, member) => { opened.push({ path: c.path, member }); };
+        openCollection = null;
+        groupings = [{ key: "stale", uuid: "u-stale", count: 1, seed: 1, frames: [{ filename: "_T1A0001.CR3", path: "E:/stale/_T1A0001.CR3" }] }]; // what the last collection left behind
+        setScreen("home");
+        const field = document.createElement("input");
+        document.body.appendChild(field);
+        slash(field);
+        ok("(#831) slash typed in a text field on Welcome types a slash and opens nothing", !isOpen());
+        field.remove();
+        slash();
+        ok("(#831) slash on Welcome opens the palette", isOpen() && document.activeElement === line);
+        await wait(80);
+        const tiles = rowList().filter((r) => r.classList.contains("tile"));
+        ok("an empty line on Welcome leads with the library's collections as tiles", tiles.length === 2 && /Into The Orchard/.test(tiles[0].textContent) && /Witchy Photo Shoot with Jo/.test(tiles[1].textContent), tiles.map((t) => t.textContent).join(" | "));
+        ok("...then the commands that make sense there (Write a trace now is one)", rowList().some((r) => r.classList.contains("command") && /Write a trace now/.test(r.textContent)));
+        const words = paletteEntries().map((e) => e.words[0]);
+        ok("(#831) nothing that needs a collection is on offer on Welcome: no pick, name, winnow, search, show, crop, paste",
+          !["pick", "reject", "flag", "name", "cover", "tag", "caption", "preset", "search", "winnow", "full", "show", "numbers", "crop", "paste", "copy"].some((w) => words.includes(w)), words.join(","));
+        ok("...and the global ones are (trace, border here; the stub's registry knows only some commands)", ["trace", "border"].every((w) => words.includes(w)), words.join(","));
+        type("pick");
+        ok("...typing pick offers no Pick, and nothing acts on the collection left behind", !palette.view.rows.some((r) => r.kind === "command" && r.entry.words[0] === "pick") && paletteTargets(true).length === 0, JSON.stringify(palette.view.rows.map((r) => r.kind)));
+        type("");
+        await wait(30);
+        key("Enter");
+        await wait(30);
+        ok("picking the first collection opens it (and closes the palette)", opened.length === 1 && opened[0].path === "E:/garden" && !isOpen(), JSON.stringify(opened));
+        // a name typed on Welcome finds a collection by name, and picking it opens it
+        CANNED.library_search = [{ kind: "collection", name: "Into The Orchard", collection: "E:/garden", facts: { cover: "E:/garden/a.cr3", first_at: 1, photos: 883, stacks: 28 } }];
+        slash();
+        await wait(80);
+        type("gard");
+        await wait(450);
+        const found = rowList().filter((r) => r.classList.contains("tile"));
+        ok("(#831) part of a collection's name on Welcome lists it", found.length === 1 && /Into The Orchard/.test(found[0].textContent), rowList().map((r) => r.textContent).join(" | "));
+        key("Enter");
+        await wait(30);
+        ok("...and picking it opens the collection", opened.length === 2 && opened[1].path === "E:/garden", JSON.stringify(opened));
+        // Esc closes it on Welcome
+        slash();
+        key("Escape");
+        ok("Esc closes the palette on Welcome", !isOpen());
+        // every other screen has it too, with the same short list of what makes sense there
+        for (const screen of ["import", "analysis", "hdr", "settings", "dev"]) {
+          setScreen(screen);
+          slash();
+          ok(`(#831) slash opens the palette on the ${screen} screen, with no collection command on offer`, isOpen() && !paletteEntries().some((e) => e.needs) && paletteEntries().some((e) => e.words[0] === "trace"), `${isOpen()} ${paletteEntries().length}`);
+          key("Escape");
+        }
+      } finally {
+        if (isOpen()) paletteClose();
+        CANNED.library_collections = was.coll;
+        CANNED.library_search = was.search;
+        CANNED.library_describe = was.desc;
+        enterCollection = was.enter;
+        openCollection = was.open;
+        groupings = was.groupings;
+        setScreen(was.screen);
+      }
+    } catch (e) {
+      results.push({ name: "palette on Welcome (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- a refused request says so on screen, naming the entry (Tech Lead 1351) ---

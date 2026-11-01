@@ -203,7 +203,8 @@ grows past its 8 rows, it scrolls.
 | Library, no stack open | the open collection's photos (`groupings[].frames`) |
 | Library, a stack open | that stack's frames only (`openGrouping`) |
 | Develop | **the open photo only** (JW, 2026-09-05); `.` and its filename both name it, nothing else matches |
-| Home | no photo targets; commands only |
+| Home (Welcome) | no photo targets. `/` opens the palette here too (#831): an empty line leads with the library's collections as tiles (Enter opens the highlighted one), then the commands that make sense with nothing open; typing a name finds collections, stacks and photos across the library, as everywhere. A word that needs a collection (`needs: "collection"` in `palette-words.js`: pick, name, winnow, search, show...) or Develop (`needs: "develop"`: copy, crop, eyedropper) is not offered, so nothing acts on the collection that was open last. |
+| Import, Analysis, HDR, Settings, Dev | the same as Home, without the tiles: `/` opens, the collection-only words are left out, search still finds anything by name |
 
 Never another collection, never the whole catalog. The match runs over
 `filename` (and the stem without extension, so `5811` finds `_T1A5811.CR3`

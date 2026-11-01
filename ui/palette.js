@@ -1,5 +1,5 @@
 // The command palette (docs/design/command-palette.md): `/` opens a strip across the top of
-// the window, in Library and Develop. Type `command target value`; Enter runs, Esc closes.
+// the window, on every screen (Welcome included, #831). Type `command target value`; Enter runs, Esc closes.
 //
 //   /pick .                      the selection         /caption . misty morning (when #529 lands)
 //   /pick 5811                   a photo by filename   /name . golden hour
@@ -50,6 +50,8 @@ const palette = {
   // A word that is no command asks the library after this pause (#695): it is a question, not a wait to be sure.
   searchImplicitAfterMs: paletteSetting("searchImplicitAfterMs", 250),
   else: { q: null, hits: [], timer: 0, seq: 0 },
+  // Welcome's own list (#831): every collection of the library, fetched when the palette opens there, led with on an empty line.
+  welcome: { tiles: null },
 };
 // The palette's view state is in the store (view.palette): whether it is open, the highlighted row and the groups opened with "+N more"
 // (#757); this object keeps the rest, which is plumbing: the command registry, the search cache, the pause timers. The three are
@@ -106,9 +108,28 @@ function paletteNoteRun(word) {
 }
 
 /// The words on offer: a word for a registry command is hidden if the registry has come
-/// back and does not know the command.
+/// back and does not know the command; a word that needs a collection is hidden on a screen that has none open (#831).
 function paletteEntries() {
-  return PALETTE_WORDS.filter((e) => !e.command || !palette.registry || palette.registry.has(e.command));
+  const screen = typeof activeViewName === "function" ? activeViewName() : null;
+  return PALETTE_WORDS.filter((e) => (!e.command || !palette.registry || palette.registry.has(e.command)) && paletteAvailableOn(e, screen));
+}
+
+/// Welcome's collections as search hits (#831): what the library list holds, in its order, a Locked one with its name and no cover
+/// (the backend already took the cover off), none from the Archived or Sensitive sets (they have their own views).
+function paletteWelcomeHits(list) {
+  return (Array.isArray(list) ? list : [])
+    .filter((c) => c && c.name && c.path && c.present !== false)
+    .map((c) => ({ kind: "collection", name: c.name, collection: c.path, locked: !!c.locked, facts: { cover: c.cover || null, first_at: null, photos: c.count || 0, stacks: 0 } }));
+}
+
+/// The rows an empty line leads with on Welcome: the collections as tiles, then "+N more" (#831). Nothing off Welcome.
+function paletteWelcomeRows() {
+  const hits = palette.welcome.tiles;
+  if (!hits || !hits.length || (typeof activeViewName === "function" ? activeViewName() : null) !== "home") return [];
+  const open = palette.expanded.has("welcome");
+  const rows = hits.slice(0, open ? hits.length : PALETTE_TILES).map((h) => ({ kind: "else", tile: true, hit: h, label: h.name }));
+  if (hits.length > PALETTE_TILES && !open) rows.push({ kind: "more", id: "welcome", label: `+${hits.length - PALETTE_TILES} more collections` });
+  return rows;
 }
 
 // ------------------------------------------------------------------ reading the line
@@ -174,9 +195,13 @@ function paletteCompute(text) {
         : { error: `no command matches "${q}"` };
       return { p, rows, plan, entry: at && at.kind === "command" ? at.entry : first, stage: "command", marks: here.map((f) => f.path), implicitQ: q };
     }
-    const rows = cmdRows;
+    const lead = p.cmdTok ? [] : paletteWelcomeRows();
+    const rows = [...lead, ...cmdRows];
     if (!cands.length) rows.push({ kind: "note", label: `no command matches "${p.cmdTok}"` });
-    const first = cands[Math.min(palette.sel, cands.length - 1)];
+    // Welcome: the highlighted row may be a collection, and Enter opens it
+    const at = lead.length ? rows[palette.sel] : null;
+    if (at && at.kind === "else") return { p, rows, plan: { run: () => paletteGoElsewhere(at.hit, ""), what: "open", word: "open" }, entry: null, stage: "command", marks: [] };
+    const first = lead.length ? (at && at.kind === "command" ? at.entry : cands[0]) : cands[Math.min(palette.sel, cands.length - 1)];
     const plan = first ? paletteStageB(first, "", p).plan : { error: `no command matches "${p.cmdTok}"` };
     return { p, rows, plan, entry: first, stage: "command", marks: [] };
   }
@@ -793,6 +818,7 @@ function paletteOpen() {
   $("palette-input").value = "";
   paletteDraw();
   $("palette-input").focus();
+  paletteFetchWelcome();
   if (!palette.registry) {
     invoke("command_list")
       .then((list) => {
@@ -802,6 +828,19 @@ function paletteOpen() {
       })
       .catch(() => {});
   }
+}
+
+/// On Welcome, ask for the library's collections once per opening of the palette (#831); the answer redraws the list.
+function paletteFetchWelcome() {
+  palette.welcome = { tiles: null };
+  if ((typeof activeViewName === "function" ? activeViewName() : null) !== "home") return;
+  invoke("library_collections", { set: "library" })
+    .then((list) => {
+      if (!palette.open) return;
+      palette.welcome = { tiles: paletteWelcomeHits(list) };
+      paletteDraw();
+    })
+    .catch(() => {});
 }
 
 /// Open the palette with `text` already typed, as if the user had typed it (a tag chip in Analysis searches by its tag, #182).
@@ -835,8 +874,10 @@ window.addEventListener("keydown", (e) => {
   const t = e.target;
   if (t && t.nodeType === 1 && (t.matches("input, textarea, select") || t.isContentEditable)) return;
   if (document.querySelector("dialog[open]")) return;
+  // every screen has the palette (#831): Welcome is where you start and want to find something, and the commands that live only
+  // here (Write a trace now) must be reachable from anywhere. What a screen has no use for is left out of its list, not of the key.
   const view = typeof activeViewName === "function" ? activeViewName() : null;
-  if (view !== "library" && view !== "develop") return;
+  if (!view) return;
   e.preventDefault();
   paletteOpen();
 });

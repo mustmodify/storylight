@@ -1391,7 +1391,8 @@ mod throttle_tests {
         };
         let wait_until = |f: &dyn Fn() -> bool| {
             let t = Instant::now();
-            while !f() && t.elapsed() < Duration::from_secs(5) {
+            // only ends a hung test (#763 loaded run: 1 of 24 copies at once timed out at 5 s; a loaded machine is slow, not hung)
+            while !f() && t.elapsed() < Duration::from_secs(60) {
                 std::thread::sleep(Duration::from_millis(2));
             }
             assert!(f(), "timed out");
