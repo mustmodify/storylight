@@ -1061,21 +1061,25 @@ async function hdrStartMerge() {
   if (m.status === "running" || hdrBg.merge || !hdrState.sources.length) return; // one merge at a time, whichever bracket it is for (#848)
   const base = hdrState.sources.find((s) => s.base) || hdrState.sources[0];
   hdrStopPreview();
-  Object.assign(m, hdrNewMerge(), { status: "running", bracket: hdrState.bracketId, title: base.filename || "" });
+  const bracket = hdrState.bracketId; // the answer may come after the screen moved to another bracket: it is THIS bracket's (#848)
+  Object.assign(m, hdrNewMerge(), { status: "running", bracket, title: base.filename || "" });
   hdrState.view = "photo";
   hdrRenderSide();
+  // the merge of `bracket` now: the open one's, or the one kept behind when the screen has moved on
+  const mine = () => (hdrState.merge.bracket === bracket && hdrState.merge.status === "running" ? hdrState.merge : hdrBg.merge && hdrBg.merge.bracket === bracket ? hdrBg.merge : null);
   try {
     const r = await Bus.request("hdr.merge.run", {
       collection: typeof openCollection !== "undefined" && openCollection ? openCollection.path : "",
-      bracket: hdrState.bracketId,
+      bracket,
       files: hdrState.sources.map((s) => s.path),
       base: base.path,
     });
-    m.task = r && r.task != null ? r.task : null;
-    m.by = r && r.by ? r.by : null;
-    if (hdrBg.merge && hdrBg.merge.bracket === m.bracket && hdrBg.merge.task == null) Object.assign(hdrBg.merge, { task: m.task, by: m.by }); // the screen moved to another bracket before the answer came (#848)
+    const t = mine();
+    if (t) Object.assign(t, { task: r && r.task != null ? r.task : null, by: r && r.by ? r.by : null });
   } catch (e) {
-    Object.assign(m, { status: "failed", message: HDR_WORDS.failed(String((e && e.message) || e)) });
+    const t = mine();
+    if (t === hdrBg.merge && t) hdrBg.merge = null; // it never started: nothing is running behind the open bracket
+    else if (t) Object.assign(t, { status: "failed", message: HDR_WORDS.failed(String((e && e.message) || e)) });
     hdrRenderSide();
   }
 }
