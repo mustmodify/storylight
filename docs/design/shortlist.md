@@ -67,6 +67,15 @@ drag, right-click and the palette; a saved override that mapped S to stack is dr
   there, so nothing to fight); in the preview and the full view the info line says "Shortlisted". It must survive `sc-tiny` (the
   64 px column rule from #835): below that width it is hidden like the name. A **stack tile** shows nothing in v1 (**Q3**).
 - The count: the collection header's meta line gains "15 on the shortlist" when there is one.
+- **JW's note (board 2468)**: no per-stack "N shortlisted" count; "I'm not actually sure right now that I want shortlisted and stack
+  views to mix at all. But we can try what we have for now." So the mark shows on tiles in both views, and **whether it shows in
+  Stacks view is ONE condition in one function** (`shortlistMarkShown(view)`), so dropping it from Stacks view later is a one-line
+  change. His doubt is recorded in the todo as an open question for after he has used it; Q3 below is therefore answered (no count).
+- **The Filter card gets "Shortlisted" (board 2469)**: a toggle beside the flag choices (`filterCardHtml`, `framePassesFilter`,
+  `FILTER_LETTERS`). It NARROWS (AND) the flag choice: Shortlisted + Picked = the shortlisted photos that are picked; Shortlisted alone =
+  all shortlisted photos, any flag; off = today. It works in Stacks and in Shortlist view, with its count in the card as the flags have;
+  a stack under it shows only its passing frames (`filterStacks` already reduces them). Tests: `framePassesFilter` covers the
+  combinations; ui-smoke checks Shortlisted + Picked shows exactly the intersection. It lands with slice 1 (it needs only the store field).
 
 ## 6. The View control and the Shortlist view
 
@@ -124,7 +133,7 @@ stack tiles; double-click opens the preview with the shortlist rail; next/prev s
 
 - Q1. S used to open the selected stack from the keyboard. What should open a stack from the keyboard now (Space? Enter is Edit), or is double-click enough?
 - Q2. The mark on a shortlisted photo: a small bookmark, a star (stars are the 1-5 scores, so I'd avoid it), or an "S" chip?
-- Q3. In Stacks view, should a stack with shortlisted photos say so (for example "2 on the shortlist" under the tile), or stay unmarked?
+- Q3. ANSWERED (board 2468): no per-stack count; the bookmark mark in both views, behind one condition.
 - Q4. Shortlist order: the collection's Sort (capture order by default). Do you want to drag them into a publishing order later (that is a separate todo)?
 - Q5. Does the Shortlist view show rejected photos that are on the shortlist (the flag filter decides, default all), or should a reject take the photo off the shortlist?
 - Q6. Should S in Develop shortlist the open photo, as P/X do flag it?
