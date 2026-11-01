@@ -2564,6 +2564,7 @@ fn main() {
             library_cmds::library_labels,
             library_cmds::library_label_names,
             library_cmds::library_scores,
+            library_cmds::library_shortlist,
             library_cmds::library_dims,
             fill::rendered_fill_start,
             fill::rendered_have,
