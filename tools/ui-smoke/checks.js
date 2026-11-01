@@ -1495,7 +1495,7 @@
 
       // deleting a mask in use is refused, naming the masks that use it
       cardOf(0).querySelector("[data-mask-del]").click();
-      ok("Delete on a mask another uses is refused with the user named, and nothing is removed", developState.masks.length === 2 && /Blue sky is used by Mask 2/.test(hint()), hint());
+      ok("Delete on a mask another uses is refused with the user named, and nothing is removed", developState.masks.length === 2 && hint() === "Can't delete 'Blue sky': 'Mask 2' uses it", hint());
       document.querySelectorAll(".key-hint").forEach((n) => n.remove());
       cardOf(1).querySelector("[data-mask-del]").click();
       ok("the reader can be deleted, and then the mask it read is free", developState.masks.length === 1 && !host.querySelector(".mask-tree"));
@@ -1508,7 +1508,7 @@
       ok("two masks with one name are told apart by (2)", [...cardOf(3).querySelectorAll(".mask-tree-line")][0].textContent === "× Sky (2)");
       ok("a mask read by two says both: 'Used by X and Y'", /Used by Sky \(2\)$/.test(cardOf(0).querySelector(".mask-tree-used").textContent) && /Used by Sky \(2\)$/.test(cardOf(1).querySelector(".mask-tree-used").textContent));
       cardOf(0).querySelector("[data-mask-del]").click();
-      ok("a delete that says who uses it names them", /Sky is used by Sky \(2\)/.test(hint()), hint());
+      ok("a delete that says who uses it names them", hint() === "Can't delete 'Sky': 'Sky (2)' uses it", hint());
       document.querySelectorAll(".key-hint").forEach((n) => n.remove());
       // the menu leaves out the masks that would make a loop (c reads a and b; d reads c)
       const optionsOf = (mi, ci) => [...cardOf(mi).querySelectorAll(`select[data-ck=mask][data-ci="${ci}"] option`)].map((o) => o.textContent);
@@ -1524,6 +1524,11 @@
       pushDevelop();
       const sent = window.__SL_CALLS.filter((c) => c.cmd === "set_params").slice(-1)[0];
       ok("the render is sent the reference as the id of the mask it reads", !!sent && sent.args.edit.masks[0].components[0].kind === "mask" && sent.args.edit.masks[0].components[0].mask === "zzz", JSON.stringify(sent && sent.args.edit.masks));
+      // a delete with two users names both, from the user's side
+      developState.masks = [mk("a", "Sky", [lum()]), mk("b", "Not sky", [reads("a", "add", true)]), mk("c", "Dusk", [reads("a")])];
+      renderMasksPanel(host);
+      cardOf(0).querySelector("[data-mask-del]").click();
+      ok("a delete refused for two users names both: Can't delete 'Sky': 'Not sky' and 'Dusk' use it", hint() === "Can't delete 'Sky': 'Not sky' and 'Dusk' use it" && developState.masks.length === 3, hint());
     } finally {
       window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
       document.querySelectorAll(".key-hint").forEach((n) => n.remove());

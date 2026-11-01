@@ -142,7 +142,8 @@ const MASK_WORDS = {
   gone: "(a mask that is not there)",
   goneTip: "This range refers to a mask that is not in the edit, so it selects nothing. Pick another mask, or remove the range.",
   usedBy: (names) => `Used by ${names}`,
-  inUse: (name, users) => `${name} is used by ${users}. Take it out of ${users.includes(" and ") || users.includes(",") ? "them" : "it"} first.`,
+  // worded from the user's side: what they tried, and who stops it (the backend's refusal, for a paste or Claude, describes the edit instead)
+  inUse: (name, users, many) => `Can't delete '${name}': ${users} ${many ? "use" : "uses"} it`,
   tree: "Uses",
 };
 
@@ -493,7 +494,7 @@ function wireMasksPanel(host) {
     b.onclick = () => {
       const i = +b.dataset.maskDel;
       const users = maskUsers(developState.masks, i);
-      if (users.length) return showKeyHint(MASK_WORDS.inUse(maskLabel(developState.masks, i), maskJoin(users)));
+      if (users.length) return showKeyHint(MASK_WORDS.inUse(maskLabel(developState.masks, i), maskJoin(users.map((u) => `'${u}'`)), users.length > 1));
       if (maskOverlay === i + 1) setMaskOverlay(0);
       else if (maskOverlay > i + 1) setMaskOverlay(maskOverlay - 1);
       replaceMasks(developState.masks.filter((_, k) => k !== i));
