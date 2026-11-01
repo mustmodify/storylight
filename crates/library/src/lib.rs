@@ -2830,8 +2830,17 @@ pub fn rank_stack(frames: &[(String, Option<i64>)]) -> Vec<((f32, f32, f32, f32,
 /// [`rank_stack`] that a caller can stop (#667, the MCP's stack_rank_get when its client cancels): `stop` is asked before each frame
 /// is measured; stopped, it gives None. What it had measured is stored, so asking again does not start over.
 pub fn rank_stack_until(frames: &[(String, Option<i64>)], stop: &(dyn Fn() -> bool + Sync)) -> Option<Vec<((f32, f32, f32, f32, f32), Vec<Issue>)>> {
+    rank_stack_with(frames, |paths| measure_many_until(paths, true, stop))
+}
+
+/// [`rank_stack_until`] with the measuring passed in (the frames' paths, in order, to their measurements and whether it stopped), so a test
+/// can check the wiring of each frame to its own measurement and its own burst without decoding anything (#196).
+fn rank_stack_with(
+    frames: &[(String, Option<i64>)],
+    measure_all: impl FnOnce(&[PathBuf]) -> (Vec<Option<analysis::Measured>>, bool),
+) -> Option<Vec<((f32, f32, f32, f32, f32), Vec<Issue>)>> {
     let paths: Vec<PathBuf> = frames.iter().map(|(p, _)| PathBuf::from(p)).collect();
-    let (ms, stopped) = measure_many_until(&paths, true, stop);
+    let (ms, stopped) = measure_all(&paths);
     if stopped {
         return None;
     }
@@ -3615,6 +3624,30 @@ mod measure_stop_tests {
             assert!(!stopped);
             assert_eq!(out.iter().map(|m| m.as_ref().unwrap().tone.unwrap().0 as usize).collect::<Vec<_>>(), (0..7).collect::<Vec<_>>());
         }
+    }
+
+    /// #196: the burst-aware stack rank gives one answer per frame, in the order the frames were given, and each answer is the one that
+    /// frame's own measurement and its own burst produce (a mix-up of the frames, the measurements or the capture times would show here).
+    #[test]
+    fn a_stack_rank_answers_each_frame_in_order_from_its_own_measurement_and_burst() {
+        // frame 0 and 1 a second apart (one burst), frame 2 an hour later, frame 3 without a capture time
+        let frames: Vec<(String, Option<i64>)> = vec![
+            ("c:/x/IMG_000.CR3".into(), Some(1_000)),
+            ("c:/x/IMG_001.CR3".into(), Some(1_001)),
+            ("c:/x/IMG_002.CR3".into(), Some(4_600)),
+            ("c:/x/IMG_003.CR3".into(), None),
+        ];
+        let measure_all = |ps: &[PathBuf]| (ps.iter().map(|p| Some(marked(p))).collect::<Vec<_>>(), false);
+        let got = rank_stack_with(&frames, measure_all).expect("not stopped");
+        assert_eq!(got.len(), 4, "one answer for every frame");
+        let ms: Vec<analysis::Measured> = frames.iter().map(|(p, _)| marked(Path::new(p))).collect();
+        let bursts = bursts_of(&frames.iter().zip(&ms).map(|((_, t), m)| (*t, m)).collect::<Vec<_>>());
+        for (i, (parts, issues)) in got.iter().enumerate() {
+            assert_eq!(*parts, rank_parts_in(&ms[i], bursts[i]), "frame {i}: its own rank numbers");
+            assert_eq!(issues.len(), issues_in(&ms[i], bursts[i]).len(), "frame {i}: its own issues");
+        }
+        assert!(rank_stack_with(&[], |ps| (ps.iter().map(|p| Some(marked(p))).collect(), false)).expect("empty is not stopped").is_empty(), "no frames, no answers");
+        assert!(rank_stack_with(&frames, |ps| (ps.iter().map(|_| None).collect(), true)).is_none(), "stopped, it answers nothing");
     }
 
     /// Already cancelled when the call begins: nothing is measured at all.
