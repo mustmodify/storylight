@@ -1429,6 +1429,10 @@
     .loupe-coll { background: none; border: 0; padding: 0; color: var(--dim); font: inherit; cursor: pointer; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .loupe-coll:hover { color: var(--text); text-decoration: underline; }
     body.stack-col #library-body .collection-head, body.stack-col #library-body .child-colls, body.stack-col #library-body .scan-strip { display: none; }
+    /* The Shortlist view (#839): the drawer is the page. The stack cards are not shown, and the drawer starts at the left edge (at level 3 it is the frame column
+       there, the picture to its right). */
+    body.stack-col.shortlist-view #library-body { display: none; }
+    body.shortlist-view .stack-loupe { left: 0; }
     body.stack-col .groupings { --stack-gap-x: var(--sc-gap-x); grid-template-columns: repeat(var(--sc-n), var(--sc-card)); gap: var(--sc-gap-y) var(--sc-gap-x); }
     body.stack-col .grouping .flag-bar, body.stack-col .grouping-cap small { display: none; }
     body.stack-col .grouping-cap { margin-top: 6px; }

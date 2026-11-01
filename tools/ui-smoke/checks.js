@@ -740,6 +740,228 @@
     }
   });
 
+  // --- the Shortlist view (#839 slice 2): the View button, the drawer on the synthetic stack, and what must never reach the real stacks -------
+  section("the shortlist view", () => {
+    const body = document.getElementById("library-body");
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, develop: openInDevelop, map: { ...shortlistMap }, flags: { ...flagMap }, filter: flagFilter, groupings, html: body.innerHTML, fail: window.__SL_BUS_FAIL, sel: new Set(selectedGroupings), sort: sortKeys.collection, store: (() => { try { return localStorage.getItem(COLLECTION_VIEW_STORE); } catch (e) { return null; } })() };
+    const mark = window.__SL_CALLS.length;
+    let libraryWas = true;
+    try {
+      openCollection = { name: "x", path: "E:/x", count: 6 };
+      for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+      setFlags({});
+      sortKeys.collection = "time";
+      flagFilter = "all";
+      try { localStorage.removeItem(COLLECTION_VIEW_STORE); } catch (e) {}
+      const mk = (key, names) => ({ key, uuid: `u-${key}`, is_stack: names.length > 1, count: names.length, start: 0, end: 0, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n.charCodeAt(0) - 96}` })) });
+      // a b c are one stack, d e another, f is single; on the shortlist: a c e f (not b, not d)
+      groupings = [mk("k1", ["a", "b", "c"]), mk("k2", ["d", "e"]), mk("k3", ["f"])];
+      openInDevelop = () => {};
+      libraryWas = onScreen("library");
+      setScreen("library");
+      const SLK = SLState.SHORTLIST_KEY;
+      const names = () => [...document.querySelectorAll(".stack-loupe:not(.leaving) .frame-grid figure[data-file]")].map((f) => f.dataset.file.replace(".cr3", "")).join("");
+      const press = (key, extra = {}, target = document.body) => target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra }));
+      const fig = (n) => document.querySelector(`.stack-loupe:not(.leaving) figure[data-file="${n}.cr3"]`);
+      const fact = (path, on) => window.__SL_EMIT("bus://message", { topic: "photo.shortlist.changed", payload: { path, on }, origin: "backend" });
+      const sub = () => (document.querySelector(".stack-loupe:not(.leaving) .loupe-sub") || {}).textContent;
+      const data = () => SL.getState().data;
+      const radio = (v) => document.querySelector(`#card-view-collection [data-view-collection="${v}"]`);
+      renderCollection();
+
+      // ---- the View button on the collection header, with nothing on the shortlist yet
+      const btn = document.querySelector(".collection-head .actions-main #menu-view-collection");
+      ok("the collection header has a View button, in the main actions, hidden like Sort and Filter for an empty folder", !!btn && btn.textContent.trim() === "View" && !!btn.closest(".hmenu.frame-only") && !!btn.querySelector("svg"), btn && btn.outerHTML.slice(0, 120));
+      ok("its card has two radios, Stacks and Shortlist, under their own names and attributes (not the drawer View card's)", !!radio("stacks") && !!radio("shortlist") && radio("stacks").name === "view-collection" && radio("stacks").checked && !document.querySelector("#card-view-collection [data-view-size], #card-view-collection [data-view-mode]"));
+      ok("with nothing on the shortlist the Shortlist radio is disabled and says 0 on the shortlist", radio("shortlist").disabled && /0 on the shortlist/.test(radio("shortlist").parentElement.textContent), radio("shortlist").parentElement.textContent);
+      setCollectionView("shortlist");
+      ok("choosing Shortlist with nothing on it opens nothing", !shortlistViewOpen() && openGrouping === null && !document.querySelector(".stack-loupe"));
+
+      // ---- the spike: the synthetic stack through the drawer, the preview and the full view leaves the real stacks exactly as they were
+      for (const p of ["a", "c", "e", "f"]) shortlistMap[pathKey(`E:/x/${p}.cr3`)] = true;
+      renderCollection();
+      const before = { stacks: data().stacks, stackOf: data().stackOf, open: data().open, order: data().order, keys: Object.keys(data().stacks).join(), index: JSON.stringify(data().stackOf) };
+      const unchanged = () => data().stacks === before.stacks && data().stackOf === before.stackOf && data().open === before.open && data().order === before.order && Object.keys(data().stacks).join() === before.keys && JSON.stringify(data().stackOf) === before.index;
+      ok("the Shortlist radio is on and counts the photos", !radio("shortlist").disabled && /4/.test(radio("shortlist").parentElement.textContent), radio("shortlist").parentElement.textContent);
+      radio("shortlist").click();
+      ok("choosing Shortlist opens the drawer on the synthetic stack (the store's open stack is its key, the view says so)", shortlistViewOpen() && openGrouping === SLK && SL.getState().view.library.view === "shortlist" && !!document.querySelector(`.stack-loupe[data-key="${SLK}"]`) && document.body.classList.contains("shortlist-view"), String(openGrouping));
+      ok("SPIKE: the drawer on the synthetic stack leaves data.stacks and data.stackOf exactly as they were", unchanged(), JSON.stringify(Object.keys(data().stacks)));
+      ok("...and openLoupeG is the derived stack, which is not among the stacks", openLoupeG.key === SLK && openLoupeG.synthetic === true && !data().stacks[SLK] && !Object.values(data().stackOf).includes(SLK));
+      fig("c").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      ok("SPIKE: the preview view on it (level 3) leaves them exactly as they were", previewViewIsOpen() && previewView.g.key === SLK && SL.getState().view.library.level === 3 && unchanged());
+      fig("c").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      ok("SPIKE: and the full view (a double click in the rail) too; its stack is the derived one", fullViewIsOpen() && fullView.g.key === SLK && unchanged(), fullViewIsOpen() && fullView.g && fullView.g.key);
+      ok("...full-view steps through the shortlisted photos only", fullView.frames.map((f) => f.filename).join() === "a.cr3,c.cr3,e.cr3,f.cr3", fullView.frames.map((f) => f.filename).join());
+      press("Escape");
+      ok("(full-view closed, still the preview)", !fullViewIsOpen() && previewViewIsOpen() && unchanged());
+      previewViewClose();
+      ok("...and closing the preview leaves the drawer open on the shortlist, the stacks untouched", shortlistViewOpen() && !previewViewIsOpen() && unchanged());
+
+      // ---- what the view shows
+      ok("the Shortlist view shows exactly the shortlisted photos, flat, in the collection's Sort order (shoot time)", names() === "acef", names());
+      ok("...with no stack tiles: no card in the drawer, the stack column is hidden", !document.querySelector(".stack-loupe .grouping, .stack-loupe .stack") && getComputedStyle(body).display === "none");
+      ok("...and the drawer starts at the left edge: there is no stack column beside it", getComputedStyle(document.querySelector(".stack-loupe")).left === "0px");
+      ok("the header says how many are on the shortlist", sub() === "4 on the shortlist" && document.querySelector(".stack-loupe .loupe-title").textContent === "Shortlist", sub());
+      setFlags({ "e:/x/f.cr3": 1, "e:/x/a.cr3": -1 });
+      document.querySelector('#card-sort-shortlist [data-sort="flag"]').click();
+      ok("the drawer's Sort card is the collection's Sort: Flag puts the pick first, the reject last", sortKeys.collection === "flag" && shortlistViewOpen() && names() === "fcea", names() + " " + sortKeys.collection);
+      document.querySelector('#card-sort-shortlist [data-sort="time"]').click();
+      ok("...and Shoot time puts them back", sortKeys.collection === "time" && names() === "acef", names());
+
+      // ---- the flag filter and the Shortlisted filter apply, and the header says what is hidden
+      setFlags({ "e:/x/f.cr3": 1, "e:/x/a.cr3": -1, "e:/x/b.cr3": 1 });
+      setFlagFilter("picks");
+      ok("the flag filter applies in the Shortlist view (Picked: the shortlisted picks only, not b which is a pick off the shortlist)", names() === "f", names());
+      ok("...the header says what is hidden", sub() === "1 of 4 on the shortlist \u00b7 3 hidden", sub());
+      ok("...the drawer's own Filter card shows the filter and its counts", document.querySelector('#card-filter-shortlist input[data-flag="p"]').checked && !document.querySelector('#card-filter-shortlist input[data-flag="u"]').checked && document.querySelector('#card-filter-shortlist .hcount[data-count="s"]').textContent === "4");
+      setFlagFilter("us");
+      ok("Shortlisted + Unflagged: the shortlisted photos with no flag (c, e)", names() === "ce" && sub() === "2 of 4 on the shortlist \u00b7 2 hidden", names() + " " + sub());
+      document.querySelector('#card-filter-shortlist input[data-flag="u"]').click();
+      ok("ticking the Filter card in the drawer changes the filter (Unflagged off: nothing is left of Shortlisted alone)", flagFilter === "s" && names() === "", flagFilter + " " + names());
+      setFlagFilter("all");
+      ok("the filter off: all four again", names() === "acef" && sub() === "4 on the shortlist", names());
+
+      // ---- the cursor, a single click, a double click, the rail, next and previous
+      focusFile = "a.cr3";
+      fig("c").click();
+      ok("a single click in the Shortlist view selects and puts the cursor there, and opens nothing", focusFile === "c.cr3" && frameSelection.has("c.cr3") && !previewViewIsOpen());
+      fig("c").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      ok("a double click opens the preview view: level 3, on that photo", previewViewIsOpen() && previewView.path === "E:/x/c.cr3" && SL.getState().view.library.level === 3);
+      ok("...the rail on the left lists only the shortlisted photos, as single tiles, and the picture is to its right", names() === "acef" && (() => { const l = document.querySelector(".stack-loupe"); return l.offsetLeft === 0 && Math.abs(document.querySelector("#preview-view").getBoundingClientRect().left - (l.offsetLeft + l.offsetWidth)) <= 1; })(), names()); // (layout boxes: the drawer may still be sliding in)
+      press("ArrowDown");
+      ok("next walks the shortlist: c to e (not to d, which is not on it)", focusFile === "e.cr3" && previewView.path === "E:/x/e.cr3", focusFile);
+      press("ArrowDown");
+      press("ArrowDown");
+      ok("...and stops at the last shortlisted photo, f", focusFile === "f.cr3" && previewView.path === "E:/x/f.cr3", focusFile);
+      press("ArrowUp");
+      press("ArrowUp");
+      press("ArrowUp");
+      press("ArrowUp");
+      ok("previous walks back to the first and stops there (a)", focusFile === "a.cr3" && previewView.path === "E:/x/a.cr3", focusFile);
+      ok("(none of it touched the real stacks)", unchanged());
+
+      // ---- S in the Shortlist view removes the photo: it leaves the rail, the cursor and the preview move on
+      focusFile = "e.cr3";
+      frameSelection = new Set(["e.cr3"]);
+      previewViewFollow();
+      press("s");
+      ok("S in the Shortlist view takes the photo off the shortlist, and it leaves the rail", !shortlistedOf("E:/x/e.cr3") && names() === "acf", names());
+      ok("...the cursor and the preview moved on to the next photo, the preview still open, the stacks untouched", focusFile === "f.cr3" && previewViewIsOpen() && previewView.path === "E:/x/f.cr3" && !frameSelection.has("e.cr3") && unchanged(), `${focusFile} ${previewView && previewView.path}`);
+      previewViewClose();
+      ok("...the header counts one fewer", sub() === "3 on the shortlist", sub());
+      fact("E:/x/b.cr3", true);
+      ok("a photo put on the shortlist (here by a fact, as Claude or an undo would) comes into the view, in its place in the order", names() === "abcf" && sub() === "4 on the shortlist" && unchanged(), names());
+      fact("E:/x/b.cr3", false);
+      ok("...and leaves it again", names() === "acf");
+      shortlistMap[pathKey("E:/x/e.cr3")] = true;
+      ok("(e back on it, via the store)", names() === "acef", names());
+
+      // ---- what a stack has that the Shortlist view must not
+      ok("no rename: no pencil, and the title does nothing when clicked", !document.querySelector(".stack-loupe .loupe-rename") && (document.querySelector(".stack-loupe .loupe-title").click(), !document.querySelector(".stack-loupe .loupe-namerow input")));
+      ok("no Utilities card: no Auto fix of the whole stack, no Dissolve", !document.querySelector('.stack-loupe [data-act="dissolve"], .stack-loupe [data-act="auto-stack"], .stack-loupe #menu-stack-utilities'));
+      ok("no stack Sort card (Sort is the collection's)", !document.querySelector(".stack-loupe #card-sort-stack"));
+      ok("no Winnow: the View card has no Grid / Winnow rows, the key does nothing", !document.querySelector(".stack-loupe [data-view-mode]") && (press("w"), !winnowState.on && !document.body.classList.contains("winnow-view")) && (winnowToggle(true), !winnowState.on));
+      ok("the drawer's View card still has Size, and it works (the card the stack drawer has is untouched)", !!document.querySelector('.stack-loupe #card-view-stack [data-view-size="m"]') && (document.querySelector('.stack-loupe #card-view-stack [data-view-size="m"]').click(), loupeSize === "m"));
+      const k0 = document.querySelector(".stack-loupe").dataset.key;
+      focusFile = "c.cr3";
+      press("ArrowRight", { ctrlKey: true });
+      press("ArrowLeft", { ctrlKey: true });
+      ok("Ctrl+Right and Ctrl+Left do nothing: the shortlist is one list, no neighbouring stack, the cursor stays", openGrouping === SLK && document.querySelector(".stack-loupe:not(.leaving)").dataset.key === k0 && focusFile === "c.cr3" && switchTarget === null, `${openGrouping} ${focusFile}`);
+      const sentStack = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && /^stack\./.test(c.args.topic));
+      fig("c").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 100, clientY: 100, pointerId: 1 }));
+      fig("c").dispatchEvent(new PointerEvent("pointermove", { bubbles: true, button: 0, clientX: 300, clientY: 300, pointerId: 1 }));
+      ok("no dragging: a photo pulled across the drawer starts no drag (no ghost, nothing live)", !document.querySelector(".frame-ghost") && !frameDragLive);
+      fig("c").dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, clientX: 300, clientY: 300, pointerId: 1 }));
+      fig("c").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
+      ok("the photo menu has no New stack from, and still has Edit", !!document.querySelector('#frame-menu [data-mact="edit"]') && !document.querySelector('#frame-menu [data-mact="stack"]'));
+      hideFrameMenu();
+      ok("(no stack request was sent by any of it)", sentStack().length === 0, JSON.stringify(sentStack()));
+      ok("the restore identity writes no stack for it: a restore lands on the collection grid", JSON.stringify(SLState.restore.identity(SL.getState().view, "E:/x")) === JSON.stringify({ v: 1, path: "E:/x" }), JSON.stringify(SLState.restore.identity(SL.getState().view, "E:/x")));
+      const sentAttention = [];
+      const publish = Bus.publish;
+      Bus.publish = (topic, payload) => { sentAttention.push({ topic, payload }); };
+      try { lastOpenStack = ""; publishLibraryAttention(); } finally { Bus.publish = publish; }
+      ok("what the open drawer tells Claude is photo paths only, never the synthetic key", sentAttention.length === 1 && sentAttention[0].payload.open.join() === "E:/x/a.cr3,E:/x/c.cr3,E:/x/e.cr3,E:/x/f.cr3" && !/shortlist\)/.test(JSON.stringify(sentAttention)), JSON.stringify(sentAttention));
+
+      // ---- flags work in the Shortlist view
+      frameSelection = new Set();
+      focusFile = "c.cr3";
+      press("p");
+      ok("flags still work in the Shortlist view: P picks the photo on the cursor", flagMap["e:/x/c.cr3"] === 1 && names() === "acef");
+
+      // ---- the choice is remembered per collection, and does not leak
+      const stored = () => { try { return JSON.parse(localStorage.getItem(COLLECTION_VIEW_STORE) || "{}"); } catch (e) { return {}; } };
+      ok("choosing Shortlist was remembered for this collection only, under its path key", stored()[pathKey("E:/x")] === "shortlist" && Object.keys(stored()).length === 1, JSON.stringify(stored()));
+      ok("another collection is unaffected", rememberedCollectionView("E:/y") === "stacks" && rememberedCollectionView("E:/x") === "shortlist");
+      press("Escape");
+      ok("Esc closes the Shortlist view back to the collection's stacks, and that is remembered", !shortlistViewOpen() && openGrouping === null && !document.querySelector(".stack-loupe:not(.leaving)") && rememberedCollectionView("E:/x") === "stacks" && JSON.stringify(stored()) === "{}", JSON.stringify(stored()));
+      ok("...the header's radio shows Stacks again", radio("stacks").checked && !radio("shortlist").checked);
+      radio("shortlist").click();
+      ok("(Shortlist again from the header)", shortlistViewOpen() && rememberedCollectionView("E:/x") === "shortlist");
+      document.querySelector('.stack-loupe #card-view-stack [data-view-collection="stacks"]').click();
+      ok("Stacks in the drawer's own View card goes back too", !shortlistViewOpen() && rememberedCollectionView("E:/x") === "stacks");
+      document.querySelector('#card-view-collection [data-view-collection="shortlist"]').click();
+      document.querySelector('.stack-loupe [data-act="back"]').click();
+      ok("the close button of the drawer does the same", !shortlistViewOpen() && rememberedCollectionView("E:/x") === "stacks");
+      document.querySelector('#card-view-collection [data-view-collection="shortlist"]').click();
+      document.querySelector(".stack-loupe .loupe-coll").click();
+      ok("...and so does the collection link above the title", !shortlistViewOpen() && rememberedCollectionView("E:/x") === "stacks");
+
+      // a collection entered again opens in the remembered view, once its shortlist and stacks are in; an empty shortlist falls back to Stacks
+      rememberCollectionView("E:/x", "shortlist");
+      armRememberedView(openCollection);
+      ok("entering a collection left in the Shortlist view arms it, and waits for the shortlist to be read", !!shortlistViewPending && !shortlistViewOpen());
+      shortlistReadFor("E:/x");
+      ok("...and opens the Shortlist view when the shortlist is in", shortlistViewOpen() && names() === "acef" && shortlistViewPending === null, String(shortlistViewPending));
+      closeLoupe();
+      armRememberedView({ path: "E:/y" });
+      ok("a collection never left in it arms nothing", shortlistViewPending === null);
+      for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+      armRememberedView(openCollection);
+      shortlistReadFor("E:/x");
+      ok("a collection whose shortlist is empty stays on Stacks, and the arming is spent", !shortlistViewOpen() && shortlistViewPending === null);
+      rememberCollectionView("E:/x", "stacks");
+
+      // the last photo coming off the shortlist takes the view back to the stacks
+      shortlistMap[pathKey("E:/x/a.cr3")] = true;
+      openShortlistView();
+      ok("(Shortlist view on one photo)", shortlistViewOpen() && names() === "a");
+      focusFile = "a.cr3";
+      press("s");
+      ok("taking the last photo off the shortlist closes the view back to the stacks", !shortlistViewOpen() && openGrouping === null && !document.querySelector(".stack-loupe:not(.leaving)"));
+      ok("(and never, in all of it, did the real stacks change)", unchanged());
+
+      // a real stack opened afterwards is a real stack
+      expandStack(groupings[0], null);
+      ok("a real stack opened after it is a real stack again: its key, the stack Sort and Utilities, and a name to edit", openGrouping === "k1" && SL.getState().view.library.view === "stacks" && !!document.querySelector(".stack-loupe .loupe-rename") && !!document.querySelector(".stack-loupe #card-sort-stack") && !!document.querySelector('.stack-loupe [data-act="dissolve"]') && !document.body.classList.contains("shortlist-view"));
+    } finally {
+      if (fullViewIsOpen()) fullViewClose();
+      try { previewViewClose(); } catch (e) {}
+      closeLoupe();
+      shortlistViewPending = null;
+      goBack();
+      toggleScreen("library", libraryWas);
+      openInDevelop = saved.develop;
+      for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+      Object.assign(shortlistMap, saved.map);
+      setFlags(saved.flags);
+      flagFilter = saved.filter;
+      sortKeys.collection = saved.sort;
+      frameSelection.clear();
+      selectedGroupings.clear();
+      saved.sel.forEach((k) => selectedGroupings.add(k));
+      try { if (saved.store === null) localStorage.removeItem(COLLECTION_VIEW_STORE); else localStorage.setItem(COLLECTION_VIEW_STORE, saved.store); } catch (e) {}
+      body.innerHTML = saved.html;
+      groupings = saved.groupings;
+      openCollection = saved.coll;
+      openGrouping = saved.key;
+      openLoupeG = saved.g;
+      focusFile = saved.focus;
+      if (saved.fail === undefined) delete window.__SL_BUS_FAIL; else window.__SL_BUS_FAIL = saved.fail;
+      window.__SL_CALLS.length = mark;
+    }
+  });
+
   // --- hand scores and the one winner rule (#710) -----------------------------------------
   section("hand scores and the winner rule", () => {
     const saved = { q: { ...qualityScores }, hand: { ...handScores }, flags: { ...flagMap }, coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, develop: openInDevelop };
@@ -15806,7 +16028,7 @@
         bar.hidden = false; // (the observer shows it when the header scrolls away; here it is shown by hand)
         const ids = [...bar.querySelectorAll(".dock-hmenu")].map((w) => w.dataset.menu);
         const fullIds = [...body.querySelectorAll(".collection-head .hmenu")].map((w) => w.dataset.menu);
-        ok("the docked bar has the header's menus in the header's order (#785)", ids.length >= 4 && ids.join() === fullIds.join() && ids.slice(0, 4).join() === "filter,sort,stack,utilities", `${ids} vs ${fullIds}`);
+        ok("the docked bar has the header's menus in the header's order (#785)", ids.length >= 4 && ids.join() === fullIds.join() && ids.slice(0, 5).join() === "filter,sort,view-collection,stack,utilities", `${ids} vs ${fullIds}`); // (the View button of the Shortlist view, #839, sits beside Sort)
         ok("...and no Check sharpness", !bar.querySelector('[data-act="sharpness"]') && !/Check sharpness/.test(bar.textContent), bar.textContent);
         const view = views.library;
         view.scrollTop = 200;
@@ -16335,7 +16557,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["autoFixStrength", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
+      const STORAGE_KEYS = ["autoFixStrength", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];

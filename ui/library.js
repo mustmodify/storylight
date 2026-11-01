@@ -1619,6 +1619,7 @@ async function enterCollection(c, focusFrame) {
   EvLog.click("open.collection", { path: c.path, n: c.count });
   openCollection = c;
   openGrouping = null;
+  armRememberedView(c); // a collection left in the Shortlist view opens in it again, once its shortlist and stacks are read (#839)
   sortKeys.collection = SORT_DEFAULTS.collection; // a collection opens by shoot time
   selectedGroupings.clear();
   SL.dispatch({ type: "fact/quality.loaded", scores: {} });
@@ -2602,6 +2603,7 @@ function stackHolding(names) {
 /// out the same is left alone, so a change elsewhere does not clear the user's
 /// selection in it (#584).
 function refreshOpenDrawer() {
+  if (shortlistViewOpen()) return syncShortlistDrawer(); // the Shortlist view is derived: it follows the photos, not a stack's membership (#839)
   // What is on the drawer's screen, against the live stack: the open stack is read from the store, which has already taken the change, so the
   // comparison is with the figures the drawer is showing.
   const loupe = document.querySelector(".stack-loupe");
@@ -2835,6 +2837,7 @@ function renderCollectionNow(keepLoupe = false) {
         <div class="actions-main">
           ${headerMenuHtml("filter", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter, flagCounts()), "frame-only")}
           ${headerMenuHtml("sort", "Sort", "sort", sortCardHtml("collection", sortKeys.collection), "frame-only")}
+          ${headerMenuHtml("view-collection", "View", "view", collectionViewCardHtml({ view: "stacks", shortlisted: shortlistCount() }), "frame-only")}
           ${headerMenuHtml("stack", "Stack", "stack", stackCardHtml({
             distance: groupingParams.max_distance,
             word: similarityWord(groupingParams.max_distance),
@@ -2946,6 +2949,7 @@ function renderCollectionNow(keepLoupe = false) {
   paintGridFlags();
   applyFlagFilter();
   observeVisibleStacks();
+  tryRememberedView(); // a collection left in the Shortlist view opens in it once its stacks and shortlist are here (#839)
 }
 
 // Selection lives within the currently open grouping's frame grid.
@@ -3169,6 +3173,7 @@ function setSortKey(which, key) {
     reorderOpenDrawer();
   } else {
     renderCollectionLive(stackOpen());
+    if (shortlistViewOpen()) reorderOpenDrawer(); // the Shortlist view is sorted by the collection's Sort (#839)
   }
 }
 // loose: a memo of the open stack as the drawer shows it, so reading it costs nothing until the stack or the order shown changes
@@ -3195,6 +3200,9 @@ function settleDrawerOrder() {
 }
 function drawerFrames(frames) {
   frames = frames.filter((f) => !isIgnored(f) && framePasses(f.path));
+  // The Shortlist view's frames come in the collection's Sort order already (the derived stack is sorted by it), and every shortlisted photo shows: no stack
+  // sort, no bracket tucked behind its base (#839)
+  if (shortlistViewOpen()) return frames;
   const ordered = sortFrames(frames, sortKeys.stack, flagOf, rankFrames);
   // Tuck a bracket's other frames behind its base, unless the user opened it.
   // A bracket whose base is not in this stack (it was split) stays as it is.
@@ -3471,8 +3479,9 @@ function wireFrameFigures(g0, panel) {
       focusFile = file;
       noteStackFocus();
       paintFrameSelection(panel);
-      // A plain click shows the photo in preview-view (#612); shift and ctrl only select.
-      if (plain) previewViewClick(fig.dataset.path, G());
+      // A plain click shows the photo in preview-view (#612); shift and ctrl only select. In the Shortlist view (#839) the photos are the page: a plain
+      // click selects, a double click opens the preview (once it is open, a click shows the photo, as in a stack).
+      if (plain && !(shortlistViewOpen() && !previewViewIsOpen())) previewViewClick(fig.dataset.path, G());
     });
 
     // A double click opens full-view on the frame (#605); a middle click goes straight to
@@ -3480,6 +3489,10 @@ function wireFrameFigures(g0, panel) {
     fig.addEventListener("dblclick", (ev) => {
       ev.preventDefault();
       previewViewCancelOpen(); // the first click's pending open: this is full-view's
+      if (shortlistViewOpen() && !previewViewIsOpen()) {
+        previewViewOpen(fig.dataset.path, G()); // the Shortlist view: a double click goes to the preview, the shortlist as the rail on the left
+        return;
+      }
       fullViewOpen(fig.dataset.path, G());
     });
     fig.addEventListener("mousedown", (ev) => {
@@ -3667,6 +3680,7 @@ function applyBodyClasses() {
   const v = SL.getState().view.library;
   const cl = document.body.classList;
   cl.toggle("loupe-open", v.level >= 2 && !!v.stack);
+  cl.toggle("shortlist-view", v.stack === SLState.SHORTLIST_KEY); // (not the const of ui/shortlist.js: this runs while library.js loads) the Shortlist view (#839): the drawer is the page, there is no stack column
   cl.toggle("preview-view-open", v.level === 3);
   cl.toggle("fullview-open", !!v.full);
   cl.toggle("winnow-view", !!(v.winnow && v.winnow.on));
@@ -3867,6 +3881,19 @@ function enterStackColumn() {
   setStackColumnVars(l1);
   scrollColumnToOpenStack();
   flipFrom(first);
+}
+
+/// The Shortlist view's counterpart of enterStackColumn (#839): the column's geometry (its variables, which the preview's frame column and the picture's
+/// place are measured from) is set, but the stack cards are not shown (body.shortlist-view hides them), so there is nothing to slide.
+function enterShortlistColumn() {
+  if (stackCol) return;
+  const view = views.library;
+  const sb = view.offsetWidth - view.clientWidth;
+  const l1 = level1CardWidth(view.offsetWidth - sb);
+  stackCol = { l1, sb, viewScroll: view.scrollTop };
+  applyBodyClasses();
+  view.scrollTop = 0;
+  setStackColumnVars(l1);
 }
 
 /// Level 2 to 1: the cards grow back into the grid and the collection is where it was scrolled to.
@@ -4459,6 +4486,7 @@ function sayStackEnd(dir) {
 /// switches in place as a click on the stack would; the photo it lands on is the first (next) or the last (previous),
 /// and preview-view and full-view show it.
 function goToStack(dir) {
+  if (shortlistViewOpen()) return; // the shortlist is one list: there is no neighbouring stack (#839)
   const current = switchTarget || (fullViewIsOpen() ? fullView.g.key : openGrouping);
   if (!current) return;
   const target = neighbourStack(current, dir);
@@ -4492,7 +4520,7 @@ window.addEventListener(
     if (!(stackOpen() || fullViewIsOpen())) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    goToStack(act === "nextStack" ? 1 : -1);
+    goToStack(act === "nextStack" ? 1 : -1); // (it does nothing in the Shortlist view, #839)
   },
   true
 );
@@ -4607,6 +4635,8 @@ function switchStack(g, prev, extra) {
 function expandStack(g0, stackEl, keep) {
   // The real stack, whatever reduced one the tile was drawn from (#591).
   const g = groupings.find((x) => x.key === g0.key) || g0;
+  const synth = isShortlistStack(g); // the Shortlist view (#839): the same drawer on the derived stack, which is none of the real ones
+  if (!synth) shortlistViewPending = null; // the user opened a stack: a remembered Shortlist view no longer opens by itself
   const prev = document.querySelector(".stack-loupe:not(.leaving)");
   // opening one (not closing the open one) is a click for the event log (#818)
   if (!keep && !(openGrouping === g.key && prev)) EvLog.click("open.stack", { path: openCollection ? openCollection.path : undefined, n: (g.frames || []).length });
@@ -4643,9 +4673,10 @@ function expandStack(g0, stackEl, keep) {
   if (keep && keep.select && landOn) frameSelection = new Set([landOn.filename]); // a flag emptied the last stack: the landing photo is selected alone (#783)
   noteStackFocus(); // the frame it opens on is the likeliest Edit
 
-  markOpenStack(g.key);
+  if (!synth) markOpenStack(g.key);
   applyBodyClasses();
-  enterStackColumn(); // level 2: the cards shrink into the column as the drawer slides in (a switch keeps it)
+  if (synth) enterShortlistColumn(); // no cards in the column: the drawer is the page
+  else enterStackColumn(); // level 2: the cards shrink into the column as the drawer slides in (a switch keeps it)
 
   const title = g.name || timeRange(g.start, g.end);
   slog(`open stack: ${title} (${g.count} frames)`);
@@ -4655,7 +4686,7 @@ function expandStack(g0, stackEl, keep) {
     `<button id="crumb-coll">${esc(openCollection.name)}</button><span>›</span>` +
     `<span>${esc(title)}</span>`;
   $("crumb-catalog").onclick = () => { closeLoupe(); renderLibraryRoot(); };
-  $("crumb-coll").onclick = () => closeLoupe();
+  $("crumb-coll").onclick = () => closeLoupeByUser();
 
   const loupe = document.createElement("div");
   loupe.dataset.key = g.key; // which stack this drawer shows (the store's open stack is compared with it)
@@ -4667,8 +4698,10 @@ function expandStack(g0, stackEl, keep) {
            metadata, then actions | secondary actions. Only Winnow's pages follow the right-most photo (alignDrawerChrome). -->
       <div class="loupe-row loupe-collrow"><button type="button" class="loupe-coll" title="Back to the collection (Esc)">${esc(openCollection.name)}</button><span>›</span></div>
       <div class="loupe-row loupe-namerow">
-        <h2 class="loupe-title" title="Click to name this stack">${esc(title)}</h2>
-        <button class="icon-btn loupe-rename" title="Rename this stack">✎</button>
+        ${synth
+          ? `<h2 class="loupe-title" title="The photos you put on this collection's shortlist">${esc(title)}</h2>`
+          : `<h2 class="loupe-title" title="Click to name this stack">${esc(title)}</h2>
+        <button class="icon-btn loupe-rename" title="Rename this stack">✎</button>`}
         <span style="flex:1"></span>
         <button class="icon-btn" data-act="back" title="Close the stack (Esc)">✕</button>
       </div>
@@ -4678,10 +4711,14 @@ function expandStack(g0, stackEl, keep) {
         <span class="sel-count" data-sel-count></span>
       </div>
       <div class="loupe-row loupe-actions">
-        ${headerMenuHtml("sort-stack", "Sort", "sort", sortCardHtml("stack", sortKeys.stack))}
+        ${synth
+          ? `${headerMenuHtml("sort-shortlist", "Sort", "sort", sortCardHtml("shortlist", sortKeys.collection))}
+        ${headerMenuHtml("filter-shortlist", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter, flagCounts()))}
+        ${headerMenuHtml("view-stack", "View", "view", collectionViewCardHtml({ view: "shortlist", shortlisted: g.frames.length, name: "view-collection-drawer" }) + '<div class="hsep"></div>' + viewCardHtml({ size: loupeSize, modes: false }))}`
+          : `${headerMenuHtml("sort-stack", "Sort", "sort", sortCardHtml("stack", sortKeys.stack))}
         ${headerMenuHtml("view-stack", "View", "view", viewCardHtml({ size: loupeSize, winnow: winnowState.on }))}
         <span style="flex:1"></span>
-        ${headerMenuHtml("stack-utilities", "Utilities", "utilities", stackUtilitiesCardHtml(g))}
+        ${headerMenuHtml("stack-utilities", "Utilities", "utilities", stackUtilitiesCardHtml(g))}`}
       </div>
     </header>
     <div class="loupe-scroll"></div>
@@ -4690,7 +4727,7 @@ function expandStack(g0, stackEl, keep) {
     <div class="wv-top" hidden></div>`;
   document.getElementById("view-library").appendChild(loupe);
   drawerRender(loupe, gd);
-  winnowMount(loupe, g);
+  winnowMount(loupe, g); // (not for the Shortlist view: it has no Winnow, winnowMount only turns it off)
   if (keep && !keep.instant) {
     // the new photos start faded out; they fade in once the first screenful of tiles has loaded
     const scroll = loupe.querySelector(".loupe-scroll");
@@ -4709,10 +4746,19 @@ function expandStack(g0, stackEl, keep) {
 
   const panel = loupe.querySelector(".frame-panel");
   // the close button goes out one level: preview-view first (level 3 to 2), then the drawer (2 to 1)
-  loupe.querySelector(".loupe-coll").onclick = () => closeLoupe();
-  loupe.querySelector('[data-act="back"]').onclick = () => (previewViewIsOpen() ? previewViewClose() : closeLoupe());
+  loupe.querySelector(".loupe-coll").onclick = () => closeLoupeByUser();
+  loupe.querySelector('[data-act="back"]').onclick = () => (previewViewIsOpen() ? previewViewClose() : closeLoupeByUser());
   wireHeaderMenus(loupe);
-  loupe.querySelector("#card-sort-stack").onchange = (e) => e.target.dataset.sort && setSortKey("stack", e.target.dataset.sort);
+  if (synth) {
+    // the Shortlist view's Sort is the collection's, and so is its Filter (a Filter that hides photos says so in the header)
+    loupe.querySelector("#card-sort-shortlist").onchange = (e) => e.target.dataset.sort && setSortKey("collection", e.target.dataset.sort);
+    loupe.querySelector("#card-filter-shortlist").onchange = () => {
+      const letters = [...loupe.querySelector("#card-filter-shortlist").querySelectorAll("input:checked")].map((i) => i.dataset.flag).join("");
+      setFlagFilter(filterForLetters(letters));
+    };
+  } else {
+    loupe.querySelector("#card-sort-stack").onchange = (e) => e.target.dataset.sort && setSortKey("stack", e.target.dataset.sort);
+  }
   // the View card (#808): Size sets the photos' size, Grid / Winnow the layout (the W key and the card agree: paintViewCard)
   loupe.querySelector("#card-view-stack").onchange = (e) => {
     const t = e.target;
@@ -4724,6 +4770,8 @@ function expandStack(g0, stackEl, keep) {
   };
   paintViewCard();
   // Click the title to name/rename the stack — the same act as on the grid.
+  // (the Shortlist view's title is not a stack's name: nothing to rename, no Utilities card with Auto fix of the whole stack or Dissolve)
+  if (!synth) {
   loupe.querySelector(".loupe-title").onclick = () => beginLoupeRename(g, loupe);
   loupe.querySelector(".loupe-rename").onclick = () => {
     if (loupe.querySelector(".loupe-title")) beginLoupeRename(g, loupe);
@@ -4758,6 +4806,7 @@ function expandStack(g0, stackEl, keep) {
       }
     };
   }
+  } // !synth
   wireFrameFigures(gd, panel);
   probeDrawerAspects(panel); // learn each frame's true aspect from its thumbnail
   layoutDrawer(); // initial justified layout (defaults until aspects load)
@@ -4940,6 +4989,12 @@ function applyFlagFilter() {
     empty.classList.toggle("no-flags", emptyFlagFilter(flagFilter)); // nothing chosen: the empty state says so (index.html)
   }
   paintFilterCounts(flagCounts()); // a flag changed (or a stack arrived): the card's counts follow
+  paintCollectionViewCard(); // ...and the View card's shortlist count (#839)
+  const slCard = document.getElementById("card-filter-shortlist"); // the Shortlist view's own Filter card follows the filter, whoever changed it
+  if (slCard) {
+    const letters = FILTER_LETTERS[flagFilter] || flagFilter;
+    slCard.querySelectorAll("input[data-flag]").forEach((i) => (i.checked = String(letters).includes(i.dataset.flag)));
+  }
 }
 
 /// The collection header's photo count: "312 of 1797 photos shown" while a filter is
@@ -4965,6 +5020,8 @@ function loupeSubText(g) {
   const v = visibleStacks([g], flagFilter)[0];
   const shown = v ? v.frames.length : 0;
   const hidden = g.frames.length - shown;
+  // the Shortlist view's header: "15 on the shortlist", and what a filter hides (#839)
+  if (isShortlistStack(g)) return hidden ? `${shown} of ${g.frames.length} on the shortlist \u00b7 ${hidden} hidden` : `${shown} on the shortlist`;
   return `${shown} photo${shown === 1 ? "" : "s"}${hidden ? ` \u00b7 ${hidden} hidden` : ""}`;
 }
 
@@ -5214,6 +5271,7 @@ SL.render((next, prev) => {
   rankingAfterFlag(changed);
   const panel = document.querySelector(".stack-loupe .frame-panel");
   if (panel) paintFlags(panel);
+  syncShortlistDrawer(); // the Shortlist view: a photo that came on or off the shortlist comes into or leaves it (#839)
   // only the cards that hold a changed photo need their flag marks again (the grid's own stale check inside still looks at all)
   const changedSet = new Set(changed);
   const cards = new Set(groupings.filter((g) => g.frames.some((f) => changedSet.has(pathKey(f.path)))).map((g) => g.key));
@@ -5473,7 +5531,7 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     if (act === "back" && winnowLeave()) return;
     if (previewViewIsOpen()) { previewViewClose(); return; } // one level out: preview-view, then the drawer
-    closeLoupe();
+    closeLoupeByUser();
   }
 });
 
@@ -5579,8 +5637,9 @@ function showFrameMenu(x, y, g) {
   const menu = document.createElement("div");
   menu.id = "frame-menu";
   menu.className = "ctx-menu";
+  const synth = shortlistViewOpen(); // no "New stack from these" in the Shortlist view: it is not a stack (#839)
   const items = [
-    { label: `New stack from ${n} photo${n === 1 ? "" : "s"}`, act: "stack" },
+    ...(synth ? [] : [{ label: `New stack from ${n} photo${n === 1 ? "" : "s"}`, act: "stack" }]),
     { label: `Move ${n} photo${n === 1 ? "" : "s"} to a new collection…`, act: "collection" },
     { sep: true },
     { label: n === 1 ? "Edit this photo" : "Edit first selected", act: "edit" },
@@ -5599,7 +5658,8 @@ function showFrameMenu(x, y, g) {
   menu.style.left = `${Math.min(x, window.innerWidth - r.width - 8)}px`;
   menu.style.top = `${Math.min(y, window.innerHeight - r.height - 8)}px`;
 
-  menu.querySelector('[data-mact="stack"]').onclick = async () => {
+  const mkStack = menu.querySelector('[data-mact="stack"]');
+  if (mkStack) mkStack.onclick = async () => {
     hideFrameMenu();
     try {
       // Create a stack from the selection; exclusive membership pulls these
@@ -5717,6 +5777,7 @@ function wireFrameDrag(fig, g0, panel) {
   fig.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     e.preventDefault(); // suppress native image drag / text selection
+    if (shortlistViewOpen()) return; // the Shortlist view has no stacks to drop a photo on: nothing is dragged (#839)
     st = { x: e.clientX, y: e.clientY, moved: false, ghost: null, target: null, pid: e.pointerId };
   });
   fig.addEventListener("pointermove", (e) => {
@@ -6548,6 +6609,23 @@ function backToGrouping() {
   // openGrouping). Open the stack again: the one that holds the frame being left,
   // found by membership because a scan may have changed its key meanwhile (#312).
   const cur = developContext.frames[developContext.index];
+  if (developContext.key === SHORTLIST_KEY) {
+    // it was the Shortlist view's: open that view again (it is derived, so there is no real stack to find), on the photo being left (#839)
+    openShortlistView();
+    const here = loupeFrames.find((f) => cur && f.path === cur.path);
+    const sg = shortlistViewOpen() ? openLoupeG : null;
+    if (!here || !sg) return;
+    focusFile = here.filename;
+    frameSelection = new Set([focusFile]);
+    frameAnchor = focusFile;
+    const sp = document.querySelector(".stack-loupe .frame-panel");
+    if (sp) paintFrameSelection(sp);
+    if (developContext.fromFullView) {
+      if (developContext.fromFullViewPreview) previewViewOpen(cur.path, sg);
+      fullViewOpen(cur.path, sg, { fromPreview: !!developContext.fromFullViewPreview });
+    } else if (developContext.fromPreviewView) previewViewOpen(cur.path, sg);
+    return;
+  }
   const g = cur && groupings.find((x) => x.frames.some((f) => f.path === cur.path));
   if (!g) return;
   expandStack(g, document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`));
@@ -6728,7 +6806,7 @@ function goBack() {
   if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
   if (previewViewIsOpen() && onScreen("library")) { previewViewClose(); return; }
   if (onScreen("hdr")) { hdrClose(); return; }
-  if (onScreen("library") && stackOpen()) { closeLoupe(); return; }
+  if (onScreen("library") && stackOpen()) { closeLoupeByUser(); return; }
   // Zoomed in Develop: Back steps out one zoom level before it leaves (JW).
   if (onScreen("develop") && zoomOutOne()) return;
   if (onScreen("develop") && developContext) { backToGrouping(); return; }

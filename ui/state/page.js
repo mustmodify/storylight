@@ -248,7 +248,7 @@
     get: () => {
       const st = SL.getState();
       const k = st.view.library.stack;
-      return k ? st.data.stacks[k] || null : null;
+      return k ? SLState.stackByKey(st.view, st.data, k) : null; // the Shortlist view's synthetic stack is derived, not one of data.stacks (#839)
     },
     set: (g) => {
       if (!g) {
@@ -268,7 +268,7 @@
     get: () => {
       const st = SL.getState();
       const lib = st.view.library;
-      const g = lib.level === 3 && lib.stack ? st.data.stacks[lib.stack] : null;
+      const g = lib.level === 3 && lib.stack ? SLState.stackByKey(st.view, st.data, lib.stack) : null;
       if (!g || !lib.photo) return null;
       if (pvCache.g !== g || pvCache.path !== lib.photo) pvCache = { g, path: lib.photo, obj: { g, path: lib.photo } };
       return pvCache.obj;

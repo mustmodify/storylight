@@ -26,6 +26,7 @@ function loadShortlist(dir, here) {
       const map = {};
       for (const p of Array.isArray(list) ? list : []) map[p] = true;
       SL.dispatch({ type: "fact/shortlists.loaded", shortlist: map, replace: !!here });
+      if (here) shortlistReadFor(dir); // a collection left in the Shortlist view opens in it now, if the stacks are in too
     })
     .catch(() => {});
 }
@@ -91,4 +92,153 @@ window.addEventListener("keydown", (e) => {
   if (keyAction(e) !== "shortlist") return;
   e.preventDefault();
   shortlistSet([currentDevelopPath], shortlistToggled([currentDevelopPath]), "shortlist set in Develop");
+});
+
+// ------------------------------------------------------------------ the Shortlist view (slice 2)
+// The collection can be shown as Stacks (today's grid) or as the Shortlist: the stack drawer opened wide on a SYNTHETIC stack that holds the shortlisted
+// photos' own frame objects, in the collection's Sort order, flat and with no stack tiles. It is a view of the drawer, not a second grid: flags, labels,
+// scores, the selection, the preview (a double click) with the shortlist as its rail, next and previous all work as they do in a stack. The synthetic
+// stack is DERIVED from the store (SLState.shortlistStack) and is never put among data.stacks or into data.stackOf, so nothing that reads those (reconcile,
+// merges, restore) can see it; what a stack does that makes no sense for it (rename, Dissolve, Auto fix of "the stack", Winnow, Ctrl+Left/Right to the
+// next stack, dragging photos to another stack, "New stack from these") is absent or inert while it is open. `view.library.view` says which view the
+// collection is in ("shortlist" exactly while the synthetic stack is open).
+
+const SHORTLIST_KEY = SLState.SHORTLIST_KEY;
+/// Is the Shortlist view the open one?
+const shortlistViewOpen = () => SL.getState().view.library.stack === SHORTLIST_KEY;
+const isShortlistStack = (g) => !!g && g.key === SHORTLIST_KEY;
+
+// The choice is remembered per collection, in the browser's storage (a per-viewer convenience, like the drawer's size): path key -> "shortlist".
+const COLLECTION_VIEW_STORE = "collectionView";
+function rememberedCollectionView(path) {
+  try {
+    const m = JSON.parse(localStorage.getItem(COLLECTION_VIEW_STORE) || "{}");
+    return m[pathKey(path)] === "shortlist" ? "shortlist" : "stacks";
+  } catch (e) {
+    return "stacks";
+  }
+}
+function rememberCollectionView(path, view) {
+  try {
+    let m = {};
+    try { m = JSON.parse(localStorage.getItem(COLLECTION_VIEW_STORE) || "{}") || {}; } catch (e) { m = {}; }
+    if (view === "shortlist") m[pathKey(path)] = "shortlist";
+    else delete m[pathKey(path)];
+    localStorage.setItem(COLLECTION_VIEW_STORE, JSON.stringify(m));
+  } catch (e) {}
+}
+
+// loose: the collection whose remembered view is waiting for its shortlist and stacks to arrive: { key, loaded }, or null
+let shortlistViewPending = null;
+/// A collection was entered: if it was left in the Shortlist view, that view is opened once the shortlist and the stacks are in (see tryRememberedView).
+function armRememberedView(c) {
+  shortlistViewPending = rememberedCollectionView(c.path) === "shortlist" ? { key: pathKey(c.path), loaded: false } : null;
+}
+/// The shortlist of the collection at `dir` has been read.
+function shortlistReadFor(dir) {
+  if (shortlistViewPending && openCollection && pathKey(dir) === shortlistViewPending.key) {
+    shortlistViewPending.loaded = true;
+    tryRememberedView();
+  }
+}
+/// Open the Shortlist view if the collection was left in it and there is something on the shortlist; a collection with an empty shortlist stays on Stacks.
+function tryRememberedView() {
+  const p = shortlistViewPending;
+  if (!p || !p.loaded || !openCollection || pathKey(openCollection.path) !== p.key) return;
+  if (!onScreen("library") || openGrouping || !groupings.length) return; // the stacks are not in yet (or the user has opened one)
+  shortlistViewPending = null;
+  if (shortlistCount() > 0) openShortlistView();
+}
+SL.render((next, prev) => {
+  if (!shortlistViewPending || (next.data.open === prev.data.open && next.data.photos === prev.data.photos)) return;
+  tryRememberedView();
+});
+
+/// Open the Shortlist view: the drawer on the synthetic stack, wide, with no stack column.
+function openShortlistView() {
+  if (!openCollection || shortlistViewOpen()) return;
+  const st = SL.getState();
+  const g = SLState.shortlistStack(st.view, st.data);
+  if (!g.frames.length) {
+    showKeyHint("Nothing is on the shortlist yet (S puts a photo on it)");
+    paintCollectionViewCard();
+    return;
+  }
+  rememberCollectionView(openCollection.path, "shortlist");
+  expandStack(g, null);
+}
+
+/// The user leaves the Shortlist view (Esc, the close button, the collection link, or Stacks in the View card): back to the stacks, remembered.
+function leaveShortlistView() {
+  if (openCollection) rememberCollectionView(openCollection.path, "stacks");
+  closeLoupe();
+}
+/// closeLoupe for a close the user asked for: the Shortlist view's close is a choice of Stacks (remembered); a stack's is as it was.
+function closeLoupeByUser() {
+  if (shortlistViewOpen()) leaveShortlistView();
+  else closeLoupe();
+}
+
+/// The View card's choice, from the collection header or from the Shortlist view's own header.
+function setCollectionView(view) {
+  if (view === "shortlist") return openShortlistView();
+  if (shortlistViewOpen()) return leaveShortlistView();
+  if (openCollection) rememberCollectionView(openCollection.path, "stacks");
+  paintCollectionViewCard();
+}
+
+/// The View cards say which view is on and how many photos are on the shortlist (Shortlist is disabled with none).
+function paintCollectionViewCard() {
+  const n = openCollection ? shortlistCount() : 0;
+  const view = shortlistViewOpen() ? "shortlist" : "stacks";
+  document.querySelectorAll("[data-view-collection]").forEach((r) => {
+    const sl = r.dataset.viewCollection === "shortlist";
+    r.checked = r.dataset.viewCollection === view;
+    if (sl) r.disabled = n === 0 && view !== "shortlist";
+  });
+  document.querySelectorAll('[data-count="view-shortlist"]').forEach((el) => (el.textContent = n ? String(n) : "0 on the shortlist"));
+}
+document.addEventListener("change", (e) => {
+  const r = e.target && e.target.closest && e.target.closest("[data-view-collection]");
+  if (!r) return;
+  closeHeaderMenus();
+  setCollectionView(r.dataset.viewCollection);
+});
+SL.render((next, prev) => {
+  if (next.view.library.view !== prev.view.library.view || next.view.library.collection !== prev.view.library.collection) paintCollectionViewCard();
+});
+
+/// The Shortlist view follows the store: a photo put on the shortlist appears in it, one taken off leaves it (the cursor and the selection move on to a
+/// neighbour, the preview with them), and when the last one goes the view goes back to the stacks. The drawer's order is settled afresh only when the
+/// SET of photos changed, so a flag does not move a photo under the user's hand.
+function syncShortlistDrawer() {
+  if (!shortlistViewOpen() || !onScreen("library")) return;
+  const loupe = document.querySelector(".stack-loupe:not(.leaving)");
+  const g = openLoupeG;
+  if (!loupe || !g) return;
+  if (!g.frames.length) {
+    if (fullViewIsOpen()) fullViewClose(false);
+    leaveShortlistView();
+    return;
+  }
+  const have = SL.getState().view.library.drawerOrder; // the photos as the drawer was last settled, the one that left included
+  const want = drawerFrames(g.frames).map((f) => f.filename);
+  const same = have.length === want.length && want.every((n) => have.includes(n));
+  const lost = !!focusFile && !want.includes(focusFile);
+  if (same && !lost) return;
+  if (lost) {
+    // the photo the cursor was on left the list: the next one in the order shown, else the one before
+    const at = have.indexOf(focusFile);
+    focusFile = want.find((n) => have.indexOf(n) > at) || want.filter((n) => have.indexOf(n) < at).pop() || want[0] || null;
+  }
+  frameSelection = new Set([...frameSelection].filter((n) => want.includes(n)));
+  if (frameAnchor && !want.includes(frameAnchor)) frameAnchor = null;
+  reorderOpenDrawer();
+  if (focusFile) noteStackFocus();
+  if (lost) previewViewFollow();
+  applyFlagFilter();
+}
+SL.render((next, prev) => {
+  if (next.view.library.stack !== SHORTLIST_KEY) return;
+  if (next.data.open !== prev.data.open) syncShortlistDrawer(); // a scan or a regroup landed under the open view
 });

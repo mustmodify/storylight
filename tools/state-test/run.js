@@ -75,6 +75,46 @@ for (const c of reconcileCases) {
   });
 }
 
+// ---- 2a. the Shortlist view's derived stack (#839) --------------------------------------------------------------------------------------
+{
+  const fr = (n, captured) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured });
+  const mkState = (marks, sort) => {
+    const s = state((st) => {
+      st.data.open = [{ key: "k1", frames: [fr("a", "10:03"), fr("b", "10:01")] }, { key: "k2", frames: [fr("c", "10:02"), fr("d", "10:00")] }];
+      st.data.stacks = { k1: st.data.open[0], k2: st.data.open[1] };
+      st.data.stackOf = S.stackOfFrom(st.data.stacks);
+      st.data.photos = marks;
+      if (sort) st.view.library.sort.collection = sort;
+    });
+    return s;
+  };
+  const names = (g) => g.frames.map((f) => f.filename).join("");
+  record("shortlistStack: the shortlisted photos of every stack, flat, in the collection's Sort order (shoot time)", () => {
+    const s = mkState({ "e:/x/a.cr3": { shortlisted: true }, "e:/x/c.cr3": { shortlisted: true }, "e:/x/d.cr3": { shortlisted: true } });
+    const g = S.shortlistStack(s.view, s.data);
+    eq([g.key, g.name, names(g)], [S.SHORTLIST_KEY, "Shortlist", "d.cr3c.cr3a.cr3"]);
+  });
+  record("shortlistStack: the frames are the real frame objects, and a Flag sort puts picks first", () => {
+    const s = mkState({ "e:/x/a.cr3": { shortlisted: true, flag: 1 }, "e:/x/c.cr3": { shortlisted: true }, "e:/x/d.cr3": { shortlisted: true, flag: -1 } }, "flag");
+    const g = S.shortlistStack(s.view, s.data);
+    is(g.frames[0] === s.data.open[0].frames[0], "a is the same object as the stack's frame");
+    eq(names(g), "a.cr3c.cr3d.cr3");
+  });
+  record("shortlistStack: the same object while the photos on it are the same (a flag elsewhere does not make a new one)", () => {
+    const s = mkState({ "e:/x/a.cr3": { shortlisted: true } });
+    const g1 = S.shortlistStack(s.view, s.data);
+    const d2 = Object.assign({}, s.data, { photos: Object.assign({}, s.data.photos, { "e:/x/b.cr3": { flag: 1 } }) });
+    is(S.shortlistStack(s.view, d2) === g1, "unchanged");
+    const d3 = Object.assign({}, s.data, { photos: Object.assign({}, s.data.photos, { "e:/x/b.cr3": { shortlisted: true } }) });
+    is(S.shortlistStack(s.view, d3) !== g1 && names(S.shortlistStack(s.view, d3)) === "b.cr3a.cr3", "another photo on it is another stack");
+  });
+  record("stackByKey: a real stack by its key, the Shortlist's by its key, nothing for no key; data.stacks never holds the synthetic one", () => {
+    const s = mkState({ "e:/x/a.cr3": { shortlisted: true } });
+    is(S.stackByKey(s.view, s.data, "k1") === s.data.stacks.k1 && S.stackByKey(s.view, s.data, S.SHORTLIST_KEY).synthetic === true && S.stackByKey(s.view, s.data, null) === null);
+    is(!(S.SHORTLIST_KEY in s.data.stacks));
+  });
+}
+
 // ---- 2b. cost: a structural change with every photo selected stays under 1 ms (Tech Lead, 2026-10-11) ----------------------------------
 record("reconcile with 1,797 selected photos after a merge takes under 1 ms", () => {
   const paths = Array.from({ length: 1797 }, (_, i) => `e:/x/p${i}.cr3`);
@@ -221,6 +261,7 @@ record("the dev action log gets the type, the time and the frame of every dispat
     Object.assign(v.library, patch);
     return v;
   };
+  record("restore: the Shortlist view's synthetic stack is not saved: a restore lands on the grid (#839)", () => eq(R.identity(view({ stack: S.SHORTLIST_KEY, view: "shortlist", level: 3, photo: "E:/c/b.cr3" }), "E:/c"), { v: 1, path: "E:/c" }));
   record("restore: the root saves nothing but the version", () => eq(R.identity(view({}), null), { v: 1 }));
   record("restore: a collection at the grid saves its path only", () => eq(R.identity(view({ collection: "u" }), "E:/c"), { v: 1, path: "E:/c" }));
   record("restore: an open stack saves the stack, level and photo", () => eq(R.identity(view({ stack: "s1", level: 3, photo: "E:/c/b.cr3" }), "E:/c"), { v: 1, path: "E:/c", stack: "s1", level: 3, photo: "E:/c/b.cr3" }));

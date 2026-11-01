@@ -157,6 +157,12 @@ function winnowPassFigures() {
 /// Called as a drawer opens for `g`: the Utilities row. Winnow is never on as a stack opens.
 function winnowMount(loupe, g) {
   const details = winnowState.details;
+  if (g.key === SHORTLIST_KEY) {
+    // the Shortlist view (#839) has no Winnow: it only makes sure none is on
+    winnowState = { on: false, page: 0, pass: 1, id: null, title: "", details };
+    applyBodyClasses();
+    return;
+  }
   winnowState = { on: false, page: 0, pass: 1, id: g.uuid || g.key, title: g.name || timeRange(g.start, g.end), details };
   applyBodyClasses();
   // The View card's Winnow choice (#808; it was the Utilities card's Winnow row, #672) opens winnow-view like the W key; library.js wires it.
@@ -166,7 +172,7 @@ function winnowMount(loupe, g) {
 }
 
 function winnowToggle(on = !winnowState.on) {
-  if (!stackOpen()) return;
+  if (!stackOpen() || shortlistViewOpen()) return; // (no Winnow in the Shortlist view, #839)
   winnowState.on = !!on;
   applyBodyClasses();
   if (!winnowState.on) winnowRelease();
