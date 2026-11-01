@@ -2,8 +2,10 @@
 //! read; nothing is stored), no catalog.
 //!
 //! ```text
-//! face_rating_probe measure <features.csv> <folder> [--every K]   measure each frame's judged face, resuming
+//! face_rating_probe measure <features.csv> <folder> [--every K] [--all]   measure each frame's judged face, resuming
 //! face_rating_probe report  <features.csv>...                     the F5 tables for the csv(s), one shoot each
+//! face_rating_probe regroup <features.csv> <stacks.csv>           the same tables, with the stacks of the file given (JW's own,
+//!                                                                 read through the app) instead of the automatic ones
 //! ```
 //!
 //! `measure` clusters the folder as the app does (`scan_collection`, default grouping parameters, so the stacks are the
@@ -11,6 +13,11 @@
 //! and appends one line per frame of a stack of 2 or more: stack, flag, and the judged face's parts. `report` takes the
 //! stacks with 2 or more frames that have a judged face, at least one pick and at least one frame that is not, and asks
 //! how often the frame with the top score is a pick, against what chance gives (the share of picks in that stack).
+//!
+//! `--all` measures EVERY frame of the folder (a frame the automatic clustering left single included): a hand-merged stack can hold
+//! frames the clustering did not group. The per-frame numbers do not depend on any stack, so one `measure --all` serves any grouping
+//! of the same frames. `regroup` reads `stack,photo` lines (the photo's file name, one line a frame, stacks of 2+ only needed) and
+//! scores those stacks with the same rule; a frame that is in no listed stack, or has no measured row, is left out.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
@@ -28,7 +35,7 @@ fn flag_of(folder: &Path, filename: &str) -> i32 {
     text.split("storylight:Flag=\"").nth(1).and_then(|t| t.split('"').next()).and_then(|v| v.parse().ok()).unwrap_or(0)
 }
 
-fn measure(csv: &Path, folder: &str, every: usize) {
+fn measure(csv: &Path, folder: &str, every: usize, all: bool) {
     if let Err(why) = storylight_library::subjects::availability() {
         eprintln!("detectors not available: {why}");
         std::process::exit(2);
@@ -44,7 +51,7 @@ fn measure(csv: &Path, folder: &str, every: usize) {
     let groups = scan_collection(folder, GroupingParams::default()).expect("scan");
     eprintln!("{} groupings, {} frames", groups.len(), groups.iter().map(|g| g.count).sum::<usize>());
     let mut n = 0usize;
-    for g in groups.iter().filter(|g| g.count >= 2) {
+    for g in groups.iter().filter(|g| all || g.count >= 2) {
         for fr in &g.frames {
             n += 1;
             if n % every.max(1) != 0 || done.contains(&fr.filename) {
@@ -112,6 +119,32 @@ fn test(by: &BTreeMap<String, Vec<Row>>, score: &dyn Fn(&Row, Option<f64>) -> Op
 
 fn report(csvs: &[String]) {
     let shoots: Vec<(String, BTreeMap<String, Vec<Row>>)> = csvs.iter().map(|c| (c.clone(), load(Path::new(c)))).collect();
+    print_tables(&shoots);
+}
+
+/// The features of `features` regrouped into the stacks of `stacks` (`stack,photo` per line).
+fn regroup(features: &Path, stacks: &Path) -> BTreeMap<String, Vec<Row>> {
+    let mut row_of: BTreeMap<String, Row> = BTreeMap::new();
+    for l in std::fs::read_to_string(features).expect("read features").lines().skip(1) {
+        let c: Vec<&str> = l.split(',').collect();
+        if c.len() < 6 {
+            continue;
+        }
+        let p = |s: &str| s.parse::<f64>().ok();
+        row_of.insert(c[1].to_string(), Row { flag: c[2].parse().unwrap_or(0), eyes: p(c[3]).map(|v| v as f32), sharp: p(c[4]), smile: p(c[5]).map(|v| v as f32) });
+    }
+    let mut by: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    for l in std::fs::read_to_string(stacks).expect("read stacks").lines() {
+        let Some((stack, photo)) = l.split_once(',') else { continue };
+        if let Some(r) = row_of.get(photo.trim()) {
+            by.entry(stack.trim().to_string()).or_default().push(r.clone());
+        }
+    }
+    by.retain(|_, rows| rows.len() >= 2);
+    by
+}
+
+fn print_tables(shoots: &[(String, BTreeMap<String, Vec<Row>>)]) {
     let w = |e: f32, s: f32, m: f32| Weights { eyes_open: e, eye_sharp: s, smile: m };
     let variants: Vec<(&str, Weights)> = vec![
         ("rating (.4 eyes, .4 sharp, .2 smile)", DEFAULT_WEIGHTS),
@@ -122,7 +155,7 @@ fn report(csvs: &[String]) {
         ("equal thirds", w(1.0, 1.0, 1.0)),
         ("sharp heavy (.2/.6/.2)", w(0.2, 0.6, 0.2)),
     ];
-    for (name, by) in &shoots {
+    for (name, by) in shoots {
         let frames: usize = by.values().map(Vec::len).sum();
         let judged: usize = by.values().flatten().filter(|r| r.eyes.is_some() || r.sharp.is_some() || r.smile.is_some()).count();
         let picks: usize = by.values().flatten().filter(|r| r.flag == 1).count();
@@ -141,9 +174,13 @@ fn main() {
     match a.first().map(String::as_str) {
         Some("measure") if a.len() >= 3 => {
             let every = a.iter().position(|x| x == "--every").and_then(|i| a.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(1);
-            measure(Path::new(&a[1]), &a[2], every)
+            measure(Path::new(&a[1]), &a[2], every, a.iter().any(|x| x == "--all"))
+        }
+        Some("regroup") if a.len() >= 3 => {
+            let by = regroup(Path::new(&a[1]), Path::new(&a[2]));
+            print_tables(&[(format!("{} regrouped by {}", a[1], a[2]), by)]);
         }
         Some("report") if a.len() >= 2 => report(&a[1..]),
-        _ => eprintln!("usage: face_rating_probe measure <features.csv> <folder> [--every K] | report <features.csv>..."),
+        _ => eprintln!("usage: face_rating_probe measure <features.csv> <folder> [--every K] [--all] | report <features.csv>... | regroup <features.csv> <stacks.csv>"),
     }
 }
