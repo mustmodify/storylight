@@ -1461,6 +1461,78 @@
     }
   });
 
+  // --- masks that use other masks (#150, docs/design/mask-reference.md) -------------------------
+  section("masks that use other masks", () => {
+    const mark = window.__SL_CALLS.length;
+    const wasTab = developTab;
+    const savedMasks = developState.masks;
+    const lum = () => ({ op: "add", invert: false, kind: "luminance", lo: 50, lo_feather: 10, hi: 100, hi_feather: 0 });
+    const mk = (id, name, components) => ({ id, name, invert: false, amount: 100, components, local: Object.fromEntries(MASK_LOCALS.map((r) => [r.k, 0])) });
+    const reads = (id, op = "add", invert = false) => ({ op, invert, kind: "mask", mask: id });
+    const hint = () => (document.querySelector(".key-hint") || {}).textContent || "";
+    const pick = (el, v) => { el.value = v; el.dispatchEvent(new Event("change", { bubbles: true })); };
+    try {
+      setDevelopTab("masks");
+      const host = document.getElementById("develop-controls");
+      // a mask's range can be switched to "Another mask": it reads the first mask it can
+      developState.masks = [mk("a", "Sky", [lum()]), mk("b", "Mask 2", [lum()])];
+      renderMasksPanel(host);
+      const cardOf = (i) => host.querySelectorAll(".mask-card")[i];
+      ok("'Another mask' is one of the kinds a range can switch to", [...cardOf(1).querySelectorAll("select[data-ck=kind] option")].some((o) => o.value === "mask" && /Another mask/.test(o.textContent)));
+      pick(cardOf(1).querySelector("select[data-ck=kind]"), "mask");
+      ok("switching to it picks the first mask it can read and stores that mask's id, not its name or place", developState.masks[1].components[0].kind === "mask" && developState.masks[1].components[0].mask === "a", JSON.stringify(developState.masks[1].components));
+      ok("...and the panel offers the other masks by name in a menu", [...cardOf(1).querySelectorAll("select[data-ck=mask] option")].map((o) => o.textContent).join() === "Sky");
+      ok("the reader's card shows what it uses as an indented tree, the used mask's card who uses it", /Uses/.test(cardOf(1).querySelector(".mask-tree").textContent) && /\+ Sky/.test(cardOf(1).querySelector(".mask-tree").textContent) && /Used by Mask 2/.test(cardOf(0).querySelector(".mask-tree").textContent), cardOf(1).querySelector(".mask-tree").textContent);
+
+      // no loop: the mask that is read cannot be switched to read the one that reads it
+      pick(cardOf(0).querySelector("select[data-ck=kind]"), "mask");
+      ok("a mask that is read by another cannot read it back: no menu, a word, nothing changed", hint() === MASK_WORDS.noOther && developState.masks[0].components[0].kind === "luminance", hint());
+      document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+
+      // a rename changes the names shown and nothing stored
+      pick(cardOf(0).querySelector("[data-mk=name]"), "Blue sky");
+      ok("renaming the mask that is read leaves the reference on its id and updates the name shown", developState.masks[1].components[0].mask === "a" && /\+ Blue sky/.test(cardOf(1).querySelector(".mask-tree").textContent) && [...cardOf(1).querySelectorAll("select[data-ck=mask] option")][0].textContent === "Blue sky");
+
+      // deleting a mask in use is refused, naming the masks that use it
+      cardOf(0).querySelector("[data-mask-del]").click();
+      ok("Delete on a mask another uses is refused with the user named, and nothing is removed", developState.masks.length === 2 && /Blue sky is used by Mask 2/.test(hint()), hint());
+      document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+      cardOf(1).querySelector("[data-mask-del]").click();
+      ok("the reader can be deleted, and then the mask it read is free", developState.masks.length === 1 && !host.querySelector(".mask-tree"));
+
+      // inverted, a Subtract, two readers, a chain, a duplicate name
+      developState.masks = [mk("a", "Sky", [lum()]), mk("b", "Foliage", [lum()]), mk("c", "Sky", [reads("a", "add", true), reads("b", "subtract")]), mk("d", "Top", [reads("c", "intersect")])];
+      renderMasksPanel(host);
+      const t = (i) => [...cardOf(i).querySelectorAll(".mask-tree-line")].map((n) => ({ text: n.textContent, pad: parseInt(n.style.paddingLeft || "0", 10) }));
+      ok("the tree names each reference with its join and '(inverted)', and a chain is indented", JSON.stringify(t(3).map((l) => l.text)) === JSON.stringify(["× Sky (2)", "+ Sky (inverted)", "− Foliage"]) && t(3)[0].pad === 0 && t(3)[1].pad > 0, JSON.stringify(t(3)));
+      ok("two masks with one name are told apart by (2)", [...cardOf(3).querySelectorAll(".mask-tree-line")][0].textContent === "× Sky (2)");
+      ok("a mask read by two says both: 'Used by X and Y'", /Used by Sky \(2\)$/.test(cardOf(0).querySelector(".mask-tree-used").textContent) && /Used by Sky \(2\)$/.test(cardOf(1).querySelector(".mask-tree-used").textContent));
+      cardOf(0).querySelector("[data-mask-del]").click();
+      ok("a delete that says who uses it names them", /Sky is used by Sky \(2\)/.test(hint()), hint());
+      document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+      // the menu leaves out the masks that would make a loop (c reads a and b; d reads c)
+      const optionsOf = (mi, ci) => [...cardOf(mi).querySelectorAll(`select[data-ck=mask][data-ci="${ci}"] option`)].map((o) => o.textContent);
+      ok("the menu leaves out itself and every mask that reads it, directly or through others", JSON.stringify(optionsOf(2, 0)) === JSON.stringify(["Sky", "Foliage"]) && JSON.stringify(optionsOf(3, 0)) === JSON.stringify(["Sky", "Foliage", "Sky (2)"]), JSON.stringify([optionsOf(2, 0), optionsOf(3, 0)]));
+      pick(cardOf(2).querySelector("select[data-ck=mask][data-ci=\"0\"]"), "b");
+      ok("choosing another mask changes the reference's id", developState.masks[2].components[0].mask === "b");
+
+      // a target that is gone
+      developState.masks = [mk("x", "Lonely", [reads("zzz")])];
+      renderMasksPanel(host);
+      ok("a reference to a mask that is not there says so, in the tree and in its menu", /not there/.test(cardOf(0).querySelector(".mask-tree").textContent) && /not there/.test(cardOf(0).querySelector("select[data-ck=mask]").textContent) && !!cardOf(0).querySelector("select[data-ck=mask]").title);
+      // the render is sent the reference by id
+      pushDevelop();
+      const sent = window.__SL_CALLS.filter((c) => c.cmd === "set_params").slice(-1)[0];
+      ok("the render is sent the reference as the id of the mask it reads", !!sent && sent.args.edit.masks[0].components[0].kind === "mask" && sent.args.edit.masks[0].components[0].mask === "zzz", JSON.stringify(sent && sent.args.edit.masks));
+    } finally {
+      window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
+      document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+      developState.masks = savedMasks;
+      maskOverlay = 0;
+      setDevelopTab(wasTab);
+    }
+  });
+
   section("mask ranges: brightness or colour, joined", () => {
     const mark = window.__SL_CALLS.length;
     const wasTab = developTab;
