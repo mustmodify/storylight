@@ -3921,6 +3921,9 @@ function scrollColumnToOpenStack() {
 window.addEventListener("resize", () => {
   if (!stackCol) return;
   const view = views.library;
+  // Behind Develop (or any other screen) the library view is display:none and measures 0 wide: a stack column sized from that is a negative
+  // card width (--sc-card -26px, --sc-w 16px), which draws the preview view's rail as slivers and is still there when Back shows the view (#844)
+  if (!(view.offsetWidth > 0)) return;
   setStackColumnVars(level1CardWidth(view.offsetWidth - stackCol.sb));
   placePreviewView();
 });
