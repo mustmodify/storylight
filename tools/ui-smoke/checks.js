@@ -630,6 +630,36 @@
       fact("E:/x/c.cr3", false);
       ok("...and the fact that takes it off removes the mark", !shortlistedOf("E:/x/c.cr3") && !fig("c").classList.contains("shortlisted") && !shown(fig("c").querySelector(".sl-mark")));
 
+      // the right-click item (slice 4): its text follows the toggle rule, and it sends the same request as S
+      {
+        const itemOf = () => document.querySelector('#frame-menu [data-mact="shortlist"]');
+        frameSelection = new Set(["a.cr3", "b.cr3"]);
+        showFrameMenu(10, 10, g);
+        ok("the frame menu offers 'Add to shortlist' when none of the selection is on it", !!itemOf() && itemOf().textContent === "Add to shortlist", itemOf() && itemOf().textContent);
+        const m0 = sent().length;
+        itemOf().click();
+        ok("...and it puts both on the shortlist with one request", JSON.stringify(sent().slice(m0)) === JSON.stringify([{ paths: ["E:/x/a.cr3", "E:/x/b.cr3"], on: true, actor: "user" }]) && shortlistedOf("E:/x/a.cr3") && shortlistedOf("E:/x/b.cr3"), JSON.stringify(sent().slice(m0)));
+        fact("E:/x/c.cr3", true);
+        frameSelection = new Set(["a.cr3", "c.cr3"]);
+        showFrameMenu(10, 10, g);
+        ok("with every one of the selection on it the item says 'Remove from shortlist'", itemOf().textContent === "Remove from shortlist", itemOf().textContent);
+        frameSelection = new Set(["a.cr3", "c.cr3", "b.cr3"]);
+        hideFrameMenu();
+        shortlistMap[pathKey("E:/x/b.cr3")] = true;
+        showFrameMenu(10, 10, g);
+        ok("...and with all three on it too; with one off it says Add", itemOf().textContent === "Remove from shortlist");
+        delete shortlistMap[pathKey("E:/x/b.cr3")];
+        hideFrameMenu();
+        showFrameMenu(10, 10, g);
+        ok("a mixed selection says 'Add to shortlist' (S would add)", itemOf().textContent === "Add to shortlist", itemOf().textContent);
+        const m1 = sent().length;
+        itemOf().click();
+        ok("...and sends on:true for all three", JSON.stringify(sent().slice(m1)) === JSON.stringify([{ paths: ["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/c.cr3"].sort(), on: true, actor: "user" }]) || (sent().slice(m1).length === 1 && sent().slice(m1)[0].on === true && sent().slice(m1)[0].paths.length === 3), JSON.stringify(sent().slice(m1)));
+        for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+        frameSelection.clear();
+        hideFrameMenu();
+      }
+
       // the one condition for the mark
       ok("shortlistMarkShown is the one condition, and it says yes for the Stacks view", shortlistMarkShown("stacks") === true);
 
@@ -4930,6 +4960,41 @@
       ok("pick 5811 sends that photo's path", sends.length === 1 && JSON.stringify(sends[0].args.payload) === JSON.stringify({ paths: ["E:/x/_T1A5811.CR3"], flag: "pick" }), JSON.stringify(sends.map((s) => s.args.payload)));
       ok("...and the strip closes without waiting for the reply", !r.isOpen());
     } finally { r.done(); }
+  });
+
+  section("the shortlist word toggles like S (#839)", () => {
+    const r = paletteRig();
+    const base = sent("photo.shortlist.set").length;
+    const sl = () => sent("photo.shortlist.set").slice(base).map((c) => c.args.payload);
+    const saved = { ...shortlistMap };
+    try {
+      for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+      ok("shortlist is a palette word that needs a collection", PALETTE_WORDS.some((w) => w.words.includes("shortlist") && w.command === "photo.shortlist.set" && w.needs === "collection"));
+      ok("...and it is offered with a collection open", paletteEntries().some((e) => e.words.includes("shortlist")));
+      r.open("shortlist .");
+      r.key("Enter");
+      ok("shortlist . with nothing selected is refused", sl().length === 0 && /nothing is selected/.test(r.status()), r.status());
+      const n0 = sl().length;
+      r.type("shortlist 5811");
+      r.key("Enter");
+      ok("shortlist 5811 puts that photo on the shortlist", JSON.stringify(sl().slice(n0)) === JSON.stringify([{ paths: ["E:/x/_T1A5811.CR3"], on: true, actor: "user" }]), JSON.stringify(sl().slice(n0)));
+      shortlistMap[pathKey("E:/x/_T1A5811.CR3")] = true;
+      r.open("shortlist 5811");
+      r.key("Enter");
+      ok("...and again, with it on the shortlist, takes it off", JSON.stringify(sl().slice(n0 + 1)) === JSON.stringify([{ paths: ["E:/x/_T1A5811.CR3"], on: false, actor: "user" }]), JSON.stringify(sl().slice(n0 + 1)));
+      selectedGroupings.add("k2");
+      r.open("sl .");
+      r.key("Enter");
+      const last = sl().slice(-1)[0];
+      ok("sl . acts on the selected stack's photos and adds them", !!last && last.on === true && last.paths.length === 2, JSON.stringify(last));
+      r.open("shortlist 5811 extra");
+      r.key("Enter");
+      ok("a value after the target is refused", /nothing after it|no photo/.test(r.status()), r.status());
+    } finally {
+      for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+      Object.assign(shortlistMap, saved);
+      r.done();
+    }
   });
 
   section("a value is the rest of the line, with no quotes", () => {
@@ -14514,7 +14579,7 @@
         ok("...then the commands that make sense there (Write a trace now is one)", rowList().some((r) => r.classList.contains("command") && /Write a trace now/.test(r.textContent)));
         const words = paletteEntries().map((e) => e.words[0]);
         ok("(#831) nothing that needs a collection is on offer on Welcome: no pick, name, winnow, search, show, crop, paste",
-          !["pick", "reject", "flag", "name", "cover", "tag", "caption", "preset", "search", "winnow", "full", "show", "numbers", "crop", "paste", "copy"].some((w) => words.includes(w)), words.join(","));
+          !["pick", "reject", "flag", "name", "cover", "tag", "caption", "preset", "search", "winnow", "full", "show", "numbers", "crop", "paste", "copy", "shortlist"].some((w) => words.includes(w)), words.join(","));
         ok("...and the global ones are (trace, border here; the stub's registry knows only some commands)", ["trace", "border"].every((w) => words.includes(w)), words.join(","));
         type("pick");
         ok("...typing pick offers no Pick, and nothing acts on the collection left behind", !palette.view.rows.some((r) => r.kind === "command" && r.entry.words[0] === "pick") && paletteTargets(true).length === 0, JSON.stringify(palette.view.rows.map((r) => r.kind)));

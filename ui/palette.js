@@ -561,6 +561,20 @@ function paletteStageB(entry, rest, p, spaced = false) {
         };
       }
     }
+  } else if (entry.command === "photo.shortlist.set") {
+    // /shortlist <photo | .>: the rule of the S key (#839): take them off when every one is on the shortlist, else put them on. One undo step.
+    let paths;
+    if (dot) {
+      paths = paletteSelectedPaths();
+      if (!paths.length) plan = need("nothing is selected");
+    } else if (one.error) plan = need(one.error);
+    else paths = [one.frame.path];
+    if (!plan && value) plan = need(`${word} takes a photo or ".", nothing after it`);
+    if (!plan) {
+      const on = shortlistToggled(paths);
+      const n = paths.length;
+      plan = { topic: "photo.shortlist.set", payload: { paths, on, actor: "user" }, what: `${on ? "Add" : "Remove"} ${n} photo${n === 1 ? "" : "s"} ${on ? "to" : "from"} the shortlist`, word };
+    }
   } else if (entry.command === "photo.caption.set") {
     // /caption <photo | .> <text>: a line about the photo (#529), one undo step; no text clears the caption.
     let paths;

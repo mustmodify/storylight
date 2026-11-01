@@ -1,6 +1,6 @@
 # The collection shortlist (#839): a plan, before any code
 
-Status 2026-11-01: **a plan for review** (Dev-1, board after 2465). Nothing is built. JW (culling Pisgah Walk, 55 picks of 349):
+Status 2026-11-01: slices 1-2 landed, slice 4 built (palette, right-click, Claude tool). (Plan of 2026-11-01, Dev-1, board after 2465, follows.) JW (culling Pisgah Walk, 55 picks of 349):
 "I can't publish 55 images ... I really must have a process for picking the ones to publish from what remains ... I don't want it to
 disrupt the 'stack' idea." Then: a collection has a **shortlist**; a **View** button shows **Stacks** or **Shortlist**; the
 shortlist "does not show stacks. It shows just the images"; double-click goes to the tiles on the left and the preview tile. The key

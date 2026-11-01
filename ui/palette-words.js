@@ -30,6 +30,7 @@ const PALETTE_WORDS = [
   { words: ["eyedropper", "wb"], command: "develop.eyedropper.toggle", params: {}, label: "White balance eyedropper", takes: "none", generic: true , needs: "develop" },
   { words: ["tag"], command: "photo.tag.set", params: {}, mode: "add", label: "Add a tag", takes: "photos", value: "text", generic: true , needs: "collection" },
   { words: ["rescore"], command: "photo.score.set", params: {}, label: "Score by hand", takes: "photos", value: "text", generic: true , needs: "collection" },
+  { words: ["shortlist", "sl"], command: "photo.shortlist.set", params: {}, label: "Shortlist", takes: "photos", generic: true , needs: "collection" },
   { words: ["caption"], command: "photo.caption.set", params: {}, label: "Caption photos", takes: "photos", value: "text", generic: true , needs: "collection" },
   { words: ["untag"], command: "photo.tag.set", params: {}, mode: "remove", label: "Remove a tag", takes: "photos", value: "text" , needs: "collection" },
   { words: ["preset"], command: "develop.preset.run", params: {}, label: "Apply a preset", takes: "photos", value: "text", generic: true , needs: "collection" },

@@ -59,6 +59,11 @@ function shortlistSet(paths, on, what = "shortlist set") {
   });
 }
 
+/// The right-click item for these photos, by the same rule as S.
+function shortlistMenuLabel(paths) {
+  return shortlistToggled(paths) ? "Add to shortlist" : "Remove from shortlist";
+}
+
 /// S in the drawer, winnow or preview-view: the frame selection, else the focused frame (the targets of P and X, and of the colour labels).
 function applyShortlist() {
   const paths = drawerLabelPaths();

@@ -1619,6 +1619,7 @@ fn frame_list(
         .collect();
 
     let captions = cat.captions_under(&dir).unwrap_or_default();
+    let shortlist = cat.shortlist_under(&dir).unwrap_or_default();
     let mut rows: Vec<(String, i8, String, Option<i64>, String)> = Vec::new(); // name, flag, canonical key, captured, caption
     for p in &files {
         let ps = p.to_string_lossy();
@@ -1653,11 +1654,14 @@ fn frame_list(
     let order = if sort_time { ", in capture-time order" } else { "" };
     // A caption column only when a frame of the folder has one (photo_caption_set writes them).
     let with_captions = !captions.is_empty();
+    // A shortlist column only when the collection has a shortlist (photo_shortlist_set writes it, #839).
+    let with_shortlist = !shortlist.is_empty();
     let mut out = format!(
-        "{} - {total}{scope} frame(s) (of {} media files){order}\n\nframe | flag | captured | tags{}\n",
+        "{} - {total}{scope} frame(s) (of {} media files){order}\n\nframe | flag | captured | tags{}{}\n",
         pathkey::display(&dir),
         files.len(),
-        if with_captions { " | caption" } else { "" }
+        if with_captions { " | caption" } else { "" },
+        if with_shortlist { " | shortlist" } else { "" }
     );
     let tag_map = tags_of_shown(&facts, rows.iter().take(limit).map(|r| r.2.clone()), |p, exif, stats| {
         let f = frame_tags_for(p, exif, stats, &edits);
@@ -1670,7 +1674,8 @@ fn frame_list(
     for (name, flag, key, at, caption) in rows.iter().take(limit) {
         let tags = tag_map.get(key).map(|t| t.join(", ")).unwrap_or_default();
         let cap = if with_captions { format!(" | {}", caption.replace('\n', " ")) } else { String::new() };
-        out.push_str(&format!("{name} | {} | {} | {tags}{cap}\n", flag_word(*flag), fmt_stamp(*at)));
+        let sl = if with_shortlist { if shortlist.contains(key) { " | shortlisted" } else { " | " } } else { "" };
+        out.push_str(&format!("{name} | {} | {} | {tags}{cap}{sl}\n", flag_word(*flag), fmt_stamp(*at)));
     }
     if total > limit {
         out.push_str(&format!("... and {} more\n", total - limit));
@@ -2794,6 +2799,26 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 format!("Nothing changed: {} photo(s) already had that score.", names.len())
             } else {
                 format!("{said} {n} of {} photo(s). ONE undoable step in the library history (history_undo, no scope).", names.len())
+            }))
+        }
+        "photo.shortlist.set" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let names = strings("filenames");
+            if names.is_empty() {
+                return Err("filenames is required: the photos to shortlist (see frame_list).".into());
+            }
+            let on = args.and_then(|a| a.get("on")).and_then(Value::as_bool).ok_or("on is required: true puts the photos on the shortlist, false takes them off.")?;
+            let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+            if !missing.is_empty() {
+                return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
+            }
+            let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
+            let reply = bus_request(crate::mutations::shortlist::TOPIC, json!({ "paths": paths, "on": on, "actor": Actor::Assistant }))?;
+            let n = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
+            Ok(text_reply(if n == 0 {
+                format!("Nothing changed: {} photo(s) were already {} the shortlist.", names.len(), if on { "on" } else { "off" })
+            } else {
+                format!("{} {n} of {} photo(s) {} the shortlist. ONE undoable step in the library history (history_undo, no scope).", if on { "Put" } else { "Took" }, names.len(), if on { "on" } else { "off" })
             }))
         }
         "stack.cover.set" => {

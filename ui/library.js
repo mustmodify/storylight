@@ -5348,7 +5348,7 @@ function showGridMenu(x, y, g) {
   if (n >= 2) items.push({ label: `Merge ${n} stacks`, act: "merge" });
   // The photos inside the selected stacks, not the stacks: the same move as the drawer's frame menu (#717).
   const photos = gridSelectedFiles();
-  items.push({ sep: true }, { label: `Move ${photos.length} photo${photos.length === 1 ? "" : "s"} to a new collection…`, act: "collection" });
+  items.push({ sep: true }, { label: `Move ${photos.length} photo${photos.length === 1 ? "" : "s"} to a new collection…`, act: "collection" }, { label: shortlistMenuLabel(gridLabelPaths()), act: "shortlist" });
   const menu = document.createElement("div");
   menu.id = "frame-menu";
   menu.className = "ctx-menu";
@@ -5371,6 +5371,7 @@ function showGridMenu(x, y, g) {
     const root = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
     if (root) beginGroupingRename(g, root);
   };
+  menu.querySelector('[data-mact="shortlist"]').onclick = () => { hideFrameMenu(); applyGridShortlist(); };
   menu.querySelector('[data-mact="collection"]').onclick = () => {
     hideFrameMenu();
     moveToNewCollection(photos, () => {
@@ -5641,6 +5642,7 @@ function showFrameMenu(x, y, g) {
   const items = [
     ...(synth ? [] : [{ label: `New stack from ${n} photo${n === 1 ? "" : "s"}`, act: "stack" }]),
     { label: `Move ${n} photo${n === 1 ? "" : "s"} to a new collection…`, act: "collection" },
+    { label: shortlistMenuLabel(drawerLabelPaths()), act: "shortlist" },
     { sep: true },
     { label: n === 1 ? "Edit this photo" : "Edit first selected", act: "edit" },
     { label: "Clear selection", act: "clear" },
@@ -5672,6 +5674,7 @@ function showFrameMenu(x, y, g) {
       renderCollection();
     }
   };
+  menu.querySelector('[data-mact="shortlist"]').onclick = () => { hideFrameMenu(); applyShortlist(); };
   menu.querySelector('[data-mact="collection"]').onclick = () => {
     hideFrameMenu();
     moveToNewCollection(files, clearFrameSelection);
