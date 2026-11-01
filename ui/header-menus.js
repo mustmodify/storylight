@@ -206,7 +206,7 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && headerMenuOpen()) {
     closeHeaderMenus();
     e.preventDefault();
-    e.stopPropagation();
+    e.stopImmediatePropagation();
   }
   // With the Filter card open, P, U and X are its rows' keys: they toggle the row, as a click does (down to none), and flag nothing.
   if (SL.getState().view.library.menu === "filter" && !e.ctrlKey && !e.metaKey && !e.altKey) {

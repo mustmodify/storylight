@@ -5834,6 +5834,29 @@
         ok("...and the banners are still hidden", !vis(document.getElementById("lr-warning")));
       }
 
+      // #847: one Esc does one thing: an open card or panel takes it, and the screen under it stays (Winnow is the screen here)
+      {
+        const overlays = {
+          "a header card (Sort)": [() => SL.dispatch({ type: "library.menu.set", id: "sort" }), () => !!SL.getState().view.library.menu],
+          "the health dropdown": [() => { document.getElementById("health-dropdown").hidden = false; }, () => !document.getElementById("health-dropdown").hidden],
+          "the Tasks panel": [() => { document.getElementById("tasks-panel").hidden = false; }, () => !document.getElementById("tasks-panel").hidden],
+          "the Copy settings card": [() => openCopyCard(), () => !!document.getElementById("copy-card")],
+          "the Presets card": [() => openPresetCard("both"), () => !!document.getElementById("preset-card")],
+        };
+        for (const [name, [openIt, isOpen]] of Object.entries(overlays)) {
+          openIt(); SL.flush();
+          const was = isOpen();
+          press("Escape");
+          ok("Esc with " + name + " open closes only it: Winnow stays", was && !isOpen() && winnowOn() && document.body.classList.contains("winnow-view"), `${was} ${isOpen()} ${winnowOn()}`);
+          openIt(); SL.flush();
+          goBack();
+          ok("...and Back (the mouse button) does the same", !isOpen() && winnowOn(), `${isOpen()} ${winnowOn()}`);
+        }
+        press("Escape");
+        ok("...then the next Esc leaves Winnow", !winnowOn());
+        press("w");
+      }
+
       // bare: 5 portraits, each photo is its own box, nothing between them, and they fill the window
       const figs = shown();
       const boxes = figs.map((f) => f.getBoundingClientRect());

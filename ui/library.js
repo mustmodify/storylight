@@ -6834,7 +6834,7 @@ tabs.library.onclick = () => showLibrary();
 // with the two levels those don't cover: a collection's grid back to the
 // collections list, and any non-Home view back to Home.
 function goBack() {
-  if (headerMenuOpen()) { closeHeaderMenus(); return; }
+  if (closeTopOverlay()) return; // a card, the health dropdown or the Tasks panel takes the Back first (#847)
   if (fullViewIsOpen()) { fullViewBack(); return; } // zoomed out one level first (#605)
   if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
   if (previewViewIsOpen() && onScreen("library")) { previewViewClose(); return; }
