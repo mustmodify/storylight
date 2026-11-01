@@ -31,7 +31,7 @@
   // A skip is declared (#775): `SKIPS` names every check that may skip, so a skip appears only where someone decided it would. The
   // set a run skips was moving with the machine's timing (a check that waits for a frame passed in one run and skipped in the next, and
   // the total moved by a few), and a check that silently stopped running read as green. An undeclared skip is a FAILURE.
-  const SKIPS = new Set(["/numbers shows the numbers", "a flag press records ui_paint after ui_sync", "a home fact draws Home", "after Back the picture is inside the pane", "drop zones", "frame columns at level 3: the page", "splash stops on a busy machine", "the arriving class is gone a frame later", "the card template draws the markup of the string builder", "the drawer template", "the late key press's report carries input_handling", "the next frame calls the renderer exactly once", "the section follows the store"]);
+  const SKIPS = new Set(["/numbers shows the numbers", "leaving the merge screen with a preview open: no loop error", "a flag press records ui_paint after ui_sync", "a home fact draws Home", "after Back the picture is inside the pane", "drop zones", "frame columns at level 3: the page", "splash stops on a busy machine", "the arriving class is gone a frame later", "the card template draws the markup of the string builder", "the drawer template", "the late key press's report carries input_handling", "the next frame calls the renderer exactly once", "the section follows the store"]);
   const skip = (name, why) => results.push(SKIPS.has(name) ? { name, pass: true, skipped: true, detail: why } : { name, pass: false, detail: "an undeclared skip (#775: add it to SKIPS if it is deliberate): " + why });
   // Does this run draw real animation frames? Only the real-frame run (realframe-run.js) says so. The normal run is in virtual time,
   // where frames come or not depending on timing, so a check that needs one skipped in some runs and passed in others: now it skips
@@ -1388,6 +1388,76 @@
       openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus; frameSelection = saved.sel;
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       Object.assign(flagMap, saved.flags);
+    }
+  });
+
+  // --- leaving the HDR merge screen froze the window (#842) ---------------------------------------
+  // The stack column's variables were worked out from the Library view while the merge screen hid it (0 wide), the level-3 frame column's
+  // plan then had a negative column width, and `frameColumnPlan` never left its loop: a synchronous hang. The plan can no longer loop, the
+  // hidden view's size is not measured, and the view's return measures it again.
+  section("leaving the merge screen with a stack open", () => {
+    const wasLib = onScreen("library");
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, dims: { ...dimsMap }, map: bracketMap };
+    const errors = [];
+    const onError = (e) => errors.push(String(e.message || e));
+    window.addEventListener("error", onError);
+    try {
+      // The plan itself: whatever the numbers, it returns, and a column that is no wider than its gap is one column.
+      const base = { room: 1600, over: 48, gap: 18, maxAr: 1.5, H: 900 };
+      for (const s of [-1000, -32, -23, -1, 0, NaN, Infinity]) {
+        const plan = frameColumnPlan({ ...base, s });
+        ok(`frameColumnPlan returns for s = ${s} (it used to spin for ever when 0.8 s + gap was not above 0)`, plan && Number.isFinite(plan.n) && plan.n >= 1 && plan.n <= FRAME_COLUMNS_MAX && (s <= 0 || !Number.isFinite(s) ? plan.n === 1 : true), JSON.stringify(plan));
+      }
+      ok("a real column width still gets several columns", frameColumnPlan({ room: 1900, over: 48, s: 269, gap: 18, maxAr: 0.3, H: 900 }).n >= 2);
+      ok("and the count is capped, whatever the room", frameColumnPlan({ room: 1e9, over: 0, s: 100, gap: 1, maxAr: 1.5, H: 900 }).n === FRAME_COLUMNS_MAX);
+
+      // The column's variables survive the Library being hidden, and come back right.
+      showView("library");
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      const frames = ["m1.CR3", "m2.CR3", "m3.CR3", "q4.cr3", "q5.cr3"].map((f) => ({ filename: f, path: `E:/x/${f}`, captured: "10:00" }));
+      const g = { key: "h842", uuid: "u-h842", is_stack: true, count: frames.length, start: 0, end: 0, frames, name: "H842" };
+      for (const f of frames) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+      const tag = (id, role, ev) => ({ id, role, size: 3, ev });
+      bracketMap = { "e:/x/m1.cr3": tag("m1.CR3", "base", 8), "e:/x/m2.cr3": tag("m1.CR3", "wing", 10), "e:/x/m3.cr3": tag("m1.CR3", "wing", 6) };
+      expandStack(g, null);
+      const loupe = () => document.querySelector(".stack-loupe");
+      if (loupe()) { loupe().classList.remove("entering"); loupe().getAnimations().forEach((a) => a.finish()); }
+      layoutDrawer();
+      const sc = () => document.body.style.getPropertyValue("--sc-w");
+      const before = sc();
+      ok("with a stack open the column has its width variable", /^\d+(\.\d+)?px$/.test(before) && parseFloat(before) > 60, before);
+      openLoupeG = g;
+      ok("the merge screen opens on the bracket", hdrOpen("m1.CR3") === true && onScreen("hdr"));
+      ok("the Library view is hidden and measures 0 wide there", views.library.offsetWidth === 0, String(views.library.offsetWidth));
+      window.dispatchEvent(new Event("resize"));
+      ok("a window resize while the merge screen is up leaves the column's width alone (it measured 16px from the hidden view)", sc() === before, `${sc()} vs ${before}`);
+      const made = [];
+      const RO0 = window.ResizeObserver;
+      if (typeof RO0 === "function") window.ResizeObserver = class extends RO0 { constructor(cb) { super(cb); made.push(1); } };
+      try {
+        for (let i = 0; i < 5; i++) {
+          hdrClose();
+          ok(`visit ${i + 1}: back in the Library the column's width is as it was`, onScreen("library") && sc() === before, `${sc()} vs ${before}`);
+          layoutDrawer(); // the call that used to spin for ever
+          hdrOpen("m1.CR3");
+          window.dispatchEvent(new Event("resize"));
+        }
+        hdrClose();
+      } finally {
+        window.ResizeObserver = RO0;
+      }
+      ok("entering and leaving the merge screen five times makes no new observers", made.length <= 1, String(made.length));
+      ok("...and no JS error was raised (a loop error would be one)", errors.length === 0, errors.join(" | "));
+
+    } finally {
+      window.removeEventListener("error", onError);
+      previewViewClose();
+      if (onScreen("hdr")) hdrClose();
+      removeLoupe();
+      bracketMap = saved.map;
+      openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g;
+      for (const k of Object.keys(dimsMap)) if (!(k in saved.dims)) delete dimsMap[k];
+      toggleScreen("library", wasLib);
     }
   });
 
@@ -13549,6 +13619,61 @@
       ok("a name left as it was sends nothing", names().length === n0 + 1, String(names().length - n0));
     } catch (e) {
       results.push({ name: "grid rename settles (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- leaving the merge screen with a preview open (#842): real frames, where observers deliver ------------------
+    try {
+      if (!realFrames) {
+        skip("leaving the merge screen with a preview open: no loop error", "needs real animation frames (the real-frame run)");
+      } else if (window.innerWidth < 2000) {
+        skip("leaving the merge screen with a preview open: no loop error", `needs JW's window size; this one is ${window.innerWidth} x ${window.innerHeight}`);
+      } else {
+        const wasLib = onScreen("library");
+        const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, dims: { ...dimsMap }, map: bracketMap };
+        const errors = [];
+        const onError = (e) => errors.push(String(e.message || e));
+        window.addEventListener("error", onError);
+        try {
+          showView("library");
+          openCollection = openCollection || { name: "c", path: "E:/x" };
+          const frames = Array.from({ length: 11 }, (_, i) => ({ filename: i < 3 ? `m${i + 1}.CR3` : `q${i}.cr3`, path: `E:/x/${i < 3 ? `m${i + 1}.CR3` : `q${i}.cr3`}`, captured: "10:00" }));
+          const g = { key: "h842r", uuid: "u-h842r", is_stack: true, count: frames.length, start: 0, end: 0, frames, name: "H842R" };
+          for (const f of frames) dimsMap[f.path.toLowerCase()] = [3000, 10000]; // tall photos: the frame column has several columns (--fc-w)
+          const tag = (id, role, ev) => ({ id, role, size: 3, ev });
+          bracketMap = { "e:/x/m1.cr3": tag("m1.CR3", "base", 8), "e:/x/m2.cr3": tag("m1.CR3", "wing", 10), "e:/x/m3.cr3": tag("m1.CR3", "wing", 6) };
+          expandStack(g, null);
+          const loupe = () => document.querySelector(".stack-loupe");
+          loupe().classList.remove("entering");
+          loupe().getAnimations().forEach((a) => a.finish());
+          layoutDrawer();
+          previewViewOpen(frames[0].path, g);
+          layoutDrawer();
+          openLoupeG = g;
+          const sc0 = document.body.style.getPropertyValue("--sc-w");
+          const fc0 = loupe().style.getPropertyValue("--fc-w");
+          for (let i = 0; i < 3; i++) {
+            hdrOpen("m1.CR3");
+            await new Promise((r) => setTimeout(r, 120));
+            window.dispatchEvent(new Event("resize"));
+            await new Promise((r) => setTimeout(r, 120));
+            hdrClose();
+            await new Promise((r) => setTimeout(r, 400));
+          }
+          ok("leaving the merge screen with a preview open: no loop error", errors.filter((m) => /ResizeObserver/.test(m)).length === 0 && Math.abs(parseFloat(document.body.style.getPropertyValue("--sc-w")) - parseFloat(sc0)) < 1, `${errors.join(" | ")}; ${document.body.style.getPropertyValue("--sc-w")} vs ${sc0}`);
+          ok("...and the frame column has its several columns again (the drawer is as it was)", fc0 !== "" && loupe().style.getPropertyValue("--fc-w") === fc0, `${loupe().style.getPropertyValue("--fc-w")} vs ${fc0}`);
+        } finally {
+          window.removeEventListener("error", onError);
+          previewViewClose();
+          if (onScreen("hdr")) hdrClose();
+          removeLoupe();
+          bracketMap = saved.map;
+          openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g;
+          for (const k of Object.keys(dimsMap)) if (!(k in saved.dims)) delete dimsMap[k];
+          toggleScreen("library", wasLib);
+        }
+      }
+    } catch (e) {
+      results.push({ name: "leaving the merge screen with a preview open (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the cover pin: shown at once, put back if refused ---------------

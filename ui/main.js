@@ -791,6 +791,8 @@ function showView(name) {
   else if (name === "settings") setWindowTitle("Settings");
   // A key capture armed in Keyboard dies with the tab (#408).
   if (name !== "settings" && typeof keymapCapture !== "undefined") keymapCapture = null;
+  // The Library's measurements were not available while it was hidden: take them again now (#842).
+  if (name === "library" && typeof libraryShown === "function") libraryShown();
   // The analysis view draws the open photo's report each time it is shown.
   if (name === "analysis") renderAnalysis();
   // The dev tab reads the dev store each time it is shown (ui/devboard.js).

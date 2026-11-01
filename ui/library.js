@@ -3921,9 +3921,22 @@ function scrollColumnToOpenStack() {
 window.addEventListener("resize", () => {
   if (!stackCol) return;
   const view = views.library;
+  // The Library view is not on screen (the merge screen, Develop...): it measures 0 wide, and the column's variables worked out from that
+  // were what froze the window on the way back (#842). They are worked out again when the view is shown (libraryShown).
+  if (!view.offsetWidth) return;
   setStackColumnVars(level1CardWidth(view.offsetWidth - stackCol.sb));
   placePreviewView();
 });
+
+/// The Library view is on screen again (back from the merge screen, Develop, Settings...): what could not be measured while it was hidden is
+/// worked out now, the stack column's variables first (the drawer's layout reads them), then the drawer and the preview's place (#842).
+function libraryShown() {
+  const view = views.library;
+  if (!stackCol || !view || !view.offsetWidth) return;
+  setStackColumnVars(level1CardWidth(view.offsetWidth - stackCol.sb));
+  placePreviewView();
+  if (stackOpen()) scheduleDrawerLayout();
+}
 
 function closeLoupe() {
   const l = document.querySelector(".stack-loupe");
@@ -4152,12 +4165,19 @@ function unseatPhotos(grid) {
 /// `room` is the pixels from the frame column's left edge to the view's right edge, `over` the column's width less its content
 /// width (padding, scrollbar), `s` the content width of one column today (the stack column's), `H` the preview area's height.
 /// n columns of at least 0.8 s fit; one column is today's (#728).
+/// The most columns the level-3 frame column can have (#842: a bound on the plan's loop, far above what a window holds).
+const FRAME_COLUMNS_MAX = 24;
 function frameColumnPlan({ room, over, s, gap, maxAr, H }) {
   const pic = 2 * PV_MARGIN + Math.floor(Math.max(40, H - 2 * PV_MARGIN) * maxAr) + PV_GAP + PV_INFO_W;
   const avail = room - pic - over;
   const min = Math.floor(0.8 * s);
   let n = 1;
-  while ((n + 1) * min + n * gap <= avail) n++;
+  // #842: a column no wider than its gap makes each extra column take no room, so the sum below never reaches `avail` and the loop
+  // never ended: JW's window froze for good when `s` had gone negative (the stack column's variable was measured while the merge screen
+  // hid the Library). Such a plan is one column, and the count is capped whatever the numbers are.
+  if (Number.isFinite(min) && Number.isFinite(avail) && min + gap > 0) {
+    while (n < FRAME_COLUMNS_MAX && (n + 1) * min + n * gap <= avail) n++;
+  }
   if (n < 2) return { n: 1, c: s, pic };
   return { n, c: Math.min(s, Math.floor((avail - (n - 1) * gap) / n)), pic };
 }
