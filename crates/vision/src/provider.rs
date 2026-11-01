@@ -26,12 +26,44 @@ pub enum Want {
 }
 
 impl Want {
-    /// `STORYLIGHT_VISION_PROVIDER=cpu` forces the CPU; anything else (or
-    /// unset) means [`Want::Gpu`].
+    /// The one reader of `STORYLIGHT_VISION_PROVIDER` (#191): `cpu` forces the CPU, `gpu` or `directml` asks for the GPU, and unset or any
+    /// other value means `default`. Each caller names its own default, as measured for what it runs: the subject detectors default to
+    /// the CPU (a real pass was no faster on DirectML, docs/design/person-detection-trial.md), the AI masks to the GPU. The provider is
+    /// not part of a record's models id: it is the same model and weights, so an output that differs by provider is a bug, not a label.
+    pub fn from_env_or(default: Want) -> Self {
+        Self::from_setting(std::env::var("STORYLIGHT_VISION_PROVIDER").ok().as_deref(), default)
+    }
+
+    /// [`Want::from_env_or`] on a setting already read.
+    pub fn from_setting(setting: Option<&str>, default: Want) -> Self {
+        match setting {
+            Some(v) if v.eq_ignore_ascii_case("cpu") => Want::Cpu,
+            Some(v) if v.eq_ignore_ascii_case("gpu") || v.eq_ignore_ascii_case("directml") => Want::Gpu,
+            _ => default,
+        }
+    }
+
+    /// The AI masks' provider: the GPU unless `STORYLIGHT_VISION_PROVIDER=cpu` (see [`Want::from_env_or`]).
     pub fn from_env() -> Self {
-        match std::env::var("STORYLIGHT_VISION_PROVIDER") {
-            Ok(v) if v.eq_ignore_ascii_case("cpu") => Want::Cpu,
-            _ => Want::Gpu,
+        Self::from_env_or(Want::Gpu)
+    }
+}
+
+#[cfg(test)]
+mod want_tests {
+    use super::Want;
+
+    /// #191: one reading of the setting, each caller's own default when it says nothing useful.
+    #[test]
+    fn the_setting_picks_the_provider_and_an_unset_one_takes_the_callers_default() {
+        for default in [Want::Cpu, Want::Gpu] {
+            assert_eq!(Want::from_setting(None, default), default, "unset: the caller's default");
+            assert_eq!(Want::from_setting(Some(""), default), default, "empty: the caller's default");
+            assert_eq!(Want::from_setting(Some("tpu"), default), default, "unknown: the caller's default");
+            assert_eq!(Want::from_setting(Some("cpu"), default), Want::Cpu);
+            assert_eq!(Want::from_setting(Some("CPU"), default), Want::Cpu, "any case");
+            assert_eq!(Want::from_setting(Some("gpu"), default), Want::Gpu);
+            assert_eq!(Want::from_setting(Some("DirectML"), default), Want::Gpu);
         }
     }
 }
