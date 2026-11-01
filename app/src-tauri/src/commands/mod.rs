@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
-use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, preset, score, stack, sync, tag};
+use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, preset, score, shortlist, stack, sync, tag};
 use crate::mutations::{collection, collection_privacy, label_name, photo_collection, photo_export};
 
 /// What a command can see when it is asked to run (or whether it can).
@@ -151,6 +151,7 @@ pub fn publish_facts(facts: &[Fact], by: &str, actor: Actor, cause: &str) {
             Fact::LabelName { slot, name } => label_name::publish_changed(*slot, name),
             Fact::Tag { path, tag, edit } => tag::publish_changed(path, tag, *edit),
             Fact::Score { path, score } => score::publish_changed(path, *score),
+            Fact::Shortlist { path, on } => shortlist::publish_changed(path, *on),
             Fact::Collection { path, name, removed } => collection::publish_changed(path, name, *removed),
             Fact::Privacy { path, archived, sensitive } => collection_privacy::publish_changed(path, *archived, *sensitive),
             Fact::Moved { from, to, files } => photo_collection::publish_changed(from, to, files),
@@ -472,6 +473,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| photo_export::run(c),
         mcp: Some(PHOTO_EXPORT_AGENT),
+    },
+    CommandSpec {
+        id: "photo.shortlist.set",
+        label: "Shortlist",
+        menu: &[],
+        bindings: &[Binding { action: "shortlist", label: "Shortlist", keys: &["s"], params: "{}" }],
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"on":{"type":"boolean","description":"true puts them on their collection's shortlist, false takes them off."},"actor":{"type":"string"}},"required":["paths","on"]}"#,
+        enabled: always,
+        run: |c| shortlist::run(c),
+        mcp: None,
     },
     CommandSpec {
         id: "photo.score.set",
@@ -1100,7 +1111,7 @@ mod tests {
     /// compared in tools/ui-smoke/contract-values.js (#779), against the bindings written to tools/ui-smoke/rust-facts.json. This keeps the
     /// registry's side: the bound actions are these, and each binding's params is a JSON object.
     #[test]
-    fn the_default_bindings_are_the_twenty_actions_and_take_object_params() {
+    fn the_default_bindings_are_the_twenty_one_actions_and_take_object_params() {
         let mut seen = 0;
         for c in COMMANDS {
             for b in c.bindings {
@@ -1109,7 +1120,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 20, "pick, reject, unflag, the six color label actions, the five score actions (#710), cover, copy settings, paste settings, the crop tool, the eyedropper and open Settings are the bound actions");
+        assert_eq!(seen, 21, "pick, reject, unflag, the six color label actions, the five score actions (#710), shortlist (#839), cover, copy settings, paste settings, the crop tool, the eyedropper and open Settings are the bound actions");
     }
 
     /// A flag and the undo sent right after it are served in that order, every

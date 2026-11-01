@@ -797,6 +797,7 @@
   loadedProxy("verifyFailed", "verifyfails", "verifyFailed", "verifyFailed");
   SL.labelProxy = fieldProxy("labels", "label");
   SL.scoreProxy = fieldProxy("scores", "score");
+  SL.shortlistProxy = fieldProxy("shortlists", "shortlisted");
   // developState: the Develop edit of the photo on the bench, as a view over data.edit. A write is a dispatch (the slider code
   // still paints and renders itself; the dispatch draws what the store holds).
   const eAt = (k) => (typeof k === "string" ? SL.getState().data.edit[k] : undefined);

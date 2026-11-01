@@ -698,6 +698,21 @@ impl CatalogTx<'_> {
         Catalog::rekey_photos_tx(&self.tx, &from, &to, dest_id, files)
     }
 
+    /// Is the photo on its collection's shortlist (#839)?
+    pub fn shortlisted(&self, path: &str) -> Result<bool> {
+        Ok(self.tx.query_row("SELECT 1 FROM shortlist WHERE path=?1", params![pathkey::canon(path)], |_| Ok(())).optional()?.is_some())
+    }
+
+    /// Put a photo on its collection's shortlist, or take it off (#839). Catalog only: nothing reaches the sidecar.
+    pub fn set_shortlisted(&self, path: &str, on: bool) -> Result<()> {
+        if on {
+            self.tx.execute("INSERT OR IGNORE INTO shortlist(path) VALUES (?1)", params![pathkey::canon(path)])?;
+        } else {
+            self.tx.execute("DELETE FROM shortlist WHERE path=?1", params![pathkey::canon(path)])?;
+        }
+        Ok(())
+    }
+
     /// A photo's hand score (#710), in hundredths, if it has one.
     pub fn score_of(&self, path: &str) -> Result<Option<u16>> {
         Ok(self
@@ -2230,7 +2245,7 @@ impl Catalog {
         // Re-root every path-keyed row. `substr` past the old prefix keeps the
         // rest of the path (subfolders and filename) intact.
         for (table, column) in
-            [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("tag_edits", "path"), ("score_edits", "path")]
+            [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("tag_edits", "path"), ("score_edits", "path"), ("shortlist", "path")]
         {
             tx.execute(
                 &format!(
@@ -2303,7 +2318,7 @@ impl Catalog {
                 params![old_prefix.as_str(), new_prefix.as_str()],
             )?;
         }
-        for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("last_change", "path"), ("tag_edits", "path"), ("score_edits", "path")] {
+        for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("last_change", "path"), ("tag_edits", "path"), ("score_edits", "path"), ("shortlist", "path")] {
             tx.execute(
                 &format!(
                     "UPDATE OR IGNORE {table} SET {column} = ?2 || substr({column}, length(?1) + 1)
@@ -2558,6 +2573,23 @@ impl Catalog {
         for row in st.query_map([lo.as_str(), hi.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (p, c) = row?;
             out.insert(p, c);
+        }
+        Ok(out)
+    }
+
+    /// The photos on a shortlist under `dir` (the whole catalog when `dir` is empty), by canonical path (#839). A collection's
+    /// shortlist is the photos under its folder, as its flags are.
+    pub fn shortlist_under(&self, dir: &str) -> Result<std::collections::BTreeSet<String>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let mut st = conn.prepare("SELECT path FROM shortlist WHERE path >= ?1 AND path < ?2")?;
+        let (lo, hi) = match prefix_upper(&prefix) {
+            Some(upper) if !dir.trim().is_empty() => (prefix.as_str().to_string(), upper),
+            _ => (String::new(), String::from("\u{10ffff}")),
+        };
+        let mut out = std::collections::BTreeSet::new();
+        for row in st.query_map([lo.as_str(), hi.as_str()], |r| r.get::<_, String>(0))? {
+            out.insert(row?);
         }
         Ok(out)
     }
@@ -3709,6 +3741,7 @@ impl Catalog {
             tx.execute("UPDATE develop_edits SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE OR IGNORE tag_edits SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE OR IGNORE score_edits SET path=?2 WHERE path=?1", params![old, new])?;
+            tx.execute("UPDATE OR IGNORE shortlist SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE recents SET path=?2 WHERE kind='photo' AND path=?1", params![old, new])?;
             // Undo bookkeeping follows the photo: the conflict check, the library
             // history entries that name its path, and its Develop history scope.

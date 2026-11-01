@@ -23,6 +23,7 @@ use crate::{pathkey, Actor, CatalogTx, Element, StackSnap, SeqId};
 
 /// The `last_change` fields the undo conflict check runs under.
 pub const FLAG: &str = "flag";
+pub const SHORTLIST: &str = "shortlist";
 pub const STACK: &str = "stack";
 pub const ORDER: &str = "order";
 pub const NAME: &str = "name";
@@ -115,6 +116,8 @@ pub enum Op {
     SetTag { path: String, tag: String, edit: Option<TagEdit> },
     /// A photo's hand score (#710), in hundredths (0 to [`MAX_HAND_SCORE`]); `None` clears it, back to the measured one.
     SetScore { path: String, score: Option<u16> },
+    /// A photo on (or off) its collection's shortlist (#839), the photos to publish; independent of stacks and flags.
+    SetShortlist { path: String, on: bool },
     /// Register a folder as a collection (#55), or bring a removed one back; nothing when it is already there. The
     /// inverse removes it again (a row this made stays, hidden: nothing is deleted).
     AddCollection { path: String, name: String, source: String },
@@ -253,6 +256,8 @@ pub enum Fact {
     Tag { path: String, tag: String, edit: Option<TagEdit> },
     /// This photo's hand score, now `score` in hundredths (None: the measured score stands).
     Score { path: String, score: Option<u16> },
+    /// This photo is now on its collection's shortlist (`on`), or off it (#839).
+    Shortlist { path: String, on: bool },
     /// This collection's own Archived and Sensitive flags are now these (#707).
     Privacy { path: String, archived: bool, sensitive: bool },
     /// This collection changed (#55): added, renamed, removed or brought back; `removed` is what it is now.
@@ -372,6 +377,14 @@ impl Op {
                 }
                 tx.collection_set_removed(path, *removed)?;
                 Ok(Op::SetCollectionRemoved { path: path.clone(), removed: was })
+            }
+            Op::SetShortlist { path, on } => {
+                let before = tx.shortlisted(path)?;
+                if before == *on {
+                    return Ok(Op::none());
+                }
+                tx.set_shortlisted(path, *on)?;
+                Ok(Op::SetShortlist { path: path.clone(), on: before })
             }
             Op::SetScore { path, score } => {
                 anyhow::ensure!(score.map_or(true, |s| s <= MAX_HAND_SCORE), "a score is 0 to {}.{:02}", MAX_HAND_SCORE / 100, MAX_HAND_SCORE % 100);
@@ -578,6 +591,7 @@ impl Op {
                 Op::SetCaption { path, .. } => add((path.clone(), CAPTION)),
                 Op::SetTag { path, .. } => add((path.clone(), TAGS)),
                 Op::SetScore { path, .. } => add((path.clone(), SCORE)),
+                Op::SetShortlist { path, .. } => add((path.clone(), SHORTLIST)),
                 Op::AddCollection { path, .. } | Op::RenameCollection { path, .. } | Op::SetCollectionRemoved { path, .. } => {
                     add((pathkey::canon(path), COLLECTION))
                 }
@@ -609,7 +623,7 @@ impl Op {
         self.flat()
             .into_iter()
             .filter_map(|op| match op {
-                Op::SetFlag { path, .. } | Op::SetCaption { path, .. } | Op::SetLabel { path, .. } | Op::SetTag { path, .. } | Op::SetScore { path, .. } => Some(path.as_str()),
+                Op::SetFlag { path, .. } | Op::SetCaption { path, .. } | Op::SetLabel { path, .. } | Op::SetTag { path, .. } | Op::SetScore { path, .. } | Op::SetShortlist { path, .. } => Some(path.as_str()),
                 _ => None,
             })
             .collect()
@@ -645,6 +659,7 @@ impl Op {
                 pathkey::canon(p) == pathkey::canon(q) && c == d
             }
             (Op::SetScore { path: p, score: a }, Op::SetScore { path: q, score: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
+            (Op::SetShortlist { path: p, on: a }, Op::SetShortlist { path: q, on: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
             (Op::AddCollection { path: p, name: a, .. }, Op::AddCollection { path: q, name: b, .. }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
             (Op::RenameCollection { path: p, name: a }, Op::RenameCollection { path: q, name: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
             (Op::SetCollectionRemoved { path: p, removed: a }, Op::SetCollectionRemoved { path: q, removed: b }) => pathkey::canon(p) == pathkey::canon(q) && a == b,
@@ -764,6 +779,7 @@ impl Op {
                 Op::SetLabelName { slot, name } => out.push(Fact::LabelName { slot: *slot, name: name.trim().to_string() }),
                 Op::SetTag { path, tag, edit } => out.push(Fact::Tag { path: pathkey::canon(path), tag: tag.clone(), edit: *edit }),
                 Op::SetScore { path, score } => out.push(Fact::Score { path: pathkey::canon(path), score: *score }),
+                Op::SetShortlist { path, on } => out.push(Fact::Shortlist { path: pathkey::canon(path), on: *on }),
                 Op::AddCollection { path, .. } | Op::RenameCollection { path, .. } | Op::SetCollectionRemoved { path, .. } => {
                     let (name, removed) = tx.collection_state(path)?.unwrap_or_default();
                     out.push(Fact::Collection { path: pathkey::canon(path), name, removed });

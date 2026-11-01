@@ -332,7 +332,9 @@ const KEYMAP = {
   edit: ["Enter", "e"],
   back: ["Escape"],
   cover: ["c"],
-  stack: ["s"],
+  stack: [],
+  // The collection shortlist (#839): S puts the photos P and X act on on the shortlist, or takes them off (it was the stack key).
+  shortlist: ["s"],
   winnow: ["w"],
   copySettings: ["ctrl+shift+c"],
   pasteSettings: ["ctrl+shift+v"],
@@ -459,6 +461,7 @@ const KEYMAP_LABELS = {
   edit: "Open in Develop",
   back: "Back",
   cover: "Set as collection cover",
+  shortlist: "Shortlist",
   stack: "Open or close the stack",
   winnow: "Winnow the stack",
   copySettings: "Copy settings",
@@ -504,7 +507,7 @@ const canonKey = (b) => (b.length === 1 || b.includes("+") ? b.toLowerCase() : b
 let keymapCapture = null; // the action currently listening for a keypress
 
 /// The culling actions: what Settings > Culling shows of the keymap (all of it is under Keyboard).
-const CULLING_ACTIONS = ["pick", "reject", "unflag", "pickNext", "rejectNext", "red", "yellow", "green", "blue", "purple", "unlabel", "score0", "score1", "score2", "score3", "score4"];
+const CULLING_ACTIONS = ["pick", "reject", "unflag", "pickNext", "rejectNext", "red", "yellow", "green", "blue", "purple", "unlabel", "score0", "score1", "score2", "score3", "score4", "shortlist"];
 
 /// Paint every keymap editor on the screen (Culling's and Keyboard's): one keymap, both live.
 function renderKeymapEditor() {
@@ -1382,6 +1385,7 @@ async function enterImporting(c) {
   invoke("library_flags", { dir: c.path }).then((m) => here() && SL.dispatch({ type: "fact/flags.loaded", flags: m || {} })).catch(() => {});
   loadLabels(c.path, here);
   loadScores(c.path, here);
+  loadShortlist(c.path, here);
   scheduleRegroup(c.path);
 }
 
@@ -1691,6 +1695,7 @@ async function enterCollection(c, focusFrame) {
     invoke("library_flags", { dir: c.path }).then((m) => here() && SL.dispatch({ type: "fact/flags.loaded", flags: m || {} })).catch(() => {});
   loadLabels(c.path, here);
   loadScores(c.path, here);
+  loadShortlist(c.path, here);
     // Stored dimensions alongside the flags (#141) — the drawer and Welcome use
     // them instead of probing a thumbnail for its aspect.
     invoke("library_dims", { dir: c.path }).then((m) => here() && SL.dispatch({ type: "fact/dims.loaded", dims: m || {} })).catch(() => {});
@@ -1770,6 +1775,7 @@ async function enterCollection(c, focusFrame) {
     if (here()) SL.dispatch({ type: "fact/flags.loaded", flags: flags || {} });
     loadLabels(c.path, here);
   loadScores(c.path, here);
+  loadShortlist(c.path, here);
     const result = await scanP;
     // Only this visit's own entry: a later visit may have replaced it.
     if (inflightScans.get(c.path) === gen) inflightScans.delete(c.path);
@@ -2228,6 +2234,10 @@ function singleFlagMarkHtml(c) {
   const m = singleFlagMark(c);
   return m ? `<span class="count ${m.cls}" data-single="1" title="${m.title}">${m.text}</span>` : "";
 }
+/// A single photo's shortlist mark (#839), in the top right group left of its flag badge: the bookmark, or nothing. `g` is the tile's stack.
+function singleShortlistMarkHtml(g) {
+  return g.frames.length === 1 && shortlistedOf(g.frames[0].path) && shortlistMarkShown("stacks") ? `<span class="sl-mark" title="${SHORTLIST_MARK_TITLE}"></span>` : "";
+}
 
 /// What a stack's HDR badge says, or null when it holds no bracket: { cls, text, title }.
 function stackHdrInfo(g) {
@@ -2282,7 +2292,7 @@ function groupingInnerHtml(g) {
   const meta = isStack ? stackMetaHtml(g, c, tr) : esc(tr);
   return `
       <div class="stack" data-act="open">
-        ${isStack ? `<span class="count ${badge.cls}" title="${plural(g.count, "photo")}">${badge.text}</span>` : singleFlagMarkHtml(c)}
+        ${isStack ? `<span class="count ${badge.cls}" title="${plural(g.count, "photo")}">${badge.text}</span>` : singleFlagMarkHtml(c)}${isStack ? "" : singleShortlistMarkHtml(g)}
         ${dngCover}
         ${isStack ? stackHdrBadge(g) : ""}
         ${stack}
@@ -3349,7 +3359,7 @@ function figureState(f, ctx) {
   const fl = flagOf(f.path);
   const trophy = ctx.winner != null && f.filename === ctx.winner;
   return {
-    classes: { selected: ctx.selected.has(f.filename), focus: f.filename === ctx.focus, pick: fl === 1, reject: fl === -1, trophy, "bracket-member": !!b && b.role !== "base" },
+    classes: { selected: ctx.selected.has(f.filename), focus: f.filename === ctx.focus, pick: fl === 1, reject: fl === -1, trophy, shortlisted: shortlistedOf(f.path) && shortlistMarkShown("stacks"), "bracket-member": !!b && b.role !== "base" },
     mark: fl === 1 ? "⚑" : fl === -1 ? "✕" : "",
     trophy,
     trophyTitle: ctx.trophyTitle,
@@ -3382,7 +3392,7 @@ function framePanel(g) {
                  ${photoNumberHtml(i + 1)}${badgeRow(f)}
                  <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(f.path))}" draggable="false" data-path="${esc(f.path)}" alt="">
                  ${decodeBadge(f.path)}${verifyBadge(f.path)}
-                 <div class="tile-line"><span class="tl-name">${esc(f.filename)}</span><span class="tl-mark">${st.trophy ? `<span class="trophy-badge" title="${esc(st.trophyTitle)}">🏆</span>` : ""}<span class="flag-badge" aria-hidden="true">${st.mark}</span></span></div>
+                 <div class="tile-line"><span class="tl-name">${esc(f.filename)}</span><span class="tl-mark">${st.trophy ? `<span class="trophy-badge" title="${esc(st.trophyTitle)}">🏆</span>` : ""}<span class="sl-mark" title="${SHORTLIST_MARK_TITLE}" aria-hidden="true"></span><span class="flag-badge" aria-hidden="true">${st.mark}</span></span></div>
                </figure>`;
             }
           )
@@ -4793,22 +4803,33 @@ const flagWord = (path) => ({ 1: "pick", "-1": "reject" })[flagOf(path)] || "non
 /// The three buttons are presets of it; the palette's /show can ask for the others. It is
 /// kept as the letters of its flags, with the presets under their button names.
 const FILTER_LETTERS = { all: "pur", picks: "p", keep: "pu" };
+/// The Filter card's Shortlisted box (#839) is one more letter, "s", after the flags: "ps" shows the shortlisted photos that are picked, "purs"
+/// all the shortlisted photos whatever their flag, "s" none (no flag chosen), no "s" the shortlist does not narrow anything. It narrows
+/// the flag choice (AND), it never widens it.
+const filterParts = (filter) => {
+  const l = String(FILTER_LETTERS[filter] || filter);
+  return { flags: l.replace(/s/g, ""), shortlisted: l.includes("s") };
+};
+/// Is no flag chosen (nothing shown)? The empty filter lasts seconds (below); with Shortlisted on it is "s".
+const emptyFlagFilter = (filter) => filter === "" || filter === "s";
 // `flagFilter` is an accessor over view.library.flagFilter (ui/state/page.js), "all" to start
 const filterOn = () => flagFilter !== "all";
 
 /// The filter for these letters ("pur" = everything): a button's name when one matches.
 const filterForLetters = (letters) => {
   const l = ["p", "u", "r"].filter((c) => String(letters).replace(/n/g, "u").includes(c)).join(""); // "" = no flag chosen: nothing is shown
+  if (String(letters).includes("s")) return l + "s"; // Shortlisted narrows whatever the flags are (#839)
   return Object.keys(FILTER_LETTERS).find((k) => FILTER_LETTERS[k] === l) || l;
 };
 
-/// How many photos of the whole collection carry each flag (the Filter card's counts: not what the filter shows).
+/// How many photos of the whole collection carry each flag, and how many are shortlisted `s` (the Filter card's counts: not what the filter shows).
 function flagCounts() {
-  const n = { p: 0, u: 0, r: 0 };
+  const n = { p: 0, u: 0, r: 0, s: 0 };
   for (const g of groupings) {
     for (const f of g.frames || []) {
       const v = flagOf(f.path);
       n[v === 1 ? "p" : v === -1 ? "r" : "u"]++;
+      if (shortlistedOf(f.path)) n.s++;
     }
   }
   return n;
@@ -4817,8 +4838,10 @@ function flagCounts() {
 /// Does one frame survive `filter`?
 const framePassesFilter = (filter, path) => {
   if (filter === "all") return true;
+  const { flags, shortlisted } = filterParts(filter);
+  if (shortlisted && !shortlistedOf(path)) return false;
   const f = flagOf(path);
-  return (FILTER_LETTERS[filter] || filter).includes(f === 1 ? "p" : f === -1 ? "r" : "u");
+  return flags.includes(f === 1 ? "p" : f === -1 ? "r" : "u");
 };
 
 /// The stacks the screen renders under `filter` (#591): each reduced to the frames
@@ -4882,15 +4905,16 @@ function startEmptyFilter() {
     state.left -= 1;
     if (state.left > 0) return paint();
     stopEmptyFilter();
-    if (flagFilter !== "") return;
-    if (openCollection) setFlagFilter("all");
-    else flagFilter = "all";
+    if (!emptyFlagFilter(flagFilter)) return;
+    const back = flagFilter === "s" ? "purs" : "all"; // every flag ticked again; a Shortlisted box that was ticked stays ticked
+    if (openCollection) setFlagFilter(back);
+    else flagFilter = back;
   }, 1000);
 }
 
 function setFlagFilter(v) {
   flagFilter = v;
-  if (v === "") startEmptyFilter();
+  if (emptyFlagFilter(v)) startEmptyFilter();
   else stopEmptyFilter();
   // The grid is drawn from the stacks that pass; so is an open drawer (#591).
   renderCollectionLive(stackOpen());
@@ -4913,7 +4937,7 @@ function applyFlagFilter() {
   if (empty) {
     const anyVisible = !!empty.querySelector(".grouping");
     empty.classList.toggle("all-filtered", !anyVisible && filterOn());
-    empty.classList.toggle("no-flags", flagFilter === ""); // nothing chosen: the empty state says so (index.html)
+    empty.classList.toggle("no-flags", emptyFlagFilter(flagFilter)); // nothing chosen: the empty state says so (index.html)
   }
   paintFilterCounts(flagCounts()); // a flag changed (or a stack arrived): the card's counts follow
 }
@@ -4929,9 +4953,11 @@ function paintShownCount() {
 
 function shownCountText() {
   const total = groupings.reduce((n, g) => n + g.frames.length, 0);
-  if (!filterOn()) return plural(openCollection && openCollection.count != null ? openCollection.count : total, "photo");
+  const sl = shortlistCount(); // "· 15 on the shortlist" (#839), only when there is one
+  const onList = sl ? ` \u00b7 ${sl} on the shortlist` : "";
+  if (!filterOn()) return plural(openCollection && openCollection.count != null ? openCollection.count : total, "photo") + onList;
   const shown = visibleStacks(groupings, flagFilter).reduce((n, g) => n + g.frames.length, 0);
-  return `${shown} of ${total} photos shown`;
+  return `${shown} of ${total} photos shown${onList}`;
 }
 
 /// The open drawer's count under the filter: "3 photos \u00b7 9 hidden".
@@ -4950,6 +4976,7 @@ function paintFlags(panel, { selectionOnly = false } = {}) {
       const f = flagOf(fig.dataset.path);
       fig.classList.toggle("pick", f === 1);
       fig.classList.toggle("reject", f === -1);
+      fig.classList.toggle("shortlisted", shortlistedOf(fig.dataset.path) && shortlistMarkShown("stacks"));
       const badge = fig.querySelector(".flag-badge");
       if (badge) badge.textContent = f === 1 ? "⚑" : f === -1 ? "✕" : "";
     });
@@ -5123,6 +5150,16 @@ function paintGridFlagsInPlace(onlyKeys) {
     }
     // A single photo: its flag is the same badge in the same corner as a stack's (#752, JW: "I'm confused about why the X changes from
     // left to right here"): a pick is the green done badge with a flag, a reject the white-on-red cross, an unflagged photo has none.
+    let mk = stack.querySelector(":scope > .sl-mark"); // its shortlist mark (#839), left of the flag badge
+    const wantMark = singleShortlistMarkHtml(g) !== "";
+    if (wantMark && !mk) {
+      mk = document.createElement("span");
+      mk.className = "sl-mark";
+      mk.title = SHORTLIST_MARK_TITLE;
+      stack.appendChild(mk);
+    } else if (!wantMark && mk) {
+      mk.remove();
+    }
     let badge = stack.querySelector(":scope > .count");
     if (!pick && !rej) {
       if (badge) badge.remove();
@@ -5169,7 +5206,9 @@ SL.render((next, prev) => {
   if (next.data.photos === prev.data.photos) return;
   const changed = [];
   for (const k of new Set([...Object.keys(next.data.photos), ...Object.keys(prev.data.photos)])) {
-    if (((next.data.photos[k] || {}).flag || 0) !== ((prev.data.photos[k] || {}).flag || 0)) changed.push(k);
+    const a = next.data.photos[k] || {}, b = prev.data.photos[k] || {};
+    // the shortlist (#839) repaints through the same pass: its mark sits beside the flag's, and a filter on it moves photos like a flag does
+    if ((a.flag || 0) !== (b.flag || 0) || !!a.shortlisted !== !!b.shortlisted) changed.push(k);
   }
   if (!changed.length) return;
   rankingAfterFlag(changed);
@@ -5416,6 +5455,7 @@ window.addEventListener("keydown", (e) => {
   else if (act === "unflag") { e.preventDefault(); applyFlag(0); }
   else if (labelWordOf(act)) { e.preventDefault(); applyLabel(labelWordOf(act)); }
   else if (act === "unlabel") { e.preventDefault(); sendLabel(drawerLabelPaths(), null); }
+  else if (act === "shortlist") { e.preventDefault(); applyShortlist(); }
   else if (scoreValueOf(act) != null) { e.preventDefault(); drawerScoreKey(act); }
   else if (act === "pickNext") { e.preventDefault(); applyFlag(1, true); }
   else if (act === "rejectNext") { e.preventDefault(); applyFlag(-1, true); }
@@ -5428,7 +5468,7 @@ window.addEventListener("keydown", (e) => {
   }
   else if (act === "winnow") { e.preventDefault(); winnowToggle(); }
   else if (act === "back" || act === "stack") {
-    // Escape closes an open context menu first, then Winnow, the loupe last; S (Stack) toggles.
+    // Escape closes an open context menu first, then Winnow, the loupe last (the stack action has no default key now: S is the shortlist).
     if (menuOpen) return;
     e.preventDefault();
     if (act === "back" && winnowLeave()) return;
@@ -5485,6 +5525,7 @@ function loadFlagFor(path) {
     .catch(() => {});
   loadLabels(dir).then(() => { if (path === currentDevelopPath) paintDevelopLabel(); });
   loadScores(dir);
+  loadShortlist(dir);
 }
 
 /// Redraw the Info card's Flag row for the open photo.
@@ -5505,10 +5546,11 @@ window.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const act = keyAction(e);
   if (act === "stack") {
-    // S opens the selected stack; with several selected, the first in grid order (#589).
+    // The stack key (none by default since S became the shortlist, #839; a rebind still works) opens the selected stack; with several
+    // selected, the first in grid order (#589).
     e.preventDefault();
     const first = visibleStacks(groupings, flagFilter).find((g) => selectedGroupings.has(g.key));
-    if (!first) return void showKeyHint("Select a stack first, then press S to open it.");
+    if (!first) return void showKeyHint(`Select a stack first, then press ${keyLabel((KEYMAP.stack || [""])[0] || "")} to open it.`);
     const el = document.querySelector(`.grouping[data-key="${CSS.escape(first.key)}"] .stack`);
     expandStack(first, el);
     return;
@@ -5519,6 +5561,7 @@ window.addEventListener("keydown", (e) => {
   else if (act === "unflag") { e.preventDefault(); applyGridFlag(0); }
   else if (labelWordOf(act)) { e.preventDefault(); applyGridLabel(labelWordOf(act)); }
   else if (act === "unlabel") { e.preventDefault(); sendLabel(gridLabelPaths(), null); }
+  else if (act === "shortlist") { e.preventDefault(); applyGridShortlist(); }
   else if (scoreValueOf(act) != null) { e.preventDefault(); gridScoreKey(act); }
 });
 

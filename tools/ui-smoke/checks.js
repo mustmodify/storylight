@@ -514,7 +514,7 @@
       setScreen("library"); // the drawer's keys belong to the Library
       focusFile = "a.cr3";
       frameSelection.clear();
-      const edits = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && /^photo\.(flag|label|score)\.set$/.test(c.args.topic)).length;
+      const edits = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && /^photo\.(flag|label|score|shortlist)\.set$/.test(c.args.topic)).length;
       const key = (el, k) => el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
       // the control: the same keys on the page DO change the focused photo
       const before = edits();
@@ -522,7 +522,7 @@
       key(document.body, "7");
       ok("(control) with no box open, P and 7 on the page flag and label the focused photo", edits() === before + 2, String(edits() - before));
       // the password box open: every letter and digit a password may hold goes to the field and nowhere else
-      const typed = [..."pxuPXUc0123456789"];
+      const typed = [..."pxuPXUsSc0123456789"];
       pending = askPassword({ title: "Unlock x", text: "y", twice: false, okLabel: "Unlock", submit: async () => {} });
       const field = $("privacy-password");
       const again = edits();
@@ -544,6 +544,198 @@
       openGrouping = saved.key;
       openLoupeG = saved.g;
       focusFile = saved.focus;
+      window.__SL_CALLS.length = mark;
+    }
+  });
+
+  // --- the shortlist (#839): S, the mark, the Filter card's Shortlisted box, the header count -----------------------------
+  section("the shortlist", () => {
+    const body = document.getElementById("library-body");
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, develop: openInDevelop, map: { ...shortlistMap }, flags: { ...flagMap }, filter: flagFilter, groupings, html: body.innerHTML, fail: window.__SL_BUS_FAIL, sel: new Set(selectedGroupings) };
+    const mark = window.__SL_CALLS.length;
+    let libraryWas = true;
+    try {
+      openCollection = { name: "x", path: "E:/x", count: 3 };
+      for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+      setFlags({});
+      const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
+      const g = { key: "sl", uuid: "u-sl", is_stack: true, count: 3, start: 0, end: 0, frames, name: "SL" };
+      groupings = [g];
+      expandStack(g, null);
+      const fig = (n) => document.querySelector(`.stack-loupe figure[data-file="${n}.cr3"]`);
+      const press = (key, target = document.body, extra = {}) => target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra }));
+      const sent = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.shortlist.set").map((c) => c.args.payload);
+      const fact = (path, on) => window.__SL_EMIT("bus://message", { topic: "photo.shortlist.changed", payload: { path, on }, origin: "backend" });
+      const shown = (el) => !!el && getComputedStyle(el).display !== "none";
+      openInDevelop = () => {};
+      libraryWas = onScreen("library");
+      setScreen("library"); // the drawer's keys belong to the Library
+      focusFile = "a.cr3";
+      frameSelection.clear();
+
+      ok("S is the shortlist: the keymap, its label and Settings > Culling say so, and the stack action has no key", KEYMAP.shortlist.join() === "s" && KEYMAP.stack.length === 0 && KEYMAP_LABELS.shortlist === "Shortlist" && CULLING_ACTIONS.includes("shortlist"), JSON.stringify([KEYMAP.shortlist, KEYMAP.stack]));
+      ok("the registry's binding agrees (the stub's command_list carries it)", registryBindings.some((b) => b.action === "shortlist" && b.keys.join() === "s" && b.command === "photo.shortlist.set"));
+      ok("no mark on any frame to begin with", !shown(fig("a").querySelector(".sl-mark")) && !fig("a").classList.contains("shortlisted"));
+
+      // the drawer
+      press("s");
+      ok("S shortlists the focused frame in the store", shortlistMap["e:/x/a.cr3"] === true && shortlistedOf("E:/x/a.cr3"), JSON.stringify(shortlistMap));
+      ok("...its figure wears the bookmark, on the line under the photo beside the flag badge, and no other frame does", fig("a").classList.contains("shortlisted") && shown(fig("a").querySelector(".tl-mark .sl-mark")) && !shown(fig("b").querySelector(".sl-mark")));
+      ok("...as one photo.shortlist.set request {paths, on}", sent().length === 1 && sent()[0].on === true && sent()[0].paths.join() === "E:/x/a.cr3" && sent()[0].actor === "user", JSON.stringify(sent()));
+      press("s");
+      ok("S again takes it off (every target was on): on false, the mark gone", !shortlistedOf("E:/x/a.cr3") && sent()[1].on === false && !fig("a").classList.contains("shortlisted") && !shown(fig("a").querySelector(".sl-mark")), JSON.stringify(sent()));
+      frameSelection.clear();
+      frameSelection.add("a.cr3");
+      frameSelection.add("b.cr3");
+      press("s");
+      ok("with two frames selected S shortlists both, in one request", shortlistedOf("E:/x/a.cr3") && shortlistedOf("E:/x/b.cr3") && sent().slice(-1)[0].paths.length === 2 && sent().slice(-1)[0].on === true, JSON.stringify(sent().slice(-1)));
+      fact("E:/x/b.cr3", false);
+      press("s");
+      ok("a mixed selection is put on, not taken off", shortlistedOf("E:/x/a.cr3") && shortlistedOf("E:/x/b.cr3") && sent().slice(-1)[0].on === true, JSON.stringify(sent().slice(-1)));
+      press("s");
+      ok("...and when every one is on S takes them all off", !shortlistedOf("E:/x/a.cr3") && !shortlistedOf("E:/x/b.cr3") && sent().slice(-1)[0].on === false);
+      frameSelection.clear();
+      focusFile = "a.cr3";
+
+      // flags and the shortlist do not know each other
+      press("p");
+      press("s");
+      ok("a pick and the shortlist sit on the same photo independently", flagMap["e:/x/a.cr3"] === 1 && shortlistedOf("E:/x/a.cr3"));
+      press("u");
+      press("s");
+      ok("...and unflagging and un-shortlisting each leave the other", !flagMap["e:/x/a.cr3"] && !shortlistedOf("E:/x/a.cr3"));
+
+      // typing S in a text field does nothing
+      const n0 = sent().length;
+      const field = document.createElement("input");
+      const area = document.createElement("textarea");
+      document.body.append(field, area);
+      press("s", field);
+      press("S", area);
+      press("s", document.body, { ctrlKey: true });
+      field.remove();
+      area.remove();
+      ok("S typed in a text field or textarea, or with Ctrl, shortlists nothing", sent().length === n0 && !shortlistedOf("E:/x/a.cr3"), String(sent().length - n0));
+
+      // a refusal puts the shortlist back
+      window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}), "photo.shortlist.set": "no" };
+      press("s");
+      ok("(the request is refused: the mark shows at once)", shortlistedOf("E:/x/a.cr3"));
+      delete window.__SL_BUS_FAIL["photo.shortlist.set"];
+
+      // a change from elsewhere (Claude, an undo, a redo) arrives as a fact and shows
+      for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+      fact("E:/x/c.cr3", true);
+      ok("a photo.shortlist.changed fact paints the frame", shortlistedOf("E:/x/c.cr3") && fig("c").classList.contains("shortlisted") && shown(fig("c").querySelector(".sl-mark")));
+      fact("E:/x/c.cr3", false);
+      ok("...and the fact that takes it off removes the mark", !shortlistedOf("E:/x/c.cr3") && !fig("c").classList.contains("shortlisted") && !shown(fig("c").querySelector(".sl-mark")));
+
+      // the one condition for the mark
+      ok("shortlistMarkShown is the one condition, and it says yes for the Stacks view", shortlistMarkShown("stacks") === true);
+
+      // preview-view
+      focusFile = "b.cr3";
+      previewViewOpen("E:/x/b.cr3", g);
+      const pv = () => document.querySelector("#preview-view .pv-shortlisted");
+      ok("preview-view says nothing about the shortlist for a photo not on it", !!pv() && pv().hidden);
+      press("s");
+      ok("S in preview-view shortlists the photo shown and the info line says Shortlisted", shortlistedOf("E:/x/b.cr3") && !pv().hidden && /Shortlisted/.test(pv().textContent) && previewViewIsOpen(), pv() && pv().textContent);
+      fact("E:/x/b.cr3", false);
+      ok("...and a fact that takes it off clears the words", pv().hidden);
+      previewViewClose();
+
+      // full-view
+      focusFile = "b.cr3";
+      fig("b").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      const fvs = () => document.querySelector("#fullview .fv-sl");
+      ok("(full-view is open on b)", fullViewIsOpen() && fvs().hidden);
+      const nBefore = sent().length;
+      press("s");
+      ok("S in full-view shortlists the photo shown, once (the drawer's handler does not act too), and the bar says so", shortlistedOf("E:/x/b.cr3") && sent().length === nBefore + 1 && sent().slice(-1)[0].paths.join() === "E:/x/b.cr3" && !fvs().hidden && fullViewIsOpen(), JSON.stringify(sent().slice(-1)));
+      press("s");
+      ok("...and again takes it off", !shortlistedOf("E:/x/b.cr3") && fvs().hidden && sent().slice(-1)[0].on === false);
+      press("Escape");
+      ok("(full-view closed)", !fullViewIsOpen());
+
+      // the stack column's frames, then the collection grid: a stack is all its frames
+      closeLoupe();
+      const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+      groupings = [mk("k1", ["a", "b", "c"]), mk("k2", ["d"])];
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      selectedGroupings.clear();
+      press("s");
+      ok("on the grid with nothing selected S does nothing", sent().slice(-1)[0].on === false && !shortlistedOf("E:/x/a.cr3"));
+      const nGrid = sent().length;
+      selectedGroupings.add("k1");
+      press("s");
+      ok("on the grid S shortlists every frame of the selected stack, in one request", sent().length === nGrid + 1 && sent().slice(-1)[0].paths.join() === "E:/x/a.cr3,E:/x/b.cr3,E:/x/c.cr3" && sent().slice(-1)[0].on === true && !!document.querySelector(".stack-loupe:not(.leaving)") === false, JSON.stringify(sent().slice(-1)));
+      ok("...S did not open the stack", !document.querySelector(".stack-loupe:not(.leaving)") && openGrouping !== "k1");
+      selectedGroupings.add("k2");
+      press("s");
+      ok("with a stack and a single selected, a mixed selection is put on", sent().slice(-1)[0].paths.length === 4 && sent().slice(-1)[0].on === true && shortlistedOf("E:/x/d.cr3"));
+      const card = (k) => document.querySelector(`.grouping[data-key="${k}"] .stack`);
+      ok("...the single card wears the bookmark in its corner, and the stack card none (no per-stack mark)", !!card("k2").querySelector(":scope > .sl-mark") && !card("k1").querySelector(":scope > .sl-mark"));
+      flagMap["e:/x/d.cr3"] = 1;
+      ok("...left of its flag badge, which is still there", !!card("k2").querySelector(":scope > .count[data-single]") && !!card("k2").querySelector(":scope > .sl-mark"));
+      fact("E:/x/d.cr3", false);
+      ok("a fact that takes the single off removes its mark", !card("k2").querySelector(":scope > .sl-mark"));
+      press("s");
+      ok("S on the grid again, with every frame on but one, puts all on (the single again)", sent().slice(-1)[0].on === true);
+      press("s");
+      ok("...and a third time takes all four off", sent().slice(-1)[0].on === false && !shortlistedOf("E:/x/a.cr3") && !shortlistedOf("E:/x/d.cr3"));
+      delete flagMap["e:/x/d.cr3"];
+
+      // the Filter card's Shortlisted box: it narrows the flag choice (AND)
+      for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+      groupings = [mk("k1", ["a", "b", "c"]), mk("k2", ["d", "e"])];
+      setFlags({ "e:/x/a.cr3": 1, "e:/x/b.cr3": 1, "e:/x/d.cr3": -1 });
+      for (const p of ["E:/x/a.cr3", "E:/x/c.cr3", "E:/x/d.cr3", "E:/x/e.cr3"]) shortlistMap[pathKey(p)] = true;
+      // on the shortlist: a (pick), c (unflagged), d (reject), e (unflagged); not on it: b (pick)
+      const passing = (filter) => groupings.flatMap((x) => x.frames).filter((f) => framePassesFilter(filter, f.path)).map((f) => f.filename.replace(".cr3", "")).join("");
+      ok("Shortlisted alone (every flag ticked) shows all the shortlisted photos, any flag", passing("purs") === "acde", passing("purs"));
+      ok("Shortlisted + Picked shows the shortlisted photos that are picked", passing("ps") === "a", passing("ps"));
+      ok("Shortlisted + Picked + Rejected", passing("prs") === "ad", passing("prs"));
+      ok("Shortlisted + Unflagged", passing("us") === "ce", passing("us"));
+      ok("Picked alone is today's: every pick, shortlisted or not", passing("picks") === "ab" && passing("p") === "ab", passing("p"));
+      ok("off is everything", passing("all") === "abcde");
+      ok("Shortlisted with no flag ticked shows nothing, and is an empty flag filter", passing("s") === "" && emptyFlagFilter("s") && emptyFlagFilter("") && !emptyFlagFilter("ps"));
+      ok("filterForLetters keeps the box: the flags then s", filterForLetters("pur") === "all" && filterForLetters("p") === "picks" && filterForLetters("purs") === "purs" && filterForLetters("sp") === "ps" && filterForLetters("s") === "s");
+      ok("a stack under it shows only its passing frames, with the rest counted as hidden", (() => { const v = visibleStacks(groupings, "ps"); return v.length === 1 && v[0].key === "k1" && v[0].frames.length === 1 && v[0].hidden === 2; })());
+      ok("the Filter card has a Shortlisted row with its count, beside the flag rows", (() => { const h = document.createElement("div"); h.innerHTML = filterCardHtml("ps", flagCounts()); const r = h.querySelector('input[data-flag="s"]'); return !!r && r.checked && !h.querySelector('input[data-flag="p"]:not(:checked)') === true && h.querySelector('input[data-flag="u"]').checked === false && h.querySelector('.hcount[data-count="s"]').textContent === "4" && h.querySelectorAll("input").length === 4; })());
+      ok("...unticked when the filter has no s", (() => { const h = document.createElement("div"); h.innerHTML = filterCardHtml("pur", flagCounts()); return h.querySelector('input[data-flag="s"]').checked === false; })());
+      ok("flagCounts counts the shortlisted photos of the collection, not what the filter shows", flagCounts().s === 4 && flagCounts().p === 2);
+
+      // the header count
+      openCollection = { name: "x", path: "E:/x", count: 5 };
+      flagFilter = "all";
+      ok("the header says how many photos are on the shortlist", shownCountText() === "5 photos \u00b7 4 on the shortlist", shownCountText());
+      flagFilter = "ps";
+      ok("...and still says how many are shown under a filter", shownCountText() === "1 of 5 photos shown \u00b7 4 on the shortlist", shownCountText());
+      flagFilter = "all";
+      for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+      ok("...and says nothing about it when there is none", shownCountText() === "5 photos", shownCountText());
+    } finally {
+      if (fullViewIsOpen()) fullViewClose();
+      try { previewViewClose(); } catch (e) {}
+      closeLoupe();
+      goBack();
+      toggleScreen("library", libraryWas);
+      openInDevelop = saved.develop;
+      for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+      Object.assign(shortlistMap, saved.map);
+      setFlags(saved.flags);
+      flagFilter = saved.filter;
+      frameSelection.clear();
+      selectedGroupings.clear();
+      saved.sel.forEach((k) => selectedGroupings.add(k));
+      body.innerHTML = saved.html;
+      groupings = saved.groupings;
+      openCollection = saved.coll;
+      openGrouping = saved.key;
+      openLoupeG = saved.g;
+      focusFile = saved.focus;
+      if (saved.fail === undefined) delete window.__SL_BUS_FAIL; else window.__SL_BUS_FAIL = saved.fail;
       window.__SL_CALLS.length = mark;
     }
   });
@@ -830,7 +1022,11 @@
 
       fig("c").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
       press("s");
-      ok("S leaves it too", !fullViewIsOpen() && focusFile === "c.cr3");
+      ok("S shortlists the photo shown and does not leave full-view (S was the stack key; #839)", fullViewIsOpen() && shortlistedOf("E:/x/c.cr3"));
+      press("s");
+      ok("...and S again takes it off", fullViewIsOpen() && !shortlistedOf("E:/x/c.cr3"));
+      press("Escape");
+      ok("Esc leaves it", !fullViewIsOpen() && focusFile === "c.cr3");
       fig("a").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
       goBack();
       ok("Back (the mouse's side button) closes full-view before the drawer", !fullViewIsOpen() && !!document.querySelector(".stack-loupe"));
@@ -4342,11 +4538,10 @@
     }
   });
 
-  // --- S opens and closes the stack (#589) ------------------------------------------
-  // P is Pick, so S is Stack: on the grid it opens the selected stack (the first in
-  // grid order when several are selected); in an open stack it closes it. Rebindable like
-  // the other keys, not wired in Develop.
-  section("the S key opens the stack", () => {
+  // --- S is the shortlist, not the stack (#839; the stack key was #589) -----------------------
+  // S used to open the selected stack on the grid and close the open one. It is the shortlist's key now (the full section is "the
+  // shortlist" below); the stack action has no default key, and a key bound to it (Q here) still opens and closes the stack.
+  section("the S key is not the stack key", () => {
     const body = document.getElementById("library-body");
     const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, key: KEYMAP.stack, wasActive: onScreen("library") };
     const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
@@ -4364,31 +4559,28 @@
       selectedGroupings.clear();
       document.querySelectorAll(".key-hint").forEach((n) => n.remove());
 
+      ok("the stack action has no default key now", Array.isArray(saved.key) && saved.key.length === 0, JSON.stringify(saved.key));
       press("s");
       ok("S with no stack selected opens nothing", !drawer());
-      ok("...and says what to do", /select a stack/i.test(hint()), hint());
 
       selectedGroupings.add("k2");
       selectedGroupings.add("k1");
       press("s");
-      ok("S opens the selected stack (the first in grid order when several are)", drawer() && openGrouping === "k1", `${drawer()} ${openGrouping}`);
+      ok("S does not open the selected stacks", !drawer() && openGrouping === null, `${drawer()} ${openGrouping}`);
       press("s");
-      ok("S again closes it", !drawer() && openGrouping === null, `${drawer()} ${openGrouping}`);
-
-      selectedGroupings.clear();
-      selectedGroupings.add("k2");
-      press("s");
-      ok("S opens the one selected stack", drawer() && openGrouping === "k2", `${drawer()} ${openGrouping}`);
-      press("Escape");
-      ok("Esc still closes it", !drawer());
+      ok("...and does not close anything either", !drawer());
 
       KEYMAP.stack = ["q"];
-      press("s");
-      ok("rebound to Q: S no longer opens it", !drawer());
+      selectedGroupings.clear();
+      selectedGroupings.add("k2");
+      document.querySelectorAll(".key-hint").forEach((n) => n.remove());
       press("q");
-      ok("...and Q does", drawer() && openGrouping === "k2");
+      ok("rebound to Q: Q opens the one selected stack", drawer() && openGrouping === "k2", `${drawer()} ${openGrouping}`);
       press("q");
       ok("...and closes it", !drawer());
+      selectedGroupings.clear();
+      press("q");
+      ok("...with none selected it says which key opens one", !drawer() && /select a stack first, then press Q/i.test(hint()), hint());
     } finally {
       KEYMAP.stack = saved.key;
       document.querySelectorAll(".key-hint").forEach((n) => n.remove());
@@ -7702,7 +7894,7 @@
         // with the stack drawer open: the press closes it and the rectangle still selects
         selectedGroupings.clear();
         selectedGroupings.add("g1");
-        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "s", bubbles: true, cancelable: true }));
+        expandStack(groupings.find((g) => g.key === "g1"), document.querySelector('.grouping[data-key="g1"] .stack')); // (S is the shortlist now, #839)
         ok("(a stack is open)", document.body.classList.contains("loupe-open") && !!document.querySelector(".stack-loupe:not(.leaving)"));
         selectedGroupings.clear();
         const g2 = gapPoint();
@@ -7836,7 +8028,7 @@
         // onto the selected photos of the open stack
         selectedGroupings.clear();
         selectedGroupings.add("g1");
-        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "s", bubbles: true, cancelable: true }));
+        expandStack(groupings.find((g) => g.key === "g1"), document.querySelector('.grouping[data-key="g1"] .stack')); // (S is the shortlist now, #839)
         ok("(a stack is open)", !!document.querySelector(".stack-loupe:not(.leaving)"));
         frameSelection = new Set(["E:/x/g1-0.cr3", "E:/x/g1-2.cr3"]);
         paintFrameSelection(document.querySelector(".stack-loupe .frame-panel"));
@@ -11171,6 +11363,18 @@
       press("u");
       await wait(20);
       ok("U clears it", last().args.payload.flag === null && shown() === "none", `${JSON.stringify(last().args.payload)} ${shown()}`);
+      // S shortlists the open photo (#839), and again takes it off
+      const slReqs = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.shortlist.set").map((c) => c.args.payload);
+      const s0 = slReqs().length;
+      press("s");
+      ok("S shortlists the open photo in Develop", slReqs().length === s0 + 1 && slReqs().slice(-1)[0].on === true && slReqs().slice(-1)[0].paths[0] === frames[0].path && shortlistedOf(frames[0].path), JSON.stringify(slReqs().slice(-1)));
+      press("s");
+      ok("...and S again takes it off", slReqs().slice(-1)[0].on === false && !shortlistedOf(frames[0].path));
+      const fieldS = document.createElement("input");
+      document.body.appendChild(fieldS);
+      press("s", {}, fieldS);
+      fieldS.remove();
+      ok("S typed in a field in Develop shortlists nothing", slReqs().length === s0 + 2);
 
       const n1 = reqs().length;
       const field = document.createElement("input");
@@ -15790,6 +15994,7 @@
         await setup(0);
         untick("p"); untick("u"); untick("r");
         const text = () => getComputedStyle(body, "::after").content;
+        const text0 = text;
         ok("unticking all three shows nothing and the empty state counts down (#784)", flagFilter === "" && body.classList.contains("no-flags") && /showing everything in .?2.? s/.test(text()), `${JSON.stringify(flagFilter)} ${text()}`);
         await wait(1200);
         ok("...the count goes down by whole seconds", /in .?1.? s/.test(text()), text());
@@ -15818,6 +16023,36 @@
         ok("/show none is the same empty filter, with the countdown", flagFilter === "" && body.classList.contains("no-flags"));
         await wait(2500);
         ok("...and it resets too", flagFilter === "all");
+
+        // Shortlisted (#839): ticked on top of every flag; unticking the flags is then the empty filter, which goes back to every flag
+        // ticked with Shortlisted still ticked (not to "everything")
+        await setup(0);
+        box("s").click();
+        ok("ticking Shortlisted from everything is Shortlisted with every flag", flagFilter === "purs" && box("s").checked && box("p").checked && box("u").checked && box("r").checked, JSON.stringify(flagFilter));
+        untick("p"); untick("u"); untick("r");
+        ok("...unticking the three flags then shows nothing and counts down", flagFilter === "s" && body.classList.contains("no-flags") && /showing everything in .?2.? s/.test(text0()), `${JSON.stringify(flagFilter)} ${text0()}`);
+        await wait(2600);
+        ok("...and after the time every flag is ticked again, Shortlisted still ticked", flagFilter === "purs" && box("s").checked && box("p").checked && !body.classList.contains("no-flags"), JSON.stringify(flagFilter));
+        box("s").click();
+        ok("unticking Shortlisted is everything again", flagFilter === "all", JSON.stringify(flagFilter));
+
+        // The settled (lit) grid draws a single's bookmark from the store too, and repaints it on a fact (#839)
+        await setup(0);
+        groupings = [mk("s1", ["z1"]), mk("s2", ["z2", "z3"])];
+        body.innerHTML = '<div class="groupings">' + groupings.map(groupingCardHtml).join("") + "</div>";
+        renderCollection();
+        await wait(40);
+        const slMark = (k) => body.querySelector(`.grouping[data-key="${k}"] .stack > .sl-mark`);
+        ok("(no bookmark on a card of a photo that is not on the shortlist)", !slMark("s1") && !slMark("s2"));
+        window.__SL_EMIT("bus://message", { topic: "photo.shortlist.changed", payload: { path: "E:/em/z1.cr3", on: true }, origin: "backend" });
+        window.__SL_EMIT("bus://message", { topic: "photo.shortlist.changed", payload: { path: "E:/em/z2.cr3", on: true }, origin: "backend" });
+        await wait(60);
+        ok("the lit grid: a fact puts the bookmark on the single's card, and on no stack card", !!slMark("s1") && !slMark("s2"), `${!!slMark("s1")} ${!!slMark("s2")}`);
+        ok("...the header says 2 are on the shortlist", /2 on the shortlist/.test(document.querySelector(".collection-head .event-meta")?.textContent || ""), document.querySelector(".collection-head .event-meta")?.textContent);
+        window.__SL_EMIT("bus://message", { topic: "photo.shortlist.changed", payload: { path: "E:/em/z1.cr3", on: false }, origin: "backend" });
+        await wait(60);
+        ok("...and the fact that takes it off removes it", !slMark("s1"));
+        for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
 
         // Winnow (#783): the next photo takes the focus on the same page; an emptied stack is replaced by the next one with Winnow still on
         EMPTY_FILTER_SECONDS = saved.secs;

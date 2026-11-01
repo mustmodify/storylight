@@ -76,6 +76,12 @@ function singleFlagMarkT(c) {
   return m ? html`<span class=${`count ${m.cls}`} data-single="1" title=${m.title}>${m.text}</span>` : nothing;
 }
 
+/// A single photo's shortlist mark (see singleShortlistMarkHtml), or nothing.
+function singleShortlistMarkT(g) {
+  const { html, nothing } = cardLit();
+  return g.frames.length === 1 && shortlistedOf(g.frames[0].path) && shortlistMarkShown("stacks") ? html`<span class="sl-mark" title=${SHORTLIST_MARK_TITLE}></span>` : nothing;
+}
+
 /// The HDR badge on a stack that holds bracketed frames, or nothing.
 function stackHdrBadgeT(g) {
   const { html, nothing } = cardLit();
@@ -100,7 +106,7 @@ function groupingInnerT(g) {
   const badge = stackBadge(c);
   return html`
       <div class="stack" data-act="open">
-        ${isStack ? html`<span class=${`count ${badge.cls}`} title=${plural(g.count, "photo")}>${badge.text}</span>` : singleFlagMarkT(c)}
+        ${isStack ? html`<span class=${`count ${badge.cls}`} title=${plural(g.count, "photo")}>${badge.text}</span>` : singleFlagMarkT(c)}${isStack ? nothing : singleShortlistMarkT(g)}
         ${dngCover}
         ${isStack ? stackHdrBadgeT(g) : nothing}
         ${stackSheetsT(sheets, seed)}
@@ -180,7 +186,7 @@ function figureT(f, i, ctx) {
                  ${photoNumberT(i + 1)}${badgeRowT(f)}
                  <img class="thumb ph" loading="lazy" decoding="async" src=${thumbSrc(f.path)} draggable="false" data-path=${f.path} alt="">
                  ${decodeBadgeT(f.path)}${verifyBadgeT(f.path)}
-                 <div class="tile-line"><span class="tl-name">${f.filename}</span><span class="tl-mark">${st.trophy ? html`<span class="trophy-badge" title=${st.trophyTitle}>🏆</span>` : nothing}<span class="flag-badge" aria-hidden="true">${st.mark}</span></span></div>
+                 <div class="tile-line"><span class="tl-name">${f.filename}</span><span class="tl-mark">${st.trophy ? html`<span class="trophy-badge" title=${st.trophyTitle}>🏆</span>` : nothing}<span class="sl-mark" title=${SHORTLIST_MARK_TITLE} aria-hidden="true"></span><span class="flag-badge" aria-hidden="true">${st.mark}</span></span></div>
                </figure>`;
 }
 

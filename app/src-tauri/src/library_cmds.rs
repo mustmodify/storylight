@@ -1121,6 +1121,12 @@ pub fn library_scores(
     Ok(cat.0.scores_under(&dir).map_err(err)?.into_iter().map(|(p, h)| (p, f64::from(h) / 100.0)).collect())
 }
 
+/// The photos on a collection's shortlist (#839): the canonical paths of the photos under the folder that are on it.
+#[tauri::command(async)]
+pub fn library_shortlist(cat: tauri::State<'_, CatalogState>, dir: String) -> Result<Vec<String>, String> {
+    Ok(cat.0.shortlist_under(&dir).map_err(err)?.into_iter().collect())
+}
+
 /// Stored display-oriented dimensions for photos under a collection folder,
 /// keyed by canonical path, as `[width, height]` (#141). The UI loads this
 /// beside `library_flags` when a collection opens and uses it instead of

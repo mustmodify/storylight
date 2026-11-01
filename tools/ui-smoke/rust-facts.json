@@ -60,6 +60,13 @@
       "label": "Clear color label"
     },
     {
+      "action": "shortlist",
+      "keys": [
+        "s"
+      ],
+      "label": "Shortlist"
+    },
+    {
       "action": "score0",
       "keys": [
         "0"

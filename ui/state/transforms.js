@@ -513,6 +513,8 @@
   defField("undecodables", "undecodable", "undecodable");
   defField("verifyfails", "verifyFailed", "verifyFailed");
   defField("scores", "score", "scores");
+  // The collection shortlist (#839): the photo's `shortlisted`, true or absent; `fact/shortlists.set` takes value true, or null to take it off.
+  defField("shortlists", "shortlisted", "shortlist");
   // The quality scores of the open collection, keyed by filename (not path: a collection's files are unique by name): filename -> the
   // record the scorer returned. `replace` as for the fields above.
   def("fact/quality.loaded", (v, d, { scores, replace }) => same(v, with_(d, { quality: replace === false ? Object.assign({}, d.quality, scores || {}) : Object.assign({}, scores || {}) })));

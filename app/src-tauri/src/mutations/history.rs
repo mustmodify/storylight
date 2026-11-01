@@ -191,6 +191,7 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
                     }
                     Fact::Tag { path, .. } => reply["path"] = json!(path),
                     Fact::Score { path, .. } => reply["path"] = json!(path),
+                    Fact::Shortlist { path, .. } => reply["path"] = json!(path),
                     Fact::Collection { path, name, removed } => {
                         reply["path"] = json!(path);
                         reply["collection"] = json!({ "path": path, "name": name, "removed": removed });

@@ -24,7 +24,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 31;
+pub const CURRENT_VERSION: i64 = 32;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -132,6 +132,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         29 => v29_collection_privacy(tx),
         30 => v30_import_rename(tx),
         31 => v31_verify_source(tx),
+        32 => v32_shortlist(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1173,6 +1174,20 @@ fn v27_photos_collection_index(tx: &Transaction) -> Result<()> {
 /// removed one out.
 fn v26_collection_removed(tx: &Transaction) -> Result<()> {
     tx.execute_batch("ALTER TABLE collections ADD COLUMN removed_at INTEGER;")?;
+    Ok(())
+}
+
+/// v32 — the collection shortlist (#839): `shortlist`, one row per photo on its collection's shortlist (the photos to publish).
+/// Catalog only: nothing reaches a sidecar (it is a worklist, not Lightroom data, so it is its own table and not a column of
+/// `photos`, whose trigger would dirty the sidecar), independent of stacks and flags, and keyed by path like `score_edits` so it
+/// follows a moved or renamed photo and reads by a folder's path prefix as flags do.
+fn v32_shortlist(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE shortlist (
+             path TEXT NOT NULL COLLATE NOCASE PRIMARY KEY,
+             at   REAL NOT NULL DEFAULT (unixepoch('subsec'))
+         ) WITHOUT ROWID;",
+    )?;
     Ok(())
 }
 
