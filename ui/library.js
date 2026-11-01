@@ -4714,7 +4714,7 @@ function expandStack(g0, stackEl, keep) {
   // Ctrl+Left arrives on the previous stack's LAST photo (the ones the filter hides do not count), Ctrl+Right and a
   // plain open on the first (#657)
   const shownFrames = gd.frames.filter((f) => !isIgnored(f) && framePasses(f.path));
-  const landOn = keep && keep.focus === "last" ? shownFrames[shownFrames.length - 1] : shownFrames[0];
+  const landOn = keep && keep.file ? shownFrames.find((f) => f.filename === keep.file) || shownFrames[0] : keep && keep.focus === "last" ? shownFrames[shownFrames.length - 1] : shownFrames[0]; // keep.file: the palette went to this photo of another stack (#851)
   focusFile = landOn ? landOn.filename : gd.frames[0] ? gd.frames[0].filename : null;
   if (keep && keep.select && landOn) frameSelection = new Set([landOn.filename]); // a flag emptied the last stack: the landing photo is selected alone (#783)
   noteStackFocus(); // the frame it opens on is the likeliest Edit
@@ -7873,6 +7873,11 @@ function paletteGoTo(path) {
   }
   if (g.frames.length > 1 || g.count > 1) {
     if (openGrouping !== g.key || !stackOpen()) {
+      const prev = document.querySelector(".stack-loupe:not(.leaving)");
+      if (prev && stackOpen()) { // another stack is open: the drawer switches (a timer), and the switch lands on THIS photo, not the stack's first (#851)
+        switchStack(g, prev, { focus: "file", file: frame.filename, select: true, preview: previewViewIsOpen() });
+        return true;
+      }
       const tile = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`);
       expandStack(g, tile);
     }

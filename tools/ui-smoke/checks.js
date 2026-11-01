@@ -8231,6 +8231,36 @@
       results.push({ name: "screen report resend (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #851 (d): the palette goes to a photo of ANOTHER stack and lands on that photo ------------------------------------------
+    {
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML };
+      const wasLib = onScreen("library");
+      try {
+        setScreen("library");
+        openCollection = { name: "c851d", path: "E:/c851d" };
+        const mk = (k, n) => ({ key: k, uuid: `u-${k}`, is_stack: true, count: n, start: 0, end: 0, name: k, frames: Array.from({ length: n }, (_, i) => ({ filename: `${k}${i}.cr3`, path: `E:/c851d/${k}${i}.cr3`, captured: `10:0${i}`, epoch: 1000 + i })) });
+        const A = mk("sa", 5), B = mk("sb", 6);
+        for (const f of [...A.frames, ...B.frames]) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+        groupings = [A, B];
+        $("library-body").innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
+        tagGroupingFrames();
+        expandStack(A, document.querySelector('.grouping[data-key="sa"] .stack'));
+        paletteGoTo(B.frames[4].path);
+        await wait(500);
+        ok("the palette to a photo of another stack lands on THAT photo (it used to land on the new stack's first)", openGrouping === "sb" && focusFile === "sb4.cr3" && [...frameSelection].join() === "sb4.cr3", `${openGrouping} ${focusFile}`);
+      } catch (e) {
+        results.push({ name: "palette to another stack (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { removeLoupe(); } catch (e) {}
+        groupings = saved.groupings;
+        openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+        for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+        Object.assign(dimsMap, saved.dims);
+        $("library-body").innerHTML = saved.html;
+        toggleScreen("library", wasLib);
+      }
+    }
+
     // --- #848: a merge belongs to its bracket; closing the screen lets go of its preview ----------------------------------------
     try {
       const saved = { map: bracketMap, open: openLoupeG, coll: openCollection, reply: window.__SL_BUS_REPLY, body: document.body.style.cssText };
