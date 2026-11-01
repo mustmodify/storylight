@@ -13871,6 +13871,58 @@
       results.push({ name: "leave mid-open (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #844: Develop -> Back gives the preview view's rail its normal tiles ---------------------------------------------------
+    {
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, ctx: developContext, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML };
+    const wasLib = onScreen("library");
+    try {
+      setScreen("library");
+      openCollection = { name: "c844", path: "E:/c844" }; // its own folder: Back re-opens the collection, which starts a scan that must not meet the other checks' folder
+      const frames = Array.from({ length: 6 }, (_, i) => ({ filename: `r${i}.cr3`, path: `E:/c844/r${i}.cr3`, captured: `10:${i}`, epoch: 1000 + i }));
+      const g = { key: "k844", uuid: "u-844", is_stack: true, count: 6, start: 0, end: 0, frames, name: "K844" };
+      for (const f of frames) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+      groupings = [g];
+      expandStack(g, null);
+      const loupe = () => document.querySelector(".stack-loupe");
+      loupe().classList.remove("entering");
+      loupe().getAnimations().forEach((a) => a.finish());
+      previewViewOpen(frames[2].path, g);
+      layoutDrawer();
+      const railFigs = () => [...document.querySelectorAll(".stack-loupe .frame-grid > figure")];
+      const widths = () => railFigs().map((f) => Math.round(f.getBoundingClientRect().width));
+      const sc = () => ({ w: document.body.style.getPropertyValue("--sc-w"), card: document.body.style.getPropertyValue("--sc-card") });
+      const before = { w: widths(), sc: sc(), loupe: Math.round(loupe().getBoundingClientRect().width) };
+      // into Develop from the preview view, then Back (the ← button, the crumb and the mouse Back all land on backToGrouping)
+      developContext = { collection: openCollection, key: g.key, title: "K844", frames, index: 2, fromPreviewView: true };
+      showView("develop");
+      await new Promise((r) => setTimeout(r, 60));
+      const hiddenWidth = views.library.offsetWidth; // 0: the library view is display:none behind Develop
+      window.dispatchEvent(new Event("resize")); // a window resize while Develop is up (a resize, a DPI change, the native viewport window)
+      const scHidden = sc();
+      backToGrouping();
+      await new Promise((r) => setTimeout(r, 400));
+      layoutDrawer();
+      const after = { w: widths(), sc: sc(), loupe: Math.round(loupe().getBoundingClientRect().width), hiddenWidth, scHidden };
+      ok("a window resize while Develop hides the library leaves the stack column's measure alone, not a negative card (#844)", after.scHidden.w === before.sc.w && after.scHidden.card === before.sc.card, JSON.stringify({ before: before.sc, hidden: after.scHidden, hiddenWidth: after.hiddenWidth }));
+      ok("the rail has its six tiles again after Develop and Back", after.w.length === 6, JSON.stringify({ before, after }));
+      ok("...each a normal size (at least 90% of what it was and not a sliver)", after.w.every((x, i) => x >= 60 && x >= 0.9 * before.w[i]), JSON.stringify({ before, after }));
+      ok("...and the stack column's card is a real width, not under the tiny line", parseFloat(after.sc.card) >= SC_TINY, JSON.stringify(after.sc));
+    } catch (e) {
+      results.push({ name: "the preview view's rail after Develop and Back (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      try { if (previewViewIsOpen()) previewViewClose(); removeLoupe(); } catch (e) {}
+      developContext = saved.ctx;
+      groupings = saved.groupings;
+      openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+      for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+      Object.assign(dimsMap, saved.dims);
+      $("library-body").innerHTML = saved.html; // Back re-rendered the grid
+      toggleScreen("library", wasLib);
+    }
+    }
+
+
+
     // --- the Analysis view ---------------------------------------------------
     try {
       const saved = developContext;
