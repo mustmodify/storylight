@@ -222,6 +222,14 @@ fn check_known(settings: &Map<String, Value>) -> Result<(), String> {
         })
         .collect();
     if bad.is_empty() {
+        // #150: masks that read other masks: no empty, missing, self or cyclic reference (a refused edit changes nothing)
+        if let Some(v) = settings.get("masks") {
+            if let Ok(e) = serde_json::from_value::<crate::DevelopEdit>(json!({ "masks": v })) {
+                if let Some(why) = crate::mask_reference_problem(&e.masks) {
+                    return Err(format!("Not applied: masks ({why})."));
+                }
+            }
+        }
         return Ok(());
     }
     let names: Vec<&str> = known.keys().map(String::as_str).collect();
@@ -661,6 +669,32 @@ mod tests {
 
     /// #147: masks are an ordinary setting: Claude sets them with develop_set, a bad one is named, and Masks is
     /// a group of its own that a copy and paste leaves out unless it is asked for.
+    /// #150: masks that read other masks are checked where the edit is made: a good graph passes (the reader may come before
+    /// the mask it reads), and an empty, missing, self or cyclic reference is refused with the masks named.
+    #[test]
+    fn masks_that_read_masks_are_checked_at_the_edit_and_a_bad_graph_is_refused_by_name() {
+        let lum = json!({ "op": "add", "kind": "luminance", "lo": 60 });
+        let reads = |id: &str| json!({ "op": "add", "kind": "mask", "mask": id });
+        let mask = |id: &str, name: &str, comps: Value| json!({ "id": id, "name": name, "components": comps });
+        let check = |masks: Value| check_settings(json!({ "masks": masks }).as_object().unwrap());
+        assert!(check(json!([mask("a", "Sky", json!([lum])), mask("b", "Bright sky", json!([reads("a"), lum]))])).is_ok(), "a reader after the mask it reads");
+        assert!(check(json!([mask("b", "Bright sky", json!([reads("a")])), mask("a", "Sky", json!([lum]))])).is_ok(), "and before it: the order is the host's");
+        let err = |masks: Value| check(masks).unwrap_err();
+        let e = err(json!([mask("a", "Loop", json!([reads("a")]))]));
+        assert!(e.contains("'Loop' would use itself"), "{e}");
+        let e = err(json!([mask("a", "Sky", json!([reads("b")])), mask("b", "Bright sky", json!([reads("a")]))]));
+        assert!(e.contains("'Sky' -> 'Bright sky' -> 'Sky'"), "a cycle of two, the path named: {e}");
+        let e = err(json!([mask("a", "One", json!([reads("b")])), mask("b", "Two", json!([lum, reads("c")])), mask("c", "Three", json!([reads("a")]))]));
+        assert!(e.contains("'One' -> 'Two' -> 'Three' -> 'One'"), "a cycle of three: {e}");
+        let e = err(json!([mask("b", "Bright sky", json!([reads("zzz")]))]));
+        assert!(e.contains("'Bright sky' uses a mask that is not in this edit"), "a reference to a deleted mask: {e}");
+        let e = err(json!([mask("a", "", json!([reads("")]))]));
+        assert!(e.contains("mask 1 has an 'Another mask' range with no mask chosen"), "an unnamed mask is told by its place: {e}");
+        let e = err(json!([mask("a", "Sky", json!([lum])), mask("a", "Plants", json!([lum]))]));
+        assert!(e.contains("same id"), "two masks with one id: {e}");
+        assert!(err(json!([mask("a", "Loop", json!([reads("a")]))])).starts_with("Not applied: masks ("), "the refusal says it was not applied and names the setting");
+    }
+
     #[test]
     fn masks_are_a_setting_with_a_group_of_their_own_and_a_bad_one_is_named() {
         let good = json!({ "masks": [{ "name": "Sky", "components": [{ "op": "add", "kind": "luminance", "lo": 60 }] }] });
