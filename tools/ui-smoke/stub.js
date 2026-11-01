@@ -11,6 +11,8 @@ window.__SL_CALLS = [];
 // (#668) would be measured where it started. So the slide's own question, `(prefers-reduced-motion)`, answers "reduced"
 // unless a check turns motion on (`window.__SL_MOTION = true`) to look at the animations themselves. Every other
 // media query is the browser's.
+// `virtual-run.js --motion` opens the page with #motion: the WHOLE run asks for motion (#847 review: no FLIP ever ran in the suite).
+window.__SL_MOTION = /#motion/.test(location.hash);
 (function stubReducedMotion() {
   const real = window.matchMedia && window.matchMedia.bind(window);
   window.matchMedia = (q) =>

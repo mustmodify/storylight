@@ -12,6 +12,8 @@ const os = require("os");
 const path = require("path");
 
 const args = process.argv.slice(2);
+const motionAt = args.indexOf("--motion"); // the whole run with motion on (stub.js): the real FLIP path, at its first frame under virtual time
+const motion = motionAt >= 0 && args.splice(motionAt, 1).length === 1;
 const budgetAt = args.indexOf("--budget");
 const budget = budgetAt >= 0 ? Number(args.splice(budgetAt, 2)[1]) : 200000;
 const page = path.resolve(args[0] || "");
@@ -21,7 +23,7 @@ if (!args[0] || !fs.existsSync(page)) {
   process.exit(2);
 }
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "sl-virtual-"));
-const url = "file:///" + page.split(path.sep).join("/");
+const url = "file:///" + page.split(path.sep).join("/") + (motion ? "#motion" : "");
 const run = spawnSync(browser, ["--headless=new", "--disable-gpu", `--user-data-dir=${profile}`, `--virtual-time-budget=${budget}`, "--dump-dom", url], {
   encoding: "utf8",
   maxBuffer: 256 * 1024 * 1024,

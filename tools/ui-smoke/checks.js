@@ -14026,6 +14026,8 @@
         const midFlip = card();
         tiles().forEach((t) => { t.style.transform = ""; t.style.transformOrigin = ""; });
         ok("the column entered while the tiles are scaled to half (a FLIP's first frame) is the same size as at rest (#844 part 3)", Math.abs(midFlip - plain) <= 1 && plain >= SC_TINY, JSON.stringify({ plain, midFlip }));
+        const motion0 = window.__SL_MOTION;
+        window.__SL_MOTION = true; // the real FLIP path: the grid's cards are scaled on Back's first frame (#844; the harness is otherwise reduced-motion)
         const cards = [card()];
         for (let i = 0; i < 5; i++) {
           developContext = { collection: openCollection, key: g.key, title: "K844C", frames, index: 1, fromPreviewView: true };
@@ -14036,6 +14038,7 @@
           cards.push(card());
           await new Promise((r) => setTimeout(r, 400));
         }
+        window.__SL_MOTION = motion0;
         ok("Develop -> Back five times: the stack column's card is the same width each time (within 1 px; it used to halve) (#844)",
           Math.max(...cards) - Math.min(...cards) <= 1 && Math.min(...cards) >= SC_TINY, JSON.stringify({ cards, reduced: prefersReducedMotion(), anims: document.getAnimations().length }));
       } catch (e) {
