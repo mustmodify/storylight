@@ -1039,6 +1039,15 @@ fn import_todo_md(conn: &Connection, md: &str) -> Result<(), String> {
     let ParsedMd { items, decisions, notes } = parse_todo_md(md);
     let t = now();
     let tx = immediate(conn)?;
+    // Asked again inside the transaction (#178): two exes opening a fresh store at once both saw "not imported" outside it, and the
+    // loser failed once on the UNIQUE todo id. The loser now finds the winner's marker here and does nothing.
+    let done: Option<String> = tx
+        .query_row("SELECT value FROM meta WHERE key='todo_md_imported'", [], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if done.is_some() {
+        return Ok(());
+    }
     for (section, note) in &notes {
         tx.execute(
             "INSERT OR REPLACE INTO sections(name, note) VALUES (?1, ?2)",
@@ -1925,7 +1934,8 @@ fn update_question(conn: &Connection, args: &Args) -> Result<Value, String> {
 // ------------------------------------------------------------------ build lease
 
 /// Bring the leases up to `now`, replaying what happened since the last look
-/// in time order, so the outcome doesn't depend on when someone next calls: a
+/// in time order, so WHO holds and WHO lapsed doesn't depend on when someone next calls (WHEN a late-promoted lease ends does: its
+/// estimate starts from the later of the freed moment and now, never back-dated, 16834c2 and DECISIONS-TO-REVIEW): a
 /// holding lease lapses at its estimate or [`HOLD_IDLE_SECS`] after its agent
 /// last checked in, whichever is first (`expired`), and its place goes, at that
 /// moment, to the first waiter still live then; a waiter whose agent has been
@@ -2511,8 +2521,14 @@ fn update_schema_claim(conn: &Connection, args: &Args) -> Result<Value, String> 
     if state != "landed" && state != "released" {
         return Err(format!("Refused: claimed -> {state} is not allowed. Allowed from claimed: landed, released. Both are final."));
     }
-    conn.execute("UPDATE schema_claims SET state=?2, ended_at=?3 WHERE id=?1", params![id, state, now()])
+    // Guarded again in the UPDATE itself (#178): the look-up above and this write are two statements, and a claim another call ended
+    // in between must not be changed a second time.
+    let changed = conn
+        .execute("UPDATE schema_claims SET state=?2, ended_at=?3 WHERE id=?1 AND state='claimed'", params![id, state, now()])
         .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err(format!("Refused: schema v{number} was updated by another call just now (claimed is the only state that changes). Use schema_claim_list."));
+    }
     Ok(reply(format!("Schema v{number}: claimed -> {state}.")))
 }
 
@@ -3716,6 +3732,22 @@ mod tests {
 
     fn store(w: &World) -> Connection {
         Connection::open(w.repo.join(".git").join(DB_FILE)).unwrap()
+    }
+
+    /// #178: the TODO.md import asks "imported already?" inside its own transaction, so a second exe that saw "not imported" before the
+    /// first one finished does nothing instead of failing on the UNIQUE todo id; and a schema claim ended between the look-up and the
+    /// write cannot be changed twice.
+    #[test]
+    fn a_second_todo_import_finds_the_first_and_does_nothing() {
+        let w = World::new("second-todo-import");
+        w.call("build_lease_list", json!({})); // makes the store, which imports TODO.md once
+        let conn = store(&w);
+        let count = |c: &Connection| c.query_row("SELECT COUNT(*) FROM todos", [], |r| r.get::<_, i64>(0)).unwrap();
+        let before = count(&conn);
+        assert!(before > 0, "the first open imported the todos");
+        // the loser of the race: it looked before the winner's marker was there, and runs the import anyway
+        import_todo_md(&conn, TODO_MD).expect("a second import is not an error");
+        assert_eq!(count(&conn), before, "...and changes nothing");
     }
 
     // ---- #721: JW's build goes first -------------------------------------------------------------------------
