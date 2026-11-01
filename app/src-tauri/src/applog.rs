@@ -610,8 +610,9 @@ mod tests {
                 break;
             }
         }
-        assert!(flush_writer(&w, Duration::from_secs(20)));
-        let said = wrote.lock().unwrap().iter().any(|(l, _)| l.contains("queue was full") && l.contains("dropped"));
+        // only ends a hung test (#763 loaded run: 2 of 24 copies at once failed at 20 s, each 200 us write sleeping a whole timer tick on a loaded machine)
+        assert!(flush_writer(&w, Duration::from_secs(180)));
+        let said =wrote.lock().unwrap().iter().any(|(l, _)| l.contains("queue was full") && l.contains("dropped"));
         assert!(said || dropped_before == 0, "the log says how many lines it dropped");
     }
 

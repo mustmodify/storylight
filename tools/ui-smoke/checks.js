@@ -13888,7 +13888,7 @@
       results.push({ name: "preview caption (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- long frames (#762): the browser's long-animation-frame entries become rows naming the function ---
+    // --- long frames (#762, every build since #763): the browser's long-animation-frame entries become rows naming the function ---
     // The run's clock is virtual, so a real busy loop cannot be timed here: the browser's observer is replaced by one this check
     // feeds (tools/ui-smoke/longframe-real.js shows Chrome itself produces the entries).
     const RealObserver = window.PerformanceObserver;
@@ -13909,8 +13909,11 @@
         ],
       });
       const before = sent().length;
-      window.Bus.timing.on = true; // dev mode on: the observer starts
-      ok("dev mode on starts the long-frame observer and the event-timing one (threshold 16 ms)",
+      window.Bus.timing.on = false;
+      window.Bus.timing.restartLongFrames(); // the page starts it at load in every build; this starts it again with the check's observer in place
+      ok("(#763) with dev mode OFF the long-frame observer runs and the event-timing one does not", watchers.length === 1 && watchers[0].type === "long-animation-frame", JSON.stringify(watchers.map((w) => w.type)));
+      window.Bus.timing.on = true; // dev mode on: the event-timing observer starts as well
+      ok("dev mode on adds the event-timing observer (threshold 16 ms) to the long-frame one",
         watchers.length === 2 && watchers.some((w) => w.type === "long-animation-frame") && watchers.some((w) => w.type === "event" && w.opts.durationThreshold === 16), JSON.stringify(watchers.map((w) => w.type)));
       const frameWatcher = watchers.find((w) => w.type === "long-animation-frame");
       const eventWatcher = watchers.find((w) => w.type === "event");
@@ -13940,11 +13943,13 @@
         JSON.stringify(gotIn));
       ok("...and so does a slow input", !!gotIn[0] && !!gotIn[0].ctx && typeof gotIn[0].ctx.focused === "boolean" && typeof gotIn[0].ctx.idle_s === "number", JSON.stringify(gotIn[0] && gotIn[0].ctx));
       window.Bus.timing.on = false;
-      ok("dev mode off stops both observers", watchers.length === 0, String(watchers.length));
+      ok("dev mode off stops the event-timing observer and leaves the long-frame one", watchers.length === 1 && watchers[0].type === "long-animation-frame", JSON.stringify(watchers.map((w) => w.type)));
       window.PerformanceObserver = RealObserver;
+      window.Bus.timing.restartLongFrames(); // the real one again
     } catch (e) {
       window.Bus.timing.on = false;
       window.PerformanceObserver = RealObserver;
+      window.Bus.timing.restartLongFrames();
       results.push({ name: "long frames (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 

@@ -251,15 +251,17 @@ pub fn trace_json(spans: &[Span], extra: &[Extra], reason: &str) -> String {
     out
 }
 
-/// The trace files kept: the newest this many.
-pub const KEEP_FILES: usize = 50;
+/// The trace files kept: the newest this many, or as many as fit in [`KEEP_BYTES`], whichever comes first (#763: traces are caches).
+pub const KEEP_FILES: usize = 20;
+/// ... and at most this many bytes in all.
+pub const KEEP_BYTES: u64 = 200 * 1024 * 1024;
 
 fn is_trace_file(name: &str) -> bool {
     name.starts_with("trace-") && name.ends_with(".json")
 }
 
 /// Write the ring's spans overlapping `[from_us, to_us]`, plus `extra`, as a trace file in `dir` (made if missing), and keep only the
-/// newest [`KEEP_FILES`] trace files there. The name is `trace-<unix seconds>-<sequence>-<reason>.json`, so names sort oldest first.
+/// newest [`KEEP_FILES`] trace files there (and at most [`KEEP_BYTES`]: see [`prune`]). The name is `trace-<unix seconds>-<sequence>-<reason>.json`, so names sort oldest first.
 /// Returns the path. A file that cannot be written is an error for the caller to log, never a panic.
 pub fn write_trace(dir: &std::path::Path, from_us: u64, to_us: u64, extra: &[Extra], reason: &str) -> std::io::Result<std::path::PathBuf> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -272,18 +274,31 @@ pub fn write_trace(dir: &std::path::Path, from_us: u64, to_us: u64, extra: &[Ext
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, json)?;
     std::fs::rename(&tmp, &path)?;
-    prune(dir, KEEP_FILES);
+    prune(dir, KEEP_FILES, KEEP_BYTES);
     Ok(path)
 }
 
-/// Delete the oldest trace files in `dir` beyond the newest `keep`.
-pub fn prune(dir: &std::path::Path, keep: usize) {
+/// A trace somebody asked for ("Write a trace now"); the others were written by a slow moment.
+fn is_on_demand(name: &str) -> bool {
+    name.ends_with("-on-demand.json")
+}
+
+/// Keep the newest `keep_files` trace files in `dir`, and no more than `keep_bytes` of them. The oldest AUTOMATIC trace goes first; a trace
+/// asked for goes only when no automatic one is left. The newest file is never deleted, however big. Files that are not traces are left
+/// alone. Called after each write and at startup (#763: a folder of traces can never fill the disk).
+pub fn prune(dir: &std::path::Path, keep_files: usize, keep_bytes: u64) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut names: Vec<String> = rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| is_trace_file(n)).collect();
-    names.sort();
-    let extra = names.len().saturating_sub(keep);
-    for n in names.into_iter().take(extra) {
-        let _ = std::fs::remove_file(dir.join(n));
+    let mut files: Vec<(String, u64)> =
+        rd.filter_map(|e| e.ok()).filter_map(|e| Some((e.file_name().to_string_lossy().into_owned(), e.metadata().ok()?.len()))).filter(|(n, _)| is_trace_file(n)).collect();
+    files.sort(); // names sort oldest first
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    while files.len() > 1 && (files.len() > keep_files || total > keep_bytes) {
+        // never the newest (the last); the oldest automatic one, else the oldest of all
+        let last = files.len() - 1;
+        let at = files[..last].iter().position(|(n, _)| !is_on_demand(n)).unwrap_or(0);
+        let (name, size) = files.remove(at);
+        let _ = std::fs::remove_file(dir.join(name));
+        total = total.saturating_sub(size);
     }
 }
 
@@ -431,25 +446,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The newest fifty files are kept: the 51st takes the oldest away, and a file that is not a trace is left alone.
+    /// The newest twenty files are kept: the 21st takes the oldest away, and a file that is not a trace is left alone.
     #[test]
-    fn only_the_newest_fifty_trace_files_are_kept() {
+    fn only_the_newest_twenty_trace_files_are_kept() {
         let _g = one_at_a_time();
         let dir = scratch("keep");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("notes.txt"), "mine").unwrap();
         let first = write_trace(&dir, 0, 0, &[], "one").unwrap();
-        for _ in 0..49 {
+        for _ in 0..19 {
             write_trace(&dir, 0, 0, &[], "x").unwrap();
         }
         let count = || std::fs::read_dir(&dir).unwrap().filter(|e| is_trace_file(&e.as_ref().unwrap().file_name().to_string_lossy())).count();
-        assert_eq!(count(), 50);
+        assert_eq!(count(), 20);
         assert!(first.exists());
-        let newest = write_trace(&dir, 0, 0, &[], "fifty-first").unwrap();
-        assert_eq!(count(), 50, "the 51st file removes one");
+        let newest = write_trace(&dir, 0, 0, &[], "twenty-first").unwrap();
+        assert_eq!(count(), 20, "the 21st file removes one");
         assert!(!first.exists(), "the oldest went");
         assert!(newest.exists());
         assert!(dir.join("notes.txt").exists(), "a file that is not a trace is never deleted");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #763: 25 traces in the folder prune to 20 (as at startup); the automatic ones go before one somebody asked for; the byte cap holds
+    /// too, and the newest file stays however big it is.
+    #[test]
+    fn pruning_takes_the_oldest_automatic_trace_first_and_holds_the_byte_cap() {
+        let dir = scratch("prune");
+        std::fs::create_dir_all(&dir).unwrap();
+        // 25 files; the OLDEST is one somebody asked for, the rest automatic
+        for i in 0..25u32 {
+            let word = if i == 0 { "on-demand" } else { "slow-command" };
+            std::fs::write(dir.join(format!("trace-{:012}-{:04}-{word}.json", 1000 + i, i)), "x".repeat(10)).unwrap();
+        }
+        std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+        prune(&dir, 20, u64::MAX);
+        let names = || {
+            let mut v: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| is_trace_file(n)).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names().len(), 20);
+        assert!(names()[0].ends_with("-on-demand.json"), "the one asked for stays; the five oldest automatic ones went: {:?}", names()[..3].to_vec());
+        assert!(names()[1].contains("-0006-"), "{:?}", names()[1]);
+        assert!(dir.join("notes.txt").exists());
+        // bytes: 20 files of 10 bytes with a 95-byte cap leaves 9, the newest among them
+        prune(&dir, 20, 95);
+        assert_eq!(names().len(), 9);
+        assert!(names().last().unwrap().contains("-0024-"), "the newest stays");
+        // a cap smaller than the newest file still keeps that one
+        prune(&dir, 20, 3);
+        assert_eq!(names().len(), 1);
+        assert!(names()[0].contains("-0024-"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -357,7 +357,7 @@ function renderDevTraces() {
     .join("");
   const body = (t.traces || []).length
     ? `<table data-trace-list><tr><th>When</th><th>Why</th><th>Size</th><th></th></tr>${rows}</table>`
-    : `<p class="dev-empty" data-traces-empty>${t.on ? "Nothing was slow enough to write a trace yet." : "The flight recorder is off (it records in dev mode)."}</p>`;
+    : `<p class="dev-empty" data-traces-empty>${t.on ? "Nothing was slow enough to write a trace yet." : "The flight recorder is off."}</p>`;
   return `<section class="dev-section" data-traces-section><h3>Traces <small>what ran around a slow moment: a command over 500 ms or a frame over 250 ms writes one; open a file at ui.perfetto.dev</small></h3>
     <div class="dev-toolbar"><button type="button" class="icon-btn" data-trace-now>Write a trace now</button><span data-trace-note class="dev-store">${esc(devEff.traceNote || "")}</span></div>${body}</section>`;
 }

@@ -2435,9 +2435,11 @@ fn main() {
                     let ctx = mcp::McpCtx { catalog: catalog.clone(), screen: screen.clone(), privacy: app.state::<privacy::PrivacyState>().inner().clone() };
                     std::thread::spawn(move || mcp::serve_pipe(ctx));
                 }
-                // Command timing (dev mode only): the collector and the bus sink.
+                // Command timing: the collector and the bus sink. The dev store takes its rows in dev mode only; the flight recorder (#763)
+                // runs in every build, and the traces folder is kept to its caps (a cache: pruned off the main path).
                 timing::init();
                 timing::configure(&devtools::settings(&catalog).unwrap_or_default());
+                let _ = std::thread::Builder::new().name("storylight-traces-prune".into()).spawn(flight_trace::prune_at_startup);
                 app.manage(UiScreen(screen));
                 // Read the lensfun database (if a folder is set) before the first open
                 // needs it: a startup chore, at below-normal priority.
