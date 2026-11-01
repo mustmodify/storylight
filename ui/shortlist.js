@@ -15,7 +15,7 @@ function shortlistMarkShown(view) {
   return true;
 }
 
-/// The mark is a span of class `sl-mark` that CSS (index.html) draws as a small bookmark; its title is this.
+/// The mark is a span of class `shortlist-mark` that CSS (index.html) draws as a small bookmark; its title is this.
 const SHORTLIST_MARK_TITLE = "On the shortlist";
 
 /// Read a folder's shortlist once (when a collection opens, or for a photo outside the open one).

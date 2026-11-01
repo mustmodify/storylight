@@ -32,6 +32,7 @@ const HDR_WORDS = {
   base: "Base",
   baseTitle: "The reference frame: the mid exposure, the one the others are lined up to",
   merge: "Merge HDR",
+  mergeElsewhere: (name) => `A merge is running for ${name}. Merge is here once it ends.`,
   mergeNote: "Nothing is computed until you press Merge HDR.",
   mergeTitle: "Merge these exposures into one picture, saved next to them",
   working: "Merging\u2026",
@@ -194,12 +195,23 @@ function hdrSources(frames, bracketFor, bracketId) {
 // merge (photo, problems or compare), the lower-resolution merge made on opening (#723 step 6), and the camera's own HDR JPG of the bracket if it
 // has one. `hdrState` is a deep proxy over it, so the code below reads and changes it as it always did and every change is a dispatch.
 const hdrState = SL.hdrProxy;
+/// The merge that is running (#848), ONE record in the store, whichever bracket is open: { bracket, task, by, title, done, total } or null. It is written
+/// only by the start's answer and the task facts, matched by TASK ID; the open screen's merge (hdrState.merge) is DERIVED from it by hdrSyncMerge.
+const hdrRunningFor = () => { const r = hdrState.running; return r && r.bracket === hdrState.bracketId ? r : null; };
+/// A merge running for ANOTHER bracket than the open one (Merge waits, and says which).
+const hdrRunningElsewhere = () => { const r = hdrState.running; return r && r.bracket !== hdrState.bracketId ? r : null; };
+/// The open screen's merge, from the running record: running (with its task and progress) when the record is for this bracket, never running otherwise.
+function hdrSyncMerge() {
+  const r = hdrRunningFor();
+  if (r) Object.assign(hdrState.merge, { status: "running", bracket: r.bracket, title: r.title, task: r.task, by: r.by, done: r.done, total: r.total });
+  else if (hdrState.merge.status === "running") hdrState.merge = hdrNewMerge();
+}
 
 /// The Eligibility tab's state: which merge's mosaic it shows, the regions, the picture, the pick.
 const hdrNewElig = () => ({ merge: null, status: "idle", task: null, done: 0, total: 0, regions: [], limits: { clipped: 20, crushed: 20, moved: 25 }, map: null, image: null, crop: null, selected: null, picked: [], dragUntil: 0, note: "", sources: 0, filter: null, weights: null, bias: [1, 1], behind: false, saving: null, savingDone: 0, savingTotal: 0 });
 hdrState.elig = hdrNewElig();
 
-const hdrNewMerge = () => ({ status: "idle", task: null, by: null, done: 0, total: 0, message: "", result: null, problems: null });
+const hdrNewMerge = () => ({ status: "idle", task: null, bracket: null, title: "", by: null, done: 0, total: 0, message: "", result: null, problems: null });
 
 function hdrEl() {
   return $("hdr");
@@ -403,9 +415,9 @@ function hdrRenderSide() {
     $("hdr-panel").innerHTML = `<h3>${esc(t.name)}</h3>${hdrEligHtml()}`;
     hdrEligWire();
     const go = $("hdr-merge");
-    go.disabled = m.status === "running" || m.status === "done";
+    go.disabled = m.status === "running" || m.status === "done" || !!hdrRunningElsewhere();
     go.title = HDR_WORDS.mergeTitle;
-    $("hdr-merge-note").textContent = "";
+    $("hdr-merge-note").textContent = hdrRunningElsewhere() ? HDR_WORDS.mergeElsewhere(hdrRunningElsewhere().title) : "";
     return;
   }
   let body = `<p>${esc(HDR_WORDS.automaticHelp)}</p>`;
@@ -432,9 +444,9 @@ function hdrRenderSide() {
   const cancel = $("hdr-cancel");
   if (cancel) cancel.onclick = () => hdrCancelMerge();
   const go = $("hdr-merge");
-  go.disabled = m.status === "running" || m.status === "done";
+  go.disabled = m.status === "running" || m.status === "done" || !!hdrRunningElsewhere();
   go.title = HDR_WORDS.mergeTitle;
-  $("hdr-merge-note").textContent = m.status === "idle" && !m.message ? HDR_WORDS.mergeNote : "";
+  $("hdr-merge-note").textContent = hdrRunningElsewhere() ? HDR_WORDS.mergeElsewhere(hdrRunningElsewhere().title) : m.status === "idle" && !m.message ? HDR_WORDS.mergeNote : "";
 }
 
 // ------------------------------------------------------------------ the Eligibility tab (4c)
@@ -1015,6 +1027,10 @@ async function hdrStartPreview() {
       base: base.path,
     });
     if (hdrState.preview !== p) return; // the screen was opened on another bracket meanwhile
+    if (p.status !== "running") { // the screen was closed (or a merge began) while the ask was on its way: the task it started is not wanted (#848)
+      if (r && r.task != null) Bus.request("task.cancel", { task: r.task }).catch(() => {});
+      return;
+    }
     p.task = r && r.task != null ? r.task : null;
     if (p.task == null) p.status = "failed";
   } catch (e) {
@@ -1051,23 +1067,33 @@ Bus.on("task/error", (p) => {
 /// Ask for the merge of the open bracket and follow its task.
 async function hdrStartMerge() {
   const m = hdrState.merge;
-  if (m.status === "running" || !hdrState.sources.length) return;
+  if (m.status === "running" || hdrState.running || !hdrState.sources.length) return; // one merge at a time, whichever bracket it is for (#848)
   const base = hdrState.sources.find((s) => s.base) || hdrState.sources[0];
   hdrStopPreview();
-  Object.assign(m, hdrNewMerge(), { status: "running" });
+  const bracket = hdrState.bracketId;
+  hdrState.merge = hdrNewMerge();
+  hdrState.running = { bracket, task: null, by: null, title: base.filename || "", done: 0, total: 0 };
+  hdrSyncMerge();
   hdrState.view = "photo";
   hdrRenderSide();
+  // the record of THIS ask (the screen may have moved to another bracket before the answer: the record is the same one either way)
+  const mine = () => (hdrState.running && hdrState.running.bracket === bracket && hdrState.running.task === null ? hdrState.running : null);
   try {
     const r = await Bus.request("hdr.merge.run", {
       collection: typeof openCollection !== "undefined" && openCollection ? openCollection.path : "",
-      bracket: hdrState.bracketId,
+      bracket,
       files: hdrState.sources.map((s) => s.path),
       base: base.path,
     });
-    m.task = r && r.task != null ? r.task : null;
-    m.by = r && r.by ? r.by : null;
+    if (mine()) {
+      Object.assign(hdrState.running, { task: r && r.task != null ? r.task : null, by: r && r.by ? r.by : null });
+      hdrSyncMerge();
+    }
   } catch (e) {
-    Object.assign(m, { status: "failed", message: HDR_WORDS.failed(String((e && e.message) || e)) });
+    if (mine()) {
+      hdrState.running = null; // it never started: nothing is running
+      if (hdrState.bracketId === bracket) Object.assign(hdrState.merge, { status: "failed", message: HDR_WORDS.failed(String((e && e.message) || e)) });
+    }
     hdrRenderSide();
   }
 }
@@ -1079,16 +1105,25 @@ function hdrCancelMerge() {
 }
 
 // The task's own facts: progress (a fifth at a time), then done with the file, or error.
+/// The running merge's own facts: matched by task id, not by whichever bracket is open.
+const hdrIsRunning = (p) => !!(p && hdrState.running && hdrState.running.task != null && p.id === hdrState.running.task);
 Bus.on("task/progress", (p) => {
-  const m = hdrState.merge;
-  if (!p || m.status !== "running" || p.id !== m.task) return;
-  m.done = p.done;
-  m.total = p.total;
-  hdrRenderSide();
+  if (!hdrIsRunning(p)) return;
+  Object.assign(hdrState.running, { done: p.done, total: p.total });
+  if (hdrRunningFor()) {
+    hdrSyncMerge();
+    hdrRenderSide();
+  }
 });
 Bus.on("task/done", (p) => {
+  if (!hdrIsRunning(p)) return;
+  const was = { ...hdrState.running }; // (a copy: hdrState.running is a view of the store and reads null once it is cleared)
+  hdrState.running = null;
+  if (was.bracket !== hdrState.bracketId) { // its file is in that bracket's stack; the open screen is for another bracket and shows nothing of it
+    hdrRenderSide();
+    return;
+  }
   const m = hdrState.merge;
-  if (!p || m.status !== "running" || p.id !== m.task) return;
   Object.assign(m, { status: "done", result: String(p.detail || ""), message: "" });
   hdrState.shown = m.result;
   hdrRenderSources();
@@ -1112,10 +1147,15 @@ async function hdrFetchResult(m) {
   }
 }
 Bus.on("task/error", (p) => {
-  const m = hdrState.merge;
-  if (!p || m.status !== "running" || p.id !== m.task) return;
+  if (!hdrIsRunning(p)) return;
+  const was = { ...hdrState.running }; // (a copy: hdrState.running is a view of the store and reads null once it is cleared)
+  hdrState.running = null;
+  if (was.bracket !== hdrState.bracketId) {
+    hdrRenderSide();
+    return;
+  }
   const cancelled = p.detail === "cancelled";
-  Object.assign(m, { status: cancelled ? "idle" : "failed", message: cancelled ? HDR_WORDS.cancelled : HDR_WORDS.failed(String(p.detail || "")) });
+  Object.assign(hdrState.merge, { status: cancelled ? "idle" : "failed", message: cancelled ? HDR_WORDS.cancelled : HDR_WORDS.failed(String(p.detail || "")) });
   hdrRenderSide();
 });
 
@@ -1145,7 +1185,9 @@ function hdrOpen(bracketId) {
   hdrState.tab = "auto";
   hdrState.elig = hdrNewElig();
   // Opening a bracket starts from before any merge; one still running keeps running.
-  if (hdrState.merge.status !== "running") hdrState.merge = hdrNewMerge();
+  // Opening a bracket starts from before any merge; the one that is running (for this bracket or another) is derived from hdrState.running (#848).
+  hdrState.merge = hdrNewMerge();
+  hdrSyncMerge();
   hdrState.view = "photo";
   hdrStopPreview();
   hdrState.preview = { status: "idle", task: null, image: null };
@@ -1172,6 +1214,12 @@ function hdrOpen(bracketId) {
 
 /// Back to the stack the screen was opened from.
 function hdrClose() {
+  hdrStopPreview(); // a preview still being made is cancelled: a late answer redraws a hidden screen (#848)
+  const e = hdrState.elig;
+  if (e.status === "opening" && e.task != null) {
+    Bus.request("task.cancel", { task: e.task }).catch(() => {});
+    Object.assign(e, { status: "idle", task: null });
+  }
   showView("library");
   if (typeof setWindowTitle === "function" && typeof openCollection !== "undefined" && openCollection) setWindowTitle(openCollection.name);
 }

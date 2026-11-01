@@ -729,9 +729,6 @@ document.addEventListener("pointerdown", (e) => {
   if (dd.contains(e.target) || $("health-pill").contains(e.target)) return;
   closeHealthDropdown();
 });
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") closeHealthDropdown();
-});
 
 // ------------------------------------------------------------------ views
 
@@ -773,6 +770,7 @@ function showView(name) {
   publishAttention(name, wasDevelop);
   // The GPU viewport is a native window: hide it when we leave Develop,
   // otherwise it floats above the import screen.
+  if (name === "library" && typeof remeasureStackColumnIfStale === "function") remeasureStackColumnIfStale(); // a resize while it was hidden (#844)
   if (name === "develop") syncViewportRect();
   else invoke("set_viewport_rect", { x: 0, y: 0, w: 0, h: 0 }).catch(() => {});
   // Develop always opens on a full easel — coming back by the tab, without
@@ -791,8 +789,6 @@ function showView(name) {
   else if (name === "settings") setWindowTitle("Settings");
   // A key capture armed in Keyboard dies with the tab (#408).
   if (name !== "settings" && typeof keymapCapture !== "undefined") keymapCapture = null;
-  // The Library's measurements were not available while it was hidden: take them again now (#842).
-  if (name === "library" && typeof libraryShown === "function") libraryShown();
   // The analysis view draws the open photo's report each time it is shown.
   if (name === "analysis") renderAnalysis();
   // The dev tab reads the dev store each time it is shown (ui/devboard.js).
@@ -2471,9 +2467,29 @@ window.addEventListener("pointerdown", (e) => {
   const btn = $("tasks-btn");
   if (!$("tasks-panel").contains(e.target) && !(btn && btn.contains(e.target))) closeTasksPanel();
 });
+
+/// ONE rule for Esc (#847): whatever consumes an Esc says so, so no screen also goes back on the same key. A floating thing that is open
+/// (a header card, the health dropdown, the Tasks panel, the Copy settings or Presets card) takes the Esc FIRST, here, in the capture
+/// phase, and stops it for every other handler; the screen's own back handlers (Develop, HDR, the drawer, preview-view, Winnow) never
+/// see that key. True when one closed. goBack asks it too, so the mouse's Back button closes the overlay before it leaves the screen.
+function closeTopOverlay() {
+  if (headerMenuOpen()) { closeHeaderMenus(); return true; }
+  const dd = $("health-dropdown");
+  if (dd && !dd.hidden) { closeHealthDropdown(); return true; }
+  const tp = $("tasks-panel");
+  if (tp && !tp.hidden) { closeTasksPanel(); return true; }
+  if (document.getElementById("copy-card")) { closeCopyCard(); return true; }
+  if (document.getElementById("preset-card")) { closePresetCard(); return true; }
+  return false;
+}
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") closeTasksPanel();
-});
+  if (e.key !== "Escape" || e.isComposing) return;
+  if (SL.getState().view.palette.open) return; // the palette has its own Esc (palette.js), first among equals
+  if (closeTopOverlay()) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+}, true);
 
 // ------------------------------------------- Lightroom-is-also-running warning
 

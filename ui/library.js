@@ -2237,7 +2237,7 @@ function singleFlagMarkHtml(c) {
 }
 /// A single photo's shortlist mark (#839), in the top right group left of its flag badge: the bookmark, or nothing. `g` is the tile's stack.
 function singleShortlistMarkHtml(g) {
-  return g.frames.length === 1 && shortlistedOf(g.frames[0].path) && shortlistMarkShown("stacks") ? `<span class="sl-mark" title="${SHORTLIST_MARK_TITLE}"></span>` : "";
+  return g.frames.length === 1 && shortlistedOf(g.frames[0].path) && shortlistMarkShown("stacks") ? `<span class="shortlist-mark" title="${SHORTLIST_MARK_TITLE}"></span>` : "";
 }
 
 /// What a stack's HDR badge says, or null when it holds no bracket: { cls, text, title }.
@@ -3400,7 +3400,7 @@ function framePanel(g) {
                  ${photoNumberHtml(i + 1)}${badgeRow(f)}
                  <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(f.path))}" draggable="false" data-path="${esc(f.path)}" alt="">
                  ${decodeBadge(f.path)}${verifyBadge(f.path)}
-                 <div class="tile-line"><span class="tl-name">${esc(f.filename)}</span><span class="tl-mark">${st.trophy ? `<span class="trophy-badge" title="${esc(st.trophyTitle)}">🏆</span>` : ""}<span class="sl-mark" title="${SHORTLIST_MARK_TITLE}" aria-hidden="true"></span><span class="flag-badge" aria-hidden="true">${st.mark}</span></span></div>
+                 <div class="tile-line"><span class="tl-name">${esc(f.filename)}</span><span class="tl-mark">${st.trophy ? `<span class="trophy-badge" title="${esc(st.trophyTitle)}">🏆</span>` : ""}<span class="shortlist-mark" title="${SHORTLIST_MARK_TITLE}" aria-hidden="true"></span><span class="flag-badge" aria-hidden="true">${st.mark}</span></span></div>
                </figure>`;
             }
           )
@@ -3683,18 +3683,19 @@ function applyBodyClasses() {
   cl.toggle("shortlist-view", v.stack === SLState.SHORTLIST_KEY); // (not the const of ui/shortlist.js: this runs while library.js loads) the Shortlist view (#839): the drawer is the page, there is no stack column
   cl.toggle("preview-view-open", v.level === 3);
   cl.toggle("fullview-open", !!v.full);
-  cl.toggle("winnow-view", !!(v.winnow && v.winnow.on));
+  cl.toggle("winnow-view", !!(v.winnow && v.winnow.on) && SL.getState().view.screen === "library"); // only while the library is the screen: Develop, Settings, Home... keep their header (#846); Winnow stays on underneath and returns on Back
   cl.toggle("stack-col", !!stackCol);
   cl.toggle("sc-one-wide", !!(stackCol && stackCol.oneWide));
   cl.toggle("sc-tiny", !!(stackCol && stackCol.tiny)); // the cards are too small for a badge (#835)
 }
 SL.render((next, prev) => {
-  if (next.view.library === prev.view.library) return;
+  if (next.view.library === prev.view.library && next.view.screen === prev.view.screen) return;
   applyBodyClasses();
 });
 
 function removeLoupe(keepColumn) {
   previewViewClose(true);
+  if (!keepColumn) winnowRelease(); // Winnow cannot outlive its drawer: left on with no drawer, winnow-view hides the library and the screen is blank (#846)
   document.querySelectorAll(".stack-loupe").forEach((l) => l.remove());
   markOpenStack(null);
   openGrouping = null;
@@ -3742,6 +3743,8 @@ const SC_MAX_FRAC = 0.22;
 /// to be that size, the 'flagged' bits should be gone"): the badge shrinks to a small corner dot of its colour and the name goes. The column's
 /// cards are half a level-1 card (at least about 117 px by `level1CardWidth`), so this is for a window or a Size setting that makes them smaller.
 const SC_TINY = 64;
+/// The smallest a stack card in the column is ever sized to: a measure that came back 0 or negative (a hidden view) is clamped to this, never written (#844).
+const SC_MIN_CARD = 24;
 /// The collection grid's own numbers (.groupings in ui/index.html): the gap, the smallest card, the wrap's padding.
 const SC_L1_GAP = 36;
 const SC_L1_MIN = 235;
@@ -3758,7 +3761,7 @@ function level1CardWidth(viewW) {
 /// The column for cards `l1w` wide at level 1 on a view `viewW` wide: how many cards across, one card's width, the
 /// column's width.
 function stackColumnPlan(viewW, l1w) {
-  const card = l1w / 2;
+  const card = Math.max(SC_MIN_CARD, l1w / 2); // never zero or negative: a 0 measure (a hidden view, a tile not laid out) must not size the column (#844)
   const wide = (n) => n * card + (n - 1) * SC_GAP_X + 2 * SC_PAD + SC_SBAR;
   const n = wide(2) <= viewW * SC_MAX_FRAC ? 2 : 1;
   return { n, card, w: wide(n) };
@@ -3779,6 +3782,12 @@ function stackColumnTop() {
 let stackCol = null;
 
 function setStackColumnVars(l1) {
+  // The library view is hidden (another screen is up) or the card measured 0: the numbers below are clamped, never 0 or negative, but they are not
+  // a real measure: say so, and mark the column stale so that showing the library measures it again (#844)
+  if (!(views.library.offsetWidth > 0) || !(l1 > 0)) {
+    if (stackCol && !stackCol.stale) slog(`stack column: measured ${views.library.offsetWidth} px for the view and ${Math.round(l1)} px for a card; sized at the minimum and re-measured when the library shows`, "warn");
+    if (stackCol) stackCol.stale = true;
+  }
   const plan = stackColumnPlan(views.library.offsetWidth, l1);
   const st = document.body.style;
   st.setProperty("--sc-n", String(plan.n));
@@ -3873,7 +3882,10 @@ function enterStackColumn() {
   if (!body) return;
   const stackTile = body.querySelector(".grouping .stack");
   const sb = view.offsetWidth - view.clientWidth;
-  const l1 = stackTile ? stackTile.getBoundingClientRect().width : level1CardWidth(view.offsetWidth - sb);
+  // the LAYOUT width (offsetWidth), never the painted rect: Back re-renders the grid and its FLIP scales every card to about half for the first frames, and a
+  // rect measured then halved the column on each Develop -> Back (120 -> 60 -> 30 -> 15 px: slivers, and the frameColumnPlan hang of #842) (#844)
+  const measured = stackTile ? stackTile.offsetWidth : 0;
+  const l1 = measured > 0 ? measured : level1CardWidth(view.offsetWidth - sb); // a tile not laid out (0 wide) falls back to what the grid would give
   const first = cardRects();
   stackCol = { l1, sb, viewScroll: view.scrollTop };
   applyBodyClasses();
@@ -3921,21 +3933,27 @@ function scrollColumnToOpenStack() {
 window.addEventListener("resize", () => {
   if (!stackCol) return;
   const view = views.library;
-  // The Library view is not on screen (the merge screen, Develop...): it measures 0 wide, and the column's variables worked out from that
-  // were what froze the window on the way back (#842). They are worked out again when the view is shown (libraryShown).
-  if (!view.offsetWidth) return;
+  // Behind Develop (or any other screen) the library view is display:none and measures 0 wide: a stack column sized from that is a negative
+  // card width (--sc-card -26px, --sc-w 16px), which draws the preview view's rail as slivers and is still there when Back shows the view (#844).
+  // So it only marks the column stale here; showView measures it once when the library shows (remeasureStackColumnIfStale).
+  if (!(view.offsetWidth > 0)) {
+    if (!stackCol.stale) slog("stack column: a window resize while the library is hidden: the column is measured again when it shows", "info");
+    stackCol.stale = true;
+    return;
+  }
   setStackColumnVars(level1CardWidth(view.offsetWidth - stackCol.sb));
   placePreviewView();
 });
 
-/// The Library view is on screen again (back from the merge screen, Develop, Settings...): what could not be measured while it was hidden is
-/// worked out now, the stack column's variables first (the drawer's layout reads them), then the drawer and the preview's place (#842).
-function libraryShown() {
+/// Showing the library (showView) measures the stack column once if a resize came while it was hidden, or if it was last sized from a 0 measure (#844).
+function remeasureStackColumnIfStale() {
   const view = views.library;
-  if (!stackCol || !view || !view.offsetWidth) return;
+  if (!stackCol || !stackCol.stale || !(view.offsetWidth > 0)) return;
+  stackCol.stale = false;
+  stackCol.sb = view.offsetWidth - view.clientWidth;
   setStackColumnVars(level1CardWidth(view.offsetWidth - stackCol.sb));
   placePreviewView();
-  if (stackOpen()) scheduleDrawerLayout();
+  if (stackOpen()) layoutDrawer();
 }
 
 function closeLoupe() {
@@ -4085,7 +4103,7 @@ function alignDrawerChrome() {
 /// A shrunk stack card's width (and height: the tile is square), 0 at level 1.
 function stackColumnCardWidth() {
   const tile = document.querySelector("body.stack-col #library-body .grouping .stack");
-  const w = tile ? tile.getBoundingClientRect().width : parseFloat(document.body.style.getPropertyValue("--sc-card")) || 0;
+  const w = tile ? tile.offsetWidth : parseFloat(document.body.style.getPropertyValue("--sc-card")) || 0; // layout width: a card mid enter-FLIP reads about 2x as a painted rect (#844)
   return w;
 }
 
@@ -4172,10 +4190,10 @@ function frameColumnPlan({ room, over, s, gap, maxAr, H }) {
   const avail = room - pic - over;
   const min = Math.floor(0.8 * s);
   let n = 1;
-  // #842: a column no wider than its gap makes each extra column take no room, so the sum below never reaches `avail` and the loop
-  // never ended: JW's window froze for good when `s` had gone negative (the stack column's variable was measured while the merge screen
-  // hid the Library). Such a plan is one column, and the count is capped whatever the numbers are.
-  if (Number.isFinite(min) && Number.isFinite(avail) && min + gap > 0) {
+  // #842: with no column width (min <= 0) or no room (avail <= 0) each extra column takes no room, so the sum below never reaches `avail` and
+  // the loop never ended: JW's window froze for good when `s` had gone negative (the stack column's variable was measured while the merge
+  // screen hid the Library). Such a plan is one column, and the count is capped whatever the numbers are.
+  if (min > 0 && avail > 0) { // (NaN fails both tests)
     while (n < FRAME_COLUMNS_MAX && (n + 1) * min + n * gap <= avail) n++;
   }
   if (n < 2) return { n: 1, c: s, pic };
@@ -5227,11 +5245,11 @@ function paintGridFlagsInPlace(onlyKeys) {
     }
     // A single photo: its flag is the same badge in the same corner as a stack's (#752, JW: "I'm confused about why the X changes from
     // left to right here"): a pick is the green done badge with a flag, a reject the white-on-red cross, an unflagged photo has none.
-    let mk = stack.querySelector(":scope > .sl-mark"); // its shortlist mark (#839), left of the flag badge
+    let mk = stack.querySelector(":scope > .shortlist-mark"); // its shortlist mark (#839), left of the flag badge
     const wantMark = singleShortlistMarkHtml(g) !== "";
     if (wantMark && !mk) {
       mk = document.createElement("span");
-      mk.className = "sl-mark";
+      mk.className = "shortlist-mark";
       mk.title = SHORTLIST_MARK_TITLE;
       stack.appendChild(mk);
     } else if (!wantMark && mk) {
@@ -6824,7 +6842,7 @@ tabs.library.onclick = () => showLibrary();
 // with the two levels those don't cover: a collection's grid back to the
 // collections list, and any non-Home view back to Home.
 function goBack() {
-  if (headerMenuOpen()) { closeHeaderMenus(); return; }
+  if (closeTopOverlay()) return; // a card, the health dropdown or the Tasks panel takes the Back first (#847)
   if (fullViewIsOpen()) { fullViewBack(); return; } // zoomed out one level first (#605)
   if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
   if (previewViewIsOpen() && onScreen("library")) { previewViewClose(); return; }

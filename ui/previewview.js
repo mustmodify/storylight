@@ -47,9 +47,9 @@ function previewViewEl() {
     `<div class="pv-info">` +
     `<div class="pv-l1"><span class="pv-name"></span><span class="pv-trophy" title="Best of this stack">🏆</span></div>` +
     `<div class="pv-cap"></div>` +
-    `<div class="pv-details"><div class="pv-d-time"></div><div class="pv-d-exp"></div><div class="pv-d-lens"></div></div>` +
+    `<div class="pv-details"></div>` +
     `<div class="pv-flagctl"><button class="pv-flagbtn" type="button" aria-haspopup="menu" aria-expanded="false"><span class="pv-flagword">Unflagged</span><span class="pv-chev">▾</span></button>` +
-    `<span class="pv-shortlisted" hidden><span class="sl-mark" aria-hidden="true"></span>Shortlisted</span>` +
+    `<span class="pv-shortlisted" hidden><span class="shortlist-mark" aria-hidden="true"></span>Shortlisted</span>` +
     `<div class="pv-flagmenu" role="menu" hidden></div></div>` +
     `</div>` +
     `<button class="pv-edit" type="button" title="Open in Develop (Enter, E)">Edit</button>`;
@@ -106,7 +106,7 @@ function pvKnownAspect(path) {
 
 /// Where the photo and the info go in a pane of `W` x `H` for a photo of shape `ar`: { layout, photo, info } with
 /// rects { x, y, w, h } in the pane's own pixels. Pure, so the tests read the same numbers.
-function pvGeometry(W, H, ar) {
+function pvGeometry(W, H, ar, extraH = 0) {
   const ph = Math.max(40, H - 2 * PV_MARGIN);
   const pw = Math.floor(ph * ar);
   if (W - 2 * PV_MARGIN - pw >= PV_INFO_W + PV_GAP) {
@@ -114,15 +114,16 @@ function pvGeometry(W, H, ar) {
     return { layout: "beside", photo: { x, y: PV_MARGIN, w: pw, h: ph }, info: { x: x + pw + PV_GAP, y: PV_MARGIN, w: PV_INFO_W, h: ph } };
   }
   const availW = Math.max(PV_INFO_W, W - 2 * PV_MARGIN);
-  const availH = Math.max(40, H - 2 * PV_MARGIN - PV_UNDER_H - PV_UNDER_GAP);
+  const underH = PV_UNDER_H + Math.min(Math.max(0, extraH), Math.floor(H * 0.3)); // the details' rows (#845) take room from the photo, never more than 30% of the pane
+  const availH = Math.max(40, H - 2 * PV_MARGIN - underH - PV_UNDER_GAP);
   const w = Math.max(40, Math.min(availW, Math.floor(availH * ar)));
   const h = Math.max(40, Math.floor(w / ar));
   const infoW = Math.min(Math.max(w, PV_INFO_W), availW);
-  const top = Math.max(PV_MARGIN, Math.floor((H - (h + PV_UNDER_GAP + PV_UNDER_H)) / 2));
+  const top = Math.max(PV_MARGIN, Math.floor((H - (h + PV_UNDER_GAP + underH)) / 2));
   return {
     layout: "under",
     photo: { x: Math.floor((W - w) / 2), y: top, w, h },
-    info: { x: Math.floor((W - infoW) / 2), y: top + h + PV_UNDER_GAP, w: infoW, h: PV_UNDER_H },
+    info: { x: Math.floor((W - infoW) / 2), y: top + h + PV_UNDER_GAP, w: infoW, h: underH },
   };
 }
 
@@ -131,11 +132,12 @@ function pvPlaceInside(el) {
   if (!previewView) return;
   const W = el.clientWidth, H = el.clientHeight;
   if (!W || !H) return;
-  const g = pvGeometry(W, H, pvKnownAspect(previewView.path) || pvThumbAspect || 1.5);
+  const g = pvGeometry(W, H, pvKnownAspect(previewView.path) || pvThumbAspect || 1.5, pvDetailsWantH(el, W));
   el.dataset.layout = g.layout;
   const put = (n, r) => Object.assign(n.style, { left: pvPx(r.x), top: pvPx(r.y), width: pvPx(r.w), height: pvPx(r.h) });
   put(el.querySelector(".pv-photo"), g.photo);
   put(el.querySelector(".pv-info"), g.info);
+  pvDetailsFit(el);
 }
 
 // ---- the caption: reads as text, click to edit (#731) -----------------------------------------------------------
@@ -274,6 +276,102 @@ function pvCaptionEnd(keep) {
 }
 
 // ---- the details: when it was taken and how (the Technical card's rows) --------------------------------------------
+/// The type size of the details for a window `w` px wide (#845, JW: "scaled to the screen size"): 13 px up to 1100 px wide, 18 px from 2600, in between on a line.
+function pvDetailsFontPx(w) {
+  return Math.round(Math.max(13, Math.min(18, 13 + ((w - 1100) * 5) / 1500)) * 10) / 10;
+}
+/// Sets the details' type size (--pv-fs on the info block, so the name follows too) from the window; again on every resize.
+function pvDetailsScale() {
+  const info = document.querySelector("#preview-view .pv-info");
+  if (!info) return;
+  const px = `${pvDetailsFontPx(window.innerWidth)}px`;
+  info.style.setProperty("--pv-fs", px);
+  const box = document.querySelector("#preview-view .pv-details");
+  if (box) box.style.setProperty("--pv-fs", px); // (the box may sit over the photo, outside the info block)
+}
+window.addEventListener("resize", pvDetailsScale);
+/// A file's size the way Explorer's details pane says it: decimal units ("61.4 MB").
+function pvFileSize(bytes) {
+  if (!(bytes > 0)) return "";
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
+}
+/// The file type for the details: the extension in capitals; a merge Storylight wrote (-SL-HDR.dng) says so (#845).
+function pvFileType(path) {
+  const name = String(path || "").split(/[\/]/).pop() || "";
+  const ext = (name.match(/\.([A-Za-z0-9]+)$/) || [])[1];
+  if (!ext) return "";
+  return /-SL-HDR\.dng$/i.test(name) ? "HDR merge (DNG)" : ext.toUpperCase();
+}
+/// The labelled rows, in the order JW reads them, a row with no value left out (never "undefined" or a dash): [[label, value], ...].
+function pvDetailRows(rows, f, path) {
+  const val = (k) => (rows.find((r) => r[0] === k) || [])[1];
+  const all = [
+    ["Taken", f && f.captured],
+    ["Shutter", val("Shutter")],
+    ["Aperture", val("Aperture")],
+    ["ISO", val("ISO")],
+    ["Focal length", val("Focal length")],
+    ["Lens", val("Lens")],
+    ["Camera", val("Camera")],
+    ["File type", pvFileType(path)],
+    ["File size", f && pvFileSize(f.size)],
+  ];
+  return all.filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== "");
+}
+/// What drops first when the room is short: the least used rows go before the ones read at every photo (#845).
+const PV_ROW_DROP = ["Camera", "Lens", "Focal length", "Taken", "File type", "File size", "ISO", "Aperture", "Shutter"];
+/// The details' mode (JW's /info): "off" never, "on" always (over the photo, in a dark pill, when there is no room), anything else
+/// ("auto") when the room holds them. Remembered across runs.
+const pvInfoMode = () => { try { const v = localStorage.getItem("storylight.pvInfo"); return v === "on" || v === "off" ? v : "auto"; } catch (e) { return "auto"; } };
+const pvInfoModeSet = (v) => { try { if (v === "auto") localStorage.removeItem("storylight.pvInfo"); else localStorage.setItem("storylight.pvInfo", v); } catch (e) {} if (previewView) pvDetailsShow(previewView.path); };
+/// Are the details on screen now? (/info flips this.)
+const pvInfoShown = () => { const el = document.getElementById("preview-view"); return !!el && !!previewView && !!el.dataset.details && el.dataset.details !== "off" && el.dataset.details !== "hidden"; };
+/// How tall the under layout should make the rows' block: the lines they come to at the window's type size, across up to three columns.
+function pvDetailsWantH(el, W) {
+  const n = (el._pvRows || []).length;
+  if (!n || pvInfoMode() === "off") return 0;
+  const fs = pvDetailsFontPx(window.innerWidth);
+  const cols = Math.max(1, Math.min(3, Math.floor((W - 2 * PV_MARGIN) / (15 * fs))));
+  return Math.ceil(n / cols) * (fs * 1.45 + 2) + 8;
+}
+/// Shows the rows the info block's room holds, dropping the least used first (bounded: one row per pass); when none fits the details
+/// are hidden, or, when /info forced them on, shown over the photo on a dark pill.
+function pvDetailsFit(el) {
+  const box = el.querySelector(".pv-details");
+  const info = el.querySelector(".pv-info");
+  const photo = el.querySelector(".pv-photo");
+  if (!box || !info) return;
+  const all = el._pvRows || [];
+  const mode = pvInfoMode();
+  const paint = (rows) => {
+    box.innerHTML = rows.map(([k, v]) => `<div class="pv-drow"><span class="pv-dk">${esc(k)}</span><span class="pv-dv">${esc(v)}</span></div>`).join("");
+  };
+  if (box.parentElement !== info) info.insertBefore(box, info.querySelector(".pv-flagctl"));
+  box.classList.remove("over");
+  if (mode === "off" || !all.length) { paint([]); box.hidden = true; el.dataset.details = mode === "off" ? "off" : "hidden"; return; }
+  box.hidden = false;
+  let rows = all.slice();
+  paint(rows);
+  const over = () => info.scrollHeight > info.clientHeight + 1;
+  while (rows.length && over()) {
+    const k = PV_ROW_DROP.find((d) => rows.some((r) => r[0] === d)) || rows[rows.length - 1][0];
+    rows = rows.filter((r) => r[0] !== k);
+    paint(rows);
+  }
+  if (rows.length) { el.dataset.details = rows.length === all.length ? "all" : "some"; return; }
+  if (mode === "on") {
+    paint(all);
+    photo.appendChild(box);
+    box.classList.add("over");
+    el.dataset.details = "over";
+  } else {
+    paint([]);
+    box.hidden = true;
+    el.dataset.details = "hidden";
+  }
+}
 // loose: a cache of backend answers, rebuilt when asked: not view or data
 const pvShotCache = new Map(); // path key -> rows of photo_shot_info
 // loose: a timer or a request token: bookkeeping for one async job, not state
@@ -282,18 +380,10 @@ function pvDetailsShow(path) {
   const ask = ++pvShotAsk;
   const el = document.getElementById("preview-view");
   const paint = (rows) => {
-    const row = (k) => (rows.find((r) => r[0] === k) || [])[1];
     const f = frameOf(path);
-    const exp = ["Shutter", "Aperture", "ISO"].map(row).filter(Boolean).join(" · ");
-    const lens = [row("Lens"), row("Focal length")].filter(Boolean).join(" · ");
-    const set = (sel, text) => {
-      const n = el.querySelector(sel);
-      n.textContent = text || "";
-      n.hidden = !text;
-    };
-    set(".pv-d-time", f && f.captured);
-    set(".pv-d-exp", exp);
-    set(".pv-d-lens", lens);
+    pvDetailsScale(); // follows the window (#845)
+    el._pvRows = pvDetailRows(rows, f, path); // all the rows with a value; pvDetailsFit shows as many as the room holds
+    pvPlaceInside(el); // the under layout makes room for them
   };
   const hit = pvShotCache.get(pathKey(path));
   paint(hit || []);

@@ -575,15 +575,15 @@
 
       ok("S is the shortlist: the keymap, its label and Settings > Culling say so, and the stack action has no key", KEYMAP.shortlist.join() === "s" && KEYMAP.stack.length === 0 && KEYMAP_LABELS.shortlist === "Shortlist" && CULLING_ACTIONS.includes("shortlist"), JSON.stringify([KEYMAP.shortlist, KEYMAP.stack]));
       ok("the registry's binding agrees (the stub's command_list carries it)", registryBindings.some((b) => b.action === "shortlist" && b.keys.join() === "s" && b.command === "photo.shortlist.set"));
-      ok("no mark on any frame to begin with", !shown(fig("a").querySelector(".sl-mark")) && !fig("a").classList.contains("shortlisted"));
+      ok("no mark on any frame to begin with", !shown(fig("a").querySelector(".shortlist-mark")) && !fig("a").classList.contains("shortlisted"));
 
       // the drawer
       press("s");
       ok("S shortlists the focused frame in the store", shortlistMap["e:/x/a.cr3"] === true && shortlistedOf("E:/x/a.cr3"), JSON.stringify(shortlistMap));
-      ok("...its figure wears the bookmark, on the line under the photo beside the flag badge, and no other frame does", fig("a").classList.contains("shortlisted") && shown(fig("a").querySelector(".tl-mark .sl-mark")) && !shown(fig("b").querySelector(".sl-mark")));
+      ok("...its figure wears the bookmark, on the line under the photo beside the flag badge, and no other frame does", fig("a").classList.contains("shortlisted") && shown(fig("a").querySelector(".tl-mark .shortlist-mark")) && !shown(fig("b").querySelector(".shortlist-mark")));
       ok("...as one photo.shortlist.set request {paths, on}", sent().length === 1 && sent()[0].on === true && sent()[0].paths.join() === "E:/x/a.cr3" && sent()[0].actor === "user", JSON.stringify(sent()));
       press("s");
-      ok("S again takes it off (every target was on): on false, the mark gone", !shortlistedOf("E:/x/a.cr3") && sent()[1].on === false && !fig("a").classList.contains("shortlisted") && !shown(fig("a").querySelector(".sl-mark")), JSON.stringify(sent()));
+      ok("S again takes it off (every target was on): on false, the mark gone", !shortlistedOf("E:/x/a.cr3") && sent()[1].on === false && !fig("a").classList.contains("shortlisted") && !shown(fig("a").querySelector(".shortlist-mark")), JSON.stringify(sent()));
       frameSelection.clear();
       frameSelection.add("a.cr3");
       frameSelection.add("b.cr3");
@@ -626,9 +626,9 @@
       // a change from elsewhere (Claude, an undo, a redo) arrives as a fact and shows
       for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
       fact("E:/x/c.cr3", true);
-      ok("a photo.shortlist.changed fact paints the frame", shortlistedOf("E:/x/c.cr3") && fig("c").classList.contains("shortlisted") && shown(fig("c").querySelector(".sl-mark")));
+      ok("a photo.shortlist.changed fact paints the frame", shortlistedOf("E:/x/c.cr3") && fig("c").classList.contains("shortlisted") && shown(fig("c").querySelector(".shortlist-mark")));
       fact("E:/x/c.cr3", false);
-      ok("...and the fact that takes it off removes the mark", !shortlistedOf("E:/x/c.cr3") && !fig("c").classList.contains("shortlisted") && !shown(fig("c").querySelector(".sl-mark")));
+      ok("...and the fact that takes it off removes the mark", !shortlistedOf("E:/x/c.cr3") && !fig("c").classList.contains("shortlisted") && !shown(fig("c").querySelector(".shortlist-mark")));
 
       // the right-click item (slice 4): its text follows the toggle rule, and it sends the same request as S
       {
@@ -705,11 +705,11 @@
       press("s");
       ok("with a stack and a single selected, a mixed selection is put on", sent().slice(-1)[0].paths.length === 4 && sent().slice(-1)[0].on === true && shortlistedOf("E:/x/d.cr3"));
       const card = (k) => document.querySelector(`.grouping[data-key="${k}"] .stack`);
-      ok("...the single card wears the bookmark in its corner, and the stack card none (no per-stack mark)", !!card("k2").querySelector(":scope > .sl-mark") && !card("k1").querySelector(":scope > .sl-mark"));
+      ok("...the single card wears the bookmark in its corner, and the stack card none (no per-stack mark)", !!card("k2").querySelector(":scope > .shortlist-mark") && !card("k1").querySelector(":scope > .shortlist-mark"));
       flagMap["e:/x/d.cr3"] = 1;
-      ok("...left of its flag badge, which is still there", !!card("k2").querySelector(":scope > .count[data-single]") && !!card("k2").querySelector(":scope > .sl-mark"));
+      ok("...left of its flag badge, which is still there", !!card("k2").querySelector(":scope > .count[data-single]") && !!card("k2").querySelector(":scope > .shortlist-mark"));
       fact("E:/x/d.cr3", false);
-      ok("a fact that takes the single off removes its mark", !card("k2").querySelector(":scope > .sl-mark"));
+      ok("a fact that takes the single off removes its mark", !card("k2").querySelector(":scope > .shortlist-mark"));
       press("s");
       ok("S on the grid again, with every frame on but one, puts all on (the single again)", sent().slice(-1)[0].on === true);
       press("s");
@@ -1424,20 +1424,21 @@
       if (loupe()) { loupe().classList.remove("entering"); loupe().getAnimations().forEach((a) => a.finish()); }
       layoutDrawer();
       const sc = () => document.body.style.getPropertyValue("--sc-w");
+      const near = (a, b) => Math.abs(parseFloat(a) - parseFloat(b)) < 1; // (a column measured again comes back within a fraction of a pixel)
       const before = sc();
       ok("with a stack open the column has its width variable", /^\d+(\.\d+)?px$/.test(before) && parseFloat(before) > 60, before);
       openLoupeG = g;
       ok("the merge screen opens on the bracket", hdrOpen("m1.CR3") === true && onScreen("hdr"));
       ok("the Library view is hidden and measures 0 wide there", views.library.offsetWidth === 0, String(views.library.offsetWidth));
       window.dispatchEvent(new Event("resize"));
-      ok("a window resize while the merge screen is up leaves the column's width alone (it measured 16px from the hidden view)", sc() === before, `${sc()} vs ${before}`);
+      ok("a window resize while the merge screen is up leaves the column's width alone (it measured 16px from the hidden view)", near(sc(), before), `${sc()} vs ${before}`);
       const made = [];
       const RO0 = window.ResizeObserver;
       if (typeof RO0 === "function") window.ResizeObserver = class extends RO0 { constructor(cb) { super(cb); made.push(1); } };
       try {
         for (let i = 0; i < 5; i++) {
           hdrClose();
-          ok(`visit ${i + 1}: back in the Library the column's width is as it was`, onScreen("library") && sc() === before, `${sc()} vs ${before}`);
+          ok(`visit ${i + 1}: back in the Library the column's width is as it was`, onScreen("library") && near(sc(), before), `${sc()} vs ${before}`);
           layoutDrawer(); // the call that used to spin for ever
           hdrOpen("m1.CR3");
           window.dispatchEvent(new Event("resize"));
@@ -2603,7 +2604,7 @@
       setPane(500, 800, [4000, 6000]);
       ph = R(pvPhoto); inf = R(pvEl.querySelector(".pv-info"));
       const lineTops = [".pv-l1", ".pv-cap", ".pv-flagctl"].map((q) => R(pvEl.querySelector(q)).top);
-      ok("a narrow pane: the info is under the photo at least as wide as it, in three lines and no details", pvEl.dataset.layout === "under" && inf.top >= ph.bottom && Math.abs(inf.width - Math.max(ph.width, PV_INFO_W)) <= 1 && lineTops[0] < lineTops[1] && lineTops[1] < lineTops[2] && getComputedStyle(pvEl.querySelector(".pv-details")).display === "none", JSON.stringify([pvEl.dataset.layout, ph, inf, lineTops]));
+      ok("a narrow pane: the info is under the photo at least as wide as it, in three lines (the details sit under them now, #845: they were hidden here until #845)", pvEl.dataset.layout === "under" && inf.top >= ph.bottom && Math.abs(inf.width - Math.max(ph.width, PV_INFO_W)) <= 1 && lineTops[0] < lineTops[1] && lineTops[1] < lineTops[2], JSON.stringify([pvEl.dataset.layout, ph, inf, lineTops]));
       setPane(1000, 800, [6000, 4000]);
       ok("a wide photo: the info goes under it too", pvEl.dataset.layout === "under", pvEl.dataset.layout);
       const longCap = "a long caption that cannot fit on one line of the narrow block ".repeat(3);
@@ -4937,6 +4938,26 @@
     }
   });
 
+  // --- #843: the splash wordmark keeps its own class; the shortlist's bookmark has another ----------------------------------
+  section("the splash wordmark is not the bookmark", () => {
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;left:0;top:0;opacity:0;pointer-events:none";
+    host.innerHTML = '<div class="sl-splash"><div class="sl-mark">story<span>light</span></div></div>';
+    document.body.appendChild(host);
+    try {
+      const mark = host.querySelector(".sl-mark");
+      const r = mark.getBoundingClientRect(), cs = getComputedStyle(mark);
+      ok("the splash's wordmark is a wordmark: wider than 100 px, no clip-path (#843)", r.width > 100 && cs.clipPath === "none", `${Math.round(r.width)}x${Math.round(r.height)} clip ${cs.clipPath}`);
+      const bm = document.createElement("span");
+      bm.className = "shortlist-mark";
+      host.appendChild(bm);
+      const b = bm.getBoundingClientRect(), bcs = getComputedStyle(bm);
+      ok("...and the shortlist's mark is the small clipped bookmark under its own class", b.width <= 12 && b.height <= 16 && bcs.clipPath !== "none", `${Math.round(b.width)}x${Math.round(b.height)} clip ${bcs.clipPath}`);
+    } finally {
+      host.remove();
+    }
+  });
+
   // --- S is the shortlist, not the stack (#839; the stack key was #589) -----------------------
   // S used to open the selected stack on the grid and close the open one. It is the shortlist's key now (the full section is "the
   // shortlist" below); the stack action has no default key, and a key bound to it (Q here) still opens and closes the stack.
@@ -5856,7 +5877,7 @@
         r.dispatchEvent(new Event("change", { bubbles: true }));
       }
       ok("View > Winnow opens winnow-view", winnowOn() && document.body.classList.contains("winnow-view"));
-      ok("...with no app header, banner, stack column, stack header or preview-view on the screen", !vis(document.querySelector("body > header")) && !vis(document.getElementById("banners")) && !vis(document.getElementById("lr-warning")) && !vis(document.getElementById("library-body")) && !vis(document.querySelector(".stack-loupe .loupe-head")) && !vis(document.getElementById("preview-view")));
+      ok("...with no app header, banner, stack column, stack header or preview-view on the screen", !vis(document.querySelector("body > header")) && ![...document.querySelectorAll("#banners > :not(#palette)")].some(vis) && !vis(document.getElementById("lr-warning")) && !vis(document.getElementById("library-body")) && !vis(document.querySelector(".stack-loupe .loupe-head")) && !vis(document.getElementById("preview-view")));
       const loupe = document.querySelector(".stack-loupe");
       const lr = loupe.getBoundingClientRect();
       ok("...the drawer is the whole window", Math.abs(lr.left) <= 1 && Math.abs(lr.top) <= 1 && Math.abs(lr.right - innerWidth) <= 1 && Math.abs(lr.bottom - innerHeight) <= 1, JSON.stringify(lr));
@@ -5864,6 +5885,60 @@
       ok("Esc closes it and shows the stack view again", !winnowOn() && !document.body.classList.contains("winnow-view") && vis(document.querySelector(".stack-loupe .loupe-head")));
       press("w");
       ok("W opens it too", winnowOn());
+
+      // #846: Winnow's header hiding is the library screen's, not the app's: every other screen shows its header, and Back finds Winnow again
+      {
+        const pageBefore = winnowState.page;
+        const away = Object.keys(views).filter((n) => n !== "library");
+        const bad = [];
+        for (const n of away) {
+          setScreen(n); SL.flush();
+          if (document.body.classList.contains("winnow-view") || !vis(document.querySelector("body > header"))) bad.push(n);
+        }
+        ok("with Winnow on, every other screen (" + away.join(", ") + ") has the app header and not winnow-view", away.length >= 3 && bad.length === 0, bad.join(","));
+        setScreen("library"); SL.flush();
+        ok("...and coming back to the library finds Winnow on, header hidden, same page", winnowOn() && document.body.classList.contains("winnow-view") && !vis(document.querySelector("body > header")) && winnowState.page === pageBefore);
+        paletteOpen();
+        const pal = document.getElementById("palette");
+        ok("the command palette is on screen in Winnow, in the window (not under a hidden banner area)", vis(pal) && pal.getBoundingClientRect().top >= 0 && pal.getBoundingClientRect().top < 4 && document.body.classList.contains("winnow-view"), JSON.stringify(pal.getBoundingClientRect()));
+        paletteClose();
+        ok("...and the banners are still hidden", !vis(document.getElementById("lr-warning")));
+      }
+
+      // #847: one Esc does one thing: an open card or panel takes it, and the screen under it stays (Winnow is the screen here)
+      {
+        const overlays = {
+          "a header card (Sort)": [() => SL.dispatch({ type: "library.menu.set", id: "sort" }), () => !!SL.getState().view.library.menu],
+          "the health dropdown": [() => { document.getElementById("health-dropdown").hidden = false; }, () => !document.getElementById("health-dropdown").hidden],
+          "the Tasks panel": [() => { document.getElementById("tasks-panel").hidden = false; }, () => !document.getElementById("tasks-panel").hidden],
+          "the Copy settings card": [() => openCopyCard(), () => !!document.getElementById("copy-card")],
+          "the Presets card": [() => openPresetCard("both"), () => !!document.getElementById("preset-card")],
+        };
+        for (const [name, [openIt, isOpen]] of Object.entries(overlays)) {
+          openIt(); SL.flush();
+          const was = isOpen();
+          press("Escape");
+          ok("Esc with " + name + " open closes only it: Winnow stays", was && !isOpen() && winnowOn() && document.body.classList.contains("winnow-view"), `${was} ${isOpen()} ${winnowOn()}`);
+          openIt(); SL.flush();
+          goBack();
+          ok("...and Back (the mouse button) does the same", !isOpen() && winnowOn(), `${isOpen()} ${winnowOn()}`);
+        }
+        press("Escape");
+        ok("...then the next Esc leaves Winnow", !winnowOn());
+        press("w");
+      }
+
+      // #846 (Tech Lead 2590): the drawer torn down while Winnow is on (the Info card's Collection link, the Library tab, a re-render) ends Winnow:
+      // the library screen under it would be blank, with no drawer to Esc out of
+      {
+        ok("(set up: Winnow is on)", winnowOn());
+        setScreen("develop"); SL.flush();
+        removeLoupe(); // what the Collection link and the Library tab do on the way back
+        setScreen("library"); SL.flush();
+        ok("Winnow ends with its drawer: the library screen shows, with the app header, not a blank winnow-view", !winnowOn() && !document.body.classList.contains("winnow-view") && vis(document.querySelector("body > header")) && vis(document.getElementById("library-body")), `${winnowOn()} ${document.body.classList.contains("winnow-view")}`);
+        open(groupings[0], 0.6667);
+        press("w"); // back to the state the checks below expect: Winnow on, on a 5-portrait stack
+      }
 
       // bare: 5 portraits, each photo is its own box, nothing between them, and they fill the window
       const figs = shown();
@@ -7913,6 +7988,76 @@
       results.push({ name: "HDR merge task (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+
+    // --- #848: a merge belongs to its bracket; closing the screen lets go of its preview ----------------------------------------
+    try {
+      const saved = { map: bracketMap, open: openLoupeG, coll: openCollection, reply: window.__SL_BUS_REPLY, body: document.body.style.cssText };
+      const fr = (name) => ({ path: `C:/p/${name}`, filename: name });
+      const tag = (id, role, ev) => ({ id, role, size: 4, ev });
+      const fact = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });
+      const requests = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+      try {
+        bracketMap = {
+          "c:/p/m1.cr3": tag("m1.CR3", "base", 8), "c:/p/m2.cr3": tag("m1.CR3", "wing", 10), "c:/p/m3.cr3": tag("m1.CR3", "wing", 6),
+          "c:/p/n1.cr3": tag("n1.CR3", "base", 8), "c:/p/n2.cr3": tag("n1.CR3", "wing", 10), "c:/p/n3.cr3": tag("n1.CR3", "wing", 6),
+        };
+        openLoupeG = { frames: ["m1.CR3", "m2.CR3", "m3.CR3", "n1.CR3", "n2.CR3", "n3.CR3"].map(fr) };
+        openCollection = { path: "C:/p", name: "p" };
+        window.__SL_CALLS.length = 0;
+        window.__SL_BUS_REPLY = { "hdr.preview.run": { task: 61 }, "hdr.merge.run": { task: 62, by: "req-62" }, "task.cancel": { cancelled: true } };
+        hdrState.merge = hdrNewMerge();
+        hdrState.running = null;
+        hdrOpen("m1.CR3");
+        await wait(30);
+        $("hdr-merge").click();
+        await wait(30);
+        ok("(set up: a merge is running for bracket m1)", hdrState.merge.status === "running" && hdrState.merge.bracket === "m1.CR3" && hdrState.merge.task === 62, JSON.stringify(hdrState.merge));
+        hdrOpen("n1.CR3");
+        await wait(30);
+        ok("opening ANOTHER bracket does not show the running merge as its own: the merge is idle, no progress, nothing to cancel", hdrState.merge.status === "idle" && !$("hdr-cancel") && !/Working/.test($("hdr-panel").textContent), JSON.stringify(hdrState.merge));
+        ok("...Merge waits, and says which bracket's merge is running", $("hdr-merge").disabled && /A merge is running for m1\.CR3/.test($("hdr-merge-note").textContent), $("hdr-merge-note").textContent);
+        fact("task/progress", { id: 62, done: 4, total: 5 });
+        ok("...the other bracket's progress is not drawn here", hdrState.merge.done === 0);
+        fact("task/done", { id: 62, label: "HDR merge", detail: "C:/lib/m1-SL-HDR.dng" });
+        await wait(30);
+        ok("...and its result is not this bracket's: no merge, no shown file, no result fetched for it; Merge is open again", hdrState.merge.status === "idle" && hdrState.merge.result === null && hdrState.shown !== "C:/lib/m1-SL-HDR.dng" && requests("hdr.merge.get").length === 0 && !$("hdr-merge").disabled, `${hdrState.merge.status} ${hdrState.shown}`);
+        // the screen moves to another bracket WHILE the merge is being asked for: the answer is the first bracket's, not the new one's (#848)
+        window.__SL_BUS_REPLY["hdr.merge.run"] = { task: 64, by: "req-64" };
+        hdrState.merge = hdrNewMerge(); hdrState.running = null;
+        hdrOpen("m1.CR3");
+        await wait(30);
+        $("hdr-merge").click(); // sends hdr.merge.run and waits for the answer...
+        hdrOpen("n1.CR3"); // ...and the screen opens the other bracket before it comes
+        await wait(30);
+        ok("an answer that comes after the screen moved on is the first bracket's: the open bracket's merge has no task, the running record has it", hdrState.merge.task === null && hdrState.merge.status === "idle" && !!hdrState.running && hdrState.running.task === 64 && hdrState.running.bracket === "m1.CR3", JSON.stringify({ open: hdrState.merge, running: hdrState.running }));
+        fact("task/done", { id: 64, label: "HDR merge", detail: "C:/lib/m1b-SL-HDR.dng" });
+        await wait(30);
+        ok("...and when it ends the kept merge is gone and Merge is open again (it stayed disabled)", hdrState.running === null && !$("hdr-merge").disabled && hdrState.merge.status === "idle", JSON.stringify({ running: hdrState.running, dis: $("hdr-merge").disabled }));
+        // the screen closing lets go of its preview and the Eligibility task
+        window.__SL_BUS_REPLY["hdr.preview.run"] = { task: 63 };
+        hdrState.merge = hdrNewMerge();
+        hdrOpen("n1.CR3");
+        await wait(30);
+        ok("(set up: a preview is being made)", hdrState.preview.status === "running" && hdrState.preview.task === 63, JSON.stringify(hdrState.preview));
+        hdrClose();
+        await wait(20);
+        ok("closing the screen cancels the preview task", requests("task.cancel").some((x) => x.task === 63) && hdrState.preview.status !== "running", JSON.stringify(requests("task.cancel")));
+        fact("task/done", { id: 63, label: "HDR preview", detail: "C:/lib/late-preview.jpg" });
+        await wait(20);
+        ok("...and a late answer for the closed screen is dropped: nothing shown, no image kept", hdrState.preview.status !== "done" && !hdrState.preview.image && hdrState.shown !== HDR_PREVIEW_KEY, JSON.stringify(hdrState.preview));
+      } finally {
+        bracketMap = saved.map;
+        openLoupeG = saved.open;
+        openCollection = saved.coll;
+        if (saved.reply === undefined) delete window.__SL_BUS_REPLY; else window.__SL_BUS_REPLY = saved.reply;
+        document.body.style.cssText = saved.body;
+        hdrState.running = null;
+        hdrState.merge = hdrNewMerge();
+        if (onScreen("hdr")) showView("library");
+      }
+    } catch (e) {
+      results.push({ name: "HDR merge belongs to its bracket (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
 
     // --- HDR Eligibility (WP4 4c-3): the tab opens the merge's Draft, shows its regions, edits choices ----
     // hdr.mosaic.open answers { task }, the task's facts drive "Preparing the Draft", then hdr.mosaic.get
@@ -13996,6 +14141,216 @@
       results.push({ name: "leave mid-open (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #844: Develop -> Back gives the preview view's rail its normal tiles ---------------------------------------------------
+    {
+    const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, ctx: developContext, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML };
+    const wasLib = onScreen("library");
+    try {
+      setScreen("library");
+      openCollection = { name: "c844", path: "E:/c844" }; // its own folder: Back re-opens the collection, which starts a scan that must not meet the other checks' folder
+      const frames = Array.from({ length: 6 }, (_, i) => ({ filename: `r${i}.cr3`, path: `E:/c844/r${i}.cr3`, captured: `10:${i}`, epoch: 1000 + i }));
+      const g = { key: "k844", uuid: "u-844", is_stack: true, count: 6, start: 0, end: 0, frames, name: "K844" };
+      for (const f of frames) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+      groupings = [g];
+      expandStack(g, null);
+      const loupe = () => document.querySelector(".stack-loupe");
+      loupe().classList.remove("entering");
+      loupe().getAnimations().forEach((a) => a.finish());
+      previewViewOpen(frames[2].path, g);
+      layoutDrawer();
+      const railFigs = () => [...document.querySelectorAll(".stack-loupe .frame-grid > figure")];
+      const widths = () => railFigs().map((f) => Math.round(f.getBoundingClientRect().width));
+      const sc = () => ({ w: document.body.style.getPropertyValue("--sc-w"), card: document.body.style.getPropertyValue("--sc-card") });
+      const before = { w: widths(), sc: sc(), loupe: Math.round(loupe().getBoundingClientRect().width) };
+      // into Develop from the preview view, then Back (the ← button, the crumb and the mouse Back all land on backToGrouping)
+      developContext = { collection: openCollection, key: g.key, title: "K844", frames, index: 2, fromPreviewView: true };
+      showView("develop");
+      await new Promise((r) => setTimeout(r, 60));
+      const hiddenWidth = views.library.offsetWidth; // 0: the library view is display:none behind Develop
+      window.dispatchEvent(new Event("resize")); // a window resize while Develop is up (a resize, a DPI change, the native viewport window)
+      const scHidden = sc();
+      // the window got narrower while Develop was up: the library measures the column ONCE when it shows again, at the NEW size
+      views.library.style.width = "900px";
+      showView("library");
+      const scNew = sc();
+      const wantNew = stackColumnPlan(views.library.offsetWidth, level1CardWidth(views.library.offsetWidth - stackCol.sb));
+      views.library.style.width = "";
+      showView("develop");
+      await new Promise((r) => setTimeout(r, 60));
+      backToGrouping();
+      await new Promise((r) => setTimeout(r, 400));
+      layoutDrawer();
+      const after = { w: widths(), sc: sc(), loupe: Math.round(loupe().getBoundingClientRect().width), hiddenWidth, scHidden, scNew, wantNew };
+      ok("a window resize while Develop hides the library leaves the stack column's measure alone, not a negative card (#844)", after.scHidden.w === before.sc.w && after.scHidden.card === before.sc.card, JSON.stringify({ before: before.sc, hidden: after.scHidden, hiddenWidth: after.hiddenWidth }));
+      ok("...and showing the library measures the column once at the NEW size (the resize came while it was hidden)", parseFloat(after.scNew.card) === after.wantNew.card && after.scNew.card !== before.sc.card, JSON.stringify({ before: before.sc, now: after.scNew, want: after.wantNew }));
+      ok("a plan is never zero or negative, whatever it is asked (a hidden view, a tile that measured 0)", [0, -50, NaN, 40, 400].every((l1) => stackColumnPlan(0, l1 > 0 ? l1 : 0).card >= SC_MIN_CARD), String(SC_MIN_CARD));
+      ok("the rail has its six tiles again after Develop and Back", after.w.length === 6, JSON.stringify({ before, after }));
+      ok("...each a normal size (at least 90% of what it was and not a sliver)", after.w.every((x, i) => x >= 60 && x >= 0.9 * before.w[i]), JSON.stringify({ before, after }));
+      ok("...and the stack column's card is a real width, not under the tiny line", parseFloat(after.sc.card) >= SC_TINY, JSON.stringify(after.sc));
+    } catch (e) {
+      results.push({ name: "the preview view's rail after Develop and Back (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      try { if (previewViewIsOpen()) previewViewClose(); removeLoupe(); } catch (e) {}
+      developContext = saved.ctx;
+      groupings = saved.groupings;
+      openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+      for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+      Object.assign(dimsMap, saved.dims);
+      $("library-body").innerHTML = saved.html; // Back re-rendered the grid
+      toggleScreen("library", wasLib);
+    }
+    }
+
+
+
+    // --- #845: the preview view's details are labelled rows ----------------------------------------------------------------------
+    {
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML };
+      const wasLib = onScreen("library");
+      try {
+        setScreen("library");
+        openCollection = { name: "c845", path: "E:/c845" };
+        const mk = (n, size) => ({ filename: n, path: `E:/c845/${n}`, captured: "2026-11-16 10:23", epoch: 1000, size });
+        const frames = [mk("a.CR3", 61_400_000), mk("m-SL-HDR.dng", 83_000_000), mk("p.jpg", 5_300_000), mk("n.CR3", 0)];
+        const g = { key: "k845", uuid: "u-845", is_stack: true, count: 4, start: 0, end: 0, frames, name: "K845" };
+        for (const f of frames) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+        groupings = [g];
+        expandStack(g, null);
+        const rowsOf = (path, rows, layout) => {
+          pvShotCache.set(pathKey(path), rows);
+          previewViewOpen(path, g);
+          const el = document.getElementById("preview-view");
+          el.dataset.layout = layout;
+          pvDetailsShow(path);
+          return (el._pvRows || []).map((r) => [r[0], r[1]]); // every row with a value (what is SHOWN depends on the room: tested below)
+        };
+        const shot = [["Shutter", "1 s"], ["Aperture", "f/20"], ["ISO", "100"], ["Focal length", "24 mm"], ["Lens", "RF24-105mm F4 L IS USM"], ["Camera", "Canon EOS R5"]];
+        const label = (rows, k) => (rows.find((r) => r[0] === k) || [])[1];
+        for (const layout of ["beside", "under"]) {
+          const rows = rowsOf(frames[0].path, shot, layout);
+          ok(`a CR3 shows the labelled rows, ${layout} the photo (#845)`, ["Taken", "Shutter", "Aperture", "ISO", "Focal length", "Lens", "Camera", "File type", "File size"].every((k) => label(rows, k)) && label(rows, "ISO") === "100", JSON.stringify(rows));
+          ok(`...its file type is CR3 and its size 61.4 MB, ${layout} the photo`, label(rows, "File type") === "CR3" && label(rows, "File size") === "61.4 MB", JSON.stringify(rows));
+        }
+        const merge = rowsOf(frames[1].path, shot, "under");
+        ok("a merge DNG says HDR merge (DNG) and its size", label(merge, "File type") === "HDR merge (DNG)" && label(merge, "File size") === "83.0 MB", JSON.stringify(merge));
+        const jpg = rowsOf(frames[2].path, [["Shutter", "1/250"], ["Aperture", "f/8"]], "beside");
+        ok("a row with no value is left out: a JPG with no ISO, lens or camera shows no such row, and nothing says undefined or a dash", !label(jpg, "ISO") && !label(jpg, "Lens") && !label(jpg, "Camera") && label(jpg, "Shutter") === "1/250" && !/undefined|null|—|^-$/.test(document.querySelector("#preview-view .pv-details").textContent), JSON.stringify(jpg));
+        const nosz = rowsOf(frames[3].path, [], "beside");
+        ok("a file with no known size leaves its size row out", !label(nosz, "File size") && label(nosz, "File type") === "CR3", JSON.stringify(nosz));
+        ok("the type size follows the window: larger at 2560 wide than at 1280, between 13 and 18 px", pvDetailsFontPx(2560) > pvDetailsFontPx(1280) && pvDetailsFontPx(1280) >= 13 && pvDetailsFontPx(2560) <= 18, `${pvDetailsFontPx(1280)} ${pvDetailsFontPx(2560)}`);
+
+        // slice 2: the rows the room holds, the least used first to go; /info; hidden only when none fit (#845)
+        const modeWas = pvInfoMode();
+        const paneW0 = document.getElementById("preview-view").style.cssText;
+        try {
+          pvInfoModeSet("auto");
+          const path = frames[0].path;
+          const el = (() => { pvShotCache.set(pathKey(path), shot); previewViewOpen(path, g); pvDetailsShow(path); return document.getElementById("preview-view"); })();
+          const size = (w, h) => { Object.assign(el.style, { right: "auto", bottom: "auto", width: `${w}px`, height: `${h}px` }); pvPlaceInside(el); };
+          const shownKeys = () => [...el.querySelectorAll(".pv-details .pv-drow .pv-dk")].map((k) => k.textContent);
+          const total = (el._pvRows || []).length;
+          size(1600, 1000);
+          ok("with room, every row is shown (a wide pane)", el.dataset.details === "all" && shownKeys().length === total && total === 9, `${el.dataset.details} ${shownKeys()} of ${total}`);
+          let some = null, hidden = null, prev = null;
+          for (let h = 1000; h >= 120; h -= 10) {
+            size(1600, h);
+            if (!some && el.dataset.details === "some") some = { h, keys: shownKeys() };
+            if (el.dataset.details === "hidden") { hidden = h; break; }
+            prev = h;
+          }
+          ok("a cramped pane drops the LEAST used rows first (Camera, Lens, Focal length), never a Shutter / Aperture / ISO while one of those is kept", !!some && some.keys.length < total && (!some.keys.includes("Camera") || some.keys.includes("Lens")) && ["Shutter", "Aperture", "ISO"].every((k) => some.keys.includes(k)), JSON.stringify(some));
+          ok("...and a pane with no room at all hides the details (auto), the name and the flag control stay", hidden !== null && getComputedStyle(el.querySelector(".pv-details")).display === "none" && !!el.querySelector(".pv-flagctl"), String(hidden));
+          if (hidden) {
+            pvInfoModeSet("on"); size(1600, hidden);
+            const box = el.querySelector(".pv-details");
+            ok("/info on forces them on, over the photo on a dark pill when there is no room", el.dataset.details === "over" && box.classList.contains("over") && box.parentElement === el.querySelector(".pv-photo") && box.querySelectorAll(".pv-drow").length === total && getComputedStyle(box).backgroundColor !== "rgba(0, 0, 0, 0)", `${el.dataset.details} ${box.querySelectorAll(".pv-drow").length}`);
+            pvInfoModeSet("off"); size(1600, 1000);
+            ok("/info off hides them even with room", el.dataset.details === "off" && el.querySelector(".pv-details").hidden && shownKeys().length === 0, el.dataset.details);
+          }
+          pvInfoModeSet("auto"); size(1600, 1000);
+          const word = { words: ["info"], view: "info" };
+          ok("/info is the word (no second name for it)", !PALETTE_WORDS.some((w) => w.words.includes("details")) && PALETTE_WORDS.some((w) => w.view === "info" && w.words.length === 1 && w.words[0] === "info"));
+          paletteStageB(word, "", "info").plan.run();
+          ok("the /info word turns the details off when they show, and it is kept (storylight.pvInfo)", pvInfoMode() === "off" && localStorage.getItem("storylight.pvInfo") === "off" && el.dataset.details === "off", `${pvInfoMode()} ${el.dataset.details}`);
+          paletteStageB(word, "", "info").plan.run();
+          ok("...and /info again turns them on", pvInfoMode() === "on" && el.dataset.details === "all", `${pvInfoMode()} ${el.dataset.details}`);
+        } finally {
+          pvInfoModeSet(modeWas);
+          document.getElementById("preview-view").style.cssText = paneW0;
+        }
+      } catch (e) {
+        results.push({ name: "preview details rows (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { if (previewViewIsOpen()) previewViewClose(); removeLoupe(); } catch (e) {}
+        groupings = saved.groupings;
+        openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+        for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+        Object.assign(dimsMap, saved.dims);
+        $("library-body").innerHTML = saved.html;
+        toggleScreen("library", wasLib);
+      }
+    }
+
+    // --- #844 part 3: Develop -> Back, again and again, keeps the stack column the same size ----------------------------------------
+    // Back re-renders the grid (removeLoupe -> leaveStackColumn starts a FLIP that scales every card from about half) and opens the stack in the
+    // same tick (enterStackColumn measures a stack tile): a painted rect while the FLIP runs is about half, so each Back halved the column.
+    {
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, ctx: developContext, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML };
+      const wasLib = onScreen("library");
+      try {
+        setScreen("library");
+        openCollection = { name: "c844c", path: "E:/c844c" };
+        const frames = Array.from({ length: 6 }, (_, i) => ({ filename: `s${i}.cr3`, path: `E:/c844c/s${i}.cr3`, captured: `10:${i}`, epoch: 1000 + i }));
+        const g = { key: "k844c", uuid: "u-844c", is_stack: true, count: 6, start: 0, end: 0, frames, name: "K844C" };
+        for (const f of frames) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+        groupings = [g];
+        $("library-body").innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`; // the cards the FLIP scales
+        paintGridFlags();
+        expandStack(g, document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`));
+        document.querySelector(".stack-loupe").getAnimations().forEach((a) => a.finish());
+        previewViewOpen(frames[1].path, g);
+        const card = () => parseFloat(document.body.style.getPropertyValue("--sc-card")) || 0;
+        // the column is entered while the tiles are mid-FLIP (the first frame of the grow-back scales every card to about half): its size is the
+        // LAYOUT width of a tile, not its painted width
+        const tiles = () => [...document.querySelectorAll("#library-body .grouping .stack")];
+        leaveStackColumn();
+        enterStackColumn();
+        const plain = card();
+        leaveStackColumn();
+        tiles().forEach((t) => { t.style.transform = "scale(.5)"; t.style.transformOrigin = "0 0"; });
+        enterStackColumn();
+        const midFlip = card();
+        tiles().forEach((t) => { t.style.transform = ""; t.style.transformOrigin = ""; });
+        ok("the column entered while the tiles are scaled to half (a FLIP's first frame) is the same size as at rest (#844 part 3)", Math.abs(midFlip - plain) <= 1 && plain >= SC_TINY, JSON.stringify({ plain, midFlip }));
+        const motion0 = window.__SL_MOTION;
+        window.__SL_MOTION = true; // the real FLIP path: the grid's cards are scaled on Back's first frame (#844; the harness is otherwise reduced-motion)
+        const cards = [card()];
+        for (let i = 0; i < 5; i++) {
+          developContext = { collection: openCollection, key: g.key, title: "K844C", frames, index: 1, fromPreviewView: true };
+          showView("develop");
+          await new Promise((r) => setTimeout(r, 40));
+          backToGrouping();
+          await new Promise((r) => setTimeout(r, 120)); // inside the FLIP (250 ms), where a painted rect is scaled
+          cards.push(card());
+          await new Promise((r) => setTimeout(r, 400));
+        }
+        window.__SL_MOTION = motion0;
+        ok("Develop -> Back five times: the stack column's card is the same width each time (within 1 px; it used to halve) (#844)",
+          Math.max(...cards) - Math.min(...cards) <= 1 && Math.min(...cards) >= SC_TINY, JSON.stringify({ cards, reduced: prefersReducedMotion(), anims: document.getAnimations().length }));
+      } catch (e) {
+        results.push({ name: "repeated Develop -> Back (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { if (previewViewIsOpen()) previewViewClose(); removeLoupe(); } catch (e) {}
+        developContext = saved.ctx;
+        groupings = saved.groupings;
+        openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+        for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+        Object.assign(dimsMap, saved.dims);
+        $("library-body").innerHTML = saved.html;
+        toggleScreen("library", wasLib);
+      }
+    }
+
     // --- the Analysis view ---------------------------------------------------
     try {
       const saved = developContext;
@@ -16590,7 +16945,7 @@
         body.innerHTML = '<div class="groupings">' + groupings.map(groupingCardHtml).join("") + "</div>";
         renderCollection();
         await wait(40);
-        const slMark = (k) => body.querySelector(`.grouping[data-key="${k}"] .stack > .sl-mark`);
+        const slMark = (k) => body.querySelector(`.grouping[data-key="${k}"] .stack > .shortlist-mark`);
         ok("(no bookmark on a card of a photo that is not on the shortlist)", !slMark("s1") && !slMark("s2"));
         window.__SL_EMIT("bus://message", { topic: "photo.shortlist.changed", payload: { path: "E:/em/z1.cr3", on: true }, origin: "backend" });
         window.__SL_EMIT("bus://message", { topic: "photo.shortlist.changed", payload: { path: "E:/em/z2.cr3", on: true }, origin: "backend" });
@@ -16883,7 +17238,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["autoFixStrength", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
+      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];

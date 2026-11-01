@@ -51,8 +51,8 @@
         model: "", shown: { profile: null, lensProfile: null, lensOn: false } },
       palette: { open: false, query: "", sel: 0, expanded: [] },
       // The HDR merge screen's session (ui/hdr.js): the bracket, its sources, the tab and layout, the merge and its preview, the Eligibility tab's state.
-      // It is one tree, changed by hdr.set at a path; the old object `hdrState` is a deep proxy over it (ui/state/page.js).
-      hdr: { bracketId: null, sources: [], shown: null, tab: "auto", layout: "left", watching: false, view: "photo", camera: null, elig: null,
+      // `running` is the merge that is running, { bracket, task, by, title, done, total } or null, written by the task facts matched by task id (#848). It is one tree, changed by hdr.set at a path; the old object `hdrState` is a deep proxy over it (ui/state/page.js).
+      hdr: { bracketId: null, sources: [], shown: null, tab: "auto", layout: "left", watching: false, view: "photo", camera: null, elig: null, running: null,
         merge: { status: "idle", task: null, by: null, done: 0, total: 0, message: "", result: null, problems: null },
         preview: { status: "idle", task: null, image: null } },
       analysis: { photo: null, chips: [], subsOpen: [] }, // the Analysis view: the photo it shows (a path), the box sets switched on (remembered in browser storage), the subsections opened
