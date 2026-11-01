@@ -362,6 +362,12 @@ if (window.Bus) {
   window.Bus.on("photo.tag.changed", (p) => {
     if (p && analysisPath && pathKey(p.path) === pathKey(analysisPath)) renderAnalysis();
   });
+  /// The raw's own blown count arrives for a frame after its preview-based rows were drawn (#195): while that frame is on screen in the
+  /// Analysis view, ask for the report again (the blown rows now read the raw). Off the Analysis screen nothing is asked: the view asks
+  /// when it is shown.
+  window.Bus.on("analysis/raw-blown", (p) => {
+    if (p && analysisPath && SL.getState().view.screen === "analysis" && pathKey(p.path) === pathKey(analysisPath)) renderAnalysis();
+  });
 }
 
 /// Draw the view for the open photo. Called whenever the view is shown and
