@@ -670,17 +670,17 @@ pub(crate) fn open_stacks(cat: &storylight_catalog::Catalog, path: &str) -> Resu
 }
 
 /// The grouping parameters (the Similarity slider's value) chosen for a collection, or the defaults when none was (#304).
-pub(crate) fn grouping_params_of(cat: &storylight_catalog::Catalog, path: &str) -> lib::GroupingParams {
-    match cat.grouping_params_get(path) {
-        Ok(Some((max_distance, gap_secs))) => lib::GroupingParams { gap_secs, max_distance },
-        _ => lib::GroupingParams::default(),
+pub(crate) fn stacking_params_of(cat: &storylight_catalog::Catalog, path: &str) -> lib::StackingParams {
+    match cat.stacking_params_get(path) {
+        Ok(Some((max_distance, gap_secs))) => lib::StackingParams { gap_secs, max_distance },
+        _ => lib::StackingParams::default(),
     }
 }
 
 /// What the Similarity slider shows when a collection is opened: the value chosen for it, or the default.
 #[tauri::command(async)]
-pub fn library_grouping_params(cat: tauri::State<'_, CatalogState>, path: String) -> lib::GroupingParams {
-    grouping_params_of(&cat.0, &path)
+pub fn library_stacking_params(cat: tauri::State<'_, CatalogState>, path: String) -> lib::StackingParams {
+    stacking_params_of(&cat.0, &path)
 }
 
 /// The first open's seed of flags, edits and captions from the folder's `.xmp` sidecars, run after the stacks
@@ -700,7 +700,7 @@ pub fn library_seed_sidecars(cat: tauri::State<'_, CatalogState>, path: String) 
 pub async fn library_scan(
     cat: tauri::State<'_, CatalogState>,
     path: String,
-    params: Option<lib::GroupingParams>,
+    params: Option<lib::StackingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
     let cat = cat.0.clone();
     crate::tasks::blocking(move || scan_now(&cat, &path, params)).await
@@ -711,11 +711,11 @@ pub async fn library_scan(
 pub(crate) fn scan_now(
     cat: &storylight_catalog::Catalog,
     path: &str,
-    params: Option<lib::GroupingParams>,
+    params: Option<lib::StackingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
     let path = path.to_string();
     // A scan of this folder in flight owns its grouping: this re-cluster goes after it, not over it (#168).
-    crate::grouping::wait_idle(&path);
+    crate::stacking::wait_idle(&path);
     seed_sidecars(cat, &path);
     let name = crate::applog::base(&path).to_string();
     // The synchronous scan path (new-collection / reset) announces itself on the
@@ -745,11 +745,11 @@ pub(crate) fn scan_now(
     Ok(result)
 }
 
-/// One grouping job for `path`, run by the owner (`crate::grouping`) as job number `job` (#168). Off the UI thread, on the
-/// dedicated index pool, and it reports through the `grouping/*` facts (see `crate::grouping`):
+/// One grouping job for `path`, run by the owner (`crate::stacking`) as job number `job` (#168). Off the UI thread, on the
+/// dedicated index pool, and it reports through the `grouping/*` facts (see `crate::stacking`):
 ///
-/// - `grouping/progress` at ~12 fps for the bar (replaceable per folder in the bridge);
-/// - `grouping/partial` every ~1.2 s with the clusters formed *so far* (a whole snapshot), so the user can start culling the first
+/// - `stacking/progress` at ~12 fps for the bar (replaceable per folder in the bridge);
+/// - `stacking/partial` every ~1.2 s with the clusters formed *so far* (a whole snapshot), so the user can start culling the first
 ///   stacks while the rest of a 1300-frame import is still being fingerprinted;
 /// - a registered task in the tasks registry, visible in the tasks button.
 ///
@@ -757,7 +757,7 @@ pub(crate) fn scan_now(
 pub(crate) async fn scan_job(
     cat: Arc<storylight_catalog::Catalog>,
     path: String,
-    params: Option<lib::GroupingParams>,
+    params: Option<lib::StackingParams>,
     job: u64,
 ) -> Result<Vec<lib::Grouping>, String> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -774,7 +774,7 @@ pub(crate) async fn scan_job(
     // No sidecar seed here: the UI always calls `library_open` first, which has
     // just seeded this folder, and a second pass re-parsed every .xmp on every
     // open (#165). The "Reading Lightroom sidecars" label (#113) is set by the
-    // UI around `library_open` now; the "grouping" phase below restores the
+    // UI around `library_open` now; the "stacking" phase below restores the
     // determinate bar.
     // Names/merges/splits/stacks ARE editable mid-scan (the partial UI is
     // deliberately fully interactive), so decoration is re-fetched for every
@@ -796,19 +796,19 @@ pub(crate) async fn scan_job(
     // The bar, the estimate and the per-frame cost are measured against the frames this scan fingerprints, not the whole
     // folder: adding 20 photos to a grouped 4,000-photo folder is a 20-frame scan (#308).
     let total = attempted.len();
-    crate::bus_bridge::publish("grouping/phase", serde_json::json!({ "path": path, "job": job, "phase": "grouping", "total": total }));
+    crate::bus_bridge::publish("stacking/phase", serde_json::json!({ "path": path, "job": job, "phase": "stacking", "total": total }));
     let name = crate::applog::base(&path).to_string();
     let t0 = std::time::Instant::now();
     crate::applog::proc(&format!("grouping scan START: {name} ({total} frames)"));
     // Announce the scan on the bus (design §3, "everything is a message"). These
     // are lifecycle transitions — start / paused / resumed / done / failed — not
-    // the ~12 fps progress firehose, which is `grouping/progress` (replaceable per folder in the bridge).
+    // the ~12 fps progress firehose, which is `stacking/progress` (replaceable per folder in the bridge).
     crate::bus_bridge::publish(
         "scan/start",
         serde_json::json!({ "path": path, "name": name, "total": total, "job": job }),
     );
     let active = crate::tasks::Active::start(&crate::tasks::Spec {
-        kind: "grouping",
+        kind: "stacking",
         label: format!("Stacking {name}"),
         resource: crate::tasks::Resource::IndexCpu,
         class: crate::tasks::Class::Chore,
@@ -867,14 +867,14 @@ pub(crate) async fn scan_job(
             let mut last_partial = std::time::Instant::now();
             let mut last_frames = 0usize;
             let mut last_alive = std::time::Instant::now();
-            crate::bus_bridge::publish("grouping/progress", serde_json::json!({ "path": tick_path, "job": job, "done": 0usize, "total": total }));
+            crate::bus_bridge::publish("stacking/progress", serde_json::json!({ "path": tick_path, "job": job, "done": 0usize, "total": total }));
             while !d.load(Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(80));
                 // The heartbeat (#168): a screen that hears nothing from the job for a while asks whether it is alive. Sent
                 // while paused too: a pause is not a stall.
-                if last_alive.elapsed() >= crate::grouping::ALIVE_EVERY {
+                if last_alive.elapsed() >= crate::stacking::ALIVE_EVERY {
                     last_alive = std::time::Instant::now();
-                    crate::bus_bridge::publish("grouping/alive", serde_json::json!({ "path": tick_path, "job": job, "done": c.load(Relaxed), "total": total }));
+                    crate::bus_bridge::publish("stacking/alive", serde_json::json!({ "path": tick_path, "job": job, "done": c.load(Relaxed), "total": total }));
                 }
                 // Paused for a user action (the `control/pause` subscription flips
                 // this): emit nothing — no progress, no partial — so the scan
@@ -884,7 +884,7 @@ pub(crate) async fn scan_job(
                     continue;
                 }
                 let n = c.load(Relaxed);
-                crate::bus_bridge::publish("grouping/progress", serde_json::json!({ "path": tick_path, "job": job, "done": n, "total": total }));
+                crate::bus_bridge::publish("stacking/progress", serde_json::json!({ "path": tick_path, "job": job, "done": n, "total": total }));
                 crate::tasks::progress(task, n);
 
                 // Partial delivery, adaptively: a scan that will finish in a
@@ -915,14 +915,14 @@ pub(crate) async fn scan_job(
                             let decorated = apply_stored(partial, &tick_path, &fresh_deco);
                             // The same snapshot as a fact, by folder: a whole picture of the stacks so far, never a delta.
                             crate::bus_bridge::publish(
-                                "grouping/partial",
+                                "stacking/partial",
                                 serde_json::json!({ "path": tick_path, "job": job, "groupings": decorated, "done": frames_now, "total": total }),
                             );
                         }
                     }
                 }
             }
-            crate::bus_bridge::publish("grouping/progress", serde_json::json!({ "path": tick_path, "job": job, "done": total, "total": total }));
+            crate::bus_bridge::publish("stacking/progress", serde_json::json!({ "path": tick_path, "job": job, "done": total, "total": total }));
         });
     }
 
@@ -1044,7 +1044,7 @@ pub(crate) async fn scan_job(
 /// renamed file has no entry; so does a photo whose mid-scan stack was undone,
 /// so neither stays ungrouped. A dissolved or dragged-out photo is loose, so it
 /// stays put. Blocking.
-pub(crate) fn completed_grouping(cat: &storylight_catalog::Catalog, path: &str) -> Option<Vec<lib::Grouping>> {
+pub(crate) fn completed_stacking(cat: &storylight_catalog::Catalog, path: &str) -> Option<Vec<lib::Grouping>> {
     let stacks = read_stacks(cat, path).ok().filter(|g| !g.is_empty())?;
     let placed = cat.entered_files(path).ok()?;
     let all_placed = std::fs::read_dir(path).ok()?.filter_map(|e| e.ok()).all(|e| {
@@ -1889,7 +1889,7 @@ pub async fn library_new_stack(
     path: String,
     files: Vec<String>,
     name: Option<String>,
-    params: Option<lib::GroupingParams>,
+    params: Option<lib::StackingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
     if files.is_empty() {
         return Err("No photos selected.".into());
@@ -1917,7 +1917,7 @@ pub async fn library_dissolve_stack(
     cat: tauri::State<'_, CatalogState>,
     path: String,
     files: Vec<String>,
-    params: Option<lib::GroupingParams>,
+    params: Option<lib::StackingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
     let cat = cat.0.clone();
     crate::tasks::blocking(move || {
@@ -2504,7 +2504,7 @@ mod spread_tests {
 }
 
 #[cfg(test)]
-mod grouping_marker_tests {
+mod stacking_marker_tests {
     use super::*;
 
     /// Removes a test's folder when it goes out of scope (declared before the
@@ -2587,7 +2587,7 @@ mod grouping_marker_tests {
     fn scan_all(cat: &storylight_catalog::Catalog, path: &str, incremental: bool) {
         let skip = if incremental { cat.entered_files(path).unwrap() } else { Default::default() };
         let attempted = media_files(path, &skip);
-        let mut groupings = lib::scan_collection(path, lib::GroupingParams::default()).unwrap();
+        let mut groupings = lib::scan_collection(path, lib::StackingParams::default()).unwrap();
         for g in &mut groupings {
             g.frames.retain(|f| !skip.contains(&f.filename.to_ascii_lowercase()));
         }
@@ -2601,16 +2601,16 @@ mod grouping_marker_tests {
     #[test]
     fn a_finished_grouping_is_not_scanned_again_until_a_photo_arrives() {
         let (_root, cat, dir, path) = setup("finished");
-        assert!(completed_grouping(&cat, &path).is_none(), "never grouped: scan");
+        assert!(completed_stacking(&cat, &path).is_none(), "never grouped: scan");
         scan_all(&cat, &path, false);
-        let stacks = completed_grouping(&cat, &path).expect("complete: no scan");
+        let stacks = completed_stacking(&cat, &path).expect("complete: no scan");
         assert_eq!(stacks.iter().map(|g| g.frames.len()).sum::<usize>(), 2);
 
         // A new photo has no entry, so scan again.
         image::RgbImage::from_pixel(64, 48, image::Rgb([200, 10, 10])).save(dir.join("c.jpg")).unwrap();
-        assert!(completed_grouping(&cat, &path).is_none(), "a photo added: scan");
+        assert!(completed_stacking(&cat, &path).is_none(), "a photo added: scan");
         scan_all(&cat, &path, true);
-        assert!(completed_grouping(&cat, &path).is_some(), "grouped again: complete");
+        assert!(completed_stacking(&cat, &path).is_some(), "grouped again: complete");
     }
 
     /// A file that arrives while a scan runs (an import still copying) gets no
@@ -2619,12 +2619,12 @@ mod grouping_marker_tests {
     fn a_photo_arriving_mid_scan_is_left_for_the_next_scan() {
         let (_root, cat, dir, path) = setup("midscan");
         let attempted = media_files(&path, &Default::default());
-        let groupings = lib::scan_collection(&path, lib::GroupingParams::default()).unwrap();
+        let groupings = lib::scan_collection(&path, lib::StackingParams::default()).unwrap();
         // c.jpg lands after the listing, before the scan's stacks are saved.
         image::RgbImage::from_pixel(64, 48, image::Rgb([200, 10, 10])).save(dir.join("c.jpg")).unwrap();
         persist_and_read(&cat, &path, groupings, &attempted, false);
         assert!(!cat.entered_files(&path).unwrap().contains("c.jpg"), "c.jpg wasn't grouped");
-        assert!(completed_grouping(&cat, &path).is_none(), "so the next visit scans");
+        assert!(completed_stacking(&cat, &path).is_none(), "so the next visit scans");
     }
 
     /// A file the scan couldn't fingerprint still gets an entry (loose), so its
@@ -2635,7 +2635,7 @@ mod grouping_marker_tests {
         std::fs::write(dir.join("broken.jpg"), b"not a jpeg").unwrap();
         scan_all(&cat, &path, false);
         assert!(cat.entered_files(&path).unwrap().contains("broken.jpg"));
-        assert!(completed_grouping(&cat, &path).is_some(), "complete despite the broken file");
+        assert!(completed_stacking(&cat, &path).is_some(), "complete despite the broken file");
     }
 
     /// JW, 2026-08-29: a stack made from the partial results takes in the rest
@@ -2751,7 +2751,7 @@ mod grouping_marker_tests {
         }
         assert!(cat.stacks_of(&path).unwrap().is_empty(), "no stacks left");
         assert_eq!(cat.entered_files(&path).unwrap().len(), 2, "both photos still placed");
-        let shown = completed_grouping(&cat, &path).expect("still complete: no regrouping");
+        let shown = completed_stacking(&cat, &path).expect("still complete: no regrouping");
         assert_eq!(shown.len(), 2, "two loose photos, shown as two singles");
     }
 }

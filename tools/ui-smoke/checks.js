@@ -3911,7 +3911,7 @@
   // that way, visible on every Develop tab. Checked by what is drawn, not by
   // the attribute — the attribute is exactly what was right while it leaked.
   // --- the sidecar phase is named by the UI now (#113, #165) --------------
-  // grouping.ensure no longer re-seeds (library_open just did), so the
+  // stacking.ensure no longer re-seeds (library_open just did), so the
   // "Reading Lightroom sidecars" label is set by enterCollection itself.
   section("scan phase label", () => {
     const host = document.createElement("div");
@@ -3921,8 +3921,8 @@
     const label = () => document.getElementById("scan-label").textContent;
     ok("the sidecar phase is named on the bar", /sidecars/.test(label()), label());
     ok("...with an indeterminate bar", document.getElementById("scan-fill").classList.contains("indeterminate"));
-    showScanPhase("grouping");
-    ok("the grouping phase restores 'Stacking 0 / 42'", /Stacking 0 \/ 42/.test(label()), label());
+    showScanPhase("stacking");
+    ok("the stacking phase restores 'Stacking 0 / 42'", /Stacking 0 \/ 42/.test(label()), label());
     host.remove();
   });
 
@@ -4563,13 +4563,13 @@
       groupings = [old1, old2];
       scanActive = true;
       heldOrders.clear();
-      window.__SL_FACT("grouping/partial", { path: "E:/x", job: 9001, groupings: [G("E:/x|b.cr3", "b.cr3", "2026-01-02 10:00:00")] });
+      window.__SL_FACT("stacking/partial", { path: "E:/x", job: 9001, groupings: [G("E:/x|b.cr3", "b.cr3", "2026-01-02 10:00:00")] });
       const keys = groupings.map((g) => g.key);
       ok("the old stacks are still in the data beside the new cluster, in time order",
         JSON.stringify(keys) === JSON.stringify(["E:/x|a.cr3", "E:/x|b.cr3", "E:/x|c.cr3"]), JSON.stringify(keys));
       // The next partial re-clusters the new photos (b joins d): the old stacks are
       // still not lost, and b is not listed twice.
-      window.__SL_FACT("grouping/partial", {
+      window.__SL_FACT("stacking/partial", {
         path: "E:/x",
         job: 9001,
         groupings: [{ ...G("E:/x|b.cr3", "b.cr3", "2026-01-02 10:00:00"), count: 2, frames: [{ filename: "b.cr3", path: "E:/x/b.cr3" }, { filename: "d.cr3", path: "E:/x/d.cr3" }] }],
@@ -7301,7 +7301,7 @@
     let expands = 0;
     try {
       window.__SL_CANNED.library_open = [g];
-      window.__SL_CANNED["grouping.ensure"] = [g];
+      window.__SL_CANNED["stacking.ensure"] = [g];
       expandStack = (...a) => { expands++; return saved.expand(...a); };
       await enterCollection({ path: "E:/Photography/Shoot", name: "Shoot", count: 2 }, "a.cr3");
       await wait(50);
@@ -7329,7 +7329,7 @@
       const slow = { path: "E:/Photography/PF", name: "PF", count: 2 };
       window.__SL_CANNED.library_open = [];
       let finishScan;
-      Object.defineProperty(window.__SL_CANNED, "grouping.ensure", {
+      Object.defineProperty(window.__SL_CANNED, "stacking.ensure", {
         configurable: true,
         enumerable: true,
         get: () => new Promise((r) => { finishScan = r; }),
@@ -7350,7 +7350,7 @@
       expandStack = saved.expand;
       removeLoupe();
       openGrouping = null;
-      for (const k of ["library_open", "grouping.ensure"]) {
+      for (const k of ["library_open", "stacking.ensure"]) {
         if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k]; else delete window.__SL_CANNED[k];
       }
       openCollection = saved.coll;
@@ -7584,7 +7584,7 @@
       const calls = (cmd, n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === cmd).length;
       try {
         window.__SL_CANNED.library_open = [g];
-        window.__SL_CANNED["grouping.ensure"] = [g];
+        window.__SL_CANNED["stacking.ensure"] = [g];
         let seeded;
         window.__SL_CANNED.library_seed_sidecars = new Promise((r) => (seeded = r));
         const n0 = window.__SL_CALLS.length;
@@ -7593,10 +7593,10 @@
         ok("the stored stacks are on screen while the sidecar seed is still running", groupings.length === 1 && groupings[0].key === "k-open" && !!document.querySelector(".grouping"),
           `groupings=${groupings.length}`);
         ok("...and the seed was asked for once, after them", calls("library_seed_sidecars", n0) === 1 && calls("library_open", n0) === 1);
-        ok("the grouping scan waits for the seed", calls("grouping.ensure", n0) === 0);
+        ok("the grouping scan waits for the seed", calls("stacking.ensure", n0) === 0);
         seeded(null);
         await visit;
-        ok("...and runs after it", calls("grouping.ensure", n0) === 1);
+        ok("...and runs after it", calls("stacking.ensure", n0) === 1);
         // What the seed brought in (a Lightroom pick or colour label) is read after it, so the grid shows it
         const order = (cmd) => window.__SL_CALLS.slice(n0).findIndex((c) => c.cmd === cmd);
         ok("the flags and the colour labels are read after the seed", order("library_seed_sidecars") >= 0 && order("library_flags") > order("library_seed_sidecars") && order("library_labels") > order("library_seed_sidecars"),
@@ -7614,7 +7614,7 @@
         ok("...and seed nothing", calls("library_seed_sidecars", n1) === 0);
       } finally {
         document.getElementById("library-body").innerHTML = saved.html;
-        for (const k of ["library_open", "grouping.ensure", "library_seed_sidecars"]) {
+        for (const k of ["library_open", "stacking.ensure", "library_seed_sidecars"]) {
           if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k]; else delete window.__SL_CANNED[k];
         }
         groupingsCache.delete("E:/Photography/OpenSeed");
@@ -9803,7 +9803,7 @@
       const titles = () => window.__SL_CALLS.filter((c) => c.cmd === "set_window_title").map((c) => c.args.title);
       try {
         Object.defineProperty(window.__SL_CANNED, "library_open", { configurable: true, enumerable: true, get: () => new Promise(() => {}) });
-        Object.defineProperty(window.__SL_CANNED, "grouping.ensure", { configurable: true, enumerable: true, get: () => new Promise(() => {}) });
+        Object.defineProperty(window.__SL_CANNED, "stacking.ensure", { configurable: true, enumerable: true, get: () => new Promise(() => {}) });
         enterCollection({ path: "E:/Title/Old", name: "TitleOld", count: 3 });
         await wait(40);
         ok("a collection with nothing drawn yet is in the title", /TitleOld/.test(titles().slice(-1)[0] || ""), String(titles().slice(-1)[0]));
@@ -9815,7 +9815,7 @@
         ok("a fresh scan first reads as grouping", /Stacking 0 \/ 115/.test(label()), label());
         await wait(1700);
         ok("...and after a moment with nothing counted it says it is waiting for other work", /Waiting for other work/.test(label()), label());
-        window.__SL_FACT("grouping/progress", { path: "E:/Title/New", job: 9001, done: 3, total: 115 });
+        window.__SL_FACT("stacking/progress", { path: "E:/Title/New", job: 9001, done: 3, total: 115 });
         await wait(30);
         ok("...and counts again as soon as the first frames land", /Stacking 3 \/ 115/.test(label()), label());
       } finally {
@@ -9823,7 +9823,7 @@
         groupings = saved.groupings;
         scanActive = saved.scan;
         scanGen = saved.gen;
-        for (const k of ["library_open", "grouping.ensure"]) {
+        for (const k of ["library_open", "stacking.ensure"]) {
           delete window.__SL_CANNED[k];
           if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k];
         }
@@ -9837,12 +9837,12 @@
     }
 
     // --- grouping by message (#168): the facts are heard by folder, a silent job is looked into ----------------------
-    // One request, grouping.ensure; the owner answers with grouping/* facts keyed by the folder and its job number. A fact for a
+    // One request, stacking.ensure; the owner answers with grouping/* facts keyed by the folder and its job number. A fact for a
     // folder that is not on screen paints nothing, one from a job that has ended is late and paints nothing, and a job that has
     // said nothing for 10 s is asked about (the task list) and asked for again; three silent spells in a row end the wait.
     {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    const asks = (path) => window.__SL_CALLS.filter((c) => c.cmd === "grouping.ensure" && c.args.path === path).length;
+    const asks = (path) => window.__SL_CALLS.filter((c) => c.cmd === "stacking.ensure" && c.args.path === path).length;
     const logged = (re) => window.__SL_CALLS.some((c) => c.cmd === "bus_request" && c.args && c.args.topic === "ui.log.add" && re.test((c.args.payload || {}).msg || ""));
     const saved = { groupings, coll: openCollection, scan: scanActive, canned: window.__SL_CANNED["tasks_list"], held: new Map(heldOrders) };
     const G = (key, file, start) => ({ key, uuid: null, count: 1, start, end: start, frames: [{ filename: file, path: `E:/g/${file}` }] });
@@ -9854,57 +9854,57 @@
       heldOrders.clear();
       const keys = () => groupings.map((g) => g.key).join();
       // a partial for another folder paints nothing
-      window.__SL_FACT("grouping/partial", { path: "E:/other", job: 7001, groupings: [G("E:/other|z.cr3", "z.cr3", "2026-01-05 10:00:00")] });
+      window.__SL_FACT("stacking/partial", { path: "E:/other", job: 7001, groupings: [G("E:/other|z.cr3", "z.cr3", "2026-01-05 10:00:00")] });
       ok("a partial for a folder that is not on screen changes nothing", keys() === "E:/g|a.cr3", keys());
-      window.__SL_FACT("grouping/partial", { path: P, job: 7001, groupings: [G("E:/g|b.cr3", "b.cr3", "2026-01-02 10:00:00")] });
+      window.__SL_FACT("stacking/partial", { path: P, job: 7001, groupings: [G("E:/g|b.cr3", "b.cr3", "2026-01-02 10:00:00")] });
       ok("a partial for the folder on screen folds into its stacks", keys() === "E:/g|a.cr3,E:/g|b.cr3", keys());
       // a job that has ended is late: its partial is ignored
       let stacks;
-      window.__SL_CANNED["grouping.ensure"] = [G("E:/g|a.cr3", "a.cr3", "2026-01-01 10:00:00")];
-      stacks = await ensureGrouping(P, null);
+      window.__SL_CANNED["stacking.ensure"] = [G("E:/g|a.cr3", "a.cr3", "2026-01-01 10:00:00")];
+      stacks = await ensureStacking(P, null);
       ok("the end of a job resolves the ask with its stacks", stacks.length === 1 && stacks[0].key === "E:/g|a.cr3");
-      const ended = groupingEnded.get(P);
+      const ended = stackingEnded.get(P);
       ok("...and the job is remembered as ended", ended >= 1, String(ended));
-      window.__SL_FACT("grouping/partial", { path: P, job: ended, groupings: [G("E:/g|late.cr3", "late.cr3", "2026-01-03 10:00:00")] });
+      window.__SL_FACT("stacking/partial", { path: P, job: ended, groupings: [G("E:/g|late.cr3", "late.cr3", "2026-01-03 10:00:00")] });
       ok("a late partial from that finished job does not repaint", keys() === "E:/g|a.cr3,E:/g|b.cr3", keys());
-      window.__SL_FACT("grouping/partial", { path: P, job: ended + 1, groupings: [G("E:/g|next.cr3", "next.cr3", "2026-01-03 10:00:00")] });
+      window.__SL_FACT("stacking/partial", { path: P, job: ended + 1, groupings: [G("E:/g|next.cr3", "next.cr3", "2026-01-03 10:00:00")] });
       ok("...but the next job's partial does", keys().includes("E:/g|next.cr3"), keys());
 
       // a silent job: heard nothing for 10 s
       groupings = [G("E:/g|a.cr3", "a.cr3", "2026-01-01 10:00:00")];
       let settled = "pending";
-      window.__SL_CANNED["grouping.ensure"] = new Promise(() => {}); // the job never says anything
+      window.__SL_CANNED["stacking.ensure"] = new Promise(() => {}); // the job never says anything
       window.__SL_CANNED["tasks_list"] = [];
       const n0 = asks(P);
-      const p = ensureGrouping(P, null).then(() => (settled = "resolved"), (e) => (settled = String(e)));
-      ok("an ask sends grouping.ensure", asks(P) === n0 + 1, String(asks(P) - n0));
-      groupingWaits.get(P).heard -= GROUPING_SILENCE_MS + 1;
-      await checkGroupingAlive(P);
+      const p = ensureStacking(P, null).then(() => (settled = "resolved"), (e) => (settled = String(e)));
+      ok("an ask sends stacking.ensure", asks(P) === n0 + 1, String(asks(P) - n0));
+      stackingWaits.get(P).heard -= GROUPING_SILENCE_MS + 1;
+      await checkStackingAlive(P);
       ok("a job silent for 10 s is logged", logged(/no word from the job for 10 s \(1 of 3\)/));
       ok("...and, with no grouping task running, asked for again", asks(P) === n0 + 2, String(asks(P) - n0));
-      window.__SL_CANNED["tasks_list"] = [{ kind: "grouping", state: "running", label: "Grouping g" }];
-      groupingWaits.get(P).heard -= GROUPING_SILENCE_MS + 1;
-      await checkGroupingAlive(P);
+      window.__SL_CANNED["tasks_list"] = [{ kind: "stacking", state: "running", label: "Stacking g" }];
+      stackingWaits.get(P).heard -= GROUPING_SILENCE_MS + 1;
+      await checkStackingAlive(P);
       ok("a silent job that the task list shows running is waited for, not asked for again", asks(P) === n0 + 2 && logged(/the job is still running, waiting/), String(asks(P) - n0));
       // any word from the job (the heartbeat) puts the count of silent spells back to nothing
-      window.__SL_FACT("grouping/alive", { path: P, job: (window.__SL_JOBS[P] || 0) + 10, done: 0, total: 5 });
-      ok("a heartbeat clears the silent spells", groupingWaits.get(P).strikes === 0, String(groupingWaits.get(P).strikes));
+      window.__SL_FACT("stacking/alive", { path: P, job: (window.__SL_JOBS[P] || 0) + 10, done: 0, total: 5 });
+      ok("a heartbeat clears the silent spells", stackingWaits.get(P).strikes === 0, String(stackingWaits.get(P).strikes));
       for (let i = 0; i < GROUPING_STALL_STRIKES; i++) {
-        groupingWaits.get(P) && (groupingWaits.get(P).heard -= GROUPING_SILENCE_MS + 1);
-        await checkGroupingAlive(P);
+        stackingWaits.get(P) && (stackingWaits.get(P).heard -= GROUPING_SILENCE_MS + 1);
+        await checkStackingAlive(P);
       }
       await p;
-      ok("three silent spells in a row end the wait with 'stalled'", /grouping stalled/.test(settled) && !groupingWaits.get(P), settled);
+      ok("three silent spells in a row end the wait with 'stalled'", /grouping stalled/.test(settled) && !stackingWaits.get(P), settled);
       ok("...and say so in the log", logged(/stalled: 3 silent spells/));
     } catch (e) {
       results.push({ name: "grouping facts (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
-      endGroupingWait(P);
-      groupingEnded.delete(P);
+      endStackingWait(P);
+      stackingEnded.delete(P);
       groupings = saved.groupings;
       openCollection = saved.coll;
       scanActive = saved.scan;
-      delete window.__SL_CANNED["grouping.ensure"];
+      delete window.__SL_CANNED["stacking.ensure"];
       if (saved.canned === undefined) delete window.__SL_CANNED["tasks_list"]; else window.__SL_CANNED["tasks_list"] = saved.canned;
       heldOrders.clear();
       saved.held.forEach((v, k) => heldOrders.set(k, v));
@@ -9918,7 +9918,7 @@
       const col = (n) => ({ path: `E:/Scan${n}`, name: `Scan${n}`, count: 0 });
       try {
         window.__SL_CANNED.library_open = [];
-        forever("grouping.ensure"); // every scan stays in flight
+        forever("stacking.ensure"); // every scan stays in flight
         const [A, B, C] = [col(1), col(2), col(3)];
         enterCollection(A);
         await wait(40);
@@ -9946,11 +9946,11 @@
         await wait(30);
         releases.forEach((r) => r([]));
         await wait(60);
-        const scans = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "grouping.ensure" && c.args.path === D.path).length;
+        const scans = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "stacking.ensure" && c.args.path === D.path).length;
         ok("coming back while library_open is pending does not start a second scan", scans === 1, String(scans));
       } finally {
         for (const n of [1, 2, 3, 4]) inflightScans.delete(col(n).path);
-        for (const k of ["library_open", "grouping.ensure"]) {
+        for (const k of ["library_open", "stacking.ensure"]) {
           delete window.__SL_CANNED[k];
           if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k];
         }
@@ -10046,12 +10046,12 @@
     try {
       const saved = { openCollection, groupings };
       let release;
-      CANNED["grouping.ensure"] = new Promise((r) => (release = r));
+      CANNED["stacking.ensure"] = new Promise((r) => (release = r));
       const n0 = window.__SL_CALLS.length;
       const entered = enterCollection({ path: "E:/P/Order", name: "Order", count: 3 });
       await new Promise((r) => setTimeout(r, 50));
       const early = window.__SL_CALLS.slice(n0).map((c) => c.cmd);
-      ok("the grouping scan starts on entry", early.includes("grouping.ensure"), early.join(","));
+      ok("the grouping scan starts on entry", early.includes("stacking.ensure"), early.join(","));
       ok(
         "...sharpness and stats wait while it runs",
         !early.includes("library_quality") && !early.includes("library_image_stats"),
@@ -10065,7 +10065,7 @@
         after.includes("library_quality") && after.includes("library_image_stats"),
         after.join(",")
       );
-      delete CANNED["grouping.ensure"];
+      delete CANNED["stacking.ensure"];
       openCollection = saved.openCollection;
       groupings = saved.groupings;
     } catch (e) {
@@ -11609,9 +11609,9 @@
       inflightScans.set("E:\\Photography\\Spell", 41);
       ok("a running scan is found under another spelling", inflightScans.get("e:/photography/spell/") === 41 || inflightScans.get("E:/Photography/Spell") === 41);
       const savedColl = openCollection;
-      const scans = calls("grouping.ensure").length;
+      const scans = calls("stacking.ensure").length;
       await enterCollection({ path: "e:/photography/spell", name: "Spell", count: 1 });
-      ok("entering it by another spelling re-adopts the running scan instead of starting a second", calls("grouping.ensure").length === scans, String(calls("grouping.ensure").length - scans));
+      ok("entering it by another spelling re-adopts the running scan instead of starting a second", calls("stacking.ensure").length === scans, String(calls("stacking.ensure").length - scans));
       inflightScans.delete("E:/Photography/Spell");
       groupingsCache.delete("e:/photography/spell");
       openCollection = savedColl;
@@ -12834,14 +12834,14 @@
       const names = (from, n) => Array.from({ length: n }, (_, i) => `_T1A${String(from + i).padStart(4, "0")}.CR3`);
       try {
         window.__SL_CANNED.library_open = [];
-        window.__SL_CANNED["grouping.ensure"] = [];
+        window.__SL_CANNED["stacking.ensure"] = [];
         ARRIVE_REGROUP_EVERY_MS = 1000; // long against the 60 ms waits below, so a loaded machine cannot let it run out first (#693)
         markImporting(A.path, "k-imp", 40);
         await enterCollection(A);
         views.library.style.overflowY = "scroll"; // a scrollbar that appears when the tiles grow shifts the centred grid by half its width, which depends on the runner's window (#733)
         await wait(40);
         ok("the header reads importing 0 of 40", document.getElementById("import-status")?.textContent === "importing 0 of 40", document.getElementById("import-status")?.textContent);
-        ok("opening a collection that is being imported into starts no scan", calls("grouping.ensure") === 0);
+        ok("opening a collection that is being imported into starts no scan", calls("stacking.ensure") === 0);
         window.__SL_EMIT("ingest://progress", { key: "k-imp", phase: "copy", done: 12, total: 40, current: "x", bytes_done: 1, bytes_verified: 0, bytes_total: 2 });
         ok("the header follows the copy's progress", document.getElementById("import-status")?.textContent === "importing 12 of 40", document.getElementById("import-status")?.textContent);
 
@@ -12869,15 +12869,15 @@
         // Grouping waits for the first ten photos, then runs at most once per interval.
         landed(names(7, 3)); // 9 landed: not yet
         await wait(60);
-        ok("nothing is grouped before ten photos have landed", calls("grouping.ensure") === 0, String(calls("grouping.ensure")));
+        ok("nothing is grouped before ten photos have landed", calls("stacking.ensure") === 0, String(calls("stacking.ensure")));
         landed(names(10, 1)); // the tenth
         await wait(60);
-        ok("the tenth photo starts the first grouping pass", calls("grouping.ensure") === 1, String(calls("grouping.ensure")));
+        ok("the tenth photo starts the first grouping pass", calls("stacking.ensure") === 1, String(calls("stacking.ensure")));
         landed(names(11, 2));
         await wait(60);
-        ok("more photos within the interval wait for it", calls("grouping.ensure") === 1, String(calls("grouping.ensure")));
+        ok("more photos within the interval wait for it", calls("stacking.ensure") === 1, String(calls("stacking.ensure")));
         await wait(1100);
-        ok("...and then get their own pass", calls("grouping.ensure") === 2, String(calls("grouping.ensure")));
+        ok("...and then get their own pass", calls("stacking.ensure") === 2, String(calls("stacking.ensure")));
         ok("every photo is still on screen after the passes", tiles().length === 12, String(tiles().length));
 
         // The end of the import: one last pass, and the header goes back to a count.
@@ -12902,7 +12902,7 @@
         ok("...and the photo is there when the filter is lifted", tiles().length === 13, String(tiles().length));
         importEnded(A.path, "k-imp");
         await wait(350);
-        ok("the end of the import runs a last pass", calls("grouping.ensure") === 3, String(calls("grouping.ensure")));
+        ok("the end of the import runs a last pass", calls("stacking.ensure") === 3, String(calls("stacking.ensure")));
         ok("...and the header stops saying importing", !document.getElementById("import-status") && /13 photos/.test(document.querySelector(".collection-head .event-meta")?.textContent || ""),
           document.querySelector(".collection-head .event-meta")?.textContent);
       } finally {
@@ -12911,7 +12911,7 @@
         groupingsCache.delete(A.path);
         ARRIVE_REGROUP_EVERY_MS = saved.every;
         views.library.style.overflowY = "";
-        for (const k of ["library_open", "grouping.ensure"]) {
+        for (const k of ["library_open", "stacking.ensure"]) {
           delete window.__SL_CANNED[k];
           if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k];
         }
@@ -13764,7 +13764,7 @@
       release([]);
       await Promise.all([first, again]);
       const asked = window.__SL_CALLS.slice(n0).filter((c) => c.args && c.args.path === "E:/P/Left").map((c) => c.cmd);
-      const scans = asked.filter((c) => c === "grouping.ensure").length;
+      const scans = asked.filter((c) => c === "stacking.ensure").length;
       ok("leave while stacks load, come back: exactly one grouping scan", scans === 1, asked.join(","));
       ok("...and the chores after it", asked.includes("library_quality") && asked.includes("library_image_stats"), asked.join(","));
       delete CANNED.library_open;
@@ -15203,7 +15203,7 @@
         const c = { name: "B", path: "E:/b", count: 3, cover: null };
         openCollection = c;
         childCollections = [{ name: "C", path: "E:/b/c" }];
-        groupingParams = { gap_secs: 60, max_distance: 8 };
+        stackingParams = { gap_secs: 60, max_distance: 8 };
         heldOrders.set("e:/b", [["x.cr3"]]);
         titleParts = ["B"];
         const l = SL.getState().data.library;
@@ -15779,7 +15779,7 @@
         const onerr = (e) => threw.push(String(e.message || e));
         window.addEventListener("error", onerr);
         try {
-          window.__SL_FACT("grouping/partial", { path: "E:/lr", job: 1, groupings: [] });
+          window.__SL_FACT("stacking/partial", { path: "E:/lr", job: 1, groupings: [] });
           await wait(30);
         } finally {
           window.removeEventListener("error", onerr);
@@ -16991,20 +16991,20 @@
 
     // --- the Similarity slider is a request that keeps the kept stacks, and the stored value is read on open (#304) ---
     try {
-      const saved = { html: $("library-body").innerHTML, coll: openCollection, groupings: groupings, params: { ...groupingParams }, reply: window.__SL_BUS_REPLY, active: onScreen("library") };
+      const saved = { html: $("library-body").innerHTML, coll: openCollection, groupings: groupings, params: { ...stackingParams }, reply: window.__SL_BUS_REPLY, active: onScreen("library") };
       const mkg = (key, kept) => ({ key, uuid: `u-${key}`, count: 2, seed: 1, start: 0, end: 0, is_stack: kept, frames: ["a", "b"].map((n) => ({ filename: `${key}${n}.cr3`, path: `E:/sim/${key}${n}.cr3` })) });
       try {
         setScreen("library");
         openCollection = { path: "E:/sim", name: "sim", count: 6, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
         scanActive = false; childCollections = [];
-        groupingParams = { gap_secs: 120, max_distance: 12 };
+        stackingParams = { gap_secs: 120, max_distance: 12 };
         groupings = [mkg("kept1", true), mkg("d1", false), mkg("d2", false)];
         libraryCrumbs(openCollection);
         renderCollection();
         const sim = $("similarity");
         const reqs = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.reset");
         const before = reqs().length;
-        const scans = window.__SL_CALLS.filter((c) => c.cmd === "grouping.ensure").length;
+        const scans = window.__SL_CALLS.filter((c) => c.cmd === "stacking.ensure").length;
         // the core's reply: the kept stack as it was, the drafts grouped again (one draft now)
         window.__SL_BUS_REPLY = Object.assign({}, window.__SL_BUS_REPLY, { "stack.reset": { groupings: [mkg("kept1", true), mkg("dm", false)] } });
         sim.value = "20";
@@ -17012,26 +17012,26 @@
         await wait(60);
         const sent = reqs().slice(before);
         ok("moving the slider sends exactly one stack.reset with keep_kept and the new distance", sent.length === 1 && sent[0].args.payload.keep_kept === true && sent[0].args.payload.params.max_distance === 20 && sent[0].args.payload.params.gap_secs === 120, JSON.stringify(sent.map((c) => c.args)));
-        ok("...and does not scan again", window.__SL_CALLS.filter((c) => c.cmd === "grouping.ensure").length === scans);
+        ok("...and does not scan again", window.__SL_CALLS.filter((c) => c.cmd === "stacking.ensure").length === scans);
         ok("...the kept stack is still in the grid and the drafts are the reply's", [...document.querySelectorAll("#library-body .grouping")].map((n) => n.dataset.key).join() === "kept1,dm", [...document.querySelectorAll("#library-body .grouping")].map((n) => n.dataset.key).join());
-        ok("...the value in use is the new one, and the slider shows it", groupingParams.max_distance === 20 && $("similarity").value === "20");
+        ok("...the value in use is the new one, and the slider shows it", stackingParams.max_distance === 20 && $("similarity").value === "20");
         // a refusal puts the slider back
         window.__SL_BUS_FAIL = Object.assign({}, window.__SL_BUS_FAIL, { "stack.reset": "no" });
         $("similarity").value = "30";
         $("similarity").onchange();
         await wait(60);
         delete window.__SL_BUS_FAIL["stack.reset"];
-        ok("a refused change leaves the value in use and puts the slider back", groupingParams.max_distance === 20 && $("similarity").value === "20", `${groupingParams.max_distance} ${$("similarity").value}`);
+        ok("a refused change leaves the value in use and puts the slider back", stackingParams.max_distance === 20 && $("similarity").value === "20", `${stackingParams.max_distance} ${$("similarity").value}`);
         // opening a collection reads the stored value before the scan
         const asked = window.__SL_CALLS.length;
-        window.__SL_CANNED.library_grouping_params = { gap_secs: 90, max_distance: 24 };
-        await loadGroupingParams("E:/sim", () => true);
-        ok("the stored value is asked for by the collection's path and becomes the params and the slider", window.__SL_CALLS.slice(asked).some((c) => c.cmd === "library_grouping_params" && c.args.path === "E:/sim") && groupingParams.max_distance === 24 && groupingParams.gap_secs === 90 && $("similarity").value === "24", JSON.stringify(groupingParams));
+        window.__SL_CANNED.library_stacking_params = { gap_secs: 90, max_distance: 24 };
+        await loadStackingParams("E:/sim", () => true);
+        ok("the stored value is asked for by the collection's path and becomes the params and the slider", window.__SL_CALLS.slice(asked).some((c) => c.cmd === "library_stacking_params" && c.args.path === "E:/sim") && stackingParams.max_distance === 24 && stackingParams.gap_secs === 90 && $("similarity").value === "24", JSON.stringify(stackingParams));
       } finally {
-        window.__SL_CANNED.library_grouping_params = { gap_secs: 120, max_distance: 12 };
+        window.__SL_CANNED.library_stacking_params = { gap_secs: 120, max_distance: 12 };
         if (window.__SL_BUS_FAIL) delete window.__SL_BUS_FAIL["stack.reset"];
         window.__SL_BUS_REPLY = saved.reply;
-        $("library-body").innerHTML = saved.html; openCollection = saved.coll; groupings = saved.groupings; groupingParams = saved.params;
+        $("library-body").innerHTML = saved.html; openCollection = saved.coll; groupings = saved.groupings; stackingParams = saved.params;
         toggleScreen("library", saved.active);
       }
     } catch (e) {

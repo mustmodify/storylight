@@ -64,13 +64,13 @@ circuit breaker per record, and each record saves as it finishes.
 | Pools | `crates/library/src/lib.rs` `index_pool` (below-normal, cores/2−1), `chore_pool` (lowest), `raw_check_pool` (1 thread, lowest) | Rayon `par_iter` over a whole folder; workers take slices of the folder, so the first screen fills from several places at once (item 5). |
 | Grouping scan | `scan_collection_into` (lib.rs:516) + `library_scan_progress` (library_cmds.rs:594) | `par_iter` over all files on `index_pool`; ticker clusters snapshots every ~1.2 s; a `control/pause` bus message parks workers, but only for the collection it names; a left collection runs at full speed (#224). |
 | Quality pass | `library_quality` (library_cmds.rs:1230) → `collection_quality_in_stacks` (lib.rs:1663) | Whole folder in walkdir order on `chore_pool`; `Spec.total = 0`; one `quality/ranked` publish at the end (#223). 617 s measured for 1,797 frames. |
-| Stats pass | `library_image_stats` (library_cmds.rs:1488) → `image_stats_under` (lib.rs:~1160) | Same shape; starts together with the quality pass when grouping replies (`afterGrouping`, ui/library.js:919). |
+| Stats pass | `library_image_stats` (library_cmds.rs:1488) → `image_stats_under` (lib.rs:~1160) | Same shape; starts together with the quality pass when grouping replies (`afterStacking`, ui/library.js:919). |
 | EXIF pass | library_cmds.rs:1416 → `read_exif_under` | Same shape; one `set_exif_rows` commit for the whole folder (#387). |
 | Post-import analysis | `analyse_folder` (lib.rs:1197) | Whole folder after the import finishes (#186 IMP-7). |
 | Per-frame measurement | `analysis::measure(path, Want)` (analysis.rs:280) | Reads the record, decodes once for everything missing, stores. Takes the per-frame `Claim` **before** reading the record, so an action waits behind a chore's decode even when the record already answers (#270). |
 | Detectors | `subjects::Detectors::with` | One session pair, lowest-priority threads, Condvar with no queue order (#270, #232). |
 | Catalog writes | `set_exif_rows`, `set_stats_rows`, `load_images`, `replace_draft_stacks` | One transaction per collection on the single writer; a `photo.flag.set` waits for it (#387, 300–780 ms measured synthetically). |
-| UI | `afterGrouping`, `ensureQuality`, `refreshRanking` (ui/library.js:2000), `quality/ranked` subscriber (:2045) | `ensureQuality` awaits the **whole** map, then `qualityScores = scored`. No "what is visible" signal exists; `compactObserver` (:3064) is the only IntersectionObserver and watches the header sentinel. |
+| UI | `afterStacking`, `ensureQuality`, `refreshRanking` (ui/library.js:2000), `quality/ranked` subscriber (:2045) | `ensureQuality` awaits the **whole** map, then `qualityScores = scored`. No "what is visible" signal exists; `compactObserver` (:3064) is the only IntersectionObserver and watches the header sentinel. |
 
 ## 3. Design
 
@@ -551,7 +551,7 @@ the queue, and where it differs from the plan above:
   `cluster_items` (with #580's grouping) are untouched. Deviations: (1) **no scan hold**
   on the chores: a limit holding `Collection` would hold the scan's own jobs, so
   `hold_while_scanning` is gone; the property it gave (a collection's quality chore does
-  not start before the grouping reply) is kept by the UI (`afterGrouping`, ui-smoke "the
+  not start before the grouping reply) is kept by the UI (`afterStacking`, ui-smoke "the
   chores wait for the stacks") and by lane order: a scan's jobs sort ahead of a
   chore's (`CHORE_ORDER`), a frame both want is one job at the scan's place, and a scan
   starting names its collection as the one being looked at (a scan opened before the

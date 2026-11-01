@@ -11,8 +11,8 @@
 // `openGrouping`, the open stack's key, is an accessor over view.library.stack (ui/state/page.js).
 const selectedGroupings = SL.selectedStacks; // the selected cards' keys: view.library.selection.stacks in the store, with the Set calls this file makes
 /// The slider fills this in. Its start must equal the library's default
-/// (`GroupingParams::default()`; a test checks it): this is what every scan sends.
-// (groupingParams is data.library.params)
+/// (`StackingParams::default()`; a test checks it): this is what every scan sends.
+// (stackingParams is data.library.params)
 
 // Files the decoder refused: lowercased full canonical PATH (never the file name) -> reason.
 // Filled per collection in Library (the open collection's files) and with the whole catalog's
@@ -984,18 +984,18 @@ const inflightScans = new PathMap();
 
 /// The Similarity value (and the time gap) this collection was last grouped with, kept by the core per collection (#304); the default
 /// when none was chosen. It becomes the params every scan and the slider use, and the slider shows it.
-async function loadGroupingParams(path, here) {
-  const gp = await invoke("library_grouping_params", { path }).catch(() => null);
+async function loadStackingParams(path, here) {
+  const gp = await invoke("library_stacking_params", { path }).catch(() => null);
   if (!gp || (here && !here())) return;
-  groupingParams = { gap_secs: gp.gap_secs, max_distance: gp.max_distance };
+  stackingParams = { gap_secs: gp.gap_secs, max_distance: gp.max_distance };
   paintSimilarity();
 }
-/// The Stack card's slider and its word, from groupingParams.
+/// The Stack card's slider and its word, from stackingParams.
 function paintSimilarity() {
   const sim = document.getElementById("similarity");
-  if (sim) sim.value = groupingParams.max_distance;
+  if (sim) sim.value = stackingParams.max_distance;
   const label = document.getElementById("similarity-label");
-  if (label) label.textContent = similarityWord(groupingParams.max_distance);
+  if (label) label.textContent = similarityWord(stackingParams.max_distance);
 }
 
 function libraryCrumbs(c) {
@@ -1316,7 +1316,7 @@ async function regroupImporting(path) {
       const gen = ++nextScanId;
       scanGen = gen;
       inflightScans.set(path, gen);
-      const result = await ensureGrouping(path, groupingParams);
+      const result = await ensureStacking(path, stackingParams);
       if (inflightScans.get(path) === gen) inflightScans.delete(path);
       const next = withLanded(st, result || []);
       groupingsCache.set(path, next);
@@ -1344,7 +1344,7 @@ function finishImporting(path) {
   if (openCollection && samePath(openCollection.path, path)) {
     patchOpenCollection({ count: groupings.reduce((n, g) => n + g.frames.length, 0) });
     renderCollection(stackOpen());
-    afterGrouping(path); // ranking and the develop-state stats, as after any scan
+    afterStacking(path); // ranking and the develop-state stats, as after any scan
   }
 }
 
@@ -1700,7 +1700,7 @@ async function enterCollection(c, focusFrame) {
     // Stored dimensions alongside the flags (#141) — the drawer and Welcome use
     // them instead of probing a thumbnail for its aspect.
     invoke("library_dims", { dir: c.path }).then((m) => here() && SL.dispatch({ type: "fact/dims.loaded", dims: m || {} })).catch(() => {});
-    loadGroupingParams(c.path, here);
+    loadStackingParams(c.path, here);
     loadBrackets(c.path, here);
     return;
   }
@@ -1770,8 +1770,8 @@ async function enterCollection(c, focusFrame) {
     refreshUndecodable(c.path, gen);
     refreshVerifyFailed(c.path, gen);
     setTimeout(() => refreshUndecodable(c.path, gen, true), 2500);
-    await loadGroupingParams(c.path, here); // the Similarity value this collection was last grouped with (#304), before the scan asks
-    const scanP = ensureGrouping(c.path, groupingParams);
+    await loadStackingParams(c.path, here); // the Similarity value this collection was last grouped with (#304), before the scan asks
+    const scanP = ensureStacking(c.path, stackingParams);
     const flags = await flagsP;
     if (here()) SL.dispatch({ type: "fact/flags.loaded", flags: flags || {} });
     loadLabels(c.path, here);
@@ -1780,7 +1780,7 @@ async function enterCollection(c, focusFrame) {
     const result = await scanP;
     // Only this visit's own entry: a later visit may have replaced it.
     if (inflightScans.get(c.path) === gen) inflightScans.delete(c.path);
-    afterGrouping(c.path);
+    afterStacking(c.path);
     let ready = result;
     const held = heldOrders.get(heldKey(c.path));
     if (held) {
@@ -1798,7 +1798,7 @@ async function enterCollection(c, focusFrame) {
     focusStack();
   } catch (e) {
     if (inflightScans.get(c.path) === gen) inflightScans.delete(c.path);
-    afterGrouping(c.path);
+    afterStacking(c.path);
     if (!here()) return;
     scanActive = false;
     slog(`open collection failed: ${c.name} — ${e}`, "error");
@@ -1816,7 +1816,7 @@ async function enterCollection(c, focusFrame) {
 /// waiting on. Both are cheap on a collection measured at import; otherwise
 /// they share one decode per frame. Runs even if the user has moved on: the
 /// passes still store their results.
-function afterGrouping(path) {
+function afterStacking(path) {
   ensureQuality(path);
   invoke("library_image_stats", { path }).catch(() => {});
   startRenderFill(path); // draw Storylight's own picture for every tile (#645)
@@ -1875,50 +1875,50 @@ function showScanPhase(phase) {
   }
 }
 
-// Grouping by message (#168). One request, `grouping.ensure {path, params}`, asks for a folder's grouping to be made sure of; the
-// owner (grouping.rs) answers with facts keyed by the folder and its job number: grouping/phase, progress, partial (a whole
-// snapshot of the stacks so far), alive (a heartbeat every 2 s while the job runs), and the end, grouping/done or grouping/failed.
+// Grouping by message (#168). One request, `stacking.ensure {path, params}`, asks for a folder's grouping to be made sure of; the
+// owner (stacking.rs) answers with facts keyed by the folder and its job number: stacking/phase, progress, partial (a whole
+// snapshot of the stacks so far), alive (a heartbeat every 2 s while the job runs), and the end, stacking/done or stacking/failed.
 // This screen listens for the folder it shows. Bus.request is not used: it gives up at 60 s and a scan can take minutes.
-const groupingWaits = new PathMap(); // folder -> { resolvers, heard, strikes, timer, params }: asked, no end yet
-const groupingEnded = new PathMap(); // folder -> the number of the last job whose end was heard; anything older is late
+const stackingWaits = new PathMap(); // folder -> { resolvers, heard, strikes, timer, params }: asked, no end yet
+const stackingEnded = new PathMap(); // folder -> the number of the last job whose end was heard; anything older is late
 /// A silent job is looked into after this long without a word from it, and the ask is repeated (harmless: the owner joins).
 const GROUPING_SILENCE_MS = 10000;
 /// After this many silent spells in a row the bar says it stalled and the wait ends in an error.
 const GROUPING_STALL_STRIKES = 3;
 
-/// Ask for `path` to be grouped; resolves with its stacks at grouping/done, rejects with grouping/failed's error.
-function ensureGrouping(path, params) {
+/// Ask for `path` to be grouped; resolves with its stacks at stacking/done, rejects with stacking/failed's error.
+function ensureStacking(path, params) {
   return new Promise((resolve, reject) => {
-    let w = groupingWaits.get(path);
+    let w = stackingWaits.get(path);
     if (!w) {
       w = { resolvers: [], heard: performance.now(), strikes: 0, timer: null, params };
-      w.timer = setInterval(() => checkGroupingAlive(path), GROUPING_SILENCE_MS / 4);
-      groupingWaits.set(path, w);
+      w.timer = setInterval(() => checkStackingAlive(path), GROUPING_SILENCE_MS / 4);
+      stackingWaits.set(path, w);
     }
     w.resolvers.push({ resolve, reject });
-    Bus.send("grouping.ensure", { path, params });
+    Bus.send("stacking.ensure", { path, params });
   });
 }
 
-function endGroupingWait(path) {
-  const w = groupingWaits.get(path);
+function endStackingWait(path) {
+  const w = stackingWaits.get(path);
   if (!w) return null;
   clearInterval(w.timer);
-  groupingWaits.delete(path);
+  stackingWaits.delete(path);
   return w;
 }
 
 /// Quiet for GROUPING_SILENCE_MS: say so, ask the task list whether the job is alive, ask again if it is not, and give up after
 /// GROUPING_STALL_STRIKES such spells.
-async function checkGroupingAlive(path) {
-  const w = groupingWaits.get(path);
+async function checkStackingAlive(path) {
+  const w = stackingWaits.get(path);
   if (!w || performance.now() - w.heard < GROUPING_SILENCE_MS) return;
   w.heard = performance.now();
   w.strikes++;
   const base = String(path).split(/[\\/]/).filter(Boolean).pop() || path;
   slog(`grouping ${base}: no word from the job for ${GROUPING_SILENCE_MS / 1000} s (${w.strikes} of ${GROUPING_STALL_STRIKES})`, "warn");
   if (w.strikes >= GROUPING_STALL_STRIKES) {
-    endGroupingWait(path);
+    endStackingWait(path);
     if (openCollection && samePath(openCollection.path, path)) {
       const label = $("scan-label");
       if (label) label.textContent = "Stacking stalled";
@@ -1932,14 +1932,14 @@ async function checkGroupingAlive(path) {
   let running = false;
   try {
     const tasks = await invoke("tasks_list");
-    running = (tasks || []).some((t) => t.kind === "grouping" && t.state === "running" && String(t.label || "").includes(base));
+    running = (tasks || []).some((t) => t.kind === "stacking" && t.state === "running" && String(t.label || "").includes(base));
   } catch (_) {}
-  if (!groupingWaits.get(path)) return; // it ended while we asked
+  if (!stackingWaits.get(path)) return; // it ended while we asked
   if (running) {
     slog(`grouping ${base}: the job is still running, waiting`, "info");
   } else {
     slog(`grouping ${base}: no job is running, asking again`, "warn");
-    Bus.send("grouping.ensure", { path, params: w.params });
+    Bus.send("stacking.ensure", { path, params: w.params });
   }
 }
 
@@ -1954,33 +1954,33 @@ function noteDroppedScan(what, path) {
   try { Bus.send("ui.log.add", { level: "info", msg: `${what} for ${path} dropped: the screen is on ${openCollection ? openCollection.path : "no collection"}` }); } catch (_) {}
 }
 
-Bus.on("grouping/", (p, m) => {
+Bus.on("stacking/", (p, m) => {
   const path = p && p.path;
   if (!path) return;
-  const w = groupingWaits.get(path);
-  const last = groupingEnded.get(path) || 0;
+  const w = stackingWaits.get(path);
+  const last = stackingEnded.get(path) || 0;
   const late = (p.job || 0) <= last;
-  const isEnd = m.topic === "grouping/done" || m.topic === "grouping/failed";
+  const isEnd = m.topic === "stacking/done" || m.topic === "stacking/failed";
   if (w && (isEnd || !late)) {
     w.heard = performance.now();
     w.strikes = 0;
   }
   if (isEnd) {
-    if (!late) groupingEnded.set(path, p.job || 0);
-    const asked = endGroupingWait(path);
+    if (!late) stackingEnded.set(path, p.job || 0);
+    const asked = endStackingWait(path);
     if (!asked) return; // a job nobody here asked for (a reset, MCP): its own flow shows it
-    for (const r of asked.resolvers) m.topic === "grouping/done" ? r.resolve(p.stacks || []) : r.reject(p.error || "grouping failed");
+    for (const r of asked.resolvers) m.topic === "stacking/done" ? r.resolve(p.stacks || []) : r.reject(p.error || "grouping failed");
     return;
   }
   if (late) return; // a job that has already ended: whatever it still says is old
   const shown = openCollection && samePath(openCollection.path, path);
-  if (m.topic === "grouping/phase") {
+  if (m.topic === "stacking/phase") {
     if (shown) showScanPhase(p.phase);
-  } else if (m.topic === "grouping/progress") {
-    if (!shown) return noteDroppedScan("grouping/progress", path);
+  } else if (m.topic === "stacking/progress") {
+    if (!shown) return noteDroppedScan("stacking/progress", path);
     const done = p.done || 0;
     const total = p.total || 0;
-    if (done > 0 && $("scan-label") && $("scan-label").dataset.waiting) showScanPhase("grouping"); // counting at last
+    if (done > 0 && $("scan-label") && $("scan-label").dataset.waiting) showScanPhase("stacking"); // counting at last
     // The big bar (before the first partial) and the slim strip (after) — update
     // whichever is on screen.
     for (const [fillId, numId] of [
@@ -1993,16 +1993,16 @@ Bus.on("grouping/", (p, m) => {
       if (fill && total) fill.style.width = `${Math.round((done / total) * 100)}%`;
       if (num) num.textContent = done;
     }
-  } else if (m.topic === "grouping/partial") {
-    if (!shown) return noteDroppedScan("grouping/partial", path);
-    applyGroupingPartial(p);
+  } else if (m.topic === "stacking/partial") {
+    if (!shown) return noteDroppedScan("stacking/partial", path);
+    applyStackingPartial(p);
   }
 });
 
 // Partial groupings streamed while the scan runs: stacks appear and merge live,
 // so a 1300-frame import is browsable within seconds. Fully interactive — the
 // user can open a stack and start culling while the rest keeps arriving.
-function applyGroupingPartial(p) {
+function applyStackingPartial(p) {
   if (!scanActive) return;
   if (!Array.isArray(p.groupings) || !p.groupings.length) return;
   const held = openCollection && heldOrders.get(heldKey(openCollection.path));
@@ -2839,8 +2839,8 @@ function renderCollectionNow(keepLoupe = false) {
           ${headerMenuHtml("sort", "Sort", "sort", sortCardHtml("collection", sortKeys.collection), "frame-only")}
           ${headerMenuHtml("view-collection", "View", "view", collectionViewCardHtml({ view: "stacks", shortlisted: shortlistCount() }), "frame-only")}
           ${headerMenuHtml("stack", "Stack", "stack", stackCardHtml({
-            distance: groupingParams.max_distance,
-            word: similarityWord(groupingParams.max_distance),
+            distance: stackingParams.max_distance,
+            word: similarityWord(stackingParams.max_distance),
             total: groupings.length,
             drafts: groupings.filter((g) => !g.is_stack).length,
             kept: groupings.filter((g) => g.is_stack).length,
@@ -2883,7 +2883,7 @@ function renderCollectionNow(keepLoupe = false) {
     // doesn't trigger a second reload.
     stackRequestsInFlight++;
     try {
-      const r = await Bus.request("stack.reset", { path: c.path, params: groupingParams, actor: "user" });
+      const r = await Bus.request("stack.reset", { path: c.path, params: stackingParams, actor: "user" });
       slog("reset to drafts — Ctrl+Z brings the kept stacks back");
       if (!openCollection || !samePath(openCollection.path, c.path)) {
         groupingsCache.set(c.path, r.groupings); // the user opened another collection meanwhile (#303)
@@ -2906,11 +2906,11 @@ function renderCollectionNow(keepLoupe = false) {
   sim.onchange = async () => {
     // A request, like Reset to drafts: only the draft photos are grouped again with the new value, every kept stack stays as it was,
     // and one Ctrl+Z brings the old drafts back (#304). The reply is the full list of stacks.
-    const sent = { ...groupingParams, max_distance: Number(sim.value) };
+    const sent = { ...stackingParams, max_distance: Number(sim.value) };
     stackRequestsInFlight++;
     try {
       const r = await Bus.request("stack.reset", { path: c.path, params: sent, keep_kept: true, actor: "user" });
-      groupingParams = sent;
+      stackingParams = sent;
       if (!openCollection || !samePath(openCollection.path, c.path)) {
         groupingsCache.set(c.path, r.groupings); // the user opened another collection meanwhile (#303)
         return;
@@ -5742,7 +5742,7 @@ function gridSelectedFiles() {
 async function readAfterMove(path) {
   const stored = await invoke("library_open", { path });
   if (stored && stored.length) return stored;
-  return invoke("library_scan", { path, params: groupingParams });
+  return invoke("library_scan", { path, params: stackingParams });
 }
 
 // Dismiss the menu on any outside click or Escape.

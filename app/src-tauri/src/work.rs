@@ -899,7 +899,7 @@ struct ScanRun {
 
 impl Run for ScanRun {
     fn kind(&self) -> &'static str {
-        "grouping"
+        "stacking"
     }
     fn collection(&self) -> &str {
         &self.collection
@@ -1612,7 +1612,7 @@ mod tests {
         });
         eventually("four fingerprints", || buf.len() >= 4);
         std::thread::sleep(Duration::from_millis(300)); // the test thread stalls, as it does on a loaded machine
-        let first: Vec<String> = buf.cluster(&dir, &lib::GroupingParams::default()).into_iter().flat_map(|g| g.frames).map(|f| f.filename).collect();
+        let first: Vec<String> = buf.cluster(&dir, &lib::StackingParams::default()).into_iter().flat_map(|g| g.frames).map(|f| f.filename).collect();
         assert!(first.len() >= 4, "{first:?}");
         partial_read.store(true, SeqCst);
         assert!(first.iter().all(|n| names[..7].contains(n)), "the first partial holds the first frames of the shoot: {first:?}");

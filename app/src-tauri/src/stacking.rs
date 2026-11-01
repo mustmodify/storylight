@@ -1,19 +1,19 @@
 //! Grouping's one owner (#168): a folder's grouping is started, joined and finished here, never by two callers at once.
 //!
 //! `ensure` is the one request: "make sure this folder is grouped". If grouping is complete for the folder (every photo has an
-//! entry) it answers at once (`grouping/done`, `skipped: true`); if a job is already running for the folder it joins that job
+//! entry) it answers at once (`stacking/done`, `skipped: true`); if a job is already running for the folder it joins that job
 //! (one scan, however many askers); otherwise it starts one. The facts a job sends, all keyed by the folder's `path` and the
 //! folder's job number `job`:
 //!
-//! - `grouping/phase` `{path, job, phase, total}` when the job starts;
-//! - `grouping/progress` `{path, job, done, total}` for the bar. REPLACEABLE per folder: a batch for the window keeps the newest;
-//! - `grouping/partial` `{path, job, groupings, done, total}`: the stacks so far, a WHOLE snapshot, never a delta. REPLACEABLE per
+//! - `stacking/phase` `{path, job, phase, total}` when the job starts;
+//! - `stacking/progress` `{path, job, done, total}` for the bar. REPLACEABLE per folder: a batch for the window keeps the newest;
+//! - `stacking/partial` `{path, job, groupings, done, total}`: the stacks so far, a WHOLE snapshot, never a delta. REPLACEABLE per
 //!   folder, which is safe only because it is a snapshot; if it ever becomes a delta, take it off `bus_bridge`'s list;
-//! - `grouping/alive` `{path, job, done, total}` every [`ALIVE_EVERY`] while the job runs, paused or not: a screen that has heard
+//! - `stacking/alive` `{path, job, done, total}` every [`ALIVE_EVERY`] while the job runs, paused or not: a screen that has heard
 //!   nothing for a while can tell a quiet job from a dead one;
-//! - `grouping/done` `{path, job, stacks, skipped}` and `grouping/failed` `{path, job, error}`: the end. Never dropped or merged.
+//! - `stacking/done` `{path, job, stacks, skipped}` and `stacking/failed` `{path, job, error}`: the end. Never dropped or merged.
 //!
-//! The request (`grouping.ensure` `{path, params?}`) is received here, off the command lane: a scan of minutes would hold every
+//! The request (`stacking.ensure` `{path, params?}`) is received here, off the command lane: a scan of minutes would hold every
 //! flag and undo behind it. The Library, a reset, an import and MCP send the same request, and the screen hears the facts above.
 //! There is no command that returns the stacks, and no `Bus.request` for it either: it gives up at 60 s and a scan can take minutes.
 
@@ -31,7 +31,7 @@ use crate::applog;
 /// How often a running job says it is alive.
 pub const ALIVE_EVERY: Duration = Duration::from_secs(2);
 
-pub const ENSURE: &str = "grouping.ensure";
+pub const ENSURE: &str = "stacking.ensure";
 
 type Outcome = Result<Vec<lib::Grouping>, String>;
 
@@ -125,13 +125,13 @@ pub fn wait_idle(path: &str) {
 }
 
 /// Make sure `path` is grouped. See the module doc.
-pub async fn ensure(cat: Arc<Catalog>, path: String, params: Option<lib::GroupingParams>) -> Outcome {
+pub async fn ensure(cat: Arc<Catalog>, path: String, params: Option<lib::StackingParams>) -> Outcome {
     let done_cat = cat.clone();
     let done_path = path.clone();
     let at = path.clone();
     ensure_core(
         &at,
-        move || crate::library_cmds::completed_grouping(&done_cat, &done_path),
+        move || crate::library_cmds::completed_stacking(&done_cat, &done_path),
         move |job| crate::library_cmds::scan_job(cat, path, params, job),
     )
     .await
@@ -157,7 +157,7 @@ where
     if let Some(stacks) = tauri::async_runtime::spawn_blocking(completed).await.map_err(|e| e.to_string())? {
         applog::proc(&format!("grouping complete, no scan: {base}"));
         let job = lock().last_job.get(&key).copied().unwrap_or(0);
-        crate::bus_bridge::publish("grouping/done", json!({ "path": path, "job": job, "stacks": stacks, "skipped": true }));
+        crate::bus_bridge::publish("stacking/done", json!({ "path": path, "job": job, "stacks": stacks, "skipped": true }));
         return Ok(stacks);
     }
     // Another ask may have started the job while the check ran: the registry settles it.
@@ -168,8 +168,8 @@ where
     let owned = Owned { key, finished: false };
     let outcome = run(job).await;
     match &outcome {
-        Ok(stacks) => crate::bus_bridge::publish("grouping/done", json!({ "path": path, "job": job, "stacks": stacks, "skipped": false })),
-        Err(e) => crate::bus_bridge::publish("grouping/failed", json!({ "path": path, "job": job, "error": e })),
+        Ok(stacks) => crate::bus_bridge::publish("stacking/done", json!({ "path": path, "job": job, "stacks": stacks, "skipped": false })),
+        Err(e) => crate::bus_bridge::publish("stacking/failed", json!({ "path": path, "job": job, "error": e })),
     }
     owned.finish(&outcome);
     outcome
@@ -191,14 +191,14 @@ async fn wait_for(rx: tokio::sync::oneshot::Receiver<Outcome>, job: u64, base: &
     rx.await.unwrap_or_else(|_| Err("the grouping job ended without a result".to_string()))
 }
 
-/// The `grouping.ensure` receiver: `{path, params?}`. Answers at once (`{path, accepted}`); the job's facts follow on the bus.
+/// The `stacking.ensure` receiver: `{path, params?}`. Answers at once (`{path, accepted}`); the job's facts follow on the bus.
 /// Runs on its own thread, off the command lane.
 pub fn init(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> storylight_bus::Receiver {
     bus.receive(ENSURE, move |m| {
-        let path = m.payload.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).ok_or("grouping.ensure needs a path")?.to_string();
-        let params: Option<lib::GroupingParams> = match m.payload.get("params") {
+        let path = m.payload.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).ok_or("stacking.ensure needs a path")?.to_string();
+        let params: Option<lib::StackingParams> = match m.payload.get("params") {
             None | Some(Value::Null) => None,
-            Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| format!("grouping.ensure: bad params: {e}"))?),
+            Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| format!("stacking.ensure: bad params: {e}"))?),
         };
         let cat = cat.clone();
         let p = path.clone();
@@ -218,7 +218,7 @@ mod tests {
     fn watch(path: &str) -> (storylight_bus::Subscription, Arc<Mutex<Vec<(String, Value)>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let (s, p) = (seen.clone(), path.to_string());
-        let sub = storylight_bus::bus().subscribe(storylight_bus::Filter::prefix("grouping/"), move |m| {
+        let sub = storylight_bus::bus().subscribe(storylight_bus::Filter::prefix("stacking/"), move |m| {
             if m.payload.get("path").and_then(Value::as_str) == Some(p.as_str()) {
                 s.lock().unwrap().push((m.topic.clone(), m.payload.clone()));
             }
@@ -247,7 +247,7 @@ mod tests {
         let mut others = Vec::new();
         for e in std::fs::read_dir(&src).unwrap().chain(std::fs::read_dir(src.join("mutations")).unwrap()).chain(std::fs::read_dir(src.join("commands")).unwrap()) {
             let p = e.unwrap().path();
-            if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("library_cmds.rs") && !p.ends_with("grouping.rs") && std::fs::read_to_string(&p).unwrap().contains("persist_and_read") {
+            if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("library_cmds.rs") && !p.ends_with("stacking.rs") && std::fs::read_to_string(&p).unwrap().contains("persist_and_read") {
                 others.push(p.display().to_string());
             }
         }
@@ -307,9 +307,9 @@ mod tests {
         release_tx.send(()).unwrap();
         assert!(block(first).unwrap().is_ok() && block(second).unwrap().is_ok());
         assert_eq!(runs.load(SeqCst), 1, "one scan");
-        wait_until("the done fact", || seen.lock().unwrap().iter().any(|(t, _)| t == "grouping/done"));
+        wait_until("the done fact", || seen.lock().unwrap().iter().any(|(t, _)| t == "stacking/done"));
         let seen = seen.lock().unwrap();
-        let dones: Vec<_> = seen.iter().filter(|(t, _)| t == "grouping/done").collect();
+        let dones: Vec<_> = seen.iter().filter(|(t, _)| t == "stacking/done").collect();
         assert_eq!(dones.len(), 1, "one done, however many asked: {seen:?}");
         assert_eq!(dones[0].1["skipped"], false);
         assert!(!is_running(path));
@@ -325,10 +325,10 @@ mod tests {
         wait_until("the done fact", || !seen.lock().unwrap().is_empty());
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1, "{seen:?}");
-        assert_eq!((seen[0].0.as_str(), &seen[0].1["skipped"]), ("grouping/done", &json!(true)));
+        assert_eq!((seen[0].0.as_str(), &seen[0].1["skipped"]), ("stacking/done", &json!(true)));
     }
 
-    /// Job numbers count up per folder, and a failed job says so with `grouping/failed`.
+    /// Job numbers count up per folder, and a failed job says so with `stacking/failed`.
     #[test]
     fn job_numbers_count_up_per_folder_and_a_failure_is_a_fact() {
         let path = "c:/grouping-test/numbers";
@@ -337,8 +337,8 @@ mod tests {
         assert!(block(ensure_core(path, || None, |_| async { Err("no disk".to_string()) })).is_err());
         wait_until("both ends", || seen.lock().unwrap().len() == 2);
         let seen = seen.lock().unwrap();
-        assert_eq!((seen[0].0.as_str(), seen[0].1["job"].as_u64()), ("grouping/done", Some(1)));
-        assert_eq!((seen[1].0.as_str(), seen[1].1["job"].as_u64(), seen[1].1["error"].as_str()), ("grouping/failed", Some(2), Some("no disk")));
+        assert_eq!((seen[0].0.as_str(), seen[0].1["job"].as_u64()), ("stacking/done", Some(1)));
+        assert_eq!((seen[1].0.as_str(), seen[1].1["job"].as_u64(), seen[1].1["error"].as_str()), ("stacking/failed", Some(2), Some("no disk")));
     }
 
     /// A reset waits for a job in flight, and goes on when it ends (a panic included).

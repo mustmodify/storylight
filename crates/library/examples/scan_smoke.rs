@@ -16,7 +16,7 @@ fn main() {
     let dir = args.next().expect("usage: scan_smoke <dir> [frame-a] [frame-b]");
     let pair = args.next().zip(args.next());
 
-    let params = storylight_library::GroupingParams::default();
+    let params = storylight_library::StackingParams::default();
     let counter = std::sync::atomic::AtomicUsize::new(0);
     let buf = storylight_library::ScanBuffer::default();
     // A smoke run clusters everything from scratch.

@@ -40,8 +40,8 @@ Tuned against the real concert (@crates/library/examples/grouping_sweep.rs, a
 sweep of the centroid reach with the old neighbour reach): threshold 12 → 229
 groupings, 22 → 78 (the default until #580), 30 → 11. The UI exposes the
 centroid reach as a "Similarity: tight … very loose" slider that starts at the
-default (`groupingParams` in `ui/library.js`; a test checks it equals
-`GroupingParams::default()`). `examples/stack_stats.rs` measures the stacks of
+default (`stackingParams` in `ui/library.js`; a test checks it equals
+`StackingParams::default()`). `examples/stack_stats.rs` measures the stacks of
 real folders (size histogram, share at the cap, each picture's distance to its
 stack's centroid and neighbour) and draws before/after contact sheets; at the
 old settings 49% of the stacks of Witchy Photo Shoot with Jo sat exactly at the
@@ -60,7 +60,7 @@ back (`Catalog::stacks_of` → `read_stacks` in the shell, ordered by `arrange`:
 placed elements by position, then never-placed ones by capture time, then
 photos with no entry) and shows them with no clustering. If every media file
 in the folder has an entry, grouping is complete and no scan runs
-(`completed_grouping`); otherwise the grouping owner (`grouping.rs`, asked with `grouping.ensure`) runs an
+(`completed_stacking`); otherwise the grouping owner (`stacking.rs`, asked with `stacking.ensure`) runs an
 **incremental** pass — `scan_collection_into` skips photos that have an entry,
 so it fingerprints and clusters only the ungrouped and **appends** their
 drafts (`add_draft_stacks`, which takes only photos still without an entry,

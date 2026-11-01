@@ -11,7 +11,7 @@
 //!
 //! Usage: `cargo run -p storylight-library --release --example thumb_tone_compare -- <dir> [n=50]`
 
-use storylight_library::{rubric, tags_from_stats, tone, GroupingParams, ImageStats};
+use storylight_library::{rubric, tags_from_stats, tone, StackingParams, ImageStats};
 
 fn fields(s: &ImageStats) -> [(&'static str, f64); 12] {
     [
@@ -130,6 +130,6 @@ fn main() {
     println!("signature, max / median: dhash Hamming {hm:.0} / {hd:.0} of 64; colour grid {cm:.2} / {cd:.2} levels");
     println!(
         "  grouping distance {dm:.2} / {dd:.2} of 64 (joins at <= {}, identical at <= 4)",
-        GroupingParams::default().max_distance
+        StackingParams::default().max_distance
     );
 }

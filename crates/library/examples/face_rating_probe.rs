@@ -25,7 +25,7 @@ use std::path::Path;
 
 use storylight_library::face_rating::{parts_of, rating, Weights, DEFAULT_WEIGHTS};
 use storylight_library::rubric::face;
-use storylight_library::{scan_collection, GroupingParams};
+use storylight_library::{scan_collection, StackingParams};
 
 const HEADER: &str = "stack,photo,flag,eyes_open,eye_sharp,smile";
 
@@ -48,7 +48,7 @@ fn measure(csv: &Path, folder: &str, every: usize, all: bool) {
     if fresh {
         writeln!(out, "{HEADER}").unwrap();
     }
-    let groups = scan_collection(folder, GroupingParams::default()).expect("scan");
+    let groups = scan_collection(folder, StackingParams::default()).expect("scan");
     eprintln!("{} groupings, {} frames", groups.len(), groups.iter().map(|g| g.count).sum::<usize>());
     let mut n = 0usize;
     for g in groups.iter().filter(|g| all || g.count >= 2) {

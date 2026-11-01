@@ -83,7 +83,7 @@ fn today(a: &Folder, b: &Folder, b_at: f64, first: usize) -> Run {
     let spawn = |dir: String, skip: HashSet<String>, buf: Arc<lib::ScanBuffer>, done: Arc<AtomicBool>, at: Arc<AtomicUsize>| {
         std::thread::spawn(move || {
             let progress = AtomicUsize::new(0);
-            lib::scan_collection_into(&dir, lib::GroupingParams::default(), &progress, &buf, &skip).unwrap();
+            lib::scan_collection_into(&dir, lib::StackingParams::default(), &progress, &buf, &skip).unwrap();
             at.store(Instant::now().duration_since(t0).as_millis() as usize, Relaxed);
             done.store(true, Relaxed);
         })
@@ -119,7 +119,7 @@ fn with_exif(a: &Folder, b: &Folder, b_at: f64, first: usize, stop_on: bool) -> 
         let (dir, skip, buf) = (b.dir.clone(), b.skip.clone(), buf_b.clone());
         std::thread::spawn(move || {
             let progress = AtomicUsize::new(0);
-            lib::scan_collection_into(&dir, lib::GroupingParams::default(), &progress, &buf, &skip).unwrap();
+            lib::scan_collection_into(&dir, lib::StackingParams::default(), &progress, &buf, &skip).unwrap();
         })
     };
     until(|| buf_b.len() >= first);

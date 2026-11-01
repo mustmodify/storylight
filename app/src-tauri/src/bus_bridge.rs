@@ -92,10 +92,10 @@ impl Outbox {
 }
 
 /// Facts that replace each other PER FOLDER (#168): of these a batch keeps only the newest for each `path`. Safe only because a
-/// `grouping/partial` is a whole snapshot of the stacks so far and a `grouping/progress` a whole count, so the newest says all the
-/// older ones said. If either ever becomes a delta, it must come off this list. `grouping/phase`, `done`, `failed` and `alive` are
+/// `stacking/partial` is a whole snapshot of the stacks so far and a `stacking/progress` a whole count, so the newest says all the
+/// older ones said. If either ever becomes a delta, it must come off this list. `stacking/phase`, `done`, `failed` and `alive` are
 /// never dropped or merged.
-const REPLACEABLE_PER_FOLDER: &[&str] = &["grouping/partial", "grouping/progress"];
+const REPLACEABLE_PER_FOLDER: &[&str] = &["stacking/partial", "stacking/progress"];
 
 /// What a replaceable fact is replaced by: the same key. The topic alone, or for the per-folder ones the topic and the folder.
 fn replace_key(m: &Message) -> Option<String> {
@@ -418,29 +418,29 @@ mod tests {
     #[test]
     fn twenty_grouping_partials_for_one_folder_reach_the_window_as_the_last_one_and_the_done_still_follows() {
         let fact = |t: &str, path: &str, n: i64| Message::backend(t, serde_json::json!({ "path": path, "n": n }));
-        let mut batch = vec![fact("grouping/phase", "c:/a", 0)];
+        let mut batch = vec![fact("stacking/phase", "c:/a", 0)];
         for n in 1..=20 {
-            batch.push(fact("grouping/partial", "c:/a", n));
-            batch.push(fact("grouping/progress", "c:/a", 100 + n));
+            batch.push(fact("stacking/partial", "c:/a", n));
+            batch.push(fact("stacking/progress", "c:/a", 100 + n));
             if n == 10 {
-                batch.push(fact("grouping/partial", "c:/b", 99));
-                batch.push(fact("grouping/alive", "c:/a", 50));
+                batch.push(fact("stacking/partial", "c:/b", 99));
+                batch.push(fact("stacking/alive", "c:/a", 50));
             }
         }
-        batch.push(fact("grouping/alive", "c:/a", 51));
-        batch.push(fact("grouping/done", "c:/a", 200));
+        batch.push(fact("stacking/alive", "c:/a", 51));
+        batch.push(fact("stacking/done", "c:/a", 200));
         let out = coalesce(batch);
         let got: Vec<_> = out.iter().map(|x| (x.topic.as_str(), x.payload["path"].as_str().unwrap(), x.payload["n"].as_i64().unwrap())).collect();
         assert_eq!(
             got,
             [
-                ("grouping/phase", "c:/a", 0),
-                ("grouping/partial", "c:/b", 99),
-                ("grouping/alive", "c:/a", 50),
-                ("grouping/partial", "c:/a", 20),
-                ("grouping/progress", "c:/a", 120),
-                ("grouping/alive", "c:/a", 51),
-                ("grouping/done", "c:/a", 200),
+                ("stacking/phase", "c:/a", 0),
+                ("stacking/partial", "c:/b", 99),
+                ("stacking/alive", "c:/a", 50),
+                ("stacking/partial", "c:/a", 20),
+                ("stacking/progress", "c:/a", 120),
+                ("stacking/alive", "c:/a", 51),
+                ("stacking/done", "c:/a", 200),
             ]
         );
     }

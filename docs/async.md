@@ -163,10 +163,10 @@ shot (`work::capture_order`: the capture time the catalog holds, else the file's
 time, else the name, #225), ahead of any chore of its collection. Each fingerprint
 streams into the scan's `ScanBuffer`; the ticker and the partial stacks are as before;
 the final clustering is `scan_collection_into`'s own last step, run by
-`scan_job` for the folder's one owner (`grouping.rs`, #168: below). `control/pause` holds the collection's queued jobs in place
+`scan_job` for the folder's one owner (`stacking.rs`, #168: below). `control/pause` holds the collection's queued jobs in place
 (`WorkQueue::set_collection_hold`) instead of workers sleeping on a flag. There is no
 scan hold on the chores any more: the UI starts a collection's chores after the
-grouping reply (`afterGrouping`), and a scan's jobs sort ahead of a chore's. Measured
+grouping reply (`afterStacking`), and a scan's jobs sort ahead of a chore's. Measured
 (`crates/library/examples/scan_bench.rs`; a 557-frame collection scanning, a second
 opened 1 s in): its first 12 frames at 0.1 s against 4.6 s with the shared pool.
 `index_pool` stays for EXIF and `load_captures`.
@@ -214,18 +214,18 @@ tasks. Capping threads would not have fixed that; isolation does.
   Reset to drafts deletes the collection's entries, so everything is grouped
   again.
   **For code that groups a folder** (app/src-tauri/src/library_cmds.rs): read
-  with `completed_grouping(cat, path)` (Some = skip the scan), list the files
+  with `completed_stacking(cat, path)` (Some = skip the scan), list the files
   to group with `media_files(path, &cat.entered_files(path))` *before*
   clustering, and save through `persist_and_read(cat, path, groupings,
   &attempted, incremental)`, as `scan_job` and `scan_now` do (the only two; a test fails if a third function does). To
   have a folder grouped again, clear its entries (`Catalog::reset_collection_structure`).
   Tests: `grouping_marker_tests` in library_cmds.rs.
-  **Grouping is a message (#168).** The Library sends `grouping.ensure {path, params}`
-  (`Bus.send`, nothing waits on a reply) and the folder's one owner, `grouping.rs`,
-  answers with facts keyed by the folder and its **job number**: `grouping/phase`,
-  `grouping/progress`, `grouping/partial`, `grouping/alive` (every 2 s while the job
-  runs, paused or not), and the end, `grouping/done {path, job, stacks, skipped}` or
-  `grouping/failed {path, job, error}`. A complete folder answers `done` at once
+  **Grouping is a message (#168).** The Library sends `stacking.ensure {path, params}`
+  (`Bus.send`, nothing waits on a reply) and the folder's one owner, `stacking.rs`,
+  answers with facts keyed by the folder and its **job number**: `stacking/phase`,
+  `stacking/progress`, `stacking/partial`, `stacking/alive` (every 2 s while the job
+  runs, paused or not), and the end, `stacking/done {path, job, stacks, skipped}` or
+  `stacking/failed {path, job, error}`. A complete folder answers `done` at once
   (`skipped`); a second ask for a folder with a job running joins it (one scan); a
   reset waits for the job (`wait_idle`). **`Bus.request` is not used** (it gives up at
   60 s; a scan can take minutes, #434): the screen listens for the folder it shows,
@@ -234,13 +234,13 @@ tasks. Capping threads would not have fixed that; isolation does.
   checked against `tasks_list` (running: keep waiting; not: ask again), and after three
   silent spells in a row the bar says "Stacking stalled" and an error is logged. Stale
   results are suppressed at the paint, never at the work. The bridge keeps only the
-  newest `grouping/partial` and `grouping/progress` of a folder in a batch for the
+  newest `stacking/partial` and `stacking/progress` of a folder in a batch for the
   window, which is safe only because a partial is a whole snapshot of the stacks so
   far, never a delta; `phase`, `done`, `failed` and `alive` are never dropped.
 - **Partial delivery** (`ScanBuffer` + `cluster_items`): fingerprinting streams
   completed frames into a shared buffer; every ~1.2s the command's ticker
   clusters the snapshot (pure distance math, cheap) and publishes
-  `grouping/partial`. The collection view renders stacks *as they form* —
+  `stacking/partial`. The collection view renders stacks *as they form* —
   new stacks materialize, moved stacks slide, absorbed stacks fly into their new
   stack — and everything is interactive mid-scan: open a stack, flag picks and
   rejects, while the rest streams in. An open drawer is never yanked by a
@@ -376,7 +376,7 @@ pause pipe was a stopgap for.
   announce afterwards. (The `develop_save` live save is the `develop.edit.set`
   request now.) All milestone transitions: one message per user gesture (a
   whole rubber-band flag is one `photo.flag.set`), never per-frame; the ~12 fps
-  progress firehose is `grouping/progress`, replaceable per folder in the bridge.
+  progress firehose is `stacking/progress`, replaceable per folder in the bridge.
   Topics are `/`- or `.`-delimited and hierarchical; a subscriber takes a family
   by prefix (`scan/`) or one topic exactly.
 - **Health on the bus.** A monitor **service** (`app/src-tauri/src/health.rs`)

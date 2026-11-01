@@ -62,7 +62,7 @@ pub fn actor_name(actor: Actor) -> String {
 
 /// The grouping parameters a reset asks for: none given (or null) means the defaults; ones that do not parse are refused by name,
 /// not replaced by the defaults without a word (LIB-86).
-fn grouping_params(params: Option<&serde_json::Value>) -> Result<Option<storylight_library::GroupingParams>, String> {
+fn stacking_params(params: Option<&serde_json::Value>) -> Result<Option<storylight_library::StackingParams>, String> {
     match params {
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(p) => serde_json::from_value(p.clone()).map(Some).map_err(|e| format!("the grouping parameters are not valid: {e}")),
@@ -72,11 +72,11 @@ fn grouping_params(params: Option<&serde_json::Value>) -> Result<Option<storylig
 /// A full re-cluster of one collection (the shell's synchronous scan), for the
 /// reset receiver. `params` are the UI's grouping parameters, if it sent any.
 pub(crate) fn scan(cat: &Catalog, path: &str, params: Option<&serde_json::Value>) -> Result<serde_json::Value, String> {
-    let params = grouping_params(params)?;
+    let params = stacking_params(params)?;
     // A task of its own, so the Tasks panel shows the re-cluster while the user waits for it (#458). It is an action, not a
     // chore: the user asked for it and the reply waits for it, so the throttle never holds it.
     let spec = crate::tasks::Spec {
-        kind: "grouping",
+        kind: "stacking",
         label: format!("Re-stacking {}", crate::applog::base(path)),
         resource: crate::tasks::Resource::IndexCpu,
         class: crate::tasks::Class::Action,
@@ -107,19 +107,19 @@ pub(crate) fn read_stacks(cat: &Catalog, path: &str) -> Result<serde_json::Value
 }
 
 #[cfg(test)]
-mod grouping_params_tests {
-    use super::grouping_params;
+mod stacking_params_tests {
+    use super::stacking_params;
     use serde_json::json;
 
     /// LIB-86: a reset with parameters that do not parse is refused by name, not run with the defaults.
     #[test]
     fn reset_params_that_do_not_parse_are_refused_and_absent_ones_mean_the_defaults() {
-        assert!(grouping_params(None).unwrap().is_none());
-        assert!(grouping_params(Some(&json!(null))).unwrap().is_none());
-        let p = grouping_params(Some(&json!({ "gap_secs": 300, "max_distance": 9 }))).unwrap().unwrap();
+        assert!(stacking_params(None).unwrap().is_none());
+        assert!(stacking_params(Some(&json!(null))).unwrap().is_none());
+        let p = stacking_params(Some(&json!({ "gap_secs": 300, "max_distance": 9 }))).unwrap().unwrap();
         assert_eq!((p.gap_secs, p.max_distance), (300, 9));
         for bad in [json!({ "gap_secs": "soon" }), json!({ "max_distance": 9 }), json!(5), json!({ "gap_secs": 1.5, "max_distance": 9 })] {
-            let e = grouping_params(Some(&bad)).unwrap_err();
+            let e = stacking_params(Some(&bad)).unwrap_err();
             assert!(e.contains("not valid"), "{bad}: {e}");
         }
     }

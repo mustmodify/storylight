@@ -178,7 +178,7 @@ function check(root, facts) {
       return m ? Number(m[1]) : null;
     };
     for (const name of ["gap_secs", "max_distance"]) {
-      if (field(name) !== facts.grouping_params[name]) problems.push(`the UI's grouping params default has ${name} ${field(name)}, the library's GroupingParams::default() ${facts.grouping_params[name]}`);
+      if (field(name) !== facts.stacking_params[name]) problems.push(`the UI's grouping params default has ${name} ${field(name)}, the library's StackingParams::default() ${facts.stacking_params[name]}`);
     }
   }
 

@@ -133,7 +133,7 @@ pub struct Collection {
 
 /// How aggressively to merge neighbouring frames into one grouping.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]
-pub struct GroupingParams {
+pub struct StackingParams {
     /// Frames further apart in time than this always start a new grouping.
     pub gap_secs: i64,
     /// How far (0..64, [`distance`]) a frame may be from a stack as a whole, its
@@ -141,7 +141,7 @@ pub struct GroupingParams {
     pub max_distance: u32,
 }
 
-impl Default for GroupingParams {
+impl Default for StackingParams {
     fn default() -> Self {
         Self { gap_secs: 120, max_distance: 12 }
     }
@@ -149,7 +149,7 @@ impl Default for GroupingParams {
 
 /// How far a frame may be from the frame just before it to join its stack when it
 /// is not close to the stack as a whole (a burst: each frame next to the last, the
-/// stack drifting). Much smaller than [`GroupingParams::max_distance`]: with both
+/// stack drifting). Much smaller than [`StackingParams::max_distance`]: with both
 /// at 22 a slowly drifting sequence kept joining until the cap cut it, and stacks
 /// came out as runs of 12 with different compositions in them (#580, JW
 /// 2026-09-12: stacks are to be VERY similar).
@@ -608,7 +608,7 @@ fn still_as_stamped(p: &Path, mtime_secs: u64, size: u64) -> bool {
 /// moving people happens constantly. So frames are first grown into runs judged
 /// against the run's *centroid*, then runs that look alike and sit near each
 /// other in time are merged even when they are not adjacent.
-pub fn scan_collection(dir: &str, params: GroupingParams) -> Result<Vec<Grouping>> {
+pub fn scan_collection(dir: &str, params: StackingParams) -> Result<Vec<Grouping>> {
     scan_collection_progress(dir, params, &std::sync::atomic::AtomicUsize::new(0))
 }
 
@@ -911,7 +911,7 @@ impl ScanBuffer {
     /// Cluster whatever has been fingerprinted so far. Cheap (pure distance
     /// math on tiny signatures), so it can run every second or two during a
     /// scan without noticeable cost.
-    pub fn cluster(&self, dir: &str, params: &GroupingParams) -> Vec<Grouping> {
+    pub fn cluster(&self, dir: &str, params: &StackingParams) -> Vec<Grouping> {
         let items = self.inner.lock().map(|v| v.clone()).unwrap_or_default();
         cluster_items(dir, items, params)
     }
@@ -952,7 +952,7 @@ pub fn fingerprint_frame(path: &Path) -> Option<(Frame, Signature)> {
 /// caller can show a determinate progress bar while the slow first pass runs.
 pub fn scan_collection_progress(
     dir: &str,
-    params: GroupingParams,
+    params: StackingParams,
     progress: &std::sync::atomic::AtomicUsize,
 ) -> Result<Vec<Grouping>> {
     scan_collection_into(
@@ -969,7 +969,7 @@ pub fn scan_collection_progress(
 /// caller can cluster-and-show partial results, then cluster the lot.
 pub fn scan_collection_into(
     dir: &str,
-    params: GroupingParams,
+    params: StackingParams,
     progress: &std::sync::atomic::AtomicUsize,
     buf: &ScanBuffer,
     skip: &std::collections::HashSet<String>,
@@ -1218,7 +1218,7 @@ fn collapse_brackets(mut items: Vec<(Frame, Signature)>) -> Vec<Unit> {
 /// partial snapshots can be clustered live during a scan, and the final result
 /// is just the same function over the complete set. Brackets are found first and
 /// placed as units (see [`Unit`]), then expanded back into their frames.
-pub fn cluster_items(dir: &str, items: Vec<(Frame, Signature)>, params: &GroupingParams) -> Vec<Grouping> {
+pub fn cluster_items(dir: &str, items: Vec<(Frame, Signature)>, params: &StackingParams) -> Vec<Grouping> {
     cluster_with_reps(dir, items, params).into_iter().map(|(g, _)| g).collect()
 }
 
@@ -1234,7 +1234,7 @@ struct PictureRep {
 /// [`cluster_items`], and with each grouping its pictures in capture order. For
 /// measuring how alike a stack's pictures are and drawing them
 /// (examples/stack_stats.rs); nothing else needs it.
-fn cluster_with_reps(dir: &str, items: Vec<(Frame, Signature)>, params: &GroupingParams) -> Vec<(Grouping, Vec<PictureRep>)> {
+fn cluster_with_reps(dir: &str, items: Vec<(Frame, Signature)>, params: &StackingParams) -> Vec<(Grouping, Vec<PictureRep>)> {
     cluster_with_reps_at(dir, items, params, NEIGHBOUR)
 }
 
@@ -1243,7 +1243,7 @@ fn cluster_with_reps(dir: &str, items: Vec<(Frame, Signature)>, params: &Groupin
 fn cluster_with_reps_at(
     dir: &str,
     items: Vec<(Frame, Signature)>,
-    params: &GroupingParams,
+    params: &StackingParams,
     neighbour: f32,
 ) -> Vec<(Grouping, Vec<PictureRep>)> {
     let units = collapse_brackets(items);
@@ -2621,7 +2621,7 @@ pub fn stack_stats_probe(dir: &str, max_distance: u32, neighbour: Option<f32>) -
         .map(|e| e.into_path())
         .collect();
     let items: Vec<(Frame, Signature)> = index_pool().install(|| paths.par_iter().filter_map(fingerprint_one).collect());
-    let params = GroupingParams { max_distance, ..GroupingParams::default() };
+    let params = StackingParams { max_distance, ..StackingParams::default() };
     cluster_with_reps_at(dir, items, &params, neighbour.unwrap_or(NEIGHBOUR))
         .into_iter()
         .map(|(g, reps)| {
@@ -2902,7 +2902,7 @@ fn rank_stack_with(
 }
 
 #[cfg(test)]
-mod grouping_key_tests {
+mod stacking_key_tests {
     use super::*;
 
     #[test]
@@ -2933,7 +2933,7 @@ mod grouping_key_tests {
                 (f, sig(i))
             })
             .collect();
-        cluster_items("c:/x", items, &GroupingParams::default()).iter().map(|g| g.frames.len()).collect()
+        cluster_items("c:/x", items, &StackingParams::default()).iter().map(|g| g.frames.len()).collect()
     }
 
     /// 50 basically identical frames stay one stack: the cap is on similar
@@ -2982,7 +2982,7 @@ mod grouping_key_tests {
                 (frame(&name, 1_000 + i, true, None), sig(i))
             })
             .collect();
-        let gs = cluster_items("c:/x", items, &GroupingParams::default());
+        let gs = cluster_items("c:/x", items, &StackingParams::default());
         let sizes: Vec<usize> = gs.iter().map(|g| g.frames.len()).collect();
         assert_eq!(sizes.iter().sum::<usize>(), 20, "{sizes:?}");
         assert!(sizes.iter().all(|&n| n <= MAX_STACK), "{sizes:?}");
@@ -3073,7 +3073,7 @@ mod grouping_key_tests {
         let mut items = vec![loose("L0", 900, look_x())];
         items.extend(bracketed("B", 1000, true, look_x(), look_y()));
         items.push(loose("L1", 1030, look_y()));
-        let gs = cluster_items("c:/x", items, &GroupingParams::default());
+        let gs = cluster_items("c:/x", items, &StackingParams::default());
         let g = group_of(&gs, "B_base.CR3");
         for f in ["B_dark.CR3", "B_light.CR3", "B.JPG"] {
             assert!(g.frames.iter().any(|x| x.filename == f), "{f} left the bracket: {:?}", gs.iter().map(names).collect::<Vec<_>>());
@@ -3089,7 +3089,7 @@ mod grouping_key_tests {
         let mut items: Vec<_> = (0..6).map(|i| loose(&format!("A{i}"), 100 + i * 5, look_x())).collect();
         items.extend(bracketed("B", 140, true, look_x(), look_y()));
         items.extend((0..6).map(|i| loose(&format!("C{i}"), 160 + i * 5, look_y())));
-        let gs = cluster_items("c:/x", items, &GroupingParams::default());
+        let gs = cluster_items("c:/x", items, &StackingParams::default());
         let owners = gs
             .iter()
             .filter(|g| g.frames.iter().any(|f| f.filename.starts_with("B")))
@@ -3116,7 +3116,7 @@ mod grouping_key_tests {
         };
         let sizes = |n: i64| {
             let items: Vec<_> = (0..n).flat_map(set).collect();
-            cluster_items("c:/x", items, &GroupingParams::default()).iter().map(|g| g.frames.len()).collect::<Vec<_>>()
+            cluster_items("c:/x", items, &StackingParams::default()).iter().map(|g| g.frames.len()).collect::<Vec<_>>()
         };
         assert_eq!(sizes(MAX_STACK as i64), vec![4 * MAX_STACK]);
         let mut s = sizes(MAX_STACK as i64 + 1);
@@ -3129,7 +3129,7 @@ mod grouping_key_tests {
         // The cap counts loose frames in the same units.
         let mut items: Vec<_> = (0..10).flat_map(set).collect();
         items.extend((0..5).map(|i| loose(&format!("L{i}"), 1_200 + i * 10, if i % 2 == 0 { look_x() } else { look_near_x() })));
-        let gs = cluster_items("c:/x", items, &GroupingParams::default());
+        let gs = cluster_items("c:/x", items, &StackingParams::default());
         assert!(gs.len() >= 2, "{:?}", gs.iter().map(names).collect::<Vec<_>>());
         assert!(gs.iter().all(|g| pictures(g) <= MAX_STACK), "{:?}", gs.iter().map(pictures).collect::<Vec<_>>());
     }
@@ -3145,11 +3145,11 @@ mod grouping_key_tests {
         let mut last = Vec::new();
         for item in items.clone() {
             buf.push(item);
-            last = buf.cluster("c:/x", &GroupingParams::default());
+            last = buf.cluster("c:/x", &StackingParams::default());
         }
         let g = group_of(&last, "B_base.CR3");
         assert_eq!(g.frames.iter().filter(|f| f.filename.starts_with('B')).count(), 4, "{:?}", last.iter().map(names).collect::<Vec<_>>());
-        let whole = cluster_items("c:/x", items, &GroupingParams::default());
+        let whole = cluster_items("c:/x", items, &StackingParams::default());
         assert_eq!(last.iter().map(names).collect::<Vec<_>>(), whole.iter().map(names).collect::<Vec<_>>());
     }
 
@@ -3161,7 +3161,7 @@ mod grouping_key_tests {
             let mut items = vec![loose("L0", 900, look_x())];
             items.extend(bracketed("B", 1000, base_first, look_x(), look_x()));
             items.push(loose("L1", 1030, look_x()));
-            let gs = cluster_items("c:/x", items, &GroupingParams::default());
+            let gs = cluster_items("c:/x", items, &StackingParams::default());
             assert_eq!(gs.len(), 1, "{:?}", gs.iter().map(names).collect::<Vec<_>>());
             gs
         };

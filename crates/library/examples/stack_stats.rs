@@ -15,7 +15,7 @@
 
 use std::path::PathBuf;
 
-use storylight_library::{stack_stats_probe, GroupingParams, MAX_STACK};
+use storylight_library::{stack_stats_probe, StackingParams, MAX_STACK};
 
 /// One stack as `stack_stats_probe` returns it: (files, first file, pictures as
 /// (path shown, distance to the stack's centroid, distance to the picture before)).
@@ -126,7 +126,7 @@ fn sheets(folders: &[String], out: &std::path::Path, thresholds: &[(u32, f32)], 
 }
 
 fn main() -> anyhow::Result<()> {
-    let mut max_distance = GroupingParams::default().max_distance;
+    let mut max_distance = StackingParams::default().max_distance;
     let mut sample = 20usize;
     let mut folders: Vec<String> = vec![];
     let mut sheets_out: Option<PathBuf> = None;
@@ -155,12 +155,12 @@ fn main() -> anyhow::Result<()> {
             _ => folders.push(a),
         }
     }
-    let params = GroupingParams { max_distance, ..GroupingParams::default() };
+    let params = StackingParams { max_distance, ..StackingParams::default() };
     println!(
         "join: within {} of the stack's centroid or {} of the frame before (the defaults: {} and 6), cap {MAX_STACK}, identical 4",
         params.max_distance,
         neighbour.map_or("the default".to_string(), |n| n.to_string()),
-        GroupingParams::default().max_distance
+        StackingParams::default().max_distance
     );
     if let Some(out) = sheets_out {
         return sheets(&folders, &out, &thresholds, anchors);

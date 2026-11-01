@@ -53,7 +53,7 @@ fn media_names(dir: &str) -> Vec<String> {
 
 /// Scan `dir` on a thread and watch its progress every 2 ms.
 fn watch(dir: &str, order: &[String]) -> Timeline {
-    let params = lib::GroupingParams::default();
+    let params = lib::StackingParams::default();
     let counter = AtomicUsize::new(0);
     let buf = lib::ScanBuffer::default();
     let skip = HashSet::new();
@@ -155,7 +155,7 @@ fn main() {
         let dir = left_behind.to_string_lossy().into_owned();
         std::thread::spawn(move || {
             let buf = lib::ScanBuffer::default();
-            let _ = lib::scan_collection_into(&dir, lib::GroupingParams::default(), &a_progress, &buf, &HashSet::new());
+            let _ = lib::scan_collection_into(&dir, lib::StackingParams::default(), &a_progress, &buf, &HashSet::new());
         });
     }
     std::thread::sleep(Duration::from_millis(1500));
