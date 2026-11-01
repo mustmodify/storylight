@@ -765,6 +765,7 @@ function showView(name) {
     closePresetCard();
     closeHeaderMenus(); // Develop's Utilities card
   }
+  if (name !== "library" && typeof fullViewIsOpen === "function" && fullViewIsOpen()) fullViewClose(false); // the full-view sheet is the library's: it does not stay over (or under) another screen (#849)
   SL.dispatch({ type: "screen.set", screen: name });
   SL.flush(); // what follows measures the screen that was just shown
   publishAttention(name, wasDevelop);
