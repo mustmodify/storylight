@@ -7935,7 +7935,7 @@
         window.__SL_CALLS.length = 0;
         window.__SL_BUS_REPLY = { "hdr.preview.run": { task: 61 }, "hdr.merge.run": { task: 62, by: "req-62" }, "task.cancel": { cancelled: true } };
         hdrState.merge = hdrNewMerge();
-        hdrBg.merge = null;
+        hdrState.running = null;
         hdrOpen("m1.CR3");
         await wait(30);
         $("hdr-merge").click();
@@ -7952,16 +7952,16 @@
         ok("...and its result is not this bracket's: no merge, no shown file, no result fetched for it; Merge is open again", hdrState.merge.status === "idle" && hdrState.merge.result === null && hdrState.shown !== "C:/lib/m1-SL-HDR.dng" && requests("hdr.merge.get").length === 0 && !$("hdr-merge").disabled, `${hdrState.merge.status} ${hdrState.shown}`);
         // the screen moves to another bracket WHILE the merge is being asked for: the answer is the first bracket's, not the new one's (#848)
         window.__SL_BUS_REPLY["hdr.merge.run"] = { task: 64, by: "req-64" };
-        hdrState.merge = hdrNewMerge(); hdrBg.merge = null;
+        hdrState.merge = hdrNewMerge(); hdrState.running = null;
         hdrOpen("m1.CR3");
         await wait(30);
         $("hdr-merge").click(); // sends hdr.merge.run and waits for the answer...
         hdrOpen("n1.CR3"); // ...and the screen opens the other bracket before it comes
         await wait(30);
-        ok("an answer that comes after the screen moved on is the first bracket's: the open bracket's merge has no task, the kept one has it", hdrState.merge.task === null && hdrState.merge.status === "idle" && !!hdrBg.merge && hdrBg.merge.task === 64, JSON.stringify({ open: hdrState.merge, bg: hdrBg.merge }));
+        ok("an answer that comes after the screen moved on is the first bracket's: the open bracket's merge has no task, the running record has it", hdrState.merge.task === null && hdrState.merge.status === "idle" && !!hdrState.running && hdrState.running.task === 64 && hdrState.running.bracket === "m1.CR3", JSON.stringify({ open: hdrState.merge, running: hdrState.running }));
         fact("task/done", { id: 64, label: "HDR merge", detail: "C:/lib/m1b-SL-HDR.dng" });
         await wait(30);
-        ok("...and when it ends the kept merge is gone and Merge is open again (it stayed disabled)", hdrBg.merge === null && !$("hdr-merge").disabled && hdrState.merge.status === "idle", JSON.stringify({ bg: hdrBg.merge, dis: $("hdr-merge").disabled }));
+        ok("...and when it ends the kept merge is gone and Merge is open again (it stayed disabled)", hdrState.running === null && !$("hdr-merge").disabled && hdrState.merge.status === "idle", JSON.stringify({ running: hdrState.running, dis: $("hdr-merge").disabled }));
         // the screen closing lets go of its preview and the Eligibility task
         window.__SL_BUS_REPLY["hdr.preview.run"] = { task: 63 };
         hdrState.merge = hdrNewMerge();
@@ -7980,7 +7980,7 @@
         openCollection = saved.coll;
         if (saved.reply === undefined) delete window.__SL_BUS_REPLY; else window.__SL_BUS_REPLY = saved.reply;
         document.body.style.cssText = saved.body;
-        hdrBg.merge = null;
+        hdrState.running = null;
         hdrState.merge = hdrNewMerge();
         if (onScreen("hdr")) showView("library");
       }
