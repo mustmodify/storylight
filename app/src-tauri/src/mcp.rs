@@ -652,7 +652,7 @@ fn sheet_list(cat: &Catalog, collection_id: &str) -> Result<Value, String> {
         .collect();
     if stacks.is_empty() && loose.is_empty() {
         return Ok(text_reply(
-            "No stacks in this collection yet, so there are no sheets. Open the collection in Storylight once so the grouping pass can build its stacks."
+            "No stacks in this collection yet, so there are no sheets. Open the collection in Storylight once so the stacking pass can build its stacks."
                 .into(),
         ));
     }
@@ -696,7 +696,7 @@ fn sheet_list(cat: &Catalog, collection_id: &str) -> Result<Value, String> {
     loose.sort();
     if multi.is_empty() && singles.is_empty() {
         out.push_str(
-            "\nThere are no stacks: every stack was dissolved, or the grouping pass has not run \
+            "\nThere are no stacks: every stack was dissolved, or the stacking pass has not run \
              (open the collection in Storylight once).\n",
         );
     }

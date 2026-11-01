@@ -809,7 +809,7 @@ pub(crate) async fn scan_job(
     );
     let active = crate::tasks::Active::start(&crate::tasks::Spec {
         kind: "grouping",
-        label: format!("Grouping {name}"),
+        label: format!("Stacking {name}"),
         resource: crate::tasks::Resource::IndexCpu,
         class: crate::tasks::Class::Chore,
         total,

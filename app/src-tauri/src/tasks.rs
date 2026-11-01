@@ -31,7 +31,7 @@ pub struct TaskInfo {
     pub id: u64,
     /// Machine-readable kind: "grouping", "sharpness", …
     pub kind: String,
-    /// Human label: "Grouping Maple Morning 25".
+    /// Human label: "Stacking Maple Morning 25".
     pub label: String,
     /// The scarce resource this work leans on, and its priority class. Recorded
     /// at the call site; shown in the panel and read by the (deferred) scheduler
@@ -1543,7 +1543,7 @@ mod progress_tests {
     /// detail.
     #[test]
     fn a_registered_run_shows_in_the_task_list_while_it_runs_and_records_how_it_ended() {
-        let spec = Spec { kind: "grouping", label: "Re-grouping a registered run".into(), resource: Resource::IndexCpu, class: Class::Action, total: 0, writes_disk: true, };
+        let spec = Spec { kind: "grouping", label: "Re-stacking a registered run".into(), resource: Resource::IndexCpu, class: Class::Action, total: 0, writes_disk: true, };
         let state_of = |id: u64| list().into_iter().find(|t| t.id == id).map(|t| (t.state, t.detail));
         let mut seen = None;
         let r = run_registered(&spec, |id| {
@@ -1552,13 +1552,13 @@ mod progress_tests {
         }, |n| format!("{n} groups"));
         assert_eq!(r, Ok(7));
         assert_eq!(seen.map(|s| s.0), Some("running".to_string()), "it is in the list while it runs");
-        let done = list().into_iter().rev().find(|t| t.label == "Re-grouping a registered run").unwrap();
+        let done = list().into_iter().rev().find(|t| t.label == "Re-stacking a registered run").unwrap();
         assert_eq!((done.state.as_str(), done.detail.as_str()), ("done", "7 groups"));
 
-        let failing = Spec { label: "Re-grouping a failing run".into(), ..spec };
+        let failing = Spec { label: "Re-stacking a failing run".into(), ..spec };
         let r: Result<u8, String> = run_registered(&failing, |_| Err("the folder is gone".to_string()), |_| String::new());
         assert_eq!(r, Err("the folder is gone".to_string()));
-        let failed = list().into_iter().rev().find(|t| t.label == "Re-grouping a failing run").unwrap();
+        let failed = list().into_iter().rev().find(|t| t.label == "Re-stacking a failing run").unwrap();
         assert_eq!((failed.state.as_str(), failed.detail.as_str()), ("error", "the folder is gone"));
     }
 

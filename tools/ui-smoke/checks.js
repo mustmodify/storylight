@@ -3474,7 +3474,7 @@
     ok("the sidecar phase is named on the bar", /sidecars/.test(label()), label());
     ok("...with an indeterminate bar", document.getElementById("scan-fill").classList.contains("indeterminate"));
     showScanPhase("grouping");
-    ok("the grouping phase restores 'Grouping 0 / 42'", /Grouping 0 \/ 42/.test(label()), label());
+    ok("the grouping phase restores 'Stacking 0 / 42'", /Stacking 0 \/ 42/.test(label()), label());
     host.remove();
   });
 
@@ -9333,12 +9333,12 @@
         ok("...and the next one replaces it, not the one before", /TitleNew/.test(titles().slice(-1)[0] || ""), String(titles().slice(-1)[0]));
         // #692 part 2: a scan that has counted nothing for a while says it is waiting behind other work
         const label = () => (document.getElementById("scan-label") || {}).textContent || "";
-        ok("a fresh scan first reads as grouping", /Grouping 0 \/ 115/.test(label()), label());
+        ok("a fresh scan first reads as grouping", /Stacking 0 \/ 115/.test(label()), label());
         await wait(1700);
         ok("...and after a moment with nothing counted it says it is waiting for other work", /Waiting for other work/.test(label()), label());
         window.__SL_FACT("grouping/progress", { path: "E:/Title/New", job: 9001, done: 3, total: 115 });
         await wait(30);
-        ok("...and counts again as soon as the first frames land", /Grouping 3 \/ 115/.test(label()), label());
+        ok("...and counts again as soon as the first frames land", /Stacking 3 \/ 115/.test(label()), label());
       } finally {
         openCollection = saved.coll;
         groupings = saved.groupings;
