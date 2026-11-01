@@ -4187,12 +4187,19 @@ function unseatPhotos(grid) {
 /// `room` is the pixels from the frame column's left edge to the view's right edge, `over` the column's width less its content
 /// width (padding, scrollbar), `s` the content width of one column today (the stack column's), `H` the preview area's height.
 /// n columns of at least 0.8 s fit; one column is today's (#728).
+/// The most columns the level-3 frame column can have (#842: a bound on the plan's loop, far above what a window holds).
+const FRAME_COLUMNS_MAX = 24;
 function frameColumnPlan({ room, over, s, gap, maxAr, H }) {
   const pic = 2 * PV_MARGIN + Math.floor(Math.max(40, H - 2 * PV_MARGIN) * maxAr) + PV_GAP + PV_INFO_W;
   const avail = room - pic - over;
   const min = Math.floor(0.8 * s);
   let n = 1;
-  while ((n + 1) * min + n * gap <= avail) n++;
+  // #842: with no column width (min <= 0) or no room (avail <= 0) each extra column takes no room, so the sum below never reaches `avail` and
+  // the loop never ended: JW's window froze for good when `s` had gone negative (the stack column's variable was measured while the merge
+  // screen hid the Library). Such a plan is one column, and the count is capped whatever the numbers are.
+  if (min > 0 && avail > 0) { // (NaN fails both tests)
+    while (n < FRAME_COLUMNS_MAX && (n + 1) * min + n * gap <= avail) n++;
+  }
   if (n < 2) return { n: 1, c: s, pic };
   return { n, c: Math.min(s, Math.floor((avail - (n - 1) * gap) / n)), pic };
 }
