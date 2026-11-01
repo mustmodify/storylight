@@ -5857,6 +5857,18 @@
         press("w");
       }
 
+      // #846 (Tech Lead 2590): the drawer torn down while Winnow is on (the Info card's Collection link, the Library tab, a re-render) ends Winnow:
+      // the library screen under it would be blank, with no drawer to Esc out of
+      {
+        ok("(set up: Winnow is on)", winnowOn());
+        setScreen("develop"); SL.flush();
+        removeLoupe(); // what the Collection link and the Library tab do on the way back
+        setScreen("library"); SL.flush();
+        ok("Winnow ends with its drawer: the library screen shows, with the app header, not a blank winnow-view", !winnowOn() && !document.body.classList.contains("winnow-view") && vis(document.querySelector("body > header")) && vis(document.getElementById("library-body")), `${winnowOn()} ${document.body.classList.contains("winnow-view")}`);
+        open(groupings[0], 0.6667);
+        press("w"); // back to the state the checks below expect: Winnow on, on a 5-portrait stack
+      }
+
       // bare: 5 portraits, each photo is its own box, nothing between them, and they fill the window
       const figs = shown();
       const boxes = figs.map((f) => f.getBoundingClientRect());

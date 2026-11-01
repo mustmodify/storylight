@@ -3695,6 +3695,7 @@ SL.render((next, prev) => {
 
 function removeLoupe(keepColumn) {
   previewViewClose(true);
+  if (!keepColumn) winnowRelease(); // Winnow cannot outlive its drawer: left on with no drawer, winnow-view hides the library and the screen is blank (#846)
   document.querySelectorAll(".stack-loupe").forEach((l) => l.remove());
   markOpenStack(null);
   openGrouping = null;
