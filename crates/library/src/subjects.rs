@@ -580,10 +580,8 @@ impl TileTrigger {
 /// `gpu` (DirectML, falling back to the CPU). The trial measured DirectML no
 /// faster in a real pass (docs/design/person-detection-trial.md).
 fn provider() -> Provider {
-    match std::env::var("STORYLIGHT_VISION_PROVIDER") {
-        Ok(v) if v.eq_ignore_ascii_case("gpu") || v.eq_ignore_ascii_case("directml") => Provider::Gpu,
-        _ => Provider::Cpu,
-    }
+    // the one reader of the setting is in crates/vision (#191); the subjects' own default stays the CPU, as measured
+    Provider::from_env_or(Provider::Cpu)
 }
 
 /// How many sessions of each model may exist, and the ONNX Runtime threads
