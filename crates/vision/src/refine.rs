@@ -53,6 +53,9 @@ pub fn box_mean(src: &Map, r: usize) -> Map {
 /// Bilinear resize with pixel centres aligned (pixel `i` of the output
 /// samples the input at `(i + 0.5) * in / out - 0.5`), clamped at the edges.
 pub fn resize_bilinear(src: &Map, w: usize, h: usize) -> Map {
+    if src.w == 0 || src.h == 0 || w == 0 || h == 0 {
+        return Map::new(w, h, 0.0);
+    }
     let sx = src.w as f32 / w as f32;
     let sy = src.h as f32 / h as f32;
     let mut v = vec![0f32; w * h];
@@ -163,26 +166,42 @@ fn apply(i: &[Map; 3], a: &[Map; 3], b: &Map) -> Map {
     Map { w: b.w, h: b.h, v }
 }
 
-/// A colour key inside a mask, for a region of one even, bright colour (a
-/// sky): each pixel keeps its mask value in proportion to how close its
-/// colour is to the local sky colour, falling off as a Gaussian of the RGB
-/// distance (0..1 per channel) with spread `sigma`.
+/// The floor under a colour channel when the key compares colours as ratios (so black does not blow the logarithm up).
+const KEY_EPS: f32 = 0.03;
+
+/// A colour key inside a mask, for a region of one even colour (a sky): each
+/// pixel keeps its mask value in proportion to how close its colour is to the
+/// local sky colour, falling off as a Gaussian of the distance between the two
+/// colours' logarithms (`ln(c + 0.03)` per channel, so the distance is a
+/// RATIO: 0.35 is about 40 % per channel) with spread `sigma`.
 ///
 /// The local sky colour is a weighted mean over a `(2 radius + 1)` window.
 /// A model's sky mask often covers branches and leaves too, so a plain
 /// mask-weighted mean is a sky-and-branch grey that matches neither; instead
 /// the first estimate weights each pixel by its mask value squared times its
-/// brightness to the fourth (the sky is usually the brightest thing near
-/// it), and two re-estimates weight by mask squared times the key so far
-/// (spread `2 sigma`, then `sigma`), which settles on the sky's colour.
+/// brightness relative to the local sky (luma over the local mask-weighted
+/// mean luma, clipped at 1.5, to the fourth), and two re-estimates weight by
+/// mask squared times the key so far (spread `2 sigma`, then `sigma`), which
+/// settles on the sky's colour.
+///
+/// #176: the first version used the absolute luma to the fourth power, an
+/// absolute 0.01 floor on the window's weight and a distance in plain RGB. On
+/// a sky darker than about 0.3 the weights fell under the floor, the key found
+/// no sky colour and returned the mask unchanged: a deep-blue day sky, dusk,
+/// night. Relative brightness and a ratio distance make it independent of
+/// exposure (held-out study: docs/design/masking-trial.md, "The sky key on held-out
+/// skies").
 ///
 /// This is what the guided filter can't do: where the model says "all sky"
 /// over a patch that has twigs or leaves in it, the mask is flat, so there is
-/// no edge to move; the key removes what isn't sky-coloured. Where the window
-/// holds too little weight (an average under 0.01), the mask is kept as is.
+/// no edge to move; the key removes what isn't sky-coloured. It only ever
+/// LOWERS the mask (it multiplies it), so it cannot bring back sky the model
+/// missed. Where the window holds too little weight the mask is kept as is.
 pub fn colour_key(img: &RgbImage, p: &Map, radius: usize, sigma: f32) -> Map {
     let (w, h) = (p.w, p.h);
     let planes = rgb_planes(img);
+    let logs: [Vec<f32>; 3] = [0, 1, 2].map(|c| planes[c].v.iter().map(|&x| (x + KEY_EPS).ln()).collect());
+    let luma: Vec<f32> = (0..w * h).map(|k| 0.299 * planes[0].v[k] + 0.587 * planes[1].v[k] + 0.114 * planes[2].v[k]).collect();
     let reference = |weight: &[f32]| -> (Map, [Map; 3]) {
         let mw = box_mean(&Map { w, h, v: weight.to_vec() }, radius);
         let refs = [0, 1, 2].map(|c| box_mean(&Map { w, h, v: planes[c].v.iter().zip(weight).map(|(a, b)| a * b).collect() }, radius));
@@ -191,29 +210,35 @@ pub fn colour_key(img: &RgbImage, p: &Map, radius: usize, sigma: f32) -> Map {
     let key = |mw: &Map, refs: &[Map; 3], s: f32| -> Vec<Option<f32>> {
         (0..w * h)
             .map(|k| {
-                if mw.v[k] < 0.01 {
+                if mw.v[k] < KEY_FLOOR {
                     return None;
                 }
-                let d2: f32 = (0..3).map(|c| (planes[c].v[k] - refs[c].v[k] / mw.v[k]).powi(2)).sum();
+                let d2: f32 = (0..3).map(|c| (logs[c][k] - (refs[c].v[k] / mw.v[k] + KEY_EPS).ln()).powi(2)).sum();
                 Some((-d2 / (2.0 * s * s)).exp())
             })
             .collect()
     };
-    let mut weight: Vec<f32> = (0..w * h)
-        .map(|k| {
-            let luma = 0.299 * planes[0].v[k] + 0.587 * planes[1].v[k] + 0.114 * planes[2].v[k];
-            p.v[k] * p.v[k] * luma.powi(4)
-        })
-        .collect();
+    // First estimate: mask^2 times the brightness relative to the local sky, to the fourth.
+    let p2: Vec<f32> = p.v.iter().map(|&x| x * x).collect();
+    let lref = {
+        let num = box_mean(&Map { w, h, v: luma.iter().zip(&p2).map(|(l, q)| l * q).collect() }, radius);
+        let den = box_mean(&Map { w, h, v: p2.clone() }, radius);
+        (0..w * h).map(|k| (num.v[k] / den.v[k].max(1e-6)).max(1e-3)).collect::<Vec<f32>>()
+    };
+    let mut weight: Vec<f32> = (0..w * h).map(|k| p2[k] * (luma[k] / lref[k]).clamp(0.0, 1.5).powi(4)).collect();
     for s in [2.0 * sigma, sigma] {
         let (mw, refs) = reference(&weight);
         let keyed = key(&mw, &refs, s);
-        weight = (0..w * h).map(|k| p.v[k] * p.v[k] * keyed[k].unwrap_or(0.0)).collect();
+        weight = (0..w * h).map(|k| p2[k] * keyed[k].unwrap_or(0.0)).collect();
     }
     let (mw, refs) = reference(&weight);
     let keyed = key(&mw, &refs, sigma);
     Map { w, h, v: (0..w * h).map(|k| keyed[k].map_or(p.v[k], |kv| p.v[k] * kv)).collect() }
 }
+
+/// The window's mean weight under which the key has found no sky colour and keeps the mask as is.
+const KEY_FLOOR: f32 = 1e-4;
+
 /// The working size for a `w` x `h` photo: long side `long` (never larger
 /// than the photo).
 pub fn work_size(w: u32, h: u32, long: u32) -> (u32, u32) {
@@ -355,8 +380,38 @@ mod tests {
         assert!(k.at(30, 32) < 0.05 && k.at(31, 10) < 0.05, "twig keyed out: {} {}", k.at(30, 32), k.at(31, 10));
         assert!(k.at(10, 32) > 0.9 && k.at(50, 5) > 0.9, "sky kept: {} {}", k.at(10, 32), k.at(50, 5));
         // Where the window holds too little of the mask, it is kept as is.
-        let p2 = Map::new(64, 64, 0.1);
-        assert_eq!(colour_key(&img, &p2, 4, 0.1).at(30, 32), 0.1);
+        let p2 = Map::new(64, 64, 0.005);
+        assert_eq!(colour_key(&img, &p2, 4, 0.1).at(30, 32), 0.005);
+    }
+
+    /// #176: the same twig at three exposures. The first key returned the mask unchanged on a sky below ~0.3 (its weights fell
+    /// under an absolute floor); the relative key removes the twig at any exposure and keeps the sky.
+    #[test]
+    fn colour_key_works_at_any_exposure() {
+        // Down to a sky at about 0.1 of full scale (a dusk sky). Under about 0.03 (code value 8) the 0.03 floor on the colours makes the key soft: that is noise level.
+        for scale in [1.0f32, 0.5, 0.25, 0.1] {
+            let sky = [200.0 * scale, 215.0 * scale, 235.0 * scale].map(|v| v.round() as u8);
+            let twig = [70.0 * scale, 60.0 * scale, 50.0 * scale].map(|v| v.round() as u8);
+            let img = RgbImage::from_fn(64, 64, |x, _| if x == 30 || x == 31 { image::Rgb(twig) } else { image::Rgb(sky) });
+            let k = colour_key(&img, &Map::new(64, 64, 1.0), 12, 0.35);
+            assert!(k.at(30, 32) < 0.1 && k.at(31, 10) < 0.1, "scale {scale}: twig keyed out: {} {}", k.at(30, 32), k.at(31, 10));
+            assert!(k.at(10, 32) > 0.9 && k.at(50, 5) > 0.9, "scale {scale}: sky kept: {} {}", k.at(10, 32), k.at(50, 5));
+        }
+    }
+
+    /// A sky with a slow gradient (dusk) and a twig: the gradient stays, the twig goes.
+    #[test]
+    fn colour_key_keeps_a_gradient_sky() {
+        let img = RgbImage::from_fn(96, 64, |x, y| if x == 40 || x == 41 { image::Rgb([20, 15, 12]) } else { image::Rgb([60 + (y as u8) / 2, 70 + (y as u8) / 2, 110 + (y as u8) / 2]) });
+        let k = colour_key(&img, &Map::new(96, 64, 1.0), 16, 0.35);
+        assert!(k.at(40, 30) < 0.1, "twig out: {}", k.at(40, 30));
+        assert!(k.at(10, 5) > 0.9 && k.at(80, 60) > 0.9, "gradient kept: {} {}", k.at(10, 5), k.at(80, 60));
+    }
+
+    #[test]
+    fn resize_of_an_empty_map_does_not_panic() {
+        assert_eq!(resize_bilinear(&Map::new(0, 0, 0.0), 4, 4).v, vec![0.0; 16]);
+        assert!(resize_bilinear(&Map::new(2, 2, 1.0), 0, 3).v.is_empty());
     }
 
     #[test]

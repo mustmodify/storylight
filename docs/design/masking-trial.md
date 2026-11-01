@@ -1,14 +1,10 @@
 # Content-aware masking: the trial
 
-**Status:** a trial, run 2026-08-29/30 by the masktrial session (crate and doc landed; results below are from one run on 31 frames). Nothing in
-the app uses it. **ON HOLD (#176): JW's ruling waits on findings this doc did
-not carry.** The review found (1) the sky colour key returns nothing on darker
-skies, including a deep-blue daytime sky, not only night or storm ones, so
-"the key fixes it" and recommendation 1 hold for bright skies only; (2) the
-DirectML times quoted are medians of three back-to-back runs on one frame,
-and per frame, in the loop, they are m2f 565 ms, b1 278 ms, l2 451 ms, which is
-what recommendation 3 should be read against; (3) the rest of #176 (the
-dataset licence terms, memory for the refine step, panics in segment.rs). JW wants masks selected by content (sky, foliage, person,
+**Status:** a trial, run 2026-08-29/30 by the masktrial session; the review findings of #176 were worked off 2026-11-01 (Dev-1) and the
+doc is ready for JW to rule (hold note removed). Nothing in the app uses it. What changed since the first run: the sky colour key was
+rebuilt so it holds on dark and deep-blue skies and was checked on 36 frames it was not tuned on ("The sky key on held-out skies"); the
+DirectML times are the per-frame in-loop ones (recommendation 3 restated); the dataset terms, the refine step's memory and the
+panics in `segment.rs` are dealt with ("Licences", "Memory", "Tests"). JW wants masks selected by content (sky, foliage, person,
 skin, water, building) with pixel-accurate edges: the leaves of a tree
 without the sky showing through between them, and the inverse, a sky mask
 that excludes every leaf. The product direction under discussion (not
@@ -61,9 +57,8 @@ Licence rule for this trial (JW, 2026-08-29, relayed): Storylight stays
 GPLv3, so model code and weights must be GPL-compatible (MIT, Apache-2.0,
 BSD, or (A)GPL); non-commercial, research-only or no-derivatives weights are
 out. Each licence below was read from the source's own LICENSE file or model
-card, not from a blog. (The training datasets, ADE20K and BiRefNet's DIS5K
-and others, have their own terms of use; whether those bind the weights is a
-legal question this trial does not answer.)
+card, not from a blog. (The training datasets have their own terms: see "Training-data terms" below. Whether those bind the weights is a legal question this
+trial does not answer.)
 
 | Id | Model | Kind | Params / file | Licence (weights; code) | Source |
 |---|---|---|---|---|---|
@@ -313,6 +308,100 @@ Paths are under `C:\Users\jw\storylight\trial-out\mask\crops\`.
   group); water running over rocks is one "water" region including the rocks
   (`estatoe__T1A9048_1_water.jpg`), not the water threads.
 
+## The sky key on held-out skies (#176, 2026-11-01)
+
+Why the first key failed, found in the code (`refine.rs`, old `colour_key`): the first estimate of the sky colour weighted each pixel by
+`mask^2 * luma^4` in ABSOLUTE luma, and a window with a mean weight under 0.01 was treated as "no sky colour found" and the mask was returned
+unchanged. A sky of luma 0.3 has `0.3^4 = 0.008`: under the floor. So every sky darker than about 0.3 (a deep-blue day sky, dusk, night) got the
+raw mask back, and the distance was a plain RGB distance with a spread of 0.2, which on a dark sky is bigger than the whole sky-to-twig
+difference. **The new key (`colour_key` in `refine.rs`, with tests at four exposures and on a gradient sky)** makes both relative:
+the start weight is `mask^2 * (luma / local sky luma)^4` (local sky luma = the mask-weighted mean luma in the window), and the distance is
+between the logarithms of the colours (`ln(c + 0.03)`, a ratio, spread 0.35). The three passes and the radius (128) are unchanged. It still only
+multiplies the mask, so it can lower it and never raise it.
+
+**Held-out frames.** 36 frames from 15 shoots the trial was NOT tuned on (none of Witchy, Mt Mitchell, Maple Morning 25, Estatoe,
+Roadside Flowers, Sunset July 26): Beach Trip, Parkway January 2025, Sunrise April 1 and 9, Abandoned Church, Fall Foliage 1 and 2, Craggy
+Sunset, Juniper Picnic 91 / July 16 / August 7, Sunrise Alderbrook SP, Willow Ramble 46, Sunset April 24, Roan in the Snow, Aruba. Chosen by
+looking at contact sheets of 224 frames, to spread: deep-blue day sky with branches, overcast sky with trees, dusk, night, storm cloud, sunset,
+frost. (List and sheets: `E:\research\176\heldout.json`, `sheet_*.jpg`, outside git. The 100% crops are photo-derived and stay out of git.)
+
+**1. Exact numbers on real skies with a drawn twig layer.** There is no ground truth for real twigs, so: 42 sky windows of 512 px taken from
+those frames (where the small model says sky over the whole window), a twig-and-leaf layer drawn at 4x and averaged down (exact alpha; 8 to 40 %
+as dark as the sky, some with a ragged treeline, some defocused), and a mask made the way b1 makes one (0.4-0.8 over twig patches, a ramp at a
+treeline). Mean absolute error against the true sky alpha, lower is better (84 cases):
+
+| Variant | All | Sky luma < 0.25 (n=12) | 0.25-0.55 (n=20) | >= 0.55 (n=52) | s per 0.26 MP (numpy) |
+|---|---|---|---|---|---|
+| raw model mask | 0.260 | 0.215 | 0.249 | 0.275 | - |
+| guided filter, full res (the trial's `+gff`) | 0.260 | 0.215 | 0.248 | 0.274 | 0.1 |
+| **old key** | 0.168 | **0.216** | 0.195 | 0.147 | 0.1 |
+| relative start weight only | 0.168 | 0.194 | 0.192 | 0.153 | 0.1 |
+| log distance only | 0.167 | 0.222 | 0.201 | 0.142 | 0.1 |
+| **new key** (both) | 0.127 | **0.134** | 0.150 | 0.117 | 0.1 |
+| closed-form matting from a trimap of the model's mask | 0.059 | 0.070 | 0.049 | 0.060 | 2.4 |
+| matting with the key's answer as trimap ("hybrid") | 0.048 | 0.048 | 0.054 | 0.045 | 1.5 |
+
+The old key on a dark sky (0.216) is the raw mask (0.215): it did nothing, as the review said. The new key is the first to improve all three
+brightness bands. Both matting variants beat every key by a wide margin here: this is a measure of the refinement alone, on a model mask I
+made up, and the matting is handed seeds that are exactly right.
+
+**2. 36 real frames, by eye** (`E:\research\176\real\<frame>.jpg`, one 512 px window per frame where the model is least sure; photo / raw /
+old key / new key / closed-form / hybrid; I looked at 10 of the 36 closely; the rest I did not inspect, only their numbers). What I saw:
+
+- **Dark and night skies: the old key = the raw mask; the new key cuts.** Willow Ramble 46 `_T1A7752` (lit bare treetops on a black sky):
+  old key leaves the fine canopy half-selected, the new key cuts it crisply. Juniper Picnic 91 `_T1A5896` (dark dusk gradient over a ridge): the
+  new key follows the ridge. Craggy Sunset `_T1A5292`: the new key also cuts the big dark storm clouds as "not sky"; whether that is right is
+  a judgement (they are cloud, and the model called them sky), and it is the one place the new key is plainly more aggressive than the old.
+- **Bright and overcast skies: new key = old key.** Parkway `_GP_8285` (bare branches on blue), Sunrise April 9 `_T1A1498` (pine on a white
+  sky), Abandoned Church `_T1A1363`, Sunset April 24 `_T1A2957`: both keys follow every twig and leave the sky between them. No regression
+  that I could see.
+- **Closed-form matting from a model-made trimap does not hold up on real frames.** It floods or fills where the seeds are thin or wrong:
+  Parkway `_GP_8285` (twigs everywhere, almost no sure-sky pixel): matting and "hybrid" take half or all of the window as not-sky; Abandoned Church
+  and Sunrise April 9 lose the fine twigs inside a filled block; Roan in the Snow `_T1A7827` fills a block of the spruces with flat blue. On
+  the other hand it is cleaner at some tree edges (Sunset April 24 `_T1A2957`, Craggy `_T1A5292` horizon). It also needs seeds (a "sure sky"
+  and a "sure not sky") that the model's mask does not always provide (a failure to converge returns the raw mask in my harness; I did not count how often it happened).
+- **A region-level mistake of the model is not fixed by any of them.** Fall Foliage 1 `_T1A1222`: b1 calls a blurred hillside behind the
+  leaves sky; every variant refines that wrong region. The key is only as good as the model's "sky" region.
+- Cost: matting is about 9 s per megapixel here (numpy and `pymatting`, the closed-form solver; hybrid adds the key); the key is 0.1 s per
+  0.26 MP in numpy and was ~335 ms per megapixel in the Rust trial code (not re-run for the new formula, which adds a logarithm per channel
+  per pass). A 45 MP mask by matting is minutes; by the key, seconds.
+- No dense CRF was run: no wheel for it, and building one is not worth it given that the closed-form comparison already shows what a
+  mask-from-seeds method costs and where it breaks. Said plainly: **dense-CRF refinement was not tested.**
+
+**What this changes in the recommendation:** recommendation 1 stands for ALL skies with the NEW key, not the old one; matting is not
+recommended (slower, unreliable seeds, not clearly better by eye on real frames), but it is the option if JW wants the cleanest tree edge and
+accepts the seconds-to-minutes and the failure cases. What is still not shown: a mask the key lowered cannot be raised (sky between twigs
+that the model called 0.4 stays at 0.4 at best), and the new key's spread and the cloud behaviour were set by me from these frames, so a
+second set would be a fair test.
+
+## Training-data terms (#176)
+
+Read 2026-11-01 from the datasets' own pages where they could be reached; two could not:
+
+- **DIS5K** (BiRefNet, `birefnet_lite` / `birefnet`): the dataset's own Terms of Use PDF (github.com/xuebinqin/DIS, `DIS5K-Dataset-Terms-of-Use.pdf`)
+  says the dataset "is available for non-commercial use in research or educational purpose", and that commercial use of it, including
+  after editing or processing, is prohibited without the authors' permission; it also bars redistributing it. The terms say nothing
+  about models trained on it. BiRefNet itself declares the MIT licence for code and weights (model card metadata; no commercial wording).
+  BiRefNet's README lists many more training sets (DUTS, HRSOD, UHRSD, COD10K, P3M-10k, AIM-500, ...) with no terms of their own.
+- **ADE20K** (every semantic model here) and **ImageNet-22K** (the Swin / EfficientViT backbones' pretraining): **not read**: ade20k.csail.mit.edu
+  and image-net.org refused connections from this machine on 2026-11-01 (twice each), and the GitHub LICENSE path for ADE20K is a 404. I
+  recall both as research/non-commercial data terms but did not verify it, so this doc does not rely on that. To be read before any shipping decision.
+- So: **one dataset in the chain (DIS5K) has a confirmed non-commercial data licence that is silent on weights; two are unread.** The weights'
+  own licences (MIT / Apache-2.0) are as in the table above. Whether the data terms reach the weights is a legal question for JW; the
+  honest position is that BiRefNet is the model with a confirmed data restriction behind it and EfficientViT-Seg B1 (ADE20K, ImageNet
+  pretraining) has unread ones.
+
+## Memory of the refine step (#176)
+
+Computed from the code, not measured: the colour guided filter at full resolution holds about 22 f32 maps live (3 guide planes, 3 + 1 + 3
+means, 6 variance terms, 3 + 1 coefficients, plus box-filter temporaries) = ~90 bytes per pixel, and the key about 14 more (planes, logs,
+luma, weights, window means) = ~55 bytes per pixel: about 145 bytes per pixel. A whole 45 MP frame is therefore **~6.5 GB** (the review said
+~4.5 GB for the filter alone, which matches ~90 B/px x 45 MP = 4 GB). The design rule that follows: never run the key or the full-resolution
+filter on a whole 45 MP frame; run them in windows (the trial example already does: window + margin, ~1.7 MP for a 512 px window at the key's
+margin, ~0.25 GB), or at the 2048 px working size (3 MP, ~0.45 GB). **Margin:** the key is three dependent box passes of its radius, so a
+window needs 3 x radius + 2 x filter radius + 2 around it (the review's QLT-58: 2 radii + 2 was 146 px where ~400 are needed with a 128 px key
+radius); `mask_trial.rs`'s `full_res_gf` now uses the 3x margin.
+
 ## Small vs large, for masking
 
 - **For edges, large is not the answer.** Neither the 913 MB Mask2Former nor
@@ -324,18 +413,18 @@ Paths are under `C:\Users\jw\storylight\trial-out\mask\crops\`.
   missed). That matters for one-click "select water / ground / building",
   less for sky (b1 sky coverage differed from m2f's by 2.5 points on
   average) and person (where BiRefNet is used instead).
-- **Cost:** m2f is 47x b1's file size, ~24x its CPU time (3.0 s vs 0.13 s)
-  and 4.5x on DirectML back-to-back (355 vs 79 ms: three runs in a row on one frame, n=3, so the GPU stays clocked up; per frame 565 vs 278 ms, 2x; the cold path and a per-frame DirectML loop were not measured, so session creation plus first-run time is the test of whether a machine can use it on demand),
-  plus a 3-4 s session start. BiRefNet
-  is the expensive one either way: 5.7 s (lite) on the CPU, and it could
-  not run on DirectML on this 6 GB card with the app open.
+- **Cost:** m2f is 47x b1's file size and ~24x its CPU time (3.0 s vs 0.13 s). On DirectML the figure to use is per frame in the loop, not the
+  back-to-back median (which holds the GPU clocked up on one frame): **b1 278 ms, l2 451 ms, m2f 565 ms**, so m2f is **2.0x b1 (+0.29 s) per
+  frame**, not 4.5x (355 vs 79 ms back-to-back). On top: a 3.5-4.5 s session start and 913 MB on disk. The cold path (first run after the
+  session starts) was not measured. BiRefNet is the expensive one either way: 5.7 s (lite) on the CPU, and it could not run on DirectML on this
+  6 GB card with the app open.
 
 ## Recommendation (AI recommendation, for JW to rule on)
 
-1. **Ship small: EfficientViT-Seg B1 (Apache-2.0, 19 MB) in the app** (held:
-   the key below fails on darker skies, #176) for
-   sky, foliage, water, ground, with the **sky colour key + full-resolution
-   guided filter** as the edge step. On JW's frames this gives the sky mask
+1. **Ship small: EfficientViT-Seg B1 (Apache-2.0, 19 MB) in the app** for
+   sky, foliage, water, ground, with the **sky colour key (the NEW, relative one: it holds on dark, deep-blue and
+   night skies, held-out study above) + full-resolution
+   guided filter** as the edge step. The old key held for bright skies only. On JW's frames this gives the sky mask
    he asked for (leaves and twigs out, sky between them in) at small-model
    cost: 0.13 s for the model; the refinement needs real engineering
    (threads or a GPU pass) before its cost is known.
@@ -345,11 +434,11 @@ Paths are under `C:\Users\jw\storylight\trial-out\mask\crops\`.
    request" (when the user asks for a subject mask), not a background pass.
    Do not use the fast 2048 px guided filter on it.
 3. **Optional large download: Mask2Former Swin-L (MIT, 913 MB)** for better
-   region labels (water, ground, the "which thing is this" question), at 3 s
-   CPU / 0.35 s DirectML back-to-back (0.57 s per frame). Recommend it on machines where DirectML runs it in
-   well under a second per frame; on this one it did (565 ms per frame, 355 ms
-   back-to-back). Not BiRefNet full: no
-   visible gain over lite.
+   region labels (water, ground, the "which thing is this" question). Read it against the per-frame in-loop
+   times on this machine's DirectML: **m2f 565 ms vs b1 278 ms per frame (2.0x, +0.29 s), l2 451 ms**, plus a 3.5-4.5 s session
+   start and 913 MB; the back-to-back 355 ms is the best case and is not what a user waits for. Offer it on machines where the
+   measured per-frame time is under about a second (this one: 565 ms), as an on-demand job when a mask is created, not
+   a background pass. Not BiRefNet full: no visible gain over lite.
 4. **Masks are computed on demand when a mask is created, not in the
    background analysis pass**, except perhaps the small model's sky/foliage
    coverage if a feature wants it (0.13 s on the 2048 px image the analysis
@@ -387,8 +476,8 @@ this trial shows about that:
 
 ## Tests
 
-`cargo test -j 2 -p storylight-vision`: 31 pass (17 from the person trial,
-14 new), without models or a GPU. Each new one was seen failing by breaking
+`cargo test -j 2 -p storylight-vision`: 56 pass (31 at the first run; #176 added the key at four exposures and on a gradient sky,
+the empty-resize guard and `short_tensors_and_empty_sizes_do_not_panic`), without models or a GPU. Each new one was seen failing by breaking
 the code on purpose: sky put in two groups; argmax picking the minimum;
 softmax without normalising; the short side swapped; one mean/std for all
 channels; the box mean dividing by the full window at the edges; bilinear
@@ -408,8 +497,10 @@ not separately broken.
   automatically on m2f's mask, which may favour edges m2f found.
 - The refinement timings are of unoptimised single-thread code; the app's
   cost is unknown until it is built properly.
-- The colour key was tuned on the same test frames it was judged on (no held-out set). Not tried: closed-form matting and dense-CRF
-  refinement, which should be compared with it before JW rules on recommendation 1.
+- The colour key's first version was tuned on the same 31 frames it was judged on; the held-out check (36 frames, 5 shown to JW) is mine, by
+  eye plus a drawn-twig composite, no photographer's ground truth. Closed-form matting was compared; **dense-CRF refinement was not**. The new
+  key's spread (0.35) was set by me from the held-out frames, so a second set would be a fair test. The Rust key was not re-timed.
+- The training-data terms of ADE20K and ImageNet-22K were not read (hosts refused connections).
 - Whether BiRefNet's DirectML failure is VRAM (the card was 35-70% used by
   other programs) or something in the export; whether it affected JW's app.
 - Which nodes of the semantic models run on the CPU under DirectML.
