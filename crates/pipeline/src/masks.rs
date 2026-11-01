@@ -9,6 +9,10 @@
 //! small uniform buffer of fixed blocks ([`pack`]). The first kind is the luminance range; colour
 //! ranges, gradients and the AI masks add kinds (and, for the stored AI rasters, a texture).
 //!
+//! A component of kind [`Kind::Mask`] reads ANOTHER mask's alpha (#150, docs/design/mask-reference.md): the host orders the
+//! packed blocks so a mask comes after the masks it reads ([`eval_order`]), and the shader keeps each mask's alpha as it
+//! computes it, so a reference is one read: no recursion, no second evaluation.
+//!
 //! [`Mask::alpha`] is the same arithmetic as `mask_alpha` in the shader, on the CPU: the mirror the
 //! GPU is held to by a test, and what `slcli` or a render without a window would use.
 
@@ -59,7 +63,14 @@ pub enum Kind {
     /// viewport's raster textures ([`MAX_RASTERS`] of them, each [`RASTER_SIZE`] square over the picture's
     /// own space, sampled bilinearly), so it stays on its content like a gradient does.
     Raster { layer: u32 },
+    /// Another mask's final alpha (after its own invert and Amount; its local sliders are not read), `target` being its
+    /// place in the photo's list of masks, or [`NO_MASK`] when the reference names nothing. A target that is not evaluated
+    /// before this mask (a cycle, which the edit refuses and a stored file may still hold) reads as 0.
+    Mask { target: u32 },
 }
+
+/// A reference that names no mask.
+pub const NO_MASK: u32 = u32::MAX;
 
 /// How many rasters a picture's masks can use at once (the layers of the raster textures).
 pub const MAX_RASTERS: usize = 8;
@@ -167,8 +178,9 @@ fn ease_down(e0: f32, e1: f32, x: f32) -> f32 {
 }
 
 impl Component {
-    /// This component's weight at pixel `p`, before its invert.
-    fn weight(&self, p: Pixel) -> f32 {
+    /// This component's weight at pixel `p`, before its invert. `other` is what a mask reference reads (the alpha of the mask
+    /// at that place in the list, 0 when it is not available yet).
+    fn weight(&self, p: Pixel, other: &dyn Fn(u32) -> f32) -> f32 {
         match self.kind {
             Kind::Luminance { lo, lo_feather, hi, hi_feather } => ease_up(lo - lo_feather, lo, p.luma) * ease_down(hi, hi + hi_feather, p.luma),
             Kind::Hue { center, width, feather, min_sat } => {
@@ -193,6 +205,7 @@ impl Component {
                 ease_down(1.0 - feather, 1.0, d)
             }
             Kind::Raster { layer } => p.raster.get(layer as usize).copied().unwrap_or(0.0),
+            Kind::Mask { target } => other(target),
         }
     }
 }
@@ -201,9 +214,14 @@ impl Mask {
     /// The mask's alpha at pixel `p`: the components in order, then the mask's invert, then Amount.
     /// The shader's `mask_alpha`, line for line.
     pub fn alpha(&self, p: Pixel) -> f32 {
+        self.alpha_with(p, &|_| 0.0)
+    }
+
+    /// [`Mask::alpha`] where a mask reference reads `other(target)`.
+    pub fn alpha_with(&self, p: Pixel, other: &dyn Fn(u32) -> f32) -> f32 {
         let mut a = 0.0f32;
         for c in self.components.iter().take(MAX_COMPONENTS) {
-            let w = c.weight(p);
+            let w = c.weight(p, other);
             let w = if c.invert { 1.0 - w } else { w };
             a = match c.op {
                 Op::Add => a.max(w),
@@ -216,6 +234,72 @@ impl Mask {
         }
         a * self.amount
     }
+}
+
+/// The order the masks are evaluated in (and packed in): every mask after the masks it reads, otherwise the photo's own order
+/// (a depth-first walk). A reference back to a mask still being walked (a cycle) is left out of the walk, so it ends. Only the first
+/// [`MAX_MASKS`] masks count. `result[k]` is the place in the list of the mask evaluated k-th.
+pub fn eval_order(masks: &[Mask]) -> Vec<usize> {
+    fn visit(i: usize, masks: &[Mask], n: usize, state: &mut [u8], out: &mut Vec<usize>) {
+        state[i] = 1;
+        for c in masks[i].components.iter().take(MAX_COMPONENTS) {
+            if let Kind::Mask { target } = c.kind {
+                let t = target as usize;
+                if t < n && state[t] == 0 {
+                    visit(t, masks, n, state, out);
+                }
+            }
+        }
+        state[i] = 2;
+        out.push(i);
+    }
+    let n = masks.len().min(MAX_MASKS);
+    let mut state = vec![0u8; n];
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        if state[i] == 0 {
+            visit(i, masks, n, &mut state, &mut out);
+        }
+    }
+    out
+}
+
+/// `pos[i]` = where mask `i` of the list is in `order` (its block index when packed).
+fn positions(order: &[usize]) -> Vec<usize> {
+    let mut pos = vec![0usize; order.len()];
+    for (k, &i) in order.iter().enumerate() {
+        pos[i] = k;
+    }
+    pos
+}
+
+/// Every mask's alpha at pixel `p`, in the photo's own order, references resolved the way the shader does (a reference reads
+/// the target's alpha only when the target is evaluated before it).
+pub fn alphas(masks: &[Mask], p: Pixel) -> Vec<f32> {
+    let order = eval_order(masks);
+    let pos = positions(&order);
+    let n = order.len();
+    let mut a = vec![0.0f32; n];
+    for &i in &order {
+        let v = {
+            let done = &a;
+            masks[i].alpha_with(p, &|t| {
+                let t = t as usize;
+                if t < n && pos[t] < pos[i] { done[t] } else { 0.0 }
+            })
+        };
+        a[i] = v;
+    }
+    a
+}
+
+/// The block (1-based, 0 = none) the mask the user shows (`which`, 1-based, 0 = none) is packed in.
+pub fn overlay_block(masks: &[Mask], which: u32) -> u32 {
+    let order = eval_order(masks);
+    if which == 0 || which as usize > order.len() {
+        return which;
+    }
+    positions(&order)[which as usize - 1] as u32 + 1
 }
 
 fn encode(x: f32) -> f32 {
@@ -267,18 +351,34 @@ pub fn range_value(linear_luma: f32, exposure_ev: f32) -> f32 {
 /// The shader's uniform: [`MAX_MASKS`] blocks of [`BLOCK_VEC4S`] vec4s, the masks beyond
 /// [`MAX_MASKS`] (and the components beyond [`MAX_COMPONENTS`]) left out.
 ///
-/// A block: head `(amount, invert, components, 0)`; local rows `(exposure, contrast, highlights,
+/// A block: head `(amount, invert, components, read)` (`read` 1 when a later mask reads this one's alpha); local rows `(exposure, contrast, highlights,
 /// shadows)`, `(whites, blacks, temp, tint)`, `(saturation, vibrance, texture, clarity)`; then per
 /// component `(op, invert, kind, extra)` and four numbers: kind 0 luminance `(lo, lo_feather, hi,
 /// hi_feather)`; 1 hue `(centre, width, feather, min_sat)`; 2 linear `(x0, y0, x1, y1)`; 3 radial
-/// `(cx, cy, rx, ry)` with its feather in `extra`; 4 raster, its layer in `extra`.
+/// `(cx, cy, rx, ry)` with its feather in `extra`; 4 raster, its layer in `extra`; 5 another mask, its block in `extra`
+/// (255: none). The blocks are in [`eval_order`], so a reference's block is always an earlier one.
 pub fn pack(masks: &[Mask]) -> Vec<f32> {
     let mut out = vec![0.0f32; BUFFER_FLOATS];
-    for (i, m) in masks.iter().take(MAX_MASKS).enumerate() {
-        let b = &mut out[i * BLOCK_FLOATS..(i + 1) * BLOCK_FLOATS];
+    let order = eval_order(masks);
+    let pos = positions(&order);
+    // which blocks a LATER block reads: only those keep their alpha in the shader's array (a render with no references stores nothing)
+    let mut read = vec![false; order.len()];
+    for (blk, &mi) in order.iter().enumerate() {
+        for c in masks[mi].components.iter().take(MAX_COMPONENTS) {
+            if let Kind::Mask { target } = c.kind {
+                let t = target as usize;
+                if t < pos.len() && pos[t] < blk {
+                    read[pos[t]] = true;
+                }
+            }
+        }
+    }
+    for (blk, &mi) in order.iter().enumerate() {
+        let m = &masks[mi];
+        let b = &mut out[blk * BLOCK_FLOATS..(blk + 1) * BLOCK_FLOATS];
         let comps = &m.components[..m.components.len().min(MAX_COMPONENTS)];
         let l = &m.local;
-        b[0..4].copy_from_slice(&[m.amount, m.invert as u8 as f32, comps.len() as f32, 0.0]);
+        b[0..4].copy_from_slice(&[m.amount, m.invert as u8 as f32, comps.len() as f32, read[blk] as u8 as f32]);
         b[4..8].copy_from_slice(&[l.exposure, l.contrast, l.highlights, l.shadows]);
         b[8..12].copy_from_slice(&[l.whites, l.blacks, l.temp, l.tint]);
         b[12..16].copy_from_slice(&[l.saturation, l.vibrance, l.texture, l.clarity]);
@@ -308,6 +408,12 @@ pub fn pack(masks: &[Mask]) -> Vec<f32> {
                 }
                 Kind::Raster { layer } => {
                     b[at..at + 4].copy_from_slice(&[op, c.invert as u8 as f32, 4.0, layer as f32]);
+                }
+                Kind::Mask { target } => {
+                    // the target's block when it is packed before this one; 255 (reads nothing) otherwise
+                    let t = target as usize;
+                    let slot = if t < pos.len() && pos[t] < blk { pos[t] as f32 } else { 255.0 };
+                    b[at..at + 4].copy_from_slice(&[op, c.invert as u8 as f32, 5.0, slot]);
                 }
             }
         }
@@ -472,6 +578,110 @@ mod tests {
         assert_eq!(hue_sat([0.0, 0.0, 1.0]).0, 240.0);
         let brighter = pixel_of([0.05, 0.05, 0.05], 2.0);
         assert!((brighter.luma - pixel_of([0.2, 0.2, 0.2], 0.0).luma).abs() < 1e-6, "Exposure moves the pixel up the range");
+    }
+
+    fn reference(target: u32) -> Component {
+        Component { op: Op::Add, invert: false, kind: Kind::Mask { target } }
+    }
+
+    /// #150: a mask that reads another is that mask's alpha, through its own invert and op, whichever of the two comes first in the list.
+    #[test]
+    fn a_mask_reads_another_masks_final_alpha_in_whatever_order_they_are_listed() {
+        let mut sky = mask(vec![lum(0.5, 0.0, 1.0, 0.0)]);
+        sky.amount = 0.6;
+        let user = mask(vec![reference(1)]);
+        let (dark, bright) = (grey(0.2), grey(0.9));
+        // the user's mask is listed FIRST and reads the second
+        let a = alphas(&[user.clone(), sky.clone()], bright);
+        assert_eq!(a, vec![0.6, 0.6], "it reads the target after its Amount");
+        assert_eq!(alphas(&[user.clone(), sky.clone()], dark), vec![0.0, 0.0]);
+        // listed after: the same
+        let user_last = mask(vec![reference(0)]);
+        assert_eq!(alphas(&[sky.clone(), user_last.clone()], bright), vec![0.6, 0.6]);
+        // the component's own invert, then the mask's op: everything the sky is not, and a Subtract of it
+        let mut inv = user_last.clone();
+        inv.components[0].invert = true;
+        assert!((alphas(&[sky.clone(), inv.clone()], bright)[1] - 0.4).abs() < 1e-6, "1 - 0.6");
+        assert_eq!(alphas(&[sky.clone(), inv.clone()], dark)[1], 1.0);
+        let mut cut = mask(vec![lum(0.0, 0.0, 1.0, 0.0), reference(0)]);
+        cut.components[1].op = Op::Subtract;
+        assert!((alphas(&[sky.clone(), cut], bright)[1] - 0.4).abs() < 1e-6, "everything, minus the sky");
+        // a chain: C reads B reads A
+        let chain = [mask(vec![reference(1)]), mask(vec![reference(2)]), sky.clone()];
+        assert_eq!(alphas(&chain, bright), vec![0.6, 0.6, 0.6]);
+        assert_eq!(eval_order(&chain), vec![2, 1, 0], "a mask comes after the masks it reads");
+        // Mask::alpha on its own has nothing to read
+        assert_eq!(user_last.alpha(bright), 0.0);
+    }
+
+    /// #150 (a): a reference reads the target as the overlay shows it, after the target's own invert and its Amount: a target at Amount
+    /// 50 % with invert on, read through a reference, has exactly the alpha the target itself has (`Mask::alpha`, the shader's `mask_alpha`
+    /// the overlay draws), and the referencing component's own invert is applied on top of that.
+    #[test]
+    fn a_reference_reads_the_target_as_its_overlay_shows_it() {
+        let mut target = mask(vec![lum(0.5, 0.0, 1.0, 0.0)]);
+        target.invert = true;
+        target.amount = 0.5;
+        let reader = mask(vec![reference(0)]);
+        let mut flipped = mask(vec![reference(0)]);
+        flipped.components[0].invert = true;
+        for v in [0.1, 0.4, 0.5, 0.6, 0.9] {
+            let p = grey(v);
+            let shown = target.alpha(p);
+            let got = alphas(&[target.clone(), reader.clone(), flipped.clone()], p);
+            assert_eq!(got[0], shown, "the target is its own alpha");
+            assert_eq!(got[1], shown, "through a reference at {v}: exactly what the overlay shows");
+            assert!((got[2] - (1.0 - shown)).abs() < 1e-6, "the reader's own invert is applied on top, at {v}");
+        }
+        assert_eq!((target.alpha(grey(0.1)), target.alpha(grey(0.9))), (0.5, 0.0), "the shape the test reads: half where it is inverted in, none where it is out");
+    }
+
+    /// #150: a reference to nothing, to a mask past the end, to itself or round a cycle reads 0 and the walk ends.
+    #[test]
+    fn a_reference_that_names_nothing_or_closes_a_cycle_reads_nothing() {
+        let sky = mask(vec![lum(0.5, 0.0, 1.0, 0.0)]);
+        let b = grey(0.9);
+        assert_eq!(alphas(&[mask(vec![reference(NO_MASK)]), sky.clone()], b)[0], 0.0, "no target");
+        assert_eq!(alphas(&[mask(vec![reference(7)]), sky.clone()], b)[0], 0.0, "past the end");
+        assert_eq!(alphas(&[mask(vec![reference(0)])], b), vec![0.0], "itself");
+        // A reads B reads A, with a luminance band in each so a leak would show
+        let a = mask(vec![lum(0.5, 0.0, 1.0, 0.0), reference(1)]);
+        let c = mask(vec![lum(0.5, 0.0, 1.0, 0.0), reference(0)]);
+        let order = eval_order(&[a.clone(), c.clone()]);
+        assert_eq!(order.len(), 2, "both are evaluated once: {order:?}");
+        let got = alphas(&[a.clone(), c.clone()], b);
+        assert!(got.iter().all(|v| *v == 1.0), "each is its own band joined by Add (max) with what its back edge reads (0): {got:?}");
+        // a longer cycle ends too
+        let ring = [mask(vec![reference(1)]), mask(vec![reference(2)]), mask(vec![reference(0)])];
+        assert_eq!(alphas(&ring, b), vec![0.0; 3]);
+        assert_eq!(eval_order(&ring).len(), 3);
+    }
+
+    /// #150: packing puts the blocks in evaluation order and a reference names its target's block, 255 when it is not earlier.
+    #[test]
+    fn packing_orders_the_blocks_so_a_reference_names_an_earlier_one() {
+        let sky = mask(vec![lum(0.5, 0.0, 1.0, 0.0)]);
+        let user = mask(vec![reference(1)]);
+        let packed = pack(&[user.clone(), sky.clone()]);
+        // block 0 is the sky (the user's mask reads it, so it goes first), block 1 the user's mask
+        assert_eq!(packed[2], 1.0, "block 0 has one component");
+        assert_eq!(&packed[20..24], &[0.5, 0.0, 1.0, 0.0], "block 0 holds the sky's range");
+        let b1 = BLOCK_FLOATS;
+        assert_eq!(&packed[b1 + 16..b1 + 20], &[0.0, 0.0, 5.0, 0.0], "block 1 reads block 0");
+        // the shown mask (1-based, the user's list) is found in its block
+        assert_eq!(overlay_block(&[user.clone(), sky.clone()], 1), 2, "the user's mask is the second block");
+        assert_eq!(overlay_block(&[user.clone(), sky.clone()], 2), 1, "the sky the first");
+        assert_eq!(overlay_block(&[user.clone(), sky.clone()], 0), 0, "none stays none");
+        assert_eq!(overlay_block(&[user.clone(), sky.clone()], 9), 9, "past the end is left to the shader's own check");
+        assert_eq!(packed[3], 1.0, "block 0 (the sky) is read by a later block, so it keeps its alpha");
+        assert_eq!(packed[b1 + 3], 0.0, "block 1 is read by nobody");
+        assert_eq!(pack(&[sky.clone(), sky.clone()])[3], 0.0, "no references, nothing kept");
+        // a reference to nothing or round a cycle packs as 255
+        let lone = pack(&[mask(vec![reference(NO_MASK)])]);
+        assert_eq!(lone[16 + 3], 255.0);
+        let ring = pack(&[mask(vec![reference(1)]), mask(vec![reference(0)])]);
+        let slots: Vec<f32> = (0..2).map(|k| ring[k * BLOCK_FLOATS + 16 + 3]).collect();
+        assert!(slots.contains(&255.0), "the back edge reads nothing: {slots:?}");
     }
 
     #[test]

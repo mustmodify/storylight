@@ -1145,6 +1145,8 @@ pub(crate) enum KindEdit {
     Radial,
     /// A raster a model made (sky, plants, the subject...): the catalog's `mask_rasters` row `raster`.
     Raster,
+    /// Another mask of the same edit (#150): the mask whose id is `mask`. Stored by id, never by name or place.
+    Mask,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, Clone)]
@@ -1177,6 +1179,8 @@ pub(crate) struct ComponentEdit {
     radial_feather: f32,
     /// A raster mask's raster: its id in the catalog (`Catalog::mask_raster_get`).
     raster: String,
+    /// A mask-reference component's target: the `id` of another mask of the edit (#150).
+    mask: String,
 }
 
 impl Default for ComponentEdit {
@@ -1203,6 +1207,7 @@ impl Default for ComponentEdit {
             ry: 30.0,
             radial_feather: 50.0,
             raster: String::new(),
+            mask: String::new(),
         }
     }
 }
@@ -1234,6 +1239,13 @@ impl MaskEdit {
     /// The mask as the pipeline takes it; a raster component reads the layer its raster id is at in
     /// `layers` ([`raster_layers`]), or selects nothing when it is on none.
     fn to_pipeline_with(&self, layers: &[String]) -> storylight_pipeline::masks::Mask {
+        self.to_pipeline_in(layers, &[])
+    }
+
+    /// [`MaskEdit::to_pipeline_with`] where a mask-reference component finds its target among `ids`, the ids of the edit's masks in
+    /// their order (#150): the place in the list is worked out here, from the id, every time the edit is read, and is never stored. An
+    /// id that is empty or not in `ids` names nothing.
+    fn to_pipeline_in(&self, layers: &[String], ids: &[String]) -> storylight_pipeline::masks::Mask {
         use storylight_pipeline::masks as m;
         let pct = |x: f32| (x / 100.0).clamp(0.0, 1.0);
         let n = |x: f32| (x / 100.0).clamp(-1.0, 1.0);
@@ -1257,6 +1269,7 @@ impl MaskEdit {
                         KindEdit::Radial => m::Kind::Radial { cx: c.cx / 100.0, cy: c.cy / 100.0, rx: (c.rx / 100.0).max(0.001), ry: (c.ry / 100.0).max(0.001), feather: pct(c.radial_feather) },
                         KindEdit::Hue => m::Kind::Hue { center: c.hue.rem_euclid(360.0), width: c.width.clamp(0.0, 180.0), feather: c.feather.clamp(0.0, 180.0), min_sat: pct(c.min_sat) },
                         KindEdit::Raster => m::Kind::Raster { layer: layers.iter().position(|id| *id == c.raster).map_or(u32::MAX, |i| i as u32) },
+                        KindEdit::Mask => m::Kind::Mask { target: if c.mask.is_empty() { m::NO_MASK } else { ids.iter().position(|id| *id == c.mask).map_or(m::NO_MASK, |i| i as u32) } },
                     },
                 })
                 .collect(),
@@ -1276,6 +1289,64 @@ impl MaskEdit {
             },
         }
     }
+}
+
+/// What is wrong with the references between an edit's masks (#150), or None: a mask-reference component with no mask chosen, one whose
+/// target is not in the edit (a mask that was deleted while another still used it), one that names its own mask, and a cycle. The
+/// message names the masks (their names, or `mask N` when a mask has none), so a person or Claude can see which one to fix. A mask's
+/// id is what a reference stores, so two masks with the same non-empty id would make a reference ambiguous: that is refused too.
+pub(crate) fn mask_reference_problem(masks: &[MaskEdit]) -> Option<String> {
+    let label = |i: usize| if masks[i].name.trim().is_empty() { format!("mask {}", i + 1) } else { format!("'{}'", masks[i].name.trim()) };
+    for (i, m) in masks.iter().enumerate() {
+        if !m.id.is_empty() && masks[..i].iter().any(|o| o.id == m.id) {
+            return Some(format!("{} has the same id as another mask, so a reference to it would be ambiguous", label(i)));
+        }
+    }
+    // the references of each mask, by place in the list
+    let mut edges: Vec<Vec<usize>> = vec![Vec::new(); masks.len()];
+    for (i, m) in masks.iter().enumerate() {
+        for c in m.components.iter().filter(|c| c.kind == KindEdit::Mask) {
+            if c.mask.is_empty() {
+                return Some(format!("{} has an 'Another mask' range with no mask chosen", label(i)));
+            }
+            match masks.iter().position(|o| o.id == c.mask) {
+                None => return Some(format!("{} uses a mask that is not in this edit (it was deleted while {} still used it)", label(i), label(i))),
+                Some(t) if t == i => return Some(format!("{} would use itself", label(i))),
+                Some(t) => edges[i].push(t),
+            }
+        }
+    }
+    // a cycle: a depth-first walk, with the path kept so the message can name it
+    fn walk(i: usize, edges: &[Vec<usize>], state: &mut [u8], path: &mut Vec<usize>) -> Option<Vec<usize>> {
+        state[i] = 1;
+        path.push(i);
+        for &t in &edges[i] {
+            if state[t] == 1 {
+                let from = path.iter().position(|&p| p == t).unwrap_or(0);
+                let mut ring = path[from..].to_vec();
+                ring.push(t);
+                return Some(ring);
+            }
+            if state[t] == 0 {
+                if let Some(r) = walk(t, edges, state, path) {
+                    return Some(r);
+                }
+            }
+        }
+        path.pop();
+        state[i] = 2;
+        None
+    }
+    let mut state = vec![0u8; masks.len()];
+    for i in 0..masks.len() {
+        if state[i] == 0 {
+            if let Some(ring) = walk(i, &edges, &mut state, &mut Vec::new()) {
+                let names: Vec<String> = ring.iter().map(|&p| label(p)).collect();
+                return Some(format!("{} would use itself through the others ({})", label(ring[0]), names.join(" -> ")));
+            }
+        }
+    }
+    None
 }
 
 /// The rasters the masks of an edit use, in the order they first appear: layer `i` of the viewport's
@@ -1392,7 +1463,8 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
     v.params.flip_h = edit.flip_h;
     v.params.flip_v = edit.flip_v;
     let layers = raster_layers(&edit.masks);
-    v.masks = edit.masks.iter().take(storylight_pipeline::masks::MAX_MASKS).map(|m| m.to_pipeline_with(&layers)).collect();
+    let mask_ids: Vec<String> = edit.masks.iter().take(storylight_pipeline::masks::MAX_MASKS).map(|m| m.id.clone()).collect();
+    v.masks = edit.masks.iter().take(storylight_pipeline::masks::MAX_MASKS).map(|m| m.to_pipeline_in(&layers, &mask_ids)).collect();
     if !layers.is_empty() {
         if let Some(cat) = CATALOG.get() {
             sync_mask_rasters(v, &layers, cat);
@@ -2867,8 +2939,33 @@ mod mask_tests {
         assert_eq!(a.components[0].kind, Kind::Raster { layer: 0 });
         assert_eq!((b.components[0].kind, b.components[1].kind), (Kind::Raster { layer: 1 }, Kind::Raster { layer: 0 }));
         assert_eq!(b.components[2].kind, Kind::Raster { layer: u32::MAX }, "no id, no layer");
+
         // and a pixel that a missing layer reads is nothing
         assert_eq!(b.alpha(storylight_pipeline::masks::Pixel::default()), 0.0);
+    }
+
+    /// #150: a reference stores the target's id; its place is worked out from the ids each time, so a rename or a reorder of the
+    /// list changes nothing stored, and a reference to a mask that is gone names nothing.
+    #[test]
+    fn a_mask_reference_follows_the_id_through_a_rename_and_a_reorder() {
+        use storylight_pipeline::masks::{Kind, NO_MASK};
+        let edit_of = |sky_name: &str, reader_first: bool| -> DevelopEdit {
+            let sky = serde_json::json!({ "id": "m-sky", "name": sky_name, "components": [{ "kind": "luminance", "lo": 50 }] });
+            let reader = serde_json::json!({ "id": "m-read", "name": "Bright sky", "components": [{ "kind": "mask", "mask": "m-sky", "invert": true }] });
+            let masks = if reader_first { vec![reader, sky] } else { vec![sky, reader] };
+            serde_json::from_value(serde_json::json!({ "masks": masks })).unwrap()
+        };
+        let target = |e: &DevelopEdit, reader: usize| {
+            let ids: Vec<String> = e.masks.iter().map(|m| m.id.clone()).collect();
+            e.masks[reader].to_pipeline_in(&[], &ids).components[0].kind
+        };
+        assert_eq!(target(&edit_of("Sky", false), 1), Kind::Mask { target: 0 }, "the sky is first in the list");
+        assert_eq!(target(&edit_of("Sky", true), 0), Kind::Mask { target: 1 }, "reordered, the same stored reference finds it at 1");
+        assert_eq!(target(&edit_of("Renamed completely", true), 0), Kind::Mask { target: 1 }, "renamed, nothing breaks: the name is not what is stored");
+        let alone: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{ "id": "m-read", "components": [{ "kind": "mask", "mask": "m-gone" }] }] })).unwrap();
+        assert_eq!(alone.masks[0].to_pipeline_in(&[], &["m-read".to_string()]).components[0].kind, Kind::Mask { target: NO_MASK }, "a target that is gone names nothing");
+        assert_eq!(alone.masks[0].to_pipeline().components[0].kind, Kind::Mask { target: NO_MASK }, "and with no ids at all");
+        assert!(mask_reference_problem(&edit_of("Sky", true).masks).is_none() && mask_reference_problem(&alone.masks).is_some());
     }
 
     /// #151: applying an edit puts the rasters of its masks on their layers, those already there left alone.

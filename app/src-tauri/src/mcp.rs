@@ -5555,6 +5555,38 @@ mod tests {
         assert!(!e);
         assert!(masks_of("c.jpg").is_empty() && masks_of("d.jpg").is_empty(), "one undo takes them off both");
 
+        // masks that read masks (#150): set with develop_set by id, a cycle or a dangling reference is refused with the masks named and
+        // changes nothing, a reference is one undo step, and a rename leaves it working
+        let sky = json!({"id": "m-sky", "name": "Sky", "components": [{"op": "add", "kind": "luminance", "lo": 60, "hi": 100}]});
+        let reader = json!({"id": "m-read", "name": "Not sky", "components": [{"op": "add", "kind": "mask", "mask": "m-sky", "invert": true}], "local": {"exposure": 0.4}});
+        call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"exposure": 0.2}}));
+        let steps_before = library();
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [reader.clone(), sky.clone()]}}));
+        assert!(!e, "a reader listed before the mask it reads is accepted: {t}");
+        let m = masks_of("c.jpg");
+        assert!(m.len() == 2 && m[0]["components"][0]["mask"] == "m-sky" && m[0]["components"][0]["kind"] == "mask", "stored by the target's id: {m:?}");
+        assert_eq!(library(), steps_before + 1, "one step");
+        let cyc = json!([{"id": "m-a", "name": "A", "components": [{"kind": "mask", "mask": "m-b"}]}, {"id": "m-b", "name": "B", "components": [{"kind": "mask", "mask": "m-a"}]}]);
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": cyc}}));
+        assert!(e && t.contains("'A' -> 'B' -> 'A'"), "a cycle is refused and the masks are named: {t}");
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [reader.clone()]}}));
+        assert!(e && t.contains("'Not sky' uses a mask that is not in this edit"), "deleting the mask a reader uses is refused, the reader named: {t}");
+        assert_eq!(masks_of("c.jpg").len(), 2, "both refusals changed nothing");
+        assert_eq!(library(), steps_before + 1, "and made no step");
+        let renamed = json!({"id": "m-sky", "name": "Blue sky", "components": [{"op": "add", "kind": "luminance", "lo": 60, "hi": 100}]});
+        let (_, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [reader.clone(), renamed]}}));
+        assert!(!e, "a rename of the target is an ordinary edit");
+        assert_eq!(masks_of("c.jpg")[0]["components"][0]["mask"], "m-sky", "the reference still names the id");
+        let (_, e) = call(&ctx, "history_undo", json!({}));
+        assert!(!e);
+        assert_eq!(masks_of("c.jpg")[1]["name"], "Sky", "undo of the rename");
+        let (_, e) = call(&ctx, "history_undo", json!({}));
+        assert!(!e);
+        assert!(masks_of("c.jpg").is_empty(), "undo of the step that added the reference");
+        let (_, e) = call(&ctx, "history_redo", json!({}));
+        assert!(!e);
+        assert_eq!(masks_of("c.jpg").len(), 2, "redo puts both back");
+
         // stack_reset: forget the kept stacks; the history can bring them back
         let (t, e) = call(&ctx, "stack_reset", json!({"collection_id": cid}));
         assert!(!e, "stack_reset failed: {t}");

@@ -87,6 +87,14 @@ const MASK_KINDS = [
     defaults: { raster: "" },
     sliders: [],
   },
+  {
+    // Another mask of the same edit (#150): its selection as the overlay shows it, then this range's invert and join. Stored by the
+    // target's id (`mask`); the menu is drawn by componentHtml. Not offered while the photo has no other mask to read.
+    id: "mask",
+    label: "Another mask",
+    defaults: { mask: "" },
+    sliders: [],
+  },
 ];
 
 const MASK_OPS = [
@@ -129,6 +137,14 @@ const MASK_WORDS = {
   addRangeTip: "Another range (brightness, colour or a gradient), to add to, subtract from or intersect with the others",
   delRange: "Remove range",
   adjust: "Adjustments",
+  maskPick: "Which mask this range reads",
+  noOther: "There is no other mask to use yet: add one first.",
+  gone: "(a mask that is not there)",
+  goneTip: "This range refers to a mask that is not in the edit, so it selects nothing. Pick another mask, or remove the range.",
+  usedBy: (names) => `Used by ${names}`,
+  // worded from the user's side: what they tried, and who stops it (the backend's refusal, for a paste or Claude, describes the edit instead)
+  inUse: (name, users, many) => `Can't delete '${name}': ${users} ${many ? "use" : "uses"} it`,
+  tree: "Uses",
 };
 
 /// The mask drawn red now, counting from 1 (0 = none). View state.
@@ -205,6 +221,73 @@ function maskSliderHtml(attrs, out, label, tip, value, min, max, step, text, def
 // loose: an in-progress pointer gesture: it lives only between pointerdown and pointerup
 let huePick = null;
 
+// ---- masks that use other masks (#150, docs/design/mask-reference.md) ----------------------------------
+
+/// Mask `i`'s mask-reference components, each with the place of the mask it names (-1: it names none, or one that is not there).
+const maskReads = (masks, i) => masks[i].components.filter((c) => c.kind === "mask").map((c) => ({ c, t: c.mask ? masks.findIndex((o) => o.id === c.mask) : -1 }));
+
+/// Does mask `from` read mask `to`, directly or through others? (A visited set ends a loop a stored file may hold.)
+function maskReaches(masks, from, to, seen = new Set()) {
+  if (seen.has(from)) return false;
+  seen.add(from);
+  return maskReads(masks, from).some(({ t }) => t >= 0 && (t === to || maskReaches(masks, t, to, seen)));
+}
+
+/// The masks mask `mi` may read: not itself, not one that already reads it (that would be a loop, which the edit refuses), and only
+/// ones that have an id to be named by.
+const maskTargets = (masks, mi) => masks.map((m, i) => ({ m, i })).filter(({ m, i }) => i !== mi && m.id && !maskReaches(masks, i, mi));
+
+/// A mask's name for a menu or a line: its own, or "Mask N"; two with one name are told apart by (2), (3).
+function maskLabel(masks, i) {
+  const name = (masks[i].name || "").trim() || `Mask ${i + 1}`;
+  const same = masks.slice(0, i).filter((o, k) => ((o.name || "").trim() || `Mask ${k + 1}`) === name).length;
+  return same ? `${name} (${same + 1})` : name;
+}
+
+/// The names of the masks that read mask `i`.
+const maskUsers = (masks, i) => (masks[i].id ? masks.map((o, k) => ({ o, k })).filter(({ o, k }) => k !== i && o.components.some((c) => c.kind === "mask" && c.mask === masks[i].id)).map(({ k }) => maskLabel(masks, k)) : []);
+
+const maskJoin = (names) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0] || "");
+
+/// The references of mask `i` as an indented tree of names: "+ Sky", "− Plants", "× Subject", "(inverted)", and under each the references of
+/// that mask in turn. A name that is already on the way down is not walked again.
+function maskTreeLines(masks, i, depth = 0, path = [i]) {
+  const glyph = { add: "+", subtract: "\u2212", intersect: "\u00d7" };
+  const out = [];
+  for (const { c, t } of maskReads(masks, i)) {
+    const g = glyph[c.op] || "+";
+    if (t < 0) {
+      out.push({ depth, text: `${g} ${MASK_WORDS.gone}`, gone: true });
+      continue;
+    }
+    out.push({ depth, text: `${g} ${maskLabel(masks, t)}${c.invert ? " (inverted)" : ""}` });
+    if (!path.includes(t)) out.push(...maskTreeLines(masks, t, depth + 1, [...path, t]));
+  }
+  return out;
+}
+
+/// The tree and the "used by" line of mask `i`, or "".
+function maskTreeHtml(masks, i) {
+  const lines = maskTreeLines(masks, i);
+  const users = maskUsers(masks, i);
+  if (!lines.length && !users.length) return "";
+  return `<div class="mask-tree">` +
+    (lines.length ? `<div class="mask-tree-head">${MASK_WORDS.tree}</div>` + lines.map((l) => `<div class="mask-tree-line${l.gone ? " gone" : ""}" style="padding-left:${l.depth * 14}px">${esc(l.text)}</div>`).join("") : "") +
+    (users.length ? `<div class="mask-tree-used">${esc(MASK_WORDS.usedBy(maskJoin(users)))}</div>` : "") +
+    `</div>`;
+}
+
+/// The menu of a mask-reference component: the other masks by name, the one it reads selected; a target that is gone is shown as such.
+function maskTargetHtml(c, ci, mi) {
+  const masks = developState.masks || [];
+  const targets = maskTargets(masks, mi);
+  const at = c.mask ? masks.findIndex((o) => o.id === c.mask) : -1;
+  const opts = targets.map(({ i }) => `<option value="${esc(masks[i].id)}"${at === i ? " selected" : ""}>${esc(maskLabel(masks, i))}</option>`);
+  if (at >= 0 && !targets.some(({ i }) => i === at)) opts.unshift(`<option value="${esc(masks[at].id)}" selected>${esc(maskLabel(masks, at))}</option>`);
+  if (at < 0) opts.unshift(`<option value="${esc(c.mask || "")}" selected disabled>${esc(MASK_WORDS.gone)}</option>`);
+  return `<select data-ck="mask" data-ci="${ci}" aria-label="${esc(MASK_WORDS.maskPick)}"${at < 0 ? ` title="${esc(MASK_WORDS.goneTip)}"` : ""}>${opts.join("")}</select>`;
+}
+
 function componentHtml(c, ci, count, mi) {
   const kind = maskKind(c.kind);
   const picking = !!huePick && huePick.mi === mi && huePick.ci === ci;
@@ -219,7 +302,7 @@ function componentHtml(c, ci, count, mi) {
       <label title="${esc(MASK_WORDS.invertTip)}"><input type="checkbox" data-ck="invert" data-ci="${ci}"${c.invert ? " checked" : ""}> ${MASK_WORDS.invert}</label>
       ${count > 1 ? `<button type="button" class="link" data-comp-del="${ci}" title="${esc(MASK_WORDS.delRange)}">✕</button>` : ""}
     </div>
-    ${pick}${sliders}
+    ${c.kind === "mask" ? `<div class="mask-line">${maskTargetHtml(c, ci, mi)}</div>` : ""}${pick}${sliders}
   </div>`;
 }
 
@@ -236,6 +319,7 @@ function maskHtml(m, i) {
       <button type="button" class="link" data-mask-del="${i}">${MASK_WORDS.del}</button>
     </div>
     <div class="dev-section-body">
+      ${maskTreeHtml(developState.masks || [], i)}
       <div class="mask-line">
         <label title="${esc(MASK_WORDS.invertTip)}"><input type="checkbox" data-mk="invert"${m.invert ? " checked" : ""}> ${MASK_WORDS.invert}</label>
       </div>
@@ -409,6 +493,8 @@ function wireMasksPanel(host) {
   host.querySelectorAll("[data-mask-del]").forEach((b) => {
     b.onclick = () => {
       const i = +b.dataset.maskDel;
+      const users = maskUsers(developState.masks, i);
+      if (users.length) return showKeyHint(MASK_WORDS.inUse(maskLabel(developState.masks, i), maskJoin(users.map((u) => `'${u}'`)), users.length > 1));
       if (maskOverlay === i + 1) setMaskOverlay(0);
       else if (maskOverlay > i + 1) setMaskOverlay(maskOverlay - 1);
       replaceMasks(developState.masks.filter((_, k) => k !== i));
@@ -472,11 +558,40 @@ function wireMasksPanel(host) {
     card.querySelectorAll("[data-mk=name], [data-mk=invert], input[data-ck=invert], select[data-ck]").forEach((el) => {
       el.addEventListener("change", () => {
         const before = { ...developState };
-        if (el.dataset.mk === "name") editMask(i, (m) => ({ ...m, name: el.value.trim() || m.name }));
+        if (el.dataset.mk === "name") {
+          editMask(i, (m) => ({ ...m, name: el.value.trim() || m.name }));
+          // the other cards name this mask in their menus and trees: redraw them when any mask reads another
+          if (developState.masks.some((m) => m.components.some((c) => c.kind === "mask"))) {
+            commitUndoSnapshot(before);
+            saveDevelop();
+            renderMasksPanel(host);
+            return;
+          }
+        }
         else if (el.dataset.mk === "invert") editMask(i, (m) => ({ ...m, invert: el.checked }));
         else if (el.dataset.ck === "kind") {
           // a different kind starts at that kind's defaults; the join and the invert stay
+          if (el.value === "mask") {
+            // a reference needs a mask to read: the first one that can be (none: say so and leave the range as it was)
+            const first = maskTargets(developState.masks, i)[0];
+            if (!first) {
+              showKeyHint(MASK_WORDS.noOther);
+              renderMasksPanel(host);
+              return;
+            }
+            editComponent(i, +el.dataset.ci, (c) => ({ ...newComponent("mask", c.op), mask: first.m.id, invert: c.invert }));
+            commitUndoSnapshot(before);
+            saveDevelop();
+            renderMasksPanel(host);
+            return;
+          }
           editComponent(i, +el.dataset.ci, (c) => ({ ...newComponent(el.value, c.op), invert: c.invert }));
+          commitUndoSnapshot(before);
+          saveDevelop();
+          renderMasksPanel(host);
+          return;
+        } else if (el.dataset.ck === "mask") {
+          editComponent(i, +el.dataset.ci, (c) => ({ ...c, mask: el.value }));
           commitUndoSnapshot(before);
           saveDevelop();
           renderMasksPanel(host);
