@@ -773,6 +773,7 @@ function showView(name) {
   publishAttention(name, wasDevelop);
   // The GPU viewport is a native window: hide it when we leave Develop,
   // otherwise it floats above the import screen.
+  if (name === "library" && typeof remeasureStackColumnIfStale === "function") remeasureStackColumnIfStale(); // a resize while it was hidden (#844)
   if (name === "develop") syncViewportRect();
   else invoke("set_viewport_rect", { x: 0, y: 0, w: 0, h: 0 }).catch(() => {});
   // Develop always opens on a full easel — coming back by the tab, without

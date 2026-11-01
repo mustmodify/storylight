@@ -13919,11 +13919,21 @@
       const hiddenWidth = views.library.offsetWidth; // 0: the library view is display:none behind Develop
       window.dispatchEvent(new Event("resize")); // a window resize while Develop is up (a resize, a DPI change, the native viewport window)
       const scHidden = sc();
+      // the window got narrower while Develop was up: the library measures the column ONCE when it shows again, at the NEW size
+      views.library.style.width = "900px";
+      showView("library");
+      const scNew = sc();
+      const wantNew = stackColumnPlan(views.library.offsetWidth, level1CardWidth(views.library.offsetWidth - stackCol.sb));
+      views.library.style.width = "";
+      showView("develop");
+      await new Promise((r) => setTimeout(r, 60));
       backToGrouping();
       await new Promise((r) => setTimeout(r, 400));
       layoutDrawer();
-      const after = { w: widths(), sc: sc(), loupe: Math.round(loupe().getBoundingClientRect().width), hiddenWidth, scHidden };
+      const after = { w: widths(), sc: sc(), loupe: Math.round(loupe().getBoundingClientRect().width), hiddenWidth, scHidden, scNew, wantNew };
       ok("a window resize while Develop hides the library leaves the stack column's measure alone, not a negative card (#844)", after.scHidden.w === before.sc.w && after.scHidden.card === before.sc.card, JSON.stringify({ before: before.sc, hidden: after.scHidden, hiddenWidth: after.hiddenWidth }));
+      ok("...and showing the library measures the column once at the NEW size (the resize came while it was hidden)", parseFloat(after.scNew.card) === after.wantNew.card && after.scNew.card !== before.sc.card, JSON.stringify({ before: before.sc, now: after.scNew, want: after.wantNew }));
+      ok("a plan is never zero or negative, whatever it is asked (a hidden view, a tile that measured 0)", [0, -50, NaN, 40, 400].every((l1) => stackColumnPlan(0, l1 > 0 ? l1 : 0).card >= SC_MIN_CARD), String(SC_MIN_CARD));
       ok("the rail has its six tiles again after Develop and Back", after.w.length === 6, JSON.stringify({ before, after }));
       ok("...each a normal size (at least 90% of what it was and not a sliver)", after.w.every((x, i) => x >= 60 && x >= 0.9 * before.w[i]), JSON.stringify({ before, after }));
       ok("...and the stack column's card is a real width, not under the tiny line", parseFloat(after.sc.card) >= SC_TINY, JSON.stringify(after.sc));
