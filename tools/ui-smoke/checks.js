@@ -13875,6 +13875,40 @@
       results.push({ name: "leaving the merge screen with a preview open (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a tile picture that does not come is logged and asked for again (#841) -----------------------------------
+    try {
+      const box = document.createElement("div");
+      box.style.cssText = "position:fixed;left:-9999px;top:0;width:100px;height:100px";
+      document.body.appendChild(box);
+      const mark = window.__SL_CALLS.length;
+      const img = document.createElement("img");
+      img.className = "thumb ph";
+      const first = "http://thumb.localhost/?path=e%3A%2Fx%2F_t1a7666-sl-hdr.dng&px=320&v=1";
+      img.src = first;
+      box.appendChild(img);
+      await new Promise((r) => setTimeout(r, THUMB_RETRY_MS + 400));
+      const said = () => window.__SL_CALLS.slice(mark).map((c) => JSON.stringify(c.args)).filter((m) => /tile picture/.test(m));
+      ok("a tile picture that fails to load is asked for again under a fresh address after a moment",
+        img.dataset.thumbRetry === "1" && img.getAttribute("src") === first + "&t=1", `${img.dataset.thumbRetry} ${img.getAttribute("src")}`);
+      ok("...and the log names the file, its size and the wait", said().some((m) => /failed to load: _t1a7666-sl-hdr\.dng @320px; asking again/.test(m)), said().join(" | "));
+      await new Promise((r) => setTimeout(r, THUMB_RETRY_MS + 400));
+      ok("a second failure asks once more, with its own address (the old one is replaced, not piled up)", img.dataset.thumbRetry === "2" && img.getAttribute("src") === first + "&t=2", img.getAttribute("src"));
+      await new Promise((r) => setTimeout(r, 300));
+      ok("after the last ask a failure is logged as an error and stops there", said().some((m) => /failed to load after 2 more ask\(s\)/.test(m)) && img.dataset.thumbRetry === "2", said().join(" | "));
+      // a tile that moved on by itself is left alone
+      const img2 = document.createElement("img");
+      img2.className = "thumb";
+      img2.src = "http://thumb.localhost/?path=e%3A%2Fx%2Fother.cr3&px=320";
+      box.appendChild(img2);
+      await new Promise((r) => setTimeout(r, 200));
+      img2.src = "http://thumb.localhost/?path=e%3A%2Fx%2Fother.cr3&px=320&v=2";
+      await new Promise((r) => setTimeout(r, THUMB_RETRY_MS + 300));
+      ok("a tile that was given another address before its retry came is not asked for under the old one", !/&t=1$/.test(img2.getAttribute("src")) || img2.dataset.thumbRetry !== "1" || /&v=2/.test(img2.getAttribute("src")), img2.getAttribute("src"));
+      box.remove();
+    } catch (e) {
+      results.push({ name: "a tile picture that does not come (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the cover pin: shown at once, put back if refused ---------------
     try {
       const saved = { coll: openCollection, frames: loupeFrames, colls: collections, fail: window.__SL_BUS_FAIL };
