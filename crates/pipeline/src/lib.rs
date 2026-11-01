@@ -4046,7 +4046,7 @@ impl Viewport {
             }
             None => (1.0, 1.5),
         };
-        data.extend_from_slice(&[mask_count as f32, if preview { 0.0 } else { self.mask_overlay as f32 }, exif, exif_aspect]);
+        data.extend_from_slice(&[mask_count as f32, if preview { 0.0 } else { masks::overlay_block(&self.masks, self.mask_overlay) as f32 }, exif, exif_aspect]);
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
         self.queue.write_buffer(&self.masks_buf, 0, bytemuck::cast_slice(&masks::pack(&self.masks)));
     }
@@ -6942,6 +6942,131 @@ mod tests {
         let green = |img: &ExportImage, x: u32| img.rgb[(x * 3 + 1) as usize] as i32;
         assert_eq!((at(&over, 16), green(&over, 16)), (at(&base, 16), green(&base, 16)), "outside the mask the picture is as it was");
         assert!(at(&over, 112) > at(&base, 112) - 1 && green(&over, 112) < green(&base, 112) - 40, "inside it is tinted red: green {} vs {}", green(&over, 112), green(&base, 112));
+    }
+
+    fn mask_ref(target: u32, invert: bool, exposure: f32) -> masks::Mask {
+        masks::Mask {
+            invert: false,
+            amount: 1.0,
+            components: vec![masks::Component { op: masks::Op::Add, invert, kind: masks::Kind::Mask { target } }],
+            local: masks::Local { exposure, ..Default::default() },
+        }
+    }
+
+    /// #150: a mask that reads another renders pixel for pixel what that mask does directly, whichever of the two is listed first, and
+    /// inverted it renders the rest.
+    #[test]
+    fn a_mask_that_reads_another_renders_as_that_mask_does_directly() {
+        // the block: a range with NO sliders (it changes nothing itself) and a mask that reads it and adds 1 EV
+        let direct = |inv: bool| {
+            let mut m = lum_mask(0.5, 0.0, 1.0, 0.0, 1.0);
+            m.invert = inv;
+            vec![m]
+        };
+        let (Some(want), Some(want_inv), Some(after), Some(before), Some(inverted), Some(base)) = (
+            develop_with(128, 16, bands, |vp| vp.masks = direct(false)),
+            develop_with(128, 16, bands, |vp| vp.masks = direct(true)),
+            develop_with(128, 16, bands, |vp| vp.masks = vec![lum_mask(0.5, 0.0, 1.0, 0.0, 0.0), mask_ref(0, false, 1.0)]),
+            develop_with(128, 16, bands, |vp| vp.masks = vec![mask_ref(1, false, 1.0), lum_mask(0.5, 0.0, 1.0, 0.0, 0.0)]),
+            develop_with(128, 16, bands, |vp| vp.masks = vec![lum_mask(0.5, 0.0, 1.0, 0.0, 0.0), mask_ref(0, true, 1.0)]),
+            develop_with(128, 16, bands, |_| {}),
+        ) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        assert_ne!(want.rgb, base.rgb, "the direct mask does something");
+        assert_eq!(after.rgb, want.rgb, "the reader listed after the range it reads");
+        assert_eq!(before.rgb, want.rgb, "and listed before it: the host orders the blocks");
+        assert_eq!(inverted.rgb, want_inv.rgb, "inverted at the point of use is the range's inverse");
+    }
+
+    /// #150 (a), on the GPU: a target at Amount 50 % with invert on, with no sliders of its own, read through a reference that adds 1 EV,
+    /// renders what one mask with that Amount, invert and 1 EV renders: the reference brings the shape as the overlay shows it.
+    #[test]
+    fn a_reference_brings_the_target_after_its_amount_and_invert() {
+        let direct = {
+            let mut m = lum_mask(0.5, 0.0, 1.0, 0.0, 1.0);
+            m.invert = true;
+            m.amount = 0.5;
+            m
+        };
+        let target = {
+            let mut m = lum_mask(0.5, 0.0, 1.0, 0.0, 0.0);
+            m.invert = true;
+            m.amount = 0.5;
+            m
+        };
+        let (Some(want), Some(got), Some(base)) = (
+            develop_with(128, 16, bands, move |vp| vp.masks = vec![direct]),
+            develop_with(128, 16, bands, move |vp| vp.masks = vec![target, mask_ref(0, false, 1.0)]),
+            develop_with(128, 16, bands, |_| {}),
+        ) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        assert_ne!(want.rgb, base.rgb, "the direct mask does something");
+        assert_eq!(got.rgb, want.rgb, "through the reference it is the same picture, pixel for pixel");
+    }
+
+    /// #150: the overlay shows the mask the user chose when the host has put the blocks in another order, and a cycle ends.
+    #[test]
+    fn the_overlay_follows_the_mask_through_the_evaluation_order_and_a_cycle_ends() {
+        let green = |img: &ExportImage, x: u32| img.rgb[(x * 3 + 1) as usize] as i32;
+        // list: [the reader (everything the range is NOT), the range]. Overlay 1 is the reader (red on the dark bands), 2 the range (the bright ones).
+        let (Some(base), Some(reader), Some(range)) = (
+            develop_with(128, 16, bands, |_| {}),
+            develop_with(128, 16, bands, |vp| {
+                vp.masks = vec![mask_ref(1, true, 0.0), lum_mask(0.5, 0.0, 1.0, 0.0, 0.0)];
+                vp.mask_overlay = 1;
+            }),
+            develop_with(128, 16, bands, |vp| {
+                vp.masks = vec![mask_ref(1, true, 0.0), lum_mask(0.5, 0.0, 1.0, 0.0, 0.0)];
+                vp.mask_overlay = 2;
+            }),
+        ) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        // (band 100 is the one that shows red on the dark side: the 40 band has little green to lose)
+        assert!(green(&reader, 48) < green(&base, 48) - 25 && green(&reader, 112) >= green(&base, 112) - 1, "overlay 1: the reader, the dark side");
+        assert!(green(&range, 112) < green(&base, 112) - 40 && green(&range, 48) >= green(&base, 48) - 1, "overlay 2: the range, the bright side");
+        // two masks that read each other: the render ends and, each selecting nothing of its own, changes nothing
+        let Some(ring) = develop_with(128, 16, bands, |vp| vp.masks = vec![mask_ref(1, false, 1.0), mask_ref(0, false, 1.0)]) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        assert_eq!(ring.rgb, base.rgb, "a cycle reads as empty, not as a hang or a leak");
+    }
+
+    /// #150: what a reference costs (ruling 4: measure, do not assume). The same picture with 8 masks that each read nothing and
+    /// with 8 masks of which 4 read another, exported 7 times each; the medians are printed
+    /// (`cargo test -p storylight-pipeline --lib references_cost -- --nocapture`, through build.ps1) and the references are asserted
+    /// to cost under half as much again, a bound that only a per-pixel evaluation of the target (the thing the design avoids) would break.
+    #[test]
+    fn references_cost_a_read_not_an_evaluation() {
+        let (w, h) = (2048u32, 1366u32);
+        let grad = |x: u32, y: u32| (30 + (x * 190 / w) + (y % 7)) as u8;
+        let plain: Vec<masks::Mask> = (0..8).map(|i| lum_mask(0.1 + 0.05 * i as f32, 0.05, 0.9, 0.05, 0.1)).collect();
+        let mut refs = plain.clone();
+        for i in 4..8 {
+            refs[i] = mask_ref((i - 4) as u32, i % 2 == 0, 0.1);
+        }
+        let time = |ms: Vec<masks::Mask>| -> Option<f64> {
+            let mut v = Vec::new();
+            for _ in 0..7 {
+                let t = Instant::now();
+                develop_with(w, h, grad, |vp| vp.masks = ms.clone())?;
+                v.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            Some(v[3])
+        };
+        let (Some(a), Some(b)) = (time(plain), time(refs)) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        eprintln!("8 masks, {w}x{h}, median of 7 (includes the upload and the export): no references {a:.0} ms, 4 reading another {b:.0} ms ({:+.1} %)", (b / a - 1.0) * 100.0);
+        assert!(b < a * 1.5, "references cost {b:.0} ms against {a:.0} ms");
     }
 
     /// #149: a coloured picture developed after `setup` has changed the viewport.
