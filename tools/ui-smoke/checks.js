@@ -14064,12 +14064,13 @@
       const thumbBefore = thumbSrc(P, 1024);
       window.__SL_EMIT("bus://message", { topic: "develop.saved", payload: { path: P }, origin: "backend" });
       const after = renderedSrc(P);
-      ok("(#834) an edit settling on a photo gives its rendered picture a new address (the webview dedups images by address)", after !== before && /&e=\d+/.test(after) && !/&e=/.test(before), `${before} -> ${after}`);
+      ok("(#834) an edit settling on a photo gives its rendered picture a new address (the webview dedups images by address)", after !== before && /&e=[0-9a-z]+\.1$/.test(after) && /&e=[0-9a-z]+\.0$/.test(before), `${before} -> ${after}`);
+      ok("...and every address carries this launch's stamp, so no picture from an earlier launch is reused (the restart check)", /&e=([0-9a-z]+)\.1$/.exec(after)[1] === /&e=([0-9a-z]+)\.0$/.exec(before)[1] && /^[0-9a-z]+$/.test(RENDER_LAUNCH) && RENDER_LAUNCH.length >= 6, RENDER_LAUNCH);
       ok("...and the address is still the same photo at the same size", new URL(after).searchParams.get("path") === new URL(before).searchParams.get("path") && new URL(after).searchParams.get("px") === new URL(before).searchParams.get("px"));
-      ok("...an unedited photo's address is unchanged", renderedSrc("E:/x/other.CR3") === renderedSrc("E:/x/other.CR3") && !/&e=/.test(renderedSrc("E:/x/other.CR3")));
+      ok("...an unedited photo's address is unchanged from one ask to the next", renderedSrc("E:/x/other.CR3") === renderedSrc("E:/x/other.CR3") && /\.0$/.test(renderedSrc("E:/x/other.CR3")));
       ok("...the thumbnail's address is its own (the render tick), not the edit's", thumbSrc(P, 1024) === thumbBefore, thumbSrc(P, 1024));
       window.__SL_EMIT("bus://message", { topic: "develop.changed", payload: { path: P, edit: {} }, origin: "backend" });
-      ok("...every settled edit is another address", renderedSrc(P) !== after && /&e=2/.test(renderedSrc(P)), renderedSrc(P));
+      ok("...every settled edit is another address", renderedSrc(P) !== after && /\.2$/.test(renderedSrc(P)), renderedSrc(P));
       await wait(900); // the refresh is asked for; the photo's render is out of date until rendered/ready
       window.__SL_EMIT("bus://message", { topic: "rendered/ready", payload: { path: P }, origin: "backend" });
       await wait(300);
