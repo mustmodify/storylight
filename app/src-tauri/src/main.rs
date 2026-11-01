@@ -2249,6 +2249,7 @@ fn main() {
     // with Lightroom) was the bulk of a ~70 s first-open freeze when it ran on
     // the interactive path (2026-08-16); it is a startup chore, so it warms at
     // below-normal priority off the open path.
+    storylight_pipeline::dcp::set_cache_file(storylight_ingest::localdata::local_data_dir().join("dcp-index.tsv"));
     storylight_pipeline::dcp::warm_index(|s| {
         // Remembered between launches (dcp-index.tsv), so after the first run
         // `parsed` should be 0 and this a fraction of a second.
