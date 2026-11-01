@@ -878,15 +878,19 @@ function deriveScreen() {
   return { screen: "collections", detail: null };
 }
 
+/// One tick: report the screen if it changed since the last report that WENT THROUGH. A report that failed is asked again on the next tick (#851).
+function screenReportTick() {
+  const now = deriveScreen();
+  if (!now) return;
+  const key = JSON.stringify([now.screen, now.detail]);
+  if (key === lastScreen) return;
+  lastScreen = key;
+  invoke("ui_screen_report", { screen: now.screen, detail: now.detail }).catch(() => {
+    if (lastScreen === key) lastScreen = null;
+  });
+}
 function startScreenReports() {
-  setInterval(() => {
-    const now = deriveScreen();
-    if (!now) return;
-    const key = JSON.stringify([now.screen, now.detail]);
-    if (key === lastScreen) return;
-    lastScreen = key;
-    invoke("ui_screen_report", { screen: now.screen, detail: now.detail }).catch(() => {});
-  }, 500);
+  setInterval(screenReportTick, 500);
 }
 
 tabs.import.onclick = () => showView("import");

@@ -8207,6 +8207,30 @@
       }
     }
 
+    // --- #851 (e): a screen report that failed is sent again ---------------------------------------------------------------------
+    try {
+      const reports = () => window.__SL_CALLS.filter((c) => c.cmd === "ui_screen_report").length;
+      const wasLast = lastScreen, wasFail = window.__SL_INVOKE_FAIL;
+      try {
+        lastScreen = null;
+        window.__SL_INVOKE_FAIL = { ui_screen_report: "no" };
+        const n0 = reports();
+        screenReportTick();
+        await wait(20);
+        ok("a screen report that fails does not count as sent: the next tick asks again", reports() === n0 + 1 && lastScreen === null, `${reports() - n0} ${lastScreen}`);
+        window.__SL_INVOKE_FAIL = wasFail;
+        screenReportTick();
+        await wait(20);
+        screenReportTick();
+        ok("...and once it goes through, it is not repeated", reports() === n0 + 2 && lastScreen !== null, String(reports() - n0));
+      } finally {
+        lastScreen = wasLast;
+        window.__SL_INVOKE_FAIL = wasFail;
+      }
+    } catch (e) {
+      results.push({ name: "screen report resend (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- #848: a merge belongs to its bracket; closing the screen lets go of its preview ----------------------------------------
     try {
       const saved = { map: bracketMap, open: openLoupeG, coll: openCollection, reply: window.__SL_BUS_REPLY, body: document.body.style.cssText };
