@@ -991,8 +991,9 @@
     /* winnow-view (#751, ui/winnow.js): a whole-window screen of just the stack's photos, as large as they fit. While it is on the
        app's header and banners, the stack column, the stack's header and preview-view are hidden and the drawer fills the window.
        "No bands at all": nothing is drawn around a photo, only the 8 px gap and the plain dark background. */
-    body.winnow-view > header, body.winnow-view #banners, body.winnow-view #health-dropdown, body.winnow-view #preview-view,
+    body.winnow-view > header, body.winnow-view #banners > :not(#palette), body.winnow-view #health-dropdown, body.winnow-view #preview-view,
     body.winnow-view #library-body, body.winnow-view .stack-loupe .loupe-head { display: none !important; }
+    body.winnow-view .palette:not(.bottom) { top: 0; } /* the command palette stays usable in Winnow, at the top of the window (#846) */
     body.winnow-view .stack-loupe, body.winnow-view.preview-view-open .stack-loupe {
       position: fixed; inset: 0; width: auto; border: 0; border-radius: 0; box-shadow: none; background: #08070b; z-index: 200; transition: none;
     }
