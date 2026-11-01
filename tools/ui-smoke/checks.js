@@ -4305,6 +4305,43 @@
     }
   });
 
+  // --- #835: a card in the stack column that is too small for a badge shows a dot, not the badge ------------------
+  section("tiny stack cards drop their badge and name", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, groupings, flagMap: { ...flagMap }, qualityScores: { ...qualityScores }, coll: openCollection, filter: flagFilter, cls: document.body.className };
+    try {
+      const frames = (n) => Array.from({ length: n }, (_, i) => ({ filename: `t${i}.cr3`, path: `E:/x/t${i}.cr3` }));
+      const g = { key: "k835", uuid: "u835", count: 4, seed: 3, frames: frames(4), start: "2026-01-01 10:00:00", end: "2026-01-01 10:05:00" };
+      openCollection = { path: "E:/x", name: "x", count: 4 };
+      groupings = [g];
+      setQuality({});
+      setFlags({});
+      g.frames.forEach((f) => { flagMap[f.path.toLowerCase()] = 1; });
+      flagFilter = "all";
+      body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
+      paintGridFlags();
+      const count = () => body.querySelector(".stack .count");
+      const name = () => body.querySelector(".grouping-name");
+      ok("the rule: a column card is half a level-1 card, and 64 px is the line below which the badge goes (#835)",
+        stackColumnPlan(1400, 256).card >= SC_TINY && stackColumnPlan(1400, 100).card < SC_TINY, `${stackColumnPlan(1400, 256).card} ${stackColumnPlan(1400, 100).card} ${SC_TINY}`);
+      document.body.classList.add("stack-col");
+      const big = count().getBoundingClientRect();
+      ok("a normal column card keeps its badge: a pill with its text and its name", big.width > 14 && count().textContent.trim() !== "" && getComputedStyle(name()).display !== "none", `${big.width} ${getComputedStyle(name()).display}`);
+      document.body.classList.add("sc-tiny");
+      const small = count().getBoundingClientRect();
+      ok("a tiny card's badge is a small dot: no text size, about 10 px, its colour kept", small.width <= 12 && small.height <= 12 && parseFloat(getComputedStyle(count()).fontSize) === 0 && getComputedStyle(count()).backgroundColor !== "rgba(0, 0, 0, 0)", `${small.width}x${small.height} ${getComputedStyle(count()).backgroundColor}`);
+      ok("...and a tiny card shows no cut-off name", getComputedStyle(name()).display === "none");
+    } finally {
+      document.body.className = saved.cls;
+      flagFilter = saved.filter;
+      body.innerHTML = saved.html;
+      groupings = saved.groupings;
+      setFlags(saved.flagMap);
+      setQuality(saved.qualityScores);
+      openCollection = saved.coll;
+    }
+  });
+
   // --- S opens and closes the stack (#589) ------------------------------------------
   // P is Pick, so S is Stack: on the grid it opens the selected stack (the first in
   // grid order when several are selected); in an open stack it closes it. Rebindable like

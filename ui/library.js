@@ -3662,6 +3662,7 @@ function applyBodyClasses() {
   cl.toggle("winnow-view", !!(v.winnow && v.winnow.on));
   cl.toggle("stack-col", !!stackCol);
   cl.toggle("sc-one-wide", !!(stackCol && stackCol.oneWide));
+  cl.toggle("sc-tiny", !!(stackCol && stackCol.tiny)); // the cards are too small for a badge (#835)
 }
 SL.render((next, prev) => {
   if (next.view.library === prev.view.library) return;
@@ -3713,6 +3714,10 @@ const SC_PAD = 16;
 const SC_SBAR = 10;
 /// Two cards wide when that column is at most this much of the Library view's width, else one (a first guess; JW judges it).
 const SC_MAX_FRAC = 0.22;
+/// A stack card in the column narrower than this is too small for a count badge over its photo, or for its name (#835, JW: "if they were going
+/// to be that size, the 'flagged' bits should be gone"): the badge shrinks to a small corner dot of its colour and the name goes. The column's
+/// cards are half a level-1 card (at least about 117 px by `level1CardWidth`), so this is for a window or a Size setting that makes them smaller.
+const SC_TINY = 64;
 /// The collection grid's own numbers (.groupings in ui/index.html): the gap, the smallest card, the wrap's padding.
 const SC_L1_GAP = 36;
 const SC_L1_MIN = 235;
@@ -3754,6 +3759,7 @@ function setStackColumnVars(l1) {
   const st = document.body.style;
   st.setProperty("--sc-n", String(plan.n));
   if (stackCol) stackCol.oneWide = plan.n === 1; // the cards are stacked: a drop beside one is above or below (#750); asked of this, not of the class
+  if (stackCol) stackCol.tiny = plan.card < SC_TINY;
   applyBodyClasses();
   st.setProperty("--sc-card", `${plan.card}px`);
   st.setProperty("--sc-w", `${plan.w}px`);
