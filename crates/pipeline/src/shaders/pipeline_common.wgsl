@@ -743,7 +743,10 @@ fn apply_masks(raw: vec3<f32>) {
     G_MASK_S = hs.y;
     for (var i = 0u; i < n; i = i + 1u) {
         let a = mask_alpha(i, v, hs.x, hs.y);
-        G_ALPHA[i] = a;
+        // only a mask that a later mask reads keeps its alpha (head.w): with no references nothing is stored
+        if (mask_set.blocks[i].head.w > 0.5) {
+            G_ALPHA[i] = a;
+        }
         if (a > 0.0) {
             let b = mask_set.blocks[i];
             G_LOCAL.ev = G_LOCAL.ev + a * b.l1.x;

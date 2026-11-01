@@ -351,7 +351,7 @@ pub fn range_value(linear_luma: f32, exposure_ev: f32) -> f32 {
 /// The shader's uniform: [`MAX_MASKS`] blocks of [`BLOCK_VEC4S`] vec4s, the masks beyond
 /// [`MAX_MASKS`] (and the components beyond [`MAX_COMPONENTS`]) left out.
 ///
-/// A block: head `(amount, invert, components, 0)`; local rows `(exposure, contrast, highlights,
+/// A block: head `(amount, invert, components, read)` (`read` 1 when a later mask reads this one's alpha); local rows `(exposure, contrast, highlights,
 /// shadows)`, `(whites, blacks, temp, tint)`, `(saturation, vibrance, texture, clarity)`; then per
 /// component `(op, invert, kind, extra)` and four numbers: kind 0 luminance `(lo, lo_feather, hi,
 /// hi_feather)`; 1 hue `(centre, width, feather, min_sat)`; 2 linear `(x0, y0, x1, y1)`; 3 radial
@@ -361,12 +361,24 @@ pub fn pack(masks: &[Mask]) -> Vec<f32> {
     let mut out = vec![0.0f32; BUFFER_FLOATS];
     let order = eval_order(masks);
     let pos = positions(&order);
+    // which blocks a LATER block reads: only those keep their alpha in the shader's array (a render with no references stores nothing)
+    let mut read = vec![false; order.len()];
+    for (blk, &mi) in order.iter().enumerate() {
+        for c in masks[mi].components.iter().take(MAX_COMPONENTS) {
+            if let Kind::Mask { target } = c.kind {
+                let t = target as usize;
+                if t < pos.len() && pos[t] < blk {
+                    read[pos[t]] = true;
+                }
+            }
+        }
+    }
     for (blk, &mi) in order.iter().enumerate() {
         let m = &masks[mi];
         let b = &mut out[blk * BLOCK_FLOATS..(blk + 1) * BLOCK_FLOATS];
         let comps = &m.components[..m.components.len().min(MAX_COMPONENTS)];
         let l = &m.local;
-        b[0..4].copy_from_slice(&[m.amount, m.invert as u8 as f32, comps.len() as f32, 0.0]);
+        b[0..4].copy_from_slice(&[m.amount, m.invert as u8 as f32, comps.len() as f32, read[blk] as u8 as f32]);
         b[4..8].copy_from_slice(&[l.exposure, l.contrast, l.highlights, l.shadows]);
         b[8..12].copy_from_slice(&[l.whites, l.blacks, l.temp, l.tint]);
         b[12..16].copy_from_slice(&[l.saturation, l.vibrance, l.texture, l.clarity]);
@@ -661,6 +673,9 @@ mod tests {
         assert_eq!(overlay_block(&[user.clone(), sky.clone()], 2), 1, "the sky the first");
         assert_eq!(overlay_block(&[user.clone(), sky.clone()], 0), 0, "none stays none");
         assert_eq!(overlay_block(&[user.clone(), sky.clone()], 9), 9, "past the end is left to the shader's own check");
+        assert_eq!(packed[3], 1.0, "block 0 (the sky) is read by a later block, so it keeps its alpha");
+        assert_eq!(packed[b1 + 3], 0.0, "block 1 is read by nobody");
+        assert_eq!(pack(&[sky.clone(), sky.clone()])[3], 0.0, "no references, nothing kept");
         // a reference to nothing or round a cycle packs as 255
         let lone = pack(&[mask(vec![reference(NO_MASK)])]);
         assert_eq!(lone[16 + 3], 255.0);
