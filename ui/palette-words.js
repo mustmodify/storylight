@@ -13,36 +13,48 @@
 //   value: "flag" (pick | reject | clear, matched by prefix), "text" (the rest of the
 //   line, verbatim, no quotes), or absent.
 //   generic: the entry a command-id match should land on first (`poflse`).
+//   needs: where the word makes sense (#831). "collection" = a collection is open (Library or Develop: it acts on its photos, its
+//   stacks or its screen); "develop" = Develop only; absent = anywhere, Welcome included. A word that needs more than the screen has
+//   is not offered: on Welcome nothing is open, and a word must never act on the collection that was open last.
 
 const PALETTE_WORDS = [
-  { words: ["pick"], command: "photo.flag.set", params: { flag: "pick" }, label: "Pick", takes: "photos" },
-  { words: ["reject"], command: "photo.flag.set", params: { flag: "reject" }, label: "Reject", takes: "photos" },
-  { words: ["unflag", "clear"], command: "photo.flag.set", params: { flag: null }, label: "Clear the flag", takes: "photos" },
-  { words: ["flag"], command: "photo.flag.set", params: {}, label: "Flag", takes: "photos", value: "flag", generic: true },
-  { words: ["name"], command: "stack.name.set", params: {}, label: "Name the stack", takes: "stack", value: "text", generic: true },
-  { words: ["cover"], command: "stack.cover.set", params: {}, label: "Set the collection's cover", takes: "photo", generic: true },
-  { words: ["copy"], command: "develop.copy.open", params: {}, label: "Copy settings", takes: "none", generic: true },
-  { words: ["paste"], command: "develop.paste.run", params: {}, label: "Paste settings", takes: "none", generic: true },
-  { words: ["crop"], command: "develop.crop.toggle", params: {}, label: "Crop tool", takes: "none", generic: true },
-  { words: ["eyedropper", "wb"], command: "develop.eyedropper.toggle", params: {}, label: "White balance eyedropper", takes: "none", generic: true },
-  { words: ["tag"], command: "photo.tag.set", params: {}, mode: "add", label: "Add a tag", takes: "photos", value: "text", generic: true },
-  { words: ["rescore"], command: "photo.score.set", params: {}, label: "Score by hand", takes: "photos", value: "text", generic: true },
-  { words: ["caption"], command: "photo.caption.set", params: {}, label: "Caption photos", takes: "photos", value: "text", generic: true },
-  { words: ["untag"], command: "photo.tag.set", params: {}, mode: "remove", label: "Remove a tag", takes: "photos", value: "text" },
-  { words: ["preset"], command: "develop.preset.run", params: {}, label: "Apply a preset", takes: "photos", value: "text", generic: true },
+  { words: ["pick"], command: "photo.flag.set", params: { flag: "pick" }, label: "Pick", takes: "photos" , needs: "collection" },
+  { words: ["reject"], command: "photo.flag.set", params: { flag: "reject" }, label: "Reject", takes: "photos" , needs: "collection" },
+  { words: ["unflag", "clear"], command: "photo.flag.set", params: { flag: null }, label: "Clear the flag", takes: "photos" , needs: "collection" },
+  { words: ["flag"], command: "photo.flag.set", params: {}, label: "Flag", takes: "photos", value: "flag", generic: true , needs: "collection" },
+  { words: ["name"], command: "stack.name.set", params: {}, label: "Name the stack", takes: "stack", value: "text", generic: true , needs: "collection" },
+  { words: ["cover"], command: "stack.cover.set", params: {}, label: "Set the collection's cover", takes: "photo", generic: true , needs: "collection" },
+  { words: ["copy"], command: "develop.copy.open", params: {}, label: "Copy settings", takes: "none", generic: true , needs: "develop" },
+  { words: ["paste"], command: "develop.paste.run", params: {}, label: "Paste settings", takes: "none", generic: true , needs: "collection" },
+  { words: ["crop"], command: "develop.crop.toggle", params: {}, label: "Crop tool", takes: "none", generic: true , needs: "develop" },
+  { words: ["eyedropper", "wb"], command: "develop.eyedropper.toggle", params: {}, label: "White balance eyedropper", takes: "none", generic: true , needs: "develop" },
+  { words: ["tag"], command: "photo.tag.set", params: {}, mode: "add", label: "Add a tag", takes: "photos", value: "text", generic: true , needs: "collection" },
+  { words: ["rescore"], command: "photo.score.set", params: {}, label: "Score by hand", takes: "photos", value: "text", generic: true , needs: "collection" },
+  { words: ["caption"], command: "photo.caption.set", params: {}, label: "Caption photos", takes: "photos", value: "text", generic: true , needs: "collection" },
+  { words: ["untag"], command: "photo.tag.set", params: {}, mode: "remove", label: "Remove a tag", takes: "photos", value: "text" , needs: "collection" },
+  { words: ["preset"], command: "develop.preset.run", params: {}, label: "Apply a preset", takes: "photos", value: "text", generic: true , needs: "collection" },
   { words: ["undo"], command: "history.undo", params: { scope: "library" }, label: "Undo", takes: "none", generic: true },
   { words: ["redo"], command: "history.redo", params: { scope: "library" }, label: "Redo", takes: "none", generic: true },
   { words: ["synchronize", "sync"], command: "library.sync.run", params: {}, label: "Synchronize", takes: "none", generic: true },
-  { words: ["search", "s"], view: "search", label: "Search this stack or collection", takes: "none", value: "text" },
-  { words: ["winnow", "survey"], view: "winnow", label: "Winnow the open stack", takes: "none" },
-  { words: ["preview", "prev"], view: "previewView", label: "Preview-view of the focused photo", takes: "none" },
-  { words: ["closepreview", "unpreview"], view: "previewClose", label: "Close preview-view (Esc)", takes: "none" },
-  { words: ["full"], view: "full", label: "Full-view of the focused photo", takes: "none" },
-  { words: ["back"], view: "back", label: "Back one level (Esc, the side button)", takes: "none" },
-  { words: ["numbers", "number"], view: "numbers", label: "Numbers over the photos", takes: "none" },
-  { words: ["show"], view: "show", label: "Show only some flags", takes: "none", value: "flags" },
+  { words: ["search", "s"], view: "search", label: "Search this stack or collection", takes: "none", value: "text" , needs: "collection" },
+  { words: ["winnow", "survey"], view: "winnow", label: "Winnow the open stack", takes: "none" , needs: "collection" },
+  { words: ["preview", "prev"], view: "previewView", label: "Preview-view of the focused photo", takes: "none" , needs: "collection" },
+  { words: ["closepreview", "unpreview"], view: "previewClose", label: "Close preview-view (Esc)", takes: "none" , needs: "collection" },
+  { words: ["full"], view: "full", label: "Full-view of the focused photo", takes: "none" , needs: "collection" },
+  { words: ["back"], view: "back", label: "Back one level (Esc, the side button)", takes: "none" , needs: "collection" },
+  { words: ["numbers", "number"], view: "numbers", label: "Numbers over the photos", takes: "none" , needs: "collection" },
+  { words: ["show"], view: "show", label: "Show only some flags", takes: "none", value: "flags" , needs: "collection" },
   { words: ["border"], view: "border", label: "Photo border widths and the selection wash", takes: "none", value: "text" },
+  { words: ["trace", "traces"], command: "trace.run", params: {}, label: "Write a trace now", takes: "none", generic: true },
 ];
+
+/// Is `entry` on offer on `screen` (the store's view.screen: home, import, library, develop, analysis, hdr, settings, dev)? (#831)
+function paletteAvailableOn(entry, screen) {
+  const needs = entry.needs || "";
+  if (needs === "develop") return screen === "develop";
+  if (needs === "collection") return screen === "library" || screen === "develop";
+  return true;
+}
 
 // -------------------------------------------------------------- /border (#773)
 
