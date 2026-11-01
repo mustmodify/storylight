@@ -454,7 +454,20 @@ function pvFlagMenuOutside(e) {
 let pvObserver = null;
 function pvWatch(loupe, el) {
   if (typeof ResizeObserver !== "function") return;
-  if (!pvObserver) pvObserver = new ResizeObserver(() => placePreviewView());
+  // The pane is placed in the next frame, not inside the observer's own delivery: placing it changes the size of what the observer watches,
+  // which in the same delivery is the "ResizeObserver loop completed with undelivered notifications" error (#842: one on every return to
+  // the Library over an open preview). One placement per frame however many sizes changed.
+  if (!pvObserver) {
+    const obs = new ResizeObserver(() => {
+      if (obs.queued) return;
+      obs.queued = true;
+      requestAnimationFrame(() => {
+        obs.queued = false;
+        placePreviewView();
+      });
+    });
+    pvObserver = obs;
+  }
   pvObserver.observe(el);
   pvObserver.observe(loupe);
 }
