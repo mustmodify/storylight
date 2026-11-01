@@ -3402,7 +3402,12 @@ function wireGrouping(g, card) {
   const stack = root.querySelector(".stack");
   // Dragging and opening act on the real stack; the scrub shows what the tile shows.
   wireStackDrag(groupings.find((x) => x.key === g.key) || g, stack);
-  wireStackScrub(stack, () => { const x = cur(); return sampleAcross(x.frames, Math.min(5, x.count)).map((f) => f.path); });
+  // The scrub samples the frames that pass the flag filter, as the tile was drawn from (#836: with picks only, a stack of three with one pick
+  // showed all three); read when the pointer comes in, so a filter changed since the wiring counts.
+  wireStackScrub(stack, () => {
+    const x = filterStacks([cur()], flagFilter)[0];
+    return x ? sampleAcross(x.frames, Math.min(5, x.count)).map((f) => f.path) : [];
+  });
   // Right-click for grid actions: flag the selection, rename, merge (#130).
   stack.addEventListener("contextmenu", (ev) => {
     ev.preventDefault();

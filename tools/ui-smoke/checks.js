@@ -4237,6 +4237,40 @@
       ok("...the header counts what is shown", shownCountText() === "3 of 12 photos shown", shownCountText());
       ok("...and the drawer's count follows the same rule", loupeSubText(g) === "3 photos \u00b7 9 hidden", loupeSubText(g));
 
+      // #836: the hover scrub shows what the tile shows. With Picks only and one stack of three picks, the scrub's frames are those three, never a
+      // rejected one; with the filter off they come from all twelve; and a filter changed after the wiring counts at the next hover.
+      {
+        // The warm-up of the scrub frames is `new Image().src = thumbSrc(p)`: an Image that remembers what it was asked to load shows which frames
+        const RealImage = window.Image;
+        const asked = [];
+        window.Image = class extends RealImage {
+          set src(v) { asked.push(decodeURIComponent(String(v))); super.src = v; }
+          get src() { return super.src; }
+        };
+        try {
+          g.frames.forEach((f, i) => { f.epoch = 1000 + i * 10; }); // sampleAcross spreads by capture time
+          const card = body.querySelector(".grouping");
+          wireGrouping(g, card);
+          const stack = card.querySelector(".stack");
+          const hoverOnce = () => {
+            asked.length = 0;
+            stack.dispatchEvent(new PointerEvent("pointerenter", { bubbles: false }));
+            const frames = [...new Set(asked.map((u) => (u.match(/E:\/x\/f\d+\.cr3/i) || [])[0]).filter(Boolean))];
+            stack.dispatchEvent(new PointerEvent("pointerleave", { bubbles: false }));
+            return frames;
+          };
+          const shown = hoverOnce();
+          ok("Picks only: hovering the stack scrubs through its three picks, never a rejected frame (#836)",
+            shown.length >= 2 && shown.every((p) => ["e:/x/f9.cr3", "e:/x/f10.cr3", "e:/x/f11.cr3"].includes(p)), JSON.stringify(shown));
+          flagFilter = "all"; // changed after the wiring, no repaint
+          const all = hoverOnce();
+          ok("...and with the filter off again, the next hover samples the whole stack", all.some((p) => !["e:/x/f9.cr3", "e:/x/f10.cr3", "e:/x/f11.cr3"].includes(p)), JSON.stringify(all));
+          flagFilter = "picks";
+        } finally {
+          window.Image = RealImage;
+        }
+      }
+
       // Hide rejects, with two unflagged frames.
       delete flagMap["e:/x/f0.cr3"];
       delete flagMap["e:/x/f1.cr3"];
