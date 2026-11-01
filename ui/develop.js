@@ -2608,21 +2608,42 @@ async function refreshHistogram() {
   histogramFrames = 0;
   histogramBusy = true;
   let h;
+  let refused = false;
   try {
     h = await invoke("histogram");
   } catch {
-    // The viewport is not ready, or the histogram shader is still compiling (the first
-    // Develop open of a run): ask again shortly, for up to 20 s.
-    if (histogramRetries++ < 40) histogramTimer = setTimeout(refreshHistogram, 500);
-    return;
+    refused = true;
   } finally {
     histogramBusy = false;
+  }
+  if (refused) {
+    // The viewport is not ready, or the histogram shader is still compiling (the first Develop open of a run). The app says
+    // `histogram.ready` the moment the shader lands (#627) and the listener below asks again: nothing polls. If that fact came while
+    // this request was out, it asked for another read: do it now. One slow retry covers a viewport that was not there at all.
+    if (histogramAgain) {
+      histogramAgain = false;
+      refreshHistogram();
+    } else if (histogramRetries++ < 1) {
+      histogramTimer = setTimeout(refreshHistogram, 5000);
+    }
+    return;
   }
   drawHistogram(canvas, h);
   if (histogramAgain) {
     histogramAgain = false;
     refreshHistogram();
   }
+}
+
+/// The histogram's shader finished compiling (#627, `histogram.ready`: the pipeline crate's compile thread, published by the app): read
+/// the picture on screen now. Before it, a refused read was asked again every 500 ms.
+if (window.Bus) {
+  window.Bus.on("histogram.ready", () => {
+    if (!currentDevelopPath) return;
+    clearTimeout(histogramTimer);
+    histogramRetries = 0;
+    refreshHistogram();
+  });
 }
 
 function drawHistogram(canvas, h) {

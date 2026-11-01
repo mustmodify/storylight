@@ -679,6 +679,7 @@ const CACHE_HEADER: &str = "storylight-dcp-index v1";
 /// cheap (Windows hands back size and mtime with the listing); reading the
 /// files was the cost. Now only new or changed files are read. A missing,
 /// unreadable or stale cache just means a full scan, as before.
+#[cfg(test)]
 fn build_index(roots: &[PathBuf], cache: &Path) -> (Index, IndexStats) {
     build_index_at(roots, Some(cache))
 }

@@ -10177,16 +10177,36 @@
       results.push({ name: "thumbnail shimmer (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- the histogram is asked for again while its shader compiles (#598) ----
+    // --- a refused histogram waits for histogram.ready, it is not asked for on a timer (#598, #627) ----
     try {
       const pathWas = currentDevelopPath;
       currentDevelopPath = "E:/a.cr3";
-      window.__SL_HISTOGRAM_FAIL = 2;
-      const n0 = window.__SL_CALLS.filter((c) => c.cmd === "histogram").length;
+      const count = () => window.__SL_CALLS.filter((c) => c.cmd === "histogram").length;
+      window.__SL_HISTOGRAM_FAIL = 1;
+      let n0 = count();
       scheduleHistogram();
       await wait(1900);
-      const asked = window.__SL_CALLS.filter((c) => c.cmd === "histogram").length - n0;
-      ok("a refused histogram is asked for again until it answers, then no more", asked === 3, `${asked} requests`);
+      ok("a refused histogram is not asked for again on a timer (no 500 ms polling)", count() - n0 === 1, `${count() - n0} requests in 1.9 s`);
+      window.Bus.publish("histogram.ready", {});
+      await wait(50);
+      ok("...and histogram.ready asks for it once, which answers", count() - n0 === 2 && window.__SL_HISTOGRAM_FAIL === 0, `${count() - n0} requests`);
+      // the fact arrives while the refused request is still out: it is read again at once, not lost
+      window.__SL_HISTOGRAM_FAIL = 1;
+      await wait(400);
+      n0 = count();
+      scheduleHistogram();
+      await wait(0);
+      refreshHistogram(); // the request is out (busy)
+      window.Bus.publish("histogram.ready", {});
+      await wait(50);
+      ok("histogram.ready that comes while a refused request is out is not lost: it is asked again", count() - n0 >= 2, `${count() - n0} requests`);
+      // off Develop (no photo) the fact asks for nothing
+      currentDevelopPath = null;
+      await wait(400);
+      n0 = count();
+      window.Bus.publish("histogram.ready", {});
+      await wait(50);
+      ok("...and with no photo in Develop the fact asks for nothing", count() === n0, `${count() - n0} requests`);
       window.__SL_HISTOGRAM_FAIL = 0;
       currentDevelopPath = pathWas;
     } catch (e) {
