@@ -3742,6 +3742,8 @@ const SC_MAX_FRAC = 0.22;
 /// to be that size, the 'flagged' bits should be gone"): the badge shrinks to a small corner dot of its colour and the name goes. The column's
 /// cards are half a level-1 card (at least about 117 px by `level1CardWidth`), so this is for a window or a Size setting that makes them smaller.
 const SC_TINY = 64;
+/// The smallest a stack card in the column is ever sized to: a measure that came back 0 or negative (a hidden view) is clamped to this, never written (#844).
+const SC_MIN_CARD = 24;
 /// The collection grid's own numbers (.groupings in ui/index.html): the gap, the smallest card, the wrap's padding.
 const SC_L1_GAP = 36;
 const SC_L1_MIN = 235;
@@ -3758,7 +3760,7 @@ function level1CardWidth(viewW) {
 /// The column for cards `l1w` wide at level 1 on a view `viewW` wide: how many cards across, one card's width, the
 /// column's width.
 function stackColumnPlan(viewW, l1w) {
-  const card = l1w / 2;
+  const card = Math.max(SC_MIN_CARD, l1w / 2); // never zero or negative: a 0 measure (a hidden view, a tile not laid out) must not size the column (#844)
   const wide = (n) => n * card + (n - 1) * SC_GAP_X + 2 * SC_PAD + SC_SBAR;
   const n = wide(2) <= viewW * SC_MAX_FRAC ? 2 : 1;
   return { n, card, w: wide(n) };
@@ -3779,6 +3781,12 @@ function stackColumnTop() {
 let stackCol = null;
 
 function setStackColumnVars(l1) {
+  // The library view is hidden (another screen is up) or the card measured 0: the numbers below are clamped, never 0 or negative, but they are not
+  // a real measure: say so, and mark the column stale so that showing the library measures it again (#844)
+  if (!(views.library.offsetWidth > 0) || !(l1 > 0)) {
+    if (stackCol && !stackCol.stale) slog(`stack column: measured ${views.library.offsetWidth} px for the view and ${Math.round(l1)} px for a card; sized at the minimum and re-measured when the library shows`, "warn");
+    if (stackCol) stackCol.stale = true;
+  }
   const plan = stackColumnPlan(views.library.offsetWidth, l1);
   const st = document.body.style;
   st.setProperty("--sc-n", String(plan.n));
@@ -3873,7 +3881,8 @@ function enterStackColumn() {
   if (!body) return;
   const stackTile = body.querySelector(".grouping .stack");
   const sb = view.offsetWidth - view.clientWidth;
-  const l1 = stackTile ? stackTile.getBoundingClientRect().width : level1CardWidth(view.offsetWidth - sb);
+  const measured = stackTile ? stackTile.getBoundingClientRect().width : 0;
+  const l1 = measured > 0 ? measured : level1CardWidth(view.offsetWidth - sb); // a tile not laid out (0 wide) falls back to what the grid would give
   const first = cardRects();
   stackCol = { l1, sb, viewScroll: view.scrollTop };
   applyBodyClasses();
@@ -3922,11 +3931,27 @@ window.addEventListener("resize", () => {
   if (!stackCol) return;
   const view = views.library;
   // Behind Develop (or any other screen) the library view is display:none and measures 0 wide: a stack column sized from that is a negative
-  // card width (--sc-card -26px, --sc-w 16px), which draws the preview view's rail as slivers and is still there when Back shows the view (#844)
-  if (!(view.offsetWidth > 0)) return;
+  // card width (--sc-card -26px, --sc-w 16px), which draws the preview view's rail as slivers and is still there when Back shows the view (#844).
+  // So it only marks the column stale here; showView measures it once when the library shows (remeasureStackColumnIfStale).
+  if (!(view.offsetWidth > 0)) {
+    if (!stackCol.stale) slog("stack column: a window resize while the library is hidden: the column is measured again when it shows", "info");
+    stackCol.stale = true;
+    return;
+  }
   setStackColumnVars(level1CardWidth(view.offsetWidth - stackCol.sb));
   placePreviewView();
 });
+
+/// Showing the library (showView) measures the stack column once if a resize came while it was hidden, or if it was last sized from a 0 measure (#844).
+function remeasureStackColumnIfStale() {
+  const view = views.library;
+  if (!stackCol || !stackCol.stale || !(view.offsetWidth > 0)) return;
+  stackCol.stale = false;
+  stackCol.sb = view.offsetWidth - view.clientWidth;
+  setStackColumnVars(level1CardWidth(view.offsetWidth - stackCol.sb));
+  placePreviewView();
+  if (stackOpen()) layoutDrawer();
+}
 
 function closeLoupe() {
   const l = document.querySelector(".stack-loupe");
