@@ -1223,7 +1223,9 @@
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, flags: { ...flagMap }, focus: focusFile, develop: openInDevelop };
     const opened = [];
     const mark = window.__SL_CALLS.length; // later sections count requests from the start: leave none of ours
+    const libWas849 = onScreen("library");
     try {
+      setScreen("library"); // full-view is the library's sheet: its keys need the library on screen (#849)
       openCollection = openCollection || { name: "c", path: "E:/x" };
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3`, captured: `10:0${n}` }));
@@ -1297,6 +1299,26 @@
       fullViewOpen("E:/x/b.cr3", g);
       press("Enter");
       ok("Enter asks for Develop on the photo shown", window.__SL_CALLS.some((c) => c.cmd === "open_preview" && c.args.path === "E:/x/b.cr3") && !fullViewIsOpen());
+      // #849: full-view is the library's sheet
+      fullViewOpen("E:/x/b.cr3", g);
+      showView("settings");
+      ok("opening another screen (Settings) closes full-view: nothing of the sheet stays, the fullview-open class goes", !fullViewIsOpen() && document.getElementById("fullview").hidden && !document.body.classList.contains("fullview-open"), `${fullViewIsOpen()} ${document.body.classList.contains("fullview-open")}`);
+      showView("library");
+      fullViewOpen("E:/x/b.cr3", g);
+      const idx = SL.getState().view.library.full.index;
+      setScreen("settings"); // the screen changed some way that did not go through showView: the keys are still not the sheet's
+      press("ArrowRight");
+      press("p");
+      ok("with another screen showing, full-view's keys do nothing (no step, no flag on the hidden photo)", SL.getState().view.library.full.index === idx && flagMap["e:/x/b.cr3"] === undefined, `${SL.getState().view.library.full.index} ${flagMap["e:/x/b.cr3"]}`);
+      setScreen("library");
+      fullViewClose(false);
+      fullViewOpen("E:/x/b.cr3", g);
+      fullView.deepHeld = true;
+      const rel0 = window.__SL_CALLS.filter((c) => c.cmd === "fullview_release").length;
+      fullViewOpen("E:/x/c.cr3", g); // /full again while one is open
+      ok("opening full-view while it is open lets go of the backend's hold on the first photo", window.__SL_CALLS.filter((c) => c.cmd === "fullview_release").length === rel0 + 1, String(window.__SL_CALLS.filter((c) => c.cmd === "fullview_release").length - rel0));
+      fullViewClose(false);
+
 
       const down = new MouseEvent("mousedown", { button: 1, bubbles: true, cancelable: true });
       fig("c").dispatchEvent(down);
@@ -1311,6 +1333,7 @@
       openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       Object.assign(flagMap, saved.flags);
+      toggleScreen("library", libWas849);
     }
   });
 
@@ -7917,6 +7940,37 @@
       results.push({ name: "HDR merge task (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+
+    // --- #849: entering a collection takes the old collection's drawer away at once --------------------------------------------
+    {
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML };
+      const wasLib = onScreen("library");
+      try {
+        setScreen("library");
+        openCollection = { name: "c849", path: "E:/c849" };
+        const frames = ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/c849/${n}.cr3`, captured: "10:00", epoch: 1000 }));
+        const g = { key: "k849", uuid: "u-849", is_stack: true, count: 3, start: 0, end: 0, frames, name: "K849" };
+        for (const f of frames) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+        groupings = [g];
+        expandStack(g, null);
+        previewViewOpen(frames[1].path, g);
+        const seq0 = switchSeq;
+        ok("(set up: the old collection's drawer and preview-view are open)", !!document.querySelector(".stack-loupe") && previewViewIsOpen());
+        await enterCollection({ name: "other849", path: "E:/other849", count: 0 });
+        ok("entering another collection removes the old drawer, preview-view and stack column at once", !document.querySelector(".stack-loupe") && !previewViewIsOpen() && !document.body.classList.contains("stack-col") && !document.body.classList.contains("loupe-open"), `${!!document.querySelector(".stack-loupe")} ${previewViewIsOpen()} ${document.body.className}`);
+        ok("...and a switch still on its way is called off (the switch counter moved)", switchSeq > seq0, `${seq0} ${switchSeq}`);
+      } catch (e) {
+        results.push({ name: "entering a collection removes the old drawer (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { if (previewViewIsOpen()) previewViewClose(); removeLoupe(); } catch (e) {}
+        groupings = saved.groupings;
+        openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+        for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+        Object.assign(dimsMap, saved.dims);
+        $("library-body").innerHTML = saved.html;
+        toggleScreen("library", wasLib);
+      }
+    }
 
     // --- #848: a merge belongs to its bracket; closing the screen lets go of its preview ----------------------------------------
     try {
