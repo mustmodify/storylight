@@ -2086,6 +2086,7 @@ mod rank_tests {
             spread_ev: Some(2.0),
             left_right_ev: Some(0.0),
             top_bottom_ev: Some(0.0),
+            clip_any: None,
             sharp: Some(sharp),
             eyes,
         }
@@ -2104,6 +2105,48 @@ mod rank_tests {
             eye_cap: 20,
         });
         m
+    }
+
+    /// #833: on a portrait "soft" comes from the FACE. JW's _T1A9636: a sharp face (variance 1234, grade 4) in a frame whose sharpest region
+    /// reads 390 (grade 2) was called "a little soft". The face is the verdict now; the region value speaks when no face is judged, or a
+    /// judged face has no sharpness measured; a soft face is still found, once (its own "face-soft", not also "soft").
+    #[test]
+    fn a_sharp_face_in_a_frame_with_a_soft_region_is_not_called_soft() {
+        let kinds = |m: &analysis::Measured| issues_of(m).into_iter().map(|i| i.kind).collect::<Vec<_>>();
+        assert!(sharpness_score(389.8) < 4.0, "the region value alone would be called soft");
+        assert!(kinds(&frame(389.8)).contains(&"soft".to_string()), "no face: the region value, as before");
+        let sharp_face = with_face(frame(389.8), face(1234.0, None), true);
+        assert!(!kinds(&sharp_face).contains(&"soft".to_string()), "a sharp face: {:?}", kinds(&sharp_face));
+        assert!(!kinds(&sharp_face).contains(&"face-soft".to_string()));
+        let mut unmeasured = face(0.0, None);
+        unmeasured.sharp = None;
+        assert!(kinds(&with_face(frame(389.8), unmeasured, true)).contains(&"soft".to_string()), "a judged face with no sharpness measured leaves the region to speak");
+        let soft_face = with_face(frame(900.0), face(6.0, None), true);
+        let k = kinds(&soft_face);
+        assert!(k.contains(&"face-soft".to_string()) && !k.contains(&"soft".to_string()), "a soft face is found once: {k:?}");
+        // a face too small to judge does not take the verdict from the frame
+        let mut tiny = face(1234.0, None);
+        tiny.rect = subjects::Rect { x1: 0.4, y1: 0.2, x2: 0.41, y2: 0.21 };
+        assert!(kinds(&with_face(frame(389.8), tiny, true)).contains(&"soft".to_string()), "an unjudged face: the region speaks");
+    }
+
+    /// #833: a face with any channel clipped over much of its box is flagged and caps the exposure grade. JW's _T1A9541 (54% of the face
+    /// box clipped, mean brightness 198 so face-brightness passes) fails; his tack-sharp _T1A0186 (10%) does not; no measurement, no issue.
+    #[test]
+    fn a_burnt_out_face_is_flagged_and_a_well_lit_one_is_not() {
+        let kinds = |c: Option<f32>| {
+            let mut f = face(1000.0, None);
+            f.luma = Some(198.0);
+            f.clip_any = c;
+            let m = with_face(frame(500.0), f, true);
+            (issues_of(&m).into_iter().map(|i| i.kind).collect::<Vec<_>>(), rank_parts(&m).1)
+        };
+        let (burnt, burnt_exposure) = kinds(Some(0.54));
+        assert!(burnt.contains(&"face-clipped".to_string()) && !burnt.contains(&"face-bright".to_string()), "{burnt:?}");
+        let (lit, lit_exposure) = kinds(Some(0.10));
+        assert!(!lit.contains(&"face-clipped".to_string()), "{lit:?}");
+        assert!(kinds(None).0.iter().all(|k| k != "face-clipped"), "an old record with no measure is not flagged");
+        assert!(burnt_exposure < lit_exposure, "the burnt face caps the exposure sub-score: {burnt_exposure} vs {lit_exposure}");
     }
 
     fn eyes(blink: f32) -> Option<subjects::Eyes> {
@@ -2383,7 +2426,13 @@ fn issues_in(m: &analysis::Measured, burst: rubric::face::Burst) -> Vec<Issue> {
         }];
     }
     let mut issues = Vec::new();
-    if let Some(s) = m.sharp {
+    // On a portrait "soft" comes from the FACE (#833): JW's _T1A9636 has a sharp face (grade 4) and a soft background, and the frame's
+    // sharpest REGION called it "a little soft". A judged face with a measured sharpness is the verdict (its own "face-soft" issue,
+    // below); the frame's region value speaks only when there is no such face. The face's own variance is the interim reading: #187's
+    // face reading (the near eye with an inter-ocular floor, clip-free cheek MLV) replaces it when that lands. Every consumer of "soft"
+    // (acceptability, rank, the tag and the row, the filters) reads this one place.
+    let face_judges_sharpness = m.subjects.as_ref().and_then(rubric::face::judged).is_some_and(|f| f.sharp.is_some());
+    if let (Some(s), false) = (m.sharp, face_judges_sharpness) {
         let score = sharpness_score(s.best_region);
         // An issue is recorded only when it pulls the frame below a clean 4.0.
         if score < 4.0 {
@@ -2460,6 +2509,9 @@ fn subject_issues(s: &subjects::Subjects, burst: rubric::face::Burst) -> Vec<Iss
         if let (Some(score), Some(l)) = (g.brightness, f.luma) {
             let dark = (l as f64) < rubric::face::DARK_GOOD;
             push(if dark { "face-dark" } else { "face-bright" }, score, format!("the face's brightness is {l:.0} of 255"));
+        }
+        if let (Some(score), Some(c)) = (g.clipped, f.clip_any) {
+            push("face-clipped", score, format!("{:.0}% of the face has a channel at its maximum (burnt out)", c * 100.0));
         }
         if let (Some(score), Some(ev)) = (g.against_rest, f.vs_rest_ev) {
             push("face-darker-than-background", score, format!("the face is {:.1} stops darker than the rest of the frame", -ev));
@@ -3538,7 +3590,7 @@ mod crop_hint_tests {
     }
 
     fn face(r: Rect, eyes: Option<[(f32, f32); 5]>) -> Face {
-        Face { rect: r, score: 0.9, landmarks: eyes, tiled: false, px: (100, 100), luma: None, vs_rest_ev: None, spread_ev: None, left_right_ev: None, top_bottom_ev: None, sharp: None, eyes: None }
+        Face { rect: r, score: 0.9, landmarks: eyes, tiled: false, px: (100, 100), luma: None, vs_rest_ev: None, spread_ev: None, left_right_ev: None, top_bottom_ev: None, clip_any: None, sharp: None, eyes: None }
     }
 
     fn subjects(faces: Vec<Face>, persons: Vec<Person>) -> Subjects {
