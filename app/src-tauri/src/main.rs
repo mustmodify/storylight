@@ -2249,6 +2249,8 @@ fn main() {
     // with Lightroom) was the bulk of a ~70 s first-open freeze when it ran on
     // the interactive path (2026-08-16); it is a startup chore, so it warms at
     // below-normal priority off the open path.
+    // The histogram's shader compiles on its own thread after a viewport is made: Develop waits for this fact instead of asking on a timer (#627).
+    storylight_pipeline::set_histogram_ready_hook(|| crate::bus_bridge::publish("histogram.ready", serde_json::json!({})));
     storylight_pipeline::dcp::set_cache_file(storylight_ingest::localdata::local_data_dir().join("dcp-index.tsv"));
     storylight_pipeline::dcp::warm_index(|s| {
         // Remembered between launches (dcp-index.tsv), so after the first run

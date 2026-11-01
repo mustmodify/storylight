@@ -1708,6 +1708,10 @@ impl HistogramPass {
                 .name("histogram-pipeline".into())
                 .spawn(move || {
                     let _ = pipeline.set(histogram_pipeline(&device, &bind_layout));
+                    // Say so (#627), so a caller that was refused waits for this instead of asking again on a timer.
+                    if let Some(hook) = HISTOGRAM_READY.get() {
+                        hook();
+                    }
                 })
                 .expect("spawn the histogram pipeline thread");
         }
@@ -1728,6 +1732,15 @@ impl HistogramPass {
 
         Self { pipeline, bind_layout, buckets_buf, staging_buf }
     }
+}
+
+static HISTOGRAM_READY: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Registers what is done when a viewport's histogram shader has finished compiling on its own thread (#627): the app publishes
+/// `histogram.ready`. Once per process; a second call is ignored. A viewport made before it is called never says so (its
+/// shader may already be done: `histogram()` answers then).
+pub fn set_histogram_ready_hook(hook: impl Fn() + Send + Sync + 'static) {
+    let _ = HISTOGRAM_READY.set(Box::new(hook));
 }
 
 /// The histogram's compute pipeline: `bind_layout` is `HistogramPass`'s.
@@ -7459,6 +7472,28 @@ mod tests {
         vp.panes.clear();
         drawn(&mut vp);
         assert!(vp.detail.is_none(), "zoomed out: the window is dropped");
+    }
+
+    /// #627: a viewport's histogram shader compiles on its own thread; when it lands, the registered hook is called (the app publishes
+    /// `histogram.ready`), and by then `histogram()` answers.
+    #[test]
+    fn the_histogram_ready_hook_is_called_when_the_shader_lands() {
+        static SAID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        set_histogram_ready_hook(|| {
+            SAID.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let Ok(vp) = Viewport::new_offscreen(64, 64, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        // an offscreen viewport has no histogram (only the window's has): the pass itself is made on its device, as the window's is
+        let pass = HistogramPass::new(&vp.device);
+        let t = std::time::Instant::now();
+        while SAID.load(std::sync::atomic::Ordering::SeqCst) == 0 && t.elapsed() < std::time::Duration::from_secs(60) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(SAID.load(std::sync::atomic::Ordering::SeqCst) >= 1, "the hook was called once the shader had compiled");
+        assert!(pass.pipeline.get().is_some(), "...and the pipeline is there by then, so a read is no longer refused");
     }
 
     /// #624: the zoom percentage is drawn over the photo, in the pane's bottom-right corner, and only there: the pixels outside its rectangle
