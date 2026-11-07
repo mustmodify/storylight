@@ -1110,13 +1110,16 @@ pub(crate) struct MaskEdit {
     invert: bool,
     /// 0..100.
     amount: f32,
+    /// The eye (#853): off, the mask's ADJUSTMENTS are not applied, but its selection is still worked out, so another mask that reads it
+    /// (#150) and the red overlay still see what it picks. On unless an edit says otherwise.
+    enabled: bool,
     components: Vec<ComponentEdit>,
     local: LocalEdit,
 }
 
 impl Default for MaskEdit {
     fn default() -> Self {
-        MaskEdit { id: String::new(), name: String::new(), invert: false, amount: 100.0, components: Vec::new(), local: LocalEdit::default() }
+        MaskEdit { id: String::new(), name: String::new(), invert: false, amount: 100.0, enabled: true, components: Vec::new(), local: LocalEdit::default() }
     }
 }
 
@@ -1250,7 +1253,7 @@ impl MaskEdit {
         let pct = |x: f32| (x / 100.0).clamp(0.0, 1.0);
         let n = |x: f32| (x / 100.0).clamp(-1.0, 1.0);
         let l = &self.local;
-        m::Mask {
+        let mut mask = m::Mask {
             invert: self.invert,
             amount: pct(self.amount),
             components: self
@@ -1287,7 +1290,13 @@ impl MaskEdit {
                 texture: (l.texture / 100.0).clamp(-1.0, storylight_pipeline::TEXTURE_MAX),
                 clarity: n(l.clarity),
             },
+        };
+        // a mask with its eye shut adds nothing: its sliders are zero in the render (zero is exactly "nothing", the tests of #147), while
+        // its selection (the components, Invert, Amount) is as it was, for the masks that read it and the overlay
+        if !self.enabled {
+            mask.local = m::Local::default();
         }
+        mask
     }
 }
 
@@ -2941,6 +2950,33 @@ mod mask_tests {
         let back: DevelopEdit = serde_json::from_value(serde_json::to_value(&edit).unwrap()).unwrap();
         assert_eq!(back.masks[0].components[0].op, OpEdit::Subtract);
         assert_eq!(back.masks[0].name, "Sky");
+    }
+
+    /// #853: the eye. A mask with `enabled: false` reaches the pipeline with no local sliders, but the same selection, so a mask that
+    /// reads it still gets its alpha; an edit with no `enabled` is on; the flag survives the round trip.
+    #[test]
+    fn a_mask_with_its_eye_shut_adds_nothing_but_is_still_read() {
+        use storylight_pipeline::masks::{alphas, Pixel};
+        let edit: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [
+            { "id": "sky", "name": "Sky", "enabled": false, "amount": 80, "components": [{ "kind": "luminance", "lo": 50, "hi": 100 }], "local": { "exposure": 1.5, "contrast": 30, "texture": 40 } },
+            { "id": "read", "name": "Reader", "components": [{ "kind": "mask", "mask": "sky" }], "local": { "exposure": -0.5 } },
+            { "id": "on", "name": "On", "components": [{ "kind": "luminance" }], "local": { "exposure": 0.7 } }
+        ] })).unwrap();
+        let ids: Vec<String> = edit.masks.iter().map(|m| m.id.clone()).collect();
+        let pm: Vec<_> = edit.masks.iter().map(|m| m.to_pipeline_in(&[], &ids)).collect();
+        assert!(!edit.masks[0].enabled && edit.masks[1].enabled && edit.masks[2].enabled, "off only where the edit says so");
+        assert_eq!((pm[0].local.exposure, pm[0].local.contrast, pm[0].local.texture), (0.0, 0.0, 0.0), "a mask with its eye shut applies no sliders");
+        assert!((pm[1].local.exposure + 0.5).abs() < 1e-6 && (pm[2].local.exposure - 0.7).abs() < 1e-6, "the others keep theirs");
+        assert!((pm[0].amount - 0.8).abs() < 1e-6 && pm[0].components.len() == 1, "its selection is the same");
+        let bright = Pixel { luma: 0.9, ..Pixel::default() };
+        let a = alphas(&pm, bright);
+        assert!(a[0] > 0.7, "the shut mask's alpha is still worked out: {}", a[0]);
+        assert!((a[1] - a[0]).abs() < 1e-6, "and the mask that reads it gets that alpha: {} vs {}", a[1], a[0]);
+        // a stored edit with no `enabled` is on, and the flag round-trips
+        let bare: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{}] })).unwrap();
+        assert!(bare.masks[0].enabled);
+        let back: DevelopEdit = serde_json::from_value(serde_json::to_value(&edit).unwrap()).unwrap();
+        assert!(!back.masks[0].enabled && back.masks[1].enabled, "enabled false is kept through the edit's JSON");
     }
 
     /// #151: a raster component names its raster by id; the edit's rasters get layers in the order they

@@ -168,6 +168,8 @@ const MASK_WORDS = {
   needMask: "Needs another mask to combine: make one first",
   tileFull: "Limit reached: a photo has at most 8 masks.",
   tileDownload: (mb) => `download ${mb} MB`,
+  eyeOn: "Hide what this mask does (its selection stays, for the masks that read it)",
+  eyeOff: "Show what this mask does again",
 };
 
 /// The Masks tab's order: the list of masks above the tile grid, or (flip this) the tiles above the list (JW: "we'll have to experiment").
@@ -188,6 +190,8 @@ const MASK_ICONS = {
   linear: maskIcon('<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 8h16" opacity=".7"/><path d="M4 12h16" opacity=".5"/><path d="M4 16h16" opacity=".3"/>'),
   radial: maskIcon('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5" opacity=".6"/><circle cx="12" cy="12" r="1.500"/>'),
   mask: maskIcon('<path d="M12 4l8 4l-8 4l-8 -4l8 -4"/><path d="M4 12l8 4l8 -4"/><path d="M4 16l8 4l8 -4"/>'),
+  eye: maskIcon('<circle cx="12" cy="12" r="2"/><path d="M22 12c-2.667 4.667 -6 7 -10 7s-7.333 -2.333 -10 -7c2.667 -4.667 6 -7 10 -7s7.333 2.333 10 7"/>'),
+  eyeOff: maskIcon('<path d="M10.585 10.587a2 2 0 0 0 2.829 2.828"/><path d="M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.600 0 -6.600 -2 -9 -6c1.272 -2.120 2.712 -3.678 4.320 -4.674m2.860 -1.146a9.055 9.055 0 0 1 1.820 -.180c3.600 0 6.600 2 9 6c-.666 1.110 -1.379 2.067 -2.138 2.870"/><path d="M3 3l18 18"/>'),
   raster: maskIcon('<circle cx="12" cy="12" r="3"/><path d="M4 8v-2a2 2 0 0 1 2 -2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/>'),
 };
 
@@ -246,6 +250,7 @@ function newLuminanceMask(n) {
     name: `Mask ${n}`,
     invert: false,
     amount: 100,
+    enabled: true,
     components: [newComponent("luminance")],
     local: Object.fromEntries(MASK_LOCALS.map((r) => [r.k, 0])),
   };
@@ -522,9 +527,11 @@ function renderMasksPanel(host) {
     .map((m, i) => {
       const kind = m.components[0] ? m.components[0].kind : "luminance";
       const on = i + 1 === maskOverlay;
-      return `<div class="mask-row" data-mask-row="${i}" title="${esc(MASK_WORDS.openTip)}">${MASK_ICONS[kind] || ""}` +
+      const live = m.enabled !== false;
+      return `<div class="mask-row${live ? "" : " off"}" data-mask-row="${i}" title="${esc(MASK_WORDS.openTip)}">${MASK_ICONS[kind] || ""}` +
         `<input type="text" class="mask-row-name" data-row-name="${i}" value="${esc(m.name)}" maxlength="40" aria-label="Mask name">` +
         `<span class="mask-row-note" data-mask-note="${i}" data-short="1" hidden></span>` +
+        `<button type="button" class="link mask-eye${live ? "" : " off"}" data-mask-eye="${i}" aria-pressed="${live ? "true" : "false"}" title="${esc(live ? MASK_WORDS.eyeOn : MASK_WORDS.eyeOff)}">${live ? MASK_ICONS.eye : MASK_ICONS.eyeOff}</button>` +
         `<button type="button" class="link mask-show${on ? " on" : ""}" data-mask-show="${i}" title="${esc(MASK_WORDS.showTip)}">${on ? MASK_WORDS.hide : MASK_WORDS.show}</button>` +
         `<button type="button" class="link" data-mask-del="${i}" title="${esc(MASK_WORDS.del)}">\u2715</button></div>`;
     })
@@ -715,6 +722,15 @@ function wireMasksPanel(host) {
       commitUndoSnapshot(before);
       saveDevelop();
     });
+  });
+  // the eye: one undo step; the mask's adjustments stop applying (its selection is unchanged); the list redraws struck through
+  host.querySelectorAll("[data-mask-eye]").forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      const i = +b.dataset.maskEye;
+      replaceMasks(developState.masks.map((m, k) => (k === i ? { ...m, enabled: m.enabled === false } : m)));
+      renderMasksPanel(host);
+    };
   });
   const back = host.querySelector("#mask-back");
   if (back) back.onclick = () => maskDrillBack();
