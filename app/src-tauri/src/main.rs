@@ -1116,18 +1116,21 @@ pub(crate) struct MaskEdit {
     /// What an AI mask was made of ("sky", "plants", ...; empty for a mask made by hand or before this field): the Masks panel offers
     /// Precise edges (#860) on a sky mask.
     group: String,
-    /// A sky mask whose selection is the closed-form matting one (Precise edges, #860) rather than the colour-keyed one.
+    /// A sky mask's first choice (#862): "clear" (the sky without the clouds at full strength, today's colour-keyed one; also an empty value) or
+    /// "whole" (everything above the land, clouds and haze at full strength).
+    sky_mode: String,
+    /// A sky mask whose edges are the closed-form matting ones (Precise edges, #860) rather than the colour-keyed ones.
     precise: bool,
-    /// The stored raster of the OTHER selection of this sky mask (the colour-keyed one when `precise` is on, the matted one when it is off,
-    /// empty until a matte has been made): turning Precise edges on or off again swaps the two, so it costs nothing after the first time.
-    alt_raster: String,
+    /// The stored raster of each selection of this sky mask made so far, by `clear`, `clear+precise`, `whole`, `whole+precise`: turning a choice
+    /// on again swaps the mask's raster for the stored one, so it costs nothing after the first time.
+    rasters: std::collections::BTreeMap<String, String>,
     components: Vec<ComponentEdit>,
     local: LocalEdit,
 }
 
 impl Default for MaskEdit {
     fn default() -> Self {
-        MaskEdit { id: String::new(), name: String::new(), invert: false, amount: 100.0, enabled: true, group: String::new(), precise: false, alt_raster: String::new(), components: Vec::new(), local: LocalEdit::default() }
+        MaskEdit { id: String::new(), name: String::new(), invert: false, amount: 100.0, enabled: true, group: String::new(), sky_mode: String::new(), precise: false, rasters: Default::default(), components: Vec::new(), local: LocalEdit::default() }
     }
 }
 

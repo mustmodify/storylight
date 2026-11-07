@@ -73,7 +73,7 @@ pub fn hybrid_trimap(key: &Map, p: &Map, grow: usize) -> Vec<u8> {
 pub const SKY_P_MIN: f32 = 0.4;
 
 /// `mask` eroded by a (2r+1) square: a pixel stays set only if its whole window is set (outside the frame counts as set).
-fn erode(mask: &[bool], w: usize, h: usize, r: usize) -> Vec<bool> {
+pub fn erode(mask: &[bool], w: usize, h: usize, r: usize) -> Vec<bool> {
     if r == 0 {
         return mask.to_vec();
     }
