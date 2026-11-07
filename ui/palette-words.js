@@ -46,6 +46,7 @@ const PALETTE_WORDS = [
   { words: ["numbers", "number"], view: "numbers", label: "Numbers over the photos", takes: "none" , needs: "collection" },
   { words: ["info"], view: "info", label: "Details beside the photo in preview-view: on / off", takes: "none" , needs: "collection" },
   { words: ["show"], view: "show", label: "Show only some flags", takes: "none", value: "flags" , needs: "collection" },
+  { words: ["maskview"], view: "maskView", label: "How a shown mask is drawn: heat, solid or off", takes: "none", value: "text", needs: "develop" },
   { words: ["border"], view: "border", label: "Photo border widths and the selection wash", takes: "none", value: "text" },
   { words: ["trace", "traces"], command: "trace.run", params: {}, label: "Write a trace now", takes: "none", generic: true },
 ];
@@ -80,6 +81,19 @@ function paletteParseBorder(rest) {
   }
   if (value < 1 || value > 4) return { error: `${kind} is 1-4` };
   return { key: kinds[kind], value, label: `${kind} border ${value} px` };
+}
+
+/// `maskview` takes heat, solid or off (a shown mask drawn as a heat map of its strength, one solid colour, or not at all) and optionally
+/// `grey` / `nogrey` for the photo under the heat map (#855). Nothing after it shows the choice.
+function paletteParseMaskView(rest) {
+  const toks = String(rest || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const usage = "maskview takes heat, solid or off, and grey or nogrey";
+  if (!toks.length) return { show: true };
+  if (toks.length > 1) return { error: usage };
+  const [t] = toks;
+  if (["heat", "solid", "off"].includes(t)) return { patch: { mode: t }, label: `shown masks: ${t}` };
+  if (t === "grey" || t === "nogrey") return { patch: { grey: t === "grey" }, label: t === "grey" ? "grey photo under the heat map" : "photo in colour under the heat map" };
+  return { error: usage };
 }
 
 // -------------------------------------------------------------- matching (section 6)

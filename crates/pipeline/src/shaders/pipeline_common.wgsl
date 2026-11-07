@@ -77,7 +77,9 @@ struct Params {
     // Vignetting k1, k2, k3 (unused w).
     lens_vig: vec4<f32>,
     // Masks (#147): x: how many (masks.rs MAX_MASKS at most), y: the mask the display
-    // draws as a red overlay, counting from 1 (0 = none; display only), z: the picture's
+    // draws as an overlay, counting from 1 (0 = none; display only), plus 256 x the overlay's style
+    // bits (#855: 1 heat map instead of red, 2 the photo under it desaturated, 4 the mask's alpha
+    // alone as grey: what the coverage readback draws), z: the picture's
     // EXIF orientation and w: its aspect so oriented (the gradients' space, without the
     // user's quarter-turns).
     masks: vec4<f32>,
@@ -770,7 +772,7 @@ fn apply_masks(raw: vec3<f32>) {
 // the ends of its radii. `uv` is the pixel's place in the picture's own space. Light with a dark edge, so
 // it reads on any photo; widths come from fwidth, so they stay a few pixels at any size.
 fn gradient_handles(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
-    let which = u32(params.masks.y);
+    let which = overlay_which();
     if (which == 0u || which > min(u32(params.masks.x), 8u)) {
         return c;
     }
@@ -820,9 +822,33 @@ fn gradient_handles(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     return c;
 }
 
-// The overlay mask's alpha at this pixel (0 when none is asked for): what the display draws red.
+// The overlay's mask (1-based, 0 = none) and its style bits, both packed in masks.y (#855).
+fn overlay_which() -> u32 {
+    return u32(params.masks.y) & 255u;
+}
+fn overlay_style() -> u32 {
+    return u32(params.masks.y) >> 8u;
+}
+
+// Matplotlib's inferno at every 8th of 256 steps (the last anchor is step 255), sRGB levels: the heat map of a mask's strength (#855).
+// A table of 33 anchors rather than a texture (a texture would be one more binding in every display pipeline); linear between them
+// is within 2 levels of the 256-entry table (masks.rs inferno_at is the CPU mirror a test holds it to).
+var<private> INFERNO: array<vec3<f32>, 33> = array<vec3<f32>, 33>(vec3<f32>(0.0, 0.0, 4.0), vec3<f32>(4.0, 3.0, 18.0), vec3<f32>(11.0, 7.0, 36.0), vec3<f32>(21.0, 11.0, 55.0), vec3<f32>(33.0, 12.0, 74.0), vec3<f32>(47.0, 10.0, 91.0), vec3<f32>(61.0, 9.0, 101.0), vec3<f32>(74.0, 12.0, 107.0), vec3<f32>(87.0, 16.0, 110.0), vec3<f32>(100.0, 21.0, 110.0), vec3<f32>(113.0, 25.0, 110.0), vec3<f32>(125.0, 30.0, 109.0), vec3<f32>(138.0, 34.0, 106.0), vec3<f32>(151.0, 39.0, 102.0), vec3<f32>(163.0, 44.0, 97.0), vec3<f32>(176.0, 49.0, 91.0), vec3<f32>(188.0, 55.0, 84.0), vec3<f32>(199.0, 62.0, 76.0), vec3<f32>(210.0, 70.0, 68.0), vec3<f32>(219.0, 80.0, 59.0), vec3<f32>(228.0, 90.0, 49.0), vec3<f32>(235.0, 102.0, 40.0), vec3<f32>(241.0, 115.0, 29.0), vec3<f32>(246.0, 128.0, 19.0), vec3<f32>(249.0, 142.0, 9.0), vec3<f32>(251.0, 157.0, 7.0), vec3<f32>(252.0, 172.0, 17.0), vec3<f32>(251.0, 188.0, 33.0), vec3<f32>(249.0, 203.0, 53.0), vec3<f32>(245.0, 219.0, 76.0), vec3<f32>(242.0, 234.0, 105.0), vec3<f32>(243.0, 246.0, 138.0), vec3<f32>(252.0, 255.0, 164.0));
+
+fn inferno(t: f32) -> vec3<f32> {
+    let x = clamp(t, 0.0, 1.0) * 255.0;
+    var i = u32(floor(x / 8.0));
+    var f = (x - f32(i) * 8.0) / 8.0;
+    if (x >= 248.0) {
+        i = 31u;
+        f = (x - 248.0) / 7.0;
+    }
+    return mix(INFERNO[i], INFERNO[i + 1u], f) / 255.0;
+}
+
+// The overlay mask's alpha at this pixel (0 when none is asked for): what the display draws red, or as a heat map.
 fn overlay_alpha() -> f32 {
-    let which = u32(params.masks.y);
+    let which = overlay_which();
     if (which == 0u || which > min(u32(params.masks.x), 8u)) {
         return 0.0;
     }

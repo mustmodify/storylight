@@ -451,6 +451,19 @@ function paletteStageB(entry, rest, p, spaced = false) {
       marks: [],
     };
   }
+  if (entry.view === "maskView") {
+    const parsed = paletteParseMaskView(rest);
+    const here = onScreen("develop");
+    const summary = `shown masks: ${renderMasksPanel.view.mode}${renderMasksPanel.view.mode === "heat" ? (renderMasksPanel.view.grey ? ", grey photo" : ", photo in colour") : ""}`;
+    return {
+      p,
+      rows: [{ kind: parsed.error ? "note" : "selection", label: parsed.error ? parsed.error : parsed.show ? summary : parsed.label }],
+      plan: parsed.error ? need(parsed.error) : parsed.show ? need("add heat, solid or off") : !here ? need("open a photo in Develop first") : { run: () => setMaskView(parsed.patch), what: "maskview", word },
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
   if (entry.view === "border") {
     const parsed = paletteParseBorder(rest);
     return {

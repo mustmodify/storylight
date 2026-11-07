@@ -1583,6 +1583,54 @@
       ok("leaving the tab takes the overlay off", maskOverlay === 0 && !!off && off.args.which === 0);
       setDevelopTab("masks");
 
+      // --- #855: how a shown mask is drawn: heat map (default), solid, off; the grey photo under the heat map; 'No match' when it selects nothing
+      {
+        const savedView = renderMasksPanel.view;
+        const style = () => (sentTo("set_mask_overlay_style").slice(-1)[0] || { args: {} }).args.style;
+        const shownWhich = () => (sentTo("set_mask_overlay").slice(-1)[0] || { args: {} }).args.which;
+        try {
+          localStorage.removeItem(MASK_VIEW_KEY);
+          renderMasksPanel.view = maskViewLoad();
+          ok("a shown mask starts as the heat map with the photo under it greyed", renderMasksPanel.view.mode === "heat" && renderMasksPanel.view.grey === true && maskViewBits() === 3, JSON.stringify(renderMasksPanel.view));
+          renderMasksPanel(host);
+          ok("...and the list shows the switch with its legend (heat only)", host.querySelectorAll(".mask-view [data-mv]").length === 3 && !!host.querySelector(".mask-legend") && !!host.querySelector("[data-mv-grey]:checked"));
+          host.querySelector("[data-mask-show]").click();
+          ok("Show sends the style (heat + grey = 3) and the mask", style() === 3 && shownWhich() === 1, `${style()} ${shownWhich()}`);
+          host.querySelector('[data-mv="solid"]').click();
+          ok("Solid sends style 0 (the plain red) for the mask still shown, and the legend goes", style() === 0 && shownWhich() === 1 && !host.querySelector(".mask-legend"), `${style()} ${shownWhich()}`);
+          ok("...the choice is remembered (the next session reads it back)", JSON.parse(localStorage.getItem(MASK_VIEW_KEY)).mode === "solid" && maskViewLoad().mode === "solid");
+          host.querySelector('[data-mv="off"]').click();
+          ok("Off draws nothing: the backend is told no mask, while Show stays chosen", shownWhich() === 0 && maskOverlay === 1);
+          host.querySelector('[data-mv="heat"]').click();
+          ok("Heat brings it back", shownWhich() === 1 && style() === 3);
+          const grey = host.querySelector("[data-mv-grey]");
+          grey.checked = false;
+          grey.dispatchEvent(new Event("change", { bubbles: true }));
+          ok("the grey-photo tick off sends style 1 (the heat map over the photo's own colours)", style() === 1 && renderMasksPanel.view.grey === false, String(style()));
+          const note = () => host.querySelector("[data-mask-note]");
+          // what the backend measured, as it would be handed back (the timer and the reply are the page's; the words are painted from it)
+          renderMasksPanel.coverage = { which: 1, max: 0, share: 0 };
+          paintMaskNotes();
+          ok("a mask that selects nothing says so on its list row", !!note() && !note().hidden && /No match/.test(note().textContent), note() && note().textContent);
+          renderMasksPanel.drill = 0;
+          renderMasksPanel(host);
+          paintMaskNotes();
+          ok("...and in words under the drill-in's header", !!note() && !note().hidden && /No match/.test(note().textContent) && !!host.querySelector(".mask-drill .mask-view"), note() && note().textContent);
+          renderMasksPanel.coverage = { which: 1, max: 1, share: 0.5 };
+          paintMaskNotes();
+          ok("a mask that selects something says nothing", !!note() && note().hidden);
+          const pv = paletteParseMaskView;
+          ok("the palette's maskview word takes heat, solid, off, grey and nogrey, and refuses the rest",
+            pv("solid").patch.mode === "solid" && pv(" OFF ").patch.mode === "off" && pv("grey").patch.grey === true && pv("nogrey").patch.grey === false && !!pv("purple").error && !!pv("heat grey").error && pv("").show === true);
+        } finally {
+          localStorage.removeItem(MASK_VIEW_KEY);
+          renderMasksPanel.view = savedView;
+          renderMasksPanel.drill = -1;
+          setMaskOverlay(0);
+          renderMasksPanel(host);
+        }
+      }
+
       applyDevelop({ masks: [{ id: "x", name: "From a stored edit", invert: false, amount: 80, components: [], local: { exposure: 0.5 } }] });
       ok("a stored edit's masks are what the tab shows", developState.masks.length === 1 && /From a stored edit/.test(document.querySelector("#develop-controls .mask-row-name").value));
       applyDevelop(null);
@@ -17738,7 +17786,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
+      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];
