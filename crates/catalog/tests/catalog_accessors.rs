@@ -282,3 +282,39 @@ fn a_removed_photos_sidecar_does_not_bring_it_back() {
     assert_eq!(cat.flags_under(&shoot_s).unwrap().len(), 1, "it takes a flag again: it is back");
 }
 
+
+/// #859 slice 4: "Bring back" lists the removed photos, and brings back exactly the ones asked for with a FORCED re-read of their sidecars: the
+/// pick and the edit the .xmp carries are there again even though the new row is fresher than the sidecar (an import alone does not read them).
+#[test]
+fn bring_back_reads_the_sidecar_again_for_exactly_those_files() {
+    let dir = scratch_dir("bring-back");
+    let cat = open_fresh(&dir);
+    let shoot = dir.join("shoot");
+    std::fs::create_dir_all(&shoot).unwrap();
+    let shoot_s = shoot.to_string_lossy().into_owned();
+    cat.collection_add(&shoot_s, "Shoot", "registered").unwrap();
+    let state = || storylight_catalog::xmp::SidecarState { flag: 1, label: None, params_json: Some(r#"{"exposure":0.5}"#.into()), params_version: 1, caption: None, exif_orientation: None };
+    for n in ["IMG_0300.CR3", "IMG_0301.CR3", "IMG_0302.CR3"] {
+        std::fs::write(shoot.join(n), b"raw bytes").unwrap();
+        storylight_catalog::xmp::write_sidecar(&shoot.join(n), &state()).unwrap();
+    }
+    cat.seed_dir_from_sidecars(&shoot).unwrap();
+    assert_eq!(cat.flags_under(&shoot_s).unwrap().len(), 3, "seeded");
+    let by = storylight_catalog::ops::By { actor: storylight_catalog::Actor::User, seq: storylight_catalog::SeqId::next() };
+    let all: Vec<String> = ["IMG_0300.CR3", "IMG_0301.CR3", "IMG_0302.CR3"].iter().map(|s| s.to_string()).collect();
+    cat.transaction(|tx| storylight_catalog::Op::RemoveFiles { collection: storylight_catalog::pathkey::canon_keep_case(&shoot_s), files: all.clone(), exclude: true }.apply(tx, &by)).unwrap();
+    let listed = cat.removed_list().unwrap();
+    assert_eq!(listed.len(), 3, "all three are listed");
+    assert!(listed.iter().all(|r| r.collection_name == "Shoot" && r.removed_at > 0));
+    // one file is gone from the folder, one name was never removed
+    std::fs::remove_file(shoot.join("IMG_0302.CR3")).unwrap();
+    let back = cat.bring_back(&shoot_s, &["IMG_0300.CR3".into(), "IMG_0302.CR3".into(), "NOT_THERE.CR3".into()]).unwrap();
+    assert_eq!(back, vec!["IMG_0300.CR3".to_string()], "only a listed file that is still on disk comes back");
+    let flags = cat.flags_under(&shoot_s).unwrap();
+    assert_eq!(flags.len(), 1, "exactly that one is a photo again: {flags:?}");
+    assert_eq!(*flags.values().next().unwrap(), 1, "its pick came back from the .xmp although the new row is fresher than the sidecar");
+    assert!(cat.develop_get(&shoot.join("IMG_0300.CR3").to_string_lossy()).unwrap().is_some(), "and so did its edit");
+    assert_eq!(cat.excluded_files(&shoot_s).unwrap().len(), 2, "the others stay removed");
+    assert!(cat.develop_get(&shoot.join("IMG_0301.CR3").to_string_lossy()).unwrap().is_none(), "and keep no edit");
+    assert_eq!(cat.removed_list().unwrap().len(), 2, "the list shrinks");
+}

@@ -1923,10 +1923,62 @@ function fillSettingsForm() {
   updateTmplPreview();
 }
 
+/// Settings > Organize > Removed from Storylight (#859): the photos removed with Remove, grouped by collection, each with Bring back.
+/// A photo whose file is no longer in the folder cannot come back and says so.
+function removedListHtml(removed) {
+  if (!removed.length) return `<p class="hint">Nothing has been removed.</p>`;
+  const by = new Map();
+  for (const r of removed) {
+    if (!by.has(r.collection)) by.set(r.collection, { name: r.collection_name, rows: [] });
+    by.get(r.collection).rows.push(r);
+  }
+  let html = "";
+  for (const [path, g] of by) {
+    const back = g.rows.filter((r) => r.on_disk).map((r) => r.filename);
+    html += `<h4><span>${esc(g.name || path)}</span>` +
+      (back.length > 1 ? `<button type="button" class="btn" data-bb-coll="${esc(path)}" data-bb-files="${esc(JSON.stringify(back))}">Bring back all ${back.length}</button>` : "") + `</h4>`;
+    for (const r of g.rows) {
+      const when = r.removed_at ? new Date(r.removed_at * 1000).toLocaleDateString() : "";
+      html += `<div class="rm-row"><span class="rm-name" title="${esc(path)}">${esc(r.filename)}</span><span class="rm-when">${esc(when)}</span>` +
+        (r.on_disk
+          ? `<button type="button" class="btn" data-bb-coll="${esc(path)}" data-bb-files="${esc(JSON.stringify([r.filename]))}">Bring back</button>`
+          : `<span class="rm-gone">its file is no longer in the folder</span>`) + `</div>`;
+    }
+  }
+  return html;
+}
+
+async function loadRemovedList() {
+  const box = $("removed-list");
+  if (!box) return;
+  try {
+    const r = await Bus.request("photo.removed.list", {});
+    box.innerHTML = removedListHtml((r && r.removed) || []);
+  } catch (e) {
+    box.textContent = `Could not read the list: ${e}`;
+  }
+}
+
+if ($("removed-list")) {
+  $("removed-list").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-bb-coll]");
+    if (!b) return;
+    b.disabled = true;
+    try {
+      await Bus.request("photo.restore.run", { collection: b.dataset.bbColl, files: JSON.parse(b.dataset.bbFiles) });
+    } catch (err) {
+      alert(`Could not bring these photos back: ${err}`);
+    }
+    loadRemovedList();
+  });
+}
+if (window.Bus) window.Bus.on("photo.remove.changed", () => { if ($("removed-list") && onScreen("settings")) loadRemovedList(); });
+
 /// Show the Settings tab, at `section` when one is named (and the one last shown otherwise).
 function openSettings(section) {
   if (section) showSettingsSection(section);
   fillSettingsForm();
+  loadRemovedList();
   refreshClaudeStatus();
   loadDevSettings();
   // Bindings save the moment they are pressed. Defined in library.js, which loads after this file.

@@ -8561,6 +8561,24 @@
         await run;
         const sent = bus("photo.remove.run").slice(n0);
         ok("yes sends ONE photo.remove.run with the collection and exactly those files", sent.length === 1 && sent[0].collection === "E:/c859" && JSON.stringify(sent[0].files) === JSON.stringify(["b.CR3", "c.CR3"]), JSON.stringify(sent));
+        // Settings > Organize > Removed from Storylight: the list, Bring back, Bring back all, a photo whose file is gone
+        const savedBB = window.__SL_BUS_REPLY;
+        window.__SL_BUS_REPLY = { ...(savedBB || {}), "photo.removed.list": { count: 3, removed: [
+          { collection: "E:/c859", collection_name: "c859", filename: "a.CR3", removed_at: 1700000000, on_disk: true },
+          { collection: "E:/c859", collection_name: "c859", filename: "b.CR3", removed_at: 1700000000, on_disk: true },
+          { collection: "E:/c859", collection_name: "c859", filename: "c.CR3", removed_at: 1700000000, on_disk: false } ] } };
+        await loadRemovedList();
+        const rl = document.getElementById("removed-list");
+        ok("the Settings list names each removed photo under its collection", rl.querySelectorAll(".rm-row").length === 3 && /c859/.test(rl.querySelector("h4").textContent), rl.textContent);
+        ok("a photo whose file is gone says so and has no Bring back", /no longer in the folder/.test(rl.textContent) && rl.querySelectorAll(".rm-row button").length === 2);
+        ok("the collection offers Bring back all 2 (only the ones still on disk)", /Bring back all 2/.test(rl.querySelector("h4").textContent));
+        const nb = bus("photo.restore.run").length;
+        rl.querySelector(".rm-row button").click();
+        await wait(20);
+        const sentBB = bus("photo.restore.run").slice(nb);
+        ok("Bring back sends ONE photo.restore.run with the collection and that file", sentBB.length === 1 && sentBB[0].collection === "E:/c859" && JSON.stringify(sentBB[0].files) === JSON.stringify(["a.CR3"]), JSON.stringify(sentBB));
+        window.__SL_BUS_REPLY = savedBB;
+        ok("the Settings text says the .xmp brings the pick and the edit back", /\.xmp/.test(document.getElementById("removed-heading").nextElementSibling.textContent) && /edit/.test(document.getElementById("removed-heading").nextElementSibling.textContent));
       } catch (e) {
         results.push({ name: "remove from Storylight (threw)", pass: false, detail: String((e && e.stack) || e) });
       } finally {
