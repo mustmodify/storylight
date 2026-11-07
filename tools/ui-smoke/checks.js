@@ -15460,12 +15460,12 @@
         scheduleRenderRefresh("E:/x/dv-a.cr3");
         scheduleRenderRefresh("E:/x/dv-other.cr3");
         await wait(80);
-        ok("an edit settled on the photo Develop shows reads its tile off Develop", asked("rendered_tile_from_develop").length === 1 && asked("rendered_tile_from_develop")[0].path === "E:/x/dv-a.cr3", JSON.stringify(asked("rendered_tile_from_develop")));
-        ok("...and the full render is still asked for both photos", asked("rendered_refresh").length === 2);
+        ok("an edit settled on the photo Develop shows does NOT ask for a tile off Develop's window viewport (that readback is for an offscreen viewport and always failed: board 2629)", asked("rendered_tile_from_develop").length === 0, JSON.stringify(asked("rendered_tile_from_develop")));
+        ok("...and the full render is asked for both photos", asked("rendered_refresh").length === 2);
         clearScreen("develop");
         scheduleRenderRefresh("E:/x/dv-a.cr3");
         await wait(80);
-        ok("outside Develop no tile is read off the viewport", asked("rendered_tile_from_develop").length === 1);
+        ok("outside Develop nothing is read off the viewport either", asked("rendered_tile_from_develop").length === 0);
       } finally {
         RENDER_REFRESH_MS = realMs;
         currentDevelopPath = savedPath;
