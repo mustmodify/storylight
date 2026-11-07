@@ -242,6 +242,8 @@ const HUE_GET_AGENT: Agent = Agent {
 
 const MASK_ADD_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"group":{"type":"string","enum":["sky","plants","person","water","building","ground","subject"],"description":"What to select."},"name":{"type":"string","description":"What to call the mask (default: the group)."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["path","group"]}"#;
 
+const MASK_PRECISE_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"mask":{"type":"string","description":"The id of the Sky mask in the photo's edit."},"on":{"type":"boolean","description":"true: the closed-form matting selection (slow the first time, a stored swap after); false: the colour-keyed one."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["path","mask","on"]}"#;
+
 const MASK_ADD_AGENT: Agent = Agent {
     about: "Add a mask to a photo's edit that selects what a model sees in it: its sky, plants, person, water, building or ground, or its subject (the main thing in the picture; the slower model, several seconds). The model runs once, as a task (a few seconds; the reply is the task's id and it shows in the Tasks panel), and the result is stored with the photo's edit, so the mask never changes afterwards and re-rendering never runs the model. The mask appears in the photo's masks when the task is done. The mask is an ordinary one with an 'AI selection' range: set its local sliders (exposure, highlights, temp ...) with develop_set `masks`, read it with develop_get, flip it with invert, ease it with amount. It is added as ONE undoable step in the library history (history_undo, no scope) when the task finishes. A photo has at most 8 masks. Needs the segmentation model files; the reply says so if they are missing. Changes the user's edit - use it only when they asked.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo."},"group":{"type":"string","enum":["sky","plants","person","water","building","ground","subject"],"description":"What to select."},"name":{"type":"string","description":"What to call the mask (default: the group)."}},"required":["collection_id","filename","group"],"additionalProperties":false}"#,
@@ -695,6 +697,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: mask::add,
         mcp: Some(MASK_ADD_AGENT),
+    },
+    CommandSpec {
+        id: "develop.mask.precise.set",
+        label: "Precise edges for a Sky mask",
+        menu: &[],
+        bindings: &[],
+        params: MASK_PRECISE_PARAMS,
+        enabled: always,
+        run: mask::precise,
+        mcp: None,
     },
     CommandSpec {
         id: "develop.preset.set",

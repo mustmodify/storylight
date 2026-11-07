@@ -1865,6 +1865,51 @@
     }
   });
 
+  // --- #860: Precise edges, on a SKY mask only -------------------------------------------------------------------------------------
+  section("Precise edges", () => {
+    const sentTo = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
+    const wasTab = developTab, savedMasks = developState.masks, wasPath = currentDevelopPath, wasDrill = renderMasksPanel.drill;
+    try {
+      const mk = (group, id, extra = {}) => ({ ...newLuminanceMask(1), id, name: group || "hand", group, components: [{ op: "add", invert: false, kind: "raster", raster: "rk1" }], ...extra });
+      currentDevelopPath = "E:/x/a.cr3";
+      developState.masks = [mk("sky", "ai-sky"), mk("plants", "ai-plants"), mk("", "hand")];
+      setDevelopTab("masks");
+      const host = document.getElementById("develop-controls");
+      const drill = (i) => { renderMasksPanel.drill = i; renderMasksPanel(host); };
+      drill(0);
+      const tick = () => host.querySelector("[data-mk-precise]");
+      ok("a sky mask offers Precise edges (slow), off, with its one line", !!tick() && !tick().checked && /Precise edges \(slow\)/.test(host.textContent) && /Seconds to tens of seconds/.test(host.textContent));
+      drill(1);
+      ok("a plants mask does not", !tick());
+      drill(2);
+      ok("a mask made by hand does not", !tick());
+      drill(0);
+      const n0 = sentTo("develop.mask.precise.set").length;
+      tick().checked = true;
+      tick().dispatchEvent(new Event("change", { bubbles: true }));
+      const sent = sentTo("develop.mask.precise.set").slice(n0);
+      ok("turning it on asks the backend once, for that photo and that mask", sent.length === 1 && sent[0].args.payload.path === "E:/x/a.cr3" && sent[0].args.payload.mask === "ai-sky" && sent[0].args.payload.on === true, JSON.stringify(sent));
+      ok("...and the panel says it is working and holds the tick until the edit changes", renderMasksPanel.precisePending["ai-sky"] === true);
+      renderMasksPanel(host);
+      ok("(held while it works)", tick().disabled && /Finding the fine edges/.test(host.textContent));
+      // the edit changes (the swap landed): the tick is on, the hold is gone
+      developState.masks = [{ ...developState.masks[0], precise: true, alt_raster: "rk1" }, ...developState.masks.slice(1)];
+      renderMasksPanel(host);
+      ok("when the edit says precise, the tick is on and free again", tick().checked && !tick().disabled && !("ai-sky" in renderMasksPanel.precisePending));
+      tick().checked = false;
+      tick().dispatchEvent(new Event("change", { bubbles: true }));
+      const off = sentTo("develop.mask.precise.set").slice(-1)[0];
+      ok("turning it off asks for off", off && off.args.payload.on === false, JSON.stringify(off));
+      delete renderMasksPanel.precisePending["ai-sky"];
+    } finally {
+      developState.masks = savedMasks;
+      currentDevelopPath = wasPath;
+      renderMasksPanel.drill = wasDrill;
+      renderMasksPanel.precisePending = {};
+      setDevelopTab(wasTab);
+    }
+  });
+
   section("Select with AI", () => {
     const sentTo = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
     const mark = window.__SL_CALLS.length;

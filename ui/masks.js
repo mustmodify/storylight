@@ -138,6 +138,10 @@ const MASK_WORDS = {
   viewGrey: "Grey photo",
   viewGreyTip: "Show the photo under the heat map greyer and a little darker, so its own colours never hide the map's",
   legendTip: "The heat map's scale: 0 % selected (left) to 100 % (right)",
+  precise: "Precise edges (slow)",
+  preciseNote: "Cleans the sky's edge around trees and twigs, with the fine twigs kept thin. Seconds to tens of seconds the first time.",
+  preciseBusy: "Finding the fine edges (see Tasks)...",
+  preciseFailed: "Precise edges did not finish (see Tasks).",
   noMatch: "No match: nothing in this photo is selected",
   noMatchBy: { raster: "No match: the model found nothing like this in the photo", luminance: "No match: no part of the photo is in that brightness range", hue: "No match: no part of the photo is that colour", mask: "No match: the mask it reads selects nothing here" },
   del: "Delete",
@@ -490,6 +494,7 @@ function maskHtml(m, i) {
     </div>
     <div class="dev-section-body">
       ${maskTreeHtml(developState.masks || [], i)}
+      ${maskPreciseHtml(m)}
       <div class="mask-line">
         <label title="${esc(MASK_WORDS.invertTip)}"><input type="checkbox" data-mk="invert"${m.invert ? " checked" : ""}> ${MASK_WORDS.invert}</label>
       </div>
@@ -502,8 +507,40 @@ function maskHtml(m, i) {
   </section>`;
 }
 
+/// Precise edges (#860) on a SKY mask: off unless asked, one line of what it does. While the matting is being made (the first time takes
+/// seconds to tens of seconds, in a task) the tick is held and says so; a second time is a stored swap and is instant. The mask ids being
+/// worked on are `renderMasksPanel.precisePending` (id -> the state asked for): a render that finds the mask already in that state clears it.
+function maskPreciseHtml(m) {
+  if (m.group !== "sky") return "";
+  const want = renderMasksPanel.precisePending[m.id];
+  if (want !== undefined && want === !!m.precise) delete renderMasksPanel.precisePending[m.id];
+  const busy = renderMasksPanel.precisePending[m.id] !== undefined;
+  return `<div class="mask-line mask-precise" data-precise="${esc(m.id)}">
+    <label title="${esc(MASK_WORDS.preciseNote)}"><input type="checkbox" data-mk-precise${m.precise ? " checked" : ""}${busy ? " disabled" : ""}> ${MASK_WORDS.precise}</label>
+    <span class="mask-precise-note">${esc(busy ? MASK_WORDS.preciseBusy : MASK_WORDS.preciseNote)}</span>
+  </div>`;
+}
+
+/// Turn Precise edges on or off for sky mask `m` of the open photo. The backend does it as one task and one change of the edit; the panel
+/// shows the new state when the edit changes.
+async function setMaskPrecise(m, on) {
+  if (!currentDevelopPath || m.group !== "sky") return false;
+  renderMasksPanel.precisePending[m.id] = on;
+  try {
+    await Bus.request("develop.mask.precise.set", { path: currentDevelopPath, mask: m.id, on });
+    if (renderMasksPanel.lastHost) renderMasksPanel(renderMasksPanel.lastHost);
+    return true;
+  } catch (err) {
+    delete renderMasksPanel.precisePending[m.id];
+    showKeyHint(String((err && err.message) || err) || MASK_WORDS.preciseFailed);
+    if (renderMasksPanel.lastHost) renderMasksPanel(renderMasksPanel.lastHost);
+    return false;
+  }
+}
+
 /// Draw the Masks tab into `host`.
 function renderMasksPanel(host) {
+  renderMasksPanel.lastHost = host;
   const masks = developState.masks || [];
   // a mask the AI made while the panel was open: it was asked for by a tile, so the panel opens it (#853)
   if (renderMasksPanel.pendingFrom != null && masks.length > renderMasksPanel.pendingFrom) {
@@ -554,6 +591,8 @@ renderMasksPanel.pendingFrom = null;
 renderMasksPanel.view = maskViewLoad();
 renderMasksPanel.coverage = null;
 renderMasksPanel.coverageTimer = null;
+renderMasksPanel.precisePending = {};
+renderMasksPanel.lastHost = null;
 
 /// What a model can select (develop.mask.add `group`).
 const MASK_AI_GROUPS = [
@@ -668,6 +707,12 @@ function applyPickedHue(mi, ci, r) {
 }
 
 function wireMasksPanel(host) {
+  host.querySelectorAll("[data-mk-precise]").forEach((c) => {
+    c.onchange = () => {
+      const m = (developState.masks || [])[+c.closest("[data-mask]").dataset.mask];
+      if (m) setMaskPrecise(m, c.checked);
+    };
+  });
   host.querySelectorAll("[data-mv]").forEach((b) => (b.onclick = () => setMaskView({ mode: b.dataset.mv })));
   host.querySelectorAll("[data-mv-grey]").forEach((c) => (c.onchange = () => setMaskView({ grey: c.checked })));
   paintMaskNotes();

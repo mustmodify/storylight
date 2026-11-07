@@ -153,10 +153,46 @@ impl AiRaster {
 /// The picture at `path` the way the masks see it: the embedded preview (or the image), upright for its
 /// EXIF orientation, at most the working size on its long side.
 pub fn picture(path: &str) -> Result<RgbImage, String> {
+    picture_at(path, Guided::default().work_long)
+}
+
+/// [`picture`] at a given working size (long side).
+pub fn picture_at(path: &str, long: u32) -> Result<RgbImage, String> {
     let canon = storylight_ingest::pathkey::from_path(Path::new(path));
     let rgb = crate::guarded_decode(&canon, crate::preview_full_rgb_inner).ok_or_else(|| format!("{path} could not be decoded"))?;
     let o = storylight_ingest::orientation_of(Path::new(&canon));
-    Ok(crate::subjects::upright(shrink(&rgb, Guided::default().work_long), o))
+    Ok(crate::subjects::upright(shrink(&rgb, long), o))
+}
+
+/// The working size the precise sky is solved at (Tech Lead 2767): twice the 2048 of the ordinary masks, so a twig a pixel or two wide at
+/// the photo's own size is still a line.
+pub const PRECISE_WORK_LONG: u32 = 4096;
+
+/// The SKY mask with PRECISE EDGES (#860): the colour key, the hybrid trimap it makes, and the closed-form matting solve of what is
+/// left in doubt, at [`PRECISE_WORK_LONG`], cut to the usual stored raster. Seconds to tens of seconds (Church _T1A1363: 15 s at 4096), so
+/// it runs in a task; `progress` is told how many of its 4 stages are done (decoded, labelled, keyed, solved).
+pub fn make_precise(path: &str, progress: &mut dyn FnMut(usize)) -> Result<AiRaster, String> {
+    availability("sky")?;
+    let picture = picture_at(path, PRECISE_WORK_LONG)?;
+    progress(1);
+    let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
+    let dir = crate::subjects::models_dir_for(model)?;
+    let map = label(&dir, &picture, group_index("sky")?)?;
+    progress(2);
+    let p = storylight_vision::refine::resize_bilinear(&map, picture.width() as usize, picture.height() as usize);
+    let radius = storylight_vision::refine::sky_key_radius(picture.width().max(picture.height()));
+    let key = storylight_vision::refine::colour_key(&picture, &p, radius, storylight_vision::refine::SKY_KEY_SIGMA);
+    let trimap = storylight_vision::matting::hybrid_trimap(&key, &p, 3);
+    progress(3);
+    let (alpha, _) = storylight_vision::matting::solve(&picture, &trimap, Some(&key), &storylight_vision::matting::Options::default());
+    progress(4);
+    let (w, h, bytes) = cut(&picture, &alpha);
+    let source = format!(
+        "model={model} group=sky precise matting key sigma={} trimap=closeness>0.85&p>={} work={PRECISE_WORK_LONG} raster={RASTER_LONG} v1",
+        storylight_vision::refine::SKY_KEY_SIGMA,
+        storylight_vision::matting::SKY_P_MIN
+    );
+    Ok(AiRaster { w, h, alpha: bytes, source })
 }
 
 /// `img` with its long side at most `long`.
@@ -422,6 +458,13 @@ mod tests {
             let (alpha, stats) = matting::solve(&picture, &trimap, Some(&key), &matting::Options::default());
             let solve_ms = t.elapsed().as_secs_f64() * 1000.0;
             let mp = (picture.width() * picture.height()) as f64 / 1e6;
+            // the open sky (what the trimap held as sky before its erosion) must come out as sky: >= 0.95 on Church 1363 (Tech Lead 2767)
+            let open: Vec<usize> = (0..p.v.len()).filter(|&i| key.v[i] / p.v[i].max(0.05) > 0.85 && p.v[i] >= matting::SKY_P_MIN).collect();
+            let fill = if open.is_empty() { 1.0 } else { open.iter().map(|&i| alpha.v[i]).sum::<f32>() / open.len() as f32 };
+            eprintln!("{file}: the open sky comes out {fill:.3}");
+            if file.contains("1363") {
+                assert!(fill >= 0.95, "{file}: the open sky is filled after the solve: {fill}");
+            }
             eprintln!(
                 "{file}: {}x{} ({mp:.1} MP): model {model_ms:.0} ms, key {key_ms:.0} ms, unknown {:.1}% ({} px) in {} piece(s){}, {} iterations, solve {solve_ms:.0} ms ({:.1} s/MP)",
                 picture.width(),
