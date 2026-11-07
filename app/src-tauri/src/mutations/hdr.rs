@@ -703,6 +703,8 @@ pub fn finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let kinds = cat
         .transaction(|tx| {
             let row = tx.collection_row(&coll)?;
+            // the merge's new file is an explicit creation: a path that was once removed from Storylight is registered again (#859)
+            tx.clear_exclusion(row, file)?;
             let Some(uuid) = tx.stacks_holding(row, &[base.to_string()])?.into_iter().next() else {
                 return Ok(None);
             };
