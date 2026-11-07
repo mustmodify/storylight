@@ -1865,47 +1865,55 @@
     }
   });
 
-  // --- #860: Precise edges, on a SKY mask only -------------------------------------------------------------------------------------
-  section("Precise edges", () => {
+  // --- #862 and #860: the Sky mask's choices (Clear sky / Whole sky, Precise edges), on a SKY mask only -----------------------------------------
+  section("Sky mask choices", () => {
     const sentTo = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
     const wasTab = developTab, savedMasks = developState.masks, wasPath = currentDevelopPath, wasDrill = renderMasksPanel.drill;
     try {
       const mk = (group, id, extra = {}) => ({ ...newLuminanceMask(1), id, name: group || "hand", group, components: [{ op: "add", invert: false, kind: "raster", raster: "rk1" }], ...extra });
       currentDevelopPath = "E:/x/a.cr3";
-      developState.masks = [mk("sky", "ai-sky"), mk("plants", "ai-plants"), mk("", "hand")];
+      developState.masks = [mk("sky", "ai-sky", { sky_mode: "clear", rasters: { clear: "rk1" } }), mk("plants", "ai-plants"), mk("", "hand")];
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
       const drill = (i) => { renderMasksPanel.drill = i; renderMasksPanel(host); };
-      drill(0);
       const tick = () => host.querySelector("[data-mk-precise]");
-      ok("a sky mask offers Precise edges (slow), off, with its one line", !!tick() && !tick().checked && /Precise edges \(slow\)/.test(host.textContent) && /Seconds to tens of seconds/.test(host.textContent));
-      drill(1);
-      ok("a plants mask does not", !tick());
-      drill(2);
-      ok("a mask made by hand does not", !tick());
+      const radio = (v) => host.querySelector(`[data-mk-skymode="${v}"]`);
       drill(0);
-      const n0 = sentTo("develop.mask.precise.set").length;
+      ok("a sky mask offers the two choices, Clear sky (the default) and Whole sky, one line each", !!radio("clear") && !!radio("whole") && radio("clear").checked && !radio("whole").checked && /Clear sky \(clouds weaker\)/.test(host.textContent) && /Whole sky/.test(host.textContent) && /clouds and haze at full strength/.test(host.textContent));
+      ok("...and Precise edges (slow), off, with its one line", !!tick() && !tick().checked && /Precise edges \(slow\)/.test(host.textContent) && /Seconds to tens of seconds/.test(host.textContent));
+      drill(1);
+      ok("a plants mask has none of them", !tick() && !radio("whole"));
+      drill(2);
+      ok("a mask made by hand has none of them", !tick() && !radio("whole"));
+      drill(0);
+      const n0 = sentTo("develop.mask.sky.set").length;
+      radio("whole").checked = true;
+      radio("whole").dispatchEvent(new Event("change", { bubbles: true }));
+      const sent = sentTo("develop.mask.sky.set").slice(n0);
+      ok("choosing Whole sky asks the backend once, for that photo and mask, mode whole and nothing else", sent.length === 1 && sent[0].args.payload.path === "E:/x/a.cr3" && sent[0].args.payload.mask === "ai-sky" && sent[0].args.payload.mode === "whole" && !("precise" in sent[0].args.payload), JSON.stringify(sent));
+      ok("...and the panel holds the controls until the edit changes", renderMasksPanel.skyPending["ai-sky"] && renderMasksPanel.skyPending["ai-sky"].mode === "whole");
+      renderMasksPanel(host);
+      ok("(held while it is made)", radio("whole").disabled && tick().disabled && /Making that choice/.test(host.textContent));
+      // the edit changes (the swap landed): whole is chosen, the hold is gone
+      developState.masks = [{ ...developState.masks[0], sky_mode: "whole", rasters: { clear: "rk1", whole: "rk2" } }, ...developState.masks.slice(1)];
+      renderMasksPanel(host);
+      ok("when the edit says whole, Whole sky is chosen and the controls are free again", radio("whole").checked && !radio("whole").disabled && !("ai-sky" in renderMasksPanel.skyPending));
       tick().checked = true;
       tick().dispatchEvent(new Event("change", { bubbles: true }));
-      const sent = sentTo("develop.mask.precise.set").slice(n0);
-      ok("turning it on asks the backend once, for that photo and that mask", sent.length === 1 && sent[0].args.payload.path === "E:/x/a.cr3" && sent[0].args.payload.mask === "ai-sky" && sent[0].args.payload.on === true, JSON.stringify(sent));
-      ok("...and the panel says it is working and holds the tick until the edit changes", renderMasksPanel.precisePending["ai-sky"] === true);
+      const pr = sentTo("develop.mask.sky.set").slice(-1)[0];
+      ok("Precise edges asks for precise true, in whatever choice is on", pr && pr.args.payload.precise === true && !("mode" in pr.args.payload), JSON.stringify(pr));
+      delete renderMasksPanel.skyPending["ai-sky"];
       renderMasksPanel(host);
-      ok("(held while it works)", tick().disabled && /Finding the fine edges/.test(host.textContent));
-      // the edit changes (the swap landed): the tick is on, the hold is gone
-      developState.masks = [{ ...developState.masks[0], precise: true, alt_raster: "rk1" }, ...developState.masks.slice(1)];
-      renderMasksPanel(host);
-      ok("when the edit says precise, the tick is on and free again", tick().checked && !tick().disabled && !("ai-sky" in renderMasksPanel.precisePending));
-      tick().checked = false;
-      tick().dispatchEvent(new Event("change", { bubbles: true }));
-      const off = sentTo("develop.mask.precise.set").slice(-1)[0];
-      ok("turning it off asks for off", off && off.args.payload.on === false, JSON.stringify(off));
-      delete renderMasksPanel.precisePending["ai-sky"];
+      radio("clear").checked = true;
+      radio("clear").dispatchEvent(new Event("change", { bubbles: true }));
+      const back = sentTo("develop.mask.sky.set").slice(-1)[0];
+      ok("choosing Clear sky again asks for clear (a stored swap on the backend)", back && back.args.payload.mode === "clear", JSON.stringify(back));
+      delete renderMasksPanel.skyPending["ai-sky"];
     } finally {
       developState.masks = savedMasks;
       currentDevelopPath = wasPath;
       renderMasksPanel.drill = wasDrill;
-      renderMasksPanel.precisePending = {};
+      renderMasksPanel.skyPending = {};
       setDevelopTab(wasTab);
     }
   });

@@ -138,6 +138,12 @@ const MASK_WORDS = {
   viewGrey: "Grey photo",
   viewGreyTip: "Show the photo under the heat map greyer and a little darker, so its own colours never hide the map's",
   legendTip: "The heat map's scale: 0 % selected (left) to 100 % (right)",
+  skyClear: "Clear sky (clouds weaker)",
+  skyClearNote: "The blue sky, with the clouds a little less selected: adjust the blue without the clouds.",
+  skyWhole: "Whole sky",
+  skyWholeNote: "Everything above the land, clouds and haze at full strength: for a gradient over the whole sky.",
+  skyChoice: "What the Sky mask selects",
+  skyBusy: "Making that choice (see Tasks)...",
   precise: "Precise edges (slow)",
   preciseNote: "Cleans the sky's edge around trees and twigs, with the fine twigs kept thin. Seconds to tens of seconds the first time.",
   preciseBusy: "Finding the fine edges (see Tasks)...",
@@ -494,7 +500,7 @@ function maskHtml(m, i) {
     </div>
     <div class="dev-section-body">
       ${maskTreeHtml(developState.masks || [], i)}
-      ${maskPreciseHtml(m)}
+      ${maskSkyHtml(m)}
       <div class="mask-line">
         <label title="${esc(MASK_WORDS.invertTip)}"><input type="checkbox" data-mk="invert"${m.invert ? " checked" : ""}> ${MASK_WORDS.invert}</label>
       </div>
@@ -507,31 +513,41 @@ function maskHtml(m, i) {
   </section>`;
 }
 
-/// Precise edges (#860) on a SKY mask: off unless asked, one line of what it does. While the matting is being made (the first time takes
-/// seconds to tens of seconds, in a task) the tick is held and says so; a second time is a stored swap and is instant. The mask ids being
-/// worked on are `renderMasksPanel.precisePending` (id -> the state asked for): a render that finds the mask already in that state clears it.
-function maskPreciseHtml(m) {
+/// The Sky mask's choices (#862, #860), on a SKY mask only: Clear sky (clouds weaker, today's, the default) or Whole sky (clouds at full
+/// strength), and Precise edges (slow), off unless asked. A choice already made is a stored swap, instant; one not made yet is made in a
+/// task (a few seconds for the whole sky; seconds to tens of seconds for the precise edges), and while it is the controls are held and say
+/// so. The requests in flight are `renderMasksPanel.skyPending` (mask id -> { mode, precise } asked for): a render that finds the mask
+/// already so clears the entry.
+function maskSkyHtml(m) {
   if (m.group !== "sky") return "";
-  const want = renderMasksPanel.precisePending[m.id];
-  if (want !== undefined && want === !!m.precise) delete renderMasksPanel.precisePending[m.id];
-  const busy = renderMasksPanel.precisePending[m.id] !== undefined;
-  return `<div class="mask-line mask-precise" data-precise="${esc(m.id)}">
-    <label title="${esc(MASK_WORDS.preciseNote)}"><input type="checkbox" data-mk-precise${m.precise ? " checked" : ""}${busy ? " disabled" : ""}> ${MASK_WORDS.precise}</label>
-    <span class="mask-precise-note">${esc(busy ? MASK_WORDS.preciseBusy : MASK_WORDS.preciseNote)}</span>
+  const mode = m.sky_mode === "whole" ? "whole" : "clear";
+  const want = renderMasksPanel.skyPending[m.id];
+  if (want && want.mode === mode && want.precise === !!m.precise) delete renderMasksPanel.skyPending[m.id];
+  const busy = !!renderMasksPanel.skyPending[m.id];
+  const dis = busy ? " disabled" : "";
+  const radio = (v, word, note) => `<label class="mask-radio" title="${esc(note)}"><input type="radio" name="sky-mode-${esc(m.id)}" data-mk-skymode="${v}"${mode === v ? " checked" : ""}${dis}> ${esc(word)}<span class="mask-radio-note">${esc(note)}</span></label>`;
+  return `<div class="mask-sky" data-sky="${esc(m.id)}" role="radiogroup" aria-label="${esc(MASK_WORDS.skyChoice)}">
+    ${radio("clear", MASK_WORDS.skyClear, MASK_WORDS.skyClearNote)}
+    ${radio("whole", MASK_WORDS.skyWhole, MASK_WORDS.skyWholeNote)}
+    <div class="mask-line mask-precise" data-precise="${esc(m.id)}">
+      <label title="${esc(MASK_WORDS.preciseNote)}"><input type="checkbox" data-mk-precise${m.precise ? " checked" : ""}${dis}> ${MASK_WORDS.precise}</label>
+      <span class="mask-precise-note">${esc(busy ? MASK_WORDS.skyBusy : MASK_WORDS.preciseNote)}</span>
+    </div>
   </div>`;
 }
 
-/// Turn Precise edges on or off for sky mask `m` of the open photo. The backend does it as one task and one change of the edit; the panel
-/// shows the new state when the edit changes.
-async function setMaskPrecise(m, on) {
+/// Change sky mask `m`'s choice on the open photo: `patch` is { mode } and/or { precise }. The backend does it as one task and one change of
+/// the edit; the panel shows the new state when the edit changes.
+async function setMaskSky(m, patch) {
   if (!currentDevelopPath || m.group !== "sky") return false;
-  renderMasksPanel.precisePending[m.id] = on;
+  const was = { mode: m.sky_mode === "whole" ? "whole" : "clear", precise: !!m.precise };
+  renderMasksPanel.skyPending[m.id] = { ...was, ...patch };
   try {
-    await Bus.request("develop.mask.precise.set", { path: currentDevelopPath, mask: m.id, on });
+    await Bus.request("develop.mask.sky.set", { path: currentDevelopPath, mask: m.id, ...patch });
     if (renderMasksPanel.lastHost) renderMasksPanel(renderMasksPanel.lastHost);
     return true;
   } catch (err) {
-    delete renderMasksPanel.precisePending[m.id];
+    delete renderMasksPanel.skyPending[m.id];
     showKeyHint(String((err && err.message) || err) || MASK_WORDS.preciseFailed);
     if (renderMasksPanel.lastHost) renderMasksPanel(renderMasksPanel.lastHost);
     return false;
@@ -591,7 +607,7 @@ renderMasksPanel.pendingFrom = null;
 renderMasksPanel.view = maskViewLoad();
 renderMasksPanel.coverage = null;
 renderMasksPanel.coverageTimer = null;
-renderMasksPanel.precisePending = {};
+renderMasksPanel.skyPending = {};
 renderMasksPanel.lastHost = null;
 
 /// What a model can select (develop.mask.add `group`).
@@ -710,7 +726,13 @@ function wireMasksPanel(host) {
   host.querySelectorAll("[data-mk-precise]").forEach((c) => {
     c.onchange = () => {
       const m = (developState.masks || [])[+c.closest("[data-mask]").dataset.mask];
-      if (m) setMaskPrecise(m, c.checked);
+      if (m) setMaskSky(m, { precise: c.checked });
+    };
+  });
+  host.querySelectorAll("[data-mk-skymode]").forEach((r) => {
+    r.onchange = () => {
+      const m = (developState.masks || [])[+r.closest("[data-mask]").dataset.mask];
+      if (m && r.checked) setMaskSky(m, { mode: r.dataset.mkSkymode });
     };
   });
   host.querySelectorAll("[data-mv]").forEach((b) => (b.onclick = () => setMaskView({ mode: b.dataset.mv })));

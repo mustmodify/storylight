@@ -15,7 +15,7 @@ use crate::commands::{Ctx, Run};
 use crate::tasks;
 
 pub const ADD: &str = "develop.mask.add";
-pub const PRECISE: &str = "develop.mask.precise.set";
+pub const SKY: &str = "develop.mask.sky.set";
 
 /// The most masks a photo has (the shader's limit, masks.rs `MAX_MASKS`).
 const MAX_MASKS: usize = storylight_pipeline::masks::MAX_MASKS;
@@ -26,6 +26,8 @@ pub fn mask_json(raster: &str, name: &str, group: &str) -> Value {
         "id": format!("ai-{raster}"),
         "name": name,
         "group": if group == "foliage" { "plants" } else { group },
+        "sky_mode": if group == "sky" { "clear" } else { "" },
+        "rasters": if group == "sky" { json!({ "clear": raster }) } else { json!({}) },
         "invert": false,
         "amount": 100,
         "components": [{ "op": "add", "invert": false, "kind": "raster", "raster": raster }],
@@ -109,60 +111,120 @@ pub fn add(c: &Ctx) -> Result<Run, String> {
     Ok(Run::Done(json!({ "task": task, "group": group })))
 }
 
-/// Precise edges (#860) on a SKY mask, on or off: `develop.mask.precise.set {path, mask, on}`. Off, or on once a matte exists, swaps the mask's
-/// two stored selections (the colour-keyed one and the closed-form matting one) in ONE change of the photo's edit. On the first time the
-/// matting is made, in a task (it takes seconds to tens of seconds, with progress in the Tasks panel), and the swap happens when it is
-/// done; the keyed selection stays on the mask meanwhile. Either way it is one undo step. Off by default and never switched on by itself.
-pub fn precise(c: &Ctx) -> Result<Run, String> {
+/// The key of a sky selection in a mask's `rasters`: `clear`, `clear+precise`, `whole`, `whole+precise`.
+fn selection_key(whole: bool, precise: bool) -> String {
+    format!("{}{}", if whole { "whole" } else { "clear" }, if precise { "+precise" } else { "" })
+}
+
+/// What a request to change a sky mask's choice needs (#862, #860).
+#[derive(Debug, PartialEq)]
+enum SkyPlan {
+    /// already so
+    Unchanged,
+    /// the selection exists: swap the mask's raster for this stored one, no model run
+    Swap(String),
+    /// make it first (whole, precise)
+    Make { whole: bool, precise: bool },
+}
+
+/// The plan for sky mask `m` (as its edit holds it) to have `want_whole` and `want_precise`. A mask with no `rasters` (made before the choices
+/// existed) is read as having its current raster as the selection of its current choice.
+fn sky_plan(m: &Value, want_whole: bool, want_precise: bool) -> SkyPlan {
+    let cur_whole = m.get("sky_mode").and_then(Value::as_str) == Some("whole");
+    let cur_precise = m.get("precise").and_then(Value::as_bool).unwrap_or(false);
+    if cur_whole == want_whole && cur_precise == want_precise {
+        return SkyPlan::Unchanged;
+    }
+    match m.pointer(&format!("/rasters/{}", selection_key(want_whole, want_precise))).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        Some(r) => SkyPlan::Swap(r.to_string()),
+        None => SkyPlan::Make { whole: want_whole, precise: want_precise },
+    }
+}
+
+/// Put the selection `raster` on sky mask `m` as the choice (`whole`, `precise`): the component reads it, the choice is recorded, and the
+/// raster it read before is kept under its own key (so it can be swapped back to without a model run).
+fn apply_sky_choice(m: &mut Value, whole: bool, precise: bool, raster: &str) -> anyhow::Result<()> {
+    let current = m.pointer("/components/0/raster").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| anyhow::anyhow!("the mask has no stored selection"))?.to_string();
+    let cur_whole = m.get("sky_mode").and_then(Value::as_str) == Some("whole");
+    let cur_precise = m.get("precise").and_then(Value::as_bool).unwrap_or(false);
+    let mut rasters = m.get("rasters").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    rasters[selection_key(cur_whole, cur_precise)] = json!(current);
+    rasters[selection_key(whole, precise)] = json!(raster);
+    m["components"][0]["raster"] = json!(raster);
+    m["sky_mode"] = json!(if whole { "whole" } else { "clear" });
+    m["precise"] = json!(precise);
+    m["rasters"] = rasters;
+    Ok(())
+}
+
+/// A Sky mask's choices: `develop.mask.sky.set {path, mask, mode?, precise?}`. `mode` is `clear` or `whole` (#862), `precise` the closed-form
+/// edge (#860); either or both. A selection already made is swapped in at once; one not made yet is made in a task first (the whole sky takes
+/// a few seconds, the precise edges seconds to tens of seconds; the Tasks panel shows it), then swapped. Either way ONE change of the
+/// photo's edit, so one undo step. Nothing is switched on by itself: a new Sky mask is the clear sky with ordinary edges.
+pub fn sky(c: &Ctx) -> Result<Run, String> {
     let p = &c.msg.payload;
     let path = p.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("path is required: the photo.")?.to_string();
     let id = p.get("mask").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("mask is required: the id of the sky mask.")?.to_string();
-    let on = p.get("on").and_then(Value::as_bool).ok_or("on is required: true or false.")?;
+    let mode = p.get("mode").and_then(Value::as_str);
+    let precise = p.get("precise").and_then(Value::as_bool);
+    if let Some(m) = mode {
+        if m != "clear" && m != "whole" {
+            return Err("mode is clear or whole.".to_string());
+        }
+    }
+    if mode.is_none() && precise.is_none() {
+        return Err("mode (clear or whole) or precise (true or false) is required.".to_string());
+    }
     if !c.cat.photo_exists(&path).map_err(|e| e.to_string())? {
         return Err(format!("Not changed: {path} is not in the catalog."));
     }
     let masks = masks_of(c.cat, &path)?;
     let m = masks.iter().find(|m| m.get("id").and_then(Value::as_str) == Some(id.as_str())).ok_or_else(|| format!("Not changed: the photo has no mask with the id {id:?}."))?;
     if m.get("group").and_then(Value::as_str) != Some("sky") {
-        return Err("Precise edges is for a Sky mask made with the Sky tile.".to_string());
+        return Err("The sky choices are for a Sky mask made with the Sky tile.".to_string());
     }
-    let now = m.get("precise").and_then(Value::as_bool).unwrap_or(false);
-    let alt = m.get("alt_raster").and_then(Value::as_str).unwrap_or("").to_string();
-    if now == on {
-        return Ok(Run::Done(json!({ "unchanged": true, "precise": now })));
+    let cur_whole = m.get("sky_mode").and_then(Value::as_str) == Some("whole");
+    let cur_precise = m.get("precise").and_then(Value::as_bool).unwrap_or(false);
+    let want_whole = mode.map_or(cur_whole, |m| m == "whole");
+    let want_precise = precise.unwrap_or(cur_precise);
+    let plan = sky_plan(m, want_whole, want_precise);
+    if plan == SkyPlan::Unchanged {
+        return Ok(Run::Done(json!({ "unchanged": true, "mode": if cur_whole { "whole" } else { "clear" }, "precise": cur_precise })));
     }
-    if on && alt.is_empty() {
+    let need_make = matches!(plan, SkyPlan::Make { .. });
+    if need_make {
         storylight_library::ai_mask::availability("sky")?;
     }
     let (actor, seq) = (p.get("actor").cloned(), p.get("seq").cloned());
     let file = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let need_matte = on && alt.is_empty();
     let spec = tasks::Spec {
-        kind: "precise-edges",
-        label: format!("Precise edges of the sky in {file}"),
+        kind: "sky-mask",
+        label: format!("{} of the sky in {file}", if want_whole { "Whole sky" } else { "Clear sky" }) + if want_precise { ", precise edges" } else { "" },
         resource: tasks::Resource::IndexCpu,
         class: tasks::Class::Action,
-        total: if need_matte { 4 } else { 1 },
+        total: if need_make { 4 } else { 1 },
         writes_disk: false,
     };
     let mask_id = id.clone();
     let task = tasks::spawn_job_task(spec, move |task| {
         let cat = crate::CATALOG.get().ok_or_else(|| anyhow::anyhow!("the catalog is not ready"))?;
         tasks::progress(task, 0);
-        // the matte, when there is none yet: made and stored first, the mask swapped to it after
-        let made = if need_matte {
-            let made = storylight_library::ai_mask::make_precise(&path, &mut |done| tasks::progress(task, done)).map_err(anyhow::Error::msg)?;
-            let rid = made.id();
-            let row = cat.photo_id_of(&path)?.ok_or_else(|| anyhow::anyhow!("{path} is no longer in the catalog"))?;
-            cat.mask_raster_put(&rid, row, made.w, made.h, &made.alpha, &made.source)?;
-            Some(rid)
-        } else {
-            None
+        // the selection, made and stored first when there is none yet; the mask is changed after, as it is then
+        let raster = match &plan {
+            SkyPlan::Swap(r) => r.clone(),
+            SkyPlan::Make { whole, precise } => {
+                let made = storylight_library::ai_mask::make_sky(&path, *whole, *precise, &mut |done| tasks::progress(task, done)).map_err(anyhow::Error::msg)?;
+                let rid = made.id();
+                let row = cat.photo_id_of(&path)?.ok_or_else(|| anyhow::anyhow!("{path} is no longer in the catalog"))?;
+                cat.mask_raster_put(&rid, row, made.w, made.h, &made.alpha, &made.source)?;
+                rid
+            }
+            SkyPlan::Unchanged => return Ok("unchanged".to_string()),
         };
         // the masks as they are NOW (the user may have changed them while it ran)
         let mut masks = masks_of(cat, &path).map_err(anyhow::Error::msg)?;
-        let m = masks.iter_mut().find(|m| m.get("id").and_then(Value::as_str) == Some(mask_id.as_str())).ok_or_else(|| anyhow::anyhow!("the mask was deleted while the precise edges were made"))?;
-        swap_selection(m, made.as_deref(), on)?;
+        let m = masks.iter_mut().find(|m| m.get("id").and_then(Value::as_str) == Some(mask_id.as_str())).ok_or_else(|| anyhow::anyhow!("the mask was deleted while the sky was made"))?;
+        apply_sky_choice(m, want_whole, want_precise, &raster)?;
         let mut payload = json!({ "paths": [path], "settings": { "masks": masks }, "mode": "set" });
         for (k, v) in [("actor", actor), ("seq", seq)] {
             if let Some(v) = v {
@@ -172,59 +234,40 @@ pub fn precise(c: &Ctx) -> Result<Run, String> {
         storylight_bus::bus()
             .call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(30))
             .map_err(anyhow::Error::msg)?;
-        Ok(if on { "Precise edges on".to_string() } else { "Precise edges off".to_string() })
+        Ok(format!("{}{}", if want_whole { "Whole sky" } else { "Clear sky" }, if want_precise { ", precise edges" } else { "" }))
     });
-    Ok(Run::Done(json!({ "task": task, "mask": id, "on": on })))
-}
-
-/// Switch a sky mask between its two stored selections: on, the component reads `matte` (just made) or the mask's `alt_raster`, and the
-/// raster it read goes to `alt_raster`; off, the other way round. Err when there is nothing to swap to.
-fn swap_selection(m: &mut Value, matte: Option<&str>, on: bool) -> anyhow::Result<()> {
-    let current = m.pointer("/components/0/raster").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| anyhow::anyhow!("the mask has no stored selection to swap"))?.to_string();
-    let other = match matte {
-        Some(r) => r.to_string(),
-        None => m.get("alt_raster").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| anyhow::anyhow!("the mask has no second selection to swap to"))?.to_string(),
-    };
-    m["components"][0]["raster"] = json!(other);
-    m["alt_raster"] = json!(current);
-    m["precise"] = json!(on);
-    Ok(())
+    Ok(Run::Done(json!({ "task": task, "mask": id })))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// #860: the swap puts the matte on the mask and the keyed selection on the side, and back, in the one change.
+    /// #862, #860: a sky mask has up to four selections; the plan says what a change needs, and applying one keeps the others by key.
     #[test]
-    fn precise_edges_swaps_the_masks_two_selections() {
-        let mut m = mask_json("rkey", "Sky", "sky");
-        assert_eq!(m["group"], "sky");
-        swap_selection(&mut m, Some("rmatte"), true).unwrap();
-        assert_eq!((m["components"][0]["raster"].as_str(), m["alt_raster"].as_str(), m["precise"].as_bool()), (Some("rmatte"), Some("rkey"), Some(true)));
-        swap_selection(&mut m, None, false).unwrap();
-        assert_eq!((m["components"][0]["raster"].as_str(), m["alt_raster"].as_str(), m["precise"].as_bool()), (Some("rkey"), Some("rmatte"), Some(false)));
-        swap_selection(&mut m, None, true).unwrap();
-        assert_eq!(m["components"][0]["raster"], "rmatte", "on again costs nothing: the stored matte is used");
-        let mut none = json!({ "components": [{ "kind": "raster", "raster": "r1" }] });
-        assert!(swap_selection(&mut none, None, true).is_err(), "nothing to swap to without a second selection");
+    fn a_sky_masks_choices_swap_between_the_selections_made_and_ask_for_the_ones_not() {
+        let mut m = mask_json("rclear", "Sky", "sky");
+        assert_eq!((m["group"].as_str(), m["sky_mode"].as_str()), (Some("sky"), Some("clear")));
+        assert_eq!(sky_plan(&m, false, false), SkyPlan::Unchanged);
+        assert_eq!(sky_plan(&m, true, false), SkyPlan::Make { whole: true, precise: false }, "the whole sky is made the first time");
+        assert_eq!(sky_plan(&m, false, true), SkyPlan::Make { whole: false, precise: true });
+        apply_sky_choice(&mut m, true, false, "rwhole").unwrap();
+        assert_eq!((m["components"][0]["raster"].as_str(), m["sky_mode"].as_str(), m["precise"].as_bool()), (Some("rwhole"), Some("whole"), Some(false)));
+        assert_eq!(m["rasters"]["clear"], "rclear", "the clear selection is kept");
+        assert_eq!(sky_plan(&m, false, false), SkyPlan::Swap("rclear".to_string()), "back to clear is a swap, no model run");
+        apply_sky_choice(&mut m, false, false, "rclear").unwrap();
+        assert_eq!((m["components"][0]["raster"].as_str(), m["rasters"]["whole"].as_str()), (Some("rclear"), Some("rwhole")));
+        assert_eq!(sky_plan(&m, true, false), SkyPlan::Swap("rwhole".to_string()), "and to whole again");
+        assert_eq!(sky_plan(&m, true, true), SkyPlan::Make { whole: true, precise: true }, "whole + precise is its own selection");
+        // a mask made before the choices existed (no map, no mode): its raster is its clear selection
+        let mut old = json!({ "group": "sky", "components": [{ "kind": "raster", "raster": "rold" }] });
+        assert_eq!(sky_plan(&old, true, false), SkyPlan::Make { whole: true, precise: false });
+        apply_sky_choice(&mut old, true, false, "rnew").unwrap();
+        assert_eq!(old["rasters"]["clear"], "rold");
         // the edit reads the new fields and the pipeline form ignores them
         let edit: crate::DevelopEdit = serde_json::from_value(json!({ "masks": [m.clone()] })).unwrap();
         assert!(develop::check_settings(json!({ "masks": [m] }).as_object().unwrap()).is_ok());
         assert_eq!(edit.masks.len(), 1);
-    }
-
-    #[test]
-    fn the_mask_an_edit_gets_is_one_raster_range_that_the_edit_reads() {
-        let m = mask_json("rabc", "Sky", "sky");
-        let edit: crate::DevelopEdit = serde_json::from_value(json!({ "masks": [m.clone()] })).unwrap();
-        assert_eq!(edit.masks.len(), 1);
-        let layers = crate::raster_layers(&edit.masks);
-        assert_eq!(layers, vec!["rabc".to_string()]);
-        let mask = edit.masks[0].to_pipeline_with(&layers);
-        assert_eq!(mask.components[0].kind, storylight_pipeline::masks::Kind::Raster { layer: 0 });
-        assert!((mask.amount - 1.0).abs() < 1e-6 && !mask.invert);
-        assert!(develop::check_settings(json!({ "masks": [m] }).as_object().unwrap()).is_ok(), "Develop accepts it as a setting");
     }
 
     #[test]

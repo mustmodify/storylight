@@ -319,6 +319,150 @@ pub fn refine_sky_to_raster(picture: &RgbImage, map: &Map) -> (u32, u32, Vec<u8>
     cut(picture, &refined)
 }
 
+/// How wide the band is along the sky's boundary with the land, in px at a working size whose long side is `long`: 10 px at 2048.
+pub fn whole_sky_band(long: u32) -> usize {
+    ((10.0 * long as f32 / 2048.0).round() as usize).max(3)
+}
+
+/// The WHOLE SKY selection of a picture whose model sky map is `p` (at the picture's size), #862: everything the model calls sky, clouds and
+/// haze at full strength, and none of the land. The sky REGION is the union the #860 trimap uses, where `p` is over a half OR (over 0.4 AND
+/// the colour is the sky's: closeness `key / p` over 0.85, which is what holds the open sky around a lone tree where the model says only
+/// 0.5), with small holes (an enclosed non-sky blob under 0.1 % of the frame) filled. A pixel of it is SOLID (alpha 1) when a band's width
+/// of the region lies all round it and no pixel the colour key calls surely not sky (closeness under 0.1: a twig, a branch against the sky
+/// stays a twig, even here) lies within 3 px; clouds key as weaker sky, not as surely not, so they are solid. The colour key and the guided filter run
+/// only in the rest: the band along the region's boundary with the non-sky classes and the stripes around twigs, never between cloud and
+/// blue. With `precise` that same rest is the unknown of the #860 matting (the twigs' cores its foreground seeds), which then decides the
+/// twigs' edges and the boundary alike.
+pub fn whole_sky_alpha(picture: &RgbImage, p: &Map, precise: bool) -> Map {
+    use storylight_vision::{matting, refine};
+    let (w, h) = (p.w, p.h);
+    let long = picture.width().max(picture.height());
+    let r = whole_sky_band(long);
+    let key = refine::colour_key(picture, p, refine::sky_key_radius(long), refine::SKY_KEY_SIGMA);
+    let closeness = |i: usize| (key.v[i] / p.v[i].max(0.05)).clamp(0.0, 1.0);
+    let region0: Vec<bool> = (0..w * h).map(|i| p.v[i] >= 0.5 || (p.v[i] >= matting::SKY_P_MIN && closeness(i) > 0.85)).collect();
+    let region = fill_small_holes(&region0, w, h, 0.001);
+    let sure_not = |i: usize| key.v[i] < 0.1;
+    // a pixel the key calls surely not sky (a twig) takes a 3 px margin round it out of the solid interior, as the #860 trimap's unknown band
+    // does; the interior is otherwise the region eroded by the band's width
+    let twig: Vec<bool> = (0..w * h).map(|i| region[i] && sure_not(i)).collect();
+    let near_twig = matting::erode(&twig.iter().map(|&b| !b).collect::<Vec<bool>>(), w, h, 3); // true where NO twig within 3 px
+    let interior: Vec<bool> = matting::erode(&region, w, h, r).into_iter().enumerate().map(|(i, b)| b && near_twig[i]).collect();
+    // far from the region: not within r px of it (the complement of its dilation)
+    let outside_far = matting::erode(&region.iter().map(|&b| !b).collect::<Vec<bool>>(), w, h, r);
+    if precise {
+        let sure_not_p = matting::erode(&p.v.iter().map(|&v| v < 0.15).collect::<Vec<bool>>(), w, h, 3);
+        // the twigs' own cores (the key surely says not sky) are the matting's foreground seeds, as they are; the margin round them
+        // (not interior) is what it decides
+        let twig_seed = &twig;
+        let trimap: Vec<u8> = (0..w * h)
+            .map(|i| if interior[i] { matting::SKY } else if outside_far[i] || sure_not_p[i] || twig_seed[i] { matting::NOT_SKY } else { matting::UNKNOWN })
+            .collect();
+        let (mut alpha, _) = matting::solve(picture, &trimap, Some(&key), &matting::Options::default());
+        for i in 0..w * h {
+            if interior[i] {
+                alpha.v[i] = 1.0;
+            }
+        }
+        return alpha;
+    }
+    let pre = Map {
+        w,
+        h,
+        v: (0..w * h)
+            .map(|i| if interior[i] { 1.0 } else if outside_far[i] || (region[i] && sure_not(i)) { 0.0 } else { key.v[i] })
+            .collect(),
+    };
+    // at the picture's own size, whatever it is (the default working size would shrink a 4096 px picture, and the maps must match it)
+    let guide = Guide::new(picture, Guided { work_long: long, ..Guided::default() });
+    let mut refined = guide.apply_work(&guide.coeffs(&pre));
+    for i in 0..w * h {
+        if interior[i] {
+            refined.v[i] = 1.0; // the filter must not thin a solid interior near a bright edge of the picture
+        }
+    }
+    refined
+}
+
+/// `region` with its holes filled: a connected (4-way) piece of the NOT-region that does not touch the frame's edge and is under `share` of the
+/// frame is part of the sky (a patch the model was unsure of in the middle of it).
+fn fill_small_holes(region: &[bool], w: usize, h: usize, share: f32) -> Vec<bool> {
+    let limit = ((w * h) as f32 * share) as usize;
+    let mut out = region.to_vec();
+    let mut seen = vec![false; w * h];
+    let mut stack = Vec::new();
+    for s in 0..w * h {
+        if region[s] || seen[s] {
+            continue;
+        }
+        let mut cells = vec![s];
+        let mut touches_edge = false;
+        seen[s] = true;
+        stack.push(s);
+        while let Some(i) = stack.pop() {
+            let (x, y) = (i % w, i / w);
+            if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+                touches_edge = true;
+            }
+            for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+                if nx < w && ny < h {
+                    let j = ny * w + nx;
+                    if !region[j] && !seen[j] {
+                        seen[j] = true;
+                        stack.push(j);
+                        cells.push(j);
+                    }
+                }
+            }
+        }
+        if !touches_edge && cells.len() < limit {
+            for j in cells {
+                out[j] = true;
+            }
+        }
+    }
+    out
+}
+
+/// [`whole_sky_alpha`] for a model map at the model's own size: resized to the picture, cut to a stored raster.
+pub fn refine_whole_sky_to_raster(picture: &RgbImage, map: &Map, precise: bool) -> (u32, u32, Vec<u8>) {
+    let p = storylight_vision::refine::resize_bilinear(map, picture.width() as usize, picture.height() as usize);
+    let alpha = whole_sky_alpha(picture, &p, precise);
+    cut(picture, &alpha)
+}
+
+/// One of the Sky mask's four selections (#862, #860): `whole` the whole sky or the clear sky (clouds weaker), `precise` with the
+/// closed-form edge or not. The clear, ordinary one is [`make`]`(path, "sky")`; the others are made here. Returns the raster and the
+/// number of stages it reports to `progress` (decoded, labelled, refined).
+pub fn make_sky(path: &str, whole: bool, precise: bool, progress: &mut dyn FnMut(usize)) -> Result<AiRaster, String> {
+    if !whole && !precise {
+        progress(1);
+        let r = make(path, "sky")?;
+        progress(3);
+        return Ok(r);
+    }
+    if !whole {
+        return make_precise(path, &mut |d| progress(d.min(3)));
+    }
+    availability("sky")?;
+    let long = if precise { PRECISE_WORK_LONG } else { Guided::default().work_long };
+    let picture = picture_at(path, long)?;
+    progress(1);
+    let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
+    let dir = crate::subjects::models_dir_for(model)?;
+    let map = label(&dir, &picture, group_index("sky")?)?;
+    progress(2);
+    let (w, h, alpha) = refine_whole_sky_to_raster(&picture, &map, precise);
+    progress(3);
+    let source = format!(
+        "model={model} group=sky whole sky{} band={} key sigma={} work={long} raster={RASTER_LONG} v1",
+        if precise { " precise matting" } else { " guided" },
+        whole_sky_band(picture.width().max(picture.height())),
+        storylight_vision::refine::SKY_KEY_SIGMA
+    );
+    Ok(AiRaster { w, h, alpha, source })
+}
+
 /// The labelled map snapped to the picture's edges by the guided filter and cut to a stored raster.
 pub fn refine_to_raster(picture: &RgbImage, map: &Map) -> (u32, u32, Vec<u8>) {
     let guide = Guide::new(picture, Guided::default());
@@ -486,6 +630,146 @@ mod tests {
                 png(&alpha, "matte");
             }
         }
+    }
+
+    /// A sky of blue with white clouds over dark ground, a twig rising from the ground across the boundary, and a model map that says "sky" for
+    /// everything above the ground (cloud and blue alike), at the model's coarse size.
+    fn sky_and_clouds() -> (RgbImage, Map) {
+        let (w, h, horizon) = (256usize, 192usize, 134usize);
+        let cloud = |x: usize, y: usize| ((x as f32 - 70.0) / 22.0).powi(2) + ((y as f32 - 50.0) / 12.0).powi(2) < 1.0 || ((x as f32 - 190.0) / 18.0).powi(2) + ((y as f32 - 80.0) / 9.0).powi(2) < 1.0;
+        let twig = |x: usize, y: usize| (x == 100 || x == 101) && y > 100;
+        let mut seed = 3u32;
+        let picture = RgbImage::from_fn(w as u32, h as u32, |x, y| {
+            let (x, y) = (x as usize, y as usize);
+            let base = if twig(x, y) { [50.0, 42.0, 34.0] } else if y >= horizon { [30.0, 40.0, 26.0] } else if cloud(x, y) { [245.0, 245.0, 250.0] } else { [110.0, 160.0, 235.0] };
+            image::Rgb([0, 1, 2].map(|c| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (base[c] + ((seed >> 16) & 0xff) as f32 / 255.0 * 3.0 - 1.5).clamp(0.0, 255.0) as u8
+            }))
+        });
+        // the model's map at 1/8 size: sky (cloud or blue) = 1 above the horizon, 0 below it
+        let (mw, mh) = (w / 8, h / 8);
+        let map = Map { w: mw, h: mh, v: (0..mw * mh).map(|i| if ((i / mw) * 8 + 4) < horizon { 1.0 } else { 0.0 }).collect() };
+        (picture, map)
+    }
+
+    /// #862: the same frame in the two choices. Clear sky keeps today's behaviour (the clouds come out weaker than the blue); Whole sky has
+    /// the clouds and the blue both at full strength and the ground not at all; a twig that crosses the boundary into the sky keeps a clean
+    /// edge in both (inside the band it is keyed out).
+    #[test]
+    fn whole_sky_has_clouds_at_full_strength_and_clear_sky_keeps_them_weaker() {
+        let (picture, map) = sky_and_clouds();
+        let (w, _, clear) = refine_sky_to_raster(&picture, &map);
+        let (w2, _, whole) = refine_whole_sky_to_raster(&picture, &map, false);
+        assert_eq!(w, w2);
+        let at = |a: &[u8], x: usize, y: usize| a[y * w as usize + x] as f32 / 255.0;
+        // the cloud centre, the blue beside it, the ground, the twig inside the band (the band is 3 px at this small size)
+        let (cloud, blue, ground, twig_in_band) = ((70, 50), (140, 50), (60, 170), (100, 134));
+        assert!(at(&clear, cloud.0, cloud.1) < at(&clear, blue.0, blue.1) - 0.1, "Clear sky: the cloud is weaker than the blue: {} vs {}", at(&clear, cloud.0, cloud.1), at(&clear, blue.0, blue.1));
+        assert!(at(&whole, cloud.0, cloud.1) >= 0.95 && at(&whole, blue.0, blue.1) >= 0.95, "Whole sky: cloud {} blue {}", at(&whole, cloud.0, cloud.1), at(&whole, blue.0, blue.1));
+        assert!(at(&whole, ground.0, ground.1) <= 0.05 && at(&clear, ground.0, ground.1) <= 0.05, "the ground is not sky in either choice");
+        // a twig well inside the sky stays a twig in Whole sky too (the colour key calls it surely not sky, so it is not solid)
+        assert!(at(&whole, 100, 115) <= 0.2, "the twig inside the region is not solid in Whole sky: {}", at(&whole, 100, 115));
+        assert!(at(&whole, twig_in_band.0, twig_in_band.1) < 0.5 && at(&clear, twig_in_band.0, twig_in_band.1) < 0.5, "the twig is keyed out near the boundary in both: {} / {}", at(&whole, twig_in_band.0, twig_in_band.1), at(&clear, twig_in_band.0, twig_in_band.1));
+    }
+
+    /// #862 + #860: Whole sky with Precise edges: the band along the boundary is solved by the matting, the interior stays solid. (A twig the
+    /// model calls sky inside the interior is held as sky here, so it is NOT taken out: the matting decides only the band.)
+    #[test]
+    fn whole_sky_with_precise_edges_solves_only_the_band_and_keeps_the_interior_solid() {
+        let (picture, map) = sky_and_clouds();
+        let (w, _, plain) = refine_whole_sky_to_raster(&picture, &map, false);
+        let (_, _, precise) = refine_whole_sky_to_raster(&picture, &map, true);
+        let at = |a: &[u8], x: usize, y: usize| a[y * w as usize + x] as f32 / 255.0;
+        assert!(at(&precise, 70, 50) >= 0.95 && at(&precise, 140, 50) >= 0.95, "cloud and blue stay full: {} {}", at(&precise, 70, 50), at(&precise, 140, 50));
+        assert!(at(&precise, 60, 170) <= 0.05, "the ground is not sky: {}", at(&precise, 60, 170));
+        let differ = (0..plain.len()).filter(|&i| (plain[i] as i32 - precise[i] as i32).abs() > 40).count();
+        assert!(differ < plain.len() / 20, "the two differ only along the boundary: {differ} of {} px", plain.len());
+    }
+
+    /// #862, on real frames (ignored): Clear sky and Whole sky of each picture of `SL_SKY_FRAMES` (`;` between them), written as 8-bit PNGs
+    /// into `SL_MATTING_OUT` for a look, with the cloud-to-blue ratio printed (the mean of the selection where the model is sure of sky).
+    #[test]
+    #[ignore]
+    fn whole_sky_against_clear_sky_on_real_frames() {
+        let (Ok(list), Ok(out)) = (std::env::var("SL_SKY_FRAMES"), std::env::var("SL_MATTING_OUT")) else { return };
+        for file in list.split(';').filter(|f| !f.is_empty()) {
+            let picture = image::open(file).unwrap_or_else(|e| panic!("{file}: {e}")).to_rgb8();
+            let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
+            let dir = crate::subjects::models_dir_for(model).expect("the region model");
+            let map = label(&dir, &picture, group_index("sky").unwrap()).expect("the sky map");
+            let p = storylight_vision::refine::resize_bilinear(&map, picture.width() as usize, picture.height() as usize);
+            let t = std::time::Instant::now();
+            let clear = {
+                let radius = storylight_vision::refine::sky_key_radius(picture.width().max(picture.height()));
+                let keyed = storylight_vision::refine::colour_key(&picture, &p, radius, storylight_vision::refine::SKY_KEY_SIGMA);
+                let guide = Guide::new(&picture, Guided { work_long: picture.width().max(picture.height()), ..Guided::default() });
+                guide.apply_work(&guide.coeffs(&keyed))
+            };
+            let clear_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let t = std::time::Instant::now();
+            let whole = whole_sky_alpha(&picture, &p, false);
+            let whole_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let sure: Vec<usize> = (0..p.v.len()).filter(|&i| p.v[i] > 0.9).collect();
+            let mean = |m: &Map| sure.iter().map(|&i| m.v[i]).sum::<f32>() / sure.len().max(1) as f32;
+            // the guards of #862 (Tech Lead 2777): the open sky is held (Church 1363), the lit twigs stay out (Biltmore 7752), the dark clouds stay in
+            // (Craggy 5292); the numbers are printed for every frame
+            let radius = storylight_vision::refine::sky_key_radius(picture.width().max(picture.height()));
+            let key = storylight_vision::refine::colour_key(&picture, &p, radius, storylight_vision::refine::SKY_KEY_SIGMA);
+            let clos = |i: usize| (key.v[i] / p.v[i].max(0.05)).clamp(0.0, 1.0);
+            let open: Vec<usize> = (0..p.v.len()).filter(|&i| clos(i) > 0.85 && p.v[i] >= 0.4).collect();
+            let twigs: Vec<usize> = (0..p.v.len()).filter(|&i| p.v[i] >= 0.5 && key.v[i] < 0.1).collect();
+            let sure_not_share = (0..sure.len()).filter(|&k| key.v[sure[k]] < 0.1).count() as f32 / sure.len().max(1) as f32;
+            let avg = |m: &Map, ix: &[usize]| if ix.is_empty() { f32::NAN } else { ix.iter().map(|&i| m.v[i]).sum::<f32>() / ix.len() as f32 };
+            eprintln!("{file}: Whole: open sky {:.3} ({} px), twigs in the region {:.3} ({} px), where the model is sure of sky {:.1}% are surely-not by the key", avg(&whole, &open), open.len(), avg(&whole, &twigs), twigs.len(), 100.0 * sure_not_share);
+            // the plain Whole sky runs at the working size (2048) in the app: its guard is on a 2048 px frame; Whole + Precise runs at 4096 and its
+            // guard is on the 4096 px frame
+            let long = picture.width().max(picture.height());
+            if file.contains("1363") && long <= 2048 {
+                assert!(avg(&whole, &open) >= 0.95, "{file}: Whole sky holds the open sky: {}", avg(&whole, &open));
+            }
+            if file.contains("1363") && long > 2048 {
+                let precise = whole_sky_alpha(&picture, &p, true);
+                eprintln!("{file}: Whole + Precise: twigs in the region {:.3}, open sky {:.3}", avg(&precise, &twigs), avg(&precise, &open));
+                assert!(avg(&precise, &twigs) <= 0.2, "{file}: Whole + Precise keeps the twigs out: {}", avg(&precise, &twigs));
+            }
+            if file.contains("7752") {
+                assert!(avg(&whole, &twigs) <= 0.2 || twigs.is_empty(), "{file}: the lit twigs stay out of Whole sky: {}", avg(&whole, &twigs));
+            }
+            if file.contains("5292") {
+                assert!(mean(&whole) >= 0.9, "{file}: the dark clouds stay in Whole sky: {}", mean(&whole));
+            }
+            eprintln!("{file}: where the model is sure of sky ({} px) the mean selection is Clear {:.3}, Whole {:.3} (Clear {clear_ms:.0} ms, Whole {whole_ms:.0} ms)", sure.len(), mean(&clear), mean(&whole));
+            let stem = std::path::Path::new(file).file_stem().unwrap().to_string_lossy().to_string();
+            for (m, tag) in [(&clear, "clear"), (&whole, "whole")] {
+                let g = image::GrayImage::from_raw(m.w as u32, m.h as u32, m.v.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect()).unwrap();
+                g.save(std::path::Path::new(&out).join(format!("{stem}_{tag}.png"))).unwrap();
+            }
+        }
+    }
+
+    /// #862: a small unsure patch inside the sky is filled, a big one (or one touching the frame's edge) is not.
+    #[test]
+    fn small_holes_in_the_sky_region_are_filled_and_big_ones_are_not() {
+        let (w, h) = (100usize, 100usize);
+        let mut region = vec![true; w * h];
+        for y in 40..43 {
+            for x in 40..43 {
+                region[y * w + x] = false; // 9 px: under 0.1 % of 10000? no: 0.1 % is 10 px, so this one is filled
+            }
+        }
+        for y in 60..70 {
+            for x in 60..70 {
+                region[y * w + x] = false; // 100 px: kept as a hole
+            }
+        }
+        for x in 0..5 {
+            region[x] = false; // touches the edge: it is the frame's own non-sky
+        }
+        let out = fill_small_holes(&region, w, h, 0.001);
+        assert!(out[41 * w + 41], "the small hole is filled");
+        assert!(!out[65 * w + 65], "the big hole stays");
+        assert!(!out[2], "a piece at the frame's edge stays");
     }
 
     #[test]
