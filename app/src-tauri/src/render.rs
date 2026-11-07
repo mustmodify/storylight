@@ -145,7 +145,7 @@ impl Target for Viewport {
         }
     }
     fn mask_overlay(&mut self, which: u32) {
-        self.mask_overlay = which;
+        self.show_mask(which);
     }
     fn mask_overlay_style(&mut self, style: u32) {
         self.mask_overlay_style = style;
