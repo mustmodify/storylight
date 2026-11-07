@@ -35,7 +35,7 @@ DuPond 8755 newly fire from the region rule (0.37, 0.70), which the by-eye pass 
 
 In **Auto**, per photo, beside Auto's eight sliders and apart from Auto WB (its own button). `develop.auto.run` (`mutations/auto.rs`) reads each photo once at 256 px (`export::auto_reading`)
 for the sliders. Auto Texture needs the picture at working size, so it is a **second reading** in the same task and the same ONE history change: `export::auto_texture_reading` decodes once through
-`with_photo` (the lens correction and white balance the photo has, Texture at 0, the other sliders as they are) and gives the 4096 px Texture-0 luma for the noise model and a ~1700 px copy for the models.
+`with_photo` (the lens correction and white balance the photo has, Texture at 0, and the other sliders AFTER Auto has set them at its Strength: the noise JW sees depends on Auto's exposure and shadows lift, so the reading comes after the eight sliders are decided) and gives the 4096 px Texture-0 luma for the noise model and a ~1700 px copy for the models.
 Background work as Auto's is for more than SYNC_MAX photos, with the task's progress and cancel. Auto's Strength slider (#71) scales the mask's `amount`, so "Auto at 60%" is 60% of the Texture too;
 `develop.auto.run { dry_run }` answers with the mask's mean amount and the share of the frame it covers. A photo's second Auto run **replaces** the Auto Texture mask it made (found by its `source`), never stacks.
 Not pooled for a stack: each frame has its own map (a burst can differ by frame; if JW sees flicker, pool the map's per-region mean the way Auto pools its sliders).
@@ -77,6 +77,19 @@ Total: about 2 s of model time plus one working-size decode and (with the cap) t
 3. `export::auto_texture_reading` and the command (`develop.texture.auto.run`, or an option of `develop.auto.run`): makes the raster, adds the mask in ONE history change, replaces its own earlier one.
 4. Auto's button and Strength slider reach it; the Masks list names it; the dry run reports its coverage.
 5. JW's by-eye pass on the same 20 frames rendered by the app (a page like the labels page, Auto off and on). The 3.5/5.5 edges, the 45% limit and the cap are provisional until then; Court 2983 (sigma 4.15) and Pisgah 1188 (4.90) are the two unlabelled frames nearest the veto.
+
+## 6a. Rulings on this plan (Tech Lead 2801)
+
+Auto Texture is PART of `develop.auto.run` (the same ONE history change, no new command, no user flag; a test-only switch is fine). MAX_MASKS is 8: a photo that is full (and has no Auto Texture mask to replace)
+skips Auto Texture and says so in the result and the dry run; a user's mask is never evicted. The halo cap is a pure function in slice 1 (`auto_texture::halo_caps`); slice 3 measures its three renders in the app (per photo, in a task of 20),
+and over about 1.5 s per photo the fixed 150 cap is used, with the number posted. Slice 3 also adds the linearity test: a mask with raster alpha a and local +200 renders the same as global Texture 200 x a in a flat region (if not, fix the raster mapping, not the shader).
+The mask's list name is "Auto Texture". Depth Anything (slice 2) waits for JW's yes; slices 1, 3 (depth match stubbed at 1) and 4 do not.
+
+## 6b. Slice 1 (built): `crates/pipeline/src/auto_texture.rs`
+
+Pure `f32` functions, no GPU or model: `NoiseModel::fit/sigma`, `noise_veto`, `veto_grid`, `sharp_map`, `sharp_share`, `region_weight`, `mode`, `where_weight` (depth match and labels as arguments), `halo_caps`, `grid_field`, `amount_map`, `raster_alpha`.
+15 tests, plus one ignored that reads the research's whole-frame renders: the Rust noise model reads bilt 8425 0.61 (research 0.65), Bridal Veil 7966 1.28 (1.31), 8038 1.49 (1.52), DuPond 8815 3.39 (3.42), Fall Foliage 1250 9.47 (9.48), Woods 5350 4.53 (4.53).
+The golden test is the research's table of frame sigmas: 12 of the 14 non-mood verdicts, DuPond 8815 recorded as the known miss, Woods partly vetoed.
 
 ## 7. Not decided
 

@@ -1,0 +1,739 @@
+//! Auto Texture (#749), slice 1: the pure pieces of the rule that says HOW MUCH Texture each place of a photo wants.
+//!
+//! `amount(x) = where(x) * veto(x) * cap(x)`, in Texture points (0..[`FIT_MAX`], the slider itself goes to 200); the plan is
+//! docs/design/auto-texture.md, the research is E:\research\749 (`where.py`, `nmodel.py`, `compose.py`, `proto.py`). Everything here
+//! works on plain `f32` luma images (0..255, row by row) and small label maps: no GPU, no model, no catalog. The pieces that need a
+//! model (the depth match, the ADE20K class labels, the detector's boxes) come in as arguments, so the tests run on synthetic pictures.
+//!
+//! * [`NoiseModel`]: sigma(L)^2 = a L + b, fitted from the flattest patches of the WHOLE frame, read per 64 px tile at the tile's own
+//!   brightness ([`veto_grid`]); [`noise_veto`] turns sigma into 1..0 between [`VETO_LO`] and [`VETO_HI`].
+//! * [`sharp_map`]: where the frame is sharp (Tenengrad's fine-scale share, per cell, normalised to the frame's own 2nd..98th percentile).
+//! * [`region_weight`] and [`where_weight`]: which ADE20K classes may gain Texture, and how the sharp map, the depth match and the region
+//!   combine ([`Mode`]).
+//! * [`halo_caps`]: per tile, the Texture at which the edge overshoot of renders at 100/150/200 reaches [`HALO_LEVELS`] luma levels.
+//! * [`amount_map`] and [`raster_alpha`]: the product, and the byte the stored raster holds (amount / 200).
+
+/// The noise sigma (8-bit luma levels, Texture-0 render) where the veto starts and where it is complete.
+pub const VETO_LO: f32 = 3.5;
+pub const VETO_HI: f32 = 5.5;
+/// The most the rule asks for: the fit view's cap (JW: the whole-frame view picks lower than 1:1).
+pub const FIT_MAX: f32 = 150.0;
+/// The slider's top (`TEXTURE_MAX` x 100).
+pub const SLIDER_MAX: f32 = 200.0;
+/// The halo overshoot, in luma levels, at which a tile's Texture stops.
+pub const HALO_LEVELS: f32 = 20.0;
+/// Tile side of the veto and the cap, in pixels of the working picture.
+pub const TILE: usize = 64;
+/// More than this share of sharp cells means sharpness cannot say where the subject is.
+pub const SHARE_LIMIT: f32 = 0.45;
+/// The patch side of the noise fit.
+const PATCH: usize = 16;
+
+// ---------------------------------------------------------------- small image helpers
+
+fn clampi(v: isize, n: usize) -> usize {
+    v.clamp(0, n as isize - 1) as usize
+}
+
+fn gauss_kernel(sigma: f32) -> Vec<f32> {
+    let r = (sigma * 3.0).ceil().max(1.0) as isize;
+    let mut k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
+    let s: f32 = k.iter().sum();
+    k.iter_mut().for_each(|v| *v /= s);
+    k
+}
+
+/// A separable Gaussian blur, the edge held (replicated).
+pub fn gaussian(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
+    let k = gauss_kernel(sigma);
+    let r = (k.len() / 2) as isize;
+    let mut tmp = vec![0.0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let mut s = 0.0;
+            for (i, kv) in k.iter().enumerate() {
+                s += kv * src[y * w + clampi(x as isize + i as isize - r, w)];
+            }
+            tmp[y * w + x] = s;
+        }
+    }
+    let mut out = vec![0.0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let mut s = 0.0;
+            for (i, kv) in k.iter().enumerate() {
+                s += kv * tmp[clampi(y as isize + i as isize - r, h) * w + x];
+            }
+            out[y * w + x] = s;
+        }
+    }
+    out
+}
+
+/// A box mean over a `side` x `side` window centred on each pixel (the edge held), through running sums.
+fn box_mean(src: &[f32], w: usize, h: usize, side: usize) -> Vec<f32> {
+    let r = (side / 2) as isize;
+    let n = side as f32;
+    let mut tmp = vec![0.0f32; w * h];
+    for y in 0..h {
+        let mut s = 0.0f64;
+        for i in -r..(side as isize - r) {
+            s += src[y * w + clampi(i, w)] as f64;
+        }
+        for x in 0..w {
+            tmp[y * w + x] = (s / n as f64) as f32;
+            s += src[y * w + clampi(x as isize + side as isize - r, w)] as f64 - src[y * w + clampi(x as isize - r, w)] as f64;
+        }
+    }
+    let mut out = vec![0.0f32; w * h];
+    for x in 0..w {
+        let mut s = 0.0f64;
+        for i in -r..(side as isize - r) {
+            s += tmp[clampi(i, h) * w + x] as f64;
+        }
+        for y in 0..h {
+            out[y * w + x] = (s / n as f64) as f32;
+            s += tmp[clampi(y as isize + side as isize - r, h) * w + x] as f64 - tmp[clampi(y as isize - r, h) * w + x] as f64;
+        }
+    }
+    out
+}
+
+/// Sobel's two responses (the unnormalised 3 x 3 kernels), the edge held.
+fn sobel(src: &[f32], w: usize, h: usize) -> (Vec<f32>, Vec<f32>) {
+    let mut gx = vec![0.0f32; w * h];
+    let mut gy = vec![0.0f32; w * h];
+    let at = |x: isize, y: isize| src[clampi(y, h) * w + clampi(x, w)];
+    for y in 0..h as isize {
+        for x in 0..w as isize {
+            let (a, b, c) = (at(x - 1, y - 1), at(x, y - 1), at(x + 1, y - 1));
+            let (d, f) = (at(x - 1, y), at(x + 1, y));
+            let (g, hh, i) = (at(x - 1, y + 1), at(x, y + 1), at(x + 1, y + 1));
+            gx[y as usize * w + x as usize] = (c + 2.0 * f + i) - (a + 2.0 * d + g);
+            gy[y as usize * w + x as usize] = (g + 2.0 * hh + i) - (a + 2.0 * b + c);
+        }
+    }
+    (gx, gy)
+}
+
+/// The `p`th percentile (0..100) with linear interpolation between ranks.
+pub fn percentile(values: &[f32], p: f32) -> f32 {
+    let mut v: Vec<f32> = values.iter().copied().filter(|x| x.is_finite()).collect();
+    if v.is_empty() {
+        return f32::NAN;
+    }
+    v.sort_by(f32::total_cmp);
+    let pos = (p / 100.0) * (v.len() - 1) as f32;
+    let (lo, hi) = (pos.floor() as usize, pos.ceil() as usize);
+    v[lo] + (v[hi] - v[lo]) * (pos - lo as f32)
+}
+
+fn median(values: &[f32]) -> f32 {
+    percentile(values, 50.0)
+}
+
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+// ---------------------------------------------------------------- the noise model and its veto
+
+/// sigma(L)^2 = `a` L + `b` of the Texture-0 render, in 8-bit luma levels: shot noise grows with L, read noise is the floor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoiseModel {
+    pub a: f32,
+    pub b: f32,
+}
+
+impl NoiseModel {
+    /// The noise at brightness `l` (0..255).
+    pub fn sigma(&self, l: f32) -> f32 {
+        (self.a * l + self.b).max(0.0).sqrt()
+    }
+
+    /// Fitted from the flattest patches over the whole frame: 16 px patches, each with its mean brightness, mean gradient (of the picture blurred
+    /// 2 px) and mean power of the residual to the picture blurred 1.5 px; per brightness bin (12, 8..247) the flattest 10% by gradient, the
+    /// median power of those; then `power = a L + b` by weighted non-negative least squares. `None` when fewer than two bins have 40 patches.
+    pub fn fit(luma: &[f32], w: usize, h: usize) -> Option<NoiseModel> {
+        let (pw, ph) = (w / PATCH, h / PATCH);
+        if pw < 8 || ph < 8 {
+            return None;
+        }
+        let blur15 = gaussian(luma, w, h, 1.5);
+        let resid: Vec<f32> = luma.iter().zip(&blur15).map(|(g, b)| (g - b) * (g - b)).collect();
+        let blur2 = gaussian(luma, w, h, 2.0);
+        let (gx, gy) = sobel(&blur2, w, h);
+        let mag: Vec<f32> = gx.iter().zip(&gy).map(|(x, y)| x.hypot(*y)).collect();
+        let patch_mean = |src: &[f32]| -> Vec<f32> {
+            let mut out = vec![0.0f32; pw * ph];
+            for py in 0..ph {
+                for px in 0..pw {
+                    let mut s = 0.0f64;
+                    for y in 0..PATCH {
+                        for x in 0..PATCH {
+                            s += src[(py * PATCH + y) * w + px * PATCH + x] as f64;
+                        }
+                    }
+                    out[py * pw + px] = (s / (PATCH * PATCH) as f64) as f32;
+                }
+            }
+            out
+        };
+        let (l, gr, v) = (patch_mean(luma), patch_mean(&mag), patch_mean(&resid));
+        const BINS: usize = 12;
+        let edge = |i: usize| 8.0 + (247.0 - 8.0) * i as f32 / BINS as f32;
+        let (mut xs, mut ys, mut ws) = (Vec::new(), Vec::new(), Vec::new());
+        for b in 0..BINS {
+            let idx: Vec<usize> = (0..l.len()).filter(|&i| l[i] >= edge(b) && l[i] < edge(b + 1)).collect();
+            if idx.len() < 40 {
+                continue;
+            }
+            let g: Vec<f32> = idx.iter().map(|&i| gr[i]).collect();
+            let cut = percentile(&g, 10.0);
+            let flat: Vec<usize> = idx.iter().copied().filter(|&i| gr[i] <= cut).collect();
+            xs.push(flat.iter().map(|&i| l[i]).sum::<f32>() / flat.len() as f32);
+            ys.push(median(&flat.iter().map(|&i| v[i]).collect::<Vec<_>>()));
+            ws.push((flat.len() as f32).sqrt());
+        }
+        if xs.len() < 2 {
+            return None;
+        }
+        let (a, b) = nnls2(&xs, &ys, &ws);
+        Some(NoiseModel { a, b })
+    }
+}
+
+/// `y ~ a x + b` with `a, b >= 0`, weights `w`: the best of the free fit, `a` alone and `b` alone.
+fn nnls2(xs: &[f32], ys: &[f32], ws: &[f32]) -> (f32, f32) {
+    let (mut sw, mut sx, mut sy, mut sxx, mut sxy) = (0.0f64, 0.0, 0.0, 0.0, 0.0);
+    for ((x, y), w) in xs.iter().zip(ys).zip(ws) {
+        let w2 = (*w as f64).powi(2);
+        let (x, y) = (*x as f64, *y as f64);
+        sw += w2;
+        sx += w2 * x;
+        sy += w2 * y;
+        sxx += w2 * x * x;
+        sxy += w2 * x * y;
+    }
+    let cost = |a: f64, b: f64| -> f64 { xs.iter().zip(ys).zip(ws).map(|((x, y), w)| ((*w as f64) * (a * *x as f64 + b - *y as f64)).powi(2)).sum() };
+    let det = sw * sxx - sx * sx;
+    let mut best = (0.0f64, (sy / sw).max(0.0));
+    let mut best_cost = cost(best.0, best.1);
+    if det.abs() > 1e-9 {
+        let a = (sw * sxy - sx * sy) / det;
+        let b = (sy - a * sx) / sw;
+        if a >= 0.0 && b >= 0.0 && cost(a, b) < best_cost {
+            best = (a, b);
+            best_cost = cost(a, b);
+        }
+    }
+    if sxx > 1e-9 {
+        let a = (sxy / sxx).max(0.0);
+        if cost(a, 0.0) < best_cost {
+            best = (a, 0.0);
+        }
+    }
+    (best.0 as f32, best.1 as f32)
+}
+
+/// 1 where the noise is small enough to amplify, 0 where it is not: `1 - smoothstep(VETO_LO, VETO_HI, sigma)`.
+pub fn noise_veto(sigma: f32) -> f32 {
+    1.0 - smoothstep(VETO_LO, VETO_HI, sigma)
+}
+
+/// The veto per [`TILE`] tile (row by row, `ceil(w / TILE)` by `ceil(h / TILE)`): each tile's sigma is the model at the tile's mean brightness.
+pub fn veto_grid(model: &NoiseModel, luma: &[f32], w: usize, h: usize) -> (Vec<f32>, usize, usize) {
+    let (tw, th) = (w.div_ceil(TILE), h.div_ceil(TILE));
+    let mut out = vec![1.0f32; tw * th];
+    for ty in 0..th {
+        for tx in 0..tw {
+            let (x1, y1) = (((tx + 1) * TILE).min(w), ((ty + 1) * TILE).min(h));
+            let (mut s, mut n) = (0.0f64, 0usize);
+            for y in ty * TILE..y1 {
+                for x in tx * TILE..x1 {
+                    s += luma[y * w + x] as f64;
+                    n += 1;
+                }
+            }
+            out[ty * tw + tx] = noise_veto(model.sigma((s / n.max(1) as f64) as f32));
+        }
+    }
+    (out, tw, th)
+}
+
+// ---------------------------------------------------------------- where: sharp cells, regions
+
+/// Where the frame is sharp, 0..1 per pixel: per `cell` pixels (24 at about 1500 px wide; scale it with the picture) the share of the edge energy that
+/// is at the finest scale (the picture blurred 0.8 px, then the Laplacian, squared, over Tenengrad), times how much edge there is (to 30 levels),
+/// blurred `cell / 2`, then stretched between the frame's own 2nd and 98th percentile. `luma` is 0..255.
+pub fn sharp_map(luma: &[f32], w: usize, h: usize, cell: usize) -> Vec<f32> {
+    let (gx, gy) = sobel(luma, w, h);
+    let ten: Vec<f32> = gx.iter().zip(&gy).map(|(x, y)| x * x + y * y).collect();
+    let g = gaussian(luma, w, h, 0.8);
+    let mut fine = vec![0.0f32; w * h];
+    for y in 0..h as isize {
+        for x in 0..w as isize {
+            let at = |dx: isize, dy: isize| g[clampi(y + dy, h) * w + clampi(x + dx, w)];
+            let l = at(1, 0) + at(-1, 0) + at(0, 1) + at(0, -1) - 4.0 * at(0, 0);
+            fine[y as usize * w + x as usize] = l * l;
+        }
+    }
+    let (t, f) = (box_mean(&ten, w, h, cell), box_mean(&fine, w, h, cell));
+    let m: Vec<f32> = t.iter().zip(&f).map(|(t, f)| (f / (t + 1.0)) * (t.sqrt() / 30.0).min(1.0)).collect();
+    let m = gaussian(&m, w, h, cell as f32 / 2.0);
+    let (lo, hi) = (percentile(&m, 2.0), percentile(&m, 98.0));
+    let span = (hi - lo).max(1e-9);
+    m.iter().map(|v| ((v - lo) / span).clamp(0.0, 1.0)).collect()
+}
+
+/// The share of pixels with a sharp-map value over 0.6: how much of the frame sharpness covers.
+pub fn sharp_share(sharp: &[f32]) -> f32 {
+    sharp.iter().filter(|v| **v > 0.6).count() as f32 / sharp.len().max(1) as f32
+}
+
+/// The ADE20K classes (0-based) that may gain Texture: tree, grass, plant, mountain, rock, hill, palm.
+pub const REGION_ON: [u8; 7] = [4, 9, 17, 16, 34, 68, 72];
+
+/// 1 for a class that may gain Texture (foliage, grass, rock, mountain face), 0 for building, wall, sky, road, floor, water, earth, fence, anything else.
+pub fn region_weight(class: u8) -> f32 {
+    if REGION_ON.contains(&class) { 1.0 } else { 0.0 }
+}
+
+/// How the where-weight is found for a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// The sharp cells cover a compact part of the frame: the in-focus plane is read from them.
+    SharpCells,
+    /// Sharpness covers most of the frame but the detector found a subject: its box says where the in-focus plane is.
+    SubjectBox,
+    /// Sharpness covers most of the frame and nothing was detected: the region (what kind of thing) decides.
+    Region,
+}
+
+/// Which way the where-weight is made for a frame whose sharp cells cover `share` of it.
+pub fn mode(share: f32, has_subject_box: bool) -> Mode {
+    if share <= SHARE_LIMIT {
+        Mode::SharpCells
+    } else if has_subject_box {
+        Mode::SubjectBox
+    } else {
+        Mode::Region
+    }
+}
+
+/// The where-weight per pixel. `depth_match` (the Gaussian match of Depth Anything's depth to the in-focus plane's, 0..1) is `None` until that model is in
+/// the app, and then reads as 1 everywhere; `labels` are the ADE20K class per pixel (any size equal to the picture). `Region` mode needs the labels
+/// and gives 0 without them.
+pub fn where_weight(sharp: &[f32], mode: Mode, depth_match: Option<&[f32]>, labels: Option<&[u8]>) -> Vec<f32> {
+    sharp
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let base = 0.3 + 0.7 * s;
+            match mode {
+                Mode::SharpCells | Mode::SubjectBox => base * depth_match.map_or(1.0, |d| d[i]),
+                Mode::Region => base * labels.map_or(0.0, |l| region_weight(l[i])),
+            }
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------- the halo cap
+
+/// Bilinear sample, the edge held.
+fn sample(img: &[f32], w: usize, h: usize, x: f32, y: f32) -> f32 {
+    let (x0, y0) = (x.floor(), y.floor());
+    let (fx, fy) = (x - x0, y - y0);
+    let px = |xx: f32, yy: f32| img[clampi(yy as isize, h) * w + clampi(xx as isize, w)];
+    let top = px(x0, y0) * (1.0 - fx) + px(x0 + 1.0, y0) * fx;
+    let bot = px(x0, y0 + 1.0) * (1.0 - fx) + px(x0 + 1.0, y0 + 1.0) * fx;
+    top * (1.0 - fy) + bot * fy
+}
+
+/// How much the overshoot beside each qualifying dark-to-bright edge grew from `base` to `tex`: `(tile index, delta)`. An edge is a pixel with a
+/// gradient over 6 levels (of the base blurred 1 px) whose bright side is more than 40 levels over its dark side and whose dark side is under 0.6 of
+/// the bright; the profile runs 4 px back to 10 px forward along the gradient; the overshoot is the bright side's peak (1..5 px) over its plateau (7..10 px).
+fn edge_deltas(base: &[f32], tex: &[f32], w: usize, h: usize, tiles_x: usize) -> Vec<(usize, f32)> {
+    let sm = gaussian(base, w, h, 1.0);
+    let (gx, gy) = sobel(&sm, w, h);
+    const M: usize = 14;
+    let mut cand = Vec::new();
+    for y in M..h.saturating_sub(M) {
+        for x in M..w.saturating_sub(M) {
+            let (a, b) = (gx[y * w + x] / 8.0, gy[y * w + x] / 8.0);
+            if a.hypot(b) > 6.0 {
+                cand.push((x, y, a, b));
+            }
+        }
+    }
+    // a deterministic thinning to at most 120 000 edges
+    let step = cand.len().div_ceil(120_000).max(1);
+    let mut out = Vec::new();
+    for &(x, y, a, b) in cand.iter().step_by(step) {
+        let m = a.hypot(b).max(1e-6);
+        let (ux, uy) = (a / m, b / m);
+        let prof = |img: &[f32]| -> [f32; 15] {
+            let mut p = [0.0f32; 15];
+            for (i, v) in p.iter_mut().enumerate() {
+                let k = i as f32 - 4.0;
+                *v = sample(img, w, h, x as f32 + ux * k, y as f32 + uy * k);
+            }
+            p
+        };
+        let pb = prof(base);
+        let dark = median(&pb[..3]);
+        let bright = median(&pb[11..]);
+        if !((bright - dark) > 40.0 && dark < 0.6 * bright) {
+            continue;
+        }
+        let pt = prof(tex);
+        let over = |p: &[f32; 15]| p[5..10].iter().copied().fold(f32::MIN, f32::max) - median(&p[11..]);
+        out.push(((y / TILE) * tiles_x + x / TILE, over(&pt) - over(&pb)));
+    }
+    out
+}
+
+/// Per [`TILE`] tile, the Texture (points) at which the halo overshoot reaches [`HALO_LEVELS`], interpolating between the renders at Texture 0, 100,
+/// 150 and 200 (`tex` are the luma of the renders at 100, 150 and 200, `base` the one at 0); never above [`FIT_MAX`]. A tile with fewer than 12 edges
+/// (nothing says to stop) gets [`FIT_MAX`]. Returns the grid, row by row, and its size.
+pub fn halo_caps(base: &[f32], tex: [&[f32]; 3], w: usize, h: usize) -> (Vec<f32>, usize, usize) {
+    let (tw, th) = (w.div_ceil(TILE), h.div_ceil(TILE));
+    let levels = [0.0f32, 100.0, 150.0, 200.0];
+    let mut d90 = vec![vec![f32::NAN; tw * th]; 3];
+    for (k, t) in tex.iter().enumerate() {
+        let mut per_tile: Vec<Vec<f32>> = vec![Vec::new(); tw * th];
+        for (tile, d) in edge_deltas(base, t, w, h, tw) {
+            per_tile[tile].push(d);
+        }
+        for (i, v) in per_tile.iter().enumerate() {
+            if v.len() >= 12 {
+                d90[k][i] = percentile(v, 90.0);
+            }
+        }
+    }
+    let caps = (0..tw * th)
+        .map(|i| {
+            let v = [0.0, d90[0][i], d90[1][i], d90[2][i]];
+            if v[1].is_nan() || v[2].is_nan() {
+                return FIT_MAX;
+            }
+            let mut t = SLIDER_MAX;
+            for a in 0..3 {
+                if v[a + 1] >= HALO_LEVELS {
+                    t = levels[a] + (levels[a + 1] - levels[a]) * (HALO_LEVELS - v[a]) / (v[a + 1] - v[a]).max(1e-6);
+                    break;
+                }
+            }
+            t.min(FIT_MAX)
+        })
+        .collect();
+    (caps, tw, th)
+}
+
+/// A per-tile grid spread over the picture: bilinear between tile centres, then blurred half a tile (so no tile edge shows).
+pub fn grid_field(grid: &[f32], tw: usize, th: usize, w: usize, h: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; w * h];
+    for y in 0..h {
+        let fy = ((y as f32 + 0.5) / TILE as f32 - 0.5).clamp(0.0, th as f32 - 1.0);
+        let (y0, ty) = (fy.floor() as usize, fy - fy.floor());
+        let y1 = (y0 + 1).min(th - 1);
+        for x in 0..w {
+            let fx = ((x as f32 + 0.5) / TILE as f32 - 0.5).clamp(0.0, tw as f32 - 1.0);
+            let (x0, tx) = (fx.floor() as usize, fx - fx.floor());
+            let x1 = (x0 + 1).min(tw - 1);
+            let top = grid[y0 * tw + x0] * (1.0 - tx) + grid[y0 * tw + x1] * tx;
+            let bot = grid[y1 * tw + x0] * (1.0 - tx) + grid[y1 * tw + x1] * tx;
+            out[y * w + x] = top * (1.0 - ty) + bot * ty;
+        }
+    }
+    gaussian(&out, w, h, TILE as f32 / 2.0)
+}
+
+// ---------------------------------------------------------------- the amount and its raster
+
+/// The Texture amount per pixel in points: `where * veto * cap`, `veto` and `cap` being fields spread over the picture by [`grid_field`], clamped to 0..[`FIT_MAX`].
+pub fn amount_map(where_w: &[f32], veto: &[f32], cap: &[f32]) -> Vec<f32> {
+    where_w.iter().zip(veto).zip(cap).map(|((w, v), c)| (w * v * c).clamp(0.0, FIT_MAX)).collect()
+}
+
+/// The byte the stored raster holds for `amount` points: the mask carries a Texture local of the slider's top, so alpha is `amount / 200`.
+pub fn raster_alpha(amount: f32) -> u8 {
+    ((amount / SLIDER_MAX).clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fixed pseudo-random sequence (xorshift) and a normal deviate from it, so a test is the same on every run.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> f32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            ((self.0 >> 11) as f64 / (1u64 << 53) as f64) as f32
+        }
+        fn normal(&mut self) -> f32 {
+            let (u, v) = (self.next().max(1e-7), self.next());
+            (-2.0 * u.ln()).sqrt() * (std::f32::consts::TAU * v).cos()
+        }
+    }
+
+    /// A smooth horizontal ramp from `lo` to `hi` with noise of `sigma(L)` added, `w` x `h`.
+    fn noisy_ramp(w: usize, h: usize, lo: f32, hi: f32, sigma: impl Fn(f32) -> f32) -> Vec<f32> {
+        let mut r = Rng(0x9E3779B97F4A7C15);
+        let mut v = vec![0.0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let l = lo + (hi - lo) * x as f32 / w as f32;
+                v[y * w + x] = (l + sigma(l) * r.normal()).clamp(0.0, 255.0);
+            }
+        }
+        v
+    }
+
+    /// The frame-wide noise sigmas (8-bit luma) the research measured on JW's labelled frames, and what he said (nmodel.py / nscore.py, 2026-11-07).
+    /// `wanted` is whether Texture belongs there. DuPond 8815 is the KNOWN MISS (JW's noisy square is local; the frame reads 3.42), and Woods is JW's "?".
+    const GOLDEN: [(&str, f32, Option<bool>); 14] = [
+        ("bilt_8425", 0.65, Some(true)),
+        ("bilt_8465", 1.09, Some(true)),
+        ("bilt_8265", 2.16, Some(true)),
+        ("biltmore_8266", 2.64, Some(true)),
+        ("pisgah_1038", 2.06, Some(true)),
+        ("bird_4849", 1.10, Some(true)),
+        ("bridalveil_7966", 1.31, Some(true)),
+        ("bridalveil_8038", 1.52, Some(true)),
+        ("church_1385", 2.55, Some(true)),
+        ("fallfoliage_1222", 1.77, Some(true)),
+        ("fallfoliage_1250", 9.48, Some(false)),
+        ("woods_5350", 4.61, None),
+        ("pisgah_1188", 4.70, Some(false)),
+        ("dupond_8815", 3.42, Some(false)),
+    ];
+
+    #[test]
+    fn the_veto_agrees_with_twelve_of_the_fourteen_labels_and_the_dupond_miss_is_recorded() {
+        let mut right = 0;
+        for (name, sigma, wanted) in GOLDEN {
+            let v = noise_veto(sigma);
+            match wanted {
+                Some(true) => {
+                    assert!(v > 0.99, "{name}: sigma {sigma} must keep Texture, veto {v}");
+                    right += 1;
+                }
+                Some(false) if name == "dupond_8815" => assert!(v > 0.99, "DuPond 8815 is a known miss: its frame sigma 3.42 is under the veto's start"),
+                Some(false) => {
+                    assert!(v < 0.5, "{name}: sigma {sigma} must be mostly vetoed, veto {v}");
+                    right += 1;
+                }
+                None => assert!((0.2..0.7).contains(&v), "Woods ('?') is only partly vetoed, veto {v}"),
+            }
+        }
+        assert_eq!(right, 12, "12 of the 14 non-mood labels are right with the frame-wide model");
+        // the rock that the crop-local estimator vetoed (5.66) passes on the frame-wide model
+        assert!(noise_veto(1.31) > 0.99 && noise_veto(5.66) < 0.05);
+    }
+
+    #[test]
+    fn the_veto_runs_from_one_to_zero_between_the_two_edges() {
+        assert_eq!(noise_veto(VETO_LO), 1.0);
+        assert_eq!(noise_veto(VETO_HI), 0.0);
+        assert!((noise_veto((VETO_LO + VETO_HI) / 2.0) - 0.5).abs() < 1e-6);
+        assert!(noise_veto(3.0) == 1.0 && noise_veto(7.0) == 0.0);
+    }
+
+    #[test]
+    fn the_model_finds_a_flat_noise_floor_whatever_the_brightness() {
+        let (w, h) = (640, 480);
+        for sigma in [1.0f32, 3.0, 6.0] {
+            let img = noisy_ramp(w, h, 30.0, 220.0, |_| sigma);
+            let m = NoiseModel::fit(&img, w, h).expect("a model");
+            // the residual to a 1.5 px blur sees about 0.85 of white noise, so allow a quarter either way
+            for l in [60.0f32, 120.0, 200.0] {
+                let s = m.sigma(l);
+                assert!(s > sigma * 0.7 && s < sigma * 1.2, "sigma {sigma}: the model reads {s} at L {l} ({m:?})");
+            }
+        }
+    }
+
+    #[test]
+    fn the_model_follows_a_noise_that_grows_with_brightness() {
+        let (w, h) = (640, 480);
+        let img = noisy_ramp(w, h, 20.0, 230.0, |l| (0.08 * l + 1.0).sqrt() * 1.6);
+        let m = NoiseModel::fit(&img, w, h).expect("a model");
+        let (lo, hi) = (m.sigma(40.0), m.sigma(210.0));
+        assert!(hi > lo * 1.5, "noise at L 210 ({hi}) should clearly exceed noise at L 40 ({lo}): {m:?}");
+        assert!(m.a > 0.0);
+    }
+
+    #[test]
+    fn texture_in_the_picture_is_not_read_as_noise_where_there_are_flat_patches() {
+        // the top half is a checker of +-25 levels in 6 px squares (rock: edges at every scale the gradient sees), the bottom half is flat with sigma 1.5 noise, both over the same brightness range;
+        // the model must read the flat half, not the rock
+        let (w, h) = (640, 480);
+        let mut img = noisy_ramp(w, h, 100.0, 140.0, |_| 1.5);
+        for y in 0..h / 2 {
+            for x in 0..w {
+                img[y * w + x] += if (x / 6 + y / 6) % 2 == 0 { 25.0 } else { -25.0 };
+            }
+        }
+        let m = NoiseModel::fit(&img, w, h).expect("a model");
+        let s = m.sigma(120.0);
+        assert!(s < 3.0, "the textured half must not read as noise: sigma {s}");
+        assert!(s > 1.0, "but the flat half's own noise (1.5) is still read: sigma {s}");
+    }
+
+    #[test]
+    fn a_picture_too_small_to_fit_has_no_model() {
+        assert!(NoiseModel::fit(&vec![100.0; 64 * 64], 64, 64).is_none());
+    }
+
+    #[test]
+    fn the_veto_grid_reads_each_tile_at_its_own_brightness() {
+        let (w, h) = (128, 64);
+        let img: Vec<f32> = (0..w * h).map(|i| if i % w < 64 { 40.0 } else { 220.0 }).collect();
+        let m = NoiseModel { a: 0.2, b: 1.0 };
+        let (g, tw, th) = veto_grid(&m, &img, w, h);
+        assert_eq!((tw, th), (2, 1));
+        assert_eq!(g[0], 1.0, "the dark tile reads sigma {}", m.sigma(40.0));
+        assert_eq!(g[1], 0.0, "the light tile reads sigma {}", m.sigma(220.0));
+    }
+
+    /// A 256 x 128 picture: the left half a fine random texture, the right half the same texture blurred hard.
+    fn sharp_and_blurred() -> (Vec<f32>, usize, usize) {
+        let (w, h) = (256usize, 128usize);
+        let mut r = Rng(12345);
+        let tex: Vec<f32> = (0..w * h).map(|_| 128.0 + 60.0 * r.normal()).collect();
+        let soft = gaussian(&tex, w, h, 4.0);
+        let img = (0..w * h).map(|i| if i % w < w / 2 { tex[i] } else { soft[i] * 1.0 + 0.0 }).collect();
+        (img, w, h)
+    }
+
+    #[test]
+    fn the_sharp_map_is_high_on_fine_detail_and_low_on_a_blurred_copy_of_it() {
+        let (img, w, h) = sharp_and_blurred();
+        let m = sharp_map(&img, w, h, 16);
+        let mean = |x0: usize, x1: usize| -> f32 { (0..h).flat_map(|y| (x0..x1).map(move |x| (x, y))).map(|(x, y)| m[y * w + x]).sum::<f32>() / (h * (x1 - x0)) as f32 };
+        let (left, right) = (mean(16, w / 2 - 16), mean(w / 2 + 16, w - 16));
+        assert!(left > 0.7 && right < 0.3, "sharp side {left}, blurred side {right}");
+        assert!(sharp_share(&m) > 0.3 && sharp_share(&m) < 0.7);
+    }
+
+    #[test]
+    fn the_regions_that_gain_texture_are_the_ruled_ones() {
+        for c in [4u8, 9, 17, 34, 16, 68, 72] {
+            assert_eq!(region_weight(c), 1.0, "class {c}");
+        }
+        // building 1, wall 0, sky 2, floor 3, road 6, water 21, sea 26, earth 13, fence 32, person 12
+        for c in [0u8, 1, 2, 3, 6, 21, 26, 13, 32, 12] {
+            assert_eq!(region_weight(c), 0.0, "class {c}");
+        }
+    }
+
+    #[test]
+    fn the_mode_follows_the_share_of_sharp_cells_and_the_detector() {
+        assert_eq!(mode(0.2, false), Mode::SharpCells);
+        assert_eq!(mode(0.45, true), Mode::SharpCells);
+        assert_eq!(mode(0.6, true), Mode::SubjectBox);
+        assert_eq!(mode(0.6, false), Mode::Region);
+    }
+
+    #[test]
+    fn in_region_mode_the_church_grass_gets_texture_and_the_building_does_not() {
+        // the church frame: sharp everywhere, no subject box; half grass (9), half building (1)
+        let sharp = vec![0.8f32; 8];
+        let labels = [9u8, 9, 9, 9, 1, 1, 1, 1];
+        let w = where_weight(&sharp, Mode::Region, None, Some(&labels));
+        assert!(w[..4].iter().all(|v| *v > 0.8) && w[4..].iter().all(|v| *v == 0.0), "{w:?}");
+        // with no labels at all, region mode gives nothing (the old "leave it alone")
+        assert!(where_weight(&sharp, Mode::Region, None, None).iter().all(|v| *v == 0.0));
+        // the sharp-cell mode ignores labels, and a depth match scales it
+        let d = vec![0.5f32; 8];
+        assert!((where_weight(&sharp, Mode::SharpCells, Some(&d), Some(&labels))[5] - 0.43).abs() < 1e-6);
+    }
+
+    /// A 200 x 200 picture with a vertical dark-to-bright step at x = 100 (30 to 200 levels) and, in a render at `overshoot` levels, a bright ridge
+    /// beside it (1..5 px) over the plateau.
+    fn step_render(overshoot: f32) -> Vec<f32> {
+        let (w, h) = (200usize, 200usize);
+        let mut v = vec![0.0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                v[y * w + x] = if x < 100 {
+                    30.0
+                } else if x < 105 {
+                    200.0 + overshoot
+                } else {
+                    200.0
+                };
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn the_halo_cap_is_where_the_overshoot_reaches_twenty_levels() {
+        let base = step_render(0.0);
+        // overshoot 12 at +100, 30 at +150 (over 20), 60 at +200: the cap is between 100 and 150: 100 + 50 * (20 - 12) / (30 - 12) = 122.2
+        let (r100, r150, r200) = (step_render(12.0), step_render(30.0), step_render(60.0));
+        let (caps, tw, th) = halo_caps(&base, [&r100, &r150, &r200], 200, 200);
+        assert_eq!((tw, th), (4, 4));
+        // the tile that holds the edge (x 64..128, y 14..) has more than 12 edge pixels, so it has a cap; a tile with no edge keeps FIT_MAX
+        let c = caps[1 * tw + 1];
+        assert!((c - 122.2).abs() < 3.0, "cap {c}");
+        assert_eq!(caps[0], FIT_MAX, "a tile without edges has nothing to stop it");
+    }
+
+    #[test]
+    fn the_halo_cap_never_passes_the_fit_view_cap_and_a_clean_edge_keeps_it() {
+        let base = step_render(0.0);
+        let clean = step_render(0.0);
+        let (caps, tw, _) = halo_caps(&base, [&clean, &clean, &clean], 200, 200);
+        assert_eq!(caps[tw + 1], FIT_MAX);
+        // an edge that only halos at 200 would give 190, but is held to 150
+        let (r100, r150, r200) = (step_render(2.0), step_render(5.0), step_render(25.0));
+        let (caps, tw, _) = halo_caps(&base, [&r100, &r150, &r200], 200, 200);
+        assert_eq!(caps[tw + 1], FIT_MAX);
+    }
+
+    #[test]
+    fn the_amount_is_the_product_clamped_and_the_raster_holds_amount_over_two_hundred() {
+        let a = amount_map(&[1.0, 0.5, 1.0, 1.0], &[1.0, 1.0, 0.0, 1.0], &[150.0, 150.0, 150.0, 400.0]);
+        assert_eq!(a, vec![150.0, 75.0, 0.0, FIT_MAX]);
+        assert_eq!(raster_alpha(0.0), 0);
+        assert_eq!(raster_alpha(100.0), 128);
+        assert_eq!(raster_alpha(150.0), 191);
+        assert_eq!(raster_alpha(200.0), 255);
+        assert_eq!(raster_alpha(999.0), 255);
+    }
+
+    #[test]
+    fn a_grid_spread_over_the_picture_is_smooth_and_keeps_its_levels() {
+        let g = vec![0.0, 100.0];
+        let f = grid_field(&g, 2, 1, 128, 64);
+        assert!(f[10] < 15.0 && f[117] > 85.0, "{} {}", f[10], f[117]);
+        assert!(f[..128].windows(2).all(|p| (p[1] - p[0]).abs() < 3.0), "no jump between neighbours");
+    }
+
+    /// Not run by default (it reads JW's frames, which are not in git): the Rust fit against the research's numbers on the whole-frame renders
+    /// in `$STORYLIGHT_TEX_FULL` (default E:/research/749/full)/<frame>/fit_+000.png (Texture 0, 4096 px).
+    #[test]
+    #[ignore]
+    fn the_rust_model_matches_the_research_on_the_real_frames() {
+        let dir = std::env::var("STORYLIGHT_TEX_FULL").unwrap_or_else(|_| "E:/research/749/full".into());
+        // (frame, the research's sigma at the frame's median brightness, frame-wide)
+        for (name, want) in [("bilt_8425", 0.65f32), ("bridalveil_7966", 1.31), ("bridalveil_8038", 1.52), ("dupond_8815", 3.42), ("fallfoliage_1250", 9.48), ("woods_5350", 4.53)] {
+            let img = image::open(format!("{dir}/{name}/fit_+000.png")).expect("the render").to_rgb8();
+            let (w, h) = (img.width() as usize, img.height() as usize);
+            // OpenCV's gray (0.299 R + 0.587 G + 0.114 B), what the research measured
+            let luma: Vec<f32> = img.pixels().map(|p| 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32).collect();
+            let m = NoiseModel::fit(&luma, w, h).expect("a model");
+            let med = median(&luma);
+            let got = m.sigma(med);
+            eprintln!("{name}: sigma {got:.2} (research {want:.2}) at L {med:.0}, a {:.4} b {:.3}", m.a, m.b);
+            assert!(got > want * 0.8 && got < want * 1.25, "{name}: {got} vs {want}");
+        }
+    }
+}
