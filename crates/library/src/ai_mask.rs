@@ -111,9 +111,23 @@ pub fn make(path: &str, group: &str) -> Result<AiRaster, String> {
             let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
             let dir = crate::subjects::models_dir_for(model)?;
             let map = label(&dir, &picture, g)?;
-            let (w, h, alpha) = refine_to_raster(&picture, &map);
             let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
-            (w, h, alpha, format!("model={model} group={} guided radius={} eps={} work={} raster={RASTER_LONG} v1", GROUPS[g].name, gd.radius, gd.eps, gd.work_long))
+            if GROUPS[g].name == "sky" {
+                // the sky is the one region of an even colour: the colour key takes out what the model calls sky but is not (#151)
+                let (w, h, alpha) = refine_sky_to_raster(&picture, &map);
+                let radius = storylight_vision::refine::sky_key_radius(picture.width().max(picture.height()));
+                let source = format!(
+                    "model={model} group=sky key sigma={} radius={radius} guided radius={} eps={} work={} raster={RASTER_LONG} v2",
+                    storylight_vision::refine::SKY_KEY_SIGMA,
+                    gd.radius,
+                    gd.eps,
+                    gd.work_long
+                );
+                (w, h, alpha, source)
+            } else {
+                let (w, h, alpha) = refine_to_raster(&picture, &map);
+                (w, h, alpha, format!("model={model} group={} guided radius={} eps={} work={} raster={RASTER_LONG} v1", GROUPS[g].name, gd.radius, gd.eps, gd.work_long))
+            }
         }
         Target::Subject => {
             let dir = crate::subjects::models_dir_for(SUBJECT_MODEL)?;
@@ -257,6 +271,18 @@ fn cut(picture: &RgbImage, refined: &Map) -> (u32, u32, Vec<u8>) {
     (w, h, alpha)
 }
 
+/// The SKY's labelled map, colour-keyed and then snapped to the picture's edges by the guided filter (the trial's order, #176), cut to
+/// a stored raster. The picture is already at the working size, so the key runs at 2048 px at most. The key only ever lowers the map:
+/// twigs, leaves and a treeline the model calls sky come out; sky it missed is not brought back.
+pub fn refine_sky_to_raster(picture: &RgbImage, map: &Map) -> (u32, u32, Vec<u8>) {
+    let p = storylight_vision::refine::resize_bilinear(map, picture.width() as usize, picture.height() as usize);
+    let radius = storylight_vision::refine::sky_key_radius(picture.width().max(picture.height()));
+    let keyed = storylight_vision::refine::colour_key(picture, &p, radius, storylight_vision::refine::SKY_KEY_SIGMA);
+    let guide = Guide::new(picture, Guided::default());
+    let refined = guide.apply_work(&guide.coeffs(&keyed));
+    cut(picture, &refined)
+}
+
 /// The labelled map snapped to the picture's edges by the guided filter and cut to a stored raster.
 pub fn refine_to_raster(picture: &RgbImage, map: &Map) -> (u32, u32, Vec<u8>) {
     let guide = Guide::new(picture, Guided::default());
@@ -324,6 +350,52 @@ mod tests {
     }
 
     /// The subject's refinement: a label that is a blurry blob over a sharp object keeps the object.
+    /// #151: sky the model says over a patch with a twig across it: the guided filter alone leaves the twig in the sky mask (the map is flat
+    /// there, so there is no edge to move); the sky raster takes it out and keeps the sky around it.
+    #[test]
+    fn the_sky_raster_takes_a_twig_out_that_the_guided_raster_keeps() {
+        let picture = RgbImage::from_fn(256, 128, |x, _| if (120..123).contains(&x) { image::Rgb([60, 50, 40]) } else { image::Rgb([200, 215, 235]) });
+        let all_sky = Map { w: 32, h: 16, v: vec![1.0; 32 * 16] };
+        let (w, _, guided) = refine_to_raster(&picture, &all_sky);
+        let (w2, _, sky) = refine_sky_to_raster(&picture, &all_sky);
+        assert_eq!(w, w2);
+        let at = |a: &[u8], x: usize, y: usize| a[y * w as usize + x];
+        let (tx, ty) = (121usize, 64usize); // the raster is the picture's size here (never enlarged)
+        assert!(at(&guided, tx, ty) > 200, "the guided filter keeps the twig: {}", at(&guided, tx, ty));
+        assert!(at(&sky, tx, ty) < 60, "the sky raster takes it out: {}", at(&sky, tx, ty));
+        assert!(at(&sky, 20, ty) > 200 && at(&sky, w as usize - 20, ty) > 200, "and keeps the sky: {} {}", at(&sky, 20, ty), at(&sky, w as usize - 20, ty));
+    }
+
+    /// #151, on real frames (needs the region model and the frames, so it is ignored by default): the sky key keeps at least 90 % of the
+    /// model's confident sky (> 0.8) on the dusk and sunset frames the old spread faded (Juniper Picnic 91 _T1A5896, Craggy Sunset _T1A5292,
+    /// Aruba GP_1293), and the key plus the guided filter on a 2048 px frame takes well under a second. `SL_SKY_FRAMES` holds the picture
+    /// files, `;` between them (the 2048 px PNGs of the #176 study).
+    #[test]
+    #[ignore]
+    fn the_sky_key_keeps_the_confident_sky_on_the_dusk_frames() {
+        let Ok(list) = std::env::var("SL_SKY_FRAMES") else { return };
+        for file in list.split(';').filter(|f| !f.is_empty()) {
+            let picture = image::open(file).unwrap_or_else(|e| panic!("{file}: {e}")).to_rgb8();
+            let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
+            let dir = crate::subjects::models_dir_for(model).expect("the region model");
+            let g = group_index("sky").unwrap();
+            let map = label(&dir, &picture, g).expect("the sky map");
+            let p = storylight_vision::refine::resize_bilinear(&map, picture.width() as usize, picture.height() as usize);
+            let t = std::time::Instant::now();
+            let radius = storylight_vision::refine::sky_key_radius(picture.width().max(picture.height()));
+            let keyed = storylight_vision::refine::colour_key(&picture, &p, radius, storylight_vision::refine::SKY_KEY_SIGMA);
+            let key_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let t = std::time::Instant::now();
+            let _ = refine_sky_to_raster(&picture, &map);
+            let all_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let sky: Vec<usize> = (0..p.v.len()).filter(|&i| p.v[i] > 0.8).collect();
+            assert!(!sky.is_empty(), "{file}: the model finds a confident sky");
+            let kept = sky.iter().filter(|&&i| keyed.v[i] > 0.5).count() as f32 / sky.len() as f32;
+            eprintln!("{file}: {}x{} kept {:.3} of the confident sky; colour_key {key_ms:.0} ms; key + guided filter + cut {all_ms:.0} ms", picture.width(), picture.height(), kept);
+            assert!(kept >= 0.9, "{file}: the key keeps at least 90 % of the confident sky: {kept}");
+        }
+    }
+
     #[test]
     fn the_subject_raster_follows_the_objects_edge() {
         let (w, h) = (200u32, 200u32);

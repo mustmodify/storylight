@@ -239,6 +239,21 @@ pub fn colour_key(img: &RgbImage, p: &Map, radius: usize, sigma: f32) -> Map {
 /// The window's mean weight under which the key has found no sky colour and keeps the mask as is.
 const KEY_FLOOR: f32 = 1e-4;
 
+/// The spread the SKY mask's colour key is run with (#151): 0.6 in the logarithm distance. At the trial's 0.35 the key read the
+/// strongly coloured band of a dusk (a deep-orange glow against the dark blue sky above it) as "not the sky's colour" and dropped
+/// 5-28 % of the model's confident sky on 9 of 28 sunrise, sunset and beach frames (Juniper Picnic 91 _T1A5896 kept 94 % overall and
+/// 41 % of its horizon band). At 0.6 the confident sky is kept (99 %, 93 % on Craggy Sunset _T1A5292, 92 % on Aruba GP_1293) and on the
+/// trial's drawn-twig composites the error is lower on dark and mid skies and 10 % higher on bright ones (MAE .1306 / .1384 / .1285
+/// against .1337 / .1499 / .1169). Wider (0.7) loosens bright skies further; narrower (0.5) fails the 90 % test on two of the three
+/// frames above.
+pub const SKY_KEY_SIGMA: f32 = 0.6;
+
+/// The window radius of the sky key at a working size whose long side is `long`: 128 px at the trial's 2048 (a window about 12 % of the
+/// frame across), in proportion at other sizes.
+pub fn sky_key_radius(long: u32) -> usize {
+    ((128.0 * long as f32 / 2048.0).round() as usize).max(4)
+}
+
 /// The working size for a `w` x `h` photo: long side `long` (never larger
 /// than the photo).
 pub fn work_size(w: u32, h: u32, long: u32) -> (u32, u32) {
@@ -406,6 +421,110 @@ mod tests {
         let k = colour_key(&img, &Map::new(96, 64, 1.0), 16, 0.35);
         assert!(k.at(40, 30) < 0.1, "twig out: {}", k.at(40, 30));
         assert!(k.at(10, 5) > 0.9 && k.at(80, 60) > 0.9, "gradient kept: {} {}", k.at(10, 5), k.at(80, 60));
+    }
+
+    /// #151: a dusk like Juniper Picnic 91 _T1A5896: a dark blue sky above a narrow deep-orange glow at the horizon, dark ground below it, and
+    /// a mask that says "sky" down to the horizon (a ramp over the last rows, as a model gives it). The key's job is to take out what is not
+    /// sky, not the glow: at the sky mask's spread it keeps the confident sky, at the trial's 0.35 it lost part of the glow (the test needs
+    /// that gap, so it proves the change).
+    fn dusk(w: u32, h: u32) -> (RgbImage, Map) {
+        let (start, blur, horizon) = (84.0f32, 3.0f32, 108u32);
+        let img = RgbImage::from_fn(w, h, |_, y| {
+            if y >= horizon {
+                return image::Rgb([3, 4, 5]); // the dark ground
+            }
+            let t = 1.0 / (1.0 + (-(y as f32 - start) / blur).exp()); // 0 in the blue sky, 1 in the glow
+            let c = |top: f32, glow: f32| ((top + (glow - top) * t) * 255.0).round() as u8;
+            image::Rgb([c(0.12, 0.32), c(0.14, 0.10), c(0.18, 0.02)])
+        });
+        let v = (0..h).flat_map(|y| (0..w).map(move |_| (1.0 - (y as f32 - (horizon as f32 - 6.0)) / 12.0).clamp(0.0, 1.0))).collect();
+        (img, Map { w: w as usize, h: h as usize, v })
+    }
+
+    #[test]
+    fn the_sky_key_keeps_a_dusk_glow_the_old_spread_dropped() {
+        let (img, p) = dusk(192, 128);
+        let r = sky_key_radius(2048) / 8; // a window the same share of this small frame as the real one is of 2048 px
+        let kept = |sigma: f32| {
+            let k = colour_key(&img, &p, r, sigma);
+            let sky: Vec<usize> = (0..p.v.len()).filter(|&i| p.v[i] > 0.8).collect();
+            sky.iter().filter(|&&i| k.v[i] > 0.5).count() as f32 / sky.len() as f32
+        };
+        let (old, new) = (kept(0.35), kept(SKY_KEY_SIGMA));
+        assert!(new >= 0.95, "the sky key keeps at least 95 % of the confident sky of a dusk: {new}");
+        assert!(old <= new - 0.05, "and the old spread lost part of the glow (so the test means something): old {old}, new {new}");
+    }
+
+    /// A bright sky with drawn twigs over it (the trial's synthetic composites in small, deterministic): the image, the ground-truth sky
+    /// (1 - the twigs' alpha) and a model-like mask (0.4-0.8 around the twigs, never fully trusted on them).
+    fn twig_composite(w: usize, h: usize) -> (RgbImage, Map, Map) {
+        let ss = 4usize;
+        let mut a = vec![0.0f32; w * h * ss * ss];
+        let mut seed = 12345u32;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        for _ in 0..22 {
+            let (mut x, mut y, mut ang) = (rnd() * w as f32, rnd() * h as f32, rnd() * 6.283);
+            let width = 2.0 + rnd() * 5.0;
+            for _ in 0..280 {
+                ang += (rnd() - 0.5) * 0.35;
+                x += ang.cos() * 2.0;
+                y += ang.sin() * 2.0;
+                // a disc of the twig's width at this point, drawn on the supersampled grid (exact coverage when averaged down)
+                let r = width * ss as f32 / 2.0;
+                let (cx, cy) = (x * ss as f32, y * ss as f32);
+                for sy in (cy - r).floor().max(0.0) as usize..=((cy + r).ceil() as usize).min(h * ss - 1) {
+                    for sx in (cx - r).floor().max(0.0) as usize..=((cx + r).ceil() as usize).min(w * ss - 1) {
+                        if (sx as f32 - cx).powi(2) + (sy as f32 - cy).powi(2) <= r * r {
+                            a[sy * w * ss + sx] = 1.0;
+                        }
+                    }
+                }
+            }
+        }
+        let alpha = Map { w, h, v: (0..w * h).map(|i| { let (x, y) = (i % w, i / w); (0..ss * ss).map(|k| a[(y * ss + k / ss) * w * ss + x * ss + k % ss]).sum::<f32>() / (ss * ss) as f32 }).collect() };
+        // a bright sky (luma about 0.75) with a slow gradient, twigs dark relative to it
+        let sky = |x: usize, y: usize| [0.62 + 0.10 * y as f32 / h as f32, 0.76 + 0.06 * x as f32 / w as f32, 0.95];
+        let img = RgbImage::from_fn(w as u32, h as u32, |x, y| {
+            let al = alpha.at(x as usize, y as usize);
+            let s = sky(x as usize, y as usize);
+            image::Rgb([0, 1, 2].map(|c| (((s[c] * (1.0 - al)) + 0.2 * 0.75 * [1.05, 1.0, 0.85][c] * al) * 255.0).round() as u8))
+        });
+        let near = Map { w, h, v: alpha.v.iter().map(|&v| (v > 0.05) as u8 as f32).collect() };
+        let near = box_mean(&near, 4);
+        let near = Map { w, h, v: near.v.iter().map(|&v| (v > 0.0) as u8 as f32).collect() };
+        let soft = box_mean(&near, 10);
+        let wide = box_mean(&alpha, 20);
+        let mut p = Map { w, h, v: (0..w * h).map(|i| (1.0 - (soft.v[i] * 0.33 + wide.v[i] * 0.3)).clamp(0.0, 1.0)).collect() };
+        for i in 0..w * h {
+            if alpha.v[i] > 0.95 {
+                p.v[i] = p.v[i].min(0.35);
+            }
+        }
+        let truth = Map { w, h, v: alpha.v.iter().map(|&v| 1.0 - v).collect() };
+        (img, truth, p)
+    }
+
+    /// #151: the sky key's error on a bright sky with twigs has a ceiling, so the spread cannot drift looser without the test saying so. This
+    /// small composite gives .157 (the model's own mask .210); the trial's real-sky windows give .1285 at this spread (.1169 at the old one,
+    /// Tech Lead's ceiling .13), which needs the held-out frames and is measured by the trial's synth.py. The key must also beat the model's mask.
+    #[test]
+    fn the_sky_key_on_a_bright_sky_with_twigs_stays_under_its_ceiling() {
+        let (img, truth, p) = twig_composite(256, 256);
+        let mae = |m: &Map| m.v.iter().zip(&truth.v).map(|(a, b)| (a - b).abs()).sum::<f32>() / truth.v.len() as f32;
+        let k = colour_key(&img, &p, sky_key_radius(2048) / 4, SKY_KEY_SIGMA);
+        let (raw, keyed) = (mae(&p), mae(&k));
+        assert!(keyed < raw * 0.85, "the key beats the model's mask by a margin: model {raw}, keyed {keyed}");
+        assert!(keyed <= 0.165, "the bright-sky error stays under its ceiling: {keyed}");
+    }
+
+    #[test]
+    fn the_sky_key_radius_is_a_share_of_the_frame() {
+        assert_eq!(sky_key_radius(2048), 128);
+        assert_eq!(sky_key_radius(1024), 64);
+        assert_eq!(sky_key_radius(16), 4, "never under 4");
     }
 
     #[test]
