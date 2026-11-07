@@ -7659,6 +7659,45 @@ mod tests {
         assert!(worst <= 3, "raster mask differs from the CPU mirror by {worst} levels");
     }
 
+    /// #749 slice 3: Auto Texture is a raster mask carrying a Texture local of the slider's top (+200), the raster being amount / 200. That is only the
+    /// amount the plan says if a mask of alpha `a` with a local Texture of +200 renders the same as the global slider at 200 `a`, so the picture is textured
+    /// (a flat one would pass for nothing) and the two are compared pixel by pixel. If this ever fails, fix the raster's mapping, not the shader.
+    #[test]
+    fn a_texture_mask_of_alpha_a_renders_as_the_global_slider_at_200_a() {
+        let (w, h) = (96u32, 64u32);
+        // a textured grey picture: a fixed hash of the pixel, 90..170, with a soft ramp under it so there are edges at several scales
+        let grey = |x: u32, y: u32| -> u8 {
+            let n = (x.wrapping_mul(73856093) ^ y.wrapping_mul(19349663)).wrapping_mul(2654435761) >> 24;
+            (100.0 + 0.2 * x as f32 + (n as f32 / 255.0 - 0.5) * 70.0) as u8
+        };
+        for byte in [64u8, 128, 200] {
+            let a = byte as f32 / 255.0;
+            let want = develop_with(w, h, grey, move |vp| vp.params.texture = crate::TEXTURE_MAX * a);
+            let m = masks::Mask {
+                invert: false,
+                amount: 1.0,
+                components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Raster { layer: 0 } }],
+                local: masks::Local { texture: crate::TEXTURE_MAX, ..Default::default() },
+            };
+            let got = develop_with(w, h, grey, move |vp| {
+                vp.set_mask_raster(0, "flat", 2, 2, &[byte; 4]);
+                vp.masks = vec![m];
+            });
+            let (Some(want), Some(got)) = (want, got) else {
+                crate::tests::no_gpu("GPU adapter");
+                return;
+            };
+            let worst = want.rgb.iter().zip(&got.rgb).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap_or(0);
+            let off = want.rgb.iter().zip(&got.rgb).filter(|(a, b)| a != b).count();
+            // the picture is textured: the slider changes it
+            let plain = develop_with(w, h, grey, |_| {}).expect("render");
+            let moved = plain.rgb.iter().zip(&want.rgb).filter(|(a, b)| (**a as i32 - **b as i32).abs() > 2).count();
+            eprintln!("alpha {byte}/255: mask against the slider at {:.3}: worst {worst} levels, {off} bytes differ, the slider moved {moved} bytes", crate::TEXTURE_MAX * a);
+            assert!(moved > 100, "the picture must be textured enough for Texture to show: {moved} bytes moved");
+            assert!(worst <= 2, "alpha {byte}: a mask of alpha a with Texture +200 must render as the slider at 200 a (worst {worst} levels)");
+        }
+    }
+
     /// #148: a gradient is on the picture's own content: turning the picture (EXIF orientation 6) keeps a
     /// top-to-bottom gradient at the top of what is shown (EXIF 3, 6, 8 included), and a crop does not move it.
     #[test]

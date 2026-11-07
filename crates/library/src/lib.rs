@@ -25,6 +25,16 @@ pub fn stored_person_boxes(path: &std::path::Path) -> Option<Vec<[f32; 4]>> {
     let s = m.subjects?;
     Some(s.persons.iter().map(|p| [p.rect.x1, p.rect.y1, p.rect.x2, p.rect.y2]).collect())
 }
+/// The subjects stored in a frame's analysis record that a Texture amount can follow (#749): people and animals the detector was at least
+/// `min_score` sure of, each as `[x1, y1, x2, y2]` fractions of the upright frame, most confident first; `None` when the frame has no record or none
+/// with detections.
+pub fn stored_subject_boxes(path: &std::path::Path, min_score: f32) -> Option<Vec<[f32; 4]>> {
+    let m = analysis::stored(path)?;
+    let s = m.subjects?;
+    let mut found: Vec<(f32, [f32; 4])> = s.persons.iter().map(|p| (p.score, [p.rect.x1, p.rect.y1, p.rect.x2, p.rect.y2])).chain(s.objects.iter().filter(|o| o.animal).map(|o| (o.score, [o.rect.x1, o.rect.y1, o.rect.x2, o.rect.y2]))).filter(|(score, _)| *score >= min_score).collect();
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    Some(found.into_iter().map(|(_, r)| r).collect())
+}
 pub mod subjects;
 pub mod describe;
 pub mod expression;

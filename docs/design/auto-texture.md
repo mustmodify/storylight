@@ -91,6 +91,23 @@ Pure `f32` functions, no GPU or model: `NoiseModel::fit/sigma`, `noise_veto`, `v
 15 tests, plus one ignored that reads the research's whole-frame renders: the Rust noise model reads bilt 8425 0.61 (research 0.65), Bridal Veil 7966 1.28 (1.31), 8038 1.49 (1.52), DuPond 8815 3.39 (3.42), Fall Foliage 1250 9.47 (9.48), Woods 5350 4.53 (4.53).
 The golden test is the research's table of frame sigmas: 12 of the 14 non-mood verdicts, DuPond 8815 recorded as the known miss, Woods partly vetoed.
 
+## 6c. Slice 3 (built): the reading, the mask, the cost
+
+`develop.auto.run` makes Auto Texture part of the same ONE history change: after the sliders are decided, each photo is rendered as it will look with them (`export::auto_texture_shots`: one decode, the whole upright picture, Texture 0, the
+photo's other masks on and its own old Auto Texture mask off; a 4096 px render for the noise, and four 1700 px renders at Texture 0/100/150/200 for the sharp cells, the regions and the halo cap), the rule runs
+(`mutations/auto_texture.rs`), the raster (1024 px long side, amount / 200) is stored like an AI mask's, and the photo's `masks` setting goes into the same `develop.set` as its sliders (`per_photo`, over the shared ones for a stack).
+It is part of every non-dry run, which is therefore always a task (progress counts a reading and a texture step per photo); `texture: false` leaves it out (a test switch; Auto on import never runs it). A photo with 8 masks and no Auto Texture of its own is
+skipped and the reply says so (`results[].texture.skipped`, also in the dry run, which stores nothing); so is a photo whose render or region model fails, which keeps its sliders. `develop.auto.strength.set` moves the mask's Amount with the sliders.
+
+Measured in the app, 4 real raws (R5, 45 MP), warm, CPU and GPU of the dev machine, per photo: decode + five renders 2.2 s (the working-size render 1.0 s, the four fit renders 0.66 s), the region model 0.2 to 0.5 s (the first photo of a session pays the model's open, about 0.5 to 12 s),
+the rule 0.5 s (it was 6.6 s before the Gaussians ran in parallel and the grid fields were blurred at an eighth of the size; the numbers did not change). **The three extra renders for the halo cap cost about 0.5 s a photo, under the 1.5 s line, so the cap stays.** About 3.3 s a photo, a task of 20 about a minute.
+Slice 3 also pins by test that a mask of alpha a with a Texture local of +200 renders exactly as the global slider at 200 a (GPU, three alphas, 0 levels of difference), so the raster mapping is right and the shader is untouched.
+
+**What this shows about the veto's numbers (for the by-eye pass).** The research renders were the raw with Texture only; the app's render has the raw's default capture sharpening, colour noise reduction and lens correction on, and reads noisier: the frame-wide noise (median brightness) of the labelled frames in the app's render is
+yes frames 1.8 to 3.3 (Biltmore 8425 1.76, 8465 2.10, 8265 2.78, 8266 3.30, Bird 2.14, Bridal Veil 2.07 and 2.37, Fall Foliage 1222 3.33) but Pisgah 1038 4.14 and Church 1385 5.32 (the church's noise grows with brightness; its grass is dark and reads about 3), and no frames DuPond 4.84, Woods 7.2,
+Pisgah 1188 8.9, Fall Foliage 1250 16.1 (the three worst get no Texture at all; DuPond gets some). The order is as in the research; the edges 3.5/5.5 sit lower on the yes frames than they did, so they are provisional until JW's pass on the app's renders and may move up.
+The detector boxes come from the analysis cache, which a dev shell does not see (virtualised AppData), so in these measurements the Biltmore bird frames (8265, 8266) read as "region" mode (little Texture) and not as "subject-box" mode; in the app they use their stored boxes.
+
 ## 7. Not decided
 
 - Pooling across a burst (section 3).

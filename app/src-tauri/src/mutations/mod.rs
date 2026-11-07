@@ -14,6 +14,7 @@
 //! directory system").
 
 pub mod auto;
+pub mod auto_texture;
 pub mod caption;
 pub mod label;
 pub mod label_name;

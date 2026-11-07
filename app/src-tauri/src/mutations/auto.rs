@@ -6,6 +6,11 @@
 //! and Saturation. White balance is never touched (its own button). With `pooled` (a stack) every photo gets the
 //! values of the middle reading, so the frames of a burst do not flicker. More than [`SYNC_MAX`] photos run as a
 //! task, as a preset that matches a look does.
+//!
+//! Auto Texture (#749, `auto_texture.rs`) is part of the same change: after a photo's sliders are decided, the photo is rendered as it will look with
+//! them and a per-place Texture amount goes on it as a mask named "Auto Texture", in the SAME one history change. It makes every run a task (it
+//! renders at the working size), `texture: false` leaves it out (a test-only switch), and a photo it cannot treat keeps its sliders and says why.
+//! `develop.auto.strength.set` moves the mask's Amount with the sliders. Auto on import does not run it.
 
 use serde_json::{json, Map, Value};
 use storylight_pipeline::CancelFlag;
@@ -79,6 +84,61 @@ pub fn is_edited(edit: &crate::DevelopEdit) -> bool {
         // the stored sliders are f32: compare after the same rounding
         (applied(k, have, 100.0) - applied(k, *p, auto.strength)).abs() > 1e-9
     })
+}
+
+/// The slider values `plan` puts on `path` (Auto's eight, at `strength`), for the render Auto Texture reads: the photo's own reading, or the middle one for a stack.
+fn sliders_for(readings: &[(String, f32)], pooled: bool, strength: f64, path: &str) -> Map<String, Value> {
+    let stat = if pooled { median(readings.iter().map(|(_, s)| *s).collect()) } else { readings.iter().find(|(p, _)| p == path).map_or(0.0, |(_, s)| *s) };
+    settings_of(stat, strength)
+}
+
+/// Auto Texture on each photo read: the masks each photo is to have, and what was decided for it (the numbers, or why it goes without). `store` false
+/// (a dry run) leaves no raster in the catalog. `step` is told how many are done. `Err("cancelled")` when stopped.
+fn texture_all(
+    cat: &storylight_catalog::Catalog,
+    readings: &[(String, f32)],
+    pooled: bool,
+    strength: f64,
+    cancel: &CancelFlag,
+    store: bool,
+    step: &mut dyn FnMut(usize),
+) -> Result<(Vec<(String, Vec<Value>)>, std::collections::HashMap<String, Value>), String> {
+    let mut masks = Vec::new();
+    let mut reports = std::collections::HashMap::new();
+    for (i, (path, _)) in readings.iter().enumerate() {
+        let sliders = sliders_for(readings, pooled, strength, path);
+        match super::auto_texture::treat(cat, path, &sliders, strength, cancel, store) {
+            Ok(t) => {
+                masks.push((path.clone(), t.masks));
+                reports.insert(path.clone(), t.report);
+            }
+            Err(e) if e == "cancelled" => return Err(e),
+            Err(why) => {
+                reports.insert(path.clone(), json!({ "skipped": why }));
+            }
+        }
+        step(i + 1);
+    }
+    Ok((masks, reports))
+}
+
+/// Put each photo's masks in `payload` (as that photo's own `masks` setting, over the shared sliders), so the sliders and the Auto Texture mask
+/// are one change.
+fn add_masks(payload: &mut Value, masks: &[(String, Vec<Value>)]) {
+    for (path, list) in masks {
+        let per = payload.as_object_mut().expect("a payload is an object").entry("per_photo").or_insert_with(|| json!({}));
+        let own = per.as_object_mut().expect("per_photo is an object").entry(path.clone()).or_insert_with(|| json!({}));
+        own["masks"] = Value::Array(list.clone());
+    }
+}
+
+/// Each answer's photo gets what Auto Texture decided for it.
+fn add_reports(results: &mut [Value], reports: &std::collections::HashMap<String, Value>) {
+    for r in results.iter_mut() {
+        if let Some(rep) = r.get("path").and_then(Value::as_str).and_then(|p| reports.get(p)) {
+            r["texture"] = rep.clone();
+        }
+    }
 }
 
 /// The `develop.set` payload (develop::many) and the per-photo values for the reply.
@@ -166,17 +226,19 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
         }
     }
     let dry = p.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    // Auto Texture (#749) is on unless a test says otherwise; it renders at the working size, so a real run is always a task
+    let texture = p.get("texture").and_then(Value::as_bool).unwrap_or(true);
     if dry && distinct > SYNC_MAX {
         return Err(format!("A dry run covers at most {SYNC_MAX} photos; run it on fewer, or apply for real, which runs as a task."));
     }
-    if distinct > SYNC_MAX {
+    if distinct > SYNC_MAX || (texture && !dry) {
         let (actor, seq) = (p.get("actor").cloned(), p.get("seq").cloned());
         let spec = crate::tasks::Spec {
             kind: "auto",
             label: format!("Auto fix on {distinct} photos"),
             resource: crate::tasks::Resource::GpuDecode,
             class: crate::tasks::Class::Action,
-            total: distinct,
+            total: distinct * if texture { 2 } else { 1 },
             writes_disk: false,
         };
         let task = crate::tasks::spawn_job_task(spec, move |task| {
@@ -187,15 +249,34 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             let readings = read_all(cat, &list, &cancel, &mut |n| crate::tasks::progress(task, n)).map_err(|e| {
                 if e == "cancelled" { anyhow::Error::new(storylight_pipeline::Cancelled) } else { anyhow::anyhow!(e) }
             })?;
-            let (payload, _) = plan(&list, &readings, pooled, strength, actor.as_ref(), seq.as_ref());
+            let (mut payload, _) = plan(&list, &readings, pooled, strength, actor.as_ref(), seq.as_ref());
+            let mut with_texture = 0;
+            if texture {
+                let done = readings.len();
+                let (masks, reports) = texture_all(cat, &readings, pooled, strength, &cancel, true, &mut |n| crate::tasks::progress(task, done + n)).map_err(|e| {
+                    if e == "cancelled" { anyhow::Error::new(storylight_pipeline::Cancelled) } else { anyhow::anyhow!(e) }
+                })?;
+                for (path, rep) in &reports {
+                    if let Some(why) = rep.get("skipped") {
+                        crate::applog::warn("auto-texture", &format!("{path}: {why}"));
+                    }
+                }
+                with_texture = masks.len();
+                add_masks(&mut payload, &masks);
+            }
             storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
-            Ok(format!("Auto applied to {} photos", readings.len()))
+            Ok(if texture { format!("Auto applied to {} photos, Auto Texture on {with_texture}", readings.len()) } else { format!("Auto applied to {} photos", readings.len()) })
         });
         return Ok(Run::Done(json!({ "task": task, "photos": distinct, "pooled": pooled })));
     }
     let readings = read_all(c.cat, &list, &CancelFlag::default(), &mut |_| {})?;
-    let (payload, results) = plan(&list, &readings, pooled, strength, p.get("actor"), p.get("seq"));
+    let (payload, mut results) = plan(&list, &readings, pooled, strength, p.get("actor"), p.get("seq"));
     if dry {
+        if texture {
+            // the same decisions, nothing stored: at most SYNC_MAX photos, each a render at the working size
+            let (_, reports) = texture_all(c.cat, &readings, pooled, strength, &CancelFlag::default(), false, &mut |_| {})?;
+            add_reports(&mut results, &reports);
+        }
         return Ok(Run::Done(json!({ "dry_run": true, "photos": readings.len(), "pooled": pooled, "results": results })));
     }
     match develop::many(&payload)? {
@@ -243,6 +324,10 @@ pub fn strength(c: &Ctx) -> Result<Run, String> {
         };
         let mut values: Map<String, Value> = auto.proposed.iter().map(|(k, v)| (k.clone(), json!(applied(k, *v, pct)))).collect();
         values.insert("auto".into(), json!({ "proposed": auto.proposed, "strength": pct }));
+        // Auto Texture's mask moves with the sliders: its Amount is the strength
+        if let Some(masks) = super::mask::masks_of(c.cat, path).ok().and_then(|m| super::auto_texture::with_strength(&m, pct)) {
+            values.insert("masks".into(), Value::Array(masks));
+        }
         per.insert(path.clone(), Value::Object(values));
     }
     let mut payload = json!({ "paths": list, "settings": {}, "per_photo": per, "mode": "set", "auto": true });

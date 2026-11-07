@@ -480,6 +480,12 @@ undo step. *Delete from disk* (`photo.delete.run`, `mutations/photo_delete.rs`) 
 a taken name or a file already binned refuses and says so); thirty minutes later, when Storylight closes, or at the next start the held files go to the
 Windows Recycle Bin, and the folder is cleared with `remove_dir` only, so Storylight never deletes a file for good. Neither command has an agent tool.
 
+**Auto Texture (#749).** Auto (`develop.auto.run`) also decides how much Texture each place of a photo wants and puts it on the photo as a mask named "Auto Texture" in the same one history change as the eight sliders
+(`mutations/auto_texture.rs`, the pure rule in `crates/pipeline/src/auto_texture.rs`, the plan and its numbers in docs/design/auto-texture.md). The amount per place is where x veto x cap: the in-focus plane (sharp cells; the ADE20K region when sharpness covers
+most of the frame and nothing was detected: grass, plants, trees, rock and mountain on, building, wall, sky, road and water off), a frame-wide noise model read per tile (`1 - smoothstep(3.5, 5.5, sigma)`), and the halo cap (renders at +100/+150/+200). It is a stored raster
+(the amount over 200, in the catalog's `mask_rasters` like an AI mask) with a Texture local of +200 on an ordinary raster mask (id `auto-texture`), so the Masks list, the eye, the heat map and undo work on it; the global Texture slider is untouched.
+A second Auto run replaces it, Auto's Strength sets its Amount, a photo with 8 masks is skipped (its reply says so), and `texture: false` leaves it out. The depth match is not in (a new model waits for JW); the thresholds are provisional until JW looks at the app's renders.
+
 ### Develop (`crates/pipeline`, `ui/develop.js`)
 
 The Phase 0 walking skeleton, now proven: a native Win32 child window inside the

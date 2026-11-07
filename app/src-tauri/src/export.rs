@@ -752,6 +752,69 @@ pub fn auto_reading(cat: &Catalog, src: &str, cancel: &CancelFlag) -> Result<f32
     })
 }
 
+/// One developed picture's luma (0..255, row by row; OpenCV's 0.299 / 0.587 / 0.114, what the research measured).
+pub struct Luma {
+    pub w: usize,
+    pub h: usize,
+    pub v: Vec<f32>,
+}
+
+impl Luma {
+    fn of(img: &storylight_pipeline::ExportImage) -> Luma {
+        let v = img.rgb.chunks_exact(3).map(|p| 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32).collect();
+        Luma { w: img.w as usize, h: img.h as usize, v }
+    }
+}
+
+/// The renders Auto Texture reads (#749): the picture at the working size for the noise model, and at the fit size at Texture 0, +100, +150 and +200
+/// (the halo cap), the first of those also as the colour picture the region model reads. Milliseconds of each are kept so the cost is on the record.
+pub struct TextureShots {
+    pub big: Luma,
+    /// Texture 0, 100, 150, 200 at [`TEXTURE_FIT`].
+    pub fit: [Luma; 4],
+    pub fit_rgb: image::RgbImage,
+    /// (the working-size render, the four fit renders), ms, the decode and the engine not counted.
+    pub ms: (f64, f64),
+}
+
+/// The working size the noise is read at (the research read 4096) and the fit size everything else is made at.
+pub const TEXTURE_BIG: u32 = 4096;
+pub const TEXTURE_FIT: u32 = 1700;
+
+/// Render `src` as Auto Texture reads it: `edit` (the photo's stored edit with the sliders Auto has just set, and without the Auto Texture mask it
+/// made before), the whole upright picture (no crop, straighten, quarter turn or flip: the raster lives in the picture's own space), Texture at 0.
+/// One decode for all five renders.
+pub fn auto_texture_shots(cat: &Catalog, src: &str, edit: crate::DevelopEdit, cancel: &CancelFlag) -> Result<TextureShots, Failure> {
+    with_photo(cat, src, cancel, Some(edit), &mut |vp| {
+        vp.params.crop_x = 0.0;
+        vp.params.crop_y = 0.0;
+        vp.params.crop_w = 1.0;
+        vp.params.crop_h = 1.0;
+        vp.params.straighten = 0.0;
+        vp.params.rotate_quarters = 0;
+        vp.params.flip_h = false;
+        vp.params.flip_v = false;
+        vp.params.texture = 0.0;
+        let t = Instant::now();
+        let big = Luma::of(&vp.export_fit_rgb8(TEXTURE_BIG)?);
+        let big_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let t = Instant::now();
+        let mut fit = Vec::new();
+        let mut fit_rgb = None;
+        for texture in [0.0f32, 1.0, 1.5, 2.0] {
+            vp.params.texture = texture;
+            let img = vp.export_fit_rgb8(TEXTURE_FIT)?;
+            if fit_rgb.is_none() {
+                fit_rgb = image::RgbImage::from_raw(img.w, img.h, img.rgb.clone());
+            }
+            fit.push(Luma::of(&img));
+        }
+        let fit_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let fit: [Luma; 4] = fit.try_into().map_err(|_| anyhow::anyhow!("four fit renders"))?;
+        Ok(TextureShots { big, fit, fit_rgb: fit_rgb.ok_or_else(|| anyhow::anyhow!("the fit picture's size does not match its pixels"))?, ms: (big_ms, fit_ms) })
+    })
+}
+
 /// `image` scaled down (Lanczos) so its long side is `long_edge`.
 fn shrink(image: storylight_pipeline::ExportImage, long_edge: u32) -> anyhow::Result<storylight_pipeline::ExportImage> {
     let scale = long_edge as f64 / image.w.max(image.h) as f64;
