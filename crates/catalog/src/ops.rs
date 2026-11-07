@@ -164,7 +164,15 @@ pub enum Op {
     /// Remove these photos (bare filenames) of a collection from the catalog, files untouched (#859): their rows and everything kept for
     /// them go and they are put on the collection's excluded list so the background walk does not add them again. The inverse is
     /// [`Op::RestoreFiles`], which carries everything that went.
-    RemoveFiles { collection: String, files: Vec<String> },
+    ///
+    /// `exclude` (the default) puts them on the excluded list, so the background walk leaves a file that is still in the folder alone; a
+    /// delete from disk (#859) does not: the files are gone from the folder and a copy put back later is simply new.
+    RemoveFiles { collection: String, files: Vec<String>, #[serde(default = "yes")] exclude: bool },
+    /// Files Storylight moved out of a collection into its hidden holding folder, or back (#859, "Delete from disk"): `dir` is the
+    /// holding folder of this deletion, `files` (names with their sidecars; size and time as held) are in it (`held`) or back in the
+    /// collection. The catalog holds nothing about them, so applying changes nothing and returns the same record with `held` flipped;
+    /// the app moves the files before or after the history steps, as it does for a move.
+    SetHeld { collection: String, dir: String, files: Vec<FileGuard>, held: bool },
     /// Put back what a [`Op::RemoveFiles`] took, exactly as it was. The inverse is the removal again.
     RestoreFiles { collection: String, removed: Box<crate::Removed> },
     /// Files Claude exported (#55): `files` (`name` is the full path; size and time as written) are on disk (`present`), or an
@@ -173,6 +181,10 @@ pub enum Op {
     SetExported { files: Vec<FileGuard>, present: bool },
     /// Several changes, applied in order; the inverse undoes them in reverse.
     Batch { ops: Vec<Op> },
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// One moved file as it landed, for [`Op::MoveFiles`]: an undo only moves a file that is still this one.
@@ -540,12 +552,15 @@ impl Op {
                 };
                 Ok(Op::MoveFiles { from: to.clone(), to: from.clone(), files: files.clone(), to_name: hidden, hide_from: created, guard: guard.clone() })
             }
-            Op::RemoveFiles { collection, files } => {
+            Op::SetHeld { collection, dir, files, held } => {
+                Ok(Op::SetHeld { collection: collection.clone(), dir: dir.clone(), files: files.clone(), held: !held })
+            }
+            Op::RemoveFiles { collection, files, exclude } => {
                 if files.is_empty() {
                     return Ok(Op::none());
                 }
                 let coll = tx.collection_row(collection)?;
-                let removed = tx.remove_photos(coll, files)?;
+                let removed = tx.remove_photos(coll, files, *exclude)?;
                 if removed.photos.is_empty() {
                     return Ok(Op::none());
                 }
@@ -554,7 +569,7 @@ impl Op {
             Op::RestoreFiles { collection, removed } => {
                 let coll = tx.collection_row(collection)?;
                 tx.restore_photos(coll, removed)?;
-                Ok(Op::RemoveFiles { collection: collection.clone(), files: removed.files() })
+                Ok(Op::RemoveFiles { collection: collection.clone(), files: removed.files(), exclude: removed.exclude })
             }
             Op::Batch { ops } => {
                 let mut inverse = Vec::with_capacity(ops.len());
@@ -635,7 +650,7 @@ impl Op {
                 Op::SetOrder { collection, .. } => add((order_key(collection), ORDER)),
                 Op::SetDevelop { path, .. } => add((path.clone(), DEVELOP)),
                 // Not tracked by `last_change`: the photos' rows follow the move, and the app checks the files.
-                Op::MoveFiles { .. } | Op::RemoveFiles { .. } | Op::RestoreFiles { .. } | Op::SetExported { .. } | Op::Batch { .. } => {}
+                Op::MoveFiles { .. } | Op::RemoveFiles { .. } | Op::RestoreFiles { .. } | Op::SetHeld { .. } | Op::SetExported { .. } | Op::Batch { .. } => {}
             }
         }
         out
@@ -693,7 +708,10 @@ impl Op {
             (Op::MoveFiles { from: a, to: b, files: f, to_name: n, hide_from: h, .. }, Op::MoveFiles { from: c, to: d, files: g, to_name: m, hide_from: i, .. }) => {
                 pathkey::canon(a) == pathkey::canon(c) && pathkey::canon(b) == pathkey::canon(d) && as_set(f) == as_set(g) && n == m && h == i
             }
-            (Op::RemoveFiles { collection: a, files: f }, Op::RemoveFiles { collection: b, files: g }) => pathkey::canon(a) == pathkey::canon(b) && as_set(f) == as_set(g),
+            (Op::RemoveFiles { collection: a, files: f, exclude: x }, Op::RemoveFiles { collection: b, files: g, exclude: y }) => pathkey::canon(a) == pathkey::canon(b) && as_set(f) == as_set(g) && x == y,
+            (Op::SetHeld { collection: a, dir: d, files: f, held: h }, Op::SetHeld { collection: b, dir: e, files: g, held: i }) => {
+                pathkey::canon(a) == pathkey::canon(b) && pathkey::canon(d) == pathkey::canon(e) && h == i && f.iter().map(|x| x.name.as_str()).collect::<BTreeSet<_>>() == g.iter().map(|x| x.name.as_str()).collect::<BTreeSet<_>>()
+            }
             (Op::RestoreFiles { collection: a, removed: f }, Op::RestoreFiles { collection: b, removed: g }) => {
                 pathkey::canon(a) == pathkey::canon(b) && as_set(&f.files()) == as_set(&g.files())
             }
@@ -829,7 +847,8 @@ impl Op {
                         out.push(Fact::Collection { path: pathkey::canon(c), name, removed });
                     }
                 }
-                Op::RemoveFiles { collection, files } => {
+                Op::SetHeld { .. } => {}
+                Op::RemoveFiles { collection, files, .. } => {
                     out.push(Fact::Removed { collection: pathkey::canon(collection), files: files.clone(), back: false });
                 }
                 Op::RestoreFiles { collection, removed } => {
@@ -1348,7 +1367,7 @@ mod tests {
     }
 
     fn remove(files: &[&str]) -> Op {
-        Op::RemoveFiles { collection: COLL.into(), files: files.iter().map(|f| f.to_string()).collect() }
+        Op::RemoveFiles { collection: COLL.into(), files: files.iter().map(|f| f.to_string()).collect(), exclude: true }
     }
 
     #[test]

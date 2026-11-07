@@ -11,6 +11,9 @@ const REMOVAL_WORDS = {
   removeTitle: (n) => `Remove ${plural(n, "photo")} from Storylight?`,
   removeBody: (folder) => `The files stay on disk in ${folder}. Undo (Ctrl+Z) puts them back in Storylight.`,
   removeAction: (n) => `Remove ${plural(n, "photo")}`,
+  deleteTitle: (n) => `Delete ${plural(n, "photo")} from disk?`,
+  deleteBody: (folder) => `The files, and their .xmp sidecars, leave ${folder} now and go out of Storylight. They are held for 30 minutes, or until Storylight closes: Undo (Ctrl+Z) brings them back. After that they are in the Windows Recycle Bin, and only the Recycle Bin can bring them back.`,
+  deleteAction: (n) => `Delete ${plural(n, "photo")}`,
   cancel: "Cancel",
   more: (n) => `+${n} more`,
   merges: (n) => (n === 1 ? "includes 1 HDR merge" : `includes ${n} HDR merges`),
@@ -36,29 +39,30 @@ function removalCallouts(frames) {
 }
 
 /// The dialog's markup for removing `frames` (frames of the open collection, { filename, path }) from the collection at `folder`.
-function removalDialogHtml(frames, folder) {
+function removalDialogHtml(frames, folder, kind) {
   const n = frames.length;
+  const del = kind === "delete";
   const shown = frames.slice(0, REMOVAL_THUMBS_MAX);
   const thumbs = shown.map((f) => `<img class="rm-thumb" alt="" title="${esc(f.filename)}" src="${esc(thumbSrc(f.path))}">`).join("") +
     (n > shown.length ? `<span class="rm-more">${esc(REMOVAL_WORDS.more(n - shown.length))}</span>` : "");
   const notes = removalCallouts(frames).map((t) => `<li>${esc(t)}</li>`).join("");
   return `<div class="rm-card" role="alertdialog" aria-modal="true" aria-labelledby="rm-title" aria-describedby="rm-body">` +
-    `<h2 id="rm-title">${esc(REMOVAL_WORDS.removeTitle(n))}</h2>` +
-    `<p id="rm-body">${esc(REMOVAL_WORDS.removeBody(folder))}</p>` +
+    `<h2 id="rm-title">${esc(del ? REMOVAL_WORDS.deleteTitle(n) : REMOVAL_WORDS.removeTitle(n))}</h2>` +
+    `<p id="rm-body">${esc(del ? REMOVAL_WORDS.deleteBody(folder) : REMOVAL_WORDS.removeBody(folder))}</p>` +
     `<div class="rm-thumbs">${thumbs}</div>` +
     (notes ? `<ul class="rm-notes">${notes}</ul>` : "") +
     `<div class="rm-actions"><button type="button" class="btn rm-cancel" data-rm="cancel">${esc(REMOVAL_WORDS.cancel)}</button>` +
-    `<button type="button" class="btn rm-go" data-rm="go">${esc(REMOVAL_WORDS.removeAction(n))}</button></div></div>`;
+    `<button type="button" class="btn rm-go" data-rm="go">${esc(del ? REMOVAL_WORDS.deleteAction(n) : REMOVAL_WORDS.removeAction(n))}</button></div></div>`;
 }
 
 /// Ask. True only when the person pressed the action button; Esc, Enter on the default, Cancel and a click outside the card answer false.
-function confirmRemoval(frames, folder) {
+function confirmRemoval(frames, folder, kind) {
   return new Promise((resolve) => {
     const prior = document.activeElement;
     const root = document.createElement("div");
     root.id = "removal-dialog";
     root.className = "rm-overlay";
-    root.innerHTML = removalDialogHtml(frames, folder);
+    root.innerHTML = removalDialogHtml(frames, folder, kind);
     document.body.appendChild(root);
     const done = (yes) => {
       window.removeEventListener("keydown", onKey, true);

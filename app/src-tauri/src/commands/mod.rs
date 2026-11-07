@@ -22,7 +22,7 @@ use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
 use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, preset, score, shortlist, stack, sync, tag};
-use crate::mutations::{collection, collection_privacy, label_name, photo_collection, photo_export, photo_remove};
+use crate::mutations::{collection, collection_privacy, label_name, photo_collection, photo_delete, photo_export, photo_remove};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -488,6 +488,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection's folder."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames of the photos."},"actor":{"type":"string"}},"required":["collection","files"]}"#,
         enabled: always,
         run: |c| photo_remove::run(c),
+        mcp: None,
+    },
+    CommandSpec {
+        id: "photo.delete.run",
+        label: "Delete from disk",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection's folder."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames of the photos."},"expect":{"type":"array","items":{"type":"object"},"description":"Each file's size as the dialog showed it."}},"required":["collection","files"]}"#,
+        enabled: always,
+        run: |c| photo_delete::run(c),
         mcp: None,
     },
     CommandSpec {

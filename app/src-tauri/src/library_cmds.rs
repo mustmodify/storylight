@@ -2643,7 +2643,7 @@ mod stacking_marker_tests {
         let a = storylight_catalog::pathkey::canon(&storylight_catalog::pathkey::join(&storylight_catalog::pathkey::canon_keep_case(&path), "a.jpg"));
         let coll = storylight_catalog::pathkey::canon_keep_case(&path);
         cat.transaction(|tx| {
-            storylight_catalog::Op::RemoveFiles { collection: coll.clone(), files: vec!["a.jpg".into()] }.apply(
+            storylight_catalog::Op::RemoveFiles { collection: coll.clone(), files: vec!["a.jpg".into()], exclude: true }.apply(
                 tx,
                 &storylight_catalog::ops::By { actor: storylight_catalog::Actor::User, seq: storylight_catalog::SeqId::next() },
             )

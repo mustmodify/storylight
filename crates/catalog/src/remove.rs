@@ -20,6 +20,10 @@ use crate::{pathkey, CatalogTx, StackSnap};
 /// The tables that hold a photo's data by its path (`path` column), besides `photos` itself.
 const BY_PATH: &[&str] = &["develop_edits", "tag_edits", "score_edits", "shortlist"];
 
+fn yes() -> bool {
+    true
+}
+
 /// One row of one table, as JSON (column name to value; a BLOB is `{"$blob": "<hex>"}`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RemovedRow {
@@ -40,6 +44,9 @@ pub struct RemovedPhoto {
 /// Everything a removal took, enough to put it back exactly.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Removed {
+    /// The photos went onto the excluded list (a removal from Storylight); false for a delete from disk, whose files left the folder.
+    #[serde(default = "yes")]
+    pub exclude: bool,
     pub photos: Vec<RemovedPhoto>,
     /// The stacks that held any of the photos, as they were before.
     pub stacks: Vec<StackSnap>,
@@ -122,7 +129,7 @@ impl CatalogTx<'_> {
 
     /// Remove `files` (bare filenames) of collection `coll` from the catalog and put them on its excluded list. Photos that are not
     /// in the collection are skipped. Returns what went, to be put back by [`CatalogTx::restore_photos`].
-    pub fn remove_photos(&self, coll: i64, files: &[String]) -> Result<Removed> {
+    pub fn remove_photos(&self, coll: i64, files: &[String], exclude: bool) -> Result<Removed> {
         let cover: Option<String> = self.tx.query_row("SELECT cover_path FROM collections WHERE id=?1", [coll], |r| r.get(0))?;
         let cover_key = cover.map(|c| pathkey::canon(&c));
         // the stacks that hold any of them, before anything changes
@@ -168,10 +175,12 @@ impl CatalogTx<'_> {
             self.tx.execute("DELETE FROM meta WHERE key=?1", [&ckey])?;
             self.tx.execute("DELETE FROM entries WHERE child_kind='photo' AND child_id=?1", [id])?;
             self.tx.execute("DELETE FROM photos WHERE id=?1", [id])?;
-            self.tx.execute(
-                "INSERT OR REPLACE INTO excluded(path, collection_id, filename) VALUES(?1, ?2, ?3)",
-                params![path, coll, f],
-            )?;
+            if exclude {
+                self.tx.execute(
+                    "INSERT OR REPLACE INTO excluded(path, collection_id, filename) VALUES(?1, ?2, ?3)",
+                    params![path, coll, f],
+                )?;
+            }
             if is_cover {
                 self.tx.execute("UPDATE collections SET cover_path=NULL WHERE id=?1", [coll])?;
             }
@@ -189,7 +198,7 @@ impl CatalogTx<'_> {
             }
         }
         self.restore_stacks(coll, &keep, &dissolve)?;
-        Ok(Removed { photos: removed, stacks: before })
+        Ok(Removed { exclude, photos: removed, stacks: before })
     }
 
     /// Put back what [`CatalogTx::remove_photos`] took: the excluded entries go, the rows come back as they were (the same ids), and

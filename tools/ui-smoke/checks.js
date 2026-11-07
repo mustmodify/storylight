@@ -8540,7 +8540,9 @@
         frameSelection = new Set(["b.CR3", "c.CR3"]);
         showFrameMenu(20, 20, g);
         const fm = document.getElementById("frame-menu");
-        ok("the drawer's menu has the Remove group: a heading, 'Remove 2 photos from Storylight…' and Delete from disk off", !!fm.querySelector(".ctx-head") && /Remove 2 photos from Storylight/.test(fm.querySelector('[data-mact="remove"]').textContent) && fm.querySelector('[data-mact="delete"]').disabled);
+        ok("the drawer's menu has the Remove group: a heading, 'Remove 2 photos from Storylight…' and 'Delete 2 photos from disk…'", !!fm.querySelector(".ctx-head") && /Remove 2 photos from Storylight/.test(fm.querySelector('[data-mact="remove"]').textContent) && /Delete 2 photos from disk/.test(fm.querySelector('[data-mact="delete"]').textContent) && !fm.querySelector('[data-mact="delete"]').disabled);
+        const dh = removalDialogHtml(frames.slice(0, 2), "E:/c859", "delete");
+        ok("the delete dialog says the photos are deleted, held 30 minutes, then in the Recycle Bin, and names the count", /Delete 2 photos from disk\?/.test(dh) && /30 minutes/.test(dh) && /Recycle Bin/.test(dh) && /Delete 2 photos<\/button>/.test(dh) && !/Remove 2 photos<\/button>/.test(dh));
         hideFrameMenu();
         selectedGroupings.clear(); selectedGroupings.add("k859");
         showGridMenu(20, 20, g);
