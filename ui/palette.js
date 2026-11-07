@@ -643,6 +643,30 @@ function paletteStageB(entry, rest, p, spaced = false) {
         };
       }
     }
+  } else if (entry.view === "removeFiles" || entry.view === "deleteFiles") {
+    // /remove <photo | .>, /delete <photo | .> (#859): the same flow as the menus: the confirmation dialog asks first, and nothing is sent until yes.
+    let paths;
+    if (dot) {
+      paths = paletteSelectedPaths();
+      if (!paths.length) plan = need("nothing is selected");
+    } else if (one.error) plan = need(one.error);
+    else paths = [one.frame.path];
+    if (!plan && value) plan = need(`${word} takes a photo or ".", nothing after it`);
+    if (!plan && !openCollection) plan = need("open a collection first");
+    if (!plan) {
+      const names = paths.map((p) => (frames.find((f) => f.path === p) || { filename: p.split("/").pop() }).filename);
+      const del = entry.view === "deleteFiles";
+      const n = names.length;
+      plan = {
+        run: () => (del ? deleteFromDisk : removeFromStorylight)(names, () => {
+          selectedGroupings.clear();
+          gridAnchor = null;
+          if (typeof clearFrameSelection === "function") clearFrameSelection();
+        }),
+        what: `${del ? "Delete" : "Remove"} ${n} photo${n === 1 ? "" : "s"} ${del ? "from disk" : "from Storylight"}: asks first`,
+        word,
+      };
+    }
   } else if (entry.command === "stack.name.set") {
     const stacks = paletteStacks();
     if (!dot) plan = need(`${word} takes "." (the open or selected stack)`);

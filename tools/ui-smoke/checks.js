@@ -5368,6 +5368,28 @@
     }
   });
 
+  section("the remove and delete words plan a confirmation, never a request (#859)", () => {
+    const r = paletteRig();
+    try {
+      ok("remove and delete are palette words that need a collection", PALETTE_WORDS.some((w) => w.words.includes("remove") && w.view === "removeFiles" && w.needs === "collection") && PALETTE_WORDS.some((w) => w.words.includes("delete") && w.view === "deleteFiles" && w.needs === "collection"));
+      ok("...and they are offered with a collection open", paletteEntries().some((e) => e.words.includes("remove")) && paletteEntries().some((e) => e.words.includes("delete")));
+      r.open("remove .");
+      r.key("Enter");
+      ok("remove . with nothing selected is refused", /nothing is selected/.test(r.status()), r.status());
+      r.open("remove 5811 extra");
+      r.key("Enter");
+      ok("a value after the target is refused", /nothing after it|no photo/.test(r.status()), r.status());
+      const rm = paletteCompute("remove 5811").plan;
+      ok("remove 5811 is a run (the dialog), not a request, and says it asks first", !!rm && typeof rm.run === "function" && !rm.topic && /Remove 1 photo from Storylight: asks first/.test(rm.what), JSON.stringify(rm && rm.what));
+      const dl = paletteCompute("delete 5811").plan;
+      ok("delete 5811 likewise, and says from disk", !!dl && typeof dl.run === "function" && !dl.topic && /Delete 1 photo from disk: asks first/.test(dl.what), JSON.stringify(dl && dl.what));
+      selectedGroupings.add("k2");
+      const sel = paletteCompute("remove .").plan;
+      ok("remove . takes the selected stack's photos", !!sel && /Remove 2 photos/.test(sel.what), JSON.stringify(sel && sel.what));
+      selectedGroupings.delete("k2");
+    } finally { r.done(); }
+  });
+
   section("a value is the rest of the line, with no quotes", () => {
     const r = paletteRig();
     try {

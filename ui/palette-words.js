@@ -32,6 +32,9 @@ const PALETTE_WORDS = [
   { words: ["rescore"], command: "photo.score.set", params: {}, label: "Score by hand", takes: "photos", value: "text", generic: true , needs: "collection" },
   { words: ["shortlist", "sl"], command: "photo.shortlist.set", params: {}, label: "Shortlist", takes: "photos", generic: true , needs: "collection" },
   { words: ["caption"], command: "photo.caption.set", params: {}, label: "Caption photos", takes: "photos", value: "text", generic: true , needs: "collection" },
+  // Remove / delete (#859): a UI word, not a registry command: both ask in the confirmation dialog first (ui/removal.js), so a typed line never removes by itself.
+  { words: ["remove"], view: "removeFiles", label: "Remove from Storylight (the files stay on disk)", takes: "photos", needs: "collection" },
+  { words: ["delete"], view: "deleteFiles", label: "Delete from disk (held 30 minutes, then the Recycle Bin)", takes: "photos", needs: "collection" },
   { words: ["untag"], command: "photo.tag.set", params: {}, mode: "remove", label: "Remove a tag", takes: "photos", value: "text" , needs: "collection" },
   { words: ["preset"], command: "develop.preset.run", params: {}, label: "Apply a preset", takes: "photos", value: "text", generic: true , needs: "collection" },
   { words: ["undo"], command: "history.undo", params: { scope: "library" }, label: "Undo", takes: "none", generic: true },
