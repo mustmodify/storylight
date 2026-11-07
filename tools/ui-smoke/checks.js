@@ -7994,6 +7994,12 @@
         ok("a cancelled merge ends as idle with 'Nothing was saved', and can be started again",
           hdrState.merge.status === "idle" && /Nothing was saved/.test($("hdr-panel").textContent) && !$("hdr-merge").disabled, `${hdrState.merge.status} | ${$("hdr-panel").textContent}`);
 
+        // a start answered with no task id is a failed start, not a merge that never ends (Code Reviewer 2608)
+        window.__SL_BUS_REPLY["hdr.merge.run"] = {};
+        $("hdr-merge").click();
+        await wait(30);
+        ok("a start answered with no task is shown as failed, nothing is recorded as running, and Merge is open again",
+          hdrState.merge.status === "failed" && !hdrState.running && /did not start/.test($("hdr-panel").textContent) && !$("hdr-merge").disabled, `${hdrState.merge.status} ${JSON.stringify(hdrState.running)} | ${$("hdr-panel").textContent}`);
         window.__SL_BUS_REPLY["hdr.merge.run"] = { task: 42, by: "req-42" };
         window.__SL_BUS_REPLY["hdr.merge.get"] = {
           file: "C:/p/m1-SL-HDR.dng",
