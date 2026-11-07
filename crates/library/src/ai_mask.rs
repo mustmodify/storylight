@@ -396,6 +396,55 @@ mod tests {
         }
     }
 
+    /// #860, on real frames (ignored: needs the region model and the frames): the sky key, the hybrid trimap and the closed-form solve on
+    /// each picture of `SL_MATTING_FRAMES` (`;` between them), printing the unknown share, the pieces, the iterations and the milliseconds
+    /// of each step, and writing the key and the solved alpha as 8-bit PNGs into `SL_MATTING_OUT` for a look at 1:1.
+    #[test]
+    #[ignore]
+    fn precise_edges_cost_and_look() {
+        use storylight_vision::{matting, refine};
+        let Ok(list) = std::env::var("SL_MATTING_FRAMES") else { return };
+        let out = std::env::var("SL_MATTING_OUT").ok();
+        for file in list.split(';').filter(|f| !f.is_empty()) {
+            let picture = image::open(file).unwrap_or_else(|e| panic!("{file}: {e}")).to_rgb8();
+            let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
+            let dir = crate::subjects::models_dir_for(model).expect("the region model");
+            let t = std::time::Instant::now();
+            let map = label(&dir, &picture, group_index("sky").unwrap()).expect("the sky map");
+            let model_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let p = refine::resize_bilinear(&map, picture.width() as usize, picture.height() as usize);
+            let t = std::time::Instant::now();
+            let radius = refine::sky_key_radius(picture.width().max(picture.height()));
+            let key = refine::colour_key(&picture, &p, radius, refine::SKY_KEY_SIGMA);
+            let key_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let trimap = matting::hybrid_trimap(&key, &p, 3);
+            let t = std::time::Instant::now();
+            let (alpha, stats) = matting::solve(&picture, &trimap, Some(&key), &matting::Options::default());
+            let solve_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let mp = (picture.width() * picture.height()) as f64 / 1e6;
+            eprintln!(
+                "{file}: {}x{} ({mp:.1} MP): model {model_ms:.0} ms, key {key_ms:.0} ms, unknown {:.1}% ({} px) in {} piece(s){}, {} iterations, solve {solve_ms:.0} ms ({:.1} s/MP)",
+                picture.width(),
+                picture.height(),
+                100.0 * stats.unknown as f64 / (picture.width() * picture.height()) as f64,
+                stats.unknown,
+                stats.pieces,
+                if stats.split { " (split)" } else { "" },
+                stats.iterations,
+                solve_ms / 1000.0 / mp
+            );
+            if let Some(dir) = &out {
+                let stem = std::path::Path::new(file).file_stem().unwrap().to_string_lossy().to_string();
+                let png = |m: &Map, tag: &str| {
+                    let g = image::GrayImage::from_raw(m.w as u32, m.h as u32, m.v.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect()).unwrap();
+                    g.save(std::path::Path::new(dir).join(format!("{stem}_{tag}.png"))).unwrap();
+                };
+                png(&key, "key");
+                png(&alpha, "matte");
+            }
+        }
+    }
+
     #[test]
     fn the_subject_raster_follows_the_objects_edge() {
         let (w, h) = (200u32, 200u32);

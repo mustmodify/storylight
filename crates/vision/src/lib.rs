@@ -32,6 +32,7 @@ pub mod clip;
 pub mod clip_words;
 pub mod facemesh;
 pub mod geom;
+pub mod matting;
 pub mod models;
 pub mod provider;
 pub mod refine;
