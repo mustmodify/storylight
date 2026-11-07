@@ -1,0 +1,85 @@
+# Auto Texture (#749): the plan to put it in the app
+
+Status: **plan, nothing built** (Dev-2, 2026-11-07, for the Tech Lead; rulings 2789, 2796, 2798). The research is in `E:\research\749` (not in git):
+`cues\cues.py`, `proto.py`, `nmodel.py`, `nscore.py`, `gain.py`, the pages JW labelled, and `second_path.txt`. It is a look change, so it lands
+only after JW's by-eye pass on the same 20 frames rendered **by the app**, not by the prototype.
+
+## 1. What it does, in JW's words
+
+Texture (the slider, 0..+200, TEXTURE_MAX) helps a frame where there is a sharp, fine-detail subject (fur, feathers, rock, grass) and hurts where it
+would amplify noise, sit on a soft or blurry area, or sharpen something he does not want sharpened (a building, a smooth gradient). Auto Texture
+sets an **amount per place**, not one number per photo, and leaves the global Texture slider alone. His labels (20 frames have an answer):
+yes on Biltmore 8425/8465/8265/8266, Pisgah 1038, the Bird, Bridal Veil rock 7966/8038, the Church **grass** (not the building), Fall Foliage 1222;
+no on DuPond 8815 and Woods 5350 ("don't amplify noise"), Fall Foliage 1250 ("too blurry to care"), Pisgah 1188 (foliage, leave alone).
+
+## 2. The rule (as measured; ruled 2789, 2796, 2798)
+
+amount(x) = where(x) x region(x) x noise_veto(x) x halo_cap(x), in Texture points (0..150, the fit view's FIT_MAX; Texture's own top is 200).
+
+| piece | what | measured in |
+|---|---|---|
+| where | the in-focus plane: sharp cells (Tenengrad fine-scale share over 24 px cells), the weighted-median depth d* of the sharp cells, a Gaussian match of the depth to d* (sigma 0.12); weight 0.3 + 0.7 x sharpness. When the sharp cells cover more than 45% of the frame and the detector finds no subject box: the **region** weight takes over (below); with a box, the largest box gives d* | `where.py` `combined3` |
+| region | ADE20K **class** weights, on: tree 4, grass 9, plant 17, palm 72, rock 34, mountain 16, hill 68; off (0): building, wall, house, sky, road, floor, water, earth, fence. Only in the "no subject" case above | `proto.py` |
+| noise veto | a frame-wide model sigma^2 = a x L + b: the flattest 10% of 16 px patches per brightness bin over the WHOLE frame at working size (4096), non-negative least squares; each 64 px tile reads sigma at its own mean L; veto = 1 - smoothstep(3.5, 5.5, sigma), in 8-bit luma levels of the Texture-0 render | `nmodel.py`, `nscore.py` |
+| halo cap | per 64 px tile, the Texture at which the edge overshoot of the render reaches 20 luma levels, interpolating renders at 0/100/150/200; never above 150 | `compose.py` |
+
+Result on the 14 labelled non-mood frames: **12 right**. Every yes frame keeps Auto (Church 1385 grass 0 -> 0.82; the Bridal Veil rock passes at sigma 1.31/1.52,
+it read 5.66/3.54 before the frame-wide model); Fall 1250 is vetoed to 0, Woods 5350 to 0.45, Pisgah 1188 to 0.35.
+
+**Known misses (recorded here and in #749):** DuPond 8815. JW's "super noisy square" is local noise the frame model cannot see: its sigma there is 6.74, the frame's 3.42,
+and the edit's gain does not explain it (the square's gain is 0.82 of the frame's, model x gain 2.79). No local read, no texture exemption (2796). Woods 5350 is only partly vetoed (JW's "?").
+The six mood frames (church 1377/1381, witchy 0541, sunrise 4597, courthouse 2991, DuPond 8755) are **by hand**: nothing measured sees mood. Four fire as they do today; church 1377 and
+DuPond 8755 newly fire from the region rule (0.37, 0.70), which the by-eye pass will judge.
+
+## 3. Where it runs
+
+In **Auto**, per photo, beside Auto's eight sliders and apart from Auto WB (its own button). `develop.auto.run` (`mutations/auto.rs`) reads each photo once at 256 px (`export::auto_reading`)
+for the sliders. Auto Texture needs the picture at working size, so it is a **second reading** in the same task and the same ONE history change: `export::auto_texture_reading` decodes once through
+`with_photo` (the lens correction and white balance the photo has, Texture at 0, the other sliders as they are) and gives the 4096 px Texture-0 luma for the noise model and a ~1700 px copy for the models.
+Background work as Auto's is for more than SYNC_MAX photos, with the task's progress and cancel. Auto's Strength slider (#71) scales the mask's `amount`, so "Auto at 60%" is 60% of the Texture too;
+`develop.auto.run { dry_run }` answers with the mask's mean amount and the share of the frame it covers. A photo's second Auto run **replaces** the Auto Texture mask it made (found by its `source`), never stacks.
+Not pooled for a stack: each frame has its own map (a burst can differ by frame; if JW sees flicker, pool the map's per-region mean the way Auto pools its sliders).
+
+## 4. How the amount reaches the pipeline: a raster-kind mask with a Texture local
+
+**Decision: an ordinary mask with one `raster` component, carrying `local.texture = +TEXTURE_MAX`, the raster being amount/200** (alpha 0.75 is Texture +150). Not a new "texture-amount" raster type and not a texture-specific pass:
+
+- It is exactly what the AI masks already are (`mutations/mask.rs`, `ai_mask.rs`, the catalog's `mask_rasters`, schema v18): stored once, re-rendering never runs a model, one undo step, redo works, the eye (#853 1b) turns it off,
+  the heat map (#855, JW's "use this in the app", made for exactly this question of where Auto went) shows it, the Masks list names it "Auto Texture", Amount and Invert work, the Claude tools see it as any mask.
+- **No shader change and no new binding**: the shader already scales a mask's local Texture by the mask's alpha; a per-pixel amount is just a smooth alpha.
+- The map is smooth (24 px cells, feathered), so the 1024 px raster (`RASTER_LONG`, bilinear) is enough; one byte is 0.8 points of Texture.
+- It costs one of the 8 raster layers and one of the photo's masks (`MAX_MASKS`), and the user can see and change it, which is the point.
+
+To check first: the shader's Texture is linear in strength while the prototype blended the renders at 0/100/150/200 (linear in output); JW's by-eye pass on the APP's render settles any difference.
+The raster's `source` text names the pieces and versions ("auto-texture v1: sharp-cells, depth-da2s, ade-b1, noise-frame, halo-cap, 3.5/5.5") like an AI raster's.
+
+## 5. Pieces, and what each costs per photo
+
+CPU times are from the research (Python, onnxruntime on CPU, a 1700 x 1134 picture) and show the order of magnitude; the app's numbers are **not measured**.
+
+| piece | already in the app? | cost per photo |
+|---|---|---|
+| Texture-0 decode at 4096 + lens + white balance | the pipeline (`with_photo`); Auto reads 256 px today, so this is new work per photo | one raw decode + render, seconds (a Develop open); the dominant cost |
+| sharp cells | no (`assess_sharpness` in the library is a different measure; #187's map has not landed). Port the ~40-line cell measure as the stand-in, switch to #187's map when it lands | 0.09 s |
+| depth (Depth Anything V2 Small, fp16, 50 MB) | **no, a new model** for `models.rs` (a download like the others, not bundled; Apache-2.0). Adding a model to JW's installed app is his call | 1.3 s CPU, less on DirectML |
+| subject boxes (RT-DETR r18) | yes: the subjects pass (`subjects.rs`) already stores boxes; read them | ~0 (0.2 s if it must run) |
+| ADE20K regions | yes, bundled (B1). `ai_mask.rs` sums classes into groups; a small `class_probs` accessor is new (the app's "ground" group lumps earth and road with rock and hill, so group weights are wrong here) | 0.26 s |
+| noise model | no; ~60 lines of Rust (16 px block statistics, a 13-bin NNLS for two numbers) | 0.18 s on 4096 |
+| halo cap | no; needs the pipeline's renders at Texture 100/150/200 of the working picture (3 GPU renders) and a CPU edge-overshoot pass per 64 px tile | 3 renders + CPU, **unmeasured**; fallback: a fixed 150 cap everywhere (loses the per-tile cap) |
+| raster + mask | yes: `mask_json`, the stored raster, one history change | ~0 |
+
+Total: about 2 s of model time plus one working-size decode and (with the cap) three renders per photo. A folder runs as a task, as Auto does today.
+
+## 6. Order of work (each lands alone; nothing is visible until the last)
+
+1. Pure functions in the pipeline crate, with the 14 frames' numbers as tests: noise model + veto, region weights from class probabilities, sharp cells, the combination, the cap. Golden: the research table (sigma per frame, 12 of 14 verdicts, the Bridal Veil rock passes, Fall 1250 vetoed).
+2. The depth model: a `models.rs` entry, the download, the call in `storylight-vision` (needs JW's yes to add a model).
+3. `export::auto_texture_reading` and the command (`develop.texture.auto.run`, or an option of `develop.auto.run`): makes the raster, adds the mask in ONE history change, replaces its own earlier one.
+4. Auto's button and Strength slider reach it; the Masks list names it; the dry run reports its coverage.
+5. JW's by-eye pass on the same 20 frames rendered by the app (a page like the labels page, Auto off and on). The 3.5/5.5 edges, the 45% limit and the cap are provisional until then; Court 2983 (sigma 4.15) and Pisgah 1188 (4.90) are the two unlabelled frames nearest the veto.
+
+## 7. Not decided
+
+- Pooling across a burst (section 3).
+- A local noise read for DuPond-like frames is **not** built (2796: no texture-exemption heuristic).
+- #187's sharp map replaces the stand-in when it lands; the weights 0.3/0.7 and sigma 0.12 are the prototype's, to refit against it.
