@@ -268,7 +268,7 @@ fn a_removed_photos_sidecar_does_not_bring_it_back() {
     cat.seed_dir_from_sidecars(&shoot).unwrap();
     assert_eq!(cat.flags_under(&shoot_s).unwrap().len(), 1, "seeded once");
     let by = storylight_catalog::ops::By { actor: storylight_catalog::Actor::User, seq: storylight_catalog::SeqId::next() };
-    cat.transaction(|tx| storylight_catalog::Op::RemoveFiles { collection: storylight_catalog::pathkey::canon_keep_case(&shoot_s), files: vec!["IMG_0200.CR3".into()] }.apply(tx, &by)).unwrap();
+    cat.transaction(|tx| storylight_catalog::Op::RemoveFiles { collection: storylight_catalog::pathkey::canon_keep_case(&shoot_s), files: vec!["IMG_0200.CR3".into()], exclude: true }.apply(tx, &by)).unwrap();
     assert!(cat.flags_under(&shoot_s).unwrap().is_empty(), "removed");
     // the sidecar is still there, newer than nothing: a sync must not re-add the photo or its edit
     cat.seed_dir_from_sidecars(&shoot).unwrap();

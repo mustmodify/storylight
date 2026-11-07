@@ -39,7 +39,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
 pub fn change(collection: &str, files: &[String], actor: Actor) -> Change {
     let (coll, fs) = (collection.to_string(), files.to_vec());
     Change {
-        build: Box::new(move |_| Ok(vec![Op::RemoveFiles { collection: coll, files: fs }])),
+        build: Box::new(move |_| Ok(vec![Op::RemoveFiles { collection: coll, files: fs, exclude: true }])),
         scope: history::LIBRARY.into(),
         actor,
         seq: SeqId::next(),

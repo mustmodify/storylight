@@ -5423,6 +5423,13 @@ function showGridMenu(x, y, g) {
       gridAnchor = null;
     });
   };
+  menu.querySelector('[data-mact="delete"]').onclick = () => {
+    hideFrameMenu();
+    deleteFromDisk(photos, () => {
+      selectedGroupings.clear();
+      gridAnchor = null;
+    });
+  };
   menu.querySelector('[data-mact="collection"]').onclick = () => {
     hideFrameMenu();
     moveToNewCollection(photos, () => {
@@ -5690,13 +5697,13 @@ function ctxItemHtml(it) {
   return `<button data-mact="${it.act}"${it.sub ? ' class="ctx-sub"' : ""}${it.disabled ? " disabled" : ""}${it.title ? ` title="${esc(it.title)}"` : ""}>${esc(it.label)}</button>`;
 }
 
-/// The Remove group of both menus (#859): a heading and its two choices. "Delete from disk" is there, off, until it is built.
+/// The Remove group of both menus (#859): a heading and its two choices.
 function removeMenuItems(n) {
   return [
     { sep: true },
     { head: true, label: "Remove" },
     { sub: true, label: `Remove ${plural(n, "photo")} from Storylight…`, act: "remove", title: "The files stay on disk; undo puts the photos back" },
-    { sub: true, label: "Delete from disk…", act: "delete", disabled: true, title: "Not built yet" },
+    { sub: true, label: `Delete ${plural(n, "photo")} from disk…`, act: "delete", title: "The files go to a holding folder for 30 minutes (undo brings them back), then to the Recycle Bin" },
   ];
 }
 
@@ -5736,6 +5743,35 @@ async function removeFromStorylight(files, afterRemove) {
 }
 
 removeFromStorylight.own = 0;
+/// Delete photos (filenames in the open collection) from disk (#859): ask first, then one request and one undo step. The files are held for
+/// 30 minutes (undo brings them back) and then go to the Recycle Bin; a file the app skipped is named.
+async function deleteFromDisk(files, afterRemove) {
+  if (!openCollection || !files.length) return false;
+  const frames = framesNamed(files);
+  if (!frames.length) return false;
+  const path = openCollection.path;
+  if (!(await confirmRemoval(frames, path, "delete"))) return false;
+  ownRemovals++;
+  try {
+    const r = await Bus.request("photo.delete.run", { collection: path, files: frames.map((f) => f.filename) });
+    if (afterRemove) afterRemove();
+    if (openCollection && samePath(openCollection.path, path)) {
+      if (stackOpen()) closeLoupe();
+      groupings = await readAfterMove(path);
+      openGrouping = null;
+      renderCollection();
+    }
+    const skipped = (r && r.skipped) || [];
+    if (skipped.length) alert(`Not deleted: ${skipped.map((s) => `${s.file} (${s.why})`).join("; ")}`);
+    return true;
+  } catch (e) {
+    alert(`Could not delete these photos: ${e}`);
+    return false;
+  } finally {
+    ownRemovals--;
+  }
+}
+
 // Photos removed from Storylight, or put back by an undo, from anywhere but this page's own removal (Ctrl+Z, Ctrl+Y): the open collection
 // is read again (#859). The page's own removal repaints itself when it ends.
 if (window.Bus) window.Bus.on("photo.remove.changed", (p) => {
@@ -5795,6 +5831,10 @@ function showFrameMenu(x, y, g) {
   menu.querySelector('[data-mact="remove"]').onclick = () => {
     hideFrameMenu();
     removeFromStorylight(files, clearFrameSelection);
+  };
+  menu.querySelector('[data-mact="delete"]').onclick = () => {
+    hideFrameMenu();
+    deleteFromDisk(files, clearFrameSelection);
   };
   menu.querySelector('[data-mact="edit"]').onclick = () => {
     hideFrameMenu();
