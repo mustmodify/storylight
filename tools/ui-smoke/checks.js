@@ -8271,6 +8271,38 @@
     }
 
 
+    // --- the screen report says which part of a stack (Tech Lead 2628) -----------------------------------------------------------
+    try {
+      const all = { full: true, winnow: true, shortlist: true, preview: true };
+      ok("the part of a stack: full view wins over everything, then Winnow, the Shortlist view, the preview, else the drawer",
+        stackMode(all) === "full view" && stackMode({ ...all, full: false }) === "winnow" && stackMode({ ...all, full: false, winnow: false }) === "shortlist" && stackMode({ preview: true }) === "preview" && stackMode({}) === "drawer",
+        JSON.stringify([stackMode(all), stackMode({ ...all, full: false }), stackMode({ preview: true }), stackMode({})]));
+      const saved = { coll: openCollection, key: openGrouping, last: lastScreen };
+      const wasScreen = SL.getState().view.screen;
+      try {
+        openCollection = { name: "Elk Falls", path: "E:/x" };
+        openGrouping = "k1";
+        showView("library");
+        const d = deriveScreen();
+        ok("an open stack reports the screen word, the collection and the part (here the drawer)", d && d.screen === "stack" && d.detail === "Elk Falls" && d.mode === "drawer", JSON.stringify(d));
+        lastScreen = null;
+        const n0 = window.__SL_CALLS.length;
+        screenReportTick();
+        const sent = window.__SL_CALLS.slice(n0).find((x) => x.cmd === "ui_screen_report");
+        ok("the report sent to the app carries the part beside the screen and the detail", !!sent && sent.args.screen === "stack" && sent.args.detail === "Elk Falls" && sent.args.mode === "drawer", JSON.stringify(sent && sent.args));
+        openGrouping = null;
+        const c = deriveScreen();
+        ok("a collection has no part", c && c.screen === "collection" && c.mode === null, JSON.stringify(c));
+      } finally {
+        openCollection = saved.coll;
+        openGrouping = saved.key;
+        lastScreen = saved.last;
+        setScreen(wasScreen);
+      }
+    } catch (e) {
+      results.push({ name: "the screen report says which part of a stack (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- #851 (e): a screen report that failed is sent again ---------------------------------------------------------------------
     try {
       const reports = () => window.__SL_CALLS.filter((c) => c.cmd === "ui_screen_report").length;
@@ -8280,7 +8312,7 @@
         window.__SL_INVOKE_FAIL = { ui_screen_report: "no" };
         const n0 = reports();
         screenReportTick();
-        await wait(20);
+        for (let t = 0; t < 4; t++) await Promise.resolve(); // microtasks only: a timer would let the page's own 500 ms ticker report in between and spoil the count
         ok("a screen report that fails does not count as sent: the next tick asks again", reports() === n0 + 1 && lastScreen === null, `${reports() - n0} ${lastScreen}`);
         // (f) the hue picker's armed state goes with Develop
         const wasScreen = SL.getState().view.screen;
@@ -8291,7 +8323,7 @@
         setScreen(wasScreen);
         window.__SL_INVOKE_FAIL = wasFail;
         screenReportTick();
-        await wait(20);
+        for (let t = 0; t < 4; t++) await Promise.resolve(); // microtasks only: a timer would let the page's own 500 ms ticker report in between and spoil the count
         screenReportTick();
         ok("...and once it goes through, it is not repeated", reports() === n0 + 2 && lastScreen !== null, String(reports() - n0));
       } finally {

@@ -118,9 +118,14 @@ fn current_screen(screen: &uistate::Shared) -> String {
         }
         return format!("unknown — the app reported an unrecognized screen ({screen:?}).");
     }
-    match v.get("detail").and_then(|d| d.as_str()) {
+    let said = match v.get("detail").and_then(|d| d.as_str()) {
         Some(d) if !d.is_empty() => format!("{screen} ({d})"),
         _ => screen.to_string(),
+    };
+    // which part of the screen, after the screen word and its detail ('stack (Elk Falls): preview'), so a reader of the first word is unaffected
+    match v.get("mode").and_then(|m| m.as_str()) {
+        Some(m) if !m.is_empty() => format!("{said}: {m}"),
+        _ => said,
     }
 }
 
@@ -3871,6 +3876,23 @@ mod tests {
         let shared: uistate::Shared = Default::default();
         *shared.lock().unwrap() = Some(json!({"screen": "nowhere", "detail": null}).to_string());
         assert!(current_screen(&shared).contains("unrecognized"));
+    }
+
+    /// The part of a stack the user is in comes after the screen word and its detail; no part, no suffix (the first word never changes).
+    #[test]
+    fn current_screen_names_the_part_of_a_stack_after_the_screen_word() {
+        let said = |v: Value| {
+            let shared: uistate::Shared = Default::default();
+            *shared.lock().unwrap() = Some(v.to_string());
+            current_screen(&shared)
+        };
+        for mode in ["drawer", "preview", "full view", "winnow", "shortlist"] {
+            assert_eq!(said(json!({"screen": "stack", "detail": "Elk Falls", "mode": mode})), format!("stack (Elk Falls): {mode}"));
+        }
+        assert_eq!(said(json!({"screen": "stack", "detail": "Elk Falls", "mode": null})), "stack (Elk Falls)", "an older report with no part");
+        assert_eq!(said(json!({"screen": "stack", "detail": "Elk Falls"})), "stack (Elk Falls)", "no mode key at all");
+        assert_eq!(said(json!({"screen": "develop", "detail": null, "mode": null})), "develop");
+        assert_eq!(said(json!({"screen": "stack", "detail": null, "mode": "preview"})), "stack: preview");
     }
 
     /// Every tool in tools.json reaches a `tools/call` arm: called with no

@@ -1,7 +1,7 @@
 [
   {
     "name": "screen_get",
-    "description": "Report which screen the running Storylight app is currently showing: 'welcome' (Home), 'import', 'collections' (the library root list), 'collection' (one collection open), 'stack' (a stack drawer open over a collection), 'develop', 'analysis' (the measurements of the open photo), 'hdr' (the merge screen of an exposure bracket), or 'dev' (the dev-mode tab that lists todos, claims and status posts). Returns 'unknown' with the reason when the app is not running or has not reported yet.",
+    "description": "Report which screen the running Storylight app is currently showing: 'welcome' (Home), 'import', 'collections' (the library root list), 'collection' (one collection open), 'stack' (a stack drawer open over a collection; the answer then says which part, after the detail: 'stack (Elk Falls): drawer' (just the drawer), ': preview' (the picture beside the drawer), ': full view', ': winnow' or ': shortlist'), 'develop', 'analysis' (the measurements of the open photo), 'hdr' (the merge screen of an exposure bracket), or 'dev' (the dev-mode tab that lists todos, claims and status posts). Returns 'unknown' with the reason when the app is not running or has not reported yet.",
     "inputSchema": {
       "type": "object",
       "properties": {},
