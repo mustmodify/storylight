@@ -267,7 +267,69 @@ impl CatalogTx<'_> {
     }
 }
 
+/// One photo on the excluded list, for the Settings list "Removed from Storylight".
+#[derive(Debug, Clone, Serialize)]
+pub struct RemovedListed {
+    pub collection: String,
+    pub collection_name: String,
+    pub filename: String,
+    /// Unix seconds.
+    pub removed_at: i64,
+}
+
 impl crate::Catalog {
+    /// Every photo removed from Storylight (a Delete from disk is not listed: its files are gone), newest first.
+    pub fn removed_list(&self) -> Result<Vec<RemovedListed>> {
+        let conn = self.reader();
+        let mut st = conn.prepare(
+            "SELECT c.path, c.name, e.filename, e.removed_at FROM excluded e JOIN collections c ON c.id = e.collection_id
+             ORDER BY e.removed_at DESC, e.filename",
+        )?;
+        let v = st
+            .query_map([], |r| Ok(RemovedListed { collection: r.get(0)?, collection_name: r.get(1)?, filename: r.get(2)?, removed_at: r.get(3)? }))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    }
+
+    /// Bring removed photos back (the Settings list's "Bring back"): each of `files` that is on the excluded list and still on disk leaves it and
+    /// is a photo again, and its `.xmp` sidecar is read again FORCED: the row's freshness stamp and the folder's seed gate are both ignored for
+    /// exactly these files, so the pick, label, caption and edit the sidecar carries come back (what the Settings text promises). Returns the
+    /// names brought back; one that is not on the list or no longer in the folder is left out.
+    pub fn bring_back(&self, collection_path: &str, files: &[String]) -> Result<Vec<String>> {
+        let dir = std::path::Path::new(collection_path);
+        let listed = self.excluded_files(collection_path)?;
+        let (mut rows, mut back) = (Vec::new(), Vec::new());
+        for f in files {
+            if !listed.contains(&f.to_lowercase()) {
+                continue;
+            }
+            let p = dir.join(f);
+            let Ok(m) = std::fs::metadata(&p) else { continue };
+            if !m.is_file() {
+                continue;
+            }
+            let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+            rows.push((pathkey::from_path(&p), mtime));
+            back.push(f.clone());
+        }
+        if rows.is_empty() {
+            return Ok(back);
+        }
+        // the explicit creation: off the list, the folder's seed gate forgotten, a photo row again
+        self.photo_add(&rows)?;
+        // the forced re-read of exactly these files: the new row looks fresher than the sidecar and the sidecar's stamp looks seen
+        self.transaction(|tx| {
+            for (path, _) in &rows {
+                let key = pathkey::canon(path);
+                tx.tx.execute("UPDATE photos SET edited_at = 0 WHERE path = ?1", [&key])?;
+                tx.tx.execute("DELETE FROM meta WHERE key = ?1", [crate::sidecar_stamp_key(&key)])?;
+            }
+            Ok(())
+        })?;
+        self.seed_dir_from_sidecars(dir)?;
+        Ok(back)
+    }
+
     /// The filenames (lowercased) removed from Storylight in the collection at `collection_path`, and still on disk: the folder scan leaves
     /// them out, so they are not listed, grouped or stacked again (#859).
     pub fn excluded_files(&self, collection_path: &str) -> Result<std::collections::HashSet<String>> {
