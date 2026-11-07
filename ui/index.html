@@ -1215,6 +1215,21 @@
     }
     .ctx-menu button:hover { background: var(--raised); }
     .ctx-sep { height: 1px; background: var(--line); margin: 4px 2px; }
+    .ctx-head { padding: 3px 10px 1px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
+    .ctx-menu button.ctx-sub { padding-left: 22px; }
+    .ctx-menu button:disabled { opacity: .45; cursor: default; }
+    .ctx-menu button:disabled:hover { background: none; }
+    /* The removal dialog (#859, ui/removal.js): a card over a dimmed window; the thumbnails say which photos */
+    .rm-overlay { position: fixed; inset: 0; z-index: 900; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.55); }
+    .rm-card { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; box-shadow: 0 12px 40px rgba(0,0,0,.5); }
+    .rm-card h2 { margin: 0 0 8px; font-size: 17px; }
+    .rm-card p { margin: 0 0 12px; color: var(--dim); line-height: 1.45; }
+    .rm-thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    .rm-thumb { width: 72px; height: 54px; object-fit: cover; border-radius: 4px; background: var(--raised); }
+    .rm-more { align-self: center; color: var(--dim); font-size: 13px; padding: 0 6px; }
+    .rm-notes { margin: 0 0 12px; padding-left: 18px; color: var(--text); font-size: 13px; }
+    .rm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+    .rm-go { background: var(--bad); color: #fff; border-color: transparent; }
     #library-crumbs .btn { padding: 5px 11px; }
     #library-crumbs button { background: none; border: 0; color: var(--dim); font: inherit; cursor: pointer; }
     #library-crumbs button:hover { color: var(--text); }
@@ -2473,6 +2488,7 @@
   <script src="./scores.js"></script>
   <script src="./shortlist.js"></script>
   <script src="./winnow.js"></script>
+  <script src="./removal.js"></script>
   <script src="./fullview.js"></script>
   <script src="./previewview.js"></script>
   <script src="./renderfill.js"></script>

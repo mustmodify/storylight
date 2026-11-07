@@ -8496,6 +8496,87 @@
       }
     }
 
+    // --- #859 slice 2: Remove from Storylight: the menu group, the confirmation dialog, the request ------------------------------------------
+    {
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML, sel: frameSelection, gsel: new Set(selectedGroupings) };
+      const wasLib = onScreen("library");
+      const bus = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+      try {
+        setScreen("library");
+        openCollection = { name: "c859", path: "E:/c859" };
+        const mk = (n) => ({ filename: n, path: `E:/c859/${n}`, captured: "10:00", epoch: 1000 });
+        const frames = ["a.CR3", "a.JPG", "m-SL-HDR.dng", "b.CR3", "c.CR3", "d.CR3", "e.CR3", "f.CR3", "g.CR3", "h.CR3", "i.CR3", "j.CR3", "k.CR3", "l.CR3"].map(mk);
+        const g = { key: "k859", uuid: "u-859", is_stack: true, count: frames.length, start: 0, end: 0, frames, name: "K859" };
+        for (const f of frames) dimsMap[f.path.toLowerCase()] = [6000, 4000];
+        groupings = [g];
+        $("library-body").innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
+        tagGroupingFrames();
+        // the dialog's words and thumbnails
+        const html3 = removalDialogHtml(frames.slice(0, 3), "E:/c859");
+        ok("the dialog names the count and the folder, and the action button names the count", /Remove 3 photos from Storylight\?/.test(html3) && /The files stay on disk in E:\/c859/.test(html3) && />Remove 3 photos</.test(html3), html3.slice(0, 200));
+        ok("up to 12 photos show every thumbnail; more show 12 and '+N more'", (html3.match(/class="rm-thumb"/g) || []).length === 3 && !/rm-more/.test(html3) && (removalDialogHtml(frames, "E:/c859").match(/class="rm-thumb"/g) || []).length === 12 && /\+2 more/.test(removalDialogHtml(frames, "E:/c859")));
+        ok("an HDR merge and a RAW+JPEG pair in the selection are called out", /includes 1 HDR merge/.test(removalDialogHtml(frames, "x")) && /includes 1 RAW\+JPEG pair/.test(removalDialogHtml(frames, "x")) && !/includes/.test(removalDialogHtml([frames[3], frames[4]], "x")));
+        // the dialog's behaviour: the safe choice is the default; Esc, Cancel and a click outside answer no; the action button answers yes; no other key leaks out
+        let leaked = 0;
+        const probe = () => { leaked++; };
+        document.body.addEventListener("keydown", probe);
+        let p1 = confirmRemoval(frames.slice(0, 2), "E:/c859");
+        ok("the dialog is up and Cancel has the focus", !!document.getElementById("removal-dialog") && document.activeElement && document.activeElement.dataset.rm === "cancel");
+        document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true, cancelable: true }));
+        ok("while it is up another screen's keys do nothing", leaked === 0, String(leaked));
+        document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        ok("Esc answers no and the dialog is gone", (await p1) === false && !document.getElementById("removal-dialog"));
+        p1 = confirmRemoval(frames.slice(0, 2), "E:/c859");
+        document.querySelector('[data-rm="cancel"]').click();
+        ok("Cancel answers no", (await p1) === false);
+        p1 = confirmRemoval(frames.slice(0, 2), "E:/c859");
+        document.getElementById("removal-dialog").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        ok("a click outside the card answers no", (await p1) === false);
+        p1 = confirmRemoval(frames.slice(0, 2), "E:/c859");
+        document.querySelector('[data-rm="go"]').click();
+        ok("the action button answers yes", (await p1) === true && !document.getElementById("removal-dialog"));
+        document.body.removeEventListener("keydown", probe);
+        // the menus: a Remove group with the two choices, Delete off until it is built
+        frameSelection = new Set(["b.CR3", "c.CR3"]);
+        showFrameMenu(20, 20, g);
+        const fm = document.getElementById("frame-menu");
+        ok("the drawer's menu has the Remove group: a heading, 'Remove 2 photos from Storylight…' and Delete from disk off", !!fm.querySelector(".ctx-head") && /Remove 2 photos from Storylight/.test(fm.querySelector('[data-mact="remove"]').textContent) && fm.querySelector('[data-mact="delete"]').disabled);
+        hideFrameMenu();
+        selectedGroupings.clear(); selectedGroupings.add("k859");
+        showGridMenu(20, 20, g);
+        ok("the grid's menu has it too, counting the photos of the selected stacks", /Remove 14 photos from Storylight/.test(document.querySelector('#frame-menu [data-mact="remove"]').textContent));
+        hideFrameMenu();
+        // the flow: Cancel sends nothing; yes sends one request for exactly those files
+        const n0 = bus("photo.remove.run").length;
+        let run = removeFromStorylight(["b.CR3", "c.CR3"]);
+        await wait(10);
+        document.querySelector('[data-rm="cancel"]').click();
+        await run;
+        ok("Cancel sends nothing", bus("photo.remove.run").length === n0);
+        run = removeFromStorylight(["b.CR3", "c.CR3"]);
+        await wait(10);
+        document.querySelector('[data-rm="go"]').click();
+        await run;
+        const sent = bus("photo.remove.run").slice(n0);
+        ok("yes sends ONE photo.remove.run with the collection and exactly those files", sent.length === 1 && sent[0].collection === "E:/c859" && JSON.stringify(sent[0].files) === JSON.stringify(["b.CR3", "c.CR3"]), JSON.stringify(sent));
+      } catch (e) {
+        results.push({ name: "remove from Storylight (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        const dlg = document.getElementById("removal-dialog");
+        if (dlg) dlg.remove();
+        hideFrameMenu();
+        frameSelection = saved.sel;
+        selectedGroupings.clear(); for (const k of saved.gsel) selectedGroupings.add(k);
+        try { removeLoupe(); } catch (e) {}
+        groupings = saved.groupings;
+        openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+        for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+        Object.assign(dimsMap, saved.dims);
+        $("library-body").innerHTML = saved.html;
+        toggleScreen("library", wasLib);
+      }
+    }
+
     // --- #848: a merge belongs to its bracket; closing the screen lets go of its preview ----------------------------------------
     try {
       const saved = { map: bracketMap, open: openLoupeG, coll: openCollection, reply: window.__SL_BUS_REPLY, body: document.body.style.cssText };
