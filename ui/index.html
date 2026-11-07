@@ -1597,6 +1597,15 @@
     .mask-tile-word { text-align: center; line-height: 1.2; }
     .mask-tile-note { font-size: 10px; color: var(--dim); min-height: 0; }
     .mask-tile-note:empty { display: none; }
+    .mask-view { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 2px 0 6px; font-size: 12px; }
+    .mask-view .mv { background: transparent; border: 1px solid var(--line, #444); color: var(--text); border-radius: 6px; padding: 2px 8px; font: inherit; font-size: 12px; cursor: pointer; }
+    .mask-view .mv.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+    .mask-view label { display: inline-flex; align-items: center; gap: 4px; color: var(--dim); }
+    .mask-legend { display: inline-flex; align-items: center; gap: 4px; color: var(--dim); font-size: 10px; }
+    .mask-legend i { font-style: normal; }
+    .mask-legend b { display: inline-block; width: 64px; height: 8px; border-radius: 3px; background: linear-gradient(to right, rgb(0,0,4), rgb(87,16,110), rgb(188,55,84), rgb(249,142,9), rgb(252,255,164)); }
+    .mask-nomatch { margin: 2px 0 6px; padding: 5px 8px; border-radius: 6px; background: rgba(255, 255, 255, .06); color: var(--text); font-size: 12px; }
+    .mask-row-note { flex: none; font-size: 10px; color: var(--dim); }
     .mask-drill-head { display: flex; align-items: center; gap: 10px; padding: 6px 0 8px; }
     .mask-backbtn { background: transparent; border: 1px solid var(--line, #444); color: var(--text); border-radius: 6px; padding: 3px 8px; font: inherit; font-size: 12px; cursor: pointer; }
     .mask-drill-name { display: flex; align-items: center; gap: 6px; font-weight: 600; min-width: 0; }

@@ -453,7 +453,20 @@ fn photo_pixel(in: VsOut) -> vec4<f32> {
     c = display_encode(c);
     // The mask being edited, drawn red over the photo (#147): display only, never in the histogram.
     let overlay = overlay_alpha();
-    if (overlay > 0.0) {
+    let ostyle = overlay_style();
+    let shown = overlay_which() > 0u && overlay_which() <= min(u32(params.masks.x), 8u);
+    if (shown && (ostyle & 4u) != 0u) {
+        // the mask's alpha alone, as grey: the coverage readback (#855)
+        return vec4<f32>(vec3<f32>(overlay), 1.0);
+    }
+    if (shown && (ostyle & 1u) != 0u) {
+        // the heat map (#855): the photo under it a little greyer and darker, so the map's colours never compete with the subject's;
+        // 0 % is clear, and the map is drawn at 45 % over the photo
+        if ((ostyle & 2u) != 0u) {
+            c = mix(vec3<f32>(luma(c)), c, 0.25) * 0.85;
+        }
+        c = mix(c, inferno(overlay), 0.45 * clamp(overlay * 4.0, 0.0, 1.0));
+    } else if (overlay > 0.0) {
         c = mix(c, vec3<f32>(0.9, 0.1, 0.1), 0.55 * overlay);
     }
     c = gradient_handles(c, G_POS);

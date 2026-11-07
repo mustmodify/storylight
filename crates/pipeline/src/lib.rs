@@ -2147,6 +2147,15 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
     (bind_layout, pipeline)
 }
 
+/// What a shown mask selects, measured by [`Viewport::mask_coverage`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MaskCoverage {
+    /// The strongest alpha anywhere in the frame, 0..1.
+    pub max: f32,
+    /// The share of the frame's pixels where the alpha is over half, 0..1.
+    pub share_over_half: f32,
+}
+
 pub struct Viewport {
     /// The window's surface; None for an offscreen viewport ([`Viewport::new_offscreen`]).
     surface: Option<wgpu::Surface<'static>>,
@@ -2196,6 +2205,9 @@ pub struct Viewport {
     /// The mask the display draws as a red overlay, counting from 1 (0 = none). View state, not part
     /// of the edit.
     pub mask_overlay: u32,
+    /// How the overlay is drawn (#855): [`masks::OVERLAY_HEAT`] and [`masks::OVERLAY_DESATURATE`] bits. 0 = the plain red the overlay
+    /// has always been. View state, like `mask_overlay`.
+    pub mask_overlay_style: u32,
     /// The masks, packed ([`masks::pack`]); a uniform of its own, binding 6 of the display and
     /// histogram groups.
     masks_buf: wgpu::Buffer,
@@ -2433,6 +2445,7 @@ impl Viewport {
             edge_aware: true,
             masks: Vec::new(),
             mask_overlay: 0,
+            mask_overlay_style: 0,
             masks_buf,
             rasters_tex,
             rasters_view,
@@ -2793,6 +2806,27 @@ impl Viewport {
         let rgb: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
         let times = ExportTimes { tiles: 1, render_ms, readback_ms, slowest_tile_ms: render_ms + readback_ms };
         Ok(ExportImage { w, h, rgb, times })
+    }
+
+    /// How much of the photo the shown mask (`mask_overlay`) selects, measured once on a small render of its alpha (96 px on the long
+    /// edge, the frame as Develop shows it): the strongest alpha anywhere and the share of pixels over half strength. Both 0 for no
+    /// shown mask or one that selects nothing: what the panel says 'no match' from, and what a small selection is told by (#855).
+    pub fn mask_coverage(&mut self) -> Result<MaskCoverage> {
+        if self.mask_overlay == 0 || self.image.is_none() {
+            return Ok(MaskCoverage::default());
+        }
+        let style = self.mask_overlay_style;
+        self.mask_overlay_style = masks::OVERLAY_ALPHA_ONLY;
+        let shot = self.export_fit_rgb8(96);
+        self.mask_overlay_style = style;
+        let shot = shot?;
+        let n = (shot.rgb.len() / 3).max(1);
+        let (mut max, mut over) = (0u8, 0usize);
+        for p in shot.rgb.chunks_exact(3) {
+            max = max.max(p[0]);
+            over += (p[0] > 127) as usize;
+        }
+        Ok(MaskCoverage { max: max as f32 / 255.0, share_over_half: over as f32 / n as f32 })
     }
 
     /// Drop the current image so the next render shows only the background.
@@ -4078,7 +4112,7 @@ impl Viewport {
             }
             None => (1.0, 1.5),
         };
-        data.extend_from_slice(&[mask_count as f32, if preview { 0.0 } else { masks::overlay_block(&self.masks, self.mask_overlay) as f32 }, exif, exif_aspect]);
+        data.extend_from_slice(&[mask_count as f32, if preview { 0.0 } else { (masks::overlay_block(&self.masks, self.mask_overlay) + 256 * self.mask_overlay_style) as f32 }, exif, exif_aspect]);
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
         self.queue.write_buffer(&self.masks_buf, 0, bytemuck::cast_slice(&masks::pack(&self.masks)));
     }
@@ -6974,6 +7008,106 @@ mod tests {
         let green = |img: &ExportImage, x: u32| img.rgb[(x * 3 + 1) as usize] as i32;
         assert_eq!((at(&over, 16), green(&over, 16)), (at(&base, 16), green(&base, 16)), "outside the mask the picture is as it was");
         assert!(at(&over, 112) > at(&base, 112) - 1 && green(&over, 112) < green(&base, 112) - 40, "inside it is tinted red: green {} vs {}", green(&over, 112), green(&base, 112));
+    }
+
+    /// An offscreen viewport showing an 8-bit picture of `w` x `h` made by `px`.
+    fn rgb_viewport(w: u32, h: u32, px: impl Fn(u32, u32) -> [u8; 3]) -> Option<Viewport> {
+        let mut vp = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm).ok()?;
+        let mut data = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let [r, g, b] = px(x, y);
+                data.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+        let d = DecodedImage { samples: Samples::Rgba8(data), w, h, full_w: w, full_h: h, orientation: 1, decode_ms: 0.0 };
+        vp.load_decoded_image(&d).expect("load");
+        Some(vp)
+    }
+
+    fn export_of(vp: &mut Viewport, w: u32, h: u32) -> ExportImage {
+        vp.export_rgb8(w.max(h), EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export")
+    }
+
+    /// #855: the heat map draws the mask's strength as the inferno colour of its alpha, 45 % over the photo, nothing where the alpha is
+    /// 0; with the plain style the overlay is still the red it was.
+    #[test]
+    fn the_heat_map_draws_the_masks_strength_in_inferno_colours() {
+        let on = |amount: f32, style: u32| {
+            rgb_viewport(128, 16, |x, _| [[40u8, 100, 160, 220][(x / 32) as usize]; 3]).map(|mut vp| {
+                let mut m = lum_mask(0.5, 0.0, 1.0, 0.0, 0.0);
+                m.amount = amount;
+                vp.masks = vec![m];
+                vp.mask_overlay = 1;
+                vp.mask_overlay_style = style;
+                export_of(&mut vp, 128, 16)
+            })
+        };
+        let (Some(base), Some(full), Some(half), Some(red)) = (
+            rgb_viewport(128, 16, |x, _| [[40u8, 100, 160, 220][(x / 32) as usize]; 3]).map(|mut vp| export_of(&mut vp, 128, 16)),
+            on(1.0, masks::OVERLAY_HEAT),
+            on(0.5, masks::OVERLAY_HEAT),
+            on(1.0, 0),
+        ) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let px = |img: &ExportImage, x: u32| -> [f32; 3] { let i = (x * 3) as usize; [img.rgb[i] as f32, img.rgb[i + 1] as f32, img.rgb[i + 2] as f32] };
+        let want = |photo: [f32; 3], t: f32, w: f32| -> [f32; 3] { let m = masks::inferno_at(t); [0, 1, 2].map(|c| photo[c] + (m[c] - photo[c]) * w) };
+        for (x, label) in [(112u32, "the bright band"), (80, "a band the mask selects")] {
+            let (got, w) = (px(&full, x), want(px(&base, x), 1.0, 0.45));
+            for c in 0..3 {
+                assert!((got[c] - w[c]).abs() <= 2.5, "100 % over {label}: channel {c} is {} want {}", got[c], w[c]);
+            }
+        }
+        let (got, w) = (px(&half, 112), want(px(&base, 112), 0.5, 0.45));
+        for c in 0..3 {
+            assert!((got[c] - w[c]).abs() <= 2.5, "50 %: channel {c} is {} want {}", got[c], w[c]);
+        }
+        assert_eq!(px(&full, 16), px(&base, 16), "0 %: the photo is as it was, nothing drawn");
+        assert!(px(&red, 112)[1] < px(&base, 112)[1] - 40.0, "the plain style is the red overlay it always was");
+    }
+
+    /// #855: with the heat map on, the photo under it can go greyer and darker so its colours do not compete with the map's.
+    #[test]
+    fn the_heat_map_can_grey_the_photo_under_it() {
+        let coloured = |x: u32, _| if x < 64 { [200u8, 60, 60] } else { [60u8, 60, 200] };
+        let on = |style: u32| {
+            rgb_viewport(128, 16, coloured).map(|mut vp| {
+                vp.masks = vec![lum_mask(0.98, 0.0, 1.0, 0.0, 0.0)]; // selects nothing here: only the photo's own colours are compared
+                vp.mask_overlay = 1;
+                vp.mask_overlay_style = style;
+                export_of(&mut vp, 128, 16)
+            })
+        };
+        let (Some(plain), Some(grey)) = (on(masks::OVERLAY_HEAT), on(masks::OVERLAY_HEAT | masks::OVERLAY_DESATURATE)) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let spread = |img: &ExportImage| { let p = &img.rgb[(8 * 3) as usize..(8 * 3 + 3) as usize]; (p.iter().max().unwrap() - p.iter().min().unwrap()) as f32 };
+        let level = |img: &ExportImage| img.rgb[(8 * 3) as usize..(8 * 3 + 3) as usize].iter().map(|&v| v as f32).sum::<f32>();
+        assert!(spread(&grey) < spread(&plain) * 0.4, "greyer: {} vs {}", spread(&grey), spread(&plain));
+        assert!(level(&grey) < level(&plain), "and darker: {} vs {}", level(&grey), level(&plain));
+    }
+
+    /// #855: the coverage of a shown mask, measured on a small render of its alpha: the strongest alpha and the share over half.
+    #[test]
+    fn a_shown_mask_says_how_much_of_the_photo_it_selects() {
+        let bands = |x: u32, _| [[40u8, 100, 160, 220][(x / 32) as usize]; 3];
+        let (Some(mut half), Some(mut none), Some(mut hidden)) = (rgb_viewport(128, 16, bands), rgb_viewport(128, 16, bands), rgb_viewport(128, 16, bands)) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        half.masks = vec![lum_mask(0.5, 0.0, 1.0, 0.0, 0.0)];
+        half.mask_overlay = 1;
+        let c = half.mask_coverage().expect("coverage");
+        assert!(c.max > 0.95 && (c.share_over_half - 0.5).abs() < 0.06, "the right half: {c:?}");
+        assert_eq!(half.mask_overlay_style, 0, "the style it asked is put back");
+        none.masks = vec![lum_mask(0.99, 0.0, 1.0, 0.0, 0.0)];
+        none.mask_overlay = 1;
+        assert_eq!(none.mask_coverage().expect("coverage"), MaskCoverage::default(), "a mask that selects nothing says 0");
+        hidden.masks = vec![lum_mask(0.5, 0.0, 1.0, 0.0, 0.0)];
+        assert_eq!(hidden.mask_coverage().expect("coverage"), MaskCoverage::default(), "no shown mask: 0");
     }
 
     fn mask_ref(target: u32, invert: bool, exposure: f32) -> masks::Mask {

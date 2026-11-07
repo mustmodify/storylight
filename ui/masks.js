@@ -127,7 +127,19 @@ const MASK_WORDS = {
   none: "No masks. Add one to change part of the picture by how bright or what colour it is, or where.",
   show: "Show",
   hide: "Hide",
-  showTip: "Draw what this mask selects in red over the photo",
+  showTip: "Draw what this mask selects over the photo, the way the view below is set",
+  viewTip: "How a shown mask is drawn: a heat map of its strength, one solid colour, or not at all",
+  viewHeat: "Heat map",
+  viewSolid: "Solid",
+  viewOff: "Off",
+  viewHeatTip: "Strength as colour: clear where the mask selects nothing, purple where it is weak, yellow where it is full",
+  viewSolidTip: "One red, as strong as the mask is: easier to read on a thin selection",
+  viewOffTip: "Draw nothing: Show does not mark the photo",
+  viewGrey: "Grey photo",
+  viewGreyTip: "Show the photo under the heat map greyer and a little darker, so its own colours never hide the map's",
+  legendTip: "The heat map's scale: 0 % selected (left) to 100 % (right)",
+  noMatch: "No match: nothing in this photo is selected",
+  noMatchBy: { raster: "No match: the model found nothing like this in the photo", luminance: "No match: no part of the photo is in that brightness range", hue: "No match: no part of the photo is that colour", mask: "No match: the mask it reads selects nothing here" },
   del: "Delete",
   invert: "Invert",
   invertTip: "select everything this does not",
@@ -199,9 +211,27 @@ const MASK_TILES = [
   { id: "mask", label: "Combine masks" },
 ];
 
-/// The mask drawn red now, counting from 1 (0 = none). View state.
+/// The mask drawn over the photo now, counting from 1 (0 = none). View state.
 // loose: a framework handle (observer, directive, animation frame): not state
 let maskOverlay = 0;
+
+/// How a shown mask is drawn (#855), one choice for every photo and session (localStorage, like the Develop cards' collapsed state):
+/// the heat map (default), one solid colour (the red it always was) or off; and whether the photo under the heat map goes grey.
+const MASK_VIEW_KEY = "sl.maskview";
+const MASK_VIEW_MODES = ["heat", "solid", "off"];
+// The choice is `renderMasksPanel.view`; what the shown mask selects is `renderMasksPanel.coverage`, its timer `renderMasksPanel.coverageTimer`
+// (properties of the panel, set below the function: no loose lets, like `drill`).
+
+function maskViewLoad() {
+  try {
+    const v = JSON.parse(localStorage.getItem(MASK_VIEW_KEY) || "null");
+    if (v && MASK_VIEW_MODES.includes(v.mode)) return { mode: v.mode, grey: v.grey !== false };
+  } catch (_) {}
+  return { mode: "heat", grey: true };
+}
+
+/// The style the backend draws with: bit 1 the heat map, bit 2 the photo under it greyer (pipeline masks.rs OVERLAY_*). 0 = plain red.
+const maskViewBits = (v = renderMasksPanel.view) => (v.mode === "heat" ? 1 | (v.grey ? 2 : 0) : 0);
 // loose: gesture buffer for undo: undo's bookkeeping, not state
 let maskDragSnapshot = null;
 
@@ -235,10 +265,14 @@ function newMaskOfKind(kind, masks) {
   return { ...base, name: label, components: [comp] };
 }
 
-/// Draw mask `which` (1-based; 0 = none) red over the photo.
+/// Draw mask `which` (1-based; 0 = none) over the photo, as the view choice says (Off draws nothing).
 function setMaskOverlay(which) {
   maskOverlay = which;
-  invoke("set_mask_overlay", { which }).catch(() => {});
+  renderMasksPanel.coverage = null;
+  invoke("set_mask_overlay_style", { style: maskViewBits() }).catch(() => {});
+  invoke("set_mask_overlay", { which: renderMasksPanel.view.mode === "off" ? 0 : which }).catch(() => {});
+  maskCoverageSoon(0);
+  paintMaskNotes();
   document.querySelectorAll("[data-mask-show]").forEach((b) => {
     const on = +b.dataset.maskShow + 1 === maskOverlay;
     b.classList.toggle("on", on);
@@ -246,9 +280,73 @@ function setMaskOverlay(which) {
   });
 }
 
+/// Ask the backend what the shown mask selects, `ms` from now (an edit asks again after it settles). The answer paints the panel's
+/// 'No match' words.
+function maskCoverageSoon(ms = 350) {
+  clearTimeout(renderMasksPanel.coverageTimer);
+  if (!maskOverlay || renderMasksPanel.view.mode === "off") return;
+  const which = maskOverlay;
+  renderMasksPanel.coverageTimer = setTimeout(() => {
+    invoke("mask_overlay_coverage")
+      .then((c) => {
+        if (maskOverlay !== which || !c) return;
+        renderMasksPanel.coverage = { which, max: +c.max || 0, share: +c.share || 0 };
+        paintMaskNotes();
+      })
+      .catch(() => {});
+  }, ms);
+}
+
+/// Why the shown mask selects nothing, in words (what kind of mask it is decides them).
+function maskNoMatchWords(m) {
+  const kind = m && m.components && m.components[0] ? m.components[0].kind : "";
+  return MASK_WORDS.noMatchBy[kind] || MASK_WORDS.noMatch;
+}
+
+/// The words 'No match' on the shown mask's list row and under the drill-in's header, when the backend measured nothing selected.
+function paintMaskNotes() {
+  const masks = developState.masks || [];
+  const empty = !!renderMasksPanel.coverage && renderMasksPanel.coverage.which === maskOverlay && renderMasksPanel.coverage.max < 0.01 && maskOverlay > 0 && renderMasksPanel.view.mode !== "off";
+  document.querySelectorAll("[data-mask-note]").forEach((el) => {
+    const on = empty && +el.dataset.maskNote + 1 === maskOverlay;
+    el.hidden = !on;
+    el.textContent = on ? (el.dataset.short ? "No match" : maskNoMatchWords(masks[+el.dataset.maskNote])) : "";
+  });
+}
+
+/// The view switch (heat / solid / off, the grey-photo tick, the legend): in the list's header and the drill-in's.
+function maskViewBarHtml() {
+  const b = (id, word, tip) => `<button type="button" class="mv${renderMasksPanel.view.mode === id ? " on" : ""}" data-mv="${id}" title="${esc(tip)}">${esc(word)}</button>`;
+  const heat = renderMasksPanel.view.mode === "heat";
+  return `<div class="mask-view" role="group" aria-label="${esc(MASK_WORDS.viewTip)}" title="${esc(MASK_WORDS.viewTip)}">` +
+    b("heat", MASK_WORDS.viewHeat, MASK_WORDS.viewHeatTip) + b("solid", MASK_WORDS.viewSolid, MASK_WORDS.viewSolidTip) + b("off", MASK_WORDS.viewOff, MASK_WORDS.viewOffTip) +
+    (heat ? `<label title="${esc(MASK_WORDS.viewGreyTip)}"><input type="checkbox" data-mv-grey${renderMasksPanel.view.grey ? " checked" : ""}> ${esc(MASK_WORDS.viewGrey)}</label>` +
+      `<span class="mask-legend" title="${esc(MASK_WORDS.legendTip)}"><i>0%</i><b></b><i>100%</i></span>` : "") +
+    `</div>`;
+}
+
+/// Choose how a shown mask is drawn: remembered, applied to the photo at once. `patch` is { mode } and/or { grey }.
+function setMaskView(patch) {
+  const next = { ...renderMasksPanel.view, ...patch };
+  if (!MASK_VIEW_MODES.includes(next.mode)) return false;
+  renderMasksPanel.view = next;
+  try { localStorage.setItem(MASK_VIEW_KEY, JSON.stringify(renderMasksPanel.view)); } catch (_) {}
+  document.querySelectorAll(".mask-view").forEach((el) => { el.outerHTML = maskViewBarHtml(); });
+  document.querySelectorAll(".mask-view [data-mv]").forEach((x) => (x.onclick = () => setMaskView({ mode: x.dataset.mv })));
+  document.querySelectorAll(".mask-view [data-mv-grey]").forEach((x) => (x.onchange = () => setMaskView({ grey: x.checked })));
+  invoke("set_mask_overlay_style", { style: maskViewBits() }).catch(() => {});
+  if (maskOverlay) {
+    invoke("set_mask_overlay", { which: renderMasksPanel.view.mode === "off" ? 0 : maskOverlay }).catch(() => {});
+    maskCoverageSoon(0);
+  }
+  paintMaskNotes();
+  return true;
+}
+
 /// The overlay is for setting a mask up: it goes when the tab or the photo does.
 function maskOverlayOff() {
   if (maskOverlay) setMaskOverlay(0);
+  renderMasksPanel.coverage = null;
   renderMasksPanel.drill = -1; // a photo or a tab left: the next visit starts at the list (#853)
 }
 
@@ -419,8 +517,10 @@ function renderMasksPanel(host) {
     const first = m.components[0] ? m.components[0].kind : "luminance";
     host.innerHTML =
       `<div class="mask-drill" data-drill="${drill}"><div class="mask-drill-head"><button type="button" class="mask-backbtn" id="mask-back" title="${esc(MASK_WORDS.backTip)}">\u25c0 ${MASK_WORDS.back}</button>` +
-      `<span class="mask-drill-name">${MASK_ICONS[first] || ""}<span>${esc(m.name)}</span></span></div>${maskHtml(m, drill)}</div>`;
+      `<span class="mask-drill-name">${MASK_ICONS[first] || ""}<span>${esc(m.name)}</span></span></div>` +
+      `${maskViewBarHtml()}<div class="mask-nomatch" data-mask-note="${drill}" hidden></div>${maskHtml(m, drill)}</div>`;
     wireMasksPanel(host);
+    maskCoverageSoon();
     return;
   }
   const rows = masks
@@ -430,12 +530,13 @@ function renderMasksPanel(host) {
       const live = m.enabled !== false;
       return `<div class="mask-row${live ? "" : " off"}" data-mask-row="${i}" title="${esc(MASK_WORDS.openTip)}">${MASK_ICONS[kind] || ""}` +
         `<input type="text" class="mask-row-name" data-row-name="${i}" value="${esc(m.name)}" maxlength="40" aria-label="Mask name">` +
+        `<span class="mask-row-note" data-mask-note="${i}" data-short="1" hidden></span>` +
         `<button type="button" class="link mask-eye${live ? "" : " off"}" data-mask-eye="${i}" aria-pressed="${live ? "true" : "false"}" title="${esc(live ? MASK_WORDS.eyeOn : MASK_WORDS.eyeOff)}">${live ? MASK_ICONS.eye : MASK_ICONS.eyeOff}</button>` +
         `<button type="button" class="link mask-show${on ? " on" : ""}" data-mask-show="${i}" title="${esc(MASK_WORDS.showTip)}">${on ? MASK_WORDS.hide : MASK_WORDS.show}</button>` +
         `<button type="button" class="link" data-mask-del="${i}" title="${esc(MASK_WORDS.del)}">\u2715</button></div>`;
     })
     .join("");
-  const list = `<div class="mask-list"><div class="mask-section-head">${MASK_WORDS.listHead}</div>${rows || `<div class="dev-note">${MASK_WORDS.none}</div>`}</div>`;
+  const list = `<div class="mask-list"><div class="mask-section-head">${MASK_WORDS.listHead}</div>${masks.length ? maskViewBarHtml() : ""}${rows || `<div class="dev-note">${MASK_WORDS.none}</div>`}</div>`;
   const full = masks.length >= MASK_MAX;
   const tile = (t) => {
     const noOther = t.id === "mask" && !masks.length;
@@ -446,9 +547,13 @@ function renderMasksPanel(host) {
     `<div class="mask-tiles-sub">${MASK_WORDS.tilesHand}</div><div class="mask-tiles">${MASK_TILES.filter((t) => !t.ai).map(tile).join("")}</div></div>`;
   host.innerHTML = MASKS_LIST_FIRST ? list + tiles : tiles + list;
   wireMasksPanel(host);
+  maskCoverageSoon();
 }
 renderMasksPanel.drill = -1;
 renderMasksPanel.pendingFrom = null;
+renderMasksPanel.view = maskViewLoad();
+renderMasksPanel.coverage = null;
+renderMasksPanel.coverageTimer = null;
 
 /// What a model can select (develop.mask.add `group`).
 const MASK_AI_GROUPS = [
@@ -563,6 +668,9 @@ function applyPickedHue(mi, ci, r) {
 }
 
 function wireMasksPanel(host) {
+  host.querySelectorAll("[data-mv]").forEach((b) => (b.onclick = () => setMaskView({ mode: b.dataset.mv })));
+  host.querySelectorAll("[data-mv-grey]").forEach((c) => (c.onchange = () => setMaskView({ grey: c.checked })));
+  paintMaskNotes();
   host.querySelectorAll("[data-hue-pick]").forEach((b) => {
     b.onclick = () => {
       const mi = +b.closest("[data-mask]").dataset.mask, ci = +b.dataset.huePick;

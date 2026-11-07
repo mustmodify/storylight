@@ -90,6 +90,10 @@ pub trait Target {
     fn crop_tool(&mut self, active: bool, guide: Option<u32>);
     /// Draw mask `which` (counting from 1; 0 = none) red over the photo: view state (#147).
     fn mask_overlay(&mut self, which: u32);
+    /// How the overlay is drawn: the heat-map and desaturate bits (`storylight_pipeline::masks::OVERLAY_*`), 0 = plain red (#855).
+    fn mask_overlay_style(&mut self, style: u32);
+    /// What the shown mask selects: (strongest alpha, share of the frame over half), 0..1 (#855).
+    fn mask_coverage(&mut self) -> anyhow::Result<(f32, f32)>;
     /// A new photo opens with the crop tool closed and zoomed out: both are
     /// view state, not part of the edit.
     fn open_reset(&mut self);
@@ -142,6 +146,13 @@ impl Target for Viewport {
     }
     fn mask_overlay(&mut self, which: u32) {
         self.mask_overlay = which;
+    }
+    fn mask_overlay_style(&mut self, style: u32) {
+        self.mask_overlay_style = style;
+    }
+    fn mask_coverage(&mut self) -> anyhow::Result<(f32, f32)> {
+        let c = Viewport::mask_coverage(self)?;
+        Ok((c.max, c.share_over_half))
     }
     fn open_reset(&mut self) {
         self.params.crop_overlay = false;
@@ -219,6 +230,10 @@ pub enum Msg<T: Target> {
     Lens { lens: Option<LensProfile> },
     /// The mask to draw red over the photo, counting from 1 (0 = none).
     MaskOverlay(u32),
+    /// How the overlay is drawn (#855): heat-map and desaturate bits; 0 = plain red.
+    MaskOverlayStyle(u32),
+    /// What the shown mask selects, measured after every message before this one (#855).
+    MaskCoverage(Reply<(f32, f32)>),
     Panes(Vec<Pane>),
     Histogram(Reply<T::Hist>),
     /// A tile-size picture of the photo on screen as it is after every edit sent before this (#699).
@@ -629,6 +644,7 @@ fn apply_batch<T, P>(
 
     let mut p: Pending<T> = Pending { params: Vec::new(), loads: Vec::new(), dirty: false };
     let mut tiles: Vec<(u32, Reply<TilePixels>)> = Vec::new();
+    let mut coverages: Vec<Reply<(f32, f32)>> = Vec::new();
     let start = Instant::now();
     let mut blanked = false;
     for (i, msg) in batch.into_iter().enumerate() {
@@ -755,6 +771,13 @@ fn apply_batch<T, P>(
                     p.dirty = true;
                 }
             }
+            Msg::MaskOverlayStyle(style) => {
+                if let Some(t) = target.as_mut() {
+                    t.mask_overlay_style(style);
+                    p.dirty = true;
+                }
+            }
+            Msg::MaskCoverage(reply) => coverages.push(reply),
             Msg::Histogram(reply) => s.histograms.push(reply),
             Msg::Tile { long_edge, reply } => tiles.push((long_edge, reply)),
         }
@@ -792,6 +815,13 @@ fn apply_batch<T, P>(
         let _ = r.send(rendered.clone().map(|_| ms));
     }
     answer_tiles(target, tiles);
+    // after the frame too: the coverage is of the mask as every edit of this batch leaves it (#855)
+    for reply in coverages {
+        let _ = reply.send(match target.as_mut() {
+            Some(t) => t.mask_coverage().map_err(|e| e.to_string()),
+            None => Err("viewport not ready".to_string()),
+        });
+    }
     for (reply, stats, queue_ms, t0) in p.loads {
         // the event log (#818): a photo's picture drawn in Develop: how long it waited for the render thread and how long it took
         crate::page_events::event(crate::applog::Event::new("develop.photo.drawn").ms(t0.elapsed().as_secs_f64() * 1000.0).extra(serde_json::json!({
@@ -875,6 +905,13 @@ mod tests {
         }
         fn mask_overlay(&mut self, which: u32) {
             self.log.push(format!("mask_overlay {which}"));
+        }
+        fn mask_overlay_style(&mut self, style: u32) {
+            self.log.push(format!("mask_overlay_style {style}"));
+        }
+        fn mask_coverage(&mut self) -> anyhow::Result<(f32, f32)> {
+            self.log.push("mask_coverage");
+            Ok((1.0, 0.25))
         }
         fn open_reset(&mut self) {
             self.log.push("open_reset");

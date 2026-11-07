@@ -1576,6 +1576,23 @@ fn set_mask_overlay(state: tauri::State<'_, AppState>, which: u32) {
     state.render.send(render::Msg::MaskOverlay(which));
 }
 
+/// How the shown mask is drawn (#855): bit 1 the heat map instead of red, bit 2 the photo under it greyer and darker; 0 = plain red.
+/// View state like the overlay itself, sent to the render thread in order.
+#[tauri::command]
+fn set_mask_overlay_style(state: tauri::State<'_, AppState>, style: u32) {
+    state.render.send(render::Msg::MaskOverlayStyle(style & 3));
+}
+
+/// What the shown mask selects, measured once on a small render of its alpha: `{ max, share }`, both 0..1 (#855). The panel says
+/// 'no match' when `max` is 0 and treats a small `share` as a small selection.
+#[tauri::command]
+async fn mask_overlay_coverage(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    state.render.send(render::Msg::MaskCoverage(tx));
+    let (max, share) = render::await_reply("mask coverage", rx).await?;
+    Ok(serde_json::json!({ "max": max, "share": share }))
+}
+
 /// Every command the app can run: id, label, key bindings, request schema (the
 /// UI seeds its keymap from this; see commands/mod.rs).
 #[tauri::command]
@@ -2577,6 +2594,8 @@ fn main() {
             set_lens_correction,
             set_crop_tool,
             set_mask_overlay,
+            set_mask_overlay_style,
+            mask_overlay_coverage,
             set_zoom_panes,
             list_profiles,
             photo_shot_info,

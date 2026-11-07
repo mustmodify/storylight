@@ -142,6 +142,7 @@ const CANNED = {
     allow_locked: false,
     unlock_minutes: 10,
   },
+  mask_overlay_coverage: { max: 1, share: 0.5 }, // #855: what the shown mask selects
   develop_still: "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==", // #718: a one-pixel still
   library_collections: [],
   ingest_duplicates: [], // the card files already in the library (#795)
