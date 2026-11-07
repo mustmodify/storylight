@@ -179,10 +179,11 @@ function scheduleRenderRefresh(path) {
     setTimeout(() => {
       renderRefreshTimers.delete(k);
       if (renderStale.has(k)) renderStale.set(k, true);
-      // In Develop on this photo, its tile is read straight off Develop's own picture (one small draw and readback,
-      // no decode): the tile updates at once. The full render below follows and replaces it (#699).
-      const inDevelop = typeof currentDevelopPath !== "undefined" && currentDevelopPath && renderTickKey(currentDevelopPath) === k && onScreen("develop");
-      if (inDevelop) invoke("rendered_tile_from_develop", { path }).catch((e) => slog(`develop tile: ${e}`, "warn"));
+      // NOT asked for any more: the tile read straight off Develop's own picture (#699, rendered_tile_from_develop) never worked. Develop's
+      // viewport draws into the window's surface, and the readback (Viewport::export_fit_rgb8) is for an OFFSCREEN viewport only, so every
+      // ask answered "an export needs an offscreen viewport" (16 warnings in JW's log on 2026-11-01, one per settled edit) and the tile came from
+      // the full render below, as it always did. Making it real is a render of the fit picture into a temporary offscreen target of the
+      // windowed viewport, to be proved on the GPU (todo). Until then no ask, no warning (board 2629).
       invoke("rendered_refresh", { paths: [path] }).catch(() => {});
     }, RENDER_REFRESH_MS)
   );
