@@ -868,25 +868,41 @@ for (const type of ["mousedown", "mouseup"]) {
 // loose: the screen before this one, for a transition
 let lastScreen = null;
 
+/// Which part of an open stack the user is in, for the screen report: the first that holds of full view (over everything), Winnow, the Shortlist
+/// view, the preview beside the drawer, else the drawer alone. `s` is the flags, so a check can give every combination.
+function stackMode(s = {
+  full: typeof fullView !== "undefined" && !!fullView,
+  winnow: typeof winnowState !== "undefined" && !!winnowState.on,
+  shortlist: typeof shortlistViewOpen === "function" && shortlistViewOpen(),
+  preview: typeof previewViewIsOpen === "function" && previewViewIsOpen(),
+}) {
+  if (s.full) return "full view";
+  if (s.winnow) return "winnow";
+  if (s.shortlist) return "shortlist";
+  if (s.preview) return "preview";
+  return "drawer";
+}
+
 function deriveScreen() {
   const view = SL.getState().view.screen;
   if (!view) return null;
-  if (view !== "library") return { screen: view === "home" ? "welcome" : view, detail: null };
+  if (view !== "library") return { screen: view === "home" ? "welcome" : view, detail: null, mode: null };
   const coll = openCollection;
   const grouping = openGrouping;
-  if (grouping) return { screen: "stack", detail: coll ? coll.name : null };
-  if (coll) return { screen: "collection", detail: coll.name };
-  return { screen: "collections", detail: null };
+  // the screen word first and unchanged; what part of it comes after (screen_get: 'stack (Elk Falls): preview')
+  if (grouping) return { screen: "stack", detail: coll ? coll.name : null, mode: stackMode() };
+  if (coll) return { screen: "collection", detail: coll.name, mode: null };
+  return { screen: "collections", detail: null, mode: null };
 }
 
 /// One tick: report the screen if it changed since the last report that WENT THROUGH. A report that failed is asked again on the next tick (#851).
 function screenReportTick() {
   const now = deriveScreen();
   if (!now) return;
-  const key = JSON.stringify([now.screen, now.detail]);
+  const key = JSON.stringify([now.screen, now.detail, now.mode]);
   if (key === lastScreen) return;
   lastScreen = key;
-  invoke("ui_screen_report", { screen: now.screen, detail: now.detail }).catch(() => {
+  invoke("ui_screen_report", { screen: now.screen, detail: now.detail, mode: now.mode }).catch(() => {
     if (lastScreen === key) lastScreen = null;
   });
 }
