@@ -1467,6 +1467,23 @@ mod tests {
     }
 
     #[test]
+    fn every_way_of_adding_a_photo_copes_with_an_excluded_one() {
+        // the scan's stack writers get a file list that still names a removed photo: they leave it out and carry on (no error, no stale id)
+        let c = with_stacks("remove-writers");
+        c.transaction(|tx| remove(&["c.cr3"]).apply(tx, &by())).unwrap();
+        c.add_draft_stacks(COLL, &[crate::NewDraftStack { name: None, files: vec!["c.cr3".into(), "d.cr3".into(), "e.cr3".into()] }]).unwrap();
+        assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", C), 0, "the removed photo is not added by the stack writer");
+        assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", "c:/shoot/d.cr3"), 1, "the others are");
+        c.place_loose(COLL, &["c.cr3".to_string(), "f.cr3".to_string()]).unwrap();
+        assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", C), 0);
+        assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", "c:/shoot/f.cr3"), 1, "place_loose adds the others");
+        // a deliberate flag on the path (an HDR merge registering its new DNG) is not 'removed'
+        c.transaction(|tx| tx.set_flag(C, 1, Actor::User, SeqId::next())).unwrap();
+        assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", C), 1, "a flag on it registers it again");
+        assert_eq!(rows(&c, "SELECT count(*) FROM excluded WHERE path=?1", C), 0);
+    }
+
+    #[test]
     fn the_excluded_list_survives_a_restart() {
         let tag = "remove-restart";
         let c = with_stacks(tag);

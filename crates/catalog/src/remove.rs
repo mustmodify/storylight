@@ -236,3 +236,17 @@ impl CatalogTx<'_> {
         self.restore_stacks(coll, &removed.stacks, &[])
     }
 }
+
+impl crate::Catalog {
+    /// The filenames (lowercased) removed from Storylight in the collection at `collection_path`, and still on disk: the folder scan leaves
+    /// them out, so they are not listed, grouped or stacked again (#859).
+    pub fn excluded_files(&self, collection_path: &str) -> Result<std::collections::HashSet<String>> {
+        let key = pathkey::canon_keep_case(collection_path);
+        let conn = self.reader();
+        let mut st = conn.prepare(
+            "SELECT lower(e.filename) FROM excluded e JOIN collections c ON c.id = e.collection_id WHERE c.path = ?1",
+        )?;
+        let v = st.query_map([&key], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+        Ok(v)
+    }
+}

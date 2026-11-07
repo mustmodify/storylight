@@ -545,6 +545,8 @@ impl CatalogTx<'_> {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| key.clone());
         let coll = Catalog::collection_for_photo(&self.tx, &key);
+        // a flag written on a path is a deliberate act on that file (an HDR merge registering its new DNG): it is not "removed" any more (#859)
+        self.tx.execute("DELETE FROM excluded WHERE path = ?1", [&key])?;
         self.tx.execute(
             "INSERT INTO photos(path, collection_id, filename, flag, edited_at, xmp_dirty)
              VALUES(?1, ?2, ?3, ?4, unixepoch('subsec'), 1)
@@ -2960,7 +2962,7 @@ impl Catalog {
         let indexed: Vec<(usize, &NewDraftStack)> = stacks.iter().enumerate().collect();
         let staged = self.in_chunks(&indexed, STAGE_CHUNK, |tx, (idx, stack)| {
             for (pos, file) in stack.files.iter().enumerate() {
-                let id = photo_id(&tx.tx, coll, file)?;
+                let Some(id) = photo_id(&tx.tx, coll, file)? else { continue }; // a removed photo is in no stack (#859)
                 tx.tx.execute(
                     &format!("INSERT INTO {stage}(idx, name, pos, photo_id) VALUES(?1, ?2, ?3, ?4)"),
                     params![*idx as i64, stack.name, pos as i64, id],
@@ -2994,7 +2996,7 @@ impl Catalog {
             .query_row("SELECT id FROM collections WHERE path=?1", [&collection_path], |r| r.get(0))
             .context("collection not registered")?;
         self.in_chunks(files, LOOSE_CHUNK, |tx, f| {
-            let id = photo_id(&tx.tx, coll, f)?;
+            let Some(id) = photo_id(&tx.tx, coll, f)? else { return Ok(()) }; // removed from Storylight (#859): no row, no place
             tx.tx.execute(
                 "INSERT OR IGNORE INTO entries(parent_kind, parent_id, child_kind, child_id)
                  VALUES('collection', ?1, 'photo', ?2)",
@@ -4781,7 +4783,7 @@ pub struct PhotoSummary {
 /// The photo row for `filename` in collection `coll`, created if the catalog
 /// has never seen it. `filename` keeps the case the caller gave (the scan's
 /// own spelling), which is what stack members are compared by.
-fn photo_id(conn: &rusqlite::Connection, coll: i64, filename: &str) -> Result<i64> {
+fn photo_id(conn: &rusqlite::Connection, coll: i64, filename: &str) -> Result<Option<i64>> {
     let coll_path: String = conn.query_row("SELECT path FROM collections WHERE id=?1", [coll], |r| r.get(0))?;
     let key = pathkey::canon(&pathkey::join(&coll_path, filename));
     conn.execute(
@@ -4792,7 +4794,8 @@ fn photo_id(conn: &rusqlite::Connection, coll: i64, filename: &str) -> Result<i6
          WHERE photos.collection_id IS NULL OR photos.filename IS NOT excluded.filename",
         params![key, coll, filename],
     )?;
-    Ok(conn.query_row("SELECT id FROM photos WHERE path=?1", [&key], |r| r.get(0))?)
+    // None: the insert was skipped because the photo was removed from Storylight (#859, the `excluded` trigger); callers leave it out
+    Ok(conn.query_row("SELECT id FROM photos WHERE path=?1", [&key], |r| r.get(0)).optional()?)
 }
 
 /// The photo row for `filename` in collection `coll`, if there is one.
@@ -4810,7 +4813,9 @@ pub(crate) fn set_members(conn: &rusqlite::Connection, stack_id: i64, files: &[S
     let coll: i64 = conn.query_row("SELECT collection_id FROM stacks WHERE id=?1", [stack_id], |r| r.get(0))?;
     let mut ids = Vec::with_capacity(files.len());
     for f in files {
-        ids.push(photo_id(conn, coll, f)?);
+        if let Some(id) = photo_id(conn, coll, f)? {
+            ids.push(id); // (a removed photo is left out of the stack, #859)
+        }
     }
     // A stack with no place yet takes the earliest place its photos had, so a
     // stack made where the user dropped stays there (not at the end).
