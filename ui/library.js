@@ -6880,6 +6880,7 @@ tabs.library.onclick = () => {
 // collections list, and any non-Home view back to Home.
 function goBack() {
   if (closeTopOverlay()) return; // a card, the health dropdown or the Tasks panel takes the Back first (#847)
+  if (typeof maskDrillBack === "function" && maskDrillBack()) return; // one mask's settings go back to the list of masks (#853)
   if (fullViewIsOpen()) { fullViewBack(); return; } // zoomed out one level first (#605)
   if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
   if (previewViewIsOpen() && onScreen("library")) { previewViewClose(); return; }
