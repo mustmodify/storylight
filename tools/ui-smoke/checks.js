@@ -1544,10 +1544,10 @@
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
       ok("Masks is a group of Develop, with a dot only when the photo has masks", DEVELOP_TABS.some((t) => t.id === "masks") && !tabDirty("masks"));
-      ok("with none, the tab says so and offers to add one", /No masks/.test(host.textContent) && !!host.querySelector("#mask-add"));
+      ok("with none, the tab says so and offers the tiles (#853)", /No masks/.test(host.textContent) && !!host.querySelector('[data-mask-new="luminance"]') && host.querySelectorAll(".mask-tile").length === 12);
 
-      host.querySelector("#mask-add").click();
-      ok("Add makes a brightness-range mask in the photo's edit: the highlights, with a soft edge, nothing adjusted yet",
+      host.querySelector('[data-mask-new="luminance"]').click();
+      ok("The Brightness tile makes a brightness-range mask and opens it in the photo's edit: the highlights, with a soft edge, nothing adjusted yet",
         developState.masks.length === 1 && developState.masks[0].components[0].kind === "luminance" && developState.masks[0].components[0].lo === 50 && developState.masks[0].amount === 100 && Object.values(developState.masks[0].local).every((v) => v === 0), JSON.stringify(developState.masks));
       ok("...drawn as a card with its range and local sliders, and the tab's dot is on", host.querySelectorAll(".mask-card").length === 1 && host.querySelectorAll("[data-lk]").length === 12 && host.querySelectorAll("[data-ck]").length >= 4 && tabDirty("masks"));
 
@@ -1584,21 +1584,90 @@
       setDevelopTab("masks");
 
       applyDevelop({ masks: [{ id: "x", name: "From a stored edit", invert: false, amount: 80, components: [], local: { exposure: 0.5 } }] });
-      ok("a stored edit's masks are what the tab shows", developState.masks.length === 1 && /From a stored edit/.test(document.querySelector("#develop-controls .mask-name").value));
+      ok("a stored edit's masks are what the tab shows", developState.masks.length === 1 && /From a stored edit/.test(document.querySelector("#develop-controls .mask-row-name").value));
       applyDevelop(null);
       ok("a photo with none shows none", developState.masks.length === 0 && /No masks/.test(host.textContent));
 
-      host.querySelector("#mask-add").click();
+      host.querySelector('[data-mask-new="luminance"]').click();
       host.querySelector("[data-mask-del]").click();
       ok("Delete removes the mask", developState.masks.length === 0);
-      for (let i = 0; i < MASK_MAX; i++) host.querySelector("#mask-add").click();
-      ok("a photo has at most eight", developState.masks.length === MASK_MAX && host.querySelector("#mask-add").disabled);
+      const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
+      for (let i = 0; i < MASK_MAX; i++) { toList(); host.querySelector('[data-mask-new="luminance"]').click(); }
+      toList();
+      ok("a photo has at most eight, and the tiles are off at the limit", developState.masks.length === MASK_MAX && [...host.querySelectorAll(".mask-tile")].every((t) => t.disabled));
     } finally {
       // Later sections count requests from the start: leave none of ours, except the render's (the first
       // set_params is in flight and the "render" section looks for it).
       window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
       developState.masks = savedMasks;
       maskOverlay = 0;
+      setDevelopTab(wasTab);
+    }
+  });
+
+  // --- the Masks tab: the list, the tiles, one mask's settings behind Back (#853 slice 1) -------------------------------
+  section("the Masks tab list and tiles", () => {
+    const mark = window.__SL_CALLS.length;
+    const wasTab = developTab;
+    const savedMasks = developState.masks;
+    try {
+      developState.masks = [];
+      setDevelopTab("masks");
+      const host = document.getElementById("develop-controls");
+      const tile = (id) => host.querySelector(`.mask-tile[data-tile="${id}"]`);
+      const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
+      ok("twelve tiles, three across: seven AI, five by hand (the order is the spec's)", host.querySelectorAll(".mask-tile").length === 12 && [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.selectorText === ".mask-tiles" && /repeat\(3,/.test(r.style.gridTemplateColumns)); } catch (e) { return false; } }) && ["sky", "subject", "person", "plants", "water", "building", "ground", "luminance", "hue", "linear", "radial", "mask"].every((id, i) => host.querySelectorAll(".mask-tile")[i].dataset.tile === id));
+      ok("every tile has an icon and a word", [...host.querySelectorAll(".mask-tile")].every((t) => !!t.querySelector("svg.mask-ico") && t.querySelector(".mask-tile-word").textContent.trim().length > 0));
+      ok("the list is above the tiles (one constant says which)", MASKS_LIST_FIRST === (host.querySelector(".mask-list").compareDocumentPosition(host.querySelector(".mask-tiles-wrap")) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+      ok("Combine masks is off while the photo has no mask", tile("mask").disabled);
+      // each hand-made tile makes its kind and opens it
+      for (const [id, kind] of [["luminance", "luminance"], ["hue", "hue"], ["linear", "linear"], ["radial", "radial"]]) {
+        toList();
+        const n = developState.masks.length;
+        tile(id).click();
+        const m = developState.masks[n];
+        ok(`the ${id} tile makes a ${kind} mask, named for it, and opens it`, developState.masks.length === n + 1 && m.components.length === 1 && m.components[0].kind === kind);
+        ok(`...it is open: its settings show and the list does not (${id})`, renderMasksPanel.drill === n && !!host.querySelector(".mask-drill .mask-card") && !host.querySelector(".mask-tiles"));
+      }
+      ok("the new masks are named for what they pick", developState.masks.map((m) => m.name).join() === "Brightness,Colour,Linear gradient,Radial gradient", developState.masks.map((m) => m.name).join());
+      // Back and Esc return to the list
+      ok("the Back bar says Masks", /Masks/.test(host.querySelector("#mask-back").textContent));
+      host.querySelector("#mask-back").click();
+      ok("Back returns to the list, all four masks in it", renderMasksPanel.drill === -1 && host.querySelectorAll(".mask-row").length === 4 && !!host.querySelector(".mask-tiles"));
+      host.querySelector('.mask-row[data-mask-row="1"]').click();
+      ok("a click on a row opens that mask", renderMasksPanel.drill === 1 && /Colour/.test(host.querySelector(".mask-drill-name").textContent));
+      goBack();
+      ok("Esc / Back (goBack) returns to the list, and does not leave Develop", renderMasksPanel.drill === -1 && !!host.querySelector(".mask-list"));
+      // Combine masks, now that there is a mask
+      tile("mask").click();
+      const cm = developState.masks[developState.masks.length - 1];
+      ok("Combine masks reads the first mask there is", !tile("mask") || cm.components[0].kind === "mask" && cm.components[0].mask === developState.masks[0].id, JSON.stringify(cm.components[0]));
+      toList();
+      // the row: rename in place, delete, the red overlay
+      const nameBox = host.querySelector('.mask-row[data-mask-row="0"] .mask-row-name');
+      nameBox.value = "Highlights";
+      nameBox.dispatchEvent(new Event("change", { bubbles: true }));
+      ok("a name is edited in the list", developState.masks[0].name === "Highlights");
+      host.querySelector('.mask-row[data-mask-row="0"] [data-mask-show]').click();
+      ok("a row's Show draws that mask red", maskOverlay === 1);
+      host.querySelector('.mask-row[data-mask-row="3"] [data-mask-del]').click();
+      ok("a row's delete removes the mask and stays on the list", developState.masks.length === 4 && renderMasksPanel.drill === -1, String(developState.masks.length));
+      // an AI mask that arrives after its tile was pressed opens by itself
+      toList();
+      renderMasksPanel.pendingFrom = developState.masks.length;
+      developState.masks = [...developState.masks, { ...newLuminanceMask(9), name: "Sky" }];
+      renderMasksPanel(host);
+      ok("an AI mask asked for by a tile opens when it arrives", renderMasksPanel.drill === developState.masks.length - 1 && renderMasksPanel.pendingFrom === null);
+      // leaving the tab: the next visit starts at the list
+      setDevelopTab("light");
+      setDevelopTab("masks");
+      ok("leaving the tab and coming back starts at the list", renderMasksPanel.drill === -1);
+    } finally {
+      window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
+      developState.masks = savedMasks;
+      maskOverlay = 0;
+      renderMasksPanel.drill = -1;
+      renderMasksPanel.pendingFrom = null;
       setDevelopTab(wasTab);
     }
   });
@@ -1619,7 +1688,7 @@
       // a mask's range can be switched to "Another mask": it reads the first mask it can
       developState.masks = [mk("a", "Sky", [lum()]), mk("b", "Mask 2", [lum()])];
       renderMasksPanel(host);
-      const cardOf = (i) => host.querySelectorAll(".mask-card")[i];
+      const cardOf = (i) => (renderMasksPanel.drill = i, renderMasksPanel(host), host.querySelector(".mask-card")); // one mask's settings at a time (#853)
       ok("'Another mask' is one of the kinds a range can switch to", [...cardOf(1).querySelectorAll("select[data-ck=kind] option")].some((o) => o.value === "mask" && /Another mask/.test(o.textContent)));
       pick(cardOf(1).querySelector("select[data-ck=kind]"), "mask");
       ok("switching to it picks the first mask it can read and stores that mask's id, not its name or place", developState.masks[1].components[0].kind === "mask" && developState.masks[1].components[0].mask === "a", JSON.stringify(developState.masks[1].components));
@@ -1688,7 +1757,7 @@
       developState.masks = [];
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
-      host.querySelector("#mask-add").click();
+      host.querySelector('[data-mask-new="luminance"]').click();
       ok("a new mask has one brightness range", developState.masks[0].components.length === 1 && host.querySelectorAll(".mask-comp").length === 1);
       ok("with one range there is nothing to remove", host.querySelectorAll("[data-comp-del]").length === 0);
 
@@ -1749,22 +1818,23 @@
       currentDevelopPath = "E:/x/a.cr3";
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
-      const sel = host.querySelector("#mask-ai");
-      ok("the Masks tab offers to select with AI, the seven groups", !!sel && [...sel.options].map((o) => o.value).join() === ",sky,plants,person,water,building,ground,subject");
+      const aiTile = (v) => host.querySelector(`.mask-tile[data-mask-ai="${v}"]`);
+      ok("the Masks tab has a tile for each of the seven AI groups", [...host.querySelectorAll(".mask-tile[data-mask-ai]")].map((t) => t.dataset.maskAi).join() === "sky,subject,person,plants,water,building,ground");
       const n0 = sentTo("develop.mask.add").length;
-      sel.value = "plants";
-      sel.dispatchEvent(new Event("change", { bubbles: true }));
+      aiTile("plants").click();
       const sent = sentTo("develop.mask.add").slice(n0);
-      ok("choosing one asks for that group of the open photo, once", sent.length === 1 && sent[0].args.payload.path === "E:/x/a.cr3" && sent[0].args.payload.group === "plants", JSON.stringify(sent));
-      ok("...and the list goes back to its prompt", sel.value === "");
+      ok("a tile asks for that group of the open photo, once", sent.length === 1 && sent[0].args.payload.path === "E:/x/a.cr3" && sent[0].args.payload.group === "plants", JSON.stringify(sent));
+      ok("...and the panel opens the new mask when it arrives", renderMasksPanel.pendingFrom === 0);
+      renderMasksPanel.pendingFrom = null;
       currentDevelopPath = null;
       const n1 = sentTo("develop.mask.add").length;
-      sel.value = "sky";
-      sel.dispatchEvent(new Event("change", { bubbles: true }));
+      aiTile("sky").click();
       ok("with no photo open it asks for nothing", sentTo("develop.mask.add").length === n1);
       developState.masks = Array.from({ length: MASK_MAX }, (_, i) => newLuminanceMask(i + 1));
       setDevelopTab("masks");
-      ok("at the limit it is off, like Add a mask", host.querySelector("#mask-ai").disabled);
+      renderMasksPanel.drill = -1;
+      renderMasksPanel(host);
+      ok("at the limit the tiles are off", host.querySelector(".mask-tile[data-mask-ai]").disabled);
     } finally {
       window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
       developState.masks = savedMasks;
@@ -1788,6 +1858,8 @@
       developState.masks = [{ ...newLuminanceMask(1), components: [newComponent("luminance"), { ...newComponent("hue"), hue: 10 }] }];
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
+      renderMasksPanel.drill = 0;
+      renderMasksPanel(host);
       ok("only a hue range has the pick button", !host.querySelector('[data-hue-pick="0"]') && !!host.querySelector('[data-hue-pick="1"]'));
       host.querySelector('[data-hue-pick="1"]').click();
       ok("clicking it starts a pick for that range", !!huePick && huePick.mi === 0 && huePick.ci === 1);
@@ -1827,7 +1899,7 @@
       developState.masks = [];
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
-      const opt = (v) => [...host.querySelector("#mask-ai").options].find((o) => o.value === v);
+      const opt = (v) => host.querySelector(`.mask-tile[data-mask-ai="${v}"]`);
       // a build with no region model and no subject model
       maskModels = { regions: { id: "regions", installed: false, bytes: 38625002 }, subject: { id: "subject", installed: false, bytes: 224005088 } };
       paintAiList(host);
@@ -1851,6 +1923,8 @@
       developState.masks = [{ ...newLuminanceMask(1), components: [{ ...newComponent("raster"), raster: "r1" }, newComponent("luminance")] }];
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
+      renderMasksPanel.drill = 0;
+      renderMasksPanel(host);
       const sel = host.querySelectorAll('select[data-ck="kind"]');
       ok("a raster range is shown as an AI selection", sel.length === 2 && [...sel[0].options].some((o) => o.value === "raster" && o.selected), sel.length);
       ok("...which can be switched away from, but is not offered on a brightness range", ![...sel[1].options].some((o) => o.value === "raster"));
@@ -12032,11 +12106,7 @@
         developState.masks = [];
         setDevelopTab("masks");
         const host = document.getElementById("develop-controls");
-        const choose = (v) => {
-          const sel = host.querySelector("#mask-ai");
-          sel.value = v;
-          sel.dispatchEvent(new Event("change", { bubbles: true }));
-        };
+        const choose = (v) => host.querySelector(`.mask-tile[data-mask-ai="${v}"]`).click();
         maskModels = { regions: { id: "regions", installed: true, bytes: 1 }, subject: { id: "subject", installed: false, bytes: 224005088 } };
         const n0 = sentTo("models.download.run").length, a0 = sentTo("develop.mask.add").length, q0 = (window.__SL_CONFIRMS || []).length;
         window.__SL_CONFIRM_ANSWER = false;

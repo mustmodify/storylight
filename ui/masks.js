@@ -145,7 +145,55 @@ const MASK_WORDS = {
   // worded from the user's side: what they tried, and who stops it (the backend's refusal, for a paste or Claude, describes the edit instead)
   inUse: (name, users, many) => `Can't delete '${name}': ${users} ${many ? "use" : "uses"} it`,
   tree: "Uses",
+  // the Masks tab's list and tiles (#853)
+  listHead: "Masks",
+  tilesHead: "Add a mask",
+  tilesAi: "From the photo",
+  tilesHand: "By hand",
+  back: "Masks",
+  backTip: "Back to the list of masks (Esc)",
+  openTip: "Open this mask's settings",
+  needMask: "Needs another mask to combine: make one first",
+  tileFull: "Limit reached: a photo has at most 8 masks.",
+  tileDownload: (mb) => `download ${mb} MB`,
 };
+
+/// The Masks tab's order: the list of masks above the tile grid, or (flip this) the tiles above the list (JW: "we'll have to experiment").
+const MASKS_LIST_FIRST = true;
+
+/// Tabler-style outline icons (24x24, stroke 2, round caps and joins, currentColor), the style the app's other icons use.
+const maskIcon = (body) => `<svg class="mask-ico" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+const MASK_ICONS = {
+  sky: maskIcon('<path d="M6.657 18c-2.572 0 -4.657 -2.007 -4.657 -4.483c0 -2.475 2.085 -4.482 4.657 -4.482c.393 -1.762 1.794 -3.2 3.675 -3.773c1.88 -.572 3.956 -.193 5.444 1c1.488 1.19 2.162 3.007 1.77 4.769h.99c1.913 0 3.464 1.56 3.464 3.486c0 1.927 -1.551 3.487 -3.465 3.487h-11.878"/>'),
+  subject: maskIcon('<path d="M4 8v-2a2 2 0 0 1 2 -2h2"/><path d="M4 16v2a2 2 0 0 0 2 2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M16 20h2a2 2 0 0 0 2 -2v-2"/><circle cx="12" cy="12" r="3"/>'),
+  person: maskIcon('<circle cx="12" cy="7" r="4"/><path d="M6 21v-2a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v2"/>'),
+  plants: maskIcon('<path d="M12 21v-9"/><path d="M12 12c0 -4 -3 -6 -7 -6c0 4 3 6 7 6"/><path d="M12 14c0 -3 2.5 -5 6 -5c0 3.500 -2.500 5 -6 5"/><path d="M8 21h8"/>'),
+  water: maskIcon('<path d="M12 3.500c-3 4 -6 7 -6 10.500a6 6 0 0 0 12 0c0 -3.500 -3 -6.500 -6 -10.500"/>'),
+  building: maskIcon('<path d="M3 21h18"/><path d="M5 21v-14l8 -4v18"/><path d="M19 21v-10l-6 -4"/><path d="M9 9v.01"/><path d="M9 12v.01"/><path d="M9 15v.01"/><path d="M9 18v.01"/>'),
+  ground: maskIcon('<path d="M3 20l5 -9l4 6l3 -4l6 7z"/>'),
+  luminance: maskIcon('<circle cx="12" cy="12" r="3"/><path d="M12 5v-2M12 21v-2M5 12h-2M21 12h-2M7.050 7.050l-1.400 -1.400M18.350 18.350l-1.400 -1.400M7.050 16.950l-1.400 1.400M18.350 5.650l-1.400 1.400"/>'),
+  hue: maskIcon('<path d="M12 21a9 9 0 0 1 0 -18c4.970 0 9 3.582 9 8c0 1.060 -.474 2.078 -1.318 2.828c-.844 .750 -1.989 1.172 -3.182 1.172h-2.500a2 2 0 0 0 -1 3.750a1.300 1.300 0 0 1 -1 2.250"/><circle cx="8.500" cy="10.500" r=".5"/><circle cx="12.500" cy="7.500" r=".5"/><circle cx="16.500" cy="10.500" r=".5"/>'),
+  linear: maskIcon('<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 8h16" opacity=".7"/><path d="M4 12h16" opacity=".5"/><path d="M4 16h16" opacity=".3"/>'),
+  radial: maskIcon('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5" opacity=".6"/><circle cx="12" cy="12" r="1.500"/>'),
+  mask: maskIcon('<path d="M12 4l8 4l-8 4l-8 -4l8 -4"/><path d="M4 12l8 4l8 -4"/><path d="M4 16l8 4l8 -4"/>'),
+  raster: maskIcon('<circle cx="12" cy="12" r="3"/><path d="M4 8v-2a2 2 0 0 1 2 -2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/>'),
+};
+
+/// The tiles, 3 across: what a click makes. AI ones ask the model (the existing develop.mask.add path); the hand-made ones start a rule.
+const MASK_TILES = [
+  { id: "sky", label: "Sky", ai: true },
+  { id: "subject", label: "Subject", ai: true },
+  { id: "person", label: "Person", ai: true },
+  { id: "plants", label: "Plants", ai: true },
+  { id: "water", label: "Water", ai: true },
+  { id: "building", label: "Building", ai: true },
+  { id: "ground", label: "Ground", ai: true },
+  { id: "luminance", label: "Brightness" },
+  { id: "hue", label: "Colour" },
+  { id: "linear", label: "Linear gradient" },
+  { id: "radial", label: "Radial gradient" },
+  { id: "mask", label: "Combine masks" },
+];
 
 /// The mask drawn red now, counting from 1 (0 = none). View state.
 // loose: a framework handle (observer, directive, animation frame): not state
@@ -173,6 +221,15 @@ function newLuminanceMask(n) {
   };
 }
 
+/// A new mask whose one rule is of kind `kind`, named for it. A reference rule ("Combine masks") reads the first mask there is.
+function newMaskOfKind(kind, masks) {
+  const base = newLuminanceMask(masks.length + 1);
+  const label = (MASK_TILES.find((t) => t.id === kind) || {}).label || maskKind(kind).label;
+  const comp = newComponent(kind);
+  if (kind === "mask") comp.mask = (masks[0] && masks[0].id) || "";
+  return { ...base, name: label, components: [comp] };
+}
+
 /// Draw mask `which` (1-based; 0 = none) red over the photo.
 function setMaskOverlay(which) {
   maskOverlay = which;
@@ -187,6 +244,16 @@ function setMaskOverlay(which) {
 /// The overlay is for setting a mask up: it goes when the tab or the photo does.
 function maskOverlayOff() {
   if (maskOverlay) setMaskOverlay(0);
+  renderMasksPanel.drill = -1; // a photo or a tab left: the next visit starts at the list (#853)
+}
+
+/// Esc / Back from one mask's settings to the list. True when it was open (goBack asks first).
+function maskDrillBack() {
+  if (!(renderMasksPanel.drill >= 0) || typeof developTab === "undefined" || developTab !== "masks") return false;
+  renderMasksPanel.drill = -1;
+  const host = document.getElementById("develop-controls");
+  if (host) renderMasksPanel(host);
+  return true;
 }
 
 /// Replace the masks (one undo step, saved, drawn). `before` is the state to undo to.
@@ -335,12 +402,46 @@ function maskHtml(m, i) {
 /// Draw the Masks tab into `host`.
 function renderMasksPanel(host) {
   const masks = developState.masks || [];
-  host.innerHTML =
-    `<div class="mask-bar"><button type="button" class="btn" id="mask-add" title="${esc(MASK_WORDS.addTip)}"${masks.length >= MASK_MAX ? " disabled" : ""}>${MASK_WORDS.add}</button>` +
-    `<select id="mask-ai" aria-label="${esc(MASK_WORDS.ai)}" title="${esc(MASK_WORDS.aiTip)}"${masks.length >= MASK_MAX ? " disabled" : ""}><option value="">${MASK_WORDS.ai}</option>${MASK_AI_GROUPS.map((g) => `<option value="${g.id}">${g.label}</option>`).join("")}</select></div>` +
-    (masks.length ? masks.map(maskHtml).join("") : `<div class="dev-note">${MASK_WORDS.none}</div>`);
+  // a mask the AI made while the panel was open: it was asked for by a tile, so the panel opens it (#853)
+  if (renderMasksPanel.pendingFrom != null && masks.length > renderMasksPanel.pendingFrom) {
+    renderMasksPanel.drill = masks.length - 1;
+    renderMasksPanel.pendingFrom = null;
+  }
+  if (!(renderMasksPanel.drill >= 0 && renderMasksPanel.drill < masks.length)) renderMasksPanel.drill = -1;
+  const drill = renderMasksPanel.drill;
+  if (drill >= 0) {
+    const m = masks[drill];
+    const first = m.components[0] ? m.components[0].kind : "luminance";
+    host.innerHTML =
+      `<div class="mask-drill" data-drill="${drill}"><div class="mask-drill-head"><button type="button" class="mask-backbtn" id="mask-back" title="${esc(MASK_WORDS.backTip)}">\u25c0 ${MASK_WORDS.back}</button>` +
+      `<span class="mask-drill-name">${MASK_ICONS[first] || ""}<span>${esc(m.name)}</span></span></div>${maskHtml(m, drill)}</div>`;
+    wireMasksPanel(host);
+    return;
+  }
+  const rows = masks
+    .map((m, i) => {
+      const kind = m.components[0] ? m.components[0].kind : "luminance";
+      const on = i + 1 === maskOverlay;
+      return `<div class="mask-row" data-mask-row="${i}" title="${esc(MASK_WORDS.openTip)}">${MASK_ICONS[kind] || ""}` +
+        `<input type="text" class="mask-row-name" data-row-name="${i}" value="${esc(m.name)}" maxlength="40" aria-label="Mask name">` +
+        `<button type="button" class="link mask-show${on ? " on" : ""}" data-mask-show="${i}" title="${esc(MASK_WORDS.showTip)}">${on ? MASK_WORDS.hide : MASK_WORDS.show}</button>` +
+        `<button type="button" class="link" data-mask-del="${i}" title="${esc(MASK_WORDS.del)}">\u2715</button></div>`;
+    })
+    .join("");
+  const list = `<div class="mask-list"><div class="mask-section-head">${MASK_WORDS.listHead}</div>${rows || `<div class="dev-note">${MASK_WORDS.none}</div>`}</div>`;
+  const full = masks.length >= MASK_MAX;
+  const tile = (t) => {
+    const noOther = t.id === "mask" && !masks.length;
+    return `<button type="button" class="mask-tile" data-mask-${t.ai ? "ai" : "new"}="${t.id}" data-tile="${t.id}"${full || noOther ? " disabled" : ""} title="${esc(full ? MASK_WORDS.tileFull : noOther ? MASK_WORDS.needMask : t.ai ? MASK_WORDS.aiTip : MASK_WORDS.addTip)}">${MASK_ICONS[t.id] || ""}<span class="mask-tile-word">${esc(t.label)}</span><span class="mask-tile-note"></span></button>`;
+  };
+  const tiles = `<div class="mask-tiles-wrap"><div class="mask-section-head">${MASK_WORDS.tilesHead}</div>` +
+    `<div class="mask-tiles-sub">${MASK_WORDS.tilesAi}</div><div class="mask-tiles">${MASK_TILES.filter((t) => t.ai).map(tile).join("")}</div>` +
+    `<div class="mask-tiles-sub">${MASK_WORDS.tilesHand}</div><div class="mask-tiles">${MASK_TILES.filter((t) => !t.ai).map(tile).join("")}</div></div>`;
+  host.innerHTML = MASKS_LIST_FIRST ? list + tiles : tiles + list;
   wireMasksPanel(host);
 }
+renderMasksPanel.drill = -1;
+renderMasksPanel.pendingFrom = null;
 
 /// What a model can select (develop.mask.add `group`).
 const MASK_AI_GROUPS = [
@@ -372,18 +473,17 @@ async function loadMaskModels() {
 /// Say in the list which choices this build cannot make: the region groups when the bundled model is missing,
 /// the subject with the size of its download when it is not installed.
 function paintAiList(host) {
-  const sel = host.querySelector("#mask-ai");
-  if (!sel || !maskModels) return;
+  if (!maskModels) return;
   const regions = maskModels.regions, subject = maskModels.subject;
-  for (const o of sel.options) {
-    const g = MASK_AI_GROUPS.find((x) => x.id === o.value);
-    if (!g) continue;
-    if (MASK_REGION_GROUPS.includes(g.id) && regions && !regions.installed) {
-      o.disabled = true;
-      o.textContent = `${g.label} (${MASK_WORDS.aiNoRegions})`;
-      o.title = "Sky masks need the bundled region model, which this build doesn't have";
-    } else if (g.id === "subject" && subject && !subject.installed) {
-      o.textContent = MASK_WORDS.aiSubjectDownload(Math.round(subject.bytes / 1e6));
+  for (const t of host.querySelectorAll(".mask-tile[data-mask-ai]")) {
+    const id = t.dataset.maskAi;
+    const note = t.querySelector(".mask-tile-note");
+    if (MASK_REGION_GROUPS.includes(id) && regions && !regions.installed) {
+      t.disabled = true;
+      if (note) note.textContent = MASK_WORDS.aiNoRegions;
+      t.title = "Sky masks need the bundled region model, which this build doesn't have";
+    } else if (id === "subject" && subject && !subject.installed) {
+      if (note) note.textContent = MASK_WORDS.tileDownload(Math.round(subject.bytes / 1e6));
     }
   }
 }
@@ -463,30 +563,53 @@ function wireMasksPanel(host) {
       renderMasksPanel(host);
     };
   });
-  const ai = host.querySelector("#mask-ai");
-  if (ai) {
-    ai.onchange = () => {
-      const group = ai.value;
-      ai.value = "";
-      if (!group) return;
+  // the tiles (#853): a click makes that kind of mask and opens it
+  host.querySelectorAll(".mask-tile[data-mask-ai]").forEach((t) => {
+    t.onclick = () => {
+      const group = t.dataset.maskAi;
+      const masks = developState.masks || [];
+      if (masks.length >= MASK_MAX) return showKeyHint(MASK_WORDS.full);
       if (group === "subject" && maskModels && maskModels.subject && !maskModels.subject.installed) {
         offerSubjectDownload().then(() => loadMaskModels());
-      } else {
-        addAiMask(group);
+        return;
       }
+      renderMasksPanel.pendingFrom = masks.length; // when the mask arrives, the panel opens it
+      addAiMask(group).then((ok) => { if (!ok) renderMasksPanel.pendingFrom = null; });
     };
+  });
+  if (host.querySelector(".mask-tile[data-mask-ai]")) {
     paintAiList(host);
     loadMaskModels().then(() => paintAiList(host));
   }
-  const add = host.querySelector("#mask-add");
-  if (add) {
-    add.onclick = () => {
+  host.querySelectorAll(".mask-tile[data-mask-new]").forEach((t) => {
+    t.onclick = () => {
       const masks = developState.masks || [];
       if (masks.length >= MASK_MAX) return showKeyHint(MASK_WORDS.full);
-      replaceMasks([...masks, newLuminanceMask(masks.length + 1)]);
+      if (t.dataset.maskNew === "mask" && !masks.length) return showKeyHint(MASK_WORDS.needMask);
+      replaceMasks([...masks, newMaskOfKind(t.dataset.maskNew, masks)]);
+      renderMasksPanel.drill = developState.masks.length - 1;
       renderMasksPanel(host);
     };
-  }
+  });
+  // the list: a click on a row opens that mask; its name is edited in place; the Show and delete buttons are the rows' own
+  host.querySelectorAll(".mask-row").forEach((row) => {
+    const i = +row.dataset.maskRow;
+    row.addEventListener("click", (e) => {
+      if (e.target.closest("button, input")) return;
+      renderMasksPanel.drill = i;
+      renderMasksPanel(host);
+    });
+    const name = row.querySelector(".mask-row-name");
+    name.addEventListener("keydown", (e) => e.stopPropagation()); // typing a name is not a shortcut
+    name.addEventListener("change", () => {
+      const before = { ...developState };
+      editMask(i, (m) => ({ ...m, name: name.value.trim() || m.name }));
+      commitUndoSnapshot(before);
+      saveDevelop();
+    });
+  });
+  const back = host.querySelector("#mask-back");
+  if (back) back.onclick = () => maskDrillBack();
   host.querySelectorAll("[data-mask-show]").forEach((b) => {
     b.onclick = () => setMaskOverlay(+b.dataset.maskShow + 1 === maskOverlay ? 0 : +b.dataset.maskShow + 1);
   });
@@ -498,6 +621,7 @@ function wireMasksPanel(host) {
       if (maskOverlay === i + 1) setMaskOverlay(0);
       else if (maskOverlay > i + 1) setMaskOverlay(maskOverlay - 1);
       replaceMasks(developState.masks.filter((_, k) => k !== i));
+      if (b.closest(".mask-drill")) renderMasksPanel.drill = -1; // deleted from inside it: back to the list
       renderMasksPanel(host);
     };
   });
