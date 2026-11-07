@@ -1868,6 +1868,18 @@ pub struct ExportImage {
     pub times: ExportTimes,
 }
 
+impl ExportImage {
+    /// Err when the picture is entirely black (every byte 0) at any size worth a picture: a GPU that did not draw comes back as zeros
+    /// and says Ok (#858), and a black file or tile written as if it were the photo is worse than an error. A photo that really is
+    /// black (a lens-cap frame) gets the same Err; its message says so.
+    pub fn ensure_drawn(&self) -> Result<()> {
+        if (self.w as usize) * (self.h as usize) >= 256 && self.rgb.iter().all(|&v| v == 0) {
+            anyhow::bail!("the picture came back entirely black: the GPU did not draw it (or the photo is black)");
+        }
+        Ok(())
+    }
+}
+
 /// Time spent by an export, summed over its tiles (milliseconds), and the slowest tile: a tile
 /// must stay well under the GPU driver's 2 s timeout.
 #[derive(Clone, Copy, Debug, Default)]
@@ -2677,7 +2689,29 @@ impl Viewport {
     /// tap sees what the whole-frame view would), and return it as 8-bit RGB. `progress` is
     /// asked before each tile with (tiles done, tiles in all); returning false cancels with
     /// [`Cancelled`]. For an offscreen 8-bit viewport ([`Viewport::new_offscreen`]).
+    ///
+    /// An export that the GPU did not draw is an error, never a black picture that reports success (#858): the GPU's validation and
+    /// out-of-memory errors during it are caught here, a viewport already marked lost refuses, and a picture that comes back entirely
+    /// black is refused (nothing is written by the callers on an Err).
     pub fn export_rgb8(&mut self, tile: u32, margin: u32, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<ExportImage> {
+        self.gpu_ok()?;
+        let device = self.device.clone();
+        let img = guarded(&device, || self.export_rgb8_unchecked(tile, margin, progress)).map_err(|e| anyhow!("the GPU failed while exporting: {e}"))??;
+        self.gpu_ok()?;
+        img.ensure_drawn()?;
+        Ok(img)
+    }
+
+    /// Err when this viewport's GPU device was lost or reported an error it could not recover from ([`Viewport::lost`]): nothing it
+    /// draws can be trusted (#858).
+    fn gpu_ok(&self) -> Result<()> {
+        match self.lost() {
+            Some(why) => Err(anyhow!("the GPU is not working ({why}); nothing was drawn")),
+            None => Ok(()),
+        }
+    }
+
+    fn export_rgb8_unchecked(&mut self, tile: u32, margin: u32, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<ExportImage> {
         let (fw, fh) = self.export_frame_size().ok_or_else(|| anyhow!("no image is loaded"))?;
         let (exact_w, exact_h) = self.export_frame_exact().ok_or_else(|| anyhow!("no image is loaded"))?;
         anyhow::ensure!(self.offscreen.is_some(), "an export needs an offscreen viewport");
@@ -2793,7 +2827,25 @@ impl Viewport {
     /// A windowed viewport (Develop's) has no offscreen target, so it draws into a temporary one: its surface, size and panes are
     /// set aside for the draw and put back after, success or not (#852). The draw is the same pass into the same format, so the
     /// pixels equal an offscreen viewport's.
+    ///
+    /// Checked like [`Viewport::export_rgb8`] (#858): a GPU error during it, a lost device or an entirely black result is an Err.
     pub fn export_fit_rgb8(&mut self, long_edge: u32) -> Result<ExportImage> {
+        let img = self.export_fit_rgb8_unfailed(long_edge)?;
+        img.ensure_drawn()?;
+        Ok(img)
+    }
+
+    /// [`Viewport::export_fit_rgb8`] with the GPU checks but without the entirely-black refusal: what a mask's alpha readback is when
+    /// nothing is selected.
+    fn export_fit_rgb8_unfailed(&mut self, long_edge: u32) -> Result<ExportImage> {
+        self.gpu_ok()?;
+        let device = self.device.clone();
+        let img = guarded(&device, || self.export_fit_rgb8_inner(long_edge)).map_err(|e| anyhow!("the GPU failed while drawing the fit picture: {e}"))??;
+        self.gpu_ok()?;
+        Ok(img)
+    }
+
+    fn export_fit_rgb8_inner(&mut self, long_edge: u32) -> Result<ExportImage> {
         if self.offscreen.is_none() && self.surface.is_some() {
             let surface = self.surface.take();
             let config = self.config.clone();
@@ -2863,7 +2915,7 @@ impl Viewport {
         }
         let style = self.mask_overlay_style;
         self.mask_overlay_style = masks::OVERLAY_ALPHA_ONLY;
-        let shot = self.export_fit_rgb8(96);
+        let shot = self.export_fit_rgb8_unfailed(96);
         self.mask_overlay_style = style;
         let shot = shot?;
         let n = (shot.rgb.len() / 3).max(1);
@@ -7160,6 +7212,51 @@ mod tests {
         let level = |img: &ExportImage| img.rgb[(8 * 3) as usize..(8 * 3 + 3) as usize].iter().map(|&v| v as f32).sum::<f32>();
         assert!(spread(&grey) < spread(&plain) * 0.4, "greyer: {} vs {}", spread(&grey), spread(&plain));
         assert!(level(&grey) < level(&plain), "and darker: {} vs {}", level(&grey), level(&plain));
+    }
+
+    /// #858 (CPU): an entirely black picture is refused, a picture with any light in it, and a tiny one, are not.
+    #[test]
+    fn an_entirely_black_export_is_refused() {
+        let img = |w: u32, h: u32, rgb: Vec<u8>| ExportImage { w, h, rgb, times: ExportTimes::default() };
+        assert!(img(32, 32, vec![0; 32 * 32 * 3]).ensure_drawn().is_err(), "a black frame");
+        let mut lit = vec![0u8; 32 * 32 * 3];
+        lit[1000] = 1;
+        assert!(img(32, 32, lit).ensure_drawn().is_ok(), "one lit byte is a picture");
+        assert!(img(4, 4, vec![0; 4 * 4 * 3]).ensure_drawn().is_ok(), "a thumbnail-sized black is left to the caller");
+    }
+
+    /// #858 (GPU): a viewport whose GPU reported an error refuses to export and to draw a fit picture, instead of returning black as
+    /// success; one that is fine still exports.
+    #[test]
+    fn a_viewport_that_lost_its_gpu_refuses_to_export() {
+        let Some(mut vp) = rgb_viewport(128, 16, |x, _| [[40u8, 100, 160, 220][(x / 32) as usize]; 3]) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        assert!(vp.export_rgb8(128, EXPORT_TILE_MARGIN, &mut |_, _| true).is_ok(), "a working viewport exports");
+        assert!(vp.export_fit_rgb8(64).is_ok(), "and draws a fit picture");
+        *vp.lost.lock().unwrap() = Some("test: the device was reset".to_string());
+        let full = vp.export_rgb8(128, EXPORT_TILE_MARGIN, &mut |_, _| true);
+        assert!(full.is_err() && full.err().unwrap().to_string().contains("device was reset"), "a lost GPU: no full export");
+        let fit = vp.export_fit_rgb8(64);
+        assert!(fit.is_err() && fit.err().unwrap().to_string().contains("device was reset"), "a lost GPU: no fit picture");
+    }
+
+    /// #858 (GPU): a GPU validation error raised DURING an export is caught by the export's own error scope and returned: the export
+    /// fails and the viewport is not marked lost by it.
+    #[test]
+    fn a_gpu_error_during_an_export_is_an_error_not_a_black_picture() {
+        let Some(mut vp) = rgb_viewport(128, 16, |x, _| [[40u8, 100, 160, 220][(x / 32) as usize]; 3]) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let device = vp.device.clone();
+        let r = guarded(&device, || {
+            let _ = device.create_buffer(&wgpu::BufferDescriptor { label: Some("too big"), size: u64::MAX / 4, usage: wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        });
+        assert!(r.is_err(), "the scope sees a validation error made inside it");
+        assert!(vp.lost().is_none(), "and it is not an uncaptured error that marks the viewport lost");
+        assert!(vp.export_rgb8(128, EXPORT_TILE_MARGIN, &mut |_, _| true).is_ok(), "the viewport still exports afterwards");
     }
 
     /// #855 slice 2: a small selection fades the rest of the photo toward black by the distance from it (clear at the match, 80 % dark
