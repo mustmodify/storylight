@@ -334,6 +334,9 @@ fn lens_read(suv: vec2<f32>, tca: bool, scale: vec3<f32>) -> vec2<f32> {
     return vec2<f32>(0.5) + n / u;
 }
 
+// How dark each place goes while a small selection is shown, over the output frame (masks.rs fade_field; display only, #855).
+@group(0) @binding(9) var fade_field: texture_2d<f32>;
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let bg = vec4<f32>(0.055, 0.055, 0.062, 1.0);
@@ -455,6 +458,11 @@ fn photo_pixel(in: VsOut) -> vec4<f32> {
     let overlay = overlay_alpha();
     let ostyle = overlay_style();
     let shown = overlay_which() > 0u && overlay_which() <= min(u32(params.masks.x), 8u);
+    if (shown && (ostyle & 8u) != 0u && (ostyle & 4u) == 0u) {
+        // a small selection (#855): everything away from it fades toward black, by the field the coverage readback made
+        let dark = textureSampleLevel(fade_field, samp, clamp(t, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).r;
+        c = c * (1.0 - dark);
+    }
     if (shown && (ostyle & 4u) != 0u) {
         // the mask's alpha alone, as grey: the coverage readback (#855)
         return vec4<f32>(vec3<f32>(overlay), 1.0);

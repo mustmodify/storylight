@@ -312,6 +312,71 @@ pub fn inferno_at(t: f32) -> [f32; 3] {
     [0, 1, 2].map(|c| a[c] as f32 + (b[c] as f32 - a[c] as f32) * f)
 }
 
+/// Everything outside a small selection fades toward black (#855 slice 2): the display reads the darkness from the fade field.
+pub const OVERLAY_FADE: u32 = 8;
+/// The fade field's size: a square of one byte a texel over the output frame.
+pub const FADE_SIZE: u32 = 64;
+/// A selection over half strength in under this share of the frame is small: the rest of the photo fades (JW 2026-11-01; provisional).
+pub const SMALL_SELECTION: f32 = 0.05;
+/// How dark the far side goes (80 %), and how far from the match it gets there (15 % of the frame's diagonal): JW's gradient.
+pub const FADE_DARKEST: f32 = 0.8;
+pub const FADE_REACH: f32 = 0.15;
+
+/// The fade field of a mask's alpha: [`FADE_SIZE`] square bytes over the frame, each the darkness (0..=255 of [`FADE_DARKEST`]) for a
+/// pixel by its distance from the selection: none right around it, a smooth fall to the darkest at [`FADE_REACH`] of the diagonal.
+/// `alpha` is `w` x `h` bytes, the frame at any size (the coverage readback); the selection is what is at least half as strong as the
+/// strongest alpha. No selection at all gives a field of zeros (nothing fades: there is nothing to look at).
+pub fn fade_field(alpha: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let n = FADE_SIZE as usize;
+    let (w, h) = (w as usize, h as usize);
+    let max = alpha.iter().copied().max().unwrap_or(0);
+    if w == 0 || h == 0 || alpha.len() < w * h || max < 3 {
+        return vec![0; n * n];
+    }
+    let hit: Vec<bool> = alpha[..w * h].iter().map(|&a| a as f32 >= max as f32 * 0.5).collect();
+    // two-pass chamfer distance, in pixels (1 across, 1.414 along a diagonal)
+    let inf = 1e9f32;
+    let mut d: Vec<f32> = hit.iter().map(|&b| if b { 0.0 } else { inf }).collect();
+    let at = |x: usize, y: usize| y * w + x;
+    for y in 0..h {
+        for x in 0..w {
+            let mut v = d[at(x, y)];
+            if x > 0 { v = v.min(d[at(x - 1, y)] + 1.0); }
+            if y > 0 { v = v.min(d[at(x, y - 1)] + 1.0); }
+            if x > 0 && y > 0 { v = v.min(d[at(x - 1, y - 1)] + 1.414); }
+            if x + 1 < w && y > 0 { v = v.min(d[at(x + 1, y - 1)] + 1.414); }
+            d[at(x, y)] = v;
+        }
+    }
+    for y in (0..h).rev() {
+        for x in (0..w).rev() {
+            let mut v = d[at(x, y)];
+            if x + 1 < w { v = v.min(d[at(x + 1, y)] + 1.0); }
+            if y + 1 < h { v = v.min(d[at(x, y + 1)] + 1.0); }
+            if x + 1 < w && y + 1 < h { v = v.min(d[at(x + 1, y + 1)] + 1.414); }
+            if x > 0 && y + 1 < h { v = v.min(d[at(x - 1, y + 1)] + 1.414); }
+            d[at(x, y)] = v;
+        }
+    }
+    let reach = ((w * w + h * h) as f32).sqrt() * FADE_REACH;
+    let mut out = vec![0u8; n * n];
+    for ty in 0..n {
+        for tx in 0..n {
+            let sx = (((tx as f32 + 0.5) / n as f32) * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
+            let sy = (((ty as f32 + 0.5) / n as f32) * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
+            let (x0, y0) = (sx.floor() as usize, sy.floor() as usize);
+            let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+            let (fx, fy) = (sx - x0 as f32, sy - y0 as f32);
+            let top = d[at(x0, y0)] * (1.0 - fx) + d[at(x1, y0)] * fx;
+            let bot = d[at(x0, y1)] * (1.0 - fx) + d[at(x1, y1)] * fx;
+            let f = ((top * (1.0 - fy) + bot * fy) / reach).clamp(0.0, 1.0);
+            let smooth = f * f * (3.0 - 2.0 * f);
+            out[ty * n + tx] = (smooth * FADE_DARKEST * 255.0 + 0.5) as u8;
+        }
+    }
+    out
+}
+
 /// The block (1-based, 0 = none) the mask the user shows (`which`, 1-based, 0 = none) is packed in.
 pub fn overlay_block(masks: &[Mask], which: u32) -> u32 {
     let order = eval_order(masks);
@@ -491,6 +556,32 @@ mod tests {
 
     /// #855: the shader's 33-anchor heat map (`inferno_at` is its CPU mirror) stays within 3 levels per channel of the 256-entry table
     /// at every one of its 256 steps.
+    #[test]
+    fn the_fade_is_clear_at_the_match_and_falls_smoothly_to_eighty_percent() {
+        // a 96 x 64 frame with a 4 x 4 match near the left edge
+        let (w, h) = (96u32, 64u32);
+        let mut alpha = vec![0u8; (w * h) as usize];
+        for y in 30..34 {
+            for x in 8..12 {
+                alpha[(y * w + x) as usize] = 255;
+            }
+        }
+        let f = super::fade_field(&alpha, w, h);
+        let n = super::FADE_SIZE as usize;
+        let at = |fx: f32, fy: f32| f[((fy * n as f32) as usize).min(n - 1) * n + ((fx * n as f32) as usize).min(n - 1)] as f32 / 255.0;
+        assert!(at(10.0 / 96.0, 32.0 / 64.0) < 0.02, "clear on the match: {}", at(10.0 / 96.0, 0.5));
+        assert!(at(14.0 / 96.0, 32.0 / 64.0) < 0.1, "and right around it: {}", at(14.0 / 96.0, 0.5));
+        let far = at(0.95, 0.5);
+        assert!((far - super::FADE_DARKEST).abs() < 0.02, "80 % dark far away: {far}");
+        let mut last = -1.0f32;
+        for i in 0..24 {
+            let v = at((10 + i * 3) as f32 / 96.0, 0.5);
+            assert!(v >= last - 0.01, "it only gets darker with distance ({last} then {v} at {i})");
+            last = v;
+        }
+        assert!(super::fade_field(&vec![0u8; (w * h) as usize], w, h).iter().all(|&v| v == 0), "no match, nothing fades");
+    }
+
     #[test]
     fn the_heat_map_stays_within_three_levels_of_the_inferno_table() {
         let mut worst = 0.0f32;

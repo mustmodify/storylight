@@ -413,6 +413,22 @@ fn rasters_texture(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) 
     (texture, view)
 }
 
+/// The fade field's texture: [`masks::FADE_SIZE`] square, one byte a texel, all clear (#855).
+fn fade_texture(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mask-fade"),
+        size: wgpu::Extent3d { width: masks::FADE_SIZE, height: masks::FADE_SIZE, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    (texture, view)
+}
+
 /// Lightroom's measured slider effects (`lr_tone`, #543) as a texture the display and histogram shaders read with
 /// `textureLoad`: one f32 per texel, [`lr_tone::TABLE_WIDTH`] wide, the five tables stacked. A table in the shader's
 /// own text (five arrays of 99 floats) cost the histogram shader two more seconds to compile.
@@ -2110,6 +2126,17 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
                 },
                 count: None,
             },
+            // How dark each place goes while a small selection is shown (masks.rs fade_field): the display's alone (#855).
+            wgpu::BindGroupLayoutEntry {
+                binding: 9,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     });
 
@@ -2214,6 +2241,11 @@ pub struct Viewport {
     /// The masks' rasters: [`masks::MAX_RASTERS`] layers of [`masks::RASTER_SIZE`] square, one byte each.
     rasters_tex: wgpu::Texture,
     rasters_view: wgpu::TextureView,
+    /// How dark each place goes while the shown mask is a small selection ([`masks::fade_field`]), written by [`Viewport::mask_coverage`];
+    /// `mask_fade_for` is the mask (counting from 1) it was measured for, 0 = none, so a field never fades another mask's photo.
+    fade_tex: wgpu::Texture,
+    fade_view: wgpu::TextureView,
+    mask_fade_for: u32,
     /// Lightroom's measured slider effects ([`lr_table_view`]).
     lr_view: wgpu::TextureView,
     /// What is on each raster layer, by the name the caller gave it (an empty one: nothing).
@@ -2394,6 +2426,7 @@ impl Viewport {
         });
         queue.write_buffer(&masks_buf, 0, bytemuck::cast_slice(&masks::pack(&[])));
         let (rasters_tex, rasters_view) = rasters_texture(&device);
+        let (fade_tex, fade_view) = fade_texture(&device);
         let lr_view = lr_table_view(&device, &queue);
 
         let demosaic = DemosaicPass::new(&device);
@@ -2449,6 +2482,9 @@ impl Viewport {
             masks_buf,
             rasters_tex,
             rasters_view,
+            fade_tex,
+            fade_view,
+            mask_fade_for: 0,
             lr_view,
             raster_tags: vec![String::new(); masks::MAX_RASTERS],
             preview_bind_group: None,
@@ -2808,11 +2844,21 @@ impl Viewport {
         Ok(ExportImage { w, h, rgb, times })
     }
 
+    /// Show mask `which` (counting from 1, 0 = none). A different mask starts with no fade until its own coverage is measured, so one
+    /// mask's field never darkens another's photo (#855).
+    pub fn show_mask(&mut self, which: u32) {
+        if which != self.mask_overlay {
+            self.mask_fade_for = 0;
+        }
+        self.mask_overlay = which;
+    }
+
     /// How much of the photo the shown mask (`mask_overlay`) selects, measured once on a small render of its alpha (96 px on the long
     /// edge, the frame as Develop shows it): the strongest alpha anywhere and the share of pixels over half strength. Both 0 for no
     /// shown mask or one that selects nothing: what the panel says 'no match' from, and what a small selection is told by (#855).
     pub fn mask_coverage(&mut self) -> Result<MaskCoverage> {
         if self.mask_overlay == 0 || self.image.is_none() {
+            self.mask_fade_for = 0;
             return Ok(MaskCoverage::default());
         }
         let style = self.mask_overlay_style;
@@ -2826,7 +2872,24 @@ impl Viewport {
             max = max.max(p[0]);
             over += (p[0] > 127) as usize;
         }
-        Ok(MaskCoverage { max: max as f32 / 255.0, share_over_half: over as f32 / n as f32 })
+        let cov = MaskCoverage { max: max as f32 / 255.0, share_over_half: over as f32 / n as f32 };
+        // The same readback decides the fade: a small selection (and a selection at all) darkens the rest of the photo by the distance
+        // from it; anything else fades nothing (#855 slice 2).
+        if cov.max >= 0.01 && cov.share_over_half < masks::SMALL_SELECTION {
+            let alpha: Vec<u8> = shot.rgb.chunks_exact(3).map(|p| p[0]).collect();
+            let field = masks::fade_field(&alpha, shot.w, shot.h);
+            let sz = masks::FADE_SIZE;
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &self.fade_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                &field,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(sz), rows_per_image: Some(sz) },
+                wgpu::Extent3d { width: sz, height: sz, depth_or_array_layers: 1 },
+            );
+            self.mask_fade_for = self.mask_overlay;
+        } else {
+            self.mask_fade_for = 0;
+        }
+        Ok(cov)
     }
 
     /// Drop the current image so the next render shows only the background.
@@ -2903,6 +2966,7 @@ impl Viewport {
                 wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&self.fade_view) },
             ],
         })
     }
@@ -4112,7 +4176,7 @@ impl Viewport {
             }
             None => (1.0, 1.5),
         };
-        data.extend_from_slice(&[mask_count as f32, if preview { 0.0 } else { (masks::overlay_block(&self.masks, self.mask_overlay) + 256 * self.mask_overlay_style) as f32 }, exif, exif_aspect]);
+        data.extend_from_slice(&[mask_count as f32, if preview { 0.0 } else { (masks::overlay_block(&self.masks, self.mask_overlay) + 256 * (self.mask_overlay_style | if self.mask_overlay != 0 && self.mask_fade_for == self.mask_overlay { masks::OVERLAY_FADE } else { 0 })) as f32 }, exif, exif_aspect]);
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
         self.queue.write_buffer(&self.masks_buf, 0, bytemuck::cast_slice(&masks::pack(&self.masks)));
     }
@@ -4896,6 +4960,7 @@ mod tests {
         let no_base = no_base_view(device, queue);
         let no_rasters = rasters_texture(device);
         let no_lr = lr_table_view(device, queue);
+        let no_fade = fade_texture(device).1;
         let no_masks = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("test-no-masks"),
             size: (masks::BUFFER_FLOATS * 4) as u64,
@@ -4954,6 +5019,7 @@ mod tests {
                 wgpu::BindGroupEntry { binding: 6, resource: no_masks.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&no_rasters.1) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&no_lr) },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&no_fade) },
             ],
         });
 
@@ -7025,8 +7091,14 @@ mod tests {
         Some(vp)
     }
 
+    /// An export, failing when the GPU reported an error meanwhile (a shader that does not validate renders black and `export_rgb8`
+    /// still says Ok: #348).
     fn export_of(vp: &mut Viewport, w: u32, h: u32) -> ExportImage {
-        vp.export_rgb8(w.max(h), EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export")
+        let img = vp.export_rgb8(w.max(h), EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export");
+        if let Some(why) = vp.lost() {
+            panic!("the GPU reported an error while exporting: {why}");
+        }
+        img
     }
 
     /// #855: the heat map draws the mask's strength as the inferno colour of its alpha, 45 % over the photo, nothing where the alpha is
@@ -7088,6 +7160,44 @@ mod tests {
         let level = |img: &ExportImage| img.rgb[(8 * 3) as usize..(8 * 3 + 3) as usize].iter().map(|&v| v as f32).sum::<f32>();
         assert!(spread(&grey) < spread(&plain) * 0.4, "greyer: {} vs {}", spread(&grey), spread(&plain));
         assert!(level(&grey) < level(&plain), "and darker: {} vs {}", level(&grey), level(&plain));
+    }
+
+    /// #855 slice 2: a small selection fades the rest of the photo toward black by the distance from it (clear at the match, 80 % dark
+    /// far away); a big one fades nothing; a different mask starts clear until its own coverage is measured.
+    #[test]
+    fn a_small_selection_fades_the_rest_of_the_photo_and_a_big_one_does_not() {
+        // the four bands (40, 100, 160, 220) with a 4-wide patch of 130 at x 50..54 inside the second: about 3 % of the frame, and the
+        // only place a range around 130 selects
+        let pic = |x: u32, _| if (50..54).contains(&x) { [130u8; 3] } else { [[40u8, 100, 160, 220][(x / 32) as usize]; 3] };
+        let mk = |range: (f32, f32)| {
+            rgb_viewport(128, 16, pic).map(|mut vp| {
+                vp.masks = vec![lum_mask(range.0, 0.0, range.1, 0.0, 0.0)];
+                vp.mask_overlay = 1;
+                vp.mask_overlay_style = masks::OVERLAY_HEAT;
+                vp
+            })
+        };
+        let (Some(mut small), Some(mut small_unmeasured), Some(mut big), Some(plain)) = (mk((0.45, 0.55)), mk((0.45, 0.55)), mk((0.1, 1.0)), rgb_viewport(128, 16, pic).map(|mut vp| export_of(&mut vp, 128, 16))) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let before = export_of(&mut small_unmeasured, 128, 16);
+        let cov = small.mask_coverage().expect("coverage");
+        assert!(cov.max > 0.9 && cov.share_over_half < masks::SMALL_SELECTION, "the patch is a small selection: {cov:?}");
+        let after = export_of(&mut small, 128, 16);
+        let px = |img: &ExportImage, x: u32| img.rgb[(x * 3) as usize] as f32;
+        assert!((px(&before, 120) - px(&plain, 120)).abs() <= 1.0, "no fade before the coverage is measured");
+        assert!(px(&after, 120) < px(&plain, 120) * 0.3, "far from the match it is about 80 % darker: {} of {}", px(&after, 120), px(&plain, 120));
+        assert!(px(&after, 46) > px(&plain, 46) * 0.8, "right beside the match it is clear: {} of {}", px(&after, 46), px(&plain, 46));
+        assert!(px(&after, 34) < px(&after, 46) && px(&after, 34) > px(&plain, 34) * 0.05, "a gradient, darker with distance: {} then {}", px(&after, 46), px(&after, 34));
+        small.show_mask(0);
+        small.show_mask(1);
+        let again = export_of(&mut small, 128, 16);
+        assert!((px(&again, 120) - px(&plain, 120)).abs() <= 1.0, "showing a mask again starts clear until it is measured");
+        let big_before = export_of(&mut big, 128, 16);
+        let c = big.mask_coverage().expect("coverage");
+        assert!(c.share_over_half >= masks::SMALL_SELECTION, "a big selection: {c:?}");
+        assert!(export_of(&mut big, 128, 16).rgb == big_before.rgb, "a big selection fades nothing");
     }
 
     /// #855: the coverage of a shown mask, measured on a small render of its alpha: the strongest alpha and the share over half.
