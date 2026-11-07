@@ -414,7 +414,10 @@ fn texture_samples() {
         .split(',')
         .map(|v| v.trim().parse().expect("STORYLIGHT_STRIP_VALUES: numbers"))
         .collect();
-    let (crop_w, crop_h, fit_w) = (1200u32, 800u32, 1366u32);
+    // the pictures' sizes: the whole frame at fit (default 1366 px wide) and the 1:1 crop (1200 x 800), each replaceable: a page that is shown at
+    // 560-600 px wants them at 2-3 times that, so opening one in a tab shows real pixels (#749)
+    let env_px = |k: &str, d: u32| std::env::var(k).ok().map_or(d, |v| v.trim().parse().unwrap_or_else(|_| panic!("{k}: px")));
+    let (crop_w, crop_h, fit_w) = (env_px("STORYLIGHT_TEX_CROPW", 1200), env_px("STORYLIGHT_TEX_CROPH", 800), env_px("STORYLIGHT_TEX_FIT", 1366));
     for line in list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let parts: Vec<&str> = line.split('|').collect();
         assert!(parts.len() == 4, "label|raw|cx|cy: {line}");

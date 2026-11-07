@@ -290,6 +290,8 @@ struct Decoration {
     merges: Vec<Vec<String>>,
     splits: Vec<(String, String)>,
     stacks: Vec<ing::GroupingStack>,
+    /// Filenames (lowercased) removed from Storylight in this collection: still on disk, never listed, grouped or stacked (#859).
+    excluded: std::collections::HashSet<String>,
 }
 
 fn fetch_decoration(cat: &storylight_catalog::Catalog, path: &str) -> Result<Decoration, String> {
@@ -299,6 +301,7 @@ fn fetch_decoration(cat: &storylight_catalog::Catalog, path: &str) -> Result<Dec
         splits: cat.splits(SCOPE).map_err(err)?,
         // Kept stacks only: drafts are re-derived by the clustering this feeds.
         stacks: cat.kept_stacks_for(&path.to_ascii_lowercase()).map_err(err)?,
+        excluded: cat.excluded_files(path).map_err(err)?,
     })
 }
 
@@ -306,6 +309,20 @@ fn fetch_decoration(cat: &storylight_catalog::Catalog, path: &str) -> Result<Dec
 /// groupings. Shared by the sync and progress-reporting scan paths.
 fn apply_stored(mut groupings: Vec<lib::Grouping>, path: &str, d: &Decoration) -> Vec<lib::Grouping> {
     let prefix = storylight_catalog::dir_prefix(&path);
+    // Photos removed from Storylight are still files in the folder: the clustering found them, so they are taken out here, before
+    // anything is named, merged or saved (#859). A grouping left with no frame goes; the others keep their count.
+    if !d.excluded.is_empty() {
+        for g in &mut groupings {
+            g.frames.retain(|f| !d.excluded.contains(&f.filename.to_ascii_lowercase()));
+            g.count = g.frames.len();
+            if let Some(first) = g.frames.first() {
+                if !g.frames.iter().any(|f| f.filename == g.anchor_file) {
+                    g.anchor_file = first.filename.clone();
+                }
+            }
+        }
+        groupings.retain(|g| !g.frames.is_empty());
+    }
     // Splits first: a split can create the anchor a later merge refers to.
     for (key, filename) in &d.splits {
         if key.starts_with(prefix.as_str()) {
@@ -724,7 +741,7 @@ pub(crate) fn scan_now(
     crate::bus_bridge::publish("scan/start", serde_json::json!({ "path": path, "name": name }));
     let deco = fetch_decoration(cat, &path)?;
     // Listed before the scan, as in scan_job.
-    let attempted = media_files(&path, &Default::default());
+    let attempted = media_files(&path, &deco.excluded);
     let groupings = match lib::scan_collection(&path, params.unwrap_or_default()) {
         Ok(g) => g,
         Err(e) => {
@@ -790,7 +807,9 @@ pub(crate) async fn scan_job(
     let stacks_before: std::collections::HashSet<String> =
         cat.stacks_of(&path).map(|v| v.into_iter().map(|p| p.uuid).collect()).unwrap_or_default();
     // What this scan will handle, listed now: see persist_draft_stacks.
-    let attempted = media_files(&path, &stacked);
+    let mut skip = stacked.clone();
+    skip.extend(deco.excluded.iter().cloned()); // removed from Storylight (#859): not a file this scan handles
+    let attempted = media_files(&path, &skip);
 
     let cat_for_ticker = cat.clone();
     // The bar, the estimate and the per-frame cost are measured against the frames this scan fingerprints, not the whole
@@ -1047,8 +1066,10 @@ pub(crate) async fn scan_job(
 pub(crate) fn completed_stacking(cat: &storylight_catalog::Catalog, path: &str) -> Option<Vec<lib::Grouping>> {
     let stacks = read_stacks(cat, path).ok().filter(|g| !g.is_empty())?;
     let placed = cat.entered_files(path).ok()?;
+    let removed = cat.excluded_files(path).ok()?; // removed from Storylight (#859): still files, never placed, never waited for
     let all_placed = std::fs::read_dir(path).ok()?.filter_map(|e| e.ok()).all(|e| {
-        !is_media_file(&e.path()) || placed.contains(&e.file_name().to_string_lossy().to_ascii_lowercase())
+        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+        !is_media_file(&e.path()) || placed.contains(&name) || removed.contains(&name)
     });
     all_placed.then_some(stacks)
 }
@@ -2611,6 +2632,35 @@ mod stacking_marker_tests {
         assert!(completed_stacking(&cat, &path).is_none(), "a photo added: scan");
         scan_all(&cat, &path, true);
         assert!(completed_stacking(&cat, &path).is_some(), "grouped again: complete");
+    }
+
+    /// #859: a photo removed from Storylight is still a file in the folder. The scan leaves it out of the groupings it returns and saves, adds
+    /// no row for it, and completes with the others; an explicit import of it (photo_add) brings it back.
+    #[test]
+    fn a_scan_leaves_out_a_photo_removed_from_storylight_and_an_import_brings_it_back() {
+        let (_root, cat, _dir, path) = setup("excluded");
+        scan_all(&cat, &path, false);
+        let a = storylight_catalog::pathkey::canon(&storylight_catalog::pathkey::join(&storylight_catalog::pathkey::canon_keep_case(&path), "a.jpg"));
+        let coll = storylight_catalog::pathkey::canon_keep_case(&path);
+        cat.transaction(|tx| {
+            storylight_catalog::Op::RemoveFiles { collection: coll.clone(), files: vec!["a.jpg".into()], exclude: true }.apply(
+                tx,
+                &storylight_catalog::ops::By { actor: storylight_catalog::Actor::User, seq: storylight_catalog::SeqId::next() },
+            )
+        })
+        .unwrap();
+        let result = scan_now(&cat, &path, None).unwrap();
+        let names: Vec<String> = result.iter().flat_map(|g| g.frames.iter().map(|f| f.filename.clone())).collect();
+        assert!(!names.iter().any(|n| n.eq_ignore_ascii_case("a.jpg")), "the scan lists no removed photo: {names:?}");
+        assert!(names.iter().any(|n| n.eq_ignore_ascii_case("b.jpg")), "and the others: {names:?}");
+        assert!(!cat.entered_files(&path).unwrap().contains("a.jpg"), "it has no place in the catalog");
+        assert!(completed_stacking(&cat, &path).is_some(), "the folder still counts as grouped");
+        // a rescan again completes
+        scan_now(&cat, &path, None).unwrap();
+        // an explicit import brings it back
+        cat.photo_add(&[(a, 1_700_000_000)]).unwrap();
+        let again = scan_now(&cat, &path, None).unwrap();
+        assert!(again.iter().flat_map(|g| g.frames.iter()).any(|f| f.filename.eq_ignore_ascii_case("a.jpg")), "an explicit import brings it back");
     }
 
     /// A file that arrives while a scan runs (an import still copying) gets no

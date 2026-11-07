@@ -155,7 +155,7 @@ pub fn move_disk(from: &Path, to: &Path, files: &[String], disk: &Disk) -> Resul
 
 impl Moved {
     /// What the files look like where they are now.
-    fn guards(&self) -> Result<Vec<FileGuard>, String> {
+    pub(super) fn guards(&self) -> Result<Vec<FileGuard>, String> {
         self.names.iter().map(|(n, _)| guard_of(&self.to, n)).collect()
     }
 

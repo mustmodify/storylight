@@ -5396,14 +5396,11 @@ function showGridMenu(x, y, g) {
   // The photos inside the selected stacks, not the stacks: the same move as the drawer's frame menu (#717).
   const photos = gridSelectedFiles();
   items.push({ sep: true }, { label: `Move ${photos.length} photo${photos.length === 1 ? "" : "s"} to a new collection…`, act: "collection" }, { label: shortlistMenuLabel(gridLabelPaths()), act: "shortlist" });
+  items.push(...removeMenuItems(photos.length));
   const menu = document.createElement("div");
   menu.id = "frame-menu";
   menu.className = "ctx-menu";
-  menu.innerHTML = items
-    .map((it) =>
-      it.sep ? `<div class="ctx-sep"></div>` : `<button data-mact="${it.act}">${esc(it.label)}</button>`
-    )
-    .join("");
+  menu.innerHTML = items.map(ctxItemHtml).join("");
   document.body.appendChild(menu);
   const r = menu.getBoundingClientRect();
   menu.style.left = `${Math.min(x, window.innerWidth - r.width - 8)}px`;
@@ -5419,6 +5416,20 @@ function showGridMenu(x, y, g) {
     if (root) beginGroupingRename(g, root);
   };
   menu.querySelector('[data-mact="shortlist"]').onclick = () => { hideFrameMenu(); applyGridShortlist(); };
+  menu.querySelector('[data-mact="remove"]').onclick = () => {
+    hideFrameMenu();
+    removeFromStorylight(photos, () => {
+      selectedGroupings.clear();
+      gridAnchor = null;
+    });
+  };
+  menu.querySelector('[data-mact="delete"]').onclick = () => {
+    hideFrameMenu();
+    deleteFromDisk(photos, () => {
+      selectedGroupings.clear();
+      gridAnchor = null;
+    });
+  };
   menu.querySelector('[data-mact="collection"]').onclick = () => {
     hideFrameMenu();
     moveToNewCollection(photos, () => {
@@ -5678,6 +5689,102 @@ function hideFrameMenu() {
   if (m) m.remove();
 }
 
+/// One item of the right-click menus: a rule, a heading (the Remove group's), or a button (a sub-item is indented, one that cannot be used
+/// yet is off and says why).
+function ctxItemHtml(it) {
+  if (it.sep) return `<div class="ctx-sep"></div>`;
+  if (it.head) return `<div class="ctx-head">${esc(it.label)}</div>`;
+  return `<button data-mact="${it.act}"${it.sub ? ' class="ctx-sub"' : ""}${it.disabled ? " disabled" : ""}${it.title ? ` title="${esc(it.title)}"` : ""}>${esc(it.label)}</button>`;
+}
+
+/// The Remove group of both menus (#859): a heading and its two choices.
+function removeMenuItems(n) {
+  return [
+    { sep: true },
+    { head: true, label: "Remove" },
+    { sub: true, label: `Remove ${plural(n, "photo")} from Storylight…`, act: "remove", title: "The files stay on disk; undo puts the photos back" },
+    { sub: true, label: `Delete ${plural(n, "photo")} from disk…`, act: "delete", title: "The files go to a holding folder for 30 minutes (undo brings them back), then to the Recycle Bin" },
+  ];
+}
+
+/// The frames of the open collection called `files` (filenames), as the dialog and the request need them.
+function framesNamed(files) {
+  const want = new Set(files.map((f) => f.toLowerCase()));
+  const out = [];
+  for (const g of groupings) for (const f of g.frames) if (want.has(f.filename.toLowerCase())) out.push(f);
+  return out;
+}
+
+/// Remove photos (filenames in the open collection) from Storylight, their files untouched (#859): ask first, then one request and one undo
+/// step; the collection is read again, so they are gone from the grid and the drawer at once. `afterRemove` clears whatever selection named them.
+async function removeFromStorylight(files, afterRemove) {
+  if (!openCollection || !files.length) return false;
+  const frames = framesNamed(files);
+  if (!frames.length) return false;
+  const path = openCollection.path; // the user may leave while it runs
+  if (!(await confirmRemoval(frames, path))) return false;
+  removeFromStorylight.own++; // this page's own removals in flight: its own fact is not a reason to read again
+  try {
+    await Bus.request("photo.remove.run", { collection: path, files: frames.map((f) => f.filename) });
+    if (afterRemove) afterRemove();
+    if (openCollection && samePath(openCollection.path, path)) {
+      if (stackOpen()) closeLoupe();
+      groupings = await readAfterMove(path);
+      openGrouping = null;
+      renderCollection();
+    }
+    return true;
+  } catch (e) {
+    alert(`Could not remove these photos: ${e}`);
+    return false;
+  } finally {
+    removeFromStorylight.own--;
+  }
+}
+
+removeFromStorylight.own = 0;
+/// Delete photos (filenames in the open collection) from disk (#859): ask first, then one request and one undo step. The files are held for
+/// 30 minutes (undo brings them back) and then go to the Recycle Bin; a file the app skipped is named.
+async function deleteFromDisk(files, afterRemove) {
+  if (!openCollection || !files.length) return false;
+  const frames = framesNamed(files);
+  if (!frames.length) return false;
+  const path = openCollection.path;
+  if (!(await confirmRemoval(frames, path, "delete"))) return false;
+  ownRemovals++;
+  try {
+    const r = await Bus.request("photo.delete.run", { collection: path, files: frames.map((f) => f.filename) });
+    if (afterRemove) afterRemove();
+    if (openCollection && samePath(openCollection.path, path)) {
+      if (stackOpen()) closeLoupe();
+      groupings = await readAfterMove(path);
+      openGrouping = null;
+      renderCollection();
+    }
+    const skipped = (r && r.skipped) || [];
+    if (skipped.length) alert(`Not deleted: ${skipped.map((s) => `${s.file} (${s.why})`).join("; ")}`);
+    return true;
+  } catch (e) {
+    alert(`Could not delete these photos: ${e}`);
+    return false;
+  } finally {
+    ownRemovals--;
+  }
+}
+
+// Photos removed from Storylight, or put back by an undo, from anywhere but this page's own removal (Ctrl+Z, Ctrl+Y): the open collection
+// is read again (#859). The page's own removal repaints itself when it ends.
+if (window.Bus) window.Bus.on("photo.remove.changed", (p) => {
+  if (removeFromStorylight.own > 0 || !p || !onScreen("library") || !openCollection || !samePath(p.collection, openCollection.path)) return;
+  const here = openCollection.path;
+  readAfterMove(here).then((g) => {
+    if (!openCollection || !samePath(openCollection.path, here)) return; // the user left while it read
+    groupings = g;
+    openGrouping = null;
+    renderCollection();
+  }).catch(() => {});
+});
+
 function showFrameMenu(x, y, g) {
   hideFrameMenu();
   const n = frameSelection.size;
@@ -5693,14 +5800,9 @@ function showFrameMenu(x, y, g) {
     { sep: true },
     { label: n === 1 ? "Edit this photo" : "Edit first selected", act: "edit" },
     { label: "Clear selection", act: "clear" },
+    ...removeMenuItems(n),
   ];
-  menu.innerHTML = items
-    .map((it) =>
-      it.sep
-        ? `<div class="ctx-sep"></div>`
-        : `<button data-mact="${it.act}">${esc(it.label)}</button>`
-    )
-    .join("");
+  menu.innerHTML = items.map(ctxItemHtml).join("");
   document.body.appendChild(menu);
   // Keep the menu on screen.
   const r = menu.getBoundingClientRect();
@@ -5725,6 +5827,14 @@ function showFrameMenu(x, y, g) {
   menu.querySelector('[data-mact="collection"]').onclick = () => {
     hideFrameMenu();
     moveToNewCollection(files, clearFrameSelection);
+  };
+  menu.querySelector('[data-mact="remove"]').onclick = () => {
+    hideFrameMenu();
+    removeFromStorylight(files, clearFrameSelection);
+  };
+  menu.querySelector('[data-mact="delete"]').onclick = () => {
+    hideFrameMenu();
+    deleteFromDisk(files, clearFrameSelection);
   };
   menu.querySelector('[data-mact="edit"]').onclick = () => {
     hideFrameMenu();

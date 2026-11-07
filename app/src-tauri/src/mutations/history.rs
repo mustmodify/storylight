@@ -111,9 +111,13 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
         .transaction(|tx| if redo { tx.history_redo_next(scope) } else { tx.history_undo_next(scope) })
         .ok()
         .flatten()
-        .filter(|e| e.topic == super::photo_collection::SET);
+        .filter(|e| e.topic == super::photo_collection::SET || e.topic == super::photo_delete::TOPIC);
     let moved = match &mover {
-        Some(e) => match super::photo_collection::step_disk(e, redo, &super::photo_collection::real_disk()) {
+        Some(e) => match if e.topic == super::photo_delete::TOPIC {
+            super::photo_delete::step_disk(e, redo, &super::photo_delete::disk())
+        } else {
+            super::photo_collection::step_disk(e, redo, &super::photo_collection::real_disk())
+        } {
             Ok(m) => Some(m),
             Err(why) => return Ok(json!({ "status": "refused", "scope": scope, "label": e.label, "redo": redo, "why": why })),
         },
@@ -201,6 +205,7 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
                         reply["privacy"] = json!({ "archived": archived, "sensitive": sensitive });
                     }
                     Fact::Moved { from, to, files } => reply["moved"] = json!({ "from": from, "to": to, "files": files }),
+                    Fact::Removed { collection, files, back } => reply["removed"] = json!({ "collection": collection, "files": files, "back": back }),
                 }
             }
             Ok(reply)

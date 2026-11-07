@@ -2556,6 +2556,8 @@ fn main() {
                 pause::spawn_watchdog(library_cmds::resume_background); // a pause not renewed or released lapses (#255)
                 // a Reset to drafts the last run did not finish gives its kept stacks back (#257)
                 mutations::stack::recover_resets(&catalog);
+                // photos deleted from disk wait in a hidden holding folder; the due ones go to the Recycle Bin, now and every minute (#859)
+                mutations::photo_delete::spawn_purger(catalog.clone());
                 resume::spawn_after_startup(catalog.clone()); // the recent collections' queued work comes back (#551)
                 // an edit the app cannot read is kept, not overwritten, by the next write (#267)
                 storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
@@ -3108,6 +3110,8 @@ fn exit_work(app: &tauri::AppHandle) {
         wait_for_lanes_at_exit(storylight_bus::bus(), EXIT_LANE_WAIT);
         if let Some(cat) = app.try_state::<CatalogState>() {
             storylight_catalog::writer::drain_shared(&cat.0, Some(EXIT_DRAIN_BUDGET), &AppDrainSink);
+            // what was deleted from disk and is still held goes to the Recycle Bin now (#859)
+            mutations::photo_delete::purge_all(&cat.0);
             match cat.0.backup(storylight_catalog::backup::Why::Exit) {
                 Ok(file) => applog::sys(&format!("catalog backup taken on exit: {}", file.display())),
                 Err(e) => applog::warn("sys", &format!("catalog backup failed: {e}")),

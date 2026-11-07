@@ -22,7 +22,7 @@ use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
 use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, preset, score, shortlist, stack, sync, tag};
-use crate::mutations::{collection, collection_privacy, label_name, photo_collection, photo_export};
+use crate::mutations::{collection, collection_privacy, label_name, photo_collection, photo_delete, photo_export, photo_remove};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -155,6 +155,7 @@ pub fn publish_facts(facts: &[Fact], by: &str, actor: Actor, cause: &str) {
             Fact::Collection { path, name, removed } => collection::publish_changed(path, name, *removed),
             Fact::Privacy { path, archived, sensitive } => collection_privacy::publish_changed(path, *archived, *sensitive),
             Fact::Moved { from, to, files } => photo_collection::publish_changed(from, to, files),
+            Fact::Removed { collection, files, back } => photo_remove::publish_changed(collection, files, *back),
         }
     }
 }
@@ -478,6 +479,26 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| photo_export::run(c),
         mcp: Some(PHOTO_EXPORT_AGENT),
+    },
+    CommandSpec {
+        id: "photo.remove.run",
+        label: "Remove from Storylight",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection's folder."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames of the photos."},"actor":{"type":"string"}},"required":["collection","files"]}"#,
+        enabled: always,
+        run: |c| photo_remove::run(c),
+        mcp: None,
+    },
+    CommandSpec {
+        id: "photo.delete.run",
+        label: "Delete from disk",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection's folder."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames of the photos."},"expect":{"type":"array","items":{"type":"object"},"description":"Each file's size as the dialog showed it."}},"required":["collection","files"]}"#,
+        enabled: always,
+        run: |c| photo_delete::run(c),
+        mcp: None,
     },
     CommandSpec {
         id: "photo.shortlist.set",

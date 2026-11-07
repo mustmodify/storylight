@@ -733,11 +733,13 @@ fn capture_time_list(cat: &Catalog, collection_id: &str, limit: usize) -> Result
     use storylight_ingest::capture;
 
     let dir = collection_dir(cat, collection_id)?;
+    let removed = cat.excluded_files(&dir).unwrap_or_default(); // removed from Storylight (#859)
     let mut files: Vec<_> = std::fs::read_dir(&dir)
         .map_err(|e| format!("could not read {}: {e}", pathkey::display(&dir)))?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| p.is_file() && storylight_ingest::is_media_path(p))
+        .filter(|p| !p.file_name().is_some_and(|n| removed.contains(&n.to_string_lossy().to_ascii_lowercase())))
         .collect();
     files.sort();
     if files.is_empty() {
@@ -996,12 +998,14 @@ fn collection_row(cat: &Catalog, collection_id: &str) -> Result<(String, String)
 
 /// A collection folder's media files, in filename order — the order
 /// `frame_list` shows, so a sample's "every 10th" matches what it lists.
-fn collection_media(dir: &str) -> Result<Vec<std::path::PathBuf>, String> {
+fn collection_media(cat: &Catalog, dir: &str) -> Result<Vec<std::path::PathBuf>, String> {
+    let removed = cat.excluded_files(dir).unwrap_or_default(); // removed from Storylight (#859): not the collection's photos any more
     let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| format!("could not read {}: {e}", pathkey::display(dir)))?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| p.is_file() && storylight_ingest::is_media_path(p))
+        .filter(|p| !p.file_name().is_some_and(|n| removed.contains(&n.to_string_lossy().to_ascii_lowercase())))
         .collect();
     files.sort();
     Ok(files)
@@ -1052,7 +1056,7 @@ fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
         }
         SheetSource::Sample { collection_id, stride } => {
             let (dir, name) = collection_row(cat, &collection_id)?;
-            let files = collection_media(&dir)?;
+            let files = collection_media(cat, &dir)?;
             let total = files.len();
             if total == 0 {
                 return Err(format!("{} holds no media files.", pathkey::display(&dir)));
@@ -1605,7 +1609,7 @@ fn frame_list(
     limit: usize,
 ) -> Result<Value, String> {
     let dir = collection_dir(cat, collection_id)?;
-    let files = collection_media(&dir)?;
+    let files = collection_media(cat, &dir)?;
     if files.is_empty() {
         return Ok(text_reply(format!("{} holds no media files.", pathkey::display(&dir))));
     }
@@ -1984,7 +1988,7 @@ fn select_render_frames(
         (false, None) => filenames.to_vec(),
         (true, Some(want)) => {
             let flags = cat.flags_under(dir).unwrap_or_default();
-            collection_media(dir)?
+            collection_media(cat, dir)?
                 .iter()
                 .filter(|p| flag_in(&flags, &p.to_string_lossy()) == want)
                 .filter_map(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
