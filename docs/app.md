@@ -467,6 +467,19 @@ dev-store, we should expose the data in the new tab."): add it to `overview`
 in `devtools.rs`, to `ui/devboard.js`, and to the dev checks in
 `tools/ui-smoke`. The tab is read-only and appears only in dev mode.
 
+**Removing photos (#859).** The grid's and the drawer's right-click menus have a Remove group, and the palette has `/remove` and `/delete` (a photo
+or `.`); all of them ask in one confirmation dialog first (`ui/removal.js`: the count, the folder, the thumbnails, HDR-merge and RAW+JPEG callouts,
+Cancel the default). *Remove from Storylight* (`photo.remove.run`, `mutations/photo_remove.rs`, `crates/catalog/src/remove.rs`) leaves the files alone:
+the photo's rows, edit, flags, scores, shortlist entry and stack place go, the photo goes on the collection's `excluded` list (schema v34, with skip
+triggers on `photos` and `develop_edits`), so the scan, the sidecar sync and every background reader leave it out; one undo step puts it all back.
+Only an explicit import or an HDR merge registering its output takes a file off the list. Settings > Organize > Removed from Storylight lists them
+(`photo.removed.list`); *Bring back* (`photo.restore.run`, `Catalog::bring_back`) takes them off the list and reads their `.xmp` sidecars again
+forced (the row's freshness and the folder's seed gate ignored for exactly those files), so the pick, label, caption and edit come back; it is not an
+undo step. *Delete from disk* (`photo.delete.run`, `mutations/photo_delete.rs`) moves the files and their sidecars at once into
+`<library root>\.storylight-deleted\<time>\<the collection's place>` (a dot folder, so the walk never sees it), one undo step (undo moves them back;
+a taken name or a file already binned refuses and says so); thirty minutes later, when Storylight closes, or at the next start the held files go to the
+Windows Recycle Bin, and the folder is cleared with `remove_dir` only, so Storylight never deletes a file for good. Neither command has an agent tool.
+
 ### Develop (`crates/pipeline`, `ui/develop.js`)
 
 The Phase 0 walking skeleton, now proven: a native Win32 child window inside the

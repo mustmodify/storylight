@@ -1215,6 +1215,10 @@
     }
     .ctx-menu button:hover { background: var(--raised); }
     .ctx-sep { height: 1px; background: var(--line); margin: 4px 2px; }
+    .removed-list h4 { margin: 14px 0 4px; font-size: 13px; display: flex; align-items: center; gap: 10px; }
+    .removed-list .rm-row { display: flex; align-items: center; gap: 10px; padding: 3px 0; font-size: 13px; }
+    .removed-list .rm-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .removed-list .rm-when, .removed-list .rm-gone { color: var(--dim); font-size: 12px; }
     .ctx-head { padding: 3px 10px 1px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
     .ctx-menu button.ctx-sub { padding-left: 22px; }
     .ctx-menu button:disabled { opacity: .45; cursor: default; }
@@ -2276,6 +2280,9 @@
               <input type="number" id="unlock-minutes" min="1" max="240" step="1" /> <span class="unit">minutes</span>
               <small>How long a Locked collection stays open after its password is entered. Quitting Storylight locks everything again. 1-240.</small></div>
             <p class="field-error" data-error="unlock_minutes" hidden></p>
+            <h3 id="removed-heading">Removed from Storylight</h3>
+            <p class="hint">Photos you removed from Storylight with Remove. Their files are still on disk. Bring back adds a photo to its collection again, and its .xmp sidecar, when it has one, brings back the pick, label, caption and Lightroom-compatible edit it holds. (Photos you deleted from disk are not here: they are in the Windows Recycle Bin.)</p>
+            <div id="removed-list" class="removed-list"></div>
           </section>
 
           <section class="settings-pane" data-section="culling" hidden>

@@ -59,7 +59,7 @@ fn lens_snapshot(existing: Option<&str>, new_json: &str, setting: bool, carry: b
 pub use sync::SyncReport;
 pub mod ops;
 mod remove;
-pub use remove::{Removed, RemovedPhoto, RemovedRow};
+pub use remove::{Removed, RemovedListed, RemovedPhoto, RemovedRow};
 pub mod timing;
 pub mod writer;
 pub mod xmp;
@@ -5116,7 +5116,7 @@ pub struct ContentKey {
 }
 
 /// The `meta` key that holds the stamp (modified time and size) our own last write left on the sidecar of `media_key`.
-fn sidecar_stamp_key(media_key: &str) -> String {
+pub(crate) fn sidecar_stamp_key(media_key: &str) -> String {
     format!("sidecar_stamp:{}", pathkey::canon(&xmp::sidecar_path(Path::new(media_key)).to_string_lossy()))
 }
 
