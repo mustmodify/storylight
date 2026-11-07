@@ -11603,7 +11603,7 @@
         zoomBadgeState.on = false;
         sendZoomPanes();
         ok("the badge is on after the zoom changed, the shader's pane carrying the percent", zoomBadgeState.on && lastBadges().join() === "25%", JSON.stringify(lastBadges()));
-        await wait(200);
+        zoomBadge.fire();
         ok("...and off after its time: no text goes to the shader", !zoomBadgeState.on && lastBadges().every((b) => b == null), JSON.stringify(lastBadges()));
         zoomPoppedAt = -Infinity; // a while after any earlier zoom-out
         ptr("dblclick", 750, 500);
@@ -11612,7 +11612,7 @@
         const fitInEasel = parseFloat(zoomPercent(Math.min(1500, (800 - zoomBandPx()) * 1.5), 6000));
         ok("...2x in, so about twice the percent of the easel's fit", Math.abs(parseFloat(zoomedPct) - 2 * fitInEasel) <= 1.5, `${zoomedPct} vs 2 x ${fitInEasel}`);
         ok("...and the trail's other panes carry no text", lastBadges().slice(0, -1).every((b) => b == null));
-        await wait(200);
+        zoomBadge.fire();
         ok("(it goes again)", !zoomBadgeState.on && lastBadges().every((b) => b == null));
         // #840: the percent is read and the badge brought up to date RIGHT BEFORE the pan, so the check is about the pan alone: an async
         // answer of an earlier check (a profile, a crop) that lands between the double-click and here moves the percent for its own
@@ -11627,11 +11627,11 @@
         // the mouse in the easel's bottom-right quadrant holds it on; leaving counts the time again
         ptr("hover", 1400, 950);
         ok("the mouse in the easel's bottom-right quadrant shows the badge", zoomBadgeState.on && lastBadges().slice(-1)[0] === beforePan, JSON.stringify(lastBadges()));
-        await wait(200);
+        zoomBadge.fire();
         ok("...and holds it past its time", zoomBadgeState.on && zoomBadge.held());
         ptr("hover", 100, 150);
         ok("...leaving it starts the count again", zoomBadgeState.on && zoomBadge.timerRunning() && !zoomBadge.held());
-        await wait(200);
+        zoomBadge.fire();
         ok("...and then it goes", !zoomBadgeState.on);
         ptr("hover", 1400, 150);
         ok("the strip's corner is not the easel's quadrant", !zoomBadge.held());
@@ -11687,15 +11687,15 @@
       const badge = makeZoomBadge({ setOn: (v) => (on = v), ms: () => 40 });
       badge.show();
       ok("(#624) the shared badge is on after a change, and counting", on && badge.timerRunning());
-      await wait(120);
+      badge.fire();
       ok("...and off after its time", !on && !badge.timerRunning());
       badge.show();
       badge.hover(true);
-      await wait(120);
+      badge.fire();
       ok("...held on while the mouse is in its quadrant, however long", on && badge.held() && !badge.timerRunning());
       badge.hover(false);
       ok("...and leaving it starts the count again", on && badge.timerRunning());
-      await wait(120);
+      badge.fire();
       ok("...and then it goes", !on);
       on = false;
       makeZoomBadge({ setOn: (v) => (on = v), hasText: () => false, ms: () => 40 }).hover(true);
