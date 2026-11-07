@@ -24,7 +24,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 33;
+pub const CURRENT_VERSION: i64 = 34;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -134,6 +134,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         31 => v31_verify_source(tx),
         32 => v32_shortlist(tx),
         33 => v33_monotonic_edited_at(tx),
+        34 => v34_excluded(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1188,6 +1189,27 @@ fn v32_shortlist(tx: &Transaction) -> Result<()> {
              path TEXT NOT NULL COLLATE NOCASE PRIMARY KEY,
              at   REAL NOT NULL DEFAULT (unixepoch('subsec'))
          ) WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+/// v34 — photos removed from Storylight (#859). `excluded` lists the paths a person took out of a collection: the background folder
+/// walk must not add them again, and a trigger on `photos` skips any insert of such a path (every place that adds a row, the scan
+/// included, is covered without each knowing). An explicit import of the file, or undoing the removal, deletes the entry first.
+/// `content_key` is for the duplicate skip (#795) to learn, NULL for now.
+fn v34_excluded(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE excluded (
+             path          TEXT NOT NULL COLLATE NOCASE PRIMARY KEY,
+             collection_id INTEGER NOT NULL,
+             filename      TEXT NOT NULL,
+             removed_at    INTEGER NOT NULL DEFAULT (unixepoch()),
+             content_key   TEXT
+         ) WITHOUT ROWID;
+         CREATE INDEX excluded_collection ON excluded(collection_id);
+         CREATE TRIGGER photos_not_excluded BEFORE INSERT ON photos
+           WHEN EXISTS (SELECT 1 FROM excluded WHERE path = NEW.path)
+           BEGIN SELECT RAISE(IGNORE); END;",
     )?;
     Ok(())
 }

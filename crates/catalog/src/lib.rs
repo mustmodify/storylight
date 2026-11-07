@@ -58,6 +58,8 @@ fn lens_snapshot(existing: Option<&str>, new_json: &str, setting: bool, carry: b
 }
 pub use sync::SyncReport;
 pub mod ops;
+mod remove;
+pub use remove::{Removed, RemovedPhoto, RemovedRow};
 pub mod timing;
 pub mod writer;
 pub mod xmp;

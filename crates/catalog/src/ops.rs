@@ -161,6 +161,12 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         guard: Vec<FileGuard>,
     },
+    /// Remove these photos (bare filenames) of a collection from the catalog, files untouched (#859): their rows and everything kept for
+    /// them go and they are put on the collection's excluded list so the background walk does not add them again. The inverse is
+    /// [`Op::RestoreFiles`], which carries everything that went.
+    RemoveFiles { collection: String, files: Vec<String> },
+    /// Put back what a [`Op::RemoveFiles`] took, exactly as it was. The inverse is the removal again.
+    RestoreFiles { collection: String, removed: Box<crate::Removed> },
     /// Files Claude exported (#55): `files` (`name` is the full path; size and time as written) are on disk (`present`), or an
     /// undo has sent them to the Recycle Bin. The catalog holds nothing about them, so applying changes nothing and returns the
     /// same record with `present` flipped; the app checks the files before the history steps and moves them after.
@@ -264,6 +270,8 @@ pub enum Fact {
     Collection { path: String, name: String, removed: bool },
     /// These photos (bare filenames) are now in collection `to`, no longer in `from` (#55).
     Moved { from: String, to: String, files: Vec<String> },
+    /// These photos (bare filenames) were removed from the catalog (`back` false) or put back by an undo (`back` true) (#859).
+    Removed { collection: String, files: Vec<String>, back: bool },
 }
 
 /// The message id a target had before a change, so an undo can put it back.
@@ -532,6 +540,22 @@ impl Op {
                 };
                 Ok(Op::MoveFiles { from: to.clone(), to: from.clone(), files: files.clone(), to_name: hidden, hide_from: created, guard: guard.clone() })
             }
+            Op::RemoveFiles { collection, files } => {
+                if files.is_empty() {
+                    return Ok(Op::none());
+                }
+                let coll = tx.collection_row(collection)?;
+                let removed = tx.remove_photos(coll, files)?;
+                if removed.photos.is_empty() {
+                    return Ok(Op::none());
+                }
+                Ok(Op::RestoreFiles { collection: collection.clone(), removed: Box::new(removed) })
+            }
+            Op::RestoreFiles { collection, removed } => {
+                let coll = tx.collection_row(collection)?;
+                tx.restore_photos(coll, removed)?;
+                Ok(Op::RemoveFiles { collection: collection.clone(), files: removed.files() })
+            }
             Op::Batch { ops } => {
                 let mut inverse = Vec::with_capacity(ops.len());
                 for op in ops {
@@ -611,7 +635,7 @@ impl Op {
                 Op::SetOrder { collection, .. } => add((order_key(collection), ORDER)),
                 Op::SetDevelop { path, .. } => add((path.clone(), DEVELOP)),
                 // Not tracked by `last_change`: the photos' rows follow the move, and the app checks the files.
-                Op::MoveFiles { .. } | Op::SetExported { .. } | Op::Batch { .. } => {}
+                Op::MoveFiles { .. } | Op::RemoveFiles { .. } | Op::RestoreFiles { .. } | Op::SetExported { .. } | Op::Batch { .. } => {}
             }
         }
         out
@@ -668,6 +692,10 @@ impl Op {
             | (Op::SetCollectionRemoved { path: q, removed: false }, Op::AddCollection { path: p, .. }) => pathkey::canon(p) == pathkey::canon(q),
             (Op::MoveFiles { from: a, to: b, files: f, to_name: n, hide_from: h, .. }, Op::MoveFiles { from: c, to: d, files: g, to_name: m, hide_from: i, .. }) => {
                 pathkey::canon(a) == pathkey::canon(c) && pathkey::canon(b) == pathkey::canon(d) && as_set(f) == as_set(g) && n == m && h == i
+            }
+            (Op::RemoveFiles { collection: a, files: f }, Op::RemoveFiles { collection: b, files: g }) => pathkey::canon(a) == pathkey::canon(b) && as_set(f) == as_set(g),
+            (Op::RestoreFiles { collection: a, removed: f }, Op::RestoreFiles { collection: b, removed: g }) => {
+                pathkey::canon(a) == pathkey::canon(b) && as_set(&f.files()) == as_set(&g.files())
             }
             (Op::SetExported { files: f, present: a }, Op::SetExported { files: g, present: b }) => {
                 a == b && f.iter().map(|x| pathkey::canon(&x.name)).collect::<BTreeSet<_>>() == g.iter().map(|x| pathkey::canon(&x.name)).collect::<BTreeSet<_>>()
@@ -800,6 +828,12 @@ impl Op {
                         let (name, removed) = tx.collection_state(c)?.unwrap_or_default();
                         out.push(Fact::Collection { path: pathkey::canon(c), name, removed });
                     }
+                }
+                Op::RemoveFiles { collection, files } => {
+                    out.push(Fact::Removed { collection: pathkey::canon(collection), files: files.clone(), back: false });
+                }
+                Op::RestoreFiles { collection, removed } => {
+                    out.push(Fact::Removed { collection: pathkey::canon(collection), files: removed.files(), back: true });
                 }
                 Op::SetExported { .. } | Op::Batch { .. } => {}
             }
@@ -1305,5 +1339,115 @@ mod tests {
         let c = Catalog::open_at(&path, None).unwrap().0;
         let back = c.transaction(|tx| inverse.apply(tx, &by())).unwrap();
         assert!(back.same_effect(&forward), "{back:?} vs {forward:?}");
+    }
+
+    // --- #859: remove photos from the catalog -------------------------------------------------------------------------
+
+    fn rows(c: &Catalog, sql: &str, p: &str) -> i64 {
+        c.transaction(|tx| Ok(tx.tx.query_row(sql, [p], |r| r.get::<_, i64>(0))?)).unwrap()
+    }
+
+    fn remove(files: &[&str]) -> Op {
+        Op::RemoveFiles { collection: COLL.into(), files: files.iter().map(|f| f.to_string()).collect() }
+    }
+
+    #[test]
+    fn a_removed_photo_leaves_the_catalog_stays_out_of_the_scan_and_comes_back_on_undo() {
+        let c = with_stacks("remove-loose");
+        // c.cr3 is a loose photo with a flag, an edit and a hand score
+        c.transaction(|tx| {
+            Op::SetFlag { path: C.into(), flag: 1 }.apply(tx, &by())?;
+            let mut keys = Map::new();
+            keys.insert("exposure".into(), serde_json::json!(0.7));
+            Op::SetDevelop { path: C.into(), keys }.apply(tx, &by())?;
+            Op::SetScore { path: C.into(), score: Some(250) }.apply(tx, &by())?;
+            Op::SetShortlist { path: C.into(), on: true }.apply(tx, &by())?;
+            Ok(())
+        })
+        .unwrap();
+        let inverse = c.transaction(|tx| remove(&["c.cr3"]).apply(tx, &by())).unwrap();
+        assert!(matches!(inverse, Op::RestoreFiles { .. }), "the inverse puts it all back");
+        assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", C), 0, "its row is gone");
+        assert_eq!(rows(&c, "SELECT count(*) FROM develop_edits WHERE path=?1", C), 0, "and its edit");
+        assert_eq!(rows(&c, "SELECT count(*) FROM score_edits WHERE path=?1", C), 0, "and its hand score");
+        assert_eq!(rows(&c, "SELECT count(*) FROM shortlist WHERE path=?1", C), 0, "and its shortlist entry");
+        assert_eq!(rows(&c, "SELECT count(*) FROM excluded WHERE path=?1", C), 1, "it is on the excluded list");
+        // the background scan (and every other insert of the path) is skipped
+        c.transaction(|tx| tx.load_image(C, Some(1_700_000_000))).unwrap();
+        assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", C), 0, "a rescan does not add it back");
+        // the other photos are untouched
+        assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", A), 1);
+        // undo: everything as it was
+        let back = c.transaction(|tx| inverse.apply(tx, &by())).unwrap();
+        assert!(back.same_effect(&remove(&["c.cr3"])));
+        assert_eq!(c.transaction(|tx| tx.flag_of(C)).unwrap(), 1, "the flag is back");
+        assert!(c.transaction(|tx| tx.develop_params(C)).unwrap().is_some_and(|j| j.contains("0.7")), "and the edit");
+        assert_eq!(rows(&c, "SELECT count(*) FROM score_edits WHERE path=?1", C), 1);
+        assert_eq!(rows(&c, "SELECT count(*) FROM shortlist WHERE path=?1", C), 1);
+        assert_eq!(rows(&c, "SELECT count(*) FROM excluded WHERE path=?1", C), 0, "it is off the excluded list");
+        // redo and undo again: still exact
+        c.transaction(|tx| back.apply(tx, &by())).unwrap();
+        assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", C), 0);
+    }
+
+    #[test]
+    fn a_stack_left_with_one_photo_becomes_loose_and_undo_restores_the_stack() {
+        let c = with_stacks("remove-stack");
+        let inverse = c.transaction(|tx| remove(&["a.cr3"]).apply(tx, &by())).unwrap();
+        let coll = c.transaction(|tx| tx.collection_row(COLL)).unwrap();
+        assert!(c.transaction(|tx| tx.stack_snap("p1")).unwrap().is_none(), "the stack of two is no stack of one");
+        assert_eq!(rows(&c, "SELECT count(*) FROM entries e JOIN photos p ON p.id = e.child_id WHERE e.child_kind='photo' AND e.parent_kind='collection' AND p.path=?1", B), 1, "b is a loose photo");
+        let _ = coll;
+        c.transaction(|tx| inverse.apply(tx, &by())).unwrap();
+        let s = c.transaction(|tx| tx.stack_snap("p1")).unwrap().expect("the stack is back");
+        assert_eq!(s.files, vec!["a.cr3".to_string(), "b.cr3".to_string()], "with both members, in their order");
+        assert_eq!(s.name.as_deref(), Some("One"), "and its name");
+    }
+
+    #[test]
+    fn a_bigger_stack_keeps_its_other_members() {
+        let c = with_stacks("remove-big");
+        // c joins the stack
+        let coll = c.transaction(|tx| tx.collection_row(COLL)).unwrap();
+        c.transaction(|tx| {
+            tx.restore_stacks(coll, &[StackSnap { uuid: "p1".into(), name: Some("One".into()), draft: false, files: vec!["a.cr3".into(), "b.cr3".into(), "c.cr3".into()] }], &[])
+        })
+        .unwrap();
+        let inverse = c.transaction(|tx| remove(&["b.cr3"]).apply(tx, &by())).unwrap();
+        let s = c.transaction(|tx| tx.stack_snap("p1")).unwrap().expect("still a stack");
+        assert_eq!(s.files, vec!["a.cr3".to_string(), "c.cr3".to_string()]);
+        c.transaction(|tx| inverse.apply(tx, &by())).unwrap();
+        let s = c.transaction(|tx| tx.stack_snap("p1")).unwrap().unwrap();
+        assert_eq!(s.files, vec!["a.cr3".to_string(), "b.cr3".to_string(), "c.cr3".to_string()]);
+    }
+
+    #[test]
+    fn removing_what_is_not_there_changes_nothing_and_an_undo_refuses_when_the_name_is_taken() {
+        let c = with_stacks("remove-none");
+        let none = c.transaction(|tx| remove(&["nope.cr3"]).apply(tx, &by())).unwrap();
+        assert!(none.is_empty(), "no such photo, no change");
+        let inverse = c.transaction(|tx| remove(&["c.cr3"]).apply(tx, &by())).unwrap();
+        // the same path is registered again by hand (an explicit import clears the exclusion first)
+        c.transaction(|tx| {
+            tx.tx.execute("DELETE FROM excluded WHERE path=?1", [C])?;
+            tx.set_flag(C, 0, Actor::User, SeqId::next())?;
+            Ok(())
+        })
+        .unwrap();
+        let err = c.transaction(|tx| inverse.apply(tx, &by()));
+        assert!(err.is_err(), "undo refuses when a photo of that name is there again");
+    }
+
+    #[test]
+    fn the_excluded_list_survives_a_restart() {
+        let tag = "remove-restart";
+        let c = with_stacks(tag);
+        c.transaction(|tx| remove(&["c.cr3"]).apply(tx, &by())).unwrap();
+        drop(c);
+        let path = std::env::temp_dir().join(format!("storylight-ops-test-{tag}-{}", std::process::id())).join("catalog.slcat");
+        let c = Catalog::open_at(&path, None).unwrap().0;
+        assert_eq!(rows(&c, "SELECT count(*) FROM excluded WHERE path=?1", C), 1);
+        c.transaction(|tx| tx.load_image(C, Some(1))).unwrap();
+        assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", C), 0, "still not re-added after a restart");
     }
 }
