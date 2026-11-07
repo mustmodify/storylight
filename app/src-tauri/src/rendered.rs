@@ -211,6 +211,8 @@ pub fn render(cat: &Catalog, path: &str, long_edge: u32) -> Result<(Vec<u8>, boo
     let developed = crate::export::develop_photo(cat, path, Some(long_edge), &CancelFlag::default(), &mut |_, _| true)
         .map_err(|f| f.message())?;
     let img = developed.image;
+    // the rendered picture the library shows: an entirely black one is the GPU not drawing, so it is not kept (#858)
+    img.ensure_drawn().map_err(|e| format!("{e:#}"))?;
     let bytes = encode_jpeg(&img.rgb, img.w, img.h, QUALITY, &ExportMeta::default()).map_err(|e| format!("{e:#}"))?;
     rendered_put(&key, &bytes);
     if long_edge == LONG_EDGE {

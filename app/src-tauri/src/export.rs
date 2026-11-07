@@ -342,10 +342,34 @@ fn develop_photo_edit(
             vp.export_rgb8(TILE, EXPORT_TILE_MARGIN, progress)
         }
     })?;
+    refuse_black(src, &developed.image)?;
     if let Some(le) = long_edge.filter(|le| *le > FIT_MAX && *le < developed.image.w.max(developed.image.h)) {
         developed.image = shrink(developed.image, le).map_err(|e| failed(format!("{e:#}")))?;
     }
     Ok(developed)
+}
+
+/// A developed picture that is entirely black is an Err (the GPU did not draw it; nothing is written), unless the photo itself is
+/// black: a lens-cap frame, whose own thumbnail is black too (mean under 2 levels), exports as it is with a line in the log (#858).
+fn refuse_black(src: &str, img: &storylight_pipeline::ExportImage) -> Result<(), Failure> {
+    if img.ensure_drawn().is_ok() {
+        return Ok(());
+    }
+    if source_thumbnail_is_black(src) {
+        crate::applog::warn("export", &format!("{src}: the developed picture is black and so is the photo's thumbnail; kept as it is"));
+        return Ok(());
+    }
+    Err(failed("the picture came back entirely black but the photo is not: the GPU did not draw it, so nothing was written"))
+}
+
+/// Whether the photo's own small preview is black (every channel's mean under 2 levels). False when it cannot be read: a doubt
+/// refuses the export rather than writing a black file.
+fn source_thumbnail_is_black(src: &str) -> bool {
+    let Ok(jpeg) = storylight_ingest::thumbnail_cached(src, 64) else { return false };
+    let Ok(img) = image::load_from_memory(&jpeg) else { return false };
+    let rgb = img.to_rgb8();
+    let n = rgb.as_raw().len().max(1) as u64;
+    rgb.as_raw().iter().map(|&v| v as u64).sum::<u64>() as f64 / n as f64 <= 2.0
 }
 
 /// One window of the developed photo at 1:1 (`win`: x, y, w, h as fractions of the frame; see
