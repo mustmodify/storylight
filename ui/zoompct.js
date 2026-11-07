@@ -48,5 +48,13 @@ function makeZoomBadge({ setOn, hasText = () => true, ms = () => ZOOM_PCT_MS }) 
     clearTimeout(timer);
     timer = null;
   };
-  return { show, hover, reset, held: () => held, timerRunning: () => timer !== null };
+  // The time is up now: what the timer would do when it runs. A check drives the badge with this instead of waiting out a real
+  // timer (a wait raced the page's other work and failed one run in a few, #854). Nothing happens while the mouse holds it on.
+  const fire = () => {
+    if (timer === null) return;
+    clearTimeout(timer);
+    timer = null;
+    setOn(false);
+  };
+  return { show, hover, reset, fire, held: () => held, timerRunning: () => timer !== null };
 }
