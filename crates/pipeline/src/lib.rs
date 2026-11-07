@@ -2740,8 +2740,40 @@ impl Viewport {
     /// larger than the frame itself), drawn in one pass from the working image: the Develop view
     /// zoomed to fit, no full-resolution window and no tiles. What a web album wants: about the
     /// time of one Develop frame, not of a 45 MP export. For an offscreen 8-bit viewport.
+    ///
+    /// A windowed viewport (Develop's) has no offscreen target, so it draws into a temporary one: its surface, size and panes are
+    /// set aside for the draw and put back after, success or not (#852). The draw is the same pass into the same format, so the
+    /// pixels equal an offscreen viewport's.
     pub fn export_fit_rgb8(&mut self, long_edge: u32) -> Result<ExportImage> {
+        if self.offscreen.is_none() && self.surface.is_some() {
+            let surface = self.surface.take();
+            let config = self.config.clone();
+            let panes = std::mem::take(&mut self.panes);
+            let r = self.export_fit_rgb8_offscreen(long_edge);
+            self.offscreen = None;
+            self.surface = surface;
+            self.config = config;
+            self.panes = panes;
+            if let Some(surface) = &self.surface {
+                surface.configure(&self.device, &self.config);
+            }
+            // the surface's order is BGRA; the export is RGB
+            let mut img = r?;
+            if matches!(self.config.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb) {
+                for p in img.rgb.chunks_exact_mut(3) {
+                    p.swap(0, 2);
+                }
+            }
+            return Ok(img);
+        }
+        self.export_fit_rgb8_offscreen(long_edge)
+    }
+
+    fn export_fit_rgb8_offscreen(&mut self, long_edge: u32) -> Result<ExportImage> {
         let (fw, fh) = self.export_frame_size().ok_or_else(|| anyhow!("no image is loaded"))?;
+        if self.offscreen.is_none() {
+            self.offscreen = Some(offscreen_target(&self.device, &self.config));
+        }
         anyhow::ensure!(self.offscreen.is_some(), "an export needs an offscreen viewport");
         let bpp = self.offscreen.as_ref().map_or(4, |t| t.format().block_copy_size(None).unwrap_or(4));
         anyhow::ensure!(bpp == 4, "export_fit_rgb8 needs an 8-bit target");
@@ -7446,6 +7478,43 @@ mod tests {
         }
         let big = vp.export_fit_rgb8(20_000).expect("a long edge past the frame");
         assert_eq!((big.w, big.h), (full.w, full.h), "never enlarged: the frame's own size");
+    }
+
+    /// #852: Develop's viewport has a window, not an offscreen target. Its fit render draws into a temporary target and gives
+    /// the same pixels as an offscreen viewport's (here: byte for byte), and afterwards the window still draws at its own size
+    /// with its own panes.
+    #[test]
+    fn a_fit_render_from_a_windowed_viewport_equals_an_offscreen_one_and_leaves_the_window_working() {
+        let Some(mut win) = test_viewport(320, 200) else {
+            crate::tests::no_gpu("GPU window");
+            return;
+        };
+        let Ok(mut off) = Viewport::new_offscreen(512, 512, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        for vp in [&mut *win, &mut off] {
+            vp.load_decoded(&synthetic_raw_wh(2048, 1024)).expect("load");
+            busy_params(vp);
+        }
+        let pane = Pane { rect: [0.0, 0.0, 1.0, 1.0], window: [0.375, 0.375, 0.25, 0.25], outline: None, label: None, label_px: 0.0, badge: None, badge_px: 0.0 };
+        win.panes = vec![pane];
+        drawn(&mut win);
+        let (cw, ch) = (win.config.width, win.config.height);
+        let from_window = win.export_fit_rgb8(256).expect("a fit render from the window's viewport");
+        let from_offscreen = off.export_fit_rgb8(256).expect("a fit render from an offscreen viewport");
+        assert_eq!((from_window.w, from_window.h), (from_offscreen.w, from_offscreen.h));
+        let off_px = (0..from_window.rgb.len()).filter(|&i| from_window.rgb[i] != from_offscreen.rgb[i]).count();
+        assert_eq!(off_px, 0, "{off_px} of {} values differ from the offscreen export", from_window.rgb.len());
+        // the window is as it was: its size, its panes, its surface, and it still draws
+        assert_eq!((win.config.width, win.config.height), (cw, ch), "the window's size is back");
+        assert_eq!(win.panes.len(), 1, "the window's panes are back");
+        assert!(win.surface.is_some() && win.offscreen.is_none(), "the surface is back and no temporary target is kept");
+        drawn(&mut win);
+        // and a second fit render from it gives the same picture
+        let again = win.export_fit_rgb8(256).expect("a second fit render");
+        assert!(again.rgb == from_window.rgb, "a second fit render from the window differs from the first");
+        drawn(&mut win);
     }
 
     /// A straightened photo, or a crop between photosites, samples between texels, so a
