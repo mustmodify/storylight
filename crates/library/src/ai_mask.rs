@@ -110,14 +110,14 @@ pub fn make(path: &str, group: &str) -> Result<AiRaster, String> {
         Target::Group(g) => {
             let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
             let dir = crate::subjects::models_dir_for(model)?;
-            let map = label(&dir, &picture, g)?;
+            let map = if GROUPS[g].name == "sky" { label_sky(&dir, &picture)?.0 } else { label(&dir, &picture, g)? };
             let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
             if GROUPS[g].name == "sky" {
                 // the sky is the one region of an even colour: the colour key takes out what the model calls sky but is not (#151)
                 let (w, h, alpha) = refine_sky_to_raster(&picture, &map);
                 let radius = storylight_vision::refine::sky_key_radius(picture.width().max(picture.height()));
                 let source = format!(
-                    "model={model} group=sky key sigma={} radius={radius} guided radius={} eps={} work={} raster={RASTER_LONG} v2",
+                    "model={model} group=sky key sigma={} radius={radius} guided radius={} eps={} work={} raster={RASTER_LONG} fog cue v3",
                     storylight_vision::refine::SKY_KEY_SIGMA,
                     gd.radius,
                     gd.eps,
@@ -177,7 +177,7 @@ pub fn make_precise(path: &str, progress: &mut dyn FnMut(usize)) -> Result<AiRas
     progress(1);
     let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
     let dir = crate::subjects::models_dir_for(model)?;
-    let map = label(&dir, &picture, group_index("sky")?)?;
+    let map = label_sky(&dir, &picture)?.0;
     progress(2);
     let p = storylight_vision::refine::resize_bilinear(&map, picture.width() as usize, picture.height() as usize);
     let radius = storylight_vision::refine::sky_key_radius(picture.width().max(picture.height()));
@@ -188,7 +188,7 @@ pub fn make_precise(path: &str, progress: &mut dyn FnMut(usize)) -> Result<AiRas
     progress(4);
     let (w, h, bytes) = cut(&picture, &alpha);
     let source = format!(
-        "model={model} group=sky precise matting key sigma={} trimap=closeness>0.85&p>={} work={PRECISE_WORK_LONG} raster={RASTER_LONG} v1",
+        "model={model} group=sky precise matting key sigma={} trimap=closeness>0.85&p>={} work={PRECISE_WORK_LONG} raster={RASTER_LONG} fog cue v2",
         storylight_vision::refine::SKY_KEY_SIGMA,
         storylight_vision::matting::SKY_P_MIN
     );
@@ -210,6 +210,35 @@ fn label(dir: &Path, picture: &RgbImage, g: usize) -> Result<Map, String> {
     let (out, kind) = run_semantic(dir, picture)?;
     let mut maps = group_probs(&out.scores, out.classes, out.w, out.h, kind, &group_of_class(), GROUPS.len());
     Ok(maps.swap_remove(g))
+}
+
+/// ADE20K's "mountain" class: the competing class the model gives to fog, mist and haze lying in the land (#862 follow-up: JW, 145, "fog and
+/// haze at or below the horizon are not sky"). In fog its probability averages 0.57-0.59 where sky's is 0.28-0.42; in clouds and clear sky it
+/// is 0.00-0.02 (measured on Craggy 5247, 4310, 4326, 5978, 6981: research/fog/plan.md).
+const FOG_CLASS: usize = 16;
+
+/// How fogged a pixel is, from the model's "mountain" probability `mt`: 0 under 0.10, 1 over 0.25, a smooth step between.
+fn fog_weight(mt: f32) -> f32 {
+    let t = ((mt - 0.10) / 0.15).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The SKY map of `picture` with fog taken out, and the fog map itself: `p' = p * (1 - fog_weight(mountain))`, the one place the cue is
+/// applied, so Clear sky, Whole sky and Precise edges all inherit it. Both maps at the model's output size.
+fn label_sky(dir: &Path, picture: &RgbImage) -> Result<(Map, Map), String> {
+    let (out, kind) = run_semantic(dir, picture)?;
+    let mut maps = group_probs(&out.scores, out.classes, out.w, out.h, kind, &group_of_class(), GROUPS.len());
+    let mut sky = maps.swap_remove(group_index("sky")?);
+    let mut only_fog = vec![None; out.classes];
+    if FOG_CLASS < out.classes {
+        only_fog[FOG_CLASS] = Some(0);
+    }
+    let mut fog = group_probs(&out.scores, out.classes, out.w, out.h, kind, &only_fog, 1).swap_remove(0);
+    for (p, f) in sky.v.iter_mut().zip(fog.v.iter_mut()) {
+        *f = fog_weight(*f);
+        *p *= 1.0 - *f;
+    }
+    Ok((sky, fog))
 }
 
 /// One run of the ADE20K region model over `picture` (its landscape or portrait session, opened once and kept): the class scores.
@@ -333,7 +362,7 @@ pub fn whole_sky_band(long: u32) -> usize {
 /// only in the rest: the band along the region's boundary with the non-sky classes and the stripes around twigs, never between cloud and
 /// blue. With `precise` that same rest is the unknown of the #860 matting (the twigs' cores its foreground seeds), which then decides the
 /// twigs' edges and the boundary alike.
-pub fn whole_sky_alpha(picture: &RgbImage, p: &Map, precise: bool) -> Map {
+pub fn whole_sky_alpha(picture: &RgbImage, p: &Map, fog: &Map, precise: bool) -> Map {
     use storylight_vision::{matting, refine};
     let (w, h) = (p.w, p.h);
     let long = picture.width().max(picture.height());
@@ -341,7 +370,9 @@ pub fn whole_sky_alpha(picture: &RgbImage, p: &Map, precise: bool) -> Map {
     let key = refine::colour_key(picture, p, refine::sky_key_radius(long), refine::SKY_KEY_SIGMA);
     let closeness = |i: usize| (key.v[i] / p.v[i].max(0.05)).clamp(0.0, 1.0);
     let region0: Vec<bool> = (0..w * h).map(|i| p.v[i] >= 0.5 || (p.v[i] >= matting::SKY_P_MIN && closeness(i) > 0.85)).collect();
-    let region = fill_small_holes(&region0, w, h, 0.001);
+    // a hole the fog cue made (fog is not sky) is never filled back
+    let fogged: Vec<bool> = fog.v.iter().map(|&f| f > 0.3).collect();
+    let region = fill_small_holes(&region0, &fogged, w, h, 0.001);
     let sure_not = |i: usize| key.v[i] < 0.1;
     // a pixel the key calls surely not sky (a twig) takes a 3 px margin round it out of the solid interior, as the #860 trimap's unknown band
     // does; the interior is otherwise the region eroded by the band's width
@@ -384,9 +415,9 @@ pub fn whole_sky_alpha(picture: &RgbImage, p: &Map, precise: bool) -> Map {
     refined
 }
 
-/// `region` with its holes filled: a connected (4-way) piece of the NOT-region that does not touch the frame's edge and is under `share` of the
-/// frame is part of the sky (a patch the model was unsure of in the middle of it).
-fn fill_small_holes(region: &[bool], w: usize, h: usize, share: f32) -> Vec<bool> {
+/// `region` with its holes filled: a connected (4-way) piece of the NOT-region that does not touch the frame's edge, holds no `fogged` pixel and
+/// is under `share` of the frame is part of the sky (a patch the model was unsure of in the middle of it).
+fn fill_small_holes(region: &[bool], fogged: &[bool], w: usize, h: usize, share: f32) -> Vec<bool> {
     let limit = ((w * h) as f32 * share) as usize;
     let mut out = region.to_vec();
     let mut seen = vec![false; w * h];
@@ -396,13 +427,13 @@ fn fill_small_holes(region: &[bool], w: usize, h: usize, share: f32) -> Vec<bool
             continue;
         }
         let mut cells = vec![s];
-        let mut touches_edge = false;
+        let mut touches_edge = fogged[s];
         seen[s] = true;
         stack.push(s);
         while let Some(i) = stack.pop() {
             let (x, y) = (i % w, i / w);
-            if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
-                touches_edge = true;
+            if x == 0 || y == 0 || x + 1 == w || y + 1 == h || fogged[i] {
+                touches_edge = true; // (or fog: a blob with any fogged pixel is left alone)
             }
             for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
                 if nx < w && ny < h {
@@ -425,9 +456,10 @@ fn fill_small_holes(region: &[bool], w: usize, h: usize, share: f32) -> Vec<bool
 }
 
 /// [`whole_sky_alpha`] for a model map at the model's own size: resized to the picture, cut to a stored raster.
-pub fn refine_whole_sky_to_raster(picture: &RgbImage, map: &Map, precise: bool) -> (u32, u32, Vec<u8>) {
+pub fn refine_whole_sky_to_raster(picture: &RgbImage, map: &Map, fog: &Map, precise: bool) -> (u32, u32, Vec<u8>) {
     let p = storylight_vision::refine::resize_bilinear(map, picture.width() as usize, picture.height() as usize);
-    let alpha = whole_sky_alpha(picture, &p, precise);
+    let f = storylight_vision::refine::resize_bilinear(fog, picture.width() as usize, picture.height() as usize);
+    let alpha = whole_sky_alpha(picture, &p, &f, precise);
     cut(picture, &alpha)
 }
 
@@ -450,12 +482,12 @@ pub fn make_sky(path: &str, whole: bool, precise: bool, progress: &mut dyn FnMut
     progress(1);
     let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
     let dir = crate::subjects::models_dir_for(model)?;
-    let map = label(&dir, &picture, group_index("sky")?)?;
+    let (map, fog) = label_sky(&dir, &picture)?;
     progress(2);
-    let (w, h, alpha) = refine_whole_sky_to_raster(&picture, &map, precise);
+    let (w, h, alpha) = refine_whole_sky_to_raster(&picture, &map, &fog, precise);
     progress(3);
     let source = format!(
-        "model={model} group=sky whole sky{} band={} key sigma={} work={long} raster={RASTER_LONG} v1",
+        "model={model} group=sky whole sky{} band={} key sigma={} work={long} raster={RASTER_LONG} fog cue v2",
         if precise { " precise matting" } else { " guided" },
         whole_sky_band(picture.width().max(picture.height())),
         storylight_vision::refine::SKY_KEY_SIGMA
@@ -632,6 +664,20 @@ mod tests {
         }
     }
 
+    fn no_fog(map: &Map) -> Map {
+        Map { w: map.w, h: map.h, v: vec![0.0; map.v.len()] }
+    }
+
+    #[test]
+    fn the_fog_weight_is_zero_in_sky_one_in_fog_and_smooth_between() {
+        assert_eq!(fog_weight(0.0), 0.0);
+        assert_eq!(fog_weight(0.10), 0.0);
+        assert_eq!(fog_weight(0.25), 1.0);
+        assert_eq!(fog_weight(0.9), 1.0);
+        let mid = fog_weight(0.175);
+        assert!((mid - 0.5).abs() < 1e-6, "{mid}");
+    }
+
     /// A sky of blue with white clouds over dark ground, a twig rising from the ground across the boundary, and a model map that says "sky" for
     /// everything above the ground (cloud and blue alike), at the model's coarse size.
     fn sky_and_clouds() -> (RgbImage, Map) {
@@ -660,7 +706,7 @@ mod tests {
     fn whole_sky_has_clouds_at_full_strength_and_clear_sky_keeps_them_weaker() {
         let (picture, map) = sky_and_clouds();
         let (w, _, clear) = refine_sky_to_raster(&picture, &map);
-        let (w2, _, whole) = refine_whole_sky_to_raster(&picture, &map, false);
+        let (w2, _, whole) = refine_whole_sky_to_raster(&picture, &map, &no_fog(&map), false);
         assert_eq!(w, w2);
         let at = |a: &[u8], x: usize, y: usize| a[y * w as usize + x] as f32 / 255.0;
         // the cloud centre, the blue beside it, the ground, the twig inside the band (the band is 3 px at this small size)
@@ -678,8 +724,8 @@ mod tests {
     #[test]
     fn whole_sky_with_precise_edges_solves_only_the_band_and_keeps_the_interior_solid() {
         let (picture, map) = sky_and_clouds();
-        let (w, _, plain) = refine_whole_sky_to_raster(&picture, &map, false);
-        let (_, _, precise) = refine_whole_sky_to_raster(&picture, &map, true);
+        let (w, _, plain) = refine_whole_sky_to_raster(&picture, &map, &no_fog(&map), false);
+        let (_, _, precise) = refine_whole_sky_to_raster(&picture, &map, &no_fog(&map), true);
         let at = |a: &[u8], x: usize, y: usize| a[y * w as usize + x] as f32 / 255.0;
         assert!(at(&precise, 70, 50) >= 0.95 && at(&precise, 140, 50) >= 0.95, "cloud and blue stay full: {} {}", at(&precise, 70, 50), at(&precise, 140, 50));
         assert!(at(&precise, 60, 170) <= 0.05, "the ground is not sky: {}", at(&precise, 60, 170));
@@ -697,18 +743,23 @@ mod tests {
             let picture = image::open(file).unwrap_or_else(|e| panic!("{file}: {e}")).to_rgb8();
             let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
             let dir = crate::subjects::models_dir_for(model).expect("the region model");
-            let map = label(&dir, &picture, group_index("sky").unwrap()).expect("the sky map");
-            let p = storylight_vision::refine::resize_bilinear(&map, picture.width() as usize, picture.height() as usize);
+            let (map, fogmap) = label_sky(&dir, &picture).expect("the sky map");
+            let map_old = label(&dir, &picture, group_index("sky").unwrap()).expect("the sky map");
+            let up = |m: &Map| storylight_vision::refine::resize_bilinear(m, picture.width() as usize, picture.height() as usize);
+            let p = up(&map);
+            let fog = up(&fogmap);
+            let p_old = up(&map_old);
             let t = std::time::Instant::now();
-            let clear = {
+            let clear_of = |p: &Map| {
                 let radius = storylight_vision::refine::sky_key_radius(picture.width().max(picture.height()));
-                let keyed = storylight_vision::refine::colour_key(&picture, &p, radius, storylight_vision::refine::SKY_KEY_SIGMA);
+                let keyed = storylight_vision::refine::colour_key(&picture, p, radius, storylight_vision::refine::SKY_KEY_SIGMA);
                 let guide = Guide::new(&picture, Guided { work_long: picture.width().max(picture.height()), ..Guided::default() });
                 guide.apply_work(&guide.coeffs(&keyed))
             };
+            let clear = clear_of(&p);
             let clear_ms = t.elapsed().as_secs_f64() * 1000.0;
             let t = std::time::Instant::now();
-            let whole = whole_sky_alpha(&picture, &p, false);
+            let whole = whole_sky_alpha(&picture, &p, &fog, false);
             let whole_ms = t.elapsed().as_secs_f64() * 1000.0;
             let sure: Vec<usize> = (0..p.v.len()).filter(|&i| p.v[i] > 0.9).collect();
             let mean = |m: &Map| sure.iter().map(|&i| m.v[i]).sum::<f32>() / sure.len().max(1) as f32;
@@ -729,12 +780,41 @@ mod tests {
                 assert!(avg(&whole, &open) >= 0.95, "{file}: Whole sky holds the open sky: {}", avg(&whole, &open));
             }
             if file.contains("1363") && long > 2048 {
-                let precise = whole_sky_alpha(&picture, &p, true);
+                let precise = whole_sky_alpha(&picture, &p, &fog, true);
                 eprintln!("{file}: Whole + Precise: twigs in the region {:.3}, open sky {:.3}", avg(&precise, &twigs), avg(&precise, &open));
                 assert!(avg(&precise, &twigs) <= 0.2, "{file}: Whole + Precise keeps the twigs out: {}", avg(&precise, &twigs));
             }
+            // FOG (JW 145): per frame (by file stem) a hand-set horizon row (rows above are clear sky) and a box of fog (x0, y0, x1, y1), at 2048 px
+            let stem = std::path::Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            let (horizon, fog_box): (usize, Option<(usize, usize, usize, usize)>) = match stem {
+                "5247" => (600, Some((0, 720, 1400, 1250))),
+                "6981" => (560, Some((700, 640, 1500, 720))),
+                "4310" | "4326" => (520, None),
+                "5978" => (330, None),
+                _ => (0, None),
+            };
+            if horizon > 0 {
+                let (w, h) = (p.w, p.h);
+                let (horizon, scale) = (horizon * h / 1366, 1.0);
+                let _ = scale;
+                let whole_old = whole_sky_alpha(&picture, &p_old, &no_fog(&p_old), false);
+                let clear_old = clear_of(&p_old);
+                let above: Vec<usize> = (0..w * h).filter(|&i| i / w < horizon && p_old.v[i] >= 0.5).collect();
+                let lost = |new: &Map, old: &Map| above.iter().filter(|&&i| old.v[i] >= 0.5 && new.v[i] < 0.5).count() as f32 / above.len().max(1) as f32;
+                eprintln!("{file}: fog: clear sky above the horizon lost: Clear {:.3}% Whole {:.3}%", 100.0 * lost(&clear, &clear_old), 100.0 * lost(&whole, &whole_old));
+                assert!(lost(&clear, &clear_old) <= 0.02 && lost(&whole, &whole_old) <= 0.02, "{file}: the clear sky above the ridges loses over 2%");
+                if let Some((x0, y0, x1, y1)) = fog_box {
+                    let boxed: Vec<usize> = (y0 * h / 1366..y1 * h / 1366).flat_map(|y| (x0..x1.min(w)).map(move |x| y * w + x)).filter(|&i| p_old.v[i] >= 0.5).collect();
+                    let kept = |m: &Map| boxed.iter().filter(|&&i| m.v[i] > 0.5).count() as f32 / boxed.len().max(1) as f32;
+                    eprintln!("{file}: fog box ({} px the old model calls sky) still selected: Clear {:.1}% (was {:.1}%), Whole {:.1}% (was {:.1}%)", boxed.len(), 100.0 * kept(&clear), 100.0 * kept(&clear_old), 100.0 * kept(&whole), 100.0 * kept(&whole_old));
+                    assert!(kept(&clear) <= 0.05 && kept(&whole) <= 0.05, "{file}: the fog is still sky");
+                }
+            }
             if file.contains("7752") {
                 assert!(avg(&whole, &twigs) <= 0.2 || twigs.is_empty(), "{file}: the lit twigs stay out of Whole sky: {}", avg(&whole, &twigs));
+            }
+            if stem == "5978" {
+                assert!(mean(&whole) >= 0.9, "{file}: the dark clouds stay in Whole sky: {}", mean(&whole));
             }
             if file.contains("5292") {
                 assert!(mean(&whole) >= 0.9, "{file}: the dark clouds stay in Whole sky: {}", mean(&whole));
@@ -766,10 +846,18 @@ mod tests {
         for x in 0..5 {
             region[x] = false; // touches the edge: it is the frame's own non-sky
         }
-        let out = fill_small_holes(&region, w, h, 0.001);
+        let mut fogged = vec![false; w * h];
+        for y in 80..83 {
+            for x in 20..23 {
+                region[y * w + x] = false; // 9 px, small, but fog made it: it stays a hole
+                fogged[y * w + x] = true;
+            }
+        }
+        let out = fill_small_holes(&region, &fogged, w, h, 0.001);
         assert!(out[41 * w + 41], "the small hole is filled");
         assert!(!out[65 * w + 65], "the big hole stays");
         assert!(!out[2], "a piece at the frame's edge stays");
+        assert!(!out[81 * w + 21], "a small hole the fog cue made is not filled back");
     }
 
     #[test]
