@@ -1085,8 +1085,11 @@ async function hdrStartMerge() {
       files: hdrState.sources.map((s) => s.path),
       base: base.path,
     });
+    // An answer with no task is a start that did not happen: nothing would ever match or clear the record, and Merge would stay off for good
+    // (Code Reviewer 2608). It fails like a refused start.
+    if (!(r && r.task != null)) throw new Error("the merge did not start: no task was made");
     if (mine()) {
-      Object.assign(hdrState.running, { task: r && r.task != null ? r.task : null, by: r && r.by ? r.by : null });
+      Object.assign(hdrState.running, { task: r.task, by: r.by ? r.by : null });
       hdrSyncMerge();
     }
   } catch (e) {
