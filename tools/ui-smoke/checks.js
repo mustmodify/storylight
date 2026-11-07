@@ -8312,7 +8312,7 @@
         window.__SL_INVOKE_FAIL = { ui_screen_report: "no" };
         const n0 = reports();
         screenReportTick();
-        await wait(20);
+        for (let t = 0; t < 4; t++) await Promise.resolve(); // microtasks only: a timer would let the page's own 500 ms ticker report in between and spoil the count
         ok("a screen report that fails does not count as sent: the next tick asks again", reports() === n0 + 1 && lastScreen === null, `${reports() - n0} ${lastScreen}`);
         // (f) the hue picker's armed state goes with Develop
         const wasScreen = SL.getState().view.screen;
@@ -8323,7 +8323,7 @@
         setScreen(wasScreen);
         window.__SL_INVOKE_FAIL = wasFail;
         screenReportTick();
-        await wait(20);
+        for (let t = 0; t < 4; t++) await Promise.resolve(); // microtasks only: a timer would let the page's own 500 ms ticker report in between and spoil the count
         screenReportTick();
         ok("...and once it goes through, it is not repeated", reports() === n0 + 2 && lastScreen !== null, String(reports() - n0));
       } finally {
