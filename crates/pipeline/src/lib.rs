@@ -1870,11 +1870,12 @@ pub struct ExportImage {
 
 impl ExportImage {
     /// Err when the picture is entirely black (every byte 0) at any size worth a picture: a GPU that did not draw comes back as zeros
-    /// and says Ok (#858), and a black file or tile written as if it were the photo is worse than an error. A photo that really is
-    /// black (a lens-cap frame) gets the same Err; its message says so.
+    /// and says Ok (#858), and a black file or tile written as if it were the photo is worse than an error. The callers decide what a
+    /// black result means: for a tile or a still it is always the bug; for a file the photo may really be black (a lens-cap frame),
+    /// which the caller checks against the frame's own thumbnail.
     pub fn ensure_drawn(&self) -> Result<()> {
         if (self.w as usize) * (self.h as usize) >= 256 && self.rgb.iter().all(|&v| v == 0) {
-            anyhow::bail!("the picture came back entirely black: the GPU did not draw it (or the photo is black)");
+            anyhow::bail!("the picture came back entirely black: the GPU did not draw it");
         }
         Ok(())
     }
@@ -2691,14 +2692,14 @@ impl Viewport {
     /// [`Cancelled`]. For an offscreen 8-bit viewport ([`Viewport::new_offscreen`]).
     ///
     /// An export that the GPU did not draw is an error, never a black picture that reports success (#858): the GPU's validation and
-    /// out-of-memory errors during it are caught here, a viewport already marked lost refuses, and a picture that comes back entirely
-    /// black is refused (nothing is written by the callers on an Err).
+    /// out-of-memory errors during it are caught here and a viewport already marked lost refuses (nothing is written by the callers
+    /// on an Err). Whether an entirely black result is believable is the caller's call ([`ExportImage::ensure_drawn`]): a lens-cap
+    /// frame is black.
     pub fn export_rgb8(&mut self, tile: u32, margin: u32, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<ExportImage> {
         self.gpu_ok()?;
         let device = self.device.clone();
         let img = guarded(&device, || self.export_rgb8_unchecked(tile, margin, progress)).map_err(|e| anyhow!("the GPU failed while exporting: {e}"))??;
         self.gpu_ok()?;
-        img.ensure_drawn()?;
         Ok(img)
     }
 
@@ -2828,16 +2829,8 @@ impl Viewport {
     /// set aside for the draw and put back after, success or not (#852). The draw is the same pass into the same format, so the
     /// pixels equal an offscreen viewport's.
     ///
-    /// Checked like [`Viewport::export_rgb8`] (#858): a GPU error during it, a lost device or an entirely black result is an Err.
+    /// Checked like [`Viewport::export_rgb8`] (#858): a GPU error during it or a lost device is an Err.
     pub fn export_fit_rgb8(&mut self, long_edge: u32) -> Result<ExportImage> {
-        let img = self.export_fit_rgb8_unfailed(long_edge)?;
-        img.ensure_drawn()?;
-        Ok(img)
-    }
-
-    /// [`Viewport::export_fit_rgb8`] with the GPU checks but without the entirely-black refusal: what a mask's alpha readback is when
-    /// nothing is selected.
-    fn export_fit_rgb8_unfailed(&mut self, long_edge: u32) -> Result<ExportImage> {
         self.gpu_ok()?;
         let device = self.device.clone();
         let img = guarded(&device, || self.export_fit_rgb8_inner(long_edge)).map_err(|e| anyhow!("the GPU failed while drawing the fit picture: {e}"))??;
@@ -2915,7 +2908,7 @@ impl Viewport {
         }
         let style = self.mask_overlay_style;
         self.mask_overlay_style = masks::OVERLAY_ALPHA_ONLY;
-        let shot = self.export_fit_rgb8_unfailed(96);
+        let shot = self.export_fit_rgb8(96);
         self.mask_overlay_style = style;
         let shot = shot?;
         let n = (shot.rgb.len() / 3).max(1);
@@ -7235,6 +7228,7 @@ mod tests {
         };
         assert!(vp.export_rgb8(128, EXPORT_TILE_MARGIN, &mut |_, _| true).is_ok(), "a working viewport exports");
         assert!(vp.export_fit_rgb8(64).is_ok(), "and draws a fit picture");
+        assert!(vp.export_rgb8(128, EXPORT_TILE_MARGIN, &mut |_, _| true).unwrap().ensure_drawn().is_ok(), "a drawn picture passes the black check");
         *vp.lost.lock().unwrap() = Some("test: the device was reset".to_string());
         let full = vp.export_rgb8(128, EXPORT_TILE_MARGIN, &mut |_, _| true);
         assert!(full.is_err() && full.err().unwrap().to_string().contains("device was reset"), "a lost GPU: no full export");

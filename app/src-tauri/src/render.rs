@@ -167,6 +167,8 @@ impl Target for Viewport {
     }
     fn tile(&mut self, long_edge: u32) -> anyhow::Result<TilePixels> {
         let img = self.export_fit_rgb8(long_edge)?;
+        // a tile or a still of the photo on screen that is entirely black is the GPU not drawing, never the photo (#858)
+        img.ensure_drawn()?;
         Ok(TilePixels { rgb: img.rgb, w: img.w, h: img.h })
     }
     fn lost(&self) -> Option<String> {
