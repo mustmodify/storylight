@@ -32,6 +32,7 @@ pub mod models;
 pub mod name;
 pub mod order;
 pub mod photo_collection;
+pub mod photo_remove;
 pub mod photo_export;
 pub mod preset;
 pub mod stack;

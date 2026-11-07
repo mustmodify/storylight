@@ -1439,6 +1439,34 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_photo_is_not_already_imported_and_an_explicit_import_brings_it_back() {
+        let c = with_stacks("remove-reimport");
+        // the duplicate skip (#795) reads the remembered content keys
+        c.transaction(|tx| {
+            tx.tx.execute("INSERT INTO meta(key, value) VALUES(?1, 'k')", ["content_key:c:/shoot/c.cr3"])?;
+            Ok(())
+        })
+        .unwrap();
+        let inverse = c.transaction(|tx| remove(&["c.cr3"]).apply(tx, &by())).unwrap();
+        assert_eq!(rows(&c, "SELECT count(*) FROM meta WHERE key=?1", "content_key:c:/shoot/c.cr3"), 0, "a removed photo's content key is forgotten: it does not count as imported");
+        // an explicit import of the same file lands it again and clears the exclusion
+        c.photo_add(&[(C.to_string(), 1_700_000_000)]).unwrap();
+        assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", C), 1, "an explicit import brings it back");
+        assert_eq!(rows(&c, "SELECT count(*) FROM excluded WHERE path=?1", C), 0, "and it is off the excluded list");
+        let _ = inverse;
+        // undo of a removal, when nothing came back, restores the key
+        let c2 = with_stacks("remove-key-undo");
+        c2.transaction(|tx| {
+            tx.tx.execute("INSERT INTO meta(key, value) VALUES(?1, 'k')", ["content_key:c:/shoot/c.cr3"])?;
+            Ok(())
+        })
+        .unwrap();
+        let inv = c2.transaction(|tx| remove(&["c.cr3"]).apply(tx, &by())).unwrap();
+        c2.transaction(|tx| inv.apply(tx, &by())).unwrap();
+        assert_eq!(rows(&c2, "SELECT count(*) FROM meta WHERE key=?1", "content_key:c:/shoot/c.cr3"), 1, "undo restores it");
+    }
+
+    #[test]
     fn the_excluded_list_survives_a_restart() {
         let tag = "remove-restart";
         let c = with_stacks(tag);

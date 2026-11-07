@@ -149,6 +149,11 @@ impl CatalogTx<'_> {
             for row in self.rows_json("recents", "kind='photo' AND path=?1", &[&path])? {
                 rows.push(RemovedRow { table: "recents".into(), row });
             }
+            // the remembered content key (#795): the import's duplicate skip reads these, and a removed photo must not count as "already imported"
+            let ckey = format!("content_key:{}", pathkey::canon(&path));
+            for row in self.rows_json("meta", "key=?1", &[&ckey])? {
+                rows.push(RemovedRow { table: "meta".into(), row });
+            }
             // a loose photo's place among the collection's elements (a stack member's is the stack's, restored with the stacks)
             for row in self.rows_json("entries", "child_kind='photo' AND child_id=?1 AND parent_kind='collection'", &[&id])? {
                 rows.push(RemovedRow { table: "entries".into(), row });
@@ -160,6 +165,7 @@ impl CatalogTx<'_> {
                 self.tx.execute(&format!("DELETE FROM {t} WHERE path=?1"), [&path])?;
             }
             self.tx.execute("DELETE FROM recents WHERE kind='photo' AND path=?1", [&path])?;
+            self.tx.execute("DELETE FROM meta WHERE key=?1", [&ckey])?;
             self.tx.execute("DELETE FROM entries WHERE child_kind='photo' AND child_id=?1", [id])?;
             self.tx.execute("DELETE FROM photos WHERE id=?1", [id])?;
             self.tx.execute(
@@ -213,6 +219,11 @@ impl CatalogTx<'_> {
             }
             for r in p.rows.iter().filter(|r| r.table != "photos") {
                 // (a loose photo's place among the elements is one of these rows; a stack member's comes with the stacks below)
+                if r.table == "meta" {
+                    if let Some(k) = r.row.get("key").and_then(Value::as_str) {
+                        self.tx.execute("DELETE FROM meta WHERE key=?1", [k])?; // recomputed meanwhile: the recorded one stands
+                    }
+                }
                 self.insert_row(&r.table, &r.row)?;
             }
             if p.cover {

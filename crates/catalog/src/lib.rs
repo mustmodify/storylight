@@ -3112,6 +3112,8 @@ impl Catalog {
     pub fn photo_add(&self, rows: &[(String, i64)]) -> Result<()> {
         self.transaction(|tx| {
             for (path, mtime) in rows {
+                // an explicit import of a file brings a removed photo back (#859): only the background walk honours the excluded list
+                tx.tx.execute("DELETE FROM excluded WHERE path = ?1", [pathkey::canon(path)])?;
                 tx.load_image(path, Some(*mtime))?;
                 tx.tx.execute("UPDATE photos SET mtime = ?2 WHERE path = ?1", params![pathkey::canon(path), mtime])?;
             }
