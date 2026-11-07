@@ -1578,6 +1578,25 @@
     .copy-card { position: fixed; left: 50%; top: 22%; transform: translateX(-50%); z-index: 60; background: var(--raised); border: 1px solid var(--accent); border-radius: 8px; padding: 14px 18px; display: flex; flex-direction: column; gap: 6px; min-width: 240px; }
     .copy-card h3 { margin: 0; font-size: 14px; }
     .mask-bar { display: flex; gap: 8px; padding: 6px 0; }
+    /* The Masks tab (#853): the list of masks, the 3-across tiles that make one, and one mask's settings behind a Back bar */
+    .mask-section-head { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); margin: 10px 0 6px; }
+    .mask-tiles-sub { font-size: 12px; color: var(--dim); margin: 6px 0 4px; }
+    .mask-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border: 1px solid var(--line, #444); border-radius: 6px; margin-bottom: 4px; cursor: pointer; }
+    .mask-row:hover { border-color: var(--dim); }
+    .mask-row .mask-ico { flex: none; color: var(--dim); }
+    .mask-row-name { flex: 1; min-width: 0; background: transparent; color: var(--text); border: 1px solid transparent; border-radius: 4px; padding: 2px 4px; font-size: 13px; }
+    .mask-row-name:hover, .mask-row-name:focus { border-color: var(--line, #444); }
+    .mask-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .mask-tile { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 4px 8px; border: 1px solid var(--line, #444); border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+    .mask-tile:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+    .mask-tile:disabled { opacity: .45; cursor: default; }
+    .mask-tile-word { text-align: center; line-height: 1.2; }
+    .mask-tile-note { font-size: 10px; color: var(--dim); min-height: 0; }
+    .mask-tile-note:empty { display: none; }
+    .mask-drill-head { display: flex; align-items: center; gap: 10px; padding: 6px 0 8px; }
+    .mask-backbtn { background: transparent; border: 1px solid var(--line, #444); color: var(--text); border-radius: 6px; padding: 3px 8px; font: inherit; font-size: 12px; cursor: pointer; }
+    .mask-drill-name { display: flex; align-items: center; gap: 6px; font-weight: 600; min-width: 0; }
+    .mask-drill-name .mask-ico { color: var(--accent); }
     .mask-head { display: flex; gap: 8px; align-items: center; }
     .mask-head .mask-name { flex: 1; min-width: 0; background: transparent; color: var(--text); border: 1px solid transparent; border-radius: 4px; padding: 2px 4px; font-size: 13px; }
     .mask-head .mask-name:hover, .mask-head .mask-name:focus { border-color: var(--line, #444); }
