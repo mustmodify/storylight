@@ -545,8 +545,6 @@ impl CatalogTx<'_> {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| key.clone());
         let coll = Catalog::collection_for_photo(&self.tx, &key);
-        // a flag written on a path is a deliberate act on that file (an HDR merge registering its new DNG): it is not "removed" any more (#859)
-        self.tx.execute("DELETE FROM excluded WHERE path = ?1", [&key])?;
         self.tx.execute(
             "INSERT INTO photos(path, collection_id, filename, flag, edited_at, xmp_dirty)
              VALUES(?1, ?2, ?3, ?4, unixepoch('subsec'), 1)
@@ -3115,7 +3113,7 @@ impl Catalog {
         self.transaction(|tx| {
             for (path, mtime) in rows {
                 // an explicit import of a file brings a removed photo back (#859): only the background walk honours the excluded list
-                tx.tx.execute("DELETE FROM excluded WHERE path = ?1", [pathkey::canon(path)])?;
+                tx.clear_exclusion_of_path(&pathkey::canon(path))?;
                 tx.load_image(path, Some(*mtime))?;
                 tx.tx.execute("UPDATE photos SET mtime = ?2 WHERE path = ?1", params![pathkey::canon(path), mtime])?;
             }

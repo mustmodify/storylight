@@ -1477,9 +1477,17 @@ mod tests {
         c.place_loose(COLL, &["c.cr3".to_string(), "f.cr3".to_string()]).unwrap();
         assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", C), 0);
         assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", "c:/shoot/f.cr3"), 1, "place_loose adds the others");
-        // a deliberate flag on the path (an HDR merge registering its new DNG) is not 'removed'
+        // a flag written on the path (how a sidecar's pick reaches the catalog) does NOT bring it back; only an explicit creation does
         c.transaction(|tx| tx.set_flag(C, 1, Actor::User, SeqId::next())).unwrap();
-        assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", C), 1, "a flag on it registers it again");
+        assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", C), 0, "a flag on it leaves it removed");
+        // an HDR merge registering its new output clears the exclusion first, then flags/stacks it
+        let coll = c.transaction(|tx| tx.collection_row(COLL)).unwrap();
+        c.transaction(|tx| {
+            tx.clear_exclusion(coll, "c.cr3")?;
+            tx.set_flag(C, 1, Actor::User, SeqId::next())
+        })
+        .unwrap();
+        assert_eq!(rows(&c, "SELECT count(*) FROM photos WHERE path=?1", C), 1, "after clear_exclusion the file registers");
         assert_eq!(rows(&c, "SELECT count(*) FROM excluded WHERE path=?1", C), 0);
     }
 

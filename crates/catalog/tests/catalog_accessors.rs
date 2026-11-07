@@ -247,3 +247,38 @@ fn corrupt_catalog_set_aside_and_rebuilt() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #859: a photo removed from Storylight stays removed when its sidecar (still on disk) carries a pick and an edit: the sidecar sync does
+/// not bring it back; an explicit import does.
+#[test]
+fn a_removed_photos_sidecar_does_not_bring_it_back() {
+    let dir = scratch_dir("removed-sidecar");
+    let cat = open_fresh(&dir);
+    let shoot = dir.join("shoot");
+    std::fs::create_dir_all(&shoot).unwrap();
+    let shoot_s = shoot.to_string_lossy().into_owned();
+    cat.collection_add(&shoot_s, "Shoot", "registered").unwrap();
+    let media = shoot.join("IMG_0200.CR3");
+    std::fs::write(&media, b"raw bytes").unwrap();
+    storylight_catalog::xmp::write_sidecar(
+        &media,
+        &storylight_catalog::xmp::SidecarState { flag: 1, label: None, params_json: Some(r#"{"exposure":0.5}"#.into()), params_version: 1, caption: None, exif_orientation: None },
+    )
+    .unwrap();
+    cat.seed_dir_from_sidecars(&shoot).unwrap();
+    assert_eq!(cat.flags_under(&shoot_s).unwrap().len(), 1, "seeded once");
+    let by = storylight_catalog::ops::By { actor: storylight_catalog::Actor::User, seq: storylight_catalog::SeqId::next() };
+    cat.transaction(|tx| storylight_catalog::Op::RemoveFiles { collection: storylight_catalog::pathkey::canon_keep_case(&shoot_s), files: vec!["IMG_0200.CR3".into()] }.apply(tx, &by)).unwrap();
+    assert!(cat.flags_under(&shoot_s).unwrap().is_empty(), "removed");
+    // the sidecar is still there, newer than nothing: a sync must not re-add the photo or its edit
+    cat.seed_dir_from_sidecars(&shoot).unwrap();
+    assert!(cat.flags_under(&shoot_s).unwrap().is_empty(), "the sidecar's pick does not bring it back");
+    assert!(cat.develop_get(&media.to_string_lossy()).unwrap().is_none(), "nor its edit");
+    // an explicit import does
+    cat.photo_add(&[(media.to_string_lossy().into_owned(), 1_700_000_000)]).unwrap();
+    assert!(cat.excluded_files(&shoot_s).unwrap().is_empty(), "an explicit import clears the exclusion");
+    // (the row is fresher than the sidecar, as after any import: the pick is not re-read, but the photo is a photo again)
+    cat.set_flag(&media.to_string_lossy(), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+    assert_eq!(cat.flags_under(&shoot_s).unwrap().len(), 1, "it takes a flag again: it is back");
+}
+

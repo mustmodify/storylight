@@ -1209,6 +1209,9 @@ fn v34_excluded(tx: &Transaction) -> Result<()> {
          CREATE INDEX excluded_collection ON excluded(collection_id);
          CREATE TRIGGER photos_not_excluded BEFORE INSERT ON photos
            WHEN EXISTS (SELECT 1 FROM excluded WHERE path = NEW.path)
+           BEGIN SELECT RAISE(IGNORE); END;
+         CREATE TRIGGER develop_edits_not_excluded BEFORE INSERT ON develop_edits
+           WHEN EXISTS (SELECT 1 FROM excluded WHERE path = NEW.path)
            BEGIN SELECT RAISE(IGNORE); END;",
     )?;
     Ok(())

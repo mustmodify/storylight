@@ -111,7 +111,7 @@ impl CatalogTx<'_> {
     fn insert_row(&self, table: &str, row: &Map<String, Value>) -> Result<()> {
         let cols: Vec<&String> = row.keys().collect();
         let sql = format!(
-            "INSERT INTO {table}({}) VALUES({})",
+            "INSERT OR REPLACE INTO {table}({}) VALUES({})",
             cols.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(","),
             (1..=cols.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",")
         );
@@ -234,6 +234,27 @@ impl CatalogTx<'_> {
             }
         }
         self.restore_stacks(coll, &removed.stacks, &[])
+    }
+}
+
+impl CatalogTx<'_> {
+    /// An EXPLICIT creation of the file brings a removed photo back: take `filename` of collection row `coll` off the excluded list (#859).
+    /// Only a person's own act does this (an import, an HDR merge registering its new output); the sidecar sync and the folder walk
+    /// leave the list alone.
+    pub fn clear_exclusion(&self, coll: i64, filename: &str) -> Result<()> {
+        let coll_path: String = self.tx.query_row("SELECT path FROM collections WHERE id=?1", [coll], |r| r.get(0))?;
+        let path = pathkey::canon(&pathkey::join(&coll_path, filename));
+        self.clear_exclusion_of_path(&path)
+    }
+
+    /// [`CatalogTx::clear_exclusion`] for a canonical photo path. The folder's sidecar seed is remembered as done while the folder is as
+    /// the last seed left it, so the gate is forgotten too: the file's sidecar is read again on the next seed.
+    pub(crate) fn clear_exclusion_of_path(&self, path: &str) -> Result<()> {
+        self.tx.execute("DELETE FROM excluded WHERE path=?1", [path])?;
+        if let Some(dir) = pathkey::parent(path) {
+            self.tx.execute("DELETE FROM meta WHERE key=?1", [format!("{}{}", crate::SEED_GATE_PREFIX, pathkey::canon(dir))])?;
+        }
+        Ok(())
     }
 }
 
