@@ -230,22 +230,39 @@ pub fn purge(root: &Path, now: i64, max_age_ms: i64, bin: &dyn Fn(&Path) -> Resu
             }
         }
         if all {
-            let _ = std::fs::remove_dir_all(entry.path());
+            remove_empty_dirs(&entry.path());
         }
     }
     (binned, left)
 }
 
+/// The files under `dir`, found without following a link (a link, a junction, is neither listed nor entered).
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.filter_map(|e| e.ok()) {
-        let p = e.path();
-        if p.is_dir() {
-            collect_files(&p, out);
-        } else {
-            out.push(p);
+        let Ok(t) = e.file_type() else { continue };
+        if t.is_symlink() {
+            continue;
+        }
+        if t.is_dir() {
+            collect_files(&e.path(), out);
+        } else if t.is_file() {
+            out.push(e.path());
         }
     }
+}
+
+/// Take away `dir` and the folders under it, bottom-up, only while each is empty: `remove_dir` refuses a folder with anything left in it (a file the
+/// listing missed, a link), so nothing is ever deleted for good here.
+fn remove_empty_dirs(dir: &Path) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.filter_map(|e| e.ok()) {
+            if e.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false) {
+                remove_empty_dirs(&e.path());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
 }
 
 /// The library's holding folder entries that are due: at the next start and once a minute while Storylight runs (thirty minutes after the delete).
@@ -381,6 +398,42 @@ mod tests {
     }
 
     /// The bus command does it, and the holding folder is a dot folder, which the folder walk skips.
+    /// Clearing a holding entry removes only empty folders: a file the bin call left behind survives (nothing is deleted for good), and a link
+    /// in the entry is neither followed nor listed.
+    #[test]
+    fn purging_removes_only_empty_folders_and_never_follows_a_link() {
+        let (lib, shoot, cat) = setup("empty-only");
+        put(&cat, &shoot, "a.CR3", b"raw a");
+        perform(&cat, &lib, &shoot, &["a.CR3".into()], &[], "m5", Actor::User, 5_000).unwrap();
+        let entry = lib.join(HOLD_DIR).join("5000");
+        // a file the listing never saw, deeper in the entry
+        let stray = entry.join("2026").join("shoot").join("deeper");
+        std::fs::create_dir_all(&stray).unwrap();
+        std::fs::write(stray.join("stray.bin"), b"keep").unwrap();
+        // the bin call says yes but takes nothing away: the folder is then not empty
+        let polite = |_: &Path| -> Result<(), String> { Ok(()) };
+        let (n, _) = purge(&lib, i64::MAX / 2, 0, &polite);
+        assert_eq!(n, 2, "both listed files were handed to the bin");
+        assert!(stray.join("stray.bin").exists(), "a file still there is never deleted for good");
+        assert!(entry.join("2026").join("shoot").join("a.CR3").exists(), "neither is one the bin did not take");
+        // a link to a folder outside is not followed
+        let outside = lib.parent().unwrap().join("outside-target");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("precious.CR3"), b"mine").unwrap();
+        let link = entry.join("link");
+        if std::os::windows::fs::symlink_dir(&outside, &link).is_ok() {
+            let seen: RefCell<Vec<String>> = RefCell::new(Vec::new());
+            let bin = |p: &Path| -> Result<(), String> {
+                seen.borrow_mut().push(p.to_string_lossy().into_owned());
+                Ok(())
+            };
+            purge(&lib, i64::MAX / 2, 0, &bin);
+            assert!(!seen.borrow().iter().any(|p| p.contains("precious")), "a file behind a link is not listed");
+            assert!(outside.join("precious.CR3").exists(), "and not touched");
+        }
+        let _ = std::fs::remove_dir_all(lib.parent().unwrap());
+    }
+
     #[test]
     fn the_command_holds_the_files() {
         let (lib, shoot, cat) = setup("cmd");
@@ -403,7 +456,7 @@ mod tests {
         let sent: RefCell<Vec<String>> = RefCell::new(Vec::new());
         let bin = |p: &Path| -> Result<(), String> {
             sent.borrow_mut().push(p.file_name().unwrap().to_string_lossy().into_owned());
-            Ok(())
+            std::fs::remove_file(p).map_err(|e| e.to_string()) // what the real bin does: the file leaves the folder
         };
         let age = HOLD_MINUTES * 60_000;
         let (n, left) = purge(&lib, 10_000 + 10 * 60_000, age, &bin);
