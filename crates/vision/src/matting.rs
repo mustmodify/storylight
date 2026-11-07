@@ -33,7 +33,8 @@ pub struct Options {
     pub max_iter: usize,
     /// The most pixels a solve's box may hold; a piece with a bigger box is split.
     pub max_box: usize,
-    /// How far (px) neighbouring boxes of a split piece overlap.
+    /// The least overlap (px) between neighbouring boxes of a split piece; a piece whose band is wider than this overlaps by 1.5 x its
+    /// band width instead (the split error is the overlap against the band's width, so this keeps it small whatever the band).
     pub overlap: usize,
 }
 
@@ -265,7 +266,8 @@ fn solve_box(planes: &[Vec<f32>; 3], trimap: &[u8], init: Option<&Map>, frame: (
 fn solve_split(planes: &[Vec<f32>; 3], trimap: &[u8], init: Option<&Map>, frame: (usize, usize), bx: (usize, usize, usize, usize), members: &[u32], opts: &Options, alpha: &mut Map) -> (usize, usize) {
     let fw = frame.0;
     let (x0, y0, bw, bh) = bx;
-    let ov = opts.overlap.max(8);
+    let width = band_width(members, trimap, frame);
+    let ov = opts.overlap.max(8).max((1.5 * width).ceil() as usize);
     // a grid of sub-boxes whose area is under the cap, `ov` px overlapping
     let side = ((opts.max_box as f64).sqrt() as usize).saturating_sub(2 * PAD);
     let side = side.max(4 * ov);
@@ -320,6 +322,49 @@ fn solve_split(planes: &[Vec<f32>; 3], trimap: &[u8], init: Option<&Map>, frame:
         }
     }
     (iterations, count)
+}
+
+/// How thick a piece's band of unknown pixels is: twice the 95th percentile of each member's distance to the nearest held pixel (chamfer,
+/// pixels), so a band of one width gives that width and a few wide places do not set it.
+fn band_width(members: &[u32], trimap: &[u8], frame: (usize, usize)) -> f32 {
+    let (fw, fh) = frame;
+    let (mut x0, mut y0, mut x1, mut y1) = (fw, fh, 0usize, 0usize);
+    for &m in members {
+        let (x, y) = (m as usize % fw, m as usize / fw);
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x + 1);
+        y1 = y1.max(y + 1);
+    }
+    let (bw, bh) = (x1 - x0 + 2, y1 - y0 + 2); // one held pixel all round
+    let inf = 1e9f32;
+    let mut d = vec![0.0f32; bw * bh];
+    for y in 1..bh - 1 {
+        for x in 1..bw - 1 {
+            if trimap[(y0 + y - 1) * fw + x0 + x - 1] == UNKNOWN {
+                d[y * bw + x] = inf;
+            }
+        }
+    }
+    for y in 1..bh - 1 {
+        for x in 1..bw - 1 {
+            let i = y * bw + x;
+            if d[i] > 0.0 {
+                d[i] = d[i].min(d[i - 1] + 1.0).min(d[i - bw] + 1.0).min(d[i - bw - 1] + 1.414).min(d[i - bw + 1] + 1.414);
+            }
+        }
+    }
+    for y in (1..bh - 1).rev() {
+        for x in (1..bw - 1).rev() {
+            let i = y * bw + x;
+            if d[i] > 0.0 {
+                d[i] = d[i].min(d[i + 1] + 1.0).min(d[i + bw] + 1.0).min(d[i + bw + 1] + 1.414).min(d[i + bw - 1] + 1.414);
+            }
+        }
+    }
+    let mut ds: Vec<f32> = members.iter().map(|&m| { let (x, y) = (m as usize % fw - x0 + 1, m as usize / fw - y0 + 1); d[y * bw + x] }).collect();
+    ds.sort_by(|a, b| a.total_cmp(b));
+    2.0 * ds[((ds.len() as f32 * 0.95) as usize).min(ds.len() - 1)]
 }
 
 /// The weight of position `p` for a sub-box spanning `[s, e)`: 1 inside, a linear ramp over the `ov` px at an edge shared with a neighbour.
@@ -739,6 +784,53 @@ mod tests {
         let worst = diffs.iter().cloned().fold(0.0f32, f32::max);
         let mean = diffs.iter().sum::<f32>() / diffs.len() as f32;
         assert!(worst <= 0.01, "the split solve differs from the unsplit one by {worst} at most ({mean} on average)");
+    }
+
+    #[test]
+    fn a_bands_width_is_twice_its_depth_from_the_held_pixels() {
+        let (w, h) = (80usize, 60usize);
+        let trimap = band(w, h, 30, 50); // 20 px wide
+        let members: Vec<u32> = (0..w * h).filter(|&i| trimap[i] == UNKNOWN).map(|i| i as u32).collect();
+        let width = band_width(&members, &trimap, (w, h));
+        assert!((width - 20.0).abs() <= 2.5, "a 20 px band is measured as {width}");
+    }
+
+    /// The sky around a lone tree, where the model is unsure (it says 0.5 over the open sky, 0.35 on the twigs): the hybrid trimap holds the
+    /// open sky as sky (the trial's p > 0.9 left all of it unknown, and an unknown sky floats), and the solve fills it, twigs kept thin.
+    #[test]
+    fn the_open_sky_around_a_lone_tree_is_held_and_filled_though_the_model_is_unsure() {
+        use crate::refine::{colour_key, SKY_KEY_SIGMA};
+        let (w, h) = (160usize, 160usize);
+        let mut seed = 5u32;
+        let mut noise = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((seed >> 16) & 0xff) as f32 / 255.0 * 4.0 - 2.0
+        };
+        // a trunk up the middle and four twigs: dark pixels on a bright sky
+        let twig = |x: usize, y: usize| -> bool {
+            let (fx, fy) = (x as f32, y as f32);
+            (fx - 80.0).abs() < 3.0
+                || ((fx - 80.0) - 0.6 * (120.0 - fy)).abs() < 1.2 && fy < 120.0 && fy > 30.0
+                || ((fx - 80.0) + 0.6 * (120.0 - fy)).abs() < 1.2 && fy < 120.0 && fy > 30.0
+                || ((fx - 80.0) - 1.4 * (90.0 - fy)).abs() < 1.0 && fy < 90.0 && fy > 20.0
+                || ((fx - 80.0) + 1.4 * (90.0 - fy)).abs() < 1.0 && fy < 90.0 && fy > 20.0
+        };
+        let img = RgbImage::from_fn(w as u32, h as u32, |x, y| {
+            let base = if twig(x as usize, y as usize) { [70.0, 60.0, 50.0] } else { [226.0, 230.0, 238.0] };
+            image::Rgb([0, 1, 2].map(|c| (base[c] + noise()).clamp(0.0, 255.0) as u8))
+        });
+        let p = Map { w, h, v: (0..w * h).map(|i| if twig(i % w, i / w) { 0.35 } else { 0.5 }).collect() };
+        let key = colour_key(&img, &p, 16, SKY_KEY_SIGMA);
+        let trimap = hybrid_trimap(&key, &p, 3);
+        let sky_share = trimap.iter().filter(|&&t| t == SKY).count() as f32 / (w * h) as f32;
+        assert!(sky_share > 0.4, "the open sky is held as sky: {sky_share} of the frame");
+        let (alpha, _) = solve(&img, &trimap, Some(&key), &Options::default());
+        let open: Vec<usize> = (0..w * h).filter(|&i| !twig(i % w, i / w) && (i % w).abs_diff(80) > 6).collect();
+        let fill = open.iter().map(|&i| alpha.v[i]).sum::<f32>() / open.len() as f32;
+        assert!(fill >= 0.95, "the open sky comes out as sky after the solve: {fill}");
+        let trunk: Vec<usize> = (0..w * h).filter(|&i| (i % w).abs_diff(80) < 2 && (45..110).contains(&(i / w))).collect();
+        let trunk_alpha = trunk.iter().map(|&i| alpha.v[i]).sum::<f32>() / trunk.len() as f32;
+        assert!(trunk_alpha <= 0.1, "the trunk stays out of the sky: {trunk_alpha}");
     }
 
     #[test]

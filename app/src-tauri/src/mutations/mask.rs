@@ -15,15 +15,17 @@ use crate::commands::{Ctx, Run};
 use crate::tasks;
 
 pub const ADD: &str = "develop.mask.add";
+pub const PRECISE: &str = "develop.mask.precise.set";
 
 /// The most masks a photo has (the shader's limit, masks.rs `MAX_MASKS`).
 const MAX_MASKS: usize = storylight_pipeline::masks::MAX_MASKS;
 
 /// The mask the edit gets: one `raster` range naming the stored raster, no adjustment yet.
-pub fn mask_json(raster: &str, name: &str) -> Value {
+pub fn mask_json(raster: &str, name: &str, group: &str) -> Value {
     json!({
         "id": format!("ai-{raster}"),
         "name": name,
+        "group": if group == "foliage" { "plants" } else { group },
         "invert": false,
         "amount": 100,
         "components": [{ "op": "add", "invert": false, "kind": "raster", "raster": raster }],
@@ -92,7 +94,7 @@ pub fn add(c: &Ctx) -> Result<Run, String> {
         if masks.len() >= MAX_MASKS {
             anyhow::bail!("a photo has at most {MAX_MASKS} masks; delete one first");
         }
-        masks.push(mask_json(&id, &name));
+        masks.push(mask_json(&id, &name, &job_group));
         let mut payload = json!({ "paths": [path], "settings": { "masks": masks }, "mode": "set" });
         for (k, v) in [("actor", actor), ("seq", seq)] {
             if let Some(v) = v {
@@ -107,13 +109,114 @@ pub fn add(c: &Ctx) -> Result<Run, String> {
     Ok(Run::Done(json!({ "task": task, "group": group })))
 }
 
+/// Precise edges (#860) on a SKY mask, on or off: `develop.mask.precise.set {path, mask, on}`. Off, or on once a matte exists, swaps the mask's
+/// two stored selections (the colour-keyed one and the closed-form matting one) in ONE change of the photo's edit. On the first time the
+/// matting is made, in a task (it takes seconds to tens of seconds, with progress in the Tasks panel), and the swap happens when it is
+/// done; the keyed selection stays on the mask meanwhile. Either way it is one undo step. Off by default and never switched on by itself.
+pub fn precise(c: &Ctx) -> Result<Run, String> {
+    let p = &c.msg.payload;
+    let path = p.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("path is required: the photo.")?.to_string();
+    let id = p.get("mask").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("mask is required: the id of the sky mask.")?.to_string();
+    let on = p.get("on").and_then(Value::as_bool).ok_or("on is required: true or false.")?;
+    if !c.cat.photo_exists(&path).map_err(|e| e.to_string())? {
+        return Err(format!("Not changed: {path} is not in the catalog."));
+    }
+    let masks = masks_of(c.cat, &path)?;
+    let m = masks.iter().find(|m| m.get("id").and_then(Value::as_str) == Some(id.as_str())).ok_or_else(|| format!("Not changed: the photo has no mask with the id {id:?}."))?;
+    if m.get("group").and_then(Value::as_str) != Some("sky") {
+        return Err("Precise edges is for a Sky mask made with the Sky tile.".to_string());
+    }
+    let now = m.get("precise").and_then(Value::as_bool).unwrap_or(false);
+    let alt = m.get("alt_raster").and_then(Value::as_str).unwrap_or("").to_string();
+    if now == on {
+        return Ok(Run::Done(json!({ "unchanged": true, "precise": now })));
+    }
+    if on && alt.is_empty() {
+        storylight_library::ai_mask::availability("sky")?;
+    }
+    let (actor, seq) = (p.get("actor").cloned(), p.get("seq").cloned());
+    let file = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let need_matte = on && alt.is_empty();
+    let spec = tasks::Spec {
+        kind: "precise-edges",
+        label: format!("Precise edges of the sky in {file}"),
+        resource: tasks::Resource::IndexCpu,
+        class: tasks::Class::Action,
+        total: if need_matte { 4 } else { 1 },
+        writes_disk: false,
+    };
+    let mask_id = id.clone();
+    let task = tasks::spawn_job_task(spec, move |task| {
+        let cat = crate::CATALOG.get().ok_or_else(|| anyhow::anyhow!("the catalog is not ready"))?;
+        tasks::progress(task, 0);
+        // the matte, when there is none yet: made and stored first, the mask swapped to it after
+        let made = if need_matte {
+            let made = storylight_library::ai_mask::make_precise(&path, &mut |done| tasks::progress(task, done)).map_err(anyhow::Error::msg)?;
+            let rid = made.id();
+            let row = cat.photo_id_of(&path)?.ok_or_else(|| anyhow::anyhow!("{path} is no longer in the catalog"))?;
+            cat.mask_raster_put(&rid, row, made.w, made.h, &made.alpha, &made.source)?;
+            Some(rid)
+        } else {
+            None
+        };
+        // the masks as they are NOW (the user may have changed them while it ran)
+        let mut masks = masks_of(cat, &path).map_err(anyhow::Error::msg)?;
+        let m = masks.iter_mut().find(|m| m.get("id").and_then(Value::as_str) == Some(mask_id.as_str())).ok_or_else(|| anyhow::anyhow!("the mask was deleted while the precise edges were made"))?;
+        swap_selection(m, made.as_deref(), on)?;
+        let mut payload = json!({ "paths": [path], "settings": { "masks": masks }, "mode": "set" });
+        for (k, v) in [("actor", actor), ("seq", seq)] {
+            if let Some(v) = v {
+                payload[k] = v;
+            }
+        }
+        storylight_bus::bus()
+            .call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(30))
+            .map_err(anyhow::Error::msg)?;
+        Ok(if on { "Precise edges on".to_string() } else { "Precise edges off".to_string() })
+    });
+    Ok(Run::Done(json!({ "task": task, "mask": id, "on": on })))
+}
+
+/// Switch a sky mask between its two stored selections: on, the component reads `matte` (just made) or the mask's `alt_raster`, and the
+/// raster it read goes to `alt_raster`; off, the other way round. Err when there is nothing to swap to.
+fn swap_selection(m: &mut Value, matte: Option<&str>, on: bool) -> anyhow::Result<()> {
+    let current = m.pointer("/components/0/raster").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| anyhow::anyhow!("the mask has no stored selection to swap"))?.to_string();
+    let other = match matte {
+        Some(r) => r.to_string(),
+        None => m.get("alt_raster").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| anyhow::anyhow!("the mask has no second selection to swap to"))?.to_string(),
+    };
+    m["components"][0]["raster"] = json!(other);
+    m["alt_raster"] = json!(current);
+    m["precise"] = json!(on);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// #860: the swap puts the matte on the mask and the keyed selection on the side, and back, in the one change.
+    #[test]
+    fn precise_edges_swaps_the_masks_two_selections() {
+        let mut m = mask_json("rkey", "Sky", "sky");
+        assert_eq!(m["group"], "sky");
+        swap_selection(&mut m, Some("rmatte"), true).unwrap();
+        assert_eq!((m["components"][0]["raster"].as_str(), m["alt_raster"].as_str(), m["precise"].as_bool()), (Some("rmatte"), Some("rkey"), Some(true)));
+        swap_selection(&mut m, None, false).unwrap();
+        assert_eq!((m["components"][0]["raster"].as_str(), m["alt_raster"].as_str(), m["precise"].as_bool()), (Some("rkey"), Some("rmatte"), Some(false)));
+        swap_selection(&mut m, None, true).unwrap();
+        assert_eq!(m["components"][0]["raster"], "rmatte", "on again costs nothing: the stored matte is used");
+        let mut none = json!({ "components": [{ "kind": "raster", "raster": "r1" }] });
+        assert!(swap_selection(&mut none, None, true).is_err(), "nothing to swap to without a second selection");
+        // the edit reads the new fields and the pipeline form ignores them
+        let edit: crate::DevelopEdit = serde_json::from_value(json!({ "masks": [m.clone()] })).unwrap();
+        assert!(develop::check_settings(json!({ "masks": [m] }).as_object().unwrap()).is_ok());
+        assert_eq!(edit.masks.len(), 1);
+    }
+
     #[test]
     fn the_mask_an_edit_gets_is_one_raster_range_that_the_edit_reads() {
-        let m = mask_json("rabc", "Sky");
+        let m = mask_json("rabc", "Sky", "sky");
         let edit: crate::DevelopEdit = serde_json::from_value(json!({ "masks": [m.clone()] })).unwrap();
         assert_eq!(edit.masks.len(), 1);
         let layers = crate::raster_layers(&edit.masks);

@@ -1113,13 +1113,21 @@ pub(crate) struct MaskEdit {
     /// The eye (#853): off, the mask's ADJUSTMENTS are not applied, but its selection is still worked out, so another mask that reads it
     /// (#150) and the red overlay still see what it picks. On unless an edit says otherwise.
     enabled: bool,
+    /// What an AI mask was made of ("sky", "plants", ...; empty for a mask made by hand or before this field): the Masks panel offers
+    /// Precise edges (#860) on a sky mask.
+    group: String,
+    /// A sky mask whose selection is the closed-form matting one (Precise edges, #860) rather than the colour-keyed one.
+    precise: bool,
+    /// The stored raster of the OTHER selection of this sky mask (the colour-keyed one when `precise` is on, the matted one when it is off,
+    /// empty until a matte has been made): turning Precise edges on or off again swaps the two, so it costs nothing after the first time.
+    alt_raster: String,
     components: Vec<ComponentEdit>,
     local: LocalEdit,
 }
 
 impl Default for MaskEdit {
     fn default() -> Self {
-        MaskEdit { id: String::new(), name: String::new(), invert: false, amount: 100.0, enabled: true, components: Vec::new(), local: LocalEdit::default() }
+        MaskEdit { id: String::new(), name: String::new(), invert: false, amount: 100.0, enabled: true, group: String::new(), precise: false, alt_raster: String::new(), components: Vec::new(), local: LocalEdit::default() }
     }
 }
 
