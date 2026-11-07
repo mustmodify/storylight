@@ -1583,6 +1583,10 @@
     .mask-tiles-sub { font-size: 12px; color: var(--dim); margin: 6px 0 4px; }
     .mask-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border: 1px solid var(--line, #444); border-radius: 6px; margin-bottom: 4px; cursor: pointer; }
     .mask-row:hover { border-color: var(--dim); }
+    .mask-row.off .mask-row-name { text-decoration: line-through; color: var(--dim); } /* the eye is shut (#853): the mask does nothing */
+    .mask-row.off > .mask-ico { opacity: .5; }
+    .mask-eye { display: inline-flex; padding: 2px; }
+    .mask-eye.off { color: var(--dim); }
     .mask-row .mask-ico { flex: none; color: var(--dim); }
     .mask-row-name { flex: 1; min-width: 0; background: transparent; color: var(--text); border: 1px solid transparent; border-radius: 4px; padding: 2px 4px; font-size: 13px; }
     .mask-row-name:hover, .mask-row-name:focus { border-color: var(--line, #444); }

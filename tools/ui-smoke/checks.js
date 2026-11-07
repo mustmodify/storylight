@@ -1652,6 +1652,16 @@
       ok("a row's Show draws that mask red", maskOverlay === 1);
       host.querySelector('.mask-row[data-mask-row="3"] [data-mask-del]').click();
       ok("a row's delete removes the mask and stays on the list", developState.masks.length === 4 && renderMasksPanel.drill === -1, String(developState.masks.length));
+      // the eye (#853 slice 1b): the mask's adjustments stop applying; its selection stays; one flag in the edit
+      const before = JSON.stringify(developState.masks[1].components);
+      ok("a new mask has its eye open (enabled is on)", developState.masks.every((m) => m.enabled !== false));
+      host.querySelector('.mask-row[data-mask-row="1"] [data-mask-eye="1"]').click();
+      ok("the eye shuts: the mask is disabled in the edit, its selection and its sliders are as they were", developState.masks[1].enabled === false && JSON.stringify(developState.masks[1].components) === before);
+      ok("...the row is struck through and the eye says so", host.querySelector('.mask-row[data-mask-row="1"]').classList.contains("off") && host.querySelector('[data-mask-eye="1"]').getAttribute("aria-pressed") === "false");
+      ok("...the render is sent the flag", window.__SL_CALLS.filter((c) => c.cmd === "set_params").slice(-1)[0].args.edit.masks[1].enabled === false);
+      host.querySelector('[data-mask-eye="1"]').click();
+      ok("the eye opens again: enabled is back, in one more step", developState.masks[1].enabled === true && !host.querySelector('.mask-row[data-mask-row="1"]').classList.contains("off"));
+      ok("the eye does not open the mask (a click on it is its own)", renderMasksPanel.drill === -1);
       // an AI mask that arrives after its tile was pressed opens by itself
       toList();
       renderMasksPanel.pendingFrom = developState.masks.length;
