@@ -293,6 +293,18 @@ function paletteTileHtml(hit) {
   return `${cover}<span class="pt-text"><span class="pt-title">${esc(l.title)}</span>${l.date ? `<span class="pt-date">${esc(l.date)}</span>` : ""}<span class="pt-counts">${esc(l.counts)}</span><span class="pt-both">${esc(l.both)}</span></span>`;
 }
 
+/// The picture of a search hit from another collection (#868), the same size and place as a photo in view's: a photo hit is its own file, a stack
+/// hit its first frame (`collection` + `member`). A collection hit has its tile; a hit in a Sensitive collection never gets one (its rows are
+/// text, #707). The box is the empty one when the thumbnail is not there (an offline drive, not made yet): `alt` is empty, so no broken-image mark.
+function paletteHitThumb(hit) {
+  if (!hit || hit.sensitive || hit.locked) return "";
+  let path = "";
+  if (hit.kind === "photo") path = hit.path;
+  else if (hit.kind === "stack" && hit.member) path = `${String(hit.collection).replace(/[\\/]+$/, "")}/${hit.member}`;
+  if (!path) return "";
+  return `<img class="palette-thumb" alt="" src="${esc(thumbSrc(path))}">`;
+}
+
 /// The tags of a photo in view, lower case; none until the lookup has answered.
 function paletteTagsOf(f) {
   return palette.tags.map.get(pathKey(f.path)) || [];
@@ -738,7 +750,7 @@ function paletteDraw() {
     .map((r, i) => {
       const cls = `palette-row ${r.kind}${r.tile ? " tile" : ""}${r.spin ? " spin" : ""}${i === palette.sel && (r.kind === "command" || r.kind === "photo" || r.kind === "else" || r.kind === "more") ? " sel" : ""}`;
       if (r.tile) return `<div class="${cls}" data-i="${i}" title="${esc(r.hit.name)}">${paletteTileHtml(r.hit)}</div>`;
-      const thumb = r.kind === "photo" ? `<img class="palette-thumb" alt="" src="${esc(thumbSrc(r.frame.path))}">` : "";
+      const thumb = r.kind === "photo" ? `<img class="palette-thumb" alt="" src="${esc(thumbSrc(r.frame.path))}">` : r.kind === "else" ? paletteHitThumb(r.hit) : "";
       const hint = r.hint ? `<span class="palette-hint">${esc(r.hint)}</span>` : "";
       return `<div class="${cls}" data-i="${i}">${thumb}<span class="palette-label">${esc(r.label)}</span>${hint}</div>`;
     })
