@@ -5370,9 +5370,9 @@ window.addEventListener("keydown", (e) => {
   else if ((k === "z" && e.shiftKey) || k === "y") { e.preventDefault(); stepLibraryHistory(true); }
 });
 
-/// Right-click a grid card: flag the selection (pick/reject/clear), name this
-/// stack (offered for a stack only: a single photo is not named), and merge when 2+ are
-/// selected. Reuses the #frame-menu node + its outside-click/Escape dismiss.
+/// Right-click a grid card: flag the selection (pick/reject/clear), name it
+/// (only when exactly one card is selected: a stack, or a single photo through its stack-of-one, #873), merge when 2+ are
+/// selected, and the shortlist when the selection is all single photos. Reuses the #frame-menu node + its outside-click/Escape dismiss.
 function showGridMenu(x, y, g) {
   hideFrameMenu();
   // Right-clicking a card outside the current selection selects just it.
@@ -5389,13 +5389,16 @@ function showGridMenu(x, y, g) {
     { label: `Reject ${n} ${noun}`, act: "reject" },
     { label: "Unflag", act: "unflag" },
   ];
-  // Stacks can be named from here (singles don't need a name — JW). Stacks also
-  // still name via clicking their grid label; this is the parallel entry point.
-  if (g.count > 1) items.push({ sep: true }, { label: g.name ? "Rename…" : "Name stack…", act: "rename" });
+  // One card selected: it can be named from here (a single photo too, JW 2026-11-08: "name stack should only be an option for one
+  // stack (or one photo)"). Several selected: no name, a name belongs to one. Clicking a card's label names it as well.
+  if (n === 1) items.push({ sep: true }, { label: g.name ? "Rename…" : g.count > 1 ? "Name stack…" : "Name photo…", act: "rename" });
   if (n >= 2) items.push({ label: `Merge ${n} stacks`, act: "merge" });
   // The photos inside the selected stacks, not the stacks: the same move as the drawer's frame menu (#717).
   const photos = gridSelectedFiles();
-  items.push({ sep: true }, { label: `Move ${photos.length} photo${photos.length === 1 ? "" : "s"} to a new collection…`, act: "collection" }, { label: shortlistMenuLabel(gridLabelPaths()), act: "shortlist" });
+  // The shortlist is for photos: offered only when every selected card is a single photo (#873); a stack is not shortlisted as a whole.
+  const allSingles = [...selectedGroupings].every((k) => { const c = groupings.find((x) => x.key === k); return c && c.count === 1; });
+  items.push({ sep: true }, { label: `Move ${photos.length} photo${photos.length === 1 ? "" : "s"} to a new collection…`, act: "collection" });
+  if (allSingles) items.push({ label: gridShortlistMenuLabel(gridLabelPaths()), act: "shortlist" });
   items.push(...removeMenuItems(photos.length));
   const menu = document.createElement("div");
   menu.id = "frame-menu";
@@ -5415,7 +5418,8 @@ function showGridMenu(x, y, g) {
     const root = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
     if (root) beginGroupingRename(g, root);
   };
-  menu.querySelector('[data-mact="shortlist"]').onclick = () => { hideFrameMenu(); applyGridShortlist(); };
+  const shortlistBtn = menu.querySelector('[data-mact="shortlist"]');
+  if (shortlistBtn) shortlistBtn.onclick = () => { hideFrameMenu(); applyGridShortlist(); };
   menu.querySelector('[data-mact="remove"]').onclick = () => {
     hideFrameMenu();
     removeFromStorylight(photos, () => {

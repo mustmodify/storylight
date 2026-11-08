@@ -60,6 +60,12 @@ function shortlistSet(paths, on, what = "shortlist set") {
 }
 
 /// The right-click item for these photos, by the same rule as S.
+/// The grid menu's row for several single photos counts them: "Add 3 photos to shortlist" (one photo: the plain label, #873).
+function gridShortlistMenuLabel(paths) {
+  const label = shortlistMenuLabel(paths);
+  return paths.length > 1 ? label.replace(" to shortlist", ` ${paths.length} photos to shortlist`).replace(" from shortlist", ` ${paths.length} photos from shortlist`) : label;
+}
+
 function shortlistMenuLabel(paths) {
   return shortlistToggled(paths) ? "Add to shortlist" : "Remove from shortlist";
 }

@@ -3430,11 +3430,13 @@
     }
   });
 
-  // --- a faded card keeps its all-picked and all-rejected marks at full strength (#771) ------------------------------------
-  // JW, 2026-10-11: "when a stack is faded, the red / green x for 'all picked' or 'all rejected' should not be faded." The fade is
-  // on the card's parts, not the card: a child cannot be more opaque than its parent. Effective opacity = its own times its ancestors'.
-  section("a faded card's marks", () => {
+  // --- a dimmed card keeps its all-picked and all-rejected marks at full strength (#771), and is DARKENED, not faded (#874) ------------
+  // JW, 2026-10-11: "when a stack is faded, the red / green x for 'all picked' or 'all rejected' should not be faded." The dimming is
+  // on the card's parts, not the card. JW, 2026-11-08: faded prints read see-through (a stack looked like a multiple exposure), so the
+  // parts are darkened (filter: brightness) and keep their full opacity.
+  section("a dimmed card's marks", () => {
     const effective = (el) => { let o = 1; for (let e = el; e && e !== document.documentElement; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity); return o; };
+    const bright = (el) => { let b = 1; for (let e = el; e && e !== document.documentElement; e = e.parentElement) { const m = /brightness\(([\d.]+)\)/.exec(getComputedStyle(e).filter || ""); if (m) b *= parseFloat(m[1]); } return b; };
     const card = (cls, mark) => `<div class="grouping ${cls}"><div class="stack" style="width:100px;height:80px"><span class="count ${mark}">${mark === "done" ? "✓" : mark === "rejected" ? "✕" : "3"}</span><div class="sheet"></div></div><div class="flag-bar"></div><div class="grouping-cap"><small>x</small></div></div>`;
     const read = (bodyClass, cards) => {
       document.body.classList.toggle("loupe-open", bodyClass);
@@ -3442,27 +3444,30 @@
       host.style.cssText = "position:fixed;left:0;top:0;width:600px;visibility:hidden";
       host.innerHTML = cards;
       document.body.appendChild(host);
-      const r = [...host.children].map((c) => ({ mark: effective(c.querySelector(".count")), pic: effective(c.querySelector(".sheet")), bar: effective(c.querySelector(".flag-bar")), cap: effective(c.querySelector(".grouping-cap")), card: effective(c) }));
+      const r = [...host.children].map((c) => ({ mark: bright(c.querySelector(".count")), pic: bright(c.querySelector(".sheet")), bar: bright(c.querySelector(".flag-bar")), cap: bright(c.querySelector(".grouping-cap")), card: bright(c),
+        opacity: [".count", ".sheet", ".flag-bar", ".grouping-cap"].map((q) => effective(c.querySelector(q))).concat(effective(c)) }));
       host.remove();
       return r;
     };
     const was = document.body.classList.contains("loupe-open");
     const near = (a, b) => Math.abs(a - b) < 0.01;
+    const solid = (c) => c.opacity.every((v) => near(v, 1));
     try {
-      // a stack is open: the others are faded to .45, their marks are not; the open one is all at 1
+      // a stack is open: the others are darkened to .45, their marks are not; the open one is all at 1
       const open = read(true, card("", "done") + card("", "rejected") + card("", "unflagged") + card("open-stack", "done"));
-      ok("with a stack open, another stack's all-picked check is at full strength while its picture is at .45", near(open[0].mark, 1) && near(open[0].pic, 0.45), JSON.stringify(open[0]));
+      ok("with a stack open, another stack's all-picked check is at full brightness while its picture is darkened to .45", near(open[0].mark, 1) && near(open[0].pic, 0.45), JSON.stringify(open[0]));
       ok("...and its all-rejected cross too", near(open[1].mark, 1) && near(open[1].pic, 0.45), JSON.stringify(open[1]));
-      ok("...a plain count fades with the rest, and so do the bar and the caption", near(open[2].mark, 0.45) && near(open[2].bar, 0.45) && near(open[2].cap, 0.45), JSON.stringify(open[2]));
+      ok("...a plain count darkens with the rest, and so do the bar and the caption", near(open[2].mark, 0.45) && near(open[2].bar, 0.45) && near(open[2].cap, 0.45), JSON.stringify(open[2]));
       ok("...the open stack is all at 1", [open[3].mark, open[3].pic, open[3].bar, open[3].cap].every((v) => near(v, 1)), JSON.stringify(open[3]));
-      ok("...and the card itself is not faded: only its parts", open.every((c) => near(c.card, 1)), open.map((c) => c.card).join(","));
-      // nothing open: an all-rejected stack is faded to .4, its cross is not
+      ok("...and the card itself is not darkened: only its parts", open.every((c) => near(c.card, 1)), open.map((c) => c.card).join(","));
+      ok("#874: darkened, not faded: every part of every card keeps full opacity, so the prints of a stack do not show through each other", open.every(solid), JSON.stringify(open.map((c) => c.opacity)));
+      // nothing open: an all-rejected stack is darkened to .4, its cross is not
       const rej = read(false, card("all-rejected", "rejected") + card("", "done"));
-      ok("an all-rejected stack's cross is at full strength and its picture at .4", near(rej[0].mark, 1) && near(rej[0].pic, 0.4) && near(rej[0].bar, 0.4) && near(rej[0].cap, 0.4), JSON.stringify(rej[0]));
-      ok("a stack that is not faded is all at 1", [rej[1].mark, rej[1].pic, rej[1].bar, rej[1].cap].every((v) => near(v, 1)), JSON.stringify(rej[1]));
-      // both at once: an all-rejected stack beside an open one is faded to .45 as before (the open-stack rule's number), the cross at 1
+      ok("an all-rejected stack's cross is at full brightness and its picture at .4", near(rej[0].mark, 1) && near(rej[0].pic, 0.4) && near(rej[0].bar, 0.4) && near(rej[0].cap, 0.4), JSON.stringify(rej[0]));
+      ok("a stack that is not dimmed is all at 1, with no filter at all", [rej[1].mark, rej[1].pic, rej[1].bar, rej[1].cap].every((v) => near(v, 1)) && rej.every(solid), JSON.stringify(rej[1]));
+      // both at once: an all-rejected stack beside an open one is darkened once, to .45 as before (the open-stack rule's number), the cross at 1
       const both = read(true, card("all-rejected", "rejected"));
-      ok("an all-rejected stack while another is open: faded once, to .45, its cross at 1", near(both[0].pic, 0.45) && near(both[0].mark, 1), JSON.stringify(both[0]));
+      ok("an all-rejected stack while another is open: darkened once, to .45, its cross at 1", near(both[0].pic, 0.45) && near(both[0].mark, 1), JSON.stringify(both[0]));
     } finally {
       document.body.classList.toggle("loupe-open", was);
     }
@@ -8856,6 +8861,34 @@
         showGridMenu(20, 20, g);
         ok("the grid's menu has it too, counting the photos of the selected stacks", /Remove 14 photos from Storylight/.test(document.querySelector('#frame-menu [data-mact="remove"]').textContent));
         hideFrameMenu();
+        // #873: the grid's menu for one card and for several: a name only for ONE card, the shortlist only for photos
+        {
+          const mkc = (k, n, name) => ({ key: k, uuid: "u-" + k, is_stack: n > 1, count: n, start: 0, end: 0, name, frames: Array.from({ length: n }, (_, i) => mk(`${k}${i}.CR3`)) });
+          const s1 = mkc("s1", 3, ""), s2 = mkc("s2", 2, ""), s3 = mkc("s3", 4, "Named"), p1 = mkc("p1", 1, ""), p2 = mkc("p2", 1, ""), p3 = mkc("p3", 1, "");
+          groupings = [s1, s2, s3, p1, p2, p3];
+          const menuFor = (keys, on) => {
+            selectedGroupings.clear(); for (const k of keys) selectedGroupings.add(k);
+            showGridMenu(20, 20, groupings.find((x) => x.key === on || x.key === keys[0]));
+            const m = document.getElementById("frame-menu");
+            const r = { name: m.querySelector('[data-mact="rename"]'), sl: m.querySelector('[data-mact="shortlist"]'), merge: m.querySelector('[data-mact="merge"]') };
+            const out = { name: r.name && r.name.textContent.trim(), sl: r.sl && r.sl.textContent.trim(), merge: !!r.merge };
+            hideFrameMenu();
+            return out;
+          };
+          const one = menuFor(["s1"]);
+          ok("one stack selected: 'Name stack…' is offered, and no shortlist (a stack is not a photo)", one.name === "Name stack…" && one.sl === null, JSON.stringify(one));
+          ok("one stack that has a name: 'Rename…'", menuFor(["s3"]).name === "Rename…");
+          const many = menuFor(["s1", "s2", "s3", "p1"]);
+          ok("several stacks selected (JW's four): no name row, no shortlist row, Merge stays", many.name === null && many.sl === null && many.merge === true, JSON.stringify(many));
+          const photo = menuFor(["p1"]);
+          ok("one photo: 'Name photo…' and the plain shortlist row", photo.name === "Name photo…" && photo.sl === "Add to shortlist", JSON.stringify(photo));
+          const photos = menuFor(["p1", "p2", "p3"]);
+          ok("several photos: no name row; the shortlist row counts them", photos.name === null && photos.sl === "Add 3 photos to shortlist", JSON.stringify(photos));
+          const mixed = menuFor(["s1", "p1"]);
+          ok("a stack and a photo together: no name, no shortlist", mixed.name === null && mixed.sl === null, JSON.stringify(mixed));
+          groupings = [g];
+          selectedGroupings.clear(); selectedGroupings.add("k859");
+        }
         // the flow: Cancel sends nothing; yes sends one request for exactly those files
         const n0 = bus("photo.remove.run").length;
         let run = removeFromStorylight(["b.CR3", "c.CR3"]);
@@ -9670,10 +9703,14 @@
         await wait(800);
         ok("(stack s0 is open)", !!drawer() && openGrouping === "s0");
         await wait(60);
-        // the fade is on the card's parts (#771), so what is read is the picture's effective opacity: its own times its ancestors'
-        const opacity = (k) => { let o = 1; for (let e = card(k).querySelector(".stack .sheet") || card(k).querySelector(".stack"); e && e !== document.documentElement; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity); return o; };
-        ok("the open stack is at full brightness and the others are dimmed", opacity("s0") > 0.95 && opacity("s1") < 0.8 && opacity("s5") < 0.8, `${opacity("s0")} ${opacity("s1")} ${opacity("s5")}`);
-        ok("the dimmed ones are still readable (not almost gone)", opacity("s1") > 0.25);
+        // the dimming is on the card's parts (#771) and is a darkening, not a fade (#874): read the picture's brightness (its own filter
+        // times its ancestors') and its effective opacity, which stays 1
+        const parts = (k) => card(k).querySelector(".stack .sheet") || card(k).querySelector(".stack");
+        const opacity = (k) => { let o = 1; for (let e = parts(k); e && e !== document.documentElement; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity); return o; };
+        const brightness = (k) => { let b = 1; for (let e = parts(k); e && e !== document.documentElement; e = e.parentElement) { const m = /brightness\(([\d.]+)\)/.exec(getComputedStyle(e).filter || ""); if (m) b *= parseFloat(m[1]); } return b; };
+        ok("the open stack is at full brightness and the others are dimmed", brightness("s0") > 0.95 && brightness("s1") < 0.8 && brightness("s5") < 0.8, `${brightness("s0")} ${brightness("s1")} ${brightness("s5")}`);
+        ok("#874: the others keep full opacity (darkened, not see-through)", opacity("s0") > 0.95 && opacity("s1") > 0.95 && opacity("s5") > 0.95, `${opacity("s0")} ${opacity("s1")} ${opacity("s5")}`);
+        ok("the dimmed ones are still readable (not almost gone)", brightness("s1") > 0.25);
         ok("the open stack has an outline", getComputedStyle(card("s0").querySelector(".stack")).outlineStyle !== "none", getComputedStyle(card("s0").querySelector(".stack")).outlineStyle);
         ok("the other stacks have none", getComputedStyle(card("s1").querySelector(".stack")).outlineStyle === "none");
         ok("the whole grid is not dimmed as one", parseFloat(getComputedStyle(body.querySelector(".groupings")).opacity) > 0.95);
@@ -9745,7 +9782,7 @@
         document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
         await wait(100);
         ok("Esc closes the drawer", !drawer() && !document.body.classList.contains("loupe-open"));
-        ok("...and the stacks are at full brightness again", opacity("s1") > 0.95 && opacity("s5") > 0.95, `${opacity("s1")} ${opacity("s5")}`);
+        ok("...and the stacks are at full brightness again", brightness("s1") > 0.95 && brightness("s5") > 0.95, `${brightness("s1")} ${brightness("s5")}`);
         expandStack(groupings[0], card("s0").querySelector(".stack"));
         await wait(800);
         body.querySelector(".groupings").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 10, clientY: 200, button: 0, pointerId: 32 }));
