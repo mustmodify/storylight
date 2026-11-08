@@ -13,9 +13,11 @@
 //! * [`halo_caps`]: per tile, the Texture at which the edge overshoot of renders at 100/150/200 reaches [`HALO_LEVELS`] luma levels.
 //! * [`amount_map`] and [`raster_alpha`]: the product, and the byte the stored raster holds (amount / 200).
 
-/// The noise sigma (8-bit luma levels, Texture-0 render) where the veto starts and where it is complete.
-pub const VETO_LO: f32 = 3.5;
-pub const VETO_HI: f32 = 5.5;
+/// The noise sigma (8-bit luma levels, of the app's own Texture-0 render, capture sharpening and noise reduction on) where the veto starts and where it
+/// is complete. Fitted on the app's renders of JW's labelled frames (2807; the research renders, with none of that on, read 1.5 times quieter and had
+/// 3.5 and 5.5): the yes frames read 1.8 to 4.1 and the noisy ones 7.3 and over.
+pub const VETO_LO: f32 = 5.5;
+pub const VETO_HI: f32 = 7.0;
 /// The most the rule asks for: the fit view's cap (JW: the whole-frame view picks lower than 1:1).
 pub const FIT_MAX: f32 = 150.0;
 /// The slider's top (`TEXTURE_MAX` x 100).
@@ -28,6 +30,8 @@ pub const TILE: usize = 64;
 pub const SHARE_LIMIT: f32 = 0.45;
 /// The patch side of the noise fit.
 const PATCH: usize = 16;
+
+use rayon::prelude::*;
 
 // ---------------------------------------------------------------- small image helpers
 
@@ -43,30 +47,37 @@ fn gauss_kernel(sigma: f32) -> Vec<f32> {
     k
 }
 
-/// A separable Gaussian blur, the edge held (replicated).
-pub fn gaussian(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
+/// A separable Gaussian blur, the edge held (replicated); the rows run in parallel.
+fn gaussian(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
     let k = gauss_kernel(sigma);
     let r = (k.len() / 2) as isize;
     let mut tmp = vec![0.0f32; w * h];
-    for y in 0..h {
-        for x in 0..w {
+    tmp.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        let src_row = &src[y * w..(y + 1) * w];
+        for (x, out) in row.iter_mut().enumerate() {
             let mut s = 0.0;
-            for (i, kv) in k.iter().enumerate() {
-                s += kv * src[y * w + clampi(x as isize + i as isize - r, w)];
+            if x as isize >= r && x as isize + r < w as isize {
+                let base = x - r as usize;
+                for (i, kv) in k.iter().enumerate() {
+                    s += kv * src_row[base + i];
+                }
+            } else {
+                for (i, kv) in k.iter().enumerate() {
+                    s += kv * src_row[clampi(x as isize + i as isize - r, w)];
+                }
             }
-            tmp[y * w + x] = s;
+            *out = s;
         }
-    }
+    });
     let mut out = vec![0.0f32; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let mut s = 0.0;
-            for (i, kv) in k.iter().enumerate() {
-                s += kv * tmp[clampi(y as isize + i as isize - r, h) * w + x];
+    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        for (i, kv) in k.iter().enumerate() {
+            let t = &tmp[clampi(y as isize + i as isize - r, h) * w..][..w];
+            for (o, v) in row.iter_mut().zip(t) {
+                *o += kv * v;
             }
-            out[y * w + x] = s;
         }
-    }
+    });
     out
 }
 
@@ -99,33 +110,36 @@ fn box_mean(src: &[f32], w: usize, h: usize, side: usize) -> Vec<f32> {
     out
 }
 
-/// Sobel's two responses (the unnormalised 3 x 3 kernels), the edge held.
+/// Sobel's two responses (the unnormalised 3 x 3 kernels), the edge held; the rows run in parallel.
 fn sobel(src: &[f32], w: usize, h: usize) -> (Vec<f32>, Vec<f32>) {
     let mut gx = vec![0.0f32; w * h];
     let mut gy = vec![0.0f32; w * h];
-    let at = |x: isize, y: isize| src[clampi(y, h) * w + clampi(x, w)];
-    for y in 0..h as isize {
+    gx.par_chunks_mut(w).zip(gy.par_chunks_mut(w)).enumerate().for_each(|(y, (rx, ry))| {
+        let (ya, yb, yc) = (clampi(y as isize - 1, h), y, clampi(y as isize + 1, h));
+        let at = |yy: usize, x: isize| src[yy * w + clampi(x, w)];
         for x in 0..w as isize {
-            let (a, b, c) = (at(x - 1, y - 1), at(x, y - 1), at(x + 1, y - 1));
-            let (d, f) = (at(x - 1, y), at(x + 1, y));
-            let (g, hh, i) = (at(x - 1, y + 1), at(x, y + 1), at(x + 1, y + 1));
-            gx[y as usize * w + x as usize] = (c + 2.0 * f + i) - (a + 2.0 * d + g);
-            gy[y as usize * w + x as usize] = (g + 2.0 * hh + i) - (a + 2.0 * b + c);
+            let (a, b, c) = (at(ya, x - 1), at(ya, x), at(ya, x + 1));
+            let (d, f) = (at(yb, x - 1), at(yb, x + 1));
+            let (g, hh, i) = (at(yc, x - 1), at(yc, x), at(yc, x + 1));
+            rx[x as usize] = (c + 2.0 * f + i) - (a + 2.0 * d + g);
+            ry[x as usize] = (g + 2.0 * hh + i) - (a + 2.0 * b + c);
         }
-    }
+    });
     (gx, gy)
 }
 
-/// The `p`th percentile (0..100) with linear interpolation between ranks.
-pub fn percentile(values: &[f32], p: f32) -> f32 {
+/// The `p`th percentile (0..100) with linear interpolation between ranks (two selections, not a sort).
+fn percentile(values: &[f32], p: f32) -> f32 {
     let mut v: Vec<f32> = values.iter().copied().filter(|x| x.is_finite()).collect();
     if v.is_empty() {
         return f32::NAN;
     }
-    v.sort_by(f32::total_cmp);
     let pos = (p / 100.0) * (v.len() - 1) as f32;
     let (lo, hi) = (pos.floor() as usize, pos.ceil() as usize);
-    v[lo] + (v[hi] - v[lo]) * (pos - lo as f32)
+    let (_, lo_v, upper) = v.select_nth_unstable_by(lo, f32::total_cmp);
+    let lo_v = *lo_v;
+    let hi_v = if hi == lo { lo_v } else { upper.iter().copied().min_by(f32::total_cmp).unwrap_or(lo_v) };
+    lo_v + (hi_v - lo_v) * (pos - lo as f32)
 }
 
 fn median(values: &[f32]) -> f32 {
@@ -339,6 +353,11 @@ pub fn where_weight(sharp: &[f32], mode: Mode, depth_match: Option<&[f32]>, labe
         .collect()
 }
 
+/// A map softened by a Gaussian of `sigma` px (the region labels come on a grid of about 18 px at the fit size, so a region's edge would show as steps).
+pub fn feather(map: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
+    gaussian(map, w, h, sigma)
+}
+
 // ---------------------------------------------------------------- the halo cap
 
 /// Bilinear sample, the edge held.
@@ -351,10 +370,41 @@ fn sample(img: &[f32], w: usize, h: usize, x: f32, y: f32) -> f32 {
     top * (1.0 - fy) + bot * fy
 }
 
-/// How much the overshoot beside each qualifying dark-to-bright edge grew from `base` to `tex`: `(tile index, delta)`. An edge is a pixel with a
-/// gradient over 6 levels (of the base blurred 1 px) whose bright side is more than 40 levels over its dark side and whose dark side is under 0.6 of
-/// the bright; the profile runs 4 px back to 10 px forward along the gradient; the overshoot is the bright side's peak (1..5 px) over its plateau (7..10 px).
-fn edge_deltas(base: &[f32], tex: &[f32], w: usize, h: usize, tiles_x: usize) -> Vec<(usize, f32)> {
+/// A qualifying dark-to-bright edge of the base render: its place, and the base's own overshoot beside it. An edge is a pixel with a gradient over 6
+/// levels (of the base blurred 1 px) whose bright side is more than 40 levels over its dark side and whose dark side is under 0.6 of the bright; the
+/// profile runs 4 px back to 10 px forward along the gradient; the overshoot is the bright side's peak (1..5 px) over its plateau (7..10 px).
+struct Edge {
+    tile: usize,
+    x: f32,
+    y: f32,
+    ux: f32,
+    uy: f32,
+    base_over: f32,
+}
+
+/// The middle of up to 15 values, sorted in place on the stack.
+fn median_small(v: &mut [f32]) -> f32 {
+    v.sort_by(f32::total_cmp);
+    let n = v.len();
+    if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
+}
+
+fn profile(img: &[f32], w: usize, h: usize, e_x: f32, e_y: f32, ux: f32, uy: f32) -> [f32; 15] {
+    let mut p = [0.0f32; 15];
+    for (i, v) in p.iter_mut().enumerate() {
+        let k = i as f32 - 4.0;
+        *v = sample(img, w, h, e_x + ux * k, e_y + uy * k);
+    }
+    p
+}
+
+/// The overshoot of a profile: the bright side's peak over its plateau.
+fn overshoot(p: &[f32; 15]) -> f32 {
+    let mut plateau = [p[11], p[12], p[13], p[14]];
+    p[5..10].iter().copied().fold(f32::MIN, f32::max) - median_small(&mut plateau)
+}
+
+fn edges_of(base: &[f32], w: usize, h: usize, tiles_x: usize) -> Vec<Edge> {
     let sm = gaussian(base, w, h, 1.0);
     let (gx, gy) = sobel(&sm, w, h);
     const M: usize = 14;
@@ -373,23 +423,13 @@ fn edge_deltas(base: &[f32], tex: &[f32], w: usize, h: usize, tiles_x: usize) ->
     for &(x, y, a, b) in cand.iter().step_by(step) {
         let m = a.hypot(b).max(1e-6);
         let (ux, uy) = (a / m, b / m);
-        let prof = |img: &[f32]| -> [f32; 15] {
-            let mut p = [0.0f32; 15];
-            for (i, v) in p.iter_mut().enumerate() {
-                let k = i as f32 - 4.0;
-                *v = sample(img, w, h, x as f32 + ux * k, y as f32 + uy * k);
-            }
-            p
-        };
-        let pb = prof(base);
-        let dark = median(&pb[..3]);
-        let bright = median(&pb[11..]);
+        let pb = profile(base, w, h, x as f32, y as f32, ux, uy);
+        let dark = median_small(&mut [pb[0], pb[1], pb[2]]);
+        let bright = median_small(&mut [pb[11], pb[12], pb[13], pb[14]]);
         if !((bright - dark) > 40.0 && dark < 0.6 * bright) {
             continue;
         }
-        let pt = prof(tex);
-        let over = |p: &[f32; 15]| p[5..10].iter().copied().fold(f32::MIN, f32::max) - median(&p[11..]);
-        out.push(((y / TILE) * tiles_x + x / TILE, over(&pt) - over(&pb)));
+        out.push(Edge { tile: (y / TILE) * tiles_x + x / TILE, x: x as f32, y: y as f32, ux, uy, base_over: overshoot(&pb) });
     }
     out
 }
@@ -400,11 +440,13 @@ fn edge_deltas(base: &[f32], tex: &[f32], w: usize, h: usize, tiles_x: usize) ->
 pub fn halo_caps(base: &[f32], tex: [&[f32]; 3], w: usize, h: usize) -> (Vec<f32>, usize, usize) {
     let (tw, th) = (w.div_ceil(TILE), h.div_ceil(TILE));
     let levels = [0.0f32, 100.0, 150.0, 200.0];
+    let edges = edges_of(base, w, h, tw);
     let mut d90 = vec![vec![f32::NAN; tw * th]; 3];
     for (k, t) in tex.iter().enumerate() {
         let mut per_tile: Vec<Vec<f32>> = vec![Vec::new(); tw * th];
-        for (tile, d) in edge_deltas(base, t, w, h, tw) {
-            per_tile[tile].push(d);
+        for e in &edges {
+            let pt = profile(t, w, h, e.x, e.y, e.ux, e.uy);
+            per_tile[e.tile].push(overshoot(&pt) - e.base_over);
         }
         for (i, v) in per_tile.iter().enumerate() {
             if v.len() >= 12 {
@@ -431,23 +473,41 @@ pub fn halo_caps(base: &[f32], tex: [&[f32]; 3], w: usize, h: usize) -> (Vec<f32
     (caps, tw, th)
 }
 
-/// A per-tile grid spread over the picture: bilinear between tile centres, then blurred half a tile (so no tile edge shows).
+/// A per-tile grid spread over the picture: bilinear between tile centres, then blurred half a tile (so no tile edge shows). The blur is done at an
+/// eighth of the size (the field is smooth, a tile is 64 px) and the result spread back up bilinearly, which costs a hundredth of blurring every pixel.
 pub fn grid_field(grid: &[f32], tw: usize, th: usize, w: usize, h: usize) -> Vec<f32> {
-    let mut out = vec![0.0f32; w * h];
-    for y in 0..h {
-        let fy = ((y as f32 + 0.5) / TILE as f32 - 0.5).clamp(0.0, th as f32 - 1.0);
+    const DOWN: usize = 8;
+    let (sw, sh) = (w.div_ceil(DOWN).max(1), h.div_ceil(DOWN).max(1));
+    let mut small = vec![0.0f32; sw * sh];
+    for y in 0..sh {
+        let fy = (((y as f32 + 0.5) * DOWN as f32) / TILE as f32 - 0.5).clamp(0.0, th as f32 - 1.0);
         let (y0, ty) = (fy.floor() as usize, fy - fy.floor());
         let y1 = (y0 + 1).min(th - 1);
-        for x in 0..w {
-            let fx = ((x as f32 + 0.5) / TILE as f32 - 0.5).clamp(0.0, tw as f32 - 1.0);
+        for x in 0..sw {
+            let fx = (((x as f32 + 0.5) * DOWN as f32) / TILE as f32 - 0.5).clamp(0.0, tw as f32 - 1.0);
             let (x0, tx) = (fx.floor() as usize, fx - fx.floor());
             let x1 = (x0 + 1).min(tw - 1);
             let top = grid[y0 * tw + x0] * (1.0 - tx) + grid[y0 * tw + x1] * tx;
             let bot = grid[y1 * tw + x0] * (1.0 - tx) + grid[y1 * tw + x1] * tx;
-            out[y * w + x] = top * (1.0 - ty) + bot * ty;
+            small[y * sw + x] = top * (1.0 - ty) + bot * ty;
         }
     }
-    gaussian(&out, w, h, TILE as f32 / 2.0)
+    let small = gaussian(&small, sw, sh, TILE as f32 / 2.0 / DOWN as f32);
+    let mut out = vec![0.0f32; w * h];
+    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        let fy = ((y as f32 + 0.5) / DOWN as f32 - 0.5).clamp(0.0, sh as f32 - 1.0);
+        let (y0, ty) = (fy.floor() as usize, fy - fy.floor());
+        let y1 = (y0 + 1).min(sh - 1);
+        for (x, o) in row.iter_mut().enumerate() {
+            let fx = ((x as f32 + 0.5) / DOWN as f32 - 0.5).clamp(0.0, sw as f32 - 1.0);
+            let (x0, tx) = (fx.floor() as usize, fx - fx.floor());
+            let x1 = (x0 + 1).min(sw - 1);
+            let top = small[y0 * sw + x0] * (1.0 - tx) + small[y0 * sw + x1] * tx;
+            let bot = small[y1 * sw + x0] * (1.0 - tx) + small[y1 * sw + x1] * tx;
+            *o = top * (1.0 - ty) + bot * ty;
+        }
+    });
+    out
 }
 
 // ---------------------------------------------------------------- the amount and its raster
@@ -494,23 +554,24 @@ mod tests {
         v
     }
 
-    /// The frame-wide noise sigmas (8-bit luma) the research measured on JW's labelled frames, and what he said (nmodel.py / nscore.py, 2026-11-07).
-    /// `wanted` is whether Texture belongs there. DuPond 8815 is the KNOWN MISS (JW's noisy square is local; the frame reads 3.42), and Woods is JW's "?".
+    /// The frame-wide noise sigmas (8-bit luma) in the window JW judged, in the APP's own render of JW's labelled frames (the ignored test of
+    /// `mutations/auto_texture.rs`, 2026-11-07), and what he said. `wanted` is whether Texture belongs there. DuPond 8815 is the KNOWN MISS (JW's noisy
+    /// square is local; the frame reads 4.84), and Woods is JW's "?".
     const GOLDEN: [(&str, f32, Option<bool>); 14] = [
-        ("bilt_8425", 0.65, Some(true)),
-        ("bilt_8465", 1.09, Some(true)),
-        ("bilt_8265", 2.16, Some(true)),
-        ("biltmore_8266", 2.64, Some(true)),
-        ("pisgah_1038", 2.06, Some(true)),
-        ("bird_4849", 1.10, Some(true)),
-        ("bridalveil_7966", 1.31, Some(true)),
-        ("bridalveil_8038", 1.52, Some(true)),
-        ("church_1385", 2.55, Some(true)),
-        ("fallfoliage_1222", 1.77, Some(true)),
-        ("fallfoliage_1250", 9.48, Some(false)),
-        ("woods_5350", 4.61, None),
-        ("pisgah_1188", 4.70, Some(false)),
-        ("dupond_8815", 3.42, Some(false)),
+        ("bilt_8425", 1.76, Some(true)),
+        ("bilt_8465", 2.10, Some(true)),
+        ("bilt_8265", 2.78, Some(true)),
+        ("biltmore_8266", 3.30, Some(true)),
+        ("pisgah_1038", 4.14, Some(true)),
+        ("bird_4849", 2.38, Some(true)),
+        ("bridalveil_7966", 2.05, Some(true)),
+        ("bridalveil_8038", 2.21, Some(true)),
+        ("church_1385", 3.64, Some(true)),
+        ("fallfoliage_1222", 3.33, Some(true)),
+        ("fallfoliage_1250", 16.04, Some(false)),
+        ("woods_5350", 7.26, None),
+        ("pisgah_1188", 8.94, Some(false)),
+        ("dupond_8815", 4.84, Some(false)),
     ];
 
     #[test]
@@ -520,20 +581,20 @@ mod tests {
             let v = noise_veto(sigma);
             match wanted {
                 Some(true) => {
-                    assert!(v > 0.99, "{name}: sigma {sigma} must keep Texture, veto {v}");
+                    assert!(v >= 0.9, "{name}: sigma {sigma} must keep Texture, veto {v}");
                     right += 1;
                 }
                 Some(false) if name == "dupond_8815" => assert!(v > 0.99, "DuPond 8815 is a known miss: its frame sigma 3.42 is under the veto's start"),
                 Some(false) => {
-                    assert!(v < 0.5, "{name}: sigma {sigma} must be mostly vetoed, veto {v}");
+                    assert!(v <= 0.2, "{name}: sigma {sigma} must be vetoed, veto {v}");
                     right += 1;
                 }
-                None => assert!((0.2..0.7).contains(&v), "Woods ('?') is only partly vetoed, veto {v}"),
+                None => assert!(v <= 0.2, "Woods ('?') is vetoed with the noisy ones, veto {v}"),
             }
         }
         assert_eq!(right, 12, "12 of the 14 non-mood labels are right with the frame-wide model");
-        // the rock that the crop-local estimator vetoed (5.66) passes on the frame-wide model
-        assert!(noise_veto(1.31) > 0.99 && noise_veto(5.66) < 0.05);
+        // the rock that the crop-local estimator read at 5.66 reads 2.05 on the frame-wide model and passes
+        assert!(noise_veto(2.05) > 0.99);
     }
 
     #[test]
@@ -594,7 +655,7 @@ mod tests {
     fn the_veto_grid_reads_each_tile_at_its_own_brightness() {
         let (w, h) = (128, 64);
         let img: Vec<f32> = (0..w * h).map(|i| if i % w < 64 { 40.0 } else { 220.0 }).collect();
-        let m = NoiseModel { a: 0.2, b: 1.0 };
+        let m = NoiseModel { a: 0.3, b: 1.0 };
         let (g, tw, th) = veto_grid(&m, &img, w, h);
         assert_eq!((tw, th), (2, 1));
         assert_eq!(g[0], 1.0, "the dark tile reads sigma {}", m.sigma(40.0));
@@ -696,6 +757,15 @@ mod tests {
         let (r100, r150, r200) = (step_render(2.0), step_render(5.0), step_render(25.0));
         let (caps, tw, _) = halo_caps(&base, [&r100, &r150, &r200], 200, 200);
         assert_eq!(caps[tw + 1], FIT_MAX);
+    }
+
+    #[test]
+    fn a_feathered_edge_has_no_step() {
+        let (w, h) = (64usize, 8usize);
+        let step: Vec<f32> = (0..w * h).map(|i| if i % w < 32 { 1.0 } else { 0.0 }).collect();
+        let f = feather(&step, w, h, 4.0);
+        assert!(f[..w].windows(2).all(|p| p[0] - p[1] < 0.2 && p[0] >= p[1] - 1e-6), "falls gently, never rises");
+        assert!(f[5] > 0.99 && f[58] < 0.01, "far from the edge it is what it was");
     }
 
     #[test]

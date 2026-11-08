@@ -288,6 +288,15 @@ pub fn scene_shares_of_decoded(canon: &str, rgb: &RgbImage) -> Result<(crate::sc
     Ok((crate::scene::SceneShares::of_classes(&c.shares), c.run_ms))
 }
 
+/// The region model's class at each pixel of `picture` (#749), the one it scores highest: ADE20K's 0-based classes over the model's own output grid
+/// (an eighth of its input), `(labels, w, h)`. The caller stretches them over the picture (nearest), as the research did.
+pub fn class_labels_of(picture: &RgbImage) -> Result<(Vec<u8>, usize, usize), String> {
+    let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
+    let dir = crate::subjects::models_dir_for(model)?;
+    let (out, _) = run_semantic(&dir, picture)?;
+    Ok((storylight_vision::segment::argmax(&out.scores, out.classes, out.w, out.h), out.w, out.h))
+}
+
 /// Each class's share of `labels` (a class index per pixel).
 pub fn shares_of_labels(labels: &[u8], classes: usize) -> Vec<f32> {
     let mut counts = vec![0u32; classes.max(1)];

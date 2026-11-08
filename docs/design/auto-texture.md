@@ -20,7 +20,7 @@ amount(x) = where(x) x region(x) x noise_veto(x) x halo_cap(x), in Texture point
 |---|---|---|
 | where | the in-focus plane: sharp cells (Tenengrad fine-scale share over 24 px cells), the weighted-median depth d* of the sharp cells, a Gaussian match of the depth to d* (sigma 0.12); weight 0.3 + 0.7 x sharpness. When the sharp cells cover more than 45% of the frame and the detector finds no subject box: the **region** weight takes over (below); with a box, the largest box gives d* | `where.py` `combined3` |
 | region | ADE20K **class** weights, on: tree 4, grass 9, plant 17, palm 72, rock 34, mountain 16, hill 68; off (0): building, wall, house, sky, road, floor, water, earth, fence. Only in the "no subject" case above | `proto.py` |
-| noise veto | a frame-wide model sigma^2 = a x L + b: the flattest 10% of 16 px patches per brightness bin over the WHOLE frame at working size (4096), non-negative least squares; each 64 px tile reads sigma at its own mean L; veto = 1 - smoothstep(3.5, 5.5, sigma), in 8-bit luma levels of the Texture-0 render | `nmodel.py`, `nscore.py` |
+| noise veto | a frame-wide model sigma^2 = a x L + b: the flattest 10% of 16 px patches per brightness bin over the WHOLE frame at working size (4096), non-negative least squares; each 64 px tile reads sigma at its own mean L; veto = 1 - smoothstep(5.5, 7.0, sigma), in 8-bit luma levels of the Texture-0 render AS THE APP DRAWS IT (capture sharpening, noise reduction and lens correction on; the research's own renders had none and read 1.5 times quieter, which is where 3.5/5.5 came from; re-fitted 2807, see 6d) | `nmodel.py`, `nscore.py` |
 | halo cap | per 64 px tile, the Texture at which the edge overshoot of the render reaches 20 luma levels, interpolating renders at 0/100/150/200; never above 150 | `compose.py` |
 
 Result on the 14 labelled non-mood frames: **12 right**. Every yes frame keeps Auto (Church 1385 grass 0 -> 0.82; the Bridal Veil rock passes at sigma 1.31/1.52,
@@ -90,6 +90,30 @@ The mask's list name is "Auto Texture". Depth Anything (slice 2) waits for JW's 
 Pure `f32` functions, no GPU or model: `NoiseModel::fit/sigma`, `noise_veto`, `veto_grid`, `sharp_map`, `sharp_share`, `region_weight`, `mode`, `where_weight` (depth match and labels as arguments), `halo_caps`, `grid_field`, `amount_map`, `raster_alpha`.
 15 tests, plus one ignored that reads the research's whole-frame renders: the Rust noise model reads bilt 8425 0.61 (research 0.65), Bridal Veil 7966 1.28 (1.31), 8038 1.49 (1.52), DuPond 8815 3.39 (3.42), Fall Foliage 1250 9.47 (9.48), Woods 5350 4.53 (4.53).
 The golden test is the research's table of frame sigmas: 12 of the 14 non-mood verdicts, DuPond 8815 recorded as the known miss, Woods partly vetoed.
+
+## 6c. Slice 3 (built): the reading, the mask, the cost
+
+`develop.auto.run` makes Auto Texture part of the same ONE history change: after the sliders are decided, each photo is rendered as it will look with them (`export::auto_texture_shots`: one decode, the whole upright picture, Texture 0, the
+photo's other masks on and its own old Auto Texture mask off; a 4096 px render for the noise, and four 1700 px renders at Texture 0/100/150/200 for the sharp cells, the regions and the halo cap), the rule runs
+(`mutations/auto_texture.rs`), the raster (1024 px long side, amount / 200) is stored like an AI mask's, and the photo's `masks` setting goes into the same `develop.set` as its sliders (`per_photo`, over the shared ones for a stack).
+With `texture: true` it is part of the run, which is then always a task (progress counts a reading and a texture step per photo). It is OFF unless asked for (`texture` defaults to false, 2807: it lands dark until JW has looked at the app's renders; Auto on import never runs it). A photo with 8 masks and no Auto Texture of its own is
+skipped and the reply says so (`results[].texture.skipped`, also in the dry run, which stores nothing); so is a photo whose render or region model fails, which keeps its sliders. `develop.auto.strength.set` moves the mask's Amount with the sliders.
+
+Measured in the app, 4 real raws (R5, 45 MP), warm, CPU and GPU of the dev machine, per photo: decode + five renders 2.2 s (the working-size render 1.0 s, the four fit renders 0.66 s), the region model 0.2 to 0.5 s (the first photo of a session pays the model's open, about 0.5 to 12 s),
+the rule 0.5 s (it was 6.6 s before the Gaussians ran in parallel and the grid fields were blurred at an eighth of the size; the numbers did not change). **The three extra renders for the halo cap cost about 0.5 s a photo, under the 1.5 s line, so the cap stays.** About 3.3 s a photo, a task of 20 about a minute.
+Slice 3 also pins by test that a mask of alpha a with a Texture local of +200 renders exactly as the global slider at 200 a (GPU, three alphas, 0 levels of difference), so the raster mapping is right and the shader is untouched.
+
+**What this shows about the veto's numbers (for the by-eye pass).** The research renders were the raw with Texture only; the app's render has the raw's default capture sharpening, colour noise reduction and lens correction on, and reads noisier: the frame-wide noise (median brightness) of the labelled frames in the app's render is
+yes frames 1.8 to 3.3 (Biltmore 8425 1.76, 8465 2.10, 8265 2.78, 8266 3.30, Bird 2.14, Bridal Veil 2.07 and 2.37, Fall Foliage 1222 3.33) but Pisgah 1038 4.14 and Church 1385 5.32 (the church's noise grows with brightness; its grass is dark and reads about 3), and no frames DuPond 4.84, Woods 7.2,
+Pisgah 1188 8.9, Fall Foliage 1250 16.1 (the three worst get no Texture at all; DuPond gets some). The order is as in the research; the edges 3.5/5.5 sat too low on the app's render, so they were re-fitted (6d).
+The detector boxes come from the analysis cache, which a dev shell does not see (virtualised AppData), so in these measurements the Biltmore bird frames (8265, 8266) read as "region" mode (little Texture) and not as "subject-box" mode; in the app they use their stored boxes.
+
+## 6d. The veto re-fitted on the app's render, landed dark, the app-pass page (2807)
+
+Fitted on the app's own render of the 14 labelled frames, per tile in the window JW judged (`E:esearch<9ppitedges.py`): the yes frames read 1.8 to 4.1 (church 3.6), Fall Foliage 1250 16.0, Pisgah 1188 8.9, Woods 5350 7.3, DuPond 4.8.
+The Tech Lead's target (yes frames keep a veto of 0.9 or more, those three at 0.2 or less) is met by many pairs; **5.5 / 7.0** was ruled: yes frames all 1.00, Fall 1250 0.00, Pisgah 1188 0.00, Woods 0.04. DuPond 8815 stays the known miss (veto 1.0; at 4.0/6.0 it would be 0.62). The golden test now carries the app's sigmas.
+The region's edge was a staircase (the labels are an 18 px grid at the fit size), so region mode feathers the where-weight by 10 px. `texture` defaults to false. The page of the app's own pictures for JW is made by the ignored test `the_apps_own_pictures_for_the_pass`
+(Auto's sliders from its own reading, with and without the mask, the raster put on the engine by hand) and `E:esearch<9pp-pass	exture-app-pass.html`.
 
 ## 7. Not decided
 
