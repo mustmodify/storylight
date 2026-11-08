@@ -6,7 +6,7 @@
 //! The looks, 12 tiles at most:
 //!   Adobe Standard         the default decode, every slider 0
 //!   Auto 100% and 50%      `auto::values` on the neutral tile's reading, the sliders at that share (the app's `applied` rule)
-//!   three stand-in presets sliders only (a saved preset is the same eight sliders and the app keeps them elsewhere; these are not JW's)
+//!   three stand-in vibes sliders only (a saved vibe is the same eight sliders and the app keeps them elsewhere; these are not JW's)
 //!   Camera neutral         the camera's own matrix, no profile (a different decode)
 //!   the camera's DCP profiles, as many as fit (each a different decode)
 //! A slider look is only a new set of parameters on the loaded photo, so its tile is one render. A profile look is baked into the
@@ -94,9 +94,9 @@ fn main() -> anyhow::Result<()> {
         Look { name: "Adobe Standard".into(), how: How::Sliders(PipelineParams::default()) },
         Look { name: "Auto 100%".into(), how: How::Sliders(sliders(&proposal, 100.0)) },
         Look { name: "Auto 50%".into(), how: How::Sliders(sliders(&proposal, 50.0)) },
-        Look { name: "preset stand-in: punchy".into(), how: How::Sliders(sliders(&[("contrast", 25.0), ("vibrance", 30.0), ("saturation", 10.0)], 100.0)) },
-        Look { name: "preset stand-in: soft".into(), how: How::Sliders(sliders(&[("contrast", -20.0), ("highlights", -30.0), ("shadows", 30.0), ("saturation", -10.0)], 100.0)) },
-        Look { name: "preset stand-in: warm lift".into(), how: How::Sliders(sliders(&[("exposure", 0.3), ("shadows", 40.0), ("vibrance", 20.0)], 100.0)) },
+        Look { name: "vibe stand-in: punchy".into(), how: How::Sliders(sliders(&[("contrast", 25.0), ("vibrance", 30.0), ("saturation", 10.0)], 100.0)) },
+        Look { name: "vibe stand-in: soft".into(), how: How::Sliders(sliders(&[("contrast", -20.0), ("highlights", -30.0), ("shadows", 30.0), ("saturation", -10.0)], 100.0)) },
+        Look { name: "vibe stand-in: warm lift".into(), how: How::Sliders(sliders(&[("exposure", 0.3), ("shadows", 40.0), ("vibrance", 20.0)], 100.0)) },
         Look { name: color::CAMERA_NEUTRAL.into(), how: How::Profile(Some(color::CAMERA_NEUTRAL.into())) },
     ];
     for n in names.iter().take(12 - looks.len()) {

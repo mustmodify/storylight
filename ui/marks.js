@@ -2,8 +2,8 @@
 // dot in corner, call it the "marked for change" dot (presumably will be used again) that disappears when the operation is done."
 //
 // An operation that is about to change photos calls markForChange(paths, by) before it asks for the change and unmarkForChange(paths)
-// when each photo's change has landed, or on any ending (a reply, an error, a cancel). Auto fix (presets.js autoRun) is the first
-// user; a preset applied to a stack or a paste to the selection can call the same two functions with no change here.
+// when each photo's change has landed, or on any ending (a reply, an error, a cancel). Auto fix (vibes.js autoRun) is the first
+// user; a vibe applied to a stack or a paste to the selection can call the same two functions with no change here.
 //
 // The marks are a set of path keys, painted onto every tile of the photo wherever it is drawn: the drawer's frames (level 2), the
 // frame column (level 3), preview-view's picture, and a stack's card while any of its photos is marked. They are painted again after

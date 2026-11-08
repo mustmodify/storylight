@@ -15,7 +15,7 @@
   // the async part would otherwise end the suite silently, with the count so far still printed in green.)
   // A key event dispatched AT the document or window has no .matches on its target (a real key event always targets an element), so the handlers
   // that begin with `e.target.matches(...)` throw there. The checks send their keys at document.body; none may throw this (#778: it was 28, and
-  // hid a real bug: Esc closing the Copy/Presets card also left Develop).
+  // hid a real bug: Esc closing the Copy/Vibes card also left Develop).
   const KNOWN_DOCUMENT_KEY_THROWS = 0;
   let documentKeyThrows = 0;
   window.addEventListener("error", (ev) => {
@@ -88,6 +88,14 @@
   });
 
   // --- the panel built at all ------------------------------------------
+  // --- #685: a photo's saved look is a VIBE; "preset" is left only to the crop tool's aspect choices ----------------------------------
+  section("vibes are named vibes", () => {
+    ok("the palette's word for applying one is vibe, and no word is preset", PALETTE_WORDS.some((w) => w.words.includes("vibe") && w.command === "develop.vibe.run") && !PALETTE_WORDS.some((w) => w.words.includes("preset") || /preset/i.test(w.label || "") || /preset/i.test(w.command || "")));
+    ok("the card and the button say Vibes, and the Utilities rows say Copy vibe and Apply vibe", VIBE_WORDS.title === "Vibes" && VIBE_WORDS.button === "Vibes" && !Object.values(VIBE_WORDS).some((v) => typeof v === "string" && /preset/i.test(v)));
+    const commands = (window.__SL_CANNED && window.__SL_CANNED.command_list) || [];
+    ok("no command in the registry is called preset", !JSON.stringify(commands).toLowerCase().includes("preset"));
+  });
+
   section("nav", () => {
     const nav = document.getElementById("dev-tabs");
     ok("nav renders seven groups", nav && nav.children.length === 7, `got ${nav ? nav.children.length : "no nav"}`);
@@ -2291,62 +2299,62 @@
     }
   });
 
-  // --- presets: a saved look, applied as one step (#649) -------------------------------------
-  section("presets", () => {
+  // --- vibes: a saved look, applied as one step (#649) -------------------------------------
+  section("vibes", () => {
     const sentTo = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
     const mark = window.__SL_CALLS.length;
-    const savedList = presetList.slice();
+    const savedList = vibeList.slice();
     const savedState = { temp: developState.temp, exposure: developState.exposure };
     const autoWasDevelop = onScreen("develop");
     const autoSavedPath = currentDevelopPath;
     try {
-      ok("the Presets rows live in Develop's Utilities menu, not on a row of their own (#681)", !!document.getElementById("util-save-preset") && !!document.getElementById("util-apply-preset") && !document.getElementById("settings-presets") && !document.getElementById("settings-row"));
-      presetList = [];
-      openPresetCard();
-      ok("with none saved the card says so and offers the groups to keep", /No presets yet/.test(document.getElementById("preset-list").textContent) && document.querySelectorAll("#preset-card input[data-group]").length === SETTINGS_GROUPS.length);
-      presetList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 } }, { name: "Moody", groups: ["light", "colour"], settings: { exposure: -0.3 } }];
-      paintPresetCard();
-      ok("each preset is a row with Apply and Delete", document.querySelectorAll("#preset-list .preset-row").length === 2 && /Warm/.test(document.getElementById("preset-list").textContent) && !!document.querySelector("#preset-list [data-apply='1']") && !!document.querySelector("#preset-list [data-del='0']"));
-      closePresetCard();
+      ok("the Vibes rows live in Develop's Utilities menu, not on a row of their own (#681)", !!document.getElementById("util-save-vibe") && !!document.getElementById("util-apply-vibe") && !document.getElementById("settings-vibes") && !document.getElementById("settings-row"));
+      vibeList = [];
+      openVibeCard();
+      ok("with none saved the card says so and offers the groups to keep", /No vibes yet/.test(document.getElementById("vibe-list").textContent) && document.querySelectorAll("#vibe-card input[data-group]").length === SETTINGS_GROUPS.length);
+      vibeList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 } }, { name: "Moody", groups: ["light", "colour"], settings: { exposure: -0.3 } }];
+      paintVibeCard();
+      ok("each vibe is a row with Apply and Delete", document.querySelectorAll("#vibe-list .vibe-row").length === 2 && /Warm/.test(document.getElementById("vibe-list").textContent) && !!document.querySelector("#vibe-list [data-apply='1']") && !!document.querySelector("#vibe-list [data-del='0']"));
+      closeVibeCard();
 
       Object.assign(developState, { temp: 12, exposure: 0.4 });
-      const before = sentTo("develop.preset.set").length;
-      savePreset("  Cool ", ["colour"]);
-      const save = sentTo("develop.preset.set").slice(before)[0];
+      const before = sentTo("develop.vibe.set").length;
+      saveVibe("  Cool ", ["colour"]);
+      const save = sentTo("develop.vibe.set").slice(before)[0];
       ok("Save sends the name, the groups and the values the sliders show for those groups only", !!save && save.args.payload.name === "Cool" && JSON.stringify(save.args.payload.groups) === '["colour"]' && save.args.payload.settings.temp === 12 && save.args.payload.settings.exposure === undefined, JSON.stringify(save && save.args.payload));
-      const n0 = sentTo("develop.preset.set").length;
-      savePreset("   ", ["colour"]);
-      savePreset("X", []);
-      ok("a save with no name, or no group, sends nothing", sentTo("develop.preset.set").length === n0);
+      const n0 = sentTo("develop.vibe.set").length;
+      saveVibe("   ", ["colour"]);
+      saveVibe("X", []);
+      ok("a save with no name, or no group, sends nothing", sentTo("develop.vibe.set").length === n0);
 
-      const a0 = sentTo("develop.preset.run").length;
-      applyPreset("Warm", ["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/a.cr3", "E:/x/c.cr3"]);
-      const ap = sentTo("develop.preset.run").slice(a0);
+      const a0 = sentTo("develop.vibe.run").length;
+      applyVibe("Warm", ["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/a.cr3", "E:/x/c.cr3"]);
+      const ap = sentTo("develop.vibe.run").slice(a0);
       ok("Apply is ONE request for all the photos (one step in the history), each once", ap.length === 1 && ap[0].args.payload.name === "Warm" && JSON.stringify(ap[0].args.payload.paths) === '["E:/x/a.cr3","E:/x/b.cr3","E:/x/c.cr3"]', JSON.stringify(ap));
-      applyPreset("Warm", []);
-      ok("...and nothing to apply it to sends nothing", sentTo("develop.preset.run").length === a0 + 1);
-      ok("/preset is a palette word", PALETTE_WORDS.some((w) => w.words.includes("preset") && w.command === "develop.preset.run"));
+      applyVibe("Warm", []);
+      ok("...and nothing to apply it to sends nothing", sentTo("develop.vibe.run").length === a0 + 1);
+      ok("/vibe is a palette word", PALETTE_WORDS.some((w) => w.words.includes("vibe") && w.command === "develop.vibe.run"));
 
-      // a preset that matches a look (#685): Strength and "same values for all photos" ride on the apply request
+      // a vibe that matches a look (#685): Strength and "same values for all photos" ride on the apply request
       ok("by default an apply carries no strength and no pooled flag", ap[0].args.payload.strength === undefined && ap[0].args.payload.pooled === undefined);
-      presetList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 }, matches_look: true }, { name: "Copy", groups: ["detail"], settings: { sharpen_amount: 30 } }];
-      openPresetCard("apply");
-      const rows = document.querySelectorAll("#preset-list .preset-row");
-      ok("a preset that matches a look is tagged, one that copies is not", rows.length === 2 && !!rows[0].querySelector(".preset-tag") && !rows[1].querySelector(".preset-tag"));
-      const strength = document.getElementById("preset-strength");
+      vibeList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 }, matches_look: true }, { name: "Copy", groups: ["detail"], settings: { sharpen_amount: 30 } }];
+      openVibeCard("apply");
+      const rows = document.querySelectorAll("#vibe-list .vibe-row");
+      ok("a vibe that matches a look is tagged, one that copies is not", rows.length === 2 && !!rows[0].querySelector(".vibe-tag") && !rows[1].querySelector(".vibe-tag"));
+      const strength = document.getElementById("vibe-strength");
       strength.value = "40";
       strength.dispatchEvent(new Event("input", { bubbles: true }));
-      ok("the Strength slider shows its value", document.getElementById("preset-strength-val").textContent === "40%");
-      const s0 = sentTo("develop.preset.run").length;
-      applyPreset("Warm", ["E:/x/a.cr3", "E:/x/b.cr3"]);
-      const sp = sentTo("develop.preset.run").slice(s0)[0];
+      ok("the Strength slider shows its value", document.getElementById("vibe-strength-val").textContent === "40%");
+      const s0 = sentTo("develop.vibe.run").length;
+      applyVibe("Warm", ["E:/x/a.cr3", "E:/x/b.cr3"]);
+      const sp = sentTo("develop.vibe.run").slice(s0)[0];
       ok("...and the apply sends that strength", sp && sp.args.payload.strength === 40 && sp.args.payload.pooled === undefined, JSON.stringify(sp));
-      const pooled = document.getElementById("preset-pooled");
+      const pooled = document.getElementById("vibe-pooled");
       pooled.checked = true;
       pooled.dispatchEvent(new Event("change", { bubbles: true }));
-      applyPreset("Warm", ["E:/x/a.cr3", "E:/x/b.cr3"]);
-      applyPreset("Warm", ["E:/x/a.cr3"]);
-      const pp = sentTo("develop.preset.run").slice(s0 + 1);
+      applyVibe("Warm", ["E:/x/a.cr3", "E:/x/b.cr3"]);
+      applyVibe("Warm", ["E:/x/a.cr3"]);
+      const pp = sentTo("develop.vibe.run").slice(s0 + 1);
       ok("'Same values for all photos' sends pooled for several photos, and not for one", pp.length === 2 && pp[0].args.payload.pooled === true && pp[1].args.payload.pooled === undefined, JSON.stringify(pp));
 
       // Auto (#71): a row of the Utilities menu; on the open photo it is one request for that photo
@@ -2362,10 +2370,10 @@
       window.__SL_CALLS.splice(mark);
       toggleScreen("develop", autoWasDevelop);
       currentDevelopPath = autoSavedPath;
-      closePresetCard();
-      presetStrength = 100;
-      presetPooled = false;
-      presetList = savedList;
+      closeVibeCard();
+      vibeStrength = 100;
+      vibePooled = false;
+      vibeList = savedList;
       Object.assign(developState, savedState);
     }
   });
@@ -2376,7 +2384,7 @@
     const prev = activeViewName();
     const savedState = { exposure: developState.exposure, saturation: developState.saturation };
     const savedClip = settingsClipboard;
-    const savedList = presetList.slice();
+    const savedList = vibeList.slice();
     const savedPath = currentDevelopPath;
     const savedTab = developTab;
     const mark = window.__SL_CALLS.length;
@@ -2386,10 +2394,10 @@
       showView("develop");
       currentDevelopPath = "E:/x/a.cr3";
       setDevelopTab("light");
-      const ids = ["util-reset", "settings-copy", "settings-paste", "util-save-preset", "util-apply-preset"];
-      ok("Develop has one Utilities menu with Reset, Copy settings, Paste settings, Save as preset and Apply preset", document.querySelectorAll("#group-actions .hmenu").length === 1 && /Utilities/.test(document.querySelector("#group-actions .hbtn").textContent) && ids.every((i) => !!document.getElementById(i)));
+      const ids = ["util-reset", "settings-copy", "settings-paste", "util-save-vibe", "util-apply-vibe"];
+      ok("Develop has one Utilities menu with Reset, Copy settings, Paste settings, Copy vibe and Apply vibe", document.querySelectorAll("#group-actions .hmenu").length === 1 && /Utilities/.test(document.querySelector("#group-actions .hbtn").textContent) && ids.every((i) => !!document.getElementById(i)));
       ok("...each row with an icon", ids.every((i) => !!document.querySelector(`#${i} svg.hicon`)));
-      ok("...and the old Reset button and settings row are gone", !document.getElementById("group-reset") && !document.getElementById("settings-row") && !document.getElementById("settings-presets"));
+      ok("...and the old Reset button and settings row are gone", !document.getElementById("group-reset") && !document.getElementById("settings-row") && !document.getElementById("settings-vibes"));
       ok("Reset names the group it resets", document.getElementById("util-reset").textContent.trim() === "Reset Light", document.getElementById("util-reset").textContent);
       setDevelopTab("color");
       ok("...on Color too", document.getElementById("util-reset").textContent.trim() === "Reset Color");
@@ -2414,19 +2422,19 @@
       ok("...and on after a copy", !document.getElementById("settings-paste").disabled);
       closeHeaderMenus();
 
-      // Apply preset is off with none saved; the two preset rows open the card in its two shapes
-      presetList = [];
+      // Apply vibe is off with none saved; the two vibe rows open the card in its two shapes
+      vibeList = [];
       renderGroupActions();
-      ok("Apply preset is off with no presets saved", document.getElementById("util-apply-preset").disabled);
-      presetList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 } }];
+      ok("Apply vibe is off with no vibes saved", document.getElementById("util-apply-vibe").disabled);
+      vibeList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 } }];
       renderGroupActions();
-      ok("...and on with one", !document.getElementById("util-apply-preset").disabled);
-      document.getElementById("util-save-preset").click();
-      ok("Save as preset opens the name field and the groups, with no list", !!document.getElementById("preset-name") && !document.getElementById("preset-list") && document.querySelectorAll("#preset-card input[data-group]").length === SETTINGS_GROUPS.length);
-      closePresetCard();
-      document.getElementById("util-apply-preset").click();
-      ok("Apply preset opens the short list, with no form", !!document.getElementById("preset-list") && !document.getElementById("preset-name") && /Warm/.test(document.getElementById("preset-list").textContent));
-      closePresetCard();
+      ok("...and on with one", !document.getElementById("util-apply-vibe").disabled);
+      document.getElementById("util-save-vibe").click();
+      ok("Copy vibe opens the name field and the groups, with no list", !!document.getElementById("vibe-name") && !document.getElementById("vibe-list") && document.querySelectorAll("#vibe-card input[data-group]").length === SETTINGS_GROUPS.length);
+      closeVibeCard();
+      document.getElementById("util-apply-vibe").click();
+      ok("Apply vibe opens the short list, with no form", !!document.getElementById("vibe-list") && !document.getElementById("vibe-name") && /Warm/.test(document.getElementById("vibe-list").textContent));
+      closeVibeCard();
       ok("the card's group list says Color", SETTINGS_GROUPS.some((g) => g.id === "colour" && g.name === "Color") && !SETTINGS_GROUPS.some((g) => g.name === "Colour"));
 
       // Before / After
@@ -2442,10 +2450,10 @@
       ok("on Info Reset is off and Before / After is gone", document.getElementById("util-reset").disabled && !document.getElementById("group-bypass"));
     } finally {
       closeHeaderMenus();
-      closePresetCard();
+      closeVibeCard();
       closeCopyCard();
       settingsClipboard = savedClip;
-      presetList = savedList;
+      vibeList = savedList;
       Object.assign(developState, savedState);
       bypassTab = null;
       currentDevelopPath = savedPath;
@@ -4454,9 +4462,9 @@
     const n = rects().length;
     closeHealthDropdown(); // already closed: Esc fires this every time
     ok("Esc with nothing open does not touch the photo", rects().length === n);
-    // The Copy settings and Presets cards float over the photo too (#681): each suspends it while open, whatever closes it.
+    // The Copy settings and Vibes cards float over the photo too (#681): each suspends it while open, whatever closes it.
     const has = (who) => viewportOverlays.has(who);
-    for (const [who, id, open, close] of [["copy-card", "copy-card", openCopyCard, closeCopyCard], ["preset-card", "preset-card", openPresetCard, closePresetCard]]) {
+    for (const [who, id, open, close] of [["copy-card", "copy-card", openCopyCard, closeCopyCard], ["vibe-card", "vibe-card", openVibeCard, closeVibeCard]]) {
       open();
       ok(`${id}: opening it in Develop moves the photo out of its way`, has(who) && hidden(), JSON.stringify([...viewportOverlays]));
       close();
@@ -5698,24 +5706,24 @@
     } finally { r.done(); }
   });
 
-  section("/preset applies a preset by name from the palette", () => {
+  section("/vibe applies a vibe by name from the palette", () => {
     const r = paletteRig();
-    const saved = presetList.slice();
+    const saved = vibeList.slice();
     try {
-      presetList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 } }];
-      r.open("preset _T1A5812 warm");
+      vibeList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 } }];
+      r.open("vibe _T1A5812 warm");
       r.key("Enter");
-      const got = sent("develop.preset.run").slice(-1)[0];
-      ok("/preset <photo> <name> applies the preset to that photo (the name is matched whatever its case)", !!got && got.args.payload.name === "Warm" && JSON.stringify(got.args.payload.paths) === '["E:/x/_T1A5812.CR3"]', got && JSON.stringify(got.args.payload));
-      const n0 = sent("develop.preset.run").length;
-      r.open("preset _T1A5812 nope");
+      const got = sent("develop.vibe.run").slice(-1)[0];
+      ok("/vibe <photo> <name> applies the vibe to that photo (the name is matched whatever its case)", !!got && got.args.payload.name === "Warm" && JSON.stringify(got.args.payload.paths) === '["E:/x/_T1A5812.CR3"]', got && JSON.stringify(got.args.payload));
+      const n0 = sent("develop.vibe.run").length;
+      r.open("vibe _T1A5812 nope");
       r.key("Enter");
-      ok("an unknown name is refused and the presets are named", sent("develop.preset.run").length === n0 && /no preset called "nope".*Warm/.test(r.status()), r.status());
-      r.open("preset _T1A5812");
+      ok("an unknown name is refused and the vibes are named", sent("develop.vibe.run").length === n0 && /no vibe called "nope".*Warm/.test(r.status()), r.status());
+      r.open("vibe _T1A5812");
       r.key("Enter");
-      ok("with no name it asks which", sent("develop.preset.run").length === n0 && /what\?.*Warm/.test(r.status()), r.status());
+      ok("with no name it asks which", sent("develop.vibe.run").length === n0 && /what\?.*Warm/.test(r.status()), r.status());
     } finally {
-      presetList = saved;
+      vibeList = saved;
       r.done();
     }
   });
@@ -5866,7 +5874,7 @@
       ok("the Filter card checks the flags shown, and disables none", /data-flag="r" checked>/.test(filterCardHtml("r")) && !/data-flag="p" checked/.test(filterCardHtml("r")) && /data-flag="u" checked>/.test(filterCardHtml("ur")) && !/disabled/.test(filterCardHtml("r")) && !/disabled/.test(filterCardHtml("")) && !/checked/.test(filterCardHtml("")));
       r.open("show picked unflagged");
       r.key("Enter");
-      ok("/show picked unflagged is the Hide rejects preset", flagFilter === "keep", flagFilter);
+      ok("/show picked unflagged is the Hide rejects vibe", flagFilter === "keep", flagFilter);
       ok("/show unflagged, /show u, and the old /show normal and letter n all mean unflagged only", letters("unflagged") === "u" && letters("u") === "u" && letters("normal") === "u" && letters("n") === "u" && letters("pn") === "pu" && filterForLetters("n") === "u");
       ok("the Filter card reads Picked, Unflagged and Rejected, with no Normal", /Picked/.test(filterCardHtml("pur")) && /Unflagged/.test(filterCardHtml("pur")) && /Rejected/.test(filterCardHtml("pur")) && !/Normal/.test(filterCardHtml("pur")));
       flagMap["e:/x/_t1a5811.cr3"] = -1;
@@ -6458,7 +6466,7 @@
           "the health dropdown": [() => { document.getElementById("health-dropdown").hidden = false; }, () => !document.getElementById("health-dropdown").hidden],
           "the Tasks panel": [() => { document.getElementById("tasks-panel").hidden = false; }, () => !document.getElementById("tasks-panel").hidden],
           "the Copy settings card": [() => openCopyCard(), () => !!document.getElementById("copy-card")],
-          "the Presets card": [() => openPresetCard("both"), () => !!document.getElementById("preset-card")],
+          "the Vibes card": [() => openVibeCard("both"), () => !!document.getElementById("vibe-card")],
         };
         for (const [name, [openIt, isOpen]] of Object.entries(overlays)) {
           openIt(); SL.flush();
@@ -13412,8 +13420,8 @@
           ok("...or when it is cancelled", dots().length === 0, String(dots().length));
     
           // the helper is the shared one: another operation uses it with no change
-          markForChange([paths[2]], "Preset Moody");
-          ok("another operation marks through the same two functions, under its own name", dots().length === 1 && document.querySelector(".stack-loupe figure[data-path] > .change-dot").title === "Marked for change: Preset Moody");
+          markForChange([paths[2]], "Vibe Moody");
+          ok("another operation marks through the same two functions, under its own name", dots().length === 1 && document.querySelector(".stack-loupe figure[data-path] > .change-dot").title === "Marked for change: Vibe Moody");
           unmarkForChange([paths[2]]);
           ok("...and unmarks them", dots().length === 0 && !document.querySelector(".change-dot"));
           reopen();
@@ -16012,7 +16020,7 @@
       ok("Masks has none (it has its own scope)", bar().hidden && !document.getElementById("dev-auto-go"));
       setDevelopTab("light");
       ok("the card is shut at first, and the arrow opens it", card().hidden && (document.getElementById("menu-develop-auto").click(), !card().hidden) && document.getElementById("menu-develop-auto").getAttribute("aria-expanded") === "true");
-      ok("it has a box each for Exposure, Tone, Colour and Texture, the first three ticked, no method choice", ["exposure", "tone", "colour", "texture"].every((k) => !!box(k)) && box("exposure").checked && box("tone").checked && box("colour").checked && !box("texture").checked && !/Presets|ML/.test(card().textContent), card().textContent);
+      ok("it has a box each for Exposure, Tone, Colour and Texture, the first three ticked, no method choice", ["exposure", "tone", "colour", "texture"].every((k) => !!box(k)) && box("exposure").checked && box("tone").checked && box("colour").checked && !box("texture").checked && !/Vibes|ML/.test(card().textContent), card().textContent);
       ok("...with what each one changes, and the Strength of the run", /Contrast, Highlights, Shadows, Whites, Blacks/.test(card().textContent) && /Vibrance, Saturation/.test(card().textContent) && /Strength/.test(card().textContent) && document.getElementById("dev-auto-card-strength").value === "100");
       box("tone").checked = false;
       box("tone").dispatchEvent(new Event("change", { bubbles: true }));
@@ -17083,7 +17091,7 @@
         ok("...then the commands that make sense there (Write a trace now is one)", rowList().some((r) => r.classList.contains("command") && /Write a trace now/.test(r.textContent)));
         const words = paletteEntries().map((e) => e.words[0]);
         ok("(#831) nothing that needs a collection is on offer on Welcome: no pick, name, winnow, search, show, crop, paste",
-          !["pick", "reject", "flag", "name", "cover", "tag", "caption", "preset", "search", "winnow", "full", "show", "numbers", "crop", "paste", "copy", "shortlist"].some((w) => words.includes(w)), words.join(","));
+          !["pick", "reject", "flag", "name", "cover", "tag", "caption", "vibe", "search", "winnow", "full", "show", "numbers", "crop", "paste", "copy", "shortlist"].some((w) => words.includes(w)), words.join(","));
         ok("...and the global ones are (trace, border here; the stub's registry knows only some commands)", ["trace", "border"].every((w) => words.includes(w)), words.join(","));
         type("pick");
         ok("...typing pick offers no Pick, and nothing acts on the collection left behind", !palette.view.rows.some((r) => r.kind === "command" && r.entry.words[0] === "pick") && paletteTargets(true).length === 0, JSON.stringify(palette.view.rows.map((r) => r.kind)));
@@ -17775,14 +17783,14 @@
       results.push({ name: "tasks and marks (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- the app's own facts are data.app (VS8 batch 2): key overrides, bindings, developer settings, build info, the Develop clipboard, presets ---
+    // --- the app's own facts are data.app (VS8 batch 2): key overrides, bindings, developer settings, build info, the Develop clipboard, vibes ---
     try {
       const was = JSON.parse(JSON.stringify(SL.getState().data.app));
       try {
         devModeOn = true; buildInfo = { branch: "wt/x", hash: "abc" }; settingsClipboard = { path: "E:/a.cr3", name: "a", groups: ["light"], values: { exposure: 1 } };
-        presetList = [{ name: "Warm" }]; devSettings = { dev_mode: true }; devServer = { port: 1 }; registryBindings = [{ command: "undo", keys: ["ctrl+z"] }];
+        vibeList = [{ name: "Warm" }]; devSettings = { dev_mode: true }; devServer = { port: 1 }; registryBindings = [{ command: "undo", keys: ["ctrl+z"] }];
         const a = SL.getState().data.app;
-        ok("developer mode, build info, the clipboard, presets, dev settings and bindings are data.app", a.devModeOn === true && a.buildInfo.hash === "abc" && a.settingsClipboard.values.exposure === 1 && a.presetList[0].name === "Warm" && a.devSettings.dev_mode === true && a.devServer.port === 1 && a.registryBindings[0].command === "undo" && presetList.length === 1 && settingsClipboard === a.settingsClipboard);
+        ok("developer mode, build info, the clipboard, vibes, dev settings and bindings are data.app", a.devModeOn === true && a.buildInfo.hash === "abc" && a.settingsClipboard.values.exposure === 1 && a.vibeList[0].name === "Warm" && a.devSettings.dev_mode === true && a.devServer.port === 1 && a.registryBindings[0].command === "undo" && vibeList.length === 1 && settingsClipboard === a.settingsClipboard);
         keymapOverrides = { undo: ["z"] };
         keymapOverrides.redo = ["y"];
         ok("a key override is written one action at a time into the store, the others kept", JSON.stringify(SL.getState().data.app.keymapOverrides) === JSON.stringify({ undo: ["z"], redo: ["y"] }) && Object.keys(keymapOverrides).join() === "undo,redo");
@@ -17796,13 +17804,13 @@
       results.push({ name: "app facts (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- the per-viewer options are view.prefs (VS8 batch 1): the notices dismissed, the sections collapsed, the Presets and Auto fix controls ---
+    // --- the per-viewer options are view.prefs (VS8 batch 1): the notices dismissed, the sections collapsed, the Vibes and Auto fix controls ---
     try {
       const was = JSON.parse(JSON.stringify(SL.getState().view.prefs));
       try {
-        redNoticeDismissed = "disk"; sidecarNoticeDismissed = 4; lrWarningDismissed = true; presetStrength = 55; presetPooled = true; autoFixStrength = 70;
+        redNoticeDismissed = "disk"; sidecarNoticeDismissed = 4; lrWarningDismissed = true; vibeStrength = 55; vibePooled = true; autoFixStrength = 70;
         const p = SL.getState().view.prefs;
-        ok("the dismissed notices and the Presets and Auto fix controls are view.prefs", p.redNoticeDismissed === "disk" && p.sidecarNoticeDismissed === 4 && p.lrWarningDismissed === true && p.presetStrength === 55 && p.presetPooled === true && p.autoFixStrength === 70 && presetStrength === 55);
+        ok("the dismissed notices and the Vibes and Auto fix controls are view.prefs", p.redNoticeDismissed === "disk" && p.sidecarNoticeDismissed === 4 && p.lrWarningDismissed === true && p.vibeStrength === 55 && p.vibePooled === true && p.autoFixStrength === 70 && vibeStrength === 55);
         sectionCollapsed.set(2, true);
         sectionCollapsed.set(5, false);
         ok("sectionCollapsed still answers like a Map (has, get, set, delete) over view.prefs", sectionCollapsed.has(2) && sectionCollapsed.get(2) === true && sectionCollapsed.get(5) === false && !sectionCollapsed.has(9) && SL.getState().view.prefs.sectionCollapsed["2"] === true);

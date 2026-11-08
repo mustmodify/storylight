@@ -1,6 +1,6 @@
-//! What a picture LOOKS like, as numbers (todo #685, docs/design/presets-match-the-look.md).
+//! What a picture LOOKS like, as numbers (todo #685, docs/design/vibes-match-the-look.md).
 //!
-//! A preset that saves slider positions does not give two photos the same look: the same Temp on a photo shot in
+//! A vibe that saves slider positions does not give two photos the same look: the same Temp on a photo shot in
 //! shade and one shot at sunset gives two colours. So a look is measured on the developed picture instead: its
 //! colour cast, how bright it is and how that brightness is spread, and how colourful it is. [`measure`] turns a
 //! small sRGB picture into those numbers; [`solve`] (next to it) finds the slider values that make another photo
@@ -18,7 +18,7 @@
 //!   (their colour is noise). Saturation moves the mean; Vibrance moves the low end more than the top, which the
 //!   p90 to mean ratio shows.
 
-/// Bump when what [`measure`] computes changes: a preset saved under an older version is measured again from its
+/// Bump when what [`measure`] computes changes: a vibe saved under an older version is measured again from its
 /// source photo.
 pub const MEASURE_VERSION: u32 = 1;
 
@@ -271,7 +271,7 @@ pub fn reset_matched(p: &mut PipelineParams) {
 
 /// The gap between two photos' NEUTRAL casts (a*, b*, as `hypot`) under which they are "in the same light" (#685,
 /// measured on JW's edits: 1.0 sat on a plateau of 0.5 to 1.0 on one set and did no harm on a second; a gate on the
-/// lightness gap did harm). Applying a preset carries the look over inside it and copies the numbers outside it.
+/// lightness gap did harm). Applying a vibe carries the look over inside it and copies the numbers outside it.
 pub const SAME_LIGHT_CAST_GAP: f32 = 1.0;
 
 /// The tonal range of a look: L* at the 95th percentile less L* at the 5th.
@@ -279,12 +279,12 @@ pub fn tonal_spread(t: &LookTargets) -> f32 {
     t.light.lstar_p[7] - t.light.lstar_p[1]
 }
 
-/// A preset's result whose tonal range is under this share of the source's (it comes out flat, "dull") is not put on the
+/// A vibe's result whose tonal range is under this share of the source's (it comes out flat, "dull") is not put on the
 /// photo (#685). JW rated 12 of the Camille pairs by eye: the four he called dull land at 0.30, 0.39, 0.76 and 0.79 of
 /// the source's range; the seven he called great or eh land at 0.93 to 1.09; one he called "somewhat interesting" lands at
 /// 0.69 (a dark frame) and is skipped too. Twelve photos: a candidate rule to be tried on more.
 ///
-/// OFF (0.0): on the Pisgah set, where one preset sits on every frame and copying is exactly right, the rule would have
+/// OFF (0.0): on the Pisgah set, where one vibe sits on every frame and copying is exactly right, the rule would have
 /// skipped 6 of 22 pairs (ratios 0.56 to 0.73: scenes with a flat light against a source with a wide one). A rule that
 /// costs exact copies is not shipped; every result still reports `tonal_range_vs_source` so ratings can be collected
 /// (Pier Prom next). Raise this to turn it on.

@@ -1088,7 +1088,7 @@ pub(crate) struct DevelopEdit {
     /// What Auto (#71) proposed for this photo and the strength it was applied at: the full-strength values of its
     /// eight sliders, so the strength can be changed later and the screen can say "edited" once any of them was moved by
     /// hand. Written by Auto in the same change as the sliders, carried back unchanged by every save of the edit,
-    /// cleared by Reset. Not a slider: `apply_edit` ignores it, a copy, a paste and a preset leave it out, and the
+    /// cleared by Reset. Not a slider: `apply_edit` ignores it, a copy, a paste and a vibe leave it out, and the
     /// sidecar has no key for it.
     auto: Option<AutoEdit>,
 }

@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
-use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, preset, score, shortlist, stack, sync, tag};
+use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
 use crate::mutations::{collection, collection_privacy, label_name, photo_collection, photo_delete, photo_export, photo_remove};
 
 /// What a command can see when it is asked to run (or whether it can).
@@ -249,17 +249,17 @@ const MASK_ADD_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo."},"group":{"type":"string","enum":["sky","plants","person","water","building","ground","subject"],"description":"What to select."},"name":{"type":"string","description":"What to call the mask (default: the group)."}},"required":["collection_id","filename","group"],"additionalProperties":false}"#,
 };
 
-const PRESET_SAVE_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"What to call the preset (an existing name is replaced)."},"from":{"type":"string","description":"A photo whose Develop settings to save."},"settings":{"type":"object","description":"Or the values themselves (what the sliders show)."},"look_from":{"type":"string","description":"With settings: the photo whose look (measured on its developed picture) the preset matches when it carries Light or Colour. Default none: the values are copied."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"Which groups to keep. Default light, colour, detail, effects."},"actor":{"type":"string"}},"required":["name"]}"#;
-const PRESET_APPLY_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The preset."},"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths: one change, one undo step in the library history."},"strength":{"type":"number","description":"0 to 100, default 100: how much of a matched look to apply."},"dry_run":{"type":"boolean","description":"Solve and report, write nothing."},"pooled":{"type":"boolean","description":"A matched look: give every photo the same values (the median of their solves)."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["name","paths"]}"#;
-const PRESET_NAME_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The preset."}},"required":["name"]}"#;
+const VIBE_SAVE_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"What to call the vibe (an existing name is replaced)."},"from":{"type":"string","description":"A photo whose Develop settings to save."},"settings":{"type":"object","description":"Or the values themselves (what the sliders show)."},"look_from":{"type":"string","description":"With settings: the photo whose look (measured on its developed picture) the vibe matches when it carries Light or Colour. Default none: the values are copied."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"Which groups to keep. Default light, colour, detail, effects."},"actor":{"type":"string"}},"required":["name"]}"#;
+const VIBE_APPLY_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The vibe."},"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths: one change, one undo step in the library history."},"strength":{"type":"number","description":"0 to 100, default 100: how much of a matched look to apply."},"dry_run":{"type":"boolean","description":"Solve and report, write nothing."},"pooled":{"type":"boolean","description":"A matched look: give every photo the same values (the median of their solves)."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["name","paths"]}"#;
+const VIBE_NAME_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The vibe."}},"required":["name"]}"#;
 
-const PRESET_SAVE_AGENT: Agent = Agent {
-    about: "Save a photo's Develop settings as a named preset, by group: light (Exposure ... the curve), colour (white balance, vibrance, saturation, profile), detail (sharpening, noise reduction), effects (Texture, Clarity, Dehaze, Encrisp, vignette) and geometry (crop, straighten, turns, flips; only when named). `filename` is the photo whose values are kept as they are now; `groups` defaults to the first four. An existing name is replaced. The user's presets are listed in Develop and by develop_preset_list; apply one with develop_preset_run. A preset that carries Light or Colour also stores the photo's look (colour cast, brightness spread, colour strength), so applying it brings each photo to that look instead of copying slider positions. This saves a look, it changes no photo.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo whose settings to save."},"name":{"type":"string","description":"What to call the preset."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"Which groups to keep (default light, colour, detail, effects)."}},"required":["collection_id","filename","name"],"additionalProperties":false}"#,
+const VIBE_SAVE_AGENT: Agent = Agent {
+    about: "Save a photo's Develop settings as a named vibe, by group: light (Exposure ... the curve), colour (white balance, vibrance, saturation, profile), detail (sharpening, noise reduction), effects (Texture, Clarity, Dehaze, Encrisp, vignette) and geometry (crop, straighten, turns, flips; only when named). `filename` is the photo whose values are kept as they are now; `groups` defaults to the first four. An existing name is replaced. The user's vibes are listed in Develop and by develop_vibe_list; apply one with develop_vibe_run. A vibe that carries Light or Colour also stores the photo's look (colour cast, brightness spread, colour strength), so applying it brings each photo to that look instead of copying slider positions. This saves a look, it changes no photo.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo whose settings to save."},"name":{"type":"string","description":"What to call the vibe."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"Which groups to keep (default light, colour, detail, effects)."}},"required":["collection_id","filename","name"],"additionalProperties":false}"#,
 };
-const PRESET_APPLY_AGENT: Agent = Agent {
-    about: "Apply a saved preset (see develop_preset_list) to photos of one collection: the preset's values replace each photo's own for the groups it was saved with, as ONE undoable step in the library history (history_undo, no scope), exactly as the user's Apply in Develop does. A preset that carries a look decides per photo from its neutral colour cast: a photo in the source's light has its Light and Colour sliders solved to what the source's edit changed (about a second a photo), a photo in other light gets the saved values; a photo whose result would come out flat (a good deal narrower in tone than the source) is left unchanged and named (`how`: skipped); the answer says which (`how`: matched or copied), with the values, the residual of a matched one and a line like \"matched 18, copied the values on 6 (different light)\"; `dry_run` answers without writing and `strength` (0-100) blends. A photo that is missing refuses the whole call. Changes the user's edits - use it only when they asked.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to apply it to."},"name":{"type":"string","description":"The preset's name from develop_preset_list."},"strength":{"type":"number","description":"0 to 100, default 100: how much of a matched look to apply."},"dry_run":{"type":"boolean","description":"Solve and report the values per photo, write nothing."},"pooled":{"type":"boolean","description":"Give every photo the same values (the median of the individual solves), for a burst or stack that must not flicker."}},"required":["collection_id","filenames","name"],"additionalProperties":false}"#,
+const VIBE_APPLY_AGENT: Agent = Agent {
+    about: "Apply a saved vibe (see develop_vibe_list) to photos of one collection: the vibe's values replace each photo's own for the groups it was saved with, as ONE undoable step in the library history (history_undo, no scope), exactly as the user's Apply in Develop does. A vibe that carries a look decides per photo from its neutral colour cast: a photo in the source's light has its Light and Colour sliders solved to what the source's edit changed (about a second a photo), a photo in other light gets the saved values; a photo whose result would come out flat (a good deal narrower in tone than the source) is left unchanged and named (`how`: skipped); the answer says which (`how`: matched or copied), with the values, the residual of a matched one and a line like \"matched 18, copied the values on 6 (different light)\"; `dry_run` answers without writing and `strength` (0-100) blends. A photo that is missing refuses the whole call. Changes the user's edits - use it only when they asked.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to apply it to."},"name":{"type":"string","description":"The vibe's name from develop_vibe_list."},"strength":{"type":"number","description":"0 to 100, default 100: how much of a matched look to apply."},"dry_run":{"type":"boolean","description":"Solve and report the values per photo, write nothing."},"pooled":{"type":"boolean","description":"Give every photo the same values (the median of the individual solves), for a burst or stack that must not flicker."}},"required":["collection_id","filenames","name"],"additionalProperties":false}"#,
 };
 const LOOK_MATCH_PARAMS: &str = r#"{"type":"object","properties":{"from":{"type":"string","description":"The photo whose look to match (its developed picture, as its stored edit shows it)."},"paths":{"type":"array","items":{"type":"string"},"description":"The photos to change: one change, one undo step in the library history."},"strength":{"type":"number","description":"0 to 100, default 100: how much of the solved look to apply."},"dry_run":{"type":"boolean","description":"Solve and report, write nothing."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["from","paths"]}"#;
 const LOOK_MATCH_AGENT: Agent = Agent {
@@ -270,12 +270,12 @@ const AUTO_AGENT: Agent = Agent {
     about: "Auto: set photos' Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance and Saturation to what Lightroom's Auto would give them (a fixed recipe, plus an Exposure that follows how bright the photo is after its lens correction and white balance). White balance is never touched (set it with develop_wb_eyedropper_run or develop_set). Each photo also keeps what Auto proposed (develop_get shows `auto`, and `auto_edited` once a slider has been moved by hand), so the user can change the strength later. Values replace the photo's own for those eight sliders, as ONE undoable step in the library history (history_undo, no scope); more than three photos run as a task. `pooled` gives every photo the values of the middle photo, for a stack or burst that must not flicker. `dry_run` (at most three photos) reports the values per photo and writes nothing. Changes the user's edits - use it only when they asked.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to run Auto on."},"pooled":{"type":"boolean","description":"Give every photo the same values (the middle photo's), for a stack or burst."},"dry_run":{"type":"boolean","description":"Report the values per photo, write nothing."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
 };
-const PRESET_REMOVE_AGENT: Agent = Agent {
-    about: "Delete a saved Develop preset by name (see develop_preset_list). Only the saved look goes: no photo and no edit is touched, and photos it was applied to keep what it put on them.",
-    params: r#"{"type":"object","properties":{"name":{"type":"string","description":"The preset's name from develop_preset_list."}},"required":["name"],"additionalProperties":false}"#,
+const VIBE_REMOVE_AGENT: Agent = Agent {
+    about: "Delete a saved Develop vibe by name (see develop_vibe_list). Only the saved look goes: no photo and no edit is touched, and photos it was applied to keep what it put on them.",
+    params: r#"{"type":"object","properties":{"name":{"type":"string","description":"The vibe's name from develop_vibe_list."}},"required":["name"],"additionalProperties":false}"#,
 };
-const PRESET_LIST_AGENT: Agent = Agent {
-    about: "The user's saved Develop presets: each one's name, the groups it carries and its settings.",
+const VIBE_LIST_AGENT: Agent = Agent {
+    about: "The user's saved Develop vibes: each one's name, the groups it carries and its settings.",
     params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
 };
 
@@ -729,24 +729,24 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: None,
     },
     CommandSpec {
-        id: "develop.preset.set",
-        label: "Save preset",
+        id: "develop.vibe.set",
+        label: "Copy vibe",
         menu: &[],
         bindings: &[],
-        params: PRESET_SAVE_PARAMS,
+        params: VIBE_SAVE_PARAMS,
         enabled: always,
-        run: preset::save,
-        mcp: Some(PRESET_SAVE_AGENT),
+        run: vibe::save,
+        mcp: Some(VIBE_SAVE_AGENT),
     },
     CommandSpec {
-        id: "develop.preset.run",
-        label: "Apply preset",
+        id: "develop.vibe.run",
+        label: "Apply vibe",
         menu: &[],
         bindings: &[],
-        params: PRESET_APPLY_PARAMS,
+        params: VIBE_APPLY_PARAMS,
         enabled: always,
-        run: preset::apply,
-        mcp: Some(PRESET_APPLY_AGENT),
+        run: vibe::apply,
+        mcp: Some(VIBE_APPLY_AGENT),
     },
     CommandSpec {
         id: "develop.look.run",
@@ -759,24 +759,24 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: Some(LOOK_MATCH_AGENT),
     },
     CommandSpec {
-        id: "develop.preset.list",
-        label: "List presets",
+        id: "develop.vibe.list",
+        label: "List vibes",
         menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{}}"#,
         enabled: always,
-        run: preset::list,
-        mcp: Some(PRESET_LIST_AGENT),
+        run: vibe::list,
+        mcp: Some(VIBE_LIST_AGENT),
     },
     CommandSpec {
-        id: "develop.preset.remove",
-        label: "Delete preset",
+        id: "develop.vibe.remove",
+        label: "Delete vibe",
         menu: &[],
         bindings: &[],
-        params: PRESET_NAME_PARAMS,
+        params: VIBE_NAME_PARAMS,
         enabled: always,
-        run: preset::delete,
-        mcp: Some(PRESET_REMOVE_AGENT),
+        run: vibe::delete,
+        mcp: Some(VIBE_REMOVE_AGENT),
     },
     CommandSpec {
         id: "settings.open",

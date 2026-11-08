@@ -2915,35 +2915,35 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 "Started making the {group} mask of {file} (task {task}, shown in the Tasks panel; a few seconds). The model runs once and its selection is stored with the edit; when it finishes the mask is added to the photo's masks as ONE undoable step in the library history (history_undo, no scope). Check develop_get for the new mask (it adjusts nothing yet: set its local sliders with develop_set `masks`). If the photo is open in Develop it updates by itself."
             )))
         }
-        "develop.preset.remove" => {
-            let name = text("name").ok_or("name is required: the preset to delete (see develop_preset_list).")?;
-            let reply = bus_request(crate::mutations::preset::REMOVE, json!({ "name": name }))?;
+        "develop.vibe.remove" => {
+            let name = text("name").ok_or("name is required: the vibe to delete (see develop_vibe_list).")?;
+            let reply = bus_request(crate::mutations::vibe::REMOVE, json!({ "name": name }))?;
             let gone = reply.get("deleted").and_then(Value::as_str).unwrap_or(name);
-            Ok(text_reply(format!("Deleted the preset \"{gone}\". No photo or edit was touched.")))
+            Ok(text_reply(format!("Deleted the vibe \"{gone}\". No photo or edit was touched.")))
         }
-        "develop.preset.list" => {
-            let reply = bus_request(crate::mutations::preset::LIST, json!({}))?;
-            let presets = reply.get("presets").and_then(Value::as_array).cloned().unwrap_or_default();
-            if presets.is_empty() {
-                return Ok(text_reply("No presets are saved yet. develop_preset_set keeps a photo's settings under a name.".to_string()));
+        "develop.vibe.list" => {
+            let reply = bus_request(crate::mutations::vibe::LIST, json!({}))?;
+            let vibes = reply.get("vibes").and_then(Value::as_array).cloned().unwrap_or_default();
+            if vibes.is_empty() {
+                return Ok(text_reply("No vibes are saved yet. develop_vibe_set keeps a photo's settings under a name.".to_string()));
             }
-            serde_json::to_string_pretty(&presets).map(text_reply).map_err(|e| e.to_string())
+            serde_json::to_string_pretty(&vibes).map(text_reply).map_err(|e| e.to_string())
         }
-        "develop.preset.set" => {
+        "develop.vibe.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
-            let name = text("name").ok_or("name is required: what to call the preset.")?;
+            let name = text("name").ok_or("name is required: what to call the vibe.")?;
             let file = text("filename").ok_or("filename is required: the photo whose settings to save.")?;
             let source = frame_file(&dir, file).ok_or_else(|| format!("Not found in this collection: {file}. Use frame_list."))?;
             let reply = bus_request(
-                crate::mutations::preset::SET,
+                crate::mutations::vibe::SET,
                 json!({ "name": name, "from": source.to_string_lossy(), "groups": strings("groups"), "actor": Actor::Assistant }),
             )?;
             let groups: Vec<String> = reply.get("groups").and_then(Value::as_array).map(|a| a.iter().filter_map(|g| g.as_str().map(str::to_string)).collect()).unwrap_or_default();
             Ok(text_reply(format!(
-                "Saved the preset \"{name}\" from {file}: {} settings of {}{}. Apply it with develop_preset_run.",
+                "Saved the vibe \"{name}\" from {file}: {} settings of {}{}. Apply it with develop_vibe_run.",
                 reply.get("settings").and_then(Value::as_u64).unwrap_or(0),
                 groups.join(", "),
-                if reply.get("replaced").and_then(Value::as_bool).unwrap_or(false) { " (it replaced a preset of that name)" } else { "" }
+                if reply.get("replaced").and_then(Value::as_bool).unwrap_or(false) { " (it replaced a vibe of that name)" } else { "" }
             ) + &match (reply.get("matches_look").and_then(Value::as_bool), reply.get("look_error").and_then(Value::as_str)) {
                 (Some(true), _) => " It matches the photo's look when applied, not its slider positions.".to_string(),
                 (_, Some(why)) => format!(" The photo's look could not be measured ({why}), so it copies the values."),
@@ -2985,9 +2985,9 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             Ok(text_reply(format!("{head}
 {body}")))
         }
-        "develop.preset.run" => {
+        "develop.vibe.run" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
-            let name = text("name").ok_or("name is required: the preset (see develop_preset_list).")?;
+            let name = text("name").ok_or("name is required: the vibe (see develop_vibe_list).")?;
             let names = strings("filenames");
             if names.is_empty() {
                 return Err("filenames is a list of photos in the collection (see frame_list).".into());
@@ -3008,30 +3008,30 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             if dry_run {
                 payload["dry_run"] = json!(true);
             }
-            let reply = bus_request(crate::mutations::preset::RUN, payload)?;
+            let reply = bus_request(crate::mutations::vibe::RUN, payload)?;
             let changed = reply.get("changed").and_then(Value::as_u64).unwrap_or(0);
             if let Some(task) = reply.get("task").and_then(Value::as_u64) {
                 return Ok(text_reply(format!(
-                    "Started applying the preset \"{name}\" to {} photos, matching its look (task {task}, shown in the Tasks panel, cancellable; about two seconds a photo). When it finishes it is ONE undoable step in the library history (history_undo, no scope) and the task's end says how many could not fully match. Nothing is changed until then.",
+                    "Started applying the vibe \"{name}\" to {} photos, matching its look (task {task}, shown in the Tasks panel, cancellable; about two seconds a photo). When it finishes it is ONE undoable step in the library history (history_undo, no scope) and the task's end says how many could not fully match. Nothing is changed until then.",
                     reply.get("photos").and_then(Value::as_u64).unwrap_or(names.len() as u64)
                 )));
             }
-            // A preset that matches a look (#685) answers per photo: the values it solved and how close it got.
+            // A vibe that matches a look (#685) answers per photo: the values it solved and how close it got.
             if let Some(results) = reply.get("results").and_then(Value::as_array) {
                 let line = reply.get("line").and_then(Value::as_str).unwrap_or("");
                 let head = if dry_run {
-                    format!("Dry run of the preset \"{name}\" (it carries a look; nothing was written): {} photo(s): {line}.", results.len())
+                    format!("Dry run of the vibe \"{name}\" (it carries a look; nothing was written): {} photo(s): {line}.", results.len())
                 } else {
-                    format!("Applied the preset \"{name}\" to {changed} of {} photo(s): {line}. ONE undoable step in the library history (history_undo, no scope).", names.len())
+                    format!("Applied the vibe \"{name}\" to {changed} of {} photo(s): {line}. ONE undoable step in the library history (history_undo, no scope).", names.len())
                 };
                 let body = serde_json::to_string_pretty(results).map_err(|e| e.to_string())?;
                 return Ok(text_reply(format!("{head} Per photo: how it was treated (`how`: matched = it was in the source's light, so Light and Colour were solved to what the source's edit changed; copied = other light, so the saved values were put on it, scaled by the strength; skipped = the result would come out flat (its tonal range a good deal narrower than the source's: `tonal_range_vs_source` under 0.85), so nothing was put on it), the cast gap between its neutral look and the source's that decided it (`cast_gap`), the settings put on it, and for a matched one the residual (mean colour difference from the look; under 5 is a match):\n{body}")));
             }
             Ok(text_reply(if changed == 0 {
-                format!("Nothing changed: {} photo(s) already had the preset \"{name}\"'s settings.", names.len())
+                format!("Nothing changed: {} photo(s) already had the vibe \"{name}\"'s settings.", names.len())
             } else {
                 format!(
-                    "Applied the preset \"{name}\" to {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop, reopen it to see the change.",
+                    "Applied the vibe \"{name}\" to {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop, reopen it to see the change.",
                     names.len()
                 )
             }))
@@ -5466,26 +5466,26 @@ mod tests {
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "copy_from": "b.jpg", "filenames": ["c.jpg"], "mode": "add"}));
         assert!(e && t.contains("set"), "add makes no sense for a paste: {t}");
 
-        // presets (#649): a photo's look saved by group, applied to photos as one change
-        let (t, e) = call(&ctx, "develop_preset_list", json!({}));
-        assert!(!e && t.contains("No presets"), "none yet: {t}");
-        let (t, e) = call(&ctx, "develop_preset_run", json!({"collection_id": cid, "filenames": ["c.jpg"], "name": "Warm"}));
-        assert!(e && t.contains("Warm") && t.contains("none are saved"), "applying a preset that is not there says so: {t}");
-        let (t, e) = call(&ctx, "develop_preset_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "Warm", "groups": ["colour"]}));
+        // vibes (#649): a photo's look saved by group, applied to photos as one change
+        let (t, e) = call(&ctx, "develop_vibe_list", json!({}));
+        assert!(!e && t.contains("No vibes"), "none yet: {t}");
+        let (t, e) = call(&ctx, "develop_vibe_run", json!({"collection_id": cid, "filenames": ["c.jpg"], "name": "Warm"}));
+        assert!(e && t.contains("Warm") && t.contains("none are saved"), "applying a vibe that is not there says so: {t}");
+        let (t, e) = call(&ctx, "develop_vibe_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "Warm", "groups": ["colour"]}));
         assert!(!e && t.contains("Warm") && t.contains("colour"), "save failed: {t}");
-        let (t, e) = call(&ctx, "develop_preset_set", json!({"collection_id": cid, "filename": "nope.jpg", "name": "X"}));
+        let (t, e) = call(&ctx, "develop_vibe_set", json!({"collection_id": cid, "filename": "nope.jpg", "name": "X"}));
         assert!(e && t.contains("nope.jpg"), "a photo that is not there is named: {t}");
-        let (t, e) = call(&ctx, "develop_preset_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "Y", "groups": ["sparkle"]}));
+        let (t, e) = call(&ctx, "develop_vibe_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "Y", "groups": ["sparkle"]}));
         assert!(e && t.contains("sparkle"), "an unknown group is named: {t}");
-        let (t, e) = call(&ctx, "develop_preset_list", json!({}));
+        let (t, e) = call(&ctx, "develop_vibe_list", json!({}));
         assert!(!e && t.contains("Warm") && t.contains("\"temp\": 15"), "the list has the look and its values: {t}");
         let before: Vec<(f64, f64)> = ["a.jpg", "c.jpg", "d.jpg"].iter().map(|f| (value(f, "exposure"), value(f, "temp"))).collect();
         let steps_before = library();
-        let (t, e) = call(&ctx, "develop_preset_run", json!({"collection_id": cid, "filenames": ["a.jpg", "c.jpg", "d.jpg"], "name": "warm"}));
+        let (t, e) = call(&ctx, "develop_vibe_run", json!({"collection_id": cid, "filenames": ["a.jpg", "c.jpg", "d.jpg"], "name": "warm"}));
         assert!(!e, "apply failed: {t}");
         for (i, f) in ["a.jpg", "c.jpg", "d.jpg"].iter().enumerate() {
-            assert_eq!(value(f, "temp"), 15.0, "{f} has the preset's temp");
-            assert_eq!(value(f, "exposure"), before[i].0, "{f}'s Light is not in the preset, so it is untouched");
+            assert_eq!(value(f, "temp"), 15.0, "{f} has the vibe's temp");
+            assert_eq!(value(f, "exposure"), before[i].0, "{f}'s Light is not in the vibe, so it is untouched");
         }
         assert_eq!(library(), steps_before + 1, "three photos, one step in the history");
         let (_, e) = call(&ctx, "history_undo", json!({}));
@@ -5493,18 +5493,18 @@ mod tests {
         for (i, f) in ["a.jpg", "c.jpg", "d.jpg"].iter().enumerate() {
             assert_eq!(value(f, "temp"), before[i].1, "one undo takes {f} back");
         }
-        let (t, e) = call(&ctx, "develop_preset_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "WARM", "groups": ["light"]}));
+        let (t, e) = call(&ctx, "develop_vibe_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "WARM", "groups": ["light"]}));
         assert!(!e && t.contains("replaced"), "the same name, whatever its case, replaces: {t}");
-        let (t, _) = call(&ctx, "develop_preset_list", json!({}));
-        assert_eq!(t.matches("\"name\"").count(), 1, "still one preset: {t}");
-        let (t, e) = call(&ctx, "develop_preset_run", json!({"collection_id": cid, "filenames": ["c.jpg", "nope.jpg"], "name": "Warm"}));
+        let (t, _) = call(&ctx, "develop_vibe_list", json!({}));
+        assert_eq!(t.matches("\"name\"").count(), 1, "still one vibe: {t}");
+        let (t, e) = call(&ctx, "develop_vibe_run", json!({"collection_id": cid, "filenames": ["c.jpg", "nope.jpg"], "name": "Warm"}));
         assert!(e && t.contains("nope.jpg"), "a missing photo refuses the whole apply: {t}");
-        let (t, e) = call(&ctx, "develop_preset_remove", json!({"name": "warm"}));
+        let (t, e) = call(&ctx, "develop_vibe_remove", json!({"name": "warm"}));
         assert!(!e && t.contains("Deleted"), "remove failed: {t}");
-        let (t, _) = call(&ctx, "develop_preset_list", json!({}));
-        assert!(t.contains("No presets"), "the look is gone: {t}");
-        assert_eq!(value("c.jpg", "exposure"), before[1].0, "photos are untouched by deleting a preset");
-        let (t, e) = call(&ctx, "develop_preset_remove", json!({"name": "warm"}));
+        let (t, _) = call(&ctx, "develop_vibe_list", json!({}));
+        assert!(t.contains("No vibes"), "the look is gone: {t}");
+        assert_eq!(value("c.jpg", "exposure"), before[1].0, "photos are untouched by deleting a vibe");
+        let (t, e) = call(&ctx, "develop_vibe_remove", json!({"name": "warm"}));
         assert!(e && t.contains("warm"), "deleting what is not there says so: {t}");
 
         // look like another photo (#685): refusals name what is wrong and change nothing
