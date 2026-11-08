@@ -70,3 +70,13 @@ unplugged drive from a missing folder, and (3) four places that are literally "t
 1. **XMP sidecars on Overflow photos (C1):** write them (Lightroom sees Storylight's flags, but Storylight writes to M:) or keep Storylight's flags/edits in the catalog only? "Never written to" and "Lightroom stays in step" cannot both hold.
 2. **Move to a new collection from an Overflow collection (A9), and HDR merge (C2):** refuse, or allow creating the new folder on M:?
 3. **`Nudes Etc`:** make it Sensitive (hidden from Home, search and Print) before the first walk shows it?
+
+## G. Slice 1 as built (Dev-1, 2026-11-08)
+
+- `settings.overflow`: a list of `{ path, name, exclude[], sensitive[] }` (`crates/ingest/src/lib.rs`, `OverflowRoot`), empty by default. Saved with the other settings; a caller that does not name it (the Settings form, an older tool) leaves it as it was. There is no screen for it yet (slice 4): until then it is set through `ingest.settings.set`.
+- `crates/catalog/src/roots.rs`: `root_of_in(settings, path)` (the longest root that holds the path: library or Overflow), `roots_in`, `is_overflow_in`, `refuse_overflow_write` ("Overflow photos are read in place; this would write to M:"), `walk_rules_for` (the entry's excludes plus every top-level year folder the library also has, read at walk time), `validate_overflow` (full path; no overlap with the library or another place; excludes and sensitive folders below their root; an unplugged drive is saved, not refused). `Catalog::root_of`/`is_overflow` wrap them.
+- The walk: `walk_register_with(root, .., &WalkRules)`; excluded folders are not entered; a collection in or under a `sensitive` folder is INSERTED Sensitive in one statement. `walk_register` is the same walk with no rules. Slice 2 starts it.
+- Refusals: move to a new collection (A9) and HDR merge (C2) on an Overflow collection; `refuse_library_dir` (A10) adds each Overflow root.
+- Sidecars (C1, F1): the drain skips Overflow paths; their rows stay dirty.
+- Delete (A8): the holding folder is in the photo's own root (`M:\.storylight-deleted`); `purge_due`/`purge_all` go through every root that is there, so an offline root is left alone and purged when it returns; a collection in no root is refused.
+- Startup prune (A7) tests the part below the root a folder is in; breadcrumb (A4): `overflow-roots.json` beside `library-root.txt` (whose one line is unchanged), restored into the settings by a rebuild but never walked.

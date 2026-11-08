@@ -2795,6 +2795,25 @@ pub struct Settings {
     /// app's memory only: a restart locks everything again.
     #[serde(default = "unlock_minutes")]
     pub unlock_minutes: u32,
+    /// Places Storylight READS IN PLACE beside the library (#870, "Overflow": where JW keeps what does not fit on the SSD): never imported into,
+    /// copied, moved or written to, apart from Delete's holding folder. Empty by default. An entry may name a drive that is not plugged in.
+    #[serde(default)]
+    pub overflow: Vec<OverflowRoot>,
+}
+
+/// One read-in-place place (#870): `{ path: "M:\media", name: "Overflow", exclude: ["M:\media\2026"], sensitive: ["M:\media\Nudes Etc"] }`.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct OverflowRoot {
+    /// The folder, e.g. `M:\media`.
+    pub path: String,
+    /// What the Library calls it.
+    pub name: String,
+    /// Folders below it the walk does not enter (JW: the 2026 leftovers). A year folder the library also has is skipped as well, when the walk runs.
+    pub exclude: Vec<String>,
+    /// Folders below it whose collections are registered SENSITIVE (#707) as the walk finds them, themselves and everything under them, so they
+    /// never show on Home, in search or in Print until the user changes it.
+    pub sensitive: Vec<String>,
 }
 
 fn unlock_minutes() -> u32 {
@@ -2843,6 +2862,7 @@ impl Default for Settings {
             allow_sensitive: true,
             allow_locked: false,
             unlock_minutes: unlock_minutes(),
+            overflow: Vec::new(),
         }
     }
 }
@@ -3211,6 +3231,16 @@ mod settings_tests {
     use super::*;
 
     /// #864: 'Store data to train Auto' is on unless the user turned it off (JW: default on), and a blob from before reads as on.
+    #[test]
+    fn settings_without_overflow_read_none_and_a_saved_overflow_comes_back_whole() {
+        let old: Settings = serde_json::from_str(r#"{"library_root":"E:/p","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
+        assert!(old.overflow.is_empty(), "an older blob has no Overflow place");
+        let mut s = Settings::default();
+        s.overflow = vec![OverflowRoot { path: "M:/media".into(), name: "Overflow".into(), exclude: vec!["M:/media/2026".into()], sensitive: vec!["M:/media/Nudes Etc".into()] }];
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.overflow, s.overflow);
+    }
+
     #[test]
     fn storing_data_to_train_auto_is_on_by_default_and_an_older_blob_reads_as_on() {
         assert!(Settings::default().store_auto_training);

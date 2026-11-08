@@ -1886,9 +1886,14 @@ pub(crate) fn refuse_library_dir(cat: &Catalog, out: &std::path::Path) -> Result
     // Where the folder really is: a junction or symlink under a harmless name can point into the library (#625).
     let real_here = real_path(out);
     let mut homes: Vec<String> = cat.collections_with_ids().unwrap_or_default().into_iter().map(|(_, p, _)| p).collect();
-    let root = cat.settings().library_root;
-    if !root.trim().is_empty() {
-        homes.push(root);
+    let settings = cat.settings();
+    if !settings.library_root.trim().is_empty() {
+        homes.push(settings.library_root.clone());
+    }
+    for o in &settings.overflow {
+        if !o.path.trim().is_empty() {
+            homes.push(o.path.clone()); // a read-in-place root is no place to render into either (#870)
+        }
     }
     for home in homes {
         let real_home = real_path(std::path::Path::new(&home));
