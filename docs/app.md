@@ -264,6 +264,8 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
 
 ### Library (`crates/library`, `app/src-tauri/src/library_cmds.rs`)
 
+The Library page's **View** button (#871) shows the collections as Covers (one cover each, the default), Prints (each collection as a fanned stack of up to five of its photos, from `library_prints`: its picks, then each stack's first frame, then photos spread across the shoot; read from the catalog alone) or Photos (every photo under a header per collection: a disabled row until it is built). The choice is kept per collection set in the webview's storage (`sl.libraryView.<set>`).
+
 Lists collections from the catalog, then clusters one into **draft stacks**.
 
 Opening a collection never blocks: the scan runs on the isolated index pool and

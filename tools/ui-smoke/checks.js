@@ -7472,6 +7472,45 @@
           window.__SL_CALLS.splice(0, window.__SL_CALLS.length, ...window.__SL_CALLS.filter((c) => !(c.cmd === "bus_request" && (c.args.topic === "library.sync.run" || c.args.topic === "task.cancel"))));
         }
       }
+      // The View button (#871): Covers, Prints and Photos (not built: disabled); the choice is remembered per set
+      {
+        const savedPrints = CANNED.library_prints;
+        const saveKeys = ["sl.libraryView.library", "sl.libraryView.sensitive"].map((k) => [k, localStorage.getItem(k)]);
+        try {
+          localStorage.removeItem("sl.libraryView.library");
+          await renderLibraryRoot();
+          const head = document.querySelector("#library-body .screen-head");
+          ok("the Library's head has a View button beside Synchronize", !!document.getElementById("menu-library-view") && !!head.querySelector(".actions-main #menu-library-view"));
+          const radios = [...document.querySelectorAll("#card-library-view [data-library-view]")];
+          ok("...with Covers, Prints and Photos, Covers chosen", radios.map((r) => r.dataset.libraryView).join() === "covers,prints,photos" && radios[0].checked && !radios[1].checked, radios.map((r) => r.dataset.libraryView + (r.checked ? "*" : "")).join());
+          ok("...and Photos shown but disabled", radios[2].disabled);
+          ok("Covers is today's cards: a picture and no stack", !document.querySelector("#library-body .collections.prints") && !!document.querySelector("#library-body .coll-card img.thumb") && !document.querySelector("#library-body .stack.print"));
+          CANNED.library_prints = { "E:/many": ["E:/many/a.cr3", "E:/many/b.cr3", "E:/many/c.cr3"], "E:/here": ["E:/here/a.cr3"] };
+          document.querySelector('#card-library-view [data-library-view="prints"]').click();
+          await new Promise((r) => setTimeout(r, 80));
+          const pcards = [...document.querySelectorAll("#library-body .coll-card")];
+          ok("Prints draws each collection as a stack, the card still opens it and keeps its name, dates and counts", pcards.length === 3 && pcards.every((c) => c.querySelector(".stack.print")) && /Many/.test(pcards[2].textContent) && /3 photos/.test(pcards[2].textContent), pcards.map((c) => c.textContent.replace(/\s+/g, " ")).join(" | "));
+          ok("...the stack is the shared stackSheets, one sheet for each photo the backend gave", pcards[2].querySelectorAll(".print .sheet").length === 3 && pcards[1].querySelectorAll(".print .sheet").length === 1, pcards[2].querySelectorAll(".print .sheet").length + " " + pcards[1].querySelectorAll(".print .sheet").length);
+          ok("...with the angles stackSheets gives it (data-a)", [...pcards[2].querySelectorAll(".print .sheet")].every((s) => s.dataset.a !== undefined));
+          ok("...a collection that is gone has no photos asked for", !window.__SL_CALLS.some((c) => c.cmd === "library_prints" && c.args.paths.includes("E:/gone")));
+          ok("...the photos were asked for by collection path, in one call", window.__SL_CALLS.filter((c) => c.cmd === "library_prints").length === 1);
+          ok("...and the choice is remembered, with Prints checked on the next draw", localStorage.getItem("sl.libraryView.library") === "prints");
+          await renderLibraryRoot();
+          ok("...after a redraw (a reload) it is still Prints", !!document.querySelector("#library-body .collections.prints") && document.querySelector('#card-library-view [data-library-view="prints"]').checked);
+          localStorage.setItem("sl.libraryView.library", "photos");
+          await renderLibraryRoot();
+          ok("a remembered Photos, which cannot be chosen yet, falls back to Covers", !document.querySelector("#library-body .collections.prints") && document.querySelector('#card-library-view [data-library-view="covers"]').checked);
+          document.querySelector('#card-library-view [data-library-view="prints"]').click();
+          await new Promise((r) => setTimeout(r, 40));
+          document.querySelector('#card-library-view [data-library-view="covers"]').click();
+          await new Promise((r) => setTimeout(r, 40));
+          ok("choosing Covers again puts the pictures back", !!document.querySelector("#library-body .coll-card img.thumb") && !document.querySelector("#library-body .stack.print") && localStorage.getItem("sl.libraryView.library") === "covers");
+        } finally {
+          CANNED.library_prints = savedPrints;
+          for (const [k, v] of saveKeys) v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v);
+          window.__SL_CALLS.splice(0, window.__SL_CALLS.length, ...window.__SL_CALLS.filter((c) => c.cmd !== "library_prints"));
+        }
+      }
       CANNED.library_collections = saved.was;
       collections = saved.collections;
       openCollection = saved.openCollection;
@@ -17988,7 +18027,7 @@
           SL.dispatch({ type: "library.collectionSet.set", set });
           await renderLibraryRoot();
           const row = body.querySelector(".screen-head .actions");
-          const r = row && rightmost(row, row.querySelector(".hmenu"));
+          const r = row && rightmost(row, row.querySelector(".actions-more .hmenu") || row.querySelector(".hmenu"));
           ok(`(#804) the ${set} root: Utilities is alone at the right end, + Add collection and Synchronize on the left`, !!r && r.ok, r && r.detail);
         }
         SL.dispatch({ type: "library.collectionSet.set", set: "library" });
