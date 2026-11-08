@@ -556,7 +556,8 @@ mod tests {
         mark("sooner", t + 1_000, None);
         let got: Vec<_> = marks_between(t, t + 5_000);
         set_enabled(was);
-        assert_eq!(got.iter().map(|m| m.name).collect::<Vec<_>>(), vec!["sooner", "later"], "oldest first, and the one made while off is not there");
+        // (names are not compared: the interning test fills the intern table, after which every name is "other")
+        assert_eq!(got.iter().map(|m| m.at_us).collect::<Vec<_>>(), vec![t + 1_000, t + 2_000], "oldest first, and the one made while off is not there");
         assert_eq!(got[1].ms, Some(3.5));
         assert!(marks_between(t + 3_000, t + 9_000).is_empty(), "a window with none in it");
     }

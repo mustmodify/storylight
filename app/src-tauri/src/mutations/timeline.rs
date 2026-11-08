@@ -7,7 +7,7 @@
 
 use serde_json::{json, Value};
 
-use super::{Ctx, Run};
+use crate::commands::{Ctx, Run};
 
 /// The most spans one answer carries (the newest); `truncated` says some older ones were left out.
 pub const MAX_SPANS: usize = 4_000;
