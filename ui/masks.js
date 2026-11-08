@@ -181,6 +181,8 @@ const MASK_WORDS = {
   scope: (name) => `Changes here apply only where <b>${esc(name)}</b> is selected.`,
   secSelects: "What it selects",
   secChanges: "What it changes",
+  amountCap: "Overall: scales everything below",
+  adjustCap: "Adjustments",
   secAiSummary: "As the model found it. Open to refine.",
   openTip: "Open this mask's settings",
   needMask: "Needs another mask to combine: make one first",
@@ -561,7 +563,9 @@ function maskHtml(m, i) {
       <div class="mask-line">
         <label title="${esc(MASK_WORDS.invertTip)}"><input type="checkbox" data-mk="invert"${m.invert ? " checked" : ""}> ${MASK_WORDS.invert}</label>
       </div>`;
-  const changes = `${maskSliderHtml('data-mk="amount"', "mk:amount", MASK_WORDS.amount, "how strongly the mask applies", m.amount, 0, 100, 1, `${Math.round(m.amount)}`, 100)}
+  // Amount scales the whole mask, every slider below it (JW 2851): its own block with its own caption, a rule under it, a heavier track
+  const changes = `<div class="mask-amount"><div class="mask-amount-cap">${MASK_WORDS.amountCap}</div>${maskSliderHtml('data-mk="amount"', "mk:amount", MASK_WORDS.amount, "how strongly the mask applies", m.amount, 0, 100, 1, `${Math.round(m.amount)}`, 100)}</div>
+      <div class="mask-amount-cap mask-adjust-cap">${MASK_WORDS.adjustCap}</div>
       ${locals}`;
   return `<section class="mask-card" data-mask="${i}">
     <div class="mask-drill-head mask-card-bar">${maskCardInner(m, i, true)}</div>
