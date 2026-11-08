@@ -99,7 +99,7 @@ function orientationOf(ar) {
 
 /// The crops the cards have read, and the reading of them. Function-held: a cache of backend answers, not view or data.
 function orientState() {
-  return (orientState.v ||= { crops: new Map(), asked: new Set(), queue: [], busy: 0, epoch: 0, timer: 0, changed: false });
+  return (orientState.v ||= { crops: new Map(), loadedFor: null, loading: null, epoch: 0, timer: 0, dropTimer: 0 });
 }
 
 /// What bumps whenever a crop was read or dropped: a card's drawing depends on it (see memoCardT).
@@ -120,44 +120,31 @@ function shownAspect(path) {
   return w > 0 && h > 0 ? w / h : 0;
 }
 
-/// Read the crop of the photos whose dimensions are known and whose edit has not been read yet: four requests at a time, and one redraw
-/// of the grid's cards (not one per photo) when what was read changes a shape.
-function orientAsk(paths) {
+/// Read the crops of the open collection, once: ONE catalog read (`library_crops`: the edits that change a shape, #880) instead of one
+/// `develop_peek` per photo. Called as the cards are drawn; it does nothing while the collection's crops are read or being read. One redraw of
+/// the grid's cards when what was read changes a shape.
+function orientAsk() {
   const st = orientState();
-  for (const p of paths) {
-    const k = pathKey(p);
-    if (st.asked.has(k) || !dimsMap[k]) continue;
-    st.asked.add(k);
-    st.queue.push(p);
-  }
-  orientPump();
-}
-
-function orientPump() {
-  const st = orientState();
-  while (st.busy < 4 && st.queue.length) {
-    const path = st.queue.shift();
-    const k = pathKey(path);
-    st.busy++;
-    Promise.resolve()
-      .then(() => invoke("develop_peek", { path }))
-      .then((e) => {
-        if (!e || !st.asked.has(k)) return;
-        const w = 1 - (e.crop_left || 0) - (e.crop_right || 0);
-        const h = 1 - (e.crop_top || 0) - (e.crop_bottom || 0);
-        const turned = (((e.rotate_quarters || 0) % 2) + 2) % 2 === 1;
-        if (w > 0 && h > 0 && (w < 1 || h < 1 || turned)) {
-          st.crops.set(k, { w, h, turned });
-          st.changed = true;
-        }
-      })
-      .catch(() => {})
-      .then(() => {
-        st.busy--;
-        if (st.queue.length) orientPump();
-        else if (!st.busy && st.changed) orientRepaintSoon();
-      });
-  }
+  if (!openCollection) return;
+  const dir = openCollection.path;
+  if (st.loadedFor === dir || st.loading === dir) return;
+  st.loading = dir;
+  Promise.resolve()
+    .then(() => invoke("library_crops", { dir }))
+    .then((m) => {
+      if (!openCollection || openCollection.path !== dir) return;
+      st.loadedFor = dir;
+      let changed = false;
+      for (const [k, v] of st.crops) if (v.db) { st.crops.delete(k); changed = true; } // what the backend said before; a later read says it afresh
+      for (const [p, c] of Object.entries(m || {})) {
+        const w = 1 - (c[0] || 0) - (c[2] || 0);
+        const h = 1 - (c[1] || 0) - (c[3] || 0);
+        if (w > 0 && h > 0) { st.crops.set(pathKey(p), { w, h, turned: (((c[4] || 0) % 2) + 2) % 2 === 1, db: true }); changed = true; }
+      }
+      if (changed) orientRepaintSoon();
+    })
+    .catch(() => {})
+    .then(() => { if (st.loading === dir) st.loading = null; });
 }
 
 function orientRepaintSoon() {
@@ -172,24 +159,22 @@ function orientRepaintSoon() {
   }, 120);
 }
 
-/// A photo's edit changed: its crop is read again.
-function orientDrop(path) {
+/// A photo's edit changed: the collection's crops are read again, once the edits have been quiet for half a second (a slider drag says
+/// `develop.changed` all the time, and the read is the whole collection's).
+function orientDrop() {
   const st = orientState();
-  const k = pathKey(path);
-  st.asked.delete(k);
-  const had = st.crops.delete(k);
-  orientAsk([path]);
-  if (had) orientRepaintSoon();
+  clearTimeout(st.dropTimer);
+  st.dropTimer = setTimeout(() => { st.loadedFor = null; orientAsk(); }, 500);
 }
 if (window.Bus) {
-  window.Bus.on("develop.saved", (p) => p && p.path && orientDrop(p.path));
-  window.Bus.on("develop.changed", (p) => p && p.path && orientDrop(p.path));
+  window.Bus.on("develop.saved", (p) => p && p.path && orientDrop());
+  window.Bus.on("develop.changed", (p) => p && p.path && orientDrop());
 }
 
 /// The orientations a stack's photos have, in the order portrait, landscape, square; none for a photo whose shape is not known.
 function stackOrientations(g) {
   const frames = g.frames || [];
-  orientAsk(frames.map((f) => f.path));
+  orientAsk();
   const seen = new Set(frames.map((f) => orientationOf(shownAspect(f.path))));
   return ["portrait", "landscape", "square"].filter((o) => seen.has(o));
 }

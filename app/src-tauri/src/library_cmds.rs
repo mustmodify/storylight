@@ -1221,6 +1221,17 @@ pub fn library_dims(
         .collect())
 }
 
+/// The photos under a collection folder whose develop edit changes their SHAPE (#880): `[left, top, right, bottom, quarter turns]`
+/// by canonical path (see `Catalog::crops_under`). Read beside `library_dims`; the cards' orientation icons combine the two, in one call
+/// per collection instead of one `develop_peek` per photo.
+#[tauri::command(async)]
+pub fn library_crops(
+    cat: tauri::State<'_, CatalogState>,
+    dir: String,
+) -> Result<std::collections::BTreeMap<String, [f32; 5]>, String> {
+    cat.0.crops_under(&dir).map_err(err)
+}
+
 /// The exposure brackets among a collection's own photos, keyed by canonical
 /// path (the same keys as [`library_dims`]): which frames are one HDR set, and
 /// each one's role. Read from the EXIF the catalog already stores, so a photo
