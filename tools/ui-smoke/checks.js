@@ -15168,8 +15168,10 @@
         ok("clicking a row starts one motion: a copy of the row stands at the row's own layout rect and the open mask comes in", !!renderMasksPanel.motion && !!ghost && !!inc && Math.abs(left(ghost.style.left) - r1.left) < 1 && Math.abs(left(ghost.style.top) - r1.top) < 1 && Math.abs(left(ghost.style.width) - r1.width) < 1, `${ghost && ghost.style.cssText} ${JSON.stringify(r1)}`);
         const kf = ghost.getAnimations()[0].effect.getKeyframes();
         const last = kf[kf.length - 1];
-        await wait(60);
-        rowOf(0).click(); // a click in the middle: the first transition finishes, nothing stacks
+        // A click in the middle of it. Not after a fixed wait: a 60 ms sleep raced the motion's own end under virtual time (the list was gone when the
+        // click came, about two runs in five), so this clicks while the motion is still running, which the check asserts, and the list is still there.
+        ok("the motion is still running, and the list it leaves is still there to click", !!renderMasksPanel.motion && !!rowOf(0));
+        rowOf(0).click(); // the first transition finishes, nothing stacks
         ok("a click in the middle of it finishes it: one open mask, no copy of the row, nothing coming in", !renderMasksPanel.motion && renderMasksPanel.drill === 0 && aside.querySelectorAll(".mask-drill").length === 1 && !document.querySelector(".mask-ghost") && !aside.querySelector(".mask-incoming"), `${renderMasksPanel.drill} ${aside.querySelectorAll(".mask-drill").length}`);
         host.querySelector("#mask-back").click();
         settleMasks();
