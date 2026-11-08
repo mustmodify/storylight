@@ -6,6 +6,10 @@
 //! So Auto is a fixed recipe plus an Exposure line through [`log_mean`]. It sets sliders only (no white balance); the
 //! caller measures the photo after its lens correction and white balance (#71 ORDER).
 
+/// Which Auto this is, kept with every run of it in the record (#864). Bump it whenever a constant below, or the way [`values`] uses them,
+/// changes, so a run is never read as if an older or newer Auto had made it (the test `the_version_goes_with_the_constants` fails until you do).
+pub const VERSION: u32 = 1;
+
 /// Lightroom's Exposure as a line through the photo's [`log_mean`]: `EXPOSURE_A + EXPOSURE_B * log_mean`.
 pub const EXPOSURE_A: f32 = -0.24;
 pub const EXPOSURE_B: f32 = -0.30;
@@ -66,6 +70,15 @@ pub fn values(stat: f32) -> Vec<(&'static str, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #864: every run of Auto is recorded with [`VERSION`]. This fails when a constant changes, as a reminder to bump the version and
+    /// write the new fingerprint here, so the record never mixes two Autos under one number.
+    #[test]
+    fn the_version_goes_with_the_constants() {
+        let now = format!("{EXPOSURE_A} {EXPOSURE_B} {EXPOSURE_RANGE:?} {RECIPE:?}");
+        let v1 = "-0.24 -0.3 (-2.0, 3.0) [(\"contrast\", 6.0), (\"highlights\", -65.0), (\"shadows\", 55.0), (\"whites\", 6.0), (\"blacks\", -18.0), (\"vibrance\", 20.0), (\"saturation\", 4.0)]";
+        assert_eq!((VERSION, now.as_str()), (1, v1), "Auto's constants changed: bump auto::VERSION and put the new fingerprint here");
+    }
 
     /// A flat picture of one grey, as sRGB8.
     fn grey(v: u8, pixels: usize) -> Vec<u8> {

@@ -1896,6 +1896,35 @@ function showSettingsSection(name) {
 }
 paintSettingsSection();
 
+/// How many runs of Auto are kept (#864), under the 'Store data to train Auto' setting; the button deletes them all, after asking.
+async function paintAutoRuns() {
+  const out = $("auto-runs-count"), btn = $("auto-runs-delete");
+  if (!out || !btn) return;
+  let n = 0;
+  try {
+    const r = await Bus.request("auto.runs.list", { limit: 0 });
+    n = (r && Number(r.count)) || 0;
+  } catch (e) {
+    out.textContent = "";
+    btn.disabled = true;
+    return;
+  }
+  out.textContent = n ? `${n} Auto run${n === 1 ? "" : "s"} stored` : "No Auto runs stored";
+  btn.disabled = n === 0;
+  btn.dataset.count = String(n);
+}
+$("auto-runs-delete").onclick = async () => {
+  const n = Number($("auto-runs-delete").dataset.count) || 0;
+  if (!n) return;
+  if (!(await askUser(`Delete ${n} stored Auto run${n === 1 ? "" : "s"}? This can't be undone.`, { okLabel: "Delete", cancelLabel: "Keep" }))) return;
+  try {
+    await Bus.request("auto.runs.remove", {});
+  } catch (e) {
+    slog(`Auto runs not deleted: ${e}`, "warn");
+  }
+  paintAutoRuns();
+};
+
 /// Fill every field from the settings in force.
 function fillSettingsForm() {
   $("lib-root").value = settings.library_root;
@@ -1905,6 +1934,8 @@ function fillSettingsForm() {
   $("verify").checked = settings.verify_after_copy;
   $("xmp-sidecars").checked = settings.store_lightroom_sidecars !== false;
   $("hdr-confirm-undo").checked = settings.hdr_confirm_undo !== false;
+  $("store-auto-training").checked = settings.store_auto_training !== false;
+  paintAutoRuns();
   $("show-flag-in-preview").checked = settings.show_flag_in_preview !== false;
   $("advance-on-flag").checked = settings.advance_on_flag === true;
   $("allow-archiving").checked = settings.allow_archiving !== false;
@@ -2197,6 +2228,7 @@ function settingsFromForm() {
     verify_after_copy: $("verify").checked,
     store_lightroom_sidecars: $("xmp-sidecars").checked,
     hdr_confirm_undo: $("hdr-confirm-undo").checked,
+    store_auto_training: $("store-auto-training").checked,
     show_flag_in_preview: $("show-flag-in-preview").checked,
     advance_on_flag: $("advance-on-flag").checked,
     allow_archiving: $("allow-archiving").checked,
@@ -2252,7 +2284,7 @@ function saveSettings() {
   });
   return settingsSaving;
 }
-for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "show-flag-in-preview", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash", "allow-archiving", "allow-sensitive", "allow-locked", "unlock-minutes"]) {
+for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "store-auto-training", "show-flag-in-preview", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash", "allow-archiving", "allow-sensitive", "allow-locked", "unlock-minutes"]) {
   $(id).addEventListener("change", saveSettings);
 }
 async function saveDevSettings() {

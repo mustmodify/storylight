@@ -1539,6 +1539,8 @@
   // --- masks: brightness ranges with local sliders, in the edit (#147, #149) -------------------
   section("the Masks tab", () => {
     const sentTo = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+    // a mask's three dots (#853, JW 150 B): open the menu of `moreBtn` and choose `act` (where, rename, invert, delete)
+    const menuAct = (moreBtn, act) => { moreBtn.click(); document.querySelector(`.mask-menu [data-mask-act="${act}"]`).click(); };
     const mark = window.__SL_CALLS.length;
     const wasTab = developTab;
     const savedMasks = developState.masks;
@@ -1578,9 +1580,9 @@
       const sent = sentTo("set_params").slice(-1)[0];
       ok("the render is sent the masks with the rest of the edit", !!sent && Array.isArray(sent.args.edit.masks) && sent.args.edit.masks.length === 1 && sent.args.edit.masks[0].local.exposure === 1.25, JSON.stringify(sent && sent.args.edit.masks));
 
-      host.querySelector("[data-mask-show]").click();
+      host.querySelector("[data-mask-where]").click();
       const ov = sentTo("set_mask_overlay").slice(-1)[0];
-      ok("Show draws the mask red (the first mask is 1)", maskOverlay === 1 && !!ov && ov.args.which === 1 && host.querySelector("[data-mask-show]").classList.contains("on"));
+      ok("Show where draws the mask red (the first mask is 1), and the button is pressed", maskOverlay === 1 && !!ov && ov.args.which === 1 && host.querySelector("[data-mask-where]").classList.contains("on") && host.querySelector("[data-mask-where]").getAttribute("aria-pressed") === "true");
       setDevelopTab("light");
       const off = sentTo("set_mask_overlay").slice(-1)[0];
       ok("leaving the tab takes the overlay off", maskOverlay === 0 && !!off && off.args.which === 0);
@@ -1597,8 +1599,8 @@
           ok("a shown mask starts as the heat map with the photo under it greyed", renderMasksPanel.view.mode === "heat" && renderMasksPanel.view.grey === true && maskViewBits() === 3, JSON.stringify(renderMasksPanel.view));
           renderMasksPanel(host);
           ok("...and the list shows the switch with its legend (heat only)", host.querySelectorAll(".mask-view [data-mv]").length === 3 && !!host.querySelector(".mask-legend") && !!host.querySelector("[data-mv-grey]:checked"));
-          host.querySelector("[data-mask-show]").click();
-          ok("Show sends the style (heat + grey = 3) and the mask", style() === 3 && shownWhich() === 1, `${style()} ${shownWhich()}`);
+          menuAct(host.querySelector('.mask-row[data-mask-row="0"] [data-mask-more]'), "where");
+          ok("Show where sends the style (heat + grey = 3) and the mask", style() === 3 && shownWhich() === 1, `${style()} ${shownWhich()}`);
           host.querySelector('[data-mv="solid"]').click();
           ok("Solid sends style 0 (the plain red) for the mask still shown, and the legend goes", style() === 0 && shownWhich() === 1 && !host.querySelector(".mask-legend"), `${style()} ${shownWhich()}`);
           ok("...the choice is remembered (the next session reads it back)", JSON.parse(localStorage.getItem(MASK_VIEW_KEY)).mode === "solid" && maskViewLoad().mode === "solid");
@@ -1640,8 +1642,8 @@
       ok("a photo with none shows none", developState.masks.length === 0 && /No masks/.test(host.textContent));
 
       host.querySelector('[data-mask-new="luminance"]').click(); settleMasks();
-      host.querySelector("[data-mask-del]").click();
-      ok("Delete removes the mask", developState.masks.length === 0);
+      menuAct(host.querySelector(".mask-drill-head [data-mask-more]"), "delete");
+      ok("Delete (in the open mask's dots menu) removes the mask and goes back to the list", developState.masks.length === 0 && renderMasksPanel.drill === -1);
       const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
       for (let i = 0; i < MASK_MAX; i++) { toList(); host.querySelector('[data-mask-new="luminance"]').click(); }
       toList();
@@ -1658,6 +1660,9 @@
 
   // --- the Masks tab: the list, the tiles, one mask's settings behind Back (#853 slice 1) -------------------------------
   section("the Masks tab list and tiles", () => {
+    const sentTo = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+    // a mask's three dots (#853, JW 150 B): open the menu of `moreBtn` and choose `act` (where, rename, invert, delete)
+    const menuAct = (moreBtn, act) => { moreBtn.click(); document.querySelector(`.mask-menu [data-mask-act="${act}"]`).click(); };
     const mark = window.__SL_CALLS.length;
     const wasTab = developTab;
     const savedMasks = developState.masks;
@@ -1684,10 +1689,20 @@
       // Back and Esc return to the list
       // #853 slice 2: the header is the mask's own row (thumbnail place, name, kind line, eye, trash), the X closes, there is no back arrow
       const head = host.querySelector(".mask-drill-head");
-      ok("the open mask's header is a mask card: its icon, its name, what kind it is, the overlay, the eye, the trash and the X", !!head && !!head.querySelector(".mask-thumb svg") && head.querySelector(".mask-name").value === "Radial gradient" && /Radial gradient/.test(head.querySelector(".mask-card-kind").textContent) && !!head.querySelector("[data-mask-show]") && !!head.querySelector("[data-mask-eye]") && !!head.querySelector("[data-mask-del]") && !!head.querySelector("#mask-back"), head && head.innerHTML.slice(0, 300));
+      ok("the open mask's header is a mask card: its icon, its name, what kind it is, then the eye, Show where, the three dots and the X, and no trash", !!head && !!head.querySelector(".mask-thumb svg") && head.querySelector(".mask-name").value === "Radial gradient" && /Radial gradient/.test(head.querySelector(".mask-card-kind").textContent) && !!head.querySelector("[data-mask-where]") && !!head.querySelector("[data-mask-eye]") && !!head.querySelector("[data-mask-more]") && !!head.querySelector("#mask-back") && !head.querySelector("[data-mask-del]"), head && head.innerHTML.slice(0, 300));
       ok("the X is titled Close, and there is no back arrow or '< Masks' pill", head.querySelector("#mask-back").title.startsWith("Close") && !host.querySelector(".mask-backbtn") && !/Back/i.test(head.textContent));
-      ok("delete is the trash can in the header and in a list row, and no \u2715 glyph is left on either", !!head.querySelector("[data-mask-del] svg") && !host.textContent.includes("\u2715"));
-      ok("while a mask is open the panel is scoped: the frame is there and the histogram and the tabs are out of the way", !!host.querySelector(".mask-drill") && document.querySelector("#view-develop > aside").classList.contains("mask-scoped") && getComputedStyle(document.getElementById("dev-tabs")).display === "none" && getComputedStyle(document.getElementById("histogram")).display === "none");
+      ok("no \u2715 glyph is left in the header", !host.textContent.includes("\u2715"));
+      // the header at the panel's own width, 300 px (the aside, less its 14 px padding each side): a replica, since the smoke page does not lay the Develop view out
+      {
+        const box = document.createElement("div");
+        box.style.cssText = "position:fixed;left:0;top:0;width:272px;visibility:hidden";
+        box.innerHTML = maskDrillHtml(developState.masks, renderMasksPanel.drill);
+        document.body.appendChild(box);
+        const hb = box.querySelector(".mask-card-bar"), ctl = hb.querySelector(".mask-card-ctl"), txt = hb.querySelector(".mask-card-text");
+        const hr = hb.getBoundingClientRect(), cr = ctl.getBoundingClientRect(), tr = txt.getBoundingClientRect();
+        ok("at 300 px the header is one line: the icons sit beside the name, not under it, and inside the frame", hr.width > 0 && cr.top < tr.bottom && cr.right <= hr.right + 0.5 && hr.height < 60 && tr.width >= 40, `${hr.width}x${hr.height} ctl ${cr.left},${cr.top},${cr.right} text ${tr.width}x${tr.height}`);
+        box.remove();
+      }
       const fr = getComputedStyle(host.querySelector(".mask-drill"));
       ok("the teal frame is closed on all four sides, one width all round", ["Top", "Right", "Bottom", "Left"].every((sd) => fr[`border${sd}Width`] === fr.borderTopWidth && parseFloat(fr[`border${sd}Width`]) > 0 && fr[`border${sd}Style`] === "solid") && fr.borderTopColor === fr.borderLeftColor, `${fr.borderTopWidth} ${fr.borderRightWidth} ${fr.borderBottomWidth} ${fr.borderLeftWidth}`);
       const aside = document.querySelector("#view-develop > aside");
@@ -1718,8 +1733,46 @@
       nameBox.value = "Highlights";
       nameBox.dispatchEvent(new Event("change", { bubbles: true }));
       ok("a name is edited in the list", developState.masks[0].name === "Highlights");
-      host.querySelector('.mask-row[data-mask-row="0"] [data-mask-show]').click();
-      ok("a row's Show draws that mask red", maskOverlay === 1);
+      const row0 = host.querySelector('.mask-row[data-mask-row="0"]');
+      ok("a list row is its thumbnail, name and kind, then the eye, the trash and the three dots, and no Show button", !!row0.querySelector("[data-mask-eye]") && !!row0.querySelector("[data-mask-del]") && !!row0.querySelector("[data-mask-more]") && !row0.querySelector("[data-mask-where], [data-mask-show]") && !/\bShow\b/.test(row0.textContent));
+      // hovering a row shows that mask's overlay while the pointer is on it, and puts back what was pinned when it leaves
+      const ovs = () => sentTo("set_mask_overlay");
+      const nov = ovs().length;
+      row0.dispatchEvent(new Event("mouseenter"));
+      ok("hovering a row draws that mask's overlay (1 for the first), and pins nothing", ovs().length === nov + 1 && ovs().slice(-1)[0].args.which === 1 && maskOverlay === 0);
+      row0.dispatchEvent(new Event("mouseleave"));
+      ok("...and leaving it takes the overlay off again", ovs().slice(-1)[0].args.which === 0 && maskOverlay === 0);
+      // the three dots: the list's menu holds Show where, Rename and Invert
+      row0.querySelector("[data-mask-more]").click();
+      const items = () => [...document.querySelectorAll(".mask-menu [data-mask-act]")].map((b) => b.dataset.maskAct).join();
+      ok("a row's three dots open a menu of Show where, Rename and Invert", items() === "where,rename,invert" && document.querySelectorAll(".mask-menu").length === 1 && row0.querySelector("[data-mask-more]").getAttribute("aria-expanded") === "true", items());
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      ok("Esc closes the menu and nothing else", !document.querySelector(".mask-menu") && !!host.querySelector(".mask-list") && renderMasksPanel.drill === -1);
+      row0.querySelector("[data-mask-more]").click();
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      ok("a click anywhere else closes the menu", !document.querySelector(".mask-menu"));
+      row0.querySelector("[data-mask-more]").click();
+      row0.querySelector("[data-mask-more]").click();
+      ok("the dots again close it", !document.querySelector(".mask-menu"));
+      menuAct(row0.querySelector("[data-mask-more]"), "where");
+      ok("Show where in the menu pins the overlay on that mask, and the row says so", maskOverlay === 1 && host.querySelector('.mask-row[data-mask-row="0"]').classList.contains("shown"));
+      row0.querySelector("[data-mask-more]").click();
+      ok("...and the item then reads Hide where", /Hide where/.test(document.querySelector('.mask-menu [data-mask-act="where"]').textContent));
+      document.querySelector('.mask-menu [data-mask-act="where"]').click();
+      ok("Hide where takes it off again", maskOverlay === 0);
+      const wasInv = developState.masks[0].invert;
+      menuAct(host.querySelector('.mask-row[data-mask-row="0"] [data-mask-more]'), "invert");
+      ok("Invert in the menu inverts the mask, in one step", developState.masks[0].invert === !wasInv);
+      host.querySelector('.mask-row[data-mask-row="0"] [data-mask-more]').click();
+      ok("...and the menu shows it ticked", document.querySelector('.mask-menu [data-mask-act="invert"]').getAttribute("aria-checked") === String(!wasInv));
+      document.querySelector('.mask-menu [data-mask-act="invert"]').click();
+      ok("Invert again puts it back", developState.masks[0].invert === wasInv);
+      // (the smoke page does not lay the Develop view out, and an element that is not shown cannot take focus: watch the call instead)
+      const nameEl = host.querySelector('.mask-row[data-mask-row="0"] .mask-row-name');
+      let focused = false;
+      nameEl.focus = () => { focused = true; };
+      menuAct(host.querySelector('.mask-row[data-mask-row="0"] [data-mask-more]'), "rename");
+      ok("Rename puts the cursor in the row's name", focused);
       host.querySelector('.mask-row[data-mask-row="3"] [data-mask-del]').click();
       ok("a row's delete removes the mask and stays on the list", developState.masks.length === 4 && renderMasksPanel.drill === -1, String(developState.masks.length));
       // the eye (#853 slice 1b): the mask's adjustments stop applying; its selection stays; one flag in the edit
@@ -1753,7 +1806,93 @@
   });
 
   // --- masks that use other masks (#150, docs/design/mask-reference.md) -------------------------
+  // --- the tool row (#867): a shared component, the masks' list row and header its first users ----------------------------------
+  section("the tool row", () => {
+    // the pure fit: how many of the collapsible tools show for a width, with the dots and the pinned ones always there
+    ok("toolRowFit: three icons fit 130 px beside the dots and the X (26 px each, no gap)", toolRowFit(130, 26, 0, 2, 3) === 3);
+    ok("...two fit 104, one fits 78, none fits 60", toolRowFit(104, 26, 0, 2, 3) === 2 && toolRowFit(78, 26, 0, 2, 3) === 1 && toolRowFit(60, 26, 0, 2, 3) === 0 && toolRowFit(10, 26, 0, 2, 3) === 0);
+    ok("...the gap between two counts", toolRowFit(104, 26, 2, 2, 3) === 1 && toolRowFit(110, 26, 2, 2, 3) === 2);
+    ok("...a most-icons cap holds however much room there is (JW 150 B: two icons, then the dots)", toolRowFit(1000, 28, 2, 1, 3, 2) === 2 && toolRowFit(1000, 28, 2, 1, 3, 0) === 0);
+    const tools = [
+      { id: "a", icon: "<i>A</i>", label: "Alpha", tip: "Alpha tip", attrs: 'data-x="1"', cls: " c1" },
+      { id: "b", icon: "<i>B</i>", label: "Show b", pressedLabel: "Hide b", pressed: true },
+      { id: "x", icon: "<i>X</i>", label: "Close", pin: true },
+    ];
+    const html = toolRowHtml(tools, { id: "r1", rowCls: "rc", btnCls: "bc", more: { attrs: 'data-more="1"', tip: "More", icon: "<i>.</i>" } });
+    const box = document.createElement("div");
+    box.innerHTML = html;
+    const row = box.firstElementChild;
+    ok("a tool row is the collapsible tools in order, then the dots, then the pinned ones", row.matches(".tr-row.rc[data-toolrow=r1]") && [...row.children].map((b) => b.dataset.tr || (b.hasAttribute("data-tr-more") ? "more" : "?")).join() === "a,b,more,x", row.innerHTML.slice(0, 200));
+    ok("...each button keeps the caller's own class and attributes, and its tip is the label unless it has one", row.children[0].matches(".bc.c1[data-x]") && row.children[0].title === "Alpha tip" && row.children[1].title === "Hide b");
+    ok("...a toggle says whether it is pressed, in aria-pressed and `.on`; a plain tool has neither", row.children[1].getAttribute("aria-pressed") === "true" && row.children[1].classList.contains("on") && !row.children[0].hasAttribute("aria-pressed"));
+    ok("...the dots are a menu button", row.querySelector("[data-tr-more]").getAttribute("aria-haspopup") === "menu" && row.querySelector("[data-tr-more]").getAttribute("aria-expanded") === "false");
+
+    // layout: the masks' own header and rows in a box of the panel's width (the smoke page does not lay the Develop view out)
+    const savedMasks = developState.masks;
+    const savedOverlay = maskOverlay;
+    const place = (w, build) => {
+      const b = document.createElement("div");
+      b.style.cssText = `position:fixed;left:0;top:0;width:${w}px;visibility:hidden`;
+      document.body.appendChild(b);
+      b.innerHTML = build();
+      maskToolRows(b, b);
+      return b;
+    };
+    const shown = (b, sel) => [...b.querySelectorAll(sel)].filter((x) => !x.hidden).map((x) => x.dataset.tr || (x.hasAttribute("data-tr-more") ? "more" : "?"));
+    const rowsHtml = () => developState.masks.map((m, i) => `<div class="mask-row mask-card-bar" data-mask-row="${i}">${maskCardInner(m, i, false)}</div>`).join("");
+    try {
+      developState.masks = [{ ...newLuminanceMask(1), name: "Bright rocks" }, { ...newLuminanceMask(2), name: "Second" }];
+      maskOverlay = 0;
+      const at300 = place(272, () => maskDrillHtml(developState.masks, 0));
+      const nm = at300.querySelector(".mask-card-name");
+      ok("at 300 px the header shows the eye, the dots and the X, and Show where waits in the menu", shown(at300, ".tr-row > *").join() === "eye,more,close" && at300.querySelector('[data-tr="where"]').hidden, shown(at300, ".tr-row > *").join());
+      ok("...and 'Bright rocks' shows in full (its text is not wider than its field)", nm.scrollWidth <= nm.clientWidth + 1 && nm.clientWidth > 60, `${nm.scrollWidth} ${nm.clientWidth}`);
+      ok("...in one line: the icons beside the name, inside the frame", at300.querySelector(".mask-card-bar").getBoundingClientRect().height < 60);
+      at300.remove();
+      const wide = place(420, () => maskDrillHtml(developState.masks, 0));
+      ok("in a wide header every icon shows: the eye, Show where, the dots and the X", shown(wide, ".tr-row > *").join() === "eye,where,more,close", shown(wide, ".tr-row > *").join());
+      wide.remove();
+      const rows = place(272, rowsHtml);
+      ok("a list row at 300 px shows the eye, the trash and the dots, as before", shown(rows.querySelector(".mask-row"), ".tr-row > *").join() === "eye,del,more", shown(rows.querySelector(".mask-row"), ".tr-row > *").join());
+      rows.remove();
+      const narrow = place(190, rowsHtml);
+      const left = shown(narrow.querySelector(".mask-row"), ".tr-row > *");
+      ok("a row with less room drops the trash into the dots first, then the eye, never the dots", left[left.length - 1] === "more" && !left.includes("del"), left.join());
+      narrow.remove();
+
+      // the menu of a collapsed header: the collapsed tool comes first, then Rename, Invert, a rule, Delete mask
+      const b3 = place(272, () => maskDrillHtml(developState.masks, 0));
+      b3.querySelector("[data-mask-more]").click();
+      const acts = () => [...document.querySelectorAll(".mask-menu [data-mask-act]")].map((x) => x.dataset.maskAct).join();
+      ok("the narrow header's menu holds Show where first, then Rename, Invert and Delete mask", acts() === "where,rename,invert,delete" && /Show where/.test(document.querySelector('.mask-menu [data-mask-act="where"]').textContent), acts());
+      ok("...a rule sits before the danger item, and Delete mask is red", !!document.querySelector(".mask-menu .tr-menu-rule + .tr-menu-item.danger"));
+      const items = [...document.querySelectorAll(".mask-menu .tr-menu-item")];
+      ok("...the first item has the focus", document.activeElement === items[0]);
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      ok("ArrowDown moves to the next item", document.activeElement === items[1]);
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+      ok("ArrowUp from the first goes round to the last", document.activeElement === items[items.length - 1]);
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }));
+      ok("Home goes to the first", document.activeElement === items[0]);
+      // a collapsed tool run from the menu is its own button's click
+      const clicks = [];
+      b3.querySelector('[data-tr="where"]').addEventListener("click", () => clicks.push("where"));
+      document.querySelector('.mask-menu [data-mask-act="where"]').click();
+      ok("choosing a collapsed tool in the menu clicks that tool's own button, and the menu closes", clicks.join() === "where" && !document.querySelector(".mask-menu"));
+      b3.remove();
+    } finally {
+      toolMenuClose();
+      developState.masks = savedMasks;
+      maskOverlay = savedOverlay;
+      document.querySelectorAll("body > div[style*='visibility:hidden']").forEach((n) => n.remove());
+    }
+  });
+
   section("masks that use other masks", () => {
+    const sentTo = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+    // a mask's three dots (#853, JW 150 B): open the menu of `moreBtn` and choose `act` (where, rename, invert, delete)
+    const menuAct = (moreBtn, act) => { moreBtn.click(); document.querySelector(`.mask-menu [data-mask-act="${act}"]`).click(); };
     const mark = window.__SL_CALLS.length;
     const wasTab = developTab;
     const savedMasks = developState.masks;
@@ -1785,10 +1924,10 @@
       ok("renaming the mask that is read leaves the reference on its id and updates the name shown", developState.masks[1].components[0].mask === "a" && /\+ Blue sky/.test(cardOf(1).querySelector(".mask-tree").textContent) && [...cardOf(1).querySelectorAll("select[data-ck=mask] option")][0].textContent === "Blue sky");
 
       // deleting a mask in use is refused, naming the masks that use it
-      cardOf(0).querySelector("[data-mask-del]").click();
+      menuAct(cardOf(0).querySelector("[data-mask-more]"), "delete");
       ok("Delete on a mask another uses is refused with the user named, and nothing is removed", developState.masks.length === 2 && hint() === "Can't delete 'Blue sky': 'Mask 2' uses it", hint());
       document.querySelectorAll(".key-hint").forEach((n) => n.remove());
-      cardOf(1).querySelector("[data-mask-del]").click();
+      menuAct(cardOf(1).querySelector("[data-mask-more]"), "delete");
       ok("the reader can be deleted, and then the mask it read is free", developState.masks.length === 1 && !host.querySelector(".mask-tree"));
 
       // inverted, a Subtract, two readers, a chain, a duplicate name
@@ -1798,7 +1937,7 @@
       ok("the tree names each reference with its join and '(inverted)', and a chain is indented", JSON.stringify(t(3).map((l) => l.text)) === JSON.stringify(["× Sky (2)", "+ Sky (inverted)", "− Foliage"]) && t(3)[0].pad === 0 && t(3)[1].pad > 0, JSON.stringify(t(3)));
       ok("two masks with one name are told apart by (2)", [...cardOf(3).querySelectorAll(".mask-tree-line")][0].textContent === "× Sky (2)");
       ok("a mask read by two says both: 'Used by X and Y'", /Used by Sky \(2\)$/.test(cardOf(0).querySelector(".mask-tree-used").textContent) && /Used by Sky \(2\)$/.test(cardOf(1).querySelector(".mask-tree-used").textContent));
-      cardOf(0).querySelector("[data-mask-del]").click();
+      menuAct(cardOf(0).querySelector("[data-mask-more]"), "delete");
       ok("a delete that says who uses it names them", hint() === "Can't delete 'Sky': 'Sky (2)' uses it", hint());
       document.querySelectorAll(".key-hint").forEach((n) => n.remove());
       // the menu leaves out the masks that would make a loop (c reads a and b; d reads c)
@@ -1818,7 +1957,7 @@
       // a delete with two users names both, from the user's side
       developState.masks = [mk("a", "Sky", [lum()]), mk("b", "Not sky", [reads("a", "add", true)]), mk("c", "Dusk", [reads("a")])];
       renderMasksPanel(host);
-      cardOf(0).querySelector("[data-mask-del]").click();
+      menuAct(cardOf(0).querySelector("[data-mask-more]"), "delete");
       ok("a delete refused for two users names both: Can't delete 'Sky': 'Not sky' and 'Dusk' use it", hint() === "Can't delete 'Sky': 'Not sky' and 'Dusk' use it" && developState.masks.length === 3, hint());
     } finally {
       window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
@@ -2213,6 +2352,7 @@
       autoTone();
       const au = sentTo("develop.auto.run").slice(u0);
       ok("Auto on the open photo is ONE request for that photo, with no pooled flag", au.length === 1 && JSON.stringify(au[0].args.payload.paths) === '["E:/x/a.cr3"]' && au[0].args.payload.pooled === undefined, JSON.stringify(au));
+      ok("...and it says where it was asked from, for the record (#864): the Utilities menu", au.length === 1 && au[0].args.payload.source === "utilities", JSON.stringify(au));
     } finally {
       window.__SL_CALLS.splice(mark);
       toggleScreen("develop", autoWasDevelop);
@@ -5566,6 +5706,42 @@
     } finally { r.done(); }
   });
 
+  section("search hits from other collections show a thumbnail (#868)", () => {
+    const r = paletteRig();
+    const savedElse = palette.else, savedExpanded = new Set(palette.expanded);
+    try {
+      r.open("5098");
+      const hit = (kind, name, collection, extra) => ({ kind, name, path: kind === "photo" ? `${collection}/${name}` : collection, collection, member: null, fuzzy: false, facts: null, sensitive: false, locked: false, ...extra });
+      palette.expanded = new Set();
+      palette.else = {
+        q: "5098",
+        hits: [
+          hit("photo", "BH1A5098.CR3", "E:/Safari"),
+          hit("stack", "Lions", "E:/Safari", { member: "BH1A5100.CR3" }),
+          hit("photo", "secret5098.CR3", "E:/Private", { sensitive: true }),
+        ],
+        timer: 0,
+        seq: palette.else.seq + 1,
+        pending: null,
+      };
+      paletteDraw();
+      const row = (re) => r.rows().find((x) => x.classList.contains("else") && re.test(x.textContent));
+      const photoRow = row(/BH1A5098/), stackRow = row(/Lions/);
+      const src = (x) => decodeURIComponent((x.querySelector("img.palette-thumb") || { src: "" }).src);
+      ok("a photo hit from another collection has its own thumbnail, as a photo in view does", !!photoRow && !!photoRow.querySelector("img.palette-thumb") && /E:\/Safari\/BH1A5098\.CR3/i.test(src(photoRow)), photoRow && photoRow.innerHTML);
+      ok("a stack hit shows its first frame (collection + member)", !!stackRow && /E:\/Safari\/BH1A5100\.CR3/i.test(src(stackRow)), stackRow && stackRow.innerHTML);
+      ok("the thumbnail is the same box as an in-view photo's (one class, empty alt: no broken-image mark)", photoRow.querySelector("img.palette-thumb").getAttribute("alt") === "" && photoRow.querySelector("img.palette-thumb").parentElement === photoRow);
+      ok("a hit in a Sensitive collection stays text: no picture, and no name in the list", !r.rows().some((x) => /secret5098/.test(x.textContent)) && !r.rows().some((x) => x.querySelector("img") && /Private/.test(decodeURIComponent(x.querySelector("img").src))));
+      ok("a Go-to-collection row (the Sensitive banner's) has no picture either", paletteHitThumb({ kind: "collection", name: "Private", path: "E:/Private", collection: "E:/Private", member: null, facts: null, sensitive: true }) === "" && paletteHitThumb({ kind: "photo", name: "x", path: "E:/P/x.cr3", collection: "E:/P", sensitive: true }) === "" && paletteHitThumb({ kind: "photo", name: "x", path: "E:/P/x.cr3", collection: "E:/P", locked: true }) === "");
+      ok("a stack hit with no first frame, or a collection hit, draws nothing (the tile has its cover)", paletteHitThumb({ kind: "stack", name: "s", path: "E:/c", collection: "E:/c", member: null }) === "" && paletteHitThumb({ kind: "collection", name: "c", path: "E:/c", collection: "E:/c", member: null }) === "");
+      ok("a collection path with a trailing slash joins its member once", /E:\/c\/a\.cr3/i.test(decodeURIComponent(paletteHitThumb({ kind: "stack", name: "s", path: "E:/c/", collection: "E:/c/", member: "a.cr3" }))) && !/c\/\/a/.test(decodeURIComponent(paletteHitThumb({ kind: "stack", name: "s", path: "E:/c/", collection: "E:/c/", member: "a.cr3" }))));
+    } finally {
+      palette.else = savedElse;
+      palette.expanded = savedExpanded;
+      r.done();
+    }
+  });
+
   section("a narrowed photo shows its thumbnail and borders its tile", () => {
     const r = paletteRig();
     try {
@@ -5931,6 +6107,7 @@
       const whole = autoCalls().slice(a0);
       ok("Auto: whole stack is ONE request for every frame, pooled", whole.length === 1 && whole[0].args.payload.pooled === true && JSON.stringify(whole[0].args.payload.paths) === JSON.stringify(names.map((n) => `E:/x/${n}.cr3`)), JSON.stringify(whole.map((c) => c.args.payload)));
       ok("...and at 100% it sends no strength", whole[0].args.payload.strength === undefined);
+      ok("...and says it was asked from the drawer (#864)", whole[0].args.payload.source === "drawer", JSON.stringify(whole[0].args.payload));
       strengthIn.value = "40";
       strengthIn.dispatchEvent(new Event("input", { bubbles: true }));
       ok("moving the slider shows its percent", /40%/.test(card.querySelector('[data-util="auto-strength-out"]').textContent));
@@ -6955,7 +7132,7 @@
       // every setting that was in the dialog is in exactly one section, except the culling keys (Culling and Keyboard)
       const where = (id) => [...document.querySelectorAll(".settings-pane")].filter((p) => p.querySelector(`#${id}`)).map((p) => p.dataset.section);
       const homes = {
-        "lib-root": "import", tmpl: "import", gap: "import", verify: "import", "show-flag-in-preview": "organize", "advance-on-flag": "culling", "hdr-confirm-undo": "develop",
+        "lib-root": "import", tmpl: "import", gap: "import", verify: "import", "show-flag-in-preview": "organize", "advance-on-flag": "culling", "hdr-confirm-undo": "develop", "store-auto-training": "develop", "auto-runs-delete": "develop",
         "tech-order-editor": "develop", "rcd-preview-view": "quality", "rcd-develop": "quality", "rcd-export": "quality", "export-folder": "export", "palette-edge": "keyboard", "xmp-sidecars": "integrations",
         "lensfun-folder": "integrations", "claude-setup": "integrations", "dev-mode": "advanced", "dev-repo": "advanced", "dev-wt-root": "advanced", "dev-max-builds": "advanced",
       };
@@ -15081,7 +15258,116 @@
       }
     }
 
-    // --- #853 slice 2: into a mask and back out of it is one transition -----------------------------------------------------------
+    // --- #864: 'Store data to train Auto' (Settings > Develop), on by default, with the count of stored runs and the confirmed delete ----------------
+    {
+      const savedReply = window.__SL_BUS_REPLY, savedAsk = askUser;
+      const sent = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
+      try {
+        window.__SL_BUS_REPLY = { ...(savedReply || {}), "auto.runs.list": { count: 3, runs: [] }, "auto.runs.remove": { deleted: 3 } };
+        const box = document.getElementById("store-auto-training");
+        fillSettingsForm();
+        const pane = document.querySelector('.settings-pane[data-section="develop"]');
+        ok("Develop has 'Store data to train Auto', checked by default, saying it stays here and what off does", !!box && pane.contains(box) && box.checked && /Store data to train Auto/.test(pane.textContent) && /nothing is sent anywhere/.test(pane.textContent) && /what is already stored stays until you delete it/.test(pane.textContent));
+        ok("the form reads it, on, and off when unticked", settingsFromForm().store_auto_training === true && (() => { box.checked = false; const off = settingsFromForm().store_auto_training === false; box.checked = true; return off; })());
+        await new Promise((r) => setTimeout(r, 60));
+        const out = document.getElementById("auto-runs-count"), del = document.getElementById("auto-runs-delete");
+        ok("under it, how many runs are stored, and the delete button is on", /^3 Auto runs stored$/.test(out.textContent) && !del.disabled, out.textContent);
+        let asked = null;
+        askUser = async (msg) => { asked = msg; return false; };
+        const n0 = sent("auto.runs.remove").length;
+        del.click();
+        await new Promise((r) => setTimeout(r, 30));
+        ok("Delete asks first, with the count, and says it can't be undone", asked === "Delete 3 stored Auto runs? This can't be undone.", String(asked));
+        ok("...and a No deletes nothing", sent("auto.runs.remove").length === n0);
+        askUser = async () => true;
+        window.__SL_BUS_REPLY["auto.runs.list"] = { count: 0, runs: [] };
+        del.click();
+        await new Promise((r) => setTimeout(r, 80));
+        ok("a Yes sends the delete once", sent("auto.runs.remove").length === n0 + 1);
+        ok("...and the count and the button follow", /No Auto runs stored/.test(out.textContent) && del.disabled, out.textContent);
+      } catch (e) {
+        results.push({ name: "Store data to train Auto (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        askUser = savedAsk;
+        window.__SL_BUS_REPLY = savedReply;
+      }
+    }
+
+    // --- #864 slice 2: the Auto button and its card in Develop; the options are ONE choice for every way into Auto ---------------------------------------
+  section("the Auto button and card", () => {
+    const mark = window.__SL_CALLS.length;
+    const wasTab = developTab, wasPath = currentDevelopPath, wasParts = { ...autoParts }, wasStrength = autoFixStrength, wasDevelop = onScreen("develop");
+    const sent = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.auto.run").map((c) => c.args.payload);
+    try {
+      setScreen("develop");
+      currentDevelopPath = "E:/x/a.cr3";
+      setAutoParts({ exposure: true, tone: true, colour: true, texture: false });
+      setAutoFixStrength(100);
+      setDevelopTab("light");
+      const bar = () => document.getElementById("dev-autobar");
+      const card = () => document.getElementById("card-develop-auto");
+      const box = (k) => bar().querySelector(`[data-auto-part="${k}"]`);
+      ok("Light has an Auto split button above its sliders: Auto, and an arrow for the card", !bar().hidden && !!document.getElementById("dev-auto-go") && /Auto/.test(document.getElementById("dev-auto-go").textContent) && !!document.getElementById("menu-develop-auto") && !!(bar().compareDocumentPosition(document.getElementById("develop-controls")) & Node.DOCUMENT_POSITION_FOLLOWING));
+      for (const t of ["color", "shape", "detail", "other"]) { setDevelopTab(t); ok(`...and so does ${t}`, !bar().hidden && !!document.getElementById("dev-auto-go")); }
+      setDevelopTab("info");
+      ok("Info has none", bar().hidden && !document.getElementById("dev-auto-go"));
+      setDevelopTab("masks");
+      ok("Masks has none (it has its own scope)", bar().hidden && !document.getElementById("dev-auto-go"));
+      setDevelopTab("light");
+      ok("the card is shut at first, and the arrow opens it", card().hidden && (document.getElementById("menu-develop-auto").click(), !card().hidden) && document.getElementById("menu-develop-auto").getAttribute("aria-expanded") === "true");
+      ok("it has a box each for Exposure, Tone, Colour and Texture, the first three ticked, no method choice", ["exposure", "tone", "colour", "texture"].every((k) => !!box(k)) && box("exposure").checked && box("tone").checked && box("colour").checked && !box("texture").checked && !/Presets|ML/.test(card().textContent), card().textContent);
+      ok("...with what each one changes, and the Strength of the run", /Contrast, Highlights, Shadows, Whites, Blacks/.test(card().textContent) && /Vibrance, Saturation/.test(card().textContent) && /Strength/.test(card().textContent) && document.getElementById("dev-auto-card-strength").value === "100");
+      box("tone").checked = false;
+      box("tone").dispatchEvent(new Event("change", { bubbles: true }));
+      ok("ticking a box keeps the card open (it is not rebuilt) and saves the choice", !card().hidden && autoParts.tone === false && autoParts.exposure === true);
+      document.getElementById("dev-auto-go").click();
+      let calls = sent();
+      ok("Auto runs on this photo with the saved options: Tone is left out, as 'parts', and the source is the button", calls.length === 1 && JSON.stringify(calls[0].paths) === '["E:/x/a.cr3"]' && JSON.stringify(calls[0].parts) === '{"exposure":true,"tone":false,"colour":true}' && calls[0].texture === false && calls[0].source === "button", JSON.stringify(calls));
+      ok("...and the arrow's card closed with it", card().hidden);
+      // the drawer's Auto fix and the Utilities rows read the SAME options
+      const n0 = sent().length;
+      autoRun(["E:/x/b.cr3", "E:/x/c.cr3"], true, "drawer");
+      const d = sent().slice(n0)[0];
+      ok("the stack drawer's Auto fix sends the same parts", !!d && JSON.stringify(d.parts) === '{"exposure":true,"tone":false,"colour":true}' && d.pooled === true && d.source === "drawer", JSON.stringify(d));
+      document.getElementById("menu-develop-auto").click();
+      box("tone").checked = true;
+      box("tone").dispatchEvent(new Event("change", { bubbles: true }));
+      box("texture").checked = true;
+      box("texture").dispatchEvent(new Event("change", { bubbles: true }));
+      const n1 = sent().length;
+      autoRun(["E:/x/a.cr3"], false, "utilities");
+      const t = sent().slice(n1)[0];
+      ok("with all three slider parts on and Texture ticked, the request has no 'parts' and says texture: true", !!t && t.parts === undefined && t.texture === true, JSON.stringify(t));
+      const sl = document.getElementById("dev-auto-card-strength");
+      sl.value = "60";
+      sl.dispatchEvent(new Event("input", { bubbles: true }));
+      ok("the card's Strength is the strength of the next run, shown as a percent", autoFixStrength === 60 && /60%/.test(document.getElementById("dev-auto-card-out").textContent));
+      // nothing chosen
+      for (const k of ["exposure", "tone", "colour", "texture"]) { box(k).checked = false; box(k).dispatchEvent(new Event("change", { bubbles: true })); }
+      const go = document.getElementById("dev-auto-go");
+      ok("with every box off the Auto button is off, with the reason as its tip", go.disabled && go.title === "Nothing chosen in Auto", go.title);
+      const n2 = sent().length;
+      autoRun(["E:/x/a.cr3"], false, "drawer");
+      ok("...and the drawer's Auto fix sends nothing either", sent().length === n2);
+      // Esc and an outside click close the card
+      box("exposure").checked = true;
+      box("exposure").dispatchEvent(new Event("change", { bubbles: true }));
+      ok("one box on and the button is on again", !go.disabled);
+      ok("Esc closes the card, as it closes the tool row's menu", (() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); return card().hidden; })());
+      document.getElementById("menu-develop-auto").click();
+      document.body.click();
+      ok("an outside click closes it too", card().hidden);
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      setAutoParts(wasParts);
+      setAutoFixStrength(wasStrength);
+      setDevelopTab(wasTab);
+      currentDevelopPath = wasPath;
+      toggleScreen("develop", wasDevelop);
+    }
+  });
+
+  // --- #853 slice 2: into a mask and back out of it is one transition -----------------------------------------------------------
     // The clicked row grows into the header (a layout rect measured before anything moves), the panel slides away and the mask's own panel
     // slides in; Back reverses it. One transition at a time: a click in the middle finishes the first. Reduced motion: a cross-fade, no movement.
     {
@@ -15112,8 +15398,10 @@
         ok("clicking a row starts one motion: a copy of the row stands at the row's own layout rect and the open mask comes in", !!renderMasksPanel.motion && !!ghost && !!inc && Math.abs(left(ghost.style.left) - r1.left) < 1 && Math.abs(left(ghost.style.top) - r1.top) < 1 && Math.abs(left(ghost.style.width) - r1.width) < 1, `${ghost && ghost.style.cssText} ${JSON.stringify(r1)}`);
         const kf = ghost.getAnimations()[0].effect.getKeyframes();
         const last = kf[kf.length - 1];
-        await wait(60);
-        rowOf(0).click(); // a click in the middle: the first transition finishes, nothing stacks
+        // A click in the middle of it. Not after a fixed wait: a 60 ms sleep raced the motion's own end under virtual time (the list was gone when the
+        // click came, about two runs in five), so this clicks while the motion is still running, which the check asserts, and the list is still there.
+        ok("the motion is still running, and the list it leaves is still there to click", !!renderMasksPanel.motion && !!rowOf(0));
+        rowOf(0).click(); // the first transition finishes, nothing stacks
         ok("a click in the middle of it finishes it: one open mask, no copy of the row, nothing coming in", !renderMasksPanel.motion && renderMasksPanel.drill === 0 && aside.querySelectorAll(".mask-drill").length === 1 && !document.querySelector(".mask-ghost") && !aside.querySelector(".mask-incoming"), `${renderMasksPanel.drill} ${aside.querySelectorAll(".mask-drill").length}`);
         host.querySelector("#mask-back").click();
         settleMasks();
@@ -18108,7 +18396,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
+      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];

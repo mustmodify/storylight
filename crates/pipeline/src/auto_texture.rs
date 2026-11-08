@@ -14,10 +14,18 @@
 //! * [`amount_map`] and [`raster_alpha`]: the product, and the byte the stored raster holds (amount / 200).
 
 /// The noise sigma (8-bit luma levels, of the app's own Texture-0 render, capture sharpening and noise reduction on) where the veto starts and where it
-/// is complete. Fitted on the app's renders of JW's labelled frames (2807; the research renders, with none of that on, read 1.5 times quieter and had
-/// 3.5 and 5.5): the yes frames read 1.8 to 4.1 and the noisy ones 7.3 and over.
-pub const VETO_LO: f32 = 5.5;
-pub const VETO_HI: f32 = 7.0;
+/// is complete. It is the SENSOR-noise veto only, for a frame so noisy that Texture would bring the grain out: the yes frames read 1.8 to 4.1 and the
+/// blatant ones 12 and over (Fall Foliage 1250 16, Roadside 8363 12). Frames that read 7 to 9 are not noise but clutter (JW 2816: what he called noise
+/// there is a busy picture), which this rule does not detect. The edges were 3.5/5.5, then 5.5/7.0 (2807), and are 9/13 (2883, JW 2813: lean toward
+/// sharpening more).
+pub const VETO_LO: f32 = 9.0;
+pub const VETO_HI: f32 = 13.0;
+/// The floor of the where-weight: a place that is not sharp still gets this share of the Texture (2883: lean toward sharpening more).
+pub const WHERE_FLOOR: f32 = 0.5;
+/// Outside a subject box the where-weight is this share of what it would be (2883).
+pub const OUTSIDE_SUBJECT: f32 = 0.5;
+/// A subject box's edge is feathered over this share of the box's own width and height (2883).
+pub const SUBJECT_FEATHER: f32 = 0.05;
 /// The most the rule asks for: the fit view's cap (JW: the whole-frame view picks lower than 1:1).
 pub const FIT_MAX: f32 = 150.0;
 /// The slider's top (`TEXTURE_MAX` x 100).
@@ -344,13 +352,51 @@ pub fn where_weight(sharp: &[f32], mode: Mode, depth_match: Option<&[f32]>, labe
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let base = 0.3 + 0.7 * s;
+            let base = WHERE_FLOOR + (1.0 - WHERE_FLOOR) * s;
             match mode {
                 Mode::SharpCells | Mode::SubjectBox => base * depth_match.map_or(1.0, |d| d[i]),
                 Mode::Region => base * labels.map_or(0.0, |l| region_weight(l[i])),
             }
         })
         .collect()
+}
+
+/// The subject's share at each pixel, 0..1, for the boxes `boxes` (each `[x1, y1, x2, y2]` as fractions of the picture): 1 inside a box, 0 outside, the
+/// edge feathered over [`SUBJECT_FEATHER`] of the box's own width and height (centred on the edge); where boxes overlap, the larger.
+pub fn subject_mask(boxes: &[[f32; 4]], w: usize, h: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; w * h];
+    let ramp = |v: f32, lo: f32, hi: f32, half: f32| -> f32 { smoothstep(lo - half, lo + half, v) * (1.0 - smoothstep(hi - half, hi + half, v)) };
+    for b in boxes {
+        let (x1, y1, x2, y2) = (b[0] * w as f32, b[1] * h as f32, b[2] * w as f32, b[3] * h as f32);
+        if x2 <= x1 || y2 <= y1 {
+            continue;
+        }
+        let (fx, fy) = (((x2 - x1) * SUBJECT_FEATHER / 2.0).max(0.5), ((y2 - y1) * SUBJECT_FEATHER / 2.0).max(0.5));
+        let cols: Vec<f32> = (0..w).map(|x| ramp(x as f32 + 0.5, x1, x2, fx)).collect();
+        for y in (y1 - fy).floor().max(0.0) as usize..((y2 + fy).ceil() as usize).min(h) {
+            let ry = ramp(y as f32 + 0.5, y1, y2, fy);
+            if ry <= 0.0 {
+                continue;
+            }
+            for (x, c) in cols.iter().enumerate() {
+                let v = ry * c;
+                if v > out[y * w + x] {
+                    out[y * w + x] = v;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The where-weight with the subject in it (2883): with a subject box the Texture is full inside it (the weight 1 whatever the sharpness or the
+/// region) and the weight is [`OUTSIDE_SUBJECT`] of what it was outside; with no box, the weight as it was.
+pub fn apply_subject(where_w: &[f32], boxes: &[[f32; 4]], w: usize, h: usize) -> Vec<f32> {
+    if boxes.is_empty() {
+        return where_w.to_vec();
+    }
+    let inside = subject_mask(boxes, w, h);
+    where_w.iter().zip(&inside).map(|(ww, s)| ww * OUTSIDE_SUBJECT * (1.0 - s) + s).collect()
 }
 
 /// A map softened by a Gaussian of `sigma` px (the region labels come on a grid of about 18 px at the fit size, so a region's edge would show as steps).
@@ -575,26 +621,21 @@ mod tests {
     ];
 
     #[test]
-    fn the_veto_agrees_with_twelve_of_the_fourteen_labels_and_the_dupond_miss_is_recorded() {
-        let mut right = 0;
+    fn the_sensor_noise_veto_keeps_every_yes_frame_and_stops_fall_1250_and_the_clutter_cases_are_recorded() {
         for (name, sigma, wanted) in GOLDEN {
             let v = noise_veto(sigma);
-            match wanted {
-                Some(true) => {
-                    assert!(v >= 0.9, "{name}: sigma {sigma} must keep Texture, veto {v}");
-                    right += 1;
-                }
-                Some(false) if name == "dupond_8815" => assert!(v > 0.99, "DuPond 8815 is a known miss: its frame sigma 3.42 is under the veto's start"),
-                Some(false) => {
-                    assert!(v <= 0.2, "{name}: sigma {sigma} must be vetoed, veto {v}");
-                    right += 1;
-                }
-                None => assert!(v <= 0.2, "Woods ('?') is vetoed with the noisy ones, veto {v}"),
+            match (wanted, name) {
+                (Some(true), _) => assert!(v >= 0.9, "{name}: sigma {sigma} must keep Texture, veto {v}"),
+                (Some(false), "fallfoliage_1250") => assert!(v <= 0.2, "{name}: sigma {sigma} is blatant sensor noise and must be vetoed, veto {v}"),
+                // JW called these noise, 2816 says it was clutter: a busy picture, not a noisy sensor. The veto does not detect them (2883): recorded, not asserted away.
+                (_, "dupond_8815" | "woods_5350" | "pisgah_1188") => assert!(v > 0.99, "{name} is a clutter case this rule does not detect: sigma {sigma}, veto {v}"),
+                _ => panic!("{name} has no expectation"),
             }
         }
-        assert_eq!(right, 12, "12 of the 14 non-mood labels are right with the frame-wide model");
         // the rock that the crop-local estimator read at 5.66 reads 2.05 on the frame-wide model and passes
         assert!(noise_veto(2.05) > 0.99);
+        // the roadside frames at ISO 8000 and 5000 (app sigma 12.0 and 9.9) are stopped or nearly so; the ISO 4000 one (8.0) is not
+        assert!(noise_veto(12.03) < 0.2 && noise_veto(9.92) > 0.8 && noise_veto(8.01) == 1.0);
     }
 
     #[test]
@@ -602,7 +643,7 @@ mod tests {
         assert_eq!(noise_veto(VETO_LO), 1.0);
         assert_eq!(noise_veto(VETO_HI), 0.0);
         assert!((noise_veto((VETO_LO + VETO_HI) / 2.0) - 0.5).abs() < 1e-6);
-        assert!(noise_veto(3.0) == 1.0 && noise_veto(7.0) == 0.0);
+        assert!(noise_veto(3.0) == 1.0 && noise_veto(14.0) == 0.0);
     }
 
     #[test]
@@ -655,7 +696,7 @@ mod tests {
     fn the_veto_grid_reads_each_tile_at_its_own_brightness() {
         let (w, h) = (128, 64);
         let img: Vec<f32> = (0..w * h).map(|i| if i % w < 64 { 40.0 } else { 220.0 }).collect();
-        let m = NoiseModel { a: 0.3, b: 1.0 };
+        let m = NoiseModel { a: 1.0, b: 1.0 };
         let (g, tw, th) = veto_grid(&m, &img, w, h);
         assert_eq!((tw, th), (2, 1));
         assert_eq!(g[0], 1.0, "the dark tile reads sigma {}", m.sigma(40.0));
@@ -712,7 +753,7 @@ mod tests {
         assert!(where_weight(&sharp, Mode::Region, None, None).iter().all(|v| *v == 0.0));
         // the sharp-cell mode ignores labels, and a depth match scales it
         let d = vec![0.5f32; 8];
-        assert!((where_weight(&sharp, Mode::SharpCells, Some(&d), Some(&labels))[5] - 0.43).abs() < 1e-6);
+        assert!((where_weight(&sharp, Mode::SharpCells, Some(&d), Some(&labels))[5] - 0.45).abs() < 1e-6, "0.5 + 0.5 x 0.8 sharp, halved by the depth match");
     }
 
     /// A 200 x 200 picture with a vertical dark-to-bright step at x = 100 (30 to 200 levels) and, in a render at `overshoot` levels, a bright ridge
@@ -757,6 +798,40 @@ mod tests {
         let (r100, r150, r200) = (step_render(2.0), step_render(5.0), step_render(25.0));
         let (caps, tw, _) = halo_caps(&base, [&r100, &r150, &r200], 200, 200);
         assert_eq!(caps[tw + 1], FIT_MAX);
+    }
+
+    #[test]
+    fn the_where_weight_has_a_floor_of_half_and_the_building_and_the_sky_are_still_zero_in_region_mode() {
+        assert_eq!(where_weight(&[0.0, 1.0], Mode::SharpCells, None, None), vec![0.5, 1.0], "a place that is not sharp still gets half; a sharp one the whole");
+        // the church: grass 9, tree 4, building 1, sky 2: only the grass and the tree keep it
+        let w = where_weight(&[0.0; 4], Mode::Region, None, Some(&[9, 4, 1, 2]));
+        assert_eq!(w, vec![0.5, 0.5, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_subject_box_is_full_inside_feathered_at_its_edge_and_halves_the_weight_outside() {
+        let (w, h) = (400usize, 400usize);
+        let at = |x: usize, y: usize| y * w + x;
+        let boxes = [[0.4f32, 0.4, 0.6, 0.6]]; // 160..240 px: 80 px wide, so the feather is 4 px
+        let m = subject_mask(&boxes, w, h);
+        assert!((m[at(200, 200)] - 1.0).abs() < 1e-6, "the middle of the box is the whole subject");
+        assert_eq!(m[at(40, 40)], 0.0, "far outside is none");
+        let edge = m[at(160, 200)];
+        assert!(edge > 0.1 && edge < 0.95, "the edge is feathered: {edge}");
+        assert!(m[at(166, 200)] > 0.99 && m[at(154, 200)] < 0.01, "and the feather is narrow: 5% of the box");
+        let sharp = apply_subject(&vec![0.8f32; w * h], &boxes, w, h);
+        assert!((sharp[at(200, 200)] - 1.0).abs() < 1e-6, "inside the box the Texture is full whatever the weight was");
+        assert!((sharp[at(40, 40)] - 0.4).abs() < 1e-6, "outside it the weight is halved");
+        // inside a box even the building or the sky gets the whole Texture, and a blurred place too
+        let blank = apply_subject(&vec![0.0f32; w * h], &boxes, w, h);
+        assert!((blank[at(200, 200)] - 1.0).abs() < 1e-6 && blank[at(40, 40)] == 0.0);
+        // no box: the weight as it was
+        assert_eq!(apply_subject(&[0.7, 0.2], &[], 2, 1), vec![0.7, 0.2]);
+        // two boxes: each is whole in its own middle, and nothing between them
+        let two = subject_mask(&[[0.1, 0.1, 0.3, 0.3], [0.5, 0.5, 0.9, 0.9]], w, h);
+        assert!((two[at(80, 80)] - 1.0).abs() < 1e-6 && (two[at(280, 280)] - 1.0).abs() < 1e-6 && two[at(160, 160)] < 0.01);
+        // a degenerate box does nothing
+        assert!(subject_mask(&[[0.5, 0.5, 0.5, 0.9]], w, h).iter().all(|v| *v == 0.0));
     }
 
     #[test]

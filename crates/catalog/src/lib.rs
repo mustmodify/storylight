@@ -1593,6 +1593,22 @@ fn develop_row_readable(s: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(s).is_ok() && DEVELOP_VALIDATOR.get().map_or(true, |check| check(s))
 }
 
+/// One run of Auto on one photo, as the record keeps it (#864, schema v35): what Auto measured (`reading`), proposed (`proposal`, the eight
+/// values at full strength, JSON), how it was asked (`source`: button, drawer, utilities, import or tool; `options`, `strength`) and what Auto
+/// Texture decided (`texture`, JSON, none when it did not run).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoRun {
+    pub path: String,
+    pub at: i64,
+    pub auto_version: i64,
+    pub source: String,
+    pub options: String,
+    pub strength: f64,
+    pub proposal: String,
+    pub reading: f64,
+    pub texture: Option<String>,
+}
+
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -2247,7 +2263,7 @@ impl Catalog {
         // Re-root every path-keyed row. `substr` past the old prefix keeps the
         // rest of the path (subfolders and filename) intact.
         for (table, column) in
-            [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("tag_edits", "path"), ("score_edits", "path"), ("shortlist", "path")]
+            [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("tag_edits", "path"), ("score_edits", "path"), ("shortlist", "path"), ("auto_runs", "path")]
         {
             tx.execute(
                 &format!(
@@ -2320,7 +2336,7 @@ impl Catalog {
                 params![old_prefix.as_str(), new_prefix.as_str()],
             )?;
         }
-        for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("last_change", "path"), ("tag_edits", "path"), ("score_edits", "path"), ("shortlist", "path")] {
+        for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("last_change", "path"), ("tag_edits", "path"), ("score_edits", "path"), ("shortlist", "path"), ("auto_runs", "path")] {
             tx.execute(
                 &format!(
                     "UPDATE OR IGNORE {table} SET {column} = ?2 || substr({column}, length(?1) + 1)
@@ -3746,6 +3762,7 @@ impl Catalog {
             tx.execute("UPDATE OR IGNORE tag_edits SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE OR IGNORE score_edits SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE OR IGNORE shortlist SET path=?2 WHERE path=?1", params![old, new])?;
+            tx.execute("UPDATE auto_runs SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE recents SET path=?2 WHERE kind='photo' AND path=?1", params![old, new])?;
             // Undo bookkeeping follows the photo: the conflict check, the library
             // history entries that name its path, and its Develop history scope.
@@ -4018,6 +4035,48 @@ impl Catalog {
             params![kind, cap as i64],
         )?;
         Ok(())
+    }
+
+    // ------------------------------------------------------------ Auto's record (#864)
+
+    /// Keep one row per photo of one run of Auto (see schema v35). Not part of any change in the history: an undo of Auto does not take it away.
+    pub fn auto_runs_add(&self, rows: &[AutoRun]) -> Result<()> {
+        let mut conn = self.writer();
+        let tx = conn.transaction()?; // deferred: it only inserts, it reads nothing first (#634)
+        for r in rows {
+            tx.execute(
+                "INSERT INTO auto_runs(path, at, auto_version, source, options, strength, proposal, reading, texture) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![pathkey::canon(&r.path), r.at, r.auto_version, r.source, r.options, r.strength, r.proposal, r.reading, r.texture],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// How many runs are kept.
+    pub fn auto_runs_count(&self) -> Result<i64> {
+        Ok(self.reader().query_row("SELECT count(*) FROM auto_runs", [], |r| r.get(0))?)
+    }
+
+    /// The newest `limit` runs, newest first; `path` limits them to one photo's.
+    pub fn auto_runs_list(&self, path: Option<&str>, limit: usize) -> Result<Vec<AutoRun>> {
+        let conn = self.reader();
+        let mut st = conn.prepare(
+            "SELECT path, at, auto_version, source, options, strength, proposal, reading, texture FROM auto_runs
+             WHERE (?1 IS NULL OR path = ?1) ORDER BY at DESC, id DESC LIMIT ?2",
+        )?;
+        let key = path.map(pathkey::canon);
+        let rows = st
+            .query_map(params![key, limit as i64], |r| {
+                Ok(AutoRun { path: r.get(0)?, at: r.get(1)?, auto_version: r.get(2)?, source: r.get(3)?, options: r.get(4)?, strength: r.get(5)?, proposal: r.get(6)?, reading: r.get(7)?, texture: r.get(8)? })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Delete every kept run (the Settings button, after its confirmation). Returns how many went.
+    pub fn auto_runs_delete_all(&self) -> Result<usize> {
+        Ok(self.writer().execute("DELETE FROM auto_runs", [])?)
     }
 
     // ---------------------------------------------------------------- labels

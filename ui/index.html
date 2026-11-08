@@ -511,6 +511,22 @@
     .group-actions { display: flex; gap: 4px; margin-top: -8px; }
     .group-actions > .hmenu:last-child { margin-left: auto; } /* Utilities alone at the right end of the row (#804) */
     .group-actions[hidden] { display: none; }
+    /* the Auto split button: Auto runs it with the saved options, the arrow opens the card of what it changes (#864) */
+    .dev-autobar { position: relative; margin-top: -8px; }
+    .dev-autobar[hidden] { display: none; }
+    .auto-split { display: flex; }
+    .auto-split .hbtn { border-radius: 5px; }
+    .auto-split .auto-go { border-top-right-radius: 0; border-bottom-right-radius: 0; flex: 1; justify-content: center; }
+    .auto-split .hmenu { display: flex; position: static; } /* the card sits under the whole bar, not under the arrow */
+    .auto-split .auto-caret { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 6px 9px; }
+    .auto-split .hbtn:disabled { opacity: .45; cursor: default; }
+    .auto-split .hbtn:disabled:hover { border-color: var(--line); }
+    .dev-autobar .hcard { left: 0; right: 0; min-width: 0; }
+    .auto-part { align-items: flex-start; }
+    .auto-part small { display: block; color: var(--dim); font-size: 11px; line-height: 1.3; }
+    .auto-card-strength { display: block; padding: 6px 8px 2px; color: var(--dim); }
+    .auto-card-strength span { display: flex; justify-content: space-between; margin-bottom: 4px; }
+    .auto-card-strength output { color: var(--text); font-variant-numeric: tabular-nums; }
     /* Secondary button: an outline, no fill. Neither `.btn` nor `.geo-btn` is
        one (both sit on `--raised`), and it is named generically for other
        secondary buttons. These act ON the group above them, so they must not
@@ -1616,10 +1632,27 @@
     .mask-ibtn { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--dim); cursor: pointer; }
     .mask-ibtn:hover { background: rgba(255, 255, 255, .07); color: var(--mask); }
     .mask-ibtn.off { opacity: .6; }
+    .mask-where.on { color: var(--mask); background: rgba(57, 195, 212, .16); } /* Show where is pressed: the overlay is pinned on (JW 150 B) */
+    .mask-row.shown { border-color: var(--mask); }
+    /* the tool row (ui/toolrow.js, #867): an icon that does not fit its place goes into the dots' menu; the menu is fixed on the page so the panel's scroll never clips it */
+    .tr-row [hidden] { display: none !important; }
+    .tr-menu { position: fixed; z-index: 70; min-width: 178px; padding: 4px; background: var(--raised); border: 1px solid var(--line, #444); border-radius: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, .5); display: flex; flex-direction: column; }
+    .tr-menu-rule { width: 100%; height: 1px; margin: 4px 0; border: 0; background: var(--line, #444); }
+    .tr-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+    .tr-menu-item .mask-ico { width: 16px; height: 16px; flex: none; color: var(--dim); }
+    .tr-menu-item > span { flex: 1; }
+    .tr-menu-item > i { font-style: normal; color: var(--mask); }
+    .tr-menu-item:hover, .tr-menu-item:focus-visible { background: rgba(57, 195, 212, .14); color: var(--mask); outline: none; }
+    .tr-menu-item:hover .mask-ico, .tr-menu-item:focus-visible .mask-ico { color: var(--mask); }
+    .tr-menu-item.danger:hover, .tr-menu-item.danger:focus-visible { background: rgba(220, 70, 70, .16); color: #ff7a7a; }
+    .tr-menu-item.danger:hover .mask-ico, .tr-menu-item.danger:focus-visible .mask-ico { color: #ff7a7a; }
     .mask-ibtn .mask-ico { width: 18px; height: 18px; }
     .mask-card-ctl { flex: none; display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
     .mask-drill .mask-card-bar { flex-wrap: wrap; row-gap: 2px; } /* the open mask's panel is narrow: the controls drop to a line of their own when the name needs the room */
-    .mask-drill .mask-card-text { flex: 1 1 90px; }
+    .mask-drill .mask-card-text { flex: 1 1 48px; } /* four icons now (the eye, Show where, the dots, the X): they and the name stay on one line down to a 300 px panel */
+    .mask-drill .mask-thumb { width: 36px; }
+    .mask-drill .mask-ibtn { width: 26px; }
+    .mask-drill .mask-card-ctl { gap: 0; }
     .mask-drill .mask-line { flex-wrap: wrap; gap: 6px 12px; }
     .mask-drill select { max-width: 100%; }
     .mask-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
@@ -1663,7 +1696,7 @@
     .mask-amount-cap { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: #7fb9c2; margin-bottom: 4px; }
     .mask-adjust-cap { margin-bottom: 6px; }
     .mask-amount input[type=range] { height: 6px; }
-    .mask-drill .link, .mask-drill .mask-show.on { color: var(--mask); }
+    .mask-drill .link { color: var(--mask); }
     .mask-drill .control label { color: #cfeff3; }
     /* while one mask's settings are open the histogram and the tabs are out of the way: the drill-in is the whole panel (#853) */
     #view-develop > aside.mask-scoped > :not(#develop-controls):not(.mask-incoming):not(.mask-outgoing) { display: none; }
@@ -2117,6 +2150,8 @@
       <nav id="dev-tabs" class="dev-tabs" role="tablist"></nav>
       <!-- Reset / Before, acting on whichever group the nav is showing. -->
       <div id="group-actions" class="group-actions" hidden></div>
+      <!-- the Auto button and its card (#864): above the first slider group, on every tab that has sliders -->
+      <div id="dev-autobar" class="dev-autobar" hidden></div>
       <section id="info-card" class="dev-section info-card" hidden></section>
       <!-- Technical card: how the shot was taken (aperture, shutter, ISO, lens…),
            on the Info tab under the Info card. See renderTechCard. -->
@@ -2374,6 +2409,18 @@
                   first. The question's own &ldquo;Don&rsquo;t show this again&rdquo; turns this off; switch it back on here.</small>
               </label>
             </div>
+            <div class="checkline">
+              <input type="checkbox" id="store-auto-training" />
+              <label for="store-auto-training" style="margin:0">Store data to train Auto
+                <small>Each time Auto runs, Storylight keeps what Auto measured and proposed for the photo. It stays on this computer; nothing is sent anywhere.
+                  Later, Auto can be tuned to the way you edit, from the difference between its proposal and what you ended with.
+                  Turning this off stops new records; what is already stored stays until you delete it.</small>
+              </label>
+            </div>
+            <div class="row" style="margin:0 0 12px 24px">
+              <span class="dest" id="auto-runs-count" style="flex:1;align-self:center"></span>
+              <button type="button" class="btn" id="auto-runs-delete" disabled>Delete stored runs</button>
+            </div>
             <div class="field">
               <label>Technical card order</label>
               <div id="tech-order-editor" class="order-list"></div>
@@ -2543,6 +2590,7 @@
   <script src="./palette.js"></script>
   <script src="./develop.js"></script>
   <script src="./paste.js"></script>
+  <script src="./toolrow.js"></script>
   <script src="./masks.js"></script>
   <script src="./presets.js"></script>
   <script src="./analysis.js"></script>

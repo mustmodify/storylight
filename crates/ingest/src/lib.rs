@@ -2733,6 +2733,11 @@ pub struct Settings {
     /// dialog's own "Don't show this again" turns this off; Settings turns it back on.
     #[serde(default = "yes")]
     pub hdr_confirm_undo: bool,
+    /// Keep a record of each run of Auto (what it measured and proposed, the parts it ran with), here in the catalog and nowhere else, so Auto can
+    /// be tuned to the user's own edits later (#864; JW: "a setting, default on, for 'store data to train auto moving forward'"). Off stops new
+    /// records; what is stored stays until the user deletes it.
+    #[serde(default = "yes")]
+    pub store_auto_training: bool,
     /// A soft green or red glow around the big photo in full-view and the preview-view for a
     /// pick or a reject (#614; JW: "something you can disable in config"). Not shown in Develop.
     #[serde(default = "yes")]
@@ -2821,6 +2826,7 @@ impl Default for Settings {
             verify_after_copy: true,
             store_lightroom_sidecars: true,
             hdr_confirm_undo: true,
+            store_auto_training: true,
             show_flag_in_preview: true,
             advance_on_flag: false,
             export_folder: String::new(),
@@ -3203,6 +3209,17 @@ mod thumb_size_tests {
 #[cfg(test)]
 mod settings_tests {
     use super::*;
+
+    /// #864: 'Store data to train Auto' is on unless the user turned it off (JW: default on), and a blob from before reads as on.
+    #[test]
+    fn storing_data_to_train_auto_is_on_by_default_and_an_older_blob_reads_as_on() {
+        assert!(Settings::default().store_auto_training);
+        let old: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
+        assert!(old.store_auto_training, "a blob from before reads as on");
+        let off = Settings { store_auto_training: false, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert!(!back.store_auto_training, "off is kept");
+    }
 
     #[test]
     fn the_three_rcd_settings_are_on_by_default_and_an_older_blob_reads_as_on() {

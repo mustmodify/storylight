@@ -115,6 +115,15 @@ The Tech Lead's target (yes frames keep a veto of 0.9 or more, those three at 0.
 The region's edge was a staircase (the labels are an 18 px grid at the fit size), so region mode feathers the where-weight by 10 px. `texture` defaults to false. The page of the app's own pictures for JW is made by the ignored test `the_apps_own_pictures_for_the_pass`
 (Auto's sliders from its own reading, with and without the mask, the raster put on the engine by hand) and `E:esearch<9pp-pass	exture-app-pass.html`.
 
+## 6e. The re-rule (Tech Lead 2883, JW 2813 'lean toward sharpening more' and 2816 'noise' = clutter)
+
+JW's 'noisy' frames were busy pictures, not noisy sensors, which the frame-wide noise model cannot tell apart, so the rule leans toward Texture and keeps only the blatant case:
+(1) the **sensor-noise veto edges are 9 / 13** (VETO_LO/VETO_HI; Fall Foliage 1250 at 16 and Roadside 8363 at 12 are stopped or nearly, the yes frames at 1.8 to 4.1 are untouched);
+(2) with a **subject box** (the largest person or animal RT-DETR found at 0.5 or more, and every face; ignoring specks) the Texture is **full inside it**, the box's edge feathered over 5% of its own width and height (`subject_mask`, `apply_subject`), and the where-weight is **halved outside it**;
+(3) the **where floor is 0.5** (`0.5 + 0.5 x sharpness`, was `0.3 + 0.7 x`); (4) **no depth model**, the weight stays 1; (5) the golden test is re-based: every yes frame keeps Texture, Fall 1250 is off, the Bridal Veil rock and the Church grass are on and its building and sky are 0 (region mode, no box);
+(6) **`texture` defaults to TRUE** in `develop.auto.run` (not on import). **Clutter cases this rule does not detect, recorded in #749:** DuPond 8815 (app sigma 4.8), Woods 5350 (7.3) and Pisgah 1188 (8.9): their veto is 1.0 now.
+Turning it on by default is a look change: it lands, then JW checks it by eye in the next build. The per-frame means before and after for the 25 app-pass frames: the 'before' is in `E:esearch<9pp-passefore_means.txt`; the 'after' needs the app's renders (GPU), so it waits until Storylight is closed.
+
 ## 7. Not decided
 
 - Pooling across a burst (section 3).

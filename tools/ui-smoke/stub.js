@@ -131,6 +131,7 @@ const CANNED = {
     rcd_preview_view: true,
     rcd_develop: true,
     rcd_export: true,
+    store_auto_training: true,
     show_flag_in_preview: true,
     advance_on_flag: false,
     border_flagged: 1,
