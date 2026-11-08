@@ -71,7 +71,7 @@ mod tests {
         assert_eq!(named(&short, "spans", "tl.test.a"), 0, "the window is the seconds asked for");
         let fresh = answer(&json!({ "seconds": 20, "after_us": t + 5_500_000 }), now);
         assert_eq!((named(&fresh, "spans", "tl.test.a"), named(&fresh, "spans", "tl.test.b"), named(&fresh, "marks", "tl.test.mark")), (0, 1, 0), "after the last answer: the span still running at it ended later, the earlier ones and the mark are not sent again");
-        assert!(answer(&json!({ "seconds": 9999 }), now)["from_us"].as_u64().unwrap() >= now - 120_000_000, "at most two minutes");
+        assert!(answer(&json!({ "seconds": 9999 }), now)["from_us"].as_u64().unwrap() >= now.saturating_sub(120_000_000), "at most two minutes");
         storylight_flight::set_enabled(false);
         let off = answer(&json!({}), now);
         assert_eq!((off["on"].clone(), off["spans"].as_array().unwrap().len(), off["marks"].as_array().unwrap().len()), (json!(false), 0, 0));
