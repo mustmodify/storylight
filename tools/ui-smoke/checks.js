@@ -14678,6 +14678,93 @@
       results.push({ name: "grid rename settles (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #876: naming a stack with one open leaves the open stack open ------------------------------------------
+    {
+      const body = document.getElementById("library-body");
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, groupings, html: body.innerHTML, scan: scanActive, focus: focusFile, develop: openInDevelop };
+      let libraryWas = true;
+      try {
+        openCollection = { name: "x", path: "E:/x876", count: 5, total_bytes: 0, start: "", end: "", present: true };
+        scanActive = false;
+        const mk = (key, names) => ({ key, uuid: `u-${key}`, is_stack: names.length > 1, count: names.length, start: 0, end: 0, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x876/${n}.cr3`, captured: `10:0${n.charCodeAt(0) - 96}` })) });
+        groupings = [mk("n1", ["a", "b", "c"]), mk("n2", ["d", "e"])];
+        openInDevelop = () => {};
+        libraryWas = onScreen("library");
+        setScreen("library");
+        const press = (key, target) => target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        const wait = () => new Promise((r) => setTimeout(r, 60));
+        const names = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.name.set");
+        const open = () => openGrouping === "n1" && !!document.querySelector(".stack-loupe:not(.leaving)");
+        const frames = () => [...document.querySelectorAll(".stack-loupe:not(.leaving) .frame-grid figure[data-file]")].map((f) => f.dataset.file).join();
+        const card = (k) => document.querySelector(`#library-body .grouping[data-key="${k}"]`);
+
+        // the plain grid: no stack open, Enter names the stack and opens nothing
+        renderCollection();
+        let n0 = names().length;
+        card("n2").querySelector('[data-act="rename"]').click();
+        let input = card("n2").querySelector(".grouping-name-input");
+        input.value = "Grid name";
+        press("Enter", input);
+        await wait();
+        ok("#876: in the plain grid, naming a stack with Enter names it and opens nothing", names().length === n0 + 1 && names()[n0].args.payload.name === "Grid name" && openGrouping === null && !document.querySelector(".stack-loupe") && !!card("n2"), `${names().length - n0} ${openGrouping}`);
+
+        // a stack open: name another stack's card in the column with Enter
+        expandStack(groupings[0], null);
+        await wait();
+        ok("(stack n1 is open)", open());
+        const framesBefore = frames();
+        n0 = names().length;
+        card("n2").querySelector('[data-act="rename"]').click();
+        input = card("n2").querySelector(".grouping-name-input");
+        input.value = "Column name";
+        press("Enter", input);
+        await wait();
+        ok("#876: naming a stack from the column with Enter keeps the open stack open, unchanged", open() && frames() === framesBefore && names().length === n0 + 1 && names()[n0].args.payload.name === "Column name", `${openGrouping} ${frames()}`);
+        ok("...and the screen's copy of that stack has the new name (the card takes it from there)", groupings.find((x) => x.key === "n2").name === "Column name" && !!card("n2"));
+
+        // the open stack's own card in the column
+        n0 = names().length;
+        card("n1").querySelector('[data-act="rename"]').click();
+        input = card("n1").querySelector(".grouping-name-input");
+        input.value = "Open one";
+        press("Enter", input);
+        await wait();
+        ok("#876: naming the open stack from its own card in the column keeps it open", open() && frames() === framesBefore && names().length === n0 + 1, `${openGrouping}`);
+
+        // the drawer's title
+        n0 = names().length;
+        document.querySelector(".stack-loupe .loupe-title").click();
+        input = document.querySelector(".stack-loupe .loupe-title-input");
+        input.value = "Drawer name";
+        press("Enter", input);
+        await wait();
+        ok("#876: naming the open stack from the drawer title with Enter keeps it open", open() && frames() === framesBefore && names().length === n0 + 1 && names()[n0].args.payload.name === "Drawer name" && document.querySelector(".stack-loupe .loupe-title").textContent === "Drawer name", `${openGrouping} ${names().length - n0}`);
+
+        // Escape ends the rename and not the stack; a second Escape closes it
+        card("n2").querySelector('[data-act="rename"]').click();
+        input = card("n2").querySelector(".grouping-name-input");
+        press("Escape", input);
+        await wait();
+        ok("#876: Escape in a column card's rename cancels it and leaves the stack open", open() && !card("n2").querySelector(".grouping-name-input"));
+        document.querySelector(".stack-loupe .loupe-title").click();
+        input = document.querySelector(".stack-loupe .loupe-title-input");
+        press("Escape", input);
+        await wait();
+        ok("#876: Escape in the drawer title's rename cancels it and leaves the stack open", open() && !document.querySelector(".stack-loupe .loupe-title-input"));
+        press("Escape", document.body);
+        await wait();
+        ok("...and a second Escape closes the stack", openGrouping === null || !document.querySelector(".stack-loupe:not(.leaving)"), String(openGrouping));
+      } catch (e) {
+        results.push({ name: "#876 naming with a stack open (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        openInDevelop = saved.develop;
+        toggleScreen("library", libraryWas);
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+        body.innerHTML = saved.html;
+      }
+    }
+
     // --- leaving the merge screen with a preview open (#842): real frames, where observers deliver ------------------
     try {
       if (!realFrames) {

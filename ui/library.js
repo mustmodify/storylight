@@ -6442,14 +6442,17 @@ function beginGroupingRename(g, root) {
           slog(`promote to stack failed: ${e}`, "error");
         }
       } else {
-        renameGrouping(g, name, () => renderCollection());
+        renameGrouping(g, name, () => renderCollection(openGrouping !== null));
       }
     }
-    renderCollection();
+    renderCollection(openGrouping !== null); // a stack open (this card is in the stack column): it stays open (#876)
   };
+  // Whatever consumes a key stops it: the document's Enter (edit/open) and Escape (close the stack) are not for the rename's keys (#876).
   input.onkeydown = (e) => {
-    if (e.key === "Enter") commit(true);
-    if (e.key === "Escape") commit(false);
+    if (e.key !== "Enter" && e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    commit(e.key === "Enter");
   };
   input.onblur = () => commit(true);
 }
@@ -6518,8 +6521,10 @@ function beginLoupeRename(g, loupe) {
   };
 
   input.onkeydown = (e) => {
-    if (e.key === "Enter") commit(true);
-    if (e.key === "Escape") commit(false);
+    if (e.key !== "Enter" && e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopImmediatePropagation(); // (#876: see beginGroupingRename)
+    commit(e.key === "Enter");
   };
   input.onblur = () => commit(true);
 }
