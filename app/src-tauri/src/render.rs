@@ -94,6 +94,8 @@ pub trait Target {
     fn mask_overlay_style(&mut self, style: u32);
     /// What the shown mask selects: (strongest alpha, share of the frame over half), 0..1 (#855).
     fn mask_coverage(&mut self) -> anyhow::Result<(f32, f32)>;
+    /// The masks `which` (counting from 1) each drawn small for its thumbnail: (which, w, h, alpha), white = selected (#865).
+    fn mask_thumbs(&mut self, which: &[u32]) -> anyhow::Result<Vec<MaskThumb>>;
     /// A new photo opens with the crop tool closed and zoomed out: both are
     /// view state, not part of the edit.
     fn open_reset(&mut self);
@@ -154,6 +156,9 @@ impl Target for Viewport {
         let c = Viewport::mask_coverage(self)?;
         Ok((c.max, c.share_over_half))
     }
+    fn mask_thumbs(&mut self, which: &[u32]) -> anyhow::Result<Vec<MaskThumb>> {
+        Viewport::mask_thumbs(self, which)
+    }
     fn open_reset(&mut self) {
         self.params.crop_overlay = false;
         self.mask_overlay = 0;
@@ -196,6 +201,9 @@ pub struct Loaded<S> {
     pub blank_ms: Option<u128>,
 }
 
+/// One mask thumbnail: (which, width, height, alpha bytes), white = selected (#865).
+pub type MaskThumb = (u32, u32, u32, Vec<u8>);
+
 type Reply<T> = oneshot::Sender<Result<T, String>>;
 
 pub enum Msg<T: Target> {
@@ -236,6 +244,8 @@ pub enum Msg<T: Target> {
     MaskOverlayStyle(u32),
     /// What the shown mask selects, measured after every message before this one (#855).
     MaskCoverage(Reply<(f32, f32)>),
+    /// The thumbnails of these masks (counting from 1), drawn after every message before this one (#865).
+    MaskThumbs { which: Vec<u32>, reply: Reply<Vec<MaskThumb>> },
     Panes(Vec<Pane>),
     Histogram(Reply<T::Hist>),
     /// A tile-size picture of the photo on screen as it is after every edit sent before this (#699).
@@ -647,6 +657,7 @@ fn apply_batch<T, P>(
     let mut p: Pending<T> = Pending { params: Vec::new(), loads: Vec::new(), dirty: false };
     let mut tiles: Vec<(u32, Reply<TilePixels>)> = Vec::new();
     let mut coverages: Vec<Reply<(f32, f32)>> = Vec::new();
+    let mut mask_thumbs: Vec<(Vec<u32>, Reply<Vec<MaskThumb>>)> = Vec::new();
     let start = Instant::now();
     let mut blanked = false;
     for (i, msg) in batch.into_iter().enumerate() {
@@ -780,6 +791,7 @@ fn apply_batch<T, P>(
                 }
             }
             Msg::MaskCoverage(reply) => coverages.push(reply),
+            Msg::MaskThumbs { which, reply } => mask_thumbs.push((which, reply)),
             Msg::Histogram(reply) => s.histograms.push(reply),
             Msg::Tile { long_edge, reply } => tiles.push((long_edge, reply)),
         }
@@ -821,6 +833,13 @@ fn apply_batch<T, P>(
     for reply in coverages {
         let _ = reply.send(match target.as_mut() {
             Some(t) => t.mask_coverage().map_err(|e| e.to_string()),
+            None => Err("viewport not ready".to_string()),
+        });
+    }
+    // and the thumbnails of the rule masks likewise: each is the mask as every edit of this batch leaves it (#865)
+    for (which, reply) in mask_thumbs {
+        let _ = reply.send(match target.as_mut() {
+            Some(t) => t.mask_thumbs(&which).map_err(|e| e.to_string()),
             None => Err("viewport not ready".to_string()),
         });
     }
@@ -914,6 +933,10 @@ mod tests {
         fn mask_coverage(&mut self) -> anyhow::Result<(f32, f32)> {
             self.log.push("mask_coverage");
             Ok((1.0, 0.25))
+        }
+        fn mask_thumbs(&mut self, which: &[u32]) -> anyhow::Result<Vec<MaskThumb>> {
+            self.log.push(format!("mask_thumbs {which:?}"));
+            Ok(which.iter().map(|&i| (i, 2, 1, vec![0, 255])).collect())
         }
         fn open_reset(&mut self) {
             self.log.push("open_reset");
