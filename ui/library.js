@@ -3487,21 +3487,17 @@ function wireFrameFigures(g0, panel) {
       focusFile = file;
       noteStackFocus();
       paintFrameSelection(panel);
-      // A plain click shows the photo in preview-view (#612); shift and ctrl only select. In the Shortlist view (#839) the photos are the page: a plain
-      // click selects, a double click opens the preview (once it is open, a click shows the photo, as in a stack).
-      if (plain && !(shortlistViewOpen() && !previewViewIsOpen())) previewViewClick(fig.dataset.path, G());
+      // A click SELECTS (#881, JW 2026-11-08), and nothing opens, so nothing waits for a second click. Once preview-view is open, a plain click on
+      // another frame shows that photo in it. The Shortlist view (#839) always worked this way: now a stack does too.
+      if (plain && previewViewIsOpen()) previewViewShow(fig.dataset.path);
     });
 
-    // A double click opens full-view on the frame (#605); a middle click goes straight to
-    // Develop. The middle button's default (WebView2's autoscroll) is cancelled on press.
+    // A double click opens preview-view on the frame; inside preview-view it opens full-view (#605, #881), whose Back returns to preview-view (#743).
+    // A middle click goes straight to Develop. The middle button's default (WebView2's autoscroll) is cancelled on press.
     fig.addEventListener("dblclick", (ev) => {
       ev.preventDefault();
-      previewViewCancelOpen(); // the first click's pending open: this is full-view's
-      if (shortlistViewOpen() && !previewViewIsOpen()) {
-        previewViewOpen(fig.dataset.path, G()); // the Shortlist view: a double click goes to the preview, the shortlist as the rail on the left
-        return;
-      }
-      fullViewOpen(fig.dataset.path, G());
+      if (previewViewIsOpen()) fullViewOpen(fig.dataset.path, G(), { fromPreview: true });
+      else previewViewOpen(fig.dataset.path, G());
     });
     fig.addEventListener("mousedown", (ev) => {
       if (ev.button === 1) ev.preventDefault();
@@ -3690,6 +3686,8 @@ function applyBodyClasses() {
   cl.toggle("loupe-open", v.level >= 2 && !!v.stack);
   cl.toggle("shortlist-view", v.stack === SLState.SHORTLIST_KEY); // (not the const of ui/shortlist.js: this runs while library.js loads) the Shortlist view (#839): the drawer is the page, there is no stack column
   cl.toggle("preview-view-open", v.level === 3);
+  // the stack's head button is ✕ (close the stack) and, in preview-view, » (close the photo; the stack stays), #881
+  for (const b of document.querySelectorAll('.stack-loupe [data-act="back"]')) b.title = v.level === 3 ? "Expand: close the photo (Esc)" : "Close the stack (Esc)";
   cl.toggle("fullview-open", !!v.full);
   cl.toggle("winnow-view", !!(v.winnow && v.winnow.on) && SL.getState().view.screen === "library"); // only while the library is the screen: Develop, Settings, Home... keep their header (#846); Winnow stays on underneath and returns on Back
   cl.toggle("stack-col", !!stackCol);
@@ -4750,7 +4748,7 @@ function expandStack(g0, stackEl, keep) {
           : `<h2 class="loupe-title" title="Click to name this stack">${esc(title)}</h2>
         <button class="icon-btn loupe-rename" title="Rename this stack">✎</button>`}
         <span style="flex:1"></span>
-        <button class="icon-btn" data-act="back" title="Close the stack (Esc)">✕</button>
+        <button class="icon-btn" data-act="back" title="${previewViewIsOpen() ? "Expand: close the photo (Esc)" : "Close the stack (Esc)"}"><span class="hb-x">✕</span><span class="hb-exp">${maskIcon('<path d="M6 6l6 6-6 6M13 6l6 6-6 6"/>')}</span></button>
       </div>
       <div class="loupe-row loupe-meta">
         <span class="loupe-line"><span class="loupe-sub">${loupeSubText(g)}</span><span class="flag-legend">${flagLegendHtml()}</span></span>
@@ -6607,7 +6605,6 @@ async function editInDevelop(path, g, flags, still) {
 editInDevelop.seq = 0;
 
 async function openInDevelop(path, grouping, { fromFullView = false, fromPreviewView = false, fromFullViewPreview = false } = {}) {
-  if (typeof previewViewCancelOpen === "function") previewViewCancelOpen(); // a first click's pending preview-view must not open behind Develop (#851)
   slog(`develop open: ${path.split(/[\\/]/).pop()}`);
   Bus.send("recent.photo.add", { path });
   if (grouping) {

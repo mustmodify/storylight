@@ -30,6 +30,8 @@
   // panel right after such a click settles it first (the transition itself is looked at in its own section).
   const settleMasks = () => { if (typeof renderMasksPanel === "function" && renderMasksPanel.motion) renderMasksPanel.motion.finish(); };
   const ok = (name, cond, detail) => results.push({ name, pass: !!cond, detail: cond ? "" : detail || "" });
+  // A double click on a frame opens preview-view, and one inside preview-view opens full-view (#881): the checks of full-view itself open it on a frame directly.
+  const openFullOn = (el) => fullViewOpen(el.dataset.path, drawerG());
   // A check that cannot be *observed* in this environment is neither a pass nor
   // a failure. Reporting it as either is a lie — green hides a real gap, red
   // cries wolf until people stop reading the output.
@@ -479,7 +481,7 @@
       ok("a photo.label.changed fact paints the frame", labelMap["e:/x/c.cr3"] === "purple" && fig("c").dataset.label === "purple");
 
       // Full-view: the keys act on the photo shown.
-      fig("b").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      openFullOn(fig("b"));
       const el = document.getElementById("fullview");
       press("8");
       ok("in full-view 8 labels the photo shown green, and the sheet wears it", labelMap["e:/x/b.cr3"] === "green" && el.dataset.label === "green", JSON.stringify(labelMap));
@@ -682,7 +684,7 @@
 
       // full-view
       focusFile = "b.cr3";
-      fig("b").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      openFullOn(fig("b"));
       const fvs = () => document.querySelector("#fullview .fv-sl");
       ok("(full-view is open on b)", fullViewIsOpen() && fvs().hidden);
       const nBefore = sent().length;
@@ -1243,7 +1245,7 @@
       openInDevelop = (p, grp) => opened.push(p);
       const drawerFocus = focusFile;
 
-      fig("b").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      openFullOn(fig("b"));
       ok("a double click on a drawer frame opens full-view on it, not Develop", shown() === "b.cr3" && opened.length === 0, `${shown()} ${opened.length}`);
       const el = document.getElementById("fullview");
       ok("...as a sheet over the window", !!el && !el.hidden && getComputedStyle(el).position === "fixed" && document.body.classList.contains("fullview-open"));
@@ -1280,14 +1282,14 @@
       ok("Esc leaves full-view", !fullViewIsOpen() && el.hidden && !document.body.classList.contains("fullview-open"));
       ok("...the stack drawer is still open, with the frame that was shown focused", !!document.querySelector(".stack-loupe") && focusFile === "b.cr3" && document.querySelector('.stack-loupe figure.focus')?.dataset.file === "b.cr3", String(focusFile));
 
-      fig("c").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      openFullOn(fig("c"));
       press("s");
       ok("S shortlists the photo shown and does not leave full-view (S was the stack key; #839)", fullViewIsOpen() && shortlistedOf("E:/x/c.cr3"));
       press("s");
       ok("...and S again takes it off", fullViewIsOpen() && !shortlistedOf("E:/x/c.cr3"));
       press("Escape");
       ok("Esc leaves it", !fullViewIsOpen() && focusFile === "c.cr3");
-      fig("a").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      openFullOn(fig("a"));
       legacyBack();
       ok("Back (the mouse's side button) closes full-view before the drawer", !fullViewIsOpen() && !!document.querySelector(".stack-loupe"));
 
@@ -8710,13 +8712,13 @@
         closeLoupe();
         await wait(60);
         ok("...nor when the drawer closes", opened.length === 0, JSON.stringify(opened));
-        // (b) a first click's pending open does not open the preview behind Develop
+        // (b) a single click opens nothing now (#881), so there is no pending open to land behind Develop
         openInDevelop = saved.open;
         removeLoupe(); expandStack(g, null);
-        previewViewClick(frames[0].path, g); // the 260 ms single-click timer starts
+        document.querySelector(`.stack-loupe figure[data-file="${frames[0].filename}"]`).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
         openInDevelop(frames[0].path, g); // E / Enter
         await wait(400);
-        ok("a first click's pending preview-view is cancelled by opening Develop (it opened behind it)", !previewViewIsOpen(), String(previewViewIsOpen()));
+        ok("a single click opens no preview-view, so none opens behind Develop (#881)", !previewViewIsOpen(), String(previewViewIsOpen()));
       } catch (e) {
         results.push({ name: "late answers (threw)", pass: false, detail: String((e && e.stack) || e) });
       } finally {
@@ -9953,8 +9955,8 @@
         // --- level 2 to 3
         const l2b = tiles();
         const first = drawer().querySelector("figure");
-        first.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-        await wait(PV_DOUBLE_CLICK_MS + 250);
+        first.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+        await wait(250);
         await settle();
         const col3 = R(body);
         const fr = [...drawer().querySelectorAll(".frame-grid figure")].map((f) => R(f));
@@ -10009,18 +10011,15 @@
           keyOn("Escape");
           ok("Esc leaves full-view and lands back on level 3", !fullViewIsOpen() && previewViewIsOpen() && !!drawer(), "");
           ok("...with the photo full-view ended on shown in the preview and in the column", !!moved && previewView.path === moved && !!frameFigureOf(moved)?.classList.contains("focus"), `${moved} vs ${previewView.path}`);
-          // from level 2 a double click on a frame still opens full-view, and Back returns to level 2
+          // from level 2 a double click on a frame opens preview-view (#881)
           previewViewClose();
-          await wait(PV_DOUBLE_CLICK_MS + 400);
+          await wait(400);
           await settle();
           const fig2 = drawer().querySelector(".frame-grid figure");
           fig2.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
-          ok("level 2: a double click on a frame opens full-view", fullViewIsOpen());
-          keyOn("Escape");
-          ok("...and Back returns to level 2, not 3", !fullViewIsOpen() && !previewViewIsOpen() && !!drawer());
-          // back to level 3 for the rest of the section
-          fig2.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-          await wait(PV_DOUBLE_CLICK_MS + 250);
+          ok("level 2: a double click on a frame opens preview-view (#881), not full-view", previewViewIsOpen() && !fullViewIsOpen());
+          // (that is level 3 again, for the rest of the section)
+          await wait(250);
           await settle();
         }
         ok("...and the shrunk cards have not moved", [...tiles()].every(([k, r]) => near(r.left, l2b.get(k).left, 1) && near(r.top, l2b.get(k).top, 1)));
@@ -10091,7 +10090,7 @@
           window.__SL_MOTION = true;
           const finish = () => document.getAnimations().forEach((a) => { if (a.effect && a.effect.getComputedTiming().endTime !== Infinity) a.finish(); }); // a looping animation (a spinner) has no end to finish; real frames start them
           press("Escape"); // level 3 to 2 with c0-30 shown
-          await wait(PV_DOUBLE_CLICK_MS + 400);
+          await wait(400);
           await settle();
           finish();
           const shown = figOf(30);
@@ -10111,8 +10110,8 @@
           await wait(30);
           const level2 = R(target);
           const topBefore = R(scrollEl()).top;
-          target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-          await wait(PV_DOUBLE_CLICK_MS + 40);
+          target.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+          await wait(40);
           const scrollTop0 = scrollEl().scrollTop;
           
           const startKf = starts.get(figOf(25)) || "";
@@ -10128,11 +10127,11 @@
           ok("...and the column does not move once the slide ends (no jump at the end)", near(scrollEl().scrollTop, scrollTop0, 1), `${scrollTop0} -> ${scrollEl().scrollTop}`);
           // a frame in the first row clamps to the top
           press("Escape");
-          await wait(PV_DOUBLE_CLICK_MS + 400);
+          await wait(400);
           await settle();
           finish();
-          figOf(0).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-          await wait(PV_DOUBLE_CLICK_MS + 500);
+          figOf(0).dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+          await wait(500);
           await settle();
           finish();
           ok("a frame in the first row clamps to the top of the column", previewViewIsOpen() && scrollEl().scrollTop === 0, `${scrollEl().scrollTop}`);
@@ -10939,7 +10938,7 @@
         // the open stack dragged onto another: the survivor opens in its place, on the same level and the same photo (level 3)
         const gC = groupings.find((g) => g.key === "kC");
         previewViewOpen(gC.frames[0].path, gC);
-        await wait(PV_DOUBLE_CLICK_MS + 300);
+        await wait(300);
         const photo = previewView && previewView.path;
         ok("(#750) preview-view is open on a photo of the open stack", previewViewIsOpen() && photo === "E:/n/c1.cr3", String(photo));
         const dragInfo = await drag("kC", "kD", "onto");
@@ -12004,22 +12003,41 @@
         const fig = (n) => document.querySelector(`.stack-loupe figure[data-file="${n}.cr3"]`);
         mouse(fig("a"), "click", { ctrlKey: true });
         mouse(fig("c"), "click", { shiftKey: true });
-        await wait(PV_DOUBLE_CLICK_MS + 80);
+        await wait(80);
         ok("shift- and ctrl-clicks only select: no preview-view", !previewViewIsOpen());
         mouse(fig("b"), "click");
-        ok("a plain click does not open it before a double click could have finished", !previewViewIsOpen());
-        await wait(PV_DOUBLE_CLICK_MS + 80);
-        ok("...then a plain click on a frame shows it in preview-view", previewViewIsOpen() && previewView.path === frames[1].path);
+        await wait(400);
+        ok("#881: a plain click only selects: preview-view stays shut, however long it waits", !previewViewIsOpen() && frameSelection.size === 1 && frameSelection.has("b.cr3"));
+        mouse(fig("b"), "dblclick");
+        ok("...a double click on the frame opens preview-view on it, at once", previewViewIsOpen() && previewView.path === frames[1].path);
         mouse(fig("c"), "click");
         ok("once open, clicking another frame shows it at once", previewView.path === frames[2].path);
         previewViewClose();
 
-        const dockedBefore = document.querySelector(".stack-loupe").classList.contains("pv-side"); // docked at open (#656), kept
-        mouse(fig("a"), "click");
-        mouse(fig("a"), "click");
+        // #881: in the stack view a double click opens preview-view; inside it, a double click on a frame (or on the photo) opens full-view, and its Back returns here
         mouse(fig("a"), "dblclick");
-        await wait(PV_DOUBLE_CLICK_MS + 80);
-        ok("a double click opens full-view, not preview-view, and does not move the drawer", fullViewIsOpen() && !previewViewIsOpen() && activeViewName() === "library" && document.querySelector(".stack-loupe").classList.contains("pv-side") === dockedBefore);
+        await wait(80);
+        ok("a double click on a frame opens preview-view, not full-view", previewViewIsOpen() && !fullViewIsOpen() && previewView.path === frames[0].path);
+        mouse(fig("b"), "dblclick");
+        await wait(80);
+        ok("...and a double click on a frame inside preview-view opens full-view on it", fullViewIsOpen() && fullView.frames[fullView.index].filename === "b.cr3" && activeViewName() === "library", String(fullViewIsOpen()));
+        fullViewBack();
+        await wait(80);
+        ok("...and full-view's Back returns to preview-view (#743)", !fullViewIsOpen() && previewViewIsOpen());
+        document.querySelector(".preview-view .pv-photo").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+        await wait(80);
+        ok("...a double click on the large photo opens full-view too", fullViewIsOpen());
+        fullViewBack();
+        document.querySelector(".preview-view .pv-magnify").click();
+        await wait(80);
+        ok("...and so does the magnifier in the photo's corner, titled for the double click", fullViewIsOpen() && /double-click the photo/.test(document.querySelector(".preview-view .pv-magnify").title), String(fullViewIsOpen()));
+        fullViewBack();
+        const head = document.querySelector('.stack-loupe [data-act="back"]');
+        ok("in preview-view the head button is » (close the photo), titled so", getComputedStyle(head.querySelector(".hb-exp")).display !== "none" && getComputedStyle(head.querySelector(".hb-x")).display === "none" && /Expand: close the photo/.test(head.title), head.title);
+        head.click();
+        await wait(80);
+        ok("...and it closes preview-view with the stack still open", !previewViewIsOpen() && stackOpen());
+        ok("in the plain stack view the head button is ✕ (close the stack)", getComputedStyle(head.querySelector(".hb-x")).display !== "none" && /Close the stack/.test(head.title), head.title);
         fullViewClose();
 
         previewViewOpen(frames[1].path, g);
@@ -19416,7 +19434,6 @@
             ok("...in the new order, renumbered", [...loupe.querySelectorAll("figure")].map((f) => f.dataset.file).join() === "e.dng,a.cr3,b.cr3,c.cr3,d.cr3" && [...loupe.querySelectorAll("figure .photo-num text")].map((t) => t.textContent).join() === "1,2,3,4,5");
             frameSelection = new Set(); frameAnchor = "e.dng";
             const shiftClick = new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true });
-            const savedPV = previewViewClick;
             try { after.get("c.cr3").dispatchEvent(shiftClick); } finally { /* nothing to restore */ }
             ok("a handler wired before the re-sort ranges over the order NOW shown (shift-click e..c = 4 frames: e, a, b, c)", frameSelection.size === 4 && frameSelection.has("a.cr3") && !frameSelection.has("d.cr3"), [...frameSelection].join());
             {

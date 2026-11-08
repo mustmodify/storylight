@@ -1101,6 +1101,14 @@
     .preview-view { position: fixed; z-index: 39; background: #3a3a3e; }
     .preview-view[hidden] { display: none; }
     .preview-view .pv-photo { position: absolute; }
+    /* #881: the full-view magnifier in the photo's top-right corner (#867's icon button, a 24 px outline glass, teal on hover); the head button's » replaces its ✕ while preview-view is open */
+    .preview-view .pv-magnify { position: absolute; top: 8px; right: 8px; width: 36px; height: 36px; background: rgba(0, 0, 0, .35); color: #e8e8e8; z-index: 3; }
+    .preview-view .pv-magnify:hover { background: rgba(0, 0, 0, .55); }
+    .preview-view .pv-magnify .mask-ico { width: 24px; height: 24px; }
+    .stack-loupe [data-act="back"] .hb-exp { display: none; }
+    .stack-loupe [data-act="back"] .mask-ico { width: 16px; height: 16px; vertical-align: -3px; }
+    body.preview-view-open .stack-loupe [data-act="back"] .hb-x { display: none; }
+    body.preview-view-open .stack-loupe [data-act="back"] .hb-exp { display: inline; }
     .preview-view img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; }
     .preview-view .pv-pic { opacity: 0; }
     .preview-view .pv-pic.shown { opacity: 1; }
