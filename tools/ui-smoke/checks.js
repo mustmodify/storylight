@@ -14904,6 +14904,81 @@
       results.push({ name: "grid rename settles (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #817: the live timeline (/gantt) -------------------------------------------------------------------------------------------
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const sp = (n, c, s, d) => ({ n, c, t: 1, s, d });
+      const NOW = 100_000_000; // us on the recorder's clock; the window is 30 s: 70 s .. 100 s
+      const W = 600; // px, 20 px a second
+      const at = (sec) => NOW - (30 - sec) * 1e6; // a moment, seconds from the left edge
+      // lanes and colours
+      const lay = ganttLayout([sp("ui.long-frame", "ui", at(10), 300_000), sp("develop.photo.open", "command", at(11), 800_000), sp("catalog.write", "catalog", at(12), 50_000), sp("decode.job", "decode", at(13), 900_000), sp("scene.shares", "analysis", at(14), 100_000), sp("viewport.batch", "render", at(15), 100_000), sp("test.s3", "test", at(16), 100_000)], [], NOW, W);
+      const bar = (name) => lay.bars.find((b) => b.name === name);
+      ok("#817: each span is drawn in the lane of its category", ["ui.long-frame", "develop.photo.open", "catalog.write", "decode.job", "scene.shares", "viewport.batch"].map((n) => GANTT_LANES[bar(n).lane].id).join() === "screen,messages,catalog,decode,measure,gpu", lay.bars.map((b) => `${b.name}:${b.lane}`).join());
+      ok("...a category with no lane is left out", !bar("test.s3"));
+      ok("...red blocks the screen, purple is a command the view waits on, grey is background", bar("ui.long-frame").colour === "red" && bar("develop.photo.open").colour === "purple" && bar("decode.job").colour === "grey" && GANTT_COLOURS.purple === "#8a84b0");
+      ok("...a bar sits where its moment is in the window (20 px a second) and is as long as the span", Math.abs(bar("ui.long-frame").x - 200) < 0.01 && Math.abs(bar("ui.long-frame").w - 6) < 0.01 && Math.abs(bar("decode.job").w - 18) < 0.01);
+      const tiny = ganttLayout(Array.from({ length: 200 }, (_, i) => sp("handler.x", "handler", at(5) + i * 1000, 400)), [], NOW, W);
+      ok("...two hundred spans too short to see are one bar a pixel wide at least, not two hundred", tiny.bars.length === 1 && tiny.bars[0].w >= 1, String(tiny.bars.length));
+      // the callouts
+      const ev = (sec, n = "click") => ({ n, at: at(sec), ms: null });
+      const one = (sec) => ganttLayout([], [ev(sec)], NOW, W).callouts[0];
+      const mid = one(15);
+      ok("#817: a callout's pointer sits exactly on the event's moment, the box centred over it in the middle", mid.shape === "mid" && Math.abs(mid.x - 300) < 0.01 && Math.abs(mid.boxX + mid.boxW / 2 - 300) < 0.01 && mid.row === 0);
+      const left = one(0);
+      ok("...at the left edge the box starts at the moment and the pointer is the right-angled one", left.shape === "left" && left.x === 0 && left.boxX === 0);
+      const right = one(30);
+      ok("...at the right edge it is the mirror image: the box ends at the moment", right.shape === "right" && Math.abs(right.x - W) < 0.01 && Math.abs(right.boxX + right.boxW - W) < 0.01);
+      const near = one(0.5);
+      ok("...near an edge the box slides to fit and the pointer stays on the moment, under the box", near.boxX >= 0 && near.boxX + near.boxW <= W + 0.001 && Math.abs(near.x - 10) < 0.01 && near.x >= near.boxX + GANTT_POINTER - 0.001 && near.x <= near.boxX + near.boxW - GANTT_POINTER + 0.001, JSON.stringify(near));
+      const two = ganttLayout([], [ev(15, "photo.visible"), ev(15.2, "draw.grid")], NOW, W).callouts;
+      ok("#817: labels that collide: the second goes to a second line, both on their own moments", two[0].row === 0 && two[1].row === 1 && Math.abs(two[0].x - 300) < 0.01 && Math.abs(two[1].x - 304) < 0.01, JSON.stringify(two.map((c) => [c.row, c.x])));
+      const crowd = ganttLayout([], Array.from({ length: 12 }, (_, i) => ev(14 + i * 0.1, "event.number." + i)), NOW, W);
+      ok("...when a second line is not enough they become letters, with a key", crowd.key.length > 0 && crowd.callouts.some((c) => c.letter) && crowd.key.every((k) => /^[A-Z]$/.test(k.letter) && /^event\.number\./.test(k.label)), JSON.stringify(crowd.key));
+      ok("...an event outside the window is not drawn", ganttLayout([], [{ n: "old", at: NOW - 40e6 }], NOW, W).callouts.length === 0);
+
+      // /gantt opens and closes it, and a closed one costs nothing
+      const r = paletteRig();
+      const reqs = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "flight.timeline.get");
+      const savedReply = window.__SL_BUS_REPLY;
+      try {
+        const st = ganttState();
+        ok("a closed timeline has no timer, no frame loop and no panel showing", !ganttIsOpen() && !st.poll && !st.frame && (!document.getElementById("gantt") || document.getElementById("gantt").hidden));
+        const n0 = reqs().length;
+        await wait(700);
+        ok("...and asks for nothing", reqs().length === n0);
+        window.__SL_BUS_REPLY = { ...(savedReply || {}), "flight.timeline.get": { on: true, now_us: NOW, from_us: at(0), truncated: false, spans: [sp("ui.long-frame", "ui", at(20), 200_000), sp("decode.job", "decode", at(22), 1_500_000)], marks: [{ n: "photo.visible", at: at(25), ms: 40 }] } };
+        r.open("gantt");
+        r.key("Enter");
+        await wait(500);
+        ok("#817: /gantt opens the timeline at the bottom, and it asks the backend for the last 30 seconds", ganttIsOpen() && !!document.getElementById("gantt") && !document.getElementById("gantt").hidden && reqs().length > n0 && reqs()[reqs().length - 1].args.payload.seconds === 30, JSON.stringify(reqs().slice(-1)));
+        ok("...the answer is kept and drawn (the lanes, the spans, the event)", st.spans.length >= 2 && st.marks.length >= 1 && !!document.getElementById("gantt-canvas") && document.getElementById("gantt-canvas").width > 0);
+        const rect = document.getElementById("gantt").getBoundingClientRect();
+        ok("...docked at the bottom edge of the window", Math.abs(rect.bottom - window.innerHeight) <= 1, `${rect.bottom} ${window.innerHeight}`);
+        // the cost of a frame with a heavy window
+        st.spans = Array.from({ length: 2500 }, (_, i) => sp("handler.load", i % 3 ? "handler" : "decode", at(1) + i * 10_000, 3000 + (i % 7) * 4000));
+        st.marks = Array.from({ length: 40 }, (_, i) => ({ n: "event." + i, at: at(2) + i * 600_000, ms: null }));
+        st.now = NOW; st.at = performance.now();
+        ganttDraw();
+        let total = 0;
+        for (let i = 0; i < 20; i++) total += ganttDraw();
+        ok("#817: a frame costs under 1 ms with 2500 spans and 40 events", total / 20 < 1, `${(total / 20).toFixed(2)} ms`);
+        r.open("gantt");
+        r.key("Enter");
+        await wait(100);
+        const n1 = reqs().length;
+        await wait(700);
+        ok("...running /gantt again closes it, and the timer and the frame loop stop", !ganttIsOpen() && !st.poll && !st.frame && document.getElementById("gantt").hidden && reqs().length === n1, `${ganttIsOpen()} ${st.poll} ${st.frame}`);
+        ok("...and a closed timeline draws nothing", ganttDraw() === 0);
+      } finally {
+        window.__SL_BUS_REPLY = savedReply;
+        if (ganttIsOpen()) SL.dispatch({ type: "gantt.open.set", on: false });
+        if (r.isOpen()) r.key("Escape");
+      }
+    } catch (e) {
+      results.push({ name: "#817 live timeline (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- #877: Back and Forward go to the previous place, as a browser's do -------------------------------------------------
     {
       const body = document.getElementById("library-body");

@@ -426,6 +426,18 @@ function paletteStageB(entry, rest, p, spaced = false) {
       marks: [],
     };
   }
+  if (entry.view === "gantt") {
+    const extra = rest.trim();
+    const on = SL.getState().view.gantt.open;
+    return {
+      p,
+      rows: [{ kind: "note", label: on ? "close the live timeline" : "dock the live timeline at the bottom: the last 30 seconds of what Storylight is doing" }],
+      plan: extra ? need("gantt takes nothing after it") : { run: () => SL.dispatch({ type: "gantt.open.set", on: !on }), what: on ? "close the timeline" : "open the timeline", word },
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
   if (entry.view === "numbers") {
     const extra = rest.trim();
     const on = SL.getState().view.library.numbers;

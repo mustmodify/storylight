@@ -1736,6 +1736,21 @@
     .mask-tree-line.gone { color: var(--bad, #c55); }
     .mask-comp { border-top: 1px solid var(--line, #333); margin-top: 6px; padding-top: 4px; }
     input[type="range"][data-ck="hue"]::-webkit-slider-runnable-track { background: linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); border-radius: 3px; }
+    /* The live timeline (#817): /gantt docks it at the bottom; the lanes' labels on the left, one canvas for the bars, the events and their callouts. */
+    :root { --gantt-grey: #cccccc; }
+    .gantt { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; background: var(--panel); border-top: 1px solid var(--line); box-shadow: 0 -6px 18px rgba(0,0,0,.35); font-size: 12px; }
+    .gantt[hidden] { display: none; }
+    .gantt-head { display: flex; align-items: center; gap: 14px; padding: 4px 12px; color: var(--dim); }
+    .gantt-head b { color: var(--text); }
+    .gantt-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 4px 0 12px; vertical-align: -1px; }
+    .gantt-note { color: var(--bad); }
+    .gantt-close { margin-left: auto; background: transparent; border: 0; color: var(--dim); cursor: pointer; font-size: 14px; }
+    .gantt-body { display: flex; padding: 0 12px 4px; }
+    .gantt-lanes { width: 96px; flex: none; color: var(--dim); }
+    .gantt-lanes > div { line-height: 18px; white-space: nowrap; }
+    .gantt-events-label { margin-top: 8px; }
+    #gantt-canvas { flex: 1; min-width: 0; display: block; }
+    .gantt-key { padding: 0 12px 6px 108px; color: var(--dim); min-height: 0; }
     .vibe-card { min-width: 300px; }
     .vibe-card .vibe-row { display: flex; gap: 8px; align-items: center; }
     .vibe-card .vibe-name { flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2614,6 +2629,7 @@
   <script src="./renderfill.js"></script>
   <script src="./marks.js"></script>
   <script src="./hdr.js"></script>
+  <script src="./gantt.js"></script>
   <script src="./palette-words.js"></script>
   <script src="./palette.js"></script>
   <script src="./develop.js"></script>
