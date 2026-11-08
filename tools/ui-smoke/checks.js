@@ -5025,6 +5025,40 @@
     }
   });
 
+  // --- Enter on a selected grid stack opens it; in the drawer Enter still means Edit (#839 Q1) ----------------
+  section("Enter on the grid", () => {
+    const saved = { groupings, sel: [...selectedGroupings], develop: openInDevelop, libWas: onScreen("library"), key: openGrouping, g: openLoupeG, focus: focusFile, coll: openCollection };
+    const opened = [];
+    try {
+      setScreen("library");
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      const F = (n) => ({ filename: n, path: `E:/x/${n}`, captured: "10:00" });
+      const g = { key: "en", uuid: "u-en", is_stack: true, count: 2, start: 0, end: 0, frames: [F("a.cr3"), F("b.cr3")], name: "EN" };
+      groupings = [g];
+      selectedGroupings.clear();
+      openInDevelop = (p) => opened.push(p);
+      const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      press("Enter");
+      ok("Enter with nothing selected does nothing", !stackOpen() && !opened.length);
+      selectedGroupings.add("en");
+      press("Enter");
+      ok("Enter on a selected grid stack opens its drawer", stackOpen() && !opened.length);
+      press("Enter");
+      ok("...and Enter in the drawer still means Edit", opened.length === 1);
+    } finally {
+      if (stackOpen()) closeLoupeByUser();
+      openInDevelop = saved.develop;
+      groupings = saved.groupings;
+      openCollection = saved.coll;
+      selectedGroupings.clear();
+      saved.sel.forEach((k) => selectedGroupings.add(k));
+      openGrouping = saved.key;
+      openLoupeG = saved.g;
+      focusFile = saved.focus;
+      toggleScreen("library", saved.libWas);
+    }
+  });
+
   // --- a filtered stack describes what is shown (#591) ---------------------------
   // JW: "No change implies no change." and "change the set of stacks being rendered so
   // the UI stays dumb": the filter is applied to the data once (visibleStacks), and the
