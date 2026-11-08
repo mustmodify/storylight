@@ -3430,11 +3430,13 @@
     }
   });
 
-  // --- a faded card keeps its all-picked and all-rejected marks at full strength (#771) ------------------------------------
-  // JW, 2026-10-11: "when a stack is faded, the red / green x for 'all picked' or 'all rejected' should not be faded." The fade is
-  // on the card's parts, not the card: a child cannot be more opaque than its parent. Effective opacity = its own times its ancestors'.
-  section("a faded card's marks", () => {
+  // --- a dimmed card keeps its all-picked and all-rejected marks at full strength (#771), and is DARKENED, not faded (#874) ------------
+  // JW, 2026-10-11: "when a stack is faded, the red / green x for 'all picked' or 'all rejected' should not be faded." The dimming is
+  // on the card's parts, not the card. JW, 2026-11-08: faded prints read see-through (a stack looked like a multiple exposure), so the
+  // parts are darkened (filter: brightness) and keep their full opacity.
+  section("a dimmed card's marks", () => {
     const effective = (el) => { let o = 1; for (let e = el; e && e !== document.documentElement; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity); return o; };
+    const bright = (el) => { let b = 1; for (let e = el; e && e !== document.documentElement; e = e.parentElement) { const m = /brightness\(([\d.]+)\)/.exec(getComputedStyle(e).filter || ""); if (m) b *= parseFloat(m[1]); } return b; };
     const card = (cls, mark) => `<div class="grouping ${cls}"><div class="stack" style="width:100px;height:80px"><span class="count ${mark}">${mark === "done" ? "✓" : mark === "rejected" ? "✕" : "3"}</span><div class="sheet"></div></div><div class="flag-bar"></div><div class="grouping-cap"><small>x</small></div></div>`;
     const read = (bodyClass, cards) => {
       document.body.classList.toggle("loupe-open", bodyClass);
@@ -3442,27 +3444,30 @@
       host.style.cssText = "position:fixed;left:0;top:0;width:600px;visibility:hidden";
       host.innerHTML = cards;
       document.body.appendChild(host);
-      const r = [...host.children].map((c) => ({ mark: effective(c.querySelector(".count")), pic: effective(c.querySelector(".sheet")), bar: effective(c.querySelector(".flag-bar")), cap: effective(c.querySelector(".grouping-cap")), card: effective(c) }));
+      const r = [...host.children].map((c) => ({ mark: bright(c.querySelector(".count")), pic: bright(c.querySelector(".sheet")), bar: bright(c.querySelector(".flag-bar")), cap: bright(c.querySelector(".grouping-cap")), card: bright(c),
+        opacity: [".count", ".sheet", ".flag-bar", ".grouping-cap"].map((q) => effective(c.querySelector(q))).concat(effective(c)) }));
       host.remove();
       return r;
     };
     const was = document.body.classList.contains("loupe-open");
     const near = (a, b) => Math.abs(a - b) < 0.01;
+    const solid = (c) => c.opacity.every((v) => near(v, 1));
     try {
-      // a stack is open: the others are faded to .45, their marks are not; the open one is all at 1
+      // a stack is open: the others are darkened to .45, their marks are not; the open one is all at 1
       const open = read(true, card("", "done") + card("", "rejected") + card("", "unflagged") + card("open-stack", "done"));
-      ok("with a stack open, another stack's all-picked check is at full strength while its picture is at .45", near(open[0].mark, 1) && near(open[0].pic, 0.45), JSON.stringify(open[0]));
+      ok("with a stack open, another stack's all-picked check is at full brightness while its picture is darkened to .45", near(open[0].mark, 1) && near(open[0].pic, 0.45), JSON.stringify(open[0]));
       ok("...and its all-rejected cross too", near(open[1].mark, 1) && near(open[1].pic, 0.45), JSON.stringify(open[1]));
-      ok("...a plain count fades with the rest, and so do the bar and the caption", near(open[2].mark, 0.45) && near(open[2].bar, 0.45) && near(open[2].cap, 0.45), JSON.stringify(open[2]));
+      ok("...a plain count darkens with the rest, and so do the bar and the caption", near(open[2].mark, 0.45) && near(open[2].bar, 0.45) && near(open[2].cap, 0.45), JSON.stringify(open[2]));
       ok("...the open stack is all at 1", [open[3].mark, open[3].pic, open[3].bar, open[3].cap].every((v) => near(v, 1)), JSON.stringify(open[3]));
-      ok("...and the card itself is not faded: only its parts", open.every((c) => near(c.card, 1)), open.map((c) => c.card).join(","));
-      // nothing open: an all-rejected stack is faded to .4, its cross is not
+      ok("...and the card itself is not darkened: only its parts", open.every((c) => near(c.card, 1)), open.map((c) => c.card).join(","));
+      ok("#874: darkened, not faded: every part of every card keeps full opacity, so the prints of a stack do not show through each other", open.every(solid), JSON.stringify(open.map((c) => c.opacity)));
+      // nothing open: an all-rejected stack is darkened to .4, its cross is not
       const rej = read(false, card("all-rejected", "rejected") + card("", "done"));
-      ok("an all-rejected stack's cross is at full strength and its picture at .4", near(rej[0].mark, 1) && near(rej[0].pic, 0.4) && near(rej[0].bar, 0.4) && near(rej[0].cap, 0.4), JSON.stringify(rej[0]));
-      ok("a stack that is not faded is all at 1", [rej[1].mark, rej[1].pic, rej[1].bar, rej[1].cap].every((v) => near(v, 1)), JSON.stringify(rej[1]));
-      // both at once: an all-rejected stack beside an open one is faded to .45 as before (the open-stack rule's number), the cross at 1
+      ok("an all-rejected stack's cross is at full brightness and its picture at .4", near(rej[0].mark, 1) && near(rej[0].pic, 0.4) && near(rej[0].bar, 0.4) && near(rej[0].cap, 0.4), JSON.stringify(rej[0]));
+      ok("a stack that is not dimmed is all at 1, with no filter at all", [rej[1].mark, rej[1].pic, rej[1].bar, rej[1].cap].every((v) => near(v, 1)) && rej.every(solid), JSON.stringify(rej[1]));
+      // both at once: an all-rejected stack beside an open one is darkened once, to .45 as before (the open-stack rule's number), the cross at 1
       const both = read(true, card("all-rejected", "rejected"));
-      ok("an all-rejected stack while another is open: faded once, to .45, its cross at 1", near(both[0].pic, 0.45) && near(both[0].mark, 1), JSON.stringify(both[0]));
+      ok("an all-rejected stack while another is open: darkened once, to .45, its cross at 1", near(both[0].pic, 0.45) && near(both[0].mark, 1), JSON.stringify(both[0]));
     } finally {
       document.body.classList.toggle("loupe-open", was);
     }
@@ -8856,6 +8861,34 @@
         showGridMenu(20, 20, g);
         ok("the grid's menu has it too, counting the photos of the selected stacks", /Remove 14 photos from Storylight/.test(document.querySelector('#frame-menu [data-mact="remove"]').textContent));
         hideFrameMenu();
+        // #873: the grid's menu for one card and for several: a name only for ONE card, the shortlist only for photos
+        {
+          const mkc = (k, n, name) => ({ key: k, uuid: "u-" + k, is_stack: n > 1, count: n, start: 0, end: 0, name, frames: Array.from({ length: n }, (_, i) => mk(`${k}${i}.CR3`)) });
+          const s1 = mkc("s1", 3, ""), s2 = mkc("s2", 2, ""), s3 = mkc("s3", 4, "Named"), p1 = mkc("p1", 1, ""), p2 = mkc("p2", 1, ""), p3 = mkc("p3", 1, "");
+          groupings = [s1, s2, s3, p1, p2, p3];
+          const menuFor = (keys, on) => {
+            selectedGroupings.clear(); for (const k of keys) selectedGroupings.add(k);
+            showGridMenu(20, 20, groupings.find((x) => x.key === on || x.key === keys[0]));
+            const m = document.getElementById("frame-menu");
+            const r = { name: m.querySelector('[data-mact="rename"]'), sl: m.querySelector('[data-mact="shortlist"]'), merge: m.querySelector('[data-mact="merge"]') };
+            const out = { name: r.name && r.name.textContent.trim(), sl: r.sl && r.sl.textContent.trim(), merge: !!r.merge };
+            hideFrameMenu();
+            return out;
+          };
+          const one = menuFor(["s1"]);
+          ok("one stack selected: 'Name stack…' is offered, and no shortlist (a stack is not a photo)", one.name === "Name stack…" && one.sl === null, JSON.stringify(one));
+          ok("one stack that has a name: 'Rename…'", menuFor(["s3"]).name === "Rename…");
+          const many = menuFor(["s1", "s2", "s3", "p1"]);
+          ok("several stacks selected (JW's four): no name row, no shortlist row, Merge stays", many.name === null && many.sl === null && many.merge === true, JSON.stringify(many));
+          const photo = menuFor(["p1"]);
+          ok("one photo: 'Name photo…' and the plain shortlist row", photo.name === "Name photo…" && photo.sl === "Add to shortlist", JSON.stringify(photo));
+          const photos = menuFor(["p1", "p2", "p3"]);
+          ok("several photos: no name row; the shortlist row counts them", photos.name === null && photos.sl === "Add 3 photos to shortlist", JSON.stringify(photos));
+          const mixed = menuFor(["s1", "p1"]);
+          ok("a stack and a photo together: no name, no shortlist", mixed.name === null && mixed.sl === null, JSON.stringify(mixed));
+          groupings = [g];
+          selectedGroupings.clear(); selectedGroupings.add("k859");
+        }
         // the flow: Cancel sends nothing; yes sends one request for exactly those files
         const n0 = bus("photo.remove.run").length;
         let run = removeFromStorylight(["b.CR3", "c.CR3"]);
@@ -9670,10 +9703,14 @@
         await wait(800);
         ok("(stack s0 is open)", !!drawer() && openGrouping === "s0");
         await wait(60);
-        // the fade is on the card's parts (#771), so what is read is the picture's effective opacity: its own times its ancestors'
-        const opacity = (k) => { let o = 1; for (let e = card(k).querySelector(".stack .sheet") || card(k).querySelector(".stack"); e && e !== document.documentElement; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity); return o; };
-        ok("the open stack is at full brightness and the others are dimmed", opacity("s0") > 0.95 && opacity("s1") < 0.8 && opacity("s5") < 0.8, `${opacity("s0")} ${opacity("s1")} ${opacity("s5")}`);
-        ok("the dimmed ones are still readable (not almost gone)", opacity("s1") > 0.25);
+        // the dimming is on the card's parts (#771) and is a darkening, not a fade (#874): read the picture's brightness (its own filter
+        // times its ancestors') and its effective opacity, which stays 1
+        const parts = (k) => card(k).querySelector(".stack .sheet") || card(k).querySelector(".stack");
+        const opacity = (k) => { let o = 1; for (let e = parts(k); e && e !== document.documentElement; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity); return o; };
+        const brightness = (k) => { let b = 1; for (let e = parts(k); e && e !== document.documentElement; e = e.parentElement) { const m = /brightness\(([\d.]+)\)/.exec(getComputedStyle(e).filter || ""); if (m) b *= parseFloat(m[1]); } return b; };
+        ok("the open stack is at full brightness and the others are dimmed", brightness("s0") > 0.95 && brightness("s1") < 0.8 && brightness("s5") < 0.8, `${brightness("s0")} ${brightness("s1")} ${brightness("s5")}`);
+        ok("#874: the others keep full opacity (darkened, not see-through)", opacity("s0") > 0.95 && opacity("s1") > 0.95 && opacity("s5") > 0.95, `${opacity("s0")} ${opacity("s1")} ${opacity("s5")}`);
+        ok("the dimmed ones are still readable (not almost gone)", brightness("s1") > 0.25);
         ok("the open stack has an outline", getComputedStyle(card("s0").querySelector(".stack")).outlineStyle !== "none", getComputedStyle(card("s0").querySelector(".stack")).outlineStyle);
         ok("the other stacks have none", getComputedStyle(card("s1").querySelector(".stack")).outlineStyle === "none");
         ok("the whole grid is not dimmed as one", parseFloat(getComputedStyle(body.querySelector(".groupings")).opacity) > 0.95);
@@ -9745,7 +9782,7 @@
         document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
         await wait(100);
         ok("Esc closes the drawer", !drawer() && !document.body.classList.contains("loupe-open"));
-        ok("...and the stacks are at full brightness again", opacity("s1") > 0.95 && opacity("s5") > 0.95, `${opacity("s1")} ${opacity("s5")}`);
+        ok("...and the stacks are at full brightness again", brightness("s1") > 0.95 && brightness("s5") > 0.95, `${brightness("s1")} ${brightness("s5")}`);
         expandStack(groupings[0], card("s0").querySelector(".stack"));
         await wait(800);
         body.querySelector(".groupings").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 10, clientY: 200, button: 0, pointerId: 32 }));
@@ -14676,6 +14713,214 @@
       ok("a name left as it was sends nothing", names().length === n0 + 1, String(names().length - n0));
     } catch (e) {
       results.push({ name: "grid rename settles (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #876: naming a stack with one open leaves the open stack open ------------------------------------------
+    {
+      const body = document.getElementById("library-body");
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, groupings, html: body.innerHTML, scan: scanActive, focus: focusFile, develop: openInDevelop };
+      let libraryWas = true;
+      try {
+        openCollection = { name: "x", path: "E:/x876", count: 5, total_bytes: 0, start: "", end: "", present: true };
+        scanActive = false;
+        const mk = (key, names) => ({ key, uuid: `u-${key}`, is_stack: names.length > 1, count: names.length, start: 0, end: 0, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x876/${n}.cr3`, captured: `10:0${n.charCodeAt(0) - 96}` })) });
+        groupings = [mk("n1", ["a", "b", "c"]), mk("n2", ["d", "e"])];
+        openInDevelop = () => {};
+        libraryWas = onScreen("library");
+        setScreen("library");
+        const press = (key, target) => target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        const wait = () => new Promise((r) => setTimeout(r, 60));
+        const names = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.name.set");
+        const open = () => openGrouping === "n1" && !!document.querySelector(".stack-loupe:not(.leaving)");
+        const frames = () => [...document.querySelectorAll(".stack-loupe:not(.leaving) .frame-grid figure[data-file]")].map((f) => f.dataset.file).join();
+        const card = (k) => document.querySelector(`#library-body .grouping[data-key="${k}"]`);
+
+        // the plain grid: no stack open, Enter names the stack and opens nothing
+        renderCollection();
+        let n0 = names().length;
+        card("n2").querySelector('[data-act="rename"]').click();
+        let input = card("n2").querySelector(".grouping-name-input");
+        input.value = "Grid name";
+        press("Enter", input);
+        await wait();
+        ok("#876: in the plain grid, naming a stack with Enter names it and opens nothing", names().length === n0 + 1 && names()[n0].args.payload.name === "Grid name" && openGrouping === null && !document.querySelector(".stack-loupe") && !!card("n2"), `${names().length - n0} ${openGrouping}`);
+
+        // a stack open: name another stack's card in the column with Enter
+        expandStack(groupings[0], null);
+        await wait();
+        ok("(stack n1 is open)", open());
+        const framesBefore = frames();
+        n0 = names().length;
+        card("n2").querySelector('[data-act="rename"]').click();
+        input = card("n2").querySelector(".grouping-name-input");
+        input.value = "Column name";
+        press("Enter", input);
+        await wait();
+        ok("#876: naming a stack from the column with Enter keeps the open stack open, unchanged", open() && frames() === framesBefore && names().length === n0 + 1 && names()[n0].args.payload.name === "Column name", `${openGrouping} ${frames()}`);
+        ok("...and the screen's copy of that stack has the new name (the card takes it from there)", groupings.find((x) => x.key === "n2").name === "Column name" && !!card("n2"));
+
+        // the open stack's own card in the column
+        n0 = names().length;
+        card("n1").querySelector('[data-act="rename"]').click();
+        input = card("n1").querySelector(".grouping-name-input");
+        input.value = "Open one";
+        press("Enter", input);
+        await wait();
+        ok("#876: naming the open stack from its own card in the column keeps it open", open() && frames() === framesBefore && names().length === n0 + 1, `${openGrouping}`);
+
+        // the drawer's title
+        n0 = names().length;
+        document.querySelector(".stack-loupe .loupe-title").click();
+        input = document.querySelector(".stack-loupe .loupe-title-input");
+        input.value = "Drawer name";
+        press("Enter", input);
+        await wait();
+        ok("#876: naming the open stack from the drawer title with Enter keeps it open", open() && frames() === framesBefore && names().length === n0 + 1 && names()[n0].args.payload.name === "Drawer name" && document.querySelector(".stack-loupe .loupe-title").textContent === "Drawer name", `${openGrouping} ${names().length - n0}`);
+
+        // Escape ends the rename and not the stack; a second Escape closes it
+        card("n2").querySelector('[data-act="rename"]').click();
+        input = card("n2").querySelector(".grouping-name-input");
+        press("Escape", input);
+        await wait();
+        ok("#876: Escape in a column card's rename cancels it and leaves the stack open", open() && !card("n2").querySelector(".grouping-name-input"));
+        document.querySelector(".stack-loupe .loupe-title").click();
+        input = document.querySelector(".stack-loupe .loupe-title-input");
+        press("Escape", input);
+        await wait();
+        ok("#876: Escape in the drawer title's rename cancels it and leaves the stack open", open() && !document.querySelector(".stack-loupe .loupe-title-input"));
+        press("Escape", document.body);
+        await wait();
+        ok("...and a second Escape closes the stack", openGrouping === null || !document.querySelector(".stack-loupe:not(.leaving)"), String(openGrouping));
+
+        // photos leaving the open collection from elsewhere (dragged to another collection, removed, undone): the open stack stays open with the rest
+        {
+          const emit = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });
+          const savedOpen = window.__SL_CANNED.library_open;
+          const alertWas = window.alert;
+          const replyWas = window.__SL_BUS_REPLY;
+          const told = [];
+          window.alert = (m) => told.push(String(m)); // a headless page that is told something waits for ever
+          const reopen = async (src) => {
+            try { closeLoupe(); } catch (e) {}
+            groupings = src;
+            renderCollection();
+            expandStack(groupings[0], null);
+            await wait();
+          };
+          const fresh = (n1names, withN2 = true) => [...(n1names.length ? [mk("n1", n1names)] : []), ...(withN2 ? [mk("n2", ["d", "e"])] : [])];
+          const files = () => [...document.querySelectorAll(".stack-loupe:not(.leaving) .frame-grid figure[data-file]")].map((f) => f.dataset.file).join();
+          try {
+            await reopen(fresh(["a", "b", "c"]));
+            ok("(stack n1 open again, three photos)", open() && files() === "a.cr3,b.cr3,c.cr3", files());
+            window.__SL_CANNED.library_open = fresh(["a", "c"]);
+            emit("photo.collection.changed", { from: "e:/x876", to: "e:/other876", files: ["b.cr3"] });
+            await wait(); await wait();
+            ok("#876: photos dragged to another collection leave the open stack open, showing the rest", open() && files() === "a.cr3,c.cr3", `${openGrouping} ${files()}`);
+            window.__SL_CANNED.library_open = fresh([]);
+            emit("photo.collection.changed", { from: "e:/x876", to: "e:/other876", files: ["a.cr3", "c.cr3"] });
+            await wait(); await wait();
+            ok("...and when every photo of it has left, the stack closes and the grid is there", openGrouping === null && !document.querySelector(".stack-loupe:not(.leaving)") && !!card("n2"), String(openGrouping));
+
+            await reopen(fresh(["a", "b", "c"]));
+            window.__SL_CANNED.library_open = fresh(["b", "c"]);
+            emit("photo.remove.changed", { collection: "e:/x876", files: ["a.cr3"] });
+            await wait(); await wait();
+            ok("#876: photos removed from Storylight (an undo or Claude) leave the open stack open, showing the rest", open() && files() === "b.cr3,c.cr3", `${openGrouping} ${files()}`);
+
+            // the drawer's own frame menu: New stack from the selection, the rest of the open stack stays open
+            await reopen(fresh(["a", "b", "c"]));
+            window.__SL_BUS_REPLY = { ...(replyWas || {}), "stack.set": { groupings: [mk("n1", ["a", "c"]), mk("n3", ["b"]), mk("n2", ["d", "e"])] } };
+            frameSelection = new Set(["b.cr3"]);
+            showFrameMenu(20, 20, openLoupeG);
+            document.querySelector('#frame-menu [data-mact="stack"]').click();
+            await wait(); await wait();
+            ok("#876: a new stack made from the drawer's selection leaves what is left of the open stack open", open() && files() === "a.cr3,c.cr3", `${openGrouping} ${files()}`);
+          } finally {
+            window.__SL_CANNED.library_open = savedOpen;
+            window.alert = alertWas;
+            window.__SL_BUS_REPLY = replyWas;
+          }
+        }
+      } catch (e) {
+        results.push({ name: "#876 naming with a stack open (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        openInDevelop = saved.develop;
+        toggleScreen("library", libraryWas);
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+        body.innerHTML = saved.html;
+      }
+    }
+
+    // --- #875: the orientation icons after a stack's title -------------------------------------------------------
+    {
+      const body = document.getElementById("library-body");
+      const saved = { coll: openCollection, key: openGrouping, groupings, html: body.innerHTML, scan: scanActive, develop: openInDevelop, dims: { ...dimsMap } };
+      let libraryWas = true;
+      const st = orientState();
+      const crops0 = new Map(st.crops);
+      try {
+        openCollection = { name: "x", path: "E:/x875", count: 9, total_bytes: 0, start: "", end: "", present: true };
+        scanActive = false;
+        openInDevelop = () => {};
+        libraryWas = onScreen("library");
+        setScreen("library");
+        const fr = (n) => ({ filename: `${n}.cr3`, path: `E:/x875/${n}.cr3`, captured: "10:00" });
+        const mk = (key, names, name) => ({ key, uuid: `u-${key}`, is_stack: names.length > 1, count: names.length, start: 0, end: 0, name, frames: names.map(fr) });
+        const dims = (n, w, h) => { dimsMap[`e:/x875/${n}.cr3`] = [w, h]; };
+        const of = (g) => stackOrientations(g).join();
+        dims("p1", 2000, 3000); dims("p2", 2400, 3600);
+        dims("l1", 3000, 2000); dims("l2", 6000, 4000);
+        dims("s1", 3000, 3000); dims("s2", 3000, 3100); // 3% off square: still square
+        dims("w1", 3000, 2000); // a landscape the crop will stand up
+        dims("n1", 3000, 2650); // 13% off: landscape
+        ok("#875: all portrait is one portrait icon", of(mk("o1", ["p1", "p2"])) === "portrait", of(mk("o1", ["p1", "p2"])));
+        ok("...all landscape one landscape icon", of(mk("o2", ["l1", "l2"])) === "landscape");
+        ok("...all square (within 5% of 1:1) one square icon", of(mk("o3", ["s1", "s2"])) === "square");
+        ok("...a photo 13% off square is not square", of(mk("o3b", ["n1"])) === "landscape");
+        ok("...the three mixed show in the order portrait, landscape, square, whatever the order of the photos", of(mk("o4", ["s1", "l1", "p1", "s2", "l2"])) === "portrait,landscape,square", of(mk("o4", ["s1", "l1", "p1", "s2", "l2"])));
+        ok("...a single photo card shows its one icon", of(mk("o5", ["l1"])) === "landscape");
+        ok("...a photo whose size is not known yet counts for nothing, and a stack of such has no icon", of(mk("o6", ["p1", "u1"])) === "portrait" && of(mk("o7", ["u1", "u2"])) === "" && orientIconsHtml(mk("o7", ["u1", "u2"])) === "");
+        st.crops.set("e:/x875/w1.cr3", { w: 0.4, h: 1, turned: false });
+        ok("...a landscape photo cropped to stand up reads portrait", of(mk("o8", ["w1"])) === "portrait", of(mk("o8", ["w1"])));
+        st.crops.set("e:/x875/w1.cr3", { w: 1, h: 0.4, turned: true });
+        ok("...a quarter turn swaps the photo sides before the crop (3000x2000 turned is 2000x3000; a crop to 0.4 of its height is 2000x1200: landscape)", of(mk("o8", ["w1"])) === "landscape", of(mk("o8", ["w1"])));
+        st.crops.set("e:/x875/w1.cr3", { w: 1, h: 0.4, turned: false });
+        ok("...a crop that lays it down reads landscape", of(mk("o8", ["w1"])) === "landscape");
+        st.crops.delete("e:/x875/w1.cr3");
+
+        const html = orientIconsHtml(mk("o4", ["s1", "l1", "p1"]));
+        ok("the icons are outline rectangles with only the word as the tooltip, no count", /<svg[^>]*ori-portrait[\s\S]*ori-landscape[\s\S]*ori-square/.test(html) && (html.match(/<title>(Portrait|Landscape|Square)<\/title>/g) || []).length === 3 && !/\d\s*(photo|image)/i.test(html) && !/<text/.test(html) && /<rect/.test(html), html.slice(0, 200));
+
+        // the same card in the grid and in the stack column, after the title, at the right edge, top-aligned
+        groupings = [
+          mk("g1", ["p1", "l1", "s1"], "Mixed one"),
+          mk("g2", ["p1", "p2"], "A very long stack name that goes on and on and on and on and on and on and on and on and on and on and on and on"),
+          mk("g3", ["u1"], null),
+        ];
+        renderCollection();
+        const cap = (k) => document.querySelector(`#library-body .grouping[data-key="${k}"]`);
+        const icons = (k) => cap(k).querySelector(".grouping-title .ori-icons");
+        ok("the grid card has its icons in the title line, after the name", !!icons("g1") && icons("g1").querySelectorAll("svg").length === 3 && icons("g1").previousElementSibling === cap("g1").querySelector('[data-act="rename"]'), cap("g1").innerHTML.slice(0, 300));
+        ok("...a card whose photos have no known size shows none", !icons("g3"));
+        const r = (el) => el.getBoundingClientRect();
+        ok("...at the right edge of the caption, top-aligned with the title", (() => { const c = r(cap("g1").querySelector(".grouping-cap")), i = r(icons("g1")), n = r(cap("g1").querySelector(".grouping-name")); return Math.abs(i.right - c.right) <= 1 && i.top <= n.top + 8 && i.top >= n.top - 2; })());
+        ok("...a long title ellipsises before the icons and the icons stay on its line", (() => { const n = cap("g2").querySelector(".grouping-name"), i = icons("g2"); return n.scrollWidth > n.clientWidth && r(n).right <= r(i).left + 1 && Math.abs(r(i).top - r(n).top) < 10; })());
+        expandStack(groupings[0], null);
+        await new Promise((res) => setTimeout(res, 80));
+        ok("...and the same card in the stack column has the same icons", !!document.querySelector(".stack-loupe:not(.leaving)") && !!icons("g1") && icons("g1").querySelectorAll("svg").length === 3 && !!icons("g2") && !icons("g3"));
+        ok("...renaming it leaves the icons in place", (() => { cap("g2").querySelector('[data-act="rename"]').click(); const inp = cap("g2").querySelector(".grouping-name-input"); const ok1 = !!inp && !!icons("g2"); inp?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); return ok1 && !!icons("g2"); })());
+      } catch (e) {
+        results.push({ name: "#875 orientation icons (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        st.crops.clear(); for (const [k, v] of crops0) st.crops.set(k, v);
+        for (const k of Object.keys(dimsMap)) if (!(k in saved.dims)) delete dimsMap[k];
+        openInDevelop = saved.develop;
+        toggleScreen("library", libraryWas);
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+        body.innerHTML = saved.html;
+      }
     }
 
     // --- leaving the merge screen with a preview open (#842): real frames, where observers deliver ------------------
