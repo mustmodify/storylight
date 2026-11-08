@@ -144,6 +144,7 @@ const CANNED = {
     unlock_minutes: 10,
   },
   mask_overlay_coverage: { max: 1, share: 0.5 }, // #855: what the shown mask selects
+  mask_thumb: null, // #865: the real selection of a mask, drawn on the CPU when it needs no photo (null: keep the icon)
   develop_still: "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==", // #718: a one-pixel still
   library_collections: [],
   library_prints: {}, // #871: {collection path: [photo paths]}, the Prints view's piles; a check sets __SL_CANNED.library_prints

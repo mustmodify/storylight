@@ -744,11 +744,17 @@ pub fn solve_for_preset(
 /// What Auto reads off a photo (#71): `auto::log_mean` of its developed picture at [`LOOK_EDGE`], with the lens
 /// correction and the white balance it has (ORDER: Auto comes after both) and the sliders Auto sets at zero.
 pub fn auto_reading(cat: &Catalog, src: &str, cancel: &CancelFlag) -> Result<f32, Failure> {
+    auto_reading_wb(cat, src, cancel).map(|(stat, _)| stat)
+}
+
+/// [`auto_reading`] and, from the same render, the raw's as-shot light in Kelvin (None for a picture that is not a raw): what Auto WB gates and pulls from (#739).
+pub fn auto_reading_wb(cat: &Catalog, src: &str, cancel: &CancelFlag) -> Result<(f32, Option<f32>), Failure> {
     let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
     let flat = crate::DevelopEdit { exposure: 0.0, contrast: 0.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0, vibrance: 0.0, saturation: 0.0, ..stored };
     with_photo(cat, src, cancel, Some(flat), &mut |vp| {
         let img = vp.export_fit_rgb8(LOOK_EDGE)?;
-        storylight_pipeline::auto::log_mean(&img.rgb).ok_or_else(|| anyhow::anyhow!("the picture has no pixels to read"))
+        let stat = storylight_pipeline::auto::log_mean(&img.rgb).ok_or_else(|| anyhow::anyhow!("the picture has no pixels to read"))?;
+        Ok((stat, vp.as_shot_kelvin()))
     })
 }
 
@@ -766,7 +772,7 @@ impl Luma {
     }
 }
 
-/// The renders Auto Texture reads (#749): the picture at the working size for the noise model, and at the fit size at Texture 0, +100, +150 and +200
+/// The renders Auto Texture reads (#749): the picture at the working size for the noise model, and at the fit size at Texture 0, +100, +300 and +500
 /// (the halo cap), the first of those also as the colour picture the region model reads. Milliseconds of each are kept so the cost is on the record.
 pub struct TextureShots {
     pub big: Luma,
@@ -801,7 +807,7 @@ pub fn auto_texture_shots(cat: &Catalog, src: &str, edit: crate::DevelopEdit, ca
         let t = Instant::now();
         let mut fit = Vec::new();
         let mut fit_rgb = None;
-        for texture in [0.0f32, 1.0, 1.5, 2.0] {
+        for texture in [0.0f32, 1.0, 3.0, 5.0] {
             vp.params.texture = texture;
             let img = vp.export_fit_rgb8(TEXTURE_FIT)?;
             if fit_rgb.is_none() {

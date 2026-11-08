@@ -38,6 +38,7 @@ mod render;
 mod tag_index;
 mod flight_trace;
 mod tasks;
+mod thumb_stats;
 mod timing;
 mod ui_writes;
 mod work;
@@ -1091,11 +1092,22 @@ pub(crate) struct DevelopEdit {
 pub(crate) struct AutoEdit {
     pub proposed: std::collections::BTreeMap<String, f64>,
     pub strength: f64,
+    /// Auto WB (#739), on a frame the gate took and only then: the as-shot light and the Temp put at `strength` (the pull is scaled in mired, not
+    /// like the other sliders, so the Temp at another strength is found from `shot_k`, and "edited" compares the Temp with `temp`).
+    pub wb: Option<AutoWb>,
+}
+
+/// What Auto WB did to a frame: the as-shot light (K) it pulled from and the Temp (Develop's units) it put.
+#[derive(serde::Deserialize, serde::Serialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub(crate) struct AutoWb {
+    pub shot_k: f64,
+    pub temp: f64,
 }
 
 impl Default for AutoEdit {
     fn default() -> Self {
-        AutoEdit { proposed: std::collections::BTreeMap::new(), strength: 100.0 }
+        AutoEdit { proposed: std::collections::BTreeMap::new(), strength: 100.0, wb: None }
     }
 }
 
@@ -1602,6 +1614,31 @@ async fn mask_overlay_coverage(state: tauri::State<'_, AppState>) -> Result<serd
     state.render.send(render::Msg::MaskCoverage(tx));
     let (max, share) = render::await_reply("mask coverage", rx).await?;
     Ok(serde_json::json!({ "max": max, "share": share }))
+}
+
+/// What mask `index` of `masks` really selects, drawn small for its card's thumbnail (#865): `{ w, h, alpha }`, `alpha` the w x h grey bytes
+/// in base64 (white = selected, no Amount). Drawn on the CPU from the stored raster or the gradient, so it costs no GPU pass; `null` for a
+/// mask that reads the photo's colours (a brightness or colour rule, or a reference to one), which keeps the kind's icon until the coverage
+/// pass's readback draws it. `aspect` is the picture's width over its height. The UI keeps what comes back by the mask's settings.
+#[tauri::command]
+async fn mask_thumb(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<serde_json::Value> {
+    // a CPU pass over the stored rasters and a catalog read: off the window thread (CONTRIBUTING 6b)
+    tauri::async_runtime::spawn_blocking(move || mask_thumb_blocking(masks, index, aspect)).await.ok().flatten()
+}
+
+fn mask_thumb_blocking(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<serde_json::Value> {
+    use base64::Engine;
+    let max = storylight_pipeline::masks::MAX_MASKS;
+    let layers = raster_layers(&masks);
+    let ids: Vec<String> = masks.iter().take(max).map(|m| m.id.clone()).collect();
+    let pm: Vec<_> = masks.iter().take(max).map(|m| m.to_pipeline_in(&layers, &ids)).collect();
+    if index >= pm.len() || storylight_pipeline::masks::reads_pixels(&pm, index) {
+        return None;
+    }
+    let rows: Vec<Option<storylight_catalog::MaskRasterRow>> = layers.iter().map(|id| CATALOG.get().and_then(|c| c.mask_raster_get(id).ok().flatten())).collect();
+    let rasters: Vec<Option<(u32, u32, &[u8])>> = rows.iter().map(|r| r.as_ref().map(|r| (r.w, r.h, r.alpha.as_slice()))).collect();
+    let (w, h, alpha) = storylight_pipeline::masks::selection_thumb(&pm, index, &rasters, aspect)?;
+    Some(serde_json::json!({ "w": w, "h": h, "alpha": base64::engine::general_purpose::STANDARD.encode(alpha) }))
 }
 
 /// Every command the app can run: id, label, key bindings, request schema (the
@@ -2210,6 +2247,7 @@ async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
 }
 
 async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
+    let t0 = std::time::Instant::now(); // the answer is timed from here, by how it was made (thumb_stats, #872)
     let Ok(url) = tauri::Url::parse(uri) else {
         return thumb_not_found();
     };
@@ -2232,6 +2270,7 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     if let Some(cat) = CATALOG.get() {
         let (c, p) = (cat.clone(), path.clone());
         if let Ok(Some(bytes)) = tauri::async_runtime::spawn_blocking(move || rendered::thumb(&c, &p, px)).await {
+            thumb_stats::note(thumb_stats::How::Rendered, t0);
             return thumb_ok(bytes);
         }
     }
@@ -2241,6 +2280,7 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     if let Ok(Some(bytes)) =
         tauri::async_runtime::spawn_blocking(move || storylight_ingest::thumbnail_cache_try(&p, px)).await
     {
+        thumb_stats::note(thumb_stats::How::Cache, t0);
         return thumb_ok(bytes);
     }
 
@@ -2255,6 +2295,7 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     .await
     .unwrap_or(false);
     if known_bad {
+        thumb_stats::note(thumb_stats::How::None, t0);
         return thumb_not_found();
     }
 
@@ -2271,8 +2312,12 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     // The permit is for the decode; the bookkeeping below does not hold it (SHL-14).
     drop(permit);
     match made {
-        Ok((Ok(bytes), _)) => thumb_ok(bytes),
+        Ok((Ok(bytes), _)) => {
+            thumb_stats::note(thumb_stats::How::Decode, t0);
+            thumb_ok(bytes)
+        }
         Ok((Err(e), before)) => {
+            thumb_stats::note(thumb_stats::How::None, t0);
             // A failure that comes from what is in the file is deterministic: the same file will
             // fail the same way. Record it so the UI can explain itself and so we stop paying for
             // the decode on every re-render. A failure to read the file at all (a lock, an offline
@@ -2609,6 +2654,7 @@ fn main() {
             set_mask_overlay,
             set_mask_overlay_style,
             mask_overlay_coverage,
+            mask_thumb,
             set_zoom_panes,
             list_profiles,
             photo_shot_info,
@@ -3011,6 +3057,24 @@ mod mask_tests {
 
         // and a pixel that a missing layer reads is nothing
         assert_eq!(b.alpha(storylight_pipeline::masks::Pixel::default()), 0.0);
+    }
+
+    /// #865: the thumbnail command draws a gradient mask on the CPU at the picture's shape, answers null for a brightness rule (which reads
+    /// the photo), and null for an index that is not there.
+    #[test]
+    fn the_mask_thumbnail_is_drawn_for_a_gradient_and_left_to_the_gpu_for_a_colour_rule() {
+        use base64::Engine;
+        let edit: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [
+            { "id": "m-grad", "components": [{ "kind": "linear", "x0": 50, "y0": 10, "x1": 50, "y1": 90 }] },
+            { "id": "m-lum", "components": [{ "kind": "luminance", "lo": 50 }] }
+        ] })).unwrap();
+        let t = mask_thumb_blocking(edit.masks.clone(), 0, 1.5).expect("a gradient is drawn");
+        assert_eq!((t["w"].as_u64(), t["h"].as_u64()), (Some(96), Some(64)));
+        let alpha = base64::engine::general_purpose::STANDARD.decode(t["alpha"].as_str().unwrap()).unwrap();
+        assert_eq!(alpha.len(), 96 * 64);
+        assert!(alpha[2 * 96 + 48] > 250 && alpha[61 * 96 + 48] < 5, "full at the top, nothing at the bottom");
+        assert!(mask_thumb_blocking(edit.masks.clone(), 1, 1.5).is_none(), "a brightness rule is read back from the GPU instead");
+        assert!(mask_thumb_blocking(edit.masks, 5, 1.5).is_none(), "no such mask");
     }
 
     /// #150: a reference stores the target's id; its place is worked out from the ids each time, so a rename or a reorder of the

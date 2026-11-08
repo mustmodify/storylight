@@ -103,7 +103,7 @@ async function autoTone(source = "utilities") {
 /// stack drawer's Auto fix and the Utilities rows all read it here. It is a convenience, so it comes back next time (browser storage, like the
 /// strength). Texture starts OFF: Auto Texture lands dark until JW has seen it (#749); when its default flips, flip it here too.
 // (autoParts is view.prefs.autoParts)
-const AUTO_PARTS_DEFAULT = { exposure: true, tone: true, colour: true, texture: true };
+const AUTO_PARTS_DEFAULT = { exposure: true, tone: true, colour: true, wb: true, texture: true };
 try {
   const saved = JSON.parse(localStorage.getItem("autoParts") || "null");
   if (saved && typeof saved === "object") autoParts = Object.fromEntries(Object.entries(AUTO_PARTS_DEFAULT).map(([k, d]) => [k, typeof saved[k] === "boolean" ? saved[k] : d]));
@@ -133,7 +133,7 @@ async function autoRun(paths, pooled = false, source = "button") {
   try {
     const req = pooled ? { paths, pooled, source } : { paths, source }; // `source`: where Auto was asked from, for the record (#864)
     if (autoFixStrength < 100) req.strength = autoFixStrength;
-    if (!(autoParts.exposure && autoParts.tone && autoParts.colour)) req.parts = { exposure: autoParts.exposure, tone: autoParts.tone, colour: autoParts.colour }; // the parts left out keep their sliders
+    req.parts = { exposure: autoParts.exposure, tone: autoParts.tone, colour: autoParts.colour, wb: autoParts.wb }; // the parts left out keep their sliders; White balance (#739) is off unless a request says it is on
     req.texture = !!autoParts.texture; // Auto Texture is on by default in the backend (2883): an unticked box has to say so
     const r = await Bus.request("develop.auto.run", req);
     if (r && r.task) {

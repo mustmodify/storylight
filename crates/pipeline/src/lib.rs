@@ -74,9 +74,9 @@ use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
 };
 
-/// The most Texture's amount can be: the slider's +200. 1 (+100) is Lightroom's +100; above it the strength climbs to what Storylight's
-/// +100 was before (#823). The shader's `TEXTURE_MAX` is the same number (a test pins it).
-pub const TEXTURE_MAX: f32 = 2.0;
+/// The most Texture's amount can be: the slider's +500 (#799, JW 159). 1 (+100) is Lightroom's +100; above it the strength climbs straight to what
+/// Storylight's +100 was before #823, at +500. The shader's `TEXTURE_MAX` is the same number (a test pins it).
+pub const TEXTURE_MAX: f32 = 5.0;
 
 /// An edit as the passes read it: the Develop sliders' values, mapped from the UI's units by `apply_edit` (the app) to the
 /// ranges the shaders use. Texture/Clarity/Dehaze are the local-contrast ops: they read the working image's GPU mip chain (built
@@ -92,7 +92,7 @@ pub struct PipelineParams {
     pub shadows: f32,     // -1..1
     pub whites: f32,      // -1..1
     pub blacks: f32,      // -1..1
-    pub texture: f32,     // -1..TEXTURE_MAX (+200 on the slider), fine-radius local contrast; 1 is Lightroom's +100
+    pub texture: f32,     // -1..TEXTURE_MAX (+500 on the slider), fine-radius local contrast; 1 is Lightroom's +100
     pub clarity: f32,     // -1..1, wide-radius, midtone-weighted local contrast
     pub dehaze: f32,      // -1..1, deepen and clean (+) / add haze (-), plus local contrast
     pub dehaze_adaptive: f32, // -1..1, "Encrisp" — per-pixel dark-channel-prior-style dehaze
@@ -711,6 +711,8 @@ pub struct DecodedRaw {
     /// its own.
     base_look: bool,
     camera_model: String,
+    /// The as-shot light in Kelvin ([`auto::shot_kelvin`] of [`color::daylight_weight`]), for Auto WB (#739).
+    shot_k: f32,
     decode_ms: f32,
     profile_ms: f32,
     /// What counting the clipped photosites needs ([`DecodedRaw::clip_inputs`]):
@@ -2270,6 +2272,8 @@ pub struct Viewport {
     preview_bind_group: Option<wgpu::BindGroup>,
     preview_dims: Option<(u32, u32)>,
     show_preview: bool,
+    /// The open raw's as-shot light in Kelvin (None for a picture that is not a raw): what Auto WB pulls from (#739).
+    shot_kelvin: Option<f32>,
     pub params: PipelineParams,
     /// The lens profile's correction for the open photo (#604); a property of
     /// the photo, not an edit, so it is not in `params`. The caller sets it after
@@ -2504,6 +2508,7 @@ impl Viewport {
             preview_bind_group: None,
             preview_dims: None,
             show_preview: false,
+            shot_kelvin: None,
             params: PipelineParams::default(),
             lens: None,
             panes: Vec::new(),
@@ -3340,9 +3345,11 @@ impl Viewport {
         };
         // Blended between the DCP's tungsten and daylight calibrations for the
         // shot's light, as the DNG spec does.
+        let daylight = color::daylight_weight(&raw);
+        let shot_k = auto::shot_kelvin(daylight);
         let chosen = name.and_then(|n| {
             let d = dcp::read(&path_for(n)?).ok()?;
-            color::ColorProfile::from_dcp_for_light(&d, color::daylight_weight(&raw))
+            color::ColorProfile::from_dcp_for_light(&d, daylight)
         });
         // The camera's matrix only because the profile couldn't be found yet:
         // the next open, once the index is ready, may well differ, so this
@@ -3393,6 +3400,7 @@ impl Viewport {
             provisional,
             base_look,
             camera_model: model,
+            shot_k,
             decode_ms,
             profile_ms,
             white,
@@ -3502,9 +3510,15 @@ impl Viewport {
     /// GPU half of a load: upload the already-decoded Bayer plane and demosaic
     /// it into the working image. Fast (~60 ms) — with the wanted list the frame
     /// the user opens has usually already been through `decode_raw`.
+    /// The open raw's as-shot light in Kelvin, or None for a picture that is not a raw (Auto WB, #739).
+    pub fn as_shot_kelvin(&self) -> Option<f32> {
+        self.shot_kelvin
+    }
+
     pub fn load_decoded(&mut self, d: &DecodedRaw) -> Result<LoadStats> {
         let (full_w, full_h, w, h, orientation) = (d.full_w, d.full_h, d.w, d.h, d.orientation);
         self.check_fits(full_w, full_h)?;
+        self.shot_kelvin = Some(d.shot_k);
         let decode_ms = d.decode_ms;
         let profile_ms = d.profile_ms;
 
@@ -3697,6 +3711,7 @@ impl Viewport {
     pub fn load_decoded_image(&mut self, d: &DecodedImage) -> Result<LoadStats> {
         let (w, h, orientation) = (d.w, d.h, d.orientation);
         self.check_fits(w, h)?;
+        self.shot_kelvin = None;
         let decode_ms = d.decode_ms;
         let t = Instant::now();
         let mip_levels = mip_count_for(w, h);
@@ -5788,7 +5803,7 @@ mod tests {
     }
 
     /// Texture's top is strong at fit view and never cuts an edge to black (JW,
-    /// 2026-08-30: Texture should be "much stronger"; since #823 that strength is the slider's +200, and +100 is Lightroom's). A picture of
+    /// 2026-08-30: Texture should be "much stronger"; since #823 that strength is the slider's top, +500, and +100 is Lightroom's). A picture of
     /// fine detail (thin dark lines on grey, a 2 px fine texture) is drawn 1:1 with its whole
     /// mip chain, Texture at 0 and at its top: the top must change the picture by clearly
     /// more than the old strength did, thin dark lines must come out darker but
@@ -7659,8 +7674,8 @@ mod tests {
         assert!(worst <= 3, "raster mask differs from the CPU mirror by {worst} levels");
     }
 
-    /// #749 slice 3: Auto Texture is a raster mask carrying a Texture local of the slider's top (+200), the raster being amount / 200. That is only the
-    /// amount the plan says if a mask of alpha `a` with a local Texture of +200 renders the same as the global slider at 200 `a`, so the picture is textured
+    /// #749 slice 3: Auto Texture is a raster mask carrying a Texture local of the slider's top (+500), the raster being amount / 500. That is only the
+    /// amount the plan says if a mask of alpha `a` with a local Texture of +500 renders the same as the global slider at 500 `a`, so the picture is textured
     /// (a flat one would pass for nothing) and the two are compared pixel by pixel. If this ever fails, fix the raster's mapping, not the shader.
     #[test]
     fn a_texture_mask_of_alpha_a_renders_as_the_global_slider_at_200_a() {
@@ -7694,7 +7709,7 @@ mod tests {
             let moved = plain.rgb.iter().zip(&want.rgb).filter(|(a, b)| (**a as i32 - **b as i32).abs() > 2).count();
             eprintln!("alpha {byte}/255: mask against the slider at {:.3}: worst {worst} levels, {off} bytes differ, the slider moved {moved} bytes", crate::TEXTURE_MAX * a);
             assert!(moved > 100, "the picture must be textured enough for Texture to show: {moved} bytes moved");
-            assert!(worst <= 2, "alpha {byte}: a mask of alpha a with Texture +200 must render as the slider at 200 a (worst {worst} levels)");
+            assert!(worst <= 2, "alpha {byte}: a mask of alpha a with Texture +500 must render as the slider at 500 a (worst {worst} levels)");
         }
     }
 
@@ -7983,6 +7998,7 @@ mod tests {
             provisional: false,
             base_look: false,
             camera_model: String::new(),
+            shot_k: 6504.0,
             decode_ms: 0.0,
             profile_ms: 0.0,
             white: [4000; 3],

@@ -1,5 +1,5 @@
 //! Auto Texture (#749 slice 3): the part of `develop.auto.run` that decides how much Texture each place of a photo wants, and puts it on the photo as an
-//! ordinary mask named "Auto Texture": one `raster` component (the amount over 200 as a stored raster) carrying a Texture local of the slider's top, so the
+//! ordinary mask named "Auto Texture": one `raster` component (the amount over 500 as a stored raster) carrying a Texture local of the slider's top, so the
 //! shader needs nothing new, the Masks list shows it, the eye turns it off, the heat map reads it, and one undo takes it away with the sliders Auto set
 //! (docs/design/auto-texture.md; the pure rule is `storylight_pipeline::auto_texture`).
 //!
@@ -39,7 +39,7 @@ pub struct Made {
     pub ms: [f64; 4],
 }
 
-/// The mask the edit gets: the stored raster, the Texture local at the slider's top (+200), `amount` the percent Auto's Strength is at.
+/// The mask the edit gets: the stored raster, the Texture local at the slider's top (+500), `amount` the percent Auto's Strength is at.
 pub fn mask_value(raster: &str, strength: f64) -> Value {
     json!({
         "id": MASK_ID,
@@ -133,7 +133,7 @@ pub fn make(shots: &TextureShots, labels: Option<(&[u8], usize, usize)>, boxes: 
     let amount = rule::amount_map(&where_w, &veto, &cap);
     let mean_amount = amount.iter().sum::<f32>() / amount.len().max(1) as f32;
     let covered = amount.iter().filter(|a| **a >= 10.0).count() as f32 / amount.len().max(1) as f32;
-    // the raster: the amount over 200 as a byte, its long side the one every stored raster has
+    // the raster: the amount over 500 as a byte, its long side the one every stored raster has
     let bytes: Vec<u8> = amount.iter().map(|a| rule::raster_alpha(*a)).collect();
     let gray = image::GrayImage::from_raw(w as u32, h as u32, bytes).expect("a byte per pixel");
     let long = storylight_library::ai_mask::RASTER_LONG;
@@ -252,11 +252,11 @@ mod tests {
         assert_eq!(m["name"], "Auto Texture");
         assert_eq!(m["components"][0]["kind"], "raster");
         assert_eq!(m["components"][0]["raster"], "rabc");
-        assert_eq!(m["local"]["texture"], 200.0, "alpha is amount / 200, so the local is the slider's top");
+        assert_eq!(m["local"]["texture"], 500.0, "alpha is amount / 500, so the local is the slider's top");
         assert_eq!(m["amount"], 60.0, "Auto's Strength is the mask's Amount");
         let edit: crate::DevelopEdit = serde_json::from_value(json!({ "masks": [m] })).expect("an edit takes it");
         let back = serde_json::to_value(&edit).unwrap();
-        assert_eq!(back["masks"][0]["local"]["texture"], 200.0);
+        assert_eq!(back["masks"][0]["local"]["texture"], 500.0);
         assert_eq!(back["masks"][0]["id"], MASK_ID);
     }
 
@@ -410,7 +410,7 @@ mod tests {
 
     /// Not run by default: the app's own pictures for JW's pass (2807 c). For each `label|raw` line of `$STORYLIGHT_TEX_PASS`: Auto's sliders on the photo
     /// from its own reading, then 1600 px renders `<label>_without.png` (those sliders), `<label>_with.png` (those sliders and the Auto Texture mask,
-    /// its raster put on the engine) and `<label>_amount.png` (the raster, 0..255 = 0..200 points) and `<label>.json` (Auto's values and the numbers of
+    /// its raster put on the engine) and `<label>_amount.png` (the raster, 0..255 = 0..500 points) and `<label>.json` (Auto's values and the numbers of
     /// the rule), in `$STORYLIGHT_TEX_OUT`. Needs a GPU, the models, and Storylight closed.
     #[test]
     #[ignore]

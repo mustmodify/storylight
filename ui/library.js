@@ -1496,8 +1496,7 @@ if (window.Bus) window.Bus.on("photo.collection.changed", (p) => {
   readAfterMove(here).then((g) => {
     if (!openCollection || !samePath(openCollection.path, here)) return; // the user left while it read
     groupings = g;
-    openGrouping = null;
-    renderCollection();
+    paintKeepingOpenStack(openStackFiles());
   }).catch(() => {});
 });
 
@@ -1682,7 +1681,7 @@ function sendOrder(path, list, prev) {
     if (prev && openCollection && samePath(openCollection.path, path) && groupings === list) {
       groupings = prev;
       groupingsCache.set(path, prev);
-      renderCollectionLive();
+      renderCollectionLive(stackOpen()); // (#876: the open stack stays open)
     }
     slog(`reorder failed, order put back: ${e}`, "error");
   });
@@ -2386,7 +2385,7 @@ function groupingInnerHtml(g) {
       </div>
       ${isStack ? `<div class="flag-bar">${stackBarHtml(c)}</div>` : ""}
       <div class="grouping-cap">
-        <span data-act="rename">${label}</span>
+        <div class="grouping-title"><span data-act="rename">${label}</span>${orientIconsHtml(g)}</div>
         <small>${meta}</small>
       </div>`;
 }
@@ -2817,15 +2816,16 @@ function memoCardT(g) {
   const q = st.data.quality;
   const ex = st.view.library.expandedBrackets;
   const epoch = thumbVersionsEpoch;
+  const oe = orientEpoch(); // the crops read for the orientation icons (#875)
   const frames = g.frames || [];
   const m = cardMemo.get(g.key);
-  if (m && m.g === g && m.q === q && m.ex === ex && m.filter === flagFilter && m.epoch === epoch && m.entries.length === frames.length) {
+  if (m && m.g === g && m.q === q && m.ex === ex && m.filter === flagFilter && m.epoch === epoch && m.oe === oe && m.entries.length === frames.length) {
     let same = true;
     for (let i = 0; i < frames.length; i++) if (photos[SLState.keyOf(frames[i].path)] !== m.entries[i]) { same = false; break; }
     if (same) return m.tpl;
   }
   const tpl = groupingCardT(g);
-  cardMemo.set(g.key, { g, q, ex, filter: flagFilter, epoch, entries: frames.map((f) => photos[SLState.keyOf(f.path)]), tpl });
+  cardMemo.set(g.key, { g, q, ex, filter: flagFilter, epoch, oe, entries: frames.map((f) => photos[SLState.keyOf(f.path)]), tpl });
   return tpl;
 }
 
@@ -5449,9 +5449,9 @@ window.addEventListener("keydown", (e) => {
   else if ((k === "z" && e.shiftKey) || k === "y") { e.preventDefault(); stepLibraryHistory(true); }
 });
 
-/// Right-click a grid card: flag the selection (pick/reject/clear), name this
-/// stack (offered for a stack only: a single photo is not named), and merge when 2+ are
-/// selected. Reuses the #frame-menu node + its outside-click/Escape dismiss.
+/// Right-click a grid card: flag the selection (pick/reject/clear), name it
+/// (only when exactly one card is selected: a stack, or a single photo through its stack-of-one, #873), merge when 2+ are
+/// selected, and the shortlist when the selection is all single photos. Reuses the #frame-menu node + its outside-click/Escape dismiss.
 function showGridMenu(x, y, g) {
   hideFrameMenu();
   // Right-clicking a card outside the current selection selects just it.
@@ -5468,13 +5468,16 @@ function showGridMenu(x, y, g) {
     { label: `Reject ${n} ${noun}`, act: "reject" },
     { label: "Unflag", act: "unflag" },
   ];
-  // Stacks can be named from here (singles don't need a name — JW). Stacks also
-  // still name via clicking their grid label; this is the parallel entry point.
-  if (g.count > 1) items.push({ sep: true }, { label: g.name ? "Rename…" : "Name stack…", act: "rename" });
+  // One card selected: it can be named from here (a single photo too, JW 2026-11-08: "name stack should only be an option for one
+  // stack (or one photo)"). Several selected: no name, a name belongs to one. Clicking a card's label names it as well.
+  if (n === 1) items.push({ sep: true }, { label: g.name ? "Rename…" : g.count > 1 ? "Name stack…" : "Name photo…", act: "rename" });
   if (n >= 2) items.push({ label: `Merge ${n} stacks`, act: "merge" });
   // The photos inside the selected stacks, not the stacks: the same move as the drawer's frame menu (#717).
   const photos = gridSelectedFiles();
-  items.push({ sep: true }, { label: `Move ${photos.length} photo${photos.length === 1 ? "" : "s"} to a new collection…`, act: "collection" }, { label: shortlistMenuLabel(gridLabelPaths()), act: "shortlist" });
+  // The shortlist is for photos: offered only when every selected card is a single photo (#873); a stack is not shortlisted as a whole.
+  const allSingles = [...selectedGroupings].every((k) => { const c = groupings.find((x) => x.key === k); return c && c.count === 1; });
+  items.push({ sep: true }, { label: `Move ${photos.length} photo${photos.length === 1 ? "" : "s"} to a new collection…`, act: "collection" });
+  if (allSingles) items.push({ label: gridShortlistMenuLabel(gridLabelPaths()), act: "shortlist" });
   items.push(...removeMenuItems(photos.length));
   const menu = document.createElement("div");
   menu.id = "frame-menu";
@@ -5494,7 +5497,8 @@ function showGridMenu(x, y, g) {
     const root = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
     if (root) beginGroupingRename(g, root);
   };
-  menu.querySelector('[data-mact="shortlist"]').onclick = () => { hideFrameMenu(); applyGridShortlist(); };
+  const shortlistBtn = menu.querySelector('[data-mact="shortlist"]');
+  if (shortlistBtn) shortlistBtn.onclick = () => { hideFrameMenu(); applyGridShortlist(); };
   menu.querySelector('[data-mact="remove"]').onclick = () => {
     hideFrameMenu();
     removeFromStorylight(photos, () => {
@@ -5787,6 +5791,25 @@ function removeMenuItems(n) {
   ];
 }
 
+/// The file names of the photos in the open stack's drawer; null when no stack is open, or when it is the derived Shortlist view.
+function openStackFiles() {
+  if (!stackOpen() || shortlistViewOpen() || !openLoupeG) return null;
+  return openLoupeG.frames.map((f) => f.filename);
+}
+
+/// Paint after photos left (or came back to) the open collection and `groupings` has been read again: the open stack stays open and shows what is left of it
+/// (found by its photos, since its key can change); it closes, and the stack column stays, only when none of its photos is left (#876: nothing done in the
+/// open-stack view closes the stack while the stack exists). `was` is openStackFiles() from before; null means no stack was open.
+function paintKeepingOpenStack(was) {
+  if (!was) {
+    openGrouping = null;
+    renderCollection();
+    return;
+  }
+  const left = was.filter((fn) => groupings.some((x) => x.frames.some((f) => f.filename === fn)));
+  refreshLoupeAfterMove(left, [], null);
+}
+
 /// The frames of the open collection called `files` (filenames), as the dialog and the request need them.
 function framesNamed(files) {
   const want = new Set(files.map((f) => f.toLowerCase()));
@@ -5808,10 +5831,8 @@ async function removeFromStorylight(files, afterRemove) {
     await Bus.request("photo.remove.run", { collection: path, files: frames.map((f) => f.filename) });
     if (afterRemove) afterRemove();
     if (openCollection && samePath(openCollection.path, path)) {
-      if (stackOpen()) closeLoupe();
       groupings = await readAfterMove(path);
-      openGrouping = null;
-      renderCollection();
+      paintKeepingOpenStack(openStackFiles());
     }
     return true;
   } catch (e) {
@@ -5836,10 +5857,8 @@ async function deleteFromDisk(files, afterRemove) {
     const r = await Bus.request("photo.delete.run", { collection: path, files: frames.map((f) => f.filename) });
     if (afterRemove) afterRemove();
     if (openCollection && samePath(openCollection.path, path)) {
-      if (stackOpen()) closeLoupe();
       groupings = await readAfterMove(path);
-      openGrouping = null;
-      renderCollection();
+      paintKeepingOpenStack(openStackFiles());
     }
     const skipped = (r && r.skipped) || [];
     if (skipped.length) alert(`Not deleted: ${skipped.map((s) => `${s.file} (${s.why})`).join("; ")}`);
@@ -5860,8 +5879,7 @@ if (window.Bus) window.Bus.on("photo.remove.changed", (p) => {
   readAfterMove(here).then((g) => {
     if (!openCollection || !samePath(openCollection.path, here)) return; // the user left while it read
     groupings = g;
-    openGrouping = null;
-    renderCollection();
+    paintKeepingOpenStack(openStackFiles());
   }).catch(() => {});
 });
 
@@ -5895,12 +5913,14 @@ function showFrameMenu(x, y, g) {
     try {
       // Create a stack from the selection; exclusive membership pulls these
       // frames out of whatever stacks they were in.
-      await stackUpdate({ uuid: null, images: files });
+      const was = openStackFiles();
+      await stackUpdate({ uuid: null, images: files, keepLoupe: !!was });
       clearFrameSelection();
-      openGrouping = null;
+      if (was) refreshLoupeAfterMove(was.filter((fn) => !files.includes(fn)), [], null); // what is left of the open stack stays open (#876)
+      else openGrouping = null;
     } catch (e) {
       alert(`Could not create stack: ${e}`);
-      renderCollection();
+      renderCollection(stackOpen());
     }
   };
   menu.querySelector('[data-mact="shortlist"]').onclick = () => { hideFrameMenu(); applyShortlist(); };
@@ -5950,8 +5970,7 @@ async function moveToNewCollection(files, afterMove) {
     // The frames left this collection; refresh it if it is still the one open.
     if (openCollection && openCollection.path === path) {
       groupings = await readAfterMove(path);
-      openGrouping = null;
-      renderCollection();
+      paintKeepingOpenStack(openStackFiles());
     }
     const skipped = files.length - c.count; // an earlier move out of this folder took them
     alert(
@@ -6094,6 +6113,8 @@ function wireFrameDrag(fig, g0, panel) {
         .filter(Boolean);
     }
 
+    const was = gNow().frames.map((f) => f.filename);
+    let keep = was; // what the open stack still holds after the drop (#876: it stays open unless it is empty)
     const release = await holdBackground(path); // the user's move preempts the scan
     try {
       if (s.target) {
@@ -6118,15 +6139,15 @@ function wireFrameDrag(fig, g0, panel) {
         // Dropped on empty space: a new stack of just these frames.
         const r = await stackRequest({ path, uuid: null, images: files });
         if (!adoptStacks(path, r)) return;
+        keep = was.filter((fn) => !files.includes(fn));
       }
       clearFrameSelection();
-      openGrouping = null;
     } catch (e) {
       alert(`Could not update stacks: ${e}`);
     } finally {
       release();
     }
-    renderCollection();
+    refreshLoupeAfterMove(keep, [], null);
   };
   fig.addEventListener("pointerup", finish);
   fig.addEventListener("pointercancel", finish);
@@ -6176,7 +6197,7 @@ window.addEventListener("pointerup", () => {
   dragState = null;
   if (pendingRegroup) {
     pendingRegroup = false;
-    renderCollectionLive();
+    renderCollectionLive(stackOpen()); // (#876: the open stack stays open)
   }
 });
 
@@ -6317,7 +6338,7 @@ function wireStackDrag(g0, stack) {
     const applyDeferred = () => {
       if (pendingRegroup) {
         pendingRegroup = false;
-        renderCollectionLive();
+        renderCollectionLive(stackOpen()); // (#876: the open stack stays open)
       }
     };
 
@@ -6521,14 +6542,17 @@ function beginGroupingRename(g, root) {
           slog(`promote to stack failed: ${e}`, "error");
         }
       } else {
-        renameGrouping(g, name, () => renderCollection());
+        renameGrouping(g, name, () => renderCollection(openGrouping !== null));
       }
     }
-    renderCollection();
+    renderCollection(openGrouping !== null); // a stack open (this card is in the stack column): it stays open (#876)
   };
+  // Whatever consumes a key stops it: the document's Enter (edit/open) and Escape (close the stack) are not for the rename's keys (#876).
   input.onkeydown = (e) => {
-    if (e.key === "Enter") commit(true);
-    if (e.key === "Escape") commit(false);
+    if (e.key !== "Enter" && e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    commit(e.key === "Enter");
   };
   input.onblur = () => commit(true);
 }
@@ -6597,8 +6621,10 @@ function beginLoupeRename(g, loupe) {
   };
 
   input.onkeydown = (e) => {
-    if (e.key === "Enter") commit(true);
-    if (e.key === "Escape") commit(false);
+    if (e.key !== "Enter" && e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopImmediatePropagation(); // (#876: see beginGroupingRename)
+    commit(e.key === "Enter");
   };
   input.onblur = () => commit(true);
 }
@@ -7053,7 +7079,7 @@ window.addEventListener("keydown", (e) => {
     // The crop tool and the eyedropper are the innermost things open: develop.js closes them (its handler runs first).
     if (cropToolOn || wbEyedropperOn) return;
     e.preventDefault();
-    goBack(); // the same order as the side button: one zoom level out first (#613)
+    goOut(); // Esc is not Back (#877): one zoom level out first (#613), then one level out
   }
 });
 
@@ -7064,15 +7090,31 @@ tabs.library.onclick = () => {
   showLibrary();
 };
 
+// Back, as a browser's is (#877): first whatever is on top closes (closeOnTop), then the previous PLACE comes back (ui/navhistory.js: a stack
+// that was left for the grid is opened again), and with no place to go back to it is one level out (goOut), so it never does nothing.
+// Esc is not Back: in Develop it is goOut, in the Library it is its own handler.
+function goBack() {
+  if (closeOnTop()) return;
+  if (navBack()) return;
+  goOut();
+}
+
+/// What is on top of the screen takes the Back first: a card, a menu, one mask's settings, the full view (one zoom level), the frame menu.
+/// true when it closed something.
+function closeOnTop() {
+  if (closeTopOverlay()) return true; // a card, the health dropdown or the Tasks panel takes the Back first (#847)
+  if (typeof maskDrillBack === "function" && maskDrillBack()) return true; // one mask's settings go back to the list of masks (#853)
+  if (fullViewIsOpen()) { fullViewBack(); return true; } // zoomed out one level first (#605)
+  if (document.getElementById("frame-menu")) { hideFrameMenu(); return true; }
+  return false;
+}
+
 // One level out, wherever "here" is — the same priority order Escape already
 // uses in each context (context menu, then loupe, then develop), extended
 // with the two levels those don't cover: a collection's grid back to the
 // collections list, and any non-Home view back to Home.
-function goBack() {
-  if (closeTopOverlay()) return; // a card, the health dropdown or the Tasks panel takes the Back first (#847)
-  if (typeof maskDrillBack === "function" && maskDrillBack()) return; // one mask's settings go back to the list of masks (#853)
-  if (fullViewIsOpen()) { fullViewBack(); return; } // zoomed out one level first (#605)
-  if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
+function goOut() {
+  if (closeOnTop()) return;
   if (previewViewIsOpen() && onScreen("library")) { previewViewClose(); return; }
   if (onScreen("hdr")) { hdrClose(); return; }
   if (onScreen("library") && stackOpen()) { closeLoupeByUser(); return; }
@@ -7097,13 +7139,14 @@ function goBack() {
 // useful in this single-page app — preventDefault on both mousedown and
 // mouseup suppresses that reliably, then goBack() does the actual work.
 window.addEventListener("mousedown", (e) => {
-  if (e.button === 3) e.preventDefault();
+  if (e.button === 3 || e.button === 4) e.preventDefault();
 });
 window.addEventListener("mouseup", (e) => {
-  if (e.button !== 3) return;
+  if (e.button !== 3 && e.button !== 4) return; // 3 is Back, 4 is Forward (#877)
   e.preventDefault();
   if (document.activeElement && document.activeElement.matches("input, textarea")) return;
-  goBack();
+  if (e.button === 3) goBack();
+  else goForward();
 });
 // The Develop viewport is a native Win32 child window (the wgpu photo
 // surface), not part of the WebView2 DOM — a mouseup listener never fires
@@ -8116,4 +8159,82 @@ async function paletteGoElsewhere(hit, text) {
     await enterCollection(c, hit.kind === "photo" ? hit.name : hit.member || undefined);
   }
   return true;
+}
+
+
+// ---- the grid's thumbnails well ahead of the scroll, and a measure of how long they take (#872) ----------------------------------------
+// JW (2026-11-08): scrolling up a collection, "the thumbnails are drawing as they are exposed", where he expected them well ahead.
+// The browser starts a lazy image (`loading="lazy"`) only about 1250 px from the viewport, which at a fast wheel is half a second: any
+// answer slower than that arrives after its tile is in view. (Measured in headless Chrome, 163 stacks and 815 tiles at 2500 px/s: with an
+// answer in 3 ms every tile is ready when it appears; with 500 ms a third arrive late, with `content-visibility` or without it.) So the
+// tiles within THUMB_AHEAD_VIEWPORTS viewports either side of the grid's scroller are made eager: the request goes out well before it is
+// needed, and a tile further off stays lazy, so a big library is never asked for all at once.
+const THUMB_AHEAD_VIEWPORTS = 4;
+
+/// Make a tile eager once it is within the look-ahead of the scroller. `scroller` is the element that scrolls the grid, `body` where the
+/// tiles are (drawn and redrawn by innerHTML: a MutationObserver finds the new ones).
+function thumbAheadWatch(scroller, body) {
+  if (!scroller || !body || typeof IntersectionObserver !== "function" || typeof MutationObserver !== "function") return null;
+  const io = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        e.target.loading = "eager";
+        io.unobserve(e.target);
+      }
+    },
+    { root: scroller, rootMargin: `${THUMB_AHEAD_VIEWPORTS * 100}% 0px` }
+  );
+  const lazy = (n) => (n.nodeType !== 1 ? [] : n.matches("img.thumb[loading=lazy]") ? [n] : [...n.querySelectorAll("img.thumb[loading=lazy]")]);
+  const mo = new MutationObserver((muts) => muts.forEach((m) => m.addedNodes.forEach((n) => lazy(n).forEach((i) => io.observe(i)))));
+  mo.observe(body, { childList: true, subtree: true });
+  lazy(body).forEach((i) => io.observe(i));
+  return { io, mo };
+}
+
+/// How long the thumb:// requests take as the page sees them (from the request to the last byte: the wait for the handler, the handler's own
+/// time and the transfer), and how fast the grid was scrolled, as one `thumbs.served` event every THUMB_REPORT_MS while there are any. The
+/// handler writes its own `thumb.served` (by how each answer was made): the two together say where a tile's time went.
+const THUMB_REPORT_MS = 3000;
+
+function thumbServedWatch(scroller) {
+  if (typeof PerformanceObserver !== "function" || typeof EvLog === "undefined") return null;
+  let ms = [];
+  let fastest = 0; // the fastest scroll in the window, px per second
+  let at = 0;
+  let top = 0;
+  if (scroller) {
+    scroller.addEventListener(
+      "scroll",
+      () => {
+        const now = performance.now();
+        if (at && now > at) fastest = Math.max(fastest, (Math.abs(scroller.scrollTop - top) / (now - at)) * 1000);
+        at = now;
+        top = scroller.scrollTop;
+      },
+      { passive: true }
+    );
+  }
+  const obs = new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) if (e.name.startsWith("http://thumb.localhost/")) ms.push(e.responseEnd - e.startTime);
+  });
+  try {
+    obs.observe({ type: "resource", buffered: false });
+  } catch (_) {
+    return null;
+  }
+  const report = () => {
+    if (!ms.length) return;
+    const v = ms.sort((a, b) => a - b);
+    const q = (p) => Math.round(v[Math.round((v.length - 1) * p)]);
+    EvLog.event("thumbs.served", { n: v.length, extra: { p50: q(0.5), p90: q(0.9), max: q(1), scroll_px_s: Math.round(fastest) } });
+    ms = [];
+    fastest = 0;
+  };
+  return { obs, timer: setInterval(report, THUMB_REPORT_MS), report };
+}
+
+if (typeof document !== "undefined" && document.getElementById("view-library")) {
+  thumbAheadWatch(document.getElementById("view-library"), document.getElementById("library-body"));
+  thumbServedWatch(document.getElementById("view-library"));
 }

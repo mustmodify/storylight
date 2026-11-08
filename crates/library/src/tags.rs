@@ -327,9 +327,61 @@ pub fn tip_of(kind: &TagKind, tag: &str) -> String {
     })
 }
 
+/// The confidence behind a detector tag, for the tag's chip (#517): the best score among the boxes that gave it, and how many boxes
+/// there are. `animal` is every animal box, a class is its own boxes, `person` / `people` the person boxes, `face` the faces; `smiling`
+/// and `eyes-closed` are the faces that have the word, scored by the number the rule reads (the mean smile coefficient, the lower
+/// blink coefficient). None for a tag the detectors do not score (a region tag, a look word, a camera fact) or one with no box.
+pub fn tag_confidence(s: &Subjects, tag: &str) -> Option<(f32, usize)> {
+    fn best(scores: impl Iterator<Item = f32>) -> Option<(f32, usize)> {
+        scores.fold(None, |acc, v| match acc {
+            None => Some((v, 1)),
+            Some((b, n)) => Some((b.max(v), n + 1)),
+        })
+    }
+    match tag {
+        "animal" => best(s.objects.iter().filter(|o| o.animal).map(|o| o.score)),
+        "person" | "people" => best(s.persons.iter().map(|p| p.score)),
+        "face" => best(s.faces.iter().map(|f| f.score)),
+        "smiling" | "eyes-closed" => {
+            let word = tag.replace('-', " ");
+            best(s.faces.iter().filter_map(|f| f.eyes.as_ref()).filter(|e| crate::expression::shipped_words(e).contains(&word.as_str())).map(|e| {
+                match (tag, e.expression.as_ref()) {
+                    ("smiling", Some(x)) => (x.smile[0] + x.smile[1]) / 2.0,
+                    _ => e.blink[0].min(e.blink[1]),
+                }
+            }))
+        }
+        other => best(s.objects.iter().filter(|o| o.class == other).map(|o| o.score)),
+    }
+}
+
+/// A score as the chip shows it: a whole percent, and the count of boxes when there are several ("92%", "92% x3" with the times sign).
+pub fn confidence_words(score: f32, count: usize) -> String {
+    let pct = format!("{:.0}%", (score * 100.0).clamp(0.0, 100.0));
+    if count > 1 { format!("{pct} \u{d7}{count}") } else { pct }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn obj(class: &str, animal: bool, score: f32) -> crate::subjects::Object {
+        crate::subjects::Object { class: class.into(), animal, rect: crate::subjects::Rect { x1: 0.1, y1: 0.1, x2: 0.4, y2: 0.4 }, score }
+    }
+
+    /// #517: the number behind a detector tag is the best score of its boxes and the box count; a whole percent in words.
+    #[test]
+    fn the_confidence_behind_a_tag_is_the_best_box_with_the_count() {
+        let mut s = crate::subjects::Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![], tiled: false, persons_searched: true, objects: vec![], eye_cap: 20 };
+        s.objects = vec![obj("bird", true, 0.8), obj("bird", true, 0.92), obj("zebra", true, 0.9), obj("tie", false, 0.8)];
+        assert_eq!(tag_confidence(&s, "bird"), Some((0.92, 2)));
+        assert_eq!(tag_confidence(&s, "animal"), Some((0.92, 3)), "every animal box");
+        assert_eq!(tag_confidence(&s, "tie"), Some((0.8, 1)));
+        assert_eq!(tag_confidence(&s, "sky"), None, "a region tag is not a detector's");
+        assert_eq!(confidence_words(0.92, 3), "92% \u{d7}3");
+        assert_eq!(confidence_words(0.755, 1), "76%");
+        assert_eq!(confidence_words(1.2, 1), "100%", "never over 100");
+    }
 
     fn tags(problems: &[&str], objects: &[&str]) -> FrameTags {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();

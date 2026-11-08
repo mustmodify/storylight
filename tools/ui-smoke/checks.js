@@ -8,6 +8,9 @@
 // Results land in window.__SL_RESULTS and are rendered into the page.
 (function () {
   const results = [];
+  // Back with no history to walk is one level out (#877). The checks of that old behaviour start from no history: the suite has navigated a great deal by now.
+  const noHistory = () => { navState().h = SLState.history.empty(); navState().going = 0; navState().pending = null; };
+  const legacyBack = () => { noHistory(); return goBack(); };
   // The run fails, naming it, on anything uncaught: a throw inside a check's setTimeout, an unhandled rejection, an error in a handler. (A throw in
   // the async part would otherwise end the suite silently, with the count so far still printed in green.)
   // A key event dispatched AT the document or window has no .matches on its target (a real key event always targets an element), so the handlers
@@ -48,7 +51,7 @@
   const setScores = (m) => SL.dispatch({ type: "fact/scores.loaded", scores: m || {} });
   const setQuality = (m) => SL.dispatch({ type: "fact/quality.loaded", scores: m || {} });
   // The screen showing is view.screen in the store; a check that wants a screen up (or down) says so through it.
-  const setScreen = (n) => SL.dispatch({ type: "screen.set", screen: n });
+  const setScreen = (n) => { noHistory(); SL.dispatch({ type: "screen.set", screen: n }); }; // (a check that moves between screens starts with no places to go back to: #877)
   const clearScreen = (n) => { if (onScreen(n)) setScreen(""); };
   const toggleScreen = (n, on) => (on ? setScreen(n) : clearScreen(n));
   const setFlags = (m) => SL.dispatch({ type: "fact/flags.loaded", flags: m || {} });
@@ -315,7 +318,7 @@
       developContext = null;
       for (const k of ["x", "p", "u", "c"]) press(k);
       ok("in Develop, P/X/U/C do nothing to the hidden drawer", flags.length === 0 && covers.length === 0, JSON.stringify({ flags, covers }));
-      goBack();
+      legacyBack();
       ok("...and Back does not close the hidden drawer", closes.length === 0);
 
       // Control: with the Library showing, the same keys and Back do reach the drawer.
@@ -323,7 +326,7 @@
       setScreen("library");
       press("x");
       ok("control: with the Library showing, X rejects", flags.length === 1 && flags[0] === -1, JSON.stringify(flags));
-      goBack();
+      legacyBack();
       ok("control: ...and Back closes the drawer", closes.length === 1);
     } finally {
       applyFlag = realFlag;
@@ -485,7 +488,7 @@
       press("Escape");
     } finally {
       if (fullViewIsOpen()) fullViewClose();
-      goBack();
+      legacyBack();
       toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
       for (const k of Object.keys(labelMap)) delete labelMap[k];
@@ -537,7 +540,7 @@
       if (pending) $("privacy-cancel").click();
       if ($("privacy-dialog").open) $("privacy-dialog").close();
       if (fullViewIsOpen()) fullViewClose();
-      goBack();
+      legacyBack();
       toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
       for (const k of Object.keys(labelMap)) delete labelMap[k];
@@ -752,7 +755,7 @@
       if (fullViewIsOpen()) fullViewClose();
       try { previewViewClose(); } catch (e) {}
       closeLoupe();
-      goBack();
+      legacyBack();
       toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
       for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
@@ -972,7 +975,7 @@
       try { previewViewClose(); } catch (e) {}
       closeLoupe();
       shortlistViewPending = null;
-      goBack();
+      legacyBack();
       toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
       for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
@@ -1096,7 +1099,7 @@
     } catch (e) {
       results.push({ name: "hand scores (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
-      goBack();
+      legacyBack();
       toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
       setQuality(saved.q);
@@ -1285,7 +1288,7 @@
       press("Escape");
       ok("Esc leaves it", !fullViewIsOpen() && focusFile === "c.cr3");
       fig("a").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
-      goBack();
+      legacyBack();
       ok("Back (the mouse's side button) closes full-view before the drawer", !fullViewIsOpen() && !!document.querySelector(".stack-loupe"));
 
       ok("/full is a palette word", PALETTE_WORDS.some((w) => w.words.includes("full") && w.view === "full"));
@@ -1721,7 +1724,7 @@
       ok("Back returns to the list, all four masks in it", renderMasksPanel.drill === -1 && host.querySelectorAll(".mask-row").length === 4 && !!host.querySelector(".mask-tiles"));
       host.querySelector('.mask-row[data-mask-row="1"]').click(); settleMasks();
       ok("a click on a row opens that mask", renderMasksPanel.drill === 1 && /Colour/.test(host.querySelector(".mask-drill-head .mask-card-kind").textContent));
-      goBack(); settleMasks();
+      legacyBack(); settleMasks();
       ok("Esc / Back (goBack) returns to the list, and does not leave Develop", renderMasksPanel.drill === -1 && !!host.querySelector(".mask-list"));
       // Combine masks, now that there is a mask
       tile("mask").click(); settleMasks();
@@ -2704,11 +2707,11 @@
       flagGlowPaint(el, frames[0].path);
       ok("the flag glow is off while zoomed", getComputedStyle(el.querySelector(".fv-pic")).filter === "none");
 
-      goBack();
+      legacyBack();
       ok("Back zooms out one level and stays in full-view", fullViewIsOpen() && fullView.level === FV_ZOOM_MAX - 1);
-      goBack(); goBack();
+      legacyBack(); legacyBack();
       ok("...down to the fitted picture", fullViewIsOpen() && fullView.level === 0);
-      goBack();
+      legacyBack();
       ok("...and then it leaves, as it did", !fullViewIsOpen());
 
       fullViewOpen(frames[0].path, g);
@@ -2884,7 +2887,7 @@
       press("Escape");
       ok("Esc closes preview-view first and leaves the drawer open", !previewViewIsOpen() && !!loupe());
       previewViewOpen("E:/x/a.cr3", g);
-      goBack();
+      legacyBack();
       ok("Back (the mouse's side button) does the same", !previewViewIsOpen() && !!loupe());
 
       previewViewOpen("E:/x/a.cr3", g);
@@ -3430,11 +3433,13 @@
     }
   });
 
-  // --- a faded card keeps its all-picked and all-rejected marks at full strength (#771) ------------------------------------
-  // JW, 2026-10-11: "when a stack is faded, the red / green x for 'all picked' or 'all rejected' should not be faded." The fade is
-  // on the card's parts, not the card: a child cannot be more opaque than its parent. Effective opacity = its own times its ancestors'.
-  section("a faded card's marks", () => {
+  // --- a dimmed card keeps its all-picked and all-rejected marks at full strength (#771), and is DARKENED, not faded (#874) ------------
+  // JW, 2026-10-11: "when a stack is faded, the red / green x for 'all picked' or 'all rejected' should not be faded." The dimming is
+  // on the card's parts, not the card. JW, 2026-11-08: faded prints read see-through (a stack looked like a multiple exposure), so the
+  // parts are darkened (filter: brightness) and keep their full opacity.
+  section("a dimmed card's marks", () => {
     const effective = (el) => { let o = 1; for (let e = el; e && e !== document.documentElement; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity); return o; };
+    const bright = (el) => { let b = 1; for (let e = el; e && e !== document.documentElement; e = e.parentElement) { const m = /brightness\(([\d.]+)\)/.exec(getComputedStyle(e).filter || ""); if (m) b *= parseFloat(m[1]); } return b; };
     const card = (cls, mark) => `<div class="grouping ${cls}"><div class="stack" style="width:100px;height:80px"><span class="count ${mark}">${mark === "done" ? "✓" : mark === "rejected" ? "✕" : "3"}</span><div class="sheet"></div></div><div class="flag-bar"></div><div class="grouping-cap"><small>x</small></div></div>`;
     const read = (bodyClass, cards) => {
       document.body.classList.toggle("loupe-open", bodyClass);
@@ -3442,27 +3447,30 @@
       host.style.cssText = "position:fixed;left:0;top:0;width:600px;visibility:hidden";
       host.innerHTML = cards;
       document.body.appendChild(host);
-      const r = [...host.children].map((c) => ({ mark: effective(c.querySelector(".count")), pic: effective(c.querySelector(".sheet")), bar: effective(c.querySelector(".flag-bar")), cap: effective(c.querySelector(".grouping-cap")), card: effective(c) }));
+      const r = [...host.children].map((c) => ({ mark: bright(c.querySelector(".count")), pic: bright(c.querySelector(".sheet")), bar: bright(c.querySelector(".flag-bar")), cap: bright(c.querySelector(".grouping-cap")), card: bright(c),
+        opacity: [".count", ".sheet", ".flag-bar", ".grouping-cap"].map((q) => effective(c.querySelector(q))).concat(effective(c)) }));
       host.remove();
       return r;
     };
     const was = document.body.classList.contains("loupe-open");
     const near = (a, b) => Math.abs(a - b) < 0.01;
+    const solid = (c) => c.opacity.every((v) => near(v, 1));
     try {
-      // a stack is open: the others are faded to .45, their marks are not; the open one is all at 1
+      // a stack is open: the others are darkened to .45, their marks are not; the open one is all at 1
       const open = read(true, card("", "done") + card("", "rejected") + card("", "unflagged") + card("open-stack", "done"));
-      ok("with a stack open, another stack's all-picked check is at full strength while its picture is at .45", near(open[0].mark, 1) && near(open[0].pic, 0.45), JSON.stringify(open[0]));
+      ok("with a stack open, another stack's all-picked check is at full brightness while its picture is darkened to .45", near(open[0].mark, 1) && near(open[0].pic, 0.45), JSON.stringify(open[0]));
       ok("...and its all-rejected cross too", near(open[1].mark, 1) && near(open[1].pic, 0.45), JSON.stringify(open[1]));
-      ok("...a plain count fades with the rest, and so do the bar and the caption", near(open[2].mark, 0.45) && near(open[2].bar, 0.45) && near(open[2].cap, 0.45), JSON.stringify(open[2]));
+      ok("...a plain count darkens with the rest, and so do the bar and the caption", near(open[2].mark, 0.45) && near(open[2].bar, 0.45) && near(open[2].cap, 0.45), JSON.stringify(open[2]));
       ok("...the open stack is all at 1", [open[3].mark, open[3].pic, open[3].bar, open[3].cap].every((v) => near(v, 1)), JSON.stringify(open[3]));
-      ok("...and the card itself is not faded: only its parts", open.every((c) => near(c.card, 1)), open.map((c) => c.card).join(","));
-      // nothing open: an all-rejected stack is faded to .4, its cross is not
+      ok("...and the card itself is not darkened: only its parts", open.every((c) => near(c.card, 1)), open.map((c) => c.card).join(","));
+      ok("#874: darkened, not faded: every part of every card keeps full opacity, so the prints of a stack do not show through each other", open.every(solid), JSON.stringify(open.map((c) => c.opacity)));
+      // nothing open: an all-rejected stack is darkened to .4, its cross is not
       const rej = read(false, card("all-rejected", "rejected") + card("", "done"));
-      ok("an all-rejected stack's cross is at full strength and its picture at .4", near(rej[0].mark, 1) && near(rej[0].pic, 0.4) && near(rej[0].bar, 0.4) && near(rej[0].cap, 0.4), JSON.stringify(rej[0]));
-      ok("a stack that is not faded is all at 1", [rej[1].mark, rej[1].pic, rej[1].bar, rej[1].cap].every((v) => near(v, 1)), JSON.stringify(rej[1]));
-      // both at once: an all-rejected stack beside an open one is faded to .45 as before (the open-stack rule's number), the cross at 1
+      ok("an all-rejected stack's cross is at full brightness and its picture at .4", near(rej[0].mark, 1) && near(rej[0].pic, 0.4) && near(rej[0].bar, 0.4) && near(rej[0].cap, 0.4), JSON.stringify(rej[0]));
+      ok("a stack that is not dimmed is all at 1, with no filter at all", [rej[1].mark, rej[1].pic, rej[1].bar, rej[1].cap].every((v) => near(v, 1)) && rej.every(solid), JSON.stringify(rej[1]));
+      // both at once: an all-rejected stack beside an open one is darkened once, to .45 as before (the open-stack rule's number), the cross at 1
       const both = read(true, card("all-rejected", "rejected"));
-      ok("an all-rejected stack while another is open: faded once, to .45, its cross at 1", near(both[0].pic, 0.45) && near(both[0].mark, 1), JSON.stringify(both[0]));
+      ok("an all-rejected stack while another is open: darkened once, to .45, its cross at 1", near(both[0].pic, 0.45) && near(both[0].mark, 1), JSON.stringify(both[0]));
     } finally {
       document.body.classList.toggle("loupe-open", was);
     }
@@ -4283,7 +4291,7 @@
       ok("...and drags its parent along so the outline stays on it", inside(panes[2].win, panes[1].win), JSON.stringify([panes[1].win, panes[2].win]));
 
       // Mouse Back while zoomed twice: one level out, not out of Develop.
-      ok("Back zooms out one level", goBack() === undefined && zoomCentres.length === 1, `${zoomCentres.length} levels`);
+      ok("Back zooms out one level", legacyBack() === undefined && zoomCentres.length === 1, `${zoomCentres.length} levels`);
       ptr("dblclick", 750, 600);
       ok("...and double-click goes back in", zoomCentres.length === 2);
       panes = zoomPanes();
@@ -4308,7 +4316,7 @@
       ok("clicking the current pane keeps the level", zoomCentres.length === 1);
       ok("...and centres the easel where you clicked", near(easel.x + easel.w / 2, 0.45, 0.02) && near(easel.y + easel.h / 2, 0.6, 0.02), JSON.stringify(easel));
 
-      ok("Back zooms the rest of the way out", goBack() === undefined && zoomCentres.length === 0, `${zoomCentres.length} levels`);
+      ok("Back zooms the rest of the way out", legacyBack() === undefined && zoomCentres.length === 0, `${zoomCentres.length} levels`);
 
       noteProfile({ profile: "Camera", profiles: [], display_aspect: 2 / 3, edit: null });
       zoomPoppedAt = -Infinity; // stand in for "a while later"
@@ -4325,7 +4333,7 @@
       // zoom and it stuck.
       ptr("dblclick", 750, 500);
       ok("(zoomed, for the next two checks)", zoomCentres.length === 1);
-      // Esc in Develop is Back (#613): it goes through goBack(), so a zoomed Develop steps out one
+      // Esc in Develop is Back (#613): it goes through legacyBack(), so a zoomed Develop steps out one
       // level first, as the side button does, and only an unzoomed one leaves.
       {
         const savedCtxEsc = developContext;
@@ -5872,6 +5880,7 @@
     try {
       expandStack(groupings[0], null);
       ok("a stack is open", openGrouping === "k1");
+      noHistory();
       r.open("back");
       r.key("Enter");
       ok("/back closes the open stack", openGrouping === null && !r.isOpen(), String(openGrouping));
@@ -5915,6 +5924,7 @@
     try {
       expandStack(groupings[0], null);
       ok("(a stack is open)", !!document.querySelector(".stack-loupe"));
+      noHistory();
       r.open("back");
       r.key("Enter");
       ok("/back closes the open stack, as Back does", openGrouping === null && !!document.querySelector(".stack-loupe.leaving"), `${openGrouping} ${r.status()}`);
@@ -6431,7 +6441,7 @@
           press("Escape");
           ok("Esc with " + name + " open closes only it: Winnow stays", was && !isOpen() && winnowOn() && document.body.classList.contains("winnow-view"), `${was} ${isOpen()} ${winnowOn()}`);
           openIt(); SL.flush();
-          goBack();
+          legacyBack();
           ok("...and Back (the mouse button) does the same", !isOpen() && winnowOn(), `${isOpen()} ${winnowOn()}`);
         }
         press("Escape");
@@ -8627,22 +8637,35 @@
         tabs.library.onclick();
         await wait(60);
         ok("the Library tab from Develop returns to the open drawer and its preview-view (it used to close both)", onScreen("library") && !!document.querySelector(".stack-loupe") && previewViewIsOpen(), `${onScreen("library")} ${!!document.querySelector(".stack-loupe")} ${previewViewIsOpen()}`);
+        // #877: Develop opened from a stack is a place; Back from it is that stack
+        removeLoupe(); grid();
+        noHistory();
+        expandStack(g, document.querySelector(`.grouping[data-key="k850"] .stack`));
+        await wait(400);
+        navObserve();
+        openInDevelop(many[5].path, g);
+        await wait(60);
+        navObserve();
+        ok("#877: Develop opened from a stack is a place in the history", navState().h.entries.map((l) => l.screen).join() === "library,develop", navState().h.entries.map((l) => l.screen).join());
+        goBack();
+        await wait(600);
+        ok("...and Back from it is that stack, open", onScreen("library") && stackOpen() && openGrouping === "k850", `${SL.getState().view.screen} ${openGrouping}`);
         // (f): Back from Analysis goes to Develop; from Import goes to where the user came from
         removeLoupe(); grid();
         expandStack(g, document.querySelector(`.grouping[data-key="k850"] .stack`));
         openInDevelop(many[2].path, g);
         await wait(60);
         showView("analysis");
-        goBack();
+        legacyBack();
         await wait(30);
         ok("Back from Analysis goes to Develop, not Home", onScreen("develop"), SL.getState().view.screen);
         showView("library");
         showView("import");
-        goBack();
+        legacyBack();
         ok("Back from Import goes to the screen the user came from (the library), not Home", onScreen("library"), SL.getState().view.screen);
         showView("develop");
         showView("dev");
-        goBack();
+        legacyBack();
         ok("...and from the Dev screen to Develop", onScreen("develop"), SL.getState().view.screen);
         showView("library");
         // (h): Develop by its tab, from a drawer with preview-view open: Back goes to THAT drawer as it is now
@@ -8670,7 +8693,7 @@
             const at = v.scrollTop;
             document.querySelector('.coll-card[data-i="20"]').click();
             await wait(80);
-            goBack();
+            legacyBack();
             await wait(120);
             ok("Back from a collection to the list keeps the list's scroll", at > 100 && Math.abs(views.library.scrollTop - at) <= 2, `${at} -> ${views.library.scrollTop}`);
           } finally {
@@ -8895,6 +8918,34 @@
         showGridMenu(20, 20, g);
         ok("the grid's menu has it too, counting the photos of the selected stacks", /Remove 14 photos from Storylight/.test(document.querySelector('#frame-menu [data-mact="remove"]').textContent));
         hideFrameMenu();
+        // #873: the grid's menu for one card and for several: a name only for ONE card, the shortlist only for photos
+        {
+          const mkc = (k, n, name) => ({ key: k, uuid: "u-" + k, is_stack: n > 1, count: n, start: 0, end: 0, name, frames: Array.from({ length: n }, (_, i) => mk(`${k}${i}.CR3`)) });
+          const s1 = mkc("s1", 3, ""), s2 = mkc("s2", 2, ""), s3 = mkc("s3", 4, "Named"), p1 = mkc("p1", 1, ""), p2 = mkc("p2", 1, ""), p3 = mkc("p3", 1, "");
+          groupings = [s1, s2, s3, p1, p2, p3];
+          const menuFor = (keys, on) => {
+            selectedGroupings.clear(); for (const k of keys) selectedGroupings.add(k);
+            showGridMenu(20, 20, groupings.find((x) => x.key === on || x.key === keys[0]));
+            const m = document.getElementById("frame-menu");
+            const r = { name: m.querySelector('[data-mact="rename"]'), sl: m.querySelector('[data-mact="shortlist"]'), merge: m.querySelector('[data-mact="merge"]') };
+            const out = { name: r.name && r.name.textContent.trim(), sl: r.sl && r.sl.textContent.trim(), merge: !!r.merge };
+            hideFrameMenu();
+            return out;
+          };
+          const one = menuFor(["s1"]);
+          ok("one stack selected: 'Name stack…' is offered, and no shortlist (a stack is not a photo)", one.name === "Name stack…" && one.sl === null, JSON.stringify(one));
+          ok("one stack that has a name: 'Rename…'", menuFor(["s3"]).name === "Rename…");
+          const many = menuFor(["s1", "s2", "s3", "p1"]);
+          ok("several stacks selected (JW's four): no name row, no shortlist row, Merge stays", many.name === null && many.sl === null && many.merge === true, JSON.stringify(many));
+          const photo = menuFor(["p1"]);
+          ok("one photo: 'Name photo…' and the plain shortlist row", photo.name === "Name photo…" && photo.sl === "Add to shortlist", JSON.stringify(photo));
+          const photos = menuFor(["p1", "p2", "p3"]);
+          ok("several photos: no name row; the shortlist row counts them", photos.name === null && photos.sl === "Add 3 photos to shortlist", JSON.stringify(photos));
+          const mixed = menuFor(["s1", "p1"]);
+          ok("a stack and a photo together: no name, no shortlist", mixed.name === null && mixed.sl === null, JSON.stringify(mixed));
+          groupings = [g];
+          selectedGroupings.clear(); selectedGroupings.add("k859");
+        }
         // the flow: Cancel sends nothing; yes sends one request for exactly those files
         const n0 = bus("photo.remove.run").length;
         let run = removeFromStorylight(["b.CR3", "c.CR3"]);
@@ -9709,10 +9760,14 @@
         await wait(800);
         ok("(stack s0 is open)", !!drawer() && openGrouping === "s0");
         await wait(60);
-        // the fade is on the card's parts (#771), so what is read is the picture's effective opacity: its own times its ancestors'
-        const opacity = (k) => { let o = 1; for (let e = card(k).querySelector(".stack .sheet") || card(k).querySelector(".stack"); e && e !== document.documentElement; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity); return o; };
-        ok("the open stack is at full brightness and the others are dimmed", opacity("s0") > 0.95 && opacity("s1") < 0.8 && opacity("s5") < 0.8, `${opacity("s0")} ${opacity("s1")} ${opacity("s5")}`);
-        ok("the dimmed ones are still readable (not almost gone)", opacity("s1") > 0.25);
+        // the dimming is on the card's parts (#771) and is a darkening, not a fade (#874): read the picture's brightness (its own filter
+        // times its ancestors') and its effective opacity, which stays 1
+        const parts = (k) => card(k).querySelector(".stack .sheet") || card(k).querySelector(".stack");
+        const opacity = (k) => { let o = 1; for (let e = parts(k); e && e !== document.documentElement; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity); return o; };
+        const brightness = (k) => { let b = 1; for (let e = parts(k); e && e !== document.documentElement; e = e.parentElement) { const m = /brightness\(([\d.]+)\)/.exec(getComputedStyle(e).filter || ""); if (m) b *= parseFloat(m[1]); } return b; };
+        ok("the open stack is at full brightness and the others are dimmed", brightness("s0") > 0.95 && brightness("s1") < 0.8 && brightness("s5") < 0.8, `${brightness("s0")} ${brightness("s1")} ${brightness("s5")}`);
+        ok("#874: the others keep full opacity (darkened, not see-through)", opacity("s0") > 0.95 && opacity("s1") > 0.95 && opacity("s5") > 0.95, `${opacity("s0")} ${opacity("s1")} ${opacity("s5")}`);
+        ok("the dimmed ones are still readable (not almost gone)", brightness("s1") > 0.25);
         ok("the open stack has an outline", getComputedStyle(card("s0").querySelector(".stack")).outlineStyle !== "none", getComputedStyle(card("s0").querySelector(".stack")).outlineStyle);
         ok("the other stacks have none", getComputedStyle(card("s1").querySelector(".stack")).outlineStyle === "none");
         ok("the whole grid is not dimmed as one", parseFloat(getComputedStyle(body.querySelector(".groupings")).opacity) > 0.95);
@@ -9784,7 +9839,7 @@
         document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
         await wait(100);
         ok("Esc closes the drawer", !drawer() && !document.body.classList.contains("loupe-open"));
-        ok("...and the stacks are at full brightness again", opacity("s1") > 0.95 && opacity("s5") > 0.95, `${opacity("s1")} ${opacity("s5")}`);
+        ok("...and the stacks are at full brightness again", brightness("s1") > 0.95 && brightness("s5") > 0.95, `${brightness("s1")} ${brightness("s5")}`);
         expandStack(groupings[0], card("s0").querySelector(".stack"));
         await wait(800);
         body.querySelector(".groupings").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 10, clientY: 200, button: 0, pointerId: 32 }));
@@ -12142,7 +12197,7 @@
         ptr("hover", 1400, 150);
         ok("the strip's corner is not the easel's quadrant", !zoomBadge.held());
         // zooming all the way out brings the fit percent back
-        ok("Back zooms out", goBack() === undefined && zoomCentres.length === 0);
+        ok("Back zooms out", legacyBack() === undefined && zoomCentres.length === 0);
         ok("...and the fit percent shows again", zoomBadgeState.on && lastBadges().join() === "25%", JSON.stringify(lastBadges()));
       } catch (e) {
         results.push({ name: "zoom percent (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -13715,7 +13770,7 @@
         groups = [a];
         window.render();
         document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-basket-add], .event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
-        ok("Auto color correction is offered, off; Auto WB correction is not offered until it exists (#749)", panel().querySelector("[data-basket-auto-color]").checked === false && !panel().querySelector("[data-basket-auto-wb]"));
+        ok("Auto color correction and Auto white balance (#739) are both offered, both off", panel().querySelector("[data-basket-auto-color]").checked === false && !!panel().querySelector("[data-basket-auto-wb]") && panel().querySelector("[data-basket-auto-wb]").checked === false && /3200 K/.test(panel().textContent));
         const ac = panel().querySelector("[data-basket-auto-color]");
         ac.checked = true;
         ac.dispatchEvent(new Event("change", { bubbles: true }));
@@ -13724,7 +13779,20 @@
         panel().querySelector("[data-basket-import]").click();
         await wait(80);
         const impAuto = calls("ingest_import", n0)[0];
-        ok("the import asks for Auto color after the copy, and not for Auto WB", !!impAuto && impAuto.args.autoColor === true && impAuto.args.autoWb === false, JSON.stringify(impAuto && impAuto.args));
+        ok("the import asks for Auto color after the copy, and not for Auto WB while it is off", !!impAuto && impAuto.args.autoColor === true && impAuto.args.autoWb === false, JSON.stringify(impAuto && impAuto.args));
+        importing.delete(a.key);
+        groups = [a];
+        window.render();
+        document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-basket-add], .event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
+        const aw = panel().querySelector("[data-basket-auto-wb]");
+        aw.checked = true;
+        aw.dispatchEvent(new Event("change", { bubbles: true }));
+        ok("ticking Auto white balance shows in the confirm too, with Auto color", basketState().autoWb === true && /Auto white balance is put on the photos afterwards|Auto color and Auto white balance are put on/.test(panel().querySelector(".basket-summary").textContent), panel().querySelector(".basket-summary").textContent);
+        n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        const impWb = calls("ingest_import", n0)[0];
+        ok("...and the import asks for it (autoWb: true)", !!impWb && impWb.args.autoWb === true, JSON.stringify(impWb && impWb.args));
         importing.delete(a.key);
         // Import and: go to the collection (default) or stay (#794 S5)
         groups = [a];
@@ -14717,6 +14785,305 @@
       results.push({ name: "grid rename settles (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #877: Back and Forward go to the previous place, as a browser's do -------------------------------------------------
+    {
+      const body = document.getElementById("library-body");
+      const saved = { coll: openCollection, key: openGrouping, groupings, html: body.innerHTML, scan: scanActive, develop: openInDevelop };
+      let libraryWas = true;
+      try {
+        openCollection = { name: "x", path: "E:/x877", count: 5, total_bytes: 0, start: "", end: "", present: true };
+        scanActive = false;
+        openInDevelop = () => {};
+        libraryWas = onScreen("library");
+        setScreen("library");
+        const mk = (key, names) => ({ key, uuid: `u-${key}`, is_stack: names.length > 1, count: names.length, start: 0, end: 0, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x877/${n}.cr3`, captured: `10:0${n.charCodeAt(0) - 96}` })) });
+        groupings = [mk("h1", ["a", "b", "c"]), mk("h2", ["d", "e"])];
+        const wait = () => new Promise((r) => setTimeout(r, 450)); // a switch of stacks takes 350 ms
+        const settle = () => { SL.flush(); navObserve(); };
+        const stack = () => (stackOpen() ? openGrouping : null);
+        const places = () => navState().h.entries.map((l) => `${l.stack || "grid"}${l.level === 3 ? "@3" : ""}`).join(">");
+        renderCollection();
+        noHistory();
+        settle();
+
+        // JW's case: the stack, then the grid, and Back is the stack again
+        expandStack(groupings[0], null);
+        settle();
+        closeLoupeByUser();
+        settle();
+        ok("#877: opening a stack and closing it are two places in the history", places() === "grid>h1>grid", places());
+        ok("...and Back from the grid reopens the stack", navBack() === true && (await wait(), stack() === "h1"), String(stack()));
+        settle();
+        ok("...Back again is the grid", navBack() === true && (await wait(), stack() === null), String(stack()));
+        ok("...Back with nothing before it is not a step (the caller goes one level out)", navBack() === false);
+        settle();
+        ok("...Forward is the stack", navForward() === true && (await wait(), stack() === "h1"), String(stack()));
+        settle();
+        ok("...and the places are still the same three", places() === "grid>h1>grid", places());
+
+        // a navigation after Back drops what was ahead
+        navBack(); await wait(); settle();
+        expandStack(groupings[1], null);
+        settle();
+        ok("#877: a new place after Back drops the places ahead, as a browser does", places() === "grid>h2" && navForward() === false, places());
+        expandStack(groupings[0], document.querySelector('#library-body .grouping[data-key="h1"] .stack'));
+        await wait();
+        settle();
+        ok("(the open stack switched: grid>h2>h1)", places() === "grid>h2>h1" && stack() === "h1", places());
+
+        // the card on top takes the Back first
+        showFrameMenu(10, 10, groupings[0]);
+        const before = places();
+        goBack();
+        await wait();
+        ok("#877: with a menu open Back closes the menu and goes nowhere", !document.getElementById("frame-menu") && places() === before && stack() === "h1", `${places()} ${stack()}`);
+
+        // the mouse's side buttons and Alt+arrows
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+        const mouse = (button) => window.dispatchEvent(new MouseEvent("mouseup", { button, bubbles: true, cancelable: true }));
+        mouse(3);
+        await wait();
+        ok("#877: the mouse's Back button goes to the place before", stack() === "h2", String(stack()));
+        settle();
+        mouse(4);
+        await wait();
+        ok("...and its Forward button (button 4) comes back", stack() === "h1", `${stack()} ${places()} ${navState().h.cursor} ${navState().going}`);
+        settle();
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", altKey: true, bubbles: true, cancelable: true }));
+        await wait();
+        ok("...Alt+Left is Back", stack() === "h2", String(stack()));
+        settle();
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", altKey: true, bubbles: true, cancelable: true }));
+        await wait();
+        ok("...and Alt+Right is Forward", stack() === "h1", String(stack()));
+        settle();
+
+        // a stack that is gone is skipped
+        groupings = [mk("h2", ["d", "e"])];
+        renderCollection();
+        settle();
+        const gone = SLState.history.back(navState().h, navCanRestore);
+        ok("#877: a place whose stack no longer exists is skipped", !gone || gone.loc.stack !== "h1", gone && JSON.stringify(gone.loc));
+      } catch (e) {
+        results.push({ name: "#877 Back and Forward (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        noHistory();
+        openInDevelop = saved.develop;
+        toggleScreen("library", libraryWas);
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+        body.innerHTML = saved.html;
+      }
+    }
+
+    // --- #876: naming a stack with one open leaves the open stack open ------------------------------------------
+    {
+      const body = document.getElementById("library-body");
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, groupings, html: body.innerHTML, scan: scanActive, focus: focusFile, develop: openInDevelop };
+      let libraryWas = true;
+      try {
+        openCollection = { name: "x", path: "E:/x876", count: 5, total_bytes: 0, start: "", end: "", present: true };
+        scanActive = false;
+        const mk = (key, names) => ({ key, uuid: `u-${key}`, is_stack: names.length > 1, count: names.length, start: 0, end: 0, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x876/${n}.cr3`, captured: `10:0${n.charCodeAt(0) - 96}` })) });
+        groupings = [mk("n1", ["a", "b", "c"]), mk("n2", ["d", "e"])];
+        openInDevelop = () => {};
+        libraryWas = onScreen("library");
+        setScreen("library");
+        const press = (key, target) => target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        const wait = () => new Promise((r) => setTimeout(r, 60));
+        const names = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "stack.name.set");
+        const open = () => openGrouping === "n1" && !!document.querySelector(".stack-loupe:not(.leaving)");
+        const frames = () => [...document.querySelectorAll(".stack-loupe:not(.leaving) .frame-grid figure[data-file]")].map((f) => f.dataset.file).join();
+        const card = (k) => document.querySelector(`#library-body .grouping[data-key="${k}"]`);
+
+        // the plain grid: no stack open, Enter names the stack and opens nothing
+        renderCollection();
+        let n0 = names().length;
+        card("n2").querySelector('[data-act="rename"]').click();
+        let input = card("n2").querySelector(".grouping-name-input");
+        input.value = "Grid name";
+        press("Enter", input);
+        await wait();
+        ok("#876: in the plain grid, naming a stack with Enter names it and opens nothing", names().length === n0 + 1 && names()[n0].args.payload.name === "Grid name" && openGrouping === null && !document.querySelector(".stack-loupe") && !!card("n2"), `${names().length - n0} ${openGrouping}`);
+
+        // a stack open: name another stack's card in the column with Enter
+        expandStack(groupings[0], null);
+        await wait();
+        ok("(stack n1 is open)", open());
+        const framesBefore = frames();
+        n0 = names().length;
+        card("n2").querySelector('[data-act="rename"]').click();
+        input = card("n2").querySelector(".grouping-name-input");
+        input.value = "Column name";
+        press("Enter", input);
+        await wait();
+        ok("#876: naming a stack from the column with Enter keeps the open stack open, unchanged", open() && frames() === framesBefore && names().length === n0 + 1 && names()[n0].args.payload.name === "Column name", `${openGrouping} ${frames()}`);
+        ok("...and the screen's copy of that stack has the new name (the card takes it from there)", groupings.find((x) => x.key === "n2").name === "Column name" && !!card("n2"));
+
+        // the open stack's own card in the column
+        n0 = names().length;
+        card("n1").querySelector('[data-act="rename"]').click();
+        input = card("n1").querySelector(".grouping-name-input");
+        input.value = "Open one";
+        press("Enter", input);
+        await wait();
+        ok("#876: naming the open stack from its own card in the column keeps it open", open() && frames() === framesBefore && names().length === n0 + 1, `${openGrouping}`);
+
+        // the drawer's title
+        n0 = names().length;
+        document.querySelector(".stack-loupe .loupe-title").click();
+        input = document.querySelector(".stack-loupe .loupe-title-input");
+        input.value = "Drawer name";
+        press("Enter", input);
+        await wait();
+        ok("#876: naming the open stack from the drawer title with Enter keeps it open", open() && frames() === framesBefore && names().length === n0 + 1 && names()[n0].args.payload.name === "Drawer name" && document.querySelector(".stack-loupe .loupe-title").textContent === "Drawer name", `${openGrouping} ${names().length - n0}`);
+
+        // Escape ends the rename and not the stack; a second Escape closes it
+        card("n2").querySelector('[data-act="rename"]').click();
+        input = card("n2").querySelector(".grouping-name-input");
+        press("Escape", input);
+        await wait();
+        ok("#876: Escape in a column card's rename cancels it and leaves the stack open", open() && !card("n2").querySelector(".grouping-name-input"));
+        document.querySelector(".stack-loupe .loupe-title").click();
+        input = document.querySelector(".stack-loupe .loupe-title-input");
+        press("Escape", input);
+        await wait();
+        ok("#876: Escape in the drawer title's rename cancels it and leaves the stack open", open() && !document.querySelector(".stack-loupe .loupe-title-input"));
+        press("Escape", document.body);
+        await wait();
+        ok("...and a second Escape closes the stack", openGrouping === null || !document.querySelector(".stack-loupe:not(.leaving)"), String(openGrouping));
+
+        // photos leaving the open collection from elsewhere (dragged to another collection, removed, undone): the open stack stays open with the rest
+        {
+          const emit = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });
+          const savedOpen = window.__SL_CANNED.library_open;
+          const alertWas = window.alert;
+          const replyWas = window.__SL_BUS_REPLY;
+          const told = [];
+          window.alert = (m) => told.push(String(m)); // a headless page that is told something waits for ever
+          const reopen = async (src) => {
+            try { closeLoupe(); } catch (e) {}
+            groupings = src;
+            renderCollection();
+            expandStack(groupings[0], null);
+            await wait();
+          };
+          const fresh = (n1names, withN2 = true) => [...(n1names.length ? [mk("n1", n1names)] : []), ...(withN2 ? [mk("n2", ["d", "e"])] : [])];
+          const files = () => [...document.querySelectorAll(".stack-loupe:not(.leaving) .frame-grid figure[data-file]")].map((f) => f.dataset.file).join();
+          try {
+            await reopen(fresh(["a", "b", "c"]));
+            ok("(stack n1 open again, three photos)", open() && files() === "a.cr3,b.cr3,c.cr3", files());
+            window.__SL_CANNED.library_open = fresh(["a", "c"]);
+            emit("photo.collection.changed", { from: "e:/x876", to: "e:/other876", files: ["b.cr3"] });
+            await wait(); await wait();
+            ok("#876: photos dragged to another collection leave the open stack open, showing the rest", open() && files() === "a.cr3,c.cr3", `${openGrouping} ${files()}`);
+            window.__SL_CANNED.library_open = fresh([]);
+            emit("photo.collection.changed", { from: "e:/x876", to: "e:/other876", files: ["a.cr3", "c.cr3"] });
+            await wait(); await wait();
+            ok("...and when every photo of it has left, the stack closes and the grid is there", openGrouping === null && !document.querySelector(".stack-loupe:not(.leaving)") && !!card("n2"), String(openGrouping));
+
+            await reopen(fresh(["a", "b", "c"]));
+            window.__SL_CANNED.library_open = fresh(["b", "c"]);
+            emit("photo.remove.changed", { collection: "e:/x876", files: ["a.cr3"] });
+            await wait(); await wait();
+            ok("#876: photos removed from Storylight (an undo or Claude) leave the open stack open, showing the rest", open() && files() === "b.cr3,c.cr3", `${openGrouping} ${files()}`);
+
+            // the drawer's own frame menu: New stack from the selection, the rest of the open stack stays open
+            await reopen(fresh(["a", "b", "c"]));
+            window.__SL_BUS_REPLY = { ...(replyWas || {}), "stack.set": { groupings: [mk("n1", ["a", "c"]), mk("n3", ["b"]), mk("n2", ["d", "e"])] } };
+            frameSelection = new Set(["b.cr3"]);
+            showFrameMenu(20, 20, openLoupeG);
+            document.querySelector('#frame-menu [data-mact="stack"]').click();
+            await wait(); await wait();
+            ok("#876: a new stack made from the drawer's selection leaves what is left of the open stack open", open() && files() === "a.cr3,c.cr3", `${openGrouping} ${files()}`);
+          } finally {
+            window.__SL_CANNED.library_open = savedOpen;
+            window.alert = alertWas;
+            window.__SL_BUS_REPLY = replyWas;
+          }
+        }
+      } catch (e) {
+        results.push({ name: "#876 naming with a stack open (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        openInDevelop = saved.develop;
+        toggleScreen("library", libraryWas);
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+        body.innerHTML = saved.html;
+      }
+    }
+
+    // --- #875: the orientation icons after a stack's title -------------------------------------------------------
+    {
+      const body = document.getElementById("library-body");
+      const saved = { coll: openCollection, key: openGrouping, groupings, html: body.innerHTML, scan: scanActive, develop: openInDevelop, dims: { ...dimsMap } };
+      let libraryWas = true;
+      const st = orientState();
+      const crops0 = new Map(st.crops);
+      try {
+        openCollection = { name: "x", path: "E:/x875", count: 9, total_bytes: 0, start: "", end: "", present: true };
+        scanActive = false;
+        openInDevelop = () => {};
+        libraryWas = onScreen("library");
+        setScreen("library");
+        const fr = (n) => ({ filename: `${n}.cr3`, path: `E:/x875/${n}.cr3`, captured: "10:00" });
+        const mk = (key, names, name) => ({ key, uuid: `u-${key}`, is_stack: names.length > 1, count: names.length, start: 0, end: 0, name, frames: names.map(fr) });
+        const dims = (n, w, h) => { dimsMap[`e:/x875/${n}.cr3`] = [w, h]; };
+        const of = (g) => stackOrientations(g).join();
+        dims("p1", 2000, 3000); dims("p2", 2400, 3600);
+        dims("l1", 3000, 2000); dims("l2", 6000, 4000);
+        dims("s1", 3000, 3000); dims("s2", 3000, 3100); // 3% off square: still square
+        dims("w1", 3000, 2000); // a landscape the crop will stand up
+        dims("n1", 3000, 2650); // 13% off: landscape
+        ok("#875: all portrait is one portrait icon", of(mk("o1", ["p1", "p2"])) === "portrait", of(mk("o1", ["p1", "p2"])));
+        ok("...all landscape one landscape icon", of(mk("o2", ["l1", "l2"])) === "landscape");
+        ok("...all square (within 5% of 1:1) one square icon", of(mk("o3", ["s1", "s2"])) === "square");
+        ok("...a photo 13% off square is not square", of(mk("o3b", ["n1"])) === "landscape");
+        ok("...the three mixed show in the order portrait, landscape, square, whatever the order of the photos", of(mk("o4", ["s1", "l1", "p1", "s2", "l2"])) === "portrait,landscape,square", of(mk("o4", ["s1", "l1", "p1", "s2", "l2"])));
+        ok("...a single photo card shows its one icon", of(mk("o5", ["l1"])) === "landscape");
+        ok("...a photo whose size is not known yet counts for nothing, and a stack of such has no icon", of(mk("o6", ["p1", "u1"])) === "portrait" && of(mk("o7", ["u1", "u2"])) === "" && orientIconsHtml(mk("o7", ["u1", "u2"])) === "");
+        st.crops.set("e:/x875/w1.cr3", { w: 0.4, h: 1, turned: false });
+        ok("...a landscape photo cropped to stand up reads portrait", of(mk("o8", ["w1"])) === "portrait", of(mk("o8", ["w1"])));
+        st.crops.set("e:/x875/w1.cr3", { w: 1, h: 0.4, turned: true });
+        ok("...a quarter turn swaps the photo sides before the crop (3000x2000 turned is 2000x3000; a crop to 0.4 of its height is 2000x1200: landscape)", of(mk("o8", ["w1"])) === "landscape", of(mk("o8", ["w1"])));
+        st.crops.set("e:/x875/w1.cr3", { w: 1, h: 0.4, turned: false });
+        ok("...a crop that lays it down reads landscape", of(mk("o8", ["w1"])) === "landscape");
+        st.crops.delete("e:/x875/w1.cr3");
+
+        const html = orientIconsHtml(mk("o4", ["s1", "l1", "p1"]));
+        ok("the icons are outline rectangles with only the word as the tooltip, no count", /<svg[^>]*ori-portrait[\s\S]*ori-landscape[\s\S]*ori-square/.test(html) && (html.match(/<title>(Portrait|Landscape|Square)<\/title>/g) || []).length === 3 && !/\d\s*(photo|image)/i.test(html) && !/<text/.test(html) && /<rect/.test(html), html.slice(0, 200));
+
+        // the same card in the grid and in the stack column, after the title, at the right edge, top-aligned
+        groupings = [
+          mk("g1", ["p1", "l1", "s1"], "Mixed one"),
+          mk("g2", ["p1", "p2"], "A very long stack name that goes on and on and on and on and on and on and on and on and on and on and on and on"),
+          mk("g3", ["u1"], null),
+        ];
+        renderCollection();
+        const cap = (k) => document.querySelector(`#library-body .grouping[data-key="${k}"]`);
+        const icons = (k) => cap(k).querySelector(".grouping-title .ori-icons");
+        ok("the grid card has its icons in the title line, after the name", !!icons("g1") && icons("g1").querySelectorAll("svg").length === 3 && icons("g1").previousElementSibling === cap("g1").querySelector('[data-act="rename"]'), cap("g1").innerHTML.slice(0, 300));
+        ok("...a card whose photos have no known size shows none", !icons("g3"));
+        const r = (el) => el.getBoundingClientRect();
+        ok("...at the right edge of the caption, top-aligned with the title", (() => { const c = r(cap("g1").querySelector(".grouping-cap")), i = r(icons("g1")), n = r(cap("g1").querySelector(".grouping-name")); return Math.abs(i.right - c.right) <= 1 && i.top <= n.top + 8 && i.top >= n.top - 2; })());
+        ok("...a long title ellipsises before the icons and the icons stay on its line", (() => { const n = cap("g2").querySelector(".grouping-name"), i = icons("g2"); return n.scrollWidth > n.clientWidth && r(n).right <= r(i).left + 1 && Math.abs(r(i).top - r(n).top) < 10; })());
+        expandStack(groupings[0], null);
+        await new Promise((res) => setTimeout(res, 80));
+        ok("...and the same card in the stack column has the same icons", !!document.querySelector(".stack-loupe:not(.leaving)") && !!icons("g1") && icons("g1").querySelectorAll("svg").length === 3 && !!icons("g2") && !icons("g3"));
+        ok("...renaming it leaves the icons in place", (() => { cap("g2").querySelector('[data-act="rename"]').click(); const inp = cap("g2").querySelector(".grouping-name-input"); const ok1 = !!inp && !!icons("g2"); inp?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); return ok1 && !!icons("g2"); })());
+      } catch (e) {
+        results.push({ name: "#875 orientation icons (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        st.crops.clear(); for (const [k, v] of crops0) st.crops.set(k, v);
+        for (const k of Object.keys(dimsMap)) if (!(k in saved.dims)) delete dimsMap[k];
+        openInDevelop = saved.develop;
+        toggleScreen("library", libraryWas);
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+        body.innerHTML = saved.html;
+      }
+    }
+
     // --- leaving the merge screen with a preview open (#842): real frames, where observers deliver ------------------
     try {
       if (!realFrames) {
@@ -15297,6 +15664,44 @@
       }
     }
 
+    // --- #872: the grid's thumbnails go out well ahead of the scroll (tiles within four viewports are eager; the rest stay lazy) ------------------------
+    {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const scroller = document.createElement("div");
+      scroller.style.cssText = "position:fixed;left:0;top:0;width:300px;height:200px;overflow-y:auto;z-index:-1";
+      const body = document.createElement("div");
+      scroller.appendChild(body);
+      document.body.appendChild(scroller);
+      let watch = null;
+      try {
+        // 60 tiles of 100 px: the viewport is 200 px, so four viewports each way is 800 px below the top: the first ~10 tiles
+        body.innerHTML = Array.from({ length: 60 }, (_, i) => `<div style="height:100px"><img class="thumb" loading="lazy" data-i="${i}" alt=""></div>`).join("");
+        watch = thumbAheadWatch(scroller, body);
+        await wait(150);
+        const loading = (i) => body.querySelector(`img[data-i="${i}"]`).loading;
+        ok("a tile near the viewport is eager at once, one within four viewports too", loading(0) === "eager" && loading(5) === "eager" && loading(9) === "eager", [0, 5, 9].map(loading).join());
+        ok("a tile far beyond the look-ahead stays lazy: a big library is not asked for all at once", loading(30) === "lazy" && loading(59) === "lazy", [30, 59].map(loading).join());
+        // (a scroll's observer callback needs a frame this harness does not run; the scroll case was measured in real Chrome, see #872)
+        const seen = [];
+        const observe = watch.io.observe.bind(watch.io);
+        watch.io.observe = (el) => { seen.push(el.dataset.i); observe(el); };
+        const near = document.createElement("div");
+        near.innerHTML = `<img class="thumb" loading="lazy" data-i="near" alt=""><img class="thumb" loading="eager" data-i="skip" alt="">`;
+        body.children[3].appendChild(near);
+        await wait(50);
+        ok("a tile drawn later (the grid is redrawn by innerHTML) is watched too, and an eager one is not", seen.join() === "near", seen.join());
+        ok("a stand-in with no scroller does nothing (a page without the grid)", thumbAheadWatch(null, body) === null);
+        const served = thumbServedWatch(scroller);
+        ok("the request timing is watched when the browser can (and reports nothing when no thumbnail was asked for)", served === null || (typeof served.report === "function" && (served.report(), true)));
+        if (served) { clearInterval(served.timer); served.obs.disconnect(); }
+      } catch (e) {
+        results.push({ name: "thumbnail look-ahead (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        if (watch) { watch.io.disconnect(); watch.mo.disconnect(); }
+        scroller.remove();
+      }
+    }
+
     // --- #864: 'Store data to train Auto' (Settings > Develop), on by default, with the count of stored runs and the confirmed delete ----------------
     {
       const savedReply = window.__SL_BUS_REPLY, savedAsk = askUser;
@@ -15340,7 +15745,7 @@
     try {
       setScreen("develop");
       currentDevelopPath = "E:/x/a.cr3";
-      setAutoParts({ exposure: true, tone: true, colour: true, texture: false });
+      setAutoParts({ exposure: true, tone: true, colour: true, wb: false, texture: false });
       setAutoFixStrength(100);
       setDevelopTab("light");
       const bar = () => document.getElementById("dev-autobar");
@@ -15361,13 +15766,13 @@
       ok("ticking a box keeps the card open (it is not rebuilt) and saves the choice", !card().hidden && autoParts.tone === false && autoParts.exposure === true);
       document.getElementById("dev-auto-go").click();
       let calls = sent();
-      ok("Auto runs on this photo with the saved options: Tone is left out, as 'parts', and the source is the button", calls.length === 1 && JSON.stringify(calls[0].paths) === '["E:/x/a.cr3"]' && JSON.stringify(calls[0].parts) === '{"exposure":true,"tone":false,"colour":true}' && calls[0].texture === false && calls[0].source === "button", JSON.stringify(calls));
+      ok("Auto runs on this photo with the saved options: Tone is left out, as 'parts', and the source is the button", calls.length === 1 && JSON.stringify(calls[0].paths) === '["E:/x/a.cr3"]' && JSON.stringify(calls[0].parts) === '{"exposure":true,"tone":false,"colour":true,"wb":false}' && calls[0].texture === false && calls[0].source === "button", JSON.stringify(calls));
       ok("...and the arrow's card closed with it", card().hidden);
       // the drawer's Auto fix and the Utilities rows read the SAME options
       const n0 = sent().length;
       autoRun(["E:/x/b.cr3", "E:/x/c.cr3"], true, "drawer");
       const d = sent().slice(n0)[0];
-      ok("the stack drawer's Auto fix sends the same parts", !!d && JSON.stringify(d.parts) === '{"exposure":true,"tone":false,"colour":true}' && d.pooled === true && d.source === "drawer", JSON.stringify(d));
+      ok("the stack drawer's Auto fix sends the same parts", !!d && JSON.stringify(d.parts) === '{"exposure":true,"tone":false,"colour":true,"wb":false}' && d.pooled === true && d.source === "drawer", JSON.stringify(d));
       document.getElementById("menu-develop-auto").click();
       box("tone").checked = true;
       box("tone").dispatchEvent(new Event("change", { bubbles: true }));
@@ -15376,13 +15781,18 @@
       const n1 = sent().length;
       autoRun(["E:/x/a.cr3"], false, "utilities");
       const t = sent().slice(n1)[0];
-      ok("with all three slider parts on and Texture ticked, the request has no 'parts' and says texture: true", !!t && t.parts === undefined && t.texture === true, JSON.stringify(t));
+      ok("with all three slider parts on and Texture ticked, the request says so: parts all on (White balance off, as it was left) and texture: true", !!t && JSON.stringify(t.parts) === '{"exposure":true,"tone":true,"colour":true,"wb":false}' && t.texture === true, JSON.stringify(t));
+      box("wb").checked = true;
+      box("wb").dispatchEvent(new Event("change", { bubbles: true }));
+      const n3 = sent().length;
+      autoRun(["E:/x/a.cr3"], false, "button");
+      ok("the card has White balance (#739): its box, with what it does, and ticking it sends wb: true", !!box("wb") && /White balance/.test(card().textContent) && /3200 K/.test(card().textContent) && sent().slice(n3)[0].parts.wb === true, JSON.stringify(sent().slice(n3)));
       const sl = document.getElementById("dev-auto-card-strength");
       sl.value = "60";
       sl.dispatchEvent(new Event("input", { bubbles: true }));
       ok("the card's Strength is the strength of the next run, shown as a percent", autoFixStrength === 60 && /60%/.test(document.getElementById("dev-auto-card-out").textContent));
       // nothing chosen
-      for (const k of ["exposure", "tone", "colour", "texture"]) { box(k).checked = false; box(k).dispatchEvent(new Event("change", { bubbles: true })); }
+      for (const k of ["exposure", "tone", "colour", "wb", "texture"]) { box(k).checked = false; box(k).dispatchEvent(new Event("change", { bubbles: true })); }
       const go = document.getElementById("dev-auto-go");
       ok("with every box off the Auto button is off, with the reason as its tip", go.disabled && go.title === "Nothing chosen in Auto", go.title);
       const n2 = sent().length;
@@ -15392,6 +15802,23 @@
       box("exposure").checked = true;
       box("exposure").dispatchEvent(new Event("change", { bubbles: true }));
       ok("one box on and the button is on again", !go.disabled);
+      // Auto's White balance (#739) is compared with the Temp Auto put at its strength, and Tint with 0; the eight sliders as before
+      const savedAuto = developState.auto, savedTemp = developState.temp, savedTint = developState.tint, savedExp = developState.exposure;
+      try {
+        developState.exposure = 0.4; developState.auto = { proposed: { exposure: 0.4, temp: -12, tint: 0 }, strength: 100, wb: { shot_k: 4003, temp: -12 } };
+        developState.temp = -12; developState.tint = 0;
+        ok("a frame Auto WB moved is not 'edited' while Temp is what Auto put and Tint is 0", autoEdited() === false);
+        developState.temp = -3;
+        ok("...and is 'edited' once Temp was moved by hand", autoEdited() === true);
+        developState.temp = -12; developState.tint = 6;
+        ok("...or Tint", autoEdited() === true);
+        developState.auto = { proposed: { exposure: 0.4 }, strength: 100 };
+        developState.temp = 25; developState.tint = 0;
+        ok("a frame with no White balance in its proposal: a Temp of the user's own is not Auto's business", autoEdited() === false);
+        ok("Temp and Tint count as Auto's sliders for the row that says 'edited'", touchesAuto([{ k: "temp" }]) && touchesAuto([{ k: "tint" }]) && !touchesAuto([{ k: "clarity" }]));
+      } finally {
+        developState.auto = savedAuto; developState.temp = savedTemp; developState.tint = savedTint; developState.exposure = savedExp;
+      }
       ok("Esc closes the card, as it closes the tool row's menu", (() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); return card().hidden; })());
       document.getElementById("menu-develop-auto").click();
       document.body.click();
@@ -15782,6 +16209,17 @@
       const tagSent = () => window.__SL_CALLS.slice(tagMark).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.tag.set").map((c) => c.args.payload);
       const card = document.querySelector('#analysis-panel [data-section="tags"]');
       ok("a hand-added tag has a pencil and the tooltip 'Added by you'", !!card.querySelector(".an-chip-hand .an-chip-pencil") && card.querySelector(".an-chip-hand").title === "Added by you");
+      {
+        // #517: the number behind a tag shows beside it: a confidence ("92% x3") for what a detector found, a share ("34% of frame") for a region tag
+        const box = document.createElement("div");
+        box.innerHTML = analysisChipsHtml({ rows: [{ value: [
+          { tag: "bird", group: "detected", tip: "t", boxes: "bird", edit: null, note: "92% \u00d73" },
+          { tag: "sky", group: "look", tip: "s", boxes: null, edit: null, note: "34% of frame" },
+          { tag: "wide", group: "camera", tip: "w", boxes: null, edit: null, note: null },
+        ] }] });
+        const notes = [...box.querySelectorAll(".an-chip")].map((c) => (c.querySelector(".an-chip-note") ? c.querySelector(".an-chip-note").textContent : ""));
+        ok("a tag with a number shows it beside the tag: a confidence with its box count, a share labelled 'of frame', nothing for a tag with none", notes.join("|") === "92% \u00d73|34% of frame|", notes.join("|"));
+      }
       ok("a removed tag stays on the line, struck through, after the others", card.querySelector(".an-chip-removed") && card.querySelector(".an-chip-removed").textContent === "dark-corners" && !card.querySelector(".an-chip-removed .an-chip-x"));
       ok("every other chip has a cross, and there is a + chip", card.querySelectorAll(".an-chip:not(.an-chip-removed) .an-chip-x").length === 2 && !!card.querySelector(".an-addchip"));
       card.querySelector('[data-tag-remove="muted"]').click();
@@ -17967,9 +18405,9 @@
       const esc = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       const ways = {
         // (with a card open the first Back closes the card and the second leaves the collection)
-        "Back": () => { goBack(); if (openCollection) goBack(); },
+        "Back": () => { legacyBack(); if (openCollection) legacyBack(); },
         "the mouse's side button": () => {
-          const side = () => window.dispatchEvent(new MouseEvent("mouseup", { button: 3, bubbles: true, cancelable: true }));
+          const side = () => noHistory() || window.dispatchEvent(new MouseEvent("mouseup", { button: 3, bubbles: true, cancelable: true }));
           side();
           if (openCollection) side();
         },

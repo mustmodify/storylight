@@ -1,6 +1,6 @@
 //! Auto Texture (#749), slice 1: the pure pieces of the rule that says HOW MUCH Texture each place of a photo wants.
 //!
-//! `amount(x) = where(x) * veto(x) * cap(x)`, in Texture points (0..[`FIT_MAX`], the slider itself goes to 200); the plan is
+//! `amount(x) = where(x) * veto(x) * cap(x)`, in Texture points (0..[`FIT_MAX`], the slider itself goes to 500); the plan is
 //! docs/design/auto-texture.md, the research is E:\research\749 (`where.py`, `nmodel.py`, `compose.py`, `proto.py`). Everything here
 //! works on plain `f32` luma images (0..255, row by row) and small label maps: no GPU, no model, no catalog. The pieces that need a
 //! model (the depth match, the ADE20K class labels, the detector's boxes) come in as arguments, so the tests run on synthetic pictures.
@@ -10,8 +10,8 @@
 //! * [`sharp_map`]: where the frame is sharp (Tenengrad's fine-scale share, per cell, normalised to the frame's own 2nd..98th percentile).
 //! * [`region_weight`] and [`where_weight`]: which ADE20K classes may gain Texture, and how the sharp map, the depth match and the region
 //!   combine ([`Mode`]).
-//! * [`halo_caps`]: per tile, the Texture at which the edge overshoot of renders at 100/150/200 reaches [`HALO_LEVELS`] luma levels.
-//! * [`amount_map`] and [`raster_alpha`]: the product, and the byte the stored raster holds (amount / 200).
+//! * [`halo_caps`]: per tile, the Texture at which the edge overshoot of renders at [`CAP_LEVELS`] (100/300/500) reaches [`HALO_LEVELS`] luma levels.
+//! * [`amount_map`] and [`raster_alpha`]: the product, and the byte the stored raster holds (amount / 500).
 
 /// The noise sigma (8-bit luma levels, of the app's own Texture-0 render, capture sharpening and noise reduction on) where the veto starts and where it
 /// is complete. It is the SENSOR-noise veto only, for a frame so noisy that Texture would bring the grain out: the yes frames read 1.8 to 4.1 and the
@@ -26,10 +26,13 @@ pub const WHERE_FLOOR: f32 = 0.5;
 pub const OUTSIDE_SUBJECT: f32 = 0.5;
 /// A subject box's edge is feathered over this share of the box's own width and height (2883).
 pub const SUBJECT_FEATHER: f32 = 0.05;
-/// The most the rule asks for: the fit view's cap (JW: the whole-frame view picks lower than 1:1).
-pub const FIT_MAX: f32 = 150.0;
+/// The most the rule asks for: the fit view's cap (JW: the whole-frame view picks lower than 1:1). +300 is the gain (1.15) that +150 was before the
+/// slider went to +500 (#799), so Auto's absolute strength is the same.
+pub const FIT_MAX: f32 = 300.0;
 /// The slider's top (`TEXTURE_MAX` x 100).
-pub const SLIDER_MAX: f32 = 200.0;
+pub const SLIDER_MAX: f32 = 500.0;
+/// The Texture amounts the halo cap is read at: +100, +300 and +500 (the gains 0.30, 1.15 and 2.0 that +100, +150 and +200 were).
+pub const CAP_LEVELS: [f32; 3] = [100.0, 300.0, 500.0];
 /// The halo overshoot, in luma levels, at which a tile's Texture stops.
 pub const HALO_LEVELS: f32 = 20.0;
 /// Tile side of the veto and the cap, in pixels of the working picture.
@@ -480,12 +483,12 @@ fn edges_of(base: &[f32], w: usize, h: usize, tiles_x: usize) -> Vec<Edge> {
     out
 }
 
-/// Per [`TILE`] tile, the Texture (points) at which the halo overshoot reaches [`HALO_LEVELS`], interpolating between the renders at Texture 0, 100,
-/// 150 and 200 (`tex` are the luma of the renders at 100, 150 and 200, `base` the one at 0); never above [`FIT_MAX`]. A tile with fewer than 12 edges
+/// Per [`TILE`] tile, the Texture (points) at which the halo overshoot reaches [`HALO_LEVELS`], interpolating between the renders at Texture 0 and
+/// [`CAP_LEVELS`] (`tex` are the luma of the renders at those, `base` the one at 0); never above [`FIT_MAX`]. A tile with fewer than 12 edges
 /// (nothing says to stop) gets [`FIT_MAX`]. Returns the grid, row by row, and its size.
 pub fn halo_caps(base: &[f32], tex: [&[f32]; 3], w: usize, h: usize) -> (Vec<f32>, usize, usize) {
     let (tw, th) = (w.div_ceil(TILE), h.div_ceil(TILE));
-    let levels = [0.0f32, 100.0, 150.0, 200.0];
+    let levels = [0.0f32, CAP_LEVELS[0], CAP_LEVELS[1], CAP_LEVELS[2]];
     let edges = edges_of(base, w, h, tw);
     let mut d90 = vec![vec![f32::NAN; tw * th]; 3];
     for (k, t) in tex.iter().enumerate() {
@@ -563,7 +566,7 @@ pub fn amount_map(where_w: &[f32], veto: &[f32], cap: &[f32]) -> Vec<f32> {
     where_w.iter().zip(veto).zip(cap).map(|((w, v), c)| (w * v * c).clamp(0.0, FIT_MAX)).collect()
 }
 
-/// The byte the stored raster holds for `amount` points: the mask carries a Texture local of the slider's top, so alpha is `amount / 200`.
+/// The byte the stored raster holds for `amount` points: the mask carries a Texture local of the slider's top, so alpha is `amount / 500`.
 pub fn raster_alpha(amount: f32) -> u8 {
     ((amount / SLIDER_MAX).clamp(0.0, 1.0) * 255.0).round() as u8
 }
@@ -778,13 +781,13 @@ mod tests {
     #[test]
     fn the_halo_cap_is_where_the_overshoot_reaches_twenty_levels() {
         let base = step_render(0.0);
-        // overshoot 12 at +100, 30 at +150 (over 20), 60 at +200: the cap is between 100 and 150: 100 + 50 * (20 - 12) / (30 - 12) = 122.2
-        let (r100, r150, r200) = (step_render(12.0), step_render(30.0), step_render(60.0));
-        let (caps, tw, th) = halo_caps(&base, [&r100, &r150, &r200], 200, 200);
+        // overshoot 12 at +100, 30 at +300 (over 20), 60 at +500: the cap is between 100 and 300: 100 + 200 * (20 - 12) / (30 - 12) = 188.9
+        let (r100, r300, r500) = (step_render(12.0), step_render(30.0), step_render(60.0));
+        let (caps, tw, th) = halo_caps(&base, [&r100, &r300, &r500], 200, 200);
         assert_eq!((tw, th), (4, 4));
         // the tile that holds the edge (x 64..128, y 14..) has more than 12 edge pixels, so it has a cap; a tile with no edge keeps FIT_MAX
         let c = caps[1 * tw + 1];
-        assert!((c - 122.2).abs() < 3.0, "cap {c}");
+        assert!((c - 188.9).abs() < 4.0, "cap {c}");
         assert_eq!(caps[0], FIT_MAX, "a tile without edges has nothing to stop it");
     }
 
@@ -794,9 +797,9 @@ mod tests {
         let clean = step_render(0.0);
         let (caps, tw, _) = halo_caps(&base, [&clean, &clean, &clean], 200, 200);
         assert_eq!(caps[tw + 1], FIT_MAX);
-        // an edge that only halos at 200 would give 190, but is held to 150
-        let (r100, r150, r200) = (step_render(2.0), step_render(5.0), step_render(25.0));
-        let (caps, tw, _) = halo_caps(&base, [&r100, &r150, &r200], 200, 200);
+        // an edge that only halos at +500 would give 450, but is held to FIT_MAX
+        let (r100, r300, r500) = (step_render(2.0), step_render(5.0), step_render(25.0));
+        let (caps, tw, _) = halo_caps(&base, [&r100, &r300, &r500], 200, 200);
         assert_eq!(caps[tw + 1], FIT_MAX);
     }
 
@@ -845,12 +848,12 @@ mod tests {
 
     #[test]
     fn the_amount_is_the_product_clamped_and_the_raster_holds_amount_over_two_hundred() {
-        let a = amount_map(&[1.0, 0.5, 1.0, 1.0], &[1.0, 1.0, 0.0, 1.0], &[150.0, 150.0, 150.0, 400.0]);
-        assert_eq!(a, vec![150.0, 75.0, 0.0, FIT_MAX]);
+        let a = amount_map(&[1.0, 0.5, 1.0, 1.0], &[1.0, 1.0, 0.0, 1.0], &[300.0, 300.0, 300.0, 800.0]);
+        assert_eq!(a, vec![300.0, 150.0, 0.0, FIT_MAX]);
         assert_eq!(raster_alpha(0.0), 0);
-        assert_eq!(raster_alpha(100.0), 128);
-        assert_eq!(raster_alpha(150.0), 191);
-        assert_eq!(raster_alpha(200.0), 255);
+        assert_eq!(raster_alpha(100.0), 51);
+        assert_eq!(raster_alpha(300.0), 153);
+        assert_eq!(raster_alpha(500.0), 255);
         assert_eq!(raster_alpha(999.0), 255);
     }
 
