@@ -2307,7 +2307,7 @@ function groupingInnerHtml(g) {
       </div>
       ${isStack ? `<div class="flag-bar">${stackBarHtml(c)}</div>` : ""}
       <div class="grouping-cap">
-        <span data-act="rename">${label}</span>
+        <div class="grouping-title"><span data-act="rename">${label}</span>${orientIconsHtml(g)}</div>
         <small>${meta}</small>
       </div>`;
 }
@@ -2738,15 +2738,16 @@ function memoCardT(g) {
   const q = st.data.quality;
   const ex = st.view.library.expandedBrackets;
   const epoch = thumbVersionsEpoch;
+  const oe = orientEpoch(); // the crops read for the orientation icons (#875)
   const frames = g.frames || [];
   const m = cardMemo.get(g.key);
-  if (m && m.g === g && m.q === q && m.ex === ex && m.filter === flagFilter && m.epoch === epoch && m.entries.length === frames.length) {
+  if (m && m.g === g && m.q === q && m.ex === ex && m.filter === flagFilter && m.epoch === epoch && m.oe === oe && m.entries.length === frames.length) {
     let same = true;
     for (let i = 0; i < frames.length; i++) if (photos[SLState.keyOf(frames[i].path)] !== m.entries[i]) { same = false; break; }
     if (same) return m.tpl;
   }
   const tpl = groupingCardT(g);
-  cardMemo.set(g.key, { g, q, ex, filter: flagFilter, epoch, entries: frames.map((f) => photos[SLState.keyOf(f.path)]), tpl });
+  cardMemo.set(g.key, { g, q, ex, filter: flagFilter, epoch, oe, entries: frames.map((f) => photos[SLState.keyOf(f.path)]), tpl });
   return tpl;
 }
 
@@ -6446,14 +6447,17 @@ function beginGroupingRename(g, root) {
           slog(`promote to stack failed: ${e}`, "error");
         }
       } else {
-        renameGrouping(g, name, () => renderCollection());
+        renameGrouping(g, name, () => renderCollection(openGrouping !== null));
       }
     }
-    renderCollection();
+    renderCollection(openGrouping !== null); // a stack open (this card is in the stack column): it stays open (#876)
   };
+  // Whatever consumes a key stops it: the document's Enter (edit/open) and Escape (close the stack) are not for the rename's keys (#876).
   input.onkeydown = (e) => {
-    if (e.key === "Enter") commit(true);
-    if (e.key === "Escape") commit(false);
+    if (e.key !== "Enter" && e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    commit(e.key === "Enter");
   };
   input.onblur = () => commit(true);
 }
@@ -6522,8 +6526,10 @@ function beginLoupeRename(g, loupe) {
   };
 
   input.onkeydown = (e) => {
-    if (e.key === "Enter") commit(true);
-    if (e.key === "Escape") commit(false);
+    if (e.key !== "Enter" && e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopImmediatePropagation(); // (#876: see beginGroupingRename)
+    commit(e.key === "Enter");
   };
   input.onblur = () => commit(true);
 }
