@@ -57,9 +57,12 @@ function libraryPhotosMount({ wrap, scroller, list, showing, open }) {
   const counts = () => list.map((c, i) => (shut(c) ? 0 : lists.has(i) ? lists.get(i).length : c.count || 0));
   const blur = (c) => showing === "sensitive" && c.sensitive;
 
-  const headHtml = (c) =>
+  // A collection the catalog has no photos of yet (never opened, so never read) says so; it is not read from its folder here (the list is the
+  // catalog's alone), and opening it reads it.
+  const unread = (c, i) => !shut(c) && c.count > 0 && lists.has(i) && lists.get(i).length === 0;
+  const headHtml = (c, i) =>
     `<h3>${c.locked ? `<span class="lock-mark">🔒</span> ` : ""}${esc(c.name)}</h3>` +
-    `<small>${c.present ? "" : "Not found on disk · "}${c.start ? esc(dateAndRange(c.start, c.end)) : ""}${c.start && !shut(c) ? " · " : ""}${shut(c) ? "" : plural(c.count, "photo")}</small>`;
+    `<small>${c.present ? "" : "Not found on disk · "}${c.start ? esc(dateAndRange(c.start, c.end)) : ""}${c.start && !shut(c) ? " · " : ""}${shut(c) ? "" : plural(c.count, "photo")}${unread(c, i) ? " · Not read yet: open it to read its photos" : ""}</small>`;
 
   function place(el, left, top, width, height) {
     el.style.cssText = `left:${left}px;top:${top}px;width:${width}px;height:${height}px`;
@@ -77,7 +80,14 @@ function libraryPhotosMount({ wrap, scroller, list, showing, open }) {
       return;
     }
     if (stopped) return;
-    for (const i of want) lists.set(i, got[list[i].path] || []);
+    for (const i of want) {
+      lists.set(i, got[list[i].path] || []);
+      const h = els.get(`h:${i}`);
+      if (h) {
+        h.remove(); // redrawn by update with what the list says (an unread collection's header says so)
+        els.delete(`h:${i}`);
+      }
+    }
     update(true);
   }
 
@@ -106,7 +116,7 @@ function libraryPhotosMount({ wrap, scroller, list, showing, open }) {
         h = document.createElement("div");
         h.className = `lp-head${shut(c) ? " shut" : ""}`;
         h.dataset.s = String(i);
-        h.innerHTML = headHtml(c);
+        h.innerHTML = headHtml(c, i);
         wrap.appendChild(h);
         els.set(hk, h);
       }
