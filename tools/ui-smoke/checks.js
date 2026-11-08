@@ -27,6 +27,8 @@
   // panel right after such a click settles it first (the transition itself is looked at in its own section).
   const settleMasks = () => { if (typeof renderMasksPanel === "function" && renderMasksPanel.motion) renderMasksPanel.motion.finish(); };
   const ok = (name, cond, detail) => results.push({ name, pass: !!cond, detail: cond ? "" : detail || "" });
+  // Back goes to the previous PLACE (#877): the checks of the one-level-out way (the first of a session, Esc) start from no history.
+  const freshHistory = () => SL.dispatch({ type: "history.set", history: { list: [], at: -1, moving: false } });
   // A check that cannot be *observed* in this environment is neither a pass nor
   // a failure. Reporting it as either is a lie — green hides a real gap, red
   // cries wolf until people stop reading the output.
@@ -315,7 +317,7 @@
       developContext = null;
       for (const k of ["x", "p", "u", "c"]) press(k);
       ok("in Develop, P/X/U/C do nothing to the hidden drawer", flags.length === 0 && covers.length === 0, JSON.stringify({ flags, covers }));
-      goBack();
+      freshHistory(); goBack();
       ok("...and Back does not close the hidden drawer", closes.length === 0);
 
       // Control: with the Library showing, the same keys and Back do reach the drawer.
@@ -323,7 +325,7 @@
       setScreen("library");
       press("x");
       ok("control: with the Library showing, X rejects", flags.length === 1 && flags[0] === -1, JSON.stringify(flags));
-      goBack();
+      freshHistory(); goBack();
       ok("control: ...and Back closes the drawer", closes.length === 1);
     } finally {
       applyFlag = realFlag;
@@ -485,7 +487,7 @@
       press("Escape");
     } finally {
       if (fullViewIsOpen()) fullViewClose();
-      goBack();
+      freshHistory(); goBack();
       toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
       for (const k of Object.keys(labelMap)) delete labelMap[k];
@@ -537,7 +539,7 @@
       if (pending) $("privacy-cancel").click();
       if ($("privacy-dialog").open) $("privacy-dialog").close();
       if (fullViewIsOpen()) fullViewClose();
-      goBack();
+      freshHistory(); goBack();
       toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
       for (const k of Object.keys(labelMap)) delete labelMap[k];
@@ -752,7 +754,7 @@
       if (fullViewIsOpen()) fullViewClose();
       try { previewViewClose(); } catch (e) {}
       closeLoupe();
-      goBack();
+      freshHistory(); goBack();
       toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
       for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
@@ -972,7 +974,7 @@
       try { previewViewClose(); } catch (e) {}
       closeLoupe();
       shortlistViewPending = null;
-      goBack();
+      freshHistory(); goBack();
       toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
       for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
@@ -1096,7 +1098,7 @@
     } catch (e) {
       results.push({ name: "hand scores (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
-      goBack();
+      freshHistory(); goBack();
       toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
       setQuality(saved.q);
@@ -1285,7 +1287,7 @@
       press("Escape");
       ok("Esc leaves it", !fullViewIsOpen() && focusFile === "c.cr3");
       fig("a").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
-      goBack();
+      freshHistory(); goBack();
       ok("Back (the mouse's side button) closes full-view before the drawer", !fullViewIsOpen() && !!document.querySelector(".stack-loupe"));
 
       ok("/full is a palette word", PALETTE_WORDS.some((w) => w.words.includes("full") && w.view === "full"));
@@ -1721,7 +1723,7 @@
       ok("Back returns to the list, all four masks in it", renderMasksPanel.drill === -1 && host.querySelectorAll(".mask-row").length === 4 && !!host.querySelector(".mask-tiles"));
       host.querySelector('.mask-row[data-mask-row="1"]').click(); settleMasks();
       ok("a click on a row opens that mask", renderMasksPanel.drill === 1 && /Colour/.test(host.querySelector(".mask-drill-head .mask-card-kind").textContent));
-      goBack(); settleMasks();
+      freshHistory(); goBack(); settleMasks();
       ok("Esc / Back (goBack) returns to the list, and does not leave Develop", renderMasksPanel.drill === -1 && !!host.querySelector(".mask-list"));
       // Combine masks, now that there is a mask
       tile("mask").click(); settleMasks();
@@ -2704,11 +2706,11 @@
       flagGlowPaint(el, frames[0].path);
       ok("the flag glow is off while zoomed", getComputedStyle(el.querySelector(".fv-pic")).filter === "none");
 
-      goBack();
+      freshHistory(); goBack();
       ok("Back zooms out one level and stays in full-view", fullViewIsOpen() && fullView.level === FV_ZOOM_MAX - 1);
-      goBack(); goBack();
+      goBack(); freshHistory(); goBack();
       ok("...down to the fitted picture", fullViewIsOpen() && fullView.level === 0);
-      goBack();
+      freshHistory(); goBack();
       ok("...and then it leaves, as it did", !fullViewIsOpen());
 
       fullViewOpen(frames[0].path, g);
@@ -2884,7 +2886,7 @@
       press("Escape");
       ok("Esc closes preview-view first and leaves the drawer open", !previewViewIsOpen() && !!loupe());
       previewViewOpen("E:/x/a.cr3", g);
-      goBack();
+      freshHistory(); goBack();
       ok("Back (the mouse's side button) does the same", !previewViewIsOpen() && !!loupe());
 
       previewViewOpen("E:/x/a.cr3", g);
@@ -5877,6 +5879,7 @@
     try {
       expandStack(groupings[0], null);
       ok("a stack is open", openGrouping === "k1");
+      freshHistory();
       r.open("back");
       r.key("Enter");
       ok("/back closes the open stack", openGrouping === null && !r.isOpen(), String(openGrouping));
@@ -5920,6 +5923,7 @@
     try {
       expandStack(groupings[0], null);
       ok("(a stack is open)", !!document.querySelector(".stack-loupe"));
+      freshHistory();
       r.open("back");
       r.key("Enter");
       ok("/back closes the open stack, as Back does", openGrouping === null && !!document.querySelector(".stack-loupe.leaving"), `${openGrouping} ${r.status()}`);
@@ -6436,7 +6440,7 @@
           press("Escape");
           ok("Esc with " + name + " open closes only it: Winnow stays", was && !isOpen() && winnowOn() && document.body.classList.contains("winnow-view"), `${was} ${isOpen()} ${winnowOn()}`);
           openIt(); SL.flush();
-          goBack();
+          freshHistory(); goBack();
           ok("...and Back (the mouse button) does the same", !isOpen() && winnowOn(), `${isOpen()} ${winnowOn()}`);
         }
         press("Escape");
@@ -8599,16 +8603,16 @@
         openInDevelop(many[2].path, g);
         await wait(60);
         showView("analysis");
-        goBack();
+        freshHistory(); goBack();
         await wait(30);
         ok("Back from Analysis goes to Develop, not Home", onScreen("develop"), SL.getState().view.screen);
         showView("library");
         showView("import");
-        goBack();
+        freshHistory(); goBack();
         ok("Back from Import goes to the screen the user came from (the library), not Home", onScreen("library"), SL.getState().view.screen);
         showView("develop");
         showView("dev");
-        goBack();
+        freshHistory(); goBack();
         ok("...and from the Dev screen to Develop", onScreen("develop"), SL.getState().view.screen);
         showView("library");
         // (h): Develop by its tab, from a drawer with preview-view open: Back goes to THAT drawer as it is now
@@ -8636,7 +8640,7 @@
             const at = v.scrollTop;
             document.querySelector('.coll-card[data-i="20"]').click();
             await wait(80);
-            goBack();
+            freshHistory(); goBack();
             await wait(120);
             ok("Back from a collection to the list keeps the list's scroll", at > 100 && Math.abs(views.library.scrollTop - at) <= 2, `${at} -> ${views.library.scrollTop}`);
           } finally {
@@ -8804,6 +8808,90 @@
         openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
         for (const k of Object.keys(dimsMap)) delete dimsMap[k];
         Object.assign(dimsMap, saved.dims);
+        $("library-body").innerHTML = saved.html;
+        toggleScreen("library", wasLib);
+      }
+    }
+
+    // --- #877: Back and Forward are a browser's ------------------------------------------------------------------------------------------------
+    {
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, groupings, html: $("library-body").innerHTML, hist: SL.getState().view.history };
+      const wasLib = onScreen("library");
+      const realOverlay = closeTopOverlay;
+      try {
+        setScreen("library");
+        openCollection = { name: "c877", path: "E:/c877" };
+        const mk = (n) => ({ filename: n, path: `E:/c877/${n}`, captured: "10:00", epoch: 1000 });
+        const stackOf = (key) => { const frames = [mk(`${key}1.CR3`), mk(`${key}2.CR3`)]; return { key, uuid: "u-" + key, is_stack: true, count: 2, start: 0, end: 0, frames, name: key.toUpperCase() }; };
+        groupings = [stackOf("s1"), stackOf("s2")];
+        $("library-body").innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
+        tagGroupingFrames();
+        const settle877 = async () => { SL.flush(); await wait(250); SL.flush(); };
+        freshHistory();
+        navRecord(); // what is on screen now is the first place (a real session records it when the collection opens)
+        await settle877();
+        const hist = () => SL.getState().view.history;
+        const placeNames = () => hist().list.map((l) => l.stack || "grid").join(",");
+        ok("the grid is the first place", placeNames() === "grid", placeNames());
+        expandStack(groupings[0], null);
+        await settle877();
+        ok("opening a stack is a place of its own", placeNames() === "grid,s1" && openGrouping === "s1", `${placeNames()} ${openGrouping}`);
+        closeLoupe();
+        await settle877();
+        ok("closing it is the grid again, a new place", placeNames() === "grid,s1,grid" && openGrouping === null, `${placeNames()} ${openGrouping}`);
+        // JW's case: the stack, then the grid, then Back is the stack, not one level out of the grid
+        goBack();
+        await settle877();
+        ok("JW's case: from the grid, Back reopens the stack that was open before it", openGrouping === "s1" && hist().at === 1, `${openGrouping} at ${hist().at}`);
+        goBack();
+        await settle877();
+        ok("Back again is the grid", openGrouping === null && hist().at === 0, `${openGrouping} at ${hist().at}`);
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 4, bubbles: true, cancelable: true }));
+        await settle877();
+        ok("the mouse's Forward button (button 4) goes forward to the stack", openGrouping === "s1" && hist().at === 1, `${openGrouping} at ${hist().at}`);
+        ok("...and the Forward button's own press is kept from the browser's handling", (() => { const e = new MouseEvent("mousedown", { button: 4, bubbles: true, cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; })());
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", altKey: true, bubbles: true, cancelable: true }));
+        await settle877();
+        ok("Alt+Left is Back and Alt+Right is Forward", openGrouping === null && hist().at === 0, `${openGrouping} at ${hist().at}`);
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", altKey: true, bubbles: true, cancelable: true }));
+        await settle877();
+        ok("...Alt+Right reopens it", openGrouping === "s1" && hist().at === 1, `${openGrouping} at ${hist().at}`);
+        // a card (or any layer above) takes the Back first and the history stays where it is
+        let hit = 0;
+        closeTopOverlay = () => { hit++; return true; };
+        goBack();
+        closeTopOverlay = realOverlay;
+        await settle877();
+        ok("with a card open, Back closes the card and goes nowhere", hit === 1 && hist().at === 1 && openGrouping === "s1", `${hit} ${hist().at} ${openGrouping}`);
+        // a navigation after Back drops what was forward
+        goBack();
+        await settle877();
+        expandStack(groupings[1], null);
+        await settle877();
+        ok("a new place after Back drops the forward ones", placeNames() === "grid,s2" && hist().at === 1, placeNames());
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 4, bubbles: true, cancelable: true }));
+        await settle877();
+        ok("...so Forward has nowhere to go", openGrouping === "s2" && hist().at === 1, `${openGrouping} ${hist().at}`);
+        // Esc is not Back: it closes the stack and the history has nothing to say
+        const before = JSON.stringify(hist().list.map((l) => l.stack));
+        goBack({ escape: true });
+        await settle877();
+        ok("Esc's way (goBack with escape) closes the stack one level out, whatever the history holds", openGrouping === null, String(openGrouping));
+        // the first place of a session: Back is one level out
+        freshHistory();
+        expandStack(groupings[0], null);
+        freshHistory();
+        goBack();
+        await settle877();
+        ok("with no earlier place, Back is one level out: the stack closes", openGrouping === null, String(openGrouping));
+      } catch (e) {
+        results.push({ name: "Back and Forward (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        closeTopOverlay = realOverlay;
+        try { removeLoupe(); } catch (e) {}
+        openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+        groupings = saved.groupings;
+        SL.dispatch({ type: "history.set", history: { list: saved.hist.list, at: saved.hist.at, moving: false } });
         $("library-body").innerHTML = saved.html;
         toggleScreen("library", wasLib);
       }
@@ -18123,9 +18211,10 @@
       const esc = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       const ways = {
         // (with a card open the first Back closes the card and the second leaves the collection)
-        "Back": () => { goBack(); if (openCollection) goBack(); },
+        "Back": () => { freshHistory(); goBack(); if (openCollection) goBack(); },
         "the mouse's side button": () => {
           const side = () => window.dispatchEvent(new MouseEvent("mouseup", { button: 3, bubbles: true, cancelable: true }));
+          freshHistory();
           side();
           if (openCollection) side();
         },

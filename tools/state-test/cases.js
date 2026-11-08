@@ -79,6 +79,7 @@ const cases = [
   { type: "library.select", name: "the stacks' anchor is its own and leaves the photos' anchor alone", before: state((s) => { s.view.library.selection.anchor = "e:/x/a1.cr3"; }),
     args: { stackAnchor: "k3" }, touches: ["view.library"], expect: (o) => { eq([o.view.library.selection.stackAnchor, o.view.library.selection.anchor], ["k3", "e:/x/a1.cr3"]); } },
   { type: "library.select", name: "selecting what is already selected changes nothing", before: state((s) => { withStacks(s); s.view.library.selection.stacks = ["a"]; }), args: { stacks: ["a"] }, touches: [], expect: (o, b) => { is(o.view === b.view); } },
+  { type: "history.set", name: "replaces the history", before: state(), args: { history: { list: [{ screen: "library", path: "E:/c", stack: null, level: 1 }], at: 0, moving: false } }, touches: ["view.history"], expect: (o) => { eq(o.view.history.at, 0); } },
   { type: "library.size.set", name: "sets the size", before: state(), args: { size: "l" }, touches: ["view.library"], expect: (o) => { eq(o.view.library.size, "l"); } },
   { type: "library.flagFilter.set", name: "the filter may be empty: no flag chosen, nothing shown", before: state(), args: { filter: "" }, touches: ["view.library"], expect: (o) => { is(o.view.library.flagFilter === ""); } },
   { type: "library.flagFilter.set", name: "sets the filter", before: state(), args: { filter: "p" }, touches: ["view.library"], expect: (o) => { eq(o.view.library.flagFilter, "p"); } },

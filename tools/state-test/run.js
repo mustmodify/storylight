@@ -10,6 +10,7 @@
 const { cases, reconcileCases, sequences, clone, state, eq, is, stack } = require("./cases.js");
 const S = require("../../ui/state/transforms.js");
 require("../../ui/state/restore.js");
+require("../../ui/state/history.js");
 
 const failures = [];
 let passed = 0;
@@ -318,6 +319,87 @@ record("the dev action log gets the type, the time and the frame of every dispat
     eq(R.plan({ path: "E:/c", stack: "s2" }, data), { stack: "s2", level: 2, photo: "E:/c/d.cr3", winnow: null });
     eq(R.plan({ path: "E:/c", stack: "s1", level: 3, photo: "E:/c/zz.cr3" }, data), { stack: "s1", level: 2, photo: "E:/c/a.cr3", winnow: null });
     eq(R.plan({ path: "E:/c", stack: "gone", level: 3, photo: "E:/c/zz.cr3" }, data), { stack: null, level: 1, photo: null, winnow: null });
+  });
+}
+
+// ---- 5. the Library's history (#877) --------------------------------------------------------------------------------------------------
+{
+  const H = S.history;
+  const L = (screen, path, stack, extra) => Object.assign({ screen, path, stack, level: stack ? 2 : 1 }, extra);
+  const grid = L("library", "E:/c", null), stk = L("library", "E:/c", "s1"), prev = L("library", "E:/c", "s1", { level: 3, photo: "E:/c/a.cr3" }), list = L("library", null, null);
+  const walk = (...locs) => locs.reduce((h, l) => H.push(h, l), H.empty());
+  record("history: push adds after the cursor and moves it to the end", () => {
+    const h = walk(list, grid, stk);
+    eq([h.list.length, h.at], [3, 2]);
+    eq(H.current(h), stk);
+  });
+  record("history: the same location is not pushed twice (case of the path does not matter); a newer scroll replaces the old", () => {
+    const h = walk(grid, stk);
+    is(H.push(h, Object.assign({}, stk, { path: "e:/C" })) === h, "same history object");
+    const h2 = H.push(h, Object.assign({}, stk, { scroll: { grid: 0, column: 40, frames: 0 } }));
+    eq([h2.list.length, H.current(h2).scroll.column], [2, 40]);
+  });
+  record("history: JW's case: the stack, then the grid, then Back reopens the stack", () => {
+    const h = walk(list, stk, grid);
+    const r = H.back(h);
+    eq(r.loc, stk);
+    eq(r.history.at, 1);
+  });
+  record("history: Back twice and Forward once", () => {
+    let h = walk(list, grid, stk, prev);
+    h = H.back(h).history;
+    h = H.back(h).history;
+    eq(H.current(h), grid);
+    const f = H.forward(h);
+    eq(f.loc, stk);
+  });
+  record("history: a navigation after Back drops what was forward", () => {
+    let h = walk(list, grid, stk);
+    h = H.back(h).history;
+    h = H.push(h, L("library", "E:/other", null));
+    eq(h.list.map((l) => l.path), [null, "E:/c", "E:/other"]);
+    is(H.forward(h) === null, "nothing ahead");
+  });
+  record("history: no earlier entry: Back is null, so the caller goes one level out; no later entry: Forward is null", () => {
+    const h = walk(grid);
+    is(H.back(h) === null && H.forward(h) === null);
+    is(H.back(H.empty()) === null);
+  });
+  record("history: a location that is gone is skipped, in both directions", () => {
+    const h = walk(list, stk, grid, prev);
+    const alive = (l) => l.stack !== "s1";
+    const b = H.back(h, alive);
+    eq(b.loc, grid);
+    const b2 = H.back(b.history, alive);
+    eq(b2.loc, list);
+    const f = H.forward(b2.history, alive);
+    eq(f.loc, grid);
+    is(H.forward(f.history, alive) === null, "the last entry is dead too");
+  });
+  record("history: stepping to another photo in preview-view or Develop is the same place: the entry takes the newer photo", () => {
+    let h = walk(grid, prev);
+    h = H.push(h, Object.assign({}, prev, { photo: "E:/c/b.cr3" }));
+    eq([h.list.length, H.current(h).photo], [2, "E:/c/b.cr3"]);
+    const d = L("develop", "E:/c", "s1", { develop: "E:/c/a.cr3" });
+    h = H.push(H.push(h, d), Object.assign({}, d, { develop: "E:/c/z.cr3" }));
+    eq([h.list.length, H.current(h).develop], [3, "E:/c/z.cr3"]);
+  });
+  record("history: settle replaces the cursor's entry with what was really shown", () => {
+    let h = walk(list, stk, grid);
+    h = H.back(h).history;
+    h = H.settle(h, grid); // the stack was gone: the grid is what showed
+    eq([h.list.length, h.at, H.current(h)], [3, 1, grid]);
+  });
+  record("history: leaving takes the scroll onto the cursor's entry only", () => {
+    let h = walk(list, grid);
+    h = H.leave(h, { grid: 300, column: 0, frames: 0 });
+    eq([h.list[0].scroll, h.list[1].scroll.grid], [undefined, 300]);
+    is(H.leave(h, { grid: 300, column: 0, frames: 0 }) === h);
+  });
+  record("history: it keeps at most MAX entries, the newest", () => {
+    let h = H.empty();
+    for (let i = 0; i < H.MAX + 20; i++) h = H.push(h, L("library", "E:/c" + i, null));
+    eq([h.list.length, h.at, h.list[0].path], [H.MAX, H.MAX - 1, "E:/c20"]);
   });
 }
 

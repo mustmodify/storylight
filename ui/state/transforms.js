@@ -15,6 +15,7 @@
   S.initial = () => ({
     view: {
       from: "", // the screen that showed before this one (Back from Analysis, Settings, Import or Dev goes there, #850)
+      history: { list: [], at: -1, moving: false }, // the Library's history of locations (#877, ui/state/history.js); `moving` while a Back or Forward is putting a location back, so it is not recorded again
       screen: "home", // home | import | library | develop | analysis | hdr | settings | dev; "" when none is showing (a check can ask for that)
       library: {
         collection: null, // the open collection's uuid; null at the library root
@@ -197,6 +198,9 @@
     if (!SCREENS.includes(screen)) throw new Error(`${screen} is not a screen`);
     return same(v.screen === screen ? v : Object.assign({}, v, { screen, from: v.screen || v.from }), d);
   });
+
+  // The Library's history (#877): the whole value is replaced by ui/state/history.js's functions, in ui/navhistory.js.
+  def("history.set", (v, d, { history }) => same(v.history === history ? v : Object.assign({}, v, { history }), d));
 
   // --- view: the library ---
   def("library.stack.open", (v, d, { key, photo }) => {

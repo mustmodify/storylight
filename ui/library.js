@@ -6984,7 +6984,7 @@ window.addEventListener("keydown", (e) => {
     // The crop tool and the eyedropper are the innermost things open: develop.js closes them (its handler runs first).
     if (cropToolOn || wbEyedropperOn) return;
     e.preventDefault();
-    goBack(); // the same order as the side button: one zoom level out first (#613)
+    goBack({ escape: true }); // the same order as the side button: one zoom level out first (#613); Esc is not Back through the history (#877)
   }
 });
 
@@ -6999,11 +6999,17 @@ tabs.library.onclick = () => {
 // uses in each context (context menu, then loupe, then develop), extended
 // with the two levels those don't cover: a collection's grid back to the
 // collections list, and any non-Home view back to Home.
-function goBack() {
+//
+// Back is a browser's (#877): after the layers above (a card, a menu, the mask drill-in, full view, Develop's zoom) it goes to the PREVIOUS PLACE
+// the user was at (ui/navhistory.js), even when that is deeper than here: from the grid, Back reopens the stack that was open before it. With no
+// earlier place (the first of the session) it is one level out, as below. Esc passes `escape` and keeps its own meaning, one level out.
+function goBack({ escape = false } = {}) {
   if (closeTopOverlay()) return; // a card, the health dropdown or the Tasks panel takes the Back first (#847)
   if (typeof maskDrillBack === "function" && maskDrillBack()) return; // one mask's settings go back to the list of masks (#853)
   if (fullViewIsOpen()) { fullViewBack(); return; } // zoomed out one level first (#605)
   if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
+  if (onScreen("develop") && zoomOutOne()) return; // Develop's zoom steps out before it leaves (JW)
+  if (!escape && navStep(-1)) return;
   if (previewViewIsOpen() && onScreen("library")) { previewViewClose(); return; }
   if (onScreen("hdr")) { hdrClose(); return; }
   if (onScreen("library") && stackOpen()) { closeLoupeByUser(); return; }
@@ -7028,13 +7034,22 @@ function goBack() {
 // useful in this single-page app — preventDefault on both mousedown and
 // mouseup suppresses that reliably, then goBack() does the actual work.
 window.addEventListener("mousedown", (e) => {
-  if (e.button === 3) e.preventDefault();
+  if (e.button === 3 || e.button === 4) e.preventDefault();
 });
 window.addEventListener("mouseup", (e) => {
-  if (e.button !== 3) return;
+  if (e.button !== 3 && e.button !== 4) return;
   e.preventDefault();
   if (document.activeElement && document.activeElement.matches("input, textarea")) return;
-  goBack();
+  if (e.button === 3) goBack();
+  else goForward(); // XButton2, the Forward button (#877)
+});
+// Alt+Left and Alt+Right, as a browser's (#877).
+window.addEventListener("keydown", (e) => {
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+  if (e.target && e.target.matches && e.target.matches("input, textarea")) return;
+  e.preventDefault();
+  if (e.key === "ArrowLeft") goBack();
+  else goForward();
 });
 // The Develop viewport is a native Win32 child window (the wgpu photo
 // surface), not part of the WebView2 DOM — a mouseup listener never fires
@@ -7042,6 +7057,7 @@ window.addEventListener("mouseup", (e) => {
 // the back button from its own window procedure instead (viewport_wndproc in
 // main.rs); this is the JS half of that path.
 listen("viewport://mouse-back", () => goBack());
+listen("viewport://mouse-forward", () => goForward());
 // The render thread replaced the viewport after a panic (render.rs): the new
 // one is empty, so put the photo on screen back, with its saved edit. Once
 // per photo per half minute: a photo that panics every time it loads would

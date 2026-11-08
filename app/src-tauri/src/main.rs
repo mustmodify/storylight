@@ -255,6 +255,7 @@ static VIEWPORT_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock
 
 const WM_XBUTTONUP: u32 = 0x020C;
 const XBUTTON1: u16 = 1;
+const XBUTTON2: u16 = 2;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
@@ -391,10 +392,11 @@ fn viewport_wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     match msg {
         WM_XBUTTONUP => {
             let xbutton = ((wp.0 >> 16) & 0xFFFF) as u16;
-            if xbutton == XBUTTON1 {
+            // Back and Forward, as a browser's two side buttons (#877)
+            if xbutton == XBUTTON1 || xbutton == XBUTTON2 {
                 if let Some(app) = VIEWPORT_APP.get() {
                     use tauri::Emitter;
-                    let _ = app.emit("viewport://mouse-back", ());
+                    let _ = app.emit(if xbutton == XBUTTON1 { "viewport://mouse-back" } else { "viewport://mouse-forward" }, ());
                 }
             }
         }
