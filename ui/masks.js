@@ -172,8 +172,18 @@ const MASK_WORDS = {
   tilesHead: "Add a mask",
   tilesAi: "From the photo",
   tilesHand: "By hand",
-  back: "Masks",
-  backTip: "Back to the list of masks (Esc)",
+  close: "Close",
+  closeTip: "Close this mask and go back to the list (Esc)",
+  trashTip: "Delete this mask",
+  kindAi: "AI \u00b7 found by the model",
+  kindRule: (word) => `${word} rule`,
+  kindRules: (n) => `${n} rules`,
+  scope: (name) => `Changes here apply only where <b>${esc(name)}</b> is selected.`,
+  secSelects: "What it selects",
+  secChanges: "What it changes",
+  amountCap: "Overall: scales everything below",
+  adjustCap: "Adjustments",
+  secAiSummary: "As the model found it. Open to refine.",
   openTip: "Open this mask's settings",
   needMask: "Needs another mask to combine: make one first",
   tileFull: "Limit reached: a photo has at most 8 masks.",
@@ -202,6 +212,8 @@ const MASK_ICONS = {
   mask: maskIcon('<path d="M12 4l8 4l-8 4l-8 -4l8 -4"/><path d="M4 12l8 4l8 -4"/><path d="M4 16l8 4l8 -4"/>'),
   eye: maskIcon('<circle cx="12" cy="12" r="2"/><path d="M22 12c-2.667 4.667 -6 7 -10 7s-7.333 -2.333 -10 -7c2.667 -4.667 6 -7 10 -7s7.333 2.333 10 7"/>'),
   eyeOff: maskIcon('<path d="M10.585 10.587a2 2 0 0 0 2.829 2.828"/><path d="M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.600 0 -6.600 -2 -9 -6c1.272 -2.120 2.712 -3.678 4.320 -4.674m2.860 -1.146a9.055 9.055 0 0 1 1.820 -.180c3.600 0 6.600 2 9 6c-.666 1.110 -1.379 2.067 -2.138 2.870"/><path d="M3 3l18 18"/>'),
+  trash: maskIcon('<path d="M4 7h16"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12"/><path d="M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3"/>'),
+  close: maskIcon('<path d="M18 6l-12 12"/><path d="M6 6l12 12"/>'),
   raster: maskIcon('<circle cx="12" cy="12" r="3"/><path d="M4 8v-2a2 2 0 0 1 2 -2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/>'),
 };
 
@@ -220,6 +232,10 @@ const MASK_TILES = [
   { id: "radial", label: "Radial gradient" },
   { id: "mask", label: "Combine masks" },
 ];
+
+/// How long the drill-in and the way back take, in ms: 280 x 1.25 (JW: "maybe 25% slower"), one constant so a later tweak is one line (#853).
+const MASK_MOTION_MS = 350;
+const MASK_MOTION_EASE = "cubic-bezier(.2,.8,.2,1)";
 
 /// The mask drawn over the photo now, counting from 1 (0 = none). View state.
 // loose: a framework handle (observer, directive, animation frame): not state
@@ -358,12 +374,22 @@ function maskOverlayOff() {
   if (maskOverlay) setMaskOverlay(0);
   renderMasksPanel.coverage = null;
   renderMasksPanel.drill = -1; // a photo or a tab left: the next visit starts at the list (#853)
+  renderMasksPanel.shown = -1;
+  if (renderMasksPanel.motion) renderMasksPanel.motion.finish();
+  maskScopeOff();
+}
+
+/// The right panel's other parts (histogram, tabs) are out of the way while one mask's settings are open (#853); this puts them back.
+function maskScopeOff() {
+  const aside = document.querySelector("#view-develop > aside");
+  if (aside) aside.classList.remove("mask-scoped");
 }
 
 /// Esc / Back from one mask's settings to the list. True when it was open (goBack asks first).
 function maskDrillBack() {
   if (!(renderMasksPanel.drill >= 0) || typeof developTab === "undefined" || developTab !== "masks") return false;
   renderMasksPanel.drill = -1;
+  renderMasksPanel.go = { back: true };
   const host = document.getElementById("develop-controls");
   if (host) renderMasksPanel(host);
   return true;
@@ -486,30 +512,67 @@ function componentHtml(c, ci, count, mi) {
   </div>`;
 }
 
+/// What a mask is, in a line under its name: 'AI · found by the model', 'Brightness rule', '3 rules', 'Linear gradient'.
+function maskKindLine(m) {
+  if (m.group) return MASK_WORDS.kindAi;
+  const comps = m.components.length ? m.components : [newComponent("luminance")];
+  if (comps.length > 1) return MASK_WORDS.kindRules(comps.length);
+  const k = MASK_KINDS.find((x) => x.id === comps[0].kind);
+  const word = k ? k.label : "Mask";
+  return comps[0].kind === "luminance" || comps[0].kind === "hue" ? MASK_WORDS.kindRule(word) : word;
+}
+
+/// One icon button of a mask's card: the eye, the trash, the X. They turn teal on hover (JW: uniformity).
+const maskIbtn = (attrs, title, icon, cls = "") => `<button type="button" class="mask-ibtn${cls}" ${attrs} title="${esc(title)}">${icon}</button>`;
+
+/// The inside of a mask's card, the same in the list's row and in the open mask's header (#853: "this row is now the thing"): the thumbnail
+/// place (the kind's icon for now), the name and what kind it is, then its controls. `head` is the header: its name is the mask's own box,
+/// it has the X, and the row's short 'no match' note is not there.
+function maskCardInner(m, i, head) {
+  const kind = m.components[0] ? m.components[0].kind : "luminance";
+  const live = m.enabled !== false;
+  const on = i + 1 === maskOverlay;
+  const name = head
+    ? `<input type="text" class="mask-name mask-card-name" data-mk="name" value="${esc(m.name)}" maxlength="40" aria-label="Mask name">`
+    : `<input type="text" class="mask-row-name mask-card-name" data-row-name="${i}" value="${esc(m.name)}" maxlength="40" aria-label="Mask name">`;
+  return `<span class="mask-thumb">${MASK_ICONS[kind] || ""}</span>` +
+    `<span class="mask-card-text">${name}<span class="mask-card-kind">${esc(maskKindLine(m))}</span></span>` +
+    (head ? "" : `<span class="mask-row-note" data-mask-note="${i}" data-short="1" hidden></span>`) +
+    `<span class="mask-card-ctl">` +
+    `<button type="button" class="link mask-show${on ? " on" : ""}" data-mask-show="${i}" title="${esc(MASK_WORDS.showTip)}">${on ? MASK_WORDS.hide : MASK_WORDS.show}</button>` +
+    maskIbtn(`data-mask-eye="${i}" aria-pressed="${live ? "true" : "false"}"`, live ? MASK_WORDS.eyeOn : MASK_WORDS.eyeOff, live ? MASK_ICONS.eye : MASK_ICONS.eyeOff, live ? " mask-eye" : " mask-eye off") +
+    maskIbtn(`data-mask-del="${i}"`, MASK_WORDS.trashTip, MASK_ICONS.trash) +
+    (head ? maskIbtn(`id="mask-back"`, MASK_WORDS.closeTip, MASK_ICONS.close, " mask-close") : "") +
+    `</span>`;
+}
+
 function maskHtml(m, i) {
   const comps = m.components.length ? m.components : [newComponent("luminance")];
   const locals = MASK_LOCALS.map((r) =>
     maskSliderHtml(`data-lk="${r.k}"`, `lk:${r.k}`, r.label, r.label, m.local[r.k] || 0, r.min, r.max, r.step, maskFmt(r, m.local[r.k] || 0), 0)
   ).join("");
-  const on = i + 1 === maskOverlay;
-  return `<section class="dev-section mask-card" data-mask="${i}">
-    <div class="dev-section-head mask-head">
-      <input type="text" class="mask-name" data-mk="name" value="${esc(m.name)}" maxlength="40" aria-label="Mask name">
-      <button type="button" class="link mask-show${on ? " on" : ""}" data-mask-show="${i}" title="${esc(MASK_WORDS.showTip)}">${on ? MASK_WORDS.hide : MASK_WORDS.show}</button>
-      <button type="button" class="link" data-mask-del="${i}">${MASK_WORDS.del}</button>
-    </div>
-    <div class="dev-section-body">
-      ${maskTreeHtml(developState.masks || [], i)}
+  const fold = renderMasksPanel.fold;
+  const folded = (sec) => { const k = `${m.id ?? i}:${sec}`; return k in fold ? fold[k] : sec === "sel" && !!m.group; };
+  const sec = (id, title, summary, body) => `<div class="mask-sec${folded(id) ? " folded" : ""}" data-sec="${id}">` +
+    `<div class="mask-sec-head" data-mask-fold="${id}" role="button" tabindex="0" aria-expanded="${folded(id) ? "false" : "true"}"><b>${esc(title)}</b><i aria-hidden="true">▾</i></div>` +
+    `${summary ? `<div class="mask-sec-sum">${esc(summary)}</div>` : ""}<div class="mask-sec-body">${body}</div></div>`;
+  const selects = `${maskTreeHtml(developState.masks || [], i)}
       ${maskSkyHtml(m)}
-      <div class="mask-line">
-        <label title="${esc(MASK_WORDS.invertTip)}"><input type="checkbox" data-mk="invert"${m.invert ? " checked" : ""}> ${MASK_WORDS.invert}</label>
-      </div>
-      ${maskSliderHtml('data-mk="amount"', "mk:amount", MASK_WORDS.amount, "how strongly the mask applies", m.amount, 0, 100, 1, `${Math.round(m.amount)}`, 100)}
       ${comps.map((c, ci) => componentHtml(c, ci, comps.length, i)).join("")}
       <div class="mask-line"><button type="button" class="link" data-comp-add="${i}" title="${esc(MASK_WORDS.addRangeTip)}"${comps.length >= MASK_COMPONENTS_MAX ? " disabled" : ""}>+ ${MASK_WORDS.addRange}</button></div>
-      <div class="dev-note">${MASK_WORDS.adjust}</div>
-      ${locals}
-    </div>
+      <div class="mask-line">
+        <label title="${esc(MASK_WORDS.invertTip)}"><input type="checkbox" data-mk="invert"${m.invert ? " checked" : ""}> ${MASK_WORDS.invert}</label>
+      </div>`;
+  // Amount scales the whole mask, every slider below it (JW 2851): its own block with its own caption, a rule under it, a heavier track
+  const changes = `<div class="mask-amount"><div class="mask-amount-cap">${MASK_WORDS.amountCap}</div>${maskSliderHtml('data-mk="amount"', "mk:amount", MASK_WORDS.amount, "how strongly the mask applies", m.amount, 0, 100, 1, `${Math.round(m.amount)}`, 100)}</div>
+      <div class="mask-amount-cap mask-adjust-cap">${MASK_WORDS.adjustCap}</div>
+      ${locals}`;
+  return `<section class="mask-card" data-mask="${i}">
+    <div class="mask-drill-head mask-card-bar">${maskCardInner(m, i, true)}</div>
+    ${maskViewBarHtml()}<div class="mask-nomatch" data-mask-note="${i}" hidden></div>
+    <div class="mask-scope">${MASK_WORDS.scope(m.name)}</div>
+    ${sec("sel", MASK_WORDS.secSelects, m.group ? MASK_WORDS.secAiSummary : "", selects)}
+    ${sec("chg", MASK_WORDS.secChanges, "", changes)}
   </section>`;
 }
 
@@ -554,40 +617,49 @@ async function setMaskSky(m, patch) {
   }
 }
 
-/// Draw the Masks tab into `host`.
+/// The open mask's settings, drawn: the frame is the `.mask-drill`, the header is the mask's own row.
+function maskDrillHtml(masks, drill) {
+  return `<div class="mask-drill" data-drill="${drill}">${maskHtml(masks[drill], drill)}</div>`;
+}
+
+const maskReducedMotion = () => !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion)").matches);
+
+/// Draw the Masks tab into `host`. Going into a mask or back out of it is one continuous motion when a click asked for it (`renderMasksPanel.go`,
+/// set by the click that opens, the X and Esc): see maskMotionIn and maskMotionOut. A render that finds one running finishes it first.
 function renderMasksPanel(host) {
+  if (renderMasksPanel.motion) renderMasksPanel.motion.finish();
   renderMasksPanel.lastHost = host;
   const masks = developState.masks || [];
   // a mask the AI made while the panel was open: it was asked for by a tile, so the panel opens it (#853)
   if (renderMasksPanel.pendingFrom != null && masks.length > renderMasksPanel.pendingFrom) {
     renderMasksPanel.drill = masks.length - 1;
     renderMasksPanel.pendingFrom = null;
+    renderMasksPanel.go = { from: null };
   }
   if (!(renderMasksPanel.drill >= 0 && renderMasksPanel.drill < masks.length)) renderMasksPanel.drill = -1;
   const drill = renderMasksPanel.drill;
+  const go = renderMasksPanel.go;
+  renderMasksPanel.go = null;
+  const was = renderMasksPanel.shown;
+  renderMasksPanel.shown = drill;
+  const moving = !!go && host.childElementCount > 0 && ((was < 0 && drill >= 0) || (was >= 0 && drill < 0));
+  if (moving && !maskReducedMotion()) return drill >= 0 ? maskMotionIn(host, drill, go.from) : maskMotionOut(host, was);
+  paintMasksPanel(host, masks, drill);
+  if (moving) host.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120 }); // reduced motion: a cross-fade, no movement
+}
+
+/// The panel at rest: the list and the tiles, or one mask's settings (and then the histogram and the tabs step aside).
+function paintMasksPanel(host, masks, drill) {
+  const aside = host.parentElement;
+  if (aside) aside.classList.toggle("mask-scoped", drill >= 0);
   if (drill >= 0) {
-    const m = masks[drill];
-    const first = m.components[0] ? m.components[0].kind : "luminance";
-    host.innerHTML =
-      `<div class="mask-drill" data-drill="${drill}"><div class="mask-drill-head"><button type="button" class="mask-backbtn" id="mask-back" title="${esc(MASK_WORDS.backTip)}">\u25c0 ${MASK_WORDS.back}</button>` +
-      `<span class="mask-drill-name">${MASK_ICONS[first] || ""}<span>${esc(m.name)}</span></span></div>` +
-      `${maskViewBarHtml()}<div class="mask-nomatch" data-mask-note="${drill}" hidden></div>${maskHtml(m, drill)}</div>`;
+    host.innerHTML = maskDrillHtml(masks, drill);
     wireMasksPanel(host);
     maskCoverageSoon();
     return;
   }
   const rows = masks
-    .map((m, i) => {
-      const kind = m.components[0] ? m.components[0].kind : "luminance";
-      const on = i + 1 === maskOverlay;
-      const live = m.enabled !== false;
-      return `<div class="mask-row${live ? "" : " off"}" data-mask-row="${i}" title="${esc(MASK_WORDS.openTip)}">${MASK_ICONS[kind] || ""}` +
-        `<input type="text" class="mask-row-name" data-row-name="${i}" value="${esc(m.name)}" maxlength="40" aria-label="Mask name">` +
-        `<span class="mask-row-note" data-mask-note="${i}" data-short="1" hidden></span>` +
-        `<button type="button" class="link mask-eye${live ? "" : " off"}" data-mask-eye="${i}" aria-pressed="${live ? "true" : "false"}" title="${esc(live ? MASK_WORDS.eyeOn : MASK_WORDS.eyeOff)}">${live ? MASK_ICONS.eye : MASK_ICONS.eyeOff}</button>` +
-        `<button type="button" class="link mask-show${on ? " on" : ""}" data-mask-show="${i}" title="${esc(MASK_WORDS.showTip)}">${on ? MASK_WORDS.hide : MASK_WORDS.show}</button>` +
-        `<button type="button" class="link" data-mask-del="${i}" title="${esc(MASK_WORDS.del)}">\u2715</button></div>`;
-    })
+    .map((m, i) => `<div class="mask-row mask-card-bar${m.enabled !== false ? "" : " off"}" data-mask-row="${i}" title="${esc(MASK_WORDS.openTip)}">${maskCardInner(m, i, false)}</div>`)
     .join("");
   const list = `<div class="mask-list"><div class="mask-section-head">${MASK_WORDS.listHead}</div>${masks.length ? maskViewBarHtml() : ""}${rows || `<div class="dev-note">${MASK_WORDS.none}</div>`}</div>`;
   const full = masks.length >= MASK_MAX;
@@ -602,6 +674,106 @@ function renderMasksPanel(host) {
   wireMasksPanel(host);
   maskCoverageSoon();
 }
+
+/// A copy of `el` that flies on its own above the panel (a fixed box at `rect`): the row that becomes the header, and back.
+function maskGhost(el, rect) {
+  const g = el.cloneNode(true);
+  g.removeAttribute("id");
+  g.querySelectorAll("[id]").forEach((x) => x.removeAttribute("id"));
+  g.classList.add("mask-ghost");
+  Object.assign(g.style, maskBox(rect));
+  document.body.appendChild(g);
+  return g;
+}
+const maskBox = (r) => ({ left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+
+/// Into mask `drill`: the clicked row (or tile) grows into the header while the panel slides away to the left and the mask's own panel slides
+/// in from the right. Every rect is a LAYOUT rect measured before anything moves, never one mid-animation. `fromEl` is the row or tile (null: the
+/// AI made the mask later, nothing to grow from). One transition at a time: the next render (or click) finishes this one first.
+function maskMotionIn(host, drill, fromEl) {
+  const aside = host.parentElement;
+  const masks = developState.masks || [];
+  const from = fromEl && fromEl.isConnected ? fromEl.getBoundingClientRect() : null;
+  const sibs = [...aside.children];
+  const inc = document.createElement("div");
+  inc.className = "mask-incoming";
+  inc.innerHTML = maskDrillHtml(masks, drill);
+  aside.classList.add("mask-motion");
+  inc.style.top = `${aside.scrollTop + (parseFloat(getComputedStyle(aside).paddingTop) || 0)}px`;
+  aside.appendChild(inc);
+  const head = inc.querySelector(".mask-drill-head");
+  const to = head.getBoundingClientRect();
+  const ghost = from ? maskGhost(fromEl, from) : null;
+  if (ghost) head.style.visibility = "hidden";
+  const o = { duration: MASK_MOTION_MS, easing: MASK_MOTION_EASE };
+  const anims = [
+    ...sibs.map((x) => x.animate([{ transform: "translateX(0)", opacity: 1 }, { transform: "translateX(-35%)", opacity: 0 }], { ...o, fill: "forwards" })),
+    inc.animate([{ transform: "translateX(100%)" }, { transform: "translateX(0)" }], o),
+  ];
+  if (ghost) anims.push(ghost.animate([maskBox(from), maskBox(to)], { ...o, fill: "forwards" }));
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    anims.forEach((a) => { a.onfinish = null; a.cancel(); });
+    if (ghost) ghost.remove();
+    inc.remove();
+    aside.classList.remove("mask-motion");
+    renderMasksPanel.motion = null;
+    paintMasksPanel(host, developState.masks || [], renderMasksPanel.drill);
+  };
+  renderMasksPanel.motion = { finish };
+  anims[sibs.length].onfinish = finish;
+  setTimeout(finish, MASK_MOTION_MS + 100); // a hidden pane or page may never run the animation to its end: the panel must not be left half-way
+}
+
+/// Back from mask `was` to the list: the header shrinks into its row, the open mask slides away to the right and the list slides back in.
+function maskMotionOut(host, was) {
+  const aside = host.parentElement;
+  const drillEl = host.querySelector(".mask-drill");
+  if (!drillEl) return paintMasksPanel(host, developState.masks || [], -1);
+  aside.scrollTop = 0;
+  const head = drillEl.querySelector(".mask-drill-head");
+  const from = head.getBoundingClientRect();
+  const box = drillEl.getBoundingClientRect(), ar = aside.getBoundingClientRect();
+  const out = drillEl.cloneNode(true);
+  out.classList.add("mask-outgoing");
+  Object.assign(out.style, { left: `${box.left - ar.left - aside.clientLeft}px`, top: `${box.top - ar.top - aside.clientTop}px`, width: `${box.width}px` });
+  out.querySelectorAll("[id]").forEach((x) => x.removeAttribute("id"));
+  aside.classList.add("mask-motion");
+  aside.appendChild(out);
+  const sibs = [...aside.children].filter((x) => x !== out);
+  paintMasksPanel(host, developState.masks || [], -1); // the list at rest: the target is measured where it will be
+  const row = host.querySelector(`.mask-row[data-mask-row="${was}"]`);
+  const to = row ? row.getBoundingClientRect() : null;
+  const ghost = to ? maskGhost(head, from) : null;
+  out.querySelector(".mask-drill-head").style.visibility = ghost ? "hidden" : "";
+  if (row && ghost) row.style.visibility = "hidden";
+  const o = { duration: MASK_MOTION_MS, easing: MASK_MOTION_EASE };
+  const anims = [
+    ...sibs.map((x) => x.animate([{ transform: "translateX(-35%)", opacity: 0 }, { transform: "translateX(0)", opacity: 1 }], o)),
+    out.animate([{ transform: "translateX(0)" }, { transform: "translateX(100%)" }], { ...o, fill: "forwards" }),
+  ];
+  if (ghost) anims.push(ghost.animate([maskBox(from), maskBox(to)], { ...o, fill: "forwards" }));
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    anims.forEach((a) => { a.onfinish = null; a.cancel(); });
+    if (ghost) ghost.remove();
+    out.remove();
+    if (row) row.style.visibility = "";
+    aside.classList.remove("mask-motion");
+    renderMasksPanel.motion = null;
+  };
+  renderMasksPanel.motion = { finish };
+  anims[sibs.length].onfinish = finish;
+  setTimeout(finish, MASK_MOTION_MS + 100); // a hidden pane or page may never run the animation to its end: the panel must not be left half-way
+}
+renderMasksPanel.shown = -1; // what is drawn now: -1 the list, else the open mask's place
+renderMasksPanel.go = null; // set by the click that asks for a motion (the row or tile it grows from), read by the next render
+renderMasksPanel.motion = null; // the transition running now: { finish }
+renderMasksPanel.fold = {}; // an open mask's card folded or open (`${mask id}:${sel|chg}` -> folded)
 renderMasksPanel.drill = -1;
 renderMasksPanel.pendingFrom = null;
 renderMasksPanel.view = maskViewLoad();
@@ -770,6 +942,7 @@ function wireMasksPanel(host) {
       if (t.dataset.maskNew === "mask" && !masks.length) return showKeyHint(MASK_WORDS.needMask);
       replaceMasks([...masks, newMaskOfKind(t.dataset.maskNew, masks)]);
       renderMasksPanel.drill = developState.masks.length - 1;
+      renderMasksPanel.go = { from: t };
       renderMasksPanel(host);
     };
   });
@@ -779,6 +952,7 @@ function wireMasksPanel(host) {
     row.addEventListener("click", (e) => {
       if (e.target.closest("button, input")) return;
       renderMasksPanel.drill = i;
+      renderMasksPanel.go = { from: row };
       renderMasksPanel(host);
     });
     const name = row.querySelector(".mask-row-name");
@@ -798,6 +972,18 @@ function wireMasksPanel(host) {
       replaceMasks(developState.masks.map((m, k) => (k === i ? { ...m, enabled: m.enabled === false } : m)));
       renderMasksPanel(host);
     };
+  });
+  host.querySelectorAll("[data-mask-fold]").forEach((h) => {
+    const toggle = () => {
+      const card = h.closest("[data-mask]");
+      const m = card && (developState.masks || [])[+card.dataset.mask];
+      if (!m) return;
+      const now = h.closest(".mask-sec").classList.toggle("folded");
+      renderMasksPanel.fold[`${m.id ?? card.dataset.mask}:${h.dataset.maskFold}`] = now;
+      h.setAttribute("aria-expanded", now ? "false" : "true");
+    };
+    h.onclick = toggle;
+    h.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); toggle(); } };
   });
   const back = host.querySelector("#mask-back");
   if (back) back.onclick = () => maskDrillBack();

@@ -15,6 +15,7 @@
       --good: #6fae7a;
       --bad: #cd5a55;
       --line: #333338;
+      --mask: #39c3d4; --mask-dark: #11343a; --mask-tint: #152a30; /* the open mask's scope (#853) */
     }
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body { height: 100%; }
@@ -1600,15 +1601,26 @@
     /* The Masks tab (#853): the list of masks, the 3-across tiles that make one, and one mask's settings behind a Back bar */
     .mask-section-head { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); margin: 10px 0 6px; }
     .mask-tiles-sub { font-size: 12px; color: var(--dim); margin: 6px 0 4px; }
-    .mask-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border: 1px solid var(--line, #444); border-radius: 6px; margin-bottom: 4px; cursor: pointer; }
+    /* a mask's card: the list's row and the open mask's header are the same thing (#853) */
+    .mask-card-bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: var(--raised); border: 1px solid var(--line, #444); border-radius: 8px; }
+    .mask-row { margin-bottom: 6px; cursor: pointer; transition: border-color .15s; }
     .mask-row:hover { border-color: var(--dim); }
     .mask-row.off .mask-row-name { text-decoration: line-through; color: var(--dim); } /* the eye is shut (#853): the mask does nothing */
-    .mask-row.off > .mask-ico { opacity: .5; }
-    .mask-eye { display: inline-flex; padding: 2px; }
-    .mask-eye.off { color: var(--dim); }
-    .mask-row .mask-ico { flex: none; color: var(--dim); }
-    .mask-row-name { flex: 1; min-width: 0; background: transparent; color: var(--text); border: 1px solid transparent; border-radius: 4px; padding: 2px 4px; font-size: 13px; }
-    .mask-row-name:hover, .mask-row-name:focus { border-color: var(--line, #444); }
+    .mask-row.off .mask-thumb { opacity: .5; }
+    .mask-thumb { flex: none; display: flex; align-items: center; justify-content: center; width: 48px; height: 34px; border-radius: 4px; background: #000; color: var(--dim); }
+    .mask-card-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .mask-card-name { min-width: 0; width: 100%; background: transparent; color: var(--text); border: 1px solid transparent; border-radius: 4px; padding: 0 4px; font: inherit; font-weight: 600; font-size: 13px; }
+    .mask-card-name:hover, .mask-card-name:focus { border-color: var(--line, #444); }
+    .mask-card-kind { padding: 0 4px; font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mask-ibtn { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--dim); cursor: pointer; }
+    .mask-ibtn:hover { background: rgba(255, 255, 255, .07); color: var(--mask); }
+    .mask-ibtn.off { opacity: .6; }
+    .mask-ibtn .mask-ico { width: 18px; height: 18px; }
+    .mask-card-ctl { flex: none; display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
+    .mask-drill .mask-card-bar { flex-wrap: wrap; row-gap: 2px; } /* the open mask's panel is narrow: the controls drop to a line of their own when the name needs the room */
+    .mask-drill .mask-card-text { flex: 1 1 90px; }
+    .mask-drill .mask-line { flex-wrap: wrap; gap: 6px 12px; }
+    .mask-drill select { max-width: 100%; }
     .mask-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
     .mask-tile { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 4px 8px; border: 1px solid var(--line, #444); border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
     .mask-tile:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
@@ -1630,14 +1642,34 @@
     .mask-precise-note { flex: 1 1 100%; font-size: 11px; color: var(--dim); }
     .mask-nomatch { margin: 2px 0 6px; padding: 5px 8px; border-radius: 6px; background: rgba(255, 255, 255, .06); color: var(--text); font-size: 12px; }
     .mask-row-note { flex: none; font-size: 10px; color: var(--dim); }
-    .mask-drill-head { display: flex; align-items: center; gap: 10px; padding: 6px 0 8px; }
-    .mask-backbtn { background: transparent; border: 1px solid var(--line, #444); color: var(--text); border-radius: 6px; padding: 3px 8px; font: inherit; font-size: 12px; cursor: pointer; }
-    .mask-drill-name { display: flex; align-items: center; gap: 6px; font-weight: 600; min-width: 0; }
-    .mask-drill-name .mask-ico { color: var(--accent); }
-    .mask-head { display: flex; gap: 8px; align-items: center; }
-    .mask-head .mask-name { flex: 1; min-width: 0; background: transparent; color: var(--text); border: 1px solid transparent; border-radius: 4px; padding: 2px 4px; font-size: 13px; }
-    .mask-head .mask-name:hover, .mask-head .mask-name:focus { border-color: var(--line, #444); }
-    .mask-head .mask-show.on { color: var(--accent); font-weight: 600; }
+    /* the open mask: one frame, closed on all four sides, the same width all round, inside the panel's own box (JW 210) */
+    .mask-drill { background: var(--mask-tint); border: 4px solid var(--mask); border-radius: 6px; padding: 10px; width: 100%; }
+    .mask-drill .mask-card-bar { background: var(--mask-dark); border-color: #2a4a52; }
+    .mask-drill .mask-card-kind { color: #9fdbe3; }
+    .mask-drill .mask-ibtn:hover { background: rgba(57, 195, 212, .12); }
+    .mask-scope { margin: 10px 0 4px; padding: 7px 10px; border-radius: 6px; background: var(--mask-dark); color: #bfeef4; font-size: 12px; }
+    .mask-sec { margin-top: 10px; background: #1b3137; border: 1px solid #2a4a52; border-radius: 10px; }
+    .mask-sec-head { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; cursor: pointer; color: #9fdbe3; }
+    .mask-sec-head b { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+    .mask-sec-head i { font-style: normal; transition: transform .2s; }
+    .mask-sec.folded .mask-sec-head i { transform: rotate(-90deg); }
+    .mask-sec-sum { padding: 0 12px 10px; color: #cfeff3; font-size: 12px; }
+    .mask-sec:not(.folded) .mask-sec-sum { display: none; }
+    .mask-sec-body { padding: 0 12px 12px; }
+    .mask-sec.folded .mask-sec-body { display: none; }
+    .mask-drill input[type=range] { accent-color: var(--mask); margin: 0; width: 100%; } /* the track runs from the label's left edge to the value's right edge */
+    .mask-amount { padding-bottom: 12px; margin-bottom: 10px; border-bottom: 1px solid #2a4a52; }
+    .mask-amount-cap { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: #7fb9c2; margin-bottom: 4px; }
+    .mask-adjust-cap { margin-bottom: 6px; }
+    .mask-amount input[type=range] { height: 6px; }
+    .mask-drill .link, .mask-drill .mask-show.on { color: var(--mask); }
+    .mask-drill .control label { color: #cfeff3; }
+    /* while one mask's settings are open the histogram and the tabs are out of the way: the drill-in is the whole panel (#853) */
+    #view-develop > aside.mask-scoped > :not(#develop-controls):not(.mask-incoming):not(.mask-outgoing) { display: none; }
+    #view-develop > aside.mask-motion { position: relative; }
+    .mask-incoming, .mask-outgoing { position: absolute; left: 14px; right: 14px; z-index: 5; }
+    .mask-outgoing { right: auto; }
+    .mask-ghost { position: fixed; z-index: 60; pointer-events: none; margin: 0; overflow: hidden; }
     .mask-line { display: flex; gap: 12px; align-items: center; padding: 3px 0; font-size: 12px; }
     .mask-tree { font-size: 12px; padding: 2px 0 6px; color: var(--faint); }
     .mask-tree-head, .mask-tree-used { font-size: 11.5px; }
