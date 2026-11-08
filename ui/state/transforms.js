@@ -52,6 +52,7 @@
         // profile it rendered with, the photo's lens profile (a name, or null) and whether the correction is on
         model: "", shown: { profile: null, lensProfile: null, lensOn: false } },
       palette: { open: false, query: "", sel: 0, expanded: [] },
+      gantt: { open: false }, // the live timeline docked at the bottom (#817, the palette word /gantt)
       // The HDR merge screen's session (ui/hdr.js): the bracket, its sources, the tab and layout, the merge and its preview, the Eligibility tab's state.
       // `running` is the merge that is running, { bracket, task, by, title, done, total } or null, written by the task facts matched by task id (#848). It is one tree, changed by hdr.set at a path; the old object `hdrState` is a deep proxy over it (ui/state/page.js).
       hdr: { bracketId: null, sources: [], shown: null, tab: "auto", layout: "left", watching: false, view: "photo", camera: null, elig: null, running: null,
@@ -268,6 +269,9 @@
   def("full.open", (v, d, { stack, paths, index, level, cx, cy, fromPreview }) => same(lib(v, { full: { stack, paths, index, level: level || 0, cx: cx ?? 0.5, cy: cy ?? 0.5, fromPreview: !!fromPreview } }), d));
   def("full.patch", (v, d, { patch }) => (v.library.full ? same(lib(v, { full: with_(v.library.full, patch) }), d) : same(v, d)));
   def("full.close", (v, d) => same(v.library.full === null ? v : lib(v, { full: null }), d));
+
+  // --- view: the live timeline (#817) ---
+  def("gantt.open.set", (v, d, { on }) => same(with_(v, { gantt: with_(v.gantt, { open: !!on }) }), d));
 
   // --- view: the palette ---
   def("palette.open", (v, d) => same(with_(v, { palette: with_(v.palette, { open: true, query: "", sel: 0, expanded: [] }) }), d));

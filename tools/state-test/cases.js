@@ -121,6 +121,8 @@ const cases = [
   { type: "fact/stack.put", name: "the Shortlist view's synthetic stack is never put among the stacks or the photo index", before: state((s) => { withStacks(s); }),
     args: { stack: { key: "(shortlist)", frames: [{ filename: "a1.cr3", path: "e:/x/a1.cr3" }] } }, touches: [], expect: (o, b) => { is(o.data === b.data, "data unchanged"); eq(o.data.stackOf["e:/x/a1.cr3"], "a"); } },
   { type: "library.justified.set", name: "turns the justified rows on", before: state(), args: { on: true }, touches: ["view.library"], expect: (o) => { eq(o.view.library.justified, true); } },
+  { type: "gantt.open.set", name: "opens the live timeline", before: state(), args: { on: true }, touches: ["view.gantt"], expect: (o) => { eq(o.view.gantt.open, true); } },
+  { type: "gantt.open.set", name: "off when already off changes nothing", before: state(), args: { on: false }, touches: [], expect: (o, b) => { is(o.view === b.view); } },
   { type: "palette.open", name: "opens with an empty line", before: state(), args: {}, touches: ["view.palette"], expect: (o) => { eq([o.view.palette.open, o.view.palette.query], [true, ""]); } },
   { type: "palette.close", name: "closes", before: state((s) => { s.view.palette.open = true; }), args: {}, touches: ["view.palette"], expect: (o) => { eq(o.view.palette.open, false); } },
   { type: "palette.query.set", name: "typing sets the line and leaves the highlight where it is", before: state((s) => { s.view.palette.sel = 3; }), args: { query: "wi" }, touches: ["view.palette"], expect: (o) => { eq([o.view.palette.query, o.view.palette.sel], ["wi", 3]); } },

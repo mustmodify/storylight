@@ -43,6 +43,7 @@ pub mod collection_privacy;
 pub mod score;
 pub mod shortlist;
 pub mod tag;
+pub mod timeline;
 
 use serde_json::Value;
 use storylight_catalog::{Actor, Catalog};
