@@ -2142,6 +2142,8 @@ pub(crate) fn new_collection_from(
     if settings.library_root.trim().is_empty() {
         return Err("Set a library folder first (Import \u{2192} the cog).".into());
     }
+    // A move takes the originals out of their folder and writes a new one: not for photos read in place (#870)
+    storylight_catalog::refuse_overflow_write(&settings, &source_path)?;
 
     let src = PathBuf::from(source_path);
     if !src.is_dir() {

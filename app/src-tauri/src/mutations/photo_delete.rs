@@ -143,13 +143,15 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     if !live {
         return Err(format!("{collection} is not a collection"));
     }
-    let root = c.cat.settings().library_root;
-    if root.trim().is_empty() {
+    // The photo's OWN root (#870): the library, or the Overflow place it is read in. Its holding folder is inside that root, so the move never
+    // leaves the drive: an Overflow photo is held in `M:\.storylight-deleted`, the one sanctioned write to M.
+    let settings = c.cat.settings();
+    if settings.library_root.trim().is_empty() && settings.overflow.is_empty() {
         return Err("Delete from disk needs a library folder (Settings): it only works inside it.".into());
     }
-    if !(pathkey::canon(collection) == pathkey::canon(&root) || pathkey::is_under(collection, &root)) {
-        return Err(format!("Delete from disk only works inside the library folder ({}); {collection} is outside it.", pathkey::display(&root)));
-    }
+    let Some(root) = storylight_catalog::root_of_in(&settings, collection).map(|r| r.path) else {
+        return Err(format!("Delete from disk only works inside the library folder ({}) or an Overflow folder; {collection} is outside them.", pathkey::display(&settings.library_root)));
+    };
     let expect: Vec<(String, u64)> = p
         .get("expect")
         .and_then(Value::as_array)
@@ -265,22 +267,24 @@ fn remove_empty_dirs(dir: &Path) {
     let _ = std::fs::remove_dir(dir);
 }
 
-/// The library's holding folder entries that are due: at the next start and once a minute while Storylight runs (thirty minutes after the delete).
-pub fn purge_due(cat: &Catalog) {
-    let root = cat.settings().library_root;
-    if root.trim().is_empty() {
-        return;
-    }
-    purge(Path::new(&root), now_ms(), HOLD_MINUTES * 60_000, &crate::library_cmds::recycle);
+/// The roots whose holding folders can be purged now: the library and each Overflow place, but only the ones that are THERE. A root on a drive that
+/// is not plugged in (#870) keeps what it holds, and is purged when the drive comes back.
+fn purgeable_roots(cat: &Catalog) -> Vec<PathBuf> {
+    storylight_catalog::roots_in(&cat.settings()).into_iter().map(|r| PathBuf::from(r.path)).filter(|p| p.is_dir()).collect()
 }
 
-/// Everything still held goes to the bin: Storylight is closing.
-pub fn purge_all(cat: &Catalog) {
-    let root = cat.settings().library_root;
-    if root.trim().is_empty() {
-        return;
+/// The holding folder entries that are due, in every root: at the next start and once a minute while Storylight runs (thirty minutes after the delete).
+pub fn purge_due(cat: &Catalog) {
+    for root in purgeable_roots(cat) {
+        purge(&root, now_ms(), HOLD_MINUTES * 60_000, &crate::library_cmds::recycle);
     }
-    purge(Path::new(&root), now_ms(), 0, &crate::library_cmds::recycle);
+}
+
+/// Everything still held goes to the bin: Storylight is closing. A root that is offline is left as it is.
+pub fn purge_all(cat: &Catalog) {
+    for root in purgeable_roots(cat) {
+        purge(&root, now_ms(), 0, &crate::library_cmds::recycle);
+    }
 }
 
 /// A thread that sends the due held files to the bin: once at start (leftovers) and then every minute.
@@ -431,6 +435,42 @@ mod tests {
             assert!(!seen.borrow().iter().any(|p| p.contains("precious")), "a file behind a link is not listed");
             assert!(outside.join("precious.CR3").exists(), "and not touched");
         }
+        let _ = std::fs::remove_dir_all(lib.parent().unwrap());
+    }
+
+    /// #870: an Overflow photo is held on ITS OWN root (a second temp dir stands in for M:), never copied across drives, and the purge of an
+    /// offline root (one that is not there) leaves everything alone and the library's still purges.
+    #[test]
+    fn an_overflow_photo_is_held_on_its_own_root_and_an_offline_root_is_left_alone() {
+        let (lib, shoot, cat) = setup("overflow");
+        let m = lib.parent().unwrap().join("M").join("media");
+        let year = m.join("1999").join("Trip");
+        std::fs::create_dir_all(&year).unwrap();
+        let mut s = cat.settings();
+        s.overflow = vec![storylight_ingest::OverflowRoot { path: pathkey::canon_keep_case(&m.to_string_lossy()), name: "Overflow".into(), ..Default::default() }];
+        cat.save_settings(&s).unwrap();
+        cat.collection_add(&pathkey::canon_keep_case(&year.to_string_lossy()), "Trip", "registered").unwrap();
+        put(&cat, &year, "o.CR3", b"overflow raw");
+        put(&cat, &shoot, "l.CR3", b"library raw");
+        let r = send(&cat, TOPIC, json!({ "collection": year.to_string_lossy(), "files": ["o.CR3"] })).unwrap();
+        assert_eq!(r["count"], 1, "{r}");
+        let on_m = m.join(HOLD_DIR);
+        assert!(on_m.is_dir() && !lib.join(HOLD_DIR).exists(), "the holding folder is on M, not on the library's drive");
+        assert!(!year.join("o.CR3").exists() && std::fs::read_dir(&on_m).unwrap().count() == 1, "the file is held there");
+        let r = send(&cat, TOPIC, json!({ "collection": shoot.to_string_lossy(), "files": ["l.CR3"] })).unwrap();
+        assert_eq!(r["count"], 1, "{r}");
+        assert!(lib.join(HOLD_DIR).is_dir(), "a library photo is still held in the library");
+        // a collection in no root is refused
+        let stray = lib.parent().unwrap().join("stray");
+        std::fs::create_dir_all(&stray).unwrap();
+        cat.collection_add(&pathkey::canon_keep_case(&stray.to_string_lossy()), "Stray", "registered").unwrap();
+        let e = send(&cat, TOPIC, json!({ "collection": stray.to_string_lossy(), "files": ["x.CR3"] })).unwrap_err();
+        assert!(e.contains("outside"), "{e}");
+        // the roots that can be purged: M goes away (unplugged), and only the library is left to purge
+        assert_eq!(purgeable_roots(&cat).len(), 2);
+        std::fs::remove_dir_all(lib.parent().unwrap().join("M")).unwrap();
+        let roots = purgeable_roots(&cat);
+        assert_eq!(roots.len(), 1, "an offline root is not purged: {roots:?}");
         let _ = std::fs::remove_dir_all(lib.parent().unwrap());
     }
 

@@ -2245,6 +2245,7 @@ function settingsFromForm() {
     rcd_preview_view: $("rcd-preview-view").checked,
     rcd_develop: $("rcd-develop").checked,
     rcd_export: $("rcd-export").checked,
+    overflow: settings.overflow || [], // the read-in-place places (#870) have no field in the form yet: they travel as they were, never reset by a save
   };
 }
 

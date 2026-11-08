@@ -7183,6 +7183,7 @@
         ok("...under a Demosaic heading, with the explanation", /Demosaic/.test(pane) && /RCD gives cleaner fine detail/.test(pane));
         box("rcd-develop").checked = false;
         ok("unchecking one is read from the form with the others kept", settingsFromForm().rcd_develop === false && settingsFromForm().rcd_export === true && settingsFromForm().rcd_preview_view === true);
+        ok("#870: the form carries the Overflow places through as they were, so a save never resets them", Array.isArray(settingsFromForm().overflow), JSON.stringify(settingsFromForm().overflow));
         box("rcd-develop").checked = true;
       }
       ok("the culling keys are in Culling and in Keyboard", editors.join() === "culling:culling,keyboard:all", editors.join());
