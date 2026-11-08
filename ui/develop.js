@@ -1932,6 +1932,75 @@ function renderGroupActions() {
   wireDevelopUtilities(card);
   new MutationObserver(() => suspendViewportForOverlay(!card.hidden, "develop-utilities", card)).observe(card, { attributes: true, attributeFilter: ["hidden"] });
   if ($("group-bypass")) $("group-bypass").onclick = toggleBypass;
+  renderAutoBar();
+}
+
+/// The Auto button and its card (#864), above the first slider group on every tab that has sliders (not Info, and not Masks, which has its own scope). A click
+/// on Auto runs it on this photo with the saved options (`autoParts`, the same ones the stack drawer's Auto fix and the Utilities rows read); the arrow opens the
+/// card: a box for Exposure, Tone, Colour and Texture, and the Strength of the run. An option that is off leaves its sliders or its mask exactly as they are; with
+/// every box off the button is off, and says so.
+const AUTO_PART_ROWS = [
+  ["exposure", "Exposure", "How bright the photo is"],
+  ["tone", "Tone", "Contrast, Highlights, Shadows, Whites, Blacks"],
+  ["colour", "Colour", "Vibrance, Saturation"],
+  ["texture", "Texture", "A mask that adds Texture where the photo wants it"],
+];
+
+function autoBarHtml() {
+  const rows = AUTO_PART_ROWS.map(([k, name, note]) => `<label class="hrow auto-part"><input type="checkbox" data-auto-part="${k}"> <span>${esc(name)}<small>${esc(note)}</small></span></label>`).join("");
+  return `<div class="auto-split">
+      <button type="button" class="hbtn auto-go" id="dev-auto-go">${HEADER_ICONS.wand}<span>Auto</span></button>
+      <div class="hmenu" data-menu="develop-auto">
+        <button type="button" class="hbtn auto-caret" id="menu-develop-auto" aria-haspopup="true" aria-expanded="false" title="What Auto changes">${HEADER_ICONS.caret || "\u25be"}</button>
+        <div class="hcard" id="card-develop-auto" role="group" aria-label="What Auto changes" hidden>
+          ${rows}
+          <div class="hsep"></div>
+          <label class="auto-card-strength" title="${esc(AUTO_WORDS.strengthTitle)}"><span>${esc(AUTO_WORDS.strength)}<output id="dev-auto-card-out"></output></span><input type="range" id="dev-auto-card-strength" min="0" max="100" step="1" value="100"></label>
+        </div>
+      </div>
+    </div>`;
+}
+
+/// Draw the bar for the tab showing (or hide it), and wire it. The boxes and the button are brought up to date by [`paintAutoBar`] (which does not rebuild:
+/// the card stays open while a box is ticked).
+function renderAutoBar() {
+  const host = $("dev-autobar");
+  if (!host) return;
+  const show = developTab !== "info" && developTab !== "masks";
+  host.hidden = !show;
+  if (!show) {
+    host.innerHTML = "";
+    return;
+  }
+  host.innerHTML = autoBarHtml();
+  wireHeaderMenus(host);
+  $("dev-auto-go").onclick = () => {
+    closeHeaderMenus();
+    autoTone("button");
+  };
+  host.querySelectorAll("[data-auto-part]").forEach((box) => {
+    box.onchange = () => setAutoParts({ [box.dataset.autoPart]: box.checked });
+  });
+  const slider = $("dev-auto-card-strength");
+  slider.oninput = () => {
+    setAutoFixStrength(Number(slider.value));
+    $("dev-auto-card-out").textContent = `${autoFixStrength}%`;
+  };
+  paintAutoBar();
+}
+
+/// Bring the Auto bar up to date with the saved options: the boxes, the Strength, and the button (off, with its reason, when nothing is chosen).
+function paintAutoBar() {
+  const host = $("dev-autobar");
+  if (!host || host.hidden || !$("dev-auto-go")) return;
+  host.querySelectorAll("[data-auto-part]").forEach((box) => (box.checked = !!autoParts[box.dataset.autoPart]));
+  const go = $("dev-auto-go");
+  const any = autoPartsAny();
+  go.disabled = !any;
+  go.title = any ? "Run Auto on this photo with the parts ticked in its card (the arrow)" : AUTO_WORDS.nothing;
+  const slider = $("dev-auto-card-strength");
+  if (slider && document.activeElement !== slider) slider.value = String(autoFixStrength);
+  $("dev-auto-card-out").textContent = `${autoFixStrength}%`;
 }
 
 /// The Before / After button: an eye while the group shows, a struck-through eye while it is held back.

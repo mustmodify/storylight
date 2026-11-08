@@ -15293,7 +15293,81 @@
       }
     }
 
-    // --- #853 slice 2: into a mask and back out of it is one transition -----------------------------------------------------------
+    // --- #864 slice 2: the Auto button and its card in Develop; the options are ONE choice for every way into Auto ---------------------------------------
+  section("the Auto button and card", () => {
+    const mark = window.__SL_CALLS.length;
+    const wasTab = developTab, wasPath = currentDevelopPath, wasParts = { ...autoParts }, wasStrength = autoFixStrength, wasDevelop = onScreen("develop");
+    const sent = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.auto.run").map((c) => c.args.payload);
+    try {
+      setScreen("develop");
+      currentDevelopPath = "E:/x/a.cr3";
+      setAutoParts({ exposure: true, tone: true, colour: true, texture: false });
+      setAutoFixStrength(100);
+      setDevelopTab("light");
+      const bar = () => document.getElementById("dev-autobar");
+      const card = () => document.getElementById("card-develop-auto");
+      const box = (k) => bar().querySelector(`[data-auto-part="${k}"]`);
+      ok("Light has an Auto split button above its sliders: Auto, and an arrow for the card", !bar().hidden && !!document.getElementById("dev-auto-go") && /Auto/.test(document.getElementById("dev-auto-go").textContent) && !!document.getElementById("menu-develop-auto") && !!(bar().compareDocumentPosition(document.getElementById("develop-controls")) & Node.DOCUMENT_POSITION_FOLLOWING));
+      for (const t of ["color", "shape", "detail", "other"]) { setDevelopTab(t); ok(`...and so does ${t}`, !bar().hidden && !!document.getElementById("dev-auto-go")); }
+      setDevelopTab("info");
+      ok("Info has none", bar().hidden && !document.getElementById("dev-auto-go"));
+      setDevelopTab("masks");
+      ok("Masks has none (it has its own scope)", bar().hidden && !document.getElementById("dev-auto-go"));
+      setDevelopTab("light");
+      ok("the card is shut at first, and the arrow opens it", card().hidden && (document.getElementById("menu-develop-auto").click(), !card().hidden) && document.getElementById("menu-develop-auto").getAttribute("aria-expanded") === "true");
+      ok("it has a box each for Exposure, Tone, Colour and Texture, the first three ticked, no method choice", ["exposure", "tone", "colour", "texture"].every((k) => !!box(k)) && box("exposure").checked && box("tone").checked && box("colour").checked && !box("texture").checked && !/Presets|ML/.test(card().textContent), card().textContent);
+      ok("...with what each one changes, and the Strength of the run", /Contrast, Highlights, Shadows, Whites, Blacks/.test(card().textContent) && /Vibrance, Saturation/.test(card().textContent) && /Strength/.test(card().textContent) && document.getElementById("dev-auto-card-strength").value === "100");
+      box("tone").checked = false;
+      box("tone").dispatchEvent(new Event("change", { bubbles: true }));
+      ok("ticking a box keeps the card open (it is not rebuilt) and saves the choice", !card().hidden && autoParts.tone === false && autoParts.exposure === true);
+      document.getElementById("dev-auto-go").click();
+      let calls = sent();
+      ok("Auto runs on this photo with the saved options: Tone is left out, as 'parts', and the source is the button", calls.length === 1 && JSON.stringify(calls[0].paths) === '["E:/x/a.cr3"]' && JSON.stringify(calls[0].parts) === '{"exposure":true,"tone":false,"colour":true}' && calls[0].texture === undefined && calls[0].source === "button", JSON.stringify(calls));
+      ok("...and the arrow's card closed with it", card().hidden);
+      // the drawer's Auto fix and the Utilities rows read the SAME options
+      const n0 = sent().length;
+      autoRun(["E:/x/b.cr3", "E:/x/c.cr3"], true, "drawer");
+      const d = sent().slice(n0)[0];
+      ok("the stack drawer's Auto fix sends the same parts", !!d && JSON.stringify(d.parts) === '{"exposure":true,"tone":false,"colour":true}' && d.pooled === true && d.source === "drawer", JSON.stringify(d));
+      document.getElementById("menu-develop-auto").click();
+      box("tone").checked = true;
+      box("tone").dispatchEvent(new Event("change", { bubbles: true }));
+      box("texture").checked = true;
+      box("texture").dispatchEvent(new Event("change", { bubbles: true }));
+      const n1 = sent().length;
+      autoRun(["E:/x/a.cr3"], false, "utilities");
+      const t = sent().slice(n1)[0];
+      ok("with all three slider parts on and Texture ticked, the request has no 'parts' and says texture: true", !!t && t.parts === undefined && t.texture === true, JSON.stringify(t));
+      const sl = document.getElementById("dev-auto-card-strength");
+      sl.value = "60";
+      sl.dispatchEvent(new Event("input", { bubbles: true }));
+      ok("the card's Strength is the strength of the next run, shown as a percent", autoFixStrength === 60 && /60%/.test(document.getElementById("dev-auto-card-out").textContent));
+      // nothing chosen
+      for (const k of ["exposure", "tone", "colour", "texture"]) { box(k).checked = false; box(k).dispatchEvent(new Event("change", { bubbles: true })); }
+      const go = document.getElementById("dev-auto-go");
+      ok("with every box off the Auto button is off, with the reason as its tip", go.disabled && go.title === "Nothing chosen in Auto", go.title);
+      const n2 = sent().length;
+      autoRun(["E:/x/a.cr3"], false, "drawer");
+      ok("...and the drawer's Auto fix sends nothing either", sent().length === n2);
+      // Esc and an outside click close the card
+      box("exposure").checked = true;
+      box("exposure").dispatchEvent(new Event("change", { bubbles: true }));
+      ok("one box on and the button is on again", !go.disabled);
+      ok("Esc closes the card, as it closes the tool row's menu", (() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); return card().hidden; })());
+      document.getElementById("menu-develop-auto").click();
+      document.body.click();
+      ok("an outside click closes it too", card().hidden);
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      setAutoParts(wasParts);
+      setAutoFixStrength(wasStrength);
+      setDevelopTab(wasTab);
+      currentDevelopPath = wasPath;
+      toggleScreen("develop", wasDevelop);
+    }
+  });
+
+  // --- #853 slice 2: into a mask and back out of it is one transition -----------------------------------------------------------
     // The clicked row grows into the header (a layout rect measured before anything moves), the panel slides away and the mask's own panel
     // slides in; Back reverses it. One transition at a time: a click in the middle finishes the first. Reduced motion: a cross-fade, no movement.
     {
@@ -18322,7 +18396,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
+      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];
