@@ -159,6 +159,7 @@ const CANNED = {
   library_scores: {},
   library_shortlist: [], // #839: the canonical paths on the collection's shortlist; a check sets __SL_CANNED.library_shortlist
   library_dims: {},
+  library_crops: {}, // #880: the edits that change a photo's shape, [l, t, r, b, quarter turns] by path; a check sets __SL_CANNED.library_crops
   frames_tags: {}, // the palette's tag search; a check sets __SL_CANNED.frames_tags
   crop_hints: {}, // where the eyes, faces and heads are (#758); a check sets __SL_CANNED.crop_hints
   library_search: [], // the palette's elsewhere tier; a check sets __SL_CANNED.library_search

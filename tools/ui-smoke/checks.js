@@ -15010,6 +15010,30 @@
         st.crops.set("e:/x875/w1.cr3", { w: 1, h: 0.4, turned: false });
         ok("...a crop that lays it down reads landscape", of(mk("o8", ["w1"])) === "landscape");
         st.crops.delete("e:/x875/w1.cr3");
+        // #880: the crops come from ONE catalog read for the collection (library_crops), not a develop_peek per photo
+        {
+          const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+          await new Promise((res) => setTimeout(res, 60)); // the reads the cards above asked for are done
+          const peeks0 = calls("develop_peek").length, crops0n = calls("library_crops").length;
+          const cannedWas = window.__SL_CANNED.library_crops;
+          window.__SL_CANNED.library_crops = { "e:/x875/w1.cr3": [0.3, 0, 0.3, 0, 0] }; // a 3000x2000 landscape cut to 40% of its width
+          st.loadedFor = null; st.loading = null;
+          try {
+            of(mk("o9", ["w1", "p1", "l1"]));
+            await new Promise((res) => setTimeout(res, 120));
+            ok("#880: the cropped landscape reads portrait from the one library_crops read", of(mk("o9", ["w1"])) === "portrait", of(mk("o9", ["w1"])));
+            ok("...one library_crops call for the collection, however many photos and cards ask", calls("library_crops").length === crops0n + 1 && calls("library_crops").slice(-1)[0].args.dir === "E:/x875", String(calls("library_crops").length - crops0n));
+            ok("...and no develop_peek was sent for the icons", calls("develop_peek").length === peeks0, String(calls("develop_peek").length - peeks0));
+            window.__SL_CANNED.library_crops = {};
+            st.loadedFor = null;
+            of(mk("o9", ["w1"]));
+            await new Promise((res) => setTimeout(res, 120));
+            ok("...a later read that finds the edit gone takes the crop away", of(mk("o9", ["w1"])) === "landscape", of(mk("o9", ["w1"])));
+          } finally {
+            window.__SL_CANNED.library_crops = cannedWas;
+            for (const [k, v] of st.crops) if (v.db) st.crops.delete(k);
+          }
+        }
 
         const html = orientIconsHtml(mk("o4", ["s1", "l1", "p1"]));
         ok("the icons are outline rectangles with only the word as the tooltip, no count", /<svg[^>]*ori-portrait[\s\S]*ori-landscape[\s\S]*ori-square/.test(html) && (html.match(/<title>(Portrait|Landscape|Square)<\/title>/g) || []).length === 3 && !/\d\s*(photo|image)/i.test(html) && !/<text/.test(html) && /<rect/.test(html), html.slice(0, 200));
