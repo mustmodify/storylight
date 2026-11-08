@@ -5662,11 +5662,12 @@ window.addEventListener("keydown", (e) => {
   if (e.target.matches("input, textarea")) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const act = keyAction(e);
-  if (act === "stack") {
-    // The stack key (none by default since S became the shortlist, #839; a rebind still works) opens the selected stack; with several
-    // selected, the first in grid order (#589).
-    e.preventDefault();
+  if (act === "stack" || act === "edit") {
+    // The stack key (none by default since S became the shortlist, #839; a rebind still works) and the edit key (Enter, JW #839 Q1) open
+    // the selected stack; with several selected, the first in grid order (#589). In the drawer, edit still means Edit (its own handler).
     const first = visibleStacks(groupings, flagFilter).find((g) => selectedGroupings.has(g.key));
+    if (act === "edit" && !first) return; // nothing selected: Enter is not ours
+    e.preventDefault();
     if (!first) return void showKeyHint(`Select a stack first, then press ${keyLabel((KEYMAP.stack || [""])[0] || "")} to open it.`);
     const el = document.querySelector(`.grouping[data-key="${CSS.escape(first.key)}"] .stack`);
     expandStack(first, el);
