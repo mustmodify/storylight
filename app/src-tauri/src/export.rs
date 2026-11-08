@@ -772,7 +772,7 @@ impl Luma {
     }
 }
 
-/// The renders Auto Texture reads (#749): the picture at the working size for the noise model, and at the fit size at Texture 0, +100, +150 and +200
+/// The renders Auto Texture reads (#749): the picture at the working size for the noise model, and at the fit size at Texture 0, +100, +300 and +500
 /// (the halo cap), the first of those also as the colour picture the region model reads. Milliseconds of each are kept so the cost is on the record.
 pub struct TextureShots {
     pub big: Luma,
@@ -807,7 +807,7 @@ pub fn auto_texture_shots(cat: &Catalog, src: &str, edit: crate::DevelopEdit, ca
         let t = Instant::now();
         let mut fit = Vec::new();
         let mut fit_rgb = None;
-        for texture in [0.0f32, 1.0, 1.5, 2.0] {
+        for texture in [0.0f32, 1.0, 3.0, 5.0] {
             vp.params.texture = texture;
             let img = vp.export_fit_rgb8(TEXTURE_FIT)?;
             if fit_rgb.is_none() {

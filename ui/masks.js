@@ -26,7 +26,7 @@ const MASK_LOCALS = [
   { k: "tint", label: "Tint", min: -100, max: 100, step: 1 },
   { k: "saturation", label: "Saturation", min: -100, max: 100, step: 1 },
   { k: "vibrance", label: "Vibrance", min: -100, max: 100, step: 1 },
-  { k: "texture", label: "Texture", min: -100, max: 200, step: 1 },
+  { k: "texture", label: "Texture", min: -100, max: 500, step: 1 },
   { k: "clarity", label: "Clarity", min: -100, max: 100, step: 1 },
 ];
 

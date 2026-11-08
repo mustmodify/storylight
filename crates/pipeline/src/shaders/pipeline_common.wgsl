@@ -362,17 +362,18 @@ fn local_contrast_ratio(raw_luma: f32, suv: vec2<f32>, lod: f32) -> f32 {
 // scaled by its midtone weight.
 const CLARITY_GAIN = 1.0;
 
-// Texture ABOVE zero (#823). Up to the slider's +100 the gain is TEXTURE_GAIN times the amount, and TEXTURE_GAIN is the number at which +100 is
-// Lightroom's +100 (measured against its exports at the same scale, tools/lr-calibration/texture_results.txt). Storylight's +100 used to be a gain
-// of 2.0, four to nine times Lightroom's, so the slider goes on above +100 (to TEXTURE_MAX, +200) and the gain climbs from there to
-// TEXTURE_GAIN_TOP, which is that old strength: +200 draws what +100 drew before. The top is provisional until JW has seen samples.
+// Texture ABOVE zero (#823, #799). Up to the slider's +100 the gain is TEXTURE_GAIN times the amount, and TEXTURE_GAIN is the number at which +100 is
+// Lightroom's +100: measured at 1:1 against its exports (4096 and 2048 px wide, the bird and the sunrise, local contrast at sigma 1, 2 and 4) the
+// effect is 1.05 times Lightroom's on average (2026-11-08; 1.2-1.7 on the bird, 0.5-0.7 on the sunrise), so 0.30 stays. Storylight's +100 used to
+// be a gain of 2.0, four to nine times Lightroom's, so the slider goes on above +100, to TEXTURE_MAX (+500, JW 159: "100 should roughly == 100 so
+// our slider would go to 500"), and the gain climbs straight from TEXTURE_GAIN at +100 to TEXTURE_GAIN_TOP at +500, which is that old strength.
 const TEXTURE_GAIN = 0.30;
 const TEXTURE_GAIN_TOP = 2.0;
-const TEXTURE_MAX = 2.0;
+const TEXTURE_MAX = 5.0;
 
 fn texture_gain(amount: f32) -> f32 {
     let a = clamp(amount, 0.0, TEXTURE_MAX);
-    return select(TEXTURE_GAIN * a, TEXTURE_GAIN + (TEXTURE_GAIN_TOP - TEXTURE_GAIN) * (a - 1.0), a > 1.0);
+    return select(TEXTURE_GAIN * a, TEXTURE_GAIN + (TEXTURE_GAIN_TOP - TEXTURE_GAIN) * (a - 1.0) / (TEXTURE_MAX - 1.0), a > 1.0);
 }
 
 // Texture BELOW zero smooths, and it is not the same arithmetic run backwards (#799). pow(r, -amount * 2) is the blur squared over the pixel: at

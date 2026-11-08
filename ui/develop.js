@@ -86,7 +86,7 @@ const DEVELOP_SECTIONS = [
     tab: "detail",
     title: "Presence",
     rows: [
-      { k: "texture", label: "Texture", tip: "fine detail, edge-level punch; +100 is as strong as Lightroom's +100, above it goes further", min: -100, max: 200, def: 0 },
+      { k: "texture", label: "Texture", tip: "fine detail, edge-level punch; +100 is as strong as Lightroom's +100, above it goes further (to +500)", min: -100, max: 500, def: 0 },
       { k: "clarity", label: "Clarity", tip: "midtone punch", min: -100, max: 100, def: 0 },
       { k: "dehaze", label: "Dehaze", tip: "cut through (or add) haze — one setting for the whole photo", min: -100, max: 100, def: 0 },
       { k: "encrisp", label: "Encrisp", tip: "adaptive dehaze — reads haze density patch by patch instead of applying one setting everywhere", min: -100, max: 100, def: 0 },

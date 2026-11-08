@@ -1,5 +1,5 @@
 //! Texture's two sides: the negative side smooths instead of turning the detail around (#799); the positive side is Lightroom's strength at +100 and
-//! reaches the old strength at +200 (#823).
+//! reaches the old strength at +500 (#823, #799).
 
 const SHADER: &str = include_str!("../shaders/pipeline_common.wgsl");
 
@@ -15,10 +15,10 @@ pub(super) fn constant(name: &str) -> f32 {
 pub(super) fn gain_at(amount: f32) -> f32 {
     let (g, top, max) = (constant("TEXTURE_GAIN"), constant("TEXTURE_GAIN_TOP"), constant("TEXTURE_MAX"));
     let a = amount.clamp(0.0, max);
-    if a > 1.0 { g + (top - g) * (a - 1.0) } else { g * a }
+    if a > 1.0 { g + (top - g) * (a - 1.0) / (max - 1.0) } else { g * a }
 }
 
-/// +100 is Lightroom's +100 and +200 is what Storylight's +100 was (#823). The numbers are measured: TEXTURE_GAIN against Lightroom's exports at
+/// +100 is Lightroom's +100 and +500 is what Storylight's +100 was (#823, #799). The numbers are measured: TEXTURE_GAIN against Lightroom's exports at
 /// the same scale (tools/lr-calibration/texture_results.txt), TEXTURE_GAIN_TOP is the old TEXTURE_GAIN of 2.0. A change to either is a look
 /// change that needs JW's answer on how strong Texture should be.
 #[test]
@@ -28,7 +28,8 @@ fn texture_plus_100_is_lightroom_s_and_the_top_is_the_old_strength() {
     assert_eq!(constant("LOD_TEXTURE"), 2.0);
     assert!(constant("TEXTURE_GAIN") > 0.0 && constant("TEXTURE_GAIN") < constant("TEXTURE_GAIN_TOP"));
     assert!((gain_at(1.0) - constant("TEXTURE_GAIN")).abs() < 1e-6, "+100 reads TEXTURE_GAIN");
-    assert!((gain_at(crate::TEXTURE_MAX) - 2.0).abs() < 1e-5, "+200 is the old +100: {}", gain_at(crate::TEXTURE_MAX));
+    assert!((gain_at(crate::TEXTURE_MAX) - 2.0).abs() < 1e-5, "+500 is the old +100: {}", gain_at(crate::TEXTURE_MAX));
+    assert_eq!(crate::TEXTURE_MAX, 5.0, "the slider goes to +500 (JW 159)");
     // continuous across +100, rising all the way, and flat past the top
     assert!((gain_at(1.0001) - gain_at(0.9999)).abs() < 1e-3, "no jump at +100");
     let mut last = 0.0;
@@ -37,7 +38,7 @@ fn texture_plus_100_is_lightroom_s_and_the_top_is_the_old_strength() {
         assert!(g > last, "the gain rises at +{i}: {g} after {last}");
         last = g;
     }
-    assert_eq!(gain_at(3.0), gain_at(crate::TEXTURE_MAX), "nothing past +200");
+    assert_eq!(gain_at(7.0), gain_at(crate::TEXTURE_MAX), "nothing past +500");
     // the shader calls it, and the positive branch is only that call
     let flat: String = SHADER.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
