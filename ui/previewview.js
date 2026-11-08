@@ -18,7 +18,6 @@ try {
 
 /// How long a first click waits for a second before preview-view opens. Opening turns the drawer into the frame
 /// column, and a double click's second half must land where the first one did.
-const PV_DOUBLE_CLICK_MS = 260;
 
 const previewViewIsOpen = () => !!previewView;
 // loose: the path the preview-view pane is showing right now (its picture), so a cursor that moves can tell the pane to follow
@@ -53,8 +52,15 @@ function previewViewEl() {
     `<div class="pv-flagmenu" role="menu" hidden></div></div>` +
     `</div>` +
     `<button class="pv-edit" type="button" title="Open in Develop (Enter, E)">Edit</button>`;
+  // the magnifier on the photo's top-right corner opens full-view, as a double click on the photo does (#881)
+  el.querySelector(".pv-photo").insertAdjacentHTML("beforeend", `<button class="pv-magnify mask-ibtn" type="button" title="Full view (double-click the photo)">${maskIcon('<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>')}</button>`);
   document.getElementById("view-library").appendChild(el);
   el.querySelector(".pv-edit").addEventListener("click", () => previewViewEdit());
+  el.querySelector(".pv-magnify").addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (previewView) fullViewOpen(previewView.path, previewView.g, { fromPreview: true });
+  });
+  el.querySelector(".pv-magnify").addEventListener("dblclick", (ev) => ev.stopPropagation());
   // A double click on the picture opens it in full-view; full-view's Back returns here (#743).
   el.querySelector(".pv-photo").addEventListener("dblclick", (ev) => {
     ev.preventDefault();
@@ -645,32 +651,9 @@ function previewViewFollow() {
   if (f && f.path !== pvShown) previewViewShow(f.path);
 }
 
-/// A plain click on a frame. Opening it moves the drawer, so a first click waits out a possible
-/// second (a double click opens full-view and must not have moved anything); once it is open,
-/// clicking another frame shows it at once.
-// loose: a timer or a request token: bookkeeping for one async job, not state
-let pvOpenTimer = null;
-function previewViewClick(path, g) {
-  clearTimeout(pvOpenTimer);
-  if (previewView) {
-    previewViewShow(path);
-    return;
-  }
-  pvOpenTimer = setTimeout(() => {
-    pvOpenTimer = null;
-    previewViewOpen(path, g);
-  }, PV_DOUBLE_CLICK_MS);
-}
-/// A double click is on its way to full-view: the pending open is not wanted.
-function previewViewCancelOpen() {
-  clearTimeout(pvOpenTimer);
-  pvOpenTimer = null;
-}
-
 /// Back to level 2: the frame column is the drawer again, the frames slide back out to its grid. `quiet` when the drawer
 /// itself is going (nothing to lay out).
 function previewViewClose(quiet) {
-  previewViewCancelOpen();
   if (!previewView) return;
   const loupe = quiet ? null : document.querySelector(".stack-loupe:not(.leaving)");
   const first = loupe ? frameRects(loupe) : null;
