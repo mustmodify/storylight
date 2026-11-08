@@ -46,6 +46,7 @@ const AUTO_WORDS = {
   nowhere: "Open a photo in Develop, or select a stack or some photos, to run Auto fix on.",
   running: (n) => `Auto fix on ${n} photos (see Tasks)`,
   done: (n) => `Auto fix set the sliders on ${n} photo${n === 1 ? "" : "s"}`,
+  nothing: "Nothing chosen in Auto",
   strength: "Strength",
   strengthTitle: "How much of what Auto fix proposes goes on the sliders (100% is all of it). Raise or lower it afterwards with Auto fix strength in Develop.",
 };
@@ -83,7 +84,7 @@ function presetTargetPaths() {
 /// Auto fix (#71): Lightroom-like Light, Vibrance and Saturation values for the open photo, the selected photos, or
 /// the selected stack (one set of values for all its frames, so a burst does not flicker). One request, one step
 /// in the history; white balance is left alone.
-async function autoTone() {
+async function autoTone(source = "utilities") {
   let paths = [];
   let pooled = false;
   if (onScreen("develop") && currentDevelopPath) {
@@ -95,8 +96,24 @@ async function autoTone() {
       pooled = t.kind === "stacks" && t.stacks === 1 && paths.length > 1;
     }
   }
-  return autoRun(paths, pooled, "utilities");
+  return autoRun(paths, pooled, source);
 }
+
+/// Which parts of Auto fix run (#864): Exposure, Tone, Colour and Texture. ONE choice for every way into Auto: Develop's Auto button and its card, the
+/// stack drawer's Auto fix and the Utilities rows all read it here. It is a convenience, so it comes back next time (browser storage, like the
+/// strength). Texture starts OFF: Auto Texture lands dark until JW has seen it (#749); when its default flips, flip it here too.
+// (autoParts is view.prefs.autoParts)
+const AUTO_PARTS_DEFAULT = { exposure: true, tone: true, colour: true, texture: false };
+try {
+  const saved = JSON.parse(localStorage.getItem("autoParts") || "null");
+  if (saved && typeof saved === "object") autoParts = Object.fromEntries(Object.entries(AUTO_PARTS_DEFAULT).map(([k, d]) => [k, typeof saved[k] === "boolean" ? saved[k] : d]));
+} catch (e) {}
+function setAutoParts(patch) {
+  autoParts = { ...autoParts, ...patch };
+  try { localStorage.setItem("autoParts", JSON.stringify(autoParts)); } catch (e) {}
+  if (typeof paintAutoBar === "function") paintAutoBar();
+}
+const autoPartsAny = () => Object.values(autoParts).some(Boolean);
 
 /// Auto fix on `paths`: with `pooled` one set of values for all of them (a stack), at `autoFixStrength` percent of the
 /// proposal. The stack drawer's Auto fix buttons and the Utilities menu both end here.
@@ -106,12 +123,18 @@ async function autoRun(paths, pooled = false, source = "button") {
     showKeyHint(AUTO_WORDS.nowhere);
     return false;
   }
+  if (!autoPartsAny()) {
+    showKeyHint(AUTO_WORDS.nothing);
+    return false;
+  }
   // every photo it will change shows the "marked for change" dot until its edit lands (#747): each unmarks as its develop.changed
   // fact arrives (marks.js), and all of them on any ending, so none stays marked after an error, a cancel or an unchanged photo
   markForChange(paths, AUTO_WORDS.name);
   try {
     const req = pooled ? { paths, pooled, source } : { paths, source }; // `source`: where Auto was asked from, for the record (#864)
     if (autoFixStrength < 100) req.strength = autoFixStrength;
+    if (!(autoParts.exposure && autoParts.tone && autoParts.colour)) req.parts = { exposure: autoParts.exposure, tone: autoParts.tone, colour: autoParts.colour }; // the parts left out keep their sliders
+    if (autoParts.texture) req.texture = true;
     const r = await Bus.request("develop.auto.run", req);
     if (r && r.task) {
       autoTasks.set(r.task, paths); // a task: the dots go on its task/done or task/error

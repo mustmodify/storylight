@@ -395,6 +395,7 @@
   prefOpt("presetStrength", "presetStrength");
   prefOpt("presetPooled", "presetPooled");
   prefOpt("autoFixStrength", "autoFixStrength");
+  prefOpt("autoParts", "autoParts");
   // sectionCollapsed was a Map of section index -> collapsed: the same calls over the store
   const secs = () => SL.getState().view.prefs.sectionCollapsed;
   const sectionMap = {
