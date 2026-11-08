@@ -1092,11 +1092,22 @@ pub(crate) struct DevelopEdit {
 pub(crate) struct AutoEdit {
     pub proposed: std::collections::BTreeMap<String, f64>,
     pub strength: f64,
+    /// Auto WB (#739), on a frame the gate took and only then: the as-shot light and the Temp put at `strength` (the pull is scaled in mired, not
+    /// like the other sliders, so the Temp at another strength is found from `shot_k`, and "edited" compares the Temp with `temp`).
+    pub wb: Option<AutoWb>,
+}
+
+/// What Auto WB did to a frame: the as-shot light (K) it pulled from and the Temp (Develop's units) it put.
+#[derive(serde::Deserialize, serde::Serialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub(crate) struct AutoWb {
+    pub shot_k: f64,
+    pub temp: f64,
 }
 
 impl Default for AutoEdit {
     fn default() -> Self {
-        AutoEdit { proposed: std::collections::BTreeMap::new(), strength: 100.0 }
+        AutoEdit { proposed: std::collections::BTreeMap::new(), strength: 100.0, wb: None }
     }
 }
 

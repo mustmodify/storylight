@@ -703,9 +703,7 @@ pub async fn ingest_import(
     auto_color: Option<bool>,
     auto_wb: Option<bool>,
 ) -> Result<ImportReply, String> {
-    // Auto WB correction is not built yet (#749: white balance stays as shot), so the option changes nothing; it is kept here and in the
-    // basket so that #749 only has to show its box and act on it.
-    let _ = auto_wb;
+    // Auto WB correction (#739): the white balance pull on the dark, high-ISO frames, after the copy, with or without the color correction.
     let Some(running) = ImportingKey::take(&key) else {
         return Err(ALREADY_IMPORTING.into());
     };
@@ -743,8 +741,8 @@ pub async fn ingest_import(
         let event = match run_import(app, cat2, key2.clone(), name, content_hash, shots, names, dest, false, verify).await {
             Ok(done) => {
                 // Auto color correction (#794 S4): after the copy, as background work, on the photos this run copied.
-                if auto_color.unwrap_or(false) {
-                    start_auto_after_import(&label, auto_targets(&done.outcome.copied_files));
+                if auto_color.unwrap_or(false) || auto_wb.unwrap_or(false) {
+                    start_auto_after_import(&label, auto_targets(&done.outcome.copied_files), auto_color.unwrap_or(false), auto_wb.unwrap_or(false));
                 }
                 serde_json::json!({ "key": key2, "destination": dest_str, "outcome": done.outcome, "record": done.record })
             }
@@ -795,7 +793,7 @@ fn auto_targets(copied: &[ing::CopiedFile]) -> Vec<String> {
 /// the copy has ended, Auto is read for each photo and put on all of them as ONE history step ("Auto on import: <name>, N photos"), so
 /// one Undo takes it off the import and the history is not buried. A photo that already has an edit is skipped (its edit wins). It only
 /// sets the library's edit rows: the files, the originals and the copies, are never changed.
-fn start_auto_after_import(label: &str, paths: Vec<String>) {
+fn start_auto_after_import(label: &str, paths: Vec<String>, color: bool, wb: bool) {
     if paths.is_empty() {
         return;
     }
@@ -817,7 +815,7 @@ fn start_auto_after_import(label: &str, paths: Vec<String>) {
             crate::tasks::throttle_for_item(crate::tasks::Resource::GpuDecode, task, false);
             crate::tasks::progress(task, i);
         };
-        match crate::mutations::auto::apply_to_import(&name, paths, &cancel, &mut tick) {
+        match crate::mutations::auto::apply_to_import(&name, paths, color, wb, &cancel, &mut tick) {
             Ok((applied, skipped)) if skipped == 0 => Ok(format!("Auto color applied to {applied} photos")),
             Ok((applied, skipped)) => Ok(format!("Auto color applied to {applied} photos; {skipped} left as they were (edited, or not readable)")),
             Err(e) if e == "cancelled" => Err(anyhow::Error::new(storylight_pipeline::Cancelled)),

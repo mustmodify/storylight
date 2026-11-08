@@ -35,22 +35,33 @@ pub const RUNS_REMOVE: &str = "auto.runs.remove";
 /// More photos than this and Auto is a background task (each takes about as long as a decode).
 const SYNC_MAX: usize = 3;
 
-/// The reading of every distinct path, all or nothing. `step` is told how many are done.
-fn read_all(cat: &storylight_catalog::Catalog, list: &[String], cancel: &CancelFlag, step: &mut dyn FnMut(usize)) -> Result<Vec<(String, f32)>, String> {
+/// The frames Auto WB acts on (#739): path -> the as-shot light in Kelvin, for each frame the gate takes.
+type Shots = std::collections::HashMap<String, f32>;
+
+/// The reading of every distinct path, all or nothing, and with `wb` the as-shot light of each frame the gate takes (a raw of ISO 1600 or more whose
+/// reading is -1.6 stops or darker). `step` is told how many are done.
+fn read_all(cat: &storylight_catalog::Catalog, list: &[String], wb: bool, cancel: &CancelFlag, step: &mut dyn FnMut(usize)) -> Result<(Vec<(String, f32)>, Shots), String> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
+    let mut shots = Shots::new();
     for path in list {
         if !seen.insert(storylight_catalog::pathkey::canon(path)) {
             continue;
         }
-        let stat = crate::export::auto_reading(cat, path, cancel).map_err(|f| match f {
+        let (stat, shot) = crate::export::auto_reading_wb(cat, path, cancel).map_err(|f| match f {
             Failure::Cancelled => "cancelled".to_string(),
             Failure::Failed(e) => format!("Not applied: {path}: {e}"),
         })?;
+        if let Some(k) = shot.filter(|_| wb) {
+            let iso = storylight_ingest::capture::read_exif(std::path::Path::new(path)).and_then(|e| e.iso);
+            if storylight_pipeline::auto::wb_gated(iso, stat) {
+                shots.insert(path.clone(), k);
+            }
+        }
         out.push((path.clone(), stat));
         step(out.len());
     }
-    Ok(out)
+    Ok((out, shots))
 }
 
 /// The middle value (the mean of the two middle ones for an even count).
@@ -67,12 +78,15 @@ pub struct Parts {
     pub exposure: bool,
     pub tone: bool,
     pub colour: bool,
+    /// White balance (#739): on a frame the gate takes, the light is pulled a quarter of the way to 3200 K in mired. A request has to name it: off when left out.
+    pub wb: bool,
 }
 
 impl Parts {
-    pub const ALL: Parts = Parts { exposure: true, tone: true, colour: true };
+    /// The three slider parts on and White balance off: what Auto did before #739, and what a run that does not name `wb` still does.
+    pub const ALL: Parts = Parts { exposure: true, tone: true, colour: true, wb: false };
 
-    /// From the request's `parts` object; a part not named is on.
+    /// From the request's `parts` object; a slider part not named is on, `wb` not named is off.
     fn of(p: &Value) -> Result<Parts, String> {
         let Some(o) = p.get("parts") else { return Ok(Parts::ALL) };
         let o = o.as_object().ok_or("parts is an object: { exposure, tone, colour } of booleans.")?;
@@ -81,7 +95,12 @@ impl Parts {
             Some(Value::Bool(b)) => Ok(*b),
             Some(_) => Err(format!("parts.{k} is true or false.")),
         };
-        Ok(Parts { exposure: on("exposure")?, tone: on("tone")?, colour: on("colour")? })
+        let wb = match o.get("wb") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err("parts.wb is true or false.".into()),
+        };
+        Ok(Parts { exposure: on("exposure")?, tone: on("tone")?, colour: on("colour")?, wb })
     }
 
     /// Does the part that owns the slider `key` run?
@@ -95,16 +114,30 @@ impl Parts {
     }
 
     pub fn any(&self) -> bool {
-        self.exposure || self.tone || self.colour
+        self.exposure || self.tone || self.colour || self.wb
     }
 }
 
-fn settings_of(stat: f32, strength: f64, parts: &Parts) -> Map<String, Value> {
+/// Auto's sliders for a reading at `strength`, the parts that run. `shot_k` is the as-shot light of a frame the gate took (and only then): with the White balance
+/// part on, Temp goes to the pull toward 3200 K at this strength (in mired) and Tint to 0, and the proposal keeps the full-strength Temp and the light it pulled from.
+fn settings_of(stat: f32, strength: f64, parts: &Parts, shot_k: Option<f32>) -> Map<String, Value> {
     let full: Map<String, Value> = storylight_pipeline::auto::values(stat).into_iter().filter(|(k, _)| parts.has(k)).map(|(k, v)| (k.to_string(), json!(v))).collect();
     // What Auto proposed, kept with the photo so its strength can be changed later (#71); the sliders get `strength` percent of it.
     let mut m: Map<String, Value> = full.iter().map(|(k, v)| (k.clone(), json!(applied(k, v.as_f64().unwrap_or(0.0), strength)))).collect();
-    if !full.is_empty() {
-        m.insert("auto".into(), proposal(&full, strength)); // no slider run: nothing to keep a proposal of
+    let wb = shot_k.filter(|_| parts.wb);
+    if let Some(k) = wb {
+        let temp = storylight_pipeline::auto::wb_temp(k, strength);
+        m.insert("temp".into(), json!(temp));
+        m.insert("tint".into(), json!(0.0));
+    }
+    if !full.is_empty() || wb.is_some() {
+        let mut kept = proposal(&full, strength); // no slider and no White balance run: nothing to keep a proposal of
+        if let Some(k) = wb {
+            kept["proposed"]["temp"] = json!(storylight_pipeline::auto::wb_temp(k, 100.0));
+            kept["proposed"]["tint"] = json!(0.0);
+            kept["wb"] = json!({ "shot_k": f64::from(k), "temp": m["temp"] });
+        }
+        m.insert("auto".into(), kept);
     }
     m
 }
@@ -129,17 +162,29 @@ pub fn applied(key: &str, proposed: f64, strength: f64) -> f64 {
 pub fn is_edited(edit: &crate::DevelopEdit) -> bool {
     let Some(auto) = &edit.auto else { return false };
     let Ok(Value::Object(now)) = serde_json::to_value(edit) else { return false };
-    auto.proposed.iter().any(|(k, p)| {
+    let sliders = auto.proposed.iter().filter(|(k, _)| !matches!(k.as_str(), "temp" | "tint")).any(|(k, p)| {
         let have = now.get(k).and_then(Value::as_f64).unwrap_or(0.0);
         // the stored sliders are f32: compare after the same rounding
         (applied(k, have, 100.0) - applied(k, *p, auto.strength)).abs() > 1e-9
-    })
+    });
+    // White balance is scaled in mired, so it is compared with the Temp Auto put at its strength, and Tint with the 0 it put
+    sliders
+        || auto.wb.as_ref().is_some_and(|wb| {
+            let (temp, tint) = (now.get("temp").and_then(Value::as_f64).unwrap_or(0.0), now.get("tint").and_then(Value::as_f64).unwrap_or(0.0));
+            (temp - wb.temp).abs() > 0.5 || tint.abs() > 0.5
+        })
 }
 
 /// The slider values `plan` puts on `path` (Auto's eight, at `strength`), for the render Auto Texture reads: the photo's own reading, or the middle one for a stack.
-fn sliders_for(readings: &[(String, f32)], pooled: bool, strength: f64, parts: &Parts, path: &str) -> Map<String, Value> {
+fn sliders_for(readings: &[(String, f32)], pooled: bool, strength: f64, parts: &Parts, shots: &Shots, path: &str) -> Map<String, Value> {
     let stat = if pooled { median(readings.iter().map(|(_, s)| *s).collect()) } else { readings.iter().find(|(p, _)| p == path).map_or(0.0, |(_, s)| *s) };
-    settings_of(stat, strength, parts)
+    settings_of(stat, strength, parts, shot_for(shots, pooled, path))
+}
+
+/// The as-shot light Auto WB pulls from for `path`: its own, or for a stack (`pooled`) the middle of the gated frames' (a burst is one light), and only for a frame the gate took.
+fn shot_for(shots: &Shots, pooled: bool, path: &str) -> Option<f32> {
+    let own = shots.get(path).copied()?;
+    if pooled { Some(median(shots.values().copied().collect())) } else { Some(own) }
 }
 
 /// Auto Texture on each photo read: the masks each photo is to have, and what was decided for it (the numbers, or why it goes without). `store` false
@@ -150,6 +195,7 @@ fn texture_all(
     pooled: bool,
     strength: f64,
     parts: &Parts,
+    shots: &Shots,
     cancel: &CancelFlag,
     store: bool,
     step: &mut dyn FnMut(usize),
@@ -157,7 +203,7 @@ fn texture_all(
     let mut masks = Vec::new();
     let mut reports = std::collections::HashMap::new();
     for (i, (path, _)) in readings.iter().enumerate() {
-        let sliders = sliders_for(readings, pooled, strength, parts, path);
+        let sliders = sliders_for(readings, pooled, strength, parts, shots, path);
         match super::auto_texture::treat(cat, path, &sliders, strength, cancel, store) {
             Ok(t) => {
                 masks.push((path.clone(), t.masks));
@@ -193,13 +239,22 @@ fn add_reports(results: &mut [Value], reports: &std::collections::HashMap<String
 }
 
 /// The `develop.set` payload (develop::many) and the per-photo values for the reply.
-fn plan(list: &[String], readings: &[(String, f32)], pooled: bool, strength: f64, parts: &Parts, actor: Option<&Value>, seq: Option<&Value>) -> (Value, Vec<Value>) {
+fn plan(list: &[String], readings: &[(String, f32)], pooled: bool, strength: f64, parts: &Parts, shots: &Shots, actor: Option<&Value>, seq: Option<&Value>) -> (Value, Vec<Value>) {
     let mut payload = json!({ "paths": list, "mode": "set", "auto": true });
-    let shared = settings_of(median(readings.iter().map(|(_, s)| *s).collect()), strength, parts);
+    let middle = median(readings.iter().map(|(_, s)| *s).collect());
+    let shared = settings_of(middle, strength, parts, None);
     if pooled {
         payload["settings"] = Value::Object(shared.clone());
+        // a stack's frames the gate took each get the White balance (and the proposal that names it); the rest keep theirs as it is
+        let gated: Map<String, Value> = readings
+            .iter()
+            .filter_map(|(p, _)| shot_for(shots, true, p).filter(|_| parts.wb).map(|k| (p.clone(), Value::Object(settings_of(middle, strength, parts, Some(k))))))
+            .collect();
+        if !gated.is_empty() {
+            payload["per_photo"] = Value::Object(gated);
+        }
     } else {
-        let per: Map<String, Value> = readings.iter().map(|(p, s)| (p.clone(), Value::Object(settings_of(*s, strength, parts)))).collect();
+        let per: Map<String, Value> = readings.iter().map(|(p, s)| (p.clone(), Value::Object(settings_of(*s, strength, parts, shot_for(shots, false, p))))).collect();
         payload["per_photo"] = Value::Object(per);
     }
     for (key, v) in [("actor", actor), ("seq", seq)] {
@@ -210,7 +265,7 @@ fn plan(list: &[String], readings: &[(String, f32)], pooled: bool, strength: f64
     let shown = |m: Map<String, Value>| -> Map<String, Value> { m.into_iter().filter(|(k, _)| k != "auto").collect() };
     let results = readings
         .iter()
-        .map(|(p, s)| json!({ "path": p, "reading": (f64::from(*s) * 100.0).round() / 100.0, "settings": shown(if pooled { shared.clone() } else { settings_of(*s, strength, parts) }) }))
+        .map(|(p, s)| json!({ "path": p, "reading": (f64::from(*s) * 100.0).round() / 100.0, "settings": shown(if pooled { settings_of(middle, strength, parts, shot_for(shots, true, p)) } else { settings_of(*s, strength, parts, shot_for(shots, false, p)) }) }))
         .collect();
     (payload, results)
 }
@@ -230,20 +285,23 @@ fn source_of(p: &Value) -> Result<&'static str, String> {
 
 /// The rows of one run, one per photo read: the photo's own reading, the proposal it was given (a stack's is the middle reading's), the parts the run
 /// had on, and what Auto Texture decided for the photo when it ran (`reports`, by path).
-fn run_rows(readings: &[(String, f32)], pooled: bool, strength: f64, parts: &Parts, source: &str, texture: bool, reports: &std::collections::HashMap<String, Value>) -> Vec<AutoRun> {
+fn run_rows(readings: &[(String, f32)], pooled: bool, strength: f64, parts: &Parts, shots: &Shots, source: &str, texture: bool, reports: &std::collections::HashMap<String, Value>) -> Vec<AutoRun> {
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     let middle = median(readings.iter().map(|(_, s)| *s).collect());
     readings
         .iter()
         .map(|(path, stat)| {
-            let full = settings_of(if pooled { middle } else { *stat }, strength, parts);
-            let proposed = full.get("auto").and_then(|a| a.get("proposed")).cloned().unwrap_or_else(|| json!({})); // only the parts that ran
+            let full = settings_of(if pooled { middle } else { *stat }, strength, parts, shot_for(shots, pooled, path));
+            let mut proposed = full.get("auto").and_then(|a| a.get("proposed")).cloned().unwrap_or_else(|| json!({})); // only the parts that ran
+            if let Some(k) = shot_for(shots, pooled, path).filter(|_| parts.wb) {
+                proposed["shot_k"] = json!(f64::from(k)); // the light the pull started from, kept for the tuning that reads the record
+            }
             AutoRun {
                 path: path.clone(),
                 at,
                 auto_version: i64::from(storylight_pipeline::auto::VERSION),
                 source: source.to_string(),
-                options: json!({ "exposure": parts.exposure, "tone": parts.tone, "colour": parts.colour, "texture": texture, "pooled": pooled }).to_string(),
+                options: json!({ "exposure": parts.exposure, "tone": parts.tone, "colour": parts.colour, "wb": parts.wb, "texture": texture, "pooled": pooled }).to_string(),
                 strength,
                 proposal: proposed.to_string(),
                 reading: f64::from(*stat),
@@ -274,11 +332,12 @@ fn without_edits(paths: Vec<String>, has_edit: impl Fn(&str) -> bool) -> Vec<Str
 /// takes it off every photo and the history is not buried under one step per photo. A photo that has an edit by the time it is reached,
 /// or again just before the change, is skipped: its edit wins. Returns how many got Auto and how many were skipped. The files are never
 /// touched; Auto only sets the library's edit rows.
-pub fn apply_to_import(name: &str, paths: Vec<String>, cancel: &CancelFlag, tick: &mut dyn FnMut(usize)) -> Result<(usize, usize), String> {
+pub fn apply_to_import(name: &str, paths: Vec<String>, sliders: bool, wb: bool, cancel: &CancelFlag, tick: &mut dyn FnMut(usize)) -> Result<(usize, usize), String> {
     let cat = crate::CATALOG.get().ok_or("the catalog is not ready")?;
     let has_edit = |p: &str| cat.develop_get(p).ok().flatten().is_some();
     let total = paths.len();
     let mut readings: Vec<(String, f32)> = Vec::new();
+    let mut shots = Shots::new();
     for (i, path) in paths.iter().enumerate() {
         tick(i);
         if cancel.is_set() {
@@ -287,8 +346,16 @@ pub fn apply_to_import(name: &str, paths: Vec<String>, cancel: &CancelFlag, tick
         if has_edit(path) || !cat.photo_exists(path).unwrap_or(false) {
             continue;
         }
-        match crate::export::auto_reading(cat, path, cancel) {
-            Ok(stat) => readings.push((path.clone(), stat)),
+        match crate::export::auto_reading_wb(cat, path, cancel) {
+            Ok((stat, shot)) => {
+                if let Some(k) = shot.filter(|_| wb) {
+                    let iso = storylight_ingest::capture::read_exif(std::path::Path::new(path)).and_then(|e| e.iso);
+                    if storylight_pipeline::auto::wb_gated(iso, stat) {
+                        shots.insert(path.clone(), k);
+                    }
+                }
+                readings.push((path.clone(), stat));
+            }
             Err(Failure::Cancelled) => return Err("cancelled".into()),
             Err(Failure::Failed(_)) => {} // a photo Auto cannot read is left as it is
         }
@@ -300,10 +367,11 @@ pub fn apply_to_import(name: &str, paths: Vec<String>, cancel: &CancelFlag, tick
         return Ok((0, total));
     }
     let list: Vec<String> = readings.iter().map(|(p, _)| p.clone()).collect();
-    let (mut payload, _) = plan(&list, &readings, false, 100.0, &Parts::ALL, Some(&json!("import")), None);
+    let parts = Parts { exposure: sliders, tone: sliders, colour: sliders, wb };
+    let (mut payload, _) = plan(&list, &readings, false, 100.0, &parts, &shots, Some(&json!("import")), None);
     payload["import"] = json!(name);
     storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(180))?;
-    record(cat, run_rows(&readings, false, 100.0, &Parts::ALL, "import", false, &std::collections::HashMap::new()));
+    record(cat, run_rows(&readings, false, 100.0, &parts, &shots, "import", false, &std::collections::HashMap::new()));
     Ok((readings.len(), total - readings.len()))
 }
 
@@ -331,7 +399,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     // Auto Texture (#749) is on unless the request says `texture: false` (2883). It renders at the working size, so a run with it is always a task
     let texture = p.get("texture").and_then(Value::as_bool).unwrap_or(true);
     if !parts.any() && !texture {
-        return Err("Nothing chosen in Auto: turn on Exposure, Tone, Colour or Texture.".into());
+        return Err("Nothing chosen in Auto: turn on Exposure, Tone, Colour, White balance or Texture.".into());
     }
     if dry && distinct > SYNC_MAX {
         return Err(format!("A dry run covers at most {SYNC_MAX} photos; run it on fewer, or apply for real, which runs as a task."));
@@ -351,15 +419,15 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             let cancel = CancelFlag::default();
             crate::tasks::register_cancel(task, cancel.clone());
             crate::tasks::progress(task, 0);
-            let readings = read_all(cat, &list, &cancel, &mut |n| crate::tasks::progress(task, n)).map_err(|e| {
+            let (readings, shots) = read_all(cat, &list, parts.wb, &cancel, &mut |n| crate::tasks::progress(task, n)).map_err(|e| {
                 if e == "cancelled" { anyhow::Error::new(storylight_pipeline::Cancelled) } else { anyhow::anyhow!(e) }
             })?;
-            let (mut payload, _) = plan(&list, &readings, pooled, strength, &parts, actor.as_ref(), seq.as_ref());
+            let (mut payload, _) = plan(&list, &readings, pooled, strength, &parts, &shots, actor.as_ref(), seq.as_ref());
             let mut with_texture = 0;
             let mut decided = std::collections::HashMap::new();
             if texture {
                 let done = readings.len();
-                let (masks, reports) = texture_all(cat, &readings, pooled, strength, &parts, &cancel, true, &mut |n| crate::tasks::progress(task, done + n)).map_err(|e| {
+                let (masks, reports) = texture_all(cat, &readings, pooled, strength, &parts, &shots, &cancel, true, &mut |n| crate::tasks::progress(task, done + n)).map_err(|e| {
                     if e == "cancelled" { anyhow::Error::new(storylight_pipeline::Cancelled) } else { anyhow::anyhow!(e) }
                 })?;
                 for (path, rep) in &reports {
@@ -372,18 +440,18 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
                 decided = reports;
             }
             storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
-            record(cat, run_rows(&readings, pooled, strength, &parts, source, texture, &decided));
+            record(cat, run_rows(&readings, pooled, strength, &parts, &shots, source, texture, &decided));
             Ok(if texture { format!("Auto applied to {} photos, Auto Texture on {with_texture}", readings.len()) } else { format!("Auto applied to {} photos", readings.len()) })
         });
         return Ok(Run::Done(json!({ "task": task, "photos": distinct, "pooled": pooled })));
     }
-    let readings = read_all(c.cat, &list, &CancelFlag::default(), &mut |_| {})?;
-    let (payload, mut results) = plan(&list, &readings, pooled, strength, &parts, p.get("actor"), p.get("seq"));
-    let rows = run_rows(&readings, pooled, strength, &parts, source, false, &std::collections::HashMap::new());
+    let (readings, shots) = read_all(c.cat, &list, parts.wb, &CancelFlag::default(), &mut |_| {})?;
+    let (payload, mut results) = plan(&list, &readings, pooled, strength, &parts, &shots, p.get("actor"), p.get("seq"));
+    let rows = run_rows(&readings, pooled, strength, &parts, &shots, source, false, &std::collections::HashMap::new());
     if dry {
         if texture {
             // the same decisions, nothing stored: at most SYNC_MAX photos, each a render at the working size
-            let (_, reports) = texture_all(c.cat, &readings, pooled, strength, &parts, &CancelFlag::default(), false, &mut |_| {})?;
+            let (_, reports) = texture_all(c.cat, &readings, pooled, strength, &parts, &shots, &CancelFlag::default(), false, &mut |_| {})?;
             add_reports(&mut results, &reports);
         }
         return Ok(Run::Done(json!({ "dry_run": true, "photos": readings.len(), "pooled": pooled, "results": results })));
@@ -403,6 +471,16 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
         }
         done => Ok(done),
     }
+}
+
+/// Are Temp and Tint still what Auto WB put (the Temp at the strength it was applied at, and Tint 0)? Only then does the strength slider move them again.
+fn wb_untouched(temp: f64, tint: f64, wb: &crate::AutoWb) -> bool {
+    (temp - wb.temp).abs() < 0.5 && tint.abs() < 0.5
+}
+
+/// The photo's stored edit, if any.
+fn stored_edit_of(cat: &storylight_catalog::Catalog, path: &str) -> Option<crate::DevelopEdit> {
+    cat.develop_get(path).ok().flatten().and_then(|(j, _)| serde_json::from_str(&j).ok())
 }
 
 /// `auto.runs.list { limit?, path? }` (#864): how many runs the record holds (`count`) and the newest `limit` of them (default 50, at most 1000; 0 for the
@@ -461,8 +539,23 @@ pub fn strength(c: &Ctx) -> Result<Run, String> {
         let Some(auto) = stored.and_then(|e| e.auto) else {
             return Err(format!("Not applied: {path} has no Auto to scale (run Auto on it first; Reset clears it)."));
         };
-        let mut values: Map<String, Value> = auto.proposed.iter().map(|(k, v)| (k.clone(), json!(applied(k, *v, pct)))).collect();
-        values.insert("auto".into(), json!({ "proposed": auto.proposed, "strength": pct }));
+        let mut values: Map<String, Value> = auto.proposed.iter().filter(|(k, _)| !matches!(k.as_str(), "temp" | "tint")).map(|(k, v)| (k.clone(), json!(applied(k, *v, pct)))).collect();
+        let mut kept = json!({ "proposed": auto.proposed, "strength": pct });
+        // White balance (#739) scales in mired, from the light the pull started at, and goes with the slider only while Temp and Tint are still what Auto put
+        // (the Temp at the strength it was applied at, and Tint 0): once a hand has moved them, the strength leaves them alone.
+        if let Some(wb) = &auto.wb {
+            let edit: Option<crate::DevelopEdit> = stored_edit_of(c.cat, path);
+            let untouched = edit.as_ref().is_some_and(|e| wb_untouched(f64::from(e.temp), f64::from(e.tint), wb));
+            if untouched {
+                let temp = storylight_pipeline::auto::wb_temp(wb.shot_k as f32, pct);
+                values.insert("temp".into(), json!(temp));
+                values.insert("tint".into(), json!(0.0));
+                kept["wb"] = json!({ "shot_k": wb.shot_k, "temp": temp });
+            } else {
+                kept["wb"] = json!({ "shot_k": wb.shot_k, "temp": wb.temp }); // still the Temp Auto put: the edit says 'edited'
+            }
+        }
+        values.insert("auto".into(), kept);
         // Auto Texture's mask moves with the sliders: its Amount is the strength
         if let Some(masks) = super::mask::masks_of(c.cat, path).ok().and_then(|m| super::auto_texture::with_strength(&m, pct)) {
             values.insert("masks".into(), Value::Array(masks));
@@ -539,14 +632,14 @@ mod tests {
     fn auto_writes_its_proposal_with_the_sliders_and_the_run_reply_leaves_it_out() {
         let list = vec!["a.cr3".to_string(), "b.cr3".to_string()];
         let readings = vec![("a.cr3".to_string(), -1.0f32), ("b.cr3".to_string(), 0.5)];
-        let (each, results) = plan(&list, &readings, false, 100.0, &Parts::ALL, None, None);
+        let (each, results) = plan(&list, &readings, false, 100.0, &Parts::ALL, &Shots::new(), None, None);
         let a = &each["per_photo"]["a.cr3"];
         assert_eq!(a["auto"]["strength"], json!(100.0));
         assert_eq!(a["auto"]["proposed"]["contrast"], a["contrast"], "the proposal is the values it put");
         assert_eq!(a["auto"]["proposed"].as_object().unwrap().len(), 8, "the eight sliders");
         assert!(a["auto"]["proposed"].get("temp").is_none(), "never white balance");
         assert!(results.iter().all(|r| r["settings"].get("auto").is_none()), "the answer lists sliders, not the proposal");
-        let (pooled, _) = plan(&list, &readings, true, 100.0, &Parts::ALL, None, None);
+        let (pooled, _) = plan(&list, &readings, true, 100.0, &Parts::ALL, &Shots::new(), None, None);
         assert!(pooled["settings"]["auto"]["proposed"].is_object(), "a stack writes the same proposal to every frame");
     }
 
@@ -554,15 +647,15 @@ mod tests {
     fn a_stack_gets_the_middle_readings_values_and_single_photos_their_own() {
         let list = vec!["a.cr3".to_string(), "b.cr3".to_string(), "c.cr3".to_string()];
         let readings = vec![("a.cr3".to_string(), -1.0f32), ("b.cr3".to_string(), -0.5), ("c.cr3".to_string(), 2.0)];
-        let (pooled, results) = plan(&list, &readings, true, 100.0, &Parts::ALL, None, None);
+        let (pooled, results) = plan(&list, &readings, true, 100.0, &Parts::ALL, &Shots::new(), None, None);
         assert!(pooled.get("per_photo").is_none());
-        let expect = settings_of(-0.5, 100.0, &Parts::ALL);
+        let expect = settings_of(-0.5, 100.0, &Parts::ALL, None);
         assert_eq!(pooled["settings"], Value::Object(expect.clone()));
         let sliders: Map<String, Value> = expect.iter().filter(|(k, _)| k.as_str() != "auto").map(|(k, v)| (k.clone(), v.clone())).collect();
         assert!(results.iter().all(|r| r["settings"] == Value::Object(sliders.clone())), "every frame of a stack shows the same values");
-        let (each, _) = plan(&list, &readings, false, 100.0, &Parts::ALL, None, None);
+        let (each, _) = plan(&list, &readings, false, 100.0, &Parts::ALL, &Shots::new(), None, None);
         assert!(each.get("settings").is_none());
-        assert_eq!(each["per_photo"]["a.cr3"], Value::Object(settings_of(-1.0, 100.0, &Parts::ALL)));
+        assert_eq!(each["per_photo"]["a.cr3"], Value::Object(settings_of(-1.0, 100.0, &Parts::ALL, None)));
         assert_ne!(each["per_photo"]["a.cr3"], each["per_photo"]["c.cr3"]);
     }
 
@@ -570,8 +663,8 @@ mod tests {
     fn a_run_at_half_strength_puts_half_the_proposal_and_keeps_all_of_it() {
         let list = vec!["a.cr3".to_string()];
         let readings = vec![("a.cr3".to_string(), -1.0f32)];
-        let (full, _) = plan(&list, &readings, false, 100.0, &Parts::ALL, None, None);
-        let (half, results) = plan(&list, &readings, false, 50.0, &Parts::ALL, None, None);
+        let (full, _) = plan(&list, &readings, false, 100.0, &Parts::ALL, &Shots::new(), None, None);
+        let (half, results) = plan(&list, &readings, false, 50.0, &Parts::ALL, &Shots::new(), None, None);
         let (f, h) = (&full["per_photo"]["a.cr3"], &half["per_photo"]["a.cr3"]);
         assert_eq!(h["auto"]["strength"], json!(50.0));
         assert_eq!(h["auto"]["proposed"], f["auto"]["proposed"], "the kept proposal is the full one, so the strength can be raised later");
@@ -594,18 +687,18 @@ mod tests {
     fn a_run_leaves_one_row_per_photo_with_its_own_reading_and_the_proposal_it_got() {
         let readings = vec![("a.cr3".to_string(), -1.0f32), ("b.cr3".to_string(), -0.5), ("c.cr3".to_string(), 2.0)];
         let none = std::collections::HashMap::new();
-        let each = run_rows(&readings, false, 80.0, &Parts::ALL, "drawer", false, &none);
+        let each = run_rows(&readings, false, 80.0, &Parts::ALL, &Shots::new(), "drawer", false, &none);
         assert_eq!(each.len(), 3);
         assert_eq!(each.iter().map(|r| r.reading).collect::<Vec<_>>(), vec![-1.0, -0.5, 2.0]);
         assert!(each.iter().all(|r| r.source == "drawer" && r.strength == 80.0 && r.texture.is_none() && r.auto_version == i64::from(storylight_pipeline::auto::VERSION)));
         let own: Value = serde_json::from_str(&each[0].proposal).unwrap();
-        assert_eq!(own, json!(settings_of(-1.0, 80.0, &Parts::ALL)["auto"]["proposed"]), "the full proposal, not the strength's share of it");
+        assert_eq!(own, json!(settings_of(-1.0, 80.0, &Parts::ALL, None)["auto"]["proposed"]), "the full proposal, not the strength's share of it");
         assert_ne!(each[0].proposal, each[2].proposal, "single photos have their own");
         let opts: Value = serde_json::from_str(&each[0].options).unwrap();
-        assert_eq!(opts, json!({ "exposure": true, "tone": true, "colour": true, "texture": false, "pooled": false }));
-        let stack = run_rows(&readings, true, 100.0, &Parts::ALL, "utilities", false, &none);
+        assert_eq!(opts, json!({ "exposure": true, "tone": true, "colour": true, "wb": false, "texture": false, "pooled": false }));
+        let stack = run_rows(&readings, true, 100.0, &Parts::ALL, &Shots::new(), "utilities", false, &none);
         assert_eq!(stack[0].proposal, stack[2].proposal, "a stack's frames all got the middle reading's values");
-        assert_eq!(stack[0].proposal, run_rows(&[("x".to_string(), -0.5)], false, 100.0, &Parts::ALL, "x", false, &none)[0].proposal);
+        assert_eq!(stack[0].proposal, run_rows(&[("x".to_string(), -0.5)], false, 100.0, &Parts::ALL, &Shots::new(), "x", false, &none)[0].proposal);
         assert_eq!(stack[2].reading, 2.0, "but each keeps what it measured");
     }
 
@@ -615,7 +708,7 @@ mod tests {
         let mut reports = std::collections::HashMap::new();
         reports.insert("a.cr3".to_string(), json!({ "mean": 0.4, "coverage": 0.3 }));
         reports.insert("b.cr3".to_string(), json!({ "skipped": "no model" }));
-        let rows = run_rows(&readings, false, 100.0, &Parts::ALL, "tool", true, &reports);
+        let rows = run_rows(&readings, false, 100.0, &Parts::ALL, &Shots::new(), "tool", true, &reports);
         assert_eq!(serde_json::from_str::<Value>(rows[0].texture.as_deref().unwrap()).unwrap()["coverage"], json!(0.3));
         assert_eq!(serde_json::from_str::<Value>(rows[1].texture.as_deref().unwrap()).unwrap()["skipped"], json!("no model"));
         assert_eq!(serde_json::from_str::<Value>(&rows[0].options).unwrap()["texture"], json!(true));
@@ -629,7 +722,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let cat = storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let readings = vec![("E:/x/a.cr3".to_string(), -0.4f32)];
-        let rows = || run_rows(&readings, false, 100.0, &Parts::ALL, "button", false, &std::collections::HashMap::new());
+        let rows = || run_rows(&readings, false, 100.0, &Parts::ALL, &Shots::new(), "button", false, &std::collections::HashMap::new());
         assert!(cat.settings().store_auto_training, "on by default");
         record(&cat, rows());
         record(&cat, rows());
@@ -657,7 +750,7 @@ mod tests {
     #[test]
     fn a_part_that_is_off_is_left_out_of_the_sliders_the_proposal_and_the_record() {
         let tone_off = Parts { tone: false, ..Parts::ALL };
-        let m = settings_of(-0.5, 100.0, &tone_off);
+        let m = settings_of(-0.5, 100.0, &tone_off, None);
         for k in ["contrast", "highlights", "shadows", "whites", "blacks"] {
             assert!(!m.contains_key(k), "{k} is Tone's, which is off");
         }
@@ -665,16 +758,16 @@ mod tests {
             assert!(m.contains_key(k), "{k} stays");
         }
         assert_eq!(m["auto"]["proposed"].as_object().unwrap().len(), 3, "the proposal holds only what ran");
-        let exposure_only = settings_of(-0.5, 100.0, &Parts { exposure: true, tone: false, colour: false });
+        let exposure_only = settings_of(-0.5, 100.0, &Parts { exposure: true, tone: false, colour: false, wb: false }, None);
         assert_eq!(exposure_only.keys().cloned().collect::<std::collections::BTreeSet<_>>(), ["auto".to_string(), "exposure".to_string()].into());
-        let none = settings_of(-0.5, 100.0, &Parts { exposure: false, tone: false, colour: false });
+        let none = settings_of(-0.5, 100.0, &Parts { exposure: false, tone: false, colour: false, wb: false }, None);
         assert!(none.is_empty(), "nothing on: no sliders and no proposal (a Texture-only run leaves the photo's Auto alone)");
         let readings = vec![("a.cr3".to_string(), -0.5f32)];
-        let (each, results) = plan(&["a.cr3".to_string()], &readings, false, 100.0, &tone_off, None, None);
+        let (each, results) = plan(&["a.cr3".to_string()], &readings, false, 100.0, &tone_off, &Shots::new(), None, None);
         assert!(each["per_photo"]["a.cr3"].get("contrast").is_none() && each["per_photo"]["a.cr3"].get("exposure").is_some());
         assert!(results[0]["settings"].get("contrast").is_none());
-        let rows = run_rows(&readings, false, 100.0, &tone_off, "button", false, &std::collections::HashMap::new());
-        assert_eq!(serde_json::from_str::<Value>(&rows[0].options).unwrap(), json!({ "exposure": true, "tone": false, "colour": true, "texture": false, "pooled": false }), "the options as they were, not inferred");
+        let rows = run_rows(&readings, false, 100.0, &tone_off, &Shots::new(), "button", false, &std::collections::HashMap::new());
+        assert_eq!(serde_json::from_str::<Value>(&rows[0].options).unwrap(), json!({ "exposure": true, "tone": false, "colour": true, "wb": false, "texture": false, "pooled": false }), "the options as they were, not inferred");
         assert_eq!(serde_json::from_str::<Value>(&rows[0].proposal).unwrap().as_object().unwrap().len(), 3);
         let stored: crate::DevelopEdit = serde_json::from_value(json!({ "exposure": -0.2, "contrast": 30, "auto": { "proposed": m["auto"]["proposed"].clone(), "strength": 100 } })).unwrap();
         assert!(is_edited(&stored), "exposure differs from the proposal, which is all it checks: and Tone, which was not run, never counts");
@@ -687,13 +780,104 @@ mod tests {
         assert_eq!(Parts::of(&json!({ "parts": { "exposure": null } })), Ok(Parts::ALL), "a part not named is on");
         assert!(Parts::of(&json!({ "parts": 3 })).is_err());
         assert!(Parts::of(&json!({ "parts": { "tone": "no" } })).is_err());
-        assert!(!Parts { exposure: false, tone: false, colour: false }.any());
+        assert!(!Parts { exposure: false, tone: false, colour: false, wb: false }.any());
+        assert!(Parts { exposure: false, tone: false, colour: false, wb: true }.any(), "White balance alone is a run");
     }
 
     #[test]
     fn auto_never_writes_white_balance() {
-        let m = settings_of(0.3, 100.0, &Parts::ALL);
+        let m = settings_of(0.3, 100.0, &Parts::ALL, None);
         assert!(!m.contains_key("temp") && !m.contains_key("tint"));
         assert!(m.contains_key("vibrance") && m.contains_key("saturation") && m.contains_key("exposure"));
+    }
+
+    /// #739: on a frame the gate took and with the box ticked, Temp goes to the quarter-way pull and Tint to 0; the proposal keeps the full-strength Temp and the light.
+    #[test]
+    fn a_gated_frame_gets_the_white_balance_pull_and_the_proposal_names_it() {
+        let wb = Parts { wb: true, ..Parts::ALL };
+        let m = settings_of(-2.0, 100.0, &wb, Some(4003.0));
+        let full = storylight_pipeline::auto::wb_temp(4003.0, 100.0);
+        assert!(full < 0.0, "a 4003 K frame is cooled");
+        assert_eq!(m["temp"], json!(full));
+        assert_eq!(m["tint"], json!(0.0));
+        assert_eq!(m["auto"]["proposed"]["temp"], json!(full));
+        assert_eq!(m["auto"]["proposed"]["tint"], json!(0.0));
+        assert_eq!(m["auto"]["wb"], json!({ "shot_k": 4003.0, "temp": full }));
+        assert_eq!(m["auto"]["proposed"].as_object().unwrap().len(), 10, "the eight sliders and Temp and Tint");
+        // half the strength: half the way in mired (the Temp scales about linearly), the proposal still the full one
+        let half = settings_of(-2.0, 50.0, &wb, Some(4003.0));
+        let t50 = half["temp"].as_f64().unwrap();
+        assert!(t50.abs() < full.abs() && t50.abs() > 0.0, "{t50} vs {full}");
+        assert_eq!(half["auto"]["proposed"]["temp"], json!(full), "the proposal is at full strength");
+        assert_eq!(half["auto"]["wb"]["temp"], json!(t50), "the Temp put at this strength");
+    }
+
+    #[test]
+    fn an_ungated_frame_or_an_unticked_box_leaves_the_white_balance_alone() {
+        let wb = Parts { wb: true, ..Parts::ALL };
+        let ungated = settings_of(0.0, 100.0, &wb, None);
+        assert!(!ungated.contains_key("temp") && !ungated.contains_key("tint"), "no shot light: the frame was not taken by the gate");
+        assert!(ungated["auto"].get("wb").is_none() && ungated["auto"]["proposed"].get("temp").is_none());
+        let unticked = settings_of(-2.0, 100.0, &Parts::ALL, Some(4003.0));
+        assert!(!unticked.contains_key("temp") && !unticked.contains_key("tint"), "White balance is off: even a gated frame keeps its own");
+        assert!(unticked["auto"].get("wb").is_none());
+    }
+
+    /// #739: White balance alone is a run (no slider part on): Temp and Tint and a proposal that holds only them.
+    #[test]
+    fn white_balance_alone_is_a_run_with_a_proposal_of_temp_and_tint() {
+        let only = Parts { exposure: false, tone: false, colour: false, wb: true };
+        let m = settings_of(-2.0, 100.0, &only, Some(4003.0));
+        let keys: std::collections::BTreeSet<&str> = m.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["auto", "temp", "tint"].into());
+        assert_eq!(m["auto"]["proposed"].as_object().unwrap().len(), 2);
+        let none = settings_of(-2.0, 100.0, &only, None);
+        assert!(none.is_empty(), "White balance alone on a frame the gate did not take changes nothing");
+    }
+
+    /// #739: Temp and Tint are compared with what Auto WB put, not scaled from neutral like the eight sliders; the strength slider moves them only while they are.
+    #[test]
+    fn the_edited_check_and_the_strength_follow_the_white_balance_auto_put() {
+        let wb = crate::AutoWb { shot_k: 4003.0, temp: -12.0 };
+        assert!(wb_untouched(-12.0, 0.0, &wb) && wb_untouched(-11.7, 0.2, &wb), "what Auto put, within a hair");
+        assert!(!wb_untouched(-3.0, 0.0, &wb), "Temp moved by hand");
+        assert!(!wb_untouched(-12.0, 6.0, &wb), "Tint moved by hand");
+        let mut e = edit_with_auto(json!({ "temp": -12, "tint": 0 }));
+        e.auto.as_mut().unwrap().proposed.insert("temp".into(), -12.0);
+        e.auto.as_mut().unwrap().proposed.insert("tint".into(), 0.0);
+        e.auto.as_mut().unwrap().wb = Some(wb.clone());
+        assert!(!is_edited(&e), "Temp as Auto put it, Tint 0, the eight as proposed");
+        let mut moved = e.clone();
+        moved.temp = -3.0;
+        assert!(is_edited(&moved), "a hand moved Temp");
+        let mut tinted = e.clone();
+        tinted.tint = 6.0;
+        assert!(is_edited(&tinted));
+        let mut own = edit_with_auto(json!({ "temp": 25 }));
+        own.auto.as_mut().unwrap().wb = None;
+        assert!(!is_edited(&own), "no White balance in the proposal: the user's own Temp is not Auto's business");
+    }
+
+    /// #739: a stack's frames the gate took each get the pull from the middle light of the gated frames; the others are not touched; the record names the light.
+    #[test]
+    fn a_stack_pulls_its_gated_frames_to_one_light_and_leaves_the_rest() {
+        let list = vec!["a.cr3".to_string(), "b.cr3".to_string(), "c.cr3".to_string()];
+        let readings = vec![("a.cr3".to_string(), -2.0f32), ("b.cr3".to_string(), -2.1), ("c.cr3".to_string(), 0.5)];
+        let mut shots = Shots::new();
+        shots.insert("a.cr3".into(), 4000.0);
+        shots.insert("b.cr3".into(), 4100.0);
+        let wb = Parts { wb: true, ..Parts::ALL };
+        let (payload, results) = plan(&list, &readings, true, 100.0, &wb, &shots, None, None);
+        let per = payload["per_photo"].as_object().unwrap();
+        assert!(per.contains_key("a.cr3") && per.contains_key("b.cr3") && !per.contains_key("c.cr3"), "only the gated frames");
+        assert_eq!(per["a.cr3"]["temp"], per["b.cr3"]["temp"], "one light for the burst: the middle of the gated frames' own");
+        assert!(payload["settings"].get("temp").is_none(), "the shared sliders carry no White balance");
+        assert!(results[0]["settings"].get("temp").is_some() && results[2]["settings"].get("temp").is_none());
+        let rows = run_rows(&readings, true, 100.0, &wb, &shots, "button", false, &std::collections::HashMap::new());
+        assert!(serde_json::from_str::<Value>(&rows[0].proposal).unwrap().get("shot_k").is_some(), "the record names the light it pulled from");
+        assert!(serde_json::from_str::<Value>(&rows[2].proposal).unwrap().get("shot_k").is_none());
+        assert_eq!(serde_json::from_str::<Value>(&rows[0].options).unwrap()["wb"], json!(true));
+        let (alone, _) = plan(&list, &readings, true, 100.0, &Parts::ALL, &shots, None, None);
+        assert!(alone.get("per_photo").is_none(), "with the box off nothing is per photo");
     }
 }
