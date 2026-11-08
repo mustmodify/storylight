@@ -95,12 +95,12 @@ async function autoTone() {
       pooled = t.kind === "stacks" && t.stacks === 1 && paths.length > 1;
     }
   }
-  return autoRun(paths, pooled);
+  return autoRun(paths, pooled, "utilities");
 }
 
 /// Auto fix on `paths`: with `pooled` one set of values for all of them (a stack), at `autoFixStrength` percent of the
 /// proposal. The stack drawer's Auto fix buttons and the Utilities menu both end here.
-async function autoRun(paths, pooled = false) {
+async function autoRun(paths, pooled = false, source = "button") {
   paths = [...new Set(paths)].filter(Boolean);
   if (!paths.length) {
     showKeyHint(AUTO_WORDS.nowhere);
@@ -110,7 +110,7 @@ async function autoRun(paths, pooled = false) {
   // fact arrives (marks.js), and all of them on any ending, so none stays marked after an error, a cancel or an unchanged photo
   markForChange(paths, AUTO_WORDS.name);
   try {
-    const req = pooled ? { paths, pooled } : { paths };
+    const req = pooled ? { paths, pooled, source } : { paths, source }; // `source`: where Auto was asked from, for the record (#864)
     if (autoFixStrength < 100) req.strength = autoFixStrength;
     const r = await Bus.request("develop.auto.run", req);
     if (r && r.task) {

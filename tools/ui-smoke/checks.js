@@ -2213,6 +2213,7 @@
       autoTone();
       const au = sentTo("develop.auto.run").slice(u0);
       ok("Auto on the open photo is ONE request for that photo, with no pooled flag", au.length === 1 && JSON.stringify(au[0].args.payload.paths) === '["E:/x/a.cr3"]' && au[0].args.payload.pooled === undefined, JSON.stringify(au));
+      ok("...and it says where it was asked from, for the record (#864): the Utilities menu", au.length === 1 && au[0].args.payload.source === "utilities", JSON.stringify(au));
     } finally {
       window.__SL_CALLS.splice(mark);
       toggleScreen("develop", autoWasDevelop);
@@ -5931,6 +5932,7 @@
       const whole = autoCalls().slice(a0);
       ok("Auto: whole stack is ONE request for every frame, pooled", whole.length === 1 && whole[0].args.payload.pooled === true && JSON.stringify(whole[0].args.payload.paths) === JSON.stringify(names.map((n) => `E:/x/${n}.cr3`)), JSON.stringify(whole.map((c) => c.args.payload)));
       ok("...and at 100% it sends no strength", whole[0].args.payload.strength === undefined);
+      ok("...and says it was asked from the drawer (#864)", whole[0].args.payload.source === "drawer", JSON.stringify(whole[0].args.payload));
       strengthIn.value = "40";
       strengthIn.dispatchEvent(new Event("input", { bubbles: true }));
       ok("moving the slider shows its percent", /40%/.test(card.querySelector('[data-util="auto-strength-out"]').textContent));
@@ -6955,7 +6957,7 @@
       // every setting that was in the dialog is in exactly one section, except the culling keys (Culling and Keyboard)
       const where = (id) => [...document.querySelectorAll(".settings-pane")].filter((p) => p.querySelector(`#${id}`)).map((p) => p.dataset.section);
       const homes = {
-        "lib-root": "import", tmpl: "import", gap: "import", verify: "import", "show-flag-in-preview": "organize", "advance-on-flag": "culling", "hdr-confirm-undo": "develop",
+        "lib-root": "import", tmpl: "import", gap: "import", verify: "import", "show-flag-in-preview": "organize", "advance-on-flag": "culling", "hdr-confirm-undo": "develop", "store-auto-training": "develop", "auto-runs-delete": "develop",
         "tech-order-editor": "develop", "rcd-preview-view": "quality", "rcd-develop": "quality", "rcd-export": "quality", "export-folder": "export", "palette-edge": "keyboard", "xmp-sidecars": "integrations",
         "lensfun-folder": "integrations", "claude-setup": "integrations", "dev-mode": "advanced", "dev-repo": "advanced", "dev-wt-root": "advanced", "dev-max-builds": "advanced",
       };
@@ -15078,6 +15080,41 @@
         Object.assign(dimsMap, saved.dims);
         $("library-body").innerHTML = saved.html;
         toggleScreen("library", wasLib);
+      }
+    }
+
+    // --- #864: 'Store data to train Auto' (Settings > Develop), on by default, with the count of stored runs and the confirmed delete ----------------
+    {
+      const savedReply = window.__SL_BUS_REPLY, savedAsk = askUser;
+      const sent = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
+      try {
+        window.__SL_BUS_REPLY = { ...(savedReply || {}), "auto.runs.list": { count: 3, runs: [] }, "auto.runs.remove": { deleted: 3 } };
+        const box = document.getElementById("store-auto-training");
+        fillSettingsForm();
+        const pane = document.querySelector('.settings-pane[data-section="develop"]');
+        ok("Develop has 'Store data to train Auto', checked by default, saying it stays here and what off does", !!box && pane.contains(box) && box.checked && /Store data to train Auto/.test(pane.textContent) && /nothing is sent anywhere/.test(pane.textContent) && /what is already stored stays until you delete it/.test(pane.textContent));
+        ok("the form reads it, on, and off when unticked", settingsFromForm().store_auto_training === true && (() => { box.checked = false; const off = settingsFromForm().store_auto_training === false; box.checked = true; return off; })());
+        await new Promise((r) => setTimeout(r, 60));
+        const out = document.getElementById("auto-runs-count"), del = document.getElementById("auto-runs-delete");
+        ok("under it, how many runs are stored, and the delete button is on", /^3 Auto runs stored$/.test(out.textContent) && !del.disabled, out.textContent);
+        let asked = null;
+        askUser = async (msg) => { asked = msg; return false; };
+        const n0 = sent("auto.runs.remove").length;
+        del.click();
+        await new Promise((r) => setTimeout(r, 30));
+        ok("Delete asks first, with the count, and says it can't be undone", asked === "Delete 3 stored Auto runs? This can't be undone.", String(asked));
+        ok("...and a No deletes nothing", sent("auto.runs.remove").length === n0);
+        askUser = async () => true;
+        window.__SL_BUS_REPLY["auto.runs.list"] = { count: 0, runs: [] };
+        del.click();
+        await new Promise((r) => setTimeout(r, 80));
+        ok("a Yes sends the delete once", sent("auto.runs.remove").length === n0 + 1);
+        ok("...and the count and the button follow", /No Auto runs stored/.test(out.textContent) && del.disabled, out.textContent);
+      } catch (e) {
+        results.push({ name: "Store data to train Auto (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        askUser = savedAsk;
+        window.__SL_BUS_REPLY = savedReply;
       }
     }
 
