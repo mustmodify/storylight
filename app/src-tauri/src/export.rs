@@ -753,7 +753,8 @@ pub fn auto_reading_wb(cat: &Catalog, src: &str, cancel: &CancelFlag) -> Result<
     let flat = crate::DevelopEdit { exposure: 0.0, contrast: 0.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0, vibrance: 0.0, saturation: 0.0, ..stored };
     with_photo(cat, src, cancel, Some(flat), &mut |vp| {
         let img = vp.export_fit_rgb8(LOOK_EDGE)?;
-        storylight_pipeline::auto::log_mean(&img.rgb).ok_or_else(|| anyhow::anyhow!("the picture has no pixels to read"))
+        let stat = storylight_pipeline::auto::log_mean(&img.rgb).ok_or_else(|| anyhow::anyhow!("the picture has no pixels to read"))?;
+        Ok((stat, vp.as_shot_kelvin()))
     })
 }
 
