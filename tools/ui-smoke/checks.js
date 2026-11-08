@@ -13676,7 +13676,7 @@
         groups = [a];
         window.render();
         document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-basket-add], .event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
-        ok("Auto color correction is offered, off; Auto WB correction is not offered until it exists (#749)", panel().querySelector("[data-basket-auto-color]").checked === false && !panel().querySelector("[data-basket-auto-wb]"));
+        ok("Auto color correction and Auto white balance (#739) are both offered, both off", panel().querySelector("[data-basket-auto-color]").checked === false && !!panel().querySelector("[data-basket-auto-wb]") && panel().querySelector("[data-basket-auto-wb]").checked === false && /3200 K/.test(panel().textContent));
         const ac = panel().querySelector("[data-basket-auto-color]");
         ac.checked = true;
         ac.dispatchEvent(new Event("change", { bubbles: true }));
@@ -13685,7 +13685,20 @@
         panel().querySelector("[data-basket-import]").click();
         await wait(80);
         const impAuto = calls("ingest_import", n0)[0];
-        ok("the import asks for Auto color after the copy, and not for Auto WB", !!impAuto && impAuto.args.autoColor === true && impAuto.args.autoWb === false, JSON.stringify(impAuto && impAuto.args));
+        ok("the import asks for Auto color after the copy, and not for Auto WB while it is off", !!impAuto && impAuto.args.autoColor === true && impAuto.args.autoWb === false, JSON.stringify(impAuto && impAuto.args));
+        importing.delete(a.key);
+        groups = [a];
+        window.render();
+        document.querySelector(`.event[data-key="${CSS.escape(a.key)}"] [data-basket-add], .event[data-key="${CSS.escape(a.key)}"] [data-act="basket-add"]`).click();
+        const aw = panel().querySelector("[data-basket-auto-wb]");
+        aw.checked = true;
+        aw.dispatchEvent(new Event("change", { bubbles: true }));
+        ok("ticking Auto white balance shows in the confirm too, with Auto color", basketState().autoWb === true && /Auto white balance is put on the photos afterwards|Auto color and Auto white balance are put on/.test(panel().querySelector(".basket-summary").textContent), panel().querySelector(".basket-summary").textContent);
+        n0 = window.__SL_CALLS.length;
+        panel().querySelector("[data-basket-import]").click();
+        await wait(80);
+        const impWb = calls("ingest_import", n0)[0];
+        ok("...and the import asks for it (autoWb: true)", !!impWb && impWb.args.autoWb === true, JSON.stringify(impWb && impWb.args));
         importing.delete(a.key);
         // Import and: go to the collection (default) or stay (#794 S5)
         groups = [a];
@@ -15301,7 +15314,7 @@
     try {
       setScreen("develop");
       currentDevelopPath = "E:/x/a.cr3";
-      setAutoParts({ exposure: true, tone: true, colour: true, texture: false });
+      setAutoParts({ exposure: true, tone: true, colour: true, wb: false, texture: false });
       setAutoFixStrength(100);
       setDevelopTab("light");
       const bar = () => document.getElementById("dev-autobar");
@@ -15322,13 +15335,13 @@
       ok("ticking a box keeps the card open (it is not rebuilt) and saves the choice", !card().hidden && autoParts.tone === false && autoParts.exposure === true);
       document.getElementById("dev-auto-go").click();
       let calls = sent();
-      ok("Auto runs on this photo with the saved options: Tone is left out, as 'parts', and the source is the button", calls.length === 1 && JSON.stringify(calls[0].paths) === '["E:/x/a.cr3"]' && JSON.stringify(calls[0].parts) === '{"exposure":true,"tone":false,"colour":true}' && calls[0].texture === false && calls[0].source === "button", JSON.stringify(calls));
+      ok("Auto runs on this photo with the saved options: Tone is left out, as 'parts', and the source is the button", calls.length === 1 && JSON.stringify(calls[0].paths) === '["E:/x/a.cr3"]' && JSON.stringify(calls[0].parts) === '{"exposure":true,"tone":false,"colour":true,"wb":false}' && calls[0].texture === false && calls[0].source === "button", JSON.stringify(calls));
       ok("...and the arrow's card closed with it", card().hidden);
       // the drawer's Auto fix and the Utilities rows read the SAME options
       const n0 = sent().length;
       autoRun(["E:/x/b.cr3", "E:/x/c.cr3"], true, "drawer");
       const d = sent().slice(n0)[0];
-      ok("the stack drawer's Auto fix sends the same parts", !!d && JSON.stringify(d.parts) === '{"exposure":true,"tone":false,"colour":true}' && d.pooled === true && d.source === "drawer", JSON.stringify(d));
+      ok("the stack drawer's Auto fix sends the same parts", !!d && JSON.stringify(d.parts) === '{"exposure":true,"tone":false,"colour":true,"wb":false}' && d.pooled === true && d.source === "drawer", JSON.stringify(d));
       document.getElementById("menu-develop-auto").click();
       box("tone").checked = true;
       box("tone").dispatchEvent(new Event("change", { bubbles: true }));
@@ -15337,13 +15350,18 @@
       const n1 = sent().length;
       autoRun(["E:/x/a.cr3"], false, "utilities");
       const t = sent().slice(n1)[0];
-      ok("with all three slider parts on and Texture ticked, the request has no 'parts' and says texture: true", !!t && t.parts === undefined && t.texture === true, JSON.stringify(t));
+      ok("with all three slider parts on and Texture ticked, the request says so: parts all on (White balance off, as it was left) and texture: true", !!t && JSON.stringify(t.parts) === '{"exposure":true,"tone":true,"colour":true,"wb":false}' && t.texture === true, JSON.stringify(t));
+      box("wb").checked = true;
+      box("wb").dispatchEvent(new Event("change", { bubbles: true }));
+      const n3 = sent().length;
+      autoRun(["E:/x/a.cr3"], false, "button");
+      ok("the card has White balance (#739): its box, with what it does, and ticking it sends wb: true", !!box("wb") && /White balance/.test(card().textContent) && /3200 K/.test(card().textContent) && sent().slice(n3)[0].parts.wb === true, JSON.stringify(sent().slice(n3)));
       const sl = document.getElementById("dev-auto-card-strength");
       sl.value = "60";
       sl.dispatchEvent(new Event("input", { bubbles: true }));
       ok("the card's Strength is the strength of the next run, shown as a percent", autoFixStrength === 60 && /60%/.test(document.getElementById("dev-auto-card-out").textContent));
       // nothing chosen
-      for (const k of ["exposure", "tone", "colour", "texture"]) { box(k).checked = false; box(k).dispatchEvent(new Event("change", { bubbles: true })); }
+      for (const k of ["exposure", "tone", "colour", "wb", "texture"]) { box(k).checked = false; box(k).dispatchEvent(new Event("change", { bubbles: true })); }
       const go = document.getElementById("dev-auto-go");
       ok("with every box off the Auto button is off, with the reason as its tip", go.disabled && go.title === "Nothing chosen in Auto", go.title);
       const n2 = sent().length;
@@ -15353,6 +15371,23 @@
       box("exposure").checked = true;
       box("exposure").dispatchEvent(new Event("change", { bubbles: true }));
       ok("one box on and the button is on again", !go.disabled);
+      // Auto's White balance (#739) is compared with the Temp Auto put at its strength, and Tint with 0; the eight sliders as before
+      const savedAuto = developState.auto, savedTemp = developState.temp, savedTint = developState.tint, savedExp = developState.exposure;
+      try {
+        developState.exposure = 0.4; developState.auto = { proposed: { exposure: 0.4, temp: -12, tint: 0 }, strength: 100, wb: { shot_k: 4003, temp: -12 } };
+        developState.temp = -12; developState.tint = 0;
+        ok("a frame Auto WB moved is not 'edited' while Temp is what Auto put and Tint is 0", autoEdited() === false);
+        developState.temp = -3;
+        ok("...and is 'edited' once Temp was moved by hand", autoEdited() === true);
+        developState.temp = -12; developState.tint = 6;
+        ok("...or Tint", autoEdited() === true);
+        developState.auto = { proposed: { exposure: 0.4 }, strength: 100 };
+        developState.temp = 25; developState.tint = 0;
+        ok("a frame with no White balance in its proposal: a Temp of the user's own is not Auto's business", autoEdited() === false);
+        ok("Temp and Tint count as Auto's sliders for the row that says 'edited'", touchesAuto([{ k: "temp" }]) && touchesAuto([{ k: "tint" }]) && !touchesAuto([{ k: "clarity" }]));
+      } finally {
+        developState.auto = savedAuto; developState.temp = savedTemp; developState.tint = savedTint; developState.exposure = savedExp;
+      }
       ok("Esc closes the card, as it closes the tool row's menu", (() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); return card().hidden; })());
       document.getElementById("menu-develop-auto").click();
       document.body.click();

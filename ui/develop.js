@@ -559,7 +559,9 @@ function resetGeometry() {
 
 /// Auto's strength (#71): the sliders Auto sets, and the proposal it kept for them.
 const AUTO_SLIDERS = ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "vibrance", "saturation"];
-const touchesAuto = (rows) => rows.some((r) => AUTO_SLIDERS.includes(r.k));
+/// Auto WB's two sliders (#739): on a frame the gate took, Temp and Tint belong to Auto too, scaled in mired (so not by `autoApplied`).
+const AUTO_WB_SLIDERS = ["temp", "tint"];
+const touchesAuto = (rows) => rows.some((r) => AUTO_SLIDERS.includes(r.k) || AUTO_WB_SLIDERS.includes(r.k));
 
 /// One of Auto's sliders from its proposal at `strength` percent: scaled from neutral and rounded as the slider rounds
 /// (Exposure to the hundredth, the rest whole, halves away from zero like Rust). `mutations::auto::applied` is its twin;
@@ -574,7 +576,9 @@ function autoApplied(key, proposed, strength) {
 function autoEdited() {
   const a = developState.auto;
   if (!a || !a.proposed) return false;
-  return Object.entries(a.proposed).some(([k, p]) => autoApplied(k, Number(developState[k]) || 0, 100) !== autoApplied(k, p, a.strength));
+  const sliders = Object.entries(a.proposed).filter(([k]) => !AUTO_WB_SLIDERS.includes(k)).some(([k, p]) => autoApplied(k, Number(developState[k]) || 0, 100) !== autoApplied(k, p, a.strength));
+  // White balance is compared with the Temp Auto put at its strength (`auto.wb.temp`), and Tint with the 0 it put
+  return sliders || (!!a.wb && (Math.abs((Number(developState.temp) || 0) - a.wb.temp) > 0.5 || Math.abs(Number(developState.tint) || 0) > 0.5));
 }
 
 function autoExtrasHtml() {
@@ -614,8 +618,8 @@ function toggleAutoShown() {
     box.hidden = true;
     return;
   }
-  const label = { exposure: "Exposure", contrast: "Contrast", highlights: "Highlights", shadows: "Shadows", whites: "Whites", blacks: "Blacks", vibrance: "Vibrance", saturation: "Saturation" };
-  box.textContent = "Auto proposed: " + AUTO_SLIDERS.filter((k) => k in a.proposed).map((k) => `${label[k]} ${autoApplied(k, a.proposed[k], 100)}`).join(", ");
+  const label = { exposure: "Exposure", contrast: "Contrast", highlights: "Highlights", shadows: "Shadows", whites: "Whites", blacks: "Blacks", vibrance: "Vibrance", saturation: "Saturation", temp: "Warmth" };
+  box.textContent = "Auto proposed: " + [...AUTO_SLIDERS, "temp"].filter((k) => k in a.proposed).map((k) => `${label[k]} ${k === "temp" ? Math.round(a.proposed[k]) : autoApplied(k, a.proposed[k], 100)}`).join(", ");
   box.hidden = false;
 }
 
@@ -1943,6 +1947,7 @@ const AUTO_PART_ROWS = [
   ["exposure", "Exposure", "How bright the photo is"],
   ["tone", "Tone", "Contrast, Highlights, Shadows, Whites, Blacks"],
   ["colour", "Colour", "Vibrance, Saturation"],
+  ["wb", "White balance", "Dark, high-ISO photos only: the light pulled a quarter of the way toward 3200 K"],
   ["texture", "Texture", "A mask that adds Texture where the photo wants it"],
 ];
 

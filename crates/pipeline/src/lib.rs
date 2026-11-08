@@ -711,6 +711,8 @@ pub struct DecodedRaw {
     /// its own.
     base_look: bool,
     camera_model: String,
+    /// The as-shot light in Kelvin ([`auto::shot_kelvin`] of [`color::daylight_weight`]), for Auto WB (#739).
+    shot_k: f32,
     decode_ms: f32,
     profile_ms: f32,
     /// What counting the clipped photosites needs ([`DecodedRaw::clip_inputs`]):
@@ -2270,6 +2272,8 @@ pub struct Viewport {
     preview_bind_group: Option<wgpu::BindGroup>,
     preview_dims: Option<(u32, u32)>,
     show_preview: bool,
+    /// The open raw's as-shot light in Kelvin (None for a picture that is not a raw): what Auto WB pulls from (#739).
+    shot_kelvin: Option<f32>,
     pub params: PipelineParams,
     /// The lens profile's correction for the open photo (#604); a property of
     /// the photo, not an edit, so it is not in `params`. The caller sets it after
@@ -2504,6 +2508,7 @@ impl Viewport {
             preview_bind_group: None,
             preview_dims: None,
             show_preview: false,
+            shot_kelvin: None,
             params: PipelineParams::default(),
             lens: None,
             panes: Vec::new(),
@@ -3340,9 +3345,11 @@ impl Viewport {
         };
         // Blended between the DCP's tungsten and daylight calibrations for the
         // shot's light, as the DNG spec does.
+        let daylight = color::daylight_weight(&raw);
+        let shot_k = auto::shot_kelvin(daylight);
         let chosen = name.and_then(|n| {
             let d = dcp::read(&path_for(n)?).ok()?;
-            color::ColorProfile::from_dcp_for_light(&d, color::daylight_weight(&raw))
+            color::ColorProfile::from_dcp_for_light(&d, daylight)
         });
         // The camera's matrix only because the profile couldn't be found yet:
         // the next open, once the index is ready, may well differ, so this
@@ -3393,6 +3400,7 @@ impl Viewport {
             provisional,
             base_look,
             camera_model: model,
+            shot_k,
             decode_ms,
             profile_ms,
             white,
@@ -3502,9 +3510,15 @@ impl Viewport {
     /// GPU half of a load: upload the already-decoded Bayer plane and demosaic
     /// it into the working image. Fast (~60 ms) — with the wanted list the frame
     /// the user opens has usually already been through `decode_raw`.
+    /// The open raw's as-shot light in Kelvin, or None for a picture that is not a raw (Auto WB, #739).
+    pub fn as_shot_kelvin(&self) -> Option<f32> {
+        self.shot_kelvin
+    }
+
     pub fn load_decoded(&mut self, d: &DecodedRaw) -> Result<LoadStats> {
         let (full_w, full_h, w, h, orientation) = (d.full_w, d.full_h, d.w, d.h, d.orientation);
         self.check_fits(full_w, full_h)?;
+        self.shot_kelvin = Some(d.shot_k);
         let decode_ms = d.decode_ms;
         let profile_ms = d.profile_ms;
 
@@ -3697,6 +3711,7 @@ impl Viewport {
     pub fn load_decoded_image(&mut self, d: &DecodedImage) -> Result<LoadStats> {
         let (w, h, orientation) = (d.w, d.h, d.orientation);
         self.check_fits(w, h)?;
+        self.shot_kelvin = None;
         let decode_ms = d.decode_ms;
         let t = Instant::now();
         let mip_levels = mip_count_for(w, h);
@@ -7983,6 +7998,7 @@ mod tests {
             provisional: false,
             base_look: false,
             camera_model: String::new(),
+            shot_k: 6504.0,
             decode_ms: 0.0,
             profile_ms: 0.0,
             white: [4000; 3],
