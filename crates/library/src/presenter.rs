@@ -153,6 +153,14 @@ pub enum Value {
     Chips(Vec<Chip>),
 }
 
+/// A chip as text: the tag, then its number when it has one ("bird 92% x3", "sky 34% of frame").
+fn chip_words(c: &Chip) -> String {
+    match &c.note {
+        Some(n) => format!("{} {n}", c.tag),
+        None => c.tag.clone(),
+    }
+}
+
 /// One tag as the Tags card draws it (#677).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Chip {
@@ -167,6 +175,9 @@ pub struct Chip {
     /// The user's hand correction of this tag (#691): `add` (a pencil mark), or `remove` (faded and struck through, click
     /// to restore); `None` for a tag as the analysis gave it.
     pub edit: Option<String>,
+    /// The number behind the tag, shown beside it (#517): a detector's confidence as a whole percent ("92%", "92% x3" for three
+    /// boxes, the times sign in the text), or for a region tag its share of the frame ("34% of frame"). `None` for a tag with no number.
+    pub note: Option<String>,
 }
 
 /// One frame's facts, gathered once and read by every section.
@@ -350,7 +361,7 @@ impl Report {
                     out.push_str(&format!("{pad}  -\n"));
                 }
                 for (group, name) in [("problems", "Problems"), ("detected", "Detected"), ("look", "Look"), ("camera", "Camera facts")] {
-                    let tags: Vec<&str> = chips.iter().filter(|c| c.group == group).map(|c| c.tag.as_str()).collect();
+                    let tags: Vec<String> = chips.iter().filter(|c| c.group == group).map(|c| chip_words(c)).collect();
                     if !tags.is_empty() {
                         out.push_str(&format!("{pad}  {name}: {}\n", tags.join(", ")));
                     }
@@ -361,7 +372,7 @@ impl Report {
                 let value = match &r.value {
                     Some(Value::Num(n)) => format!("{n}"),
                     Some(Value::Text(t)) => t.clone(),
-                    Some(Value::Chips(c)) => c.iter().map(|c| c.tag.as_str()).collect::<Vec<_>>().join(", "),
+                    Some(Value::Chips(c)) => c.iter().map(chip_words).collect::<Vec<_>>().join(", "),
                     None => "-".into(),
                 };
                 let unit = match (&r.value, &r.unit) {
@@ -1214,6 +1225,25 @@ impl SectionPresenter for Tags {
                 other => s.objects.iter().any(|o| o.class == other).then(|| other.to_string()),
             }
         };
+        // The number behind a tag (#517): a confidence for what a detector found, a share for what the region model measured. The
+        // chip's tip says which it is, so the two numbers are not confused.
+        let note = |tag: &str| -> Option<(String, String)> {
+            if let Some((score, n)) = subjects.and_then(|s| crate::tags::tag_confidence(s, tag)) {
+                let words = crate::tags::confidence_words(score, n);
+                let many = if n > 1 { format!(" It found {n} boxes; the best one's score is shown.") } else { String::new() };
+                return Some((words.clone(), format!("{words} is the detector's confidence: how sure it is, not how much of the frame.{many}")));
+            }
+            let scene = f.measured.scene.as_ref().filter(|s| s.is_current())?;
+            let family = match tag {
+                "sky" => "sky",
+                "flower" => "flower",
+                "beach" => "sand",
+                _ => return None,
+            };
+            let share = format!("{:.0}% of frame", (scene.share(family) * 100.0).clamp(0.0, 100.0));
+            let tip = format!("{share} is the share of the picture the region model puts in {family}, not a confidence.");
+            Some((share, tip))
+        };
         let chips: Vec<Chip> = crate::tags::KINDS
             .iter()
             .flat_map(|k| {
@@ -1223,12 +1253,18 @@ impl SectionPresenter for Tags {
                 };
                 f.tags.of_kind(k).iter().map(move |t| (*k, group, t))
             })
-            .map(|(k, group, t)| Chip {
-                tag: t.clone(),
-                group: group.into(),
-                tip: if f.tags.added.contains(t) { "Added by you".to_string() } else { crate::tags::tip_of(k, t) },
-                boxes: if matches!(k.id, "people" | "objects") { boxes(t) } else { None },
-                edit: f.tags.added.contains(t).then(|| "add".to_string()),
+            .map(|(k, group, t)| {
+                let by_hand = f.tags.added.contains(t);
+                let num = if by_hand { None } else { note(t) };
+                let tip = if by_hand {
+                    "Added by you".to_string()
+                } else {
+                    match &num {
+                        Some((_, what)) => format!("{} {what}", crate::tags::tip_of(k, t)),
+                        None => crate::tags::tip_of(k, t),
+                    }
+                };
+                Chip { tag: t.clone(), group: group.into(), tip, boxes: if matches!(k.id, "people" | "objects") { boxes(t) } else { None }, edit: by_hand.then(|| "add".to_string()), note: num.map(|(n, _)| n) }
             })
             .collect();
         // What the user removed stays at the end of the line, so what they overrode is always in sight.
@@ -1239,7 +1275,7 @@ impl SectionPresenter for Tags {
                 "people" | "objects" => "detected",
                 other => other,
             };
-            Chip { tag: t.clone(), group: group.into(), tip: "Removed by you; the analysis found it. Click to restore".into(), boxes: None, edit: Some("remove".into()) }
+            Chip { tag: t.clone(), group: group.into(), tip: "Removed by you; the analysis found it. Click to restore".into(), boxes: None, edit: Some("remove".into()), note: None }
         }));
         let row = Row {
             id: "tags".into(),
@@ -1265,6 +1301,31 @@ mod tests {
             Some(Value::Chips(c)) => c.into_iter().map(|c| c.tag).collect(),
             _ => vec![],
         }
+    }
+
+    /// #517: a detector tag shows its confidence as a whole percent (the best box, with the box count when there are several), a
+    /// region tag shows its share of the frame in words that say so, and a tag with no number shows none; the tip says which it is.
+    #[test]
+    fn a_tag_shows_its_confidence_or_its_share_of_the_frame_and_the_tip_says_which() {
+        let mut m = with_subjects(vec![person(0.9, 0.0)], vec![]);
+        let bird = |score: f32| crate::subjects::Object { class: "bird".into(), animal: true, rect: Rect { x1: 0.1, y1: 0.2, x2: 0.4, y2: 0.8 }, score };
+        m.subjects.as_mut().unwrap().objects = vec![bird(0.92), bird(0.8), bird(0.77)];
+        let mut shares = vec![0.0; crate::scene::FAMILIES.len()];
+        shares[crate::scene::FAMILIES.iter().position(|(n, _)| *n == "sky").unwrap()] = 0.34;
+        m.scene = Some(crate::scene::SceneShares { models: crate::scene::MODELS.to_string(), shares });
+        let exif = storylight_ingest::capture::ExifFacts { width: Some(6000), height: Some(4000), ..Default::default() };
+        let stored = Stored { exif: Some(exif), ..Default::default() };
+        let r = build_report("x", &FrameFacts::from_measured(m, stored, no_models()), &presenters());
+        let Some(Value::Chips(c)) = &sec(&r, "tags").rows[0].value else { panic!("chips") };
+        let chip = |tag: &str| c.iter().find(|x| x.tag == tag).unwrap_or_else(|| panic!("no {tag} chip in {c:?}"));
+        assert_eq!(chip("bird").note.as_deref(), Some("92% \u{d7}3"), "the best of three boxes, with the count");
+        assert_eq!(chip("animal").note.as_deref(), Some("92% \u{d7}3"));
+        assert_eq!(chip("person").note.as_deref(), Some("90%"), "one box: no count");
+        assert_eq!(chip("sky").note.as_deref(), Some("34% of frame"), "a region tag is a share, labelled as one");
+        assert!(chip("bird").tip.contains("confidence") && chip("sky").tip.contains("share of the picture") && !chip("sky").tip.contains("confidence in"), "{:?} / {:?}", chip("bird").tip, chip("sky").tip);
+        assert_eq!(chip("wide").note, None, "a camera fact has no number");
+        let text = r.to_text();
+        assert!(text.contains("bird 92% \u{d7}3") && text.contains("sky 34% of frame"), "the MCP text carries the numbers too: {text}");
     }
 
     /// #677: the Tags card puts the kinds in JW's order on a frame that has all five, and the overlay carries the

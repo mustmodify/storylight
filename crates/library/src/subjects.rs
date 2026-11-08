@@ -60,7 +60,9 @@ use crate::blown::BlownArea;
 ///
 /// 8: the scene shares (#789, `crate::scene`) are filled in by the same pass, so one re-measure of every photo gives both; the
 /// detection rules themselves did not change.
-pub const RULES_VERSION: u32 = 9;
+///
+/// 10: an animal is kept from 0.75 like every other object (#517, JW 161): it was 0.5.
+pub const RULES_VERSION: u32 = 10;
 /// The shared downscale's long side, px.
 pub const DETECT_LONG_SIDE: u32 = 1280;
 /// RT-DETR `person` confidence kept. Over the 1797 Witchy frames, boxes from
@@ -110,8 +112,9 @@ pub fn drop_costume_animals(objects: Vec<Object>, persons: &[Person]) -> Vec<Obj
 
 /// RT-DETR confidence kept for an animal in [`OBJECT_CLASSES`]. Over a sample
 /// of Safari birds and giraffes (2026-09-05, `examples/objects_probe.rs`) the
-/// true ones scored 0.52 to 0.98.
-pub const ANIMAL_THRESHOLD: f32 = 0.5;
+/// true ones scored 0.52 to 0.98; JW raised the bar from 0.5 to 0.75 on 2026-11-08 (#517) once the
+/// scores showed on the tags: the same as [`THING_THRESHOLD`].
+pub const ANIMAL_THRESHOLD: f32 = 0.75;
 /// RT-DETR confidence kept for every other [`OBJECT_CLASSES`] class. In the
 /// same sample the false ones were 0.56 to 0.73 (a skateboard 0.62 and a car
 /// 0.56 in a school hall; kites 0.63 to 0.73, a frisbee 0.66 and a surfboard
@@ -1823,6 +1826,14 @@ mod tests {
 
     fn object(class: &str, animal: bool, score: f32) -> Object {
         Object { class: class.into(), animal, rect: Rect { x1: 0.1, y1: 0.1, x2: 0.4, y2: 0.4 }, score }
+    }
+
+    /// #517 (JW 161): an animal is kept from 0.75, the bar every other object has.
+    #[test]
+    fn an_animal_needs_075_like_everything_else() {
+        let (animal, thing) = (OBJECT_CLASSES.iter().find(|c| c.2).unwrap().0, OBJECT_CLASSES.iter().find(|c| !c.2).unwrap().0);
+        assert_eq!((object_threshold(animal), object_threshold(thing)), (0.75, 0.75));
+        assert_eq!(ANIMAL_THRESHOLD, THING_THRESHOLD);
     }
 
     /// An animal is tagged `animal` and its class; every tag appears once,
