@@ -759,6 +759,73 @@ async function showLibrary() {
   else await renderLibraryRoot();
 }
 
+// ------------------------------------------------------------------ the Library's View button (#871)
+// Three ways to show the collections: Covers (a card with one cover, today's), Prints (each collection drawn as a fanned stack of a few of its photos,
+// the way a stack is drawn) and Photos (every photo, under a header per collection; not built yet, so its row is disabled). The choice is remembered
+// per collection set (Library, Archived, Sensitive) and Covers is the default.
+
+const LIBRARY_VIEWS = [
+  { id: "covers", label: "Covers", tip: "One cover for each collection" },
+  { id: "prints", label: "Prints", tip: "Each collection as a stack of a few of its photos" },
+  { id: "photos", label: "Photos", tip: "Every photo, a header for each collection", disabled: true },
+];
+
+/// The Library view the set `set` is shown in: the remembered one, Covers when there is none or it is one that cannot be chosen.
+function libraryViewOf(set) {
+  let v = "";
+  try {
+    v = localStorage.getItem(`sl.libraryView.${set}`) || "";
+  } catch (_) {}
+  const ok = LIBRARY_VIEWS.find((x) => x.id === v && !x.disabled);
+  return ok ? ok.id : "covers";
+}
+
+function libraryViewSet(set, view) {
+  try {
+    localStorage.setItem(`sl.libraryView.${set}`, view);
+  } catch (_) {}
+}
+
+/// The View card of the Library's header: one radio per view; Photos is shown and disabled until it is built.
+function libraryViewCardHtml(view) {
+  return LIBRARY_VIEWS.map(
+    (v) =>
+      `<label class="hrow" title="${esc(v.tip)}"><input type="radio" name="view-library" data-library-view="${v.id}"${v.id === view ? " checked" : ""}${v.disabled ? " disabled" : ""}> ${v.label}${v.disabled ? ' <span class="hcount">not yet</span>' : ""}</label>`
+  ).join("");
+}
+
+/// One Prints card's stack: the photos the backend picked (`photos`), drawn as the stack tile draws its sheets (stackSheets, the shared scatter).
+/// Until they have come the cover stands in as a single sheet.
+function printStackHtml(c, photos, sensitive) {
+  const list = photos && photos.length ? photos : c.cover ? [c.cover] : [];
+  const sheets = stackSheets(list, c.path)
+    // a Sensitive collection in the Sensitive set is blurred as its cover is (#707)
+    .replace(/src="([^"]*)"/g, (m, src) => (sensitive ? `src="${src}&amp;blur=1"` : m));
+  return sheets;
+}
+
+/// Ask for the stacks of the Prints cards on screen, a few collections at a time, and draw each as it comes.
+async function fillPrints(body, list) {
+  const need = list.map((c, i) => ({ c, i })).filter(({ c }) => !isClosedTile(c) && c.present);
+  const showing = currentCollectionSet();
+  for (let at = 0; at < need.length; at += 16) {
+    const chunk = need.slice(at, at + 16);
+    let got = {};
+    try {
+      got = await invoke("library_prints", { paths: chunk.map(({ c }) => c.path) });
+    } catch (e) {
+      slog(`library_prints failed: ${e}`, "error");
+      return;
+    }
+    if (!body.isConnected || openCollection || libraryViewOf(currentCollectionSet()) !== "prints") return; // the user went on while it was read
+    for (const { c, i } of chunk) {
+      const tile = body.querySelector(`.coll-card[data-i="${i}"] .print`);
+      const photos = got[c.path];
+      if (tile && photos && photos.length) tile.innerHTML = printStackHtml(c, photos, showing === "sensitive" && c.sensitive);
+    }
+  }
+}
+
 /// The Library list's head (STYLE.md "Screen layout", #673): the name, then the actions.
 function libraryRootHeadHtml() {
   // The name is the collection-set-view showing (#707): Library, Archived or Sensitive; Utilities > View Collections switches it.
@@ -766,7 +833,9 @@ function libraryRootHeadHtml() {
     `<div class="screen-head"><h2 class="screen-name">${esc(collectionSetLabel(currentCollectionSet()))}</h2>` +
     // The everyday actions on the left, Utilities alone at the right end of the row, as on every screen (#804, STYLE.md).
     `<div class="actions actions-split"><div class="actions-main"><button class="btn" id="add-collection">+ Add collection</button>` +
-    `<button class="btn" id="sync-library">Synchronize</button></div>` +
+    `<button class="btn" id="sync-library">Synchronize</button>` +
+    headerMenuHtml("library-view", "View", "view", libraryViewCardHtml(libraryViewOf(currentCollectionSet()))) +
+    `</div>` +
     `<div class="actions-more">${headerMenuHtml("library-utilities", "Utilities", "utilities", viewCollectionsCardHtml())}</div>` +
     `</div></div>`
   );
@@ -777,6 +846,14 @@ function wireLibraryRootHead() {
   wireAddCollection();
   wireHeaderMenus($("library-body"));
   wireViewCollections($("library-body"));
+  $("library-body").querySelectorAll("[data-library-view]").forEach((r) => {
+    r.onchange = () => {
+      if (!r.checked) return;
+      libraryViewSet(currentCollectionSet(), r.dataset.libraryView);
+      closeHeaderMenus();
+      renderLibraryRoot();
+    };
+  });
 }
 
 async function renderLibraryRoot() {
@@ -821,14 +898,15 @@ async function renderLibraryRoot() {
     wireLibraryRootHead();
     return;
   }
+  const prints = libraryViewOf(showing) === "prints";
   $("library-body").innerHTML =
     rootHead +
-    '<div class="collections">' +
+    `<div class="collections${prints ? " prints" : ""}">` +
     collections
       .map(
         (c, i) =>
           `<div class="coll-card ${c.present ? "" : "missing"}${isClosedTile(c) ? " locked" : ""}" data-i="${i}">
-             ${isClosedTile(c) ? LOCK_ART_HTML : `<img class="thumb${c.cover ? " ph" : ""}" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover, undefined, showing === "sensitive" && c.sensitive))}"` : ""} alt="">`}
+             ${isClosedTile(c) ? LOCK_ART_HTML : prints ? `<div class="stack print">${printStackHtml(c, null, showing === "sensitive" && c.sensitive)}</div>` : `<img class="thumb${c.cover ? " ph" : ""}" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover, undefined, showing === "sensitive" && c.sensitive))}"` : ""} alt="">`}
              <h3>${c.locked ? `<span class="lock-mark" title="${c.unlocked_secs ? "Locked; open for now" : "Locked"}">🔒</span> ` : ""}${esc(c.name)}</h3>
              <small>${c.present ? "" : "Not found on disk · "}${
             c.start ? esc(dateAndRange(c.start, c.end)) : ""
@@ -839,6 +917,7 @@ async function renderLibraryRoot() {
       .join("") +
     "</div>";
   wireLibraryRootHead();
+  if (prints) fillPrints($("library-body"), collections);
   if (renderLibraryRoot.keep != null) { views.library.scrollTop = renderLibraryRoot.keep; renderLibraryRoot.keep = null; }
   document.querySelectorAll(".coll-card").forEach((el) => {
     el.onclick = async () => {

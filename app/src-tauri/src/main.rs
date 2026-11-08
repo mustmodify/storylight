@@ -2727,6 +2727,7 @@ fn main() {
             ingest_cmds::ingest_delete_from_card,
             ingest_cmds::ingest_reveal,
             library_cmds::library_collections,
+            library_cmds::library_prints,
             privacy::collection_privacy_get,
             privacy::collection_lock_set,
             privacy::collection_unlock,
