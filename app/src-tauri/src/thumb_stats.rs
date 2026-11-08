@@ -111,7 +111,7 @@ mod tests {
         let s = summary(&mut v).unwrap();
         assert_eq!(s["n"], json!(10));
         assert_eq!(s["max"], json!(100.0));
-        assert_eq!(s["p50"], json!(5.0), "the middle of ten sorted answers, rounded to the nearer");
+        assert_eq!(s["p50"], json!(6.0), "the 6th of ten sorted answers (index 4.5 rounds up)");
         assert!(summary(&mut []).is_none());
         let (n, extra) = line_of([vec![1.0, 2.0], vec![], vec![300.0], vec![]], Duration::from_millis(5100));
         assert_eq!(n, 3);
@@ -130,6 +130,6 @@ mod tests {
         assert_eq!(slot(How::None), 3);
         let taken = std::mem::take(&mut g.ms);
         assert!(g.ms.iter().all(Vec::is_empty), "what was taken is gone");
-        assert_eq!(taken[1], vec![2.0] as Vec<f32>);
+        assert_eq!(taken[1], vec![2.0f32]);
     }
 }
