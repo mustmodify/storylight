@@ -6984,7 +6984,7 @@ window.addEventListener("keydown", (e) => {
     // The crop tool and the eyedropper are the innermost things open: develop.js closes them (its handler runs first).
     if (cropToolOn || wbEyedropperOn) return;
     e.preventDefault();
-    goBack(); // the same order as the side button: one zoom level out first (#613)
+    goOut(); // Esc is not Back (#877): one zoom level out first (#613), then one level out
   }
 });
 
@@ -6995,15 +6995,31 @@ tabs.library.onclick = () => {
   showLibrary();
 };
 
+// Back, as a browser's is (#877): first whatever is on top closes (closeOnTop), then the previous PLACE comes back (ui/navhistory.js: a stack
+// that was left for the grid is opened again), and with no place to go back to it is one level out (goOut), so it never does nothing.
+// Esc is not Back: in Develop it is goOut, in the Library it is its own handler.
+function goBack() {
+  if (closeOnTop()) return;
+  if (navBack()) return;
+  goOut();
+}
+
+/// What is on top of the screen takes the Back first: a card, a menu, one mask's settings, the full view (one zoom level), the frame menu.
+/// true when it closed something.
+function closeOnTop() {
+  if (closeTopOverlay()) return true; // a card, the health dropdown or the Tasks panel takes the Back first (#847)
+  if (typeof maskDrillBack === "function" && maskDrillBack()) return true; // one mask's settings go back to the list of masks (#853)
+  if (fullViewIsOpen()) { fullViewBack(); return true; } // zoomed out one level first (#605)
+  if (document.getElementById("frame-menu")) { hideFrameMenu(); return true; }
+  return false;
+}
+
 // One level out, wherever "here" is — the same priority order Escape already
 // uses in each context (context menu, then loupe, then develop), extended
 // with the two levels those don't cover: a collection's grid back to the
 // collections list, and any non-Home view back to Home.
-function goBack() {
-  if (closeTopOverlay()) return; // a card, the health dropdown or the Tasks panel takes the Back first (#847)
-  if (typeof maskDrillBack === "function" && maskDrillBack()) return; // one mask's settings go back to the list of masks (#853)
-  if (fullViewIsOpen()) { fullViewBack(); return; } // zoomed out one level first (#605)
-  if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
+function goOut() {
+  if (closeOnTop()) return;
   if (previewViewIsOpen() && onScreen("library")) { previewViewClose(); return; }
   if (onScreen("hdr")) { hdrClose(); return; }
   if (onScreen("library") && stackOpen()) { closeLoupeByUser(); return; }
@@ -7028,13 +7044,14 @@ function goBack() {
 // useful in this single-page app — preventDefault on both mousedown and
 // mouseup suppresses that reliably, then goBack() does the actual work.
 window.addEventListener("mousedown", (e) => {
-  if (e.button === 3) e.preventDefault();
+  if (e.button === 3 || e.button === 4) e.preventDefault();
 });
 window.addEventListener("mouseup", (e) => {
-  if (e.button !== 3) return;
+  if (e.button !== 3 && e.button !== 4) return; // 3 is Back, 4 is Forward (#877)
   e.preventDefault();
   if (document.activeElement && document.activeElement.matches("input, textarea")) return;
-  goBack();
+  if (e.button === 3) goBack();
+  else goForward();
 });
 // The Develop viewport is a native Win32 child window (the wgpu photo
 // surface), not part of the WebView2 DOM — a mouseup listener never fires

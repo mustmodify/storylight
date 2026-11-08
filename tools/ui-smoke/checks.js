@@ -8,6 +8,9 @@
 // Results land in window.__SL_RESULTS and are rendered into the page.
 (function () {
   const results = [];
+  // Back with no history to walk is one level out (#877). The checks of that old behaviour start from no history: the suite has navigated a great deal by now.
+  const noHistory = () => { navState().h = SLState.history.empty(); navState().going = 0; navState().pending = null; };
+  const legacyBack = () => { noHistory(); return goBack(); };
   // The run fails, naming it, on anything uncaught: a throw inside a check's setTimeout, an unhandled rejection, an error in a handler. (A throw in
   // the async part would otherwise end the suite silently, with the count so far still printed in green.)
   // A key event dispatched AT the document or window has no .matches on its target (a real key event always targets an element), so the handlers
@@ -48,7 +51,7 @@
   const setScores = (m) => SL.dispatch({ type: "fact/scores.loaded", scores: m || {} });
   const setQuality = (m) => SL.dispatch({ type: "fact/quality.loaded", scores: m || {} });
   // The screen showing is view.screen in the store; a check that wants a screen up (or down) says so through it.
-  const setScreen = (n) => SL.dispatch({ type: "screen.set", screen: n });
+  const setScreen = (n) => { noHistory(); SL.dispatch({ type: "screen.set", screen: n }); }; // (a check that moves between screens starts with no places to go back to: #877)
   const clearScreen = (n) => { if (onScreen(n)) setScreen(""); };
   const toggleScreen = (n, on) => (on ? setScreen(n) : clearScreen(n));
   const setFlags = (m) => SL.dispatch({ type: "fact/flags.loaded", flags: m || {} });
@@ -315,7 +318,7 @@
       developContext = null;
       for (const k of ["x", "p", "u", "c"]) press(k);
       ok("in Develop, P/X/U/C do nothing to the hidden drawer", flags.length === 0 && covers.length === 0, JSON.stringify({ flags, covers }));
-      goBack();
+      legacyBack();
       ok("...and Back does not close the hidden drawer", closes.length === 0);
 
       // Control: with the Library showing, the same keys and Back do reach the drawer.
@@ -323,7 +326,7 @@
       setScreen("library");
       press("x");
       ok("control: with the Library showing, X rejects", flags.length === 1 && flags[0] === -1, JSON.stringify(flags));
-      goBack();
+      legacyBack();
       ok("control: ...and Back closes the drawer", closes.length === 1);
     } finally {
       applyFlag = realFlag;
@@ -485,7 +488,7 @@
       press("Escape");
     } finally {
       if (fullViewIsOpen()) fullViewClose();
-      goBack();
+      legacyBack();
       toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
       for (const k of Object.keys(labelMap)) delete labelMap[k];
@@ -537,7 +540,7 @@
       if (pending) $("privacy-cancel").click();
       if ($("privacy-dialog").open) $("privacy-dialog").close();
       if (fullViewIsOpen()) fullViewClose();
-      goBack();
+      legacyBack();
       toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
       for (const k of Object.keys(labelMap)) delete labelMap[k];
@@ -752,7 +755,7 @@
       if (fullViewIsOpen()) fullViewClose();
       try { previewViewClose(); } catch (e) {}
       closeLoupe();
-      goBack();
+      legacyBack();
       toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
       for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
@@ -972,7 +975,7 @@
       try { previewViewClose(); } catch (e) {}
       closeLoupe();
       shortlistViewPending = null;
-      goBack();
+      legacyBack();
       toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
       for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
@@ -1096,7 +1099,7 @@
     } catch (e) {
       results.push({ name: "hand scores (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
-      goBack();
+      legacyBack();
       toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
       setQuality(saved.q);
@@ -1285,7 +1288,7 @@
       press("Escape");
       ok("Esc leaves it", !fullViewIsOpen() && focusFile === "c.cr3");
       fig("a").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
-      goBack();
+      legacyBack();
       ok("Back (the mouse's side button) closes full-view before the drawer", !fullViewIsOpen() && !!document.querySelector(".stack-loupe"));
 
       ok("/full is a palette word", PALETTE_WORDS.some((w) => w.words.includes("full") && w.view === "full"));
@@ -1721,7 +1724,7 @@
       ok("Back returns to the list, all four masks in it", renderMasksPanel.drill === -1 && host.querySelectorAll(".mask-row").length === 4 && !!host.querySelector(".mask-tiles"));
       host.querySelector('.mask-row[data-mask-row="1"]').click(); settleMasks();
       ok("a click on a row opens that mask", renderMasksPanel.drill === 1 && /Colour/.test(host.querySelector(".mask-drill-head .mask-card-kind").textContent));
-      goBack(); settleMasks();
+      legacyBack(); settleMasks();
       ok("Esc / Back (goBack) returns to the list, and does not leave Develop", renderMasksPanel.drill === -1 && !!host.querySelector(".mask-list"));
       // Combine masks, now that there is a mask
       tile("mask").click(); settleMasks();
@@ -2704,11 +2707,11 @@
       flagGlowPaint(el, frames[0].path);
       ok("the flag glow is off while zoomed", getComputedStyle(el.querySelector(".fv-pic")).filter === "none");
 
-      goBack();
+      legacyBack();
       ok("Back zooms out one level and stays in full-view", fullViewIsOpen() && fullView.level === FV_ZOOM_MAX - 1);
-      goBack(); goBack();
+      legacyBack(); legacyBack();
       ok("...down to the fitted picture", fullViewIsOpen() && fullView.level === 0);
-      goBack();
+      legacyBack();
       ok("...and then it leaves, as it did", !fullViewIsOpen());
 
       fullViewOpen(frames[0].path, g);
@@ -2884,7 +2887,7 @@
       press("Escape");
       ok("Esc closes preview-view first and leaves the drawer open", !previewViewIsOpen() && !!loupe());
       previewViewOpen("E:/x/a.cr3", g);
-      goBack();
+      legacyBack();
       ok("Back (the mouse's side button) does the same", !previewViewIsOpen() && !!loupe());
 
       previewViewOpen("E:/x/a.cr3", g);
@@ -4288,7 +4291,7 @@
       ok("...and drags its parent along so the outline stays on it", inside(panes[2].win, panes[1].win), JSON.stringify([panes[1].win, panes[2].win]));
 
       // Mouse Back while zoomed twice: one level out, not out of Develop.
-      ok("Back zooms out one level", goBack() === undefined && zoomCentres.length === 1, `${zoomCentres.length} levels`);
+      ok("Back zooms out one level", legacyBack() === undefined && zoomCentres.length === 1, `${zoomCentres.length} levels`);
       ptr("dblclick", 750, 600);
       ok("...and double-click goes back in", zoomCentres.length === 2);
       panes = zoomPanes();
@@ -4313,7 +4316,7 @@
       ok("clicking the current pane keeps the level", zoomCentres.length === 1);
       ok("...and centres the easel where you clicked", near(easel.x + easel.w / 2, 0.45, 0.02) && near(easel.y + easel.h / 2, 0.6, 0.02), JSON.stringify(easel));
 
-      ok("Back zooms the rest of the way out", goBack() === undefined && zoomCentres.length === 0, `${zoomCentres.length} levels`);
+      ok("Back zooms the rest of the way out", legacyBack() === undefined && zoomCentres.length === 0, `${zoomCentres.length} levels`);
 
       noteProfile({ profile: "Camera", profiles: [], display_aspect: 2 / 3, edit: null });
       zoomPoppedAt = -Infinity; // stand in for "a while later"
@@ -4330,7 +4333,7 @@
       // zoom and it stuck.
       ptr("dblclick", 750, 500);
       ok("(zoomed, for the next two checks)", zoomCentres.length === 1);
-      // Esc in Develop is Back (#613): it goes through goBack(), so a zoomed Develop steps out one
+      // Esc in Develop is Back (#613): it goes through legacyBack(), so a zoomed Develop steps out one
       // level first, as the side button does, and only an unzoomed one leaves.
       {
         const savedCtxEsc = developContext;
@@ -5877,6 +5880,7 @@
     try {
       expandStack(groupings[0], null);
       ok("a stack is open", openGrouping === "k1");
+      noHistory();
       r.open("back");
       r.key("Enter");
       ok("/back closes the open stack", openGrouping === null && !r.isOpen(), String(openGrouping));
@@ -5920,6 +5924,7 @@
     try {
       expandStack(groupings[0], null);
       ok("(a stack is open)", !!document.querySelector(".stack-loupe"));
+      noHistory();
       r.open("back");
       r.key("Enter");
       ok("/back closes the open stack, as Back does", openGrouping === null && !!document.querySelector(".stack-loupe.leaving"), `${openGrouping} ${r.status()}`);
@@ -6436,7 +6441,7 @@
           press("Escape");
           ok("Esc with " + name + " open closes only it: Winnow stays", was && !isOpen() && winnowOn() && document.body.classList.contains("winnow-view"), `${was} ${isOpen()} ${winnowOn()}`);
           openIt(); SL.flush();
-          goBack();
+          legacyBack();
           ok("...and Back (the mouse button) does the same", !isOpen() && winnowOn(), `${isOpen()} ${winnowOn()}`);
         }
         press("Escape");
@@ -8593,22 +8598,35 @@
         tabs.library.onclick();
         await wait(60);
         ok("the Library tab from Develop returns to the open drawer and its preview-view (it used to close both)", onScreen("library") && !!document.querySelector(".stack-loupe") && previewViewIsOpen(), `${onScreen("library")} ${!!document.querySelector(".stack-loupe")} ${previewViewIsOpen()}`);
+        // #877: Develop opened from a stack is a place; Back from it is that stack
+        removeLoupe(); grid();
+        noHistory();
+        expandStack(g, document.querySelector(`.grouping[data-key="k850"] .stack`));
+        await wait(400);
+        navObserve();
+        openInDevelop(many[5].path, g);
+        await wait(60);
+        navObserve();
+        ok("#877: Develop opened from a stack is a place in the history", navState().h.entries.map((l) => l.screen).join() === "library,develop", navState().h.entries.map((l) => l.screen).join());
+        goBack();
+        await wait(600);
+        ok("...and Back from it is that stack, open", onScreen("library") && stackOpen() && openGrouping === "k850", `${SL.getState().view.screen} ${openGrouping}`);
         // (f): Back from Analysis goes to Develop; from Import goes to where the user came from
         removeLoupe(); grid();
         expandStack(g, document.querySelector(`.grouping[data-key="k850"] .stack`));
         openInDevelop(many[2].path, g);
         await wait(60);
         showView("analysis");
-        goBack();
+        legacyBack();
         await wait(30);
         ok("Back from Analysis goes to Develop, not Home", onScreen("develop"), SL.getState().view.screen);
         showView("library");
         showView("import");
-        goBack();
+        legacyBack();
         ok("Back from Import goes to the screen the user came from (the library), not Home", onScreen("library"), SL.getState().view.screen);
         showView("develop");
         showView("dev");
-        goBack();
+        legacyBack();
         ok("...and from the Dev screen to Develop", onScreen("develop"), SL.getState().view.screen);
         showView("library");
         // (h): Develop by its tab, from a drawer with preview-view open: Back goes to THAT drawer as it is now
@@ -8636,7 +8654,7 @@
             const at = v.scrollTop;
             document.querySelector('.coll-card[data-i="20"]').click();
             await wait(80);
-            goBack();
+            legacyBack();
             await wait(120);
             ok("Back from a collection to the list keeps the list's scroll", at > 100 && Math.abs(views.library.scrollTop - at) <= 2, `${at} -> ${views.library.scrollTop}`);
           } finally {
@@ -12140,7 +12158,7 @@
         ptr("hover", 1400, 150);
         ok("the strip's corner is not the easel's quadrant", !zoomBadge.held());
         // zooming all the way out brings the fit percent back
-        ok("Back zooms out", goBack() === undefined && zoomCentres.length === 0);
+        ok("Back zooms out", legacyBack() === undefined && zoomCentres.length === 0);
         ok("...and the fit percent shows again", zoomBadgeState.on && lastBadges().join() === "25%", JSON.stringify(lastBadges()));
       } catch (e) {
         results.push({ name: "zoom percent (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -14713,6 +14731,97 @@
       ok("a name left as it was sends nothing", names().length === n0 + 1, String(names().length - n0));
     } catch (e) {
       results.push({ name: "grid rename settles (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #877: Back and Forward go to the previous place, as a browser's do -------------------------------------------------
+    {
+      const body = document.getElementById("library-body");
+      const saved = { coll: openCollection, key: openGrouping, groupings, html: body.innerHTML, scan: scanActive, develop: openInDevelop };
+      let libraryWas = true;
+      try {
+        openCollection = { name: "x", path: "E:/x877", count: 5, total_bytes: 0, start: "", end: "", present: true };
+        scanActive = false;
+        openInDevelop = () => {};
+        libraryWas = onScreen("library");
+        setScreen("library");
+        const mk = (key, names) => ({ key, uuid: `u-${key}`, is_stack: names.length > 1, count: names.length, start: 0, end: 0, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x877/${n}.cr3`, captured: `10:0${n.charCodeAt(0) - 96}` })) });
+        groupings = [mk("h1", ["a", "b", "c"]), mk("h2", ["d", "e"])];
+        const wait = () => new Promise((r) => setTimeout(r, 450)); // a switch of stacks takes 350 ms
+        const settle = () => { SL.flush(); navObserve(); };
+        const stack = () => (stackOpen() ? openGrouping : null);
+        const places = () => navState().h.entries.map((l) => `${l.stack || "grid"}${l.level === 3 ? "@3" : ""}`).join(">");
+        renderCollection();
+        noHistory();
+        settle();
+
+        // JW's case: the stack, then the grid, and Back is the stack again
+        expandStack(groupings[0], null);
+        settle();
+        closeLoupeByUser();
+        settle();
+        ok("#877: opening a stack and closing it are two places in the history", places() === "grid>h1>grid", places());
+        ok("...and Back from the grid reopens the stack", navBack() === true && (await wait(), stack() === "h1"), String(stack()));
+        settle();
+        ok("...Back again is the grid", navBack() === true && (await wait(), stack() === null), String(stack()));
+        ok("...Back with nothing before it is not a step (the caller goes one level out)", navBack() === false);
+        settle();
+        ok("...Forward is the stack", navForward() === true && (await wait(), stack() === "h1"), String(stack()));
+        settle();
+        ok("...and the places are still the same three", places() === "grid>h1>grid", places());
+
+        // a navigation after Back drops what was ahead
+        navBack(); await wait(); settle();
+        expandStack(groupings[1], null);
+        settle();
+        ok("#877: a new place after Back drops the places ahead, as a browser does", places() === "grid>h2" && navForward() === false, places());
+        expandStack(groupings[0], document.querySelector('#library-body .grouping[data-key="h1"] .stack'));
+        await wait();
+        settle();
+        ok("(the open stack switched: grid>h2>h1)", places() === "grid>h2>h1" && stack() === "h1", places());
+
+        // the card on top takes the Back first
+        showFrameMenu(10, 10, groupings[0]);
+        const before = places();
+        goBack();
+        await wait();
+        ok("#877: with a menu open Back closes the menu and goes nowhere", !document.getElementById("frame-menu") && places() === before && stack() === "h1", `${places()} ${stack()}`);
+
+        // the mouse's side buttons and Alt+arrows
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+        const mouse = (button) => window.dispatchEvent(new MouseEvent("mouseup", { button, bubbles: true, cancelable: true }));
+        mouse(3);
+        await wait();
+        ok("#877: the mouse's Back button goes to the place before", stack() === "h2", String(stack()));
+        settle();
+        mouse(4);
+        await wait();
+        ok("...and its Forward button (button 4) comes back", stack() === "h1", `${stack()} ${places()} ${navState().h.cursor} ${navState().going}`);
+        settle();
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", altKey: true, bubbles: true, cancelable: true }));
+        await wait();
+        ok("...Alt+Left is Back", stack() === "h2", String(stack()));
+        settle();
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", altKey: true, bubbles: true, cancelable: true }));
+        await wait();
+        ok("...and Alt+Right is Forward", stack() === "h1", String(stack()));
+        settle();
+
+        // a stack that is gone is skipped
+        groupings = [mk("h2", ["d", "e"])];
+        renderCollection();
+        settle();
+        const gone = SLState.history.back(navState().h, navCanRestore);
+        ok("#877: a place whose stack no longer exists is skipped", !gone || gone.loc.stack !== "h1", gone && JSON.stringify(gone.loc));
+      } catch (e) {
+        results.push({ name: "#877 Back and Forward (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { closeLoupe(); } catch (e) {}
+        noHistory();
+        openInDevelop = saved.develop;
+        toggleScreen("library", libraryWas);
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
+        body.innerHTML = saved.html;
+      }
     }
 
     // --- #876: naming a stack with one open leaves the open stack open ------------------------------------------
@@ -18123,9 +18232,9 @@
       const esc = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       const ways = {
         // (with a card open the first Back closes the card and the second leaves the collection)
-        "Back": () => { goBack(); if (openCollection) goBack(); },
+        "Back": () => { legacyBack(); if (openCollection) legacyBack(); },
         "the mouse's side button": () => {
-          const side = () => window.dispatchEvent(new MouseEvent("mouseup", { button: 3, bubbles: true, cancelable: true }));
+          const side = () => noHistory() || window.dispatchEvent(new MouseEvent("mouseup", { button: 3, bubbles: true, cancelable: true }));
           side();
           if (openCollection) side();
         },
