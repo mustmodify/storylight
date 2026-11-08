@@ -5,7 +5,7 @@
 //! `pipeline::auto::values` turns the reading into Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance
 //! and Saturation. White balance is never touched (its own button). With `pooled` (a stack) every photo gets the
 //! values of the middle reading, so the frames of a burst do not flicker. More than [`SYNC_MAX`] photos run as a
-//! task, as a preset that matches a look does.
+//! task, as a vibe that matches a look does.
 //!
 //! Auto Texture (#749, `auto_texture.rs`) is part of the same change: after a photo's sliders are decided, the photo is rendered as it will look with
 //! them and a per-place Texture amount goes on it as a mask named "Auto Texture", in the SAME one history change. It makes every run a task (it

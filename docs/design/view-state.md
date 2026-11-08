@@ -25,7 +25,7 @@ never has to be told how to put itself back.
   `analysisPath`. There's no level variable: level 1/2/3 is inferred from three variables plus whether `.stack-loupe`
   exists.
 - **View options**: flagFilter, sortKeys, loupeSize, drawerJustified, expandedBrackets, palette (26 member writes),
-  Develop's tool toggles and zoom, preset and Auto fix strength, the Import screen's sets.
+  Develop's tool toggles and zoom, vibe and Auto fix strength, the Import screen's sets.
 - **Selection and focus**: focusFile (11 writes, in two files), frameSelection, frameAnchor, gridAnchor,
   selectedGroupings (18 writes), palette.sel, fullView.index, developContext.index.
 - **Mirrors of catalog data**: groupings (14 writes from scans, partials, facts and reorders), groupingsCache, flagMap,

@@ -1,44 +1,44 @@
-// Presets (#649). A preset is a named look: the values of chosen setting groups (the same groups Copy
+// Vibes (#649). A vibe is a named look: the values of chosen setting groups (the same groups Copy
 // settings works by, ui/paste.js, #647), kept in the catalog. Develop's Utilities menu (ui/develop.js, #681) has
-// "Save as preset..." (a card that saves the open photo's settings under a name) and "Apply preset..." (a short list,
+// "Copy vibe..." (a card that saves the open photo's settings under a name) and "Apply vibe..." (a short list,
 // with Delete until that moves to Settings, #674). Applying one
-// is ONE develop.preset.run request with every path, so a stack, a selection or a single photo is one step in the
-// library history (Ctrl+Z undoes all of it). The palette applies one by name: /preset . warm.
+// is ONE develop.vibe.run request with every path, so a stack, a selection or a single photo is one step in the
+// library history (Ctrl+Z undoes all of it). The palette applies one by name: /vibe . warm.
 //
-// The presets themselves live in Rust (mutations/preset.rs), so Claude (develop_preset_list, develop_preset_set, develop_preset_run) and
+// The vibes themselves live in Rust (mutations/vibe.rs), so Claude (develop_vibe_list, develop_vibe_set, develop_vibe_run) and
 // this screen see the same ones. Saving from the screen sends the values the sliders show.
 
-/// The presets, as the backend last said: [{ name, groups, settings }], sorted by name.
-// (presetList is data.app.presetList)
+/// The vibes, as the backend last said: [{ name, groups, settings }], sorted by name.
+// (vibeList is data.app.vibeList)
 /// The apply options of the open card (#685): how much of a matched look (0-100), and one set of values for all.
-// (presetStrength is view.prefs.presetStrength)
-// (presetPooled is view.prefs.presetPooled)
+// (vibeStrength is view.prefs.vibeStrength)
+// (vibePooled is view.prefs.vibePooled)
 
-const PRESET_WORDS = {
-  button: "Presets",
-  buttonTitle: "Save the settings of this photo as a preset, or apply one",
-  title: "Presets",
-  none: "No presets yet. Save the settings of this photo below.",
+const VIBE_WORDS = {
+  button: "Vibes",
+  buttonTitle: "Save the settings of this photo as a vibe, or apply one",
+  title: "Vibes",
+  none: "No vibes yet. Save the settings of this photo below.",
   apply: "Apply",
   applyTitle: (name) => `Apply "${name}" to the photo open or the photos selected`,
   del: "Delete",
   saveHelp: "Save this photo's settings as:",
-  namePlaceholder: "Preset name",
+  namePlaceholder: "Vibe name",
   save: "Save",
   close: "Close",
-  needName: "Give the preset a name.",
+  needName: "Give the vibe a name.",
   needGroup: "Tick a group to keep.",
-  saved: (name) => `Saved the preset ${name}`,
+  saved: (name) => `Saved the vibe ${name}`,
   strength: "Strength",
-  strengthTitle: "How much of the look to apply (presets that match a look)",
+  strengthTitle: "How much of the look to apply (vibes that match a look)",
   pooled: "Same values for all photos",
   pooledTitle: "Solve each photo, then give all of them the middle values (a burst or stack that must not flicker)",
   matchesLook: "matches the look",
   applying: (name, n) => `Applying ${name} to ${n} photos (see Tasks)`,
   applied: (name, n) => `Applied ${name} to ${n} photo${n === 1 ? "" : "s"}`,
-  nowhere: "Open a photo in Develop, or select a stack or some photos, to apply a preset to.",
-  openInDevelop: "Open a photo in Develop to save its settings as a preset.",
-  deleted: (name) => `Deleted the preset ${name}`,
+  nowhere: "Open a photo in Develop, or select a stack or some photos, to apply a vibe to.",
+  openInDevelop: "Open a photo in Develop to save its settings as a vibe.",
+  deleted: (name) => `Deleted the vibe ${name}`,
 };
 
 const AUTO_WORDS = {
@@ -61,21 +61,21 @@ function setAutoFixStrength(pct) {
   try { localStorage.setItem("autoFixStrength", String(autoFixStrength)); } catch (e) {}
 }
 
-/// Read the presets again from the backend.
-async function loadPresets() {
+/// Read the vibes again from the backend.
+async function loadVibes() {
   try {
-    const r = await Bus.request("develop.preset.list", {});
-    presetList = (r && Array.isArray(r.presets) && r.presets) || [];
+    const r = await Bus.request("develop.vibe.list", {});
+    vibeList = (r && Array.isArray(r.vibes) && r.vibes) || [];
   } catch (e) {
-    presetList = [];
+    vibeList = [];
   }
-  paintPresetCard();
-  if (typeof renderGroupActions === "function") renderGroupActions(); // Apply preset is off with none saved (#681)
-  return presetList;
+  paintVibeCard();
+  if (typeof renderGroupActions === "function") renderGroupActions(); // Apply vibe is off with none saved (#681)
+  return vibeList;
 }
 
-/// Where a preset would go now: the photo open in Develop, else the selected photos or stacks.
-function presetTargetPaths() {
+/// Where a vibe would go now: the photo open in Develop, else the selected photos or stacks.
+function vibeTargetPaths() {
   if (onScreen("develop") && currentDevelopPath) return [currentDevelopPath];
   const t = typeof pasteTargets === "function" ? pasteTargets() : null;
   return t ? t.paths : [];
@@ -163,25 +163,25 @@ if (window.Bus) {
   });
 }
 
-/// Apply the preset `name` to `paths`: one request, one step in the history.
-async function applyPreset(name, paths) {
+/// Apply the vibe `name` to `paths`: one request, one step in the history.
+async function applyVibe(name, paths) {
   const targets = [...new Set(paths)].filter(Boolean);
   if (!targets.length) {
-    showKeyHint(PRESET_WORDS.nowhere);
+    showKeyHint(VIBE_WORDS.nowhere);
     return false;
   }
   try {
     const req = { name, paths: targets };
-    if (presetStrength !== 100) req.strength = presetStrength;
-    if (presetPooled && targets.length > 1) req.pooled = true;
-    const r = await Bus.request("develop.preset.run", req);
+    if (vibeStrength !== 100) req.strength = vibeStrength;
+    if (vibePooled && targets.length > 1) req.pooled = true;
+    const r = await Bus.request("develop.vibe.run", req);
     if (r && r.task) {
-      // A preset that matches a look on many photos solves in the background; the Tasks panel shows it, and its end says the result.
-      showKeyHint(PRESET_WORDS.applying(name, r.photos || targets.length));
+      // A vibe that matches a look on many photos solves in the background; the Tasks panel shows it, and its end says the result.
+      showKeyHint(VIBE_WORDS.applying(name, r.photos || targets.length));
       return true;
     }
-    // A preset that carries a look says how each photo went (#685): "matched 18, copied the values on 6 (different light)".
-    showKeyHint(PRESET_WORDS.applied(name, targets.length) + (r && r.line ? `: ${r.line}` : ""));
+    // A vibe that carries a look says how each photo went (#685): "matched 18, copied the values on 6 (different light)".
+    showKeyHint(VIBE_WORDS.applied(name, targets.length) + (r && r.line ? `: ${r.line}` : ""));
     return true;
   } catch (err) {
     showKeyHint(String((err && err.message) || err));
@@ -190,21 +190,21 @@ async function applyPreset(name, paths) {
 }
 
 /// Save the open photo's values of the groups `ids`, as the sliders show them, under `name`.
-async function savePreset(name, ids) {
+async function saveVibe(name, ids) {
   const clean = String(name || "").trim();
   if (!clean) {
-    showKeyHint(PRESET_WORDS.needName);
+    showKeyHint(VIBE_WORDS.needName);
     return false;
   }
   if (!ids.length) {
-    showKeyHint(PRESET_WORDS.needGroup);
+    showKeyHint(VIBE_WORDS.needGroup);
     return false;
   }
   try {
-    // look_from: the photo whose look (colour cast, brightness spread, colour strength) the preset will match (#685).
-    await Bus.request("develop.preset.set", { name: clean, groups: ids, settings: settingsOfGroups(ids, developState), look_from: currentDevelopPath || undefined });
-    showKeyHint(PRESET_WORDS.saved(clean));
-    await loadPresets();
+    // look_from: the photo whose look (colour cast, brightness spread, colour strength) the vibe will match (#685).
+    await Bus.request("develop.vibe.set", { name: clean, groups: ids, settings: settingsOfGroups(ids, developState), look_from: currentDevelopPath || undefined });
+    showKeyHint(VIBE_WORDS.saved(clean));
+    await loadVibes();
     return true;
   } catch (err) {
     showKeyHint(String((err && err.message) || err));
@@ -212,54 +212,54 @@ async function savePreset(name, ids) {
   }
 }
 
-async function deletePreset(name) {
+async function deleteVibe(name) {
   try {
-    await Bus.request("develop.preset.remove", { name });
-    showKeyHint(PRESET_WORDS.deleted(name));
-    await loadPresets();
+    await Bus.request("develop.vibe.remove", { name });
+    showKeyHint(VIBE_WORDS.deleted(name));
+    await loadVibes();
   } catch (err) {
     showKeyHint(String((err && err.message) || err));
   }
 }
 
-function closePresetCard() {
-  removeCard("preset-card");
+function closeVibeCard() {
+  removeCard("vibe-card");
 }
 
-/// The card of presets. `mode` "save" is the form that keeps the open photo's settings under a name; "apply" is the
+/// The card of vibes. `mode` "save" is the form that keeps the open photo's settings under a name; "apply" is the
 /// short list (a click applies one to the photo and closes the card; Delete stays here until it moves to Settings,
 /// #674); "both" is the whole card.
-function openPresetCard(mode = "both") {
-  closePresetCard();
+function openVibeCard(mode = "both") {
+  closeVibeCard();
   const on = settingsGroupsOn();
   const card = document.createElement("div");
-  card.id = "preset-card";
-  card.className = `copy-card preset-card preset-${mode}`;
+  card.id = "vibe-card";
+  card.className = `copy-card vibe-card vibe-${mode}`;
   card.setAttribute("role", "dialog");
-  const title = mode === "save" ? "Save as preset" : mode === "apply" ? "Apply preset" : PRESET_WORDS.title;
+  const title = mode === "save" ? "Copy vibe" : mode === "apply" ? "Apply vibe" : VIBE_WORDS.title;
   card.innerHTML =
     `<h3>${esc(title)}</h3>` +
-    (mode === "save" ? "" : `<div class="preset-options"><label title="${esc(PRESET_WORDS.strengthTitle)}">${esc(PRESET_WORDS.strength)} <input type="range" id="preset-strength" min="0" max="100" step="5" value="${presetStrength}"> <span id="preset-strength-val">${presetStrength}%</span></label>` +
-      `<label title="${esc(PRESET_WORDS.pooledTitle)}"><input type="checkbox" id="preset-pooled"${presetPooled ? " checked" : ""}> ${esc(PRESET_WORDS.pooled)}</label></div><div class="preset-list" id="preset-list"></div>`) +
-    (mode === "apply" ? "" : `<p>${esc(PRESET_WORDS.saveHelp)}</p>` +
-    `<input type="text" id="preset-name" maxlength="60" placeholder="${esc(PRESET_WORDS.namePlaceholder)}" autocomplete="off">` +
+    (mode === "save" ? "" : `<div class="vibe-options"><label title="${esc(VIBE_WORDS.strengthTitle)}">${esc(VIBE_WORDS.strength)} <input type="range" id="vibe-strength" min="0" max="100" step="5" value="${vibeStrength}"> <span id="vibe-strength-val">${vibeStrength}%</span></label>` +
+      `<label title="${esc(VIBE_WORDS.pooledTitle)}"><input type="checkbox" id="vibe-pooled"${vibePooled ? " checked" : ""}> ${esc(VIBE_WORDS.pooled)}</label></div><div class="vibe-list" id="vibe-list"></div>`) +
+    (mode === "apply" ? "" : `<p>${esc(VIBE_WORDS.saveHelp)}</p>` +
+    `<input type="text" id="vibe-name" maxlength="60" placeholder="${esc(VIBE_WORDS.namePlaceholder)}" autocomplete="off">` +
     SETTINGS_GROUPS.map((g) => `<label><input type="checkbox" data-group="${g.id}"${on.includes(g.id) ? " checked" : ""}> ${esc(g.name)}</label>`).join("")) +
-    `<div class="copy-actions">${mode === "apply" ? "" : `<button type="button" class="btn" id="preset-save">${esc(PRESET_WORDS.save)}</button>`}<button type="button" class="link" id="preset-close">${esc(PRESET_WORDS.close)}</button></div>`;
+    `<div class="copy-actions">${mode === "apply" ? "" : `<button type="button" class="btn" id="vibe-save">${esc(VIBE_WORDS.save)}</button>`}<button type="button" class="link" id="vibe-close">${esc(VIBE_WORDS.close)}</button></div>`;
   document.body.appendChild(card);
-  cardOverlay(card, "preset-card", closePresetCard);
-  document.getElementById("preset-close").onclick = closePresetCard;
-  const strength = document.getElementById("preset-strength");
+  cardOverlay(card, "vibe-card", closeVibeCard);
+  document.getElementById("vibe-close").onclick = closeVibeCard;
+  const strength = document.getElementById("vibe-strength");
   if (strength) {
     strength.oninput = () => {
-      presetStrength = +strength.value;
-      document.getElementById("preset-strength-val").textContent = `${presetStrength}%`;
+      vibeStrength = +strength.value;
+      document.getElementById("vibe-strength-val").textContent = `${vibeStrength}%`;
     };
-    document.getElementById("preset-pooled").onchange = (e) => {
-      presetPooled = e.target.checked;
+    document.getElementById("vibe-pooled").onchange = (e) => {
+      vibePooled = e.target.checked;
     };
   }
   if (mode === "apply") {
-    paintPresetCard();
+    paintVibeCard();
     return;
   }
   const save = async () => {
@@ -269,49 +269,49 @@ function openPresetCard(mode = "both") {
     } catch {
       /* the choice is just not remembered */
     }
-    if (await savePreset(document.getElementById("preset-name").value, ids)) {
-      const n = document.getElementById("preset-name");
+    if (await saveVibe(document.getElementById("vibe-name").value, ids)) {
+      const n = document.getElementById("vibe-name");
       if (n) n.value = "";
-      if (mode === "save") closePresetCard();
+      if (mode === "save") closeVibeCard();
     }
   };
-  document.getElementById("preset-save").onclick = save;
-  document.getElementById("preset-name").addEventListener("keydown", (e) => {
+  document.getElementById("vibe-save").onclick = save;
+  document.getElementById("vibe-name").addEventListener("keydown", (e) => {
     e.stopPropagation(); // typing a name is not a shortcut
     if (e.key === "Enter") save();
-    else if (e.key === "Escape") closePresetCard();
+    else if (e.key === "Escape") closeVibeCard();
   });
-  paintPresetCard();
+  paintVibeCard();
 }
 
 /// Draw the list in the open card.
-function paintPresetCard() {
-  const host = document.getElementById("preset-list");
+function paintVibeCard() {
+  const host = document.getElementById("vibe-list");
   if (!host) return;
-  if (!presetList.length) {
-    host.innerHTML = `<p>${esc(PRESET_WORDS.none)}</p>`;
+  if (!vibeList.length) {
+    host.innerHTML = `<p>${esc(VIBE_WORDS.none)}</p>`;
     return;
   }
-  host.innerHTML = presetList
+  host.innerHTML = vibeList
     .map(
       (p, i) =>
-        `<div class="preset-row"><span class="preset-name" title="${esc(settingsGroupNames(p.groups.map((g) => g.toLowerCase())))}${p.matches_look ? esc(" \u00b7 " + PRESET_WORDS.matchesLook) : ""}">${esc(p.name)}${p.matches_look ? ' <span class="preset-tag">\u2248</span>' : ""}</span>` +
-        `<button type="button" class="btn" data-apply="${i}" title="${esc(PRESET_WORDS.applyTitle(p.name))}">${esc(PRESET_WORDS.apply)}</button>` +
-        `<button type="button" class="link" data-del="${i}">${esc(PRESET_WORDS.del)}</button></div>`
+        `<div class="vibe-row"><span class="vibe-name" title="${esc(settingsGroupNames(p.groups.map((g) => g.toLowerCase())))}${p.matches_look ? esc(" \u00b7 " + VIBE_WORDS.matchesLook) : ""}">${esc(p.name)}${p.matches_look ? ' <span class="vibe-tag">\u2248</span>' : ""}</span>` +
+        `<button type="button" class="btn" data-apply="${i}" title="${esc(VIBE_WORDS.applyTitle(p.name))}">${esc(VIBE_WORDS.apply)}</button>` +
+        `<button type="button" class="link" data-del="${i}">${esc(VIBE_WORDS.del)}</button></div>`
     )
     .join("");
   host.querySelectorAll("[data-apply]").forEach((b) => {
     b.onclick = async () => {
-      const done = await applyPreset(presetList[+b.dataset.apply].name, presetTargetPaths());
-      if (done && host.closest(".preset-apply")) closePresetCard();
+      const done = await applyVibe(vibeList[+b.dataset.apply].name, vibeTargetPaths());
+      if (done && host.closest(".vibe-apply")) closeVibeCard();
     };
   });
   host.querySelectorAll("[data-del]").forEach((b) => {
-    b.onclick = () => deletePreset(presetList[+b.dataset.del].name);
+    b.onclick = () => deleteVibe(vibeList[+b.dataset.del].name);
   });
 }
 
 if (window.Bus) {
-  window.Bus.on("develop.presets.changed", () => loadPresets());
+  window.Bus.on("develop.vibes.changed", () => loadVibes());
 }
-loadPresets();
+loadVibes();

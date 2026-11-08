@@ -94,6 +94,34 @@ pub fn library_collections(
     Ok(tiles)
 }
 
+/// Every photo of a collection that the catalog holds (#871, the Library page's Photos view), as `[path, file name]` in shooting order (capture time,
+/// then path). Read from the catalog alone, so a root of hundreds of collections costs one query each, asked for as they scroll into view.
+pub fn collection_photos(cat: &storylight_catalog::Catalog, path: &str) -> Vec<(String, String)> {
+    let mut photos = cat.images_of(path).unwrap_or_default();
+    photos.retain(|i| lib::is_media_path(Path::new(&i.path)));
+    photos.sort_by(|a, b| (a.captured_at, &a.path).cmp(&(b.captured_at, &b.path)));
+    photos.into_iter().map(|i| (i.path, i.filename)).collect()
+}
+
+/// The photos of the collections at `paths` (#871): `{path: [[photo, file name], ...]}`; a Locked collection that is not open answers an empty list.
+#[tauri::command(async)]
+pub fn library_photos(
+    cat: tauri::State<'_, CatalogState>,
+    state: tauri::State<'_, crate::privacy::PrivacyState>,
+    paths: Vec<String>,
+) -> Result<std::collections::HashMap<String, Vec<(String, String)>>, String> {
+    let privacy = cat.0.collection_privacy_all().map_err(err)?;
+    let now = std::time::Instant::now();
+    Ok(paths
+        .into_iter()
+        .map(|p| {
+            let mine = privacy.get(&ing::pathkey::canon(&p)).cloned().unwrap_or_default();
+            let photos = if mine.locked && !state.is_open(&mine, now) { Vec::new() } else { collection_photos(&cat.0, &p) };
+            (p, photos)
+        })
+        .collect())
+}
+
 /// How many photos a Print (the Library page's stack of one collection, #871) fans out.
 const PRINT_PHOTOS: usize = 5;
 
@@ -3344,6 +3372,10 @@ mod seed_fact_tests {
         assert_eq!(print.iter().collect::<std::collections::HashSet<_>>().len(), 5, "no photo twice: {print:?}");
         assert!(print.iter().all(|p| p.contains("/shoot/")), "{print:?}");
         assert!(print_photos(&cat, &root.join("Nowhere").to_string_lossy()).is_empty(), "a folder with nothing in the catalog has no print");
+        let all = collection_photos(&cat, &dir);
+        assert_eq!(all.len(), 12, "the Photos view lists every photo: {all:?}");
+        assert!(all.iter().all(|(p, n)| p.ends_with(&n.to_lowercase())), "path and file name go together: {all:?}");
+        assert!(collection_photos(&cat, &root.join("Nowhere").to_string_lossy()).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

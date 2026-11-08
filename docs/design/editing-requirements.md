@@ -158,7 +158,7 @@ strength, per-stack and per-frame behaviour something real to drive now.
   - landscape classes: sky, snow, architecture, vegetation, water, ground,
     mountains;
   - masks combine by add, subtract and intersect;
-  - AI masks rebuild when a preset or synced edit is applied.
+  - AI masks rebuild when a vibe or synced edit is applied.
 - **Capture One:** subject, background, people and clothes.
 - **DxO PhotoLab 9:** click, box or type AI masks; noise reduction and
   sharpening per mask.
@@ -201,7 +201,7 @@ gradient, radial gradient, plants / object". Masking's timing is still in
 5. Plants and objects: landscape classes such as vegetation (M10), click-to-mask
    objects (M9), and Subject (M6's subject part).
 6. Not named by JW, so after these: brush (M2's brush), stored AI masks rebuilt
-   on presets (M12), people parts (M11), depth (M13). M7 (store the computed
+   on vibes (M12), people parts (M11), depth (M13). M7 (store the computed
    mask) and M14 (a Claude tool per mask) apply from step 2 on.
 
 This keeps masking.md rec 2's order (range first, drawn shapes next, AI
@@ -220,7 +220,7 @@ last), except that Sky moves up to the first step.
 | M9 | Objects: click or draw a box to mask one thing. SAM 2.1 hiera-tiny (Apache-2.0, about 111 MB ONNX) or EfficientViT-SAM (Apache-2.0). Not SAM 3: its licence fails Storylight's GPL-compatible rule. | SHOULD |
 | M10 | Landscape classes (sky, vegetation, water, ground, ...): the EfficientViT-Seg route already trialled. JW, 2026-09-20, rejecting a special "dappled light" tool: "If we need 'landscape detection' or some landscape-specific detection, I'll use that all year so sure. :P" Year-round value, so it goes with step 2's Sky, sharing its model (one segmentation gives sky, vegetation, water and ground at once). | SHOULD |
 | M11 | People parts (skin, eyes, lips, hair, clothes), choosing which person. No clean-licence model was found; the face-parsing model's training data is non-commercial. | SHOULD |
-| M12 | AI masks rebuild when a preset or a synced edit is applied to another photo. | SHOULD |
+| M12 | AI masks rebuild when a vibe or a synced edit is applied to another photo. | SHOULD |
 | M13 | Depth range mask from an AI depth map (Depth Anything V2 Small, Apache-2.0, 50 MB fp16), and Lens Blur from it. | LATER |
 | M14 | Every masking feature gets its Claude tool in the same change that builds it, through the same registry (a command with an `mcp` entry, so command_run reaches it). JW, 2026-09-20, on Claude tools (174): "and probably masking". Todo #623. | MUST |
 
