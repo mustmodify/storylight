@@ -293,6 +293,62 @@ pub fn alphas(masks: &[Mask], p: Pixel) -> Vec<f32> {
     a
 }
 
+/// Whether the selection of mask `i` reads the photo's colours (a brightness or colour rule, here or in a mask it reads). A raster, a
+/// gradient and a reference to such a mask do not: they can be drawn from places alone ([`selection_thumb`]).
+pub fn reads_pixels(masks: &[Mask], i: usize) -> bool {
+    fn walk(masks: &[Mask], i: usize, seen: &mut Vec<usize>) -> bool {
+        if i >= masks.len() || seen.contains(&i) {
+            return false;
+        }
+        seen.push(i);
+        masks[i].components.iter().take(MAX_COMPONENTS).any(|c| match c.kind {
+            Kind::Luminance { .. } | Kind::Hue { .. } => true,
+            Kind::Mask { target } => walk(masks, target as usize, seen),
+            _ => false,
+        })
+    }
+    walk(masks, i, &mut Vec::new())
+}
+
+/// The longest side of a mask's thumbnail, in pixels (the coverage pass reads back 96 px on the long edge too).
+pub const THUMB_LONG: u32 = 96;
+
+/// The thumbnail's size for a picture of `aspect` (width over height): [`THUMB_LONG`] on the long edge.
+pub fn thumb_size(aspect: f32) -> (u32, u32) {
+    let a = if aspect.is_finite() && aspect > 0.05 { aspect.min(20.0) } else { 1.0 };
+    if a >= 1.0 {
+        (THUMB_LONG, ((THUMB_LONG as f32 / a).round() as u32).max(1))
+    } else {
+        (((THUMB_LONG as f32 * a).round() as u32).max(1), THUMB_LONG)
+    }
+}
+
+/// What mask `i` of `masks` selects, as a [`thumb_size`] grid of alpha bytes (white = selected), for a mask that does not read the photo's
+/// colours ([`reads_pixels`]); `None` for one that does (the app reads those back from the GPU's coverage pass). It is the mask's selection,
+/// components in order and then its invert, WITHOUT Amount: the card shows where, not how strongly. `rasters[layer]` is `(w, h, alpha)` of the
+/// raster on that layer (a layer with none reads 0, like the shader). The CPU mirror, so it costs no GPU pass.
+pub fn selection_thumb(masks: &[Mask], i: usize, rasters: &[Option<(u32, u32, &[u8])>], aspect: f32) -> Option<(u32, u32, Vec<u8>)> {
+    if i >= masks.len() || reads_pixels(masks, i) {
+        return None;
+    }
+    let (w, h) = thumb_size(aspect);
+    let full: Vec<Mask> = masks.iter().cloned().map(|mut m| { m.amount = 1.0; m }).collect();
+    let mut out = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let pos = [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32];
+            let mut p = Pixel::default().at(pos, aspect);
+            for (l, r) in rasters.iter().enumerate().take(MAX_RASTERS) {
+                if let Some((rw, rh, alpha)) = r {
+                    p.raster[l] = sample_raster(*rw, *rh, alpha, pos);
+                }
+            }
+            out.push((alphas(&full, p)[i].clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        }
+    }
+    Some((w, h, out))
+}
+
 /// The overlay's style bits (#855), packed above the block in the display's `masks.y` (256 x the bits): the heat map instead of red.
 pub const OVERLAY_HEAT: u32 = 1;
 /// The photo under the heat map greyer and darker, so the map's colours never compete with the subject's.
@@ -875,5 +931,47 @@ mod tests {
         assert!(packed[2 * BLOCK_FLOATS..].iter().all(|v| *v == 0.0), "no more masks, no more numbers");
         let many = pack(&vec![m; MAX_MASKS + 3]);
         assert_eq!(many.len(), BUFFER_FLOATS, "masks past the limit are left out");
+    }
+
+    fn raster_comp(layer: u32) -> Component {
+        Component { op: Op::Add, invert: false, kind: Kind::Raster { layer } }
+    }
+
+    #[test]
+    fn a_thumbnail_is_drawn_for_a_raster_and_not_for_a_colour_rule() {
+        // a 4 x 2 raster, selected on the left half
+        let alpha = [255u8, 255, 0, 0, 255, 255, 0, 0];
+        let rasters = [Some((4u32, 2u32, &alpha[..]))];
+        let mut m = mask(vec![raster_comp(0)]);
+        m.amount = 0.2; // Amount is not part of the picture of the selection
+        let (w, h, a) = selection_thumb(&[m.clone()], 0, &rasters, 1.5).expect("a raster mask is drawn on the CPU");
+        assert_eq!((w, h), thumb_size(1.5));
+        assert_eq!((w, h), (96, 64), "96 on the long edge, the picture's shape");
+        assert_eq!(a.len(), (w * h) as usize);
+        let at = |x: u32, y: u32| a[(y * w + x) as usize];
+        assert!(at(5, 30) > 250, "the left is selected: {}", at(5, 30));
+        assert!(at(90, 30) < 5, "the right is not: {}", at(90, 30));
+        // the mask's invert flips it; a missing raster selects nothing
+        let mut inv = m.clone();
+        inv.invert = true;
+        let (_, _, b) = selection_thumb(&[inv], 0, &rasters, 1.5).unwrap();
+        assert!(b[30 * 96 + 5] < 5 && b[30 * 96 + 90] > 250, "inverted");
+        let (_, _, none) = selection_thumb(&[m.clone()], 0, &[None], 1.5).unwrap();
+        assert!(none.iter().all(|v| *v == 0), "a layer with no raster selects nothing");
+        // a brightness rule reads the photo, so there is no CPU thumbnail for it, here or through a reference
+        assert!(selection_thumb(&[mask(vec![lum(0.5, 0.0, 1.0, 0.0)])], 0, &[], 1.5).is_none());
+        let through = [mask(vec![lum(0.5, 0.0, 1.0, 0.0)]), mask(vec![reference(0)])];
+        assert!(reads_pixels(&through, 1) && selection_thumb(&through, 1, &[], 1.5).is_none());
+        assert!(!reads_pixels(&[m], 0));
+    }
+
+    #[test]
+    fn a_gradient_thumbnail_runs_from_full_to_nothing_and_the_shape_follows_the_picture() {
+        let grad = Component { op: Op::Add, invert: false, kind: Kind::Linear { x0: 0.5, y0: 0.1, x1: 0.5, y1: 0.9 } };
+        let (w, h, a) = selection_thumb(&[mask(vec![grad])], 0, &[], 0.5).expect("a gradient needs no photo");
+        assert_eq!((w, h), (48, 96), "a tall picture: 96 on the height");
+        assert!(a[2 * w as usize + 24] > 250, "full at the top");
+        assert!(a[93 * w as usize + 24] < 5, "nothing at the bottom");
+        assert_eq!(thumb_size(f32::NAN), (96, 96), "a shape that is not a number falls back to square");
     }
 }
