@@ -761,13 +761,13 @@ async function showLibrary() {
 
 // ------------------------------------------------------------------ the Library's View button (#871)
 // Three ways to show the collections: Covers (a card with one cover, today's), Prints (each collection drawn as a fanned stack of a few of its photos,
-// the way a stack is drawn) and Photos (every photo, under a header per collection; not built yet, so its row is disabled). The choice is remembered
+// the way a stack is drawn) and Photos (every photo, under a header per collection: ui/libphotos.js). The choice is remembered
 // per collection set (Library, Archived, Sensitive) and Covers is the default.
 
 const LIBRARY_VIEWS = [
   { id: "covers", label: "Covers", tip: "One cover for each collection" },
   { id: "prints", label: "Prints", tip: "Each collection as a stack of a few of its photos" },
-  { id: "photos", label: "Photos", tip: "Every photo, a header for each collection", disabled: true },
+  { id: "photos", label: "Photos", tip: "Every photo, a header for each collection" },
 ];
 
 /// The Library view the set `set` is shown in: the remembered one, Covers when there is none or it is one that cannot be chosen.
@@ -786,7 +786,7 @@ function libraryViewSet(set, view) {
   } catch (_) {}
 }
 
-/// The View card of the Library's header: one radio per view; Photos is shown and disabled until it is built.
+/// The View card of the Library's header: one radio per view; a view with `disabled: true` is shown and cannot be chosen.
 function libraryViewCardHtml(view) {
   return LIBRARY_VIEWS.map(
     (v) =>
@@ -899,6 +899,14 @@ async function renderLibraryRoot() {
     return;
   }
   const prints = libraryViewOf(showing) === "prints";
+  libraryPhotosStop();
+  if (libraryViewOf(showing) === "photos") {
+    $("library-body").innerHTML = rootHead + '<div id="library-photos"></div>';
+    wireLibraryRootHead();
+    libraryPhotosView = libraryPhotosMount({ wrap: $("library-photos"), scroller: views.library, list: collections, showing, open: libraryOpenCollection });
+    if (renderLibraryRoot.keep != null) { views.library.scrollTop = renderLibraryRoot.keep; renderLibraryRoot.keep = null; libraryPhotosView.update(); }
+    return;
+  }
   $("library-body").innerHTML =
     rootHead +
     `<div class="collections${prints ? " prints" : ""}">` +
@@ -920,18 +928,27 @@ async function renderLibraryRoot() {
   if (prints) fillPrints($("library-body"), collections);
   if (renderLibraryRoot.keep != null) { views.library.scrollTop = renderLibraryRoot.keep; renderLibraryRoot.keep = null; }
   document.querySelectorAll(".coll-card").forEach((el) => {
-    el.onclick = async () => {
-      const c = collections[Number(el.dataset.i)];
-      if (!c.present) {
-        alert(`This folder is no longer at:\n${c.path}`);
-        return;
-      }
-      // A locked collection asks its password first (the backend keeps the unlock window; the page only asks)
-      if (!(await unlockCollectionIfNeeded(c))) return;
-      renderLibraryRoot.keep = views.library.scrollTop; // Back from the collection finds the list where it was left (#850)
-      enterCollection(c);
-    };
+    el.onclick = () => libraryOpenCollection(collections[Number(el.dataset.i)]);
   });
+}
+
+// loose: the Photos view showing on the Library root (ui/libphotos.js), so a redraw of the root can take its scroll listener off
+let libraryPhotosView = null;
+function libraryPhotosStop() {
+  if (libraryPhotosView) libraryPhotosView.stop();
+  libraryPhotosView = null;
+}
+
+/// A click on a collection of the Library root (a card, a Photos header) or on one of its photos (`fileName`): the collection opens, at that photo.
+async function libraryOpenCollection(c, fileName) {
+  if (!c.present) {
+    alert(`This folder is no longer at:\n${c.path}`);
+    return;
+  }
+  // A locked collection asks its password first (the backend keeps the unlock window; the page only asks)
+  if (!(await unlockCollectionIfNeeded(c))) return;
+  renderLibraryRoot.keep = views.library.scrollTop; // Back from the collection finds the list where it was left (#850)
+  enterCollection(c, fileName);
 }
 
 // ------------------------------------------------------------------ Synchronize (#686)

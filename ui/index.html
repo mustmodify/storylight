@@ -841,6 +841,16 @@
     .coll-card .stack.print { cursor: pointer; touch-action: auto; aspect-ratio: 4 / 3; padding: 6px 10px; box-sizing: border-box; }
     .coll-card .stack.print .sheet { inset: 6px 14%; }
     .coll-card.locked .stack.print { opacity: .5; }
+    /* The Photos view (#871, ui/libphotos.js): headers and tiles placed by the script inside one block as tall as all of them */
+    .lp-wrap { position: relative; }
+    .lp-head, .lp-tile { position: absolute; box-sizing: border-box; }
+    .lp-head { cursor: pointer; overflow: hidden; }
+    .lp-head h3 { font-size: 14.5px; font-weight: 600; margin: 4px 0 0; line-height: 1.3; }
+    .lp-head small { color: var(--dim); font-variant-numeric: tabular-nums; }
+    .lp-head.shut { opacity: .6; }
+    .lp-tile { cursor: pointer; border-radius: 4px; overflow: hidden; background: #131315; }
+    .lp-tile img { width: 100%; height: 100%; object-fit: cover; display: block; border: 0; }
+    .lp-tile:hover { outline: var(--photo-border-w-selected, 2px) solid var(--accent); outline-offset: -2px; }
     .coll-card .stack.print .sheet img { aspect-ratio: auto; border: 0; border-radius: 0; }
     .coll-card h3 { font-size: 14.5px; font-weight: 600; margin-top: 9px; line-height: 1.3; }
     .coll-card small { color: var(--dim); font-variant-numeric: tabular-nums; }
@@ -2619,6 +2629,7 @@
   <script src="./develop.js"></script>
   <script src="./paste.js"></script>
   <script src="./toolrow.js"></script>
+  <script src="./libphotos.js"></script>
   <script src="./masks.js"></script>
   <script src="./vibes.js"></script>
   <script src="./analysis.js"></script>
