@@ -1806,6 +1806,89 @@
   });
 
   // --- masks that use other masks (#150, docs/design/mask-reference.md) -------------------------
+  // --- the tool row (#867): a shared component, the masks' list row and header its first users ----------------------------------
+  section("the tool row", () => {
+    // the pure fit: how many of the collapsible tools show for a width, with the dots and the pinned ones always there
+    ok("toolRowFit: three icons fit 130 px beside the dots and the X (26 px each, no gap)", toolRowFit(130, 26, 0, 2, 3) === 3);
+    ok("...two fit 104, one fits 78, none fits 60", toolRowFit(104, 26, 0, 2, 3) === 2 && toolRowFit(78, 26, 0, 2, 3) === 1 && toolRowFit(60, 26, 0, 2, 3) === 0 && toolRowFit(10, 26, 0, 2, 3) === 0);
+    ok("...the gap between two counts", toolRowFit(104, 26, 2, 2, 3) === 1 && toolRowFit(110, 26, 2, 2, 3) === 2);
+    ok("...a most-icons cap holds however much room there is (JW 150 B: two icons, then the dots)", toolRowFit(1000, 28, 2, 1, 3, 2) === 2 && toolRowFit(1000, 28, 2, 1, 3, 0) === 0);
+    const tools = [
+      { id: "a", icon: "<i>A</i>", label: "Alpha", tip: "Alpha tip", attrs: 'data-x="1"', cls: " c1" },
+      { id: "b", icon: "<i>B</i>", label: "Show b", pressedLabel: "Hide b", pressed: true },
+      { id: "x", icon: "<i>X</i>", label: "Close", pin: true },
+    ];
+    const html = toolRowHtml(tools, { id: "r1", rowCls: "rc", btnCls: "bc", more: { attrs: 'data-more="1"', tip: "More", icon: "<i>.</i>" } });
+    const box = document.createElement("div");
+    box.innerHTML = html;
+    const row = box.firstElementChild;
+    ok("a tool row is the collapsible tools in order, then the dots, then the pinned ones", row.matches(".tr-row.rc[data-toolrow=r1]") && [...row.children].map((b) => b.dataset.tr || (b.hasAttribute("data-tr-more") ? "more" : "?")).join() === "a,b,more,x", row.innerHTML.slice(0, 200));
+    ok("...each button keeps the caller's own class and attributes, and its tip is the label unless it has one", row.children[0].matches(".bc.c1[data-x]") && row.children[0].title === "Alpha tip" && row.children[1].title === "Hide b");
+    ok("...a toggle says whether it is pressed, in aria-pressed and `.on`; a plain tool has neither", row.children[1].getAttribute("aria-pressed") === "true" && row.children[1].classList.contains("on") && !row.children[0].hasAttribute("aria-pressed"));
+    ok("...the dots are a menu button", row.querySelector("[data-tr-more]").getAttribute("aria-haspopup") === "menu" && row.querySelector("[data-tr-more]").getAttribute("aria-expanded") === "false");
+
+    // layout: the masks' own header and rows in a box of the panel's width (the smoke page does not lay the Develop view out)
+    const savedMasks = developState.masks;
+    const savedOverlay = maskOverlay;
+    const place = (w, build) => {
+      const b = document.createElement("div");
+      b.style.cssText = `position:fixed;left:0;top:0;width:${w}px;visibility:hidden`;
+      document.body.appendChild(b);
+      b.innerHTML = build();
+      maskToolRows(b, b);
+      return b;
+    };
+    const shown = (b, sel) => [...b.querySelectorAll(sel)].filter((x) => !x.hidden).map((x) => x.dataset.tr || (x.hasAttribute("data-tr-more") ? "more" : "?"));
+    const rowsHtml = () => developState.masks.map((m, i) => `<div class="mask-row mask-card-bar" data-mask-row="${i}">${maskCardInner(m, i, false)}</div>`).join("");
+    try {
+      developState.masks = [{ ...newLuminanceMask(1), name: "Bright rocks" }, { ...newLuminanceMask(2), name: "Second" }];
+      maskOverlay = 0;
+      const at300 = place(272, () => maskDrillHtml(developState.masks, 0));
+      const nm = at300.querySelector(".mask-card-name");
+      ok("at 300 px the header shows the eye, the dots and the X, and Show where waits in the menu", shown(at300, ".tr-row > *").join() === "eye,more,close" && at300.querySelector('[data-tr="where"]').hidden, shown(at300, ".tr-row > *").join());
+      ok("...and 'Bright rocks' shows in full (its text is not wider than its field)", nm.scrollWidth <= nm.clientWidth + 1 && nm.clientWidth > 60, `${nm.scrollWidth} ${nm.clientWidth}`);
+      ok("...in one line: the icons beside the name, inside the frame", at300.querySelector(".mask-card-bar").getBoundingClientRect().height < 60);
+      at300.remove();
+      const wide = place(420, () => maskDrillHtml(developState.masks, 0));
+      ok("in a wide header every icon shows: the eye, Show where, the dots and the X", shown(wide, ".tr-row > *").join() === "eye,where,more,close", shown(wide, ".tr-row > *").join());
+      wide.remove();
+      const rows = place(272, rowsHtml);
+      ok("a list row at 300 px shows the eye, the trash and the dots, as before", shown(rows.querySelector(".mask-row"), ".tr-row > *").join() === "eye,del,more", shown(rows.querySelector(".mask-row"), ".tr-row > *").join());
+      rows.remove();
+      const narrow = place(190, rowsHtml);
+      const left = shown(narrow.querySelector(".mask-row"), ".tr-row > *");
+      ok("a row with less room drops the trash into the dots first, then the eye, never the dots", left[left.length - 1] === "more" && !left.includes("del"), left.join());
+      narrow.remove();
+
+      // the menu of a collapsed header: the collapsed tool comes first, then Rename, Invert, a rule, Delete mask
+      const b3 = place(272, () => maskDrillHtml(developState.masks, 0));
+      b3.querySelector("[data-mask-more]").click();
+      const acts = () => [...document.querySelectorAll(".mask-menu [data-mask-act]")].map((x) => x.dataset.maskAct).join();
+      ok("the narrow header's menu holds Show where first, then Rename, Invert and Delete mask", acts() === "where,rename,invert,delete" && /Show where/.test(document.querySelector('.mask-menu [data-mask-act="where"]').textContent), acts());
+      ok("...a rule sits before the danger item, and Delete mask is red", !!document.querySelector(".mask-menu .tr-menu-rule + .tr-menu-item.danger"));
+      const items = [...document.querySelectorAll(".mask-menu .tr-menu-item")];
+      ok("...the first item has the focus", document.activeElement === items[0]);
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      ok("ArrowDown moves to the next item", document.activeElement === items[1]);
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+      ok("ArrowUp from the first goes round to the last", document.activeElement === items[items.length - 1]);
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }));
+      ok("Home goes to the first", document.activeElement === items[0]);
+      // a collapsed tool run from the menu is its own button's click
+      const clicks = [];
+      b3.querySelector('[data-tr="where"]').addEventListener("click", () => clicks.push("where"));
+      document.querySelector('.mask-menu [data-mask-act="where"]').click();
+      ok("choosing a collapsed tool in the menu clicks that tool's own button, and the menu closes", clicks.join() === "where" && !document.querySelector(".mask-menu"));
+      b3.remove();
+    } finally {
+      toolMenuClose();
+      developState.masks = savedMasks;
+      maskOverlay = savedOverlay;
+      document.querySelectorAll("body > div[style*='visibility:hidden']").forEach((n) => n.remove());
+    }
+  });
+
   section("masks that use other masks", () => {
     const sentTo = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
     // a mask's three dots (#853, JW 150 B): open the menu of `moreBtn` and choose `act` (where, rename, invert, delete)
