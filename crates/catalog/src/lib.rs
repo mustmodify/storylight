@@ -2747,6 +2747,35 @@ impl Catalog {
         Ok(rows.into_iter().map(|(p, w, h)| (pathkey::canon(&p), (w, h))).collect())
     }
 
+    /// The shape-changing part of the stored develop edits of the photos under `dir` (#875), keyed by canonical path, as
+    /// `[crop_left, crop_top, crop_right, crop_bottom, quarter_turns]`: the four insets are fractions of the upright photo,
+    /// the turns are 0..3 on top of the camera's orientation. Only photos whose edit changes the SHAPE are listed (a crop
+    /// of more than half a percent on a side, or an odd number of quarter turns); the caller combines it with
+    /// [`Self::dims_under`] to get the shape the photo shows.
+    pub fn crops_under(&self, dir: &str) -> Result<BTreeMap<String, [f32; 5]>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let (lo, hi) = match prefix_upper(&prefix) {
+            Some(upper) if !dir.trim().is_empty() => (prefix.as_str().to_string(), upper),
+            _ => (String::new(), String::from("\u{10ffff}")),
+        };
+        let mut st = conn.prepare("SELECT path, params FROM develop_edits WHERE path >= ?1 AND path < ?2")?;
+        let rows = st
+            .query_map([lo.as_str(), hi.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out = BTreeMap::new();
+        for (p, json) in rows {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) else { continue };
+            let f = |k: &str| v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0).clamp(0.0, 0.9) as f32;
+            let turns = v.get("rotate_quarters").and_then(|x| x.as_i64()).unwrap_or(0).rem_euclid(4) as f32;
+            let c = [f("crop_left"), f("crop_top"), f("crop_right"), f("crop_bottom"), turns];
+            if c[..4].iter().any(|x| *x > 0.005) || (turns as i32) % 2 == 1 {
+                out.insert(pathkey::canon(&p), c);
+            }
+        }
+        Ok(out)
+    }
+
     /// Is a collection mostly portrait? `(portrait, landscape)` counts from the
     /// stored display-oriented dimensions (#141).
     ///

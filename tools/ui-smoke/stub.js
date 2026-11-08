@@ -144,9 +144,11 @@ const CANNED = {
     unlock_minutes: 10,
   },
   mask_overlay_coverage: { max: 1, share: 0.5 }, // #855: what the shown mask selects
+  mask_thumbs: [], // #865: the GPU's drawing of the masks the CPU cannot (none until a check says)
   mask_thumb: null, // #865: the real selection of a mask, drawn on the CPU when it needs no photo (null: keep the icon)
   develop_still: "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==", // #718: a one-pixel still
   library_collections: [],
+  library_prints: {}, // #871: {collection path: [photo paths]}, the Prints view's piles; a check sets __SL_CANNED.library_prints
   ingest_duplicates: [], // the card files already in the library (#795)
   collection_privacy_get: { archived: false, sensitive: false, locked: false, own_archived: false, own_sensitive: false, own_locked: false, archived_from: null, sensitive_from: null, lock_owner: null, unlocked_secs: null }, // #707
   library_flags: {},
@@ -159,6 +161,7 @@ const CANNED = {
   library_scores: {},
   library_shortlist: [], // #839: the canonical paths on the collection's shortlist; a check sets __SL_CANNED.library_shortlist
   library_dims: {},
+  library_crops: {}, // #880: the edits that change a photo's shape, [l, t, r, b, quarter turns] by path; a check sets __SL_CANNED.library_crops
   frames_tags: {}, // the palette's tag search; a check sets __SL_CANNED.frames_tags
   crop_hints: {}, // where the eyes, faces and heads are (#758); a check sets __SL_CANNED.crop_hints
   library_search: [], // the palette's elsewhere tier; a check sets __SL_CANNED.library_search

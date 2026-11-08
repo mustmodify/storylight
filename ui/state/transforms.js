@@ -35,6 +35,7 @@
         numbers: false, // a big faded number over each photo: its place in the stack's order (the palette word /numbers)
         justified: false, // the drawer's photos in justified rows instead of one size of cell (a switch for trying it)
         scroll: { grid: 0, column: 0, frames: 0 },
+        columnScroll: {}, // the stack column's last scroll position in each collection (its path key -> pixels), for the session: kept when the column closes and when another stack opens (#879)
       },
       // Develop's screen options: the group of sliders showing, the group held back from the picture (before/after), the crop tool and its guide and
       // aspect, the white-balance eyedropper, and the zoom: the centres of the nested zoom windows, {cx, cy} in frame space, level 0 being the whole frame.
@@ -241,6 +242,11 @@
       stackAnchor: stackAnchor === undefined ? cur.stackAnchor : stackAnchor,
     });
     return same(lib(v, { selection: next }), d);
+  });
+  def("library.columnScroll.set", (v, d, { path, top }) => {
+    const k = String(path || "").toLowerCase();
+    const t = Math.max(0, Math.round(Number(top) || 0));
+    return same(v.library.columnScroll[k] === t || !k ? v : lib(v, { columnScroll: Object.assign({}, v.library.columnScroll, { [k]: t }) }), d);
   });
   def("library.size.set", (v, d, { size }) => same(lib(v, { size }), d));
   def("library.flagFilter.set", (v, d, { filter }) => same(lib(v, { flagFilter: filter }), d));

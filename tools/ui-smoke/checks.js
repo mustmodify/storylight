@@ -2774,6 +2774,29 @@
       ok("...and always leaves the picture's room (the widest photo at full height, the info column, the margins)", fits(portrait, jw.room) && fits(wide, 2600) && fits(frameColumnPlan({ ...jw, maxAr: 0.5 }), jw.room));
     }
     ok("a narrow room keeps today's single column", frameColumnPlan({ ...jw, room: 900, maxAr: 2 / 3 }).n === 1);
+    // #878 (JW 2026-11-08: "let's try two-across for horizontal orientation"): a landscape-majority stack's frames are two across
+    {
+      const wide = frameColumnPlan({ ...jw, maxAr: 1.5, wide: true });
+      ok("#878: a landscape stack in JW's window gets 2 across, each tile 0.8 to 1 of the stack column, and the picture keeps its least width", wide.n === 2 && wide.c >= Math.floor(0.8 * 350) && wide.c <= 350 && jw.over + 2 * wide.c + jw.gap + pvMinPic() <= jw.room + 0.5, JSON.stringify(wide));
+      ok("...a portrait stack (wide off) keeps 1 or 3 as before, with no change", frameColumnPlan({ ...jw, maxAr: 1.5, wide: false }).n === 1 && frameColumnPlan({ ...jw, maxAr: 2 / 3, wide: false }).n === 2);
+      ok("...with plenty of room the plan is the same as before: wide only lifts a plan that had one column", frameColumnPlan({ ...jw, room: 2600, maxAr: 2 / 3, wide: true }).n === frameColumnPlan({ ...jw, room: 2600, maxAr: 2 / 3 }).n);
+      ok("...a room too narrow for two tiles and a picture stays one column, and the plan returns", frameColumnPlan({ ...jw, room: 900, maxAr: 1.5, wide: true }).n === 1 && frameColumnPlan({ ...jw, s: 0, maxAr: 1.5, wide: true }).n === 1);
+      const dm = { ...dimsMap };
+      try {
+        const P = (n, w, h) => { dimsMap[`e:/x878/${n}.cr3`] = [w, h]; return `E:/x878/${n}.cr3`; };
+        const L1 = P("l1", 3000, 2000), L2 = P("l2", 3000, 2000), P1 = P("p1", 2000, 3000), P2 = P("p2", 2000, 3000), Q1 = P("q1", 2000, 2000);
+        ok("#878: all landscape is landscape-majority; all portrait and all square are not", landscapeMajority([L1, L2]) && !landscapeMajority([P1, P2]) && !landscapeMajority([Q1]));
+        ok("...a mix follows its majority (landscape against the portrait and square together), a tie is landscape", landscapeMajority([L1, L2, P1]) && !landscapeMajority([L1, P1, P2]) && landscapeMajority([L1, P1]) && !landscapeMajority([L1, P1, Q1]));
+        ok("...a photo whose size is not known counts for neither, and no photos is not landscape", landscapeMajority([L1, "E:/x878/none.cr3"]) && !landscapeMajority(["E:/x878/none.cr3"]) && !landscapeMajority([]));
+        const st = orientState();
+        st.crops.set("e:/x878/l1.cr3", { w: 0.4, h: 1, turned: false });
+        st.crops.set("e:/x878/l2.cr3", { w: 0.4, h: 1, turned: false });
+        ok("...and it reads the crop like the icons do: two landscapes cropped to stand up are not landscape", !landscapeMajority([L1, L2]));
+        st.crops.delete("e:/x878/l1.cr3"); st.crops.delete("e:/x878/l2.cr3");
+      } finally {
+        for (const k of Object.keys(dimsMap)) if (!(k in dm)) delete dimsMap[k];
+      }
+    }
 
     // the page: a stack of 11 portraits, preview-view open
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap } };
@@ -2825,7 +2848,7 @@
       const afterRects = [...grid().children].map((f) => f.getBoundingClientRect());
       const after = { w: Math.round(loupe().getBoundingClientRect().width), n: new Set(afterRects.map((r) => Math.round(r.left))).size, cell: Math.round(afterRects[0].width), pic: Math.round(document.getElementById("preview-view").getBoundingClientRect().left) };
       ok("moving between photos never changes the column count, the frame column's width or where the picture starts", JSON.stringify(before) === JSON.stringify(after), `${JSON.stringify(before)} vs ${JSON.stringify(after)}`);
-      // landscape: a stack with one landscape photo keeps the single column and the closed drawer comes back at its own width
+      // landscape: a stack of landscapes is two across (#878) and the closed drawer comes back at its own width
       const widthLand = (() => {
         previewViewClose();
         removeLoupe();
@@ -2839,7 +2862,7 @@
         const lefts2 = new Set([...grid().children].map((f) => Math.round(f.getBoundingClientRect().left)));
         return { cols: lefts2.size, w: Math.round(loupe().getBoundingClientRect().width) };
       })();
-      ok("a stack of landscapes keeps the one column, at the stack column's width", widthLand.cols === 1 && Math.abs(widthLand.w - stackColW) <= 1.5, JSON.stringify(widthLand));
+      ok("#878: a stack of landscapes is TWO across (the column widens, the picture takes what is left)", widthLand.cols === 2 && widthLand.w >= stackColW - 1, JSON.stringify(widthLand));
       previewViewClose();
       layoutDrawer();
       ok("closing preview-view gives the drawer back its level 2 width", Math.abs(loupe().getBoundingClientRect().width - widthAtLevel2) <= 1.5, `${loupe().getBoundingClientRect().width} vs ${widthAtLevel2}`);
@@ -7484,6 +7507,45 @@
           window.__SL_CALLS.splice(0, window.__SL_CALLS.length, ...window.__SL_CALLS.filter((c) => !(c.cmd === "bus_request" && (c.args.topic === "library.sync.run" || c.args.topic === "task.cancel"))));
         }
       }
+      // The View button (#871): Covers, Prints and Photos (not built: disabled); the choice is remembered per set
+      {
+        const savedPrints = CANNED.library_prints;
+        const saveKeys = ["sl.libraryView.library", "sl.libraryView.sensitive"].map((k) => [k, localStorage.getItem(k)]);
+        try {
+          localStorage.removeItem("sl.libraryView.library");
+          await renderLibraryRoot();
+          const head = document.querySelector("#library-body .screen-head");
+          ok("the Library's head has a View button beside Synchronize", !!document.getElementById("menu-library-view") && !!head.querySelector(".actions-main #menu-library-view"));
+          const radios = [...document.querySelectorAll("#card-library-view [data-library-view]")];
+          ok("...with Covers, Prints and Photos, Covers chosen", radios.map((r) => r.dataset.libraryView).join() === "covers,prints,photos" && radios[0].checked && !radios[1].checked, radios.map((r) => r.dataset.libraryView + (r.checked ? "*" : "")).join());
+          ok("...and Photos shown but disabled", radios[2].disabled);
+          ok("Covers is today's cards: a picture and no stack", !document.querySelector("#library-body .collections.prints") && !!document.querySelector("#library-body .coll-card img.thumb") && !document.querySelector("#library-body .stack.print"));
+          CANNED.library_prints = { "E:/many": ["E:/many/a.cr3", "E:/many/b.cr3", "E:/many/c.cr3"], "E:/here": ["E:/here/a.cr3"] };
+          document.querySelector('#card-library-view [data-library-view="prints"]').click();
+          await new Promise((r) => setTimeout(r, 80));
+          const pcards = [...document.querySelectorAll("#library-body .coll-card")];
+          ok("Prints draws each collection as a stack, the card still opens it and keeps its name, dates and counts", pcards.length === 3 && pcards.every((c) => c.querySelector(".stack.print")) && /Many/.test(pcards[2].textContent) && /3 photos/.test(pcards[2].textContent), pcards.map((c) => c.textContent.replace(/\s+/g, " ")).join(" | "));
+          ok("...the stack is the shared stackSheets, one sheet for each photo the backend gave", pcards[2].querySelectorAll(".print .sheet").length === 3 && pcards[1].querySelectorAll(".print .sheet").length === 1, pcards[2].querySelectorAll(".print .sheet").length + " " + pcards[1].querySelectorAll(".print .sheet").length);
+          ok("...with the angles stackSheets gives it (data-a)", [...pcards[2].querySelectorAll(".print .sheet")].every((s) => s.dataset.a !== undefined));
+          ok("...a collection that is gone has no photos asked for", !window.__SL_CALLS.some((c) => c.cmd === "library_prints" && c.args.paths.includes("E:/gone")));
+          ok("...the photos were asked for by collection path, in one call", window.__SL_CALLS.filter((c) => c.cmd === "library_prints").length === 1);
+          ok("...and the choice is remembered, with Prints checked on the next draw", localStorage.getItem("sl.libraryView.library") === "prints");
+          await renderLibraryRoot();
+          ok("...after a redraw (a reload) it is still Prints", !!document.querySelector("#library-body .collections.prints") && document.querySelector('#card-library-view [data-library-view="prints"]').checked);
+          localStorage.setItem("sl.libraryView.library", "photos");
+          await renderLibraryRoot();
+          ok("a remembered Photos, which cannot be chosen yet, falls back to Covers", !document.querySelector("#library-body .collections.prints") && document.querySelector('#card-library-view [data-library-view="covers"]').checked);
+          document.querySelector('#card-library-view [data-library-view="prints"]').click();
+          await new Promise((r) => setTimeout(r, 40));
+          document.querySelector('#card-library-view [data-library-view="covers"]').click();
+          await new Promise((r) => setTimeout(r, 40));
+          ok("choosing Covers again puts the pictures back", !!document.querySelector("#library-body .coll-card img.thumb") && !document.querySelector("#library-body .stack.print") && localStorage.getItem("sl.libraryView.library") === "covers");
+        } finally {
+          CANNED.library_prints = savedPrints;
+          for (const [k, v] of saveKeys) v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v);
+          window.__SL_CALLS.splice(0, window.__SL_CALLS.length, ...window.__SL_CALLS.filter((c) => c.cmd !== "library_prints"));
+        }
+      }
       CANNED.library_collections = saved.was;
       collections = saved.collections;
       openCollection = saved.openCollection;
@@ -8824,6 +8886,76 @@
         openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
         for (const k of Object.keys(dimsMap)) delete dimsMap[k];
         Object.assign(dimsMap, saved.dims);
+        $("library-body").innerHTML = saved.html;
+        toggleScreen("library", wasLib);
+      }
+    }
+
+    // --- #879: the stack column keeps its last scroll; it scrolls only to show an off-screen open stack, by the least ---------------------------------
+    {
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, groupings, html: $("library-body").innerHTML, col: { ...SL.getState().view.library.columnScroll } };
+      const wasLib = onScreen("library");
+      try {
+        setScreen("library");
+        const body = $("library-body");
+        const mk = (n) => ({ filename: n, path: `E:/c879/${n}`, captured: "10:00", epoch: 1000 });
+        const stacks = Array.from({ length: 40 }, (_, i) => { const frames = [mk(`s${i}a.CR3`), mk(`s${i}b.CR3`)]; return { key: `s${i}`, uuid: `u-s${i}`, is_stack: true, count: 2, start: i, end: i, frames, name: `S${i}` }; });
+        const fresh = (path) => {
+          if (stackOpen()) removeLoupe();
+          openCollection = { name: "c879", path };
+          groupings = stacks;
+          $("library-body").innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
+          tagGroupingFrames();
+        };
+        const card = (i) => body.querySelector(`.grouping[data-key="s${i}"]`);
+        // layout positions, not rects: under --motion a card is mid-slide (transformed) for a while
+        const rel = (i) => { const c = card(i), t = (c.offsetParent === body ? c.offsetTop : c.offsetTop - body.offsetTop) - body.scrollTop; return { top: t, bottom: t + c.offsetHeight, h: c.offsetHeight }; };
+        const whole = (i) => { const r = rel(i); return r.top >= -0.5 && r.bottom <= body.clientHeight + 0.5; };
+        const open = async (i) => { if (openGrouping !== `s${i}`) expandStack(stacks[i], null); await new Promise((res) => setTimeout(res, 700)); };
+
+        fresh("E:/c879");
+        await open(0);
+        ok("(the column is open and scrolls)", !!stackCol && body.scrollHeight > body.clientHeight + 200, `${body.scrollHeight} ${body.clientHeight}`);
+        ok("#879: the first open of a visible stack leaves the column at the top", body.scrollTop === 0 && whole(0), `${body.scrollTop}`);
+        await open(1);
+        ok("switching to a card already on screen does not move the column", body.scrollTop === 0, String(body.scrollTop));
+        body.scrollTop = 300;
+        const seen = [...Array(10).keys()].find((i) => whole(i));
+        await open(seen);
+        ok("...nor when the column was scrolled by hand and the card is still wholly on screen", seen !== undefined && body.scrollTop === 300, `${seen} ${body.scrollTop}`);
+        const wasTop = body.scrollTop;
+        await open(30);
+        const r30 = rel(30), margin = Math.round(card(30).offsetHeight / 3);
+        ok("switching to a card below the column scrolls the least that shows it whole, with a third of a card to spare, not centred", whole(30) && Math.abs(r30.bottom - (body.clientHeight - margin)) <= 3 && body.scrollTop > wasTop, `${JSON.stringify(r30)} client ${body.clientHeight} margin ${margin} scrollTop ${body.scrollTop} was ${wasTop} openG ${openGrouping} col ${!!stackCol}`);
+        const at30 = body.scrollTop;
+        body.scrollTop = at30 - 120; // by hand: the column now shows card 29 whole
+        const near = [26, 27, 28, 29, 31, 32, 33].find((i) => whole(i));
+        await open(near === undefined ? 30 : near);
+        ok("...then another card that is wholly on screen leaves the column where it is", near !== undefined && body.scrollTop === at30 - 120, `${near} ${body.scrollTop} vs ${at30 - 120}`);
+        body.scrollTop = at30;
+        await open(30);
+        const left = body.scrollTop;
+        removeLoupe(); // the column closes: its position is kept for this collection
+        await new Promise((res) => setTimeout(res, 700));
+        ok("closing the column keeps its position for the collection (in the store)", SL.getState().view.library.columnScroll["e:/c879"] === Math.round(left), JSON.stringify(SL.getState().view.library.columnScroll));
+        await open(30);
+        ok("reopening a stack restores the last position (it is on screen there, so nothing more moves), not the top and not the middle", body.scrollTop === Math.round(left) && left > 0 && whole(30), `${body.scrollTop} vs ${left}`);
+        removeLoupe();
+        await new Promise((res) => setTimeout(res, 700));
+        await open(0);
+        ok("...and a stack the last position hides is brought into view from there, by the least (the top edge, with its margin)", whole(0) && Math.abs(rel(0).top - Math.round(card(0).offsetHeight / 3)) <= 3 || body.scrollTop === 0, `${body.scrollTop} ${JSON.stringify(rel(0))}`);
+        // a collection with no last position: the first open shows the card, from the top
+        fresh("E:/c879-other");
+        views.library.scrollTop = 0;
+        await open(22);
+        ok("a collection's first open from the top shows an off-screen card whole", whole(22), `${body.scrollTop} ${JSON.stringify(rel(22))}`);
+      } catch (e) {
+        results.push({ name: "stack column scroll (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { removeLoupe(); } catch (e) {}
+        openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+        groupings = saved.groupings;
+        for (const k of Object.keys(SL.getState().view.library.columnScroll)) if (!(k in saved.col)) SL.dispatch({ type: "library.columnScroll.set", path: k, top: 0 });
         $("library-body").innerHTML = saved.html;
         toggleScreen("library", wasLib);
       }
@@ -15038,6 +15170,30 @@
         st.crops.set("e:/x875/w1.cr3", { w: 1, h: 0.4, turned: false });
         ok("...a crop that lays it down reads landscape", of(mk("o8", ["w1"])) === "landscape");
         st.crops.delete("e:/x875/w1.cr3");
+        // #880: the crops come from ONE catalog read for the collection (library_crops), not a develop_peek per photo
+        {
+          const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+          await new Promise((res) => setTimeout(res, 60)); // the reads the cards above asked for are done
+          const peeks0 = calls("develop_peek").length, crops0n = calls("library_crops").length;
+          const cannedWas = window.__SL_CANNED.library_crops;
+          window.__SL_CANNED.library_crops = { "e:/x875/w1.cr3": [0.3, 0, 0.3, 0, 0] }; // a 3000x2000 landscape cut to 40% of its width
+          st.loadedFor = null; st.loading = null;
+          try {
+            of(mk("o9", ["w1", "p1", "l1"]));
+            await new Promise((res) => setTimeout(res, 120));
+            ok("#880: the cropped landscape reads portrait from the one library_crops read", of(mk("o9", ["w1"])) === "portrait", of(mk("o9", ["w1"])));
+            ok("...one library_crops call for the collection, however many photos and cards ask", calls("library_crops").length === crops0n + 1 && calls("library_crops").slice(-1)[0].args.dir === "E:/x875", String(calls("library_crops").length - crops0n));
+            ok("...and no develop_peek was sent for the icons", calls("develop_peek").length === peeks0, String(calls("develop_peek").length - peeks0));
+            window.__SL_CANNED.library_crops = {};
+            st.loadedFor = null;
+            of(mk("o9", ["w1"]));
+            await new Promise((res) => setTimeout(res, 120));
+            ok("...a later read that finds the edit gone takes the crop away", of(mk("o9", ["w1"])) === "landscape", of(mk("o9", ["w1"])));
+          } finally {
+            window.__SL_CANNED.library_crops = cannedWas;
+            for (const [k, v] of st.crops) if (v.db) st.crops.delete(k);
+          }
+        }
 
         const html = orientIconsHtml(mk("o4", ["s1", "l1", "p1"]));
         ok("the icons are outline rectangles with only the word as the tooltip, no count", /<svg[^>]*ori-portrait[\s\S]*ori-landscape[\s\S]*ori-square/.test(html) && (html.match(/<title>(Portrait|Landscape|Square)<\/title>/g) || []).length === 3 && !/\d\s*(photo|image)/i.test(html) && !/<text/.test(html) && /<rect/.test(html), html.slice(0, 200));
@@ -15071,6 +15227,51 @@
         openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan;
         body.innerHTML = saved.html;
       }
+    }
+
+    // --- #865: the thumbnail of a rule mask is drawn from the photo's pixels on the GPU, once the CPU said it could not -------------
+    try {
+      const wasTab = developTab;
+      const savedMasks = developState.masks;
+      const savedGpu = CANNED.mask_thumbs;
+      const wasScreen = SL.getState().view.screen;
+      const mark = window.__SL_CALLS.length;
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const b64 = (bytes) => btoa(String.fromCharCode(...bytes));
+      try {
+        setScreen("develop");
+        developState.masks = [];
+        setDevelopTab("masks");
+        const host = document.getElementById("develop-controls");
+        const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
+        renderMasksPanel(host);
+        for (const id of ["luminance", "radial"]) {
+          toList();
+          host.querySelector(`.mask-tile[data-tile="${id}"]`).click();
+          settleMasks();
+        }
+        toList();
+        CANNED.mask_thumbs = [{ index: 0, w: 2, h: 1, alpha: b64([0, 255]) }];
+        const mark2 = window.__SL_CALLS.length;
+        renderMasksPanel(host);
+        await wait(700);
+        const asked = window.__SL_CALLS.slice(mark2).filter((c) => c.cmd === "mask_thumbs");
+        ok("#865: a mask the CPU cannot draw (null) is asked of the GPU, once, in one request, by index from 0", asked.length === 1 && JSON.stringify(asked[0].args.indices) === JSON.stringify([0, 1]), JSON.stringify(asked.map((c) => c.args)));
+        const cv = host.querySelector('.mask-thumb[data-thumb="0"] canvas');
+        ok("...and the thumbnail of the one the GPU drew replaces its icon", !!cv && cv.width === 2 && cv.height === 1 && cv.getContext("2d").getImageData(1, 0, 1, 1).data[0] === 255 && cv.getContext("2d").getImageData(0, 0, 1, 1).data[0] === 0, cv ? `${cv.width}x${cv.height}` : "no canvas");
+        ok("...a mask the GPU sent nothing for keeps its icon", !host.querySelector('.mask-thumb[data-thumb="1"] canvas') && !!host.querySelector('.mask-thumb[data-thumb="1"] svg'));
+        const n = window.__SL_CALLS.length;
+        renderMasksPanel(host);
+        await wait(700);
+        ok("...and drawing the list again asks nothing more (it is kept by the settings and the photo)", window.__SL_CALLS.slice(n).filter((c) => c.cmd === "mask_thumbs").length === 0);
+      } finally {
+        CANNED.mask_thumbs = savedGpu;
+        developState.masks = savedMasks;
+        setDevelopTab(wasTab);
+        if (wasScreen) setScreen(wasScreen); else clearScreen("develop");
+      }
+    } catch (e) {
+      results.push({ name: "#865 rule mask thumbnails (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- leaving the merge screen with a preview open (#842): real frames, where observers deliver ------------------
@@ -18454,7 +18655,7 @@
           SL.dispatch({ type: "library.collectionSet.set", set });
           await renderLibraryRoot();
           const row = body.querySelector(".screen-head .actions");
-          const r = row && rightmost(row, row.querySelector(".hmenu"));
+          const r = row && rightmost(row, row.querySelector(".actions-more .hmenu") || row.querySelector(".hmenu"));
           ok(`(#804) the ${set} root: Utilities is alone at the right end, + Add collection and Synchronize on the left`, !!r && r.ok, r && r.detail);
         }
         SL.dispatch({ type: "library.collectionSet.set", set: "library" });

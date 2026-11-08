@@ -94,6 +94,60 @@ pub fn library_collections(
     Ok(tiles)
 }
 
+/// How many photos a Print (the Library page's stack of one collection, #871) fans out.
+const PRINT_PHOTOS: usize = 5;
+
+/// The photos a collection's Print shows (#871): its picks first, then the first frame of each stack, then the rest in shooting order, spread
+/// across the folder; at most [`PRINT_PHOTOS`], paths as the catalog keeps them. Read from the catalog alone (no folder is listed), so a root of
+/// hundreds of collections costs a few queries each. A collection that is Locked and not open, or not in the paths given, answers nothing.
+pub fn print_photos(cat: &storylight_catalog::Catalog, path: &str) -> Vec<String> {
+    let mut photos = cat.images_of(path).unwrap_or_default();
+    // A DNG is never a sample while the folder has another kind of photo (#792).
+    if photos.iter().any(|i| !lib::is_dng(Path::new(&i.path))) {
+        photos.retain(|i| !lib::is_dng(Path::new(&i.path)));
+    }
+    photos.sort_by(|a, b| (a.captured_at, &a.path).cmp(&(b.captured_at, &b.path)));
+    let own: std::collections::HashSet<&str> = photos.iter().map(|i| i.path.as_str()).collect();
+    let flags = cat.flags_under(path).unwrap_or_default();
+    let picks: Vec<String> = photos.iter().filter(|i| flags.get(&i.path) == Some(&1)).map(|i| i.path.clone()).collect();
+    let covers: Vec<String> = cat
+        .stacks_for(path)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|s| s.files.into_iter().map(|f| ing::pathkey::canon(&f)).find(|f| own.contains(f.as_str())))
+        .collect();
+    let rest: Vec<String> = spread_indices(photos.len(), PRINT_PHOTOS).into_iter().map(|i| photos[i].path.clone()).collect();
+    let mut out: Vec<String> = Vec::new();
+    // each tier is spread over its own length, so a tier of twenty gives its first, middle and last ones, not the first five
+    for tier in [picks, covers, rest] {
+        for i in spread_indices(tier.len(), PRINT_PHOTOS) {
+            if out.len() < PRINT_PHOTOS && !out.contains(&tier[i]) {
+                out.push(tier[i].clone());
+            }
+        }
+    }
+    out
+}
+
+/// The Print photos of the collections at `paths` (#871): `{path: [photo, ...]}`, a Locked collection that is not open answering an empty list.
+#[tauri::command(async)]
+pub fn library_prints(
+    cat: tauri::State<'_, CatalogState>,
+    state: tauri::State<'_, crate::privacy::PrivacyState>,
+    paths: Vec<String>,
+) -> Result<std::collections::HashMap<String, Vec<String>>, String> {
+    let privacy = cat.0.collection_privacy_all().map_err(err)?;
+    let now = std::time::Instant::now();
+    Ok(paths
+        .into_iter()
+        .map(|p| {
+            let mine = privacy.get(&ing::pathkey::canon(&p)).cloned().unwrap_or_default();
+            let photos = if mine.locked && !state.is_open(&mine, now) { Vec::new() } else { print_photos(&cat.0, &p) };
+            (p, photos)
+        })
+        .collect())
+}
+
 /// `collections` with their EXIF capture dates where the catalog has them, newest
 /// first by those dates: a folder that arrived by copy shows when it was shot, and
 /// sorts there, not by its copy time (#307).
@@ -1165,6 +1219,17 @@ pub fn library_dims(
         .into_iter()
         .map(|(p, (w, h))| (p, [w, h]))
         .collect())
+}
+
+/// The photos under a collection folder whose develop edit changes their SHAPE (#880): `[left, top, right, bottom, quarter turns]`
+/// by canonical path (see `Catalog::crops_under`). Read beside `library_dims`; the cards' orientation icons combine the two, in one call
+/// per collection instead of one `develop_peek` per photo.
+#[tauri::command(async)]
+pub fn library_crops(
+    cat: tauri::State<'_, CatalogState>,
+    dir: String,
+) -> Result<std::collections::BTreeMap<String, [f32; 5]>, String> {
+    cat.0.crops_under(&dir).map_err(err)
 }
 
 /// The exposure brackets among a collection's own photos, keyed by canonical
@@ -3251,6 +3316,32 @@ mod seed_fact_tests {
         assert!(flags(&cat).is_empty(), "opening the stacks did not seed the sidecar's pick: {:?}", flags(&cat));
         seed_sidecars(&cat, &dir);
         assert_eq!(flags(&cat), vec![1], "the seed does");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #871: a Print shows the collection's picks first, then spread photos, at most five, no photo twice, none from outside the folder.
+    #[test]
+    fn a_print_shows_the_picks_first_then_photos_spread_across_the_shoot_and_never_more_than_five() {
+        let root = std::env::temp_dir().join(format!("sl-print-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let shoot = root.join("Shoot");
+        std::fs::create_dir_all(&shoot).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap();
+        for i in 0..12 {
+            let m = shoot.join(format!("IMG_{i:03}.CR3"));
+            std::fs::write(&m, b"raw").unwrap();
+            let flag = if i == 7 { 1 } else { 0 };
+            storylight_catalog::xmp::write_sidecar(&m, &storylight_catalog::xmp::SidecarState { flag, label: None, params_json: None, params_version: 1, caption: None, exif_orientation: None }).unwrap();
+        }
+        let dir = shoot.to_string_lossy().into_owned();
+        open_stacks(&cat, &dir).unwrap();
+        seed_sidecars(&cat, &dir);
+        let print = print_photos(&cat, &dir);
+        assert_eq!(print.len(), 5, "{print:?}");
+        assert!(print[0].ends_with("img_007.cr3"), "the pick comes first: {print:?}");
+        assert_eq!(print.iter().collect::<std::collections::HashSet<_>>().len(), 5, "no photo twice: {print:?}");
+        assert!(print.iter().all(|p| p.contains("/shoot/")), "{print:?}");
+        assert!(print_photos(&cat, &root.join("Nowhere").to_string_lossy()).is_empty(), "a folder with nothing in the catalog has no print");
         let _ = std::fs::remove_dir_all(&root);
     }
 
