@@ -5706,6 +5706,42 @@
     } finally { r.done(); }
   });
 
+  section("search hits from other collections show a thumbnail (#868)", () => {
+    const r = paletteRig();
+    const savedElse = palette.else, savedExpanded = new Set(palette.expanded);
+    try {
+      r.open("5098");
+      const hit = (kind, name, collection, extra) => ({ kind, name, path: kind === "photo" ? `${collection}/${name}` : collection, collection, member: null, fuzzy: false, facts: null, sensitive: false, locked: false, ...extra });
+      palette.expanded = new Set();
+      palette.else = {
+        q: "5098",
+        hits: [
+          hit("photo", "BH1A5098.CR3", "E:/Safari"),
+          hit("stack", "Lions", "E:/Safari", { member: "BH1A5100.CR3" }),
+          hit("photo", "secret5098.CR3", "E:/Private", { sensitive: true }),
+        ],
+        timer: 0,
+        seq: palette.else.seq + 1,
+        pending: null,
+      };
+      paletteDraw();
+      const row = (re) => r.rows().find((x) => x.classList.contains("else") && re.test(x.textContent));
+      const photoRow = row(/BH1A5098/), stackRow = row(/Lions/);
+      const src = (x) => decodeURIComponent((x.querySelector("img.palette-thumb") || { src: "" }).src);
+      ok("a photo hit from another collection has its own thumbnail, as a photo in view does", !!photoRow && !!photoRow.querySelector("img.palette-thumb") && /E:\/Safari\/BH1A5098\.CR3/i.test(src(photoRow)), photoRow && photoRow.innerHTML);
+      ok("a stack hit shows its first frame (collection + member)", !!stackRow && /E:\/Safari\/BH1A5100\.CR3/i.test(src(stackRow)), stackRow && stackRow.innerHTML);
+      ok("the thumbnail is the same box as an in-view photo's (one class, empty alt: no broken-image mark)", photoRow.querySelector("img.palette-thumb").getAttribute("alt") === "" && photoRow.querySelector("img.palette-thumb").parentElement === photoRow);
+      ok("a hit in a Sensitive collection stays text: no picture, and no name in the list", !r.rows().some((x) => /secret5098/.test(x.textContent)) && !r.rows().some((x) => x.querySelector("img") && /Private/.test(decodeURIComponent(x.querySelector("img").src))));
+      ok("a Go-to-collection row (the Sensitive banner's) has no picture either", paletteHitThumb({ kind: "collection", name: "Private", path: "E:/Private", collection: "E:/Private", member: null, facts: null, sensitive: true }) === "" && paletteHitThumb({ kind: "photo", name: "x", path: "E:/P/x.cr3", collection: "E:/P", sensitive: true }) === "" && paletteHitThumb({ kind: "photo", name: "x", path: "E:/P/x.cr3", collection: "E:/P", locked: true }) === "");
+      ok("a stack hit with no first frame, or a collection hit, draws nothing (the tile has its cover)", paletteHitThumb({ kind: "stack", name: "s", path: "E:/c", collection: "E:/c", member: null }) === "" && paletteHitThumb({ kind: "collection", name: "c", path: "E:/c", collection: "E:/c", member: null }) === "");
+      ok("a collection path with a trailing slash joins its member once", /E:\/c\/a\.cr3/i.test(decodeURIComponent(paletteHitThumb({ kind: "stack", name: "s", path: "E:/c/", collection: "E:/c/", member: "a.cr3" }))) && !/c\/\/a/.test(decodeURIComponent(paletteHitThumb({ kind: "stack", name: "s", path: "E:/c/", collection: "E:/c/", member: "a.cr3" }))));
+    } finally {
+      palette.else = savedElse;
+      palette.expanded = savedExpanded;
+      r.done();
+    }
+  });
+
   section("a narrowed photo shows its thumbnail and borders its tile", () => {
     const r = paletteRig();
     try {
