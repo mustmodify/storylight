@@ -16061,6 +16061,17 @@
       const tagSent = () => window.__SL_CALLS.slice(tagMark).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.tag.set").map((c) => c.args.payload);
       const card = document.querySelector('#analysis-panel [data-section="tags"]');
       ok("a hand-added tag has a pencil and the tooltip 'Added by you'", !!card.querySelector(".an-chip-hand .an-chip-pencil") && card.querySelector(".an-chip-hand").title === "Added by you");
+      {
+        // #517: the number behind a tag shows beside it: a confidence ("92% x3") for what a detector found, a share ("34% of frame") for a region tag
+        const box = document.createElement("div");
+        box.innerHTML = analysisChipsHtml({ rows: [{ value: [
+          { tag: "bird", group: "detected", tip: "t", boxes: "bird", edit: null, note: "92% \u00d73" },
+          { tag: "sky", group: "look", tip: "s", boxes: null, edit: null, note: "34% of frame" },
+          { tag: "wide", group: "camera", tip: "w", boxes: null, edit: null, note: null },
+        ] }] });
+        const notes = [...box.querySelectorAll(".an-chip")].map((c) => (c.querySelector(".an-chip-note") ? c.querySelector(".an-chip-note").textContent : ""));
+        ok("a tag with a number shows it beside the tag: a confidence with its box count, a share labelled 'of frame', nothing for a tag with none", notes.join("|") === "92% \u00d73|34% of frame|", notes.join("|"));
+      }
       ok("a removed tag stays on the line, struck through, after the others", card.querySelector(".an-chip-removed") && card.querySelector(".an-chip-removed").textContent === "dark-corners" && !card.querySelector(".an-chip-removed .an-chip-x"));
       ok("every other chip has a cross, and there is a + chip", card.querySelectorAll(".an-chip:not(.an-chip-removed) .an-chip-x").length === 2 && !!card.querySelector(".an-addchip"));
       card.querySelector('[data-tag-remove="muted"]').click();

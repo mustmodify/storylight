@@ -5202,7 +5202,7 @@ mod tests {
             assert!(t.starts_with("0 photo(s)"), "{tag} isn't in the report, so search mustn't find it: {t}");
         }
         let (t, _) = call(ctx, "frame_analysis_get", json!({"collection_id": cid, "filenames": ["a.png"]}));
-        assert!(t.contains("Detected: person, people") && t.contains("Problems: underexposed") && t.contains("Look: flat"), "{t}");
+        assert!(t.contains("Detected: person 90% \u{d7}2, people 90% \u{d7}2") && t.contains("Problems: underexposed") && t.contains("Look: flat"), "{t}");
     }
 
     /// TODO #55b: create -> merge + rename -> dissolve through the MCP tools,

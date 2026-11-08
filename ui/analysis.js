@@ -172,7 +172,7 @@ function analysisChipsHtml(s) {
         // small search mark on hover instead.
         const find = c.boxes ? `<span class="an-chip-search" data-tag-find="${esc(c.tag)}" role="button" tabindex="0" aria-label="Find photos tagged ${esc(c.tag)}" title="Find photos tagged ${esc(c.tag)}"></span>` : "";
         const x = `<span class="an-chip-x" data-tag-remove="${esc(c.tag)}" role="button" aria-label="Remove ${esc(c.tag)}" title="Remove this tag"></span>`;
-        return `<span class="an-chip an-chip-${esc(c.group)}${btn}${hand}" title="${esc(c.tip)}"${c.boxes ? ` data-boxes="${esc(c.boxes)}" role="button" tabindex="0"` : ` data-tag-find="${esc(c.tag)}" role="button" tabindex="0"`}>${pencil}${esc(c.tag)}${find}${x}</span>`;
+        return `<span class="an-chip an-chip-${esc(c.group)}${btn}${hand}" title="${esc(c.tip)}"${c.boxes ? ` data-boxes="${esc(c.boxes)}" role="button" tabindex="0"` : ` data-tag-find="${esc(c.tag)}" role="button" tabindex="0"`}>${pencil}${esc(c.tag)}${c.note ? `<span class="an-chip-note">${esc(c.note)}</span>` : ""}${find}${x}</span>`;
       })
       .join("") +
     add +
