@@ -38,6 +38,7 @@ mod render;
 mod tag_index;
 mod flight_trace;
 mod tasks;
+mod thumb_stats;
 mod timing;
 mod ui_writes;
 mod work;
@@ -2210,6 +2211,7 @@ async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
 }
 
 async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
+    let t0 = std::time::Instant::now(); // the answer is timed from here, by how it was made (thumb_stats, #872)
     let Ok(url) = tauri::Url::parse(uri) else {
         return thumb_not_found();
     };
@@ -2232,6 +2234,7 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     if let Some(cat) = CATALOG.get() {
         let (c, p) = (cat.clone(), path.clone());
         if let Ok(Some(bytes)) = tauri::async_runtime::spawn_blocking(move || rendered::thumb(&c, &p, px)).await {
+            thumb_stats::note(thumb_stats::How::Rendered, t0);
             return thumb_ok(bytes);
         }
     }
@@ -2241,6 +2244,7 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     if let Ok(Some(bytes)) =
         tauri::async_runtime::spawn_blocking(move || storylight_ingest::thumbnail_cache_try(&p, px)).await
     {
+        thumb_stats::note(thumb_stats::How::Cache, t0);
         return thumb_ok(bytes);
     }
 
@@ -2255,6 +2259,7 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     .await
     .unwrap_or(false);
     if known_bad {
+        thumb_stats::note(thumb_stats::How::None, t0);
         return thumb_not_found();
     }
 
@@ -2271,8 +2276,12 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     // The permit is for the decode; the bookkeeping below does not hold it (SHL-14).
     drop(permit);
     match made {
-        Ok((Ok(bytes), _)) => thumb_ok(bytes),
+        Ok((Ok(bytes), _)) => {
+            thumb_stats::note(thumb_stats::How::Decode, t0);
+            thumb_ok(bytes)
+        }
         Ok((Err(e), before)) => {
+            thumb_stats::note(thumb_stats::How::None, t0);
             // A failure that comes from what is in the file is deterministic: the same file will
             // fail the same way. Record it so the UI can explain itself and so we stop paying for
             // the decode on every re-render. A failure to read the file at all (a lock, an offline
