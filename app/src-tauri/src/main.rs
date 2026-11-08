@@ -256,6 +256,7 @@ static VIEWPORT_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock
 
 const WM_XBUTTONUP: u32 = 0x020C;
 const XBUTTON1: u16 = 1;
+const XBUTTON2: u16 = 2;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
@@ -388,15 +389,23 @@ extern "system" fn viewport_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     )
 }
 
+/// The event the frontend hears for a side button pressed over the photo: Back and Forward, as a browser has them (#877); none for any other.
+fn viewport_side_button_event(xbutton: u16) -> Option<&'static str> {
+    match xbutton {
+        XBUTTON1 => Some("viewport://mouse-back"),
+        XBUTTON2 => Some("viewport://mouse-forward"),
+        _ => None,
+    }
+}
+
 fn viewport_wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_XBUTTONUP => {
             let xbutton = ((wp.0 >> 16) & 0xFFFF) as u16;
-            if xbutton == XBUTTON1 {
-                if let Some(app) = VIEWPORT_APP.get() {
-                    use tauri::Emitter;
-                    let _ = app.emit("viewport://mouse-back", ());
-                }
+            // the side buttons: Back (XBUTTON1) and Forward (XBUTTON2, #877)
+            if let (Some(topic), Some(app)) = (viewport_side_button_event(xbutton), VIEWPORT_APP.get()) {
+                use tauri::Emitter;
+                let _ = app.emit(topic, ());
             }
         }
         // Capture on press and release on lift, or a drag that leaves the
@@ -2847,6 +2856,20 @@ fn main() {
                 exit_work(app);
             }
         });
+}
+
+#[cfg(test)]
+mod viewport_side_button_tests {
+    use super::*;
+
+    /// #877: the two side buttons over the native photo window reach the page as Back and Forward; no other button does.
+    #[test]
+    fn the_side_buttons_over_the_photo_are_back_and_forward() {
+        assert_eq!(viewport_side_button_event(XBUTTON1), Some("viewport://mouse-back"));
+        assert_eq!(viewport_side_button_event(XBUTTON2), Some("viewport://mouse-forward"));
+        assert_eq!(viewport_side_button_event(0), None);
+        assert_eq!(viewport_side_button_event(3), None);
+    }
 }
 
 #[cfg(test)]
