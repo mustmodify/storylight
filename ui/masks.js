@@ -348,13 +348,43 @@ function maskCoverageSoon(ms = 350) {
 /// The mask's real selection in its card's thumbnail place (#865), white = selected on black: drawn by the backend on the CPU from the
 /// stored raster or the gradient (`mask_thumb`), and kept by the settings that decide the selection, so a card that comes back, or is
 /// copied for the open and close motion, is painted at once. The backend answers null for a rule that reads the photo's colours, and
-/// then the kind's icon stays.
+/// then the kind's icon stays until the GPU has drawn it from the open photo (`mask_thumbs`, below).
 function maskThumbCache() {
-  // maskThumbKey -> { w, h, alpha } | null; `asked` holds the keys in flight
-  return (maskThumbCache.v ||= { done: new Map(), asked: new Set() });
+  // maskThumbKey -> { w, h, alpha } | null; `asked` holds the keys in flight, `gpu` the ones the GPU was asked for
+  return (maskThumbCache.v ||= { done: new Map(), asked: new Set(), gpu: new Set(), timer: 0 });
 }
 function maskThumbKey(masks, i) {
-  return JSON.stringify([i, displayAspect().toFixed(3), masks.map((m) => [m.id, m.invert, m.components])]);
+  return JSON.stringify([i, displayAspect().toFixed(3), currentDevelopPath || "", masks.map((m) => [m.id, m.invert, m.components])]);
+}
+const maskThumbFrom = (t) => (t && t.alpha ? { w: t.w, h: t.h, alpha: Uint8Array.from(atob(t.alpha), (c) => c.charCodeAt(0)) } : null);
+
+/// The masks whose thumbnail the CPU could not draw (a brightness or colour rule reads the photo's own pixels) are drawn by the GPU from the
+/// photo open in Develop, all in one request after the settings have been still for a moment, and kept by the settings and the photo (#865).
+function maskThumbGpuSoon() {
+  const st = maskThumbCache();
+  clearTimeout(st.timer);
+  st.timer = setTimeout(async () => {
+    if (!onScreen("develop")) return;
+    const masks = developState.masks || [];
+    const want = [];
+    masks.forEach((m, i) => {
+      const key = maskThumbKey(masks, i);
+      if (st.done.has(key) && st.done.get(key) === null && !st.gpu.has(key)) want.push([i, key]);
+    });
+    if (!want.length) return;
+    want.forEach(([, key]) => st.gpu.add(key));
+    try {
+      const got = (await invoke("mask_thumbs", { indices: want.map(([i]) => i) })) || [];
+      for (const t of got) {
+        const w = want.find(([i]) => i === t.index);
+        const thumb = maskThumbFrom(t);
+        if (w && thumb) st.done.set(w[1], thumb);
+      }
+      maskThumbsInto(document);
+    } catch (_) {
+      want.forEach(([, key]) => st.gpu.delete(key)); // no photo yet: asked again with the next edit
+    }
+  }, 250);
 }
 function maskThumbsInto(root) {
   const masks = developState.masks || [];
@@ -369,8 +399,9 @@ function maskThumbsInto(root) {
     invoke("mask_thumb", { masks, index: i, aspect: displayAspect() })
       .then((t) => {
         if (maskThumbs.size > 200) maskThumbs.clear();
-        maskThumbs.set(key, t && t.alpha ? { w: t.w, h: t.h, alpha: Uint8Array.from(atob(t.alpha), (c) => c.charCodeAt(0)) } : null);
+        maskThumbs.set(key, maskThumbFrom(t));
         maskThumbAsked.delete(key);
+        if (!t || !t.alpha) maskThumbGpuSoon();
         maskThumbsInto(document);
       })
       .catch(() => maskThumbAsked.delete(key));

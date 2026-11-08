@@ -2943,6 +2943,36 @@ impl Viewport {
         Ok(cov)
     }
 
+    /// Masks `which` (counting from 1) each drawn small for its card's thumbnail (#865): the same 96 px render of the alpha alone that
+    /// [`Viewport::mask_coverage`] reads, one per mask, as `(which, w, h, alpha)` with white = selected. For the masks the CPU cannot draw
+    /// (a brightness or colour rule reads the photo's own pixels). The shown mask, its style and its fade are put back as they were.
+    pub fn mask_thumbs(&mut self, which: &[u32]) -> Result<Vec<(u32, u32, u32, Vec<u8>)>> {
+        if self.image.is_none() {
+            return Ok(Vec::new());
+        }
+        let (overlay, style) = (self.mask_overlay, self.mask_overlay_style);
+        self.mask_overlay_style = masks::OVERLAY_ALPHA_ONLY;
+        let mut out = Vec::with_capacity(which.len());
+        let mut failed = None;
+        let n_masks = self.masks.len();
+        for &i in which.iter().filter(|&&i| i >= 1 && i as usize <= n_masks) {
+            self.mask_overlay = i;
+            match self.export_fit_rgb8(96) {
+                Ok(shot) => out.push((i, shot.w, shot.h, shot.rgb.chunks_exact(3).map(|p| p[0]).collect())),
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
+        }
+        self.mask_overlay = overlay;
+        self.mask_overlay_style = style;
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(out),
+        }
+    }
+
     /// Drop the current image so the next render shows only the background.
     /// Also resets edits, since they belong to the image that just left.
     pub fn clear(&mut self) {
@@ -7325,6 +7355,33 @@ mod tests {
         assert_eq!(none.mask_coverage().expect("coverage"), MaskCoverage::default(), "a mask that selects nothing says 0");
         hidden.masks = vec![lum_mask(0.5, 0.0, 1.0, 0.0, 0.0)];
         assert_eq!(hidden.mask_coverage().expect("coverage"), MaskCoverage::default(), "no shown mask: 0");
+    }
+
+    /// #865: the thumbnails of rule masks, drawn from the photo's own pixels at 96 px: white where the rule selects, black elsewhere; the
+    /// shown mask and its style stay as they were; an index that is no mask is left out.
+    #[test]
+    fn rule_masks_are_drawn_small_for_their_thumbnails() {
+        let bands = |x: u32, _| [[40u8, 100, 160, 220][(x / 32) as usize]; 3];
+        let Some(mut vp) = rgb_viewport(128, 16, bands) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        vp.masks = vec![lum_mask(0.5, 0.0, 1.0, 0.0, 0.0), lum_mask(0.0, 0.0, 0.3, 0.0, 0.0)];
+        vp.mask_overlay = 2;
+        vp.mask_overlay_style = masks::OVERLAY_HEAT;
+        let t = vp.mask_thumbs(&[1, 2, 3, 0]).expect("thumbnails");
+        assert_eq!(t.iter().map(|x| x.0).collect::<Vec<_>>(), vec![1, 2], "the two masks, not the indexes that are none");
+        let (_, w, h, a) = &t[0];
+        assert_eq!(a.len(), (*w * *h) as usize);
+        let at = |x: f32| a[((h / 2) * w + (x * *w as f32) as u32) as usize];
+        assert!(at(0.75) > 240 && at(0.25) < 15, "the right half is selected: {} and {}", at(0.75), at(0.25));
+        let (_, w2, h2, b) = &t[1];
+        let at2 = |x: f32| b[((h2 / 2) * w2 + (x * *w2 as f32) as u32) as usize];
+        assert!(at2(0.1) > 240 && at2(0.75) < 15, "the darkest band is selected by the other: {} and {}", at2(0.1), at2(0.75));
+        assert_eq!((vp.mask_overlay, vp.mask_overlay_style), (2, masks::OVERLAY_HEAT), "the shown mask and its style are put back");
+        let mut none = rgb_viewport(128, 16, bands).expect("viewport");
+        none.masks = vec![lum_mask(0.5, 0.0, 1.0, 0.0, 0.0)];
+        assert_eq!(none.mask_thumbs(&[1]).expect("thumbnails").len(), 1, "a mask can be drawn with none shown");
     }
 
     fn mask_ref(target: u32, invert: bool, exposure: f32) -> masks::Mask {

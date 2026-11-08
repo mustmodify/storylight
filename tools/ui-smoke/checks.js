@@ -15063,6 +15063,51 @@
       }
     }
 
+    // --- #865: the thumbnail of a rule mask is drawn from the photo's pixels on the GPU, once the CPU said it could not -------------
+    try {
+      const wasTab = developTab;
+      const savedMasks = developState.masks;
+      const savedGpu = CANNED.mask_thumbs;
+      const wasScreen = SL.getState().view.screen;
+      const mark = window.__SL_CALLS.length;
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const b64 = (bytes) => btoa(String.fromCharCode(...bytes));
+      try {
+        setScreen("develop");
+        developState.masks = [];
+        setDevelopTab("masks");
+        const host = document.getElementById("develop-controls");
+        const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
+        renderMasksPanel(host);
+        for (const id of ["luminance", "radial"]) {
+          toList();
+          host.querySelector(`.mask-tile[data-tile="${id}"]`).click();
+          settleMasks();
+        }
+        toList();
+        CANNED.mask_thumbs = [{ index: 0, w: 2, h: 1, alpha: b64([0, 255]) }];
+        const mark2 = window.__SL_CALLS.length;
+        renderMasksPanel(host);
+        await wait(700);
+        const asked = window.__SL_CALLS.slice(mark2).filter((c) => c.cmd === "mask_thumbs");
+        ok("#865: a mask the CPU cannot draw (null) is asked of the GPU, once, in one request, by index from 0", asked.length === 1 && JSON.stringify(asked[0].args.indices) === JSON.stringify([0, 1]), JSON.stringify(asked.map((c) => c.args)));
+        const cv = host.querySelector('.mask-thumb[data-thumb="0"] canvas');
+        ok("...and the thumbnail of the one the GPU drew replaces its icon", !!cv && cv.width === 2 && cv.height === 1 && cv.getContext("2d").getImageData(1, 0, 1, 1).data[0] === 255 && cv.getContext("2d").getImageData(0, 0, 1, 1).data[0] === 0, cv ? `${cv.width}x${cv.height}` : "no canvas");
+        ok("...a mask the GPU sent nothing for keeps its icon", !host.querySelector('.mask-thumb[data-thumb="1"] canvas') && !!host.querySelector('.mask-thumb[data-thumb="1"] svg'));
+        const n = window.__SL_CALLS.length;
+        renderMasksPanel(host);
+        await wait(700);
+        ok("...and drawing the list again asks nothing more (it is kept by the settings and the photo)", window.__SL_CALLS.slice(n).filter((c) => c.cmd === "mask_thumbs").length === 0);
+      } finally {
+        CANNED.mask_thumbs = savedGpu;
+        developState.masks = savedMasks;
+        setDevelopTab(wasTab);
+        if (wasScreen) setScreen(wasScreen); else clearScreen("develop");
+      }
+    } catch (e) {
+      results.push({ name: "#865 rule mask thumbnails (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- leaving the merge screen with a preview open (#842): real frames, where observers deliver ------------------
     try {
       if (!realFrames) {

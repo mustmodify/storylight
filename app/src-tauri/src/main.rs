@@ -1616,6 +1616,24 @@ async fn mask_overlay_coverage(state: tauri::State<'_, AppState>) -> Result<serd
     Ok(serde_json::json!({ "max": max, "share": share }))
 }
 
+/// The thumbnails of the masks the CPU cannot draw (a brightness or colour rule reads the photo's own pixels), drawn on the GPU at 96 px from
+/// the photo as it is open in Develop (#865): `[{ index, w, h, alpha }]`, `index` counting from 0 as `mask_thumb`'s does, `alpha` the grey
+/// bytes in base64 (white = selected). An error (no photo is open yet) leaves the kind's icon where it is; the UI asks again with the next edit.
+#[tauri::command]
+async fn mask_thumbs(state: tauri::State<'_, AppState>, indices: Vec<usize>) -> Result<serde_json::Value, String> {
+    use base64::Engine;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let which: Vec<u32> = indices.iter().take(storylight_pipeline::masks::MAX_MASKS).map(|&i| i as u32 + 1).collect();
+    state.render.send(render::Msg::MaskThumbs { which, reply: tx });
+    let thumbs = render::await_reply("mask thumbnails", rx).await?;
+    Ok(serde_json::Value::Array(
+        thumbs
+            .into_iter()
+            .map(|(i, w, h, alpha)| serde_json::json!({ "index": i - 1, "w": w, "h": h, "alpha": base64::engine::general_purpose::STANDARD.encode(alpha) }))
+            .collect(),
+    ))
+}
+
 /// What mask `index` of `masks` really selects, drawn small for its card's thumbnail (#865): `{ w, h, alpha }`, `alpha` the w x h grey bytes
 /// in base64 (white = selected, no Amount). Drawn on the CPU from the stored raster or the gradient, so it costs no GPU pass; `null` for a
 /// mask that reads the photo's colours (a brightness or colour rule, or a reference to one), which keeps the kind's icon until the coverage
@@ -2654,6 +2672,7 @@ fn main() {
             set_mask_overlay,
             set_mask_overlay_style,
             mask_overlay_coverage,
+            mask_thumbs,
             mask_thumb,
             set_zoom_panes,
             list_profiles,
