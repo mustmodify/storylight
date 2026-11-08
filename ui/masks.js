@@ -129,6 +129,8 @@ const MASK_WORDS = {
   hideWhere: "Hide where",
   showWhereTip: "Show where this mask applies: draw what it selects over the photo, the way the view below is set",
   moreTip: "More",
+  eyeItemOn: "Turn what it does off",
+  eyeItemOff: "Turn what it does on",
   rename: "Rename",
   invertItem: "Invert",
   invertItemTip: "Invert (select everything this does not)",
@@ -391,7 +393,7 @@ function setMaskView(patch) {
 
 /// The overlay is for setting a mask up: it goes when the tab or the photo does.
 function maskOverlayOff() {
-  maskMenuClose();
+  toolMenuClose();
   maskHover(0);
   if (maskOverlay) setMaskOverlay(0);
   renderMasksPanel.coverage = null;
@@ -544,94 +546,66 @@ function maskKindLine(m) {
   return comps[0].kind === "luminance" || comps[0].kind === "hue" ? MASK_WORDS.kindRule(word) : word;
 }
 
-/// One icon button of a mask's card: the eye, the trash, the X. They turn teal on hover (JW: uniformity).
-const maskIbtn = (attrs, title, icon, cls = "") => `<button type="button" class="mask-ibtn${cls}" ${attrs} title="${esc(title)}">${icon}</button>`;
-
 /// The inside of a mask's card, the same in the list's row and in the open mask's header (#853: "this row is now the thing"): the thumbnail
 /// place (the kind's icon for now), the name and what kind it is, then its controls. `head` is the header: its name is the mask's own box,
 /// it has the X, and the row's short 'no match' note is not there.
 function maskCardInner(m, i, head) {
   const kind = m.components[0] ? m.components[0].kind : "luminance";
-  const live = m.enabled !== false;
-  const on = i + 1 === maskOverlay;
   const name = head
     ? `<input type="text" class="mask-name mask-card-name" data-mk="name" value="${esc(m.name)}" maxlength="40" aria-label="Mask name">`
     : `<input type="text" class="mask-row-name mask-card-name" data-row-name="${i}" value="${esc(m.name)}" maxlength="40" aria-label="Mask name">`;
-  // two icons that depend on where you are, the rest under the three dots (JW 150 B): the list manages masks (the eye and the trash), the open
-  // card shapes one (the eye and Show where, and Delete is in the menu)
+  // the controls are a tool row (ui/toolrow.js, #867): the icons this place wants first, the rest under the three dots, as many icons as fit the
+  // card's own width (JW 150 B: the list manages masks, the open card shapes one)
   return `<span class="mask-thumb">${MASK_ICONS[kind] || ""}</span>` +
     `<span class="mask-card-text">${name}<span class="mask-card-kind">${esc(maskKindLine(m))}</span></span>` +
     (head ? "" : `<span class="mask-row-note" data-mask-note="${i}" data-short="1" hidden></span>`) +
-    `<span class="mask-card-ctl">` +
-    maskIbtn(`data-mask-eye="${i}" aria-pressed="${live ? "true" : "false"}"`, live ? MASK_WORDS.eyeOn : MASK_WORDS.eyeOff, live ? MASK_ICONS.eye : MASK_ICONS.eyeOff, live ? " mask-eye" : " mask-eye off") +
-    (head
-      ? maskIbtn(`data-mask-where="${i}" aria-pressed="${on ? "true" : "false"}"`, MASK_WORDS.showWhereTip, MASK_ICONS.where, `${on ? " on" : ""} mask-where`)
-      : maskIbtn(`data-mask-del="${i}"`, MASK_WORDS.trashTip, MASK_ICONS.trash)) +
-    maskIbtn(`data-mask-more="${i}" aria-haspopup="menu" aria-expanded="false"`, MASK_WORDS.moreTip, MASK_ICONS.more, " mask-more") +
-    (head ? maskIbtn(`id="mask-back"`, MASK_WORDS.closeTip, MASK_ICONS.close, " mask-close") : "") +
-    `</span>`;
+    toolRowHtml(maskTools(m, i, head), maskToolRowOpts(i));
 }
 
-/// The menu under a mask's three dots (#853, JW 150 B): the list's holds Show where, Rename and Invert; the open card's holds Rename, Invert and
-/// Delete mask (red on hover). One menu at a time, on the page (fixed, so the panel's own scroll never clips it); it closes on Esc, on a click
-/// anywhere else, when the panel is redrawn and when the page scrolls or resizes.
-/// Close the open menu. True when there was one (so Esc that closed it goes no further).
-function maskMenuClose() {
-  if (!renderMasksPanel.menu) return false;
-  const { el, btn, off } = renderMasksPanel.menu;
-  renderMasksPanel.menu = null;
-  off();
-  el.remove();
-  if (btn && btn.isConnected) btn.setAttribute("aria-expanded", "false");
-  return true;
-}
-
-/// The menu's items for mask `i`: [action, label, icon, tip, extra class, checked].
-function maskMenuItems(m, i, head) {
-  const pinned = i + 1 === maskOverlay;
+/// The tools of a mask's card, in this place's order (the first is the last to collapse): the list's row has the eye and the trash, the open card's
+/// header the eye and Show where, and the X, which never collapses.
+function maskTools(m, i, head) {
+  const live = m.enabled !== false;
   return [
-    ...(head ? [] : [["where", pinned ? MASK_WORDS.hideWhere : MASK_WORDS.showWhere, "where", MASK_WORDS.showWhereTip, "", pinned]]),
-    ["rename", MASK_WORDS.rename, "rename", "", "", false],
-    ["invert", MASK_WORDS.invertItem, "invert", MASK_WORDS.invertItemTip, "", !!m.invert],
-    ...(head ? [["delete", MASK_WORDS.delItem, "trash", MASK_WORDS.trashTip, " danger", false]] : []),
+    { id: "eye", icon: live ? MASK_ICONS.eye : MASK_ICONS.eyeOff, label: live ? MASK_WORDS.eyeItemOn : MASK_WORDS.eyeItemOff, tip: live ? MASK_WORDS.eyeOn : MASK_WORDS.eyeOff, pressed: live, attrs: `data-mask-eye="${i}"`, cls: live ? " mask-eye" : " mask-eye off" },
+    head
+      ? { id: "where", icon: MASK_ICONS.where, label: MASK_WORDS.showWhere, pressedLabel: MASK_WORDS.hideWhere, tip: MASK_WORDS.showWhereTip, pressed: i + 1 === maskOverlay, attrs: `data-mask-where="${i}"`, cls: " mask-where" }
+      : { id: "del", icon: MASK_ICONS.trash, label: MASK_WORDS.delItem, tip: MASK_WORDS.trashTip, danger: true, attrs: `data-mask-del="${i}"` },
+    ...(head ? [{ id: "close", icon: MASK_ICONS.close, label: MASK_WORDS.close, tip: MASK_WORDS.closeTip, pin: true, attrs: `id="mask-back"`, cls: " mask-close" }] : []),
   ];
 }
 
-function maskMenuOpen(btn, i, head, host) {
-  const was = renderMasksPanel.menu && renderMasksPanel.menu.btn === btn;
-  maskMenuClose();
-  if (was) return; // the dots again close it
-  const m = (developState.masks || [])[i];
-  if (!m) return;
-  const el = document.createElement("div");
-  el.className = "mask-menu";
-  el.setAttribute("role", "menu");
-  el.innerHTML = maskMenuItems(m, i, head)
-    .map(([act, label, icon, tip, cls, checked]) => `<button type="button" role="menuitem${act === "invert" ? "checkbox" : ""}"${act === "invert" ? ` aria-checked="${checked}"` : ""} class="mask-menu-item${cls}${checked ? " checked" : ""}" data-mask-act="${act}" title="${esc(tip)}">${MASK_ICONS[icon]}<span>${esc(label)}</span>${checked && act !== "where" ? `<i aria-hidden="true">\u2713</i>` : ""}</button>`)
-    .join("");
-  document.body.appendChild(el);
-  const r = btn.getBoundingClientRect();
-  const w = el.offsetWidth;
-  el.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w))}px`;
-  el.style.top = `${Math.min(window.innerHeight - el.offsetHeight - 8, r.bottom + 4)}px`;
-  btn.setAttribute("aria-expanded", "true");
-  const away = (e) => { if (!el.contains(e.target) && !btn.contains(e.target)) maskMenuClose(); };
-  const key = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); maskMenuClose(); btn.focus(); } };
-  const gone = () => maskMenuClose();
-  document.addEventListener("pointerdown", away, true);
-  document.addEventListener("keydown", key, true);
-  window.addEventListener("resize", gone);
-  document.addEventListener("scroll", gone, true);
-  renderMasksPanel.menu = { el, btn, off: () => { document.removeEventListener("pointerdown", away, true); document.removeEventListener("keydown", key, true); window.removeEventListener("resize", gone); document.removeEventListener("scroll", gone, true); } };
-  el.querySelectorAll("[data-mask-act]").forEach((b) => {
-    b.onclick = (e) => {
-      e.stopPropagation();
-      maskMenuClose();
-      maskMenuAct(b.dataset.maskAct, i, head, host);
-    };
+const maskToolRowOpts = (i) => ({ id: String(i), rowCls: "mask-card-ctl", btnCls: "mask-ibtn", more: { attrs: `data-mask-more="${i}"`, cls: " mask-more", tip: MASK_WORDS.moreTip, icon: MASK_ICONS.more } });
+
+/// Wire the tool rows under `scope` (the list's rows, or the open card's header): the dots, and the icons that do not fit going into them. The
+/// menu's own items are Rename and Invert, with Show where first in the list (it has no icon there) and Delete mask last in the header.
+function maskToolRows(scope, host) {
+  scope.querySelectorAll("[data-toolrow]").forEach((root) => {
+    const i = +root.dataset.toolrow;
+    const m = (developState.masks || [])[i];
+    if (!m) return;
+    const head = !!root.closest(".mask-drill");
+    toolRowWire(root, maskTools(m, i, head), {
+      fit: ".mask-card-bar",
+      flex: ".mask-card-text",
+      minFlex: 92, // 'Bright rocks' in full
+      max: head ? undefined : 2, // the list: two icons, then the dots (JW 150 B)
+      menuCls: "mask-menu",
+      actAttr: "data-mask-act",
+      items: () => maskMenuItems((developState.masks || [])[i] || m, i, head, host),
+    });
   });
-  const first = el.querySelector("[data-mask-act]");
-  if (first) first.focus();
+}
+
+/// The menu's own items for mask `m` (the tools that have collapsed come before them, from the tool row).
+function maskMenuItems(m, i, head, host) {
+  const run = (act) => () => maskMenuAct(act, i, head, host);
+  return [
+    ...(head ? [] : [{ act: "where", label: i + 1 === maskOverlay ? MASK_WORDS.hideWhere : MASK_WORDS.showWhere, icon: MASK_ICONS.where, tip: MASK_WORDS.showWhereTip, run: run("where") }]),
+    { act: "rename", label: MASK_WORDS.rename, icon: MASK_ICONS.rename, run: run("rename") },
+    { act: "invert", label: MASK_WORDS.invertItem, icon: MASK_ICONS.invert, tip: MASK_WORDS.invertItemTip, checked: !!m.invert, run: run("invert") },
+    ...(head ? [{ act: "delete", label: MASK_WORDS.delItem, icon: MASK_ICONS.trash, tip: MASK_WORDS.trashTip, danger: true, run: run("delete") }] : []),
+  ];
 }
 
 function maskMenuAct(act, i, head, host) {
@@ -770,7 +744,7 @@ function renderMasksPanel(host) {
 
 /// The panel at rest: the list and the tiles, or one mask's settings (and then the histogram and the tabs step aside).
 function paintMasksPanel(host, masks, drill) {
-  maskMenuClose();
+  toolMenuClose();
   maskHover(0);
   const aside = host.parentElement;
   if (aside) aside.classList.toggle("mask-scoped", drill >= 0);
@@ -897,7 +871,6 @@ renderMasksPanel.go = null; // set by the click that asks for a motion (the row 
 renderMasksPanel.motion = null; // the transition running now: { finish }
 renderMasksPanel.fold = {}; // an open mask's card folded or open (`${mask id}:${sel|chg}` -> folded)
 renderMasksPanel.drill = -1;
-renderMasksPanel.menu = null; // the three dots' open menu: { el, btn, off }
 renderMasksPanel.hover = 0; // the row the pointer is on in the list (1-based, 0 none): its overlay shows while it is (maskHover)
 renderMasksPanel.pendingFrom = null;
 renderMasksPanel.view = maskViewLoad();
@@ -1120,12 +1093,7 @@ function wireMasksPanel(host) {
       setMaskOverlay(+b.dataset.maskWhere + 1 === maskOverlay ? 0 : +b.dataset.maskWhere + 1);
     };
   });
-  host.querySelectorAll("[data-mask-more]").forEach((b) => {
-    b.onclick = (e) => {
-      e.stopPropagation();
-      maskMenuOpen(b, +b.dataset.maskMore, !!b.closest(".mask-drill"), host);
-    };
-  });
+  maskToolRows(host, host);
   host.querySelectorAll("[data-mask-del]").forEach((b) => {
     b.onclick = (e) => {
       e.stopPropagation();
