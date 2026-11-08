@@ -22,7 +22,7 @@ use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
 use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
-use crate::mutations::{collection, collection_privacy, label_name, photo_collection, photo_delete, photo_export, photo_remove};
+use crate::mutations::{collection, collection_privacy, label_name, photo_collection, photo_delete, photo_export, photo_remove, timeline};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -656,6 +656,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: r#"{"type":"object","properties":{"limit":{"type":"integer","description":"How many of the newest runs to list (default 50, at most 1000; 0 gives the count alone)."},"path":{"type":"string","description":"Only this photo's runs."}}}"#,
         enabled: always,
         run: auto::runs_list,
+        mcp: None,
+    },
+    CommandSpec {
+        id: "flight.timeline.get",
+        label: "Live timeline data",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"seconds":{"type":"number","description":"How far back to read (default 30, at most 120)."},"after_us":{"type":"integer","description":"Only what ended or happened after this moment of the recorder's clock (the last answer's now_us)."}}}"#,
+        enabled: always,
+        run: timeline::get,
         mcp: None,
     },
     CommandSpec {

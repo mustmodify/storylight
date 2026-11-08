@@ -153,6 +153,48 @@ pub fn record(name: &'static str, cat: &'static str, start_us: u64, dur_us: u64)
     ring().lock().unwrap_or_else(|e| e.into_inner()).push(span, now);
 }
 
+/// An event with a moment and no length: a click, a photo drawn, a task starting. The timeline shows it as a callout on its moment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub name: &'static str,
+    pub at_us: u64,
+    /// How long the event says it took, when it says (an event's `ms`).
+    pub ms: Option<f64>,
+}
+
+/// The most marks kept (the window as for spans).
+pub const MARK_CAP: usize = 5_000;
+
+fn marks() -> &'static Mutex<VecDeque<Mark>> {
+    static MARKS: OnceLock<Mutex<VecDeque<Mark>>> = OnceLock::new();
+    MARKS.get_or_init(Default::default)
+}
+
+/// Record an event that happened at `at_us` ([`now_us`] time). A no-op while the recorder is off.
+pub fn mark(name: &str, at_us: u64, ms: Option<f64>) {
+    if !enabled() {
+        return;
+    }
+    let mark = Mark { name: intern(name), at_us, ms };
+    let mut m = marks().lock().unwrap_or_else(|e| e.into_inner());
+    let oldest = now_us().saturating_sub(WINDOW.as_micros() as u64);
+    while m.front().is_some_and(|x| x.at_us < oldest) {
+        m.pop_front();
+    }
+    m.push_back(mark);
+    while m.len() > MARK_CAP {
+        m.pop_front();
+    }
+}
+
+/// The recorded marks in `[from_us, to_us]`, oldest first.
+pub fn marks_between(from_us: u64, to_us: u64) -> Vec<Mark> {
+    let m = marks().lock().unwrap_or_else(|e| e.into_inner());
+    let mut v: Vec<Mark> = m.iter().filter(|x| x.at_us >= from_us && x.at_us <= to_us).cloned().collect();
+    v.sort_by_key(|x| x.at_us);
+    v
+}
+
 /// The recorded spans overlapping the last `back` before now, oldest start first.
 pub fn last(back: Duration) -> Vec<Span> {
     let now = now_us();
@@ -502,6 +544,23 @@ mod tests {
     }
 
     /// An interned name is the same string every time, and a flood of distinct names is capped.
+    #[test]
+    fn marks_are_kept_in_order_and_only_while_the_recorder_is_on() {
+        let _lock = test_lock();
+        let was = enabled();
+        set_enabled(false);
+        mark("nothing", now_us(), None);
+        set_enabled(true);
+        let t = now_us();
+        mark("later", t + 2_000, Some(3.5));
+        mark("sooner", t + 1_000, None);
+        let got: Vec<_> = marks_between(t, t + 5_000);
+        set_enabled(was);
+        assert_eq!(got.iter().map(|m| m.name).collect::<Vec<_>>(), vec!["sooner", "later"], "oldest first, and the one made while off is not there");
+        assert_eq!(got[1].ms, Some(3.5));
+        assert!(marks_between(t + 3_000, t + 9_000).is_empty(), "a window with none in it");
+    }
+
     #[test]
     fn interning_gives_the_same_string_and_is_capped() {
         let a = intern("test.intern.same");
