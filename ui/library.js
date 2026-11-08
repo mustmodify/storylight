@@ -7072,6 +7072,7 @@ window.addEventListener("mouseup", (e) => {
 // the back button from its own window procedure instead (viewport_wndproc in
 // main.rs); this is the JS half of that path.
 listen("viewport://mouse-back", () => goBack());
+listen("viewport://mouse-forward", () => goForward()); // the Forward button over the photo (#877)
 // The render thread replaced the viewport after a panic (render.rs): the new
 // one is empty, so put the photo on screen back, with its saved edit. Once
 // per photo per half minute: a photo that panics every time it loads would

@@ -14837,6 +14837,16 @@
         ok("...and Alt+Right is Forward", stack() === "h1", String(stack()));
         settle();
 
+        // the buttons over the native photo window arrive as events from the Rust side
+        navBack(); await wait(); settle();
+        window.__SL_EMIT("viewport://mouse-forward", null);
+        await wait();
+        ok("#877: Forward over the Develop viewport (the Rust window's event) is Forward", stack() === "h1", String(stack()));
+        settle();
+        window.__SL_EMIT("viewport://mouse-back", null);
+        await wait();
+        ok("...and its Back is Back", stack() === "h2", String(stack()));
+        settle();
         // a stack that is gone is skipped
         groupings = [mk("h2", ["d", "e"])];
         renderCollection();
