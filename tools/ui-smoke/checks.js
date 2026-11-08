@@ -2774,6 +2774,29 @@
       ok("...and always leaves the picture's room (the widest photo at full height, the info column, the margins)", fits(portrait, jw.room) && fits(wide, 2600) && fits(frameColumnPlan({ ...jw, maxAr: 0.5 }), jw.room));
     }
     ok("a narrow room keeps today's single column", frameColumnPlan({ ...jw, room: 900, maxAr: 2 / 3 }).n === 1);
+    // #878 (JW 2026-11-08: "let's try two-across for horizontal orientation"): a landscape-majority stack's frames are two across
+    {
+      const wide = frameColumnPlan({ ...jw, maxAr: 1.5, wide: true });
+      ok("#878: a landscape stack in JW's window gets 2 across, each tile 0.8 to 1 of the stack column, and the picture keeps its least width", wide.n === 2 && wide.c >= Math.floor(0.8 * 350) && wide.c <= 350 && jw.over + 2 * wide.c + jw.gap + pvMinPic() <= jw.room + 0.5, JSON.stringify(wide));
+      ok("...a portrait stack (wide off) keeps 1 or 3 as before, with no change", frameColumnPlan({ ...jw, maxAr: 1.5, wide: false }).n === 1 && frameColumnPlan({ ...jw, maxAr: 2 / 3, wide: false }).n === 2);
+      ok("...with plenty of room the plan is the same as before: wide only lifts a plan that had one column", frameColumnPlan({ ...jw, room: 2600, maxAr: 2 / 3, wide: true }).n === frameColumnPlan({ ...jw, room: 2600, maxAr: 2 / 3 }).n);
+      ok("...a room too narrow for two tiles and a picture stays one column, and the plan returns", frameColumnPlan({ ...jw, room: 900, maxAr: 1.5, wide: true }).n === 1 && frameColumnPlan({ ...jw, s: 0, maxAr: 1.5, wide: true }).n === 1);
+      const dm = { ...dimsMap };
+      try {
+        const P = (n, w, h) => { dimsMap[`e:/x878/${n}.cr3`] = [w, h]; return `E:/x878/${n}.cr3`; };
+        const L1 = P("l1", 3000, 2000), L2 = P("l2", 3000, 2000), P1 = P("p1", 2000, 3000), P2 = P("p2", 2000, 3000), Q1 = P("q1", 2000, 2000);
+        ok("#878: all landscape is landscape-majority; all portrait and all square are not", landscapeMajority([L1, L2]) && !landscapeMajority([P1, P2]) && !landscapeMajority([Q1]));
+        ok("...a mix follows its majority (landscape against the portrait and square together), a tie is landscape", landscapeMajority([L1, L2, P1]) && !landscapeMajority([L1, P1, P2]) && landscapeMajority([L1, P1]) && !landscapeMajority([L1, P1, Q1]));
+        ok("...a photo whose size is not known counts for neither, and no photos is not landscape", landscapeMajority([L1, "E:/x878/none.cr3"]) && !landscapeMajority(["E:/x878/none.cr3"]) && !landscapeMajority([]));
+        const st = orientState();
+        st.crops.set("e:/x878/l1.cr3", { w: 0.4, h: 1, turned: false });
+        st.crops.set("e:/x878/l2.cr3", { w: 0.4, h: 1, turned: false });
+        ok("...and it reads the crop like the icons do: two landscapes cropped to stand up are not landscape", !landscapeMajority([L1, L2]));
+        st.crops.delete("e:/x878/l1.cr3"); st.crops.delete("e:/x878/l2.cr3");
+      } finally {
+        for (const k of Object.keys(dimsMap)) if (!(k in dm)) delete dimsMap[k];
+      }
+    }
 
     // the page: a stack of 11 portraits, preview-view open
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap } };
@@ -2825,7 +2848,7 @@
       const afterRects = [...grid().children].map((f) => f.getBoundingClientRect());
       const after = { w: Math.round(loupe().getBoundingClientRect().width), n: new Set(afterRects.map((r) => Math.round(r.left))).size, cell: Math.round(afterRects[0].width), pic: Math.round(document.getElementById("preview-view").getBoundingClientRect().left) };
       ok("moving between photos never changes the column count, the frame column's width or where the picture starts", JSON.stringify(before) === JSON.stringify(after), `${JSON.stringify(before)} vs ${JSON.stringify(after)}`);
-      // landscape: a stack with one landscape photo keeps the single column and the closed drawer comes back at its own width
+      // landscape: a stack of landscapes is two across (#878) and the closed drawer comes back at its own width
       const widthLand = (() => {
         previewViewClose();
         removeLoupe();
@@ -2839,7 +2862,7 @@
         const lefts2 = new Set([...grid().children].map((f) => Math.round(f.getBoundingClientRect().left)));
         return { cols: lefts2.size, w: Math.round(loupe().getBoundingClientRect().width) };
       })();
-      ok("a stack of landscapes keeps the one column, at the stack column's width", widthLand.cols === 1 && Math.abs(widthLand.w - stackColW) <= 1.5, JSON.stringify(widthLand));
+      ok("#878: a stack of landscapes is TWO across (the column widens, the picture takes what is left)", widthLand.cols === 2 && widthLand.w >= stackColW - 1, JSON.stringify(widthLand));
       previewViewClose();
       layoutDrawer();
       ok("closing preview-view gives the drawer back its level 2 width", Math.abs(loupe().getBoundingClientRect().width - widthAtLevel2) <= 1.5, `${loupe().getBoundingClientRect().width} vs ${widthAtLevel2}`);
