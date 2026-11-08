@@ -511,6 +511,22 @@
     .group-actions { display: flex; gap: 4px; margin-top: -8px; }
     .group-actions > .hmenu:last-child { margin-left: auto; } /* Utilities alone at the right end of the row (#804) */
     .group-actions[hidden] { display: none; }
+    /* the Auto split button: Auto runs it with the saved options, the arrow opens the card of what it changes (#864) */
+    .dev-autobar { position: relative; margin-top: -8px; }
+    .dev-autobar[hidden] { display: none; }
+    .auto-split { display: flex; }
+    .auto-split .hbtn { border-radius: 5px; }
+    .auto-split .auto-go { border-top-right-radius: 0; border-bottom-right-radius: 0; flex: 1; justify-content: center; }
+    .auto-split .hmenu { display: flex; position: static; } /* the card sits under the whole bar, not under the arrow */
+    .auto-split .auto-caret { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 6px 9px; }
+    .auto-split .hbtn:disabled { opacity: .45; cursor: default; }
+    .auto-split .hbtn:disabled:hover { border-color: var(--line); }
+    .dev-autobar .hcard { left: 0; right: 0; min-width: 0; }
+    .auto-part { align-items: flex-start; }
+    .auto-part small { display: block; color: var(--dim); font-size: 11px; line-height: 1.3; }
+    .auto-card-strength { display: block; padding: 6px 8px 2px; color: var(--dim); }
+    .auto-card-strength span { display: flex; justify-content: space-between; margin-bottom: 4px; }
+    .auto-card-strength output { color: var(--text); font-variant-numeric: tabular-nums; }
     /* Secondary button: an outline, no fill. Neither `.btn` nor `.geo-btn` is
        one (both sit on `--raised`), and it is named generically for other
        secondary buttons. These act ON the group above them, so they must not
@@ -2133,6 +2149,8 @@
       <nav id="dev-tabs" class="dev-tabs" role="tablist"></nav>
       <!-- Reset / Before, acting on whichever group the nav is showing. -->
       <div id="group-actions" class="group-actions" hidden></div>
+      <!-- the Auto button and its card (#864): above the first slider group, on every tab that has sliders -->
+      <div id="dev-autobar" class="dev-autobar" hidden></div>
       <section id="info-card" class="dev-section info-card" hidden></section>
       <!-- Technical card: how the shot was taken (aperture, shutter, ISO, lens…),
            on the Info tab under the Info card. See renderTechCard. -->
