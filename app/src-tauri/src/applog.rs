@@ -316,6 +316,10 @@ fn emit_at(w: &Writer, e: &Event, at: chrono::DateTime<Local>) {
     let mono = (mono_ms() - ago_ms).max(0.0);
     enqueue(w, format!("{} INFO  evt  {}", at.format("%Y-%m-%d %H:%M:%S%.3f"), text_of(e)));
     enqueue_json(w, json_of(e, &at.to_rfc3339_opts(chrono::SecondsFormat::Millis, false), mono));
+    // the live timeline (#817): the same event, as a mark on the recorder's clock (one atomic load while the recorder is off)
+    if storylight_flight::enabled() {
+        storylight_flight::mark(e.ev, storylight_flight::us_of_unix_ms(at.timestamp_millis()), e.ms.filter(|v| v.is_finite()));
+    }
 }
 
 /// Record an event that happened at `at_unix_ms` (a page's, batched). Never blocks.

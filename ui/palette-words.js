@@ -51,6 +51,7 @@ const PALETTE_WORDS = [
   { words: ["show"], view: "show", label: "Show only some flags", takes: "none", value: "flags" , needs: "collection" },
   { words: ["maskview"], view: "maskView", label: "How a shown mask is drawn: heat, solid or off", takes: "none", value: "text", needs: "develop" },
   { words: ["border"], view: "border", label: "Photo border widths and the selection wash", takes: "none", value: "text" },
+  { words: ["gantt"], view: "gantt", label: "Live timeline of what Storylight is doing: on / off", takes: "none" },
   { words: ["trace", "traces"], command: "trace.run", params: {}, label: "Write a trace now", takes: "none", generic: true },
 ];
 
