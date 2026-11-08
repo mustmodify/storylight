@@ -1615,10 +1615,25 @@
     .mask-ibtn { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--dim); cursor: pointer; }
     .mask-ibtn:hover { background: rgba(255, 255, 255, .07); color: var(--mask); }
     .mask-ibtn.off { opacity: .6; }
+    .mask-where.on { color: var(--mask); background: rgba(57, 195, 212, .16); } /* Show where is pressed: the overlay is pinned on (JW 150 B) */
+    .mask-row.shown { border-color: var(--mask); }
+    /* the three dots' menu (#853): fixed on the page so the panel's scroll never clips it */
+    .mask-menu { position: fixed; z-index: 70; min-width: 178px; padding: 4px; background: var(--raised); border: 1px solid var(--line, #444); border-radius: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, .5); display: flex; flex-direction: column; }
+    .mask-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+    .mask-menu-item .mask-ico { width: 16px; height: 16px; flex: none; color: var(--dim); }
+    .mask-menu-item > span { flex: 1; }
+    .mask-menu-item > i { font-style: normal; color: var(--mask); }
+    .mask-menu-item:hover, .mask-menu-item:focus-visible { background: rgba(57, 195, 212, .14); color: var(--mask); outline: none; }
+    .mask-menu-item:hover .mask-ico, .mask-menu-item:focus-visible .mask-ico { color: var(--mask); }
+    .mask-menu-item.danger:hover, .mask-menu-item.danger:focus-visible { background: rgba(220, 70, 70, .16); color: #ff7a7a; }
+    .mask-menu-item.danger:hover .mask-ico, .mask-menu-item.danger:focus-visible .mask-ico { color: #ff7a7a; }
     .mask-ibtn .mask-ico { width: 18px; height: 18px; }
     .mask-card-ctl { flex: none; display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
     .mask-drill .mask-card-bar { flex-wrap: wrap; row-gap: 2px; } /* the open mask's panel is narrow: the controls drop to a line of their own when the name needs the room */
-    .mask-drill .mask-card-text { flex: 1 1 90px; }
+    .mask-drill .mask-card-text { flex: 1 1 48px; } /* four icons now (the eye, Show where, the dots, the X): they and the name stay on one line down to a 300 px panel */
+    .mask-drill .mask-thumb { width: 36px; }
+    .mask-drill .mask-ibtn { width: 26px; }
+    .mask-drill .mask-card-ctl { gap: 0; }
     .mask-drill .mask-line { flex-wrap: wrap; gap: 6px 12px; }
     .mask-drill select { max-width: 100%; }
     .mask-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
@@ -1662,7 +1677,7 @@
     .mask-amount-cap { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: #7fb9c2; margin-bottom: 4px; }
     .mask-adjust-cap { margin-bottom: 6px; }
     .mask-amount input[type=range] { height: 6px; }
-    .mask-drill .link, .mask-drill .mask-show.on { color: var(--mask); }
+    .mask-drill .link { color: var(--mask); }
     .mask-drill .control label { color: #cfeff3; }
     /* while one mask's settings are open the histogram and the tabs are out of the way: the drill-in is the whole panel (#853) */
     #view-develop > aside.mask-scoped > :not(#develop-controls):not(.mask-incoming):not(.mask-outgoing) { display: none; }

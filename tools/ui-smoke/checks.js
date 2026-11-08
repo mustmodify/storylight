@@ -1539,6 +1539,8 @@
   // --- masks: brightness ranges with local sliders, in the edit (#147, #149) -------------------
   section("the Masks tab", () => {
     const sentTo = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+    // a mask's three dots (#853, JW 150 B): open the menu of `moreBtn` and choose `act` (where, rename, invert, delete)
+    const menuAct = (moreBtn, act) => { moreBtn.click(); document.querySelector(`.mask-menu [data-mask-act="${act}"]`).click(); };
     const mark = window.__SL_CALLS.length;
     const wasTab = developTab;
     const savedMasks = developState.masks;
@@ -1578,9 +1580,9 @@
       const sent = sentTo("set_params").slice(-1)[0];
       ok("the render is sent the masks with the rest of the edit", !!sent && Array.isArray(sent.args.edit.masks) && sent.args.edit.masks.length === 1 && sent.args.edit.masks[0].local.exposure === 1.25, JSON.stringify(sent && sent.args.edit.masks));
 
-      host.querySelector("[data-mask-show]").click();
+      host.querySelector("[data-mask-where]").click();
       const ov = sentTo("set_mask_overlay").slice(-1)[0];
-      ok("Show draws the mask red (the first mask is 1)", maskOverlay === 1 && !!ov && ov.args.which === 1 && host.querySelector("[data-mask-show]").classList.contains("on"));
+      ok("Show where draws the mask red (the first mask is 1), and the button is pressed", maskOverlay === 1 && !!ov && ov.args.which === 1 && host.querySelector("[data-mask-where]").classList.contains("on") && host.querySelector("[data-mask-where]").getAttribute("aria-pressed") === "true");
       setDevelopTab("light");
       const off = sentTo("set_mask_overlay").slice(-1)[0];
       ok("leaving the tab takes the overlay off", maskOverlay === 0 && !!off && off.args.which === 0);
@@ -1597,8 +1599,8 @@
           ok("a shown mask starts as the heat map with the photo under it greyed", renderMasksPanel.view.mode === "heat" && renderMasksPanel.view.grey === true && maskViewBits() === 3, JSON.stringify(renderMasksPanel.view));
           renderMasksPanel(host);
           ok("...and the list shows the switch with its legend (heat only)", host.querySelectorAll(".mask-view [data-mv]").length === 3 && !!host.querySelector(".mask-legend") && !!host.querySelector("[data-mv-grey]:checked"));
-          host.querySelector("[data-mask-show]").click();
-          ok("Show sends the style (heat + grey = 3) and the mask", style() === 3 && shownWhich() === 1, `${style()} ${shownWhich()}`);
+          menuAct(host.querySelector('.mask-row[data-mask-row="0"] [data-mask-more]'), "where");
+          ok("Show where sends the style (heat + grey = 3) and the mask", style() === 3 && shownWhich() === 1, `${style()} ${shownWhich()}`);
           host.querySelector('[data-mv="solid"]').click();
           ok("Solid sends style 0 (the plain red) for the mask still shown, and the legend goes", style() === 0 && shownWhich() === 1 && !host.querySelector(".mask-legend"), `${style()} ${shownWhich()}`);
           ok("...the choice is remembered (the next session reads it back)", JSON.parse(localStorage.getItem(MASK_VIEW_KEY)).mode === "solid" && maskViewLoad().mode === "solid");
@@ -1640,8 +1642,8 @@
       ok("a photo with none shows none", developState.masks.length === 0 && /No masks/.test(host.textContent));
 
       host.querySelector('[data-mask-new="luminance"]').click(); settleMasks();
-      host.querySelector("[data-mask-del]").click();
-      ok("Delete removes the mask", developState.masks.length === 0);
+      menuAct(host.querySelector(".mask-drill-head [data-mask-more]"), "delete");
+      ok("Delete (in the open mask's dots menu) removes the mask and goes back to the list", developState.masks.length === 0 && renderMasksPanel.drill === -1);
       const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
       for (let i = 0; i < MASK_MAX; i++) { toList(); host.querySelector('[data-mask-new="luminance"]').click(); }
       toList();
@@ -1658,6 +1660,9 @@
 
   // --- the Masks tab: the list, the tiles, one mask's settings behind Back (#853 slice 1) -------------------------------
   section("the Masks tab list and tiles", () => {
+    const sentTo = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+    // a mask's three dots (#853, JW 150 B): open the menu of `moreBtn` and choose `act` (where, rename, invert, delete)
+    const menuAct = (moreBtn, act) => { moreBtn.click(); document.querySelector(`.mask-menu [data-mask-act="${act}"]`).click(); };
     const mark = window.__SL_CALLS.length;
     const wasTab = developTab;
     const savedMasks = developState.masks;
@@ -1684,10 +1689,20 @@
       // Back and Esc return to the list
       // #853 slice 2: the header is the mask's own row (thumbnail place, name, kind line, eye, trash), the X closes, there is no back arrow
       const head = host.querySelector(".mask-drill-head");
-      ok("the open mask's header is a mask card: its icon, its name, what kind it is, the overlay, the eye, the trash and the X", !!head && !!head.querySelector(".mask-thumb svg") && head.querySelector(".mask-name").value === "Radial gradient" && /Radial gradient/.test(head.querySelector(".mask-card-kind").textContent) && !!head.querySelector("[data-mask-show]") && !!head.querySelector("[data-mask-eye]") && !!head.querySelector("[data-mask-del]") && !!head.querySelector("#mask-back"), head && head.innerHTML.slice(0, 300));
+      ok("the open mask's header is a mask card: its icon, its name, what kind it is, then the eye, Show where, the three dots and the X, and no trash", !!head && !!head.querySelector(".mask-thumb svg") && head.querySelector(".mask-name").value === "Radial gradient" && /Radial gradient/.test(head.querySelector(".mask-card-kind").textContent) && !!head.querySelector("[data-mask-where]") && !!head.querySelector("[data-mask-eye]") && !!head.querySelector("[data-mask-more]") && !!head.querySelector("#mask-back") && !head.querySelector("[data-mask-del]"), head && head.innerHTML.slice(0, 300));
       ok("the X is titled Close, and there is no back arrow or '< Masks' pill", head.querySelector("#mask-back").title.startsWith("Close") && !host.querySelector(".mask-backbtn") && !/Back/i.test(head.textContent));
-      ok("delete is the trash can in the header and in a list row, and no \u2715 glyph is left on either", !!head.querySelector("[data-mask-del] svg") && !host.textContent.includes("\u2715"));
-      ok("while a mask is open the panel is scoped: the frame is there and the histogram and the tabs are out of the way", !!host.querySelector(".mask-drill") && document.querySelector("#view-develop > aside").classList.contains("mask-scoped") && getComputedStyle(document.getElementById("dev-tabs")).display === "none" && getComputedStyle(document.getElementById("histogram")).display === "none");
+      ok("no \u2715 glyph is left in the header", !host.textContent.includes("\u2715"));
+      // the header at the panel's own width, 300 px (the aside, less its 14 px padding each side): a replica, since the smoke page does not lay the Develop view out
+      {
+        const box = document.createElement("div");
+        box.style.cssText = "position:fixed;left:0;top:0;width:272px;visibility:hidden";
+        box.innerHTML = maskDrillHtml(developState.masks, renderMasksPanel.drill);
+        document.body.appendChild(box);
+        const hb = box.querySelector(".mask-card-bar"), ctl = hb.querySelector(".mask-card-ctl"), txt = hb.querySelector(".mask-card-text");
+        const hr = hb.getBoundingClientRect(), cr = ctl.getBoundingClientRect(), tr = txt.getBoundingClientRect();
+        ok("at 300 px the header is one line: the icons sit beside the name, not under it, and inside the frame", hr.width > 0 && cr.top < tr.bottom && cr.right <= hr.right + 0.5 && hr.height < 60 && tr.width >= 40, `${hr.width}x${hr.height} ctl ${cr.left},${cr.top},${cr.right} text ${tr.width}x${tr.height}`);
+        box.remove();
+      }
       const fr = getComputedStyle(host.querySelector(".mask-drill"));
       ok("the teal frame is closed on all four sides, one width all round", ["Top", "Right", "Bottom", "Left"].every((sd) => fr[`border${sd}Width`] === fr.borderTopWidth && parseFloat(fr[`border${sd}Width`]) > 0 && fr[`border${sd}Style`] === "solid") && fr.borderTopColor === fr.borderLeftColor, `${fr.borderTopWidth} ${fr.borderRightWidth} ${fr.borderBottomWidth} ${fr.borderLeftWidth}`);
       const aside = document.querySelector("#view-develop > aside");
@@ -1718,8 +1733,46 @@
       nameBox.value = "Highlights";
       nameBox.dispatchEvent(new Event("change", { bubbles: true }));
       ok("a name is edited in the list", developState.masks[0].name === "Highlights");
-      host.querySelector('.mask-row[data-mask-row="0"] [data-mask-show]').click();
-      ok("a row's Show draws that mask red", maskOverlay === 1);
+      const row0 = host.querySelector('.mask-row[data-mask-row="0"]');
+      ok("a list row is its thumbnail, name and kind, then the eye, the trash and the three dots, and no Show button", !!row0.querySelector("[data-mask-eye]") && !!row0.querySelector("[data-mask-del]") && !!row0.querySelector("[data-mask-more]") && !row0.querySelector("[data-mask-where], [data-mask-show]") && !/\bShow\b/.test(row0.textContent));
+      // hovering a row shows that mask's overlay while the pointer is on it, and puts back what was pinned when it leaves
+      const ovs = () => sentTo("set_mask_overlay");
+      const nov = ovs().length;
+      row0.dispatchEvent(new Event("mouseenter"));
+      ok("hovering a row draws that mask's overlay (1 for the first), and pins nothing", ovs().length === nov + 1 && ovs().slice(-1)[0].args.which === 1 && maskOverlay === 0);
+      row0.dispatchEvent(new Event("mouseleave"));
+      ok("...and leaving it takes the overlay off again", ovs().slice(-1)[0].args.which === 0 && maskOverlay === 0);
+      // the three dots: the list's menu holds Show where, Rename and Invert
+      row0.querySelector("[data-mask-more]").click();
+      const items = () => [...document.querySelectorAll(".mask-menu [data-mask-act]")].map((b) => b.dataset.maskAct).join();
+      ok("a row's three dots open a menu of Show where, Rename and Invert", items() === "where,rename,invert" && document.querySelectorAll(".mask-menu").length === 1 && row0.querySelector("[data-mask-more]").getAttribute("aria-expanded") === "true", items());
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      ok("Esc closes the menu and nothing else", !document.querySelector(".mask-menu") && !!host.querySelector(".mask-list") && renderMasksPanel.drill === -1);
+      row0.querySelector("[data-mask-more]").click();
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      ok("a click anywhere else closes the menu", !document.querySelector(".mask-menu"));
+      row0.querySelector("[data-mask-more]").click();
+      row0.querySelector("[data-mask-more]").click();
+      ok("the dots again close it", !document.querySelector(".mask-menu"));
+      menuAct(row0.querySelector("[data-mask-more]"), "where");
+      ok("Show where in the menu pins the overlay on that mask, and the row says so", maskOverlay === 1 && host.querySelector('.mask-row[data-mask-row="0"]').classList.contains("shown"));
+      row0.querySelector("[data-mask-more]").click();
+      ok("...and the item then reads Hide where", /Hide where/.test(document.querySelector('.mask-menu [data-mask-act="where"]').textContent));
+      document.querySelector('.mask-menu [data-mask-act="where"]').click();
+      ok("Hide where takes it off again", maskOverlay === 0);
+      const wasInv = developState.masks[0].invert;
+      menuAct(host.querySelector('.mask-row[data-mask-row="0"] [data-mask-more]'), "invert");
+      ok("Invert in the menu inverts the mask, in one step", developState.masks[0].invert === !wasInv);
+      host.querySelector('.mask-row[data-mask-row="0"] [data-mask-more]').click();
+      ok("...and the menu shows it ticked", document.querySelector('.mask-menu [data-mask-act="invert"]').getAttribute("aria-checked") === String(!wasInv));
+      document.querySelector('.mask-menu [data-mask-act="invert"]').click();
+      ok("Invert again puts it back", developState.masks[0].invert === wasInv);
+      // (the smoke page does not lay the Develop view out, and an element that is not shown cannot take focus: watch the call instead)
+      const nameEl = host.querySelector('.mask-row[data-mask-row="0"] .mask-row-name');
+      let focused = false;
+      nameEl.focus = () => { focused = true; };
+      menuAct(host.querySelector('.mask-row[data-mask-row="0"] [data-mask-more]'), "rename");
+      ok("Rename puts the cursor in the row's name", focused);
       host.querySelector('.mask-row[data-mask-row="3"] [data-mask-del]').click();
       ok("a row's delete removes the mask and stays on the list", developState.masks.length === 4 && renderMasksPanel.drill === -1, String(developState.masks.length));
       // the eye (#853 slice 1b): the mask's adjustments stop applying; its selection stays; one flag in the edit
@@ -1754,6 +1807,9 @@
 
   // --- masks that use other masks (#150, docs/design/mask-reference.md) -------------------------
   section("masks that use other masks", () => {
+    const sentTo = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+    // a mask's three dots (#853, JW 150 B): open the menu of `moreBtn` and choose `act` (where, rename, invert, delete)
+    const menuAct = (moreBtn, act) => { moreBtn.click(); document.querySelector(`.mask-menu [data-mask-act="${act}"]`).click(); };
     const mark = window.__SL_CALLS.length;
     const wasTab = developTab;
     const savedMasks = developState.masks;
@@ -1785,10 +1841,10 @@
       ok("renaming the mask that is read leaves the reference on its id and updates the name shown", developState.masks[1].components[0].mask === "a" && /\+ Blue sky/.test(cardOf(1).querySelector(".mask-tree").textContent) && [...cardOf(1).querySelectorAll("select[data-ck=mask] option")][0].textContent === "Blue sky");
 
       // deleting a mask in use is refused, naming the masks that use it
-      cardOf(0).querySelector("[data-mask-del]").click();
+      menuAct(cardOf(0).querySelector("[data-mask-more]"), "delete");
       ok("Delete on a mask another uses is refused with the user named, and nothing is removed", developState.masks.length === 2 && hint() === "Can't delete 'Blue sky': 'Mask 2' uses it", hint());
       document.querySelectorAll(".key-hint").forEach((n) => n.remove());
-      cardOf(1).querySelector("[data-mask-del]").click();
+      menuAct(cardOf(1).querySelector("[data-mask-more]"), "delete");
       ok("the reader can be deleted, and then the mask it read is free", developState.masks.length === 1 && !host.querySelector(".mask-tree"));
 
       // inverted, a Subtract, two readers, a chain, a duplicate name
@@ -1798,7 +1854,7 @@
       ok("the tree names each reference with its join and '(inverted)', and a chain is indented", JSON.stringify(t(3).map((l) => l.text)) === JSON.stringify(["× Sky (2)", "+ Sky (inverted)", "− Foliage"]) && t(3)[0].pad === 0 && t(3)[1].pad > 0, JSON.stringify(t(3)));
       ok("two masks with one name are told apart by (2)", [...cardOf(3).querySelectorAll(".mask-tree-line")][0].textContent === "× Sky (2)");
       ok("a mask read by two says both: 'Used by X and Y'", /Used by Sky \(2\)$/.test(cardOf(0).querySelector(".mask-tree-used").textContent) && /Used by Sky \(2\)$/.test(cardOf(1).querySelector(".mask-tree-used").textContent));
-      cardOf(0).querySelector("[data-mask-del]").click();
+      menuAct(cardOf(0).querySelector("[data-mask-more]"), "delete");
       ok("a delete that says who uses it names them", hint() === "Can't delete 'Sky': 'Sky (2)' uses it", hint());
       document.querySelectorAll(".key-hint").forEach((n) => n.remove());
       // the menu leaves out the masks that would make a loop (c reads a and b; d reads c)
@@ -1818,7 +1874,7 @@
       // a delete with two users names both, from the user's side
       developState.masks = [mk("a", "Sky", [lum()]), mk("b", "Not sky", [reads("a", "add", true)]), mk("c", "Dusk", [reads("a")])];
       renderMasksPanel(host);
-      cardOf(0).querySelector("[data-mask-del]").click();
+      menuAct(cardOf(0).querySelector("[data-mask-more]"), "delete");
       ok("a delete refused for two users names both: Can't delete 'Sky': 'Not sky' and 'Dusk' use it", hint() === "Can't delete 'Sky': 'Not sky' and 'Dusk' use it" && developState.masks.length === 3, hint());
     } finally {
       window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
