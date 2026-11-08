@@ -15360,7 +15360,7 @@
       ok("ticking a box keeps the card open (it is not rebuilt) and saves the choice", !card().hidden && autoParts.tone === false && autoParts.exposure === true);
       document.getElementById("dev-auto-go").click();
       let calls = sent();
-      ok("Auto runs on this photo with the saved options: Tone is left out, as 'parts', and the source is the button", calls.length === 1 && JSON.stringify(calls[0].paths) === '["E:/x/a.cr3"]' && JSON.stringify(calls[0].parts) === '{"exposure":true,"tone":false,"colour":true}' && calls[0].texture === undefined && calls[0].source === "button", JSON.stringify(calls));
+      ok("Auto runs on this photo with the saved options: Tone is left out, as 'parts', and the source is the button", calls.length === 1 && JSON.stringify(calls[0].paths) === '["E:/x/a.cr3"]' && JSON.stringify(calls[0].parts) === '{"exposure":true,"tone":false,"colour":true}' && calls[0].texture === false && calls[0].source === "button", JSON.stringify(calls));
       ok("...and the arrow's card closed with it", card().hidden);
       // the drawer's Auto fix and the Utilities rows read the SAME options
       const n0 = sent().length;

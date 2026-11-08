@@ -9,8 +9,8 @@
 //!
 //! Auto Texture (#749, `auto_texture.rs`) is part of the same change: after a photo's sliders are decided, the photo is rendered as it will look with
 //! them and a per-place Texture amount goes on it as a mask named "Auto Texture", in the SAME one history change. It makes every run a task (it
-//! renders at the working size), is OFF unless the request says `texture: true` (it lands dark, 2807, until JW has looked at the app's renders), and a
-//! photo it cannot treat keeps its sliders and says why.
+//! renders at the working size), is ON unless the request says `texture: false` (it landed dark, 2807, and went on by default in 2883 after JW looked at
+//! the app's renders), and a photo it cannot treat keeps its sliders and says why.
 //! `develop.auto.strength.set` moves the mask's Amount with the sliders. Auto on import does not run it.
 //!
 //! The record (#864): while Settings > 'Store data to train Auto' is on, every real run (a dry run writes nothing) keeps one row per photo in the
@@ -328,8 +328,8 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     let dry = p.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
     let source = source_of(p)?;
     let parts = Parts::of(p)?;
-    // Auto Texture (#749) lands dark: off unless the request says `texture: true`. It renders at the working size, so a run with it is always a task
-    let texture = p.get("texture").and_then(Value::as_bool).unwrap_or(false);
+    // Auto Texture (#749) is on unless the request says `texture: false` (2883). It renders at the working size, so a run with it is always a task
+    let texture = p.get("texture").and_then(Value::as_bool).unwrap_or(true);
     if !parts.any() && !texture {
         return Err("Nothing chosen in Auto: turn on Exposure, Tone, Colour or Texture.".into());
     }
