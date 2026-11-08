@@ -3,11 +3,11 @@
 //! the library history. The album agent's "Match Exposure" and "Match Colour" in one call.
 //!
 //! The targets are ABSOLUTE: the result should look like `from`, whatever light it was shot in. That is the difference
-//! from a preset (`preset.rs`), which carries what an edit CHANGED and so judges each photo's light first. Only the Light
+//! from a vibe (`vibe.rs`), which carries what an edit CHANGED and so judges each photo's light first. Only the Light
 //! and Colour sliders are set (`look::solve`, the same solver); everything else on a target stays as it was.
 //!
 //! Strength 0-100 blends each solved slider from neutral. `dry_run` (at most [`SYNC_MAX`] photos) answers with the values and
-//! writes nothing. Over [`SYNC_MAX`] photos the solving is a task (Tasks panel, Cancel), like a preset's.
+//! writes nothing. Over [`SYNC_MAX`] photos the solving is a task (Tasks panel, Cancel), like a vibe's.
 //!
 //! Naming (naming.md): "look" is the measured picture (colour cast, chroma, tone); this is "match".
 
@@ -16,7 +16,7 @@ use serde_json::{json, Map, Value};
 use storylight_pipeline::CancelFlag;
 
 use super::develop;
-use super::preset::{solved_settings, MATCH_OK, SYNC_MAX};
+use super::vibe::{solved_settings, MATCH_OK, SYNC_MAX};
 use crate::commands::{Ctx, Run};
 use crate::export::Failure;
 
@@ -80,7 +80,7 @@ fn solve_all(cat: &storylight_catalog::Catalog, from: &str, list: &[String], str
 /// The change that puts the solved values on the photos, as `develop::many` takes them.
 fn apply_payload(from: &str, per: Map<String, Value>, actor: Option<&Value>, seq: Option<&Value>) -> Value {
     let list: Vec<&String> = per.keys().collect();
-    let mut payload = json!({ "paths": list, "settings": {}, "per_photo": per, "mode": "set", "preset": format!("look of {}", short_name(from)) });
+    let mut payload = json!({ "paths": list, "settings": {}, "per_photo": per, "mode": "set", "vibe": format!("look of {}", short_name(from)) });
     if let Some(actor) = actor {
         payload["actor"] = actor.clone();
     }
@@ -184,7 +184,7 @@ mod tests {
         assert_eq!(payload["paths"], json!(["a.cr3"]));
         assert_eq!(payload["settings"], json!({}));
         assert_eq!(payload["per_photo"]["a.cr3"]["exposure"], json!(0.4));
-        assert_eq!(payload["preset"], json!("look of src"));
+        assert_eq!(payload["vibe"], json!("look of src"));
     }
 
     /// The whole path on real pictures (needs a GPU): a photo is solved to look like a brighter copy of itself, so its

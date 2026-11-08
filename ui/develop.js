@@ -1906,7 +1906,7 @@ function renderDevelopTabs() {
 }
 
 /// The row under the nav, acting on whichever group is shown (#681): a Utilities menu (Reset, Copy settings, Paste
-/// settings, Save as preset, Apply preset) and the Before / After button. Per STYLE.md's screen layout this is the
+/// settings, Copy vibe, Apply vibe) and the Before / After button. Per STYLE.md's screen layout this is the
 /// actions row. The menu's card is an overlay over Develop, so while it is open the photo's native window is held
 /// out of the way (`develop-utilities`), like the Tasks panel.
 ///
@@ -1922,13 +1922,13 @@ function renderGroupActions() {
   const host = $("group-actions");
   if (!host) return;
   host.hidden = false;
-  // Info has nothing to hold back, so no Before / After there; the menu stays (Copy settings and the presets work from it).
+  // Info has nothing to hold back, so no Before / After there; the menu stays (Copy settings and the vibes work from it).
   // Before / After on the left, Utilities alone at the right end of the row (#804, STYLE.md).
   host.innerHTML = (developTab === "info" ? "" : bypassButtonHtml()) + headerMenuHtml("develop-utilities", "Utilities", "utilities", developUtilitiesCardHtml());
   wireHeaderMenus(host);
   const menu = host.querySelector(".hmenu");
   const card = menu.querySelector(".hcard");
-  // The rows read the clipboard and the presets as they are now, each time the menu opens.
+  // The rows read the clipboard and the vibes as they are now, each time the menu opens.
   menu.querySelector(".hbtn").addEventListener("click", () => {
     card.innerHTML = developUtilitiesCardHtml();
     wireDevelopUtilities(card);
@@ -2015,7 +2015,7 @@ function bypassButtonHtml() {
 }
 
 /// The Utilities card's rows. Reset names the group it resets, and is off on Info; Paste is off until something is
-/// copied; Apply preset is off with no presets saved.
+/// copied; Apply vibe is off with no vibes saved.
 function developUtilitiesCardHtml() {
   const tab = DEVELOP_TABS.find((t) => t.id === developTab) || DEVELOP_TABS[0];
   const key = (name) => {
@@ -2028,14 +2028,14 @@ function developUtilitiesCardHtml() {
   const row = (id, icon, label, { off = false, title = "", kbd = "" } = {}) =>
     `<button type="button" class="hrow hrow-act" id="${id}"${off ? " disabled" : ""} title="${esc(title)}">${HEADER_ICONS[icon]}<span>${esc(label)}</span>${kbd ? `<kbd>${esc(kbd)}</kbd>` : ""}</button>`;
   const copied = typeof settingsClipboard !== "undefined" && !!settingsClipboard;
-  const anyPreset = typeof presetList !== "undefined" && presetList.length > 0;
+  const anyVibe = typeof vibeList !== "undefined" && vibeList.length > 0;
   return (
     row("util-auto", "wand", "Auto fix", { title: "Set Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance and Saturation the way Lightroom's Auto would (white balance stays)" }) +
     row("util-reset", "restore", `Reset ${tab.label}`, { off: developTab === "info", title: `Put every control in ${tab.label} back to its default` }) +
     row("settings-copy", "copy", "Copy settings", { title: PASTE_WORDS.copyButtonTitle, kbd: key("copySettings") }) +
     row("settings-paste", "clipboard", "Paste settings", { off: !copied, title: copied ? PASTE_WORDS.pasteTitle : "Copy settings first", kbd: key("pasteSettings") }) +
-    row("util-save-preset", "bookmarkPlus", "Save as preset\u2026", { title: "Keep this photo's settings under a name" }) +
-    row("util-apply-preset", "bookmark", "Apply preset\u2026", { off: !anyPreset, title: anyPreset ? "Apply a saved preset to this photo" : "No presets saved yet" })
+    row("util-save-vibe", "bookmarkPlus", "Copy vibe\u2026", { title: "Keep this photo's settings under a name" }) +
+    row("util-apply-vibe", "bookmark", "Apply vibe\u2026", { off: !anyVibe, title: anyVibe ? "Apply a saved vibe to this photo" : "No vibes saved yet" })
   );
 }
 
@@ -2052,8 +2052,8 @@ function wireDevelopUtilities(card) {
   on("util-reset", resetGroup);
   on("settings-copy", () => openCopyCard());
   on("settings-paste", () => pasteSettings(currentDevelopPath ? [currentDevelopPath] : []));
-  on("util-save-preset", () => openPresetCard("save"));
-  on("util-apply-preset", () => openPresetCard("apply"));
+  on("util-save-vibe", () => openVibeCard("save"));
+  on("util-apply-vibe", () => openVibeCard("apply"));
 }
 
 /// Sections the user has opened or closed, by index into DEVELOP_SECTIONS. The
@@ -2759,4 +2759,4 @@ try {
   /* private window / blocked storage — the default stands */
 }
 // buildDevelopPanel() is called from startMain() (ui/main.js), once every script has run: it draws the Utilities card, which asks paste.js and
-// presets.js for words and values that are defined after this file.
+// vibes.js for words and values that are defined after this file.

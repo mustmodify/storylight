@@ -14,7 +14,7 @@
 //! four ways and held against JW's own export of the target, by the mean per-pixel dE76 (over the crop he made, when it is
 //! axis-aligned) and by the look residual (`look::residual`, which needs no alignment, so it also covers his rotated crops):
 //!   neutral       every slider 0
-//!   copy          the SOURCE's eight slider values on the target, white balance as shot (what copying a preset does)
+//!   copy          the SOURCE's eight slider values on the target, white balance as shot (what copying a vibe does)
 //!   match         `look::solve` from neutral against the look measured on the SOURCE's export
 //!   self          `look::solve` against the look measured on the target's own export: the best match can do
 //!   relative      `look::solve` against the target's own neutral look plus what the SOURCE's edit changed (its export's look

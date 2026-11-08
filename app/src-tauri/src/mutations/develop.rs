@@ -248,8 +248,8 @@ fn current_number(stored: &Value, key: &str, is_raw: bool) -> f64 {
     }
 }
 
-/// Several photos, one change. `preset` (a name, set by `develop.preset.run`) only labels the history entry.
-/// `per_photo` (`{ path: { key: value } }`, set by a preset that matches a look, #685) puts values on single photos
+/// Several photos, one change. `vibe` (a name, set by `develop.vibe.run`) only labels the history entry.
+/// `per_photo` (`{ path: { key: value } }`, set by a vibe that matches a look, #685) puts values on single photos
 /// over the shared `settings`; with it, `settings` may be empty.
 pub fn many(payload: &Value) -> Result<Run, String> {
     let auto_flag = payload.get("auto").and_then(Value::as_bool).unwrap_or(false);
@@ -331,7 +331,7 @@ pub fn many(payload: &Value) -> Result<Run, String> {
         Vec::new()
     };
     let from_reply = from.clone();
-    let preset = payload.get("preset").and_then(Value::as_str).map(str::to_string);
+    let vibe = payload.get("vibe").and_then(Value::as_str).map(str::to_string);
     let auto = payload.get("auto").and_then(Value::as_bool).unwrap_or(false);
     Ok(Run::Ops(Change {
         build: Box::new(move |tx| {
@@ -391,8 +391,8 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                 label_auto_import(import_name.as_deref().unwrap_or(""), d.facts.len())
             } else if auto {
                 label_auto(d.facts.len(), actor)
-            } else if let Some(name) = &preset {
-                label_preset(name, d.facts.len(), actor)
+            } else if let Some(name) = &vibe {
+                label_vibe(name, d.facts.len(), actor)
             } else if group_labels.is_empty() {
                 label_many(&label_names, d.facts.len(), actor)
             } else {
@@ -418,9 +418,9 @@ fn label_auto(n: usize, actor: Actor) -> String {
     }
 }
 
-/// "Preset Moody on 8 photos".
-fn label_preset(name: &str, n: usize, actor: Actor) -> String {
-    let what = format!("Preset {name} on {n} photo{}", if n == 1 { "" } else { "s" });
+/// "Vibe Moody on 8 photos".
+fn label_vibe(name: &str, n: usize, actor: Actor) -> String {
+    let what = format!("Vibe {name} on {n} photo{}", if n == 1 { "" } else { "s" });
     match actor {
         Actor::Assistant => format!("Claude: {what}"),
         _ => what,
@@ -649,7 +649,7 @@ mod tests {
         let all: Vec<String> = normalize(&Value::Null).keys().cloned().collect();
         for key in &all {
             if key == "auto" {
-                continue; // Auto's proposal (#71) is no setting: a copy, a paste and a preset leave it out
+                continue; // Auto's proposal (#71) is no setting: a copy, a paste and a vibe leave it out
             }
             let n = GROUPS.iter().filter(|(_, _, keys)| keys.contains(&key.as_str())).count();
             assert_eq!(n, 1, "{key} is in {n} groups");

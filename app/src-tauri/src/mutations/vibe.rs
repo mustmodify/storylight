@@ -1,7 +1,7 @@
-//! Presets (#649): a named set of Develop settings, saved by group (the same groups a copy and paste works by,
+//! Vibes (#649): a named set of Develop settings, saved by group (the same groups a copy and paste works by,
 //! `develop::GROUPS`, #647), listed in Develop, and applied to photos as ONE change in the library history.
 //!
-//! A preset is `{ name, groups, settings }`: the settings are the values of the saved groups, as Develop shows
+//! A vibe is `{ name, groups, settings }`: the settings are the values of the saved groups, as Develop shows
 //! them, when it was saved. They are kept in the catalog as one `meta` entry ([`META_KEY`]), a JSON list sorted by
 //! name, so they survive a restart and need no schema of their own.
 //!
@@ -9,19 +9,19 @@
 //! - [`SET`] `{ name, groups?, from?: path | settings?: {..} }`: save under `name` (an existing name is replaced).
 //!   The values come from the photo `from` (as its stored edit shows them) or, from the screen, `settings` (what
 //!   the sliders show). Not a history step: a saved look is the user's, not a change of a photo.
-//! - [`RUN`] `{ name, paths, actor? }`: put the preset's values on every path, exactly as
+//! - [`RUN`] `{ name, paths, actor? }`: put the vibe's values on every path, exactly as
 //!   `develop.set { paths, settings }` does (develop::many): one entry in the library history, all or nothing.
-//! - [`LIST`]: every preset.
+//! - [`LIST`]: every vibe.
 //! - [`REMOVE`] `{ name }`.
 //!
-//! A preset that carries Light or Colour also stores the two **looks** of its source photo (#685, `look::measure` on
+//! A vibe that carries Light or Colour also stores the two **looks** of its source photo (#685, `look::measure` on
 //! its neutral picture and on its developed one). Applying it decides per photo, from the target's own NEUTRAL render
 //! only: when its cast is within `look::SAME_LIGHT_CAST_GAP` of the source's neutral cast it is in the source's light,
 //! and its Light and Colour sliders are solved (`look::solve`) to the target's neutral look moved by what the source's
 //! edit changed; in other light the saved values are copied. Strength scales either. The reply says which way each
-//! photo went (`how`). The other groups copy their values. `docs/design/presets-match-the-look.md`.
+//! photo went (`how`). The other groups copy their values. `docs/design/vibes-match-the-look.md`.
 //!
-//! Naming (naming.md): "preset" is a stored look. The crop tool's aspect choices are not presets.
+//! Naming (naming.md): "vibe" is a stored look. The crop tool's aspect choices are not vibes.
 
 use serde_json::{json, Map, Value};
 use storylight_catalog::Catalog;
@@ -33,32 +33,32 @@ use super::develop;
 use crate::commands::{Ctx, Run};
 use crate::export::Failure;
 
-pub const SET: &str = "develop.preset.set";
-pub const RUN: &str = "develop.preset.run";
-pub const LIST: &str = "develop.preset.list";
-pub const REMOVE: &str = "develop.preset.remove";
+pub const SET: &str = "develop.vibe.set";
+pub const RUN: &str = "develop.vibe.run";
+pub const LIST: &str = "develop.vibe.list";
+pub const REMOVE: &str = "develop.vibe.remove";
 /// Published when the list changed (a save or a delete), for the screen to read it again.
-pub const CHANGED: &str = "develop.presets.changed";
+pub const CHANGED: &str = "develop.vibes.changed";
 
-/// The catalog `meta` key the presets are kept under.
-const META_KEY: &str = "develop_presets";
+/// The catalog `meta` key the vibes are kept under.
+const META_KEY: &str = "develop_vibes";
 /// The longest name; a longer one is refused rather than cut.
 const NAME_MAX: usize = 60;
 
 /// One saved look.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Preset {
+pub struct Vibe {
     pub name: String,
     /// The group names saved (`light`, `colour`, ...), in `develop::GROUPS` order.
     pub groups: Vec<String>,
     pub settings: Map<String, Value>,
-    /// The DEVELOPED look of the source photo, when the preset carries Light or Colour and was saved from a photo.
+    /// The DEVELOPED look of the source photo, when the vibe carries Light or Colour and was saved from a photo.
     pub targets: Option<Value>,
     /// The NEUTRAL look of the same photo (its Light and Colour sliders at zero): what its developed look is measured against.
     pub neutral: Option<Value>,
 }
 
-/// The sliders a look is matched by, per group; a preset that has `targets` does not copy these.
+/// The sliders a look is matched by, per group; a vibe that has `targets` does not copy these.
 const MATCHED: &[(&str, &[&str])] = &[("light", &["exposure", "contrast", "highlights", "shadows", "whites", "blacks"]), ("colour", &["temp", "tint", "vibrance", "saturation"])];
 /// A photo whose solve ends with a residual (mean dE76) above this "couldn't fully match".
 pub(super) const MATCH_OK: f32 = 5.0;
@@ -88,7 +88,7 @@ fn targets_from_json(v: &Value) -> Option<LookTargets> {
     })
 }
 
-impl Preset {
+impl Vibe {
     /// The (neutral, developed) looks of the source, when it has both and carries a group that is matched by them.
     fn looks(&self) -> Option<(LookTargets, LookTargets)> {
         let carries = MATCHED.iter().any(|(g, _)| self.groups.iter().any(|x| x == g));
@@ -107,8 +107,8 @@ impl Preset {
         v
     }
 
-    fn from_json(v: &Value) -> Option<Preset> {
-        Some(Preset {
+    fn from_json(v: &Value) -> Option<Vibe> {
+        Some(Vibe {
             name: v.get("name")?.as_str()?.to_string(),
             groups: v.get("groups")?.as_array()?.iter().filter_map(|g| g.as_str().map(str::to_string)).collect(),
             settings: v.get("settings")?.as_object()?.clone(),
@@ -118,24 +118,24 @@ impl Preset {
     }
 }
 
-/// Every preset, sorted by name (case-insensitively). Unreadable entries are skipped.
-pub fn load(cat: &Catalog) -> Vec<Preset> {
+/// Every vibe, sorted by name (case-insensitively). Unreadable entries are skipped.
+pub fn load(cat: &Catalog) -> Vec<Vibe> {
     let text = cat.meta_get(META_KEY).ok().flatten().unwrap_or_default();
-    let mut all: Vec<Preset> = serde_json::from_str::<Value>(&text)
+    let mut all: Vec<Vibe> = serde_json::from_str::<Value>(&text)
         .ok()
-        .and_then(|v| v.as_array().map(|a| a.iter().filter_map(Preset::from_json).collect()))
+        .and_then(|v| v.as_array().map(|a| a.iter().filter_map(Vibe::from_json).collect()))
         .unwrap_or_default();
     all.sort_by_key(|p| p.name.to_lowercase());
     all
 }
 
-fn store(cat: &Catalog, all: &[Preset]) -> Result<(), String> {
-    let list: Vec<Value> = all.iter().map(Preset::to_json).collect();
+fn store(cat: &Catalog, all: &[Vibe]) -> Result<(), String> {
+    let list: Vec<Value> = all.iter().map(Vibe::to_json).collect();
     cat.meta_set(META_KEY, &Value::Array(list).to_string()).map_err(|e| e.to_string())
 }
 
-/// The preset called `name`, however it is cased.
-pub fn find(cat: &Catalog, name: &str) -> Option<Preset> {
+/// The vibe called `name`, however it is cased.
+pub fn find(cat: &Catalog, name: &str) -> Option<Vibe> {
     load(cat).into_iter().find(|p| p.name.eq_ignore_ascii_case(name.trim()))
 }
 
@@ -143,10 +143,10 @@ pub fn find(cat: &Catalog, name: &str) -> Option<Preset> {
 fn clean_name(payload: &Value) -> Result<String, String> {
     let name = payload.get("name").and_then(Value::as_str).map(str::trim).unwrap_or("");
     if name.is_empty() {
-        return Err("name is required: what to call the preset.".into());
+        return Err("name is required: what to call the vibe.".into());
     }
     if name.chars().count() > NAME_MAX {
-        return Err(format!("A preset's name is at most {NAME_MAX} characters."));
+        return Err(format!("A vibe's name is at most {NAME_MAX} characters."));
     }
     Ok(name.to_string())
 }
@@ -161,7 +161,7 @@ fn resolved_groups(groups: &[String]) -> Vec<String> {
     develop::GROUPS.iter().filter(|(n, ..)| chosen.iter().any(|c| c.eq_ignore_ascii_case(n))).map(|(n, ..)| n.to_string()).collect()
 }
 
-/// Save the preset: its values from `from` (a photo's stored edit, as Develop shows it) or from `settings` (the
+/// Save the vibe: its values from `from` (a photo's stored edit, as Develop shows it) or from `settings` (the
 /// screen's), limited to the keys of the groups.
 pub fn save(c: &Ctx) -> Result<Run, String> {
     let p = &c.msg.payload;
@@ -193,10 +193,10 @@ pub fn save(c: &Ctx) -> Result<Run, String> {
         return Err("Not saved: none of the chosen groups has a setting to keep.".into());
     }
     let groups = resolved_groups(&groups);
-    // The look of the photo the preset is saved from (`from`, or `look_from` beside the screen's values): measured
+    // The look of the photo the vibe is saved from (`from`, or `look_from` beside the screen's values): measured
     // on its developed 512 px picture, kept so an apply can match it.
     let look_src = from.or_else(|| p.get("look_from").and_then(Value::as_str).filter(|s| !s.is_empty()));
-    // A look that cannot be measured (an unreadable file) does not stop the save: the preset then copies its values,
+    // A look that cannot be measured (an unreadable file) does not stop the save: the vibe then copies its values,
     // and the reply says why.
     let mut look_error = None;
     let (targets, neutral) = match look_src.filter(|_| MATCHED.iter().any(|(g, _)| groups.iter().any(|x| x == g))) {
@@ -212,34 +212,34 @@ pub fn save(c: &Ctx) -> Result<Run, String> {
         }
         None => (None, None),
     };
-    let preset = Preset { name: name.clone(), groups, settings, targets, neutral };
+    let vibe = Vibe { name: name.clone(), groups, settings, targets, neutral };
     let mut all = load(c.cat);
     let replaced = all.iter().any(|x| x.name.eq_ignore_ascii_case(&name));
     all.retain(|x| !x.name.eq_ignore_ascii_case(&name));
-    all.push(preset.clone());
+    all.push(vibe.clone());
     store(c.cat, &all)?;
     crate::bus_bridge::publish(CHANGED, json!({}));
-    Ok(Run::Done(json!({ "saved": name, "replaced": replaced, "groups": preset.groups, "settings": preset.settings.len(), "matches_look": preset.looks().is_some(), "look_error": look_error })))
+    Ok(Run::Done(json!({ "saved": name, "replaced": replaced, "groups": vibe.groups, "settings": vibe.settings.len(), "matches_look": vibe.looks().is_some(), "look_error": look_error })))
 }
 
-/// Apply the preset to the paths: the same change `develop.set` makes for several photos, labelled with the
-/// preset's name.
+/// Apply the vibe to the paths: the same change `develop.set` makes for several photos, labelled with the
+/// vibe's name.
 pub fn apply(c: &Ctx) -> Result<Run, String> {
     let p = &c.msg.payload;
     let name = clean_name(p)?;
-    let preset = find(c.cat, &name).ok_or_else(|| {
+    let vibe = find(c.cat, &name).ok_or_else(|| {
         let known: Vec<String> = load(c.cat).into_iter().map(|x| x.name).collect();
         if known.is_empty() {
-            format!("Not applied: there is no preset called \"{name}\" (none are saved yet).")
+            format!("Not applied: there is no vibe called \"{name}\" (none are saved yet).")
         } else {
-            format!("Not applied: there is no preset called \"{name}\". The presets are: {}.", known.join(", "))
+            format!("Not applied: there is no vibe called \"{name}\". The vibes are: {}.", known.join(", "))
         }
     })?;
     let paths = p.get("paths").cloned().ok_or("paths is required (a list of photo paths)")?;
-    if let Some((neutral, developed)) = preset.looks() {
-        return apply_matching(c, &preset, &Looks { neutral, developed }, &paths);
+    if let Some((neutral, developed)) = vibe.looks() {
+        return apply_matching(c, &vibe, &Looks { neutral, developed }, &paths);
     }
-    let mut payload = json!({ "paths": paths, "settings": preset.settings, "mode": "set", "preset": preset.name });
+    let mut payload = json!({ "paths": paths, "settings": vibe.settings, "mode": "set", "vibe": vibe.name });
     if let Some(actor) = p.get("actor") {
         payload["actor"] = actor.clone();
     }
@@ -250,7 +250,7 @@ pub fn apply(c: &Ctx) -> Result<Run, String> {
 }
 
 /// The slider values of a solve as Develop shows them (the sliders -100..100, Exposure in stops), each blended
-/// from neutral by `strength` (0..1), for the groups the preset carries.
+/// from neutral by `strength` (0..1), for the groups the vibe carries.
 pub(super) fn solved_settings(solved: &Solved, groups: &[String], strength: f32) -> Map<String, Value> {
     let p = &solved.params;
     let tenth = |x: f32| json!((f64::from(x) * 100.0 * f64::from(strength) * 10.0).round() / 10.0);
@@ -272,11 +272,11 @@ pub(super) fn solved_settings(solved: &Solved, groups: &[String], strength: f32)
     out
 }
 
-/// More photos than this and an apply of a matching preset is a background task (Tasks panel, progress, Cancel):
+/// More photos than this and an apply of a matching vibe is a background task (Tasks panel, progress, Cancel):
 /// each photo takes about 1.7 s (decode, upload, ~140 small renders), and a command holds every other command.
 pub(super) const SYNC_MAX: usize = 3;
 
-/// The two looks of a preset's source.
+/// The two looks of a vibe's source.
 #[derive(Clone, Copy)]
 struct Looks {
     neutral: LookTargets,
@@ -299,9 +299,9 @@ struct Solves {
 }
 
 /// The saved values of the sliders a look decides, scaled by `strength` from neutral: what a photo in other light gets.
-fn copied_settings(preset: &Preset, strength: f32) -> Map<String, Value> {
-    let decided: Vec<&str> = MATCHED.iter().filter(|(g, _)| preset.groups.iter().any(|x| x == g)).flat_map(|(_, k)| k.iter().copied()).collect();
-    preset
+fn copied_settings(vibe: &Vibe, strength: f32) -> Map<String, Value> {
+    let decided: Vec<&str> = MATCHED.iter().filter(|(g, _)| vibe.groups.iter().any(|x| x == g)).flat_map(|(_, k)| k.iter().copied()).collect();
+    vibe
         .settings
         .iter()
         .filter(|(k, _)| decided.contains(&k.as_str()))
@@ -348,19 +348,19 @@ fn median_settings(per: &Map<String, Value>) -> Map<String, Value> {
     out
 }
 
-/// Treat every distinct path of `list` for the preset, all or nothing: a photo in the source's light is solved to what the
-/// source's edit changed, any other is given the preset's saved values. `step` is told how many are done. With `pooled`
+/// Treat every distinct path of `list` for the vibe, all or nothing: a photo in the source's light is solved to what the
+/// source's edit changed, any other is given the vibe's saved values. `step` is told how many are done. With `pooled`
 /// every photo gets the same values, the median of the individual results (each result keeps its own `how` and residual).
 #[allow(clippy::too_many_arguments)]
-fn solve_all(cat: &storylight_catalog::Catalog, preset: &Preset, looks: &Looks, list: &[String], strength: f32, pooled: bool, cancel: &CancelFlag, step: &mut dyn FnMut(usize)) -> Result<Solves, String> {
+fn solve_all(cat: &storylight_catalog::Catalog, vibe: &Vibe, looks: &Looks, list: &[String], strength: f32, pooled: bool, cancel: &CancelFlag, step: &mut dyn FnMut(usize)) -> Result<Solves, String> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Solves { per: Map::new(), results: Vec::new(), matched: 0, copied: 0, skipped: Vec::new(), weak: 0 };
-    let saved = copied_settings(preset, 1.0);
+    let saved = copied_settings(vibe, 1.0);
     for path in list {
         if !seen.insert(storylight_catalog::pathkey::canon(path)) {
             continue;
         }
-        let t = crate::export::solve_for_preset(cat, path, cancel, &looks.neutral, &looks.developed, &saved).map_err(|f| match f {
+        let t = crate::export::solve_for_vibe(cat, path, cancel, &looks.neutral, &looks.developed, &saved).map_err(|f| match f {
             Failure::Cancelled => "cancelled".to_string(),
             Failure::Failed(e) => format!("Not applied: {path}: {e}"),
         })?;
@@ -375,7 +375,7 @@ fn solve_all(cat: &storylight_catalog::Catalog, preset: &Preset, looks: &Looks, 
         }
         match t.solved {
             Some(solved) => {
-                let values = solved_settings(&solved, &preset.groups, strength);
+                let values = solved_settings(&solved, &vibe.groups, strength);
                 let matched = solved.residual <= MATCH_OK;
                 out.matched += 1;
                 out.weak += usize::from(!matched);
@@ -383,7 +383,7 @@ fn solve_all(cat: &storylight_catalog::Catalog, preset: &Preset, looks: &Looks, 
                 out.per.insert(path.clone(), Value::Object(values));
             }
             None => {
-                let values = copied_settings(preset, strength);
+                let values = copied_settings(vibe, strength);
                 out.copied += 1;
                 out.results.push(json!({ "path": path, "how": "copied", "cast_gap": gap, "tonal_range_vs_source": ratio, "settings": values }));
                 out.per.insert(path.clone(), Value::Object(values));
@@ -406,14 +406,14 @@ fn solve_all(cat: &storylight_catalog::Catalog, preset: &Preset, looks: &Looks, 
 
 /// The change that puts the solved values on the photos: what is copied (the saved values less the sliders the
 /// look decides) for all, the solved values per photo, as `develop::many` takes them.
-fn apply_payload(preset: &Preset, list: &[String], per: Map<String, Value>, actor: Option<&Value>, seq: Option<&Value>) -> Value {
+fn apply_payload(vibe: &Vibe, list: &[String], per: Map<String, Value>, actor: Option<&Value>, seq: Option<&Value>) -> Value {
     // A photo with no entry in `per` was left out (too different from the source): it is not touched at all.
     let keep: std::collections::HashSet<String> = per.keys().map(|k| storylight_catalog::pathkey::canon(k)).collect();
     let list: Vec<String> = list.iter().filter(|p| keep.contains(&storylight_catalog::pathkey::canon(p))).cloned().collect();
     let list = &list[..];
-    let decided: Vec<&str> = MATCHED.iter().filter(|(g, _)| preset.groups.iter().any(|x| x == g)).flat_map(|(_, k)| k.iter().copied()).collect();
-    let absolute: Map<String, Value> = preset.settings.iter().filter(|(k, _)| !decided.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
-    let mut payload = json!({ "paths": list, "settings": absolute, "per_photo": per, "mode": "set", "preset": preset.name });
+    let decided: Vec<&str> = MATCHED.iter().filter(|(g, _)| vibe.groups.iter().any(|x| x == g)).flat_map(|(_, k)| k.iter().copied()).collect();
+    let absolute: Map<String, Value> = vibe.settings.iter().filter(|(k, _)| !decided.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut payload = json!({ "paths": list, "settings": absolute, "per_photo": per, "mode": "set", "vibe": vibe.name });
     for (key, v) in [("actor", actor), ("seq", seq)] {
         if let Some(v) = v {
             payload[key] = v.clone();
@@ -422,14 +422,14 @@ fn apply_payload(preset: &Preset, list: &[String], per: Map<String, Value>, acto
     payload
 }
 
-/// Apply a preset that matches a look (#685): each photo's Light and Colour sliders are solved to reach the
-/// preset's look, the other saved settings are copied, and all of it is ONE change in the library history.
+/// Apply a vibe that matches a look (#685): each photo's Light and Colour sliders are solved to reach the
+/// vibe's look, the other saved settings are copied, and all of it is ONE change in the library history.
 /// `strength` (0..100, default 100) blends each solved slider from neutral; `pooled` gives every photo the same
 /// values, the median of the individual solves (a stack or a burst that must not flicker); `dry_run` answers with what would be
 /// put on each photo and writes nothing (at most [`SYNC_MAX`] photos). The reply lists, per photo, the values,
 /// the residual (mean dE76 from the look; how far it still is) and whether it matched. Over [`SYNC_MAX`] photos
 /// the solving is a task: the reply is `{ task }`, and the task's end carries "Applied ...; N couldn't fully match".
-fn apply_matching(c: &Ctx, preset: &Preset, looks: &Looks, paths: &Value) -> Result<Run, String> {
+fn apply_matching(c: &Ctx, vibe: &Vibe, looks: &Looks, paths: &Value) -> Result<Run, String> {
     let p = &c.msg.payload;
     let strength = (p.get("strength").and_then(Value::as_f64).unwrap_or(100.0) / 100.0).clamp(0.0, 1.0) as f32;
     let dry = p.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
@@ -449,10 +449,10 @@ fn apply_matching(c: &Ctx, preset: &Preset, looks: &Looks, paths: &Value) -> Res
             }
         }
         let (actor, seq) = (p.get("actor").cloned(), p.get("seq").cloned());
-        let (preset, looks) = (preset.clone(), *looks);
+        let (vibe, looks) = (vibe.clone(), *looks);
         let spec = crate::tasks::Spec {
-            kind: "preset",
-            label: format!("Preset {} on {} photos", preset.name, distinct),
+            kind: "vibe",
+            label: format!("Vibe {} on {} photos", vibe.name, distinct),
             resource: crate::tasks::Resource::GpuDecode,
             class: crate::tasks::Class::Action,
             total: distinct,
@@ -463,21 +463,21 @@ fn apply_matching(c: &Ctx, preset: &Preset, looks: &Looks, paths: &Value) -> Res
             let cancel = CancelFlag::default();
             crate::tasks::register_cancel(task, cancel.clone());
             crate::tasks::progress(task, 0);
-            let solves = solve_all(cat, &preset, &looks, &list, strength, pooled, &cancel, &mut |n| crate::tasks::progress(task, n)).map_err(|e| {
+            let solves = solve_all(cat, &vibe, &looks, &list, strength, pooled, &cancel, &mut |n| crate::tasks::progress(task, n)).map_err(|e| {
                 if e == "cancelled" { anyhow::Error::new(storylight_pipeline::Cancelled) } else { anyhow::anyhow!(e) }
             })?;
             let n = solves.results.len();
             let line = how_line(solves.matched, solves.copied, solves.weak, &solves.skipped);
             if solves.per.is_empty() {
-                return Ok(format!("Nothing applied: {} left all {n} photos unchanged ({line})", preset.name));
+                return Ok(format!("Nothing applied: {} left all {n} photos unchanged ({line})", vibe.name));
             }
-            let payload = apply_payload(&preset, &list, solves.per, actor.as_ref(), seq.as_ref());
+            let payload = apply_payload(&vibe, &list, solves.per, actor.as_ref(), seq.as_ref());
             storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
-            Ok(format!("Applied {} to {n} photos: {line}", preset.name))
+            Ok(format!("Applied {} to {n} photos: {line}", vibe.name))
         });
         return Ok(Run::Done(json!({ "task": task, "photos": distinct, "matched_look": true, "strength": strength * 100.0 })));
     }
-    let solves = solve_all(c.cat, preset, looks, &list, strength, pooled, &CancelFlag::default(), &mut |_| {})?;
+    let solves = solve_all(c.cat, vibe, looks, &list, strength, pooled, &CancelFlag::default(), &mut |_| {})?;
     let (n, weak, matched, copied) = (solves.results.len(), solves.weak, solves.matched, solves.copied);
     let (skipped, line) = (solves.skipped.len(), how_line(matched, copied, weak, &solves.skipped));
     if dry {
@@ -487,7 +487,7 @@ fn apply_matching(c: &Ctx, preset: &Preset, looks: &Looks, paths: &Value) -> Res
         // Every photo would look too different from the source: nothing is written.
         return Ok(Run::Done(json!({ "changed": 0, "photos": n, "matched_count": matched, "copied_count": copied, "skipped_count": skipped, "couldnt_match": weak, "line": line, "strength": strength * 100.0, "results": solves.results, "matched_look": true })));
     }
-    let payload = apply_payload(preset, &list, solves.per, p.get("actor"), p.get("seq"));
+    let payload = apply_payload(vibe, &list, solves.per, p.get("actor"), p.get("seq"));
     let results = solves.results;
     match develop::many(&payload)? {
         Run::Ops(mut change) => {
@@ -511,8 +511,8 @@ fn apply_matching(c: &Ctx, preset: &Preset, looks: &Looks, paths: &Value) -> Res
 }
 
 pub fn list(c: &Ctx) -> Result<Run, String> {
-    let presets: Vec<Value> = load(c.cat).iter().map(Preset::to_json).collect();
-    Ok(Run::Done(json!({ "presets": presets })))
+    let vibes: Vec<Value> = load(c.cat).iter().map(Vibe::to_json).collect();
+    Ok(Run::Done(json!({ "vibes": vibes })))
 }
 
 pub fn delete(c: &Ctx) -> Result<Run, String> {
@@ -521,7 +521,7 @@ pub fn delete(c: &Ctx) -> Result<Run, String> {
     let before = all.len();
     all.retain(|x| !x.name.eq_ignore_ascii_case(&name));
     if all.len() == before {
-        return Err(format!("There is no preset called \"{name}\"."));
+        return Err(format!("There is no vibe called \"{name}\"."));
     }
     store(c.cat, &all)?;
     crate::bus_bridge::publish(CHANGED, json!({}));
@@ -547,15 +547,15 @@ mod tests {
         assert_eq!(clean_name(&json!({ "name": "x".repeat(NAME_MAX) })).unwrap().len(), NAME_MAX);
     }
 
-    /// A preset survives a restart: it is in the catalog file, not in memory.
+    /// A vibe survives a restart: it is in the catalog file, not in memory.
     #[test]
-    fn presets_are_in_the_catalog_and_survive_a_restart() {
-        let root = std::env::temp_dir().join(format!("sl-presets-{}", std::process::id()));
+    fn vibes_are_in_the_catalog_and_survive_a_restart() {
+        let root = std::env::temp_dir().join(format!("sl-vibes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let file = root.join("t.slcat");
-        let moody = Preset { name: "Moody".into(), groups: vec!["light".into()], settings: json!({ "exposure": -0.3, "contrast": 20 }).as_object().unwrap().clone(), targets: None, neutral: None };
-        let airy = Preset { name: "airy".into(), groups: vec!["light".into(), "colour".into()], settings: json!({ "exposure": 0.5 }).as_object().unwrap().clone(), targets: None, neutral: None };
+        let moody = Vibe { name: "Moody".into(), groups: vec!["light".into()], settings: json!({ "exposure": -0.3, "contrast": 20 }).as_object().unwrap().clone(), targets: None, neutral: None };
+        let airy = Vibe { name: "airy".into(), groups: vec!["light".into(), "colour".into()], settings: json!({ "exposure": 0.5 }).as_object().unwrap().clone(), targets: None, neutral: None };
         {
             let cat = Catalog::open_at(&file, None).unwrap().0;
             assert!(load(&cat).is_empty());
@@ -570,10 +570,10 @@ mod tests {
     }
 
     #[test]
-    fn a_preset_round_trips_through_json() {
-        let p = Preset { name: "Moody".into(), groups: vec!["light".into()], settings: json!({ "exposure": -0.3 }).as_object().unwrap().clone(), targets: None, neutral: None };
-        assert_eq!(Preset::from_json(&p.to_json()), Some(p));
-        assert_eq!(Preset::from_json(&json!({ "name": "x" })), None, "an entry that does not read is skipped");
+    fn a_vibe_round_trips_through_json() {
+        let p = Vibe { name: "Moody".into(), groups: vec!["light".into()], settings: json!({ "exposure": -0.3 }).as_object().unwrap().clone(), targets: None, neutral: None };
+        assert_eq!(Vibe::from_json(&p.to_json()), Some(p));
+        assert_eq!(Vibe::from_json(&json!({ "name": "x" })), None, "an entry that does not read is skipped");
     }
 
     fn sample_look() -> LookTargets {
@@ -584,7 +584,7 @@ mod tests {
     }
 
     #[test]
-    fn a_look_survives_the_preset_json_and_a_bad_one_is_dropped() {
+    fn a_look_survives_the_vibe_json_and_a_bad_one_is_dropped() {
         let t = sample_look();
         assert_eq!(targets_from_json(&targets_to_json(&t)), Some(t));
         let mut broken = targets_to_json(&t);
@@ -595,22 +595,22 @@ mod tests {
         assert_eq!(targets_from_json(&faceless).unwrap().light.face_lstar, None);
     }
 
-    /// A preset matches its look only when it carries Light or Colour; Detail alone copies.
+    /// A vibe matches its look only when it carries Light or Colour; Detail alone copies.
     #[test]
-    fn a_preset_matches_a_look_only_for_light_and_colour() {
-        let mk = |groups: &[&str], targets: Option<Value>| Preset { name: "p".into(), groups: groups.iter().map(|g| g.to_string()).collect(), settings: Map::new(), neutral: targets.clone(), targets };
+    fn a_vibe_matches_a_look_only_for_light_and_colour() {
+        let mk = |groups: &[&str], targets: Option<Value>| Vibe { name: "p".into(), groups: groups.iter().map(|g| g.to_string()).collect(), settings: Map::new(), neutral: targets.clone(), targets };
         let t = Some(targets_to_json(&sample_look()));
         assert!(mk(&["light"], t.clone()).looks().is_some() && mk(&["colour", "detail"], t.clone()).looks().is_some());
         assert!(mk(&["detail", "effects"], t.clone()).looks().is_none(), "nothing to match: it copies");
         assert!(mk(&["light"], None).looks().is_none(), "no stored look: the old copy");
         let json = mk(&["light"], t).to_json();
         assert_eq!(json["matches_look"], json!(true));
-        assert_eq!(Preset::from_json(&json).unwrap().targets, Some(targets_to_json(&sample_look())), "the developed look is read back");
-        assert_eq!(Preset::from_json(&json).unwrap().neutral, Some(targets_to_json(&sample_look())), "and the neutral one");
+        assert_eq!(Vibe::from_json(&json).unwrap().targets, Some(targets_to_json(&sample_look())), "the developed look is read back");
+        assert_eq!(Vibe::from_json(&json).unwrap().neutral, Some(targets_to_json(&sample_look())), "and the neutral one");
     }
 
     /// The solve's values are put on the photo in Develop's units, blended from neutral by the strength, for the
-    /// groups the preset carries only.
+    /// groups the vibe carries only.
     #[test]
     fn solved_values_are_shown_in_develop_units_and_scaled_by_strength() {
         let mut params = storylight_pipeline::PipelineParams::default();
@@ -634,7 +634,7 @@ mod tests {
     /// Develop's units, and accepted by the change that writes them.
     #[test]
     fn a_look_measured_from_a_photo_is_solved_on_a_photo_and_written_as_settings() {
-        if !crate::export::gpu_or_skip("the matching preset") {
+        if !crate::export::gpu_or_skip("the matching vibe") {
             return;
         }
         let root = std::env::temp_dir().join(format!("sl-match-{}", std::process::id()));
@@ -653,17 +653,17 @@ mod tests {
         let cancel = CancelFlag::default();
         let look = crate::export::measure_look(&cat, &path, &cancel, Some(bright)).unwrap_or_else(|f| panic!("{}", f.message()));
         let neutral = crate::export::measure_neutral_look(&cat, &path, &cancel).unwrap_or_else(|f| panic!("{}", f.message()));
-        let preset = Preset { name: "Bright".into(), groups: vec!["light".into(), "colour".into(), "detail".into()], settings: json!({ "exposure": 0.5, "sharpen_amount": 30 }).as_object().unwrap().clone(), targets: Some(targets_to_json(&look)), neutral: Some(targets_to_json(&neutral)) };
+        let vibe = Vibe { name: "Bright".into(), groups: vec!["light".into(), "colour".into(), "detail".into()], settings: json!({ "exposure": 0.5, "sharpen_amount": 30 }).as_object().unwrap().clone(), targets: Some(targets_to_json(&look)), neutral: Some(targets_to_json(&neutral)) };
         let looks = Looks { neutral, developed: look };
         let list = vec![path.clone(), path.clone()];
         let mut steps = Vec::new();
-        let solves = solve_all(&cat, &preset, &looks, &list, 1.0, false, &cancel, &mut |n| steps.push(n)).unwrap_or_else(|e| panic!("{e}"));
+        let solves = solve_all(&cat, &vibe, &looks, &list, 1.0, false, &cancel, &mut |n| steps.push(n)).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(steps, [1], "a path listed twice is solved once");
         assert_eq!((solves.results.len(), solves.matched, solves.copied, solves.weak), (1, 1, 0, 0), "the photo is in its own light: matched. {:?}", solves.results);
         assert_eq!(solves.results[0]["how"], json!("matched"));
         let ev = solves.per[&path]["exposure"].as_f64().unwrap();
         assert!((ev - 0.5).abs() < 0.25, "the +0.5 EV look comes back as about +0.5: {ev}");
-        let payload = apply_payload(&preset, &list, solves.per, None, None);
+        let payload = apply_payload(&vibe, &list, solves.per, None, None);
         assert_eq!(payload["settings"], json!({ "sharpen_amount": 30 }), "the sliders the look decides are not copied; detail is");
         develop::check_settings(payload["per_photo"][&path].as_object().unwrap()).expect("the solved values are valid settings");
 
@@ -677,7 +677,7 @@ mod tests {
         let other = root.join("b.jpg");
         blue.save(&other).unwrap();
         let other_path = other.to_string_lossy().into_owned();
-        let copies = solve_all(&cat, &preset, &looks, &[other_path.clone()], 0.5, false, &cancel, &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
+        let copies = solve_all(&cat, &vibe, &looks, &[other_path.clone()], 0.5, false, &cancel, &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
         let ratio = copies.results[0]["tonal_range_vs_source"].as_f64().expect("the result's tonal range is always reported");
         if ratio < f64::from(storylight_pipeline::look::FLATTER_THAN_SOURCE) {
             assert_eq!((copies.matched, copies.copied, copies.skipped.len()), (0, 0, 1), "{:?}", copies.results);
@@ -690,7 +690,7 @@ mod tests {
             assert_eq!(copies.per[&other_path]["exposure"].as_f64(), Some(0.25), "the saved +0.5 EV at half strength");
         }
         // A photo left out has no entry in `per` and is not even in the change's paths.
-        let untouched = apply_payload(&preset, &[other_path.clone(), path.clone()], solves_per_for(&path), None, None);
+        let untouched = apply_payload(&vibe, &[other_path.clone(), path.clone()], solves_per_for(&path), None, None);
         assert_eq!(untouched["paths"], json!([path]));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -705,13 +705,13 @@ mod tests {
     /// strength; the line says how the batch went.
     #[test]
     fn copied_values_are_the_saved_ones_scaled_and_the_line_says_how_it_went() {
-        let p = Preset { name: "p".into(), groups: vec!["light".into(), "colour".into(), "detail".into()], settings: json!({ "exposure": 0.8, "temp": 10, "contrast": -20, "sharpen_amount": 30 }).as_object().unwrap().clone(), targets: None, neutral: None };
+        let p = Vibe { name: "p".into(), groups: vec!["light".into(), "colour".into(), "detail".into()], settings: json!({ "exposure": 0.8, "temp": 10, "contrast": -20, "sharpen_amount": 30 }).as_object().unwrap().clone(), targets: None, neutral: None };
         let all = copied_settings(&p, 1.0);
         assert_eq!((all["exposure"].as_f64(), all["temp"].as_f64(), all["contrast"].as_f64()), (Some(0.8), Some(10.0), Some(-20.0)));
         assert!(!all.contains_key("sharpen_amount"), "detail is not decided by the look");
         assert_eq!(copied_settings(&p, 0.5)["contrast"].as_f64(), Some(-10.0));
         assert!(copied_settings(&p, 0.0).values().all(|v| v.as_f64() == Some(0.0)));
-        let colour_only = Preset { groups: vec!["colour".into()], ..p.clone() };
+        let colour_only = Vibe { groups: vec!["colour".into()], ..p.clone() };
         assert!(copied_settings(&colour_only, 1.0).contains_key("temp") && !copied_settings(&colour_only, 1.0).contains_key("exposure"));
         assert_eq!(how_line(18, 0, 0, &[]), "matched 18");
         assert_eq!(how_line(18, 6, 2, &[]), "matched 18, copied the values on 6 (different light); 2 couldn't fully match");

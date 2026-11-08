@@ -4,7 +4,7 @@
 //!
 //! `edit.jpg` is the raw developed by someone else (here, JW's Lightroom export of his own edit); `key=value` are the
 //! slider values of that edit in Develop's units (exposure=0.3 contrast=7 highlights=-100 ...), which is what a
-//! copy-the-numbers preset would put on the photo. Three renders of the raw at 256 px are held against the edit
+//! copy-the-numbers vibe would put on the photo. Three renders of the raw at 256 px are held against the edit
 //! (resized to the same size), by the mean per-pixel dE76 and by the look residual (`look::residual`):
 //!   neutral          every slider 0
 //!   copy the numbers the edit's own slider values

@@ -27,7 +27,7 @@ gaps mostly sit next to measured values.
 - Synchronize on the real E:;
 - #692(b) on a cold disk;
 - Auto fitted on 8 photos;
-- presets tested on 1;
+- vibes tested on 1;
 - the slider ends;
 - dark-corners on a sample.
 
@@ -293,7 +293,7 @@ sharp/soft and eyes open/closed, people and objects present.
 | pipeline.md:419-424 | fit view "edit of the average" against "average of edits": "read from the code, not measured" | fit view doesn't predict the full-size result near highlights | diff fit-view against a downscaled full render on 10 frames |
 | color-profiles.md:86-87 | the dual-illuminant solve "converges in two or three passes, capped at four" | mixed-light frames stop unconverged | log iterations and residual over 1,000 frames |
 | export.md:88-90 | quality 100 exports "roughly 20-40 MB per 45 MP photo; measure it" (never written back) | exports fill a disk or crawl to USB | export 20 raws; list sizes |
-| presets-match-the-look.md:83-86 | about 1 s a photo, 200 photos in 3-4 minutes: "measure before promising" (built since) | batch apply much slower than promised | time 50 photos cold and warm |
+| vibes-match-the-look.md:83-86 | about 1 s a photo, 200 photos in 3-4 minutes: "measure before promising" (built since) | batch apply much slower than promised | time 50 photos cold and warm |
 
 ## G. HDR merge
 

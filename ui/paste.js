@@ -64,7 +64,7 @@ function settingsGroupNames(ids) {
   return SETTINGS_GROUPS.filter((g) => ids.includes(g.id)).map((g) => g.name).join(", ");
 }
 
-/// The Copy settings and Presets cards float over Develop, whose photo is a native window that paints above
+/// The Copy settings and Vibes cards float over Develop, whose photo is a native window that paints above
 /// every HTML element, so each holds the photo out of the way while it is open (STYLE.md, "the native viewport")
 /// and closes on Esc, on a click away, and when Develop is left (#681). `who` names the overlay for
 /// suspendViewportForOverlay; the returned function closes it, whatever closed it.
