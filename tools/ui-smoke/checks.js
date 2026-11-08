@@ -15503,6 +15503,44 @@
       }
     }
 
+    // --- #872: the grid's thumbnails go out well ahead of the scroll (tiles within four viewports are eager; the rest stay lazy) ------------------------
+    {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const scroller = document.createElement("div");
+      scroller.style.cssText = "position:fixed;left:0;top:0;width:300px;height:200px;overflow-y:auto;z-index:-1";
+      const body = document.createElement("div");
+      scroller.appendChild(body);
+      document.body.appendChild(scroller);
+      let watch = null;
+      try {
+        // 60 tiles of 100 px: the viewport is 200 px, so four viewports each way is 800 px below the top: the first ~10 tiles
+        body.innerHTML = Array.from({ length: 60 }, (_, i) => `<div style="height:100px"><img class="thumb" loading="lazy" data-i="${i}" alt=""></div>`).join("");
+        watch = thumbAheadWatch(scroller, body);
+        await wait(150);
+        const loading = (i) => body.querySelector(`img[data-i="${i}"]`).loading;
+        ok("a tile near the viewport is eager at once, one within four viewports too", loading(0) === "eager" && loading(5) === "eager" && loading(9) === "eager", [0, 5, 9].map(loading).join());
+        ok("a tile far beyond the look-ahead stays lazy: a big library is not asked for all at once", loading(30) === "lazy" && loading(59) === "lazy", [30, 59].map(loading).join());
+        // (a scroll's observer callback needs a frame this harness does not run; the scroll case was measured in real Chrome, see #872)
+        const seen = [];
+        const observe = watch.io.observe.bind(watch.io);
+        watch.io.observe = (el) => { seen.push(el.dataset.i); observe(el); };
+        const near = document.createElement("div");
+        near.innerHTML = `<img class="thumb" loading="lazy" data-i="near" alt=""><img class="thumb" loading="eager" data-i="skip" alt="">`;
+        body.children[3].appendChild(near);
+        await wait(50);
+        ok("a tile drawn later (the grid is redrawn by innerHTML) is watched too, and an eager one is not", seen.join() === "near", seen.join());
+        ok("a stand-in with no scroller does nothing (a page without the grid)", thumbAheadWatch(null, body) === null);
+        const served = thumbServedWatch(scroller);
+        ok("the request timing is watched when the browser can (and reports nothing when no thumbnail was asked for)", served === null || (typeof served.report === "function" && (served.report(), true)));
+        if (served) { clearInterval(served.timer); served.obs.disconnect(); }
+      } catch (e) {
+        results.push({ name: "thumbnail look-ahead (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        if (watch) { watch.io.disconnect(); watch.mo.disconnect(); }
+        scroller.remove();
+      }
+    }
+
     // --- #864: 'Store data to train Auto' (Settings > Develop), on by default, with the count of stored runs and the confirmed delete ----------------
     {
       const savedReply = window.__SL_BUS_REPLY, savedAsk = askUser;

@@ -8064,3 +8064,81 @@ async function paletteGoElsewhere(hit, text) {
   }
   return true;
 }
+
+
+// ---- the grid's thumbnails well ahead of the scroll, and a measure of how long they take (#872) ----------------------------------------
+// JW (2026-11-08): scrolling up a collection, "the thumbnails are drawing as they are exposed", where he expected them well ahead.
+// The browser starts a lazy image (`loading="lazy"`) only about 1250 px from the viewport, which at a fast wheel is half a second: any
+// answer slower than that arrives after its tile is in view. (Measured in headless Chrome, 163 stacks and 815 tiles at 2500 px/s: with an
+// answer in 3 ms every tile is ready when it appears; with 500 ms a third arrive late, with `content-visibility` or without it.) So the
+// tiles within THUMB_AHEAD_VIEWPORTS viewports either side of the grid's scroller are made eager: the request goes out well before it is
+// needed, and a tile further off stays lazy, so a big library is never asked for all at once.
+const THUMB_AHEAD_VIEWPORTS = 4;
+
+/// Make a tile eager once it is within the look-ahead of the scroller. `scroller` is the element that scrolls the grid, `body` where the
+/// tiles are (drawn and redrawn by innerHTML: a MutationObserver finds the new ones).
+function thumbAheadWatch(scroller, body) {
+  if (!scroller || !body || typeof IntersectionObserver !== "function" || typeof MutationObserver !== "function") return null;
+  const io = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        e.target.loading = "eager";
+        io.unobserve(e.target);
+      }
+    },
+    { root: scroller, rootMargin: `${THUMB_AHEAD_VIEWPORTS * 100}% 0px` }
+  );
+  const lazy = (n) => (n.nodeType !== 1 ? [] : n.matches("img.thumb[loading=lazy]") ? [n] : [...n.querySelectorAll("img.thumb[loading=lazy]")]);
+  const mo = new MutationObserver((muts) => muts.forEach((m) => m.addedNodes.forEach((n) => lazy(n).forEach((i) => io.observe(i)))));
+  mo.observe(body, { childList: true, subtree: true });
+  lazy(body).forEach((i) => io.observe(i));
+  return { io, mo };
+}
+
+/// How long the thumb:// requests take as the page sees them (from the request to the last byte: the wait for the handler, the handler's own
+/// time and the transfer), and how fast the grid was scrolled, as one `thumbs.served` event every THUMB_REPORT_MS while there are any. The
+/// handler writes its own `thumb.served` (by how each answer was made): the two together say where a tile's time went.
+const THUMB_REPORT_MS = 3000;
+
+function thumbServedWatch(scroller) {
+  if (typeof PerformanceObserver !== "function" || typeof EvLog === "undefined") return null;
+  let ms = [];
+  let fastest = 0; // the fastest scroll in the window, px per second
+  let at = 0;
+  let top = 0;
+  if (scroller) {
+    scroller.addEventListener(
+      "scroll",
+      () => {
+        const now = performance.now();
+        if (at && now > at) fastest = Math.max(fastest, (Math.abs(scroller.scrollTop - top) / (now - at)) * 1000);
+        at = now;
+        top = scroller.scrollTop;
+      },
+      { passive: true }
+    );
+  }
+  const obs = new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) if (e.name.startsWith("http://thumb.localhost/")) ms.push(e.responseEnd - e.startTime);
+  });
+  try {
+    obs.observe({ type: "resource", buffered: false });
+  } catch (_) {
+    return null;
+  }
+  const report = () => {
+    if (!ms.length) return;
+    const v = ms.sort((a, b) => a - b);
+    const q = (p) => Math.round(v[Math.round((v.length - 1) * p)]);
+    EvLog.event("thumbs.served", { n: v.length, extra: { p50: q(0.5), p90: q(0.9), max: q(1), scroll_px_s: Math.round(fastest) } });
+    ms = [];
+    fastest = 0;
+  };
+  return { obs, timer: setInterval(report, THUMB_REPORT_MS), report };
+}
+
+if (typeof document !== "undefined" && document.getElementById("view-library")) {
+  thumbAheadWatch(document.getElementById("view-library"), document.getElementById("library-body"));
+  thumbServedWatch(document.getElementById("view-library"));
+}
