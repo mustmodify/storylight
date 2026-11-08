@@ -4271,7 +4271,10 @@ function unseatPhotos(grid) {
 /// n columns of at least 0.8 s fit; one column is today's (#728).
 /// The most columns the level-3 frame column can have (#842: a bound on the plan's loop, far above what a window holds).
 const FRAME_COLUMNS_MAX = 24;
-function frameColumnPlan({ room, over, s, gap, maxAr, H }) {
+/// The least width the picture is left when a landscape stack's frame column is widened to two across (#878): a margin each side and a picture
+/// a person can look at; the info column goes under it when there is not room beside.
+const pvMinPic = () => 2 * PV_MARGIN + 260; // (a function: PV_MARGIN is previewview.js's, loaded after this file)
+function frameColumnPlan({ room, over, s, gap, maxAr, H, wide = false }) {
   const pic = 2 * PV_MARGIN + Math.floor(Math.max(40, H - 2 * PV_MARGIN) * maxAr) + PV_GAP + PV_INFO_W;
   const avail = room - pic - over;
   const min = Math.floor(0.8 * s);
@@ -4281,6 +4284,14 @@ function frameColumnPlan({ room, over, s, gap, maxAr, H }) {
   // screen hid the Library). Such a plan is one column, and the count is capped whatever the numbers are.
   if (min > 0 && avail > 0) { // (NaN fails both tests)
     while (n < FRAME_COLUMNS_MAX && (n + 1) * min + n * gap <= avail) n++;
+  }
+  if (n < 2 && wide && s > 0) {
+    // #878 (JW 2026-11-08: "one-across feels off ... let's try two-across for horizontal orientation"): a landscape stack's frames are TWO across even
+    // where the picture it would have beside them leaves no room for a second column: the column widens, each tile no narrower than 0.8 of the
+    // stack column's and no wider than it, and the picture takes what is left (the info column goes under it), as long as the picture keeps a width
+    // it can be looked at in.
+    const c = Math.min(s, Math.max(min, Math.floor((room - over - pvMinPic() - gap) / 2)));
+    if (c >= min && over + 2 * c + gap + pvMinPic() <= room) return { n: 2, c, pic };
   }
   if (n < 2) return { n: 1, c: s, pic };
   return { n, c: Math.min(s, Math.floor((avail - (n - 1) * gap) / n)), pic };
@@ -4310,7 +4321,7 @@ function layoutDrawer() {
     const over = lr.width - contentNow;
     const sc = parseFloat(document.body.style.getPropertyValue("--sc-w")) || lr.width;
     // room from the drawer's CSS left, not its box: the slide-in's transform moves the box, not the place it is going to
-    const plan = frameColumnPlan({ room: views.library.getBoundingClientRect().right - (parseFloat(getComputedStyle(loupe3).left) || lr.left), over, s: Math.floor(sc - over), gap: SC_GAP_X, maxAr: Math.max(...allArs, 0.3), H: loupe3.clientHeight });
+    const plan = frameColumnPlan({ room: views.library.getBoundingClientRect().right - (parseFloat(getComputedStyle(loupe3).left) || lr.left), over, s: Math.floor(sc - over), gap: SC_GAP_X, maxAr: Math.max(...allArs, 0.3), H: loupe3.clientHeight, wide: landscapeMajority(allFigs.map((f) => f.dataset.path)) });
     if (plan.n >= 2) loupe3.style.setProperty("--fc-w", `${Math.ceil(over) + plan.n * plan.c + (plan.n - 1) * SC_GAP_X + 1}px`);
     else loupe3.style.removeProperty("--fc-w");
     placePreviewView(); // the picture starts where the (now wider) frame column ends
