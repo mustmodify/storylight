@@ -1609,7 +1609,12 @@ async fn mask_overlay_coverage(state: tauri::State<'_, AppState>) -> Result<serd
 /// mask that reads the photo's colours (a brightness or colour rule, or a reference to one), which keeps the kind's icon until the coverage
 /// pass's readback draws it. `aspect` is the picture's width over its height. The UI keeps what comes back by the mask's settings.
 #[tauri::command]
-fn mask_thumb(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<serde_json::Value> {
+async fn mask_thumb(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<serde_json::Value> {
+    // a CPU pass over the stored rasters and a catalog read: off the window thread (CONTRIBUTING 6b)
+    tauri::async_runtime::spawn_blocking(move || mask_thumb_blocking(masks, index, aspect)).await.ok().flatten()
+}
+
+fn mask_thumb_blocking(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<serde_json::Value> {
     use base64::Engine;
     let max = storylight_pipeline::masks::MAX_MASKS;
     let layers = raster_layers(&masks);
@@ -3042,13 +3047,13 @@ mod mask_tests {
             { "id": "m-grad", "components": [{ "kind": "linear", "x0": 50, "y0": 10, "x1": 50, "y1": 90 }] },
             { "id": "m-lum", "components": [{ "kind": "luminance", "lo": 50 }] }
         ] })).unwrap();
-        let t = mask_thumb(edit.masks.clone(), 0, 1.5).expect("a gradient is drawn");
+        let t = mask_thumb_blocking(edit.masks.clone(), 0, 1.5).expect("a gradient is drawn");
         assert_eq!((t["w"].as_u64(), t["h"].as_u64()), (Some(96), Some(64)));
         let alpha = base64::engine::general_purpose::STANDARD.decode(t["alpha"].as_str().unwrap()).unwrap();
         assert_eq!(alpha.len(), 96 * 64);
         assert!(alpha[2 * 96 + 48] > 250 && alpha[61 * 96 + 48] < 5, "full at the top, nothing at the bottom");
-        assert!(mask_thumb(edit.masks.clone(), 1, 1.5).is_none(), "a brightness rule is read back from the GPU instead");
-        assert!(mask_thumb(edit.masks, 5, 1.5).is_none(), "no such mask");
+        assert!(mask_thumb_blocking(edit.masks.clone(), 1, 1.5).is_none(), "a brightness rule is read back from the GPU instead");
+        assert!(mask_thumb_blocking(edit.masks, 5, 1.5).is_none(), "no such mask");
     }
 
     /// #150: a reference stores the target's id; its place is worked out from the ids each time, so a rename or a reorder of the
