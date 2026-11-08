@@ -321,6 +321,92 @@ record("the dev action log gets the type, the time and the frame of every dispat
   });
 }
 
+// ---- the Library's history of locations (ui/state/history.js, #877) ---------------------------------------------------------------------
+{
+  require("../../ui/state/history.js");
+  const H = S.history || require("../../ui/state/history.js").history;
+  const root = { screen: "library", set: "library", coll: null, stack: null, level: 1, photo: null, view: "stacks" };
+  const grid = { ...root, coll: "E:/a" };
+  const stackA = { ...grid, stack: "s1", level: 2 };
+  const prev1 = { ...grid, stack: "s1", level: 3, photo: "E:/a/1.cr3" };
+  const prev2 = { ...prev1, photo: "E:/a/2.cr3" };
+  const build = (...locs) => locs.reduce((h, l) => H.push(h, l), H.empty());
+  const cur = (h) => H.current(h);
+  record("history: an empty history has nowhere to go", () => { const h = H.empty(); is(H.back(h) === null && H.forward(h) === null && !H.canBack(h)); });
+  record("history: pushes make a list and the cursor is on the last", () => { const h = build(root, grid, stackA); eq(h.entries.length, 3); eq(h.cursor, 2); });
+  record("history: the same location twice is one entry, whatever its scroll", () => { const h = H.push(build(root, grid), { ...grid, scroll: 40 }); eq(h.entries.length, 2); });
+  record("history: JW's case: stack, then the grid, then Back is the stack", () => {
+    const h = build(root, grid, stackA, grid);
+    const b = H.back(h);
+    eq(b.loc, stackA);
+    eq(b.h.cursor, 2);
+  });
+  record("history: Back twice and Forward once", () => {
+    let h = build(root, grid, stackA, grid);
+    h = H.back(h).h;
+    h = H.back(h).h;
+    eq(cur(h), grid);
+    h = H.forward(h).h;
+    eq(cur(h), stackA);
+  });
+  record("history: a navigation after Back drops what was ahead", () => {
+    let h = build(root, grid, stackA);
+    h = H.back(h).h;
+    h = H.push(h, { ...grid, coll: "E:/b" });
+    eq(h.entries.length, 3);
+    is(H.forward(h) === null);
+    eq(cur(h).coll, "E:/b");
+  });
+  record("history: Back at the first entry and Forward at the last are null", () => {
+    const h = build(root, grid);
+    is(H.forward(h) === null);
+    is(H.back(H.back(h).h) === null);
+  });
+  record("history: a location that is gone is skipped, going back and going forward", () => {
+    const h = build(root, grid, stackA, { ...grid, coll: "E:/b" });
+    const gone = (l) => l.coll !== "E:/a" || l.stack !== "s1";
+    eq(H.back(h, gone).loc, grid);
+    const at0 = { ...h, cursor: 1 };
+    eq(H.forward(at0, (l) => l.coll === "E:/b").loc.coll, "E:/b");
+    is(H.back(h, () => false) === null);
+  });
+  record("history: stepping through photos in a preview replaces the entry (it is one place)", () => {
+    const h = build(root, grid, stackA, prev1, prev2);
+    eq(h.entries.length, 4);
+    eq(cur(h).photo, "E:/a/2.cr3");
+    eq(H.back(h).loc, stackA);
+  });
+  record("history: opening the preview from the drawer, and closing it, are places", () => {
+    const h = build(grid, stackA, prev1, stackA);
+    eq(h.entries.length, 4);
+  });
+  record("history: the scroll of an entry is kept and is what Back finds", () => {
+    let h = build(root, grid);
+    h = H.setScroll(h, 120);
+    h = H.push(h, stackA);
+    const b = H.back(h);
+    eq(b.loc.scroll, 120);
+    eq(b.loc.coll, "E:/a");
+  });
+  record("history: another screen is a location of its own, and Back from it is the one before", () => {
+    const h = build(stackA, { screen: "settings" });
+    eq(H.back(h).loc, stackA);
+  });
+  record("history: develop on a photo is a place per photo, apart from the stack's", () => {
+    const d = { screen: "develop", coll: "E:/a", stack: "s1", photo: "E:/a/1.cr3" };
+    const h = build(stackA, d, { ...d, photo: "E:/a/2.cr3" });
+    eq(h.entries.length, 3);
+  });
+  record("history: it never changes what it is given, and it is bounded", () => {
+    const h = deepFreeze(build(root, grid));
+    H.push(h, stackA); H.back(h); H.setScroll(h, 3);
+    let big = H.empty();
+    for (let i = 0; i < H.MAX + 30; i++) big = H.push(big, { ...grid, coll: "E:/c" + i });
+    eq(big.entries.length, H.MAX);
+    eq(big.cursor, H.MAX - 1);
+  });
+}
+
 if (failures.length) {
   console.error(`${failures.length} failed, ${passed} passed:\n  ` + failures.join("\n  "));
   process.exit(1);
