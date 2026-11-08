@@ -1417,8 +1417,7 @@ if (window.Bus) window.Bus.on("photo.collection.changed", (p) => {
   readAfterMove(here).then((g) => {
     if (!openCollection || !samePath(openCollection.path, here)) return; // the user left while it read
     groupings = g;
-    openGrouping = null;
-    renderCollection();
+    paintKeepingOpenStack(openStackFiles());
   }).catch(() => {});
 });
 
@@ -1603,7 +1602,7 @@ function sendOrder(path, list, prev) {
     if (prev && openCollection && samePath(openCollection.path, path) && groupings === list) {
       groupings = prev;
       groupingsCache.set(path, prev);
-      renderCollectionLive();
+      renderCollectionLive(stackOpen()); // (#876: the open stack stays open)
     }
     slog(`reorder failed, order put back: ${e}`, "error");
   });
@@ -5713,6 +5712,25 @@ function removeMenuItems(n) {
   ];
 }
 
+/// The file names of the photos in the open stack's drawer; null when no stack is open, or when it is the derived Shortlist view.
+function openStackFiles() {
+  if (!stackOpen() || shortlistViewOpen() || !openLoupeG) return null;
+  return openLoupeG.frames.map((f) => f.filename);
+}
+
+/// Paint after photos left (or came back to) the open collection and `groupings` has been read again: the open stack stays open and shows what is left of it
+/// (found by its photos, since its key can change); it closes, and the stack column stays, only when none of its photos is left (#876: nothing done in the
+/// open-stack view closes the stack while the stack exists). `was` is openStackFiles() from before; null means no stack was open.
+function paintKeepingOpenStack(was) {
+  if (!was) {
+    openGrouping = null;
+    renderCollection();
+    return;
+  }
+  const left = was.filter((fn) => groupings.some((x) => x.frames.some((f) => f.filename === fn)));
+  refreshLoupeAfterMove(left, [], null);
+}
+
 /// The frames of the open collection called `files` (filenames), as the dialog and the request need them.
 function framesNamed(files) {
   const want = new Set(files.map((f) => f.toLowerCase()));
@@ -5734,10 +5752,8 @@ async function removeFromStorylight(files, afterRemove) {
     await Bus.request("photo.remove.run", { collection: path, files: frames.map((f) => f.filename) });
     if (afterRemove) afterRemove();
     if (openCollection && samePath(openCollection.path, path)) {
-      if (stackOpen()) closeLoupe();
       groupings = await readAfterMove(path);
-      openGrouping = null;
-      renderCollection();
+      paintKeepingOpenStack(openStackFiles());
     }
     return true;
   } catch (e) {
@@ -5762,10 +5778,8 @@ async function deleteFromDisk(files, afterRemove) {
     const r = await Bus.request("photo.delete.run", { collection: path, files: frames.map((f) => f.filename) });
     if (afterRemove) afterRemove();
     if (openCollection && samePath(openCollection.path, path)) {
-      if (stackOpen()) closeLoupe();
       groupings = await readAfterMove(path);
-      openGrouping = null;
-      renderCollection();
+      paintKeepingOpenStack(openStackFiles());
     }
     const skipped = (r && r.skipped) || [];
     if (skipped.length) alert(`Not deleted: ${skipped.map((s) => `${s.file} (${s.why})`).join("; ")}`);
@@ -5786,8 +5800,7 @@ if (window.Bus) window.Bus.on("photo.remove.changed", (p) => {
   readAfterMove(here).then((g) => {
     if (!openCollection || !samePath(openCollection.path, here)) return; // the user left while it read
     groupings = g;
-    openGrouping = null;
-    renderCollection();
+    paintKeepingOpenStack(openStackFiles());
   }).catch(() => {});
 });
 
@@ -5821,12 +5834,14 @@ function showFrameMenu(x, y, g) {
     try {
       // Create a stack from the selection; exclusive membership pulls these
       // frames out of whatever stacks they were in.
-      await stackUpdate({ uuid: null, images: files });
+      const was = openStackFiles();
+      await stackUpdate({ uuid: null, images: files, keepLoupe: !!was });
       clearFrameSelection();
-      openGrouping = null;
+      if (was) refreshLoupeAfterMove(was.filter((fn) => !files.includes(fn)), [], null); // what is left of the open stack stays open (#876)
+      else openGrouping = null;
     } catch (e) {
       alert(`Could not create stack: ${e}`);
-      renderCollection();
+      renderCollection(stackOpen());
     }
   };
   menu.querySelector('[data-mact="shortlist"]').onclick = () => { hideFrameMenu(); applyShortlist(); };
@@ -5876,8 +5891,7 @@ async function moveToNewCollection(files, afterMove) {
     // The frames left this collection; refresh it if it is still the one open.
     if (openCollection && openCollection.path === path) {
       groupings = await readAfterMove(path);
-      openGrouping = null;
-      renderCollection();
+      paintKeepingOpenStack(openStackFiles());
     }
     const skipped = files.length - c.count; // an earlier move out of this folder took them
     alert(
@@ -6020,6 +6034,8 @@ function wireFrameDrag(fig, g0, panel) {
         .filter(Boolean);
     }
 
+    const was = gNow().frames.map((f) => f.filename);
+    let keep = was; // what the open stack still holds after the drop (#876: it stays open unless it is empty)
     const release = await holdBackground(path); // the user's move preempts the scan
     try {
       if (s.target) {
@@ -6044,15 +6060,15 @@ function wireFrameDrag(fig, g0, panel) {
         // Dropped on empty space: a new stack of just these frames.
         const r = await stackRequest({ path, uuid: null, images: files });
         if (!adoptStacks(path, r)) return;
+        keep = was.filter((fn) => !files.includes(fn));
       }
       clearFrameSelection();
-      openGrouping = null;
     } catch (e) {
       alert(`Could not update stacks: ${e}`);
     } finally {
       release();
     }
-    renderCollection();
+    refreshLoupeAfterMove(keep, [], null);
   };
   fig.addEventListener("pointerup", finish);
   fig.addEventListener("pointercancel", finish);
@@ -6102,7 +6118,7 @@ window.addEventListener("pointerup", () => {
   dragState = null;
   if (pendingRegroup) {
     pendingRegroup = false;
-    renderCollectionLive();
+    renderCollectionLive(stackOpen()); // (#876: the open stack stays open)
   }
 });
 
@@ -6243,7 +6259,7 @@ function wireStackDrag(g0, stack) {
     const applyDeferred = () => {
       if (pendingRegroup) {
         pendingRegroup = false;
-        renderCollectionLive();
+        renderCollectionLive(stackOpen()); // (#876: the open stack stays open)
       }
     };
 

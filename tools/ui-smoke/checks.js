@@ -14791,6 +14791,56 @@
         press("Escape", document.body);
         await wait();
         ok("...and a second Escape closes the stack", openGrouping === null || !document.querySelector(".stack-loupe:not(.leaving)"), String(openGrouping));
+
+        // photos leaving the open collection from elsewhere (dragged to another collection, removed, undone): the open stack stays open with the rest
+        {
+          const emit = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });
+          const savedOpen = window.__SL_CANNED.library_open;
+          const alertWas = window.alert;
+          const replyWas = window.__SL_BUS_REPLY;
+          const told = [];
+          window.alert = (m) => told.push(String(m)); // a headless page that is told something waits for ever
+          const reopen = async (src) => {
+            try { closeLoupe(); } catch (e) {}
+            groupings = src;
+            renderCollection();
+            expandStack(groupings[0], null);
+            await wait();
+          };
+          const fresh = (n1names, withN2 = true) => [...(n1names.length ? [mk("n1", n1names)] : []), ...(withN2 ? [mk("n2", ["d", "e"])] : [])];
+          const files = () => [...document.querySelectorAll(".stack-loupe:not(.leaving) .frame-grid figure[data-file]")].map((f) => f.dataset.file).join();
+          try {
+            await reopen(fresh(["a", "b", "c"]));
+            ok("(stack n1 open again, three photos)", open() && files() === "a.cr3,b.cr3,c.cr3", files());
+            window.__SL_CANNED.library_open = fresh(["a", "c"]);
+            emit("photo.collection.changed", { from: "e:/x876", to: "e:/other876", files: ["b.cr3"] });
+            await wait(); await wait();
+            ok("#876: photos dragged to another collection leave the open stack open, showing the rest", open() && files() === "a.cr3,c.cr3", `${openGrouping} ${files()}`);
+            window.__SL_CANNED.library_open = fresh([]);
+            emit("photo.collection.changed", { from: "e:/x876", to: "e:/other876", files: ["a.cr3", "c.cr3"] });
+            await wait(); await wait();
+            ok("...and when every photo of it has left, the stack closes and the grid is there", openGrouping === null && !document.querySelector(".stack-loupe:not(.leaving)") && !!card("n2"), String(openGrouping));
+
+            await reopen(fresh(["a", "b", "c"]));
+            window.__SL_CANNED.library_open = fresh(["b", "c"]);
+            emit("photo.remove.changed", { collection: "e:/x876", files: ["a.cr3"] });
+            await wait(); await wait();
+            ok("#876: photos removed from Storylight (an undo or Claude) leave the open stack open, showing the rest", open() && files() === "b.cr3,c.cr3", `${openGrouping} ${files()}`);
+
+            // the drawer's own frame menu: New stack from the selection, the rest of the open stack stays open
+            await reopen(fresh(["a", "b", "c"]));
+            window.__SL_BUS_REPLY = { ...(replyWas || {}), "stack.set": { groupings: [mk("n1", ["a", "c"]), mk("n3", ["b"]), mk("n2", ["d", "e"])] } };
+            frameSelection = new Set(["b.cr3"]);
+            showFrameMenu(20, 20, openLoupeG);
+            document.querySelector('#frame-menu [data-mact="stack"]').click();
+            await wait(); await wait();
+            ok("#876: a new stack made from the drawer's selection leaves what is left of the open stack open", open() && files() === "a.cr3,c.cr3", `${openGrouping} ${files()}`);
+          } finally {
+            window.__SL_CANNED.library_open = savedOpen;
+            window.alert = alertWas;
+            window.__SL_BUS_REPLY = replyWas;
+          }
+        }
       } catch (e) {
         results.push({ name: "#876 naming with a stack open (threw)", pass: false, detail: String((e && e.stack) || e) });
       } finally {
