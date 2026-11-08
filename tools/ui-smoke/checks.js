@@ -23,6 +23,9 @@
     results.push({ name: "uncaught error during the run", pass: false, detail: String((ev.error && ev.error.stack) || ev.message) });
   });
   window.addEventListener("unhandledrejection", (ev) => results.push({ name: "unhandled rejection during the run", pass: false, detail: String((ev.reason && ev.reason.stack) || ev.reason) }));
+  // The Masks tab's drill-in and its way back are a transition when a click asks for one (#853); under --motion a check that looks at the
+  // panel right after such a click settles it first (the transition itself is looked at in its own section).
+  const settleMasks = () => { if (typeof renderMasksPanel === "function" && renderMasksPanel.motion) renderMasksPanel.motion.finish(); };
   const ok = (name, cond, detail) => results.push({ name, pass: !!cond, detail: cond ? "" : detail || "" });
   // A check that cannot be *observed* in this environment is neither a pass nor
   // a failure. Reporting it as either is a lie — green hides a real gap, red
@@ -1546,7 +1549,7 @@
       ok("Masks is a group of Develop, with a dot only when the photo has masks", DEVELOP_TABS.some((t) => t.id === "masks") && !tabDirty("masks"));
       ok("with none, the tab says so and offers the tiles (#853)", /No masks/.test(host.textContent) && !!host.querySelector('[data-mask-new="luminance"]') && host.querySelectorAll(".mask-tile").length === 12);
 
-      host.querySelector('[data-mask-new="luminance"]').click();
+      host.querySelector('[data-mask-new="luminance"]').click(); settleMasks();
       ok("The Brightness tile makes a brightness-range mask and opens it in the photo's edit: the highlights, with a soft edge, nothing adjusted yet",
         developState.masks.length === 1 && developState.masks[0].components[0].kind === "luminance" && developState.masks[0].components[0].lo === 50 && developState.masks[0].amount === 100 && Object.values(developState.masks[0].local).every((v) => v === 0), JSON.stringify(developState.masks));
       ok("...drawn as a card with its range and local sliders, and the tab's dot is on", host.querySelectorAll(".mask-card").length === 1 && host.querySelectorAll("[data-lk]").length === 12 && host.querySelectorAll("[data-ck]").length >= 4 && tabDirty("masks"));
@@ -1636,7 +1639,7 @@
       applyDevelop(null);
       ok("a photo with none shows none", developState.masks.length === 0 && /No masks/.test(host.textContent));
 
-      host.querySelector('[data-mask-new="luminance"]').click();
+      host.querySelector('[data-mask-new="luminance"]').click(); settleMasks();
       host.querySelector("[data-mask-del]").click();
       ok("Delete removes the mask", developState.masks.length === 0);
       const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
@@ -1672,22 +1675,39 @@
       for (const [id, kind] of [["luminance", "luminance"], ["hue", "hue"], ["linear", "linear"], ["radial", "radial"]]) {
         toList();
         const n = developState.masks.length;
-        tile(id).click();
+        tile(id).click(); settleMasks();
         const m = developState.masks[n];
         ok(`the ${id} tile makes a ${kind} mask, named for it, and opens it`, developState.masks.length === n + 1 && m.components.length === 1 && m.components[0].kind === kind);
         ok(`...it is open: its settings show and the list does not (${id})`, renderMasksPanel.drill === n && !!host.querySelector(".mask-drill .mask-card") && !host.querySelector(".mask-tiles"));
       }
       ok("the new masks are named for what they pick", developState.masks.map((m) => m.name).join() === "Brightness,Colour,Linear gradient,Radial gradient", developState.masks.map((m) => m.name).join());
       // Back and Esc return to the list
-      ok("the Back bar says Masks", /Masks/.test(host.querySelector("#mask-back").textContent));
-      host.querySelector("#mask-back").click();
+      // #853 slice 2: the header is the mask's own row (thumbnail place, name, kind line, eye, trash), the X closes, there is no back arrow
+      const head = host.querySelector(".mask-drill-head");
+      ok("the open mask's header is a mask card: its icon, its name, what kind it is, the overlay, the eye, the trash and the X", !!head && !!head.querySelector(".mask-thumb svg") && head.querySelector(".mask-name").value === "Radial gradient" && /Radial gradient/.test(head.querySelector(".mask-card-kind").textContent) && !!head.querySelector("[data-mask-show]") && !!head.querySelector("[data-mask-eye]") && !!head.querySelector("[data-mask-del]") && !!head.querySelector("#mask-back"), head && head.innerHTML.slice(0, 300));
+      ok("the X is titled Close, and there is no back arrow or '< Masks' pill", head.querySelector("#mask-back").title.startsWith("Close") && !host.querySelector(".mask-backbtn") && !/Back/i.test(head.textContent));
+      ok("delete is the trash can in the header and in a list row, and no \u2715 glyph is left on either", !!head.querySelector("[data-mask-del] svg") && !host.textContent.includes("\u2715"));
+      ok("while a mask is open the panel is scoped: the frame is there and the histogram and the tabs are out of the way", !!host.querySelector(".mask-drill") && document.querySelector("#view-develop > aside").classList.contains("mask-scoped") && getComputedStyle(document.getElementById("dev-tabs")).display === "none" && getComputedStyle(document.getElementById("histogram")).display === "none");
+      const fr = getComputedStyle(host.querySelector(".mask-drill"));
+      ok("the teal frame is closed on all four sides, one width all round", ["Top", "Right", "Bottom", "Left"].every((sd) => fr[`border${sd}Width`] === fr.borderTopWidth && parseFloat(fr[`border${sd}Width`]) > 0 && fr[`border${sd}Style`] === "solid") && fr.borderTopColor === fr.borderLeftColor, `${fr.borderTopWidth} ${fr.borderRightWidth} ${fr.borderBottomWidth} ${fr.borderLeftWidth}`);
+      const aside = document.querySelector("#view-develop > aside");
+      const dr = host.querySelector(".mask-drill").getBoundingClientRect(), ar = aside.getBoundingClientRect();
+      ok("...and inside the panel's own box, so the right edge is on screen", dr.right <= ar.right + 0.5 && dr.left >= ar.left - 0.5, `${dr.right} ${ar.right}`);
+      const sl = host.querySelector('.mask-sec:not(.folded) input[type=range]'), lab = sl.closest(".control").querySelector("label span"), outp = sl.closest(".control").querySelector("output");
+      ok("a slider's track runs from its label's left edge to its value's right edge (no inset)", Math.abs(sl.getBoundingClientRect().left - lab.getBoundingClientRect().left) <= 1 && Math.abs(sl.getBoundingClientRect().right - outp.getBoundingClientRect().right) <= 1, `${sl.getBoundingClientRect().left} ${lab.getBoundingClientRect().left} / ${sl.getBoundingClientRect().right} ${outp.getBoundingClientRect().right}`);
+      ok("the icon buttons turn teal on hover, in the header and in the list rows", [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.selectorText === ".mask-ibtn:hover" && /var\(--mask\)/.test(r.cssText)); } catch (_) { return false; } }));
+      ok("two cards: what it selects (open for a hand-made mask) and what it changes, with a line saying where the changes apply", host.querySelectorAll(".mask-sec").length === 2 && !host.querySelector('.mask-sec[data-sec="sel"]').classList.contains("folded") && /Changes here apply only where Radial gradient is selected/.test(host.querySelector(".mask-scope").textContent));
+      host.querySelector('[data-mask-fold="sel"]').click();
+      ok("a card's heading folds and opens it", host.querySelector('.mask-sec[data-sec="sel"]').classList.contains("folded"));
+      host.querySelector('[data-mask-fold="sel"]').click();
+      host.querySelector("#mask-back").click(); settleMasks();
       ok("Back returns to the list, all four masks in it", renderMasksPanel.drill === -1 && host.querySelectorAll(".mask-row").length === 4 && !!host.querySelector(".mask-tiles"));
-      host.querySelector('.mask-row[data-mask-row="1"]').click();
-      ok("a click on a row opens that mask", renderMasksPanel.drill === 1 && /Colour/.test(host.querySelector(".mask-drill-name").textContent));
-      goBack();
+      host.querySelector('.mask-row[data-mask-row="1"]').click(); settleMasks();
+      ok("a click on a row opens that mask", renderMasksPanel.drill === 1 && /Colour/.test(host.querySelector(".mask-drill-head .mask-card-kind").textContent));
+      goBack(); settleMasks();
       ok("Esc / Back (goBack) returns to the list, and does not leave Develop", renderMasksPanel.drill === -1 && !!host.querySelector(".mask-list"));
       // Combine masks, now that there is a mask
-      tile("mask").click();
+      tile("mask").click(); settleMasks();
       const cm = developState.masks[developState.masks.length - 1];
       ok("Combine masks reads the first mask there is", !tile("mask") || cm.components[0].kind === "mask" && cm.components[0].mask === developState.masks[0].id, JSON.stringify(cm.components[0]));
       toList();
@@ -1815,7 +1835,7 @@
       developState.masks = [];
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
-      host.querySelector('[data-mask-new="luminance"]').click();
+      host.querySelector('[data-mask-new="luminance"]').click(); settleMasks();
       ok("a new mask has one brightness range", developState.masks[0].components.length === 1 && host.querySelectorAll(".mask-comp").length === 1);
       ok("with one range there is nothing to remove", host.querySelectorAll("[data-comp-del]").length === 0);
 
@@ -15056,6 +15076,86 @@
         Object.assign(dimsMap, saved.dims);
         $("library-body").innerHTML = saved.html;
         toggleScreen("library", wasLib);
+      }
+    }
+
+    // --- #853 slice 2: into a mask and back out of it is one transition -----------------------------------------------------------
+    // The clicked row grows into the header (a layout rect measured before anything moves), the panel slides away and the mask's own panel
+    // slides in; Back reverses it. One transition at a time: a click in the middle finishes the first. Reduced motion: a cross-fade, no movement.
+    {
+      const wasTab = developTab, savedMasks = developState.masks, motion0 = window.__SL_MOTION, devWas = onScreen("develop"), libWas = onScreen("library");
+      try {
+        clearScreen("library");
+        setScreen("develop");
+        developState.masks = [
+          { ...newLuminanceMask(1), id: "t1", name: "Bright rocks" },
+          { ...newLuminanceMask(1), id: "t2", name: "Dark water" },
+        ];
+        renderMasksPanel.pendingFrom = null; // a tile asked for in an earlier check would open the newest mask
+        renderMasksPanel.drill = -1;
+        renderMasksPanel.shown = -1;
+        setDevelopTab("masks");
+        const host = document.getElementById("develop-controls");
+        const aside = document.querySelector("#view-develop > aside");
+        renderMasksPanel(host);
+        const rowOf = (n) => host.querySelector(`.mask-row[data-mask-row="${n}"]`);
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const left = (s) => parseFloat(s);
+        ok("the transition lasts 25% longer than the mockup's 280 ms, and it is one constant", MASK_MOTION_MS === 350);
+
+        window.__SL_MOTION = true;
+        const r1 = rowOf(1).getBoundingClientRect();
+        rowOf(1).click();
+        const ghost = document.querySelector(".mask-ghost"), inc = aside.querySelector(".mask-incoming");
+        ok("clicking a row starts one motion: a copy of the row stands at the row's own layout rect and the open mask comes in", !!renderMasksPanel.motion && !!ghost && !!inc && Math.abs(left(ghost.style.left) - r1.left) < 1 && Math.abs(left(ghost.style.top) - r1.top) < 1 && Math.abs(left(ghost.style.width) - r1.width) < 1, `${ghost && ghost.style.cssText} ${JSON.stringify(r1)}`);
+        const kf = ghost.getAnimations()[0].effect.getKeyframes();
+        const last = kf[kf.length - 1];
+        await wait(60);
+        rowOf(0).click(); // a click in the middle: the first transition finishes, nothing stacks
+        ok("a click in the middle of it finishes it: one open mask, no copy of the row, nothing coming in", !renderMasksPanel.motion && renderMasksPanel.drill === 0 && aside.querySelectorAll(".mask-drill").length === 1 && !document.querySelector(".mask-ghost") && !aside.querySelector(".mask-incoming"), `${renderMasksPanel.drill} ${aside.querySelectorAll(".mask-drill").length}`);
+        host.querySelector("#mask-back").click();
+        settleMasks();
+        renderMasksPanel.drill = -1;
+        renderMasksPanel(host);
+        settleMasks();
+
+        // a full run: in, then check where the header ends up, then back out and the row where it began
+        renderMasksPanel.drill = -1;
+        renderMasksPanel.shown = -1;
+        renderMasksPanel(host);
+        const r2 = rowOf(1).getBoundingClientRect();
+        rowOf(1).click();
+        const g2 = document.querySelector(".mask-ghost");
+        const k2 = g2.getAnimations()[0].effect.getKeyframes();
+        const end2 = k2[k2.length - 1];
+        await wait(MASK_MOTION_MS + 120);
+        const hd = host.querySelector(".mask-drill-head").getBoundingClientRect();
+        ok("the motion ends with the header exactly where the ghost was heading (its layout rect)", !renderMasksPanel.motion && Math.abs(hd.left - left(end2.left)) <= 1 && Math.abs(hd.top - left(end2.top)) <= 1 && Math.abs(hd.width - left(end2.width)) <= 1, `${JSON.stringify(hd)} ${end2.left} ${end2.top} ${end2.width}`);
+        ok("...with one open mask and nothing left over from the motion", aside.querySelectorAll(".mask-drill").length === 1 && !document.querySelector(".mask-ghost") && !aside.querySelector(".mask-incoming, .mask-outgoing") && !aside.classList.contains("mask-motion"));
+        host.querySelector("#mask-back").click();
+        ok("the X starts the way back: the header flies to its row, which waits hidden", !!renderMasksPanel.motion && !!document.querySelector(".mask-ghost") && !!aside.querySelector(".mask-outgoing") && rowOf(1).style.visibility === "hidden");
+        await wait(MASK_MOTION_MS + 120);
+        const back = rowOf(1).getBoundingClientRect();
+        ok("...and ends with the list as it was: the row where it began, visible, nothing left over", !renderMasksPanel.motion && rowOf(1).style.visibility === "" && Math.abs(back.top - r2.top) <= 1 && Math.abs(back.left - r2.left) <= 1 && !document.querySelector(".mask-ghost") && !aside.querySelector(".mask-outgoing") && !aside.classList.contains("mask-scoped"), `${JSON.stringify(back)} ${JSON.stringify(r2)}`);
+
+        window.__SL_MOTION = false;
+        rowOf(1).click();
+        ok("with reduced motion it is a cross-fade: no ghost, nothing slides, the mask is open at once", !renderMasksPanel.motion && !document.querySelector(".mask-ghost") && !aside.querySelector(".mask-incoming") && renderMasksPanel.drill === 1 && !!host.querySelector(".mask-drill"));
+        host.querySelector("#mask-back").click();
+        ok("...and the way back is the same", !renderMasksPanel.motion && renderMasksPanel.drill === -1 && !!host.querySelector(".mask-tiles") && !aside.classList.contains("mask-scoped"));
+      } catch (e) {
+        results.push({ name: "mask drill-in transition (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        window.__SL_MOTION = motion0;
+        settleMasks();
+        document.querySelectorAll(".mask-ghost").forEach((g) => g.remove());
+        developState.masks = savedMasks;
+        renderMasksPanel.drill = -1;
+        renderMasksPanel.shown = -1;
+        maskScopeOff();
+        setDevelopTab(wasTab);
+        toggleScreen("develop", devWas);
+        toggleScreen("library", libWas);
       }
     }
 

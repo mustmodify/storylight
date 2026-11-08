@@ -2001,6 +2001,7 @@ function buildDevelopPanel() {
   if (card) card.hidden = developTab !== "info" || !card.innerHTML;
   const tech = $("tech-card");
   if (tech) tech.hidden = developTab !== "info" || !tech.innerHTML;
+  if (developTab !== "masks" && typeof maskScopeOff === "function") maskScopeOff(); // one mask's settings hid the histogram and the tabs (#853)
   if (developTab === "info") {
     host.innerHTML = "";
     return;
