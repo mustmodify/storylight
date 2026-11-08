@@ -8829,6 +8829,76 @@
       }
     }
 
+    // --- #879: the stack column keeps its last scroll; it scrolls only to show an off-screen open stack, by the least ---------------------------------
+    {
+      const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, groupings, html: $("library-body").innerHTML, col: { ...SL.getState().view.library.columnScroll } };
+      const wasLib = onScreen("library");
+      try {
+        setScreen("library");
+        const body = $("library-body");
+        const mk = (n) => ({ filename: n, path: `E:/c879/${n}`, captured: "10:00", epoch: 1000 });
+        const stacks = Array.from({ length: 40 }, (_, i) => { const frames = [mk(`s${i}a.CR3`), mk(`s${i}b.CR3`)]; return { key: `s${i}`, uuid: `u-s${i}`, is_stack: true, count: 2, start: i, end: i, frames, name: `S${i}` }; });
+        const fresh = (path) => {
+          if (stackOpen()) removeLoupe();
+          openCollection = { name: "c879", path };
+          groupings = stacks;
+          $("library-body").innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
+          tagGroupingFrames();
+        };
+        const card = (i) => body.querySelector(`.grouping[data-key="s${i}"]`);
+        // layout positions, not rects: under --motion a card is mid-slide (transformed) for a while
+        const rel = (i) => { const c = card(i), t = (c.offsetParent === body ? c.offsetTop : c.offsetTop - body.offsetTop) - body.scrollTop; return { top: t, bottom: t + c.offsetHeight, h: c.offsetHeight }; };
+        const whole = (i) => { const r = rel(i); return r.top >= -0.5 && r.bottom <= body.clientHeight + 0.5; };
+        const open = async (i) => { if (openGrouping !== `s${i}`) expandStack(stacks[i], null); await new Promise((res) => setTimeout(res, 700)); };
+
+        fresh("E:/c879");
+        await open(0);
+        ok("(the column is open and scrolls)", !!stackCol && body.scrollHeight > body.clientHeight + 200, `${body.scrollHeight} ${body.clientHeight}`);
+        ok("#879: the first open of a visible stack leaves the column at the top", body.scrollTop === 0 && whole(0), `${body.scrollTop}`);
+        await open(1);
+        ok("switching to a card already on screen does not move the column", body.scrollTop === 0, String(body.scrollTop));
+        body.scrollTop = 300;
+        const seen = [...Array(10).keys()].find((i) => whole(i));
+        await open(seen);
+        ok("...nor when the column was scrolled by hand and the card is still wholly on screen", seen !== undefined && body.scrollTop === 300, `${seen} ${body.scrollTop}`);
+        const wasTop = body.scrollTop;
+        await open(30);
+        const r30 = rel(30), margin = Math.round(card(30).offsetHeight / 3);
+        ok("switching to a card below the column scrolls the least that shows it whole, with a third of a card to spare, not centred", whole(30) && Math.abs(r30.bottom - (body.clientHeight - margin)) <= 3 && body.scrollTop > wasTop, `${JSON.stringify(r30)} client ${body.clientHeight} margin ${margin} scrollTop ${body.scrollTop} was ${wasTop} openG ${openGrouping} col ${!!stackCol}`);
+        const at30 = body.scrollTop;
+        body.scrollTop = at30 - 120; // by hand: the column now shows card 29 whole
+        const near = [26, 27, 28, 29, 31, 32, 33].find((i) => whole(i));
+        await open(near === undefined ? 30 : near);
+        ok("...then another card that is wholly on screen leaves the column where it is", near !== undefined && body.scrollTop === at30 - 120, `${near} ${body.scrollTop} vs ${at30 - 120}`);
+        body.scrollTop = at30;
+        await open(30);
+        const left = body.scrollTop;
+        removeLoupe(); // the column closes: its position is kept for this collection
+        await new Promise((res) => setTimeout(res, 700));
+        ok("closing the column keeps its position for the collection (in the store)", SL.getState().view.library.columnScroll["e:/c879"] === Math.round(left), JSON.stringify(SL.getState().view.library.columnScroll));
+        await open(30);
+        ok("reopening a stack restores the last position (it is on screen there, so nothing more moves), not the top and not the middle", body.scrollTop === Math.round(left) && left > 0 && whole(30), `${body.scrollTop} vs ${left}`);
+        removeLoupe();
+        await new Promise((res) => setTimeout(res, 700));
+        await open(0);
+        ok("...and a stack the last position hides is brought into view from there, by the least (the top edge, with its margin)", whole(0) && Math.abs(rel(0).top - Math.round(card(0).offsetHeight / 3)) <= 3 || body.scrollTop === 0, `${body.scrollTop} ${JSON.stringify(rel(0))}`);
+        // a collection with no last position: the first open shows the card, from the top
+        fresh("E:/c879-other");
+        views.library.scrollTop = 0;
+        await open(22);
+        ok("a collection's first open from the top shows an off-screen card whole", whole(22), `${body.scrollTop} ${JSON.stringify(rel(22))}`);
+      } catch (e) {
+        results.push({ name: "stack column scroll (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        try { removeLoupe(); } catch (e) {}
+        openCollection = saved.coll; openGrouping = saved.key; openLoupeG = saved.g; focusFile = saved.focus;
+        groupings = saved.groupings;
+        for (const k of Object.keys(SL.getState().view.library.columnScroll)) if (!(k in saved.col)) SL.dispatch({ type: "library.columnScroll.set", path: k, top: 0 });
+        $("library-body").innerHTML = saved.html;
+        toggleScreen("library", wasLib);
+      }
+    }
+
     // --- #859 slice 2: Remove from Storylight: the menu group, the confirmation dialog, the request ------------------------------------------
     {
       const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML, sel: frameSelection, gsel: new Set(selectedGroupings) };

@@ -3898,7 +3898,7 @@ function enterStackColumn() {
   applyBodyClasses();
   view.scrollTop = 0; // the crumbs come back into view: the column starts under them
   setStackColumnVars(l1);
-  scrollColumnToOpenStack();
+  scrollColumnToOpenStack(true);
   flipFrom(first);
 }
 
@@ -3918,6 +3918,8 @@ function enterShortlistColumn() {
 /// Level 2 to 1: the cards grow back into the grid and the collection is where it was scrolled to.
 function leaveStackColumn() {
   if (!stackCol) return;
+  const colBody = document.getElementById("library-body");
+  if (colBody && openCollection) SL.dispatch({ type: "library.columnScroll.set", path: openCollection.path, top: colBody.scrollTop }); // where the column was left, for the next open (#879)
   const first = cardRects();
   const { viewScroll } = stackCol;
   stackCol = null;
@@ -3928,13 +3930,24 @@ function leaveStackColumn() {
   flipFrom(first);
 }
 
-/// The column scrolls on its own: the open stack's card is brought to the middle of it, on an open and after every switch.
-function scrollColumnToOpenStack() {
+/// The stack column keeps its LAST position (#879, JW 2026-11-08: "keep the ... 'last used' position unless we drill into a stack that wouldn't be on
+/// screen"). A column that opens (`restore`) starts where this collection's column was left; then, on every open and every switch, it scrolls ONLY
+/// when the open stack's card is not wholly in view, and only as far as the nearest edge shows it whole with a margin of a third of a card. It never
+/// centres, and a card already on screen never moves the column.
+function scrollColumnToOpenStack(restore = false) {
   const body = document.getElementById("library-body");
-  const card = openGrouping && body && body.querySelector(`.grouping[data-key="${CSS.escape(openGrouping)}"]`);
-  if (!card || !stackCol) return;
-  const room = body.clientHeight - card.offsetHeight;
-  body.scrollTop = Math.max(0, card.offsetTop - body.offsetTop - room / 2);
+  if (!body || !stackCol) return;
+  if (restore && openCollection) {
+    const last = SL.getState().view.library.columnScroll[pathKey(openCollection.path)];
+    if (last != null) body.scrollTop = last;
+  }
+  const card = openGrouping && body.querySelector(`.grouping[data-key="${CSS.escape(openGrouping)}"]`);
+  if (!card) return;
+  const top = card.offsetParent === body ? card.offsetTop : card.offsetTop - body.offsetTop, bottom = top + card.offsetHeight; // layout positions (not rects: a card may be mid-slide)
+  const margin = Math.round(card.offsetHeight / 3);
+  const shown = body.clientHeight;
+  if (top < body.scrollTop) body.scrollTop = Math.max(0, top - margin);
+  else if (bottom > body.scrollTop + shown) body.scrollTop = Math.max(0, bottom + margin - shown);
 }
 
 window.addEventListener("resize", () => {
