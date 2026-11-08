@@ -1167,6 +1167,13 @@
     .grouping-name.named { font-weight: 600; }
     .grouping-name.unnamed { color: var(--dim); }
     .grouping-cap small { display: block; color: var(--faint); font-variant-numeric: tabular-nums; }
+    /* The title's line (#875): the name keeps the left and ellipsises before the icons; the icons are top-aligned and sit at the right edge. */
+    .grouping-title { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
+    .grouping-title > [data-act="rename"] { flex: 1 1 auto; min-width: 0; }
+    .grouping-title .grouping-name { display: block; max-width: 100%; box-sizing: border-box; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .grouping-title .grouping-name-input { flex: 1 1 auto; width: auto; min-width: 0; }
+    .ori-icons { flex: none; display: flex; gap: 3px; margin-left: auto; padding-top: 3px; color: var(--faint); }
+    .ori-icons .ori { display: block; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.1; }
     .grouping-name-input {
       font: 14px "Segoe UI", system-ui, sans-serif; width: 100%;
       background: var(--raised); color: var(--text);
