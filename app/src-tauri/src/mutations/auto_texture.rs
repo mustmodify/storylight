@@ -79,9 +79,14 @@ pub fn with_strength(masks: &[Value], strength: f64) -> Option<Vec<Value>> {
     Some(out)
 }
 
-/// A subject for the mode: a person or an animal the detector is sure of, big enough to matter.
-fn has_subject_box(boxes: Option<Vec<[f32; 4]>>) -> bool {
-    boxes.is_some_and(|b| b.iter().any(|r| r[2] - r[0] > MIN_BOX && r[3] - r[1] > MIN_BOX))
+/// The subject boxes of a photo (2883): the LARGEST person or animal the detector is sure of, and every face found (a face is a subject too), each big
+/// enough to matter; fractions of the upright picture, `[x1, y1, x2, y2]`. Empty when there is none (or nothing was measured).
+pub fn pick_boxes(subjects: Option<Vec<[f32; 4]>>, faces: Option<Vec<[f32; 4]>>) -> Vec<[f32; 4]> {
+    let big = |r: &&[f32; 4]| r[2] - r[0] > MIN_BOX && r[3] - r[1] > MIN_BOX;
+    let area = |r: &[f32; 4]| (r[2] - r[0]) * (r[3] - r[1]);
+    let mut out: Vec<[f32; 4]> = subjects.iter().flatten().filter(big).max_by(|a, b| area(a).total_cmp(&area(b))).copied().into_iter().collect();
+    out.extend(faces.iter().flatten().filter(big).copied());
+    out
 }
 
 fn nearest(labels: &[u8], lw: usize, lh: usize, w: usize, h: usize) -> Vec<u8> {
@@ -96,8 +101,9 @@ fn nearest(labels: &[u8], lw: usize, lh: usize, w: usize, h: usize) -> Vec<u8> {
 }
 
 /// The rule on one photo's renders. `labels` is the region model's class per pixel over `labels_wh` (`None`: the model could not run, and a frame that
-/// needs regions then gets nothing); `has_box` whether the detector found a subject. The depth match is not in yet (slice 2), so it is 1.
-pub fn make(shots: &TextureShots, labels: Option<(&[u8], usize, usize)>, has_box: bool, region_ms: f64) -> Made {
+/// needs regions then gets nothing); `boxes` the photo's subject boxes ([`pick_boxes`]): the Texture is full inside them and the weight halved outside
+/// (2883). The depth match is not in (no depth model, 2883), so it is 1.
+pub fn make(shots: &TextureShots, labels: Option<(&[u8], usize, usize)>, boxes: &[[f32; 4]], region_ms: f64) -> Made {
     let started = std::time::Instant::now();
     let (w, h) = (shots.fit[0].w, shots.fit[0].h);
     let base = &shots.fit[0].v;
@@ -113,13 +119,14 @@ pub fn make(shots: &TextureShots, labels: Option<(&[u8], usize, usize)>, has_box
     // where: the sharp cells, and how they are to be read
     let sharp = rule::sharp_map(base, w, h, 24);
     let share = rule::sharp_share(&sharp);
-    let mode = rule::mode(share, has_box);
+    let mode = rule::mode(share, !boxes.is_empty());
     let full: Option<Vec<u8>> = labels.map(|(l, lw, lh)| nearest(l, lw, lh, w, h));
     let mut where_w = rule::where_weight(&sharp, mode, None, full.as_deref());
     if mode == rule::Mode::Region {
         // the labels are an 18 px grid at this size: soften the region's edge so it does not show as steps
         where_w = rule::feather(&where_w, w, h, 10.0);
     }
+    where_w = rule::apply_subject(&where_w, boxes, w, h);
     // the halo cap
     let (grid, tw, th) = rule::halo_caps(base, [&shots.fit[1].v, &shots.fit[2].v, &shots.fit[3].v], w, h);
     let cap = rule::grid_field(&grid, tw, th, w, h);
@@ -178,6 +185,11 @@ pub struct Treated {
 /// Auto Texture for `path`, whose sliders will be `sliders` (Auto's values at `strength`, the `auto` proposal left out) once the change lands. With
 /// `store` the raster is put in the catalog (a dry run passes false and leaves nothing behind). `Err` is the reason this photo goes without, in words.
 pub fn treat(cat: &storylight_catalog::Catalog, path: &str, sliders: &Map<String, Value>, strength: f64, cancel: &CancelFlag, store: bool) -> Result<Treated, String> {
+    treat_with(cat, path, sliders, strength, cancel, store, None)
+}
+
+/// [`treat`] with the subject boxes given (a test that has no analysis record to read them from); `None` reads them from the photo's stored record.
+pub fn treat_with(cat: &storylight_catalog::Catalog, path: &str, sliders: &Map<String, Value>, strength: f64, cancel: &CancelFlag, store: bool, boxes: Option<Vec<[f32; 4]>>) -> Result<Treated, String> {
     let existing = super::mask::masks_of(cat, path)?;
     if !existing.iter().any(is_ours) && existing.len() >= MAX_MASKS {
         return Err(format!("the photo already has {MAX_MASKS} masks, the most there is room for; Auto Texture was left off it"));
@@ -201,8 +213,11 @@ pub fn treat(cat: &storylight_catalog::Catalog, path: &str, sliders: &Map<String
     let labels = storylight_library::ai_mask::class_labels_of(&shots.fit_rgb);
     let region_ms = t.elapsed().as_secs_f64() * 1000.0;
     let labels = labels.map_err(|e| format!("the region model failed: {e}"))?;
-    let boxes = storylight_library::stored_subject_boxes(std::path::Path::new(path), MIN_SCORE);
-    let made = make(&shots, Some((&labels.0, labels.1, labels.2)), has_subject_box(boxes), region_ms);
+    let boxes = boxes.unwrap_or_else(|| {
+        let p = std::path::Path::new(path);
+        pick_boxes(storylight_library::stored_subject_boxes(p, MIN_SCORE), storylight_library::stored_face_boxes(p))
+    });
+    let made = make(&shots, Some((&labels.0, labels.1, labels.2)), &boxes, region_ms);
     let id = made.raster.id();
     if store {
         let row = cat.photo_id_of(path).map_err(|e| e.to_string())?.ok_or_else(|| format!("{path} is no longer in the catalog"))?;
@@ -213,6 +228,7 @@ pub fn treat(cat: &storylight_catalog::Catalog, path: &str, sliders: &Map<String
         "mean_amount": (f64::from(made.mean_amount) * 10.0).round() / 10.0,
         "covered": (f64::from(made.covered) * 1000.0).round() / 1000.0,
         "mode": made.mode,
+        "subject_boxes": boxes.len(),
         "sharp_share": (f64::from(made.share) * 100.0).round() / 100.0,
         "noise_sigma": made.sigma.map(|s| (f64::from(s) * 100.0).round() / 100.0),
         "replaced": existing.iter().any(is_ours),
@@ -278,11 +294,30 @@ mod tests {
     }
 
     #[test]
-    fn a_subject_box_has_to_be_big_enough_to_count() {
-        assert!(!has_subject_box(None));
-        assert!(!has_subject_box(Some(vec![])));
-        assert!(!has_subject_box(Some(vec![[0.5, 0.5, 0.51, 0.52]])), "a speck is not a subject");
-        assert!(has_subject_box(Some(vec![[0.4, 0.3, 0.6, 0.7]])));
+    fn the_subject_boxes_are_the_largest_person_or_animal_and_every_face_each_big_enough_to_count() {
+        assert!(pick_boxes(None, None).is_empty());
+        assert!(pick_boxes(Some(vec![]), Some(vec![])).is_empty());
+        assert!(pick_boxes(Some(vec![[0.5, 0.5, 0.51, 0.52]]), None).is_empty(), "a speck is not a subject");
+        let big = [0.4, 0.3, 0.6, 0.7];
+        let bigger = [0.1, 0.1, 0.9, 0.9];
+        let face = [0.45, 0.32, 0.55, 0.4];
+        assert_eq!(pick_boxes(Some(vec![big, bigger]), None), vec![bigger], "the largest of several, not all");
+        assert_eq!(pick_boxes(Some(vec![big]), Some(vec![face])), vec![big, face], "and the faces with it");
+        assert_eq!(pick_boxes(None, Some(vec![face, [0.1, 0.1, 0.105, 0.105]])), vec![face], "a face alone is a subject; a speck of one is not");
+    }
+
+    /// The subject boxes of a real photo for the measuring tests: the analysis record when there is one (a dev shell cannot see the app's cache), else
+    /// the detectors run on its preview now (RT-DETR and the face model: `STORYLIGHT_VISION_PROVIDER=cpu` keeps them off the GPU).
+    fn probe_boxes(path: &str) -> Vec<[f32; 4]> {
+        let p = std::path::Path::new(path);
+        let (subs, faces) = (storylight_library::stored_subject_boxes(p, MIN_SCORE), storylight_library::stored_face_boxes(p));
+        if subs.is_some() || faces.is_some() {
+            return pick_boxes(subs, faces);
+        }
+        let Some((Some(s), _, _)) = storylight_library::subjects::subjects_probe(path) else { return Vec::new() };
+        let mut found: Vec<[f32; 4]> = s.persons.iter().filter(|p| p.score >= MIN_SCORE).map(|p| [p.rect.x1, p.rect.y1, p.rect.x2, p.rect.y2]).chain(s.objects.iter().filter(|o| o.animal && o.score >= MIN_SCORE).map(|o| [o.rect.x1, o.rect.y1, o.rect.x2, o.rect.y2])).collect();
+        found.sort_by(|a, b| ((b[2] - b[0]) * (b[3] - b[1])).total_cmp(&((a[2] - a[0]) * (a[3] - a[1]))));
+        pick_boxes(Some(found), Some(s.faces.iter().map(|f| [f.rect.x1, f.rect.y1, f.rect.x2, f.rect.y2]).collect()))
     }
 
     /// A synthetic photo of `w` x `h` at the fit size: the left half a fine texture, the right half smooth, with `noise` added everywhere.
@@ -314,13 +349,13 @@ mod tests {
 
     #[test]
     fn the_rule_makes_a_raster_on_the_stored_size_and_a_noisy_picture_gets_nothing() {
-        let clean = make(&shots(0.2), None, true, 0.0);
+        let clean = make(&shots(0.2), None, &[[0.1, 0.1, 0.9, 0.9]], 0.0);
         assert_eq!(clean.raster.w.max(clean.raster.h), storylight_library::ai_mask::RASTER_LONG);
         assert_eq!(clean.raster.alpha.len(), (clean.raster.w * clean.raster.h) as usize);
         assert!(clean.raster.source.starts_with("auto-texture v1"), "{}", clean.raster.source);
         assert!(clean.mean_amount > 0.0, "a clean, textured picture wants Texture somewhere: {}", clean.mean_amount);
         // the same picture with noise well over the veto's end: nothing, whatever the sharpness says
-        let noisy = make(&shots(9.0), None, true, 0.0);
+        let noisy = make(&shots(16.0), None, &[[0.1, 0.1, 0.9, 0.9]], 0.0);
         assert!(noisy.sigma.unwrap() > rule::VETO_HI, "sigma {:?}", noisy.sigma);
         assert!(noisy.mean_amount < 1.0 && noisy.raster.alpha.iter().all(|a| *a <= 2), "mean {}", noisy.mean_amount);
         assert!(noisy.mean_amount < clean.mean_amount);
@@ -348,7 +383,7 @@ mod tests {
             let labels = storylight_library::ai_mask::class_labels_of(&shots.fit_rgb);
             let region_ms = t.elapsed().as_secs_f64() * 1000.0;
             let labels = labels.expect("the region model");
-            let made = make(&shots, Some((&labels.0, labels.1, labels.2)), has_subject_box(storylight_library::stored_subject_boxes(std::path::Path::new(path), MIN_SCORE)), region_ms);
+            let made = make(&shots, Some((&labels.0, labels.1, labels.2)), &probe_boxes(path), region_ms);
             // `STORYLIGHT_TEX_DUMP`: the fit luma (f32, row by row) and the noise model of each photo, for re-fitting the veto's edges outside
             if let Ok(dump) = std::env::var("STORYLIGHT_TEX_DUMP") {
                 let stem = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -364,7 +399,7 @@ mod tests {
         }
         // the whole of one photo's treatment, nothing stored: the masks it would get and the numbers in the reply
         if let Some(path) = raws.split(';').find(|s| !s.is_empty()) {
-            let t = treat(&cat, path, &Map::new(), 100.0, &CancelFlag::default(), false).expect("treat");
+            let t = treat_with(&cat, path, &Map::new(), 100.0, &CancelFlag::default(), false, Some(probe_boxes(path))).expect("treat");
             eprintln!("treat {path}: {}", t.report);
             assert_eq!(t.masks.len(), 1);
             assert_eq!(t.masks[0]["id"], MASK_ID);
@@ -395,7 +430,7 @@ mod tests {
             let (label, path) = (parts.next().unwrap(), parts.next().expect("label|raw"));
             let stat = crate::export::auto_reading(&cat, path, &cancel).unwrap_or_else(|_| panic!("{label}: Auto's reading"));
             let sliders: Map<String, Value> = storylight_pipeline::auto::values(stat).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
-            let t = treat(&cat, path, &sliders, 100.0, &cancel, false).unwrap_or_else(|e| panic!("{label}: {e}"));
+            let t = treat_with(&cat, path, &sliders, 100.0, &cancel, false, Some(probe_boxes(path))).unwrap_or_else(|e| panic!("{label}: {e}"));
             let mut v = serde_json::to_value(crate::DevelopEdit::default()).unwrap();
             for (k, x) in &sliders {
                 v[k] = x.clone();
