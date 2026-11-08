@@ -63,10 +63,10 @@
       import: { device: null, expanded: [], selected: [], anyway: [], basket: { keys: [], name: "", edited: false, open: ["contents", "options", "confirm"], deleteAfter: false, target: "", renameOn: false, renameText: "", autoWb: false, autoColor: false, stay: false } },
       settings: { section: "import" },
       // Per-viewer options that are not a screen's own state: which notices the user dismissed (the red notice's reason, the count of unwritable
-      // sidecars, whether the Lightroom warning), which Develop sections are collapsed (section index -> bool), and the controls of the Presets
+      // sidecars, whether the Lightroom warning), which Develop sections are collapsed (section index -> bool), and the controls of the Vibes
       // menu and of Auto fix (strength in percent; pooled = one set of values for a whole stack)
       titleParts: [], // the window title's parts, outermost last: what the callers of setWindowTitle said is where the user is
-      prefs: { redNoticeDismissed: null, sidecarNoticeDismissed: 0, lrWarningDismissed: false, sectionCollapsed: {}, presetStrength: 100, presetPooled: false, autoFixStrength: 100, autoParts: { exposure: true, tone: true, colour: true, wb: true, texture: true } }, // the Settings tab: the section showing (remembered in browser storage, read into the store at start)
+      prefs: { redNoticeDismissed: null, sidecarNoticeDismissed: 0, lrWarningDismissed: false, sectionCollapsed: {}, vibeStrength: 100, vibePooled: false, autoFixStrength: 100, autoParts: { exposure: true, tone: true, colour: true, wb: true, texture: true } }, // the Settings tab: the section showing (remembered in browser storage, read into the store at start)
     },
     data: {
       collections: {}, // uuid -> collection
@@ -80,8 +80,8 @@
       photos: {}, // path -> { flag, label, score, ... }; a photo with no entry has no flag
       pending: {}, // request id -> { paths, before: { path: flag } }: optimistic changes not yet confirmed
       // The app's own facts and settings that are not a collection's: the key overrides the user set, the registry's key bindings, the developer settings
-      // and server status, whether developer mode is on, the build's version info, the copied Develop settings (the clipboard) and the presets list
-      app: { keymapOverrides: {}, registryBindings: [], devSettings: null, devServer: null, devModeOn: false, buildInfo: null, settingsClipboard: null, presetList: [] },
+      // and server status, whether developer mode is on, the build's version info, the copied Develop settings (the clipboard) and the vibes list
+      app: { keymapOverrides: {}, registryBindings: [], devSettings: null, devServer: null, devModeOn: false, buildInfo: null, settingsClipboard: null, vibeList: [] },
       // The library. ONE copy of each collection: byPath holds the objects ({ name, path, count, cover, ... }) by path key, `order` is the listing as a
       // list of keys, and `open` is the key of the open collection (it may be a collection the listing does not hold, opened from Home before the
       // listing loaded: it is kept in byPath all the same). Also its sub-collections, the grouping parameters in force (the Stack menu's slider), and

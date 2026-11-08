@@ -166,7 +166,7 @@ there's no table or schema step.
   Utilities row is "Auto fix" too and uses the same value. The value is remembered on this computer.
 - Auto again overwrites the field and Reset clears it. Per-stack Auto writes
   the same proposal to every frame.
-- Copy and paste, presets and the sidecar's crs: mapping all leave it out.
+- Copy and paste, vibes and the sidecar's crs: mapping all leave it out.
 
 ## Refit on batch C (2026-10-11, #734)
 

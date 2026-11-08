@@ -31,7 +31,7 @@ Two things fall out of the metaphor, and they're constraints, not flavour:
 
 - **Bespoke, not off-the-rack.** We read *this* image and fit the treatment to
   it — never the same filter on everything. That's the line between "tailored"
-  and "a preset."
+  and "a vibe."
 - **Restraint is part of *best*.** Knowing when to go big and when to hold back;
   a suit that tries too hard is as wrong as no suit.
 

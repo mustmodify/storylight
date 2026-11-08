@@ -148,7 +148,7 @@ A photo an operation is about to change shows a small accent dot (8 px, with a d
 stack card's count. It slowly pulses, and does not under `prefers-reduced-motion`. A stack's card shows one dot while any of its
 photos is marked. The dot is on the photo's tile wherever it is drawn (the drawer, the frame column, the preview picture). Reuse it:
 `markForChange(paths, by)` before the request, `unmarkForChange(paths)` as each change lands and on any ending (ui/marks.js). Auto fix
-is the first user; a preset applied to a stack or a paste to the selection call the same two functions.
+is the first user; a vibe applied to a stack or a paste to the selection call the same two functions.
 
 ## Photo borders (JW, 2026-10-04, #719)
 

@@ -637,7 +637,7 @@ pub fn measure_look(cat: &Catalog, src: &str, cancel: &CancelFlag, edit_override
 }
 
 /// The Light and Colour sliders that make `src` measure like `targets`, as an absolute look (what `develop_look_run`
-/// uses: look like another picture; a preset does not, see [`solve_for_preset`]): its stored edit with the matched groups
+/// uses: look like another picture; a vibe does not, see [`solve_for_vibe`]): its stored edit with the matched groups
 /// reset, solved on the small render (`look::solve`). One decode and one upload for all the renders.
 pub fn solve_look(cat: &Catalog, src: &str, cancel: &CancelFlag, targets: &storylight_pipeline::look::LookTargets) -> Result<storylight_pipeline::look::Solved, Failure> {
     with_photo(cat, src, cancel, None, &mut |vp| {
@@ -652,7 +652,7 @@ pub fn solve_look(cat: &Catalog, src: &str, cancel: &CancelFlag, targets: &story
 }
 
 /// A photo's NEUTRAL look: its stored edit with the sliders a look decides (Light and Colour) at zero, so the white
-/// balance is as shot and nothing of the edit's tone is in it. What a preset keeps of its source beside the developed
+/// balance is as shot and nothing of the edit's tone is in it. What a vibe keeps of its source beside the developed
 /// look, and what applying it measures on each target to decide how to treat it (#685).
 pub fn measure_neutral_look(cat: &Catalog, src: &str, cancel: &CancelFlag) -> Result<storylight_pipeline::look::LookTargets, Failure> {
     let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
@@ -660,16 +660,16 @@ pub fn measure_neutral_look(cat: &Catalog, src: &str, cancel: &CancelFlag) -> Re
     measure_look(cat, src, cancel, Some(flat))
 }
 
-/// How one photo was treated when a preset with a look was applied (#685, the Tech Lead's ruling).
+/// How one photo was treated when a vibe with a look was applied (#685, the Tech Lead's ruling).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum How {
     /// In the source's light: Light and Colour were solved to reach what the source's edit changed.
     Matched,
-    /// In other light: the preset's saved values are copied (scaled by the strength).
+    /// In other light: the vibe's saved values are copied (scaled by the strength).
     Copied,
 }
 
-/// What [`solve_for_preset`] decided for a photo.
+/// What [`solve_for_vibe`] decided for a photo.
 #[derive(Clone, Copy, Debug)]
 pub struct Treatment {
     pub how: How,
@@ -689,7 +689,7 @@ impl Treatment {
     }
 }
 
-/// `p` with the Light and Colour sliders a preset's saved values name (Develop's units: stops, and -100..100 sliders).
+/// `p` with the Light and Colour sliders a vibe's saved values name (Develop's units: stops, and -100..100 sliders).
 fn with_saved_values(mut p: storylight_pipeline::PipelineParams, values: &serde_json::Map<String, serde_json::Value>) -> storylight_pipeline::PipelineParams {
     let get = |k: &str| values.get(k).and_then(serde_json::Value::as_f64).map(|v| v as f32);
     if let Some(v) = get("exposure") {
@@ -703,10 +703,10 @@ fn with_saved_values(mut p: storylight_pipeline::PipelineParams, values: &serde_
     p
 }
 
-/// Decide how to treat `src` for a preset made from a photo whose neutral and developed looks are given, and solve it
+/// Decide how to treat `src` for a vibe made from a photo whose neutral and developed looks are given, and solve it
 /// when it is in the source's light. Only what exists now decides: the cast gap of the two NEUTRAL renders, never an
 /// edit. One decode and one upload for the neutral render and every solve render.
-pub fn solve_for_preset(
+pub fn solve_for_vibe(
     cat: &Catalog,
     src: &str,
     cancel: &CancelFlag,

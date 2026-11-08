@@ -799,10 +799,10 @@ function showView(name) {
   // kept for the neighbours rather than holding them while browsing. Coming back
   // says the Develop position again.
   const wasDevelop = onScreen("develop");
-  // The Copy settings and Presets cards belong to Develop (#681).
+  // The Copy settings and Vibes cards belong to Develop (#681).
   if (name !== "develop") {
     closeCopyCard();
-    closePresetCard();
+    closeVibeCard();
     closeHeaderMenus(); // Develop's Utilities card
     if (typeof huePick !== "undefined" && huePick) setHuePick(null); // the colour picker's cross cursor does not stay armed after Develop (#851)
   }
@@ -2620,7 +2620,7 @@ window.addEventListener("pointerdown", (e) => {
 });
 
 /// ONE rule for Esc (#847): whatever consumes an Esc says so, so no screen also goes back on the same key. A floating thing that is open
-/// (a header card, the health dropdown, the Tasks panel, the Copy settings or Presets card) takes the Esc FIRST, here, in the capture
+/// (a header card, the health dropdown, the Tasks panel, the Copy settings or Vibes card) takes the Esc FIRST, here, in the capture
 /// phase, and stops it for every other handler; the screen's own back handlers (Develop, HDR, the drawer, preview-view, Winnow) never
 /// see that key. True when one closed. goBack asks it too, so the mouse's Back button closes the overlay before it leaves the screen.
 function closeTopOverlay() {
@@ -2630,7 +2630,7 @@ function closeTopOverlay() {
   const tp = $("tasks-panel");
   if (tp && !tp.hidden) { closeTasksPanel(); return true; }
   if (document.getElementById("copy-card")) { closeCopyCard(); return true; }
-  if (document.getElementById("preset-card")) { closePresetCard(); return true; }
+  if (document.getElementById("vibe-card")) { closeVibeCard(); return true; }
   return false;
 }
 window.addEventListener("keydown", (e) => {

@@ -36,7 +36,7 @@ const PALETTE_WORDS = [
   { words: ["remove"], view: "removeFiles", label: "Remove from Storylight (the files stay on disk)", takes: "photos", needs: "collection" },
   { words: ["delete"], view: "deleteFiles", label: "Delete from disk (held 30 minutes, then the Recycle Bin)", takes: "photos", needs: "collection" },
   { words: ["untag"], command: "photo.tag.set", params: {}, mode: "remove", label: "Remove a tag", takes: "photos", value: "text" , needs: "collection" },
-  { words: ["preset"], command: "develop.preset.run", params: {}, label: "Apply a preset", takes: "photos", value: "text", generic: true , needs: "collection" },
+  { words: ["vibe"], command: "develop.vibe.run", params: {}, label: "Apply a vibe", takes: "photos", value: "text", generic: true , needs: "collection" },
   { words: ["undo"], command: "history.undo", params: { scope: "library" }, label: "Undo", takes: "none", generic: true },
   { words: ["redo"], command: "history.redo", params: { scope: "library" }, label: "Redo", takes: "none", generic: true },
   { words: ["synchronize", "sync"], command: "library.sync.run", params: {}, label: "Synchronize", takes: "none", generic: true },
