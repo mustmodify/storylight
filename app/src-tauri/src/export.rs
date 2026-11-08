@@ -815,6 +815,18 @@ pub fn auto_texture_shots(cat: &Catalog, src: &str, edit: crate::DevelopEdit, ca
     })
 }
 
+/// The photo as Develop draws it at `long_edge` with `edit`, the masks' rasters (each `(id, w, h, alpha)`, layer `i` for the `i`th) put on the engine
+/// by hand instead of read from the catalog: what a test or a page of the app's own renders needs (#749).
+#[cfg(test)]
+pub fn render_fit_with_rasters(cat: &Catalog, src: &str, edit: crate::DevelopEdit, rasters: &[(String, u32, u32, Vec<u8>)], long_edge: u32, cancel: &CancelFlag) -> Result<storylight_pipeline::ExportImage, Failure> {
+    with_photo(cat, src, cancel, Some(edit), &mut |vp| {
+        for (i, (id, w, h, alpha)) in rasters.iter().enumerate() {
+            vp.set_mask_raster(i, id, *w, *h, alpha);
+        }
+        vp.export_fit_rgb8(long_edge)
+    })
+}
+
 /// `image` scaled down (Lanczos) so its long side is `long_edge`.
 fn shrink(image: storylight_pipeline::ExportImage, long_edge: u32) -> anyhow::Result<storylight_pipeline::ExportImage> {
     let scale = long_edge as f64 / image.w.max(image.h) as f64;

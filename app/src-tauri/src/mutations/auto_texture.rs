@@ -115,7 +115,11 @@ pub fn make(shots: &TextureShots, labels: Option<(&[u8], usize, usize)>, has_box
     let share = rule::sharp_share(&sharp);
     let mode = rule::mode(share, has_box);
     let full: Option<Vec<u8>> = labels.map(|(l, lw, lh)| nearest(l, lw, lh, w, h));
-    let where_w = rule::where_weight(&sharp, mode, None, full.as_deref());
+    let mut where_w = rule::where_weight(&sharp, mode, None, full.as_deref());
+    if mode == rule::Mode::Region {
+        // the labels are an 18 px grid at this size: soften the region's edge so it does not show as steps
+        where_w = rule::feather(&where_w, w, h, 10.0);
+    }
     // the halo cap
     let (grid, tw, th) = rule::halo_caps(base, [&shots.fit[1].v, &shots.fit[2].v, &shots.fit[3].v], w, h);
     let cap = rule::grid_field(&grid, tw, th, w, h);
@@ -167,7 +171,7 @@ fn median(v: &[f32]) -> f32 {
 pub struct Treated {
     pub masks: Vec<Value>,
     pub report: Value,
-    #[allow(dead_code)] // read by the measuring test
+    #[allow(dead_code)] // read by the tests that measure and render it
     pub made: Made,
 }
 
@@ -345,6 +349,14 @@ mod tests {
             let region_ms = t.elapsed().as_secs_f64() * 1000.0;
             let labels = labels.expect("the region model");
             let made = make(&shots, Some((&labels.0, labels.1, labels.2)), has_subject_box(storylight_library::stored_subject_boxes(std::path::Path::new(path), MIN_SCORE)), region_ms);
+            // `STORYLIGHT_TEX_DUMP`: the fit luma (f32, row by row) and the noise model of each photo, for re-fitting the veto's edges outside
+            if let Ok(dump) = std::env::var("STORYLIGHT_TEX_DUMP") {
+                let stem = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let bytes: Vec<u8> = shots.fit[0].v.iter().flat_map(|v| v.to_le_bytes()).collect();
+                std::fs::write(format!("{dump}/{stem}.f32"), bytes).unwrap();
+                let m = rule::NoiseModel::fit(&shots.big.v, shots.big.w, shots.big.h);
+                std::fs::write(format!("{dump}/{stem}.json"), json!({ "w": shots.fit[0].w, "h": shots.fit[0].h, "a": m.map(|m| m.a), "b": m.map(|m| m.b) }).to_string()).unwrap();
+            }
             eprintln!(
                 "{path}: decode+5 renders {shots_ms:.0} ms (working-size render {:.0}, four fit renders {:.0}), region model {region_ms:.0} ms, rule {:.0} ms; fit {}x{}, mode {} (sharp share {:.2}), sigma {:?}, mean amount {:.1}, covered {:.2}",
                 made.ms[0], made.ms[1], made.ms[3], shots.fit[0].w, shots.fit[0].h, made.mode, made.share, made.sigma, made.mean_amount, made.covered
@@ -357,6 +369,52 @@ mod tests {
             assert_eq!(t.masks.len(), 1);
             assert_eq!(t.masks[0]["id"], MASK_ID);
             assert_eq!(t.masks[0]["components"][0]["raster"], t.made.raster.id());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Not run by default: the app's own pictures for JW's pass (2807 c). For each `label|raw` line of `$STORYLIGHT_TEX_PASS`: Auto's sliders on the photo
+    /// from its own reading, then 1600 px renders `<label>_without.png` (those sliders), `<label>_with.png` (those sliders and the Auto Texture mask,
+    /// its raster put on the engine) and `<label>_amount.png` (the raster, 0..255 = 0..200 points) and `<label>.json` (Auto's values and the numbers of
+    /// the rule), in `$STORYLIGHT_TEX_OUT`. Needs a GPU, the models, and Storylight closed.
+    #[test]
+    #[ignore]
+    fn the_apps_own_pictures_for_the_pass() {
+        let list = std::fs::read_to_string(std::env::var("STORYLIGHT_TEX_PASS").expect("STORYLIGHT_TEX_PASS: a label|raw list")).unwrap();
+        let out = std::path::PathBuf::from(std::env::var("STORYLIGHT_TEX_OUT").expect("STORYLIGHT_TEX_OUT: a folder"));
+        std::fs::create_dir_all(&out).unwrap();
+        let dir = std::env::temp_dir().join(format!("sl-autotex-pass-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None).unwrap();
+        let cancel = CancelFlag::default();
+        let png = |img: &storylight_pipeline::ExportImage, name: String| {
+            image::RgbImage::from_raw(img.w, img.h, img.rgb.clone()).unwrap().save(out.join(name)).unwrap();
+        };
+        for line in list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let mut parts = line.split('|');
+            let (label, path) = (parts.next().unwrap(), parts.next().expect("label|raw"));
+            let stat = crate::export::auto_reading(&cat, path, &cancel).unwrap_or_else(|_| panic!("{label}: Auto's reading"));
+            let sliders: Map<String, Value> = storylight_pipeline::auto::values(stat).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+            let t = treat(&cat, path, &sliders, 100.0, &cancel, false).unwrap_or_else(|e| panic!("{label}: {e}"));
+            let mut v = serde_json::to_value(crate::DevelopEdit::default()).unwrap();
+            for (k, x) in &sliders {
+                v[k] = x.clone();
+            }
+            let without: crate::DevelopEdit = serde_json::from_value(v.clone()).unwrap();
+            v["masks"] = Value::Array(t.masks.clone());
+            let with: crate::DevelopEdit = serde_json::from_value(v).unwrap();
+            let r = &t.made.raster;
+            let rasters = vec![(r.id(), r.w, r.h, r.alpha.clone())];
+            let render = |e: crate::DevelopEdit, rs: &[(String, u32, u32, Vec<u8>)]| match crate::export::render_fit_with_rasters(&cat, path, e, rs, 1600, &cancel) {
+                Ok(i) => i,
+                Err(Failure::Failed(e)) => panic!("{label}: {e}"),
+                Err(Failure::Cancelled) => panic!("{label}: cancelled"),
+            };
+            png(&render(without, &[]), format!("{label}_without.png"));
+            png(&render(with, &rasters), format!("{label}_with.png"));
+            image::GrayImage::from_raw(r.w, r.h, r.alpha.clone()).unwrap().save(out.join(format!("{label}_amount.png"))).unwrap();
+            std::fs::write(out.join(format!("{label}.json")), json!({ "label": label, "path": path, "auto": sliders, "texture": t.report }).to_string()).unwrap();
+            eprintln!("{label}: {}", t.report);
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

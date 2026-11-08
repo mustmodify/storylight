@@ -13,9 +13,11 @@
 //! * [`halo_caps`]: per tile, the Texture at which the edge overshoot of renders at 100/150/200 reaches [`HALO_LEVELS`] luma levels.
 //! * [`amount_map`] and [`raster_alpha`]: the product, and the byte the stored raster holds (amount / 200).
 
-/// The noise sigma (8-bit luma levels, Texture-0 render) where the veto starts and where it is complete.
-pub const VETO_LO: f32 = 3.5;
-pub const VETO_HI: f32 = 5.5;
+/// The noise sigma (8-bit luma levels, of the app's own Texture-0 render, capture sharpening and noise reduction on) where the veto starts and where it
+/// is complete. Fitted on the app's renders of JW's labelled frames (2807; the research renders, with none of that on, read 1.5 times quieter and had
+/// 3.5 and 5.5): the yes frames read 1.8 to 4.1 and the noisy ones 7.3 and over.
+pub const VETO_LO: f32 = 5.5;
+pub const VETO_HI: f32 = 7.0;
 /// The most the rule asks for: the fit view's cap (JW: the whole-frame view picks lower than 1:1).
 pub const FIT_MAX: f32 = 150.0;
 /// The slider's top (`TEXTURE_MAX` x 100).
@@ -351,6 +353,11 @@ pub fn where_weight(sharp: &[f32], mode: Mode, depth_match: Option<&[f32]>, labe
         .collect()
 }
 
+/// A map softened by a Gaussian of `sigma` px (the region labels come on a grid of about 18 px at the fit size, so a region's edge would show as steps).
+pub fn feather(map: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
+    gaussian(map, w, h, sigma)
+}
+
 // ---------------------------------------------------------------- the halo cap
 
 /// Bilinear sample, the edge held.
@@ -547,23 +554,24 @@ mod tests {
         v
     }
 
-    /// The frame-wide noise sigmas (8-bit luma) the research measured on JW's labelled frames, and what he said (nmodel.py / nscore.py, 2026-11-07).
-    /// `wanted` is whether Texture belongs there. DuPond 8815 is the KNOWN MISS (JW's noisy square is local; the frame reads 3.42), and Woods is JW's "?".
+    /// The frame-wide noise sigmas (8-bit luma) in the window JW judged, in the APP's own render of JW's labelled frames (the ignored test of
+    /// `mutations/auto_texture.rs`, 2026-11-07), and what he said. `wanted` is whether Texture belongs there. DuPond 8815 is the KNOWN MISS (JW's noisy
+    /// square is local; the frame reads 4.84), and Woods is JW's "?".
     const GOLDEN: [(&str, f32, Option<bool>); 14] = [
-        ("bilt_8425", 0.65, Some(true)),
-        ("bilt_8465", 1.09, Some(true)),
-        ("bilt_8265", 2.16, Some(true)),
-        ("biltmore_8266", 2.64, Some(true)),
-        ("pisgah_1038", 2.06, Some(true)),
-        ("bird_4849", 1.10, Some(true)),
-        ("bridalveil_7966", 1.31, Some(true)),
-        ("bridalveil_8038", 1.52, Some(true)),
-        ("church_1385", 2.55, Some(true)),
-        ("fallfoliage_1222", 1.77, Some(true)),
-        ("fallfoliage_1250", 9.48, Some(false)),
-        ("woods_5350", 4.61, None),
-        ("pisgah_1188", 4.70, Some(false)),
-        ("dupond_8815", 3.42, Some(false)),
+        ("bilt_8425", 1.76, Some(true)),
+        ("bilt_8465", 2.10, Some(true)),
+        ("bilt_8265", 2.78, Some(true)),
+        ("biltmore_8266", 3.30, Some(true)),
+        ("pisgah_1038", 4.14, Some(true)),
+        ("bird_4849", 2.38, Some(true)),
+        ("bridalveil_7966", 2.05, Some(true)),
+        ("bridalveil_8038", 2.21, Some(true)),
+        ("church_1385", 3.64, Some(true)),
+        ("fallfoliage_1222", 3.33, Some(true)),
+        ("fallfoliage_1250", 16.04, Some(false)),
+        ("woods_5350", 7.26, None),
+        ("pisgah_1188", 8.94, Some(false)),
+        ("dupond_8815", 4.84, Some(false)),
     ];
 
     #[test]
@@ -573,20 +581,20 @@ mod tests {
             let v = noise_veto(sigma);
             match wanted {
                 Some(true) => {
-                    assert!(v > 0.99, "{name}: sigma {sigma} must keep Texture, veto {v}");
+                    assert!(v >= 0.9, "{name}: sigma {sigma} must keep Texture, veto {v}");
                     right += 1;
                 }
                 Some(false) if name == "dupond_8815" => assert!(v > 0.99, "DuPond 8815 is a known miss: its frame sigma 3.42 is under the veto's start"),
                 Some(false) => {
-                    assert!(v < 0.5, "{name}: sigma {sigma} must be mostly vetoed, veto {v}");
+                    assert!(v <= 0.2, "{name}: sigma {sigma} must be vetoed, veto {v}");
                     right += 1;
                 }
-                None => assert!((0.2..0.7).contains(&v), "Woods ('?') is only partly vetoed, veto {v}"),
+                None => assert!(v <= 0.2, "Woods ('?') is vetoed with the noisy ones, veto {v}"),
             }
         }
         assert_eq!(right, 12, "12 of the 14 non-mood labels are right with the frame-wide model");
-        // the rock that the crop-local estimator vetoed (5.66) passes on the frame-wide model
-        assert!(noise_veto(1.31) > 0.99 && noise_veto(5.66) < 0.05);
+        // the rock that the crop-local estimator read at 5.66 reads 2.05 on the frame-wide model and passes
+        assert!(noise_veto(2.05) > 0.99);
     }
 
     #[test]
@@ -647,7 +655,7 @@ mod tests {
     fn the_veto_grid_reads_each_tile_at_its_own_brightness() {
         let (w, h) = (128, 64);
         let img: Vec<f32> = (0..w * h).map(|i| if i % w < 64 { 40.0 } else { 220.0 }).collect();
-        let m = NoiseModel { a: 0.2, b: 1.0 };
+        let m = NoiseModel { a: 0.3, b: 1.0 };
         let (g, tw, th) = veto_grid(&m, &img, w, h);
         assert_eq!((tw, th), (2, 1));
         assert_eq!(g[0], 1.0, "the dark tile reads sigma {}", m.sigma(40.0));
@@ -749,6 +757,15 @@ mod tests {
         let (r100, r150, r200) = (step_render(2.0), step_render(5.0), step_render(25.0));
         let (caps, tw, _) = halo_caps(&base, [&r100, &r150, &r200], 200, 200);
         assert_eq!(caps[tw + 1], FIT_MAX);
+    }
+
+    #[test]
+    fn a_feathered_edge_has_no_step() {
+        let (w, h) = (64usize, 8usize);
+        let step: Vec<f32> = (0..w * h).map(|i| if i % w < 32 { 1.0 } else { 0.0 }).collect();
+        let f = feather(&step, w, h, 4.0);
+        assert!(f[..w].windows(2).all(|p| p[0] - p[1] < 0.2 && p[0] >= p[1] - 1e-6), "falls gently, never rises");
+        assert!(f[5] > 0.99 && f[58] < 0.01, "far from the edge it is what it was");
     }
 
     #[test]
