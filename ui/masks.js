@@ -345,6 +345,58 @@ function maskCoverageSoon(ms = 350) {
   }, ms);
 }
 
+/// The mask's real selection in its card's thumbnail place (#865), white = selected on black: drawn by the backend on the CPU from the
+/// stored raster or the gradient (`mask_thumb`), and kept by the settings that decide the selection, so a card that comes back, or is
+/// copied for the open and close motion, is painted at once. The backend answers null for a rule that reads the photo's colours, and
+/// then the kind's icon stays.
+function maskThumbCache() {
+  // maskThumbKey -> { w, h, alpha } | null; `asked` holds the keys in flight
+  return (maskThumbCache.v ||= { done: new Map(), asked: new Set() });
+}
+function maskThumbKey(masks, i) {
+  return JSON.stringify([i, displayAspect().toFixed(3), masks.map((m) => [m.id, m.invert, m.components])]);
+}
+function maskThumbsInto(root) {
+  const masks = developState.masks || [];
+  const { done: maskThumbs, asked: maskThumbAsked } = maskThumbCache();
+  root.querySelectorAll(".mask-thumb[data-thumb]").forEach((el) => {
+    const i = +el.dataset.thumb;
+    if (!masks[i]) return;
+    const key = maskThumbKey(masks, i);
+    if (maskThumbs.has(key)) return paintMaskThumb(el, maskThumbs.get(key));
+    if (maskThumbAsked.has(key)) return;
+    maskThumbAsked.add(key);
+    invoke("mask_thumb", { masks, index: i, aspect: displayAspect() })
+      .then((t) => {
+        if (maskThumbs.size > 200) maskThumbs.clear();
+        maskThumbs.set(key, t && t.alpha ? { w: t.w, h: t.h, alpha: Uint8Array.from(atob(t.alpha), (c) => c.charCodeAt(0)) } : null);
+        maskThumbAsked.delete(key);
+        maskThumbsInto(document);
+      })
+      .catch(() => maskThumbAsked.delete(key));
+  });
+}
+function paintMaskThumb(el, t) {
+  if (!t || !t.w || t.alpha.length < t.w * t.h) return; // no thumbnail: the icon stays
+  let c = el.querySelector("canvas");
+  if (!c) {
+    c = document.createElement("canvas");
+    el.textContent = "";
+    el.appendChild(c);
+  }
+  c.width = t.w;
+  c.height = t.h;
+  const ctx = c.getContext("2d");
+  if (!ctx) return;
+  const img = ctx.createImageData(t.w, t.h);
+  for (let k = 0; k < t.w * t.h; k++) {
+    const v = t.alpha[k];
+    img.data[4 * k] = img.data[4 * k + 1] = img.data[4 * k + 2] = v;
+    img.data[4 * k + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
 /// Why the shown mask selects nothing, in words (what kind of mask it is decides them).
 function maskNoMatchWords(m) {
   const kind = m && m.components && m.components[0] ? m.components[0].kind : "";
@@ -556,7 +608,7 @@ function maskCardInner(m, i, head) {
     : `<input type="text" class="mask-row-name mask-card-name" data-row-name="${i}" value="${esc(m.name)}" maxlength="40" aria-label="Mask name">`;
   // the controls are a tool row (ui/toolrow.js, #867): the icons this place wants first, the rest under the three dots, as many icons as fit the
   // card's own width (JW 150 B: the list manages masks, the open card shapes one)
-  return `<span class="mask-thumb">${MASK_ICONS[kind] || ""}</span>` +
+  return `<span class="mask-thumb" data-thumb="${i}">${MASK_ICONS[kind] || ""}</span>` +
     `<span class="mask-card-text">${name}<span class="mask-card-kind">${esc(maskKindLine(m))}</span></span>` +
     (head ? "" : `<span class="mask-row-note" data-mask-note="${i}" data-short="1" hidden></span>`) +
     toolRowHtml(maskTools(m, i, head), maskToolRowOpts(i));
@@ -751,6 +803,7 @@ function paintMasksPanel(host, masks, drill) {
   if (drill >= 0) {
     host.innerHTML = maskDrillHtml(masks, drill);
     wireMasksPanel(host);
+    maskThumbsInto(host);
     maskCoverageSoon();
     return;
   }
@@ -768,6 +821,7 @@ function paintMasksPanel(host, masks, drill) {
     `<div class="mask-tiles-sub">${MASK_WORDS.tilesHand}</div><div class="mask-tiles">${MASK_TILES.filter((t) => !t.ai).map(tile).join("")}</div></div>`;
   host.innerHTML = MASKS_LIST_FIRST ? list + tiles : tiles + list;
   wireMasksPanel(host);
+  maskThumbsInto(host);
   maskCoverageSoon();
 }
 
@@ -779,6 +833,7 @@ function maskGhost(el, rect) {
   g.classList.add("mask-ghost");
   Object.assign(g.style, maskBox(rect));
   document.body.appendChild(g);
+  maskThumbsInto(g); // a copied canvas is blank: paint the copy from what is kept
   return g;
 }
 const maskBox = (r) => ({ left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
