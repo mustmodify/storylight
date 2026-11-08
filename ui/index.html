@@ -1163,11 +1163,20 @@
       background: transparent; border: 1px solid rgba(255,255,255,.14); border-radius: 6px; }
     .flag-toggle:hover { background: rgba(255,255,255,.08); color: var(--text); }
     .flag-toggle.on { background: var(--accent); color: #16130d; font-weight: 600; }
-    .grouping-cap { margin-top: 12px; }
+    .grouping-cap { margin-top: 12px; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; }
+    .grouping-cap > [data-act="rename"] { grid-column: 1; grid-row: 1; min-width: 0; }
+    .grouping-cap > small { grid-column: 1 / -1; }
     .grouping-name {
       font-size: 14px; cursor: text; padding: 1px 5px; margin-left: -5px;
-      border-radius: 4px; display: inline-block;
+      border-radius: 4px; display: inline-block; max-width: 100%; box-sizing: border-box;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: top;
     }
+    /* #875: the orientation icons: top-aligned with the title, right-justified, outline only, the caption's colour; the title ellipsises before them */
+    .grouping-cap > .orient { grid-column: 2; grid-row: 1; align-self: start; justify-self: end; display: flex; gap: 4px; align-items: center; height: 20px; color: var(--dim); }
+    .orient .oi { display: block; box-sizing: border-box; border: 1.5px solid currentColor; border-radius: 1px; flex: none; }
+    .orient .oi.portrait { width: 8px; height: 12px; }
+    .orient .oi.landscape { width: 12px; height: 8px; }
+    .orient .oi.square { width: 10px; height: 10px; }
     .grouping-name:hover { background: var(--raised); }
     .grouping-name.named { font-weight: 600; }
     .grouping-name.unnamed { color: var(--dim); }

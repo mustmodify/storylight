@@ -114,6 +114,7 @@ function groupingInnerT(g) {
       ${isStack ? html`<div class="flag-bar">${stackBarT(c)}</div>` : nothing}
       <div class="grouping-cap">
         <span data-act="rename">${label}</span>
+        <span class="orient">${stackOrientations(g).map((o) => html`<i class=${`oi ${o}`} title=${ORIENT_WORD[o]}></i>`)}</span>
         <small>${stackMetaT(g, c, tr, isStack)}</small>
       </div>`;
 }

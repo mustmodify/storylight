@@ -558,6 +558,7 @@
     });
   };
   defField("dims", "dims", "dims");
+  defField("crops", "crop", "crops"); // the edits that change a photo's shape (#875): [left, top, right, bottom, quarter turns]
   defField("labels", "label", "labels");
   // What the grid card's cover and marks depend on besides the flags and scores: a photo's bracket role (the map of Lightroom's HDR sets; an
   // "ignored" role hides a file Storylight cannot read), a file that cannot be decoded (the reason), and a copy that failed the verify (the reason)

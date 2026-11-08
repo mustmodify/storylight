@@ -772,6 +772,7 @@
     );
   };
   SL.dimsProxy = fieldProxy("dims", "dims");
+  SL.cropProxy = fieldProxy("crops", "crop");
   // The card's other inputs (bracket roles, files that cannot be decoded, copies that failed the verify): the same photo fields, as the old objects.
   // Assigning a whole map replaces the field everywhere; a write to one key sets that photo's. Each is a dispatch.
   const loadedProxy = (name, plural, field, argName) => {

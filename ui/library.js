@@ -261,6 +261,69 @@ const flagMap = SL.flagProxy;
 // -> [w, h] (#141). Loaded beside the flags; lets the drawer and the Welcome
 // grid know a frame's shape without loading a thumbnail to measure it.
 const dimsMap = SL.dimsProxy; // the stored dimensions: data.photos[key].dims in the store, this is the old object as a view over it
+
+// --- #875: the orientation icons after a stack's title -------------------------------------------------------------------------------------
+// JW 2026-11-08: "after the title, show icon(s) representing the orientation of the contained stacks, just a simple outline of a rectangle 2:3
+// ... at least one and at most three unique icons: portrait, landscape, square. Based on cropped or, if uncropped, original orientation."
+// A photo's shape is the stored display-oriented dimensions (dimsMap), cut down by its edit's crop and turned by its quarter turns
+// (library_crops: the edits that change the SHAPE, `[left, top, right, bottom, turns]`, by canonical path). A photo with no dimensions yet
+// counts for nothing: no icon until they arrive. Square is an aspect within 5% of 1:1.
+const cropsMap = SL.cropProxy; // data.photos[key].crop in the store (so a card that shows it is drawn again when it changes), the old object as a view over it
+const ORIENT_ORDER = ["portrait", "landscape", "square"];
+const ORIENT_WORD = { portrait: "Portrait", landscape: "Landscape", square: "Square" };
+
+/// "portrait", "landscape" or "square" for one photo, or null when its dimensions are not known yet.
+function photoOrientation(path) {
+  const k = pathKey(path);
+  const d = dimsMap[k];
+  if (!d || !(d[0] > 0) || !(d[1] > 0)) return null;
+  let w = d[0], h = d[1];
+  const c = cropsMap[k];
+  if (c) {
+    if ((c[4] | 0) % 2 === 1) [w, h] = [h, w];
+    w *= Math.max(0.05, 1 - c[0] - c[2]);
+    h *= Math.max(0.05, 1 - c[1] - c[3]);
+  }
+  const r = w / h;
+  return Math.abs(r - 1) <= 0.05 ? "square" : r > 1 ? "landscape" : "portrait";
+}
+
+/// The orientations a stack's photos have, in the icons' order: at most three, none when no photo's shape is known.
+function stackOrientations(g) {
+  const seen = new Set();
+  for (const f of g.frames || []) {
+    const o = photoOrientation(f.path);
+    if (o) seen.add(o);
+  }
+  return ORIENT_ORDER.filter((o) => seen.has(o));
+}
+
+/// The icons' markup (an outline rectangle each, drawn by CSS; the tooltip is the word alone). Empty when nothing is known.
+function orientIconsHtml(g) {
+  return stackOrientations(g).map((o) => `<i class="oi ${o}" title="${ORIENT_WORD[o]}"></i>`).join("");
+}
+
+/// What the icons of every stack show now, as one string.
+const orientSig = () => (groupings || []).map((g) => stackOrientations(g).join(",")).join("|");
+
+/// Run a load of dimensions or crops and draw the grid again if it changed what an icon would show.
+function orientAfter(load) {
+  const before = orientSig();
+  load();
+  if (orientSig() !== before && openCollection && groupings.length && !scanActive && document.getElementById("library-body")) renderCollection(true);
+}
+
+/// Read the open collection's crops beside its dimensions.
+function loadCrops(dir, here) {
+  return invoke("library_crops", { dir })
+    .then((m) => {
+      if (here && !here()) return;
+      orientAfter(() => SL.dispatch({ type: "fact/crops.loaded", crops: m || {} }));
+    })
+    .catch(() => {});
+}
+// An edit that settled in Develop may have changed a photo's shape: read the crops again.
+if (window.Bus) window.Bus.on("develop.changed", () => { if (openCollection) loadCrops(openCollection.path, () => !!openCollection); });
 // Exposure brackets in the open collection: lowercased path -> { id, role, size }
 // (library_brackets). A bracket is one picture to the eye: the drawer shows its
 // base frame with a badge and keeps the rest tucked behind it.
@@ -1646,7 +1709,7 @@ async function enterCollection(c, focusFrame) {
       if (n > 0 && openCollection && openCollection.path === c.path) {
         loadBrackets(c.path, () => openCollection && openCollection.path === c.path);
         return invoke("library_dims", { dir: c.path }).then((m) => {
-          if (openCollection && openCollection.path === c.path) SL.dispatch({ type: "fact/dims.loaded", dims: m || {} });
+          if (openCollection && openCollection.path === c.path) orientAfter(() => SL.dispatch({ type: "fact/dims.loaded", dims: m || {} }));
         });
       }
     })
@@ -1706,7 +1769,8 @@ async function enterCollection(c, focusFrame) {
   loadShortlist(c.path, here);
     // Stored dimensions alongside the flags (#141) — the drawer and Welcome use
     // them instead of probing a thumbnail for its aspect.
-    invoke("library_dims", { dir: c.path }).then((m) => here() && SL.dispatch({ type: "fact/dims.loaded", dims: m || {} })).catch(() => {});
+    invoke("library_dims", { dir: c.path }).then((m) => { if (here()) orientAfter(() => SL.dispatch({ type: "fact/dims.loaded", dims: m || {} })); }).catch(() => {});
+    loadCrops(c.path, here);
     loadStackingParams(c.path, here);
     loadBrackets(c.path, here);
     return;
@@ -1772,7 +1836,8 @@ async function enterCollection(c, focusFrame) {
   const t = performance.now();
   try {
     const flagsP = invoke("library_flags", { dir: c.path }).catch(() => ({}));
-    invoke("library_dims", { dir: c.path }).then((m) => here() && SL.dispatch({ type: "fact/dims.loaded", dims: m || {} })).catch(() => {});
+    invoke("library_dims", { dir: c.path }).then((m) => { if (here()) orientAfter(() => SL.dispatch({ type: "fact/dims.loaded", dims: m || {} })); }).catch(() => {});
+    loadCrops(c.path, here);
     loadBrackets(c.path, here);
     refreshUndecodable(c.path, gen);
     refreshVerifyFailed(c.path, gen);
@@ -2308,6 +2373,7 @@ function groupingInnerHtml(g) {
       ${isStack ? `<div class="flag-bar">${stackBarHtml(c)}</div>` : ""}
       <div class="grouping-cap">
         <span data-act="rename">${label}</span>
+        <span class="orient">${orientIconsHtml(g)}</span>
         <small>${meta}</small>
       </div>`;
 }

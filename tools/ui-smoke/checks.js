@@ -8809,6 +8809,75 @@
       }
     }
 
+    // --- #875: the orientation icons after a stack's title ------------------------------------------------------------------------------------
+    {
+      const saved = { dims: { ...dimsMap }, crops: { ...cropsMap }, groupings, html: $("library-body").innerHTML };
+      const wasLib = onScreen("library");
+      try {
+        setScreen("library");
+        const mk = (n) => ({ filename: n, path: `E:/c875/${n}`, captured: "10:00", epoch: 1000 });
+        const stackOf = (key, shapes, name) => {
+          const frames = shapes.map((sh, i) => { const f = mk(`${key}${i}.CR3`); if (sh) dimsMap[f.path.toLowerCase()] = sh; return f; });
+          return { key, uuid: "u-" + key, is_stack: frames.length > 1, count: frames.length, start: 0, end: 0, frames, name: name || "" };
+        };
+        const setCrops = (m) => SL.dispatch({ type: "fact/crops.loaded", crops: m });
+        const P = [4000, 6000], L = [6000, 4000], Q = [5000, 5100];
+        const words = (g) => stackOrientations(g).join();
+        ok("all portrait: one portrait icon", words(stackOf("a", [P, P, P])) === "portrait");
+        ok("all landscape: one landscape icon", words(stackOf("b", [L, L])) === "landscape");
+        ok("all square (within 5% of 1:1): one square icon", words(stackOf("c", [Q, [5000, 5000]])) === "square");
+        ok("a mix shows each once, in the order portrait, landscape, square, whatever the photo order", words(stackOf("d", [Q, L, P, L, Q])) === "portrait,landscape,square" && words(stackOf("d2", [L, P])) === "portrait,landscape");
+        ok("a photo with no dimensions yet counts for nothing; a stack of those has no icon", words(stackOf("e", [null, L])) === "landscape" && words(stackOf("e2", [null, null])) === "");
+        // a crop turns a landscape into a portrait; a quarter turn does too; the original is read when the edit has none
+        const lone = stackOf("f", [L]);
+        setCrops({ [lone.frames[0].path]: [0.3, 0, 0.3, 0, 0] });
+        ok("a cropped landscape that is now taller than wide reads portrait", words(lone) === "portrait", words(lone));
+        setCrops({ [lone.frames[0].path]: [0, 0, 0, 0, 1] });
+        ok("a quarter turn reads portrait; the crop is taken off the turned photo", words(lone) === "portrait");
+        setCrops({ [lone.frames[0].path]: [0, 0.2, 0, 0.2, 1] });
+        ok("...turned and then cropped: 4000x6000 cut to 60% tall is 4000x3600, landscape", words(lone) === "landscape", words(lone));
+        setCrops({});
+        ok("with no edit the original shape is read", words(lone) === "landscape");
+        // the card: the same icons in the string card and in the lit card, after the title, with the word as tooltip and no counts
+        const mixed = stackOf("g", [P, L, Q], "A fairly long name for a stack that has to ellipsise before the icons");
+        const host = document.createElement("div");
+        host.style.cssText = "position:fixed;left:0;top:0;width:200px;visibility:hidden";
+        host.innerHTML = groupingCardHtml(mixed);
+        const host2 = document.createElement("div");
+        host2.style.cssText = host.style.cssText;
+        document.body.append(host, host2);
+        try {
+          if (window.lit) window.lit.render(groupingCardT(mixed), host2);
+          const icons = (h) => [...h.querySelectorAll(".grouping-cap .orient .oi")].map((i) => `${i.className.replace("oi ", "")}:${i.title}`).join();
+          ok("the card shows three icons after the title, each with just its word as tooltip", icons(host) === "portrait:Portrait,landscape:Landscape,square:Square", icons(host));
+          ok("the lit card draws the same icons", !window.lit || icons(host2) === icons(host), icons(host2));
+          ok("no counts anywhere in the icons", !/\d/.test(host.querySelector(".orient").textContent + [...host.querySelectorAll(".oi")].map((i) => i.title).join()));
+          const rect = (el) => el.getBoundingClientRect();
+          const cap = host.querySelector(".grouping-cap"), name = host.querySelector(".grouping-name"), ori = host.querySelector(".orient");
+          ok("the icons sit on the title's line, at the right edge of the caption", Math.abs(rect(ori).top - rect(name).top) < 8 && rect(ori).right <= rect(cap).right + 0.5 && rect(ori).right > rect(cap).right - 2, `${rect(ori).top} ${rect(name).top} ${rect(ori).right} ${rect(cap).right}`);
+          ok("a long title stays on its line and ends before the icons", rect(name).right <= rect(ori).left + 0.5 && name.scrollWidth > name.clientWidth, `${rect(name).right} ${rect(ori).left}`);
+          const w = [...host.querySelectorAll(".oi")].map((i) => rect(i));
+          ok("portrait is 2:3 standing, landscape 3:2 lying, square 1:1", Math.abs(w[0].width / w[0].height - 2 / 3) < 0.01 && Math.abs(w[1].width / w[1].height - 3 / 2) < 0.01 && Math.abs(w[2].width - w[2].height) < 0.5, w.map((r) => `${r.width}x${r.height}`).join());
+          const none = document.createElement("div");
+          none.innerHTML = groupingCardHtml(stackOf("h", [null]));
+          ok("a card whose photos have no dimensions yet has no icon", none.querySelectorAll(".oi").length === 0);
+        } finally { host.remove(); host2.remove(); }
+        // the same markup is the card in the stack column
+        const col = document.createElement("div");
+        col.innerHTML = groupingCardHtml(stackOf("i", [P]));
+        ok("a single photo's card shows its one icon too", col.querySelectorAll(".oi.portrait").length === 1);
+      } catch (e) {
+        results.push({ name: "orientation icons (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        SL.dispatch({ type: "fact/crops.loaded", crops: saved.crops });
+        for (const k of Object.keys(dimsMap)) delete dimsMap[k];
+        Object.assign(dimsMap, saved.dims);
+        groupings = saved.groupings;
+        $("library-body").innerHTML = saved.html;
+        toggleScreen("library", wasLib);
+      }
+    }
+
     // --- #859 slice 2: Remove from Storylight: the menu group, the confirmation dialog, the request ------------------------------------------
     {
       const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML, sel: frameSelection, gsel: new Set(selectedGroupings) };
