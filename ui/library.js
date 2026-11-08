@@ -4832,12 +4832,12 @@ function expandStack(g0, stackEl, keep) {
   loupe.querySelector('[data-act="auto-stack"]').onclick = () => {
     closeHeaderMenus();
     const paths = (g.frames || []).map((f) => f.path);
-    autoRun(paths, paths.length > 1);
+    autoRun(paths, paths.length > 1, "drawer");
   };
   loupe.querySelector('[data-act="auto-selected"]').onclick = () => {
     closeHeaderMenus();
     if (!frameSelection.size) return showKeyHint("Select some frames of the stack to run Auto fix on, or use Auto fix: whole stack.");
-    autoRun(selectedFramePaths(), false); // the paths: the Set holds file names, and the request wants paths
+    autoRun(selectedFramePaths(), false, "drawer"); // the paths: the Set holds file names, and the request wants paths
   };
   const dissolve = loupe.querySelector('[data-act="dissolve"]');
   if (dissolve) {                   // a kept stack and an automatic one both have a uuid

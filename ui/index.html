@@ -2390,6 +2390,18 @@
                   first. The question's own &ldquo;Don&rsquo;t show this again&rdquo; turns this off; switch it back on here.</small>
               </label>
             </div>
+            <div class="checkline">
+              <input type="checkbox" id="store-auto-training" />
+              <label for="store-auto-training" style="margin:0">Store data to train Auto
+                <small>Each time Auto runs, Storylight keeps what Auto measured and proposed for the photo. It stays on this computer; nothing is sent anywhere.
+                  Later, Auto can be tuned to the way you edit, from the difference between its proposal and what you ended with.
+                  Turning this off stops new records; what is already stored stays until you delete it.</small>
+              </label>
+            </div>
+            <div class="row" style="margin:0 0 12px 24px">
+              <span class="dest" id="auto-runs-count" style="flex:1;align-self:center"></span>
+              <button type="button" class="btn" id="auto-runs-delete" disabled>Delete stored runs</button>
+            </div>
             <div class="field">
               <label>Technical card order</label>
               <div id="tech-order-editor" class="order-list"></div>

@@ -12,8 +12,15 @@
 //! renders at the working size), is OFF unless the request says `texture: true` (it lands dark, 2807, until JW has looked at the app's renders), and a
 //! photo it cannot treat keeps its sliders and says why.
 //! `develop.auto.strength.set` moves the mask's Amount with the sliders. Auto on import does not run it.
+//!
+//! The record (#864): while Settings > 'Store data to train Auto' is on, every real run (a dry run writes nothing) keeps one row per photo in the
+//! catalog (`auto_runs`, schema v35): the photo's key, the time, Auto's version, where it was asked from (`source`: button, drawer, utilities,
+//! import, tool), the parts it ran with, the strength, the proposal, the reading, and what Auto Texture decided. The rows are written after the
+//! change commits and are NOT part of it: an undo of Auto must leave its row, that undo being part of the signal. A failure to write one never fails Auto.
+//! `auto.runs.list` reads them, `auto.runs.remove` removes them all (Settings asks first).
 
 use serde_json::{json, Map, Value};
+use storylight_catalog::AutoRun;
 use storylight_pipeline::CancelFlag;
 
 use super::develop;
@@ -22,6 +29,8 @@ use crate::export::Failure;
 
 pub const RUN: &str = "develop.auto.run";
 pub const STRENGTH: &str = "develop.auto.strength.set";
+pub const RUNS_LIST: &str = "auto.runs.list";
+pub const RUNS_REMOVE: &str = "auto.runs.remove";
 
 /// More photos than this and Auto is a background task (each takes about as long as a decode).
 const SYNC_MAX: usize = 3;
@@ -165,6 +174,54 @@ fn plan(list: &[String], readings: &[(String, f32)], pooled: bool, strength: f64
     (payload, results)
 }
 
+/// Where Auto was asked from, for the record: what the request says, else `tool` for Claude and `button` for the user.
+fn source_of(p: &Value) -> Result<&'static str, String> {
+    match p.get("source").and_then(Value::as_str) {
+        None => Ok(if matches!(super::actor_of(p), storylight_catalog::Actor::Assistant) { "tool" } else { "button" }),
+        Some("button") => Ok("button"),
+        Some("drawer") => Ok("drawer"),
+        Some("utilities") => Ok("utilities"),
+        Some("import") => Ok("import"),
+        Some("tool") => Ok("tool"),
+        Some(other) => Err(format!("source is button, drawer, utilities, import or tool, not \"{other}\".")),
+    }
+}
+
+/// The rows of one run, one per photo read: the photo's own reading, the proposal it was given (a stack's is the middle reading's), the parts the run
+/// had on, and what Auto Texture decided for the photo when it ran (`reports`, by path).
+fn run_rows(readings: &[(String, f32)], pooled: bool, strength: f64, source: &str, texture: bool, reports: &std::collections::HashMap<String, Value>) -> Vec<AutoRun> {
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    let middle = median(readings.iter().map(|(_, s)| *s).collect());
+    readings
+        .iter()
+        .map(|(path, stat)| {
+            let full = settings_of(if pooled { middle } else { *stat }, strength);
+            let proposed = full.get("auto").and_then(|a| a.get("proposed")).cloned().unwrap_or(Value::Null);
+            AutoRun {
+                path: path.clone(),
+                at,
+                auto_version: i64::from(storylight_pipeline::auto::VERSION),
+                source: source.to_string(),
+                options: json!({ "sliders": true, "texture": texture, "pooled": pooled }).to_string(),
+                strength,
+                proposal: proposed.to_string(),
+                reading: f64::from(*stat),
+                texture: texture.then(|| reports.get(path).cloned().unwrap_or_else(|| json!({ "skipped": "no decision was made" })).to_string()),
+            }
+        })
+        .collect()
+}
+
+/// Keep the rows of a run that succeeded, if the setting says to. Never fails the run: a record that cannot be written is logged and the run stands.
+fn record(cat: &storylight_catalog::Catalog, rows: Vec<AutoRun>) {
+    if rows.is_empty() || !cat.settings().store_auto_training {
+        return;
+    }
+    if let Err(e) = cat.auto_runs_add(&rows) {
+        crate::applog::warn("auto-record", &format!("a run of Auto was not recorded: {e}"));
+    }
+}
+
 /// The photos of `paths` that have no edit of their own yet. A photo the user has edited (or that came with an edit, from a Lightroom
 /// sidecar) keeps it: Auto on import never writes over what someone chose (#794 S4).
 fn without_edits(paths: Vec<String>, has_edit: impl Fn(&str) -> bool) -> Vec<String> {
@@ -205,6 +262,7 @@ pub fn apply_to_import(name: &str, paths: Vec<String>, cancel: &CancelFlag, tick
     let (mut payload, _) = plan(&list, &readings, false, 100.0, Some(&json!("import")), None);
     payload["import"] = json!(name);
     storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(180))?;
+    record(cat, run_rows(&readings, false, 100.0, "import", false, &std::collections::HashMap::new()));
     Ok((readings.len(), total - readings.len()))
 }
 
@@ -227,6 +285,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
         }
     }
     let dry = p.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    let source = source_of(p)?;
     // Auto Texture (#749) lands dark: off unless the request says `texture: true`. It renders at the working size, so a run with it is always a task
     let texture = p.get("texture").and_then(Value::as_bool).unwrap_or(false);
     if dry && distinct > SYNC_MAX {
@@ -252,6 +311,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             })?;
             let (mut payload, _) = plan(&list, &readings, pooled, strength, actor.as_ref(), seq.as_ref());
             let mut with_texture = 0;
+            let mut decided = std::collections::HashMap::new();
             if texture {
                 let done = readings.len();
                 let (masks, reports) = texture_all(cat, &readings, pooled, strength, &cancel, true, &mut |n| crate::tasks::progress(task, done + n)).map_err(|e| {
@@ -264,14 +324,17 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
                 }
                 with_texture = masks.len();
                 add_masks(&mut payload, &masks);
+                decided = reports;
             }
             storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
+            record(cat, run_rows(&readings, pooled, strength, source, texture, &decided));
             Ok(if texture { format!("Auto applied to {} photos, Auto Texture on {with_texture}", readings.len()) } else { format!("Auto applied to {} photos", readings.len()) })
         });
         return Ok(Run::Done(json!({ "task": task, "photos": distinct, "pooled": pooled })));
     }
     let readings = read_all(c.cat, &list, &CancelFlag::default(), &mut |_| {})?;
     let (payload, mut results) = plan(&list, &readings, pooled, strength, p.get("actor"), p.get("seq"));
+    let rows = run_rows(&readings, pooled, strength, source, false, &std::collections::HashMap::new());
     if dry {
         if texture {
             // the same decisions, nothing stored: at most SYNC_MAX photos, each a render at the working size
@@ -285,6 +348,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             let inner = change.reply;
             change.reply = Box::new(move |cat, done| {
                 let mut reply = inner(cat, done)?;
+                record(cat, rows);
                 reply["auto"] = json!(true);
                 reply["pooled"] = json!(pooled);
                 reply["results"] = Value::Array(results);
@@ -294,6 +358,35 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
         }
         done => Ok(done),
     }
+}
+
+/// `auto.runs.list { limit?, path? }` (#864): how many runs the record holds (`count`) and the newest `limit` of them (default 50, at most 1000; 0 for the
+/// count alone), newest first, `path` for one photo's. Read only.
+pub fn runs_list(c: &Ctx) -> Result<Run, String> {
+    let p = &c.msg.payload;
+    let limit = p.get("limit").and_then(Value::as_u64).unwrap_or(50).min(1000) as usize;
+    let count = c.cat.auto_runs_count().map_err(|e| e.to_string())?;
+    let json_of = |t: &str| serde_json::from_str::<Value>(t).unwrap_or(Value::Null);
+    let runs: Vec<Value> = if limit == 0 {
+        Vec::new()
+    } else {
+        c.cat
+            .auto_runs_list(p.get("path").and_then(Value::as_str), limit)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|r| {
+                json!({ "path": r.path, "at": r.at, "auto_version": r.auto_version, "source": r.source, "options": json_of(&r.options), "strength": r.strength,
+                        "proposal": json_of(&r.proposal), "reading": r.reading, "texture": r.texture.as_deref().map(json_of) })
+            })
+            .collect()
+    };
+    Ok(Run::Done(json!({ "count": count, "runs": runs })))
+}
+
+/// `auto.runs.remove {}` (#864): every kept run goes, for good (Settings asks first). Nothing else is touched.
+pub fn runs_remove(c: &Ctx) -> Result<Run, String> {
+    let n = c.cat.auto_runs_delete_all().map_err(|e| e.to_string())?;
+    Ok(Run::Done(json!({ "deleted": n })))
 }
 
 /// `develop.auto.strength.set { paths, strength, actor? }` (#71): put Auto's stored proposal on the photos again at
@@ -449,6 +542,69 @@ mod tests {
     fn the_middle_of_an_even_count_is_their_mean() {
         assert_eq!(median(vec![1.0, 3.0]), 2.0);
         assert_eq!(median(vec![3.0, 1.0, 2.0]), 2.0);
+    }
+
+    /// #864: one row per photo, with the photo's own reading and the proposal it was given; a stack's proposal is the middle reading's.
+    #[test]
+    fn a_run_leaves_one_row_per_photo_with_its_own_reading_and_the_proposal_it_got() {
+        let readings = vec![("a.cr3".to_string(), -1.0f32), ("b.cr3".to_string(), -0.5), ("c.cr3".to_string(), 2.0)];
+        let none = std::collections::HashMap::new();
+        let each = run_rows(&readings, false, 80.0, "drawer", false, &none);
+        assert_eq!(each.len(), 3);
+        assert_eq!(each.iter().map(|r| r.reading).collect::<Vec<_>>(), vec![-1.0, -0.5, 2.0]);
+        assert!(each.iter().all(|r| r.source == "drawer" && r.strength == 80.0 && r.texture.is_none() && r.auto_version == i64::from(storylight_pipeline::auto::VERSION)));
+        let own: Value = serde_json::from_str(&each[0].proposal).unwrap();
+        assert_eq!(own, json!(settings_of(-1.0, 80.0)["auto"]["proposed"]), "the full proposal, not the strength's share of it");
+        assert_ne!(each[0].proposal, each[2].proposal, "single photos have their own");
+        let opts: Value = serde_json::from_str(&each[0].options).unwrap();
+        assert_eq!(opts, json!({ "sliders": true, "texture": false, "pooled": false }));
+        let stack = run_rows(&readings, true, 100.0, "utilities", false, &none);
+        assert_eq!(stack[0].proposal, stack[2].proposal, "a stack's frames all got the middle reading's values");
+        assert_eq!(stack[0].proposal, run_rows(&[("x".to_string(), -0.5)], false, 100.0, "x", false, &none)[0].proposal);
+        assert_eq!(stack[2].reading, 2.0, "but each keeps what it measured");
+    }
+
+    #[test]
+    fn the_texture_decision_is_kept_with_the_row_or_the_reason_it_skipped() {
+        let readings = vec![("a.cr3".to_string(), 0.0f32), ("b.cr3".to_string(), 0.0)];
+        let mut reports = std::collections::HashMap::new();
+        reports.insert("a.cr3".to_string(), json!({ "mean": 0.4, "coverage": 0.3 }));
+        reports.insert("b.cr3".to_string(), json!({ "skipped": "no model" }));
+        let rows = run_rows(&readings, false, 100.0, "tool", true, &reports);
+        assert_eq!(serde_json::from_str::<Value>(rows[0].texture.as_deref().unwrap()).unwrap()["coverage"], json!(0.3));
+        assert_eq!(serde_json::from_str::<Value>(rows[1].texture.as_deref().unwrap()).unwrap()["skipped"], json!("no model"));
+        assert_eq!(serde_json::from_str::<Value>(&rows[0].options).unwrap()["texture"], json!(true));
+    }
+
+    /// #864: with the setting on a run is kept (and a second run adds, never overwrites); with it off nothing is written and what is stored stays.
+    #[test]
+    fn the_record_is_written_only_while_the_setting_is_on_and_what_is_stored_stays_when_it_goes_off() {
+        let d = std::env::temp_dir().join(format!("sl-auto-record-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
+        let readings = vec![("E:/x/a.cr3".to_string(), -0.4f32)];
+        let rows = || run_rows(&readings, false, 100.0, "button", false, &std::collections::HashMap::new());
+        assert!(cat.settings().store_auto_training, "on by default");
+        record(&cat, rows());
+        record(&cat, rows());
+        assert_eq!(cat.auto_runs_count().unwrap(), 2, "a re-run adds a row");
+        let mut off = cat.settings();
+        off.store_auto_training = false;
+        cat.save_settings(&off).unwrap();
+        record(&cat, rows());
+        assert_eq!(cat.auto_runs_count().unwrap(), 2, "off: no new row, and the old ones stay");
+        record(&cat, Vec::new());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_source_is_what_the_request_says_or_tool_for_claude_and_button_for_the_user() {
+        assert_eq!(source_of(&json!({})), Ok("button"));
+        assert_eq!(source_of(&json!({ "actor": "assistant" })), Ok("tool"));
+        assert_eq!(source_of(&json!({ "source": "drawer" })), Ok("drawer"));
+        assert_eq!(source_of(&json!({ "source": "utilities", "actor": "assistant" })), Ok("utilities"));
+        assert!(source_of(&json!({ "source": "magic" })).is_err());
     }
 
     #[test]
