@@ -4296,11 +4296,12 @@ mod tests {
         assert!(t.contains("| Claude") || t.contains("flag") || t.contains("Pick") || t.lines().count() > 3, "...and the step elsewhere is listed as usual: {t}");
         assert_eq!(cat.history_list("library", 10).unwrap().iter().filter(|h| !h.undone).count(), 2, "the refused undo changed nothing");
         ctx.privacy.unlock(&secret_path, 10, Instant::now());
-        let (t, _) = call(&ctx, "history_undo", json!({}));
-        assert_ne!(t, sentence, "unlocked: the lock no longer refuses it (a bare test context has no receiver to do the undo itself): {t}");
+        // Asked of the rule itself, not sent on the bus (#813): the bus is process-global, and this context has no receivers, so an undo sent
+        // here would be served by whichever other test's catalog has its receivers up, and undo THAT test's step.
+        assert_eq!(history_step_refusal(&ctx, Some("history_undo"), None), None, "unlocked: the lock no longer refuses the undo");
         ctx.privacy.relock(&secret_path);
-        let (t, e) = call(&ctx, "history_redo", json!({}));
-        assert!(!e || t != sentence, "a redo with nothing undone is not a lock matter: {t}");
+        assert_ne!(history_step_refusal(&ctx, Some("history_undo"), None).as_deref(), None, "locked again: refused again");
+        assert_eq!(history_step_refusal(&ctx, Some("history_redo"), None), None, "a redo with nothing undone is not a lock matter");
 
         // no tool takes a password, and none sets or removes the lock
         let tools = listed_tools();
