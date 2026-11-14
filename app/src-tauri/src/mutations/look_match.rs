@@ -192,6 +192,7 @@ mod tests {
     /// values are accepted by the change that writes them.
     #[test]
     fn a_photo_is_solved_to_look_like_a_brighter_one() {
+        let _own = crate::export::engine_test_lock(); // one engine taker at a time (#609, #888)
         if !crate::export::gpu_or_skip("the look match") {
             return;
         }

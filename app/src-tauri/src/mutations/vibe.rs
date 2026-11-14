@@ -668,6 +668,7 @@ mod tests {
     /// move the way the words say, it is listed as built in, and it cannot be saved over or deleted.
     #[test]
     fn a_built_in_is_solved_on_every_photo_whatever_its_light() {
+        let _own = crate::export::engine_test_lock(); // one engine taker at a time (#609, #888)
         let bright = Vibe::from_builtin(builtin_vibes::find("Bright and open").unwrap());
         assert!(bright.built_in.is_some() && bright.looks().is_some() && bright.groups == ["light", "colour"]);
         let json = bright.to_json();
@@ -714,6 +715,7 @@ mod tests {
     /// Develop's units, and accepted by the change that writes them.
     #[test]
     fn a_look_measured_from_a_photo_is_solved_on_a_photo_and_written_as_settings() {
+        let _own = crate::export::engine_test_lock(); // one engine taker at a time (#609, #888)
         if !crate::export::gpu_or_skip("the matching vibe") {
             return;
         }

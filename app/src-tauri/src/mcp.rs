@@ -4955,6 +4955,7 @@ mod tests {
     #[test]
     fn crop_get_across_frames_returns_one_image_of_the_same_region_of_each() {
         use base64::Engine;
+        let _own = crate::export::engine_test_lock(); // one engine taker at a time (#609, #888)
         let root = std::env::temp_dir().join(format!("sl-mcp-crops-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let coll = root.join("Shoot");
