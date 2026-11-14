@@ -1752,6 +1752,10 @@ pub fn analyze_image(path: &str) -> Option<ImageStats> {
     tone::measure(&storylight_ingest::thumbnail_jpeg(path, analysis::THUMB_PX).ok()?)
 }
 
+/// `flat` is tagged below this brightness spread (95th minus 5th percentile, of 255), `high-contrast` above the other (#193).
+pub const FLAT_SPREAD: f64 = 123.0;
+pub const HIGH_CONTRAST_SPREAD: f64 = 226.0;
+
 /// Develop-relevant tags from [`ImageStats`] (the one tone measurement, which
 /// the rank's exposure, contrast and colour grades read too), each a coarse
 /// read of a slider's starting point (#120). Thresholds are first-pass and meant to be tuned. Every
@@ -1775,9 +1779,12 @@ pub fn tags_from_stats(s: &ImageStats) -> Vec<String> {
     if s.corner_dark > DARK_CORNERS {
         t.push("dark-corners");
     }
-    if s.luma_std < 40.0 {
+    // One contrast number (#193): the same 5-to-95 percent brightness spread the contrast grade reads, so a frame cannot be tagged flat and grade well.
+    // Cuts that keep the tagged share what the old ones (the standard deviation, below 40 and above 75) had: 1.3% flat and 5.5% high-contrast over
+    // Juniper Picnic 91 and Witchy (1959 frames).
+    if s.luma_spread < crate::FLAT_SPREAD {
         t.push("flat");
-    } else if s.luma_std > 75.0 {
+    } else if s.luma_spread > crate::HIGH_CONTRAST_SPREAD {
         t.push("high-contrast");
     }
     if s.dark_frac > 0.60 {
