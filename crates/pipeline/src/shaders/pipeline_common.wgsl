@@ -892,13 +892,17 @@ fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
     c = max(c, vec3<f32>(1e-6));
     c = pivot * pow(c / pivot, vec3<f32>(k));
 
-    c = parametric_curve(
-        c,
-        params.blacks_curve.y,
-        params.blacks_curve.z,
-        params.blacks_curve.w,
-        params.curve_vig.x,
-    );
+    // The four curve rows weigh a pixel by its DISPLAYED tone. For a raw that is after the default look, so they act in `display_encode` (#489): laid
+    // on scene-linear luma, where a raw's brightest sky is 0.3 to 0.5, Curve Highlights (the band from 0.6) and Curve Lights did nothing at all.
+    if (!raw_look) {
+        c = parametric_curve(
+            c,
+            params.blacks_curve.y,
+            params.blacks_curve.z,
+            params.blacks_curve.w,
+            params.curve_vig.x,
+        );
+    }
     c = texture_clarity(c, raw_luma, suv, params.tex_clarity_dehaze.x + G_LOCAL.tex, params.tex_clarity_dehaze.y + G_LOCAL.cla);
     c = dehaze(c, raw_luma, suv, params.tex_clarity_dehaze.z);
     c = dehaze_adaptive(c, raw, suv, params.tex_clarity_dehaze.w);
@@ -987,6 +991,8 @@ fn display_encode(c: vec3<f32>) -> vec3<f32> {
             + lr_effect(LR_ROW_CONTRAST, params.ev_contrast.y + G_LOCAL.contrast, yb);
         col = lr_lift(col, lift);
         col = lr_colour(col, params.vib_tone.x + G_LOCAL.vib, params.orient_wb_sat.w + G_LOCAL.sat);
+        // The parametric curve, on the tone the pixel now has (a JPEG's runs in `graded_color`, where its tone already is the displayed one) (#489)
+        col = parametric_curve(col, params.blacks_curve.y, params.blacks_curve.z, params.blacks_curve.w, params.curve_vig.x);
     }
     return srgb_encode(col);
 }

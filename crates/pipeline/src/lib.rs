@@ -8038,6 +8038,71 @@ mod tests {
         synthetic_raw_wh(full, full)
     }
 
+    /// A raw whose value rises evenly from left (dark) to right (`peak`, of 4000): a bright-sky frame when `peak` is 1800 (scene-linear 0.45, which the
+    /// default look puts near 0.81 display-linear).
+    fn gradient_raw(full: u32, peak: u16) -> DecodedRaw {
+        let mut r = synthetic_raw_wh(full, full);
+        r.base_look = true; // a camera-matrix raw: it gets the default look (`gets_base_look`)
+        r.bayer = (0..full * full).map(|i| (100.0 + (peak as f32 - 100.0) * ((i % full) as f32 / full as f32)) as u16).collect();
+        r
+    }
+
+    /// The mean display luma (levels of 255) of the columns `from..to` (fractions of the width) of an export.
+    fn band_level(img: &ExportImage, from: f32, to: f32) -> f32 {
+        let (x0, x1) = ((from * img.w as f32) as u32, (to * img.w as f32) as u32);
+        let mut sum = 0.0f32;
+        let mut n = 0.0f32;
+        for y in 0..img.h {
+            for x in x0..x1 {
+                let i = ((y * img.w + x) * 3) as usize;
+                sum += 0.2126 * img.rgb[i] as f32 + 0.7152 * img.rgb[i + 1] as f32 + 0.0722 * img.rgb[i + 2] as f32;
+                n += 1.0;
+            }
+        }
+        sum / n
+    }
+
+    /// #489: Curve Highlights and Curve Lights did NOTHING on a raw (dE 0.00 on three real R5 frames, measured 2026-11-08): their bands were laid on
+    /// scene-linear luma, where a raw's brightest sky is 0.3 to 0.5, so no pixel reached the highlights band (0.6 and up) and the lights band
+    /// (0.35 to 0.9) sat on the sky. The default look then maps that range to 0.6 to 0.9. The curve now acts on what the default look made of the
+    /// pixel, the same as for a JPEG, so the rows move the picture where the words say.
+    #[test]
+    fn the_curve_highlights_and_lights_rows_move_a_raw_after_its_default_look() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        vp.load_decoded(&gradient_raw(512, 1800)).expect("load");
+        let render = |vp: &mut Viewport, hi: f32, lights: f32, darks: f32, shadows: f32| {
+            vp.params = PipelineParams::default();
+            vp.params.curve_highlights = hi;
+            vp.params.curve_lights = lights;
+            vp.params.curve_darks = darks;
+            vp.params.curve_shadows = shadows;
+            vp.export_fit_rgb8(256).expect("render")
+        };
+        let base = render(&mut vp, 0.0, 0.0, 0.0, 0.0);
+        let (sky, mid, dark) = ((0.85, 1.0), (0.45, 0.65), (0.05, 0.25));
+        assert!(band_level(&base, sky.0, sky.1) > 205.0, "the default look is on: the bright end is {}", band_level(&base, sky.0, sky.1));
+        let hi_up = render(&mut vp, 1.0, 0.0, 0.0, 0.0);
+        let hi_down = render(&mut vp, -1.0, 0.0, 0.0, 0.0);
+        let d = |a: &ExportImage, b: &ExportImage, band: (f32, f32)| band_level(a, band.0, band.1) - band_level(b, band.0, band.1);
+        assert!(d(&hi_up, &base, sky) >= 5.0, "Curve Highlights +100 lifts the bright end by {} levels", d(&hi_up, &base, sky));
+        assert!(d(&base, &hi_down, sky) >= 5.0, "Curve Highlights -100 darkens the bright end by {} levels", d(&base, &hi_down, sky));
+        assert!(d(&hi_up, &base, dark).abs() < 1.5, "and leaves the dark end alone ({} levels)", d(&hi_up, &base, dark));
+        let li_up = render(&mut vp, 0.0, 1.0, 0.0, 0.0);
+        let li_down = render(&mut vp, 0.0, -1.0, 0.0, 0.0);
+        assert!(d(&li_up, &base, mid) >= 5.0, "Curve Lights +100 lifts the middle by {} levels", d(&li_up, &base, mid));
+        assert!(d(&base, &li_down, mid) >= 5.0, "Curve Lights -100 darkens the middle by {} levels", d(&base, &li_down, mid));
+        assert!(d(&li_up, &base, dark).abs() < 1.5, "and leaves the dark end alone ({} levels)", d(&li_up, &base, dark));
+        // the two rows that already worked keep working
+        let dk_up = render(&mut vp, 0.0, 0.0, 1.0, 0.0);
+        let sh_up = render(&mut vp, 0.0, 0.0, 0.0, 1.0);
+        let moved = |a: &ExportImage| (0..10).map(|k| (band_level(a, k as f32 / 10.0, (k + 1) as f32 / 10.0) - band_level(&base, k as f32 / 10.0, (k + 1) as f32 / 10.0)).abs()).fold(0.0f32, f32::max);
+        assert!(moved(&dk_up) >= 5.0, "Curve Darks +100 still moves the picture ({} levels at most)", moved(&dk_up));
+        assert!(moved(&sh_up) >= 5.0, "Curve Shadows +100 still moves the picture ({} levels at most)", moved(&sh_up));
+    }
+
     /// [`synthetic_raw`] with sides of its own.
     fn synthetic_raw_wh(full_w: u32, full_h: u32) -> DecodedRaw {
         let (half_w, half_h) = (full_w / 2, full_h / 2);

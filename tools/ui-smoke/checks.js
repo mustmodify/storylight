@@ -3555,6 +3555,12 @@
     }
   });
 
+  // --- #489: Vibrance's tip says what the math does: it makes no skin claim (the shader has no hue term) -----------------------------------
+  section("vibrance tip", () => {
+    const row = DEVELOP_SECTIONS.flatMap((sec) => sec.rows || []).find((r) => r.k === "vibrance");
+    ok("Vibrance's tip is 'boosts the muted colours more than the strong ones', with no skin claim", !!row && row.tip === "boosts the muted colours more than the strong ones" && !/skin/i.test(row.tip), row && row.tip);
+  });
+
   // --- the global overlays sit on STYLE.md's z-index tiers (#421) ------------------------------------------------------------------------
   // Every fixed overlay takes its tier's variable (--z-sticky 100, --z-drawer 200, --z-popover 300, --z-menu 400, --z-drag 500, --z-modal 600,
   // --z-splash 9000), with a calc() offset only where an order already existed. The checks read the computed values and the orders that mattered.

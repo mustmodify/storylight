@@ -65,7 +65,7 @@ const DEVELOP_SECTIONS = [
     tab: "color",
     title: "Colour strength",
     rows: [
-      { k: "vibrance", label: "Vibrance", tip: "boosts muted colours, spares skin", min: -100, max: 100, def: 0 },
+      { k: "vibrance", label: "Vibrance", tip: "boosts the muted colours more than the strong ones", min: -100, max: 100, def: 0 },
       { k: "saturation", label: "Saturation", tip: "all colours equally", min: -100, max: 100, def: 0 },
     ],
   },
