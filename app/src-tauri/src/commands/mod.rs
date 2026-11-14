@@ -22,7 +22,7 @@ use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
 use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
-use crate::mutations::{collection, collection_privacy, label_name, photo_collection, photo_delete, photo_export, photo_remove, timeline};
+use crate::mutations::{collection, collection_privacy, label_name, overflow, photo_collection, photo_delete, photo_export, photo_remove, timeline};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -904,6 +904,17 @@ pub static COMMANDS: &[CommandSpec] = &[
         run: sync::run,
         mcp: Some(SYNC_AGENT),
     },
+    // Reads the Overflow places (#870 slice 2). Started only by this request: never at launch, never by a settings save. No MCP tool: no agent starts it.
+    CommandSpec {
+        id: "library.overflow.read",
+        label: "Read Overflow",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: overflow::enabled,
+        run: overflow::run,
+        mcp: None,
+    },
     CommandSpec {
         id: "hdr.merge.run",
         label: "HDR merge",
@@ -1124,6 +1135,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     hdr::init(cat.clone());
     photo_export::init(cat.clone());
     sync::init(cat.clone());
+    overflow::init(cat.clone());
     crate::exif_queue::init(cat.clone());
     crate::exif_queue::seed_from_catalog(); // #724: collections nobody opens still get their camera info
     crate::tag_index::init(cat.clone());
