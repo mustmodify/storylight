@@ -10582,15 +10582,46 @@
         document.getElementById("columns-test-style")?.remove();
         const preOpen = tiles();
         const preCards = new Map(cards().map((c) => [c.dataset.key, R(c)]));
+        const c3Box = R(tile("c3")); // the clicked card, before the column forms
         expandStack(groupings[3], tile("c3"));
         const anims = slides();
         ok("opening a stack starts a slide on the stack cards", anims.length > 0, String(anims.length));
         ok("...each card plays from where it was (its first frame is its old place)", anims.length > 0 && anims.every((a) => { const c = a.effect.target, was = preCards.get(c.dataset.key), now = R(c); return near(now.left, was.left, 2) && near(now.top, was.top, 2); }));
         ok("...for 250 ms with an ease-out", anims.every((a) => a.effect.getTiming().duration === 250 && a.effect.getTiming().easing === "ease-out"), JSON.stringify(anims[0] && anims[0].effect.getTiming()));
         const d0 = drawer();
-        ok("...while the drawer starts off the right edge of the view (it slides in from there)", !!d0 && d0.classList.contains("entering") && R(d0).left >= view.right - 2 || new DOMMatrix(getComputedStyle(d0).transform).m41 > view.width / 3, `${d0 && d0.className} ${d0 && getComputedStyle(d0).transform}`);
+        ok("...while the drawer fades in where it is: it does not slide in from the right (#886)", !!d0 && d0.classList.contains("entering") && new DOMMatrix(getComputedStyle(d0).transform).m41 === 0 && R(d0).right <= view.right + 2, `${d0 && d0.className} ${d0 && getComputedStyle(d0).transform}`);
+        // #886: the photos fly out of the clicked card. Each ghost's first keyframe is a box (its tile's, moved and scaled): it must overlap the card.
+        {
+          const ghosts = [...document.querySelectorAll(".entry-ghost")];
+          const fromBox = (gh) => {
+            const kf = gh.getAnimations()[0].effect.getKeyframes()[0].transform;
+            const m = /translate\((-?[\d.]+)px,\s*(-?[\d.]+)px\)\s*scale\(([\d.]+)\)/.exec(kf);
+            if (!m) return null;
+            const w = parseFloat(gh.style.width), h = parseFloat(gh.style.height), cx = parseFloat(gh.style.left) + w / 2 + Number(m[1]), cy = parseFloat(gh.style.top) + h / 2 + Number(m[2]);
+            return { left: cx - (w * m[3]) / 2, right: cx + (w * m[3]) / 2, top: cy - (h * m[3]) / 2, bottom: cy + (h * m[3]) / 2 };
+          };
+          const boxes = ghosts.map(fromBox);
+          const overlaps = (b, c) => b && b.left < c.right && b.right > c.left && b.top < c.bottom && b.bottom > c.top;
+          ok("(#886) every photo on screen flies as a ghost, no more than the cap, and its real tile waits hidden", ghosts.length > 0 && ghosts.length <= ENTRY_MAX && d0.querySelectorAll('figure[style*="visibility: hidden"]').length === ghosts.length, `${ghosts.length} ${d0.querySelectorAll('figure[style*="visibility: hidden"]').length}`);
+          ok("...each starts at the clicked card (its first keyframe overlaps the card's box), not at the top or the right of the view", boxes.length > 0 && boxes.every((b) => overlaps(b, c3Box)), JSON.stringify({ c3Box: { l: c3Box.left, r: c3Box.right, t: c3Box.top, b: c3Box.bottom }, first: boxes[0] }));
+          ok("...staggered, and with the drawer's ease", ghosts.length > 1 && ghosts[1].getAnimations()[0].effect.getTiming().delay > ghosts[0].getAnimations()[0].effect.getTiming().delay && ghosts[0].getAnimations()[0].effect.getTiming().easing === "cubic-bezier(0.22, 0.7, 0.3, 1)", JSON.stringify(ghosts[0].getAnimations()[0].effect.getTiming()));
+        }
         await settle();
         ok("...nothing is left animating or transformed", slides().length === 0 && cards().every((c) => !c.style.transform));
+        document.querySelectorAll(".entry-ghost").forEach((gh) => gh.getAnimations().forEach((a) => a.finish())); // (the animations run on their own clock: finish them)
+        await wait(ENTRY_MS + ENTRY_STAGGERED * ENTRY_STAGGER_MS + 500); // (and a ghost whose end is never reported is removed by its own timer)
+        await settle();
+        ok("(#886) the ghosts land: none is left, and every tile is shown", !document.querySelector(".entry-ghost") && !d0.querySelector('figure[style*="visibility: hidden"]'), `${document.querySelectorAll(".entry-ghost").length}`);
+        {
+          // where an open that was not a click on a card starts from: the stack's own card while it is on screen, else the pointer, else the drawer's left edge
+          const own = entryOrigin(groupings[3], null);
+          const cardNow = R(tile("c3"));
+          ok("(#886) a keyboard or palette open (no card given) starts at the stack's own card when it is on screen", !!own && !own.edge && near(own.left, cardNow.left, 2) && near(own.top, cardNow.top, 2) && near(own.width, cardNow.width, 2), JSON.stringify(own));
+          ok("...and at the drawer's left edge when the card is not on screen", entryOrigin({ key: "no-such-stack" }, null).edge === true);
+          window.__SL_MOTION = false;
+          ok("...and nowhere under reduced motion: nothing flies", entryOrigin(groupings[3], tile("c3")) === null);
+          window.__SL_MOTION = true;
+        }
         closeLoupe();
         ok("closing slides the cards back out", slides().length > 0, String(slides().length));
         await settle();
