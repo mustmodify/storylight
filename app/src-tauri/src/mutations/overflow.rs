@@ -1,4 +1,4 @@
-//! `library.overflow.read`: read the Overflow places into the catalog (#870 slice 2), the way Synchronize reads the library.
+//! `library.overflow.run`: read the Overflow places into the catalog (#870 slice 2), the way Synchronize reads the library.
 //!
 //! No payload. The reply is `{ "task": <id> }` at once; the walk runs as a task at the lowest class (a chore on plain disk I/O, cancellable with
 //! `task.cancel`), progress is the number of folders looked at, and `task/done` carries the report: "Overflow: 120 new collections (530 folders read)".
@@ -24,7 +24,7 @@ use crate::commands::{Ctx, Run};
 use crate::tasks;
 
 /// The request that starts the walk.
-pub const READ: &str = "library.overflow.read";
+pub const READ: &str = "library.overflow.run";
 
 /// An Overflow read is running.
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -139,7 +139,7 @@ pub fn run(ctx: &Ctx) -> Result<Run, String> {
         let text = report_text(&report);
         crate::applog::proc(&format!("overflow read: {text}"));
         crate::bus_bridge::publish(
-            "library/overflow.read",
+            "library/overflow.done",
             json!({ "places": report.places.iter().map(|p| json!({ "name": p.name, "offline": p.offline, "folders": p.folders, "added": p.added.len() })).collect::<Vec<_>>(), "cancelled": report.cancelled }),
         );
         if report.cancelled {
@@ -217,7 +217,7 @@ mod tests {
         names.sort();
         assert_eq!(names, vec!["1998", "Nudes Etc", "Trip"], "the duplicate year and the excluded folder are not registered: {r:?}");
         assert!(!r.places[0].offline && !r.cancelled);
-        assert!(r.places[0].folders >= 6 && steps.get() == r.places[0].folders, "the progress counted the folders: {} {}", steps.get(), r.places[0].folders);
+        assert!(r.places[0].folders == 5 && steps.get() == r.places[0].folders, "the progress counted the five folders read (the root, 1999, Trip, 1998, Nudes Etc; 2025 and 2026 not entered): {} {}", steps.get(), r.places[0].folders);
         let sensitive: Vec<String> = cat.collections_with_ids().unwrap().into_iter().filter(|(_, p, _)| cat.collection_privacy(p).map(|x| x.sensitive).unwrap_or(false)).map(|(_, p, _)| last(&p)).collect();
         assert_eq!(sensitive, vec!["Nudes Etc"], "it arrived Sensitive");
         let again = read_places(&cat, &s, &|| false, &|_| {}).unwrap();

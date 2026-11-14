@@ -906,7 +906,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     // Reads the Overflow places (#870 slice 2). Started only by this request: never at launch, never by a settings save. No MCP tool: no agent starts it.
     CommandSpec {
-        id: "library.overflow.read",
+        id: "library.overflow.run",
         label: "Read Overflow",
         menu: &[],
         bindings: &[],
