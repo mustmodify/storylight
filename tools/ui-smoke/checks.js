@@ -3555,6 +3555,30 @@
     }
   });
 
+  // --- the global overlays sit on STYLE.md's z-index tiers (#421) ------------------------------------------------------------------------
+  // Every fixed overlay takes its tier's variable (--z-sticky 100, --z-drawer 200, --z-popover 300, --z-menu 400, --z-drag 500, --z-modal 600,
+  // --z-splash 9000), with a calc() offset only where an order already existed. The checks read the computed values and the orders that mattered.
+  section("overlay z-index tiers", () => {
+    const z = (cls, tag = "div") => {
+      const el = document.createElement(tag);
+      el.className = cls;
+      el.style.visibility = "hidden";
+      document.body.appendChild(el);
+      const v = getComputedStyle(el).zIndex;
+      el.remove();
+      return Number(v);
+    };
+    const root = getComputedStyle(document.documentElement);
+    const tiers = { sticky: 100, drawer: 200, popover: 300, menu: 400, drag: 500, modal: 600, splash: 9000 };
+    ok("the tier numbers are on :root, as STYLE.md has them", Object.entries(tiers).every(([k, v]) => Number(root.getPropertyValue(`--z-${k}`)) === v), JSON.stringify(Object.keys(tiers).map((k) => root.getPropertyValue(`--z-${k}`))));
+    ok("sticky chrome is on 100, drawers (the stack drawer, the Gantt) on 200", z("coll-compact") === 100 && z("stack-loupe") === 200 && z("gantt") === 200, [z("coll-compact"), z("stack-loupe"), z("gantt")].join());
+    ok("popovers are on 300 (the palette, the key hint, the Copy card), the tasks panel just over the palette as before", z("palette") === 300 && z("key-hint") === 300 && z("copy-card") === 300 && z("tasks-panel") === 310, [z("palette"), z("key-hint"), z("copy-card"), z("tasks-panel")].join());
+    ok("context menus are on 400, drag and fly ghosts and the marquees on 500, modal overlays on 600", z("ctx-menu") === 400 && z("decode-menu") === 400 && z("tr-menu") === 400 && z("fly-ghost") === 500 && z("entry-ghost") === 500 && z("mask-ghost") === 500 && z("hdr-marquee") === 500 && z("rm-overlay") === 600, [z("ctx-menu"), z("decode-menu"), z("tr-menu"), z("fly-ghost"), z("entry-ghost"), z("mask-ghost"), z("hdr-marquee"), z("rm-overlay")].join());
+    ok("the orders that already held still hold: the full view is over the drawer, the preview-view under it, the winnow chrome over both, the tasks panel over the palette", z("fullview") > z("stack-loupe") && z("preview-view") < z("stack-loupe") && z("wv-top") > z("fullview") && z("tasks-panel") > z("palette"));
+    ok("a menu is over a drawer and a popover, a drag is over a menu, a modal is over them all, and the splash over everything", z("ctx-menu") > z("tasks-panel") && z("ctx-menu") > z("stack-loupe") && z("fly-ghost") > z("ctx-menu") && z("rm-overlay") > z("fly-ghost") && z("rm-overlay") > z("fullview"));
+    ok("the splash covers everything until the first render", getComputedStyle(document.getElementById("sl-loading") || document.createElement("div")).zIndex === "9000" || !document.getElementById("sl-loading"));
+  });
+
   // --- the drawer's S/M/L sizes (#513 WP0) ------------
   // Review finding on the stack-view work: for a small stack the fit
   // height already exceeded the "large" tile edge, so S, M and L laid out

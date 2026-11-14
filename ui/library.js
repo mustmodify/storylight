@@ -2546,7 +2546,7 @@ function collapseInto(source, target) {
   const clone = source.cloneNode(true);
   clone.classList.add("collapsing-copy");
   clone.removeAttribute("data-key"); // it is not the stack's card, and nothing may look it up by key
-  Object.assign(clone.style, { position: "fixed", left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, margin: "0", pointerEvents: "none", zIndex: "40" });
+  Object.assign(clone.style, { position: "fixed", left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, margin: "0", pointerEvents: "none", zIndex: "var(--z-drag)" });
   document.body.appendChild(clone);
   if (source.parentNode.__lit) {
     // lit's card: it is taken out of the layout at once but stays where lit put it, so lit's record of the grid stays true. It goes for good
@@ -4001,7 +4001,7 @@ function shrinkAway(rect, node) {
   node.removeAttribute("data-path");
   node.removeAttribute("data-key");
   node.classList.add("flag-shrink");
-  Object.assign(node.style, { position: "fixed", left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px`, margin: "0", pointerEvents: "none", zIndex: "60", transformOrigin: "50% 50%" });
+  Object.assign(node.style, { position: "fixed", left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px`, margin: "0", pointerEvents: "none", zIndex: "var(--z-drag)", transformOrigin: "50% 50%" });
   document.body.appendChild(node);
   const a = node.animate([{ transform: "scale(1)", opacity: 1 }, { transform: "scale(0)", opacity: 0 }], { duration: FLAG_SLIDE_MS, easing: "ease-out", fill: "forwards" });
   a.onfinish = () => node.remove();
@@ -6807,7 +6807,7 @@ function updateGroupingMergeBar() {
     bar.style.cssText =
       "position:fixed;left:50%;transform:translateX(-50%);bottom:22px;background:var(--raised);" +
       "border:1px solid var(--accent);border-radius:8px;padding:10px 14px;display:flex;" +
-      "gap:10px;align-items:center;z-index:50";
+      "gap:10px;align-items:center;z-index:calc(var(--z-drawer) + 5)"; // the merge bar sits just over the drawer (STYLE.md tier)
     document.body.appendChild(bar);
   }
   bar.innerHTML =
