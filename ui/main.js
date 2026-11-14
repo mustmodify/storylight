@@ -1207,8 +1207,9 @@ function groupHtml(g) {
     // missing or wrong and checks every file; nothing is duplicated.
     actions = `
       <div class="import-unfinished" style="flex-basis:100%;color:var(--bad)">This import didn't finish. Some photos may be missing or incomplete in the folder.</div>
-      <button class="btn primary" data-act="finish">Finish import</button>
+      <button class="btn primary" data-act="finish" title="Copies again what is missing or wrong and checks every file against the card (verify again); nothing is duplicated.">Finish import</button>
       <button class="btn" data-act="open">Open collection</button>
+      <button class="btn danger" data-act="delete-copied" title="Counts the photos on the card that have an identical copy in the folder, asks, and deletes only those. The rest stay on the card.">Delete the copied photos from card</button>
       ${more}
       <span class="dest">${esc(imported.destination)}</span>`;
   } else if (imported) {
@@ -1369,6 +1370,8 @@ Has this collection moved? Choose its new folder to relink it.`,
 
   const del = act("delete");
   if (del) del.onclick = () => confirmDelete(g);
+  const delCopied = act("delete-copied");
+  if (delCopied) delCopied.onclick = () => confirmDelete(g);
 
   // Show where an un-imported group would land.
   // Shift-click inside the expanded grid splits the event at that frame.
@@ -1772,10 +1775,8 @@ function showDone(g, root, outcome, wasCopy) {
 }
 
 async function confirmDelete(g) {
-  if (!g.imported?.verified) {
-    alert("Storylight only deletes originals after a verified import.");
-    return;
-  }
+  if (!g.imported) return;
+  if (!g.imported.verified) return confirmDeleteCopied(g); // not verified as a whole (#132): only the photos that have an identical copy
   if (deletingFromCard.has(g.key)) return; // the check takes a while; a second click must not start another
   const ok = await askUser(
     `Delete from the card the photos that have an identical copy at:\n${g.imported.destination}\n\n` +
@@ -1789,6 +1790,57 @@ async function confirmDelete(g) {
   deletingFromCard.add(g.key);
   try {
     const r = await invoke("ingest_delete_from_card", { key: g.key, shots: g.shots });
+    alert(deleteSummary(r));
+    await loadDevices();
+  } catch (e) {
+    alert(`Not deleted: ${e}`);
+  } finally {
+    deletingFromCard.delete(g.key);
+  }
+}
+
+/// An import that is not verified as a whole (a file failed to copy, or its verify never finished) leaves the whole group refused (#132). The way
+/// forward is the per-file check the delete always makes: count the photos on the card that have an identical copy in the folder (nothing is
+/// deleted by the count), name that number and the ones that would stay, and delete only those after a yes. A photo with no identical copy
+/// is never deleted, whatever the record says.
+async function confirmDeleteCopied(g) {
+  if (deletingFromCard.has(g.key)) return;
+  deletingFromCard.add(g.key);
+  try {
+    const dest = g.imported.destination;
+    let plan;
+    try {
+      plan = await invoke("ingest_delete_preview", { key: g.key, shots: g.shots });
+    } catch (e) {
+      alert(`Nothing was deleted: ${e}`);
+      return;
+    }
+    const list = (names) => names.slice(0, 5).join(", ") + (names.length > 5 ? `, and ${names.length - 5} more` : "");
+    const stay = [...plan.missing, ...(plan.unreadable || []).map((u) => u.filename)];
+    if (!plan.deleted) {
+      alert(`No photo on this card has an identical copy in ${dest}, so nothing can be deleted.${stay.length ? ` ${plural(stay.length, "photo")} stay on the card: ${list(stay)}.` : ""}`);
+      return;
+    }
+    const ok = await askUser(
+      `This import is not verified as a whole.
+
+` +
+        `${plural(plan.deleted, "photo")} on the card ${plan.deleted === 1 ? "has" : "have"} an identical copy in:
+${dest}
+
+` +
+        (stay.length ? `${plural(stay.length, "other photo")} ${stay.length === 1 ? "has" : "have"} no identical copy and will stay on the card: ${list(stay)}.
+
+` : "") +
+        `Delete those ${plan.deleted} from the card? Each is compared with its copy once more as it goes, and one that does not match stays.` +
+        skippedDeleteWarning(cardSkipped) +
+        `
+
+Cards have no Recycle Bin — this cannot be undone.`,
+      { title: "Delete the copied photos from the card", okLabel: `Delete ${plan.deleted} from card`, cancelLabel: "Keep them" }
+    );
+    if (!ok) return;
+    const r = await invoke("ingest_delete_from_card", { key: g.key, shots: g.shots, partial: true });
     alert(deleteSummary(r));
     await loadDevices();
   } catch (e) {

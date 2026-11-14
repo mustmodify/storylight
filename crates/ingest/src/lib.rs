@@ -2339,7 +2339,7 @@ pub struct UnreadableFile {
 /// What a delete from the card did.
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct CardDelete {
-    /// Card files removed.
+    /// Card files removed (for a plan, [`plan_delete_from_card_progress`]: the ones a delete would remove, and none were).
     pub deleted: usize,
     /// Filenames kept because no identical copy was found in the destination: the copy is absent or holds other bytes.
     pub missing: Vec<String>,
@@ -2547,6 +2547,30 @@ pub fn delete_verified_from_card_progress(
     names: Option<&[String]>,
     dest_dir: &Path,
     card_roots: &[PathBuf],
+    on_file: impl FnMut(usize),
+) -> CardDelete {
+    card_delete_pass(shots, names, dest_dir, card_roots, false, on_file)
+}
+
+/// The same check as [`delete_verified_from_card_progress`] and NO delete (#132): `deleted` counts the card files a delete would remove
+/// right now (each has an identical copy, by size and blake3), and `missing`, `unreadable`, `not_on_card` and `refused` are what it
+/// would keep or refuse. The card is only read. It lets a confirmation name the count before anything irreversible is asked for.
+pub fn plan_delete_from_card_progress(
+    shots: &[Shot],
+    names: Option<&[String]>,
+    dest_dir: &Path,
+    card_roots: &[PathBuf],
+    on_file: impl FnMut(usize),
+) -> CardDelete {
+    card_delete_pass(shots, names, dest_dir, card_roots, true, on_file)
+}
+
+fn card_delete_pass(
+    shots: &[Shot],
+    names: Option<&[String]>,
+    dest_dir: &Path,
+    card_roots: &[PathBuf],
+    dry_run: bool,
     mut on_file: impl FnMut(usize),
 ) -> CardDelete {
     use std::collections::HashSet;
@@ -2617,6 +2641,8 @@ pub fn delete_verified_from_card_progress(
                 Some(why) => out.unreadable.push(UnreadableFile { filename: s.filename.clone(), why }),
                 None => out.missing.push(s.filename.clone()),
             }
+        } else if dry_run {
+            out.deleted += 1; // a plan: this one WOULD go; nothing is marked for deletion, and the handle closes with it kept
         } else if match held.take() {
             // the handle that was hashed deletes: its close removes the file, and only if the delete was marked
             Some(f) => mark_delete(&f, src).is_ok() && { drop(f); !src.exists() },
@@ -4404,6 +4430,38 @@ mod card_delete_tests {
         assert_eq!(r.missing, vec!["IMG_0003.CR3".to_string()]);
         assert!(!Path::new(&a.path).exists() && !Path::new(&b.path).exists(), "copied photos left the card");
         assert!(Path::new(&c.path).exists(), "the photo with no copy stays on the card");
+        fs::remove_dir_all(&card).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// #132: the plan says, before anything is deleted, how many card files have an identical copy (`deleted` counts what a delete WOULD
+    /// remove) and which would stay; it removes nothing; and the delete that follows does exactly what the plan said. Temp folders only.
+    #[test]
+    fn a_plan_counts_what_a_delete_would_remove_and_removes_nothing() {
+        let card = scratch("card-plan");
+        let dest = scratch("dest-plan");
+        let a = shot(&card, "IMG_0001.CR3", b"first photo");
+        let b = shot(&card, "IMG_0002.CR3", b"second photo");
+        let c = shot(&card, "IMG_0003.CR3", b"third photo");
+        let d = shot(&card, "IMG_0004.CR3", b"fourth photo");
+        fs::write(dest.join("IMG_0001.CR3"), b"first photo").unwrap();
+        fs::write(dest.join("IMG_0002.CR3"), b"second photo, but cut short").unwrap(); // a copy that differs
+        // IMG_0003 never copied
+        fs::write(dest.join("IMG_0004-2.CR3"), b"fourth photo").unwrap(); // a numbered copy
+        let shots = [a.clone(), b.clone(), c.clone(), d.clone()];
+        let plan = plan_delete_from_card_progress(&shots, None, &dest, &[card.clone()], |_| {});
+        assert_eq!(plan.deleted, 2, "{plan:?}");
+        assert_eq!(plan.missing, vec!["IMG_0002.CR3".to_string(), "IMG_0003.CR3".to_string()], "{plan:?}");
+        assert!(shots.iter().all(|s| Path::new(&s.path).exists()), "a plan removes nothing from the card");
+        let real = delete_verified_from_card(&shots, &dest, &[card.clone()]);
+        assert_eq!((real.deleted, &real.missing), (plan.deleted, &plan.missing), "the delete does what the plan said");
+        assert!(!Path::new(&a.path).exists() && !Path::new(&d.path).exists());
+        assert!(Path::new(&b.path).exists() && Path::new(&c.path).exists(), "a card file whose copy differs or is absent is never deleted");
+        // a destination inside the card is refused by the plan too, so the user is never offered a delete that would be refused
+        let inside = card.join("copies");
+        fs::create_dir_all(&inside).unwrap();
+        let refused = plan_delete_from_card_progress(&shots, None, &inside, &[card.clone()], |_| {});
+        assert!(refused.refused.is_some() && refused.deleted == 0, "{refused:?}");
         fs::remove_dir_all(&card).ok();
         fs::remove_dir_all(&dest).ok();
     }
