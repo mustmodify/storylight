@@ -637,7 +637,7 @@ fn open_gen_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// What an overtaken `open_image` rejects with. The UI ignores exactly this
-/// (`OPEN_SUPERSEDED` in ui/library.js): the newer open owns the screen, even
+/// (`OPEN_SUPERSEDED` in ui/open-photo.js): the newer open owns the screen, even
 /// when it is the same photo (A, B, A, or a profile switch mid-open).
 const SUPERSEDED: &str = "superseded";
 
@@ -2025,7 +2025,7 @@ fn claude_code_setup() -> Result<String, String> {
 }
 
 /// Persisted key-binding overrides, as a JSON object of {action: [keys]} —
-/// only entries that differ from `KEYMAP`'s built-in defaults (ui/library.js
+/// only entries that differ from `KEYMAP`'s built-in defaults (ui/library-base.js
 /// merges this over them at startup). `None` when nothing has been rebound.
 #[tauri::command(async)]
 fn keymap_get(cat: tauri::State<'_, CatalogState>) -> Result<Option<String>, String> {

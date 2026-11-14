@@ -822,7 +822,7 @@ impl DecodePool {
     }
 }
 
-/// The topic the UI reports its position on (`ui/library.js` `publishAttention`).
+/// The topic the UI reports its position on (`ui/open-photo.js` `publishAttention`).
 pub const ATTENTION: &str = "attention/set";
 
 /// The position an `attention/set` payload names: `{ screen, current, sequence,

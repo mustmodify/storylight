@@ -19831,7 +19831,7 @@
           let c = 0;
           for (const how of ["add", "remove", "toggle"]) c += sc.textContent.split(`classList.${how}("${n}"`).length - 1;
           // applyBodyClasses itself writes them with toggle()
-          if (c && !(file === "library.js" && c === 1)) found[`${file}:${n}`] = c;
+          if (c && !(file === "stack-column.js" && c === 1)) found[`${file}:${n}`] = c;
         }
       }
       ok("no code outside applyBodyClasses writes loupe-open, stack-col, sc-one-wide, preview-view-open, fullview-open or winnow-view", Object.keys(found).length === 0, JSON.stringify(found));

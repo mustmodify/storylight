@@ -4,7 +4,7 @@
 //! measured frame is rejected there is no winner, but the stack still has a cover: its highest-ranked frame, rejects
 //! included, so a stack card never shows nothing. A frame that could not be measured is last and is neither. The
 //! drawer's order, its trophy, the stack card's cover, the cover under a flag filter and the MCP ranking all follow this;
-//! `ui/library.js` `rankFrames` is the same rule for the screen.
+//! `ui/stack-quality.js` `rankFrames` is the same rule for the screen.
 
 /// One frame of a stack, as the rule sees it.
 #[derive(Clone, Copy, Debug, PartialEq)]

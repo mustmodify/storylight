@@ -66,7 +66,7 @@ say `grouping` for compatibility.)
 
 `ui/index.html` holds all four views (Home, Import, Library, Develop);
 `main.js` owns Import + Develop plus shared helpers and the header (Tasks
-button, the System-Health pill, logging), and `library.js` owns Library + Home
+button, the System-Health pill, logging), and the Library's files (see below, #106: what was `library.js`) own Library + Home
 and is loaded second so it can use main.js's helpers.
 
 The System-Health pill opens a dropdown of the component scores. Its last line
@@ -76,11 +76,11 @@ was dirty) and build time. `build.rs` stamps them into the exe and the
 build, which share an exe name, can be told apart. A `wt/*` branch shows in the
 accent colour. The line wraps inside the dropdown's fixed width.
 
-### Home (`library.js`, `home_data` in `library_cmds.rs`)
+### Home (`home.js`, `home_data` in `library_cmds.rs`)
 
 The landing screen (the app always opens on Home; the first Library visit of a
 session reopens the last collection you had open, `restoreLocationOnce` in
-`library.js`, and only the selection is lost; a collection that is gone lands at
+`home.js`, and only the selection is lost; a collection that is gone lands at
 the Library root): a **packed, gap-filling grid** (packery-style, done natively
 with CSS grid dense-flow — no library). In priority order — an Import tile,
 recent **collections** (a crossfading slideshow cover with a strip of **square**
@@ -122,7 +122,7 @@ every visit (cached layout paints instantly first); the count histogram is
 fetched alongside and the tiles re-size to their real bins when it lands. Resize
 is **debounced** — the `1fr` columns stretch fluidly during a drag, so the grid
 is only rebuilt once the drag pauses. The `TILE_TIERS` table and
-`HOME_UNIT_TARGET` at the top of the "home sizing" block in `library.js` are the
+`HOME_UNIT_TARGET` at the top of the "home sizing" block in `home.js` are the
 tuning knobs.
 
 ### Import (`crates/ingest`, `app/src-tauri/src/ingest_cmds.rs`)
@@ -288,7 +288,7 @@ the end of the grid as loose singles (no tile already on screen moves; each fade
 in 200 ms after the one before it, 50 ms apart, `--arrive-fade`/`--arrive-step`
 in `index.html`), a drawer or Develop ignores the fact, grouping waits for the
 first 10 photos and then runs at most once per 2 s (`ARRIVE_FIRST_PASS_AT`,
-`ARRIVE_REGROUP_EVERY_MS` in `ui/library.js`) and once more when the import ends, a generation token so a departed
+`ARRIVE_REGROUP_EVERY_MS` in `ui/collection-scan.js`) and once more when the import ends, a generation token so a departed
 collection's late events can't repaint the current view, and a registered entry
 in the Tasks button. Full design: [async.md](async.md).
 
@@ -390,7 +390,7 @@ XMP. Rubber-band drag-select (empty-space drag; shift adds; ctrl toggles one)
 works here (individual frames) and on the collection grid (whole stacks, the
 same selection the merge bar and drag-to-merge use) — wired once via
 `document`-level delegation since both grids get replaced wholesale on every
-render. Bindings live in a `KEYMAP` table in `library.js`, persisted to the
+render. Bindings live in a `KEYMAP` table in `library-base.js`, persisted to the
 catalog (`keymap_get` and the `keymap.set` request) and rebound in Settings > Keyboard
 (#110). Every key the app reacts to goes through `keyAction`: pick, reject, clear, the
 next/prev/back keys in the drawer, Develop and Analysis, copy and paste settings, the crop
@@ -899,7 +899,7 @@ show. The raw numbers come from two places:
   slower in total on this machine, see DECISIONS 2026-08-30) and waits before
   each while a grouping scan or any other analysis chore runs
   (`wait_for_other_work`). After each round it publishes
-  `quality/stale`, and library.js re-reads the open collection's scores.
+  `quality/stale`, and `drawer-layout.js` re-reads the open collection's scores.
 - **Develop**: every raw `decode_raw` produces (an open or a wanted-list decode) is
   offered to `library_cmds::offer_raw_clip`, which counts it on its own
   below-normal thread and stores it as `measured` (tens of ms against the
