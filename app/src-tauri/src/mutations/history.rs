@@ -149,6 +149,15 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
         }
         None => Vec::new(),
     };
+    // Undoing a move that MADE a collection takes the new folder away too, but only if it is empty now (#485): a file that stayed, or one that
+    // came in later, keeps it. After `finish`, which sends a cross-drive move's originals to the bin. (`remove_dir` refuses a folder with anything in it.)
+    if let (false, Some(e), Ok(Outcome::Applied { .. })) = (redo, &mover, &stepped) {
+        if e.topic == super::photo_collection::SET {
+            if let (Op::MoveFiles { to_name: Some(_), .. }, Op::MoveFiles { from: new_dir, .. }) = (&e.op, &e.inverse) {
+                let _ = std::fs::remove_dir(new_dir);
+            }
+        }
+    }
     match stepped.map_err(|e| e.to_string())? {
         Outcome::Nothing => Ok(json!({ "status": "nothing", "scope": scope })),
         Outcome::Applied { label, facts, msg_id } => {

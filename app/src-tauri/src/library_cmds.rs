@@ -2149,52 +2149,39 @@ pub fn start_walk(cat: std::sync::Arc<storylight_catalog::Catalog>, root: String
     })
 }
 
-/// Move a set of frames out of `source_path` into a brand-new collection folder
-/// under the library root, and register it. The photos' flags, labels, edits and
-/// sidecars go with them. [`move_in_turn`] waits for any earlier move out of the
-/// same source; [`new_collection_from`] validates the names and chooses the
-/// folder; [`move_to_new_collection`] does the move and says why it is safe.
-#[tauri::command]
-pub async fn library_new_collection(
-    cat: tauri::State<'_, CatalogState>,
-    source_path: String,
-    files: Vec<String>,
-    name: String,
-) -> Result<lib::Collection, String> {
-    let label = if queued_ahead(&source_path) == 0 {
-        format!("Move {} photo(s) to \u{201c}{}\u{201d}", files.len(), name.trim())
-    } else {
-        format!("Move {} photo(s) to \u{201c}{}\u{201d} (waits for the move before it)", files.len(), name.trim())
-    };
-    move_in_turn(cat.0.clone(), source_path, files, name, label).await
+/// Who asked for a move to a new collection, and under which request: the history step carries both (#485).
+pub(crate) struct MoveBy {
+    pub actor: storylight_catalog::Actor,
+    pub msg_id: String,
 }
 
-/// Wait (asynchronously, holding no thread) for this source's turn, then run
-/// the move as a task. The turn is held until the move ends, however it ends.
-pub(crate) async fn move_in_turn(
-    cat: std::sync::Arc<storylight_catalog::Catalog>,
-    source_path: String,
-    files: Vec<String>,
-    name: String,
-    label: String,
+impl MoveBy {
+    /// A person's move with an id of its own (what the tests and the old invoke used).
+    pub fn user() -> Self {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        Self { actor: storylight_catalog::Actor::User, msg_id: format!("ui-move-{n}") }
+    }
+}
+
+/// The history step's label: "Move 3 photos to Birds" (#485), "Claude: ..." when the assistant asked.
+pub(crate) fn move_label(n: usize, name: &str, actor: storylight_catalog::Actor) -> String {
+    let l = format!("Move {n} photo{} to {name}", if n == 1 { "" } else { "s" });
+    if actor == storylight_catalog::Actor::Assistant { format!("Claude: {l}") } else { l }
+}
+
+/// `photo.collection.set` without a `to`: move photos out of `source_path` into a brand-new collection the request names (#485). The photos'
+/// flags, labels, edits and sidecars go with them. It waits for any earlier move out of the same source ([`take_turn`]), then
+/// [`new_collection_from`] validates the names and chooses the folder and [`move_to_new_collection`] does the move and says why it is safe.
+/// One undoable step in the library history: undo moves the files back and takes the new collection (and its folder, when it is empty) away.
+pub(crate) fn new_collection_request(
+    cat: &storylight_catalog::Catalog,
+    source_path: &str,
+    files: &[String],
+    name: &str,
+    by: &MoveBy,
 ) -> Result<lib::Collection, String> {
-    let turn = take_turn(&source_path).await;
-    let total = files.len();
-    crate::tasks::run_job(
-        crate::tasks::Spec {
-            kind: "move-photos",
-            label,
-            resource: crate::tasks::Resource::Io,
-            class: crate::tasks::Class::Action,
-            total,
-            writes_disk: false,
-        },
-        move || {
-            let _turn = turn; // released when the move ends: success, error or panic
-            new_collection_from(&cat, &source_path, &files, &name).map_err(anyhow::Error::msg)
-        },
-    )
-    .await
+    let _turn = tauri::async_runtime::block_on(take_turn(source_path)); // released when the move ends: success, error or panic
+    new_collection_from(cat, source_path, files, name, by)
 }
 
 /// The move itself, blocking, run once it is the source's turn (see
@@ -2204,6 +2191,7 @@ pub(crate) fn new_collection_from(
     source_path: &str,
     files: &[String],
     name: &str,
+    by: &MoveBy,
 ) -> Result<lib::Collection, String> {
     if files.is_empty() {
         return Err("No photos selected.".into());
@@ -2269,7 +2257,7 @@ pub(crate) fn new_collection_from(
     }
     std::fs::create_dir_all(&dest).map_err(err)?;
 
-    let (dest_str, orphaned) = move_to_new_collection(cat, &src, &dest, &files, name, &recycle, None)?;
+    let (dest_str, orphaned) = move_to_new_collection(cat, &src, &dest, &files, name, &recycle, None, by)?;
 
     let mut c = lib::describe_collection(&dest_str, name, None);
     if !orphaned.is_empty() {
@@ -2299,17 +2287,18 @@ fn move_to_new_collection(
     name: &str,
     recycler: &dyn Fn(&Path) -> Result<(), String>,
     same_volume: Option<bool>,
+    by: &MoveBy,
 ) -> Result<(String, Vec<String>), String> {
     let (from, to) = (src.to_string_lossy().into_owned(), dest.to_string_lossy().into_owned());
-    let msg_id = format!("ui-move-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    let msg_id = by.msg_id.as_str();
     let plan = crate::mutations::photo_collection::Plan {
         from: &from,
         to: &to,
         files,
         to_name: Some(name),
-        actor: storylight_catalog::Actor::User,
-        label: format!("Move {} photo(s) to \u{201c}{name}\u{201d}", files.len()),
-        msg_id: &msg_id,
+        actor: by.actor,
+        label: move_label(files.len(), name, by.actor),
+        msg_id,
     };
     let left = crate::mutations::photo_collection::perform(cat, &plan, &crate::mutations::photo_collection::Disk { recycler, same_volume })?;
     Ok((to, left))
@@ -3064,7 +3053,7 @@ mod new_collection_tests {
         let key = |d: &Path, f: &str| storylight_catalog::pathkey::canon(&d.join(f).to_string_lossy());
         let steps = || cat.history_list("library", 50).unwrap().len();
         let before = steps();
-        move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &bin, Some(true)).unwrap();
+        move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &bin, Some(true), &MoveBy::user()).unwrap();
         assert_eq!(steps(), before + 1, "the move is one history step");
         assert_eq!(names(&src), vec!["IMG_0003.CR3"]);
         assert!(cat.collections().unwrap().iter().any(|c| storylight_catalog::pathkey::canon(&c.0) == storylight_catalog::pathkey::canon(&dest.to_string_lossy())), "the new collection is registered");
@@ -3081,13 +3070,107 @@ mod new_collection_tests {
         let _ = key;
     }
 
+    // --- #485: "Move to a new collection" is a bus request (`photo.collection.set` with a name and no `to`) -----------------------------------
+    // A temp library only: the source, the library root and the new folder are all under the test's own temp dir.
+
+    fn request_world(name: &str) -> (TempRoot, Catalog, std::path::PathBuf) {
+        let (root, cat, src, _dest) = setup(name);
+        let mut s = cat.settings();
+        s.library_root = root.0.join("library").to_string_lossy().into_owned();
+        cat.save_settings(&s).unwrap();
+        (root, cat, src)
+    }
+
+    fn send(cat: &Catalog, topic: &str, payload: serde_json::Value) -> Result<serde_json::Value, String> {
+        crate::commands::execute(crate::commands::find(topic).unwrap(), cat, storylight_bus::bus(), &storylight_bus::Message::backend(topic, payload))
+    }
+
+    #[test]
+    fn the_request_makes_the_collection_as_one_labelled_step_and_undo_and_redo_round_trip() {
+        let (_root, cat, src) = request_world("req485");
+        let r = send(&cat, "photo.collection.set", serde_json::json!({ "from": src.to_string_lossy(), "files": two(), "name": "Birds" })).unwrap();
+        let new_dir = PathBuf::from(r["to"].as_str().unwrap());
+        assert_eq!((r["count"].as_u64(), r["name"].as_str()), (Some(2), Some("Birds")), "{r}");
+        assert!(new_dir.is_dir() && new_dir.ends_with("Birds"), "the folder the import template chose: {}", new_dir.display());
+        assert_eq!(names(&new_dir), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "img_0001.xmp"], "photos and their sidecars moved");
+        assert_eq!(names(&src), vec!["IMG_0003.CR3"]);
+        let steps = cat.history_list("library", 10).unwrap();
+        assert_eq!(steps.first().map(|h| h.label.as_str()), Some("Move 2 photos to Birds"), "one step, labelled for the person");
+        assert!(cat.collections().unwrap().iter().any(|c| storylight_catalog::pathkey::canon(&c.0) == storylight_catalog::pathkey::canon(&new_dir.to_string_lossy())), "the new collection is registered");
+
+        let u = send(&cat, "history.undo", serde_json::json!({ "scope": "library" })).unwrap();
+        assert_eq!(u["status"], "applied", "{u}");
+        assert_eq!(names(&src), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "IMG_0003.CR3", "img_0001.xmp"], "everything is back, sidecars too");
+        assert!(!new_dir.exists(), "the new folder is empty afterwards, so it goes");
+        assert!(!cat.collections().unwrap().iter().any(|c| storylight_catalog::pathkey::canon(&c.0) == storylight_catalog::pathkey::canon(&new_dir.to_string_lossy())), "and the collection with it");
+
+        let d = send(&cat, "history.redo", serde_json::json!({ "scope": "library" })).unwrap();
+        assert_eq!(d["status"], "applied", "{d}");
+        assert_eq!(names(&new_dir), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "img_0001.xmp"], "redo makes the folder again and moves them again");
+        assert_eq!(names(&src), vec!["IMG_0003.CR3"]);
+    }
+
+    #[test]
+    fn an_undo_leaves_a_new_folder_that_something_else_is_in_and_refuses_a_file_that_changed_or_went_naming_it() {
+        let (_root, cat, src) = request_world("undo485b");
+        let sp = src.to_string_lossy().into_owned();
+        let r = send(&cat, "photo.collection.set", serde_json::json!({ "from": sp, "files": two(), "name": "Keepers" })).unwrap();
+        let new_dir = PathBuf::from(r["to"].as_str().unwrap());
+        // a file that arrived in the new folder later keeps the folder (and is left alone)
+        std::fs::write(new_dir.join("later.txt"), b"mine").unwrap();
+        let u = send(&cat, "history.undo", serde_json::json!({ "scope": "library" })).unwrap();
+        assert_eq!(u["status"], "applied", "{u}");
+        assert_eq!(names(&new_dir), vec!["later.txt"], "the folder stays, with only what is not the move's");
+        let d = send(&cat, "history.redo", serde_json::json!({ "scope": "library" })).unwrap();
+        assert_eq!(d["status"], "applied", "{d}");
+
+        // a moved file that changed since: the undo is refused, names it, and nothing moves
+        let hist = cat.history_list("library", 20).unwrap().len();
+        let mut bytes = std::fs::read(new_dir.join("IMG_0001.CR3")).unwrap();
+        bytes.push(9);
+        std::fs::write(new_dir.join("IMG_0001.CR3"), &bytes).unwrap();
+        let u = send(&cat, "history.undo", serde_json::json!({ "scope": "library" })).unwrap();
+        assert_eq!(u["status"], "refused", "{u}");
+        assert!(u["why"].as_str().unwrap().contains("IMG_0001.CR3"), "it names the file: {u}");
+        assert_eq!(names(&src), vec!["IMG_0003.CR3"], "nothing went back");
+        assert_eq!(names(&new_dir).len(), 5, "everything is still in the new collection (and later.txt)");
+        assert_eq!(cat.history_list("library", 20).unwrap().len(), hist, "the step is still there to try again");
+
+        // a moved file that is gone: the same
+        std::fs::remove_file(new_dir.join("IMG_0001.CR3")).unwrap();
+        let u = send(&cat, "history.undo", serde_json::json!({ "scope": "library" })).unwrap();
+        assert_eq!(u["status"], "refused", "{u}");
+        assert!(u["why"].as_str().unwrap().contains("IMG_0001.CR3"), "{u}");
+        assert_eq!(names(&src), vec!["IMG_0003.CR3"], "nothing moved");
+    }
+
+    #[test]
+    fn a_move_out_of_or_into_an_overflow_collection_is_refused_by_the_request() {
+        let (root, cat, src) = request_world("over485");
+        let m = root.0.join("M").join("media");
+        let trip = m.join("1999").join("Trip");
+        std::fs::create_dir_all(&trip).unwrap();
+        std::fs::write(trip.join("o.CR3"), b"overflow raw").unwrap();
+        let mut s = cat.settings();
+        s.overflow = vec![storylight_ingest::OverflowRoot { path: storylight_catalog::pathkey::canon_keep_case(&m.to_string_lossy()), name: "Overflow".into(), ..Default::default() }];
+        cat.save_settings(&s).unwrap();
+        cat.collection_add(&storylight_catalog::pathkey::canon_keep_case(&trip.to_string_lossy()), "Trip", "registered").unwrap();
+        let e = send(&cat, "photo.collection.set", serde_json::json!({ "from": trip.to_string_lossy(), "files": ["o.CR3"], "name": "Taken" })).unwrap_err();
+        assert!(e.contains("read in place"), "{e}");
+        let e = send(&cat, "photo.collection.set", serde_json::json!({ "from": trip.to_string_lossy(), "files": ["o.CR3"], "to": src.to_string_lossy() })).unwrap_err();
+        assert!(e.contains("read in place"), "out of Overflow into a collection: {e}");
+        let e = send(&cat, "photo.collection.set", serde_json::json!({ "from": src.to_string_lossy(), "files": ["IMG_0001.CR3"], "to": trip.to_string_lossy() })).unwrap_err();
+        assert!(e.contains("read in place"), "into Overflow: {e}");
+        assert!(trip.join("o.CR3").exists() && src.join("IMG_0001.CR3").exists(), "nothing moved");
+    }
+
     /// #55: a move never deletes an original for good: what leaves the source is in the bin, byte for byte, and a drive
     /// with no bin leaves both copies and says so.
     #[test]
     fn the_source_originals_go_to_the_bin_and_a_drive_with_no_bin_keeps_both_copies() {
         let (root, cat, src, dest) = setup("bin");
         let before = std::fs::read(src.join("IMG_0001.CR3")).unwrap();
-        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&root.0), Some(false)).unwrap();
+        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&root.0), Some(false), &MoveBy::user()).unwrap();
         assert!(orphaned.is_empty());
         assert_eq!(names(&root.0.join("bin")), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "img_0001.xmp"], "the originals and their sidecars are in the bin");
         assert_eq!(std::fs::read(root.0.join("bin").join("IMG_0001.CR3")).unwrap(), before, "the binned original is whole");
@@ -3096,7 +3179,7 @@ mod new_collection_tests {
         // a drive with no bin: the recycler refuses; both copies stay, the files are named, no sidecar is touched
         let (root, cat, src, dest) = setup("nobin");
         let refuse = |_: &Path| -> Result<(), String> { Err("this drive has no Recycle Bin".into()) };
-        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &refuse, Some(false)).unwrap();
+        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &refuse, Some(false), &MoveBy::user()).unwrap();
         assert_eq!(orphaned, two(), "both originals are reported as still in the source");
         assert_eq!(names(&src), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "IMG_0003.CR3", "img_0001.xmp"], "nothing left the source");
         assert_eq!(names(&dest), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "img_0001.xmp"], "the verified copies are there");
@@ -3106,7 +3189,7 @@ mod new_collection_tests {
     #[test]
     fn the_move_takes_sidecars_and_catalog_state_with_the_photos() {
         let (_root, cat, src, dest) = setup("takes");
-        let (dest_str, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0), Some(false)).unwrap();
+        let (dest_str, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0), Some(false), &MoveBy::user()).unwrap();
         assert!(orphaned.is_empty());
         assert_eq!(names(&dest), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "img_0001.xmp"]);
         assert_eq!(names(&src), vec!["IMG_0003.CR3"], "photos and their sidecars left the source");
@@ -3127,7 +3210,7 @@ mod new_collection_tests {
         storylight_ingest::thumbnail_cache_put(&key(&src, "IMG_0001.CR3"), 320, b"one");
         storylight_ingest::thumbnail_cache_put(&key(&src, "IMG_0002.CR3"), 320, b"two");
         storylight_ingest::thumbnail_cache_put(&key(&src, "IMG_0003.CR3"), 320, b"three");
-        move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&root.0), Some(false)).unwrap();
+        move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&root.0), Some(false), &MoveBy::user()).unwrap();
         let at = |f: &str| storylight_ingest::thumbnail_cache_try(&key(&dest, f), 320);
         assert_eq!(at("IMG_0001.CR3").as_deref(), Some(&b"one"[..]), "the moved photo kept its thumbnail");
         assert_eq!(at("IMG_0002.CR3").as_deref(), Some(&b"two"[..]));
@@ -3139,7 +3222,7 @@ mod new_collection_tests {
         let (_root, cat, src, dest) = setup("fails");
         // A photo row already at one of the new paths makes the catalog step fail.
         cat.set_flag(&dest.join("IMG_0002.CR3").to_string_lossy(), -1, Actor::User, SeqId::next()).unwrap();
-        let r = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0), Some(false));
+        let r = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0), Some(false), &MoveBy::user());
         assert!(r.is_err(), "the clash must fail the move");
         assert!(names(&dest).is_empty(), "verified copies and sidecars were removed: {:?}", names(&dest));
         assert_eq!(
@@ -3154,12 +3237,12 @@ mod new_collection_tests {
         let (_root, cat, src, dest) = setup("jpeg");
         std::fs::write(src.join("IMG_0001.JPG"), vec![9u8; 2048]).unwrap();
         // Only the JPEG moves; the raw (the sidecar's owner) stays.
-        move_to_new_collection(&cat, &src, &dest, &["IMG_0001.JPG".to_string()], "Moved", &to_bin(&_root.0), Some(false)).unwrap();
+        move_to_new_collection(&cat, &src, &dest, &["IMG_0001.JPG".to_string()], "Moved", &to_bin(&_root.0), Some(false), &MoveBy::user()).unwrap();
         assert_eq!(names(&dest), vec!["IMG_0001.JPG"]);
         assert!(src.join("img_0001.xmp").exists(), "the raw's sidecar stays with the raw");
     }
-    /// Run a move as the command does (`move_in_turn`) on the app's async
-    /// runtime and hand back its result.
+    /// Run a move as the request does (`new_collection_request`: wait for the source's turn, then move) on a thread of its own and hand back
+    /// its result.
     fn spawn_move(
         cat: &std::sync::Arc<Catalog>,
         src: &Path,
@@ -3169,9 +3252,8 @@ mod new_collection_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let (cat, src, name) = (cat.clone(), src.to_string_lossy().into_owned(), name.to_string());
         let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
-        tauri::async_runtime::spawn(async move {
-            let label = format!("test move {name}");
-            let _ = tx.send(move_in_turn(cat, src, files, name, label).await);
+        std::thread::spawn(move || {
+            let _ = tx.send(new_collection_request(&cat, &src, &files, &name, &MoveBy::user()));
         });
         rx
     }
@@ -3322,7 +3404,7 @@ mod new_collection_tests {
         let (_root, cat, src, dest) = setup("owner");
         // Readable, but not deletable.
         let _hold = std::fs::OpenOptions::new().read(true).share_mode(1).open(src.join("IMG_0001.CR3")).unwrap();
-        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0), Some(false)).unwrap();
+        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0), Some(false), &MoveBy::user()).unwrap();
         assert_eq!(orphaned, vec!["IMG_0001.CR3".to_string()]);
         assert!(src.join("img_0001.xmp").exists(), "the sidecar of the photo that stayed stays");
         assert!(!src.join("IMG_0002.xmp").exists(), "the other photo left, and so did its sidecar");
@@ -3356,7 +3438,7 @@ mod new_collection_tests {
         scan_now(&cat, &path, None).unwrap();
         assert_eq!(drafts(&cat).iter().map(|d| d.len()).max(), Some(3), "the twins form one stack of three: {:?}", drafts(&cat));
 
-        move_to_new_collection(&cat, &dir, &dest, &["c.jpg".to_string()], "Moved", &to_bin(&root), Some(false)).unwrap();
+        move_to_new_collection(&cat, &dir, &dest, &["c.jpg".to_string()], "Moved", &to_bin(&root), Some(false), &MoveBy::user()).unwrap();
         scan_now(&cat, &path, None).unwrap();
         let after = drafts(&cat);
         assert_eq!(after.iter().map(|d| d.len()).max(), Some(2), "a and b are still a stack: {after:?}");

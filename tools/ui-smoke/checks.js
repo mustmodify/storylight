@@ -9282,6 +9282,30 @@
       }
     }
 
+    // --- #485: "Move to a new collection" is one bus request, so it is one history step -----------------------------------------------------
+    {
+      const saved = { coll: openCollection, prompt: window.prompt, alert: window.alert, read: readAfterMove, paint: paintKeepingOpenStack, reply: window.__SL_BUS_REPLY, groupings };
+      const alerts = [];
+      try {
+        openCollection = { name: "c485", path: "E:/c485" };
+        window.prompt = () => "  Birds ";
+        window.alert = (m) => alerts.push(String(m));
+        readAfterMove = async () => groupings;
+        paintKeepingOpenStack = () => {};
+        window.__SL_BUS_REPLY = { ...(saved.reply || {}), "photo.collection.set": { count: 2, name: "Birds", to: "E:/lib/2026/Birds", from: "E:/c485", collection: { name: "Birds", count: 2, path: "E:/lib/2026/Birds" } } };
+        const n0 = window.__SL_CALLS.length;
+        await moveToNewCollection(["a.CR3", "b.CR3"], () => {});
+        const calls = window.__SL_CALLS.slice(n0);
+        const req = calls.filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.collection.set").map((c) => c.args.payload);
+        ok("#485: the move is ONE bus request, photo.collection.set, from the open collection, with the files and the trimmed name and no `to`", req.length === 1 && req[0].from === "E:/c485" && JSON.stringify(req[0].files) === JSON.stringify(["a.CR3", "b.CR3"]) && req[0].name === "Birds" && !("to" in req[0]), JSON.stringify(req));
+        ok("...and it no longer calls the old invoke (nothing outside the bus moves photos)", !calls.some((c) => c.cmd === "library_new_collection"));
+        ok("...and says what moved, from the reply", alerts.length === 1 && /Moved 2 photos to .Birds./.test(alerts[0]), alerts.join("|"));
+      } finally {
+        openCollection = saved.coll; window.prompt = saved.prompt; window.alert = saved.alert; readAfterMove = saved.read; paintKeepingOpenStack = saved.paint; window.__SL_BUS_REPLY = saved.reply;
+        groupings = saved.groupings;
+      }
+    }
+
     // --- #859 slice 2: Remove from Storylight: the menu group, the confirmation dialog, the request ------------------------------------------
     {
       const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML, sel: frameSelection, gsel: new Set(selectedGroupings) };
