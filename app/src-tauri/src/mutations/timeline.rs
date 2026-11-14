@@ -4,8 +4,12 @@
 //! those that ended or happened after `after_us` (the `now_us` of the last answer: the panel asks for what is new and keeps the rest it has).
 //! Times are microseconds on the recorder's clock; `now_us` is when this answer was made. Read only; nothing here touches the catalog.
 //! `on` says whether the recorder is on: with it off the answer is empty and the panel says so.
+//!
+//! `builds: true` adds the Builds lane: the dev tools' lease store's runs in the window, read-only, only on a machine in dev mode and only
+//! when the store exists (#821, S6): any other machine, and a store that is missing or unreadable, gives no builds and no error.
 
 use serde_json::{json, Value};
+use storylight_devtools::BuildRun;
 
 use crate::commands::{Ctx, Run};
 
@@ -13,7 +17,34 @@ use crate::commands::{Ctx, Run};
 pub const MAX_SPANS: usize = 4_000;
 
 pub fn get(c: &Ctx) -> Result<Run, String> {
-    Ok(Run::Done(answer(&c.msg.payload, storylight_flight::now_us())))
+    let now = storylight_flight::now_us();
+    let mut out = answer(&c.msg.payload, now);
+    if c.msg.payload.get("builds").and_then(Value::as_bool) == Some(true) && out["on"] == true {
+        let (from_us, now_ms) = (out["from_us"].as_u64().unwrap_or(0), storylight_flight::now_unix_ms());
+        let from_s = now_ms / 1000 - (now.saturating_sub(from_us) / 1_000_000) as i64 - 1;
+        let runs = crate::event_read::runs_between(c.cat, from_s, now_ms / 1000 + 1);
+        out["builds"] = builds_json(&runs, now_ms);
+    }
+    Ok(Run::Done(out))
+}
+
+/// The builds as bars on the recorder's clock: `who` (the lease's holder), the command, `s` and `e` in microseconds; a run still going ends now.
+pub fn builds_json(runs: &[BuildRun], now_ms: i64) -> Value {
+    builds_json_with(runs, now_ms, storylight_flight::us_of_unix_ms)
+}
+
+/// [`builds_json`] with the clock conversion passed in (a Unix millisecond to the recorder's microseconds), so a test is not at the mercy of how long
+/// the process has been running (a moment before it started is 0).
+pub fn builds_json_with(runs: &[BuildRun], now_ms: i64, us_of: impl Fn(i64) -> u64) -> Value {
+    Value::Array(
+        runs.iter()
+            .map(|r| {
+                let s = us_of(r.start * 1000);
+                let e = us_of(r.end.unwrap_or(now_ms / 1000) * 1000).max(s);
+                json!({ "who": r.who, "command": r.command, "s": s, "e": e })
+            })
+            .collect(),
+    )
 }
 
 /// The answer for `payload` at `now_us`. Split from [`get`] so a test can fix the clock.
@@ -49,6 +80,34 @@ pub fn answer(payload: &Value, now_us: u64) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #817 S6: a fake lease store makes a Builds bar named by its holder; a missing store makes none and no error.
+    #[test]
+    fn the_builds_lane_reads_the_lease_store_and_a_missing_store_is_no_builds() {
+        let dir = std::env::temp_dir().join(format!("sl-timeline-builds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("dev.db");
+        let now_s = storylight_flight::now_unix_ms() / 1000;
+        {
+            let conn = storylight_devtools::open(&db).expect("the store");
+            conn.execute("INSERT INTO leases(agent, worktree_path, command, estimate_min, state, created_at) VALUES ('Dev-9', 'w', 'cargo test', 5, 'released', 1)", []).unwrap();
+            conn.execute(&format!("INSERT INTO lease_runs(lease_id, command, started_at, ended_at) VALUES ((SELECT MAX(id) FROM leases), 'cargo test -p storylight', {}, {})", now_s - 20, now_s - 5), []).unwrap();
+            conn.execute(&format!("INSERT INTO lease_runs(lease_id, command, started_at) VALUES ((SELECT MAX(id) FROM leases), 'cargo build', {})", now_s - 3), []).unwrap();
+        }
+        let runs = storylight_devtools::build_runs(&db, now_s - 30, now_s);
+        let base = (now_s - 100) * 1000;
+        let bars = builds_json_with(&runs, now_s * 1000, |ms| ((ms - base).max(0) as u64) * 1000);
+        let bars = bars.as_array().unwrap();
+        assert_eq!(bars.len(), 2, "both runs are bars: {bars:?}");
+        assert_eq!(bars[0]["who"], "Dev-9");
+        assert!(bars[0]["e"].as_u64().unwrap() > bars[0]["s"].as_u64().unwrap() + 10_000_000, "a run's bar is as long as the run");
+        assert!(bars[1]["e"].as_u64().unwrap() >= bars[1]["s"].as_u64().unwrap(), "a run still going ends now");
+        let none = storylight_devtools::build_runs(&dir.join("missing.db"), 0, i64::MAX / 4);
+        assert!(none.is_empty(), "no store, no builds");
+        assert_eq!(builds_json(&none, 0), json!([]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// #817 S3: the answer holds the spans and marks of the window asked for, only what is new after `after_us`, and is empty with the recorder off.
     #[test]

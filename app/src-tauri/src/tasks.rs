@@ -387,7 +387,12 @@ static GPU_DECODE_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_ne
 /// guard lives. Uncapped resources return `None` immediately (nothing to hold).
 pub async fn acquire(resource: Resource) -> Option<tokio::sync::SemaphorePermit<'static>> {
     match resource {
-        Resource::GpuDecode => GPU_DECODE_SEM.acquire().await.ok(),
+        Resource::GpuDecode => {
+            let queued = storylight_flight::now_us();
+            let permit = GPU_DECODE_SEM.acquire().await.ok();
+            storylight_flight::record_over("queue.gpu-decode", "wait", queued, QUEUE_SPAN_MIN_US); // the timeline's Waiting lane (#817)
+            permit
+        }
         Resource::IndexCpu | Resource::CatalogWrite | Resource::Io => None,
     }
 }
@@ -496,6 +501,9 @@ fn resource_name(r: Resource) -> &'static str {
         Resource::Io => "disk",
     }
 }
+
+/// A wait in a queue shorter than this is not a bar on the timeline's Waiting lane (#817).
+const QUEUE_SPAN_MIN_US: u64 = 50_000;
 
 /// Holds a slot in [`RED_WAITERS`] while a chore waits at red; Drop releases it
 /// (including on a panic unwinding through the throttle).
@@ -695,16 +703,18 @@ pub struct RedHold {
     _waiter: RedWaiter,
     resource: Resource,
     since: Instant,
+    since_us: u64, // the recorder's clock, for the timeline's Waiting lane (#817)
 }
 
 /// Start a [`RedHold`] for `resource`.
 pub fn hold_at_red(resource: Resource) -> RedHold {
     crate::bus_bridge::publish("job.throttle.waiting", serde_json::json!({ "resource": resource, "band": "red" }));
-    RedHold { _waiter: RedWaiter::new(resource), resource, since: Instant::now() }
+    RedHold { _waiter: RedWaiter::new(resource), resource, since: Instant::now(), since_us: storylight_flight::now_us() }
 }
 
 impl Drop for RedHold {
     fn drop(&mut self) {
+        storylight_flight::record_over("health.pause", "wait", self.since_us, 0); // a health pause, start to resume (#817)
         crate::bus_bridge::publish(
             "job.throttle.started",
             serde_json::json!({ "resource": self.resource, "waitedMs": self.since.elapsed().as_millis() as u64 }),
@@ -743,6 +753,7 @@ fn throttle_with(
     // The waiter and the resource it is counted on: a chore held for a full disk is a catalog-write waiter, which is what the banner
     // looks for (#382), whatever resource the chore itself leans on.
     let mut waiter: Option<(RedWaiter, Resource)> = None;
+    let mut paused_at_us = 0u64; // when the pause began, on the recorder's clock (the timeline's Waiting lane, #817)
     loop {
         let band = band_now();
         let held_for_disk = writes_disk && disk_full_now();
@@ -752,6 +763,9 @@ fn throttle_with(
                 let counted_on = if held_for_disk { Resource::CatalogWrite } else { resource };
                 if waiter.as_ref().map(|w| w.1) != Some(counted_on) {
                     let first = waiter.is_none();
+                    if first {
+                        paused_at_us = storylight_flight::now_us();
+                    }
                     waiter = Some((RedWaiter::new(counted_on), counted_on));
                     set_waiting(task, true);
                     if first {
@@ -773,6 +787,7 @@ fn throttle_with(
     }
     // Leaving the throttle releases the waiter slot (its Drop) before the work runs.
     if waiter.take().is_some() {
+        storylight_flight::record_over("health.pause", "wait", paused_at_us, 0);
         set_waiting(task, false);
         crate::bus_bridge::publish(
             "job.throttle.started",
@@ -1577,6 +1592,29 @@ mod progress_tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(detail, "panicked: the TLS provider is not there");
+    }
+
+    /// #817 S6: a chore held at red is a Waiting span on the timeline, from the pause to the resume.
+    #[test]
+    fn a_health_pause_is_a_waiting_span_on_the_timeline() {
+        let _lock = storylight_flight::test_lock();
+        let was = storylight_flight::enabled();
+        storylight_flight::set_enabled(true);
+        let me = storylight_flight::this_thread();
+        let t0 = storylight_flight::now_us();
+        let red = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let r = red.clone();
+        let lifter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            r.store(false, Relaxed);
+        });
+        let now = || if red.load(Relaxed) { Band::Red } else { Band::Green };
+        throttle_with(Resource::Io, Class::Chore, u64::MAX, false, &|| false, &now, Duration::from_millis(5), Duration::from_millis(1));
+        lifter.join().unwrap();
+        let spans: Vec<_> = storylight_flight::between(t0, storylight_flight::now_us()).into_iter().filter(|s| s.tid == me && s.cat == "wait").collect();
+        storylight_flight::set_enabled(was);
+        assert_eq!(spans.len(), 1, "one pause, one span: {spans:?}");
+        assert!(spans[0].dur_us >= 30_000, "it lasts from the pause to the resume: {} us", spans[0].dur_us);
     }
 
     #[test]
