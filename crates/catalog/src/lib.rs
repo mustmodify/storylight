@@ -22,6 +22,8 @@ pub mod backup;
 mod search;
 pub mod privacy;
 mod sync;
+mod roots;
+pub use roots::{is_overflow_in, refuse_overflow_write, root_of_in, roots_in, validate_overflow, walk_rules_for, RootKind, RootRef, WalkRules};
 
 /// The setting "Apply lens corrections to new photos" (#688), true when it was never saved.
 fn lens_default(conn: &Connection) -> bool {
@@ -2159,6 +2161,18 @@ impl Catalog {
                 let (tmp, to) = (dir.join("library-root.txt.tmp"), dir.join("library-root.txt"));
                 if let Err(e) = std::fs::write(&tmp, &s.library_root).and_then(|_| std::fs::rename(&tmp, &to)) {
                     eprintln!("settings: could not write the library-root breadcrumb {}: {e}", to.display());
+                }
+            }
+        }
+        // The Overflow places have a breadcrumb of their own (#870), a JSON list beside the library's: the old file's one line stays as it was.
+        if let Some(dir) = self.db_path.parent() {
+            let to = dir.join("overflow-roots.json");
+            if s.overflow.is_empty() {
+                let _ = std::fs::remove_file(&to);
+            } else if let Ok(json) = serde_json::to_string(&s.overflow) {
+                let tmp = dir.join("overflow-roots.json.tmp");
+                if let Err(e) = std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, &to)) {
+                    eprintln!("settings: could not write the overflow breadcrumb {}: {e}", to.display());
                 }
             }
         }
@@ -4713,10 +4727,12 @@ impl Catalog {
         // Only the folders below the library root count: the scan skips an excluded folder it finds below the root,
         // and a root that itself sits under `_Archive` or `.photos` is the user's choice, not junk (#301). With no
         // root set, the whole path is tested as before.
-        let root = pathkey::canon(&self.settings().library_root);
+        // (#870: below the root a folder is in, which may be an Overflow place)
+        let settings = self.settings();
         let mut removed = Vec::new();
         for (id, path, name) in rows {
             let canon = pathkey::canon(&path);
+            let root = roots::root_of_in(&settings, &path).map(|r| pathkey::canon(&r.path)).unwrap_or_default();
             let below = Self::below_root(&canon, &root);
             let excluded = Path::new(below)
                 .components()
@@ -4757,6 +4773,14 @@ impl Catalog {
     /// (from the breadcrumb file) after a corruption rebuild.
     fn rebuild_collections_from_breadcrumb(&self) {
         let Some(dir) = self.db_path.parent() else { return };
+        // The Overflow places come back into the settings too, but are NOT walked: reading a drive is the user's to start (#870).
+        if let Some(list) = std::fs::read_to_string(dir.join("overflow-roots.json")).ok().and_then(|j| serde_json::from_str::<Vec<ing::OverflowRoot>>(&j).ok()) {
+            let mut s = self.settings();
+            if s.overflow.is_empty() && !list.is_empty() {
+                s.overflow = list;
+                let _ = self.save_settings(&s);
+            }
+        }
         let Ok(root) = std::fs::read_to_string(dir.join("library-root.txt")) else { return };
         let root = root.trim().to_string();
         if root.is_empty() {
@@ -4798,8 +4822,14 @@ impl Catalog {
     /// registers `root` too when it holds photos directly. Only the listing of folders is read: no sidecar, no
     /// thumbnail. `cancelled` is asked before each folder; what was registered by then stays.
     pub fn walk_register(&self, root: &Path, mark_walked: bool, include_root: bool, cancelled: &dyn Fn() -> bool) -> Result<Vec<String>> {
+        self.walk_register_with(root, mark_walked, include_root, cancelled, &WalkRules::default())
+    }
+
+    /// [`Self::walk_register`] with an Overflow root's rules (#870): the folders in `rules.exclude` are not entered, and a collection found in or
+    /// under a `rules.sensitive` folder is registered SENSITIVE in the same statement that creates it, so there is no moment it could show.
+    pub fn walk_register_with(&self, root: &Path, mark_walked: bool, include_root: bool, cancelled: &dyn Fn() -> bool, rules: &WalkRules) -> Result<Vec<String>> {
         let mut added = Vec::new();
-        self.walk_dir(root, 0, mark_walked, include_root, cancelled, &mut added)?;
+        self.walk_dir(root, 0, mark_walked, include_root, cancelled, rules, &mut added)?;
         Ok(added)
     }
 
@@ -4812,7 +4842,7 @@ impl Catalog {
         Ok(rows)
     }
 
-    fn walk_dir(&self, dir: &Path, depth: usize, mark_walked: bool, include_root: bool, cancelled: &dyn Fn() -> bool, added: &mut Vec<String>) -> Result<()> {
+    fn walk_dir(&self, dir: &Path, depth: usize, mark_walked: bool, include_root: bool, cancelled: &dyn Fn() -> bool, rules: &WalkRules, added: &mut Vec<String>) -> Result<()> {
         if depth > WALK_MAX_DEPTH || cancelled() {
             return Ok(());
         }
@@ -4824,7 +4854,7 @@ impl Catalog {
             if kind.is_dir() {
                 // (a symlink or junction is not a directory here, so the walk cannot loop)
                 // Excluded at the parent, so the walk never descends into one: a scratch directory's children are scratch too.
-                if e.file_name().to_str().is_some_and(Self::is_excluded_dir) {
+                if e.file_name().to_str().is_some_and(Self::is_excluded_dir) || rules.excludes(&e.path()) {
                     continue;
                 }
                 subdirs.push(e.path());
@@ -4837,15 +4867,23 @@ impl Catalog {
             let known: i64 = self.reader().query_row("SELECT count(*) FROM collections WHERE path=?1", [&canon], |r| r.get(0))?;
             if known == 0 {
                 let name = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                self.collection_add(&canon, &name, "registered")?;
-                if mark_walked {
-                    self.writer().execute("UPDATE collections SET walked=1 WHERE path=?1", [&canon])?;
+                if rules.is_sensitive(&canon) {
+                    // one statement: the row is born Sensitive (#707), walked or not, so it is never visible in between
+                    self.writer().execute(
+                        "INSERT INTO collections(path,name,source,sensitive,walked) VALUES(?1,?2,'registered',1,?3) ON CONFLICT(path) DO NOTHING",
+                        params![&canon, &name, mark_walked as i64],
+                    )?;
+                } else {
+                    self.collection_add(&canon, &name, "registered")?;
+                    if mark_walked {
+                        self.writer().execute("UPDATE collections SET walked=1 WHERE path=?1", [&canon])?;
+                    }
                 }
                 added.push(canon);
             }
         }
         for s in subdirs {
-            self.walk_dir(&s, depth + 1, mark_walked, include_root, cancelled, added)?;
+            self.walk_dir(&s, depth + 1, mark_walked, include_root, cancelled, rules, added)?;
         }
         Ok(())
     }

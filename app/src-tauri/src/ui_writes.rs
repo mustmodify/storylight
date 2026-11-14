@@ -81,6 +81,7 @@ pub fn validate_settings(s: &storylight_ingest::Settings) -> Result<(), String> 
         Ok(())
     };
     folder("library_root", &s.library_root)?;
+    storylight_catalog::validate_overflow(s)?; // an Overflow folder on a drive that is not there is saved, not refused (#870)
     folder("export_folder", &s.export_folder)?;
     folder("lensfun_folder", &s.lensfun_folder)?;
     let t = s.folder_template.trim();
@@ -137,8 +138,12 @@ fn handle(cat: &Arc<Catalog>, m: &Message) -> Result<Value, String> {
             crate::bus_bridge::publish("develop.saved", json!({ "path": path }));
         }
         INGEST_SETTINGS_SET => {
-            let settings: storylight_ingest::Settings =
+            let mut settings: storylight_ingest::Settings =
                 serde_json::from_value(m.payload.get("settings").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
+            // a caller that does not name the Overflow places (an older screen, a tool) leaves them as they are, not empty (#870)
+            if m.payload.get("settings").and_then(|s| s.get("overflow")).is_none() {
+                settings.overflow = cat.settings().overflow;
+            }
             validate_settings(&settings)?;
             let before = root_key(&cat.settings().library_root);
             cat.save_settings(&settings).map_err(err)?;
