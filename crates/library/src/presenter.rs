@@ -545,7 +545,7 @@ impl SectionPresenter for Light {
             t.map(|t| round(t.luma_std, 1)),
             "of 255",
             None,
-            &format!("Standard deviation of brightness, the other contrast measure. {THUMB} Not graded: below 40 is tagged flat, above 75 high-contrast."),
+            &format!("Standard deviation of brightness, the other contrast measure. {THUMB} Not graded and no longer tags anything (flat and high-contrast read the spread, the Contrast row, #193)."),
         ));
 
         details.push(row(
@@ -590,7 +590,7 @@ impl SectionPresenter for Light {
             t.map(|t| round(t.luma_spread, 0)),
             "of 255",
             graded(&ContrastRubric, t.map(|t| t.luma_spread)),
-            &format!("The brightness spread: the 95th percentile minus the 5th. {THUMB} The contrast grade: 0 at a spread of 30 or less, 4 at 160 or more."),
+            &format!("The brightness spread: the 95th percentile minus the 5th. {THUMB} The contrast grade: 0 at a spread of 30 or less, 4 at 160 or more. Below 123 is tagged flat, above 226 high-contrast."),
         ));
         rows.push(row("bright_area", "Bright area", share(t.map(|t| t.bright_frac)), "% of frame", None, &format!("Pixels above three-quarter brightness (192). {THUMB} More than 60% is tagged high-key.")));
         rows.push(row("dark_area", "Dark area", share(t.map(|t| t.dark_frac)), "% of frame", None, &format!("Pixels below quarter brightness (64). {THUMB} More than 60% is tagged low-key.")));

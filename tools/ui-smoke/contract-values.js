@@ -124,7 +124,7 @@ function check(root, facts) {
   const scripts = uiScripts(root);
   const html = read(root, "ui", "index.html");
   const developJs = read(root, "ui", "develop.js");
-  const libraryJs = read(root, "ui", "library.js");
+  const libraryJs = read(root, "ui", "library-base.js");
 
   // One word for the concept (#590): the UI says "stack", never the old word. (Words that merely contain it, like "compile", are fine.)
   const old = ["pi", "le"].join("");
@@ -161,10 +161,10 @@ function check(root, facts) {
 
   // The UI's copy of the raw extensions lists exactly ingest's RAW_EXTS.
   const rawList = between(libraryJs, "const RAW_EXTS = [", "]");
-  if (rawList === null) problems.push("ui/library.js does not declare RAW_EXTS");
+  if (rawList === null) problems.push("ui/library-base.js does not declare RAW_EXTS");
   else {
     const js = rawList.split(",").map((s) => s.trim().replace(/^"|"$/g, "")).filter(Boolean);
-    if (JSON.stringify(js) !== JSON.stringify(facts.raw_exts)) problems.push(`ui/library.js RAW_EXTS ${JSON.stringify(js)} is not ingest's RAW_EXTS ${JSON.stringify(facts.raw_exts)}`);
+    if (JSON.stringify(js) !== JSON.stringify(facts.raw_exts)) problems.push(`ui/library-base.js RAW_EXTS ${JSON.stringify(js)} is not ingest's RAW_EXTS ${JSON.stringify(facts.raw_exts)}`);
   }
 
   // The UI sends its own grouping parameters with every scan and reset (the store's default, the Similarity slider's start), so the library's
@@ -186,7 +186,7 @@ function check(root, facts) {
   const block = (start) => {
     const body = between(libraryJs, start, "};");
     if (body === null) {
-      problems.push(`${start} not found in ui/library.js`);
+      problems.push(`${start} not found in ui/library-base.js`);
       return new Map();
     }
     return new Map(body.split("\n").map((l) => l.trim()).filter((l) => l.includes(": ")).map((l) => {
