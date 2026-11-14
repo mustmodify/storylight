@@ -4511,6 +4511,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// #861 (the LOW clause): develop_set's description tells Claude that a mask's group, precise, sky_mode and rasters fields are read-only for it: it keeps
+    /// them as develop_get shows them and never invents or changes them (develop_mask_add makes them).
+    #[test]
+    fn develop_sets_description_says_a_masks_group_precise_and_rasters_are_read_only_for_claude() {
+        let tools = listed_tools();
+        let d = tools.as_array().unwrap().iter().find(|t| t["name"] == "develop_set").expect("develop_set is offered")["description"].as_str().unwrap().to_string();
+        for field in ["`group`", "`precise`", "`sky_mode`", "`rasters`"] {
+            assert!(d.contains(field), "{field} is named in develop_set's description");
+        }
+        assert!(d.contains("READ-ONLY for you") && d.contains("develop_mask_add"), "and said to be read-only, made by develop_mask_add");
+    }
+
     /// What frame_render may write, and where: never into a collection or the
     /// library root, never over a file that is already there, and one frame per
     /// output name even when two frames share a stem.
