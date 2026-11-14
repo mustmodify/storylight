@@ -7539,6 +7539,33 @@
     } catch (e) {
       results.push({ name: "packHeight (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
+    // --- #893: the screen side of opening the Library: the command's answer (49 tiles, as at JW's size) to the tiles drawn and painted ---
+    try {
+      if (!realFrames) {
+        ok("#893: (the screen side of opening the Library is timed in the real-frame run only)", true);
+      } else {
+        const saved = { collections, openCollection, was: CANNED.library_collections };
+        const tiles = Array.from({ length: 49 }, (_, i) => ({ name: `Shoot ${i + 1}`, path: `E:/shoots/${i + 1}`, count: 100 + i, total_bytes: 5e9 + i, start: "2026-07-01", end: "2026-07-02", present: true, cover: `E:/shoots/${i + 1}/a.cr3` }));
+        CANNED.library_collections = tiles;
+        const twoFrames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const times = [];
+        for (let round = 0; round < 3; round++) {
+          const t0 = performance.now();
+          await renderLibraryRoot();
+          const drawn = performance.now() - t0;
+          await twoFrames();
+          times.push([drawn, performance.now() - t0]);
+        }
+        const cards = document.querySelectorAll("#library-body .coll-card").length;
+        const worst = Math.max(...times.map((t) => t[1]));
+        ok("#893: opening the Library with 49 tiles: from the call to the tiles painted takes under 300 ms (the Rust command measured 33-53 ms of it on JW's catalog copy)", cards === 49 && worst < 300, `${cards} tiles; drawn ${times.map((t) => t[0].toFixed(0)).join("/")} ms, painted ${times.map((t) => t[1].toFixed(0)).join("/")} ms`);
+        CANNED.library_collections = saved.was;
+        collections = saved.collections;
+        openCollection = saved.openCollection;
+      }
+    } catch (e) {
+      results.push({ name: "#893 the Library's screen side (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
     try {
       // LIB-142 / LIB-170: the library root's cards.
       const saved = { collections, openCollection, was: CANNED.library_collections };
