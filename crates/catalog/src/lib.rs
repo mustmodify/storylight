@@ -3851,9 +3851,12 @@ impl Catalog {
                 if let Some(edited_at) = edited_at {
                     tx.execute("UPDATE photos SET edited_at=?2 WHERE id=?1", params![id, edited_at])?;
                 }
+                // The sidecar is written again at the new place from what the catalog holds (the photo's own sidecar went
+                // with it, or stayed with a photo that owns it too): marked dirty, with no copies made (#486).
+                tx.execute("UPDATE photos SET xmp_dirty=1 WHERE id=?1", [id])?;
                 tx.execute("DELETE FROM entries WHERE child_kind='photo' AND child_id=?1", [id])?;
             }
-            tx.execute("UPDATE develop_edits SET path=?2 WHERE path=?1", params![old, new])?;
+            tx.execute("UPDATE develop_edits SET path=?2, xmp_dirty=1 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE OR IGNORE tag_edits SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE OR IGNORE score_edits SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE OR IGNORE shortlist SET path=?2 WHERE path=?1", params![old, new])?;

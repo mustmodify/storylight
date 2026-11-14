@@ -252,3 +252,19 @@ fn measure_a_thousand_frame_move() {
     cat.collection_adopt_files(SRC, DST, "Moved", &names).unwrap();
     eprintln!("MEASURE 1000-frame adopt: {:?} with {bytes} library steps", t.elapsed());
 }
+
+/// #486: a moved photo's sidecar is written again from the catalog at its new place: its row (and its edit) are marked dirty, and
+/// the edit stamp a move must not change stays as it was.
+#[test]
+fn a_moved_photo_is_marked_for_its_sidecar_at_the_new_place() {
+    let cat = seeded("dirty");
+    let (old, new) = (format!("{SRC}/a.cr3"), format!("{DST}/a.cr3"));
+    let (_, stamps) = cat.sidecar_state(&old).unwrap();
+    cat.sidecar_mark_clean(&old, &stamps).unwrap();
+    assert!(cat.sidecar_dirty().unwrap().is_empty(), "clean before the move");
+    let before = cat.photo_edited_at(&old).unwrap();
+    cat.collection_adopt_files(SRC, DST, "Moved", &files(&["a.cr3"])).unwrap();
+    let dirty = cat.sidecar_dirty().unwrap();
+    assert!(dirty.iter().any(|p| p.eq_ignore_ascii_case(&new)) && !dirty.iter().any(|p| p.eq_ignore_ascii_case(&old)), "{dirty:?}");
+    assert_eq!(cat.photo_edited_at(&new).unwrap(), before, "a move is not an edit");
+}
