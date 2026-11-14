@@ -23,6 +23,8 @@ ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "
 # platform TLS (SChannel on Windows), so nothing new is fetched to build.
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 sha2 = "0.10"
+# The CLIP tokenizer reads its tokenizer.json (clip_text.rs); already in the lockfile.
+serde_json = "1"
 # The matting solve (matting.rs) runs its passes over the picture on all cores; already in the lockfile (ingest, library, pipeline).
 rayon = "1"
 

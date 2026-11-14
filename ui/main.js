@@ -1978,6 +1978,76 @@ $("auto-runs-delete").onclick = async () => {
   paintAutoRuns();
 };
 
+// ------------------------------------------------------------------ Settings > Organize > Words for photos (#790 step 2)
+// The editable list of the image-text model's tag words, one a line: `word | cut | other phrasing; another`. It is on the page only where the model's text
+// side is installed (`describe_words_get` says); otherwise the section stays hidden and nothing is asked again.
+
+/// The editor's text for a list: `word | cut | phrase; phrase` (a word with no cut leaves it empty).
+function describeWordsText(words) {
+  return (words || []).map((w) => `${w.word} | ${w.cut == null ? "" : w.cut} | ${(w.phrases || []).join("; ")}`.replace(/ \| $/, " |")).join("\n");
+}
+
+/// The list in the editor's text: `{ words }`, or `{ error }` saying which line is wrong. A blank line is skipped.
+function describeWordsParse(text) {
+  const words = [];
+  const lines = String(text).split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].trim()) continue;
+    const parts = lines[i].split("|").map((x) => x.trim());
+    if (parts.length > 3) return { error: `line ${i + 1}: use word | cut | other phrasing; another` };
+    let cut = null;
+    if (parts[1]) {
+      cut = Number(parts[1]);
+      if (!Number.isFinite(cut)) return { error: `line ${i + 1}: the cut must be a number, or left empty` };
+    }
+    words.push({ word: parts[0], cut, phrases: (parts[2] || "").split(";").map((x) => x.trim()).filter(Boolean) });
+  }
+  return { words };
+}
+
+async function paintDescribeWords() {
+  const section = $("describe-words-section");
+  if (!section) return;
+  let r = null;
+  try {
+    r = await invoke("describe_words_get");
+  } catch (e) {
+    r = null;
+  }
+  section.hidden = !(r && r.available);
+  if (!r || !r.available) return;
+  $("describe-words").dataset.defaults = JSON.stringify(r.defaults || []); // what "Back to the starting list" puts back
+  $("describe-words").value = describeWordsText(r.words);
+  $("describe-words-note").textContent = "";
+}
+
+async function saveDescribeWords() {
+  const err = document.querySelector('.field-error[data-error="describe_words"]');
+  const note = $("describe-words-note");
+  err.hidden = true;
+  note.textContent = "";
+  const p = describeWordsParse($("describe-words").value);
+  if (p.error) {
+    err.textContent = p.error;
+    err.hidden = false;
+    return;
+  }
+  try {
+    const saved = await invoke("describe_words_set", { words: p.words });
+    $("describe-words").value = describeWordsText(saved);
+    note.textContent = "Saved. The tags are being written again.";
+  } catch (e) {
+    err.textContent = String((e && e.message) || e);
+    err.hidden = false;
+  }
+}
+
+$("describe-words-save").onclick = saveDescribeWords;
+$("describe-words-reset").onclick = () => {
+  $("describe-words").value = describeWordsText(JSON.parse($("describe-words").dataset.defaults || "[]"));
+  $("describe-words-note").textContent = "The starting list is in the box: Save the words to keep it.";
+};
+
 /// Fill every field from the settings in force.
 function fillSettingsForm() {
   $("lib-root").value = settings.library_root;
@@ -2006,6 +2076,7 @@ function fillSettingsForm() {
   document.querySelectorAll(".field-error").forEach((e) => (e.hidden = true));
   updateTmplPreview();
   paintOverflowSettings();
+  paintDescribeWords();
 }
 
 /// Settings > Organize > Removed from Storylight (#859): the photos removed with Remove, grouped by collection, each with Bring back.

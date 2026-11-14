@@ -1392,6 +1392,123 @@ pub async fn library_search(
     .await
 }
 
+// ---------------------------------------------------------------- words (#790 step 2)
+// Search by what the photos show, and the editable list of tag words. Both exist only where the image-text model's text side is installed
+// (`describe_words::words_available`); without it these answer "not available" and the page shows nothing of them.
+
+/// Whether word search and the editable word list are on: the image-text model's text side is installed.
+#[tauri::command(async)]
+pub fn library_words_available() -> bool {
+    lib::describe_words::words_available()
+}
+
+/// The tag-word list as the page's editor shows it.
+#[derive(serde::Serialize)]
+pub struct DescribeWords {
+    pub available: bool,
+    pub words: Vec<lib::describe_words::TagWord>,
+    /// The list as it starts, for the editor's "back to the starting list".
+    pub defaults: Vec<lib::describe_words::TagWord>,
+}
+
+#[tauri::command(async)]
+pub fn describe_words_get() -> DescribeWords {
+    DescribeWords { available: lib::describe_words::words_available(), words: lib::describe_words::load_words(), defaults: lib::describe_words::default_words() }
+}
+
+/// Keep the person's tag-word list (checked first: the error says what is wrong). Tags are derived from it, so the tags lines of the catalog are
+/// written again in the background.
+#[tauri::command(async)]
+pub fn describe_words_set(cat: tauri::State<'_, CatalogState>, words: Vec<lib::describe_words::TagWord>) -> Result<Vec<lib::describe_words::TagWord>, String> {
+    if !lib::describe_words::words_available() {
+        return Err("the image-text model's text side is not installed".into());
+    }
+    let before = lib::describe_words::load_words();
+    let saved = lib::describe_words::save_words(&words)?;
+    if saved != before {
+        crate::tag_index::refresh_all_later(cat.0.clone());
+    }
+    Ok(saved)
+}
+
+/// A search-by-words hit: the photo as a search names it (with its collection's privacy marks) and how well it fits the phrase.
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct WordsHit {
+    #[serde(flatten)]
+    pub hit: crate::privacy::PrivacyHit,
+    pub score: f32,
+}
+
+/// Photos that look like `text` (up to `limit`, best first) under `scope` (a collection's folder; blank: the whole library): the stored image
+/// embeddings against the phrase. What a hit may show follows privacy exactly as `library_search` does (#707): nothing from a shut lock, Sensitive
+/// hits marked. Empty when the text side is not installed or the phrase is blank.
+pub fn words_hits(cat: &storylight_catalog::Catalog, state: &crate::privacy::PrivacyState, text: &str, scope: &str, limit: usize) -> Result<Vec<WordsHit>, String> {
+    let text = text.trim();
+    if text.is_empty() || !lib::describe_words::words_available() {
+        return Ok(Vec::new());
+    }
+    let now = std::time::Instant::now();
+    let shut = crate::privacy::shut_collections(cat, state, now)?;
+    let paths: Vec<String> = cat
+        .analysis_under(scope)
+        .map_err(err)?
+        .into_iter()
+        .map(|(p, ..)| p)
+        .filter(|p| !shut.iter().any(|(c, _)| ing::pathkey::is_under(p, c)))
+        .collect();
+    let ranked = match lib::describe_words::search_words(text, &paths, limit) {
+        Some(Ok(r)) => r,
+        Some(Err(e)) => return Err(e),
+        None => return Ok(Vec::new()),
+    };
+    // each hit's collection: the registered folder it is in (the longest), as a photo hit of the catalog's own search names it
+    let mut roots: Vec<String> = cat.collections().map_err(err)?.into_iter().map(|(p, ..)| ing::pathkey::canon(&p)).collect();
+    roots.sort_by_key(|r| std::cmp::Reverse(r.len()));
+    let scores: std::collections::HashMap<String, f32> = ranked.iter().map(|h| (h.path.clone(), h.score)).collect();
+    let hits: Vec<storylight_catalog::SearchHit> = ranked
+        .into_iter()
+        .map(|h| storylight_catalog::SearchHit {
+            kind: storylight_catalog::SearchKind::Photo,
+            name: h.path.rsplit(['/', '\\']).next().unwrap_or(&h.path).to_string(),
+            collection: roots.iter().find(|r| ing::pathkey::is_under(&h.path, r)).cloned().unwrap_or_default(),
+            path: h.path,
+            member: None,
+            fuzzy: false,
+            facts: None,
+        })
+        .collect();
+    let privs = cat.collection_privacy_all().map_err(err)?;
+    Ok(crate::privacy::filter_hits(hits, &privs, state, now)
+        .into_iter()
+        .map(|hit| {
+            let score = scores.get(&hit.hit.path).copied().unwrap_or(0.0);
+            WordsHit { hit, score }
+        })
+        .collect())
+}
+
+/// The palette's search by words (see [`words_hits`]), as a job: reading every photo's stored embedding is disk work, and the user is waiting.
+#[tauri::command]
+pub async fn library_words_search(
+    cat: tauri::State<'_, CatalogState>,
+    state: tauri::State<'_, crate::privacy::PrivacyState>,
+    text: String,
+    scope: Option<String>,
+    limit: usize,
+
+) -> Result<Vec<WordsHit>, String> {
+    if !lib::describe_words::words_available() {
+        return Ok(Vec::new());
+    }
+    let catalog = cat.0.clone();
+    let state = state.inner().clone();
+    crate::tasks::run_job(
+        crate::tasks::Spec { kind: "search", label: "Search by words".to_string(), resource: crate::tasks::Resource::Io, class: crate::tasks::Class::Action, total: 0, writes_disk: false },
+        move || words_hits(&catalog, &state, &text, scope.as_deref().unwrap_or(""), limit.clamp(1, 50)).map_err(anyhow::Error::msg),
+    )
+    .await
+}
+
 // Setting a flag is a message now: the `photo.flag.set` request, received by
 // `mutations::flag` (which also records it for undo).
 

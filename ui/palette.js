@@ -50,6 +50,9 @@ const palette = {
   // A word that is no command asks the library after this pause (#695): it is a question, not a wait to be sure.
   searchImplicitAfterMs: paletteSetting("searchImplicitAfterMs", 250),
   else: { q: null, hits: [], timer: 0, seq: 0 },
+  // The photos that look like the typed words (#790 step 2): asked for with the library search, only where the image-text model's text side is
+  // installed (`avail`: null until asked once, then true or false); nothing of it shows or runs otherwise.
+  words: { q: null, hits: [], avail: null },
   // Welcome's own list (#831): every collection of the library, fetched when the palette opens there, led with on an empty line.
   welcome: { tiles: null },
 };
@@ -241,7 +244,44 @@ function palettePhotoRows(frames, max = PALETTE_ROWS) {
 
 /// The "elsewhere" rows for `q`, once its hits have arrived: a divider, then the hits grouped
 /// by collection (at most 3 each, then "+N more"), 8 rows in all. Nothing until the pause is over.
-function paletteElseRows(q, { divider = true, hereCount = 1 } = {}) {
+function paletteElseRows(q, opts) {
+  return [...paletteElseRowsBase(q, opts), ...paletteWordRows(q)];
+}
+
+/// The rows of the photos that look like `q` (#790 step 2): their own divider, then up to six photos, best first. Nothing when the model is not
+/// installed, the answer is not for this text, or it found none; a photo in a Sensitive collection is left out (it has its banner above).
+function paletteWordRows(q) {
+  const w = palette.words;
+  if (!w.avail || !q || w.q !== q) return [];
+  const plain = w.hits.filter((h) => !h.sensitive && !h.locked);
+  if (!plain.length) return [];
+  const where = (h) => String(h.collection).split(/[\\/]/).filter(Boolean).pop() || h.collection;
+  return [{ kind: "divider", label: `photos that look like “${q}”` }, ...plain.slice(0, 6).map((h) => ({ kind: "else", hit: h, label: `${h.name} · ${where(h)}` }))];
+}
+
+/// Ask for the photos that look like `q` once the library search is asked (`seq` is that search's number: an answer for an older one is dropped).
+function paletteWordsAsk(q, seq) {
+  const go = () =>
+    invoke("library_words_search", { text: q, scope: null, limit: 12 })
+      .then((hits) => {
+        if (!palette.open || palette.else.seq !== seq) return;
+        palette.words = { ...palette.words, q, hits: Array.isArray(hits) ? hits : [] };
+        paletteDraw();
+      })
+      .catch(() => {});
+  if (palette.words.avail === null) {
+    invoke("library_words_available")
+      .then((on) => {
+        palette.words.avail = !!on;
+        if (on) go();
+      })
+      .catch(() => {
+        palette.words.avail = false;
+      });
+  } else if (palette.words.avail) go();
+}
+
+function paletteElseRowsBase(q, { divider = true, hereCount = 1 } = {}) {
   // Still waiting for the library: say so, instead of letting a quiet list read as "nothing found" (#696).
   if (palette.else.q !== q) return q && !hereCount ? [{ kind: "note", label: `Nothing in this collection; searching the rest of your library\u2026`, spin: true }] : [];
   const rows = divider ? [{ kind: "divider", label: "elsewhere in the library" }] : [];
@@ -343,6 +383,7 @@ function paletteWatch() {
   if (palette.else.q === q || (palette.else.pending === q && q)) return;
   clearTimeout(palette.else.timer);
   palette.else = { q: null, hits: [], timer: 0, seq: palette.else.seq + 1, pending: q };
+  palette.words = { ...palette.words, q: null, hits: [] };
   if (!q || !palette.open) return;
   const seq = palette.else.seq;
   palette.else.timer = setTimeout(() => {
@@ -353,6 +394,7 @@ function paletteWatch() {
         paletteDraw();
       })
       .catch(() => {});
+    paletteWordsAsk(q, seq);
   }, wait);
 }
 
@@ -947,6 +989,7 @@ function paletteClose() {
   palette.open = false;
   clearTimeout(palette.else.timer);
   palette.else = { q: null, hits: [], timer: 0, seq: palette.else.seq + 1 };
+  palette.words = { ...palette.words, q: null, hits: [] };
   $("palette").hidden = true;
   paletteSyncCutout();
   markTarget([]);

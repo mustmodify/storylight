@@ -92,3 +92,17 @@ does not fetch these; run the script after it.
 Rejected on licence for eye state: dense-landmark models trained on 300-W or
 InsightFace data (non-commercial research only), and open/closed-eye
 classifiers trained on CEW or MRL Eye (terms unclear; MRL is infrared).
+
+## Describe the photo: CLIP ViT-B/32 (#790)
+
+OpenAI's CLIP (MIT), as `Xenova/clip-vit-base-patch32`'s ONNX exports (https://huggingface.co/Xenova/clip-vit-base-patch32, MIT per its card).
+Not fetched by `fetch-models.ps1`: put the files in the models folder yourself (the app finds them there; each is optional, and everything
+here is off where the files are not). The image side makes the 512-number embedding stored per photo; the text side (step 2) turns any phrase into the
+same space, for the editable tag words and the search by words. Chosen over CLIP ViT-B/16 and SigLIP 2 base on JW's scenes (E:
+esearch90\FINDINGS.md).
+
+| File (as saved) | Repo file | What | Bytes | sha256 |
+|---|---|---|---|---|
+| `clip_b32_vision_int8.onnx` | `onnx/vision_model_int8.onnx` | image tower, int8, 224 px | 88,648,877 | `0ab0c1b3ace708e539633af1744d5a95247fe4e14d3e08ff197ef82a6cb9bd93` |
+| `clip_b32_text_int8.onnx` | `onnx/text_model_int8.onnx` | text tower, int8, 77 ids padded with 0, `input_ids` only, `text_embeds` out | 64,070,791 | `18845f2ccc35223bb7fec403383a131154b11ac0918df25cf51986df5efd3a21` |
+| `clip_b32_tokenizer.json` | `tokenizer.json` | the byte-level BPE vocabulary and merges (read by `clip_text.rs`) | 2,224,119 | `f7f3b7af117d467b58374797691a6438d3e6b9e9cef800dfd5dced7f697a90cd` |

@@ -37,6 +37,7 @@ pub fn stored_subject_boxes(path: &std::path::Path, min_score: f32) -> Option<Ve
 }
 pub mod subjects;
 pub mod describe;
+pub mod describe_words;
 pub mod expression;
 pub mod face_rating;
 pub mod ai_mask;
