@@ -196,10 +196,10 @@ developState.masks = [];
 // The remembered colour profile (#124). Deliberately NOT in
 // DEVELOP_EXTRA_DEFAULTS: everything in there is reset by `applyDevelop` and
 // the group Reset, and a profile should survive both — it says which picture
-// the sliders are acting on, not what they are set to. For the same reason
-// undo leaves it alone (applyDevelop never touches this key), which is right:
-// changing a profile re-decodes the file, so an undo that silently reverted it
-// would leave the dropdown disagreeing with what is on screen.
+// the sliders are acting on, not what they are set to. Choosing one is one undo
+// step (#791, JW's look browser): applyDevelop never touches this key, so the
+// undo's `develop.changed` is read by its own handler, which re-decodes with the
+// profile the step put back, so the dropdown and the screen agree.
 developState.profile = null;
 // The photo's own lens-correction choice (#688): null follows the setting "Apply lens corrections to new photos".
 // Like the profile it is not in DEVELOP_EXTRA_DEFAULTS: the Shape group's Reset leaves it alone.
@@ -331,9 +331,14 @@ function renderProfilePicker() {
   $("profile-select").onchange = (e) => setProfile(e.target.value);
 }
 
-async function setProfile(name) {
-  if (!currentDevelopPath || name === currentProfile) return;
+/// Switch the open photo's colour profile to `name` (null: the default). A user's pick is one undo step; `fromHistory` is an undo or redo putting one back,
+/// which records nothing.
+/// `setProfile.seq` is the last switch asked for: a decode that is not the last is dropped when it lands, so the last one asked wins. Function-held: a request token.
+async function setProfile(name, fromHistory = false) {
+  if (!currentDevelopPath || (name !== null && name === currentProfile && !fromHistory)) return;
   const path = currentDevelopPath;
+  const seq = (setProfile.seq = (setProfile.seq || 0) + 1);
+  const before = fromHistory ? null : { ...developState };
   const sel = $("profile-select");
   if (sel) sel.disabled = true;
   try {
@@ -341,7 +346,7 @@ async function setProfile(name) {
     // is re-applied, so the sliders keep their positions across the change —
     // only the picture underneath them moves.
     const res = await invoke("open_image", { path, profile: name });
-    if (path !== currentDevelopPath) return; // user moved on mid-decode
+    if (path !== currentDevelopPath || seq !== setProfile.seq) return; // user moved on mid-decode, or asked for another profile since
     noteProfile(res);
     developPictureReady = true; // a first open that failed leaves it false; this one drew
     applyOpenedEdit(res); // this reply carries the whole stored edit
@@ -359,6 +364,7 @@ async function setProfile(name) {
     // whole bug. The next open reads it back before decoding.
     developState.profile = name;
     saveDevelop();
+    if (before) commitUndoSnapshot(before); // one step: develop.set records the profile as the key that changed
     slog(`colour profile: ${name}`);
     // This open may have overtaken the photo's first one, which then skipped
     // its histogram and the neighbours' edit reads; do them here.
@@ -2570,6 +2576,12 @@ if (window.Bus) window.Bus.on("develop.changed", (p) => {
     return;
   }
   applyDevelop(p.edit);
+  // an undo or redo of a colour pick (#791): the picture has to be decoded with the profile the step put back
+  const want = p.edit.profile ?? null;
+  if (want !== (developState.profile ?? null)) {
+    setProfile(want, true);
+    return;
+  }
   pushDevelop();
 });
 

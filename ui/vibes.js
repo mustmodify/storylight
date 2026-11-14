@@ -117,6 +117,9 @@ function setAutoParts(patch) {
 }
 const autoPartsAny = () => Object.values(autoParts).some(Boolean);
 
+/// The `parts` of an Auto request: the parts left out keep their sliders; White balance (#739) is off unless a request says it is on. The look browser's Auto tiles ask the same.
+const autoPartsRequest = () => ({ exposure: autoParts.exposure, tone: autoParts.tone, colour: autoParts.colour, wb: autoParts.wb });
+
 /// Auto fix on `paths`: with `pooled` one set of values for all of them (a stack), at `autoFixStrength` percent of the
 /// proposal. The stack drawer's Auto fix buttons and the Utilities menu both end here.
 async function autoRun(paths, pooled = false, source = "button", strength = autoFixStrength) {
@@ -135,7 +138,7 @@ async function autoRun(paths, pooled = false, source = "button", strength = auto
   try {
     const req = pooled ? { paths, pooled, source } : { paths, source }; // `source`: where Auto was asked from, for the record (#864)
     if (strength < 100) req.strength = strength;
-    req.parts = { exposure: autoParts.exposure, tone: autoParts.tone, colour: autoParts.colour, wb: autoParts.wb }; // the parts left out keep their sliders; White balance (#739) is off unless a request says it is on
+    req.parts = autoPartsRequest();
     req.texture = !!autoParts.texture; // Auto Texture is on by default in the backend (2883): an unticked box has to say so
     const r = await Bus.request("develop.auto.run", req);
     if (r && r.task) {
@@ -304,8 +307,8 @@ const vibePreviewHtml = (key) => {
 /// The tiles the card shows, each with the key its picture goes under: [{ key, kind, name?, share? }] in the order they are drawn.
 function lookTiles() {
   const tiles = [
-    { key: "a:50", kind: "auto", share: 50 },
-    { key: "a:100", kind: "auto", share: 100 },
+    { key: "a:50", kind: "auto", share: 50, parts: autoPartsRequest(), texture: !!autoParts.texture },
+    { key: "a:100", kind: "auto", share: 100, parts: autoPartsRequest(), texture: !!autoParts.texture },
   ];
   for (const n of availableProfiles || []) tiles.push({ key: `p:${n}`, kind: "profile", name: n });
   for (const p of vibeList) tiles.push({ key: `${p.built_in ? "b" : "v"}:${p.name}`, kind: p.built_in ? "builtin" : "vibe", name: p.name });
@@ -321,6 +324,7 @@ function vibePreviewsSync() {
     st.cache.clear();
     st.path = path;
   }
+  for (const k of [...st.cache.keys()]) if (k.startsWith("a:")) st.cache.delete(k); // Auto's parts may have changed since the card was last open
 }
 
 /// Ask for the pictures the card has not got, of the first photo the look would go on; nothing when there is no such photo.
