@@ -249,6 +249,9 @@ function wireLibraryRootHead() {
   });
 }
 
+/// What a collection the catalog has no photo of yet says in place of its count and size (#59): the tile is answered from the catalog alone, so 0 means "not known".
+const NOT_READ_YET = "Not read yet: open it to read its photos";
+
 async function renderLibraryRoot() {
   const showing = currentCollectionSet();
   setWindowTitle(collectionSetLabel(showing));
@@ -320,7 +323,7 @@ async function renderLibraryRoot() {
              <small>${c.present ? "" : "Not found on disk · "}${c.offline ? `<span class="offline-word">Offline</span>${c.start ? " · " : ""}` : ""}${
             c.start ? esc(dateAndRange(c.start, c.end)) : ""
           }</small>
-             <small>${plural(c.count, "photo")} · ${fmtBytes(c.total_bytes)}</small>
+             <small>${c.unread ? esc(NOT_READ_YET) : `${plural(c.count, "photo")} · ${fmtBytes(c.total_bytes)}`}</small>
            </div>`
       )
       .join("") +
