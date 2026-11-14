@@ -2791,6 +2791,7 @@ fn main() {
             ingest_cmds::ingest_destination,
             ingest_cmds::ingest_import,
             ingest_cmds::ingest_delete_from_card,
+            ingest_cmds::ingest_delete_preview,
             ingest_cmds::ingest_reveal,
             library_cmds::library_collections,
             library_cmds::library_prints,

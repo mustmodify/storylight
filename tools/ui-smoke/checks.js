@@ -15058,6 +15058,65 @@
       results.push({ name: "delete summary (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #132: an import that is not verified as a whole can still delete the photos that have an identical copy, after a count ---
+    try {
+      const realAlert = window.alert;
+      const said = [];
+      window.alert = (m) => said.push(String(m));
+      const calls = (cmd, from) => window.__SL_CALLS.slice(from).filter((c) => c.cmd === cmd);
+      const savedPreview = CANNED.ingest_delete_preview, savedDel = CANNED.ingest_delete_from_card;
+      const g = { key: "smoke-132", count: 3, content_hash: "h", shots: [{ path: "D:/DCIM/100/a.CR3", filename: "a.CR3" }], imported: { verified: false, destination: "E:/Photography/x", copies: [], imported_at: "2026-09-07 12:00:00", file_count: 2 } };
+      try {
+        // an unverified group is no longer refused outright: the count comes first, and says what would stay
+        CANNED.ingest_delete_preview = { deleted: 2, missing: ["IMG_0003.CR3"], unreadable: [], failed: [], not_on_card: [], refused: null };
+        CANNED.ingest_delete_from_card = { deleted: 2, missing: ["IMG_0003.CR3"], unreadable: [], failed: [], not_on_card: [], refused: null };
+        window.__SL_CONFIRM_ANSWER = false;
+        window.__SL_CONFIRMS = [];
+        let n0 = window.__SL_CALLS.length;
+        await confirmDelete(g);
+        const asked = window.__SL_CONFIRMS[0];
+        ok("an unverified import counts first: the check runs before anything is asked", calls("ingest_delete_preview", n0).length === 1, JSON.stringify(window.__SL_CONFIRMS));
+        ok("...the question names the count (2) and the photo that stays, and says it cannot be undone", !!asked && /2 photos/.test(asked.message) && /IMG_0003\.CR3/.test(asked.message) && /cannot be undone/.test(asked.message) && /Delete 2 from card/.test(asked.opts.okLabel), JSON.stringify(asked));
+        ok("...and on No nothing is deleted", calls("ingest_delete_from_card", n0).length === 0 && said.length === 0, JSON.stringify(said));
+        window.__SL_CONFIRM_ANSWER = true;
+        window.__SL_CONFIRMS = [];
+        n0 = window.__SL_CALLS.length;
+        await confirmDelete(g);
+        const del = calls("ingest_delete_from_card", n0)[0];
+        ok("...on Yes the delete is sent as a PARTIAL one for this key, after the check", !!del && del.args.partial === true && del.args.key === "smoke-132", JSON.stringify(del));
+        ok("...and the result is told, with what stayed on the card", said.some((m) => /Deleted 2 files/.test(m) && /IMG_0003\.CR3/.test(m)), JSON.stringify(said));
+        // nothing to delete: no question, no delete
+        CANNED.ingest_delete_preview = { deleted: 0, missing: ["a.CR3"], unreadable: [], failed: [], not_on_card: [], refused: null };
+        window.__SL_CONFIRMS = [];
+        said.length = 0;
+        n0 = window.__SL_CALLS.length;
+        await confirmDelete(g);
+        ok("when no photo has a copy it asks nothing and deletes nothing, and says so", window.__SL_CONFIRMS.length === 0 && calls("ingest_delete_from_card", n0).length === 0 && said.some((m) => /nothing can be deleted/.test(m)), JSON.stringify(said));
+        // a verified import is as before: no check, no partial
+        window.__SL_CONFIRM_ANSWER = true;
+        n0 = window.__SL_CALLS.length;
+        await confirmDelete({ ...g, imported: { ...g.imported, verified: true } });
+        const full = calls("ingest_delete_from_card", n0)[0];
+        ok("a verified import deletes as before (no check first, not partial)", calls("ingest_delete_preview", n0).length === 0 && !!full && !full.args.partial, JSON.stringify(full));
+        // the unfinished event offers it beside Finish import (and still not the plain Delete from card)
+        const unfinished = { key: "smoke-132u", name: "Roadside Flowers", start: "2026-09-07 10:00:00", end: "2026-09-07 10:00:00", count: 207, total_bytes: 10, shots: [g.shots[0]], content_hash: "h", changed_since_import: false, imported: { destination: "E:/Photography/2026/Roadside Flowers", content_hash: "h", copies: [], imported_at: "2026-09-07 12:00:00", file_count: 96, verified: false } };
+        const savedGroups = groups;
+        groups = [unfinished];
+        window.render();
+        const el = document.querySelector('.event[data-key="smoke-132u"]');
+        ok("an unfinished import offers 'Delete the copied photos from card' beside Finish import, and not the plain Delete from card", !!el && !!el.querySelector('[data-act="delete-copied"]') && !!el.querySelector('[data-act="finish"]') && !el.querySelector('[data-act="delete"]'), el && el.textContent.slice(0, 200));
+        groups = savedGroups;
+        window.render();
+      } finally {
+        CANNED.ingest_delete_preview = savedPreview;
+        CANNED.ingest_delete_from_card = savedDel;
+        window.alert = realAlert;
+        window.__SL_CONFIRM_ANSWER = undefined;
+      }
+    } catch (e) {
+      results.push({ name: "partial delete from card (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a slow open says so (review of 83d23dd #4) --------------------------
     try {
       showView("develop");

@@ -194,6 +194,10 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
   drive unplugged, the folder renamed) nothing was read: `checked` is 0 and the
   record stays unverified. With the setting off the record stays unverified
   when files were freshly copied, and Delete from card is not offered.
+  An import that is not verified as a whole (a file failed to copy, or its verify never finished) can still delete from the card
+  the photos that have an identical copy (#132): the button counts them first (`ingest_delete_preview`, read only), the confirmation names
+  the count and the photos that stay, and the delete is sent as `partial`; the per-file check decides, so a card file with no identical
+  copy is never deleted. Unfinished events offer it as *Delete the copied photos from card* beside *Finish import*.
   `import_group(verify: true)` runs the same verification before it returns
   (tests, `rawler_check`); the app passes `false` and starts the chore.
 - **A primary import returns at once and the Library opens its collection
