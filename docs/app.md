@@ -361,7 +361,7 @@ at. Level 1 is the collection. Opening a stack (level 2) shrinks every stack
 card to half its width and half its height into the **stack column** down the
 far left (two cards wide when that column is at most 22% of the Library view's
 width, else one; it scrolls on its own and keeps the open stack in view) and the
-drawer slides in from the right to fill the rest, full height under the crumbs;
+drawer fades in to fill the rest, full height under the crumbs, its photos flying out of the clicked card to their tiles (#886);
 its photos are at least 1.5 x a shrunk card tall at every size, or the drawer
 scrolls. Opening a photo (level 3, a single click on a frame) turns the drawer
 into the **frame column**: one column of frames, each a shrunk card wide, right

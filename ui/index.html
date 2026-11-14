@@ -1832,7 +1832,10 @@
     .hgroup-title { padding: 4px 8px 2px; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
     .hsep { margin: 6px 4px; border-top: 1px solid var(--line); }
     .loupe-rename { margin-left: -8px; color: var(--dim); }
-    .stack-loupe.entering, .stack-loupe.leaving { opacity: 0; transform: translateX(100%); }
+    .stack-loupe.leaving { opacity: 0; transform: translateX(100%); }
+    /* a fresh open fades in where it is: its photos fly out of the clicked card (flyFramesFrom, #886), and a drawer sliding in from the right made them read as coming from the right */
+    .stack-loupe.entering { opacity: 0; }
+    .entry-ghost { position: fixed; z-index: 60; pointer-events: none; border-radius: 4px; background-color: #202024; background-size: cover; background-position: center; box-shadow: 0 4px 14px rgba(0,0,0,.45); will-change: transform; }
     /* Rows, top to bottom (STYLE.md "Screen layout", #672): name [size] [close], metadata, actions | utilities.
        The close button ends at the header's right edge, the same edge as the flag legend and the S/M/L picker (JW,
        2026-10-11, #736). --chrome-inset is how far the right-most photo ends from the drawer's edge

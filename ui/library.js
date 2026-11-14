@@ -4852,6 +4852,72 @@ function switchStack(g, prev, extra) {
   }, SWITCH_OUT_MS);
 }
 
+// The entry of a stack's photos (#886): each photo that lands on screen flies from the box of the card that was clicked to its own tile, a few
+// at a time. The drawer itself no longer slides in from the right (that read as the photos coming from the right): it fades in.
+const ENTRY_MAX = 36; // photos that fly: the rest are just there
+const ENTRY_STAGGER_MS = 16; // the start of each photo after the one before it
+const ENTRY_STAGGERED = 10; // ...up to this many in a row, so the last one starts about 160 ms in
+const ENTRY_MS = SC_SLIDE_MS + 70;
+
+/// The box the photos fly out from: the clicked stack's card (`stackEl`, or the card of stack `g` while it is on screen), else where the pointer is
+/// when the open was a click, else `{ edge: true }` (the drawer's own left edge). Taken before the stack column forms and moves the cards.
+/// `null` when motion is reduced: nothing flies.
+function entryOrigin(g, stackEl) {
+  if (prefersReducedMotion()) return null;
+  const el = stackEl && stackEl.isConnected ? stackEl : document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`);
+  if (el) {
+    const r = el.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth) {
+      return { left: r.left, top: r.top, width: r.width, height: r.height };
+    }
+  }
+  const ev = window.event; // the click that is being handled, if there is one
+  if (ev && typeof ev.clientX === "number" && /click|pointer|mouse/.test(ev.type || "")) return { left: ev.clientX - 30, top: ev.clientY - 30, width: 60, height: 60 };
+  return { edge: true };
+}
+
+/// Fly each on-screen photo of the new drawer from the box `from` to its tile. A ghost of the tile's picture does the flying (the drawer's scroll box
+/// would cut a tile off at its edge); the real tile waits, hidden, until its ghost lands.
+function flyFramesFrom(loupe, from) {
+  const scroll = loupe.querySelector(".loupe-scroll");
+  if (!scroll) return;
+  const box = scroll.getBoundingClientRect();
+  const lr = loupe.getBoundingClientRect();
+  const o = from.edge ? { left: lr.left - 30, top: lr.top + lr.height / 3, width: 60, height: 60 } : from;
+  const ox = o.left + o.width / 2;
+  const oy = o.top + o.height / 2;
+  let n = 0;
+  for (const fig of loupe.querySelectorAll(".frame-grid figure")) {
+    if (n >= ENTRY_MAX) break;
+    if (fig.classList.contains("filtered-out") || fig.classList.contains("winnow-off")) continue;
+    const img = fig.querySelector("img");
+    const r = (img || fig).getBoundingClientRect();
+    if (!(r.width > 0) || !(r.height > 0) || r.bottom < box.top || r.top > box.bottom) continue;
+    const ghost = document.createElement("div");
+    ghost.className = "entry-ghost";
+    const src = img && (img.currentSrc || img.getAttribute("src"));
+    if (src) ghost.style.backgroundImage = `url("${src}")`;
+    Object.assign(ghost.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+    document.body.appendChild(ghost);
+    const s = Math.max(0.05, Math.min(o.width / r.width, o.height / r.height));
+    const dx = ox - (r.left + r.width / 2);
+    const dy = oy - (r.top + r.height / 2);
+    fig.style.visibility = "hidden";
+    const land = () => {
+      fig.style.visibility = "";
+      ghost.remove();
+    };
+    const a = ghost.animate(
+      [{ transform: `translate(${dx}px, ${dy}px) scale(${s})`, opacity: 0 }, { opacity: 1, offset: 0.3 }, { transform: "none", opacity: 1 }],
+      { duration: ENTRY_MS, delay: Math.min(n, ENTRY_STAGGERED) * ENTRY_STAGGER_MS, easing: "cubic-bezier(.22,.7,.3,1)", fill: "backwards" }
+    );
+    a.onfinish = land;
+    a.oncancel = land;
+    setTimeout(land, ENTRY_MS + ENTRY_STAGGERED * ENTRY_STAGGER_MS + 400); // a frame that never reports its end still lands
+    n++;
+  }
+}
+
 function expandStack(g0, stackEl, keep) {
   // The real stack, whatever reduced one the tile was drawn from (#591).
   const g = groupings.find((x) => x.key === g0.key) || g0;
@@ -4892,6 +4958,7 @@ function expandStack(g0, stackEl, keep) {
   focusFile = landOn ? landOn.filename : gd.frames[0] ? gd.frames[0].filename : null;
   if (keep && keep.select && landOn) frameSelection = new Set([landOn.filename]); // a flag emptied the last stack: the landing photo is selected alone (#783)
   noteStackFocus(); // the frame it opens on is the likeliest Edit
+  const entryFrom = keep ? null : entryOrigin(g, stackEl); // where the photos fly out from (#886): taken now, before the column makes the cards move
 
   if (!synth) markOpenStack(g.key);
   applyBodyClasses();
@@ -5030,6 +5097,7 @@ function expandStack(g0, stackEl, keep) {
   wireFrameFigures(gd, panel);
   probeDrawerAspects(panel); // learn each frame's true aspect from its thumbnail
   layoutDrawer(); // initial justified layout (defaults until aspects load)
+  if (entryFrom) flyFramesFrom(loupe, entryFrom); // the photos fly out of the clicked card to their tiles (#886)
   paintQualityBadges(); // show sharpness marks if the pass has already run
   paintTrophy(panel); // crown the best-of-stack frame if scores exist
   // Score in the background if this collection isn't scored yet, so the trophy +
