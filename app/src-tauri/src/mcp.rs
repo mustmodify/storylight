@@ -2929,9 +2929,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
         "develop.vibe.list" => {
             let reply = bus_request(crate::mutations::vibe::LIST, json!({}))?;
             let vibes = reply.get("vibes").and_then(Value::as_array).cloned().unwrap_or_default();
-            if vibes.is_empty() {
-                return Ok(text_reply("No vibes are saved yet. develop_vibe_set keeps a photo's settings under a name.".to_string()));
-            }
+            // the built-ins first (built_in: true, with their group and a line), then the user's own
             serde_json::to_string_pretty(&vibes).map(text_reply).map_err(|e| e.to_string())
         }
         "develop.vibe.set" => {
@@ -5473,9 +5471,9 @@ mod tests {
 
         // vibes (#649): a photo's look saved by group, applied to photos as one change
         let (t, e) = call(&ctx, "develop_vibe_list", json!({}));
-        assert!(!e && t.contains("No vibes"), "none yet: {t}");
+        assert!(!e && t.contains("True to life") && t.contains("\"built_in\": true") && !t.contains("\"name\": \"Warm\""), "the built-ins are there and none of the user's yet: {t}");
         let (t, e) = call(&ctx, "develop_vibe_run", json!({"collection_id": cid, "filenames": ["c.jpg"], "name": "Warm"}));
-        assert!(e && t.contains("Warm") && t.contains("none are saved"), "applying a vibe that is not there says so: {t}");
+        assert!(e && t.contains("Warm") && t.contains("The vibes are") && t.contains("Matte"), "applying a vibe that is not there says so and names the ones there are: {t}");
         let (t, e) = call(&ctx, "develop_vibe_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "Warm", "groups": ["colour"]}));
         assert!(!e && t.contains("Warm") && t.contains("colour"), "save failed: {t}");
         let (t, e) = call(&ctx, "develop_vibe_set", json!({"collection_id": cid, "filename": "nope.jpg", "name": "X"}));
@@ -5501,13 +5499,17 @@ mod tests {
         let (t, e) = call(&ctx, "develop_vibe_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "WARM", "groups": ["light"]}));
         assert!(!e && t.contains("replaced"), "the same name, whatever its case, replaces: {t}");
         let (t, _) = call(&ctx, "develop_vibe_list", json!({}));
-        assert_eq!(t.matches("\"name\"").count(), 1, "still one vibe: {t}");
+        assert_eq!(t.matches("\"name\": \"WARM\"").count() + t.matches("\"name\": \"Warm\"").count(), 1, "still one of the user's vibes: {t}");
+        let (t2, e2) = call(&ctx, "develop_vibe_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "matte"}));
+        assert!(e2 && t2.contains("built-in"), "a built-in's name is not taken by a saved one: {t2}");
+        let (t2, e2) = call(&ctx, "develop_vibe_remove", json!({"name": "Matte"}));
+        assert!(e2 && t2.contains("cannot be deleted"), "a built-in is not deleted: {t2}");
         let (t, e) = call(&ctx, "develop_vibe_run", json!({"collection_id": cid, "filenames": ["c.jpg", "nope.jpg"], "name": "Warm"}));
         assert!(e && t.contains("nope.jpg"), "a missing photo refuses the whole apply: {t}");
         let (t, e) = call(&ctx, "develop_vibe_remove", json!({"name": "warm"}));
         assert!(!e && t.contains("Deleted"), "remove failed: {t}");
         let (t, _) = call(&ctx, "develop_vibe_list", json!({}));
-        assert!(t.contains("No vibes"), "the look is gone: {t}");
+        assert!(!t.contains("\"WARM\"") && !t.contains("\"Warm\"") && t.contains("Matte"), "the look is gone, the built-ins stay: {t}");
         assert_eq!(value("c.jpg", "exposure"), before[1].0, "photos are untouched by deleting a vibe");
         let (t, e) = call(&ctx, "develop_vibe_remove", json!({"name": "warm"}));
         assert!(e && t.contains("warm"), "deleting what is not there says so: {t}");

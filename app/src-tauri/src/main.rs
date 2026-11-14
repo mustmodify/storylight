@@ -1643,6 +1643,60 @@ async fn mask_thumbs(state: tauri::State<'_, AppState>, indices: Vec<usize>) -> 
     ))
 }
 
+/// The runs of [`vibe_previews_start`] that can still be stopped: id -> its cancel flag.
+static VIBE_PREVIEWS: std::sync::Mutex<Vec<(u64, storylight_pipeline::CancelFlag)>> = std::sync::Mutex::new(Vec::new());
+
+/// The built-in vibes' pictures of a photo, made lazily for the Vibes card (#828 1b): one run per card, one picture per built-in, each sent as the event
+/// `vibe://preview` `{ id, name, src }` (`src` a data URL, 256 px) as soon as it is made. `names` are built-in vibe names (others are left out). The run is
+/// stopped by [`vibe_previews_stop`] (the card closed, the photo changed) between two pictures. Returns the run's id.
+#[tauri::command]
+async fn vibe_previews_start(app: tauri::AppHandle, path: String, names: Vec<String>) -> Result<u64, String> {
+    use base64::Engine;
+    use tauri::Emitter;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let cancel = storylight_pipeline::CancelFlag::default();
+    VIBE_PREVIEWS.lock().map_err(|e| e.to_string())?.push((id, cancel.clone()));
+    let items: Vec<(String, storylight_pipeline::look::LookTargets, storylight_pipeline::look::LookTargets)> = names
+        .iter()
+        .filter_map(|n| storylight_pipeline::builtin_vibes::find(n))
+        .map(|b| {
+            let (neutral, developed) = b.looks();
+            (b.name.to_string(), neutral, developed)
+        })
+        .collect();
+    // the pictures are GPU work: off the window thread, like every command that renders
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(cat) = CATALOG.get() {
+            let result = export::vibe_previews(cat, &path, &cancel, &items, &mut |name, jpeg| {
+                let src = format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg));
+                let _ = app.emit("vibe://preview", serde_json::json!({ "id": id, "name": name, "src": src }));
+            });
+            if let Err(f) = result {
+                if !matches!(f, export::Failure::Cancelled) {
+                    applog::warn("vibe", &format!("the vibe previews could not be made: {}", f.message()));
+                }
+            }
+            let _ = app.emit("vibe://preview-done", serde_json::json!({ "id": id }));
+        }
+        if let Ok(mut v) = VIBE_PREVIEWS.lock() {
+            v.retain(|(i, _)| *i != id);
+        }
+    });
+    Ok(id)
+}
+
+/// Stop a run of [`vibe_previews_start`] (the card was closed or the photo changed). Nothing if it has ended.
+#[tauri::command]
+async fn vibe_previews_stop(id: u64) -> Result<(), String> {
+    if let Ok(v) = VIBE_PREVIEWS.lock() {
+        if let Some((_, c)) = v.iter().find(|(i, _)| *i == id) {
+            c.set();
+        }
+    }
+    Ok(())
+}
+
 /// What mask `index` of `masks` really selects, drawn small for its card's thumbnail (#865): `{ w, h, alpha }`, `alpha` the w x h grey bytes
 /// in base64 (white = selected, no Amount). Drawn on the CPU from the stored raster or the gradient, so it costs no GPU pass; `null` for a
 /// mask that reads the photo's colours (a brightness or colour rule, or a reference to one), which keeps the kind's icon until the coverage
@@ -2682,6 +2736,8 @@ fn main() {
             set_mask_overlay_style,
             mask_overlay_coverage,
             mask_thumbs,
+            vibe_previews_start,
+            vibe_previews_stop,
             mask_thumb,
             set_zoom_panes,
             list_profiles,
