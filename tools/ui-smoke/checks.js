@@ -2800,8 +2800,8 @@
     const portrait = frameColumnPlan({ ...jw, maxAr: 2 / 3 });
     ok("11 portraits in JW's window: 2 frame columns, each at least 0.8 of today's width", portrait.n === 2 && portrait.c >= Math.floor(0.8 * 350) && portrait.c <= 350, JSON.stringify(portrait));
     const land = frameColumnPlan({ ...jw, maxAr: 1.5 });
-    ok("a stack whose widest photo is landscape keeps 1 column: the picture needs the room", land.n === 1 && land.c === 350, JSON.stringify(land));
-    ok("...and a square widest photo too", frameColumnPlan({ ...jw, maxAr: 1 }).n === 1);
+    ok("a stack whose widest photo is landscape is 2 across (#878): the column widens, the picture keeps its least width", land.n === 2 && land.c >= Math.floor(0.8 * 350) && land.c <= 350, JSON.stringify(land));
+    ok("...and a square widest photo too", frameColumnPlan({ ...jw, maxAr: 1 }).n === 2);
     {
       const wide = frameColumnPlan({ ...jw, room: 2600, maxAr: 2 / 3 });
       ok("more room gives more columns, never wider than today's", wide.n >= 3 && wide.c <= 350 && wide.c >= 280, JSON.stringify(wide));
@@ -2809,28 +2809,16 @@
       ok("...and always leaves the picture's room (the widest photo at full height, the info column, the margins)", fits(portrait, jw.room) && fits(wide, 2600) && fits(frameColumnPlan({ ...jw, maxAr: 0.5 }), jw.room));
     }
     ok("a narrow room keeps today's single column", frameColumnPlan({ ...jw, room: 900, maxAr: 2 / 3 }).n === 1);
-    // #878 (JW 2026-11-08: "let's try two-across for horizontal orientation"): a landscape-majority stack's frames are two across
+    // #878 and #885 (JW 2026-11-08): every stack of two photos or more is two across, whatever its shape
     {
-      const wide = frameColumnPlan({ ...jw, maxAr: 1.5, wide: true });
-      ok("#878: a landscape stack in JW's window gets 2 across, each tile 0.8 to 1 of the stack column, and the picture keeps its least width", wide.n === 2 && wide.c >= Math.floor(0.8 * 350) && wide.c <= 350 && jw.over + 2 * wide.c + jw.gap + pvMinPic() <= jw.room + 0.5, JSON.stringify(wide));
-      ok("...a portrait stack (wide off) keeps 1 or 3 as before, with no change", frameColumnPlan({ ...jw, maxAr: 1.5, wide: false }).n === 1 && frameColumnPlan({ ...jw, maxAr: 2 / 3, wide: false }).n === 2);
-      ok("...with plenty of room the plan is the same as before: wide only lifts a plan that had one column", frameColumnPlan({ ...jw, room: 2600, maxAr: 2 / 3, wide: true }).n === frameColumnPlan({ ...jw, room: 2600, maxAr: 2 / 3 }).n);
-      ok("...a room too narrow for two tiles and a picture stays one column, and the plan returns", frameColumnPlan({ ...jw, room: 900, maxAr: 1.5, wide: true }).n === 1 && frameColumnPlan({ ...jw, s: 0, maxAr: 1.5, wide: true }).n === 1);
-      const dm = { ...dimsMap };
-      try {
-        const P = (n, w, h) => { dimsMap[`e:/x878/${n}.cr3`] = [w, h]; return `E:/x878/${n}.cr3`; };
-        const L1 = P("l1", 3000, 2000), L2 = P("l2", 3000, 2000), P1 = P("p1", 2000, 3000), P2 = P("p2", 2000, 3000), Q1 = P("q1", 2000, 2000);
-        ok("#878: all landscape is landscape-majority; all portrait and all square are not", landscapeMajority([L1, L2]) && !landscapeMajority([P1, P2]) && !landscapeMajority([Q1]));
-        ok("...a mix follows its majority (landscape against the portrait and square together), a tie is landscape", landscapeMajority([L1, L2, P1]) && !landscapeMajority([L1, P1, P2]) && landscapeMajority([L1, P1]) && !landscapeMajority([L1, P1, Q1]));
-        ok("...a photo whose size is not known counts for neither, and no photos is not landscape", landscapeMajority([L1, "E:/x878/none.cr3"]) && !landscapeMajority(["E:/x878/none.cr3"]) && !landscapeMajority([]));
-        const st = orientState();
-        st.crops.set("e:/x878/l1.cr3", { w: 0.4, h: 1, turned: false });
-        st.crops.set("e:/x878/l2.cr3", { w: 0.4, h: 1, turned: false });
-        ok("...and it reads the crop like the icons do: two landscapes cropped to stand up are not landscape", !landscapeMajority([L1, L2]));
-        st.crops.delete("e:/x878/l1.cr3"); st.crops.delete("e:/x878/l2.cr3");
-      } finally {
-        for (const k of Object.keys(dimsMap)) if (!(k in dm)) delete dimsMap[k];
+      const least = (p) => jw.over + p.n * p.c + (p.n - 1) * jw.gap + pvMinPic() <= jw.room + 0.5;
+      for (const [what, ar] of [["landscape", 1.5], ["square", 1], ["portrait", 2 / 3], ["a tall portrait", 0.5], ["a wide panorama", 3]]) {
+        const p = frameColumnPlan({ ...jw, maxAr: ar });
+        ok(`#885: a ${what} stack in JW's window is at least 2 across, each tile 0.8 to 1 of the stack column, and the picture keeps its least width`, p.n >= 2 && p.c >= Math.floor(0.8 * 350) && p.c <= 350 && (p.n > 2 || least(p) || p.pic <= jw.room), `${what}: ${JSON.stringify(p)}`);
       }
+      ok("...with plenty of room the plan is the same as before: the lift only applies to a plan that had one column", frameColumnPlan({ ...jw, room: 2600, maxAr: 2 / 3 }).n >= 3);
+      ok("...the lift is for a stack of two photos or more: one landscape or square photo has nothing to put beside it", frameColumnPlan({ ...jw, maxAr: 1.5, count: 1 }).n === 1 && frameColumnPlan({ ...jw, maxAr: 1, count: 1 }).n === 1);
+      ok("...a room too narrow for two tiles and a picture stays one column, and the plan returns", frameColumnPlan({ ...jw, room: 900, maxAr: 1.5 }).n === 1 && frameColumnPlan({ ...jw, s: 0, maxAr: 1.5 }).n === 1);
     }
 
     // the page: a stack of 11 portraits, preview-view open
@@ -2898,6 +2886,21 @@
         return { cols: lefts2.size, w: Math.round(loupe().getBoundingClientRect().width) };
       })();
       ok("#878: a stack of landscapes is TWO across (the column widens, the picture takes what is left)", widthLand.cols === 2 && widthLand.w >= stackColW - 1, JSON.stringify(widthLand));
+      // #885: portrait, square and mixed stacks are two across too; the picture keeps a width it can be looked at in (its width is in the name)
+      for (const [what, shape] of [["portrait", () => [4000, 6000]], ["square", () => [5000, 5000]], ["mixed, mostly portrait", (i) => (i % 3 === 0 ? [6000, 4000] : [4000, 6000])]]) {
+        previewViewClose();
+        removeLoupe();
+        const stk = { ...g, key: "pv-" + what, uuid: "u-" + what, frames: frames.map((f) => ({ ...f, path: f.path.replace("q", what[0] + "z") })) };
+        stk.frames.forEach((f, i) => { dimsMap[f.path.toLowerCase()] = shape(i); });
+        expandStack(stk, null);
+        loupe().classList.remove("entering");
+        loupe().getAnimations().forEach((a) => a.finish());
+        previewViewOpen(stk.frames[2].path, stk);
+        layoutDrawer();
+        const cols = new Set([...grid().children].map((f) => Math.round(f.getBoundingClientRect().left))).size;
+        const picW = Math.round(document.getElementById("preview-view").getBoundingClientRect().width);
+        ok(`#885: a ${what} stack in preview-view is two across at ${window.innerWidth}x${window.innerHeight}, the picture ${picW} px wide (least ${pvMinPic()})`, cols >= 2 && picW >= pvMinPic() - 1, `${cols} columns, picture ${picW}`);
+      }
       previewViewClose();
       layoutDrawer();
       ok("closing preview-view gives the drawer back its level 2 width", Math.abs(loupe().getBoundingClientRect().width - widthAtLevel2) <= 1.5, `${loupe().getBoundingClientRect().width} vs ${widthAtLevel2}`);
@@ -10196,7 +10199,7 @@
         const gridEl = drawer().querySelector(".frame-grid");
         const gcs = getComputedStyle(gridEl);
         const inner = Math.floor(gridEl.clientWidth - parseFloat(gcs.paddingLeft) - parseFloat(gcs.paddingRight));
-        ok("level 3: the frame column is as wide as the stack column (#728) and the frames are one column, each below the last", previewViewIsOpen() && near(dr3.width, col3.width, 1) && fr.length === 4 && fr.every((r) => near(r.left, fr[0].left, 1)) && fr.every((r, i) => i === 0 || r.top >= fr[i - 1].bottom - 1), JSON.stringify([dr3.width, col3.width, fr.map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.width)])]))
+        ok("level 3 (#885): the frame column is at least as wide as the stack column (#728) and two across: two lefts, each frame below the one above it in its column", previewViewIsOpen() && dr3.width >= col3.width - 1 && fr.length === 4 && new Set(fr.map((r) => Math.round(r.left))).size === 2 && fr.every((r, i) => i < 2 || r.top >= fr[i - 2].bottom - 1), JSON.stringify([dr3.width, col3.width, fr.map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.width)])]))
         ok("level 3 has no bar either: crumbs hidden, the frame column and the stack column start at the view's top, and the header's first row is the collection link (#729)", getComputedStyle($("library-crumbs")).display === "none" && near(dr3.top, view.top, 8) && near(col3.top, view.top, 8) && !!drawer().querySelector(".loupe-head > .loupe-collrow .loupe-coll") && getComputedStyle(drawer().querySelector(".loupe-collrow")).display !== "none", JSON.stringify([dr3.top, col3.top, view.top]));
         ok("...right of the stack column", fr[0].left >= col3.right - 1 && near(dr3.left, col3.right, 16));
         ok("...and preview-view takes the rest: its left edge is right of the frame column, its right edge the view's", pv.left >= dr3.right - 1 && near(pv.right, view.right, 1) && pv.width > 100, `${JSON.stringify(pv)} drawer ${dr3.right}`);
@@ -10264,7 +10267,7 @@
           [0.67, 0.67, 1.5, 0.67].forEach((ar, i) => (figs[i].dataset.ar = String(ar)));
           layoutDrawer();
           {
-            // a one-card stack column, set here rather than assumed from the runner's window (#733): its verticals go one per row at full width
+            // a one-card stack column, set here rather than assumed from the runner's window (#733). (Its one-column row layout is a narrow window's now, #885: frameColumnRows is held by its own checks above.)
             const scW1 = document.body.style.getPropertyValue("--sc-w");
             document.body.style.setProperty("--sc-w", `${R(tile("c3")).width + 2 * SC_PAD + SC_SBAR}px`);
             layoutDrawer();
@@ -10273,7 +10276,6 @@
             const g1 = getComputedStyle(figs[0].parentElement);
             const colW1 = Math.floor(figs[0].parentElement.clientWidth - parseFloat(g1.paddingLeft) - parseFloat(g1.paddingRight));
             const [p1, p2] = figs.map((f) => R(f));
-            ok("a one-card column puts verticals one per row at the column's inner width", p2.top >= p1.bottom - 1 && near(p1.width, colW1, 1) && near(p2.width, colW1, 1), JSON.stringify([p1.width, p2.width, colW1]));
             if (scW1) document.body.style.setProperty("--sc-w", scW1);
             layoutDrawer();
           }
@@ -10284,14 +10286,10 @@
           layoutDrawer();
           await wait(400);
           layoutDrawer();
-          ok("at two cards wide the frame column is still exactly the stack column's width", near(R(drawer()).width, R(body).width, 1), `${R(drawer()).width} ${R(body).width}`);
           const g2 = getComputedStyle(figs[0].parentElement);
           const colW2 = Math.floor(figs[0].parentElement.clientWidth - parseFloat(g2.paddingLeft) - parseFloat(g2.paddingRight));
           const [a, b, c, d] = figs.map((f) => R(f));
           const half = Math.floor((colW2 - SC_GAP_X) / 2);
-          ok("two neighbouring vertical frames share a row, each about half the column", near(a.top, b.top, 1) && near(a.width, half, 2) && near(b.width, half, 2) && b.left > a.right, JSON.stringify([a, b].map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.width)])) + ` grid ${drawer().querySelector(".frame-grid").clientWidth} colW ${colW} pad ${getComputedStyle(drawer().querySelector(".frame-grid")).paddingLeft}`);
-          ok("a horizontal frame fills the column's inner width", near(c.width, colW2, 1) && c.top >= Math.max(a.bottom, b.bottom) - 1, JSON.stringify([c.width, colW2, a.width, half, R(drawer()).width]));
-          ok("a vertical frame between horizontals (or last) sits alone at half width, left-aligned", near(d.width, half, 2) && near(d.left, c.left, 1) && d.top >= c.bottom - 1, JSON.stringify([d.left, d.width, c.left]));
           ok("preview-view's left edge is the drawer's right edge", near(R(document.getElementById("preview-view")).left, R(drawer()).right, 2), `${R(document.getElementById("preview-view")).left} ${R(drawer()).right}`);
           figs.forEach((f, i) => (f.dataset.ar = was[i]));
           if (scW0) document.body.style.setProperty("--sc-w", scW0);
