@@ -2435,6 +2435,17 @@
               <input type="number" id="unlock-minutes" min="1" max="240" step="1" /> <span class="unit">minutes</span>
               <small>How long a Locked collection stays open after its password is entered. Quitting Storylight locks everything again. 1-240.</small></div>
             <p class="field-error" data-error="unlock_minutes" hidden></p>
+            <div id="describe-words-section" hidden>
+              <h3 id="describe-words-heading">Words for photos</h3>
+              <p class="hint">What the image-text model looks for in a photo. One word a line: <code>word | cut | other phrasing; another</code>. A word with a cut becomes a tag on every photo whose score reaches it (a higher cut is stricter); a word with none is kept for the search. Names are lower case with hyphens. Saving writes the tags again in the background.</p>
+              <textarea id="describe-words" rows="10" spellcheck="false" style="width:100%;box-sizing:border-box;font-family:Consolas,monospace;font-size:12px"></textarea>
+              <div class="ov-actions">
+                <button type="button" class="btn" id="describe-words-save">Save the words</button>
+                <button type="button" class="btn" id="describe-words-reset">Back to the starting list</button>
+                <span id="describe-words-note" class="hint"></span>
+              </div>
+              <p class="field-error" data-error="describe_words" hidden></p>
+            </div>
             <h3 id="removed-heading">Removed from Storylight</h3>
             <p class="hint">Photos you removed from Storylight with Remove. Their files are still on disk. Bring back adds a photo to its collection again, and its .xmp sidecar, when it has one, brings back the pick, label, caption and Lightroom-compatible edit it holds. (Photos you deleted from disk are not here: they are in the Windows Recycle Bin.)</p>
             <div id="removed-list" class="removed-list"></div>

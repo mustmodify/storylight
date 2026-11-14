@@ -1397,7 +1397,7 @@ pub async fn library_search(
 // (`describe_words::words_available`); without it these answer "not available" and the page shows nothing of them.
 
 /// Whether word search and the editable word list are on: the image-text model's text side is installed.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_words_available() -> bool {
     lib::describe_words::words_available()
 }
@@ -1407,11 +1407,13 @@ pub fn library_words_available() -> bool {
 pub struct DescribeWords {
     pub available: bool,
     pub words: Vec<lib::describe_words::TagWord>,
+    /// The list as it starts, for the editor's "back to the starting list".
+    pub defaults: Vec<lib::describe_words::TagWord>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn describe_words_get() -> DescribeWords {
-    DescribeWords { available: lib::describe_words::words_available(), words: lib::describe_words::load_words() }
+    DescribeWords { available: lib::describe_words::words_available(), words: lib::describe_words::load_words(), defaults: lib::describe_words::default_words() }
 }
 
 /// Keep the person's tag-word list (checked first: the error says what is wrong). Tags are derived from it, so the tags lines of the catalog are
