@@ -142,6 +142,9 @@ pub struct Collection {
     pub offline: bool,
     /// A frame to show as the cover tile.
     pub cover: Option<String>,
+    /// Answered from the catalog alone and the catalog holds no photo of it: never opened, so not read yet (#59). What is shown (0 photos, no cover, no dates)
+    /// is "nothing known", not "nothing there"; a collection described from its folder is never marked.
+    pub unread: bool,
 }
 
 /// How aggressively to merge neighbouring frames into one grouping.
@@ -270,6 +273,7 @@ pub fn describe_collection_from(dir: &str, name: &str, cover_override: Option<&s
         start: fmt(first),
         end: fmt(last),
         cover: cover_override.map(String::from).or(cover.map(|(_, p)| p)),
+        unread: false,
     }
 }
 

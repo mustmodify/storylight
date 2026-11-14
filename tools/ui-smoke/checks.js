@@ -7566,6 +7566,23 @@
     } catch (e) {
       results.push({ name: "#893 the Library's screen side (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
+    // --- #59: a collection answered from the catalog with no photo recorded says "not read yet", not "0 photos · 0 B" ---
+    try {
+      const saved = { collections, openCollection, was: CANNED.library_collections };
+      CANNED.library_collections = [
+        { name: "Never opened", path: "M:/never", count: 0, total_bytes: 0, start: "", end: "", present: true, cover: null, unread: true, overflow: false },
+        { name: "Opened", path: "M:/opened", count: 12, total_bytes: 0, start: "2026-07-01", end: "2026-07-01", present: true, cover: "M:/opened/a.cr3", unread: false },
+      ];
+      await renderLibraryRoot();
+      const cards59 = [...document.querySelectorAll("#library-body .coll-card")];
+      ok("#59: a never-opened catalog-answered collection's card says 'Not read yet: open it to read its photos' and not '0 photos'", cards59.length === 2 && /Not read yet: open it to read its photos/.test(cards59[0].textContent) && !/0 photos|0 B/.test(cards59[0].textContent), cards59[0] && cards59[0].textContent.replace(/\s+/g, " "));
+      ok("...one the catalog has photos of keeps its count", /12 photos/.test(cards59[1].textContent) && !/Not read yet/.test(cards59[1].textContent));
+      CANNED.library_collections = saved.was;
+      collections = saved.collections;
+      openCollection = saved.openCollection;
+    } catch (e) {
+      results.push({ name: "#59 not read yet (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
     try {
       // LIB-142 / LIB-170: the library root's cards.
       const saved = { collections, openCollection, was: CANNED.library_collections };
@@ -7678,6 +7695,18 @@
             const unreadHeads = [...document.querySelectorAll("#library-photos .lp-head")];
             ok("one the catalog has no photos of (counted, never read) says 'Not read yet: open it to read its photos' and has no tiles", /Not read yet: open it to read its photos/.test(unreadHeads.find((x) => /Here/.test(x.textContent)).textContent) && !/Not read yet/.test(unreadHeads.find((x) => /Many/.test(x.textContent)).textContent) && document.querySelectorAll("#library-photos .lp-tile").length === 1);
             ok("...and the folder is not read for it: no other command than library_photos was asked", !window.__SL_CALLS.some((c) => /^library_(describe|photos_folder|exif)$/.test(c.cmd) && /here/.test(JSON.stringify(c.args))));
+            {
+              // #59: a catalog-answered collection the catalog has no photo of is counted 0 and marked unread: the Photos view says it was not read, not "0 photos"
+              const here59 = CANNED.library_collections.find((x) => x.path === "E:/here");
+              const was59 = { unread: here59.unread, count: here59.count };
+              Object.assign(here59, { unread: true, count: 0 });
+              CANNED.library_photos = { "E:/many": [["e:/many/a.cr3", "a.cr3"]], "E:/here": [] };
+              await renderLibraryRoot();
+              await new Promise((r) => setTimeout(r, 120));
+              const h59 = [...document.querySelectorAll("#library-photos .lp-head")].find((x) => /Here/.test(x.textContent));
+              ok("#59: in the Photos view a marked collection says 'Not read yet: open it to read its photos' and not '0 photos'", !!h59 && /Not read yet: open it to read its photos/.test(h59.textContent) && !/0 photos/.test(h59.textContent), h59 && h59.textContent);
+              Object.assign(here59, was59);
+            }
             CANNED.library_photos = { "E:/many": [["e:/many/a.cr3", "a.cr3"], ["e:/many/b.cr3", "b.cr3"], ["e:/many/c.cr3", "c.cr3"]], "E:/here": [["e:/here/a.cr3", "a.cr3"]] };
             await renderLibraryRoot();
             await new Promise((r) => setTimeout(r, 120));

@@ -59,10 +59,10 @@ function libraryPhotosMount({ wrap, scroller, list, showing, open }) {
 
   // A collection the catalog has no photos of yet (never opened, so never read) says so; it is not read from its folder here (the list is the
   // catalog's alone), and opening it reads it.
-  const unread = (c, i) => !shut(c) && c.count > 0 && lists.has(i) && lists.get(i).length === 0;
+  const unread = (c, i) => !shut(c) && (c.unread || (c.count > 0 && lists.has(i) && lists.get(i).length === 0));
   const headHtml = (c, i) =>
     `<h3>${c.locked ? `<span class="lock-mark">🔒</span> ` : ""}${esc(c.name)}</h3>` +
-    `<small>${c.present ? "" : "Not found on disk · "}${c.offline ? `<span class="offline-word">Offline</span> · ` : ""}${c.start ? esc(dateAndRange(c.start, c.end)) : ""}${c.start && !shut(c) ? " · " : ""}${shut(c) ? "" : plural(c.count, "photo")}${unread(c, i) ? " · Not read yet: open it to read its photos" : ""}</small>`;
+    `<small>${c.present ? "" : "Not found on disk · "}${c.offline ? `<span class="offline-word">Offline</span> · ` : ""}${c.start ? esc(dateAndRange(c.start, c.end)) : ""}${c.start && !shut(c) ? " · " : ""}${shut(c) ? "" : c.unread ? esc(NOT_READ_YET) : plural(c.count, "photo")}${!c.unread && unread(c, i) ? ` · ${esc(NOT_READ_YET)}` : ""}</small>`;
 
   function place(el, left, top, width, height) {
     el.style.cssText = `left:${left}px;top:${top}px;width:${width}px;height:${height}px`;
