@@ -19,7 +19,10 @@ It is a ranking, not a list of nice ideas — the point is what yields to what.
 3. **Then the user's actions.** The thing the photographer is doing *right
    now* and waiting to see the result of: merging two stacks, flagging a
    frame, renaming a stack, opening a drawer. Direct manipulation, expecting an
-   immediate answer.
+   immediate answer. Rank 2 over rank 3 does not hold an action back: **a heavy
+   action gives up its speed, not its turn.** The health gate never holds an
+   action (it returns at once for one); a heavy one, like an import, is paced
+   instead (README principles; the rule is spelled out under the throttle, below).
 4. **Then the chores.** Indexing, fingerprinting, the grouping scan, sidecar
    drains, thumbnail warming — **including the ones a user action set off**.
    Opening a collection starts a scan; the scan is still a chore. What
