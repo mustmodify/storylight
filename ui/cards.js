@@ -1,5 +1,5 @@
 // The grid's stack card as a lit template (view-state step VS5). `groupingCardT(g)` draws the same markup as `groupingCardHtml(g)` in
-// library.js (a test holds the two to each other), from the same helpers; what differs is who owns the nodes afterwards: lit does, and it
+// stack-cards.js (a test holds the two to each other), from the same helpers; what differs is who owns the nodes afterwards: lit does, and it
 // updates only the bindings whose values changed (a count, a bar segment, a class), so one flag on one stack is a few attribute and text
 // updates on that card's own element and nothing else is touched.
 //
