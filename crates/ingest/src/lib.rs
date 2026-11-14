@@ -1611,9 +1611,12 @@ where
             // The leftover of an aborted earlier copy of this very photo.
             Slot::Stub => {
                 // Held open or read-only: say so, rather than copy again
-                // into a slot that will refuse the result.
-                if let Err(e) = fs::remove_file(&dest) {
-                    break Err(format!("{}: cannot clear the aborted copy ({e})", dest.display()));
+                // into a slot that will refuse the result. Taken aside, looked at again, and only then deleted (#484 12): another import
+                // may have published a complete photo at this name since the look, and a plain delete would take it.
+                match clear_stub(&dest, src, shot.size, &mut src_hash) {
+                    Ok(StubCleared::Gone) => {}
+                    Ok(StubCleared::Replaced) => continue, // it was a photo after all, and is back: read the slot again
+                    Err(e) => break Err(e),
                 }
             }
             Slot::Free => {}
@@ -1668,6 +1671,40 @@ where
         }
     };
     FileResult { outcome, warning, landed_at }
+}
+
+/// What became of a name that held an aborted copy (a stub).
+#[derive(Debug, PartialEq, Eq)]
+enum StubCleared {
+    /// The stub is gone (deleted, or already gone): the name is free.
+    Gone,
+    /// What was taken aside turned out NOT to be a stub (another import published a photo there after the look): it has been put back.
+    Replaced,
+}
+
+/// Clear an aborted copy at `dest` without a check-then-delete race (#484 12): `slot_status` saw a stub, but between that look and a delete
+/// another import may have published a complete photo at the name. So the file is renamed to a unique name first (one atomic step, taking whatever is
+/// at `dest` at that instant), looked at again there, and only a file that is still a stub is deleted. Anything else is put back, never deleted;
+/// if its name was taken again meanwhile it stays under the quarantine name (`<name>.held-<pid>-<n>`, not a media extension) and is reported as
+/// replaced, so nothing complete is ever lost.
+fn clear_stub(dest: &Path, src: &Path, size: u64, src_hash: &mut Option<blake3::Hash>) -> std::result::Result<StubCleared, String> {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut held = dest.as_os_str().to_owned();
+    held.push(format!(".held-{}-{}", std::process::id(), COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let held = PathBuf::from(held);
+    match fs::rename(dest, &held) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(StubCleared::Gone), // someone else cleared it
+        Err(e) => return Err(format!("{}: cannot clear the aborted copy ({e})", dest.display())),
+    }
+    match slot_status(src, size, src_hash, &held) {
+        Slot::Stub => fs::remove_file(&held).map(|()| StubCleared::Gone).map_err(|e| format!("{}: cannot clear the aborted copy ({e})", held.display())),
+        _ => {
+            // a photo (ours, or another's) was published at this name in the gap: back where it was; never deleted
+            let _ = publish_no_replace(&held, dest);
+            Ok(StubCleared::Replaced)
+        }
+    }
 }
 
 /// The import itself: `names`, when given, are the destination names (one per shot); else each file keeps its own.
@@ -2259,6 +2296,12 @@ fn publish_no_replace(tmp: &Path, dest: &Path) -> std::io::Result<()> {
 #[cfg(windows)]
 fn extended_wide(p: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
+    // The extended form switches Windows' own path normalisation off, so a "." or ".." in it is taken literally and the call fails
+    // (#484 15, a hand-typed library root such as `E:\Photography\..\Photography`): they are resolved here, in the text, as Windows does.
+    let text = p.as_os_str().to_string_lossy();
+    let literal = text.starts_with(r"\\?\") || text.starts_with(r"\\.\");
+    let normal;
+    let p = if literal || p.is_relative() { p } else { normal = lexically_normal(p); normal.as_path() };
     let mut w: Vec<u16> = p.as_os_str().encode_wide().map(|c| if c == b'/' as u16 { b'\\' as u16 } else { c }).collect();
     let starts = |w: &[u16], s: &str| w.len() >= s.len() && w.iter().zip(s.encode_utf16()).all(|(a, b)| *a == b);
     if starts(&w, r"\\?\") || starts(&w, r"\\.\") {
@@ -2274,6 +2317,24 @@ fn extended_wide(p: &Path) -> Vec<u16> {
     }
     w.push(0);
     w
+}
+
+/// `p` with its "." segments dropped and each ".." taking the segment before it off, by the text alone (what Windows does before it
+/// reaches the file system). A ".." at the root stays at the root.
+#[cfg(windows)]
+fn lexically_normal(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 #[cfg(not(windows))]
@@ -3753,6 +3814,112 @@ mod same_name_tests {
             fs::remove_dir_all(&src).ok();
             fs::remove_dir_all(&dest).ok();
         }
+    }
+
+    /// #484 (12): a stub is cleared by taking it aside, looking again and only then deleting, so a complete photo another import published at the
+    /// name between the look and the delete is never deleted. Temp folders only. The race itself is the third and fourth case: what is at the name
+    /// when it is taken aside is not a stub any more.
+    #[test]
+    fn a_stub_is_cleared_but_a_photo_that_took_its_name_is_never_deleted() {
+        let src = scratch("clear-src");
+        let dest = scratch("clear-dest");
+        let full = sample::file("cr3", b"the card's photo");
+        let incoming = shot(&src, "IMG_0001.CR3", b"the card's photo");
+        let name = dest.join("IMG_0001.CR3");
+        let mut hash = None;
+        // a real stub: gone, and nothing is left behind under any name
+        fs::write(&name, &full[..full.len() / 2]).unwrap();
+        assert_eq!(clear_stub(&name, Path::new(&incoming.path), incoming.size, &mut hash), Ok(StubCleared::Gone));
+        assert!(names(&dest).is_empty(), "a stub leaves nothing behind: {:?}", names(&dest));
+        // the name is already free (someone else cleared it): free
+        assert_eq!(clear_stub(&name, Path::new(&incoming.path), incoming.size, &mut hash), Ok(StubCleared::Gone));
+        // the same photo, complete, got there in the gap: it is put back, byte for byte
+        fs::write(&name, &full).unwrap();
+        assert_eq!(clear_stub(&name, Path::new(&incoming.path), incoming.size, &mut hash), Ok(StubCleared::Replaced));
+        assert_eq!(fs::read(&name).unwrap(), full, "the complete photo was not deleted");
+        assert_eq!(names(&dest), vec!["IMG_0001.CR3"], "and nothing is left under another name: {:?}", names(&dest));
+        // another photo of the same name and size: put back too
+        let other = vec![7u8; full.len()];
+        fs::write(&name, &other).unwrap();
+        assert_eq!(clear_stub(&name, Path::new(&incoming.path), incoming.size, &mut hash), Ok(StubCleared::Replaced));
+        assert_eq!(fs::read(&name).unwrap(), other, "another photo is not deleted either");
+        assert_eq!(names(&dest), vec!["IMG_0001.CR3"]);
+        fs::remove_dir_all(&src).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// #484 (16): a destination that keeps changing under an import (here: another import's aborted stub appears at the name again each time it is
+    /// cleared) ends that photo's copy after `MAX_RACES_PER_SLOT` lost races with a message, never loops, never leaves a wrong file at the name or a
+    /// staged file behind, and the other photo of the import still lands.
+    #[test]
+    fn a_destination_that_keeps_changing_ends_the_copy_after_the_race_cap() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let src = scratch("race-src");
+        let dest = scratch("race-dest");
+        let a = shot(&src, "IMG_0001.CR3", &sample::file("cr3", &[1u8; 4096]));
+        let b = shot(&src, "IMG_0002.CR3", &sample::file("cr3", &[2u8; 4096]));
+        let staged = AtomicUsize::new(0);
+        let stage = |from: &Path, to: &Path| {
+            let r = copy_to_temp(from, to)?;
+            if to.file_name().is_some_and(|n| n == "IMG_0001.CR3") {
+                staged.fetch_add(1, Ordering::SeqCst);
+                fs::write(to, b"").unwrap(); // the other import's stub, back at the name before this copy is published
+            }
+            Ok(r)
+        };
+        let out = import_group_via("k", &[a, b], &dest, false, |_| {}, || {}, |_| {}, stage).unwrap();
+        assert_eq!(out.failures.len(), 1, "{:?}", out.failures);
+        assert!(out.failures[0].contains("keeps changing"), "{:?}", out.failures);
+        assert_eq!(staged.load(Ordering::SeqCst), MAX_RACES_PER_SLOT as usize + 1, "tried once and again up to the cap, then stopped");
+        assert_eq!(out.copied, 1, "the other photo landed");
+        assert!(dest.join("IMG_0002.CR3").is_file());
+        assert_eq!(fs::metadata(dest.join("IMG_0001.CR3")).map(|m| m.len()).unwrap_or(0), 0, "no half-written photo at the contested name");
+        let left: Vec<String> = names(&dest).into_iter().filter(|n| n.contains(".tmp") || n.contains(".held")).collect();
+        assert!(left.is_empty(), "no staged or quarantined file is left behind: {left:?}");
+        fs::remove_dir_all(&src).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// #484 (14), pinned: the same bytes in two card folders of ONE first import are two photos with one name, so they get two slots and are written
+    /// twice (planning does not hash every source to find twins; each is hashed as it is copied). Nothing is lost, and a re-run finds both there and
+    /// writes nothing.
+    #[test]
+    fn identical_bytes_in_two_card_folders_land_twice_and_a_rerun_writes_nothing() {
+        let src = scratch("twin-src");
+        let dest = scratch("twin-dest");
+        let a = shot(&src, "100CANON/IMG_0001.CR3", b"the same bytes");
+        let b = shot(&src, "101CANON/IMG_0001.CR3", b"the same bytes");
+        let out = import_group("k", &[a.clone(), b.clone()], &dest, true, |_| {}, || {}).unwrap();
+        assert_eq!((out.copied, out.skipped), (2, 0));
+        assert!(out.verified, "{:?}", out.failures);
+        assert_eq!(names(&dest), vec!["IMG_0001-2.CR3", "IMG_0001.CR3"]);
+        let again = import_group("k", &[a, b], &dest, true, |_| {}, || {}).unwrap();
+        assert_eq!((again.copied, again.skipped), (0, 2), "found by content, nothing new written");
+        assert_eq!(names(&dest), vec!["IMG_0001-2.CR3", "IMG_0001.CR3"], "no third file");
+        fs::remove_dir_all(&src).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// #484 (15): the extended-length form that the publish uses turns Windows' path normalisation off, so a destination typed with "." or ".."
+    /// segments used to fail at the publish. They are resolved in the text first. The same folder, spelled with and without them, takes the photo.
+    #[cfg(windows)]
+    #[test]
+    fn a_destination_with_dot_segments_is_published_to() {
+        let src = scratch("dots-src");
+        let base = scratch("dots-dest");
+        let a = shot(&src, "IMG_0001.CR3", b"a photo");
+        let spelled = base.join("lib").join(".").join("x").join("..").join("2026");
+        let out = import_group("k", &[a.clone()], &spelled, true, |_| {}, || {}).unwrap();
+        assert_eq!(out.copied, 1, "{:?}", out.failures);
+        assert!(out.failures.is_empty(), "{:?}", out.failures);
+        assert!(base.join("lib").join("2026").join("IMG_0001.CR3").is_file(), "it landed in the folder the text names");
+        let wide = |p: &Path| String::from_utf16_lossy(&extended_wide(p)[..]).trim_end_matches('\0').to_string();
+        assert_eq!(wide(Path::new(r"C:\a\.\b\..\c\x.cr3")), r"\\?\C:\a\c\x.cr3");
+        assert_eq!(wide(Path::new(r"C:\..\x.cr3")), r"\\?\C:\x.cr3", "a .. at the root stays at the root");
+        assert_eq!(wide(Path::new(r"\\?\C:\a\..\b")), r"\\?\C:\a\..\b", "an extended path is taken literally");
+        assert_eq!(wide(Path::new(r"\\srv\share\a\..\b")), r"\\?\UNC\srv\share\b");
+        fs::remove_dir_all(&src).ok();
+        fs::remove_dir_all(&base).ok();
     }
 
     /// A RAW+JPEG pair takes one suffix for both files, so Y's JPEG
