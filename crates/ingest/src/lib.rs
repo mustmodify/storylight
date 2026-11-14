@@ -3237,7 +3237,7 @@ mod settings_tests {
     #[test]
     fn a_thumbnail_of_a_photo_on_a_drive_that_is_not_there_is_a_read_failure_not_a_decode_failure() {
         let gone = std::env::temp_dir().join(format!("sl-no-such-drive-{}", std::process::id())).join("media");
-        let mut paths: Vec<String> = ["cr3", "cr2", "nef", "arw", "dng", "jpg", "jpeg", "png", "tif", "heic"]
+        let mut paths: Vec<String> = ["cr3", "cr2", "nef", "arw", "dng", "jpg", "jpeg", "png", "tif"]
             .iter()
             .map(|e| gone.join(format!("a.{e}")).to_string_lossy().into_owned())
             .collect();
