@@ -18,7 +18,9 @@ const VIBE_WORDS = {
   button: "Vibes",
   buttonTitle: "Save the settings of this photo as a vibe, or apply one",
   title: "Vibes",
-  none: "No vibes yet. Save the settings of this photo below.",
+  none: "None yet. Copy this photo's vibe to keep it.",
+  builtIn: "Built in",
+  yours: "Yours",
   apply: "Apply",
   applyTitle: (name) => `Apply "${name}" to the photo open or the photos selected`,
   del: "Delete",
@@ -223,6 +225,7 @@ async function deleteVibe(name) {
 }
 
 function closeVibeCard() {
+  vibePreviewsStop(); // nothing is made for a card that is not there (#828 1b)
   removeCard("vibe-card");
 }
 
@@ -231,6 +234,7 @@ function closeVibeCard() {
 /// #674); "both" is the whole card.
 function openVibeCard(mode = "both") {
   closeVibeCard();
+  vibePreviewsSync();
   const on = settingsGroupsOn();
   const card = document.createElement("div");
   card.id = "vibe-card";
@@ -260,6 +264,7 @@ function openVibeCard(mode = "both") {
   }
   if (mode === "apply") {
     paintVibeCard();
+    vibePreviewsStart();
     return;
   }
   const save = async () => {
@@ -282,24 +287,101 @@ function openVibeCard(mode = "both") {
     else if (e.key === "Escape") closeVibeCard();
   });
   paintVibeCard();
+  vibePreviewsStart();
+}
+
+/// What a built-in would do to the photo the vibe goes on (#828 1b): a small picture per built-in on its row, made lazily by the backend (the photo
+/// solved to the vibe's change of look, 256 px), one at a time as it goes, only while the card is open; stopped when the card closes. Kept for the
+/// life of the card, by photo, so the list drawn again does not ask again. Function-held: a cache of backend answers.
+function vibePreviewState() {
+  return (vibePreviewState.v ||= { id: 0, path: "", cache: new Map() });
+}
+const vibePreviewHtml = (name) => {
+  const src = vibePreviewState().cache.get(name);
+  return `<span class="vibe-prev" data-prev="${esc(name)}">${src ? `<img alt="" src="${esc(src)}">` : ""}</span>`;
+};
+
+/// The pictures kept are of one photo: another photo (or none) starts them over. Before the card is drawn, so it is drawn with the right ones.
+function vibePreviewsSync() {
+  const st = vibePreviewState();
+  const path = vibeTargetPaths()[0] || "";
+  if (st.path !== path) {
+    vibePreviewsStop();
+    st.cache.clear();
+    st.path = path;
+  }
+}
+
+/// Ask for the pictures the card has not got, of the first photo the vibe would go on; nothing when there is no such photo.
+async function vibePreviewsStart() {
+  const st = vibePreviewState();
+  const path = st.path;
+  if (!path) return;
+  const names = vibeList.filter((p) => p.built_in && !st.cache.has(p.name)).map((p) => p.name);
+  if (!names.length || st.id) return;
+  try {
+    st.id = await invoke("vibe_previews_start", { path, names });
+  } catch (_) {
+    st.id = 0; // no pictures: the rows stay as they are
+  }
+}
+
+function vibePreviewsStop() {
+  const st = vibePreviewState();
+  if (st.id) invoke("vibe_previews_stop", { id: st.id }).catch(() => {});
+  st.id = 0;
+}
+
+listen("vibe://preview", (e) => {
+  const p = e && e.payload;
+  const st = vibePreviewState();
+  if (!p || !st.id || p.id !== st.id || !p.src) return;
+  st.cache.set(p.name, p.src);
+  document.querySelectorAll(`#vibe-list .vibe-prev[data-prev="${CSS.escape(p.name)}"]`).forEach((el) => {
+    el.innerHTML = `<img alt="" src="${esc(p.src)}">`;
+  });
+});
+listen("vibe://preview-done", (e) => {
+  const st = vibePreviewState();
+  if (e && e.payload && e.payload.id === st.id) st.id = 0;
+});
+
+/// The list as the card draws it: the built-ins first (#828), under a header, grouped by what they are for, each with its line; then the
+/// user's own, which are the only ones that can be deleted. Each row names its place in `vibeList` (the apply and delete buttons read it).
+function vibeRows() {
+  const row = (p, i) => {
+    const tip = p.built_in ? p.about : `${settingsGroupNames(p.groups.map((g) => g.toLowerCase()))}${p.matches_look ? " \u00b7 " + VIBE_WORDS.matchesLook : ""}`;
+    return (
+      `<div class="vibe-row${p.built_in ? " vibe-builtin" : ""}">${p.built_in ? vibePreviewHtml(p.name) : ""}<span class="vibe-name" title="${esc(tip)}">${esc(p.name)}${p.matches_look && !p.built_in ? ' <span class="vibe-tag">\u2248</span>' : ""}${p.built_in ? `<small class="vibe-about">${esc(p.about)}</small>` : ""}</span>` +
+      `<button type="button" class="btn" data-apply="${i}" title="${esc(VIBE_WORDS.applyTitle(p.name))}">${esc(VIBE_WORDS.apply)}</button>` +
+      (p.built_in ? "" : `<button type="button" class="link" data-del="${i}">${esc(VIBE_WORDS.del)}</button>`) +
+      `</div>`
+    );
+  };
+  const built = vibeList.map((p, i) => [p, i]).filter(([p]) => p.built_in);
+  const own = vibeList.map((p, i) => [p, i]).filter(([p]) => !p.built_in);
+  let html = "";
+  if (built.length) {
+    html += `<h4 class="vibe-head">${esc(VIBE_WORDS.builtIn)}</h4>`;
+    let group = null;
+    for (const [p, i] of built) {
+      if (p.group !== group) {
+        group = p.group;
+        html += `<div class="vibe-group">${esc(group)}</div>`;
+      }
+      html += row(p, i);
+    }
+  }
+  html += `<h4 class="vibe-head">${esc(VIBE_WORDS.yours)}</h4>`;
+  html += own.length ? own.map(([p, i]) => row(p, i)).join("") : `<p>${esc(VIBE_WORDS.none)}</p>`;
+  return html;
 }
 
 /// Draw the list in the open card.
 function paintVibeCard() {
   const host = document.getElementById("vibe-list");
   if (!host) return;
-  if (!vibeList.length) {
-    host.innerHTML = `<p>${esc(VIBE_WORDS.none)}</p>`;
-    return;
-  }
-  host.innerHTML = vibeList
-    .map(
-      (p, i) =>
-        `<div class="vibe-row"><span class="vibe-name" title="${esc(settingsGroupNames(p.groups.map((g) => g.toLowerCase())))}${p.matches_look ? esc(" \u00b7 " + VIBE_WORDS.matchesLook) : ""}">${esc(p.name)}${p.matches_look ? ' <span class="vibe-tag">\u2248</span>' : ""}</span>` +
-        `<button type="button" class="btn" data-apply="${i}" title="${esc(VIBE_WORDS.applyTitle(p.name))}">${esc(VIBE_WORDS.apply)}</button>` +
-        `<button type="button" class="link" data-del="${i}">${esc(VIBE_WORDS.del)}</button></div>`
-    )
-    .join("");
+  host.innerHTML = vibeRows();
   host.querySelectorAll("[data-apply]").forEach((b) => {
     b.onclick = async () => {
       const done = await applyVibe(vibeList[+b.dataset.apply].name, vibeTargetPaths());
