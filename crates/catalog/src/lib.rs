@@ -3373,6 +3373,22 @@ impl Catalog {
         Ok(PhotoSummary { photos: photos as usize, indexed: indexed as usize, captured: lo.zip(hi) })
     }
 
+    /// The earliest photo directly in `dir` by capture time (else by path): a collection's cover when none is pinned, read from the catalog alone (#870:
+    /// an offline collection's tile).
+    pub fn first_photo_in(&self, dir: &str) -> Result<Option<String>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let Some(upper) = prefix_upper(&prefix) else { return Ok(None) };
+        Ok(self
+            .reader()
+            .query_row(
+                "SELECT path FROM photos WHERE path >= ?1 AND path < ?2 AND instr(substr(path, ?3), '/') = 0 \
+                 ORDER BY captured_at IS NULL, captured_at, path LIMIT 1",
+                params![prefix.as_str(), &upper, prefix.as_str().chars().count() as i64 + 1],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?)
+    }
+
     /// Stacks (stacks of two or more frames) and single-frame stacks in a
     /// collection, by its public id.
     pub fn stack_counts(&self, collection_uuid: &str) -> Result<(usize, usize)> {

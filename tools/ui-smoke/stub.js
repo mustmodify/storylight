@@ -152,6 +152,7 @@ const CANNED = {
   library_collections: [],
   library_photos: {}, // #871: {collection path: [[photo path, file name], ...]}, the Photos view; a check sets __SL_CANNED.library_photos
   library_prints: {}, // #871: {collection path: [photo paths]}, the Prints view's piles; a check sets __SL_CANNED.library_prints
+  overflow_places: [], // #884: [{path, online}] for each Overflow place of the settings; a check sets __SL_CANNED.overflow_places
   ingest_duplicates: [], // the card files already in the library (#795)
   collection_privacy_get: { archived: false, sensitive: false, locked: false, own_archived: false, own_sensitive: false, own_locked: false, archived_from: null, sensitive_from: null, lock_owner: null, unlocked_secs: null }, // #707
   library_flags: {},
