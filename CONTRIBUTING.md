@@ -500,7 +500,7 @@ The protocol, agreed by the three sessions of 2026-08-23 and kept since:
   every new command touches
 - `app/src-tauri/src/mcp.rs`
 - `crates/mcp-proxy/tools.json`
-- `ui/library.js`
+- the Library's files: `ui/stack-cards.js`, `ui/frame-flags.js`, `ui/frame-actions.js`, `ui/open-photo.js` (what was `ui/library.js`, split in #106)
 - `ui/develop.js`
 - `ui/index.html`
 
@@ -745,7 +745,7 @@ So:
   repaints from the fact (`photo.flag.changed`, `stack.changed`, ...), and uses
   the promise only to put the paint back and say why when the request fails
   (`sendFlag`, `renameGrouping`, `setCoverFromFrame`, `sendOrder` in
-  ui/library.js). A screen skips the facts its own in-flight request caused by
+  the Library's files, ui/library-base.js to ui/home.js). A screen skips the facts its own in-flight request caused by
   comparing the fact's `by` with the ids it sent. An `await Bus.request(...)`
   is (c) and needs the same justification as `Bus::call`; today that is
   `stack.set` and `stack.reset`, whose reply carries the groupings the screen
@@ -772,7 +772,7 @@ So:
   whether the work is still alive (e.g. `tasks_list`), re-sends if it isn't,
   and after repeated timeouts tells the user and logs an error. Grouping
   (#168) is the worked example: `stacking/alive` every 2 s from the job,
-  `checkStackingAlive` in ui/library.js, docs/async.md.
+  `checkStackingAlive` in ui/collection-open.js, docs/async.md.
 - **GPU work can run on another thread.** With the window thread deliberately
   blocked (not pumping messages), these ran from another thread with 0 hangs
   over three runs: present, swapchain resize, the histogram readback, an

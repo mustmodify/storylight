@@ -168,7 +168,7 @@ on-disk caches for thumbnails and sharpness. Develop edits persist per photo.
    (P/X/U), rubber-band-select (drag over empty space; shift adds; ctrl
    toggles one), name (which keeps a draft), merge, split, and carve stacks; a
    "Check sharpness" pass scores each frame 0–4 (0 worst, 4 best). Key bindings are a lookup
-   table (`KEYMAP` in `ui/library.js`), overridable and persisted to the
+   table (`KEYMAP` in `ui/library-base.js`), overridable and persisted to the
    catalog, not hard-coded.
 3. **Develop** (@docs/architecture/pipeline.md): opening a frame decodes the
    raw, demosaics it in a WGSL compute pass, builds a mip-chain blur pyramid

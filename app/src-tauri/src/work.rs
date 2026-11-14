@@ -29,7 +29,7 @@ use storylight_metrics::Band;
 
 use crate::tasks;
 
-/// The topic the UI reports its attention on (ui/library.js).
+/// The topic the UI reports its attention on (ui/open-photo.js `publishAttention`, ui/stack-column.js).
 const ATTENTION: &str = "attention/set";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
