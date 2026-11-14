@@ -1138,6 +1138,7 @@ mod tests {
     /// words say (Low key darker than Bright and open); a stop between two ends the run.
     #[test]
     fn the_vibe_previews_are_small_jpegs_that_look_like_their_words() {
+        let _own = engine_test_lock(); // one engine taker at a time (#609, #888)
         if !gpu_or_skip("the vibe previews") {
             return;
         }
