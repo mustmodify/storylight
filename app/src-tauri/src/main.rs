@@ -1657,6 +1657,11 @@ struct TileReq {
     name: String,
     #[serde(default)]
     share: Option<f64>,
+    /// An Auto tile: the parts of Auto that are on, and whether Auto Texture is.
+    #[serde(default)]
+    parts: Option<serde_json::Value>,
+    #[serde(default)]
+    texture: bool,
 }
 
 /// The tiles as the engine draws them; one that cannot be made (a vibe that is gone, an unknown kind) is left out, and its card stays without a picture.
@@ -1669,7 +1674,7 @@ fn tiles_of(cat: &storylight_catalog::Catalog, reqs: &[TileReq]) -> Vec<export::
                     export::TileLook::Solve(neutral, developed)
                 }
                 "vibe" => mutations::vibe::find(cat, &r.name)?.tile_look(),
-                "auto" => export::TileLook::Auto(r.share.unwrap_or(100.0)),
+                "auto" => export::TileLook::Auto { share: r.share.unwrap_or(100.0), parts: r.parts.clone().unwrap_or_else(|| serde_json::json!({})), texture: r.texture },
                 "profile" => export::TileLook::Profile(r.name.clone()),
                 _ => return None,
             };

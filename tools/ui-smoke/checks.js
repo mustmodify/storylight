@@ -15313,6 +15313,38 @@
         await wait(50);
         const ran = autoReqs().slice(autos);
         ok("...a click on Auto 50 runs Auto at 50 percent, whatever the Auto slider says", ran.length === 1 && ran[0].args.payload.strength === 50, JSON.stringify(ran.map((c) => c.args)));
+        // a profile click is one undo step: one develop.set whose before and after differ in the profile and nothing else (#791)
+        const wasLoaded = developEditLoaded;
+        developEditLoaded = true;
+        historyPath = currentDevelopPath;
+        currentProfile = "Adobe Standard";
+        developState.profile = null;
+        const sets = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.set");
+        const s0 = sets().length;
+        openVibeCard("apply");
+        await wait(50);
+        document.querySelector('#vibe-list [data-profile="Camera Neutral"]').click();
+        await wait(100);
+        const stepped = sets().slice(s0);
+        const keysDiffer = stepped.length === 1 && Object.keys(stepped[0].args.payload.after).filter((k) => JSON.stringify(stepped[0].args.payload.after[k]) !== JSON.stringify(stepped[0].args.payload.before[k]));
+        ok("...a click on a profile is ONE undo step: one develop.set, the profile the only setting that differs", stepped.length === 1 && stepped[0].args.payload.before.profile === null && stepped[0].args.payload.after.profile === "Camera Neutral" && JSON.stringify(keysDiffer) === '["profile"]', JSON.stringify(stepped.map((c) => c.args.payload && [c.args.payload.before && c.args.payload.before.profile, c.args.payload.after && c.args.payload.after.profile])));
+        // ...and an undo that puts the old profile back decodes with it
+        const opens = () => calls("open_image").length;
+        const o0 = opens();
+        window.__SL_FACT("develop.changed", { path: currentDevelopPath, edit: { profile: null } });
+        await wait(100);
+        ok("...and the undo re-opens the photo with the old profile", opens() === o0 + 1 && calls("open_image").slice(-1)[0].args.profile === null, String(opens() - o0));
+        // redo puts the pick back, and a fast double step (undo then redo before the first decode lands) ends on the LAST profile asked for
+        const o1 = opens();
+        window.__SL_FACT("develop.changed", { path: currentDevelopPath, edit: { profile: "Camera Neutral" } });
+        window.__SL_FACT("develop.changed", { path: currentDevelopPath, edit: { profile: null } });
+        window.__SL_FACT("develop.changed", { path: currentDevelopPath, edit: { profile: "Camera Neutral" } });
+        await wait(150);
+        const asked = calls("open_image").slice(o1).map((c) => c.args.profile);
+        ok("...a fast run of undo and redo asks for each state in turn and the last one asked is the one shown", asked.length >= 1 && asked[asked.length - 1] === "Camera Neutral" && developState.profile === "Camera Neutral", JSON.stringify(asked) + " " + developState.profile);
+        availableProfiles = ["Adobe Standard", "Camera Neutral"]; // the stub's open_image answered with its own list
+        developEditLoaded = wasLoaded;
+        closeVibeCard();
         openVibeCard("apply");
         await wait(50);
         closeVibeCard();

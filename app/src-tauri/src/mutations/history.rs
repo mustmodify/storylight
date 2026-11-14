@@ -896,6 +896,24 @@ mod tests {
         assert_eq!(stored(&c).get("profile"), Some(&Value::String("Canon EOS R5".into())));
     }
 
+    /// #791: choosing a colour profile (the look browser's tile, or the dropdown) is ONE undo step: the gesture carries the profile in before and after, an
+    /// undo puts the old one back and a redo the new one, and the other settings are left as they are.
+    #[test]
+    fn a_colour_profile_pick_is_one_undo_step() {
+        let c = cat("develop-profile");
+        let s0 = dev(serde_json::json!({ "exposure": 0.7 }));
+        let s1 = dev(serde_json::json!({ "exposure": 0.7, "profile": "Camera Neutral" }));
+        develop::set(&c, "p1", IMG, &s0, &s1, Actor::User).unwrap();
+        assert_eq!(stored(&c).get("profile"), Some(&Value::String("Camera Neutral".into())));
+        assert!(matches!(undo_img(&c, false), Outcome::Applied { .. }), "the pick is a step");
+        let now = stored(&c);
+        assert!(now.get("profile").map_or(true, Value::is_null), "undone: the profile is the default again, not {:?}", now.get("profile"));
+        assert_eq!(now.get("exposure"), s0.get("exposure"), "the other settings are left alone");
+        assert_eq!(undo_img(&c, false), Outcome::Nothing, "and it was one step, not two");
+        assert!(matches!(undo_img(&c, true), Outcome::Applied { .. }));
+        assert_eq!(stored(&c).get("profile"), Some(&Value::String("Camera Neutral".into())), "redone");
+    }
+
     #[test]
     fn a_setting_changed_since_blocks_its_develop_undo() {
         let c = cat("develop-conflict");

@@ -142,6 +142,22 @@ fn settings_of(stat: f32, strength: f64, parts: &Parts, shot_k: Option<f32>) -> 
     m
 }
 
+/// What Auto's click puts on `path` at each of `shares` percent, as sliders (the look browser's Auto tiles, #791): the parts the request's `parts` has on, and
+/// White balance on a frame the gate takes. One reading for all the shares. Auto Texture is not here: it is a mask, made apart ([`auto_texture::treat`]).
+pub fn tile_values(cat: &storylight_catalog::Catalog, path: &str, shares: &[f64], request: &Value, cancel: &CancelFlag) -> Result<Vec<Map<String, Value>>, String> {
+    let parts = Parts::of(request)?;
+    let (readings, shots) = read_all(cat, &[path.to_string()], parts.wb, cancel, &mut |_| {})?;
+    let stat = readings.first().map_or(0.0, |(_, s)| *s);
+    Ok(shares
+        .iter()
+        .map(|share| {
+            let mut m = settings_of(stat, *share, &parts, shot_for(&shots, false, path));
+            m.remove("auto"); // the proposal kept with the photo is not a slider
+            m
+        })
+        .collect())
+}
+
 /// The `auto` field of an edit: the full-strength values in `settings` (the eight sliders) and the percent they are applied at.
 fn proposal(settings: &Map<String, Value>, strength: f64) -> Value {
     let proposed: std::collections::BTreeMap<String, f64> = settings.iter().filter(|(k, _)| k.as_str() != "auto").filter_map(|(k, v)| v.as_f64().map(|x| (k.clone(), x))).collect();
