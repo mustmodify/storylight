@@ -89,6 +89,33 @@
 
   // --- the panel built at all ------------------------------------------
   // --- #685: a photo's saved look is a VIBE; "preset" is left only to the crop tool's aspect choices ----------------------------------
+  // #828 1a: the built-in vibes lead the list, grouped, each with its line, and cannot be deleted
+  section("built-in vibes in the card", () => {
+    const saved = vibeList;
+    try {
+      vibeList = [
+        { name: "True to life", groups: ["light", "colour"], settings: {}, built_in: true, group: "Clean", about: "A little more depth." },
+        { name: "Punchy", groups: ["light", "colour"], settings: {}, built_in: true, group: "Clean", about: "More contrast." },
+        { name: "Dusk", groups: ["light", "colour"], settings: {}, built_in: true, group: "Moody", about: "Darker and cooler." },
+        { name: "Mine", groups: ["colour"], settings: { temp: 5 } },
+      ];
+      const host = document.createElement("div");
+      host.innerHTML = vibeRows();
+      const heads = [...host.querySelectorAll(".vibe-head")].map((h) => h.textContent);
+      ok("#828: a Built in header, then the user's own under Yours", heads.join() === "Built in,Yours", heads.join());
+      const order = [...host.children].map((c) => (c.className.includes("vibe-group") ? "[" + c.textContent + "]" : c.className.includes("vibe-row") ? c.querySelector(".vibe-name").firstChild.textContent : "")).filter(Boolean).join();
+      ok("...the built-ins grouped by what they are for, in order, the user's after them", order === "[Clean],True to life,Punchy,[Moody],Dusk,Mine", order);
+      ok("...each built-in says in a line what it does", host.querySelectorAll(".vibe-builtin .vibe-about").length === 3 && /A little more depth/.test(host.textContent));
+      const rows = [...host.querySelectorAll(".vibe-row")];
+      ok("...only the user's own has Delete; every one has Apply", rows.filter((r) => r.querySelector("[data-del]")).length === 1 && rows.every((r) => !!r.querySelector("[data-apply]")) && rows[3].querySelector("[data-del]"));
+      vibeList = [{ name: "Matte", groups: ["light"], settings: {}, built_in: true, group: "Soft", about: "x" }];
+      host.innerHTML = vibeRows();
+      ok("...with none of the user's own the Yours header says so", /None yet/.test(host.textContent));
+    } finally {
+      vibeList = saved;
+    }
+  });
+
   section("vibes are named vibes", () => {
     ok("the palette's word for applying one is vibe, and no word is preset", PALETTE_WORDS.some((w) => w.words.includes("vibe") && w.command === "develop.vibe.run") && !PALETTE_WORDS.some((w) => w.words.includes("preset") || /preset/i.test(w.label || "") || /preset/i.test(w.command || "")));
     ok("the card and the button say Vibes, and the Utilities rows say Copy vibe and Apply vibe", VIBE_WORDS.title === "Vibes" && VIBE_WORDS.button === "Vibes" && !Object.values(VIBE_WORDS).some((v) => typeof v === "string" && /preset/i.test(v)));
@@ -2311,7 +2338,7 @@
       ok("the Vibes rows live in Develop's Utilities menu, not on a row of their own (#681)", !!document.getElementById("util-save-vibe") && !!document.getElementById("util-apply-vibe") && !document.getElementById("settings-vibes") && !document.getElementById("settings-row"));
       vibeList = [];
       openVibeCard();
-      ok("with none saved the card says so and offers the groups to keep", /No vibes yet/.test(document.getElementById("vibe-list").textContent) && document.querySelectorAll("#vibe-card input[data-group]").length === SETTINGS_GROUPS.length);
+      ok("with none saved the card says so and offers the groups to keep", /None yet/.test(document.getElementById("vibe-list").textContent) && document.querySelectorAll("#vibe-card input[data-group]").length === SETTINGS_GROUPS.length);
       vibeList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 } }, { name: "Moody", groups: ["light", "colour"], settings: { exposure: -0.3 } }];
       paintVibeCard();
       ok("each vibe is a row with Apply and Delete", document.querySelectorAll("#vibe-list .vibe-row").length === 2 && /Warm/.test(document.getElementById("vibe-list").textContent) && !!document.querySelector("#vibe-list [data-apply='1']") && !!document.querySelector("#vibe-list [data-del='0']"));

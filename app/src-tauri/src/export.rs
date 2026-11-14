@@ -705,7 +705,8 @@ fn with_saved_values(mut p: storylight_pipeline::PipelineParams, values: &serde_
 
 /// Decide how to treat `src` for a vibe made from a photo whose neutral and developed looks are given, and solve it
 /// when it is in the source's light. Only what exists now decides: the cast gap of the two NEUTRAL renders, never an
-/// edit. One decode and one upload for the neutral render and every solve render.
+/// edit. One decode and one upload for the neutral render and every solve render. `always_relative` skips the light test: the photo is always solved
+/// (a built-in vibe's looks are a change, so the test, which compares a source photo's light with the target's, has nothing to compare).
 pub fn solve_for_vibe(
     cat: &Catalog,
     src: &str,
@@ -713,6 +714,7 @@ pub fn solve_for_vibe(
     source_neutral: &storylight_pipeline::look::LookTargets,
     source_developed: &storylight_pipeline::look::LookTargets,
     saved: &serde_json::Map<String, serde_json::Value>,
+    always_relative: bool,
 ) -> Result<Treatment, Failure> {
     use storylight_pipeline::look;
     with_photo(cat, src, cancel, None, &mut |vp| {
@@ -728,7 +730,8 @@ pub fn solve_for_vibe(
         let neutral = look::measure(&rgb, w, h, None);
         let gap = look::cast_gap(&neutral, source_neutral);
         // The result, as it would be put on the photo at full strength: is it as wide in tone as the source?
-        let (how, solved, result) = if gap >= look::SAME_LIGHT_CAST_GAP {
+        // A built-in vibe (#828) is a change, not a photo's picture: it is carried over whatever light the photo was shot in.
+        let (how, solved, result) = if gap >= look::SAME_LIGHT_CAST_GAP && !always_relative {
             (How::Copied, None, with_saved_values(flat, saved))
         } else {
             let target = look::relative_targets(&neutral, source_neutral, source_developed);

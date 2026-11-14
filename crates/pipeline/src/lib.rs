@@ -9,6 +9,8 @@
 pub mod acr3_curve;
 pub mod auto;
 pub mod auto_texture;
+pub mod builtin_vibes;
+mod builtin_vibes_deltas;
 pub mod base_tone;
 pub mod lr_tone;
 pub mod color;

@@ -1762,6 +1762,12 @@
     #gantt-canvas { flex: 1; min-width: 0; display: block; }
     .gantt-key { padding: 0 12px 6px 108px; color: var(--dim); min-height: 0; }
     .vibe-card { min-width: 300px; }
+    /* The list: the built-in vibes first (#828), grouped by what they are for, each with its line; then the user's own. */
+    .vibe-card .vibe-list { max-height: 60vh; overflow-y: auto; }
+    .vibe-card .vibe-head { margin: 10px 0 4px; font-size: 12px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
+    .vibe-card .vibe-group { margin: 8px 0 2px; font-size: 12px; color: var(--faint); }
+    .vibe-card .vibe-about { display: block; font-size: 11px; color: var(--faint); white-space: normal; }
+    .vibe-card .vibe-builtin .vibe-name { white-space: normal; }
     .vibe-card .vibe-row { display: flex; gap: 8px; align-items: center; }
     .vibe-card .vibe-name { flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .vibe-card input[type="text"] { background: var(--panel, #1b1b1f); color: var(--text); border: 1px solid var(--line, #444); border-radius: 6px; padding: 5px 8px; font-size: 13px; }

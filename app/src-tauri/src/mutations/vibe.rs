@@ -26,6 +26,7 @@
 use serde_json::{json, Map, Value};
 use storylight_catalog::Catalog;
 
+use storylight_pipeline::builtin_vibes::{self, Builtin};
 use storylight_pipeline::look::{ColourTargets, LightTargets, LookTargets, Solved, MEASURE_VERSION};
 use storylight_pipeline::CancelFlag;
 
@@ -56,6 +57,8 @@ pub struct Vibe {
     pub targets: Option<Value>,
     /// The NEUTRAL look of the same photo (its Light and Colour sliders at zero): what its developed look is measured against.
     pub neutral: Option<Value>,
+    /// Set for a vibe that ships with Storylight (#828): not kept in the catalog, not deletable, applied always as a change of look.
+    pub built_in: Option<&'static Builtin>,
 }
 
 /// The sliders a look is matched by, per group; a vibe that has `targets` does not copy these.
@@ -98,9 +101,29 @@ impl Vibe {
         Some((self.neutral.as_ref().and_then(targets_from_json)?, self.targets.as_ref().and_then(targets_from_json)?))
     }
 
+    /// A built-in as a vibe: its authored numbers, and its change of look stored as the two looks a vibe holds.
+    pub fn from_builtin(b: &'static Builtin) -> Vibe {
+        let (neutral, developed) = b.looks();
+        Vibe {
+            name: b.name.to_string(),
+            groups: vec!["light".to_string(), "colour".to_string()],
+            settings: b.settings.iter().map(|(k, v)| (k.to_string(), json!((f64::from(*v) * 100.0).round() / 100.0))).collect(),
+            targets: Some(targets_to_json(&developed)),
+            neutral: Some(targets_to_json(&neutral)),
+            built_in: Some(b),
+        }
+    }
+
     fn to_json(&self) -> Value {
         let mut v = json!({ "name": self.name, "groups": self.groups, "settings": self.settings });
-        if self.targets.is_some() || self.neutral.is_some() {
+        if let Some(b) = self.built_in {
+            v["built_in"] = json!(true);
+            v["group"] = json!(b.group);
+            v["about"] = json!(b.about);
+        }
+        if self.built_in.is_some() {
+            v["matches_look"] = json!(true); // (its looks are numbers of the build, not worth listing)
+        } else if self.targets.is_some() || self.neutral.is_some() {
             v["looks"] = json!({ "neutral": self.neutral, "developed": self.targets });
             v["matches_look"] = json!(self.looks().is_some());
         }
@@ -114,11 +137,17 @@ impl Vibe {
             settings: v.get("settings")?.as_object()?.clone(),
             targets: v.pointer("/looks/developed").filter(|t| t.is_object()).cloned(),
             neutral: v.pointer("/looks/neutral").filter(|t| t.is_object()).cloned(),
+            built_in: None,
         })
     }
 }
 
-/// Every vibe, sorted by name (case-insensitively). Unreadable entries are skipped.
+/// The built-in vibes (#828), in their own order: by group, as they are listed.
+pub fn builtins() -> Vec<Vibe> {
+    builtin_vibes::BUILTINS.iter().map(Vibe::from_builtin).collect()
+}
+
+/// Every vibe of the user, sorted by name (case-insensitively). Unreadable entries are skipped.
 pub fn load(cat: &Catalog) -> Vec<Vibe> {
     let text = cat.meta_get(META_KEY).ok().flatten().unwrap_or_default();
     let mut all: Vec<Vibe> = serde_json::from_str::<Value>(&text)
@@ -134,8 +163,11 @@ fn store(cat: &Catalog, all: &[Vibe]) -> Result<(), String> {
     cat.meta_set(META_KEY, &Value::Array(list).to_string()).map_err(|e| e.to_string())
 }
 
-/// The vibe called `name`, however it is cased.
+/// The vibe called `name`, however it is cased: a built-in, else one the user saved.
 pub fn find(cat: &Catalog, name: &str) -> Option<Vibe> {
+    if let Some(b) = builtin_vibes::find(name) {
+        return Some(Vibe::from_builtin(b));
+    }
     load(cat).into_iter().find(|p| p.name.eq_ignore_ascii_case(name.trim()))
 }
 
@@ -166,6 +198,9 @@ fn resolved_groups(groups: &[String]) -> Vec<String> {
 pub fn save(c: &Ctx) -> Result<Run, String> {
     let p = &c.msg.payload;
     let name = clean_name(p)?;
+    if builtin_vibes::find(&name).is_some() {
+        return Err(format!("\"{name}\" is the name of a built-in vibe: choose another."));
+    }
     let groups = groups_of(p);
     let keys = develop::group_keys(&groups)?; // refuses an unknown group by name
     let given = p.get("settings").and_then(Value::as_object);
@@ -212,7 +247,7 @@ pub fn save(c: &Ctx) -> Result<Run, String> {
         }
         None => (None, None),
     };
-    let vibe = Vibe { name: name.clone(), groups, settings, targets, neutral };
+    let vibe = Vibe { name: name.clone(), groups, settings, targets, neutral, built_in: None };
     let mut all = load(c.cat);
     let replaced = all.iter().any(|x| x.name.eq_ignore_ascii_case(&name));
     all.retain(|x| !x.name.eq_ignore_ascii_case(&name));
@@ -228,12 +263,8 @@ pub fn apply(c: &Ctx) -> Result<Run, String> {
     let p = &c.msg.payload;
     let name = clean_name(p)?;
     let vibe = find(c.cat, &name).ok_or_else(|| {
-        let known: Vec<String> = load(c.cat).into_iter().map(|x| x.name).collect();
-        if known.is_empty() {
-            format!("Not applied: there is no vibe called \"{name}\" (none are saved yet).")
-        } else {
-            format!("Not applied: there is no vibe called \"{name}\". The vibes are: {}.", known.join(", "))
-        }
+        let known: Vec<String> = builtins().into_iter().chain(load(c.cat)).map(|x| x.name).collect();
+        format!("Not applied: there is no vibe called \"{name}\". The vibes are: {}.", known.join(", "))
     })?;
     let paths = p.get("paths").cloned().ok_or("paths is required (a list of photo paths)")?;
     if let Some((neutral, developed)) = vibe.looks() {
@@ -360,13 +391,13 @@ fn solve_all(cat: &storylight_catalog::Catalog, vibe: &Vibe, looks: &Looks, list
         if !seen.insert(storylight_catalog::pathkey::canon(path)) {
             continue;
         }
-        let t = crate::export::solve_for_vibe(cat, path, cancel, &looks.neutral, &looks.developed, &saved).map_err(|f| match f {
+        let t = crate::export::solve_for_vibe(cat, path, cancel, &looks.neutral, &looks.developed, &saved, vibe.built_in.is_some()).map_err(|f| match f {
             Failure::Cancelled => "cancelled".to_string(),
             Failure::Failed(e) => format!("Not applied: {path}: {e}"),
         })?;
         let gap = (f64::from(t.gap) * 10.0).round() / 10.0;
         let ratio = (f64::from(t.spread_ratio) * 100.0).round() / 100.0;
-        if t.too_flat() {
+        if t.too_flat() && vibe.built_in.is_none() {
             // JW: a dull result is not a good fit; do nothing to that photo.
             out.skipped.push(short_name(path));
             out.results.push(json!({ "path": path, "how": "skipped", "cast_gap": gap, "tonal_range_vs_source": ratio, "settings": {}, "reason": format!("the result would be flat: its tonal range is {ratio} of the source's (under {}), so the photo is left unchanged", storylight_pipeline::look::FLATTER_THAN_SOURCE) }));
@@ -511,12 +542,16 @@ fn apply_matching(c: &Ctx, vibe: &Vibe, looks: &Looks, paths: &Value) -> Result<
 }
 
 pub fn list(c: &Ctx) -> Result<Run, String> {
-    let vibes: Vec<Value> = load(c.cat).iter().map(Vibe::to_json).collect();
+    // the built-ins first, by group, then the user's own, by name
+    let vibes: Vec<Value> = builtins().iter().chain(load(c.cat).iter()).map(Vibe::to_json).collect();
     Ok(Run::Done(json!({ "vibes": vibes })))
 }
 
 pub fn delete(c: &Ctx) -> Result<Run, String> {
     let name = clean_name(&c.msg.payload)?;
+    if builtin_vibes::find(&name).is_some() {
+        return Err(format!("\"{name}\" is a built-in vibe: it cannot be deleted."));
+    }
     let mut all = load(c.cat);
     let before = all.len();
     all.retain(|x| !x.name.eq_ignore_ascii_case(&name));
@@ -554,8 +589,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let file = root.join("t.slcat");
-        let moody = Vibe { name: "Moody".into(), groups: vec!["light".into()], settings: json!({ "exposure": -0.3, "contrast": 20 }).as_object().unwrap().clone(), targets: None, neutral: None };
-        let airy = Vibe { name: "airy".into(), groups: vec!["light".into(), "colour".into()], settings: json!({ "exposure": 0.5 }).as_object().unwrap().clone(), targets: None, neutral: None };
+        let moody = Vibe { name: "Moody".into(), groups: vec!["light".into()], settings: json!({ "exposure": -0.3, "contrast": 20 }).as_object().unwrap().clone(), targets: None, neutral: None, built_in: None };
+        let airy = Vibe { name: "airy".into(), groups: vec!["light".into(), "colour".into()], settings: json!({ "exposure": 0.5 }).as_object().unwrap().clone(), targets: None, neutral: None, built_in: None };
         {
             let cat = Catalog::open_at(&file, None).unwrap().0;
             assert!(load(&cat).is_empty());
@@ -571,7 +606,7 @@ mod tests {
 
     #[test]
     fn a_vibe_round_trips_through_json() {
-        let p = Vibe { name: "Moody".into(), groups: vec!["light".into()], settings: json!({ "exposure": -0.3 }).as_object().unwrap().clone(), targets: None, neutral: None };
+        let p = Vibe { name: "Moody".into(), groups: vec!["light".into()], settings: json!({ "exposure": -0.3 }).as_object().unwrap().clone(), targets: None, neutral: None, built_in: None };
         assert_eq!(Vibe::from_json(&p.to_json()), Some(p));
         assert_eq!(Vibe::from_json(&json!({ "name": "x" })), None, "an entry that does not read is skipped");
     }
@@ -598,7 +633,7 @@ mod tests {
     /// A vibe matches its look only when it carries Light or Colour; Detail alone copies.
     #[test]
     fn a_vibe_matches_a_look_only_for_light_and_colour() {
-        let mk = |groups: &[&str], targets: Option<Value>| Vibe { name: "p".into(), groups: groups.iter().map(|g| g.to_string()).collect(), settings: Map::new(), neutral: targets.clone(), targets };
+        let mk = |groups: &[&str], targets: Option<Value>| Vibe { name: "p".into(), groups: groups.iter().map(|g| g.to_string()).collect(), settings: Map::new(), neutral: targets.clone(), targets, built_in: None };
         let t = Some(targets_to_json(&sample_look()));
         assert!(mk(&["light"], t.clone()).looks().is_some() && mk(&["colour", "detail"], t.clone()).looks().is_some());
         assert!(mk(&["detail", "effects"], t.clone()).looks().is_none(), "nothing to match: it copies");
@@ -629,6 +664,51 @@ mod tests {
         assert!(solved_settings(&solved, &all, 0.0).values().all(|v| v.as_f64() == Some(0.0)), "strength 0 is neutral");
     }
 
+    /// #828 1a: a built-in is a change of look: every photo is solved to it, in any light (no "copied", no "left unchanged because flat"), the sliders
+    /// move the way the words say, it is listed as built in, and it cannot be saved over or deleted.
+    #[test]
+    fn a_built_in_is_solved_on_every_photo_whatever_its_light() {
+        let bright = Vibe::from_builtin(builtin_vibes::find("Bright and open").unwrap());
+        assert!(bright.built_in.is_some() && bright.looks().is_some() && bright.groups == ["light", "colour"]);
+        let json = bright.to_json();
+        assert_eq!((json["built_in"].clone(), json["group"].clone()), (json!(true), json!("Clean")));
+        assert!(json.get("looks").is_none(), "the listing does not carry the looks");
+        assert_eq!(builtins().len(), builtin_vibes::COUNT);
+        assert!(builtin_vibes::find("matte").is_some());
+        if !crate::export::gpu_or_skip("the built-in vibes") {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("sl-builtin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut warm = image::RgbImage::new(160, 120);
+        for (x, _, px) in warm.enumerate_pixels_mut() {
+            let g = 20.0 + 150.0 * x as f32 / 159.0;
+            *px = image::Rgb([g as u8, (g * 0.75) as u8, (g * 0.55) as u8]);
+        }
+        // a dark photo with a strong blue cast: in the old gate "other light", and flat: it would have been left alone
+        let mut blue = image::RgbImage::new(160, 120);
+        for (x, _, px) in blue.enumerate_pixels_mut() {
+            let g = 3.0 + 22.0 * x as f32 / 159.0;
+            *px = image::Rgb([(g * 0.45) as u8, (g * 0.7) as u8, g as u8]);
+        }
+        let (a, b) = (root.join("a.jpg"), root.join("b.jpg"));
+        warm.save(&a).unwrap();
+        blue.save(&b).unwrap();
+        let (pa, pb) = (a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned());
+        let cat = Catalog::open_at(&root.join("t.slcat"), None).unwrap().0;
+        let (neutral, developed) = bright.looks().unwrap();
+        let solves = solve_all(&cat, &bright, &Looks { neutral, developed }, &[pa.clone(), pb.clone()], 1.0, false, &CancelFlag::default(), &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((solves.matched, solves.copied, solves.skipped.len()), (2, 0, 0), "both photos are solved, in whatever light: {:?}", solves.results);
+        assert!(solves.results.iter().all(|r| r["how"] == json!("matched")));
+        for p in [&pa, &pb] {
+            let s = solves.per[p].as_object().unwrap();
+            assert!(s["exposure"].as_f64().unwrap() + s["shadows"].as_f64().unwrap() / 100.0 > 0.05, "{p}: a lighter look is a lift: {s:?}");
+            develop::check_settings(s).expect("the solved values are valid settings");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// The whole matching path on a real picture (needs a GPU): a look made by +0.5 EV is measured from the photo,
     /// solved back on the same photo from its plain edit, and the values it puts on the photo are in range, in
     /// Develop's units, and accepted by the change that writes them.
@@ -653,7 +733,7 @@ mod tests {
         let cancel = CancelFlag::default();
         let look = crate::export::measure_look(&cat, &path, &cancel, Some(bright)).unwrap_or_else(|f| panic!("{}", f.message()));
         let neutral = crate::export::measure_neutral_look(&cat, &path, &cancel).unwrap_or_else(|f| panic!("{}", f.message()));
-        let vibe = Vibe { name: "Bright".into(), groups: vec!["light".into(), "colour".into(), "detail".into()], settings: json!({ "exposure": 0.5, "sharpen_amount": 30 }).as_object().unwrap().clone(), targets: Some(targets_to_json(&look)), neutral: Some(targets_to_json(&neutral)) };
+        let vibe = Vibe { name: "Bright".into(), groups: vec!["light".into(), "colour".into(), "detail".into()], settings: json!({ "exposure": 0.5, "sharpen_amount": 30 }).as_object().unwrap().clone(), targets: Some(targets_to_json(&look)), neutral: Some(targets_to_json(&neutral)), built_in: None };
         let looks = Looks { neutral, developed: look };
         let list = vec![path.clone(), path.clone()];
         let mut steps = Vec::new();
@@ -705,7 +785,7 @@ mod tests {
     /// strength; the line says how the batch went.
     #[test]
     fn copied_values_are_the_saved_ones_scaled_and_the_line_says_how_it_went() {
-        let p = Vibe { name: "p".into(), groups: vec!["light".into(), "colour".into(), "detail".into()], settings: json!({ "exposure": 0.8, "temp": 10, "contrast": -20, "sharpen_amount": 30 }).as_object().unwrap().clone(), targets: None, neutral: None };
+        let p = Vibe { name: "p".into(), groups: vec!["light".into(), "colour".into(), "detail".into()], settings: json!({ "exposure": 0.8, "temp": 10, "contrast": -20, "sharpen_amount": 30 }).as_object().unwrap().clone(), targets: None, neutral: None, built_in: None };
         let all = copied_settings(&p, 1.0);
         assert_eq!((all["exposure"].as_f64(), all["temp"].as_f64(), all["contrast"].as_f64()), (Some(0.8), Some(10.0), Some(-20.0)));
         assert!(!all.contains_key("sharpen_amount"), "detail is not decided by the look");

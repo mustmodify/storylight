@@ -18,7 +18,9 @@ const VIBE_WORDS = {
   button: "Vibes",
   buttonTitle: "Save the settings of this photo as a vibe, or apply one",
   title: "Vibes",
-  none: "No vibes yet. Save the settings of this photo below.",
+  none: "None yet. Copy this photo's vibe to keep it.",
+  builtIn: "Built in",
+  yours: "Yours",
   apply: "Apply",
   applyTitle: (name) => `Apply "${name}" to the photo open or the photos selected`,
   del: "Delete",
@@ -284,22 +286,42 @@ function openVibeCard(mode = "both") {
   paintVibeCard();
 }
 
+/// The list as the card draws it: the built-ins first (#828), under a header, grouped by what they are for, each with its line; then the
+/// user's own, which are the only ones that can be deleted. Each row names its place in `vibeList` (the apply and delete buttons read it).
+function vibeRows() {
+  const row = (p, i) => {
+    const tip = p.built_in ? p.about : `${settingsGroupNames(p.groups.map((g) => g.toLowerCase()))}${p.matches_look ? " \u00b7 " + VIBE_WORDS.matchesLook : ""}`;
+    return (
+      `<div class="vibe-row${p.built_in ? " vibe-builtin" : ""}"><span class="vibe-name" title="${esc(tip)}">${esc(p.name)}${p.matches_look && !p.built_in ? ' <span class="vibe-tag">\u2248</span>' : ""}${p.built_in ? `<small class="vibe-about">${esc(p.about)}</small>` : ""}</span>` +
+      `<button type="button" class="btn" data-apply="${i}" title="${esc(VIBE_WORDS.applyTitle(p.name))}">${esc(VIBE_WORDS.apply)}</button>` +
+      (p.built_in ? "" : `<button type="button" class="link" data-del="${i}">${esc(VIBE_WORDS.del)}</button>`) +
+      `</div>`
+    );
+  };
+  const built = vibeList.map((p, i) => [p, i]).filter(([p]) => p.built_in);
+  const own = vibeList.map((p, i) => [p, i]).filter(([p]) => !p.built_in);
+  let html = "";
+  if (built.length) {
+    html += `<h4 class="vibe-head">${esc(VIBE_WORDS.builtIn)}</h4>`;
+    let group = null;
+    for (const [p, i] of built) {
+      if (p.group !== group) {
+        group = p.group;
+        html += `<div class="vibe-group">${esc(group)}</div>`;
+      }
+      html += row(p, i);
+    }
+  }
+  html += `<h4 class="vibe-head">${esc(VIBE_WORDS.yours)}</h4>`;
+  html += own.length ? own.map(([p, i]) => row(p, i)).join("") : `<p>${esc(VIBE_WORDS.none)}</p>`;
+  return html;
+}
+
 /// Draw the list in the open card.
 function paintVibeCard() {
   const host = document.getElementById("vibe-list");
   if (!host) return;
-  if (!vibeList.length) {
-    host.innerHTML = `<p>${esc(VIBE_WORDS.none)}</p>`;
-    return;
-  }
-  host.innerHTML = vibeList
-    .map(
-      (p, i) =>
-        `<div class="vibe-row"><span class="vibe-name" title="${esc(settingsGroupNames(p.groups.map((g) => g.toLowerCase())))}${p.matches_look ? esc(" \u00b7 " + VIBE_WORDS.matchesLook) : ""}">${esc(p.name)}${p.matches_look ? ' <span class="vibe-tag">\u2248</span>' : ""}</span>` +
-        `<button type="button" class="btn" data-apply="${i}" title="${esc(VIBE_WORDS.applyTitle(p.name))}">${esc(VIBE_WORDS.apply)}</button>` +
-        `<button type="button" class="link" data-del="${i}">${esc(VIBE_WORDS.del)}</button></div>`
-    )
-    .join("");
+  host.innerHTML = vibeRows();
   host.querySelectorAll("[data-apply]").forEach((b) => {
     b.onclick = async () => {
       const done = await applyVibe(vibeList[+b.dataset.apply].name, vibeTargetPaths());
