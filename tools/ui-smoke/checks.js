@@ -39,7 +39,7 @@
   // A skip is declared (#775): `SKIPS` names every check that may skip, so a skip appears only where someone decided it would. The
   // set a run skips was moving with the machine's timing (a check that waits for a frame passed in one run and skipped in the next, and
   // the total moved by a few), and a check that silently stopped running read as green. An undeclared skip is a FAILURE.
-  const SKIPS = new Set(["/numbers shows the numbers", "leaving the merge screen with a preview open: no loop error", "a flag press records ui_paint after ui_sync", "a home fact draws Home", "after Back the picture is inside the pane", "drop zones", "frame columns at level 3: the page", "splash stops on a busy machine", "the arriving class is gone a frame later", "the card template draws the markup of the string builder", "the drawer template", "the late key press's report carries input_handling", "the next frame calls the renderer exactly once", "the section follows the store"]);
+  const SKIPS = new Set(["/numbers shows the numbers", "leaving the merge screen with a preview open: no loop error", "a flag press records ui_paint after ui_sync", "a home fact draws Home", "after Back the picture is inside the pane", "drop zones", "frame columns at level 3: the page", "splash stops on a busy machine", "the arriving class is gone a frame later", "...and the glide ends: the transform is cleared and the card sits in its place", "the card template draws the markup of the string builder", "the drawer template", "the late key press's report carries input_handling", "the next frame calls the renderer exactly once", "the section follows the store"]);
   const skip = (name, why) => results.push(SKIPS.has(name) ? { name, pass: true, skipped: true, detail: why } : { name, pass: false, detail: "an undeclared skip (#775: add it to SKIPS if it is deliberate): " + why });
   // Does this run draw real animation frames? Only the real-frame run (realframe-run.js) says so. The normal run is in virtual time,
   // where frames come or not depending on timing, so a check that needs one skipped in some runs and passed in others: now it skips
@@ -20073,6 +20073,59 @@
       }
     } catch (e) {
       results.push({ name: "collapse copy (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #115: a stack merged away mid-scan leaves a gap, and the cards after it glide up (FLIP) instead of jumping a cell ---
+    try {
+      const lb = $("library-body");
+      const saved = { html: lb.innerHTML, coll: openCollection, groupings: groupings, screen: SL.getState().view.screen, scan: scanActive, kids: childCollections };
+      const mkc = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, start: 0, end: 0, is_stack: names.length > 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/gl/${n}.cr3`, captured: "10:00" })) });
+      const cardOf = (k) => lb.querySelector(`:scope > .groupings > .grouping[data-key="${k}"]`);
+      try {
+        setScreen("library");
+        openCollection = { path: "E:/gl", name: "gl", count: 16, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
+        childCollections = [];
+        scanActive = true;
+        const names = (k) => [`${k}1`, `${k}2`];
+        const keys8 = ["d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8"];
+        groupings = keys8.map((k) => mkc(k, names(k)));
+        applyPartialLive(groupings);
+        // the cards have faded in, as they have by the time a later partial comes (here: the class off with no transition, so no frame is needed)
+        const settleCards = () => lb.querySelectorAll(":scope > .groupings > .grouping").forEach((n) => { n.style.transition = "none"; n.classList.remove("arriving"); n.getBoundingClientRect(); n.style.transition = ""; });
+        settleCards();
+        const old3 = cardOf("d3").getBoundingClientRect(); // the card right after the one that will merge away
+        const old4 = cardOf("d4").getBoundingClientRect();
+        // the next partial: d2's frames joined d1 (d2 is absorbed; d1 re-keys), nothing else changes
+        groupings = [mkc("d1x", [...names("d1"), ...names("d2")]), ...keys8.slice(2).map((k) => mkc(k, names(k)))];
+        applyPartialLive(groupings);
+        const c3 = cardOf("d3");
+        const gone = lb.querySelector(':scope > .groupings > .grouping[data-key="d2"]');
+        ok("the merged stack's card is out of the layout and the stacks after it are the same elements", !!c3 && !!cardOf("d8") && (!gone || gone.style.display === "none"));
+        // where the card settles (its layout place, the transform taken off with no transition so nothing starts to animate); without layout nothing can be asserted
+        const raw3 = (() => { const t0 = c3.style.transition, tf = c3.style.transform; c3.style.transition = "none"; c3.style.transform = "none"; const r = c3.getBoundingClientRect(); c3.style.transform = tf; c3.style.transition = t0; return r; })();
+        const shift3 = Math.hypot(raw3.left - old3.left, raw3.top - old3.top);
+        if (shift3 < 2) skip("the cards after a merged stack glide into the gap, not jump (#115): no layout shift", "the page's layout did not move the next card (shift " + shift3.toFixed(1) + " px; old " + old3.left.toFixed(0) + "," + old3.top.toFixed(0) + " now " + raw3.left.toFixed(0) + "," + raw3.top.toFixed(0) + ")");
+        else {
+          const now3 = c3.getBoundingClientRect();
+          ok("a merge's gap: the card after it still shows where it was a moment ago (it glides up, no jump)", Math.hypot(now3.left - old3.left, now3.top - old3.top) < 2, `old ${old3.left.toFixed(0)},${old3.top.toFixed(0)} now ${now3.left.toFixed(0)},${now3.top.toFixed(0)} settled ${raw3.left.toFixed(0)},${raw3.top.toFixed(0)} transform "${c3.style.transform}" transition "${c3.style.transition}" cls "${c3.className}"`);
+          // a card nobody sees before or after (here the one two places on, below the window) is left alone: no style, no work
+          const c4 = cardOf("d4"), r4 = c4.getBoundingClientRect(), vh = window.innerHeight || document.documentElement.clientHeight;
+          const seen4 = (r) => r.bottom > -40 && r.top < vh + 40;
+          ok("...and a card that is out of view before and after is not touched", seen4(old4) || seen4(r4) ? true : c4.style.transform === "", `xf "${c4.style.transform}"`);
+          if (!(await drawnFrames())) skip("...and the glide ends: the transform is cleared and the card sits in its place", "no frames were drawn: the page is probably not visible (rAF is paused in a background tab)");
+          else {
+            await wait(450);
+            ok("...and the glide ends: the transform is cleared and the card sits in its place", c3.style.transform === "" && Math.hypot(c3.getBoundingClientRect().left - raw3.left, c3.getBoundingClientRect().top - raw3.top) < 2, `${c3.style.transform}`);
+          }
+        }
+      } finally {
+        document.querySelectorAll("body > .collapsing-copy").forEach((n) => n.remove());
+        lb.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; childCollections = saved.kids;
+        SL.dispatch({ type: "screen.set", screen: saved.screen });
+      }
+    } catch (e) {
+      results.push({ name: "merge gap glide (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the Info card says why a photo's quality is below a clean 4 (the same words as the badge's tooltip) ---

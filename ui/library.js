@@ -2613,6 +2613,7 @@ function applyPartialLive(next0) {
   );
   const frameToNode = new Map();
   for (const n of nodes) if (n.__frames) for (const f of n.__frames) frameToNode.set(f, n);
+  const placeBefore = new Map(nodes.map((n) => [n, n.getBoundingClientRect()])); // where each card is now, for the glide after the changes (#115)
 
   const used = new Set();
   const merges = []; // {source, target}
@@ -2714,7 +2715,36 @@ function applyPartialLive(next0) {
   paintStacksCount(container);
   paintShownCount();
 
+  glideCardsFrom(container, placeBefore);
   if (atEdge && !userScrolled) autoScrollToEdge(container);
+}
+
+/// #115: a stack that merged away leaves the layout at once (its copy flies off), and an arrival is put in its slot: every card after the change
+/// would jump a cell. Each card that was on screen and is still in the grid slides from where it was to where it is now (FLIP: put it back with
+/// no transition, then let the .grouping transition carry it). Only cards that were or are in view move; the rest are not worth a style.
+function glideCardsFrom(container, before) {
+  const h = window.innerHeight || document.documentElement.clientHeight;
+  const inView = (r) => r.bottom > -40 && r.top < h + 40;
+  const moving = [];
+  for (const n of container.querySelectorAll(":scope > .grouping")) {
+    const old = before.get(n);
+    if (!old || n.__away || n.style.display === "none" || n.classList.contains("arriving")) continue; // new, or leaving
+    const r = n.getBoundingClientRect();
+    const dx = old.left - r.left;
+    const dy = old.top - r.top;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+    if (!inView(old) && !inView(r)) continue;
+    n.style.transition = "none";
+    n.style.transform = `translate(${dx}px, ${dy}px)`;
+    moving.push(n);
+  }
+  if (!moving.length) return;
+  requestAnimationFrame(() => {
+    for (const n of moving) {
+      n.style.transition = "";
+      n.style.transform = "";
+    }
+  });
 }
 
 // The user taking over scrolling mid-scan stops the auto-follow; a fresh
