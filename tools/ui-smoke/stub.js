@@ -144,7 +144,7 @@ const CANNED = {
     unlock_minutes: 10,
   },
   mask_overlay_coverage: { max: 1, share: 0.5 }, // #855: what the shown mask selects
-  vibe_previews_start: 7, // #828 1b: a run's id; a check sends the pictures as vibe://preview events
+  look_previews_start: 7, // #791: a run's id; a check sends the pictures as look://preview events
   vibe_previews_stop: null,
   mask_thumbs: [], // #865: the GPU's drawing of the masks the CPU cannot (none until a check says)
   mask_thumb: null, // #865: the real selection of a mask, drawn on the CPU when it needs no photo (null: keep the icon)

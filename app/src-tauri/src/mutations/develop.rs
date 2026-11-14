@@ -9,9 +9,8 @@
 //! records **only the settings that gesture changed**. Undo puts back just
 //! those. The check is photo-wide: an undo applies only while the photo's last
 //! recorded change is that step (history.rs `step`), so a newer step blocks an
-//! older one until it is undone or dropped. The colour profile (saved without an
-//! undo step) is not recorded, so it never blocks an undo, and an undo never
-//! puts it back.
+//! older one until it is undone or dropped. Choosing a colour profile is a gesture like any other (#791): the UI sends it with the profile in
+//! "before" and "after", so it is one step, and an undo puts the old profile back (Develop then decodes with it, on the `develop.changed` fact).
 //!
 //! Request payload: `{ "path", "before": {edit}, "after": {edit}, "actor"? }`.
 //! Every change, including an undo or redo, publishes [`CHANGED`]

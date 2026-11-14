@@ -117,9 +117,12 @@ function setAutoParts(patch) {
 }
 const autoPartsAny = () => Object.values(autoParts).some(Boolean);
 
+/// The `parts` of an Auto request: the parts left out keep their sliders; White balance (#739) is off unless a request says it is on. The look browser's Auto tiles ask the same.
+const autoPartsRequest = () => ({ exposure: autoParts.exposure, tone: autoParts.tone, colour: autoParts.colour, wb: autoParts.wb });
+
 /// Auto fix on `paths`: with `pooled` one set of values for all of them (a stack), at `autoFixStrength` percent of the
 /// proposal. The stack drawer's Auto fix buttons and the Utilities menu both end here.
-async function autoRun(paths, pooled = false, source = "button") {
+async function autoRun(paths, pooled = false, source = "button", strength = autoFixStrength) {
   paths = [...new Set(paths)].filter(Boolean);
   if (!paths.length) {
     showKeyHint(AUTO_WORDS.nowhere);
@@ -134,8 +137,8 @@ async function autoRun(paths, pooled = false, source = "button") {
   markForChange(paths, AUTO_WORDS.name);
   try {
     const req = pooled ? { paths, pooled, source } : { paths, source }; // `source`: where Auto was asked from, for the record (#864)
-    if (autoFixStrength < 100) req.strength = autoFixStrength;
-    req.parts = { exposure: autoParts.exposure, tone: autoParts.tone, colour: autoParts.colour, wb: autoParts.wb }; // the parts left out keep their sliders; White balance (#739) is off unless a request says it is on
+    if (strength < 100) req.strength = strength;
+    req.parts = autoPartsRequest();
     req.texture = !!autoParts.texture; // Auto Texture is on by default in the backend (2883): an unticked box has to say so
     const r = await Bus.request("develop.auto.run", req);
     if (r && r.task) {
@@ -290,16 +293,27 @@ function openVibeCard(mode = "both") {
   vibePreviewsStart();
 }
 
-/// What a built-in would do to the photo the vibe goes on (#828 1b): a small picture per built-in on its row, made lazily by the backend (the photo
-/// solved to the vibe's change of look, 256 px), one at a time as it goes, only while the card is open; stopped when the card closes. Kept for the
-/// life of the card, by photo, so the list drawn again does not ask again. Function-held: a cache of backend answers.
+/// The look browser (#791, from #828 1b): a small picture per look on its tile, of the photo the look would go on, made lazily by the backend, one at a time,
+/// only while the card is open; stopped when the card closes. Tiles: Auto at 50 and 100, the camera's profiles, the built-in vibes, the user's own. Kept
+/// for the life of the card, by photo and tile key, so the list drawn again does not ask again. Function-held: a cache of backend answers.
 function vibePreviewState() {
   return (vibePreviewState.v ||= { id: 0, path: "", cache: new Map() });
 }
-const vibePreviewHtml = (name) => {
-  const src = vibePreviewState().cache.get(name);
-  return `<span class="vibe-prev" data-prev="${esc(name)}">${src ? `<img alt="" src="${esc(src)}">` : ""}</span>`;
+const vibePreviewHtml = (key) => {
+  const src = vibePreviewState().cache.get(key);
+  return `<span class="vibe-prev" data-prev="${esc(key)}">${src ? `<img alt="" src="${esc(src)}">` : ""}</span>`;
 };
+
+/// The tiles the card shows, each with the key its picture goes under: [{ key, kind, name?, share? }] in the order they are drawn.
+function lookTiles() {
+  const tiles = [
+    { key: "a:50", kind: "auto", share: 50, parts: autoPartsRequest(), texture: !!autoParts.texture },
+    { key: "a:100", kind: "auto", share: 100, parts: autoPartsRequest(), texture: !!autoParts.texture },
+  ];
+  for (const n of availableProfiles || []) tiles.push({ key: `p:${n}`, kind: "profile", name: n });
+  for (const p of vibeList) tiles.push({ key: `${p.built_in ? "b" : "v"}:${p.name}`, kind: p.built_in ? "builtin" : "vibe", name: p.name });
+  return tiles;
+}
 
 /// The pictures kept are of one photo: another photo (or none) starts them over. Before the card is drawn, so it is drawn with the right ones.
 function vibePreviewsSync() {
@@ -310,49 +324,51 @@ function vibePreviewsSync() {
     st.cache.clear();
     st.path = path;
   }
+  for (const k of [...st.cache.keys()]) if (k.startsWith("a:")) st.cache.delete(k); // Auto's parts may have changed since the card was last open
 }
 
-/// Ask for the pictures the card has not got, of the first photo the vibe would go on; nothing when there is no such photo.
+/// Ask for the pictures the card has not got, of the first photo the look would go on; nothing when there is no such photo.
 async function vibePreviewsStart() {
   const st = vibePreviewState();
   const path = st.path;
   if (!path) return;
-  const names = vibeList.filter((p) => p.built_in && !st.cache.has(p.name)).map((p) => p.name);
-  if (!names.length || st.id) return;
+  const tiles = lookTiles().filter((t) => !st.cache.has(t.key));
+  if (!tiles.length || st.id) return;
   try {
-    st.id = await invoke("vibe_previews_start", { path, names });
+    st.id = await invoke("look_previews_start", { path, tiles });
   } catch (_) {
-    st.id = 0; // no pictures: the rows stay as they are
+    st.id = 0; // no pictures: the tiles stay as they are
   }
 }
 
 function vibePreviewsStop() {
   const st = vibePreviewState();
-  if (st.id) invoke("vibe_previews_stop", { id: st.id }).catch(() => {});
+  if (st.id) invoke("look_previews_stop", { id: st.id }).catch(() => {});
   st.id = 0;
 }
 
-listen("vibe://preview", (e) => {
+listen("look://preview", (e) => {
   const p = e && e.payload;
   const st = vibePreviewState();
   if (!p || !st.id || p.id !== st.id || !p.src) return;
-  st.cache.set(p.name, p.src);
-  document.querySelectorAll(`#vibe-list .vibe-prev[data-prev="${CSS.escape(p.name)}"]`).forEach((el) => {
+  st.cache.set(p.key, p.src);
+  document.querySelectorAll(`#vibe-list .vibe-prev[data-prev="${CSS.escape(p.key)}"]`).forEach((el) => {
     el.innerHTML = `<img alt="" src="${esc(p.src)}">`;
   });
 });
-listen("vibe://preview-done", (e) => {
+listen("look://preview-done", (e) => {
   const st = vibePreviewState();
   if (e && e.payload && e.payload.id === st.id) st.id = 0;
 });
 
-/// The list as the card draws it: the built-ins first (#828), under a header, grouped by what they are for, each with its line; then the
-/// user's own, which are the only ones that can be deleted. Each row names its place in `vibeList` (the apply and delete buttons read it).
+/// The tiles as the card draws them: Auto at 50 and 100, then the camera's profiles, then the built-in vibes (#828) grouped by what they are for, each
+/// with its line, then the user's own, which are the only ones that can be deleted. A vibe's tile names its place in `vibeList` (the apply and delete
+/// buttons read it); an Auto tile its percent (`data-auto`); a profile tile its name (`data-profile`).
 function vibeRows() {
   const row = (p, i) => {
     const tip = p.built_in ? p.about : `${settingsGroupNames(p.groups.map((g) => g.toLowerCase()))}${p.matches_look ? " \u00b7 " + VIBE_WORDS.matchesLook : ""}`;
     return (
-      `<div class="vibe-row${p.built_in ? " vibe-builtin" : ""}">${p.built_in ? vibePreviewHtml(p.name) : ""}<span class="vibe-name" title="${esc(tip)}">${esc(p.name)}${p.matches_look && !p.built_in ? ' <span class="vibe-tag">\u2248</span>' : ""}${p.built_in ? `<small class="vibe-about">${esc(p.about)}</small>` : ""}</span>` +
+      `<div class="vibe-row vibe-tile${p.built_in ? " vibe-builtin" : ""}">${vibePreviewHtml(`${p.built_in ? "b" : "v"}:${p.name}`)}<span class="vibe-name" title="${esc(tip)}">${esc(p.name)}${p.matches_look && !p.built_in ? ' <span class="vibe-tag">\u2248</span>' : ""}${p.built_in ? `<small class="vibe-about">${esc(p.about)}</small>` : ""}</span>` +
       `<button type="button" class="btn" data-apply="${i}" title="${esc(VIBE_WORDS.applyTitle(p.name))}">${esc(VIBE_WORDS.apply)}</button>` +
       (p.built_in ? "" : `<button type="button" class="link" data-del="${i}">${esc(VIBE_WORDS.del)}</button>`) +
       `</div>`
@@ -360,20 +376,33 @@ function vibeRows() {
   };
   const built = vibeList.map((p, i) => [p, i]).filter(([p]) => p.built_in);
   const own = vibeList.map((p, i) => [p, i]).filter(([p]) => !p.built_in);
-  let html = "";
+  let html = `<h4 class="vibe-head">${esc(AUTO_WORDS.name)}</h4><div class="vibe-tiles">`;
+  for (const share of [50, 100]) {
+    html += `<div class="vibe-row vibe-tile">${vibePreviewHtml(`a:${share}`)}<span class="vibe-name">${esc(AUTO_WORDS.name)} ${share}%</span><button type="button" class="btn" data-auto="${share}">${esc(VIBE_WORDS.apply)}</button></div>`;
+  }
+  html += `</div>`;
+  if ((availableProfiles || []).length) {
+    html += `<h4 class="vibe-head">Colour profiles</h4><div class="vibe-tiles">`;
+    for (const n of availableProfiles) {
+      html += `<div class="vibe-row vibe-tile${n === currentProfile ? " vibe-current" : ""}">${vibePreviewHtml(`p:${n}`)}<span class="vibe-name">${esc(n)}</span><button type="button" class="btn" data-profile="${esc(n)}">${esc(VIBE_WORDS.apply)}</button></div>`;
+    }
+    html += `</div>`;
+  }
   if (built.length) {
     html += `<h4 class="vibe-head">${esc(VIBE_WORDS.builtIn)}</h4>`;
     let group = null;
     for (const [p, i] of built) {
       if (p.group !== group) {
+        if (group !== null) html += `</div>`;
         group = p.group;
-        html += `<div class="vibe-group">${esc(group)}</div>`;
+        html += `<div class="vibe-group">${esc(group)}</div><div class="vibe-tiles">`;
       }
       html += row(p, i);
     }
+    html += `</div>`;
   }
   html += `<h4 class="vibe-head">${esc(VIBE_WORDS.yours)}</h4>`;
-  html += own.length ? own.map(([p, i]) => row(p, i)).join("") : `<p>${esc(VIBE_WORDS.none)}</p>`;
+  html += own.length ? `<div class="vibe-tiles">${own.map(([p, i]) => row(p, i)).join("")}</div>` : `<p>${esc(VIBE_WORDS.none)}</p>`;
   return html;
 }
 
@@ -387,6 +416,22 @@ function paintVibeCard() {
       const done = await applyVibe(vibeList[+b.dataset.apply].name, vibeTargetPaths());
       if (done && host.closest(".vibe-apply")) closeVibeCard();
     };
+  });
+  host.querySelectorAll("[data-auto]").forEach((b) => {
+    b.onclick = async () => {
+      const done = await autoRun(vibeTargetPaths(), vibePooled, "look-browser", +b.dataset.auto);
+      if (done && host.closest(".vibe-apply")) closeVibeCard();
+    };
+  });
+  host.querySelectorAll("[data-profile]").forEach((b) => {
+    b.onclick = async () => {
+      await setProfile(b.dataset.profile);
+      if (host.closest(".vibe-apply")) closeVibeCard();
+    };
+  });
+  // a click on the picture or the name is a click on the button
+  host.querySelectorAll(".vibe-tile .vibe-prev, .vibe-tile .vibe-name").forEach((el) => {
+    el.onclick = () => el.closest(".vibe-tile").querySelector("button.btn").click();
   });
   host.querySelectorAll("[data-del]").forEach((b) => {
     b.onclick = () => deleteVibe(vibeList[+b.dataset.del].name);

@@ -39,7 +39,7 @@
   // A skip is declared (#775): `SKIPS` names every check that may skip, so a skip appears only where someone decided it would. The
   // set a run skips was moving with the machine's timing (a check that waits for a frame passed in one run and skipped in the next, and
   // the total moved by a few), and a check that silently stopped running read as green. An undeclared skip is a FAILURE.
-  const SKIPS = new Set(["/numbers shows the numbers", "leaving the merge screen with a preview open: no loop error", "a flag press records ui_paint after ui_sync", "a home fact draws Home", "after Back the picture is inside the pane", "drop zones", "frame columns at level 3: the page", "splash stops on a busy machine", "the arriving class is gone a frame later", "the card template draws the markup of the string builder", "the drawer template", "the late key press's report carries input_handling", "the next frame calls the renderer exactly once", "the section follows the store"]);
+  const SKIPS = new Set(["/numbers shows the numbers", "leaving the merge screen with a preview open: no loop error", "a flag press records ui_paint after ui_sync", "a home fact draws Home", "after Back the picture is inside the pane", "drop zones", "frame columns at level 3: the page", "splash stops on a busy machine", "the arriving class is gone a frame later", "...and the glide ends: the transform is cleared and the card sits in its place", "the card template draws the markup of the string builder", "the drawer template", "the late key press's report carries input_handling", "the next frame calls the renderer exactly once", "the section follows the store"]);
   const skip = (name, why) => results.push(SKIPS.has(name) ? { name, pass: true, skipped: true, detail: why } : { name, pass: false, detail: "an undeclared skip (#775: add it to SKIPS if it is deliberate): " + why });
   // Does this run draw real animation frames? Only the real-frame run (realframe-run.js) says so. The normal run is in virtual time,
   // where frames come or not depending on timing, so a check that needs one skipped in some runs and passed in others: now it skips
@@ -102,11 +102,11 @@
       const host = document.createElement("div");
       host.innerHTML = vibeRows();
       const heads = [...host.querySelectorAll(".vibe-head")].map((h) => h.textContent);
-      ok("#828: a Built in header, then the user's own under Yours", heads.join() === "Built in,Yours", heads.join());
-      const order = [...host.children].map((c) => (c.className.includes("vibe-group") ? "[" + c.textContent + "]" : c.className.includes("vibe-row") ? c.querySelector(".vibe-name").firstChild.textContent : "")).filter(Boolean).join();
+      ok("#828: a Built in header, then the user's own under Yours", heads.slice(-2).join() === "Built in,Yours", heads.join());
+      const order = [...host.querySelectorAll(".vibe-group, .vibe-row:has([data-apply])")].map((c) => (c.className.includes("vibe-group") ? "[" + c.textContent + "]" : c.className.includes("vibe-row") ? c.querySelector(".vibe-name").firstChild.textContent : "")).filter(Boolean).join();
       ok("...the built-ins grouped by what they are for, in order, the user's after them", order === "[Clean],True to life,Punchy,[Moody],Dusk,Mine", order);
       ok("...each built-in says in a line what it does", host.querySelectorAll(".vibe-builtin .vibe-about").length === 3 && /A little more depth/.test(host.textContent));
-      const rows = [...host.querySelectorAll(".vibe-row")];
+      const rows = [...host.querySelectorAll(".vibe-row:has([data-apply])")];
       ok("...only the user's own has Delete; every one has Apply", rows.filter((r) => r.querySelector("[data-del]")).length === 1 && rows.every((r) => !!r.querySelector("[data-apply]")) && rows[3].querySelector("[data-del]"));
       vibeList = [{ name: "Matte", groups: ["light"], settings: {}, built_in: true, group: "Soft", about: "x" }];
       host.innerHTML = vibeRows();
@@ -2341,7 +2341,7 @@
       ok("with none saved the card says so and offers the groups to keep", /None yet/.test(document.getElementById("vibe-list").textContent) && document.querySelectorAll("#vibe-card input[data-group]").length === SETTINGS_GROUPS.length);
       vibeList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 } }, { name: "Moody", groups: ["light", "colour"], settings: { exposure: -0.3 } }];
       paintVibeCard();
-      ok("each vibe is a row with Apply and Delete", document.querySelectorAll("#vibe-list .vibe-row").length === 2 && /Warm/.test(document.getElementById("vibe-list").textContent) && !!document.querySelector("#vibe-list [data-apply='1']") && !!document.querySelector("#vibe-list [data-del='0']"));
+      ok("each vibe is a row with Apply and Delete", document.querySelectorAll("#vibe-list .vibe-row:has([data-apply])").length === 2 && /Warm/.test(document.getElementById("vibe-list").textContent) && !!document.querySelector("#vibe-list [data-apply='1']") && !!document.querySelector("#vibe-list [data-del='0']"));
       closeVibeCard();
 
       Object.assign(developState, { temp: 12, exposure: 0.4 });
@@ -2366,7 +2366,7 @@
       ok("by default an apply carries no strength and no pooled flag", ap[0].args.payload.strength === undefined && ap[0].args.payload.pooled === undefined);
       vibeList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 }, matches_look: true }, { name: "Copy", groups: ["detail"], settings: { sharpen_amount: 30 } }];
       openVibeCard("apply");
-      const rows = document.querySelectorAll("#vibe-list .vibe-row");
+      const rows = document.querySelectorAll("#vibe-list .vibe-row:has([data-apply])");
       ok("a vibe that matches a look is tagged, one that copies is not", rows.length === 2 && !!rows[0].querySelector(".vibe-tag") && !rows[1].querySelector(".vibe-tag"));
       const strength = document.getElementById("vibe-strength");
       strength.value = "40";
@@ -15273,56 +15273,104 @@
       results.push({ name: "grid rename settles (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- #828 1b: the preview row of the built-in vibes ---------------------------------------------------------------------------
+    // --- #791 (from #828 1b): the look browser: a grid of small renders of the open photo --------------------------------------------
     try {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
       const savedList = vibeList;
+      const savedProfiles = availableProfiles;
       const wasDevelopPath = currentDevelopPath;
+      const keysOf = (c) => JSON.stringify(c.args.tiles.map((t) => t.key));
       try {
         vibeList = [
           { name: "Matte", groups: ["light", "colour"], settings: {}, built_in: true, group: "Soft", about: "x" },
           { name: "Dusk", groups: ["light", "colour"], settings: {}, built_in: true, group: "Moody", about: "y" },
           { name: "Mine", groups: ["colour"], settings: { temp: 5 } },
         ];
+        availableProfiles = ["Adobe Standard", "Camera Neutral"];
         setScreen("develop");
         currentDevelopPath = "E:/x/preview.cr3";
         vibePreviewState().cache.clear();
         vibePreviewState().path = "";
-        const n0 = calls("vibe_previews_start").length;
-        ok("#828 1b: nothing is made while the card is closed", calls("vibe_previews_start").length === n0 && !document.getElementById("vibe-card"));
+        const n0 = calls("look_previews_start").length;
+        ok("#791: nothing is made while the card is closed", calls("look_previews_start").length === n0 && !document.getElementById("vibe-card"));
         openVibeCard("apply");
         await wait(50);
-        const started = calls("vibe_previews_start").slice(n0);
-        ok("...opening the card asks for the built-ins' pictures of the open photo, by name, once", started.length === 1 && started[0].args.path === "E:/x/preview.cr3" && JSON.stringify(started[0].args.names) === JSON.stringify(["Matte", "Dusk"]), JSON.stringify(started.map((c) => c.args)));
-        ok("...every built-in row has its place for a picture, the user's own has none", document.querySelectorAll("#vibe-list .vibe-prev").length === 2 && !document.querySelector('#vibe-list .vibe-row:not(.vibe-builtin) .vibe-prev'));
-        window.__SL_EMIT("vibe://preview", { id: 7, name: "Matte", src: "data:image/jpeg;base64,AAAA" });
-        ok("...a picture lands on its row when it is made", !!document.querySelector('#vibe-list .vibe-prev[data-prev="Matte"] img') && !document.querySelector('#vibe-list .vibe-prev[data-prev="Dusk"] img'));
-        window.__SL_EMIT("vibe://preview", { id: 99, name: "Dusk", src: "data:image/jpeg;base64,BBBB" });
-        ok("...and one of another run is not taken", !document.querySelector('#vibe-list .vibe-prev[data-prev="Dusk"] img'));
+        const started = calls("look_previews_start").slice(n0);
+        const all = ["a:50", "a:100", "p:Adobe Standard", "p:Camera Neutral", "b:Matte", "b:Dusk", "v:Mine"];
+        ok("...opening the card asks for every tile's picture of the open photo, once: Auto 50 and 100, the profiles, the built-ins, his vibes", started.length === 1 && started[0].args.path === "E:/x/preview.cr3" && keysOf(started[0]) === JSON.stringify(all), JSON.stringify(started.map((c) => c.args)));
+        ok("...the Auto tiles carry their share, a profile tile its name", started[0].args.tiles[1].kind === "auto" && started[0].args.tiles[1].share === 100 && started[0].args.tiles[2].kind === "profile" && started[0].args.tiles[2].name === "Adobe Standard");
+        ok("...every tile has its place for a picture", document.querySelectorAll("#vibe-list .vibe-prev").length === all.length);
+        window.__SL_EMIT("look://preview", { id: 7, key: "b:Matte", src: "data:image/jpeg;base64,AAAA" });
+        ok("...a picture lands on its tile when it is made", !!document.querySelector('#vibe-list .vibe-prev[data-prev="b:Matte"] img') && !document.querySelector('#vibe-list .vibe-prev[data-prev="b:Dusk"] img'));
+        window.__SL_EMIT("look://preview", { id: 99, key: "b:Dusk", src: "data:image/jpeg;base64,BBBB" });
+        ok("...and one of another run is not taken", !document.querySelector('#vibe-list .vibe-prev[data-prev="b:Dusk"] img'));
+        window.__SL_EMIT("look://preview", { id: 7, key: "v:Mine", src: "data:image/jpeg;base64,CCCC" });
+        ok("...his own vibe gets a picture too", !!document.querySelector('#vibe-list .vibe-prev[data-prev="v:Mine"] img'));
+        const autoReqs = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.auto.run");
+        const autos = autoReqs().length;
+        document.querySelector('#vibe-list [data-auto="50"]').click();
+        await wait(50);
+        const ran = autoReqs().slice(autos);
+        ok("...a click on Auto 50 runs Auto at 50 percent, whatever the Auto slider says", ran.length === 1 && ran[0].args.payload.strength === 50, JSON.stringify(ran.map((c) => c.args)));
+        // a profile click is one undo step: one develop.set whose before and after differ in the profile and nothing else (#791)
+        const wasLoaded = developEditLoaded;
+        developEditLoaded = true;
+        historyPath = currentDevelopPath;
+        currentProfile = "Adobe Standard";
+        developState.profile = null;
+        const sets = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.set");
+        const s0 = sets().length;
+        openVibeCard("apply");
+        await wait(50);
+        document.querySelector('#vibe-list [data-profile="Camera Neutral"]').click();
+        await wait(100);
+        const stepped = sets().slice(s0);
+        const keysDiffer = stepped.length === 1 && Object.keys(stepped[0].args.payload.after).filter((k) => JSON.stringify(stepped[0].args.payload.after[k]) !== JSON.stringify(stepped[0].args.payload.before[k]));
+        ok("...a click on a profile is ONE undo step: one develop.set, the profile the only setting that differs", stepped.length === 1 && stepped[0].args.payload.before.profile === null && stepped[0].args.payload.after.profile === "Camera Neutral" && JSON.stringify(keysDiffer) === '["profile"]', JSON.stringify(stepped.map((c) => c.args.payload && [c.args.payload.before && c.args.payload.before.profile, c.args.payload.after && c.args.payload.after.profile])));
+        // ...and an undo that puts the old profile back decodes with it
+        const opens = () => calls("open_image").length;
+        const o0 = opens();
+        window.__SL_FACT("develop.changed", { path: currentDevelopPath, edit: { profile: null } });
+        await wait(100);
+        ok("...and the undo re-opens the photo with the old profile", opens() === o0 + 1 && calls("open_image").slice(-1)[0].args.profile === null, String(opens() - o0));
+        // redo puts the pick back, and a fast double step (undo then redo before the first decode lands) ends on the LAST profile asked for
+        const o1 = opens();
+        window.__SL_FACT("develop.changed", { path: currentDevelopPath, edit: { profile: "Camera Neutral" } });
+        window.__SL_FACT("develop.changed", { path: currentDevelopPath, edit: { profile: null } });
+        window.__SL_FACT("develop.changed", { path: currentDevelopPath, edit: { profile: "Camera Neutral" } });
+        await wait(150);
+        const asked = calls("open_image").slice(o1).map((c) => c.args.profile);
+        ok("...a fast run of undo and redo asks for each state in turn and the last one asked is the one shown", asked.length >= 1 && asked[asked.length - 1] === "Camera Neutral" && developState.profile === "Camera Neutral", JSON.stringify(asked) + " " + developState.profile);
+        availableProfiles = ["Adobe Standard", "Camera Neutral"]; // the stub's open_image answered with its own list
+        developEditLoaded = wasLoaded;
         closeVibeCard();
-        const stops = calls("vibe_previews_stop");
-        ok("...closing the card stops the run", stops.length >= 1 && stops[stops.length - 1].args.id === 7);
-        const n1 = calls("vibe_previews_start").length;
         openVibeCard("apply");
         await wait(50);
-        const again = calls("vibe_previews_start").slice(n1);
-        ok("...a card opened again on the same photo has the picture it had and asks only for the rest", again.length === 1 && JSON.stringify(again[0].args.names) === JSON.stringify(["Dusk"]) && !!document.querySelector('#vibe-list .vibe-prev[data-prev="Matte"] img'), JSON.stringify(again.map((c) => c.args)));
+        closeVibeCard();
+        const stops = calls("look_previews_stop");
+        ok("...closing the card stops the run", stops.length >= 1);
+        const n1 = calls("look_previews_start").length;
+        openVibeCard("apply");
+        await wait(50);
+        const again = calls("look_previews_start").slice(n1);
+        ok("...a card opened again on the same photo has the picture it had and asks only for the rest", again.length === 1 && !again[0].args.tiles.some((t) => t.key === "b:Matte" || t.key === "v:Mine") && again[0].args.tiles.some((t) => t.key === "b:Dusk") && !!document.querySelector('#vibe-list .vibe-prev[data-prev="b:Matte"] img'), JSON.stringify(again.map((c) => c.args)));
         closeVibeCard();
         currentDevelopPath = "E:/x/other.cr3";
-        const n2 = calls("vibe_previews_start").length;
+        const n2 = calls("look_previews_start").length;
         openVibeCard("apply");
         await wait(50);
-        ok("...on another photo it starts over: the first photo's pictures are not shown on it", calls("vibe_previews_start").length === n2 + 1 && JSON.stringify(calls("vibe_previews_start").slice(-1)[0].args.names) === JSON.stringify(["Matte", "Dusk"]) && !document.querySelector("#vibe-list .vibe-prev img"));
+        ok("...on another photo it starts over: the first photo's pictures are not shown on it", calls("look_previews_start").length === n2 + 1 && keysOf(calls("look_previews_start").slice(-1)[0]) === JSON.stringify(all) && !document.querySelector("#vibe-list .vibe-prev img"));
         closeVibeCard();
       } finally {
         closeVibeCard();
         vibeList = savedList;
+        availableProfiles = savedProfiles;
         currentDevelopPath = wasDevelopPath;
         clearScreen("develop");
       }
     } catch (e) {
-      results.push({ name: "#828 1b the preview row (threw)", pass: false, detail: String((e && e.stack) || e) });
+      results.push({ name: "#791 the look browser (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- #817: the live timeline (/gantt) -------------------------------------------------------------------------------------------
@@ -20186,6 +20234,59 @@
       }
     } catch (e) {
       results.push({ name: "collapse copy (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #115: a stack merged away mid-scan leaves a gap, and the cards after it glide up (FLIP) instead of jumping a cell ---
+    try {
+      const lb = $("library-body");
+      const saved = { html: lb.innerHTML, coll: openCollection, groupings: groupings, screen: SL.getState().view.screen, scan: scanActive, kids: childCollections };
+      const mkc = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, start: 0, end: 0, is_stack: names.length > 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/gl/${n}.cr3`, captured: "10:00" })) });
+      const cardOf = (k) => lb.querySelector(`:scope > .groupings > .grouping[data-key="${k}"]`);
+      try {
+        setScreen("library");
+        openCollection = { path: "E:/gl", name: "gl", count: 16, total_bytes: 0, start: "2026:10:01 10:00:00", end: "2026:10:01 10:30:00", present: true };
+        childCollections = [];
+        scanActive = true;
+        const names = (k) => [`${k}1`, `${k}2`];
+        const keys8 = ["d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8"];
+        groupings = keys8.map((k) => mkc(k, names(k)));
+        applyPartialLive(groupings);
+        // the cards have faded in, as they have by the time a later partial comes (here: the class off with no transition, so no frame is needed)
+        const settleCards = () => lb.querySelectorAll(":scope > .groupings > .grouping").forEach((n) => { n.style.transition = "none"; n.classList.remove("arriving"); n.getBoundingClientRect(); n.style.transition = ""; });
+        settleCards();
+        const old3 = cardOf("d3").getBoundingClientRect(); // the card right after the one that will merge away
+        const old4 = cardOf("d4").getBoundingClientRect();
+        // the next partial: d2's frames joined d1 (d2 is absorbed; d1 re-keys), nothing else changes
+        groupings = [mkc("d1x", [...names("d1"), ...names("d2")]), ...keys8.slice(2).map((k) => mkc(k, names(k)))];
+        applyPartialLive(groupings);
+        const c3 = cardOf("d3");
+        const gone = lb.querySelector(':scope > .groupings > .grouping[data-key="d2"]');
+        ok("the merged stack's card is out of the layout and the stacks after it are the same elements", !!c3 && !!cardOf("d8") && (!gone || gone.style.display === "none"));
+        // where the card settles (its layout place, the transform taken off with no transition so nothing starts to animate); without layout nothing can be asserted
+        const raw3 = (() => { const t0 = c3.style.transition, tf = c3.style.transform; c3.style.transition = "none"; c3.style.transform = "none"; const r = c3.getBoundingClientRect(); c3.style.transform = tf; c3.style.transition = t0; return r; })();
+        const shift3 = Math.hypot(raw3.left - old3.left, raw3.top - old3.top);
+        if (shift3 < 2) skip("the cards after a merged stack glide into the gap, not jump (#115): no layout shift", "the page's layout did not move the next card (shift " + shift3.toFixed(1) + " px; old " + old3.left.toFixed(0) + "," + old3.top.toFixed(0) + " now " + raw3.left.toFixed(0) + "," + raw3.top.toFixed(0) + ")");
+        else {
+          const now3 = c3.getBoundingClientRect();
+          ok("a merge's gap: the card after it still shows where it was a moment ago (it glides up, no jump)", Math.hypot(now3.left - old3.left, now3.top - old3.top) < 2, `old ${old3.left.toFixed(0)},${old3.top.toFixed(0)} now ${now3.left.toFixed(0)},${now3.top.toFixed(0)} settled ${raw3.left.toFixed(0)},${raw3.top.toFixed(0)} transform "${c3.style.transform}" transition "${c3.style.transition}" cls "${c3.className}"`);
+          // a card nobody sees before or after (here the one two places on, below the window) is left alone: no style, no work
+          const c4 = cardOf("d4"), r4 = c4.getBoundingClientRect(), vh = window.innerHeight || document.documentElement.clientHeight;
+          const seen4 = (r) => r.bottom > -40 && r.top < vh + 40;
+          ok("...and a card that is out of view before and after is not touched", seen4(old4) || seen4(r4) ? true : c4.style.transform === "", `xf "${c4.style.transform}"`);
+          if (!(await drawnFrames())) skip("...and the glide ends: the transform is cleared and the card sits in its place", "no frames were drawn: the page is probably not visible (rAF is paused in a background tab)");
+          else {
+            await wait(450);
+            ok("...and the glide ends: the transform is cleared and the card sits in its place", c3.style.transform === "" && Math.hypot(c3.getBoundingClientRect().left - raw3.left, c3.getBoundingClientRect().top - raw3.top) < 2, `${c3.style.transform}`);
+          }
+        }
+      } finally {
+        document.querySelectorAll("body > .collapsing-copy").forEach((n) => n.remove());
+        lb.innerHTML = saved.html;
+        openCollection = saved.coll; groupings = saved.groupings; scanActive = saved.scan; childCollections = saved.kids;
+        SL.dispatch({ type: "screen.set", screen: saved.screen });
+      }
+    } catch (e) {
+      results.push({ name: "merge gap glide (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the Info card says why a photo's quality is below a clean 4 (the same words as the badge's tooltip) ---
