@@ -435,9 +435,10 @@ async function setKeyBinding(action, keys) {
 // to reach it was the devtools console, which is not a feature. This is the
 // press-to-bind UI over the same `setKeyBinding`, living in Settings.
 //
-// Deliberately one key per action rather than the list the table can hold:
-// every default that has two (next/prev's arrows, edit's Enter and E) keeps
-// both, and rebinding replaces the *primary* while leaving the rest intact.
+// An action holds a LIST of keys (#248): each is a chip that can be pressed to
+// replace it or crossed out (never the last one), and "Add another key" adds one.
+// A key another action owns, or one this action has already, is refused. The
+// lists are stored as the overrides, in the catalog's keymap setting.
 // A full multi-binding editor is SPEC C-9.2 and wants its own screen.
 const KEYMAP_LABELS = {
   pick: "Pick",
@@ -504,7 +505,7 @@ function keyOf(e) {
 const canonKey = (b) => (b.length === 1 || b.includes("+") ? b.toLowerCase() : b);
 
 // loose: the action listening for a keypress in the keymap editor: a modal capture
-let keymapCapture = null; // the action currently listening for a keypress
+let keymapCapture = null; // what is listening for a keypress: "act" (the first key of act), "act#2" (its third), "act#+" (a new one)
 
 /// The culling actions: what Settings > Culling shows of the keymap (all of it is under Keyboard).
 const CULLING_ACTIONS = ["pick", "reject", "unflag", "pickNext", "rejectNext", "red", "yellow", "green", "blue", "purple", "unlabel", "score0", "score1", "score2", "score3", "score4", "shortlist"];
@@ -516,22 +517,49 @@ function renderKeymapEditor() {
   });
 }
 
+/// The capture name of key `i` of `act` ("act" for the first), or of a new key ("act#+").
+const keymapSlot = (act, i) => (i === "+" ? `${act}#+` : i ? `${act}#${i}` : act);
+
 function renderKeymapEditorInto(host, actions) {
   host.innerHTML = actions
     .map((act) => {
       const keys = KEYMAP[act] || [];
-      const extra = keys.slice(1).map(keyLabel).join(" ");
+      const chips = (keys.length ? keys : [""])
+        .map((k, i) => {
+          const on = keymapCapture === keymapSlot(act, i);
+          return `<span class="keymap-chip"><button type="button" class="keymap-key${on ? " capturing" : ""}" data-bind="${act}" data-idx="${i}" title="Press, then the key that replaces this one">${on ? "press a key…" : esc(keyLabel(k || "—"))}</button>${
+            keys.length > 1 ? `<button type="button" class="keymap-x" data-unbind="${act}" data-idx="${i}" title="Remove this key" aria-label="Remove ${esc(keyLabel(k))}">×</button>` : ""
+          }</span>`;
+        })
+        .join("");
+      const adding = keymapCapture === keymapSlot(act, "+");
       return `<div class="keymap-row">
         <span class="keymap-act">${esc(KEYMAP_LABELS[act])}</span>
-        <button type="button" class="keymap-key${keymapCapture === act ? " capturing" : ""}"
-                data-bind="${act}">${keymapCapture === act ? "press a key…" : esc(keyLabel(keys[0] || "—"))}</button>
-        <span class="keymap-alt">${extra ? `also ${esc(extra)}` : ""}</span>
+        <span class="keymap-keys">${chips}<button type="button" class="link keymap-add${adding ? " capturing" : ""}" data-add="${act}">${adding ? "press a key…" : "Add another key"}</button></span>
       </div>`;
     })
     .join("");
   host.querySelectorAll("[data-bind]").forEach((b) => {
     b.onclick = () => {
-      keymapCapture = keymapCapture === b.dataset.bind ? null : b.dataset.bind;
+      const slot = keymapSlot(b.dataset.bind, +b.dataset.idx);
+      keymapCapture = keymapCapture === slot ? null : slot;
+      renderKeymapEditor();
+    };
+  });
+  host.querySelectorAll("[data-add]").forEach((b) => {
+    b.onclick = () => {
+      const slot = keymapSlot(b.dataset.add, "+");
+      keymapCapture = keymapCapture === slot ? null : slot;
+      renderKeymapEditor();
+    };
+  });
+  host.querySelectorAll("[data-unbind]").forEach((b) => {
+    b.onclick = () => {
+      const act = b.dataset.unbind;
+      const keys = (KEYMAP[act] || []).filter((_, i) => i !== +b.dataset.idx);
+      if (!keys.length) return; // an action keeps at least one key
+      keymapCapture = null;
+      setKeyBinding(act, keys);
       renderKeymapEditor();
     };
   });
@@ -559,7 +587,7 @@ document.addEventListener(
     }
     e.preventDefault();
     e.stopPropagation();
-    const act = keymapCapture;
+    const [act, slot] = keymapCapture.split("#"); // slot: undefined (the first key), "2" (the third), "+" (a new one)
     if (e.key === "Escape") {
       keymapCapture = null;
       renderKeymapEditor();
@@ -577,8 +605,16 @@ document.addEventListener(
       slog(`"${keyLabel(k)}" is already ${KEYMAP_LABELS[clash[0]] || clash[0]} — pick another key`, "warn");
       return;
     }
+    const have = KEYMAP[act] || [];
+    const at = slot === "+" ? have.length : +(slot || 0);
+    if (have.some((b, i) => i !== at && canonKey(b) === k)) {
+      slog(`"${keyLabel(k)}" is already one of ${KEYMAP_LABELS[act] || act}'s keys — pick another key`, "warn");
+      return;
+    }
     keymapCapture = null;
-    setKeyBinding(act, [k, ...(KEYMAP[act] || []).slice(1)]);
+    const next = have.slice();
+    next[at] = k; // replaces the key pressed on, or lands after the last
+    setKeyBinding(act, next);
     renderKeymapEditor();
   },
   true

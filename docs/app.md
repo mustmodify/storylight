@@ -392,7 +392,7 @@ same selection the merge bar and drag-to-merge use) — wired once via
 `document`-level delegation since both grids get replaced wholesale on every
 render. Bindings live in a `KEYMAP` table in `library-base.js`, persisted to the
 catalog (`keymap_get` and the `keymap.set` request) and rebound in Settings > Keyboard
-(#110). Every key the app reacts to goes through `keyAction`: pick, reject, clear, the
+(#110). An action holds a list of keys (#248): each key is a chip to press (replace) or cross out (never the last), and "Add another key" adds one; a key another action owns, or the action already has, is refused. Every key the app reacts to goes through `keyAction`: pick, reject, clear, the
 next/prev/back keys in the drawer, Develop and Analysis, copy and paste settings, the crop
 tool and the eyedropper (#258); the drawer's legend is built from the table. Esc / Back / the crumb / the mouse's side button return to
 the collection (the last one needs a native `WM_XBUTTONUP` forward from

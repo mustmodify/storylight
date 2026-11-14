@@ -7214,6 +7214,42 @@
       const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
       document.querySelector('[data-keymap-editor="all"] [data-bind="pick"]').dispatchEvent(tab);
       ok("Tab is not taken as a binding", JSON.stringify(KEYMAP) === savedKeys && keymapCapture === null, JSON.stringify(KEYMAP.pick));
+      // #248: more than one key per action
+      {
+        const press = (key) => document.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        const row = (act) => document.querySelector(`[data-keymap-editor="all"] [data-bind="${act}"]`).closest(".keymap-row");
+        const sets = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "keymap.set");
+        const stored = () => JSON.parse(sets().slice(-1)[0].args.payload.json);
+        renderKeymapEditor();
+        const n0 = sets().length;
+        KEYMAP.pick = ["p"];
+        renderKeymapEditor();
+        ok("#248: each key of an action is a chip, with an 'Add another key' button and no remove button while there is one key", row("pick").querySelectorAll(".keymap-key").length === 1 && !!row("pick").querySelector("[data-add]") && !row("pick").querySelector("[data-unbind]") && /Add another key/.test(row("pick").textContent), row("pick").textContent.replace(/\s+/g, " "));
+        row("pick").querySelector("[data-add]").click();
+        ok("...Add another key arms a capture for a new key", keymapCapture === "pick#+" && /press a key/.test(row("pick").textContent), String(keymapCapture));
+        press("q");
+        ok("...the key pressed is added after the others and saved with the keymap", JSON.stringify(KEYMAP.pick) === '["p","q"]' && sets().length === n0 + 1 && JSON.stringify(stored().pick) === '["p","q"]' && keymapCapture === null, JSON.stringify(KEYMAP.pick));
+        ok("...both are chips now, each with a remove button", row("pick").querySelectorAll(".keymap-key").length === 2 && row("pick").querySelectorAll("[data-unbind]").length === 2);
+        const keyAct = (k) => keyAction(new KeyboardEvent("keydown", { key: k }));
+        ok("...and either key does the action", keyAct("p") === "pick" && keyAct("q") === "pick");
+        row("pick").querySelector("[data-add]").click();
+        press("q");
+        ok("...a key the action already has is refused, and the list is unchanged", JSON.stringify(KEYMAP.pick) === '["p","q"]' && keymapCapture === "pick#+", JSON.stringify(KEYMAP.pick));
+        press("x");
+        ok("...a key another action owns is refused too (x is Reject)", JSON.stringify(KEYMAP.pick) === '["p","q"]' && keymapCapture === "pick#+" && !(KEYMAP.pick || []).includes("x"), JSON.stringify(KEYMAP.pick));
+        press("Escape");
+        ok("...Escape leaves the capture without a change", keymapCapture === null && JSON.stringify(KEYMAP.pick) === '["p","q"]');
+        row("pick").querySelectorAll("[data-bind]")[1].click();
+        ok("a chip pressed arms a capture of that key", keymapCapture === "pick#1", String(keymapCapture));
+        press("F9");
+        ok("...the key pressed replaces that one and leaves the other where it was", JSON.stringify(KEYMAP.pick) === '["p","F9"]' && JSON.stringify(stored().pick) === '["p","F9"]', JSON.stringify(KEYMAP.pick));
+        row("pick").querySelectorAll("[data-unbind]")[0].click();
+        ok("the cross removes a key and the change is saved", JSON.stringify(KEYMAP.pick) === '["F9"]' && JSON.stringify(stored().pick) === '["F9"]', JSON.stringify(KEYMAP.pick));
+        ok("...the last key has no cross: an action keeps one key", !row("pick").querySelector("[data-unbind]"));
+        row("pick").querySelector("[data-bind]").click();
+        press("p");
+        ok("...the first key is still replaced by pressing it", JSON.stringify(KEYMAP.pick) === '["p"]', JSON.stringify(KEYMAP.pick));
+      }
     } finally {
       if (startView && startView !== "settings") showView(startView);
       keymapCapture = null;

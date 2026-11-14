@@ -452,7 +452,12 @@
     }
     .keymap-key:hover { border-color: var(--dim); }
     .keymap-key.capturing { border-color: var(--accent); color: var(--accent); }
-    .keymap-alt { color: var(--faint); font-size: 11.5px; }
+    .keymap-keys { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .keymap-chip { display: inline-flex; align-items: center; gap: 2px; }
+    .keymap-x { background: none; border: 0; color: var(--faint); cursor: pointer; font-size: 14px; line-height: 1; padding: 0 3px; }
+    .keymap-x:hover { color: var(--text); }
+    .keymap-add { font-size: 11.5px; }
+    .keymap-add.capturing { color: var(--accent); }
     /* Reorderable list (Settings → Develop → Technical card order). */
     .order-list { display: flex; flex-direction: column; gap: 2px; }
     .order-row { display: flex; align-items: center; gap: 8px; padding: 1px 0; }
