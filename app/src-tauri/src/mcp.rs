@@ -5217,11 +5217,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let coll = root.join("shoot");
         std::fs::create_dir_all(&coll).unwrap();
+        // #887: these stack edits make the process-wide stacking receiver (registered below, kept for the life of the process) scan this
+        // collection in the background, and each scan job writes its signature records into whatever local_data_dir() names when IT writes. With
+        // no redirect that was the real folder, or another test's redirected one (the records of these four one-byte files share one content key,
+        // so that test then found the name in both). So this holds a redirect of its own, and `_settled` (declared after it, so dropped before it)
+        // waits for those scans to end before it lets go.
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
         for f in ["a.jpg", "b.jpg", "c.jpg", "d.jpg"] {
             std::fs::write(coll.join(f), b"x").unwrap();
         }
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         let coll_path = pathkey::canon_keep_case(&coll.to_string_lossy());
+        struct Settled(String);
+        impl Drop for Settled {
+            fn drop(&mut self) {
+                storylight_bus::bus().wait_idle(std::time::Duration::from_secs(10)); // every request this test sent has been handled
+                crate::stacking::wait_idle(&self.0); // and the grouping it started has ended
+            }
+        }
+        let _settled = Settled(coll_path.clone());
         cat.collection_add(&coll_path, "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         crate::commands::init(cat.clone());
@@ -5656,6 +5670,9 @@ mod tests {
         assert_eq!(flag(&pa), -1, "Claude redoes its own step: {t}");
 
         drop(ctx);
+        // the scans its edits started have ended and written under this test's own redirect, and none of it is in the real folder
+        drop(_settled);
+        _cache.assert_cached_only_here();
         let _ = std::fs::remove_dir_all(&root);
     }
 }
