@@ -2794,6 +2794,7 @@ fn main() {
             ingest_cmds::ingest_reveal,
             library_cmds::library_collections,
             library_cmds::library_prints,
+            library_cmds::overflow_places,
             library_cmds::library_photos,
             privacy::collection_privacy_get,
             privacy::collection_lock_set,

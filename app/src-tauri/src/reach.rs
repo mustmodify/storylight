@@ -61,6 +61,24 @@ impl Reach {
     }
 }
 
+impl Reach {
+    /// Is this collection inside an Overflow place (the Library page's "Overflow" place, #884)? Settings only, no disk.
+    pub fn is_overflow(&self, path: &str) -> bool {
+        root_of_in(&self.settings, path).is_some_and(|r| r.kind == RootKind::Overflow)
+    }
+}
+
+/// One Overflow place and whether its folder is there now (Settings > Overflow shows Online or Offline, #884). One `is_dir` each.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PlaceState {
+    pub path: String,
+    pub online: bool,
+}
+
+pub fn overflow_place_states(settings: &ing::Settings) -> Vec<PlaceState> {
+    settings.overflow.iter().map(|o| PlaceState { path: o.path.clone(), online: !o.path.trim().is_empty() && Path::new(o.path.trim()).is_dir() }).collect()
+}
+
 /// Is the collection at `path` offline right now? For the code that would otherwise scan a folder that is not there.
 pub fn is_offline(cat: &Catalog, path: &str) -> bool {
     Reach::new(cat).state(path) == State::Offline
@@ -199,6 +217,26 @@ mod tests {
         let lp = ing::pathkey::canon_keep_case(&lib_coll.to_string_lossy());
         cat.collection_add(&lp, "S", "registered").unwrap();
         assert_eq!(describe(&cat, &mut Reach::new(&cat), &lp, "S", None).count, 1, "a library collection is still read from its folder");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_overflow_flag_and_the_place_states_follow_the_settings_and_the_drive() {
+        let (base, cat, lib_dir, m) = world("places");
+        let (ov, lp) = (m.join("1999"), lib_dir.join("2026"));
+        put(&ov, "a.cr3");
+        put(&lp, "b.cr3");
+        let (ov, lp) = (ing::pathkey::canon_keep_case(&ov.to_string_lossy()), ing::pathkey::canon_keep_case(&lp.to_string_lossy()));
+        let r = Reach::new(&cat);
+        assert!(r.is_overflow(&ov) && !r.is_overflow(&lp), "only a collection inside an Overflow place is Overflow");
+        let s = cat.settings();
+        let st = overflow_place_states(&s);
+        assert_eq!((st.len(), st[0].online), (1, true), "plugged in: {st:?}");
+        std::fs::remove_dir_all(base.join("M")).unwrap();
+        assert!(!overflow_place_states(&s)[0].online, "unplugged: offline, and still listed");
+        let mut blank = s.clone();
+        blank.overflow[0].path = "  ".into();
+        assert!(!overflow_place_states(&blank)[0].online, "an empty path is not online");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

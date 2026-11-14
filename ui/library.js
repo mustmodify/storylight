@@ -826,8 +826,47 @@ async function fillPrints(body, list) {
   }
 }
 
-/// The Library list's head (STYLE.md "Screen layout", #673): the name, then the actions.
-function libraryRootHeadHtml() {
+// ------------------------------------------------------------------ the Library's two places (#884)
+// A collection read in place from an Overflow folder (#870) shows in the Overflow place, every other in the Library place; a switch of two buttons
+// under the name chooses, in every collection set, and is there only when there is an Overflow place set or an Overflow collection to show.
+// The choice is remembered per set. (The sets are Library, Archived and Sensitive: this is not a fourth set, the collection list is the same.)
+
+const LIBRARY_PLACES = [
+  { id: "library", label: "Library", tip: "Collections in the library folder" },
+  { id: "overflow", label: "Overflow", tip: "Collections read in place from the Overflow folders" },
+];
+
+function overflowPlaceSet() {
+  const s = typeof settings === "object" && settings ? settings : {};
+  return (s.overflow || []).some((o) => (o.path || "").trim() !== "");
+}
+
+/// The place `set` shows: the remembered one, the Library place unless Overflow was chosen and there is an Overflow to show.
+function libraryPlaceOf(set, anyOverflow) {
+  let v = "";
+  try {
+    v = localStorage.getItem(`sl.libraryPlace.${set}`) || "";
+  } catch (_) {}
+  return v === "overflow" && (anyOverflow || overflowPlaceSet()) ? "overflow" : "library";
+}
+
+function libraryPlaceSet(set, place) {
+  try {
+    localStorage.setItem(`sl.libraryPlace.${set}`, place);
+  } catch (_) {}
+}
+
+function libraryPlaceSwitchHtml(anyOverflow, place) {
+  if (!anyOverflow && !overflowPlaceSet()) return "";
+  return (
+    `<div class="place-switch" role="group" aria-label="Place">` +
+    LIBRARY_PLACES.map((p) => `<button type="button" class="btn" data-library-place="${p.id}" aria-pressed="${p.id === place}" title="${esc(p.tip)}">${p.label}</button>`).join("") +
+    `</div>`
+  );
+}
+
+/// The Library list's head (STYLE.md "Screen layout", #673): the name, then the actions; under it the places switch when there is an Overflow.
+function libraryRootHeadHtml(anyOverflow = false, place = "library") {
   // The name is the collection-set-view showing (#707): Library, Archived or Sensitive; Utilities > View Collections switches it.
   return (
     `<div class="screen-head"><h2 class="screen-name">${esc(collectionSetLabel(currentCollectionSet()))}</h2>` +
@@ -837,7 +876,8 @@ function libraryRootHeadHtml() {
     headerMenuHtml("library-view", "View", "view", libraryViewCardHtml(libraryViewOf(currentCollectionSet()))) +
     `</div>` +
     `<div class="actions-more">${headerMenuHtml("library-utilities", "Utilities", "utilities", viewCollectionsCardHtml())}</div>` +
-    `</div></div>`
+    `</div></div>` +
+    libraryPlaceSwitchHtml(anyOverflow, place)
   );
 }
 
@@ -851,6 +891,12 @@ function wireLibraryRootHead() {
       if (!r.checked) return;
       libraryViewSet(currentCollectionSet(), r.dataset.libraryView);
       closeHeaderMenus();
+      renderLibraryRoot();
+    };
+  });
+  $("library-body").querySelectorAll("[data-library-place]").forEach((b) => {
+    b.onclick = () => {
+      libraryPlaceSet(currentCollectionSet(), b.dataset.libraryPlace);
       renderLibraryRoot();
     };
   });
@@ -872,7 +918,7 @@ async function renderLibraryRoot() {
   verifyFailed = {};
   // STYLE.md "Screen layout" (#673): no breadcrumbs at the top level; the name row, then the actions row.
   $("library-crumbs").innerHTML = "";
-  const rootHead = libraryRootHeadHtml();
+  let rootHead = libraryRootHeadHtml(false, libraryPlaceOf(showing, false));
   $("library-body").innerHTML = rootHead + '<div class="empty">Reading library…</div>';
   wireLibraryRootHead();
   let listed;
@@ -888,11 +934,19 @@ async function renderLibraryRoot() {
   }
   // The user opened a collection while this was reading: its screen is not for the list to draw over.
   if (openCollection) return;
-  collections = listed;
+  // The two places (#884): the same list, the Overflow collections apart from the rest
+  const anyOverflow = listed.some((c) => c.overflow);
+  const place = libraryPlaceOf(showing, anyOverflow);
+  rootHead = libraryRootHeadHtml(anyOverflow, place);
+  collections = listed.filter((c) => (place === "overflow" ? !!c.overflow : !c.overflow));
   if (!collections.length) {
     $("library-body").innerHTML =
       rootHead +
-      (showing === "library"
+      (place === "overflow"
+        ? `<div class="empty">No Overflow ${esc(collectionSetLabel(showing))} collections.<br><small>Settings &rsaquo; Overflow: “Read Overflow now” adds the collections of each place.</small></div>`
+        : listed.length
+        ? `<div class="empty">Every ${esc(collectionSetLabel(showing))} collection is in Overflow.<br><small>Choose Overflow above.</small></div>`
+        : showing === "library"
         ? '<div class="empty">No collections yet.<br><small>Import a card, or “+ Add collection” to point at an existing folder.</small></div>'
         : `<div class="empty">No ${esc(collectionSetLabel(showing))} collections.<br><small>Tick ${esc(collectionSetLabel(showing))} in a collection's Utilities card to put it here.</small></div>`);
     wireLibraryRootHead();
@@ -916,7 +970,7 @@ async function renderLibraryRoot() {
           `<div class="coll-card ${c.present ? "" : "missing"}${isClosedTile(c) ? " locked" : ""}" data-i="${i}">
              ${isClosedTile(c) ? LOCK_ART_HTML : prints ? `<div class="stack print">${printStackHtml(c, null, showing === "sensitive" && c.sensitive)}</div>` : `<img class="thumb${c.cover ? " ph" : ""}" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover, undefined, showing === "sensitive" && c.sensitive))}"` : ""} alt="">`}
              <h3>${c.locked ? `<span class="lock-mark" title="${c.unlocked_secs ? "Locked; open for now" : "Locked"}">🔒</span> ` : ""}${esc(c.name)}</h3>
-             <small>${c.present ? "" : "Not found on disk · "}${
+             <small>${c.present ? "" : "Not found on disk · "}${c.offline ? `<span class="offline-word">Offline</span>${c.start ? " · " : ""}` : ""}${
             c.start ? esc(dateAndRange(c.start, c.end)) : ""
           }</small>
              <small>${plural(c.count, "photo")} · ${fmtBytes(c.total_bytes)}</small>
@@ -2928,6 +2982,7 @@ function renderCollectionNow(keepLoupe = false) {
         <span>${importingColls.has(c.path) ? `<span id="import-status">${esc(importStatusText(importingColls.get(c.path)))}</span>` : shownCountText()}</span>
         <span>${plural(shown.length, "stack")}</span>
         <span>${fmtBytes(c.total_bytes)}</span>
+        ${c.offline ? `<span class="offline-word" title="Its drive is not there. Everything the catalog holds is shown; it comes back when the drive does.">Offline</span>` : ""}
       </div>
       ${scanActive ? `
       <div class="scan-strip">

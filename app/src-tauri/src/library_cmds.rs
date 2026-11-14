@@ -84,14 +84,24 @@ pub fn library_collections(
         .map(|(_, (path, name, _source, cover))| (path.clone(), name.clone(), cover.clone()))
         .collect();
     let now = std::time::Instant::now();
+    let reach = crate::reach::Reach::new(&cat.0);
     let tiles = dated_by_exif(&cat.0, crate::reach::collections_described(&cat.0, &entries))
         .into_iter()
         .map(|c| {
             let p = all.get(&ing::pathkey::canon(&c.path)).cloned().unwrap_or_default();
-            crate::privacy::tile(c, &p, &state, now)
+            let overflow = reach.is_overflow(&c.path);
+            let mut t = crate::privacy::tile(c, &p, &state, now);
+            t.overflow = overflow;
+            t
         })
         .collect();
     Ok(tiles)
+}
+
+/// The Overflow places of Settings and whether each folder is there now (#884): `[{path, online}]`, in the settings' order.
+#[tauri::command(async)]
+pub fn overflow_places(cat: tauri::State<'_, CatalogState>) -> Result<Vec<crate::reach::PlaceState>, String> {
+    Ok(crate::reach::overflow_place_states(&cat.0.settings()))
 }
 
 /// Every photo of a collection that the catalog holds (#871, the Library page's Photos view), as `[path, file name]` in shooting order (capture time,

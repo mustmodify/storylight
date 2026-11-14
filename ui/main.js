@@ -1853,12 +1853,13 @@ function setBorderSetting(key, value) {
   $(BORDER_FIELDS[key][0]).value = String(value);
   return saveSettings();
 }
-const SETTINGS_SECTIONS = ["import", "organize", "culling", "develop", "quality", "export", "keyboard", "integrations", "advanced"];
+const SETTINGS_SECTIONS = ["import", "organize", "overflow", "culling", "develop", "quality", "export", "keyboard", "integrations", "advanced"];
 
 /// The sections' icons: outline, stroke 2, round caps, the family of the header menus' icons (header-menus.js).
 const SETTINGS_ICONS = {
   import: '<rect x="6" y="3" width="12" height="18" rx="2"/><path d="M10 7v3M14 7v3"/>',
   organize: '<path d="M3 7a2 2 0 0 1 2 -2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z"/>',
+  overflow: '<rect x="3" y="14" width="18" height="6" rx="2"/><path d="M5 14l2 -8h10l2 8"/><path d="M7 17h.01"/>',
   culling: '<path d="M5 21v-16"/><path d="M5 5h13l-2.5 4l2.5 4h-13"/>',
   develop: '<path d="M6 4v4M6 12v8M12 4v10M12 18v2M18 4v2M18 10v10"/><circle cx="6" cy="10" r="2"/><circle cx="12" cy="16" r="2"/><circle cx="18" cy="8" r="2"/>',
   quality: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18M3 12h18"/><path d="M7.5 7.5l9 9"/>',
@@ -1952,6 +1953,7 @@ function fillSettingsForm() {
   $("rcd-export").checked = settings.rcd_export !== false;
   document.querySelectorAll(".field-error").forEach((e) => (e.hidden = true));
   updateTmplPreview();
+  paintOverflowSettings();
 }
 
 /// Settings > Organize > Removed from Storylight (#859): the photos removed with Remove, grouped by collection, each with Bring back.
@@ -2219,6 +2221,172 @@ $("browse-lensfun").onclick = async () => {
 $("copy-lensfun-url").onclick = async () => {
   try { await navigator.clipboard.writeText($("lensfun-url").textContent.trim()); } catch (e) { slog(`lensfun link not copied: ${e}`, "warn"); }
 };
+// ------------------------------------------------------------------ Settings > Overflow (#884)
+// The read-in-place places (#870): a name and a folder each, the Online or Offline word (asked of the backend, which looks at the drive), add and
+// remove, and the Read Overflow now button (the `library.overflow.run` request: progress, Cancel, one report line). The folders a place skips and the
+// ones it marks Sensitive are shown as they are and not edited here. Each change saves as every setting does, so a refusal is said under the list and
+// a place on a drive that is not there saves.
+
+// What `overflow_places` last said, [{path, online}] in the saved order, and the running Read Overflow's task id, are kept on the page's own elements
+// (no state of their own to keep honest): the words of the rows read the first, the button the second.
+function overflowStatesGet() {
+  try {
+    return JSON.parse($("overflow-places").dataset.states || "[]");
+  } catch (e) {
+    return [];
+  }
+}
+function overflowTaskGet() {
+  const v = $("overflow-read").dataset.task;
+  return v ? Number(v) : null;
+}
+function overflowTaskSet(id) {
+  if (id === null) delete $("overflow-read").dataset.task;
+  else $("overflow-read").dataset.task = String(id);
+}
+
+function overflowRowHtml(o, i) {
+  const list = (a) => (a && a.length ? a.map((p) => esc(p)).join("; ") : "none");
+  return (
+    `<div class="ov-place" data-ov="${i}">` +
+    `<div class="ov-top"><input type="text" class="ov-name" value="${esc(o.name || "")}" placeholder="Name in the Library" aria-label="Name of the place"><span class="ov-state"></span>` +
+    `<button type="button" class="btn ov-remove">Remove</button></div>` +
+    `<div class="row"><input type="text" class="ov-path" value="${esc(o.path || "")}" placeholder="M:\\media" aria-label="Folder of the place"><button type="button" class="btn ov-browse">Browse&hellip;</button></div>` +
+    `<div class="ov-list">Skipped: ${list(o.exclude)}</div><div class="ov-list">Sensitive: ${list(o.sensitive)}</div></div>`
+  );
+}
+
+/// The places the form shows, as settings: a row with no folder yet (just added) is not saved until it has one.
+function overflowFromForm() {
+  const host = $("overflow-places");
+  if (!host || host.dataset.painted !== "1") return settings.overflow || []; // not drawn yet: the saved ones travel as they were
+  const saved = settings.overflow || [];
+  return [...host.querySelectorAll(".ov-place")]
+    .map((r) => {
+      const old = saved[Number(r.dataset.ov)] || null; // a row added now has no saved self (index -1)
+      return { path: r.querySelector(".ov-path").value.trim(), name: r.querySelector(".ov-name").value.trim() || "Overflow", exclude: old ? old.exclude || [] : [], sensitive: old ? old.sensitive || [] : [] };
+    })
+    .filter((o) => o.path !== "");
+}
+
+/// Draw each saved place, then ask which are there.
+function paintOverflowSettings() {
+  const host = $("overflow-places");
+  if (!host) return;
+  const list = settings.overflow || [];
+  host.innerHTML = list.length ? list.map(overflowRowHtml).join("") : `<p class="hint" id="overflow-none">No place yet. Add one, like M:\\media.</p>`;
+  host.dataset.painted = "1";
+  host.querySelectorAll(".ov-place").forEach(wireOverflowRow);
+  paintOverflowButtons();
+  refreshOverflowStates();
+}
+
+async function refreshOverflowStates() {
+  try {
+    $("overflow-places").dataset.states = JSON.stringify((await invoke("overflow_places")) || []);
+  } catch (e) {
+    $("overflow-places").dataset.states = "[]";
+  }
+  paintOverflowStates();
+}
+
+/// The Online / Offline word of each row: of the folder as saved; a row not saved yet says so.
+function paintOverflowStates() {
+  document.querySelectorAll("#overflow-places .ov-place").forEach((r) => {
+    const el = r.querySelector(".ov-state");
+    const st = overflowStatesGet()[Number(r.dataset.ov)];
+    const here = r.querySelector(".ov-path").value.trim();
+    const known = st && here !== "" && st.path.trim() === here;
+    el.textContent = known ? (st.online ? "Online" : "Offline") : "Not saved yet";
+    el.classList.toggle("online", !!known && st.online);
+    el.classList.toggle("offline", !!known && !st.online);
+  });
+}
+
+function wireOverflowRow(row) {
+  const changed = async () => {
+    const before = JSON.stringify(overflowFromForm());
+    await saveSettings();
+    // saved as typed: draw again from the saved places (rows are numbered by them); a refusal leaves what was typed where it is
+    if (JSON.stringify(settings.overflow || []) === before && ![...document.querySelectorAll("#overflow-places .ov-path")].some((i) => i.value.trim() === "")) paintOverflowSettings();
+    else paintOverflowStates();
+    paintOverflowButtons();
+  };
+  row.querySelector(".ov-name").addEventListener("change", changed);
+  row.querySelector(".ov-path").addEventListener("change", changed);
+  row.querySelector(".ov-browse").onclick = async () => {
+    const p = row.querySelector(".ov-path");
+    const d = await open({ directory: true, title: "Choose the Overflow folder", defaultPath: p.value || undefined });
+    if (d) {
+      p.value = d;
+      p.dispatchEvent(new Event("change"));
+    }
+  };
+  row.querySelector(".ov-remove").onclick = async () => {
+    const saved = Number(row.dataset.ov) >= 0;
+    if (saved && !(await askUser(`Remove the place “${row.querySelector(".ov-name").value || row.querySelector(".ov-path").value}”? Its collections stay in Storylight; the photos are not touched.`, { okLabel: "Remove", cancelLabel: "Keep" }))) return;
+    row.remove();
+    if (saved) await changed();
+    else if (!document.querySelector("#overflow-places .ov-place")) paintOverflowSettings();
+  };
+}
+
+$("overflow-add").onclick = () => {
+  const host = $("overflow-places");
+  const none = $("overflow-none");
+  if (none) none.remove();
+  host.dataset.painted = "1";
+  host.insertAdjacentHTML("beforeend", overflowRowHtml({ name: "Overflow", path: "", exclude: [], sensitive: [] }, -1));
+  const row = host.lastElementChild;
+  wireOverflowRow(row);
+  paintOverflowStates();
+  row.querySelector(".ov-path").focus();
+};
+
+/// The Read Overflow now button's face: its word, the progress while it runs; off when no place is saved.
+function paintOverflowButtons() {
+  const b = $("overflow-read");
+  if (!b) return;
+  if (overflowTaskGet() === null) {
+    b.textContent = "Read Overflow now";
+    b.disabled = !(settings.overflow || []).some((o) => (o.path || "").trim() !== "");
+    b.title = "Walk each place and add the collections found. Nothing is copied or written to the drive.";
+    return;
+  }
+  b.disabled = false;
+  const t = (typeof tasksList !== "undefined" ? tasksList : []).find((x) => x.id === overflowTaskGet());
+  b.textContent = t && t.done ? `Cancel · ${t.done} folder${t.done === 1 ? "" : "s"} read` : "Cancel · reading folders…";
+  b.title = "Stop reading Overflow. What it has added stays; run it again to finish.";
+}
+
+$("overflow-read").onclick = async () => {
+  if (overflowTaskGet() !== null) {
+    cancelTask(overflowTaskGet());
+    return;
+  }
+  try {
+    const r = await Bus.request("library.overflow.run", {});
+    overflowTaskSet(r.task);
+    $("overflow-report").textContent = "";
+    paintOverflowButtons();
+  } catch (e) {
+    showKeyHint(`Couldn't read Overflow: ${String(e).replace(/^Error: /, "")}`);
+  }
+};
+
+Bus.on("task/", (payload, msg) => {
+  if (overflowTaskGet() === null || !payload || payload.id !== overflowTaskGet()) return;
+  if (msg.topic === "task/progress") return void paintOverflowButtons();
+  if (msg.topic !== "task/done" && msg.topic !== "task/error") return;
+  overflowTaskSet(null);
+  const text = payload.detail === "cancelled" ? "Stopped. What was read stays; read again to finish." : String(payload.detail || "");
+  $("overflow-report").textContent = text;
+  slog(`overflow read: ${text}`);
+  paintOverflowButtons();
+  refreshOverflowStates();
+  if (typeof openCollection !== "undefined" && !openCollection && onScreen("library")) renderLibraryRoot(); // the new collections show
+});
+
 /// The settings as the form has them now.
 function settingsFromForm() {
   return {
@@ -2245,7 +2413,7 @@ function settingsFromForm() {
     rcd_preview_view: $("rcd-preview-view").checked,
     rcd_develop: $("rcd-develop").checked,
     rcd_export: $("rcd-export").checked,
-    overflow: settings.overflow || [], // the read-in-place places (#870) have no field in the form yet: they travel as they were, never reset by a save
+    overflow: overflowFromForm(), // the read-in-place places (#870, Settings > Overflow, #884)
   };
 }
 
