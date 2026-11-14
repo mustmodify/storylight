@@ -90,6 +90,7 @@ pub fn refresh_all_later(cat: Arc<Catalog>) {
     crate::tasks::spawn_job_task(spec, move |task| {
         let mut changed = 0;
         for (i, dir) in todo.iter().enumerate() {
+            crate::tasks::throttle_for_item(crate::tasks::Resource::Io, task, true); // a chore: waits while JW's own work is using the disk
             changed += refresh_under(&cat, dir);
             crate::tasks::progress(task, i + 1);
         }
@@ -138,6 +139,7 @@ pub fn init(cat: Arc<Catalog>) {
     crate::tasks::spawn_job_task(spec, move |task| {
         let mut changed = 0;
         for (i, dir) in todo.iter().enumerate() {
+            crate::tasks::throttle_for_item(crate::tasks::Resource::Io, task, true); // a chore: waits while JW's own work is using the disk
             changed += refresh_under(&cat, dir);
             crate::tasks::progress(task, i + 1);
         }
