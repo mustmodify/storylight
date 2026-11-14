@@ -274,16 +274,24 @@ mod tests {
     /// A bus with the bridge wired the way `init` wires it, its sender `send`, and a second subscriber that records when each
     /// message reached it.
     fn rig(send: impl Fn(Vec<Message>) + Send + 'static) -> (storylight_bus::Bus, Arc<Mutex<Vec<(String, Instant)>>>) {
+        let (bus, seen, _outbox) = rig_with_outbox(send);
+        (bus, seen)
+    }
+
+    /// [`rig`], and the outbox too, so a test can wait until what it published has reached it (delivery to a subscriber is not synchronous with
+    /// `publish`: a sleep is a guess at that, #890).
+    fn rig_with_outbox(send: impl Fn(Vec<Message>) + Send + 'static) -> (storylight_bus::Bus, Arc<Mutex<Vec<(String, Instant)>>>, Arc<Outbox>) {
         let bus = storylight_bus::Bus::new();
         let outbox = Outbox::new();
         spawn_bridge(outbox.clone(), send);
-        let sub = bus.subscribe(Filter::All, move |m| outbox.push(m.clone()));
+        let to_outbox = outbox.clone();
+        let sub = bus.subscribe(Filter::All, move |m| to_outbox.push(m.clone()));
         std::mem::forget(sub);
         let seen: Arc<Mutex<Vec<(String, Instant)>>> = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
         let other = bus.subscribe(Filter::All, move |m| log.lock().unwrap().push((m.topic.clone(), Instant::now())));
         std::mem::forget(other);
-        (bus, seen)
+        (bus, seen, outbox)
     }
 
     /// #765: the outbox counts the messages waiting for the window, and the count falls to nothing once the bridge takes them.
@@ -355,19 +363,23 @@ mod tests {
         let gate = Arc::new(Mutex::new(()));
         let held = gate.lock().unwrap(); // the window is busy until this is let go
         let g = gate.clone();
-        let (bus, _seen) = rig(move |batch| {
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let e = entered.clone();
+        let (bus, _seen, outbox) = rig_with_outbox(move |batch| {
+            e.store(true, Ordering::SeqCst); // the bridge is in the window send (#890: a signal, not a 40 ms guess)
             drop(g.lock().unwrap());
             s.lock().unwrap().push(batch);
         });
         bus.publish(Message::backend("fact/first", Value::Null)); // held in the blocked send
-        std::thread::sleep(Duration::from_millis(40));
+        wait_for_long("the bridge to be inside its blocked send", || entered.load(Ordering::SeqCst));
         for i in 0..50 {
             bus.publish(Message::backend("health/sample", serde_json::json!({ "n": i })));
             if i % 10 == 0 {
                 bus.publish(Message::backend(format!("job{i}/done"), serde_json::json!({ "n": i })));
             }
         }
-        std::thread::sleep(Duration::from_millis(40));
+        // all 55 have reached the outbox (delivery is not synchronous with publish), with the window still blocked; the first is in the send
+        wait_for_long("all 55 messages to be waiting for the window", || outbox.line().read(false).0 == 55);
         drop(held);
         wait_for("everything to be sent", || {
             let all: Vec<_> = sent.lock().unwrap().iter().flatten().map(|m| m.topic.clone()).collect();
