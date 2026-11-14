@@ -28,21 +28,26 @@ that traps them. These are fine as-is and independent of the global stack:
 
 ### 2. Global overlays (fixed, escape their parent)
 
-Anything `position: fixed` that floats over the whole app. **Current values are
-ad-hoc and out of order** (e.g. the tasks panel at 600 sits above the decode
-menu at 400 and the health dropdown at 50 for no reason). Target scale — leave
-gaps, pick the tier by *role*, not by "bigger than the thing it covers":
+Anything `position: fixed` that floats over the whole app. Every one is on the
+scale below since #421, through the variables on `:root` in `ui/index.html`
+(`--z-sticky`, `--z-drawer`, ...): pick the tier by *role*, not by "bigger than the
+thing it covers", and write `z-index: var(--z-<tier>)`. Where an order already
+existed inside a tier it is kept with a `calc()` offset (the tasks panel is
+`calc(var(--z-popover) + 10)`, over the palette).
 
-| tier | z | members |
-|---|--:|---|
-| sticky chrome | 100 | condensed collection header (`.coll-compact`, now 30) |
-| drawers / sheets | 200 | stack drawer (`.stack-loupe`, now 40), stack-merge action bar (`#gmerge-bar`, now 50) |
-| popovers / dropdowns | 300 | header dropdowns — tasks panel (now 600), health breakdown (now 50) |
-| context menus | 400 | right-click menus (`.ctx-menu` now 1000, `.decode-menu` 400) |
-| transient drag / marquee | 500 | drag ghosts (now 999), marquee (`.rubber-band` 950), fly-ghosts (900) |
-| modal dialogs | 600 | `<dialog>` (the HDR undo question and the like) — the browser's top layer already wins; a value is belt-and-suspenders |
-| startup splash | 9000 | `#sl-loading` — covers everything until first render |
-| debug panels | — | `#bus-log` message-bus log (`ui/bus.js`, now 2147483000) — no tier assigned yet |
+| tier | var | z | members |
+|---|---|--:|---|
+| sticky chrome | `--z-sticky` | 100 | condensed collection header (`.coll-compact`) |
+| drawers / sheets | `--z-drawer` | 200 | stack drawer (`.stack-loupe`), Winnow view (the drawer itself; its chrome `+10`), stack-merge bars (`#merge-bar`; `#gmerge-bar` is `+5`), the Gantt; the full view is `+5` (over the drawer), preview-view `-10` (under it) |
+| popovers / dropdowns | `--z-popover` | 300 | header dropdowns and cards (`.hcard`, the health breakdown), the command palette, the Copy settings card, the paste bar, the key hint; the tasks panel is `+10` |
+| context menus | `--z-menu` | 400 | right-click menus (`.ctx-menu`, `.decode-menu`, `.tr-menu`) |
+| transient drag / marquee | `--z-drag` | 500 | drag ghosts, the rubber band and HDR marquee, fly-, entry- and mask-ghosts |
+| modal dialogs | `--z-modal` | 600 | `.rm-overlay` and `<dialog>` (the browser's top layer already wins; a value is belt-and-suspenders) |
+| startup splash | `--z-splash` | 9000 | `#sl-loading`: covers everything until first render |
+| debug panels | | | `#bus-log` message-bus log (`ui/bus.js`, 2147483000): outside the scale, on purpose |
+
+The Develop `#viewport-still` (30) is the native viewport's own placeholder, not an
+overlay tier. `ui-smoke` ("overlay z-index tiers") reads the computed values.
 
 When you add an overlay, pick the tier and use its number; don't invent a bigger
 one to win a fight. If two things in the same tier overlap, that's a design

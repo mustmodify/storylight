@@ -5,6 +5,9 @@
   <title>Storylight</title>
   <style>
     :root {
+      /* The global overlay tiers (STYLE.md "Z-index"): pick a tier by ROLE and use its variable, never a bigger number. Inside a tier a
+         calc() offset keeps an order that already existed (the tasks panel over the palette, the full view over the drawer). */
+      --z-sticky: 100; --z-drawer: 200; --z-popover: 300; --z-menu: 400; --z-drag: 500; --z-modal: 600; --z-splash: 9000;
       --bg: #1c1c1f;
       --panel: #242428;
       --raised: #2b2b30;
@@ -108,7 +111,7 @@
     }
     /* Click-open breakdown of the component scores (no nav — just the numbers). */
     #health-dropdown {
-      position: fixed; z-index: 50; min-width: 250px;
+      position: fixed; z-index: var(--z-popover); min-width: 250px;
       background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
       box-shadow: 0 10px 30px rgba(0,0,0,.5); padding: 7px; font-size: 13px;
     }
@@ -925,7 +928,7 @@
     .tile-spin { position: absolute; left: 8px; top: 8px; z-index: 60; width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; box-shadow: 0 0 0 2px rgba(0,0,0,.45); animation: palette-spin .8s linear infinite; pointer-events: none; }
     .stack.standin::after { content: ""; position: absolute; right: 8px; bottom: 8px; z-index: 50; width: 9px; height: 9px; border-radius: 50%; background: #e0a43a; box-shadow: 0 0 0 2px rgba(0,0,0,.55); pointer-events: none; }
     .drag-ghost {
-      position: fixed; z-index: 999; pointer-events: none; opacity: .9;
+      position: fixed; z-index: var(--z-drag); pointer-events: none; opacity: .9;
       filter: drop-shadow(0 10px 22px rgba(0,0,0,.65)); transform: scale(.9) rotate(-2deg);
     }
     .stack.dragging { opacity: .35; cursor: grabbing; }
@@ -973,7 +976,7 @@
     /* The command palette (ui/palette.js) hovers over the page (#683): fixed under the header, or at the
        bottom edge, on the popover tier (STYLE.md), so the page under it does not move. Over
        Develop's native photo window a hole is cut in that window (cutout.rs). */
-    .palette { position: fixed; left: 0; right: 0; top: 44px; z-index: 300; box-shadow: 0 6px 18px rgba(0,0,0,.4); background: var(--panel); border-bottom: 1px solid var(--line); padding: 6px 12px; }
+    .palette { position: fixed; left: 0; right: 0; top: 44px; z-index: var(--z-popover); box-shadow: 0 6px 18px rgba(0,0,0,.4); background: var(--panel); border-bottom: 1px solid var(--line); padding: 6px 12px; }
     .palette.bottom { top: auto; bottom: 0; box-shadow: 0 -6px 18px rgba(0,0,0,.4); }
     .palette[hidden] { display: none; }
     .palette-line { display: flex; align-items: center; gap: 6px; }
@@ -1028,7 +1031,7 @@
     body.winnow-view #library-body, body.winnow-view .stack-loupe .loupe-head { display: none !important; }
     body.winnow-view .palette:not(.bottom) { top: 0; } /* the command palette stays usable in Winnow, at the top of the window (#846) */
     body.winnow-view .stack-loupe, body.winnow-view.preview-view-open .stack-loupe {
-      position: fixed; inset: 0; width: auto; border: 0; border-radius: 0; box-shadow: none; background: #08070b; z-index: 200; transition: none;
+      position: fixed; inset: 0; width: auto; border: 0; border-radius: 0; box-shadow: none; background: #08070b; z-index: var(--z-drawer); transition: none;
     }
     body.winnow-view .stack-loupe .loupe-scroll { padding: 8px; scrollbar-gutter: auto; overflow: hidden; }
     .stack-loupe .frame-grid.winnow {
@@ -1056,22 +1059,22 @@
     .stack-loupe.wv-bare .frame-grid.winnow figure.selected::before { background-position: 0 0; background-size: 100% 100%; background-origin: padding-box; }
     /* The overlays take no room: the counts at the top left, the controls at the top right and the page arrows at the bottom
        right, the last two fading out when the pointer has been still (.wv-idle). */
-    .wv-counts { position: fixed; left: 14px; top: 10px; z-index: 210; font-size: 12px; color: rgba(255,255,255,.62); pointer-events: none;
+    .wv-counts { position: fixed; left: 14px; top: 10px; z-index: calc(var(--z-drawer) + 10); font-size: 12px; color: rgba(255,255,255,.62); pointer-events: none;
       text-shadow: 0 1px 3px rgba(0,0,0,.95), 0 0 12px rgba(0,0,0,.85); }
     .wv-counts .pick { color: var(--good); font-weight: 400; }
     .wv-counts .rej { color: var(--bad); font-weight: 400; }
-    .wv-top { position: fixed; right: 14px; top: 10px; z-index: 210; display: flex; align-items: center; gap: 8px; transition: opacity .3s; }
+    .wv-top { position: fixed; right: 14px; top: 10px; z-index: calc(var(--z-drawer) + 10); display: flex; align-items: center; gap: 8px; transition: opacity .3s; }
     .wv-top .winnow-pass { color: var(--dim); font-size: 12px; text-shadow: 0 1px 3px rgba(0,0,0,.95); }
     .wv-top button, .winnow-nav button { background: rgba(10,9,14,.72); border: 1px solid var(--line, #444); color: var(--text); border-radius: 6px; padding: 2px 9px; cursor: pointer; font-size: 12px; }
     .wv-top button:disabled, .winnow-nav button:disabled { opacity: .4; cursor: default; }
     .wv-top button.on { background: var(--accent); color: #111; }
     .winnow-nav { display: inline-flex; align-items: center; gap: 8px; margin: 0; }
     body.winnow-view .winnow-nav .winnow-page { display: none; } /* the counts line says the page */
-    body.winnow-view .stack-loupe .loupe-foot { position: fixed; right: 14px; bottom: 12px; z-index: 210; padding: 0; border: 0; background: none; transition: opacity .3s; }
+    body.winnow-view .stack-loupe .loupe-foot { position: fixed; right: 14px; bottom: 12px; z-index: calc(var(--z-drawer) + 10); padding: 0; border: 0; background: none; transition: opacity .3s; }
     .stack-loupe.wv-idle .wv-top, .stack-loupe.wv-idle .loupe-foot { opacity: 0; pointer-events: none; }
     .winnow-btn.on { background: var(--accent); color: #111; }
     /* Full-view (#605): the whole window, a sheet over the drawer tier (STYLE.md: 200). */
-    .fullview { position: fixed; inset: 0; z-index: 200; background: #050408; display: flex; align-items: center; justify-content: center; }
+    .fullview { position: fixed; inset: 0; z-index: calc(var(--z-drawer) + 5); background: #050408; display: flex; align-items: center; justify-content: center; }
     .fullview[hidden] { display: none; }
     /* The flag glow (#614): around the picture itself, not the window. A drop-shadow follows the
        drawn pixels, so the letterbox is left alone and the photo's own pixels are untouched.
@@ -1113,7 +1116,7 @@
        Just under the drawer's own layer. Grey behind every photo (#670). The photo and the info are placed by pvGeometry:
        the info beside the photo when there is room, under it when not (#731). No glow here: the halo of #614 stays in
        full-view only. */
-    .preview-view { position: fixed; z-index: 39; background: #3a3a3e; }
+    .preview-view { position: fixed; z-index: calc(var(--z-drawer) - 10); background: #3a3a3e; }
     .preview-view[hidden] { display: none; }
     .preview-view .pv-photo { position: absolute; }
     /* #881: the full-view magnifier in the photo's top-right corner (#867's icon button, a 24 px outline glass, teal on hover); the head button's » replaces its ✕ while preview-view is open */
@@ -1168,7 +1171,7 @@
     .preview-view .pv-flagmenu kbd { font: inherit; color: var(--dim); }
     .preview-view .pv-edit { position: absolute; right: 22px; bottom: 22px; padding: 10px 22px; border-radius: 999px; border: 0; background: var(--accent); color: #111; font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.5); }
     .preview-view .pv-edit:hover { filter: brightness(1.1); }
-    .key-hint { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 60; background: var(--panel, #222); color: var(--text); border: 1px solid var(--line, #444); border-radius: 8px; padding: 8px 14px; font-size: 13px; pointer-events: none; }
+    .key-hint { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: var(--z-popover); background: var(--panel, #222); color: var(--text); border: 1px solid var(--line, #444); border-radius: 8px; padding: 8px 14px; font-size: 13px; pointer-events: none; }
     .grouping-cap small .hd { color: var(--dim); font-style: italic; }
     /* A faded card (#771, JW 2026-10-11: "when a stack is faded, the red / green x for 'all picked' or 'all rejected' should not be
        faded"): the fade is on the card's PARTS, not the card, because a child cannot be more opaque than its parent. One variable,
@@ -1247,17 +1250,17 @@
     .frame-hint { color: var(--dim); margin-top: 8px; font-size: 12px; }
     .sel-count { font-variant-numeric: tabular-nums; }
     .frame-ghost {
-      position: fixed; z-index: 999; pointer-events: none;
+      position: fixed; z-index: var(--z-drag); pointer-events: none;
       background: var(--accent); color: #1a1408; font-weight: 700; font-size: 12px;
       padding: 4px 9px; border-radius: 14px; box-shadow: 0 4px 12px rgba(0,0,0,.5);
     }
     /* click-drag lasso: the stacks grid and the drawer's frame grid */
     .rubber-band {
-      position: fixed; z-index: 950; pointer-events: none;
+      position: fixed; z-index: var(--z-drag); pointer-events: none;
       border: 1px solid var(--accent); background: rgba(217,164,65,.12); border-radius: 2px;
     }
     .ctx-menu {
-      position: fixed; z-index: 1000; background: var(--panel);
+      position: fixed; z-index: var(--z-menu); background: var(--panel);
       border: 1px solid var(--line); border-radius: 8px; padding: 5px;
       box-shadow: 0 12px 30px rgba(0,0,0,.55); min-width: 210px;
       display: flex; flex-direction: column; gap: 1px;
@@ -1293,7 +1296,7 @@
     .ctx-menu button:disabled { opacity: .45; cursor: default; }
     .ctx-menu button:disabled:hover { background: none; }
     /* The removal dialog (#859, ui/removal.js): a card over a dimmed window; the thumbnails say which photos */
-    .rm-overlay { position: fixed; inset: 0; z-index: 900; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.55); }
+    .rm-overlay { position: fixed; inset: 0; z-index: var(--z-modal); display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.55); }
     .rm-card { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; box-shadow: 0 12px 40px rgba(0,0,0,.5); }
     .rm-card h2 { margin: 0 0 8px; font-size: 17px; }
     .rm-card p { margin: 0 0 12px; color: var(--dim); line-height: 1.45; }
@@ -1325,7 +1328,7 @@
     .hbtn:hover, .hbtn[aria-expanded="true"] { border-color: var(--dim); }
     .hbtn[aria-expanded="true"] { background: var(--panel, var(--raised)); color: var(--accent); }
     .hicon { flex: none; display: block; }
-    .hcard { position: absolute; z-index: 40; top: calc(100% + 6px); left: 0; min-width: 270px; padding: 8px;
+    .hcard { position: absolute; z-index: var(--z-popover); top: calc(100% + 6px); left: 0; min-width: 270px; padding: 8px;
       background: var(--raised); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.45);
       display: flex; flex-direction: column; gap: 4px; }
     .hcard[hidden] { display: none; }
@@ -1351,7 +1354,7 @@
        forth. `top` is set in JS from the view's own top edge, since the
        Lightroom banner above it may or may not be there. */
     .coll-compact {
-      position: fixed; left: 0; right: 0; z-index: 30;
+      position: fixed; left: 0; right: 0; z-index: var(--z-sticky);
       display: flex; align-items: center; gap: 18px;
       padding: 7px 26px;
       background: rgba(28, 28, 31, .93); backdrop-filter: blur(8px);
@@ -1375,7 +1378,7 @@
     /* Import's action bar once two or more events are selected (updateMergeBar in main.js);
        z-index 40 is the drawer tier's number (STYLE.md). */
     #merge-bar {
-      position: fixed; left: 50%; transform: translateX(-50%); bottom: 22px; z-index: 40;
+      position: fixed; left: 50%; transform: translateX(-50%); bottom: 22px; z-index: var(--z-drawer);
       background: var(--raised); border: 1px solid var(--accent); border-radius: 8px;
       padding: 10px 14px; display: flex; gap: 10px; align-items: center;
     }
@@ -1391,7 +1394,7 @@
        per-ghost (see renderCollectionLive in library.js), so a burst of
        several flying at once doesn't all move identically. */
     .fly-ghost {
-      position: fixed; z-index: 900; pointer-events: none;
+      position: fixed; z-index: var(--z-drag); pointer-events: none;
       border-radius: 6px; background-color: #202024; background-size: cover; background-position: center;
       border: 1px solid #3a3a40; box-shadow: 0 6px 18px rgba(0,0,0,.5); opacity: .95;
     }
@@ -1441,7 +1444,7 @@
     .border-setting .unit { color: var(--dim); }
     .border-setting small { flex: 1 1 100%; color: var(--dim); margin-left: 138px; }
     .tasks-panel {
-      position: fixed; top: 48px; right: 12px; z-index: 600; width: 360px;
+      position: fixed; top: 48px; right: 12px; z-index: calc(var(--z-popover) + 10); width: 360px;
       max-height: 70vh; overflow-y: auto;
       background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
       box-shadow: 0 16px 40px rgba(0,0,0,.55); padding: 8px;
@@ -1508,7 +1511,7 @@
     /* The drawer (#705): everything right of the stack column, full height under the crumbs; at level 3 (preview-view
        open) it narrows to the frame column, one shrunk card wide. */
     .stack-loupe {
-      position: fixed; left: var(--sc-w, 0px); right: 0; top: var(--sc-top, 0px); bottom: 0; z-index: 40;
+      position: fixed; left: var(--sc-w, 0px); right: 0; top: var(--sc-top, 0px); bottom: 0; z-index: var(--z-drawer);
       display: flex; flex-direction: column; background: var(--panel);
       border-left: 1px solid var(--line); border-radius: 14px 0 0 0;
       box-shadow: -16px 0 40px rgba(0,0,0,.45);
@@ -1657,13 +1660,13 @@
     .hdr-src-rows { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
     .hdr-src-row { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
     .hdr-src-row.off b { color: var(--dim); }
-    .hdr-marquee { position: fixed; z-index: 50; border: 1px solid #fff; background: rgba(120, 170, 255, 0.18); pointer-events: none; }
+    .hdr-marquee { position: fixed; z-index: var(--z-drag); border: 1px solid #fff; background: rgba(120, 170, 255, 0.18); pointer-events: none; }
     .hdr-cond { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; margin: 6px 0; }
     .hdr-cond select { font: inherit; max-width: 10em; }
     .hdr-crop { margin: 6px 0; }
     .hdr-crop img { width: 100%; height: auto; display: block; border-radius: 3px; }
     .hdr-crop figcaption { font-size: 11px; color: var(--dim); margin-top: 2px; }
-    .copy-card { position: fixed; left: 50%; top: 22%; transform: translateX(-50%); z-index: 60; background: var(--raised); border: 1px solid var(--accent); border-radius: 8px; padding: 14px 18px; display: flex; flex-direction: column; gap: 6px; min-width: 240px; }
+    .copy-card { position: fixed; left: 50%; top: 22%; transform: translateX(-50%); z-index: var(--z-popover); background: var(--raised); border: 1px solid var(--accent); border-radius: 8px; padding: 14px 18px; display: flex; flex-direction: column; gap: 6px; min-width: 240px; }
     .copy-card h3 { margin: 0; font-size: 14px; }
     .mask-bar { display: flex; gap: 8px; padding: 6px 0; }
     /* The Masks tab (#853): the list of masks, the 3-across tiles that make one, and one mask's settings behind a Back bar */
@@ -1688,7 +1691,7 @@
     .mask-row.shown { border-color: var(--mask); }
     /* the tool row (ui/toolrow.js, #867): an icon that does not fit its place goes into the dots' menu; the menu is fixed on the page so the panel's scroll never clips it */
     .tr-row [hidden] { display: none !important; }
-    .tr-menu { position: fixed; z-index: 70; min-width: 178px; padding: 4px; background: var(--raised); border: 1px solid var(--line, #444); border-radius: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, .5); display: flex; flex-direction: column; }
+    .tr-menu { position: fixed; z-index: var(--z-menu); min-width: 178px; padding: 4px; background: var(--raised); border: 1px solid var(--line, #444); border-radius: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, .5); display: flex; flex-direction: column; }
     .tr-menu-rule { width: 100%; height: 1px; margin: 4px 0; border: 0; background: var(--line, #444); }
     .tr-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
     .tr-menu-item .mask-ico { width: 16px; height: 16px; flex: none; color: var(--dim); }
@@ -1755,7 +1758,7 @@
     #view-develop > aside.mask-motion { position: relative; }
     .mask-incoming, .mask-outgoing { position: absolute; left: 14px; right: 14px; z-index: 5; }
     .mask-outgoing { right: auto; }
-    .mask-ghost { position: fixed; z-index: 60; pointer-events: none; margin: 0; overflow: hidden; }
+    .mask-ghost { position: fixed; z-index: var(--z-drag); pointer-events: none; margin: 0; overflow: hidden; }
     .mask-line { display: flex; gap: 12px; align-items: center; padding: 3px 0; font-size: 12px; }
     .mask-tree { font-size: 12px; padding: 2px 0 6px; color: var(--faint); }
     .mask-tree-head, .mask-tree-used { font-size: 11.5px; }
@@ -1764,7 +1767,7 @@
     input[type="range"][data-ck="hue"]::-webkit-slider-runnable-track { background: linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); border-radius: 3px; }
     /* The live timeline (#817): /gantt docks it at the bottom; the lanes' labels on the left, one canvas for the bars, the events and their callouts. */
     :root { --gantt-grey: #cccccc; }
-    .gantt { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; background: var(--panel); border-top: 1px solid var(--line); box-shadow: 0 -6px 18px rgba(0,0,0,.35); font-size: 12px; }
+    .gantt { position: fixed; left: 0; right: 0; bottom: 0; z-index: var(--z-drawer); background: var(--panel); border-top: 1px solid var(--line); box-shadow: 0 -6px 18px rgba(0,0,0,.35); font-size: 12px; }
     .gantt[hidden] { display: none; }
     .gantt-head { display: flex; align-items: center; gap: 14px; padding: 4px 12px; color: var(--dim); }
     .gantt-head b { color: var(--text); }
@@ -1792,13 +1795,13 @@
     .copy-card p { margin: 0 0 4px; font-size: 12px; color: var(--dim); }
     .copy-card label { font-size: 13px; display: flex; gap: 8px; align-items: center; }
     .copy-actions { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
-    .paste-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 70px; z-index: 50; background: var(--raised); border: 1px solid var(--accent); border-radius: 8px; padding: 8px 14px; display: flex; gap: 12px; align-items: center; font-size: 12px; }
+    .paste-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 70px; z-index: var(--z-popover); background: var(--raised); border: 1px solid var(--accent); border-radius: 8px; padding: 8px 14px; display: flex; gap: 12px; align-items: center; font-size: 12px; }
     /* Develop's actions row (#681): the Utilities menu and Before / After, side by side under the nav. */
     .hrow-act { width: 100%; border: 0; background: none; font: inherit; text-align: left; }
     .hrow-act:disabled { opacity: .45; cursor: default; }
     .hrow-act:disabled:hover { background: none; }
     .group-actions .hbtn, .group-actions .btn-secondary { display: inline-flex; align-items: center; gap: 7px; }
-    .group-actions .hcard { min-width: 240px; z-index: 40; }
+    .group-actions .hcard { min-width: 240px; z-index: var(--z-popover); }
     .home-unfinished { color: var(--bad); font-weight: 600; }
     .hdr-bias-row { display: flex; align-items: center; gap: 8px; }
     .hdr-bias-row input[type=range] { flex: 1; min-width: 0; }
@@ -1835,7 +1838,7 @@
     .stack-loupe.leaving { opacity: 0; transform: translateX(100%); }
     /* a fresh open fades in where it is: its photos fly out of the clicked card (flyFramesFrom, #886), and a drawer sliding in from the right made them read as coming from the right */
     .stack-loupe.entering { opacity: 0; }
-    .entry-ghost { position: fixed; z-index: 60; pointer-events: none; border-radius: 4px; background-color: #202024; background-size: cover; background-position: center; box-shadow: 0 4px 14px rgba(0,0,0,.45); will-change: transform; }
+    .entry-ghost { position: fixed; z-index: var(--z-drag); pointer-events: none; border-radius: 4px; background-color: #202024; background-size: cover; background-position: center; box-shadow: 0 4px 14px rgba(0,0,0,.45); will-change: transform; }
     /* Rows, top to bottom (STYLE.md "Screen layout", #672): name [size] [close], metadata, actions | utilities.
        The close button ends at the header's right edge, the same edge as the flag legend and the S/M/L picker (JW,
        2026-10-11, #736). --chrome-inset is how far the right-most photo ends from the drawer's edge
@@ -2050,7 +2053,7 @@
     /* The nominee snips are only 58x44 — a full-size badge would swamp them. */
     .snip .decode-warn { right: 1px; bottom: 1px; width: 15px; height: 15px;
       line-height: 13px; font-size: 10px; border-radius: 3px; }
-    .decode-menu { position: fixed; z-index: 400; min-width: 220px; padding: 6px;
+    .decode-menu { position: fixed; z-index: var(--z-menu); min-width: 220px; padding: 6px;
       background: var(--panel, #1c1c1c); border: 1px solid var(--line); border-radius: 8px;
       box-shadow: 0 8px 24px rgba(0,0,0,.5); display: flex; flex-direction: column; gap: 4px; }
     .decode-menu .decode-why { color: var(--dim); font-size: 12px; padding: 4px 6px 6px; }
@@ -2086,7 +2089,7 @@
        A chore, by the four principles: shown while the app loads and for at
        least SLLoading's MIN_MS, removed on the first Home render
        (SLLoading.finish), and reduced-motion aware. */
-    #sl-loading { position: fixed; inset: 0; z-index: 9000; overflow: hidden; background: #080610;
+    #sl-loading { position: fixed; inset: 0; z-index: var(--z-splash); overflow: hidden; background: #080610;
       transition: opacity .78s ease; }
     #sl-loading.sl-hide { opacity: 0; pointer-events: none; }
     #sl-field { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
