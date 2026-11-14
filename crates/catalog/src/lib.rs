@@ -3362,15 +3362,16 @@ impl Catalog {
             return Ok(PhotoSummary::default());
         };
         // `instr(..., '/') = 0` on the remainder keeps only direct children.
-        let (photos, indexed, lo, hi): (i64, i64, Option<i64>, Option<i64>) =
+        let (photos, indexed, lo, hi, bad): (i64, i64, Option<i64>, Option<i64>, i64) =
             self.reader().query_row(
-                "SELECT COUNT(*), COUNT(exif), MIN(captured_at), MAX(captured_at) FROM photos \
+                "SELECT COUNT(*), COUNT(exif), MIN(captured_at), MAX(captured_at), \
+                        COALESCE(SUM(decode_error IS NOT NULL AND decode_error != ''), 0) FROM photos \
                  WHERE path >= ?1 AND path < ?2 AND instr(substr(path, ?3), '/') = 0",
                 // substr counts characters, not bytes.
                 params![prefix.as_str(), &upper, prefix.as_str().chars().count() as i64 + 1],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )?;
-        Ok(PhotoSummary { photos: photos as usize, indexed: indexed as usize, captured: lo.zip(hi) })
+        Ok(PhotoSummary { photos: photos as usize, indexed: indexed as usize, captured: lo.zip(hi), undecodable: bad as usize })
     }
 
     /// The earliest photo directly in `dir` by capture time (else by path): a collection's cover when none is pinned, read from the catalog alone (#870:
@@ -4913,6 +4914,9 @@ pub struct PhotoSummary {
     pub indexed: usize,
     /// Earliest and latest EXIF capture time, unix seconds.
     pub captured: Option<(i64, i64)>,
+    /// Photos with a stored decode error (a file the decoder could not read): a folder where this equals `photos` holds nothing that can be
+    /// shown (#90).
+    pub undecodable: usize,
 }
 
 // ------------------------------------------------------- the entries tree (v14)

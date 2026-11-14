@@ -569,30 +569,57 @@ fn sheet_flags(cat: &Catalog, paths: &[String]) -> Vec<i8> {
     paths.iter().map(|p| flag_in(&flags, p)).collect()
 }
 
-fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState) -> Result<Value, String> {
+/// What `collection_list` shows (#90): `place` is "all", "library" (every collection that is not in an Overflow place) or "overflow"; the list is
+/// paged by `offset` and `limit`; a folder in which every catalogued file failed to decode holds nothing to show and is left out unless
+/// `show_undecodable`. A Locked collection that is shut is by name only, so it is never judged by what is inside it.
+fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState, place: &str, offset: usize, limit: usize, show_undecodable: bool) -> Result<Value, String> {
+    if !matches!(place, "all" | "library" | "overflow") {
+        return Err(format!("place is 'all', 'library' or 'overflow', not '{place}'."));
+    }
     let rows = cat.collections_with_ids().map_err(|e| e.to_string())?;
     if rows.is_empty() {
         return Ok(text_reply("The catalog has no collections yet.".into()));
     }
+    let settings = cat.settings();
+    let privacy = cat.collection_privacy_all().map_err(|e| e.to_string())?;
+    let now = std::time::Instant::now();
+    // The ones this list is about, in the catalog's order; the page is cut from them.
+    let mut kept = Vec::new();
+    let mut hidden = 0usize;
+    for (uuid, path, name) in rows {
+        if place != "all" && storylight_catalog::is_overflow_in(&settings, &path) != (place == "overflow") {
+            continue;
+        }
+        let p = privacy.get(&pathkey::canon(&path)).cloned().unwrap_or_default();
+        let shut = p.locked && !state.is_open(&p, now);
+        let summary = if shut { None } else { Some(cat.photo_summary_in(&path).map_err(|e| e.to_string())?) };
+        if !show_undecodable && summary.as_ref().is_some_and(|s| s.photos > 0 && s.undecodable == s.photos) {
+            hidden += 1;
+            continue;
+        }
+        kept.push((uuid, path, name, p, shut, summary));
+    }
+    let total = kept.len();
+    if total == 0 {
+        let mut said = format!("No collections{} to list.", if place == "all" { String::new() } else { format!(" in place '{place}'") });
+        if hidden > 0 {
+            said.push_str(&format!(" {hidden} folder(s) holding only files that could not be decoded are hidden (show_undecodable lists them)."));
+        }
+        return Ok(text_reply(said));
+    }
     let mut out = String::from(
         "collection_id | name | frames | dates | stacks | tags | path | access\n",
     );
-    let mut unopened = 0;
-    let privacy = cat.collection_privacy_all().map_err(|e| e.to_string())?;
-    let now = std::time::Instant::now();
-    for (uuid, path, name) in rows {
-        let p = privacy.get(&pathkey::canon(&path)).cloned().unwrap_or_default();
-        let access = crate::privacy::access_words(&p, state, now);
+    let unopened = kept.iter().filter(|k| k.5.as_ref().is_some_and(|s| s.photos == 0)).count();
+    let page: Vec<_> = kept.iter().skip(offset).take(limit).collect();
+    for (uuid, path, name, p, shut, summary) in &page {
+        let access = crate::privacy::access_words(p, state, now);
         // A Locked collection that is not unlocked in Storylight is its name and nothing else: no counts, dates, tags or folder (#707 item 8c)
-        if p.locked && !state.is_open(&p, now) {
+        let Some(s) = summary.as_ref().filter(|_| !shut) else {
             out.push_str(&format!("{uuid} | {name} | - | - | - | - | - | {access}\n"));
             continue;
-        }
-        let s = cat.photo_summary_in(&path).map_err(|e| e.to_string())?;
-        let (stacks, singles) = cat.stack_counts(&uuid).map_err(|e| e.to_string())?;
-        if s.photos == 0 {
-            unopened += 1;
-        }
+        };
+        let (stacks, singles) = cat.stack_counts(uuid).map_err(|e| e.to_string())?;
         out.push_str(&format!(
             "{uuid} | {name} | {} | {} | {} | {} | {}\n",
             if s.photos == 0 { "-".to_string() } else { s.photos.to_string() },
@@ -607,7 +634,7 @@ fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState) -> Resul
                 (n, i) if i >= n => "yes".to_string(),
                 (n, i) => format!("{i}/{n}"),
             },
-            format!("{} | {access}", pathkey::display(&path))
+            format!("{} | {access}", pathkey::display(path))
         ));
     }
     out.push_str(
@@ -621,6 +648,22 @@ fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState) -> Resul
     );
     if unopened > 0 {
         out.push_str(&format!("{unopened} collection(s) have not been opened yet.\n"));
+    }
+    // The window, and how to move it: the whole list can be hundreds of collections (Overflow's).
+    let first = if page.is_empty() { 0 } else { offset + 1 };
+    let last = offset + page.len();
+    out.push_str(&format!(
+        "showing {first}-{last} of {total} collections{}.",
+        if place == "all" { String::new() } else { format!(" in place '{place}'") }
+    ));
+    if page.is_empty() {
+        out.push_str(&format!(" The offset {offset} is past the end."));
+    } else if last < total {
+        out.push_str(&format!(" The next page is offset={last} (limit={limit})."));
+    }
+    out.push('\n');
+    if hidden > 0 {
+        out.push_str(&format!("{hidden} folder(s) holding only files that could not be decoded are not listed (show_undecodable: true lists them).\n"));
     }
     Ok(text_reply(out))
 }
@@ -3342,7 +3385,14 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     }
                     Ok(text_reply(said))
                 }
-                Some("collection_list") => collection_list(&ctx.catalog, &ctx.privacy),
+                Some("collection_list") => collection_list(
+                    &ctx.catalog,
+                    &ctx.privacy,
+                    text("place").unwrap_or("all"),
+                    int("offset").unwrap_or(0).max(0) as usize,
+                    int("limit").unwrap_or(200).clamp(1, 1000) as usize,
+                    args.and_then(|a| a.get("show_undecodable")).and_then(Value::as_bool).unwrap_or(false),
+                ),
                 Some("sheet_list") => match text("collection_id") {
                     Some(id) => sheet_list(&ctx.catalog, id),
                     None => Err("collection_id is required (see collection_list).".into()),
@@ -4237,6 +4287,79 @@ mod tests {
         assert!(t.starts_with("0 photo(s)"), "{t}");
         let (t, e) = call(&ctx, "photo_search", json!({}));
         assert!(e && t.contains("tag, caption or text is required"), "{t}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #90: collection_list is paged, can be limited to the Library or to the Overflow places, and leaves out a folder in which every catalogued
+    /// file failed to decode (it says how many), so the Overflow's hundreds of collections can be walked a page at a time. A collection that has
+    /// never been opened has no photos, so it is not "only undecodable" and stays.
+    #[test]
+    fn collection_list_pages_filters_by_place_and_hides_folders_of_undecodable_files() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-list90-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        let mut settings = cat.settings();
+        settings.library_root = root.join("lib").to_string_lossy().into_owned();
+        settings.overflow = vec![storylight_ingest::OverflowRoot { path: root.join("ov").to_string_lossy().into_owned(), name: "Overflow".into(), exclude: vec![], sensitive: vec![] }];
+        cat.save_settings(&settings).unwrap();
+        // (folder, name, what is in it): a photo, files that all failed to decode, or nothing the catalog has seen
+        for (place, name, kind) in [("lib", "A", "photo"), ("lib", "B", "photo"), ("lib", "Bad", "undecodable"), ("lib", "Empty", "nothing"), ("ov", "C", "photo"), ("ov", "D", "photo"), ("ov", "BadO", "undecodable")] {
+            let dir = root.join(place).join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            cat.collection_add(&pathkey::canon_keep_case(&dir.to_string_lossy()), name, "registered").unwrap();
+            if kind == "nothing" {
+                continue;
+            }
+            std::fs::write(dir.join("a.png"), b"x").unwrap();
+            let p = pathkey::canon(&dir.join("a.png").to_string_lossy());
+            if kind == "photo" {
+                cat.set_flag(&p, 0, Actor::User, SeqId::next()).unwrap();
+            } else {
+                cat.set_decode_error(&p, "not an image").unwrap();
+            }
+        }
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let names = |t: &str| -> Vec<String> {
+            let mut v: Vec<String> = t.lines().filter(|l| l.contains(" | ") && !l.starts_with("collection_id")).filter_map(|l| l.split(" | ").nth(1)).map(str::to_string).collect();
+            v.sort();
+            v
+        };
+        let list = |args: Value| {
+            let (t, e) = call(&ctx, "collection_list", args);
+            assert!(!e, "{t}");
+            t
+        };
+
+        // by default: everything with something to show, and the two folders of undecodable files counted, not listed
+        let t = list(json!({}));
+        assert_eq!(names(&t), ["A", "B", "C", "D", "Empty"], "{t}");
+        assert!(t.contains("showing 1-5 of 5 collections.") && t.contains("2 folder(s) holding only files that could not be decoded are not listed"), "{t}");
+        assert!(!t.contains("next page"), "everything fits one page: {t}");
+        // the places
+        let t = list(json!({"place": "library"}));
+        assert_eq!(names(&t), ["A", "B", "Empty"], "{t}");
+        assert!(t.contains("of 3 collections in place 'library'") && t.contains("1 folder(s) holding only"), "{t}");
+        let t = list(json!({"place": "overflow"}));
+        assert_eq!(names(&t), ["C", "D"], "{t}");
+        // asking for them lists them too
+        let t = list(json!({"show_undecodable": true}));
+        assert_eq!(names(&t), ["A", "B", "Bad", "BadO", "C", "D", "Empty"], "{t}");
+        assert!(!t.contains("not listed"), "{t}");
+        // paging: the window, the total and the next offset; the pages together are the whole list, in order, once each
+        let p1 = list(json!({"limit": 2}));
+        assert!(p1.contains("showing 1-2 of 5 collections. The next page is offset=2 (limit=2)."), "{p1}");
+        let p2 = list(json!({"limit": 2, "offset": 2}));
+        assert!(p2.contains("showing 3-4 of 5 collections. The next page is offset=4"), "{p2}");
+        let p3 = list(json!({"limit": 2, "offset": 4}));
+        assert!(p3.contains("showing 5-5 of 5 collections.") && !p3.contains("next page"), "{p3}");
+        let mut all: Vec<String> = [&p1, &p2, &p3].iter().flat_map(|t| names(t)).collect();
+        all.sort();
+        assert_eq!(all, ["A", "B", "C", "D", "Empty"], "each collection appears on exactly one page");
+        let t = list(json!({"offset": 9}));
+        assert!(t.contains("offset 9 is past the end") && names(&t).is_empty(), "{t}");
+        let (t, e) = call(&ctx, "collection_list", json!({"place": "elsewhere"}));
+        assert!(e && t.contains("'all', 'library' or 'overflow'"), "{t}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
