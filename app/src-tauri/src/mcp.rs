@@ -854,6 +854,37 @@ fn photo_search_unlocked(ctx: &McpCtx, collection_id: Option<&str>, tag: Option<
     Ok(reply)
 }
 
+/// `photo_search` with `words` (#790 step 2): the photos that best fit a phrase, from their stored image-text embeddings. Says so, and does nothing
+/// else, where the text side of the model is not installed. A Locked collection that is not unlocked is left out (the ranking never reads it).
+fn photo_search_words(ctx: &McpCtx, collection_id: Option<&str>, words: &str, limit: usize) -> Result<Value, String> {
+    if !storylight_library::describe_words::words_available() {
+        return Ok(text_reply(
+            "Searching by what the photos show needs Storylight's image-text model (its text side), which is not installed here. Use tag, caption or text instead.".into(),
+        ));
+    }
+    let scope = match collection_id {
+        Some(id) => collection_dir(&ctx.catalog, id)?,
+        None => String::new(),
+    };
+    let hits = crate::library_cmds::words_hits(&ctx.catalog, &ctx.privacy, words, &scope, limit)?;
+    let where_ = collection_id.map(|_| pathkey::display(&scope)).unwrap_or_else(|| "the catalog".into());
+    if hits.is_empty() {
+        return Ok(text_reply(format!(
+            "No photo in {where_} fits '{}' yet. Only photos Storylight has already read with the image-text model are searched (open a collection once so its analysis pass runs).",
+            words.trim()
+        )));
+    }
+    let mut out = format!("{} photo(s) in {where_} that best fit '{}', best first.
+
+score | photo
+", hits.len(), words.trim());
+    for h in &hits {
+        out.push_str(&format!("{:.1} | {}
+", h.score, pathkey::display(&h.hit.hit.path)));
+    }
+    Ok(text_reply(out))
+}
+
 fn photo_search(
     cat: &Catalog,
     collection_id: Option<&str>,
@@ -3354,6 +3385,9 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         )
                     })
                 }
+                Some("photo_search") if text("words").is_some() && text("tag").is_none() && text("caption").is_none() && text("text").is_none() => {
+                    photo_search_words(&ctx, text("collection_id"), text("words").unwrap_or_default(), int("limit").unwrap_or(50).clamp(1, 500) as usize)
+                }
                 Some("photo_search") => match (text("tag"), text("caption"), text("text")) {
                     (tag, caption, words) if tag.is_some() || caption.is_some() || words.is_some() => photo_search_unlocked(
                         &ctx,
@@ -4159,6 +4193,22 @@ mod tests {
 
     /// #529: photo_search finds photos by caption text (catalog only), alone or with a tag; frame_list
     /// shows a caption column once a frame has one.
+    /// #790 step 2: `photo_search` with `words` says so and does nothing else where the image-text model's text side is not installed (always, in a
+    /// test: the model is off unless a test turns it on), and with it combined with another search it is the ordinary search as before.
+    #[test]
+    fn photo_search_by_words_says_so_where_the_model_is_not_installed() {
+        let dir = std::env::temp_dir().join(format!("sl-mcp-words-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
+        let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default(), privacy: Default::default() };
+        let (t, e) = call(&ctx, "photo_search", json!({"words": "butterfly on a flower"}));
+        assert!(!e && t.contains("not installed") && t.contains("tag, caption or text"), "{t}");
+        let (t, e) = call(&ctx, "photo_search", json!({"words": "a waterfall", "caption": "x"}));
+        assert!(!t.contains("not installed"), "with another search the words are not used: {t} {e}");
+        assert!(crate::library_cmds::words_hits(&ctx.catalog, &ctx.privacy, "a waterfall", "", 10).unwrap().is_empty(), "no model: no hits, no error");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn captions_are_searchable_and_listed() {
         let root = std::env::temp_dir().join(format!("sl-mcp-captions-{}", std::process::id()));

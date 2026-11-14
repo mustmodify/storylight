@@ -17251,6 +17251,119 @@
       results.push({ name: "palette elsewhere (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #790 step 2: photos that look like the typed words, and the editable tag-word list (the stub is the fake encoder) --------------------
+    try {
+      const r = paletteRig();
+      const realEnter = window.enterCollection;
+      const realWait = palette.searchWideAfterMs;
+      const wasWords = palette.words;
+      const entered = [];
+      const asked = () => window.__SL_CALLS.filter((c) => c.cmd === "library_words_search");
+      const avail = () => window.__SL_CALLS.filter((c) => c.cmd === "library_words_available");
+      const lookRows = () => r.rows().filter((n) => /photos that look like/.test(n.textContent));
+      try {
+        palette.searchWideAfterMs = 60;
+        window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
+        window.__SL_CANNED.library_search = [];
+        window.__SL_CANNED.library_describe = { path: "E:/Pisgah", name: "Pisgah", present: true };
+        // the model's text side is absent: asked once whether it is there, never asked to search, no row
+        palette.words = { q: null, hits: [], avail: null };
+        window.__SL_CANNED.library_words_available = false;
+        window.__SL_CANNED.library_words_search = [{ kind: "photo", name: "never.CR3", path: "E:/x/never.CR3", collection: "E:/x", member: null, fuzzy: false, sensitive: false, locked: false, score: 9 }];
+        const before = { asked: asked().length, avail: avail().length };
+        r.open("search butterfly on a flower");
+        await wait(250);
+        ok("words: with the text side absent the page asks once whether it is there, and finds out it is not", palette.words.avail === false && avail().length === before.avail + 1, String(palette.words.avail));
+        ok("...it never searches by words and shows no row of them", asked().length === before.asked && lookRows().length === 0 && !r.rows().some((n) => /never\.CR3/.test(n.textContent)));
+        r.type("search butterfly on a flower!");
+        await wait(250);
+        ok("...and does not ask again whether it is there", avail().length === before.avail + 1 && asked().length === before.asked);
+      } finally {
+        window.enterCollection = realEnter;
+        palette.searchWideAfterMs = realWait;
+        r.done();
+      }
+      const r2 = paletteRig();
+      try {
+        palette.searchWideAfterMs = 60;
+        window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
+        palette.words = { q: null, hits: [], avail: null };
+        window.__SL_CANNED.library_words_available = true;
+        const h = (name, coll, score, more) => ({ kind: "photo", name, path: coll + "/" + name, collection: coll, member: null, fuzzy: false, sensitive: false, locked: false, score, ...(more || {}) });
+        window.__SL_CANNED.library_words_search = [h("_T1A0170.CR3", "E:/Pisgah", 9.1), h("_T1A0171.CR3", "E:/Pisgah", 8.7), h("hidden.CR3", "E:/Secret", 8.5, { sensitive: true }), h("shut.CR3", "E:/Shut", 8.4, { locked: true })];
+        const n0 = asked().length;
+        r2.open("search butterfly on a flower");
+        await wait(250);
+        ok("words: with the text side installed the typed words are searched once, scoped to the library, 12 at most", asked().length === n0 + 1 && JSON.stringify(asked()[n0].args) === JSON.stringify({ text: "butterfly on a flower", scope: null, limit: 12 }), JSON.stringify(asked().slice(n0)));
+        const labels = r2.rows().map((n) => n.textContent);
+        const at = r2.rows().findIndex((n) => /photos that look like/.test(n.textContent));
+        ok("...they show under their own divider, best first, each saying where it is", at >= 0 && /look like .butterfly on a flower./.test(labels[at]) && labels[at + 1] === "_T1A0170.CR3 \u00b7 Pisgah" && labels[at + 2] === "_T1A0171.CR3 \u00b7 Pisgah", labels.join(" / "));
+        ok("...a photo of a Sensitive or shut Locked collection is left out", !labels.some((t) => /hidden\.CR3|shut\.CR3/.test(t)), labels.join(" / "));
+        r2.type("search butterfly on a flower!");
+        ok("...typing again drops them until the next pause", r2.rows().filter((n) => /photos that look like/.test(n.textContent)).length === 0);
+        await wait(250);
+        r2.type("search butterfly on a flower");
+        await wait(250);
+        palette.sel = r2.rows().findIndex((n) => /^_T1A0171\.CR3/.test(n.textContent));
+        paletteDraw();
+        r2.key("Enter");
+        await wait(60);
+        ok("...Enter on one opens its collection at that photo", entered.length > 0 && entered[entered.length - 1][0] === "E:/Pisgah" && entered[entered.length - 1][1] === "_T1A0171.CR3", JSON.stringify(entered));
+        r2.open("search waterfall");
+        await wait(250);
+        ok("...the rows follow the words typed now", r2.rows().filter((n) => /photos that look like/.test(n.textContent)).every((n) => /waterfall/.test(n.textContent)), r2.rows().map((n) => n.textContent).join(" / "));
+      } finally {
+        window.enterCollection = realEnter;
+        palette.searchWideAfterMs = realWait;
+        palette.words = wasWords;
+        window.__SL_CANNED.library_words_available = false;
+        window.__SL_CANNED.library_words_search = [];
+        window.__SL_CANNED.library_search = [];
+        r2.done();
+      }
+
+      // ---- Settings > Organize > Words for photos
+      const section = () => $("describe-words-section");
+      window.__SL_CANNED.describe_words_get = { available: false, words: [], defaults: [] };
+      fillSettingsForm();
+      await wait(60);
+      ok("words list: hidden where the text side is not installed", section().hidden === true);
+      const starting = [{ word: "waterfall", cut: 2, phrases: [] }, { word: "sunray", cut: null, phrases: ["sun rays through trees", "god rays"] }];
+      window.__SL_CANNED.describe_words_get = { available: true, words: [{ word: "waterfall", cut: 2, phrases: [] }, { word: "butterfly", cut: 3.5, phrases: ["monarch"] }], defaults: starting };
+      fillSettingsForm();
+      await wait(60);
+      ok("...shown where it is, filled one word a line: word | cut | other phrasings", section().hidden === false && $("describe-words").value === "waterfall | 2 |\nbutterfly | 3.5 | monarch", JSON.stringify($("describe-words").value));
+      ok("the editor's text reads back as the list (a word with no cut keeps none)", JSON.stringify(describeWordsParse(describeWordsText(starting)).words) === JSON.stringify(starting), JSON.stringify(describeWordsParse(describeWordsText(starting))));
+      ok("...a bad cut and a line with too many parts are named by line", /line 2.*number/.test(describeWordsParse("a | 1 |\nb | x |").error) && /line 1/.test(describeWordsParse("a | 1 | b | c").error));
+      const setCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "describe_words_set");
+      const s0 = setCalls().length;
+      $("describe-words").value = "waterfall | 2 |\nfog | 4 | thick fog; mist\n\n";
+      window.__SL_CANNED.describe_words_set = [{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }];
+      $("describe-words-save").click();
+      await wait(60);
+      ok("saving sends the list as parsed and shows what was kept", setCalls().length === s0 + 1 && JSON.stringify(setCalls()[s0].args.words) === JSON.stringify([{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }]) && /Saved/.test($("describe-words-note").textContent), JSON.stringify(setCalls().slice(s0)));
+      $("describe-words").value = "oops | many";
+      $("describe-words-save").click();
+      await wait(40);
+      const err = document.querySelector('.field-error[data-error="describe_words"]');
+      ok("a line that cannot be read is said under the editor and nothing is sent", !err.hidden && /line 1/.test(err.textContent) && setCalls().length === s0 + 1, err.textContent);
+      window.__SL_INVOKE_FAIL = { describe_words_set: "fog: the cut must be a number from 0 to 20" };
+      $("describe-words").value = "fog | 5 |";
+      $("describe-words-save").click();
+      await wait(40);
+      window.__SL_INVOKE_FAIL = null;
+      ok("...and a list the backend refuses says why, under the editor", !err.hidden && /cut must be a number/.test(err.textContent), err.textContent);
+      $("describe-words-reset").click();
+      ok("'Back to the starting list' puts the starting list in the box, to save", $("describe-words").value === describeWordsText(starting), $("describe-words").value);
+    } catch (e) {
+      window.__SL_INVOKE_FAIL = null;
+      results.push({ name: "photos that look like the words (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      window.__SL_CANNED.describe_words_get = { available: false, words: [], defaults: [] };
+      window.__SL_CANNED.describe_words_set = [];
+      fillSettingsForm();
+    }
+
     // --- #754: collection hits are tiles on the command grid (JW, 2026-10-11: "Let's start with the 3:1") ---
     try {
       const r = paletteRig();
