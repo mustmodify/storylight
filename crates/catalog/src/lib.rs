@@ -692,6 +692,15 @@ impl CatalogTx<'_> {
     /// Move the rows of `files` (bare filenames) from collection `from` to collection `to`, with everything the catalog
     /// keys by their path (#55). Both must be registered; a photo row already at a new path is a conflict. The files on disk
     /// are the caller's.
+    /// The user has acted on these collections (#89): a collection the library walk or a rebuild registered by itself
+    /// (`walked` = 1) is theirs from now on, so the mark goes. Paths are collection folders, any spelling.
+    pub fn collections_acted_on(&self, paths: &[String]) -> Result<()> {
+        for p in paths {
+            self.tx.execute("UPDATE collections SET walked=0 WHERE walked=1 AND path=?1 COLLATE NOCASE", [pathkey::canon_keep_case(p)])?;
+        }
+        Ok(())
+    }
+
     pub fn move_photos(&self, from: &str, to: &str, files: &[String]) -> Result<()> {
         let (from, to) = (pathkey::canon_keep_case(from), pathkey::canon_keep_case(to));
         let dest_id: i64 = self
@@ -4847,7 +4856,9 @@ impl Catalog {
             s.library_root = root.clone();
             let _ = self.save_settings(&s);
         }
-        let _ = self.walk_register(Path::new(&root), false, false, &|| false);
+        // Marked walked (#89): the rebuild found these folders, the user did not choose them, and nothing after it tells them apart
+        // otherwise. The mark clears the first time the user acts on a collection ([`ops::Op::apply_recorded`]).
+        let _ = self.walk_register(Path::new(&root), true, false, &|| false);
     }
 
     /// Directories the scan must not turn into collections.
