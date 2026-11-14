@@ -244,6 +244,7 @@ fn corrupt_catalog_set_aside_and_rebuilt() {
     assert_eq!(colls.len(), 1, "rebuilt from breadcrumb: {colls:?}");
     assert!(colls[0].0.ends_with("Shoot"));
     assert_eq!(cat.settings().library_root, root.to_string_lossy());
+    assert_eq!(cat.walked_collections().unwrap().len(), 1, "a folder the rebuild registered carries the found-not-chosen mark (#89)");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

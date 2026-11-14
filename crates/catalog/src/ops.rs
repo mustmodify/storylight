@@ -598,11 +598,38 @@ impl Op {
     /// set, are left out, so what the history records (and `targets` stamps) is
     /// only what this step changed. Both are empty when nothing changed.
     pub fn apply_recorded(&self, tx: &CatalogTx, by: &By) -> Result<(Op, Op)> {
+        let made = self.recorded(tx, by)?;
+        // A person's change (or Claude's, for them) in a collection the walk or a rebuild registered makes it theirs (#89).
+        if !made.1.is_empty() && matches!(by.actor, Actor::User | Actor::Assistant) {
+            tx.collections_acted_on(&self.touched_collections())?;
+        }
+        Ok(made)
+    }
+
+    /// The collection folders this Op changes something in: a photo's folder, or the collection it names.
+    pub fn touched_collections(&self) -> Vec<String> {
+        let home = |p: &str| pathkey::parent(&pathkey::canon(p)).map(str::to_string);
+        let mut out: Vec<String> = Vec::new();
+        for op in self.flat() {
+            match op {
+                Op::SetFlag { path, .. } | Op::SetCaption { path, .. } | Op::SetLabel { path, .. } | Op::SetTag { path, .. } | Op::SetScore { path, .. } | Op::SetShortlist { path, .. } | Op::SetDevelop { path, .. } => out.extend(home(path)),
+                Op::AddCollection { path, .. } | Op::RenameCollection { path, .. } | Op::SetCollectionRemoved { path, .. } | Op::SetCollectionPrivacy { path, .. } => out.push(path.clone()),
+                Op::SetCover { collection, .. } | Op::SetOrder { collection, .. } | Op::SetStacks { collection, .. } | Op::SetHeld { collection, .. } | Op::RemoveFiles { collection, .. } | Op::RestoreFiles { collection, .. } => out.push(collection.clone()),
+                Op::MoveFiles { from, to, .. } => out.extend([from.clone(), to.clone()]),
+                _ => {}
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    fn recorded(&self, tx: &CatalogTx, by: &By) -> Result<(Op, Op)> {
         match self {
             Op::Batch { ops } => {
                 let (mut forward, mut inverse) = (Vec::new(), Vec::new());
                 for op in ops {
-                    let (f, i) = op.apply_recorded(tx, by)?;
+                    let (f, i) = op.recorded(tx, by)?;
                     if !i.is_empty() {
                         forward.push(f);
                         inverse.push(i);
