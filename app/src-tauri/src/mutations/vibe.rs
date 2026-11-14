@@ -93,12 +93,20 @@ fn targets_from_json(v: &Value) -> Option<LookTargets> {
 
 impl Vibe {
     /// The (neutral, developed) looks of the source, when it has both and carries a group that is matched by them.
-    fn looks(&self) -> Option<(LookTargets, LookTargets)> {
+    pub(crate) fn looks(&self) -> Option<(LookTargets, LookTargets)> {
         let carries = MATCHED.iter().any(|(g, _)| self.groups.iter().any(|x| x == g));
         if !carries {
             return None;
         }
         Some((self.neutral.as_ref().and_then(targets_from_json)?, self.targets.as_ref().and_then(targets_from_json)?))
+    }
+
+    /// What the look browser shows for this vibe on a photo (#791): its look solved to the photo when it has one, else its saved values on the photo's own edit.
+    pub fn tile_look(&self) -> crate::export::TileLook {
+        match self.looks() {
+            Some((neutral, developed)) => crate::export::TileLook::Solve(neutral, developed),
+            None => crate::export::TileLook::Values(copied_settings(self, 100.0)),
+        }
     }
 
     /// A built-in as a vibe: its authored numbers, and its change of look stored as the two looks a vibe holds.

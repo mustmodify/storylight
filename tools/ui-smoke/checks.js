@@ -102,11 +102,11 @@
       const host = document.createElement("div");
       host.innerHTML = vibeRows();
       const heads = [...host.querySelectorAll(".vibe-head")].map((h) => h.textContent);
-      ok("#828: a Built in header, then the user's own under Yours", heads.join() === "Built in,Yours", heads.join());
-      const order = [...host.children].map((c) => (c.className.includes("vibe-group") ? "[" + c.textContent + "]" : c.className.includes("vibe-row") ? c.querySelector(".vibe-name").firstChild.textContent : "")).filter(Boolean).join();
+      ok("#828: a Built in header, then the user's own under Yours", heads.slice(-2).join() === "Built in,Yours", heads.join());
+      const order = [...host.querySelectorAll(".vibe-group, .vibe-row:has([data-apply])")].map((c) => (c.className.includes("vibe-group") ? "[" + c.textContent + "]" : c.className.includes("vibe-row") ? c.querySelector(".vibe-name").firstChild.textContent : "")).filter(Boolean).join();
       ok("...the built-ins grouped by what they are for, in order, the user's after them", order === "[Clean],True to life,Punchy,[Moody],Dusk,Mine", order);
       ok("...each built-in says in a line what it does", host.querySelectorAll(".vibe-builtin .vibe-about").length === 3 && /A little more depth/.test(host.textContent));
-      const rows = [...host.querySelectorAll(".vibe-row")];
+      const rows = [...host.querySelectorAll(".vibe-row:has([data-apply])")];
       ok("...only the user's own has Delete; every one has Apply", rows.filter((r) => r.querySelector("[data-del]")).length === 1 && rows.every((r) => !!r.querySelector("[data-apply]")) && rows[3].querySelector("[data-del]"));
       vibeList = [{ name: "Matte", groups: ["light"], settings: {}, built_in: true, group: "Soft", about: "x" }];
       host.innerHTML = vibeRows();
@@ -2341,7 +2341,7 @@
       ok("with none saved the card says so and offers the groups to keep", /None yet/.test(document.getElementById("vibe-list").textContent) && document.querySelectorAll("#vibe-card input[data-group]").length === SETTINGS_GROUPS.length);
       vibeList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 } }, { name: "Moody", groups: ["light", "colour"], settings: { exposure: -0.3 } }];
       paintVibeCard();
-      ok("each vibe is a row with Apply and Delete", document.querySelectorAll("#vibe-list .vibe-row").length === 2 && /Warm/.test(document.getElementById("vibe-list").textContent) && !!document.querySelector("#vibe-list [data-apply='1']") && !!document.querySelector("#vibe-list [data-del='0']"));
+      ok("each vibe is a row with Apply and Delete", document.querySelectorAll("#vibe-list .vibe-row:has([data-apply])").length === 2 && /Warm/.test(document.getElementById("vibe-list").textContent) && !!document.querySelector("#vibe-list [data-apply='1']") && !!document.querySelector("#vibe-list [data-del='0']"));
       closeVibeCard();
 
       Object.assign(developState, { temp: 12, exposure: 0.4 });
@@ -2366,7 +2366,7 @@
       ok("by default an apply carries no strength and no pooled flag", ap[0].args.payload.strength === undefined && ap[0].args.payload.pooled === undefined);
       vibeList = [{ name: "Warm", groups: ["colour"], settings: { temp: 12 }, matches_look: true }, { name: "Copy", groups: ["detail"], settings: { sharpen_amount: 30 } }];
       openVibeCard("apply");
-      const rows = document.querySelectorAll("#vibe-list .vibe-row");
+      const rows = document.querySelectorAll("#vibe-list .vibe-row:has([data-apply])");
       ok("a vibe that matches a look is tagged, one that copies is not", rows.length === 2 && !!rows[0].querySelector(".vibe-tag") && !rows[1].querySelector(".vibe-tag"));
       const strength = document.getElementById("vibe-strength");
       strength.value = "40";
@@ -15273,56 +15273,72 @@
       results.push({ name: "grid rename settles (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- #828 1b: the preview row of the built-in vibes ---------------------------------------------------------------------------
+    // --- #791 (from #828 1b): the look browser: a grid of small renders of the open photo --------------------------------------------
     try {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
       const savedList = vibeList;
+      const savedProfiles = availableProfiles;
       const wasDevelopPath = currentDevelopPath;
+      const keysOf = (c) => JSON.stringify(c.args.tiles.map((t) => t.key));
       try {
         vibeList = [
           { name: "Matte", groups: ["light", "colour"], settings: {}, built_in: true, group: "Soft", about: "x" },
           { name: "Dusk", groups: ["light", "colour"], settings: {}, built_in: true, group: "Moody", about: "y" },
           { name: "Mine", groups: ["colour"], settings: { temp: 5 } },
         ];
+        availableProfiles = ["Adobe Standard", "Camera Neutral"];
         setScreen("develop");
         currentDevelopPath = "E:/x/preview.cr3";
         vibePreviewState().cache.clear();
         vibePreviewState().path = "";
-        const n0 = calls("vibe_previews_start").length;
-        ok("#828 1b: nothing is made while the card is closed", calls("vibe_previews_start").length === n0 && !document.getElementById("vibe-card"));
+        const n0 = calls("look_previews_start").length;
+        ok("#791: nothing is made while the card is closed", calls("look_previews_start").length === n0 && !document.getElementById("vibe-card"));
         openVibeCard("apply");
         await wait(50);
-        const started = calls("vibe_previews_start").slice(n0);
-        ok("...opening the card asks for the built-ins' pictures of the open photo, by name, once", started.length === 1 && started[0].args.path === "E:/x/preview.cr3" && JSON.stringify(started[0].args.names) === JSON.stringify(["Matte", "Dusk"]), JSON.stringify(started.map((c) => c.args)));
-        ok("...every built-in row has its place for a picture, the user's own has none", document.querySelectorAll("#vibe-list .vibe-prev").length === 2 && !document.querySelector('#vibe-list .vibe-row:not(.vibe-builtin) .vibe-prev'));
-        window.__SL_EMIT("vibe://preview", { id: 7, name: "Matte", src: "data:image/jpeg;base64,AAAA" });
-        ok("...a picture lands on its row when it is made", !!document.querySelector('#vibe-list .vibe-prev[data-prev="Matte"] img') && !document.querySelector('#vibe-list .vibe-prev[data-prev="Dusk"] img'));
-        window.__SL_EMIT("vibe://preview", { id: 99, name: "Dusk", src: "data:image/jpeg;base64,BBBB" });
-        ok("...and one of another run is not taken", !document.querySelector('#vibe-list .vibe-prev[data-prev="Dusk"] img'));
+        const started = calls("look_previews_start").slice(n0);
+        const all = ["a:50", "a:100", "p:Adobe Standard", "p:Camera Neutral", "b:Matte", "b:Dusk", "v:Mine"];
+        ok("...opening the card asks for every tile's picture of the open photo, once: Auto 50 and 100, the profiles, the built-ins, his vibes", started.length === 1 && started[0].args.path === "E:/x/preview.cr3" && keysOf(started[0]) === JSON.stringify(all), JSON.stringify(started.map((c) => c.args)));
+        ok("...the Auto tiles carry their share, a profile tile its name", started[0].args.tiles[1].kind === "auto" && started[0].args.tiles[1].share === 100 && started[0].args.tiles[2].kind === "profile" && started[0].args.tiles[2].name === "Adobe Standard");
+        ok("...every tile has its place for a picture", document.querySelectorAll("#vibe-list .vibe-prev").length === all.length);
+        window.__SL_EMIT("look://preview", { id: 7, key: "b:Matte", src: "data:image/jpeg;base64,AAAA" });
+        ok("...a picture lands on its tile when it is made", !!document.querySelector('#vibe-list .vibe-prev[data-prev="b:Matte"] img') && !document.querySelector('#vibe-list .vibe-prev[data-prev="b:Dusk"] img'));
+        window.__SL_EMIT("look://preview", { id: 99, key: "b:Dusk", src: "data:image/jpeg;base64,BBBB" });
+        ok("...and one of another run is not taken", !document.querySelector('#vibe-list .vibe-prev[data-prev="b:Dusk"] img'));
+        window.__SL_EMIT("look://preview", { id: 7, key: "v:Mine", src: "data:image/jpeg;base64,CCCC" });
+        ok("...his own vibe gets a picture too", !!document.querySelector('#vibe-list .vibe-prev[data-prev="v:Mine"] img'));
+        const autoReqs = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.auto.run");
+        const autos = autoReqs().length;
+        document.querySelector('#vibe-list [data-auto="50"]').click();
+        await wait(50);
+        const ran = autoReqs().slice(autos);
+        ok("...a click on Auto 50 runs Auto at 50 percent, whatever the Auto slider says", ran.length === 1 && ran[0].args.payload.strength === 50, JSON.stringify(ran.map((c) => c.args)));
+        openVibeCard("apply");
+        await wait(50);
         closeVibeCard();
-        const stops = calls("vibe_previews_stop");
-        ok("...closing the card stops the run", stops.length >= 1 && stops[stops.length - 1].args.id === 7);
-        const n1 = calls("vibe_previews_start").length;
+        const stops = calls("look_previews_stop");
+        ok("...closing the card stops the run", stops.length >= 1);
+        const n1 = calls("look_previews_start").length;
         openVibeCard("apply");
         await wait(50);
-        const again = calls("vibe_previews_start").slice(n1);
-        ok("...a card opened again on the same photo has the picture it had and asks only for the rest", again.length === 1 && JSON.stringify(again[0].args.names) === JSON.stringify(["Dusk"]) && !!document.querySelector('#vibe-list .vibe-prev[data-prev="Matte"] img'), JSON.stringify(again.map((c) => c.args)));
+        const again = calls("look_previews_start").slice(n1);
+        ok("...a card opened again on the same photo has the picture it had and asks only for the rest", again.length === 1 && !again[0].args.tiles.some((t) => t.key === "b:Matte" || t.key === "v:Mine") && again[0].args.tiles.some((t) => t.key === "b:Dusk") && !!document.querySelector('#vibe-list .vibe-prev[data-prev="b:Matte"] img'), JSON.stringify(again.map((c) => c.args)));
         closeVibeCard();
         currentDevelopPath = "E:/x/other.cr3";
-        const n2 = calls("vibe_previews_start").length;
+        const n2 = calls("look_previews_start").length;
         openVibeCard("apply");
         await wait(50);
-        ok("...on another photo it starts over: the first photo's pictures are not shown on it", calls("vibe_previews_start").length === n2 + 1 && JSON.stringify(calls("vibe_previews_start").slice(-1)[0].args.names) === JSON.stringify(["Matte", "Dusk"]) && !document.querySelector("#vibe-list .vibe-prev img"));
+        ok("...on another photo it starts over: the first photo's pictures are not shown on it", calls("look_previews_start").length === n2 + 1 && keysOf(calls("look_previews_start").slice(-1)[0]) === JSON.stringify(all) && !document.querySelector("#vibe-list .vibe-prev img"));
         closeVibeCard();
       } finally {
         closeVibeCard();
         vibeList = savedList;
+        availableProfiles = savedProfiles;
         currentDevelopPath = wasDevelopPath;
         clearScreen("develop");
       }
     } catch (e) {
-      results.push({ name: "#828 1b the preview row (threw)", pass: false, detail: String((e && e.stack) || e) });
+      results.push({ name: "#791 the look browser (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- #817: the live timeline (/gantt) -------------------------------------------------------------------------------------------
