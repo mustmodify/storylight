@@ -626,7 +626,7 @@ pub(crate) mod tests {
 
     /// The folder every test in this binary caches into, held for the whole run
     /// (so no test here can take a redirect of its own).
-    fn cache() -> &'static storylight_ingest::localdata::LocalDataRedirect {
+    pub(crate) fn cache() -> &'static storylight_ingest::localdata::LocalDataRedirect {
         static CACHE: std::sync::OnceLock<storylight_ingest::localdata::LocalDataRedirect> = std::sync::OnceLock::new();
         CACHE.get_or_init(|| storylight_ingest::localdata::redirect_local_data(root().join("cache")))
     }
