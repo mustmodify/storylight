@@ -4151,6 +4151,11 @@ mod library_open_timing {
         if !std::path::Path::new(&copy).exists() {
             return;
         }
+        // never the live catalog: only a copy under another name (JW's is `catalog.slcat`, which also gets migrated and written when opened)
+        assert!(
+            !copy.replace('\\', "/").to_ascii_lowercase().ends_with("/catalog.slcat") && !copy.to_ascii_lowercase().contains("appdata"),
+            "point STORYLIGHT_TIMING_CATALOG at a COPY (not catalog.slcat, not under AppData): {copy}"
+        );
         let (cat, _) = storylight_catalog::Catalog::open_at(std::path::Path::new(&copy), None).unwrap();
         let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
         for round in 1..=3 {
