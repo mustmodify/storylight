@@ -24,6 +24,7 @@ mod fill;
 mod stacking;
 mod pause;
 mod privacy;
+mod reach;
 mod resume;
 mod exif_queue;
 mod ingest_cmds;
