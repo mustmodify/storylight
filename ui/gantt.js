@@ -32,6 +32,7 @@ const GANTT_LANES = [
   { id: "wait", label: "Waiting", cats: ["wait"] },
   { id: "builds", label: "Builds", cats: ["build"] },
 ];
+const GANTT_BUILDS_EVERY = 8; // the lease store is asked for with every 8th poll (two seconds), never while closed
 
 /// RED blocks the screen; PURPLE (dusty slate violet, not vibrant) is off the screen's thread but the view waits on it; GREY is background;
 /// AMBER is waiting in line. (JW 2026-10-31.)
@@ -125,7 +126,7 @@ function ganttLayout(spans, marks, nowUs, width, windowS = GANTT_WINDOW_S) {
 
 /// The live state of the panel. Function-held: a cache of what the backend sent, not view or data.
 function ganttState() {
-  return (ganttState.v ||= { spans: [], marks: [], last: 0, now: 0, on: true, poll: 0, frame: 0, busy: false, canvas: null, drawMs: 0, truncated: false });
+  return (ganttState.v ||= { spans: [], marks: [], builds: [], polls: 0, last: 0, now: 0, on: true, poll: 0, frame: 0, busy: false, canvas: null, drawMs: 0, truncated: false });
 }
 
 const ganttIsOpen = () => !!SL.getState().view.gantt.open;
@@ -150,7 +151,8 @@ async function ganttPoll() {
   if (st.busy || !ganttIsOpen()) return;
   st.busy = true;
   try {
-    const r = await Bus.request("flight.timeline.get", st.last ? { seconds: GANTT_WINDOW_S, after_us: st.last } : { seconds: GANTT_WINDOW_S });
+    const withBuilds = st.polls++ % GANTT_BUILDS_EVERY === 0;
+    const r = await Bus.request("flight.timeline.get", { seconds: GANTT_WINDOW_S, ...(st.last ? { after_us: st.last } : {}), ...(withBuilds ? { builds: true } : {}) });
     if (!ganttIsOpen() || !r) return;
     st.on = r.on !== false;
     st.truncated = !!r.truncated;
@@ -158,6 +160,7 @@ async function ganttPoll() {
     st.last = r.now_us;
     st.spans = st.spans.concat(r.spans || []);
     st.marks = st.marks.concat(r.marks || []);
+    if (r.builds) st.builds = r.builds.map((b) => ({ n: b.who, c: "build", t: 0, s: b.s, d: Math.max(0, b.e - b.s) })); // the whole window's runs each time: replaced, not added
     const from = r.now_us - GANTT_WINDOW_S * 1e6;
     st.spans = st.spans.filter((s) => s.s + s.d >= from);
     st.marks = st.marks.filter((m) => m.at >= from);
@@ -194,12 +197,18 @@ function ganttDraw() {
   // the clock: the last answer's, carried on by the page's own time since it came
   const now = st.now ? st.now + (performance.now() - (st.at || performance.now())) * 1000 : 0;
   if (now) {
-    const lay = ganttLayout(st.spans, st.marks, now, w);
+    const lay = ganttLayout(st.builds.length ? st.spans.concat(st.builds) : st.spans, st.marks, now, w);
     ctx.fillStyle = "rgba(255,255,255,.04)";
     for (let i = 0; i < GANTT_LANES.length; i += 2) ctx.fillRect(0, i * GANTT_LANE_H, w, GANTT_LANE_H);
+    ctx.font = "10px Segoe UI, system-ui, sans-serif";
+    ctx.textBaseline = "middle";
     for (const b of lay.bars) {
       ctx.fillStyle = GANTT_COLOURS[b.colour];
       ctx.fillRect(b.x, b.lane * GANTT_LANE_H + 3, b.w, GANTT_LANE_H - 6);
+      if (GANTT_LANES[b.lane].id === "builds" && b.w > b.name.length * 5.5 + 8) { // a build is named by its holder
+        ctx.fillStyle = "#16130d";
+        ctx.fillText(b.name, b.x + 4, b.lane * GANTT_LANE_H + GANTT_LANE_H / 2 + 1);
+      }
     }
     const lanesH = GANTT_LANES.length * GANTT_LANE_H;
     ctx.strokeStyle = grey;
@@ -263,6 +272,8 @@ function ganttSync() {
     document.body.classList.add("gantt-open");
     st.spans = [];
     st.marks = [];
+    st.builds = [];
+    st.polls = 0;
     st.last = 0;
     st.at = performance.now();
     ganttPoll().then(() => { st.at = performance.now(); });
@@ -278,6 +289,7 @@ function ganttSync() {
     document.body.classList.remove("gantt-open");
     st.spans = [];
     st.marks = [];
+    st.builds = [];
   }
 }
 

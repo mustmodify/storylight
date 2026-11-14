@@ -15001,6 +15001,11 @@
       ok("...when a second line is not enough they become letters, with a key", crowd.key.length > 0 && crowd.callouts.some((c) => c.letter) && crowd.key.every((k) => /^[A-Z]$/.test(k.letter) && /^event\.number\./.test(k.label)), JSON.stringify(crowd.key));
       ok("...an event outside the window is not drawn", ganttLayout([], [{ n: "old", at: NOW - 40e6 }], NOW, W).callouts.length === 0);
 
+      // #817 S6: the three lanes that were empty
+      const six = ganttLayout([sp("import.copy", "copy", at(5), 800_000), sp("health.pause", "wait", at(8), 2_000_000), sp("Dev-2", "build", at(10), 4_000_000)], [], NOW, W);
+      const lane6 = (n) => GANTT_LANES[six.bars.find((b) => b.name === n).lane].id;
+      ok("#817 S6: copying spans are in the Copying lane, a health pause in Waiting (amber), a build in Builds, named by its holder", lane6("import.copy") === "copy" && lane6("health.pause") === "wait" && lane6("Dev-2") === "builds" && six.bars.find((b) => b.name === "health.pause").colour === "amber");
+      ok("...the lanes stay in place when empty: all nine have a row, with or without spans", GANTT_LANES.length === 9 && ganttLayout([], [], NOW, W).bars.length === 0);
       // /gantt opens and closes it, and a closed one costs nothing
       const r = paletteRig();
       const reqs = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "flight.timeline.get");
@@ -15011,11 +15016,12 @@
         const n0 = reqs().length;
         await wait(700);
         ok("...and asks for nothing", reqs().length === n0);
-        window.__SL_BUS_REPLY = { ...(savedReply || {}), "flight.timeline.get": { on: true, now_us: NOW, from_us: at(0), truncated: false, spans: [sp("ui.long-frame", "ui", at(20), 200_000), sp("decode.job", "decode", at(22), 1_500_000)], marks: [{ n: "photo.visible", at: at(25), ms: 40 }] } };
+        window.__SL_BUS_REPLY = { ...(savedReply || {}), "flight.timeline.get": { on: true, now_us: NOW, builds: [{ who: "Dev-2", command: "cargo test", s: at(10), e: at(14) }], from_us: at(0), truncated: false, spans: [sp("ui.long-frame", "ui", at(20), 200_000), sp("decode.job", "decode", at(22), 1_500_000)], marks: [{ n: "photo.visible", at: at(25), ms: 40 }] } };
         r.open("gantt");
         r.key("Enter");
         await wait(500);
         ok("#817: /gantt opens the timeline at the bottom, and it asks the backend for the last 30 seconds", ganttIsOpen() && !!document.getElementById("gantt") && !document.getElementById("gantt").hidden && reqs().length > n0 && reqs()[reqs().length - 1].args.payload.seconds === 30, JSON.stringify(reqs().slice(-1)));
+        ok("#817 S6: the builds come with the answer, as bars named by their holder, and are asked for on the first poll", st.builds.length === 1 && st.builds[0].n === "Dev-2" && st.builds[0].c === "build" && reqs().some((c) => c.args.payload.builds === true));
         ok("...the answer is kept and drawn (the lanes, the spans, the event)", st.spans.length >= 2 && st.marks.length >= 1 && !!document.getElementById("gantt-canvas") && document.getElementById("gantt-canvas").width > 0);
         const rect = document.getElementById("gantt").getBoundingClientRect();
         ok("...docked at the bottom edge of the window", Math.abs(rect.bottom - window.innerHeight) <= 1, `${rect.bottom} ${window.innerHeight}`);

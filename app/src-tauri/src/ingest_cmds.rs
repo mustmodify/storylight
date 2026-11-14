@@ -478,6 +478,13 @@ fn copy_step_named<F: FnMut(ing::ImportProgress), P: FnMut(), L: FnMut(ing::Land
     pace: P,
     on_landed: L,
 ) -> anyhow::Result<ing::ImportOutcome> {
+    // the timeline's Copying lane (#817): the copy as bars a quarter second long, not one a file
+    let mut chunks = storylight_flight::Chunked::new("import.copy", "copy");
+    let mut on_progress = on_progress;
+    let on_progress = move |p: ing::ImportProgress| {
+        chunks.tick();
+        on_progress(p);
+    };
     match names {
         Some(names) => ing::import_group_landing_named(key, shots, names, dest, false, on_progress, pace, on_landed),
         None => ing::import_group_landing(key, shots, dest, false, on_progress, pace, on_landed),
@@ -895,7 +902,9 @@ fn verify_progress_event(key: &str, destination: &str, done: usize, total: usize
 /// health throttle there).
 fn verify_job_report(job: &VerifyJob, mut announce: impl FnMut(serde_json::Value) + Send, mut each: impl FnMut(usize) + Send) -> ing::VerifyReport {
     let total = job.files.len();
+    let mut chunks = storylight_flight::Chunked::new("import.verify", "copy"); // the timeline's Copying lane (#817)
     verify_job_copies(&job.files, |i, file| {
+        chunks.tick();
         announce(verify_progress_event(&job.key, &job.destination, i, total, &file.name));
         each(i);
     })
@@ -1953,6 +1962,27 @@ mod prepare_tests {
         let listed: Vec<String> = cat.images_of(&dest_str).unwrap().into_iter().map(|i| i.filename).collect();
         assert_eq!(listed.len(), 3, "a row for every landed file: {listed:?}");
         assert_eq!(cat.photo_flag_label(&flagged.unwrap()).unwrap().0, 1, "the flag survived the rows written after it");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #817 S6: an import's copy is Copying spans on the timeline (a bar every quarter second, not one a file).
+    #[test]
+    fn an_import_makes_copying_spans_for_the_timeline() {
+        let _lock = storylight_flight::test_lock();
+        let was = storylight_flight::enabled();
+        storylight_flight::set_enabled(true);
+        let me = storylight_flight::this_thread();
+        let t0 = storylight_flight::now_us();
+        let root = scratch("flight-copy");
+        let cat = catalog(&root);
+        let dest = root.join("library").join("Zoo");
+        prepare_import(&cat, "kf", "Zoo", "hash", &dest, false).unwrap();
+        let shots = raf_card(&root.join("card"));
+        let out = copy_step("kf", &shots, &dest, |_| {}, || {}, |_| {}).unwrap();
+        let spans: Vec<_> = storylight_flight::between(t0, storylight_flight::now_us()).into_iter().filter(|s| s.tid == me && s.cat == "copy").collect();
+        storylight_flight::set_enabled(was);
+        assert_eq!(out.copied, 3);
+        assert!(!spans.is_empty() && spans.len() <= 2, "the copy is a span or two on the Copying lane, not one a file: {spans:?}");
         std::fs::remove_dir_all(root).ok();
     }
 
