@@ -31,7 +31,7 @@ use crate::ImageStats;
 /// The version of the rules that turn stored numbers into tags (#530): every threshold and word list behind [`FrameTags`]. The catalog's tags
 /// lines are stored with the version that wrote them; raise this number in the same change that alters any rule (a threshold, a new tag,
 /// a renamed one) and the app rewrites every line in the background from the stored records, with no decode and no re-measure.
-pub const TAG_RULES: u32 = 2; // 2: flat and high-contrast read the brightness spread (#193)
+pub const TAG_RULES: u32 = 3; // 2: the scene tags from the stored words (#120); 3: flat and high-contrast read the brightness spread (#193)
 
 /// One kind of tag, as the Analysis report names it.
 pub struct TagKind {
@@ -124,8 +124,8 @@ pub fn normalise_tag(word: &str) -> Result<String, String> {
 
 /// The kinds' own words, for putting a hand-added tag where its kind already owns the word.
 const PEOPLE_WORDS: [&str; 6] = ["person", "people", "face", "no-people", "smiling", "eyes-closed"];
-const LOOK_WORDS: [&str; 15] =
-    ["flat", "high-contrast", "low-key", "high-key", "muted", "vivid", "warm-cast", "cool-cast", "sky", "flower", "beach", "waterfall", "river", "sunset", "clouds"];
+const LOOK_WORDS: [&str; 19] =
+    ["flat", "high-contrast", "low-key", "high-key", "muted", "vivid", "warm-cast", "cool-cast", "sky", "flower", "beach", "waterfall", "river", "sunset", "clouds", "outdoor", "indoor", "backlit", "studio"];
 const CAMERA_WORDS: [&str; 9] = ["wide", "tall", "wide-angle", "telephoto", "low-light", "long-exposure", "action", "daylight", "night"];
 
 /// The kind that owns `tag`: a word a kind knows, else Objects (what a hand-added word mostly is).
@@ -302,6 +302,10 @@ pub fn tip_of(kind: &TagKind, tag: &str) -> String {
         "river" => Some("River: the image-text model finds the picture closer to \"river\" than to a plain \"a photo\" (a margin of 2 or more), measured on the camera's embedded preview.".into()),
         "sunset" => Some("Sunset: the image-text model finds the picture closer to \"sunset\" than to a plain \"a photo\" (a margin of 1.5 or more), measured on the camera's embedded preview; a sunrise counts too.".into()),
         "clouds" => Some("Clouds: the image-text model finds the picture closer to \"clouds\" than to a plain \"a photo\" (a margin of 1.5 or more), measured on the camera's embedded preview.".into()),
+        "outdoor" => Some("Outdoor: the image-text model finds the picture closer to \"outdoor\" than to a plain \"a photo\" (a margin of 1.3 or more), measured on the camera's embedded preview. Checked by eye on 160 frames: all were outdoors.".into()),
+        "indoor" => Some("Indoor: the image-text model finds the picture closer to \"indoor\" than to a plain \"a photo\" (a margin of 1.3 or more), measured on the camera's embedded preview. Strict: it misses many indoor pictures rather than call an outdoor one indoor.".into()),
+        "backlit" => Some("Backlit: the image-text model finds the picture closer to \"backlit\" than to a plain \"a photo\" (a margin of 1.8 or more), measured on the camera's embedded preview: the light is behind the subject, often with rays.".into()),
+        "studio" => Some("Studio: the image-text model finds the picture closer to \"studio\" than to a plain \"a photo\" (a margin of 2 or more), measured on the camera's embedded preview: a backdrop and set lighting.".into()),
         "person" => Some("Person: the person detector found at least one (or a face with no person box). Click to show the boxes.".into()),
         "people" => Some("People: the person detector found two or more. Click to show the boxes.".into()),
         "face" => Some("Face: the face detector found at least one. Click to show the boxes and landmarks.".into()),
@@ -553,7 +557,7 @@ mod rules_pin {
     }
 
     /// Update this together with `TAG_RULES` when the test below fails.
-    const PINNED: (u32, u64) = (2, 17346428197837716863);
+    const PINNED: (u32, u64) = (3, 17878360508214304217);
 
     #[test]
     fn a_changed_tag_rule_comes_with_a_new_tag_rules_version() {
