@@ -744,6 +744,43 @@ pub fn solve_for_vibe(
     })
 }
 
+/// One built-in vibe's picture of a photo (#828 1b): the photo solved to the vibe's change of look, as the vibe would put it on the photo at full strength,
+/// rendered at [`LOOK_EDGE`] and as a JPEG. `on_one` gets each (name, JPEG) as it is made, so the card can fill in as it goes; `stop` ends the run between two
+/// of them. One decode, one upload and one neutral render for all.
+pub fn vibe_previews(
+    cat: &Catalog,
+    src: &str,
+    cancel: &CancelFlag,
+    items: &[(String, storylight_pipeline::look::LookTargets, storylight_pipeline::look::LookTargets)],
+    on_one: &mut dyn FnMut(&str, Vec<u8>),
+) -> Result<(), Failure> {
+    use storylight_pipeline::look;
+    with_photo(cat, src, cancel, None, &mut |vp| {
+        let start = vp.params;
+        let mut render = |p: &storylight_pipeline::PipelineParams| {
+            vp.params = *p;
+            let img = vp.export_fit_rgb8(LOOK_EDGE)?;
+            Ok((img.rgb, img.w, img.h))
+        };
+        let mut flat = start;
+        look::reset_matched(&mut flat);
+        let (rgb, w, h) = render(&flat)?;
+        let neutral = look::measure(&rgb, w, h, None);
+        for (name, source_neutral, source_developed) in items {
+            if cancel.is_set() {
+                return Err(anyhow::Error::new(Cancelled));
+            }
+            let target = look::relative_targets(&neutral, source_neutral, source_developed);
+            let solved = look::solve(&mut render, &start, &target, None)?;
+            let (rgb, w, h) = render(&solved.params)?;
+            let mut jpeg = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 82).encode(&rgb, w, h, image::ExtendedColorType::Rgb8).map_err(|e| anyhow::anyhow!("{e}"))?;
+            on_one(name, jpeg);
+        }
+        Ok(())
+    })
+}
+
 /// What Auto reads off a photo (#71): `auto::log_mean` of its developed picture at [`LOOK_EDGE`], with the lens
 /// correction and the white balance it has (ORDER: Auto comes after both) and the sliders Auto sets at zero.
 pub fn auto_reading(cat: &Catalog, src: &str, cancel: &CancelFlag) -> Result<f32, Failure> {
@@ -1095,5 +1132,46 @@ mod tests {
         let r = export_photo(&f.cat, "C:/nope/none.jpg", &f.dest, JPEG_QUALITY, &CancelFlag::default(), &mut no_progress());
         assert!(matches!(r, Err(Failure::Failed(_))), "{r:?}");
         let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// #828 1b: each built-in vibe's picture of a photo comes as a small JPEG, one per vibe, as it is made, and the pictures look like what the
+    /// words say (Low key darker than Bright and open); a stop between two ends the run.
+    #[test]
+    fn the_vibe_previews_are_small_jpegs_that_look_like_their_words() {
+        if !gpu_or_skip("the vibe previews") {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("sl-vprev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut img = image::RgbImage::new(160, 120);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            let g = 30.0 + 160.0 * x as f32 / 159.0;
+            *px = image::Rgb(if y < 60 { [g as u8; 3] } else { [(g * 0.9) as u8, (g * 0.75) as u8, (g * 0.6) as u8] });
+        }
+        let file = root.join("a.jpg");
+        img.save(&file).unwrap();
+        let cat = Catalog::open_at(&root.join("t.slcat"), None).unwrap().0;
+        let looks = |n: &str| {
+            let (a, b) = storylight_pipeline::builtin_vibes::find(n).unwrap().looks();
+            (n.to_string(), a, b)
+        };
+        let items = vec![looks("Low key"), looks("Bright and open")];
+        let mut got: Vec<(String, Vec<u8>)> = Vec::new();
+        vibe_previews(&cat, &file.to_string_lossy(), &CancelFlag::default(), &items, &mut |n, j| got.push((n.to_string(), j))).unwrap_or_else(|f| panic!("{}", f.message()));
+        assert_eq!(got.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["Low key", "Bright and open"], "one picture each, in order");
+        let mean = |j: &[u8]| {
+            let d = image::load_from_memory(j).expect("a JPEG").to_luma8();
+            assert!(d.width().max(d.height()) <= 256, "a small picture: {}x{}", d.width(), d.height());
+            d.pixels().map(|p| p.0[0] as f32).sum::<f32>() / (d.width() * d.height()) as f32
+        };
+        assert!(mean(&got[0].1) + 15.0 < mean(&got[1].1), "Low key is darker than Bright and open: {} against {}", mean(&got[0].1), mean(&got[1].1));
+        // a flag set at the start stops the run before its first picture
+        let stop = CancelFlag::default();
+        stop.set();
+        let mut none = 0;
+        let r = vibe_previews(&cat, &file.to_string_lossy(), &stop, &items, &mut |_, _| none += 1);
+        assert!(r.is_err() && none == 0, "a stopped run makes nothing: {r:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

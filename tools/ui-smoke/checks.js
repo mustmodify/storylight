@@ -14995,6 +14995,58 @@
       results.push({ name: "grid rename settles (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #828 1b: the preview row of the built-in vibes ---------------------------------------------------------------------------
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const savedList = vibeList;
+      const wasDevelopPath = currentDevelopPath;
+      try {
+        vibeList = [
+          { name: "Matte", groups: ["light", "colour"], settings: {}, built_in: true, group: "Soft", about: "x" },
+          { name: "Dusk", groups: ["light", "colour"], settings: {}, built_in: true, group: "Moody", about: "y" },
+          { name: "Mine", groups: ["colour"], settings: { temp: 5 } },
+        ];
+        setScreen("develop");
+        currentDevelopPath = "E:/x/preview.cr3";
+        vibePreviewState().cache.clear();
+        vibePreviewState().path = "";
+        const n0 = calls("vibe_previews_start").length;
+        ok("#828 1b: nothing is made while the card is closed", calls("vibe_previews_start").length === n0 && !document.getElementById("vibe-card"));
+        openVibeCard("apply");
+        await wait(50);
+        const started = calls("vibe_previews_start").slice(n0);
+        ok("...opening the card asks for the built-ins' pictures of the open photo, by name, once", started.length === 1 && started[0].args.path === "E:/x/preview.cr3" && JSON.stringify(started[0].args.names) === JSON.stringify(["Matte", "Dusk"]), JSON.stringify(started.map((c) => c.args)));
+        ok("...every built-in row has its place for a picture, the user's own has none", document.querySelectorAll("#vibe-list .vibe-prev").length === 2 && !document.querySelector('#vibe-list .vibe-row:not(.vibe-builtin) .vibe-prev'));
+        window.__SL_EMIT("vibe://preview", { id: 7, name: "Matte", src: "data:image/jpeg;base64,AAAA" });
+        ok("...a picture lands on its row when it is made", !!document.querySelector('#vibe-list .vibe-prev[data-prev="Matte"] img') && !document.querySelector('#vibe-list .vibe-prev[data-prev="Dusk"] img'));
+        window.__SL_EMIT("vibe://preview", { id: 99, name: "Dusk", src: "data:image/jpeg;base64,BBBB" });
+        ok("...and one of another run is not taken", !document.querySelector('#vibe-list .vibe-prev[data-prev="Dusk"] img'));
+        closeVibeCard();
+        const stops = calls("vibe_previews_stop");
+        ok("...closing the card stops the run", stops.length >= 1 && stops[stops.length - 1].args.id === 7);
+        const n1 = calls("vibe_previews_start").length;
+        openVibeCard("apply");
+        await wait(50);
+        const again = calls("vibe_previews_start").slice(n1);
+        ok("...a card opened again on the same photo has the picture it had and asks only for the rest", again.length === 1 && JSON.stringify(again[0].args.names) === JSON.stringify(["Dusk"]) && !!document.querySelector('#vibe-list .vibe-prev[data-prev="Matte"] img'), JSON.stringify(again.map((c) => c.args)));
+        closeVibeCard();
+        currentDevelopPath = "E:/x/other.cr3";
+        const n2 = calls("vibe_previews_start").length;
+        openVibeCard("apply");
+        await wait(50);
+        ok("...on another photo it starts over: the first photo's pictures are not shown on it", calls("vibe_previews_start").length === n2 + 1 && JSON.stringify(calls("vibe_previews_start").slice(-1)[0].args.names) === JSON.stringify(["Matte", "Dusk"]) && !document.querySelector("#vibe-list .vibe-prev img"));
+        closeVibeCard();
+      } finally {
+        closeVibeCard();
+        vibeList = savedList;
+        currentDevelopPath = wasDevelopPath;
+        clearScreen("develop");
+      }
+    } catch (e) {
+      results.push({ name: "#828 1b the preview row (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- #817: the live timeline (/gantt) -------------------------------------------------------------------------------------------
     try {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
