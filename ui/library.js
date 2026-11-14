@@ -4347,39 +4347,31 @@ function unseatPhotos(grid) {
   }
 }
 
-/// How many columns the level-3 frame column has and how wide each is (#745; JW, 2026-10-11: "it seems like there's room for
-/// another column of images from the stack ... You might make the images a bit smaller if needed"). The picture is given the room
-/// it needs for the stack's WIDEST photo at the full height of the preview area, plus the info column beside it and the margins
-/// (the same for every photo of the stack, so moving between them never moves a column); the frame column takes what is left.
-/// `room` is the pixels from the frame column's left edge to the view's right edge, `over` the column's width less its content
-/// width (padding, scrollbar), `s` the content width of one column today (the stack column's), `H` the preview area's height.
-/// n columns of at least 0.8 s fit; one column is today's (#728).
-/// The most columns the level-3 frame column can have (#842: a bound on the plan's loop, far above what a window holds).
-const FRAME_COLUMNS_MAX = 24;
-/// The least width the picture is left when a landscape stack's frame column is widened to two across (#878): a margin each side and a picture
-/// a person can look at; the info column goes under it when there is not room beside.
-const pvMinPic = () => 2 * PV_MARGIN + 260; // (a function: PV_MARGIN is previewview.js's, loaded after this file)
-function frameColumnPlan({ room, over, s, gap, maxAr, H, wide = false }) {
-  const pic = 2 * PV_MARGIN + Math.floor(Math.max(40, H - 2 * PV_MARGIN) * maxAr) + PV_GAP + PV_INFO_W;
-  const avail = room - pic - over;
-  const min = Math.floor(0.8 * s);
+/// The level-3 frame column (#745, re-ruled by #885: JW 2026-11-08, "we need to shoot for a consistent width ... the step down is a bit extreme ...
+/// thumbs scale down as I was sliding", "and those thumbs are way too small").
+///
+/// Its width depends ONLY on the window, never on the stack's photos, so every stack looks the same at the same window size, and a shape or a crop
+/// arriving late changes a tile's height, never the column:
+///   - the column is a SHARE of `room` (the pixels from the stack column's right edge to the view's right edge): 45% at JW's full window (about 2000 px
+///     wide), easing to 40% as the window narrows to about 1200 px, continuously, with no steps; the picture gets the rest;
+///   - it is never narrower than the stack column was (`s`, the one-column width of #728), so a very small window keeps today's column;
+///   - across the column the tiles are as many as keep every tile at least one stack card wide (`card`), so a tile is never narrower than the card
+///     and, as the window slides, the tiles grow and shrink smoothly between the card's width and about 1.3 times it (2:23pm's look: three across at
+///     about 240 px). It goes to one across at the column's full width rather than shrink a tile under the card.
+/// `win` is the view's width, `over` the column's width less its content width (padding, scrollbar), `gap` between tiles. Pure, so a window sweep is a loop.
+const FRAME_COLUMNS_MAX = 24; // (#842: a bound on the loop, far above what a window holds)
+const FRAME_SHARE_FULL = 0.45, FRAME_SHARE_NARROW = 0.4, FRAME_WIN_FULL = 2000, FRAME_WIN_NARROW = 1200;
+function frameColumnPlan({ room, over, card, s, gap, win }) {
+  const k = Math.max(0, Math.min(1, (win - FRAME_WIN_NARROW) / (FRAME_WIN_FULL - FRAME_WIN_NARROW)));
+  const share = FRAME_SHARE_NARROW + (FRAME_SHARE_FULL - FRAME_SHARE_NARROW) * (Number.isFinite(k) ? k : 1);
+  const w = Math.max(Math.floor(room * share), Math.ceil(over + Math.max(0, s))); // outer width: the share, and never under today's one column
+  const inner = w - over;
+  const min = card > 0 ? Math.floor(card) : Math.floor(s);
   let n = 1;
-  // #842: with no column width (min <= 0) or no room (avail <= 0) each extra column takes no room, so the sum below never reaches `avail` and
-  // the loop never ended: JW's window froze for good when `s` had gone negative (the stack column's variable was measured while the merge
-  // screen hid the Library). Such a plan is one column, and the count is capped whatever the numbers are.
-  if (min > 0 && avail > 0) { // (NaN fails both tests)
-    while (n < FRAME_COLUMNS_MAX && (n + 1) * min + n * gap <= avail) n++;
-  }
-  if (n < 2 && wide && s > 0) {
-    // #878 (JW 2026-11-08: "one-across feels off ... let's try two-across for horizontal orientation"): a landscape stack's frames are TWO across even
-    // where the picture it would have beside them leaves no room for a second column: the column widens, each tile no narrower than 0.8 of the
-    // stack column's and no wider than it, and the picture takes what is left (the info column goes under it), as long as the picture keeps a width
-    // it can be looked at in.
-    const c = Math.min(s, Math.max(min, Math.floor((room - over - pvMinPic() - gap) / 2)));
-    if (c >= min && over + 2 * c + gap + pvMinPic() <= room) return { n: 2, c, pic };
-  }
-  if (n < 2) return { n: 1, c: s, pic };
-  return { n, c: Math.min(s, Math.floor((avail - (n - 1) * gap) / n)), pic };
+  // #842: with no tile width (min <= 0) or no room each extra column takes no room and the sum never passed `inner`: the plan is one column, and the
+  // count is capped whatever the numbers are
+  if (min > 0 && inner > 0) while (n < FRAME_COLUMNS_MAX && (n + 1) * min + n * gap <= inner) n++;
+  return { n, c: Math.max(0, Math.floor((inner - (n - 1) * gap) / n)), w, share };
 }
 
 function layoutDrawer() {
@@ -4406,9 +4398,11 @@ function layoutDrawer() {
     const over = lr.width - contentNow;
     const sc = parseFloat(document.body.style.getPropertyValue("--sc-w")) || lr.width;
     // room from the drawer's CSS left, not its box: the slide-in's transform moves the box, not the place it is going to
-    const plan = frameColumnPlan({ room: views.library.getBoundingClientRect().right - (parseFloat(getComputedStyle(loupe3).left) || lr.left), over, s: Math.floor(sc - over), gap: SC_GAP_X, maxAr: Math.max(...allArs, 0.3), H: loupe3.clientHeight, wide: landscapeMajority(allFigs.map((f) => f.dataset.path)) });
-    if (plan.n >= 2) loupe3.style.setProperty("--fc-w", `${Math.ceil(over) + plan.n * plan.c + (plan.n - 1) * SC_GAP_X + 1}px`);
-    else loupe3.style.removeProperty("--fc-w");
+    const winW = views.library.getBoundingClientRect().width;
+    const card = parseFloat(document.body.style.getPropertyValue("--sc-card")) || 0;
+    const plan = frameColumnPlan({ room: views.library.getBoundingClientRect().right - (parseFloat(getComputedStyle(loupe3).left) || lr.left), over, card, s: Math.floor(sc - over), gap: SC_GAP_X, win: winW });
+    // always set: the column is the share, not the stack column's width, even for one across (the whole stack looks the same at one window size)
+    loupe3.style.setProperty("--fc-w", `${Math.ceil(plan.w)}px`);
     placePreviewView(); // the picture starts where the (now wider) frame column ends
     const colW = Math.floor(grid.clientWidth - padX);
     if (colW <= 0) return;

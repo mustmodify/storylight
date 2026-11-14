@@ -29,6 +29,7 @@ const previewViewStackId = (g) => g.uuid || g.key;
 // at the pane's full height) holds the column and its gap, and under the photo when not.
 const PV_INFO_W = 220; // the info column's width beside the photo, and the least width of the block under it
 const PV_GAP = 16; // between the photo and the info column
+const PV_BESIDE_MIN = 600; // the least width the picture keeps for the info to sit beside it; under that the info goes under the picture (#885)
 const PV_MARGIN = 16; // from the pane's edges to the photo
 const PV_UNDER_H = 112; // the block under the photo: three lines (name, caption, flag control) and their gaps
 const PV_UNDER_GAP = 12; // between the photo and the block under it
@@ -115,9 +116,14 @@ function pvKnownAspect(path) {
 function pvGeometry(W, H, ar, extraH = 0) {
   const ph = Math.max(40, H - 2 * PV_MARGIN);
   const pw = Math.floor(ph * ar);
-  if (W - 2 * PV_MARGIN - pw >= PV_INFO_W + PV_GAP) {
-    const x = Math.floor((W - (pw + PV_GAP + PV_INFO_W)) / 2);
-    return { layout: "beside", photo: { x, y: PV_MARGIN, w: pw, h: ph }, info: { x: x + pw + PV_GAP, y: PV_MARGIN, w: PV_INFO_W, h: ph } };
+  // The info sits BESIDE the picture when the room the info leaves for it is at least PV_BESIDE_MIN wide, the picture letterboxed by its own shape in
+  // that room (#885, JW: the picture fits in what is left); otherwise it goes under.
+  const roomBeside = W - 2 * PV_MARGIN - PV_GAP - PV_INFO_W;
+  const pwBeside = Math.min(pw, roomBeside);
+  if (roomBeside >= PV_BESIDE_MIN) {
+    const h = pwBeside < pw ? Math.max(40, Math.floor(pwBeside / ar)) : ph;
+    const x = Math.floor((W - (pwBeside + PV_GAP + PV_INFO_W)) / 2);
+    return { layout: "beside", photo: { x, y: PV_MARGIN + Math.floor((ph - h) / 2), w: pwBeside, h }, info: { x: x + pwBeside + PV_GAP, y: PV_MARGIN, w: PV_INFO_W, h: ph } };
   }
   const availW = Math.max(PV_INFO_W, W - 2 * PV_MARGIN);
   const underH = PV_UNDER_H + Math.min(Math.max(0, extraH), Math.floor(H * 0.3)); // the details' rows (#845) take room from the photo, never more than 30% of the pane

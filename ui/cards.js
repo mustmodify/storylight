@@ -179,19 +179,6 @@ function stackOrientations(g) {
   return ["portrait", "landscape", "square"].filter((o) => seen.has(o));
 }
 
-/// Is this set of photos mostly landscape? Landscape counts against the portrait and square ones together; a tie is landscape (#878). It reads each
-/// photo's shape as the stack's icons do (the crop if there is one, else the display dimensions), so the two never disagree; a photo whose size is
-/// not known yet counts for neither.
-function landscapeMajority(paths) {
-  let land = 0, rest = 0;
-  for (const p of paths || []) {
-    const o = orientationOf(shownAspect(p));
-    if (o === "landscape") land++;
-    else if (o) rest++;
-  }
-  return land > 0 && land >= rest;
-}
-
 const ORIENT_WORDS = { portrait: "Portrait", landscape: "Landscape", square: "Square" };
 /// Each icon's rectangle in a 14 x 14 box: 2:3 standing, 3:2 lying, 1:1.
 const ORIENT_RECTS = { portrait: [3.5, 1.75, 7, 10.5], landscape: [1.75, 3.5, 10.5, 7], square: [2.5, 2.5, 9, 9] };

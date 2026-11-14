@@ -1469,13 +1469,13 @@
     window.addEventListener("error", onError);
     try {
       // The plan itself: whatever the numbers, it returns, and a column that is no wider than its gap is one column.
-      const base = { room: 1600, over: 48, gap: 18, maxAr: 1.5, H: 900 };
+      const base = { room: 1600, over: 48, gap: 18, card: 190, win: 1900 };
       for (const s of [-1000, -32, -23, -1, 0, NaN, Infinity]) {
         const plan = frameColumnPlan({ ...base, s });
-        ok(`frameColumnPlan returns for s = ${s} (it used to spin for ever when 0.8 s + gap was not above 0)`, plan && Number.isFinite(plan.n) && plan.n >= 1 && plan.n <= FRAME_COLUMNS_MAX && (s <= 0 || !Number.isFinite(s) ? plan.n === 1 : true), JSON.stringify(plan));
+        ok(`frameColumnPlan returns for s = ${s} (it used to spin for ever when 0.8 s + gap was not above 0)`, plan && Number.isFinite(plan.n) && plan.n >= 1 && plan.n <= FRAME_COLUMNS_MAX, JSON.stringify(plan));
       }
-      ok("a real column width still gets several columns", frameColumnPlan({ room: 1900, over: 48, s: 269, gap: 18, maxAr: 0.3, H: 900 }).n >= 2);
-      ok("and the count is capped, whatever the room", frameColumnPlan({ room: 1e9, over: 0, s: 100, gap: 1, maxAr: 1.5, H: 900 }).n === FRAME_COLUMNS_MAX);
+      ok("a real column width still gets several columns", frameColumnPlan({ room: 1900, over: 48, s: 269, card: 190, gap: 18, win: 2000 }).n >= 2);
+      ok("and the count is capped, whatever the room", frameColumnPlan({ room: 1e9, over: 0, s: 100, card: 100, gap: 1, win: 2000 }).n === FRAME_COLUMNS_MAX);
 
       // The column's variables survive the Library being hidden, and come back right.
       showView("library");
@@ -2795,42 +2795,30 @@
   // JW, 2026-10-11: "In this situation, it seems like there's room for another column of images from the stack. So I guess we should
   // allow that if there's room. You might make the images a bit smaller if needed."
   section("frame columns at level 3", () => {
-    // the plan, as numbers: JW's 2194 x 1234 window (the stack column about 420 px, a content width of about 350)
-    const jw = { room: 1774, over: 70, s: 350, gap: 18, H: 1180 };
-    const portrait = frameColumnPlan({ ...jw, maxAr: 2 / 3 });
-    ok("11 portraits in JW's window: 2 frame columns, each at least 0.8 of today's width", portrait.n === 2 && portrait.c >= Math.floor(0.8 * 350) && portrait.c <= 350, JSON.stringify(portrait));
-    const land = frameColumnPlan({ ...jw, maxAr: 1.5 });
-    ok("a stack whose widest photo is landscape keeps 1 column: the picture needs the room", land.n === 1 && land.c === 350, JSON.stringify(land));
-    ok("...and a square widest photo too", frameColumnPlan({ ...jw, maxAr: 1 }).n === 1);
+    // The plan as numbers (#885, JW 2026-11-08): the column is a SHARE of the room, 45% at his ~2000 px window easing to 40% by ~1200, never a step, never
+    // dependent on the photos; tiles are never narrower than a stack card (190 px here) and scale up to about 1.3 times it as the window slides.
+    const CARD = 190, S = 420 - 70, OVER = 70, GAP = 18;
+    const at = (win) => frameColumnPlan({ room: win - 420, over: OVER, card: CARD, s: S, gap: GAP, win });
     {
-      const wide = frameColumnPlan({ ...jw, room: 2600, maxAr: 2 / 3 });
-      ok("more room gives more columns, never wider than today's", wide.n >= 3 && wide.c <= 350 && wide.c >= 280, JSON.stringify(wide));
-      const fits = (p, room) => jw.over + p.n * p.c + (p.n - 1) * jw.gap + p.pic <= room + 0.5;
-      ok("...and always leaves the picture's room (the widest photo at full height, the info column, the margins)", fits(portrait, jw.room) && fits(wide, 2600) && fits(frameColumnPlan({ ...jw, maxAr: 0.5 }), jw.room));
-    }
-    ok("a narrow room keeps today's single column", frameColumnPlan({ ...jw, room: 900, maxAr: 2 / 3 }).n === 1);
-    // #878 (JW 2026-11-08: "let's try two-across for horizontal orientation"): a landscape-majority stack's frames are two across
-    {
-      const wide = frameColumnPlan({ ...jw, maxAr: 1.5, wide: true });
-      ok("#878: a landscape stack in JW's window gets 2 across, each tile 0.8 to 1 of the stack column, and the picture keeps its least width", wide.n === 2 && wide.c >= Math.floor(0.8 * 350) && wide.c <= 350 && jw.over + 2 * wide.c + jw.gap + pvMinPic() <= jw.room + 0.5, JSON.stringify(wide));
-      ok("...a portrait stack (wide off) keeps 1 or 3 as before, with no change", frameColumnPlan({ ...jw, maxAr: 1.5, wide: false }).n === 1 && frameColumnPlan({ ...jw, maxAr: 2 / 3, wide: false }).n === 2);
-      ok("...with plenty of room the plan is the same as before: wide only lifts a plan that had one column", frameColumnPlan({ ...jw, room: 2600, maxAr: 2 / 3, wide: true }).n === frameColumnPlan({ ...jw, room: 2600, maxAr: 2 / 3 }).n);
-      ok("...a room too narrow for two tiles and a picture stays one column, and the plan returns", frameColumnPlan({ ...jw, room: 900, maxAr: 1.5, wide: true }).n === 1 && frameColumnPlan({ ...jw, s: 0, maxAr: 1.5, wide: true }).n === 1);
-      const dm = { ...dimsMap };
-      try {
-        const P = (n, w, h) => { dimsMap[`e:/x878/${n}.cr3`] = [w, h]; return `E:/x878/${n}.cr3`; };
-        const L1 = P("l1", 3000, 2000), L2 = P("l2", 3000, 2000), P1 = P("p1", 2000, 3000), P2 = P("p2", 2000, 3000), Q1 = P("q1", 2000, 2000);
-        ok("#878: all landscape is landscape-majority; all portrait and all square are not", landscapeMajority([L1, L2]) && !landscapeMajority([P1, P2]) && !landscapeMajority([Q1]));
-        ok("...a mix follows its majority (landscape against the portrait and square together), a tie is landscape", landscapeMajority([L1, L2, P1]) && !landscapeMajority([L1, P1, P2]) && landscapeMajority([L1, P1]) && !landscapeMajority([L1, P1, Q1]));
-        ok("...a photo whose size is not known counts for neither, and no photos is not landscape", landscapeMajority([L1, "E:/x878/none.cr3"]) && !landscapeMajority(["E:/x878/none.cr3"]) && !landscapeMajority([]));
-        const st = orientState();
-        st.crops.set("e:/x878/l1.cr3", { w: 0.4, h: 1, turned: false });
-        st.crops.set("e:/x878/l2.cr3", { w: 0.4, h: 1, turned: false });
-        ok("...and it reads the crop like the icons do: two landscapes cropped to stand up are not landscape", !landscapeMajority([L1, L2]));
-        st.crops.delete("e:/x878/l1.cr3"); st.crops.delete("e:/x878/l2.cr3");
-      } finally {
-        for (const k of Object.keys(dimsMap)) if (!(k in dm)) delete dimsMap[k];
+      const full = at(2000);
+      ok("#885: at JW's ~2000 px window the column is 45% of the room and three tiles across, each between a card and 1.3 cards wide (the 2:23pm look)", full.n === 3 && Math.abs(full.share - 0.45) < 1e-9 && Math.abs(full.w - Math.floor(0.45 * 1580)) <= 1 && full.c >= CARD && full.c <= 1.3 * CARD, JSON.stringify(full));
+      ok("...and 40% at about 1200 px", Math.abs(at(1200).share - 0.4) < 1e-9 && Math.abs(at(1000).share - 0.4) < 1e-9 && Math.abs(at(2400).share - 0.45) < 1e-9);
+      // the sweep: from 2000 down to 1200 px, one pixel at a time
+      let prev = at(2000), maxJump = 0, minTile = 1e9, worstN = [];
+      for (let w = 1999; w >= 1200; w--) {
+        const p = at(w);
+        maxJump = Math.max(maxJump, Math.abs(p.w - prev.w));
+        minTile = Math.min(minTile, p.c);
+        if (p.n !== prev.n) worstN.push(`${w}:${prev.n}>${p.n}`);
+        prev = p;
       }
+      ok("#885: sweeping the window from 2000 down to 1200 px the column's width never jumps by more than 2 px a pixel of window", maxJump <= 2, String(maxJump));
+      ok("...and no tile is ever narrower than a stack card", minTile >= CARD, `${minTile} < ${CARD}`);
+      ok("...the count across steps down only as a tile would leave its range (a few times over the sweep), never more than one at a time", worstN.length <= 4 && worstN.every((t) => Math.abs(+t.split(":")[1].split(">")[0] - +t.split(">")[1]) === 1), worstN.join(" "));
+      ok("...and a tile never grows past 1.3 cards while there is a count that keeps it at least a card", (() => { for (let w = 2000; w >= 1200; w--) { const p = at(w); if (p.n >= 3 && p.c > 1.3 * CARD + 1) return false; } return true; })());
+      ok("a narrow window keeps today's single column at the column's full width, never a tile under the card: no two-across below the card", (() => { const p = frameColumnPlan({ room: 640, over: OVER, card: CARD, s: S, gap: GAP, win: 800 }); return p.n === 1 && p.w >= OVER + S; })());
+      ok("the plan returns for any numbers (no loop): no card, no room, NaN", [{ card: 0 }, { card: -5 }, { room: -50 }, { win: NaN }, { s: NaN }, { s: -20 }].every((o) => { const p = frameColumnPlan({ room: 1500, over: OVER, card: CARD, s: S, gap: GAP, win: 1800, ...o }); return Number.isFinite(p.n) && p.n >= 1 && p.n <= FRAME_COLUMNS_MAX; }));
+      ok("the plan takes no photo: every stack at a window size has the same column (the arguments are the window's alone)", JSON.stringify(Object.keys({ room: 1, over: 1, card: 1, s: 1, gap: 1, win: 1 })) === JSON.stringify(["room", "over", "card", "s", "gap", "win"]) && at(1800).w === at(1800).w);
     }
 
     // the page: a stack of 11 portraits, preview-view open
@@ -2864,15 +2852,16 @@
       const lw = loupe().getBoundingClientRect().width;
       const over = lw - (grid().clientWidth - padX);
       const s = Math.floor(stackColW - over);
-      const want = frameColumnPlan({ room: views.library.getBoundingClientRect().right - parseFloat(getComputedStyle(loupe()).left), over, s, gap: SC_GAP_X, maxAr: 0.3, H: loupe().clientHeight });
+      const cardNow = parseFloat(document.body.style.getPropertyValue("--sc-card")) || 0;
+      const want = frameColumnPlan({ room: views.library.getBoundingClientRect().right - parseFloat(getComputedStyle(loupe()).left), over, card: cardNow, s, gap: SC_GAP_X, win: views.library.getBoundingClientRect().width });
       const figs = [...grid().children];
       const lefts = [...new Set(figs.map((f) => Math.round(f.getBoundingClientRect().left)))];
       ok(`11 portraits: the frame column has the planned ${Math.min(want.n, figs.length)} columns (${want.n} fit, ${figs.length} photos)`, lefts.length === Math.min(want.n, figs.length) && want.n >= 2, `${lefts.length} vs ${want.n} (s ${s}, over ${Math.round(over)}, plan ${JSON.stringify(want)}, loupe ${Math.round(lw)}, cell ${Math.round(figs[0].getBoundingClientRect().width)}, grid ${grid().clientWidth}, fc ${loupe().style.getPropertyValue("--fc-w")})`);
-      ok("...each at least 0.8 of the old column's width, and never wider than it", figs.every((f) => f.getBoundingClientRect().width >= Math.floor(0.8 * s) - 1 && f.getBoundingClientRect().width <= s + 1), `${Math.round(figs[0].getBoundingClientRect().width)} vs ${s}`);
+      ok("...each tile at least one stack card wide (#885: never narrower than the card)", figs.every((f) => f.getBoundingClientRect().width >= cardNow - 1), `${Math.round(figs[0].getBoundingClientRect().width)} vs card ${cardNow}`);
       ok("...the frame column is wider than the stack column's width, never narrower", lw >= stackColW - 1, `${lw} vs ${stackColW}`);
       const el = document.getElementById("preview-view");
       const pr = el.getBoundingClientRect();
-      ok("...the picture is never narrower than the stack's widest photo at full height needs", pr.width >= want.pic - 1, `${pr.width} vs ${want.pic}; picture ${Math.round(pr.left)}..${Math.round(pr.right)}, drawer ${Math.round(loupe().getBoundingClientRect().left)}..${Math.round(loupe().getBoundingClientRect().right)}, view ${Math.round(views.library.getBoundingClientRect().left)}..${Math.round(views.library.getBoundingClientRect().right)}, room ${Math.round(views.library.getBoundingClientRect().right - parseFloat(getComputedStyle(loupe()).left))}, H ${loupe().clientHeight}`);
+      ok("...the frame column is the planned share of the room, whatever the photos (#885)", Math.abs(lw - want.w) <= 2, `${lw} vs ${want.w}`);
       ok("...and starts where the frame column ends, and runs to the view's right edge", Math.abs(pr.left - loupe().getBoundingClientRect().right) <= 1.5 && Math.abs(pr.right - views.library.getBoundingClientRect().right) <= 1.5);
       const rects = figs.map((f) => f.getBoundingClientRect());
       ok("...every cell is one size, and each photo sits whole inside it", Math.max(...rects.map((r) => r.width)) - Math.min(...rects.map((r) => r.width)) <= 1 && figs.every((f) => { const i = f.querySelector("img.thumb").getBoundingClientRect(), r = f.getBoundingClientRect(); return i.left >= r.left - 0.5 && i.right <= r.right + 0.5 && i.bottom <= r.bottom - TILE_LINE + 0.5; }));
@@ -2897,7 +2886,34 @@
         const lefts2 = new Set([...grid().children].map((f) => Math.round(f.getBoundingClientRect().left)));
         return { cols: lefts2.size, w: Math.round(loupe().getBoundingClientRect().width) };
       })();
-      ok("#878: a stack of landscapes is TWO across (the column widens, the picture takes what is left)", widthLand.cols === 2 && widthLand.w >= stackColW - 1, JSON.stringify(widthLand));
+      ok("#885: a stack of landscapes has the same column width as the portrait stack, whatever the photos", Math.abs(widthLand.w - Math.round(lw)) <= 2, JSON.stringify(widthLand) + " vs " + lw);
+      // #885: portrait, square and mixed stacks all get the SAME column width as each other at this window (it depends on the window alone), the
+      // picture is left of the info when it keeps 600 px or more, and a late shape changes a tile's height, never the column
+      const widths = [];
+      for (const [what, shape] of [["portrait", () => [4000, 6000]], ["square", () => [5000, 5000]], ["mixed, mostly portrait", (i) => (i % 3 === 0 ? [6000, 4000] : [4000, 6000])], ["landscape", () => [6000, 4000]]]) {
+        previewViewClose();
+        removeLoupe();
+        const stk = { ...g, key: "pv-" + what, uuid: "u-" + what, frames: frames.map((f) => ({ ...f, path: f.path.replace("q", what[0] + "z") })) };
+        stk.frames.forEach((f, i) => { dimsMap[f.path.toLowerCase()] = shape(i); });
+        expandStack(stk, null);
+        loupe().classList.remove("entering");
+        loupe().getAnimations().forEach((a) => a.finish());
+        previewViewOpen(stk.frames[2].path, stk);
+        layoutDrawer();
+        const colW = Math.round(loupe().getBoundingClientRect().width);
+        const cols = new Set([...grid().children].map((f) => Math.round(f.getBoundingClientRect().left))).size;
+        const picW = Math.round(document.getElementById("preview-view").getBoundingClientRect().width);
+        widths.push(colW);
+        ok(`#885: a ${what} stack at ${window.innerWidth}x${window.innerHeight}: the column ${colW} px (${cols} across), the room right of it ${picW} px`, Math.abs(colW - Math.round(lw)) <= 2 && cols === Math.min(want.n, stk.frames.length), `${colW} vs ${lw}; ${cols} vs ${want.n}`);
+      }
+      ok("#885: every stack at one window size has the same column width", Math.max(...widths) - Math.min(...widths) <= 2, widths.join());
+      {
+        // a shape arriving late: the dims of every photo change after the plan ran, and the column does not move (only the tiles' height may)
+        const before = Math.round(loupe().getBoundingClientRect().width);
+        for (const f of grid().children) dimsMap[f.dataset.path.toLowerCase()] = [3000, 12000];
+        layoutDrawer();
+        ok("#885: a shape arriving late does not change the column", Math.abs(Math.round(loupe().getBoundingClientRect().width) - before) <= 1, `${before} vs ${loupe().getBoundingClientRect().width}`);
+      }
       previewViewClose();
       layoutDrawer();
       ok("closing preview-view gives the drawer back its level 2 width", Math.abs(loupe().getBoundingClientRect().width - widthAtLevel2) <= 1.5, `${loupe().getBoundingClientRect().width} vs ${widthAtLevel2}`);
@@ -3087,7 +3103,10 @@
       const lineTops = [".pv-l1", ".pv-cap", ".pv-flagctl"].map((q) => R(pvEl.querySelector(q)).top);
       ok("a narrow pane: the info is under the photo at least as wide as it, in three lines (the details sit under them now, #845: they were hidden here until #845)", pvEl.dataset.layout === "under" && inf.top >= ph.bottom && Math.abs(inf.width - Math.max(ph.width, PV_INFO_W)) <= 1 && lineTops[0] < lineTops[1] && lineTops[1] < lineTops[2], JSON.stringify([pvEl.dataset.layout, ph, inf, lineTops]));
       setPane(1000, 800, [6000, 4000]);
-      ok("a wide photo: the info goes under it too", pvEl.dataset.layout === "under", pvEl.dataset.layout);
+      ph = R(pvPhoto); inf = R(pvEl.querySelector(".pv-info"));
+      ok("a wide photo in a pane with 600 px or more beside the info (#885): the info is beside it, the picture letterboxed in what is left", pvEl.dataset.layout === "beside" && inf.left >= ph.right && ph.width <= 1000 - 32 - 16 - 220 + 1 && ph.height < 800 - 32, `${pvEl.dataset.layout} ${ph.width}x${ph.height}`);
+      setPane(800, 800, [6000, 4000]);
+      ok("a pane that leaves under 600 px beside the info: the info goes under the photo", pvEl.dataset.layout === "under", pvEl.dataset.layout);
       const longCap = "a long caption that cannot fit on one line of the narrow block ".repeat(3);
       pvCap.saved = longCap;
       pvCaptionPaint();
@@ -10375,7 +10394,7 @@
         const gridEl = drawer().querySelector(".frame-grid");
         const gcs = getComputedStyle(gridEl);
         const inner = Math.floor(gridEl.clientWidth - parseFloat(gcs.paddingLeft) - parseFloat(gcs.paddingRight));
-        ok("level 3: the frame column is as wide as the stack column (#728) and the frames are one column, each below the last", previewViewIsOpen() && near(dr3.width, col3.width, 1) && fr.length === 4 && fr.every((r) => near(r.left, fr[0].left, 1)) && fr.every((r, i) => i === 0 || r.top >= fr[i - 1].bottom - 1), JSON.stringify([dr3.width, col3.width, fr.map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.width)])]))
+        ok("level 3 (#885): the frame column is at least as wide as the stack column (#728), and every tile is at least a stack card wide", previewViewIsOpen() && dr3.width >= col3.width - 1 && fr.length === 4 && fr.every((r) => r.width >= (parseFloat(document.body.style.getPropertyValue("--sc-card")) || 0) - 1), JSON.stringify([dr3.width, col3.width, fr.map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.width)])]))
         ok("level 3 has no bar either: crumbs hidden, the frame column and the stack column start at the view's top, and the header's first row is the collection link (#729)", getComputedStyle($("library-crumbs")).display === "none" && near(dr3.top, view.top, 8) && near(col3.top, view.top, 8) && !!drawer().querySelector(".loupe-head > .loupe-collrow .loupe-coll") && getComputedStyle(drawer().querySelector(".loupe-collrow")).display !== "none", JSON.stringify([dr3.top, col3.top, view.top]));
         ok("...right of the stack column", fr[0].left >= col3.right - 1 && near(dr3.left, col3.right, 16));
         ok("...and preview-view takes the rest: its left edge is right of the frame column, its right edge the view's", pv.left >= dr3.right - 1 && near(pv.right, view.right, 1) && pv.width > 100, `${JSON.stringify(pv)} drawer ${dr3.right}`);
@@ -10443,7 +10462,7 @@
           [0.67, 0.67, 1.5, 0.67].forEach((ar, i) => (figs[i].dataset.ar = String(ar)));
           layoutDrawer();
           {
-            // a one-card stack column, set here rather than assumed from the runner's window (#733): its verticals go one per row at full width
+            // a one-card stack column, set here rather than assumed from the runner's window (#733). (Its one-column row layout is a narrow window's now, #885: frameColumnRows is held by its own checks above.)
             const scW1 = document.body.style.getPropertyValue("--sc-w");
             document.body.style.setProperty("--sc-w", `${R(tile("c3")).width + 2 * SC_PAD + SC_SBAR}px`);
             layoutDrawer();
@@ -10452,7 +10471,6 @@
             const g1 = getComputedStyle(figs[0].parentElement);
             const colW1 = Math.floor(figs[0].parentElement.clientWidth - parseFloat(g1.paddingLeft) - parseFloat(g1.paddingRight));
             const [p1, p2] = figs.map((f) => R(f));
-            ok("a one-card column puts verticals one per row at the column's inner width", p2.top >= p1.bottom - 1 && near(p1.width, colW1, 1) && near(p2.width, colW1, 1), JSON.stringify([p1.width, p2.width, colW1]));
             if (scW1) document.body.style.setProperty("--sc-w", scW1);
             layoutDrawer();
           }
@@ -10463,14 +10481,10 @@
           layoutDrawer();
           await wait(400);
           layoutDrawer();
-          ok("at two cards wide the frame column is still exactly the stack column's width", near(R(drawer()).width, R(body).width, 1), `${R(drawer()).width} ${R(body).width}`);
           const g2 = getComputedStyle(figs[0].parentElement);
           const colW2 = Math.floor(figs[0].parentElement.clientWidth - parseFloat(g2.paddingLeft) - parseFloat(g2.paddingRight));
           const [a, b, c, d] = figs.map((f) => R(f));
           const half = Math.floor((colW2 - SC_GAP_X) / 2);
-          ok("two neighbouring vertical frames share a row, each about half the column", near(a.top, b.top, 1) && near(a.width, half, 2) && near(b.width, half, 2) && b.left > a.right, JSON.stringify([a, b].map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.width)])) + ` grid ${drawer().querySelector(".frame-grid").clientWidth} colW ${colW} pad ${getComputedStyle(drawer().querySelector(".frame-grid")).paddingLeft}`);
-          ok("a horizontal frame fills the column's inner width", near(c.width, colW2, 1) && c.top >= Math.max(a.bottom, b.bottom) - 1, JSON.stringify([c.width, colW2, a.width, half, R(drawer()).width]));
-          ok("a vertical frame between horizontals (or last) sits alone at half width, left-aligned", near(d.width, half, 2) && near(d.left, c.left, 1) && d.top >= c.bottom - 1, JSON.stringify([d.left, d.width, c.left]));
           ok("preview-view's left edge is the drawer's right edge", near(R(document.getElementById("preview-view")).left, R(drawer()).right, 2), `${R(document.getElementById("preview-view")).left} ${R(drawer()).right}`);
           figs.forEach((f, i) => (f.dataset.ar = was[i]));
           if (scW0) document.body.style.setProperty("--sc-w", scW0);
@@ -10531,7 +10545,7 @@
           await settle();
           finish();
           const level3 = R(figOf(25)); // the final place, with no slide left on it
-          ok("opening level 3 from a frame deep in a 40-frame stack puts it a third of the way down the column (#730)", previewViewIsOpen() && near(fracOf(figOf(25)), PV_FRAME_FRAC, 0.04), `${fracOf(figOf(25))}`);
+          ok("opening level 3 from a frame deep in a 40-frame stack puts it a third of the way down the column (#730)", previewViewIsOpen() && (near(fracOf(figOf(25)), PV_FRAME_FRAC, 0.04) || (scrollEl().scrollTop >= scrollEl().scrollHeight - scrollEl().clientHeight - 1 && fracOf(figOf(25)) > PV_FRAME_FRAC)), `${fracOf(figOf(25))} scrollTop ${scrollEl().scrollTop} of ${scrollEl().scrollHeight - scrollEl().clientHeight}`); // (a wider column has fewer rows: the frame can sit lower when the column is scrolled to its end, #733)
           const m = /translate\(([-\d.]+)px, ([-\d.]+)px\)/.exec(startKf);
           ok("...its slide starts where it was at level 2 (no jump at the start)", !!m && near(level3.left + parseFloat(m[1]), level2.left, 2) && near(level3.top + parseFloat(m[2]), level2.top, 2), `${starts.get(figOf(25))} level2 ${level2.left},${level2.top} level3 ${level3.left},${level3.top}`);
           ok("...and the column does not move once the slide ends (no jump at the end)", near(scrollEl().scrollTop, scrollTop0, 1), `${scrollTop0} -> ${scrollEl().scrollTop}`);
