@@ -1274,7 +1274,7 @@ function sendZoomPanes() {
 }
 
 /// One zoom level out — the mouse's Back button while zoomed (goBack in
-/// library.js asks here first). False when there was nothing to zoom out of,
+/// open-photo.js asks here first). False when there was nothing to zoom out of,
 /// so Back carries on to its usual job.
 function zoomOutOne() {
   if (!zoomCentres.length || cropToolOn) return false;
@@ -1551,7 +1551,7 @@ function renderInfoCard(ctx) {
     try { localStorage.setItem(INFO_CARD_KEY, now ? "1" : "0"); } catch (_) {}
   };
   // The two crumbs kept their jobs, they just moved. `backToCollection` and
-  // `backToGrouping` live in library.js, which loads before this file.
+  // `backToGrouping` live in open-photo.js, which loads before this file.
   const exportBtn = el.querySelector("#info-export");
   if (exportBtn) exportBtn.onclick = () => exportPhotos(frame.path ? [frame.path] : []);
   const exportFolderBtn = el.querySelector("#info-export-folder");

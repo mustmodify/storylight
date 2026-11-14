@@ -6,7 +6,7 @@
 // graded, and this draws it without knowing any section, so a new section or
 // row is a Rust-only change.
 //
-// The photo is the one Develop has open: this reads `developContext` (library.js)
+// The photo is the one Develop has open: this reads `developContext` (open-photo.js)
 // and steps through the same frames. The Develop viewport is not involved; the
 // photo on the left is a plain image of the cached thumbnail.
 //
