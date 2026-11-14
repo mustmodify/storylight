@@ -279,11 +279,22 @@ fn strings(v: &Value, key: &str) -> Vec<String> {
 /// `from`.
 pub fn run(c: &Ctx) -> Result<Run, String> {
     let from = c.msg.payload.get("from").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or("from is required (the collection the photos are in)")?;
-    let to = c.msg.payload.get("to").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or("to is required (the collection to move them to)")?;
     let files = strings(&c.msg.payload, "files");
     if files.is_empty() {
         return Err("files is required: the photos to move".into());
     }
+    // Photos in an Overflow place are read in place: a move would take them out of it (or put photos into it) (#870, F2)
+    let settings = c.cat.settings();
+    storylight_catalog::refuse_overflow_write(&settings, from)?;
+    let Some(to) = c.msg.payload.get("to").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
+        // No `to`: a NEW collection, named `name`, in a folder the import template chooses (#485: "Move to a new collection")
+        let name = c.msg.payload.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or("to or name is required: the collection to move them to, or the name of a new one")?;
+        let by = crate::library_cmds::MoveBy { actor: super::actor_of(&c.msg.payload), msg_id: c.msg.id.clone() };
+        let col = crate::library_cmds::new_collection_request(c.cat, from, &files, name, &by)?;
+        publish_changed(from, &col.path, &files);
+        return Ok(Run::Done(json!({ "count": col.count, "from": from, "to": col.path, "name": col.name, "collection": col, "actor": by.actor })));
+    };
+    storylight_catalog::refuse_overflow_write(&settings, to)?;
     let live = |p: &str| c.cat.collections().map(|v| v.iter().any(|x| pathkey::canon(&x.0) == pathkey::canon(p))).map_err(|e| e.to_string());
     if !live(from)? {
         return Err(format!("{from} is not a collection"));
@@ -300,8 +311,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     }
     let to_name = (!live(to)?).then(|| name.map(str::to_string).unwrap_or_else(|| storylight_ingest::pathkey::display_name(to).to_string()));
     let actor = super::actor_of(&c.msg.payload);
-    let label = format!("Move {} photo(s) to {}", files.len(), name.map(str::to_string).unwrap_or_else(|| storylight_ingest::pathkey::display_name(to).to_string()));
-    let label = if actor == Actor::Assistant { format!("Claude: {label}") } else { label };
+    let label = crate::library_cmds::move_label(files.len(), &name.map(str::to_string).unwrap_or_else(|| storylight_ingest::pathkey::display_name(to).to_string()), actor);
     let left = perform(c.cat, &Plan { from, to, files: &files, to_name: to_name.as_deref(), actor, label, msg_id: &c.msg.id }, &real_disk())?;
     Ok(Run::Done(json!({ "count": files.len(), "from": from, "to": to, "left_in_source": left, "actor": actor })))
 }

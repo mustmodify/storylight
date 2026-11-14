@@ -6117,11 +6117,9 @@ async function moveToNewCollection(files, afterMove) {
   const path = openCollection.path; // the user may leave while the move runs
   ownMoves++; // its own fact is not a reason to read again: this repaints itself below
   try {
-    const c = await invoke("library_new_collection", {
-      sourcePath: path,
-      files,
-      name: name.trim(),
-    });
+    // One request, one history step (#485): `photo.collection.set` with a name and no `to` makes the collection; Ctrl+Z moves them back
+    const reply = await Bus.request("photo.collection.set", { from: path, files, name: name.trim() });
+    const c = reply.collection;
     if (afterMove) afterMove();
     // The frames left this collection; refresh it if it is still the one open.
     if (openCollection && openCollection.path === path) {
