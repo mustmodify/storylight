@@ -413,9 +413,10 @@ pub(crate) mod tests {
 
     #[test]
     fn the_list_is_a_file_in_the_local_data_folder_and_a_bad_file_is_the_default_list() {
-        let root = std::env::temp_dir().join(format!("sl-describe-words-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let _cache = storylight_ingest::localdata::redirect_local_data(&root);
+        // The analysis tests hold the one redirect for the whole run (a second would wait forever), so this test shares it
+        // and puts its own file away at both ends.
+        let _cache = crate::analysis::tests::cache();
+        let _ = std::fs::remove_file(words_path());
         assert_eq!(load_words(), default_words(), "no file: the default list");
         let mine = vec![TagWord { word: "beach".into(), cut: Some(3.0), phrases: vec!["sand and surf".into()] }, TagWord { word: "fog".into(), cut: None, phrases: vec![] }];
         assert_eq!(save_words(&mine).unwrap(), mine);
@@ -424,7 +425,7 @@ pub(crate) mod tests {
         assert_eq!(load_words(), mine);
         std::fs::write(words_path(), "not json at all").unwrap();
         assert_eq!(load_words(), default_words(), "an unreadable file is the default list, with no error");
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(words_path());
     }
 
     #[test]
