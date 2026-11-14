@@ -28,7 +28,10 @@ user's actions**, then **the chores**. Stated and reasoned in
 background. The subtlety: what *triggered* a piece of work does not set its
 rank — opening a collection starts the grouping scan, and the scan is still a
 chore, while merging two stacks is an action. A chore never makes the app
-unusable, and an action is never implemented by waiting on one.
+unusable, and an action is never implemented by waiting on one. Being a good
+neighbour does not hold an action back either: **a heavy action gives up its
+speed, not its turn** (the health gate never holds an action; a heavy one is
+paced).
 
 ## The one big idea
 
