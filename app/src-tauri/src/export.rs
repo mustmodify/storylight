@@ -806,41 +806,156 @@ pub fn solve_for_vibe(
     })
 }
 
-/// One built-in vibe's picture of a photo (#828 1b): the photo solved to the vibe's change of look, as the vibe would put it on the photo at full strength,
-/// rendered at [`LOOK_EDGE`] and as a JPEG. `on_one` gets each (name, JPEG) as it is made, so the card can fill in as it goes; `stop` ends the run between two
-/// of them. One decode, one upload and one neutral render for all.
-pub fn vibe_previews(
-    cat: &Catalog,
-    src: &str,
-    cancel: &CancelFlag,
-    items: &[(String, storylight_pipeline::look::LookTargets, storylight_pipeline::look::LookTargets)],
-    on_one: &mut dyn FnMut(&str, Vec<u8>),
-) -> Result<(), Failure> {
+/// What one tile of the look browser shows the photo under (#791).
+pub enum TileLook {
+    /// A look solved to the photo: a built-in vibe, or a vibe saved with its look (the sliders that make this photo measure like it).
+    Solve(storylight_pipeline::look::LookTargets, storylight_pipeline::look::LookTargets),
+    /// Sliders put on the photo's own edit: a vibe that copies values, or Auto at a share of its proposal (the same rule the click applies).
+    Values(serde_json::Map<String, serde_json::Value>),
+    /// Auto at this percent of its proposal as the click applies it: its sliders from the photo's own reading (the `parts` of the request that are on, and White
+    /// balance on a frame the gate takes) and, with `texture`, the Auto Texture mask (made last: it takes the region model and several renders).
+    Auto { share: f64, parts: serde_json::Value, texture: bool },
+    /// A camera profile: a different decode of the raw (the heavy tile, a few hundred ms).
+    Profile(String),
+}
+
+/// One tile: the key the card puts the picture under, and its look.
+pub struct Tile {
+    pub key: String,
+    pub look: TileLook,
+}
+
+fn jpeg_of(rgb: &[u8], w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 82).encode(rgb, w, h, image::ExtendedColorType::Rgb8).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(jpeg)
+}
+
+fn render_params(vp: &mut storylight_pipeline::Viewport, p: &storylight_pipeline::PipelineParams) -> anyhow::Result<(Vec<u8>, u32, u32)> {
+    vp.params = *p;
+    let img = vp.export_fit_rgb8(LOOK_EDGE)?;
+    Ok((img.rgb, img.w, img.h))
+}
+
+/// The look browser's pictures of a photo (#791, from #828 1b's built-in previews): each tile's look put on the photo as Develop shows it, rendered at
+/// [`LOOK_EDGE`] and as a JPEG. `on_one` gets each (key, JPEG) as it is made, so the card fills in as it goes; `cancel` ends the run between two tiles.
+/// Measured on three R5 frames (examples/look_browser_cost): a slider tile is 1 to 3 ms, a solved tile 200 to 300 ms (~140 renders), a profile
+/// tile 370 to 470 ms (a decode, a load and a render). So the tiles go in that order: the instant ones, the solved ones, then the profiles last (a
+/// profile replaces the decode, and the engine is reloaded for nothing after it). One decode, one upload and one neutral render for all but the profiles.
+pub fn look_previews(cat: &Catalog, src: &str, cancel: &CancelFlag, tiles: &[Tile], on_one: &mut dyn FnMut(&str, Vec<u8>)) -> Result<(), Failure> {
     use storylight_pipeline::look;
-    with_photo(cat, src, cancel, None, &mut |vp| {
-        let start = vp.params;
-        let mut render = |p: &storylight_pipeline::PipelineParams| {
-            vp.params = *p;
-            let img = vp.export_fit_rgb8(LOOK_EDGE)?;
-            Ok((img.rgb, img.w, img.h))
-        };
-        let mut flat = start;
-        look::reset_matched(&mut flat);
-        let (rgb, w, h) = render(&flat)?;
-        let neutral = look::measure(&rgb, w, h, None);
-        for (name, source_neutral, source_developed) in items {
-            if cancel.is_set() {
-                return Err(anyhow::Error::new(Cancelled));
+    let edit = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+    let raw_photo = crate::decodes_as_raw(Path::new(src));
+    // Auto's sliders for each Auto tile, read before the engine is taken (the reading takes it)
+    let mut auto_values: std::collections::HashMap<usize, serde_json::Map<String, serde_json::Value>> = std::collections::HashMap::new();
+    let autos: Vec<(usize, f64)> = tiles.iter().enumerate().filter_map(|(i, t)| if let TileLook::Auto { share, .. } = &t.look { Some((i, *share)) } else { None }).collect();
+    if let Some((first, _)) = autos.first() {
+        if let TileLook::Auto { parts, .. } = &tiles[*first].look {
+            let shares: Vec<f64> = autos.iter().map(|(_, s)| *s).collect();
+            match crate::mutations::auto::tile_values(cat, src, &shares, &serde_json::json!({ "parts": parts }), cancel) {
+                Ok(list) => auto_values.extend(autos.iter().map(|(i, _)| *i).zip(list)),
+                Err(e) if e == "cancelled" => return Err(Failure::Cancelled),
+                Err(e) => crate::applog::warn("look", &format!("{src}: Auto's tiles could not be read: {e}")),
             }
-            let target = look::relative_targets(&neutral, source_neutral, source_developed);
-            let solved = look::solve(&mut render, &start, &target, None)?;
-            let (rgb, w, h) = render(&solved.params)?;
-            let mut jpeg = Vec::new();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 82).encode(&rgb, w, h, image::ExtendedColorType::Rgb8).map_err(|e| anyhow::anyhow!("{e}"))?;
-            on_one(name, jpeg);
+        }
+    }
+    let stopped = |c: &CancelFlag| if c.is_set() { Err(anyhow::Error::new(Cancelled)) } else { Ok(()) };
+    // the edit with some sliders set: the stored one is the base, as a click would leave every other slider
+    let with_values = |values: &serde_json::Map<String, serde_json::Value>| -> anyhow::Result<crate::DevelopEdit> {
+        let mut v = serde_json::to_value(&edit)?;
+        if let serde_json::Value::Object(o) = &mut v {
+            for (k, x) in values {
+                o.insert(k.clone(), x.clone());
+            }
+        }
+        Ok(serde_json::from_value(v)?)
+    };
+    with_photo(cat, src, cancel, None, &mut |vp| {
+        let mut flat = vp.params;
+        look::reset_matched(&mut flat);
+        // the neutral picture: what solves are relative to
+        let neutral_look = if tiles.iter().any(|t| matches!(t.look, TileLook::Solve(..))) {
+            let (rgb, w, h) = render_params(vp, &flat)?;
+            Some(look::measure(&rgb, w, h, None))
+        } else {
+            None
+        };
+        // 1. the instant tiles: sliders on the stored edit (Auto at a share, a vibe that copies values)
+        for (i, t) in tiles.iter().enumerate() {
+            stopped(cancel)?;
+            let values = match &t.look {
+                TileLook::Values(m) => Some(m.clone()),
+                TileLook::Auto { .. } => auto_values.get(&i).cloned(),
+                _ => None,
+            };
+            if let Some(values) = values {
+                let e = with_values(&values)?;
+                crate::apply_edit(vp, &e);
+                let img = vp.export_fit_rgb8(LOOK_EDGE)?;
+                on_one(&t.key, jpeg_of(&img.rgb, img.w, img.h)?);
+            }
+        }
+        // 2. the solved tiles, from the stored edit's own sliders
+        crate::apply_edit(vp, &edit);
+        let start = vp.params;
+        if let Some(neutral) = &neutral_look {
+            for t in tiles {
+                let TileLook::Solve(source_neutral, source_developed) = &t.look else { continue };
+                stopped(cancel)?;
+                let target = look::relative_targets(neutral, source_neutral, source_developed);
+                let solved = look::solve(&mut |p: &storylight_pipeline::PipelineParams| render_params(vp, p), &start, &target, None)?;
+                let (rgb, w, h) = render_params(vp, &solved.params)?;
+                on_one(&t.key, jpeg_of(&rgb, w, h)?);
+            }
         }
         Ok(())
-    })
+    })?;
+    // 3. the profile tiles: each a decode of its own, last
+    if raw_photo {
+        let mut vp = take_engine().map_err(Failure::Failed)?;
+        vp.demosaic_method = storylight_pipeline::DemosaicMethod::Mhc;
+        let done = (|| -> anyhow::Result<()> {
+            for t in tiles {
+                let TileLook::Profile(name) = &t.look else { continue };
+                stopped(cancel)?;
+                let decoded = crate::decode_guarded(src, Some(name), cancel, true)?;
+                let Decoded::Raw(d) = &decoded else { continue };
+                vp.load_decoded(d)?;
+                vp.set_lens_profile(crate::lens::profile_for_choice(cat, src, edit.lens_correction));
+                let mut e = edit.clone();
+                e.profile = Some(name.clone());
+                crate::apply_edit(&mut vp, &e);
+                let img = vp.export_fit_rgb8(LOOK_EDGE)?;
+                on_one(&t.key, jpeg_of(&img.rgb, img.w, img.h)?);
+            }
+            Ok(())
+        })();
+        park(vp);
+        done.map_err(|e| match e.downcast_ref::<Cancelled>() {
+            Some(_) => Failure::Cancelled,
+            None => failed(format!("{e:#}")),
+        })?;
+    }
+    // 4. Auto's tiles again with their Auto Texture mask, last: the picture the click makes (the first one, without the mask, stands until this one lands)
+    for (i, t) in tiles.iter().enumerate() {
+        let TileLook::Auto { share, texture: true, .. } = &t.look else { continue };
+        let Some(values) = auto_values.get(&i) else { continue };
+        if cancel.is_set() {
+            return Err(Failure::Cancelled);
+        }
+        // a photo Auto Texture leaves out (no region model, no stored size, nothing to treat) keeps the tile it has
+        let Ok(treated) = crate::mutations::auto_texture::treat(cat, src, values, *share, cancel, true) else { continue };
+        let mut m = values.clone();
+        m.insert("masks".into(), serde_json::Value::Array(treated.masks));
+        with_photo(cat, src, cancel, None, &mut |vp| {
+            let e = with_values(&m)?;
+            crate::apply_edit(vp, &e);
+            let img = vp.export_fit_rgb8(LOOK_EDGE)?;
+            on_one(&t.key, jpeg_of(&img.rgb, img.w, img.h)?);
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 /// What Auto reads off a photo (#71): `auto::log_mean` of its developed picture at [`LOOK_EDGE`], with the lens
@@ -1223,12 +1338,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 
-    /// #828 1b: each built-in vibe's picture of a photo comes as a small JPEG, one per vibe, as it is made, and the pictures look like what the
-    /// words say (Low key darker than Bright and open); a stop between two ends the run.
+    /// #791 (from #828 1b): each tile's picture of a photo comes as a small JPEG, one per tile, as it is made, instant ones first, and the pictures look
+    /// like what the words say (Low key darker than Bright and open, Auto 100 moves the picture more than Auto 50 does); a stop ends the run.
     #[test]
-    fn the_vibe_previews_are_small_jpegs_that_look_like_their_words() {
+    fn the_look_previews_are_small_jpegs_that_look_like_their_words() {
         let _own = engine_test_lock(); // one engine taker at a time (#609, #888)
-        if !gpu_or_skip("the vibe previews") {
+        if !gpu_or_skip("the look previews") {
             return;
         }
         let root = std::env::temp_dir().join(format!("sl-vprev-{}", std::process::id()));
@@ -1242,25 +1357,35 @@ mod tests {
         let file = root.join("a.jpg");
         img.save(&file).unwrap();
         let cat = Catalog::open_at(&root.join("t.slcat"), None).unwrap().0;
-        let looks = |n: &str| {
+        let solve = |k: &str, n: &str| {
             let (a, b) = storylight_pipeline::builtin_vibes::find(n).unwrap().looks();
-            (n.to_string(), a, b)
+            Tile { key: k.to_string(), look: TileLook::Solve(a, b) }
         };
-        let items = vec![looks("Low key"), looks("Bright and open")];
+        // given in the order a card draws them; the instant tiles come out first
+        let items = vec![solve("low", "Low key"), solve("bright", "Bright and open"), Tile { key: "a100".into(), look: TileLook::Auto { share: 100.0, parts: serde_json::json!({}), texture: false } }, Tile { key: "a0".into(), look: TileLook::Auto { share: 0.0, parts: serde_json::json!({}), texture: false } }];
         let mut got: Vec<(String, Vec<u8>)> = Vec::new();
-        vibe_previews(&cat, &file.to_string_lossy(), &CancelFlag::default(), &items, &mut |n, j| got.push((n.to_string(), j))).unwrap_or_else(|f| panic!("{}", f.message()));
-        assert_eq!(got.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["Low key", "Bright and open"], "one picture each, in order");
+        look_previews(&cat, &file.to_string_lossy(), &CancelFlag::default(), &items, &mut |n, j| got.push((n.to_string(), j))).unwrap_or_else(|f| panic!("{}", f.message()));
+        let keys: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(keys, ["a100", "a0", "low", "bright"], "one picture each, the instant ones first");
+        let pic = |k: &str| &got.iter().find(|(n, _)| n == k).unwrap().1;
         let mean = |j: &[u8]| {
             let d = image::load_from_memory(j).expect("a JPEG").to_luma8();
             assert!(d.width().max(d.height()) <= 256, "a small picture: {}x{}", d.width(), d.height());
             d.pixels().map(|p| p.0[0] as f32).sum::<f32>() / (d.width() * d.height()) as f32
         };
-        assert!(mean(&got[0].1) + 15.0 < mean(&got[1].1), "Low key is darker than Bright and open: {} against {}", mean(&got[0].1), mean(&got[1].1));
+        assert!(mean(pic("low")) + 15.0 < mean(pic("bright")), "Low key is darker than Bright and open: {} against {}", mean(pic("low")), mean(pic("bright")));
+        assert!(pic("a100") != pic("a0"), "Auto at 100 is not the photo as it is");
+        // the Auto tiles are what the click puts on the photo: its sliders at the share, no proposal in them, parts left out left alone (#892)
+        let both = crate::mutations::auto::tile_values(&cat, &file.to_string_lossy(), &[100.0, 50.0], &serde_json::json!({ "parts": { "exposure": true, "tone": false, "colour": true, "wb": false } }), &CancelFlag::default()).unwrap();
+        assert!(!both[0].contains_key("auto") && !both[0].contains_key("contrast") && !both[0].contains_key("temp"), "only the parts that are on: {:?}", both[0].keys().collect::<Vec<_>>());
+        for (k, v) in &both[0] {
+            assert_eq!(both[1][k].as_f64().unwrap(), crate::mutations::auto::applied(k, v.as_f64().unwrap(), 50.0), "{k} at 50 percent is the rule the click uses");
+        }
         // a flag set at the start stops the run before its first picture
         let stop = CancelFlag::default();
         stop.set();
         let mut none = 0;
-        let r = vibe_previews(&cat, &file.to_string_lossy(), &stop, &items, &mut |_, _| none += 1);
+        let r = look_previews(&cat, &file.to_string_lossy(), &stop, &items, &mut |_, _| none += 1);
         assert!(r.is_err() && none == 0, "a stopped run makes nothing: {r:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
