@@ -3231,6 +3231,28 @@ mod settings_tests {
     use super::*;
 
     /// #864: 'Store data to train Auto' is on unless the user turned it off (JW: default on), and a blob from before reads as on.
+    /// #870 (the survey's B8): a thumbnail of a photo on a drive that is not there is a READ failure, never "undecodable": the app records an
+    /// undecodable photo for good (a warning on its tile) and an unplugged M: must not mark 58,000 of them. Every kind of file, a missing folder and a
+    /// missing drive letter alike.
+    #[test]
+    fn a_thumbnail_of_a_photo_on_a_drive_that_is_not_there_is_a_read_failure_not_a_decode_failure() {
+        let gone = std::env::temp_dir().join(format!("sl-no-such-drive-{}", std::process::id())).join("media");
+        let mut paths: Vec<String> = ["cr3", "cr2", "nef", "arw", "dng", "jpg", "jpeg", "png", "tif"]
+            .iter()
+            .map(|e| gone.join(format!("a.{e}")).to_string_lossy().into_owned())
+            .collect();
+        // a drive letter with nothing on it (Windows): the last letter nobody has
+        if let Some(l) = ('D'..='Z').rev().find(|l| !std::path::Path::new(&format!("{l}:\\")).exists()) {
+            for e in ["cr3", "dng", "jpg"] {
+                paths.push(format!("{l}:/media/1999/a.{e}"));
+            }
+        }
+        for p in &paths {
+            let e = thumbnail_jpeg(p, 320).expect_err(p);
+            assert!(is_read_failure(&e), "{p}: a file that cannot be read is not undecodable: {e:#}");
+        }
+    }
+
     #[test]
     fn settings_without_overflow_read_none_and_a_saved_overflow_comes_back_whole() {
         let old: Settings = serde_json::from_str(r#"{"library_root":"E:/p","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();

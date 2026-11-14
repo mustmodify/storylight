@@ -135,8 +135,10 @@ pub struct Collection {
     pub total_bytes: u64,
     pub start: String,
     pub end: String,
-    /// False when the collection's folder is no longer there.
+    /// False when the collection's folder is no longer there AND its drive is (#870: an offline collection is present, it can be opened).
     pub present: bool,
+    /// True when the collection's root (its drive) is not there right now: everything shown is what the catalog kept.
+    pub offline: bool,
     /// A frame to show as the cover tile.
     pub cover: Option<String>,
 }
@@ -259,6 +261,7 @@ pub fn describe_collection_from(dir: &str, name: &str, cover_override: Option<&s
     };
     Collection {
         present: p.is_dir(),
+        offline: false,
         path: dir.to_string(),
         name: name.to_string(),
         count,

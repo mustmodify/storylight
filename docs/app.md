@@ -266,6 +266,8 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
 
 The Library page's **View** button (#871) shows the collections as Covers (one cover each, the default), Prints (each collection as a fanned stack of up to five of its photos, from `library_prints`: its picks, then each stack's first frame, then photos spread across the shoot; read from the catalog alone) or Photos (every photo under a header per collection: a disabled row until it is built). The choice is kept per collection set in the webview's storage (`sl.libraryView.<set>`).
 
+**Overflow in the page (#884).** Settings has an **Overflow** section (after Organize): each read-in-place place (#870) with its name, folder, an Online or Offline word (`overflow_places`, one `is_dir` per place), Remove, and "+ Add a place"; the folders a place skips and the ones it marks Sensitive are shown and not edited there. Every change saves like any setting, so an unplugged drive saves and a refusal (a place inside the library folder, two places overlapping) is said under the list. **Read Overflow now** sends `library.overflow.run`: while it runs the button is Cancel with the folders read so far, and the task's report is one line beside it. On the Library page a collection whose drive is not there says **Offline** (tile, Photos header and the collection's own header; a collection whose folder is gone from a drive that is there still says "Not found on disk"). When an Overflow place is set (or an Overflow collection exists) two buttons under the name, **Library** and **Overflow**, split the list on the tile's `overflow` flag, in every collection set; the choice is kept per set (`sl.libraryPlace.<set>`). A Sensitive Overflow collection is blurred like any Sensitive one.
+
 Lists collections from the catalog, then clusters one into **draft stacks**.
 
 Opening a collection never blocks: the scan runs on the isolated index pool and
@@ -359,7 +361,7 @@ at. Level 1 is the collection. Opening a stack (level 2) shrinks every stack
 card to half its width and half its height into the **stack column** down the
 far left (two cards wide when that column is at most 22% of the Library view's
 width, else one; it scrolls on its own and keeps the open stack in view) and the
-drawer slides in from the right to fill the rest, full height under the crumbs;
+drawer fades in to fill the rest, full height under the crumbs, its photos flying out of the clicked card to their tiles (#886);
 its photos are at least 1.5 x a shrunk card tall at every size, or the drawer
 scrolls. Opening a photo (level 3, a single click on a frame) turns the drawer
 into the **frame column**: one column of frames, each a shrunk card wide, right

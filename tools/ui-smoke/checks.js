@@ -7191,7 +7191,7 @@
       tabs.settings.click();
       ok("clicking the tab shows the Settings screen", activeViewName() === "settings" && onScreen("settings"));
       const order = [...document.querySelectorAll("#settings-nav button")].map((b) => b.dataset.section);
-      ok("it has the nine sections, in order (Image quality between Develop and Export, #711)", order.join() === "import,organize,culling,develop,quality,export,keyboard,integrations,advanced", order.join());
+      ok("it has the ten sections, in order (Image quality between Develop and Export, #711; Overflow after Organize, #884)", order.join() === "import,organize,overflow,culling,develop,quality,export,keyboard,integrations,advanced", order.join());
       const shown = () => [...document.querySelectorAll(".settings-pane")].filter((p) => !p.hidden).map((p) => p.dataset.section);
       try { localStorage.removeItem("settingsSection"); } catch (e) {}
       showSettingsSection("import");
@@ -7646,6 +7646,185 @@
           CANNED.library_prints = savedPrints;
           for (const [k, v] of saveKeys) v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v);
           window.__SL_CALLS.splice(0, window.__SL_CALLS.length, ...window.__SL_CALLS.filter((c) => c.cmd !== "library_prints"));
+        }
+      }
+      // Overflow in the page (#884): the Library's two places, the Offline word and Settings > Overflow
+      {
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const fact = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });
+        const requests = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+        const savedState = { coll: openCollection, collections, was: CANNED.library_collections, places: CANNED.overflow_places, settings, set: currentCollectionSet(), tasks: tasksList, reply: window.__SL_BUS_REPLY, fail: window.__SL_BUS_FAIL, body: $("library-body").innerHTML, confirm: window.__SL_CONFIRM_ANSWER, calls: window.__SL_CALLS.length };
+        const keys = ["sl.libraryPlace.library", "sl.libraryPlace.sensitive", "sl.libraryView.library", "sl.libraryView.sensitive"].map((k) => [k, localStorage.getItem(k)]);
+        const withSettings = (extra) => SL.dispatch({ type: "fact/settings.loaded", settings: { ...savedState.settings, ...extra } });
+        const row = (o) => ({ name: "x", path: "E:/x", count: 3, total_bytes: 1, start: "", end: "", present: true, cover: "E:/x/a.cr3", ...o });
+        try {
+          for (const [k] of keys) localStorage.removeItem(k);
+          localStorage.setItem("sl.libraryView.library", "covers");
+          localStorage.setItem("sl.libraryView.sensitive", "covers");
+          SL.dispatch({ type: "library.collectionSet.set", set: "library" });
+          withSettings({ overflow: [] });
+          setScreen("library");
+
+          // no Overflow place and none of its collections: no switch, nothing changes
+          CANNED.library_collections = [row({ name: "Here", path: "E:/here" })];
+          await renderLibraryRoot();
+          ok("with no Overflow place and no Overflow collection there is no places switch", !document.querySelector("#library-body .place-switch"));
+          ok("...and the one collection shows", document.querySelectorAll("#library-body .coll-card").length === 1);
+
+          // an Overflow place is set: the switch is there, Library chosen, and the Overflow collections are the other place
+          withSettings({ overflow: [{ path: "M:\\media", name: "Overflow", exclude: [], sensitive: [] }] });
+          CANNED.library_collections = [
+            row({ name: "Here", path: "E:/here" }),
+            row({ name: "Trip 1999", path: "M:/media/1999/Trip", count: 40, start: "1999-06-01 10:00:00", end: "1999-06-02 10:00:00", offline: true, overflow: true, cover: "M:/media/1999/Trip/a.cr3" }),
+            row({ name: "Day 2001", path: "M:/media/2001/Day", count: 4, start: "2001-03-01 10:00:00", end: "2001-03-01 12:00:00", offline: false, overflow: true, cover: "M:/media/2001/Day/a.cr3" }),
+            row({ name: "Gone", path: "E:/gone", present: false, cover: null }),
+          ];
+          await renderLibraryRoot();
+          const buttons = () => [...document.querySelectorAll("#library-body .place-switch [data-library-place]")];
+          const names = () => [...document.querySelectorAll("#library-body .coll-card h3")].map((h) => h.textContent.trim());
+          ok("an Overflow place makes a switch of two buttons, Library and Overflow, Library chosen", buttons().map((b) => `${b.dataset.libraryPlace}:${b.textContent}:${b.getAttribute("aria-pressed")}`).join() === "library:Library:true,overflow:Overflow:false", buttons().map((b) => b.textContent + b.getAttribute("aria-pressed")).join());
+          ok("...the switch is under the name, not in the actions", !!document.querySelector("#library-body .screen-head + .place-switch"));
+          ok("the Library place shows the collections that are not in Overflow, and no Offline word", names().join() === "Here,Gone" && !document.querySelector("#library-body .offline-word"), names().join());
+          ok("...a collection whose folder is gone still says 'Not found on disk'", /Not found on disk/.test(document.querySelector("#library-body .coll-card.missing").textContent));
+          buttons()[1].click();
+          await sleep(40);
+          ok("the Overflow place shows the Overflow collections", names().join() === "Trip 1999,Day 2001" && buttons()[1].getAttribute("aria-pressed") === "true" && buttons()[0].getAttribute("aria-pressed") === "false", names().join());
+          const cardsO = [...document.querySelectorAll("#library-body .coll-card")];
+          ok("...an offline one says Offline next to its dates, an online one does not", /Offline/.test(cardsO[0].textContent) && !!cardsO[0].querySelector("small .offline-word") && /1999/.test(cardsO[0].textContent) && !/Offline/.test(cardsO[1].textContent) && !/Not found on disk/.test(cardsO[0].textContent), cardsO.map((c) => c.textContent.replace(/\s+/g, " ")).join(" | "));
+          ok("...an offline collection can be opened (it is not 'missing')", !cardsO[0].classList.contains("missing"));
+          ok("the choice is remembered, and the head still says Library", localStorage.getItem("sl.libraryPlace.library") === "overflow" && /^Library/.test(document.querySelector("#library-body .screen-name").textContent));
+          await renderLibraryRoot();
+          ok("...after a redraw the Overflow place is still the one", names().join() === "Trip 1999,Day 2001");
+          // the Photos view shows the same: a header for each Overflow collection, with the word
+          localStorage.setItem("sl.libraryView.library", "photos");
+          await renderLibraryRoot();
+          await sleep(60);
+          const lpHeads = [...document.querySelectorAll("#library-photos .lp-head")];
+          ok("the Photos view follows the place, and its header says Offline for an offline collection", lpHeads.length === 2 && /Offline/.test(lpHeads[0].textContent) && !/Offline/.test(lpHeads[1].textContent), lpHeads.map((h) => h.textContent).join(" | "));
+          localStorage.setItem("sl.libraryView.library", "covers");
+          libraryPhotosStop();
+          // no Overflow place left: a remembered Overflow place falls back to Library when there is nothing of Overflow to show
+          withSettings({ overflow: [] });
+          CANNED.library_collections = [row({ name: "Here", path: "E:/here" })];
+          await renderLibraryRoot();
+          ok("a remembered Overflow place with no Overflow at all falls back to the Library place", names().join() === "Here" && !document.querySelector("#library-body .place-switch"));
+          // an empty Overflow place says what to do
+          withSettings({ overflow: [{ path: "M:\\media", name: "Overflow", exclude: [], sensitive: [] }] });
+          await renderLibraryRoot();
+          buttons()[1].click();
+          await sleep(40);
+          ok("an Overflow place with nothing read yet says where to read it", /Read Overflow now/.test($("library-body").textContent) && !document.querySelector("#library-body .coll-card"), $("library-body").textContent.slice(0, 200));
+
+          // Sensitive: an Overflow collection that is Sensitive is blurred in the Sensitive set, like any
+          SL.dispatch({ type: "library.collectionSet.set", set: "sensitive" });
+          localStorage.setItem("sl.libraryPlace.sensitive", "overflow");
+          CANNED.library_collections = [row({ name: "Nudes Etc", path: "M:/media/Nudes Etc", sensitive: true, overflow: true, offline: true, cover: "M:/media/Nudes Etc/a.cr3" })];
+          await renderLibraryRoot();
+          const img = document.querySelector("#library-body .coll-card img.thumb");
+          ok("a Sensitive Overflow collection is a card of its own set, its cover blurred", !!img && /blur=1/.test(img.getAttribute("src")) && /Nudes Etc/.test(document.querySelector("#library-body .coll-card").textContent), img && img.getAttribute("src"));
+          SL.dispatch({ type: "library.collectionSet.set", set: "library" });
+
+          // the collection's own header says Offline for an offline collection and nothing for an online one
+          const savedG = groupings, savedScan = scanActive, savedFilter = flagFilter;
+          try {
+            scanActive = false;
+            flagFilter = "all";
+            groupings = [];
+            openCollection = { path: "M:/media/1999/Trip", name: "Trip 1999", count: 40, total_bytes: 0, start: "", end: "", present: true, offline: true, overflow: true };
+            renderCollection();
+            const meta = () => document.querySelector("#library-body .collection-head .event-meta");
+            ok("an offline collection's header says Offline", !!meta() && !!meta().querySelector(".offline-word") && /Offline/.test(meta().textContent), meta() && meta().textContent);
+            openCollection = { ...openCollection, offline: false };
+            renderCollection();
+            ok("...an online one's does not", !!meta() && !/Offline/.test(meta().textContent));
+          } finally {
+            groupings = savedG;
+            scanActive = savedScan;
+            flagFilter = savedFilter;
+            openCollection = null;
+          }
+
+          // ---- Settings > Overflow
+          withSettings({ overflow: [{ path: "M:\\media", name: "Overflow", exclude: ["M:\\media\\2026"], sensitive: ["M:\\media\\Nudes Etc"] }, { path: "N:\\old", name: "Old drive", exclude: [], sensitive: [] }] });
+          CANNED.overflow_places = [{ path: "M:\\media", online: true }, { path: "N:\\old", online: false }];
+          const order = [...document.querySelectorAll("#settings-nav button")].map((b) => b.dataset.section);
+          ok("Settings has an Overflow section, after Organize", order.indexOf("overflow") === order.indexOf("organize") + 1, order.join());
+          showSettingsSection("overflow");
+          fillSettingsForm();
+          await sleep(40);
+          const places = () => [...document.querySelectorAll("#overflow-places .ov-place")];
+          ok("each place shows its name and folder", places().length === 2 && places()[0].querySelector(".ov-name").value === "Overflow" && places()[0].querySelector(".ov-path").value === "M:\\media" && places()[1].querySelector(".ov-name").value === "Old drive");
+          ok("...and the word Online or Offline, asked of the backend", places()[0].querySelector(".ov-state").textContent === "Online" && places()[1].querySelector(".ov-state").textContent === "Offline" && window.__SL_CALLS.some((c) => c.cmd === "overflow_places"), places().map((p) => p.querySelector(".ov-state").textContent).join());
+          ok("the folders a place skips and marks Sensitive are shown, and cannot be edited here", /Skipped: M:\\media\\2026/.test(places()[0].textContent) && /Sensitive: M:\\media\\Nudes Etc/.test(places()[0].textContent) && places()[0].querySelectorAll("input").length === 2);
+          ok("the form carries each place with its skipped and Sensitive folders", JSON.stringify(settingsFromForm().overflow) === JSON.stringify(settings.overflow), JSON.stringify(settingsFromForm().overflow));
+          // add: a row with no folder is not saved until it has one
+          const before = requests("ingest.settings.set").length;
+          $("overflow-add").click();
+          ok("'Add a place' draws a new row, which says it is not saved yet and sends nothing", places().length === 3 && places()[2].querySelector(".ov-state").textContent === "Not saved yet" && requests("ingest.settings.set").length === before && settingsFromForm().overflow.length === 2);
+          places()[2].querySelector(".ov-path").value = "P:\\photos";
+          places()[2].querySelector(".ov-path").dispatchEvent(new Event("change"));
+          await sleep(80);
+          const sent = requests("ingest.settings.set").slice(before);
+          ok("typing its folder saves all three places, the first two with their skipped folders kept", sent.length === 1 && sent[0].settings.overflow.length === 3 && sent[0].settings.overflow[2].path === "P:\\photos" && sent[0].settings.overflow[2].name === "Overflow" && sent[0].settings.overflow[0].exclude[0] === "M:\\media\\2026", JSON.stringify(sent));
+          ok("...and a place on a drive that is not there saves (the backend says Offline for it)", settings.overflow.length === 3);
+          // a refusal is said under the list and the typed folder stays
+          window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}), "ingest.settings.set": "overflow: P:\\photos and the library folder overlap: a photo can be in only one" };
+          places()[2].querySelector(".ov-path").value = "E:\\Photography\\x";
+          places()[2].querySelector(".ov-path").dispatchEvent(new Event("change"));
+          await sleep(80);
+          const err = document.querySelector('.field-error[data-error="overflow"]');
+          ok("a refusal is said under the list, and the row keeps what was typed", !err.hidden && /overlap/.test(err.textContent) && places()[2].querySelector(".ov-path").value === "E:\\Photography\\x" && settings.overflow[2].path === "P:\\photos", err.textContent);
+          window.__SL_BUS_FAIL = savedState.fail;
+          // remove
+          window.__SL_CONFIRM_ANSWER = true;
+          const beforeRm = requests("ingest.settings.set").length;
+          places()[2].querySelector(".ov-remove").click();
+          await sleep(100);
+          const sentRm = requests("ingest.settings.set").slice(beforeRm);
+          ok("Remove asks, then saves the other places", sentRm.length === 1 && sentRm[0].settings.overflow.map((o) => o.name).join() === "Overflow,Old drive" && places().length === 2, JSON.stringify(sentRm.map((s) => s.settings.overflow.length)));
+
+          // Read Overflow now: progress, Cancel and the one-line report
+          window.__SL_BUS_REPLY = { ...(savedState.reply || {}), "library.overflow.run": { task: 61, by: "req-61" }, "task.cancel": { cancelled: true } };
+          const read = $("overflow-read");
+          ok("there is a 'Read Overflow now' button, on while a place is set", read.textContent === "Read Overflow now" && !read.disabled);
+          read.click();
+          await sleep(40);
+          ok("it sends library.overflow.run, and the button turns into Cancel", requests("library.overflow.run").length === 1 && /^Cancel/.test(read.textContent), read.textContent);
+          tasksList = [{ id: 61, kind: "overflow-read", label: "Reading Overflow", state: "running", done: 7, total: 0 }];
+          paintOverflowButtons();
+          ok("...with the folders it has read", /7 folders read/.test(read.textContent), read.textContent);
+          read.click();
+          await sleep(30);
+          ok("a second press cancels that task", JSON.stringify(requests("task.cancel")) === JSON.stringify([{ task: 61 }]), JSON.stringify(requests("task.cancel")));
+          fact("task/done", { id: 99, label: "x", detail: "another task" });
+          ok("another task ending is not Overflow's", overflowTaskGet() === 61);
+          fact("task/done", { id: 61, label: "Reading Overflow", detail: "Overflow: 3 new collections (12 folders read); Old drive is offline (N:\\old not found)" });
+          await sleep(40);
+          ok("when it ends one line says what it did, and the button is back", $("overflow-report").textContent === "Overflow: 3 new collections (12 folders read); Old drive is offline (N:\\old not found)" && overflowTaskGet() === null && read.textContent === "Read Overflow now", $("overflow-report").textContent);
+          ok("...and a stopped run says so", (() => { overflowTaskSet(62); fact("task/error", { id: 62, label: "Reading Overflow", detail: "cancelled" }); return /Stopped/.test($("overflow-report").textContent) && overflowTaskGet() === null; })());
+          withSettings({ overflow: [] });
+          paintOverflowSettings();
+          ok("with no place the button is off and the list says so", $("overflow-read").disabled && /No place yet/.test($("overflow-places").textContent));
+        } catch (e) {
+          ok("Overflow page checks did not throw", false, String((e && e.stack) || e));
+        } finally {
+          for (const [k, v] of keys) v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v);
+          libraryPhotosStop();
+          CANNED.library_collections = savedState.was;
+          CANNED.overflow_places = savedState.places;
+          SL.dispatch({ type: "fact/settings.loaded", settings: savedState.settings });
+          SL.dispatch({ type: "library.collectionSet.set", set: savedState.set });
+          tasksList = savedState.tasks;
+          overflowTaskSet(null);
+          window.__SL_BUS_REPLY = savedState.reply;
+          window.__SL_BUS_FAIL = savedState.fail;
+          window.__SL_CONFIRM_ANSWER = savedState.confirm;
+          collections = savedState.collections;
+          openCollection = savedState.coll;
+          $("library-body").innerHTML = savedState.body;
+          $("overflow-report").textContent = "";
+          paintOverflowSettings();
+          window.__SL_CALLS.length = savedState.calls;
         }
       }
       CANNED.library_collections = saved.was;
@@ -10401,15 +10580,46 @@
         document.getElementById("columns-test-style")?.remove();
         const preOpen = tiles();
         const preCards = new Map(cards().map((c) => [c.dataset.key, R(c)]));
+        const c3Box = R(tile("c3")); // the clicked card, before the column forms
         expandStack(groupings[3], tile("c3"));
         const anims = slides();
         ok("opening a stack starts a slide on the stack cards", anims.length > 0, String(anims.length));
         ok("...each card plays from where it was (its first frame is its old place)", anims.length > 0 && anims.every((a) => { const c = a.effect.target, was = preCards.get(c.dataset.key), now = R(c); return near(now.left, was.left, 2) && near(now.top, was.top, 2); }));
         ok("...for 250 ms with an ease-out", anims.every((a) => a.effect.getTiming().duration === 250 && a.effect.getTiming().easing === "ease-out"), JSON.stringify(anims[0] && anims[0].effect.getTiming()));
         const d0 = drawer();
-        ok("...while the drawer starts off the right edge of the view (it slides in from there)", !!d0 && d0.classList.contains("entering") && R(d0).left >= view.right - 2 || new DOMMatrix(getComputedStyle(d0).transform).m41 > view.width / 3, `${d0 && d0.className} ${d0 && getComputedStyle(d0).transform}`);
+        ok("...while the drawer fades in where it is: it does not slide in from the right (#886)", !!d0 && d0.classList.contains("entering") && new DOMMatrix(getComputedStyle(d0).transform).m41 === 0 && R(d0).right <= view.right + 2, `${d0 && d0.className} ${d0 && getComputedStyle(d0).transform}`);
+        // #886: the photos fly out of the clicked card. Each ghost's first keyframe is a box (its tile's, moved and scaled): it must overlap the card.
+        {
+          const ghosts = [...document.querySelectorAll(".entry-ghost")];
+          const fromBox = (gh) => {
+            const kf = gh.getAnimations()[0].effect.getKeyframes()[0].transform;
+            const m = /translate\((-?[\d.]+)px,\s*(-?[\d.]+)px\)\s*scale\(([\d.]+)\)/.exec(kf);
+            if (!m) return null;
+            const w = parseFloat(gh.style.width), h = parseFloat(gh.style.height), cx = parseFloat(gh.style.left) + w / 2 + Number(m[1]), cy = parseFloat(gh.style.top) + h / 2 + Number(m[2]);
+            return { left: cx - (w * m[3]) / 2, right: cx + (w * m[3]) / 2, top: cy - (h * m[3]) / 2, bottom: cy + (h * m[3]) / 2 };
+          };
+          const boxes = ghosts.map(fromBox);
+          const overlaps = (b, c) => b && b.left < c.right && b.right > c.left && b.top < c.bottom && b.bottom > c.top;
+          ok("(#886) every photo on screen flies as a ghost, no more than the cap, and its real tile waits hidden", ghosts.length > 0 && ghosts.length <= ENTRY_MAX && d0.querySelectorAll('figure[style*="visibility: hidden"]').length === ghosts.length, `${ghosts.length} ${d0.querySelectorAll('figure[style*="visibility: hidden"]').length}`);
+          ok("...each starts at the clicked card (its first keyframe overlaps the card's box), not at the top or the right of the view", boxes.length > 0 && boxes.every((b) => overlaps(b, c3Box)), JSON.stringify({ c3Box: { l: c3Box.left, r: c3Box.right, t: c3Box.top, b: c3Box.bottom }, first: boxes[0] }));
+          ok("...staggered, and with the drawer's ease", ghosts.length > 1 && ghosts[1].getAnimations()[0].effect.getTiming().delay > ghosts[0].getAnimations()[0].effect.getTiming().delay && ghosts[0].getAnimations()[0].effect.getTiming().easing === "cubic-bezier(0.22, 0.7, 0.3, 1)", JSON.stringify(ghosts[0].getAnimations()[0].effect.getTiming()));
+        }
         await settle();
         ok("...nothing is left animating or transformed", slides().length === 0 && cards().every((c) => !c.style.transform));
+        document.querySelectorAll(".entry-ghost").forEach((gh) => gh.getAnimations().forEach((a) => a.finish())); // (the animations run on their own clock: finish them)
+        await wait(ENTRY_MS + ENTRY_STAGGERED * ENTRY_STAGGER_MS + 500); // (and a ghost whose end is never reported is removed by its own timer)
+        await settle();
+        ok("(#886) the ghosts land: none is left, and every tile is shown", !document.querySelector(".entry-ghost") && !d0.querySelector('figure[style*="visibility: hidden"]'), `${document.querySelectorAll(".entry-ghost").length}`);
+        {
+          // where an open that was not a click on a card starts from: the stack's own card while it is on screen, else the pointer, else the drawer's left edge
+          const own = entryOrigin(groupings[3], null);
+          const cardNow = R(tile("c3"));
+          ok("(#886) a keyboard or palette open (no card given) starts at the stack's own card when it is on screen", !!own && !own.edge && near(own.left, cardNow.left, 2) && near(own.top, cardNow.top, 2) && near(own.width, cardNow.width, 2), JSON.stringify(own));
+          ok("...and at the drawer's left edge when the card is not on screen", entryOrigin({ key: "no-such-stack" }, null).edge === true);
+          window.__SL_MOTION = false;
+          ok("...and nowhere under reduced motion: nothing flies", entryOrigin(groupings[3], tile("c3")) === null);
+          window.__SL_MOTION = true;
+        }
         closeLoupe();
         ok("closing slides the cards back out", slides().length > 0, String(slides().length));
         await settle();

@@ -84,14 +84,24 @@ pub fn library_collections(
         .map(|(_, (path, name, _source, cover))| (path.clone(), name.clone(), cover.clone()))
         .collect();
     let now = std::time::Instant::now();
-    let tiles = dated_by_exif(&cat.0, lib::collections_from_registry(&entries))
+    let reach = crate::reach::Reach::new(&cat.0);
+    let tiles = dated_by_exif(&cat.0, crate::reach::collections_described(&cat.0, &entries))
         .into_iter()
         .map(|c| {
             let p = all.get(&ing::pathkey::canon(&c.path)).cloned().unwrap_or_default();
-            crate::privacy::tile(c, &p, &state, now)
+            let overflow = reach.is_overflow(&c.path);
+            let mut t = crate::privacy::tile(c, &p, &state, now);
+            t.overflow = overflow;
+            t
         })
         .collect();
     Ok(tiles)
+}
+
+/// The Overflow places of Settings and whether each folder is there now (#884): `[{path, online}]`, in the settings' order.
+#[tauri::command(async)]
+pub fn overflow_places(cat: tauri::State<'_, CatalogState>) -> Result<Vec<crate::reach::PlaceState>, String> {
+    Ok(crate::reach::overflow_place_states(&cat.0.settings()))
 }
 
 /// Every photo of a collection that the catalog holds (#871, the Library page's Photos view), as `[path, file name]` in shooting order (capture time,
@@ -236,6 +246,7 @@ fn child_cards(cat: &storylight_catalog::Catalog, state: &crate::privacy::Privac
     let privacy = cat.collection_privacy_all().map_err(err)?;
     let parent = privacy.get(&ing::pathkey::canon(path)).cloned().unwrap_or_default();
     let now = std::time::Instant::now();
+    let mut reach = crate::reach::Reach::new(cat);
     let mut out: Vec<CollCard> = registered
         .into_iter()
         .filter_map(|(p, name, _source, cover)| {
@@ -243,8 +254,8 @@ fn child_cards(cat: &storylight_catalog::Catalog, state: &crate::privacy::Privac
             // a stale row for a folder that has been deleted should not become an unopenable tile.
             let canon = ing::pathkey::canon(&p);
             let rest = canon.strip_prefix(prefix.as_str())?.to_string();
-            if rest.is_empty() || nearest_collection_above(&all, &canon) != Some(me.as_str()) || !PathBuf::from(&p).is_dir() {
-                return None;
+            if rest.is_empty() || nearest_collection_above(&all, &canon) != Some(me.as_str()) || reach.state(&p) == crate::reach::State::Missing {
+                return None; // (an OFFLINE child keeps its tile, #870)
             }
             if !crate::privacy::child_listed_with(&parent, &privacy.get(&ing::pathkey::canon(&p)).cloned().unwrap_or_default()) {
                 return None;
@@ -263,6 +274,24 @@ fn child_cards(cat: &storylight_catalog::Catalog, state: &crate::privacy::Privac
                     name,
                     locked: true,
                     closed: true,
+                    sensitive: mine.sensitive,
+                });
+            }
+            if reach.from_catalog(&p) {
+                // An Overflow or offline collection is answered from the catalog: its folder is never listed (#870, the survey's B3)
+                let st = reach.state(&p);
+                let c = crate::reach::describe_from_catalog(cat, &p, &name, cover.as_deref(), st);
+                return Some(CollCard {
+                    count: c.count,
+                    start: c.start,
+                    end: c.end,
+                    sample: print_photos(cat, &p),
+                    stacks: Vec::new(),
+                    portrait: portrait_of(cat, &p),
+                    path: ing::pathkey::canon(&p),
+                    name,
+                    locked: mine.locked,
+                    closed: false,
                     sensitive: mine.sensitive,
                 });
             }
@@ -308,7 +337,7 @@ pub(crate) fn describe_with_cover(
         .find(|(p, ..)| p.eq_ignore_ascii_case(collection_path))
         .map(|(_, name, ..)| name)
         .unwrap_or_else(|| ing::pathkey::display_name(collection_path));
-    Ok(lib::describe_collection(collection_path, &name, cover))
+    Ok(crate::reach::describe(cat, &mut crate::reach::Reach::new(cat), collection_path, &name, cover))
 }
 
 /// A folder described, with its path in the canonical keep-case form (forward
@@ -335,7 +364,7 @@ fn describe_known(cat: &storylight_catalog::Catalog, path: &str) -> Result<lib::
     let key = ing::pathkey::canon(&keep);
     let row = cat.collections().map_err(err)?.into_iter().find(|(p, ..)| ing::pathkey::canon(p) == key);
     let mut c = match row {
-        Some((_, name, _, cover)) => lib::describe_collection(&keep, &name, cover.as_deref()),
+        Some((_, name, _, cover)) => crate::reach::describe(cat, &mut crate::reach::Reach::new(cat), &keep, &name, cover.as_deref()),
         None => describe_canonical(path)?,
     };
     apply_exif_dates(cat, &mut c);
@@ -813,6 +842,10 @@ pub(crate) fn scan_now(
     params: Option<lib::StackingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
     let path = path.to_string();
+    // A collection on a drive that is not there is not scanned: the stored stacks are what it has, and nothing is written (#870).
+    if crate::reach::is_offline(cat, &path) {
+        return open_stacks(cat, &path);
+    }
     // A scan of this folder in flight owns its grouping: this re-cluster goes after it, not over it (#168).
     crate::stacking::wait_idle(&path);
     seed_sidecars(cat, &path);
@@ -869,6 +902,10 @@ pub(crate) async fn scan_job(
         }
     }
     let _scan_done = ScanDone(path.clone());
+    // On a drive that is not there there is nothing to read: the stored stacks, no scan events, no writes (#870)
+    if crate::reach::is_offline(&cat, &path) {
+        return open_stacks(&cat, &path);
+    }
 
     // No sidecar seed here: the UI always calls `library_open` first, which has
     // just seeded this folder, and a second pass re-parsed every .xmp on every
@@ -1700,10 +1737,15 @@ pub async fn collection_image_counts(cat: tauri::State<'_, CatalogState>) -> Res
 }
 
 fn image_counts_now(cat: &storylight_catalog::Catalog) -> Vec<(String, u32)> {
+    let mut reach = crate::reach::Reach::new(cat);
     cat.collections()
         .unwrap_or_default()
         .into_iter()
         .map(|(path, ..)| {
+            // An Overflow or offline collection is counted from the catalog: no folder read per collection on each Home visit (#870)
+            if reach.from_catalog(&path) {
+                return (ing::pathkey::canon(&path), cat.photo_summary_in(&path).map(|s| s.photos as u32).unwrap_or(0));
+            }
             // The entry's own file type, nothing statted: the old read statted every file of every
             // collection on each Home visit (#299).
             (ing::pathkey::canon(&path), lib::count_media(&path) as u32)
@@ -1888,6 +1930,10 @@ pub fn offer_raw_clip(path: &str, decoded: &std::sync::Arc<storylight_pipeline::
 /// frames it read. Metadata only — no pixel decode.
 #[tauri::command(async)]
 pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> Result<usize, String> {
+    // Nothing to read on a drive that is not there (#870): no pass, and no failed reads to remember
+    if crate::reach::is_offline(&cat.0, &path) {
+        return Ok(0);
+    }
     // This collection is the one on screen: the passes of the others give way to it and wait their turn (#692).
     let stop = crate::exif_queue::opened(&path);
     let r = exif_pass(cat.0.clone(), path.clone(), stop.clone()).await;

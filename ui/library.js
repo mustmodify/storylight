@@ -826,8 +826,47 @@ async function fillPrints(body, list) {
   }
 }
 
-/// The Library list's head (STYLE.md "Screen layout", #673): the name, then the actions.
-function libraryRootHeadHtml() {
+// ------------------------------------------------------------------ the Library's two places (#884)
+// A collection read in place from an Overflow folder (#870) shows in the Overflow place, every other in the Library place; a switch of two buttons
+// under the name chooses, in every collection set, and is there only when there is an Overflow place set or an Overflow collection to show.
+// The choice is remembered per set. (The sets are Library, Archived and Sensitive: this is not a fourth set, the collection list is the same.)
+
+const LIBRARY_PLACES = [
+  { id: "library", label: "Library", tip: "Collections in the library folder" },
+  { id: "overflow", label: "Overflow", tip: "Collections read in place from the Overflow folders" },
+];
+
+function overflowPlaceSet() {
+  const s = typeof settings === "object" && settings ? settings : {};
+  return (s.overflow || []).some((o) => (o.path || "").trim() !== "");
+}
+
+/// The place `set` shows: the remembered one, the Library place unless Overflow was chosen and there is an Overflow to show.
+function libraryPlaceOf(set, anyOverflow) {
+  let v = "";
+  try {
+    v = localStorage.getItem(`sl.libraryPlace.${set}`) || "";
+  } catch (_) {}
+  return v === "overflow" && (anyOverflow || overflowPlaceSet()) ? "overflow" : "library";
+}
+
+function libraryPlaceSet(set, place) {
+  try {
+    localStorage.setItem(`sl.libraryPlace.${set}`, place);
+  } catch (_) {}
+}
+
+function libraryPlaceSwitchHtml(anyOverflow, place) {
+  if (!anyOverflow && !overflowPlaceSet()) return "";
+  return (
+    `<div class="place-switch" role="group" aria-label="Place">` +
+    LIBRARY_PLACES.map((p) => `<button type="button" class="btn" data-library-place="${p.id}" aria-pressed="${p.id === place}" title="${esc(p.tip)}">${p.label}</button>`).join("") +
+    `</div>`
+  );
+}
+
+/// The Library list's head (STYLE.md "Screen layout", #673): the name, then the actions; under it the places switch when there is an Overflow.
+function libraryRootHeadHtml(anyOverflow = false, place = "library") {
   // The name is the collection-set-view showing (#707): Library, Archived or Sensitive; Utilities > View Collections switches it.
   return (
     `<div class="screen-head"><h2 class="screen-name">${esc(collectionSetLabel(currentCollectionSet()))}</h2>` +
@@ -837,7 +876,8 @@ function libraryRootHeadHtml() {
     headerMenuHtml("library-view", "View", "view", libraryViewCardHtml(libraryViewOf(currentCollectionSet()))) +
     `</div>` +
     `<div class="actions-more">${headerMenuHtml("library-utilities", "Utilities", "utilities", viewCollectionsCardHtml())}</div>` +
-    `</div></div>`
+    `</div></div>` +
+    libraryPlaceSwitchHtml(anyOverflow, place)
   );
 }
 
@@ -851,6 +891,12 @@ function wireLibraryRootHead() {
       if (!r.checked) return;
       libraryViewSet(currentCollectionSet(), r.dataset.libraryView);
       closeHeaderMenus();
+      renderLibraryRoot();
+    };
+  });
+  $("library-body").querySelectorAll("[data-library-place]").forEach((b) => {
+    b.onclick = () => {
+      libraryPlaceSet(currentCollectionSet(), b.dataset.libraryPlace);
       renderLibraryRoot();
     };
   });
@@ -872,7 +918,7 @@ async function renderLibraryRoot() {
   verifyFailed = {};
   // STYLE.md "Screen layout" (#673): no breadcrumbs at the top level; the name row, then the actions row.
   $("library-crumbs").innerHTML = "";
-  const rootHead = libraryRootHeadHtml();
+  let rootHead = libraryRootHeadHtml(false, libraryPlaceOf(showing, false));
   $("library-body").innerHTML = rootHead + '<div class="empty">Reading library…</div>';
   wireLibraryRootHead();
   let listed;
@@ -888,11 +934,19 @@ async function renderLibraryRoot() {
   }
   // The user opened a collection while this was reading: its screen is not for the list to draw over.
   if (openCollection) return;
-  collections = listed;
+  // The two places (#884): the same list, the Overflow collections apart from the rest
+  const anyOverflow = listed.some((c) => c.overflow);
+  const place = libraryPlaceOf(showing, anyOverflow);
+  rootHead = libraryRootHeadHtml(anyOverflow, place);
+  collections = listed.filter((c) => (place === "overflow" ? !!c.overflow : !c.overflow));
   if (!collections.length) {
     $("library-body").innerHTML =
       rootHead +
-      (showing === "library"
+      (place === "overflow"
+        ? `<div class="empty">No Overflow ${esc(collectionSetLabel(showing))} collections.<br><small>Settings &rsaquo; Overflow: “Read Overflow now” adds the collections of each place.</small></div>`
+        : listed.length
+        ? `<div class="empty">Every ${esc(collectionSetLabel(showing))} collection is in Overflow.<br><small>Choose Overflow above.</small></div>`
+        : showing === "library"
         ? '<div class="empty">No collections yet.<br><small>Import a card, or “+ Add collection” to point at an existing folder.</small></div>'
         : `<div class="empty">No ${esc(collectionSetLabel(showing))} collections.<br><small>Tick ${esc(collectionSetLabel(showing))} in a collection's Utilities card to put it here.</small></div>`);
     wireLibraryRootHead();
@@ -916,7 +970,7 @@ async function renderLibraryRoot() {
           `<div class="coll-card ${c.present ? "" : "missing"}${isClosedTile(c) ? " locked" : ""}" data-i="${i}">
              ${isClosedTile(c) ? LOCK_ART_HTML : prints ? `<div class="stack print">${printStackHtml(c, null, showing === "sensitive" && c.sensitive)}</div>` : `<img class="thumb${c.cover ? " ph" : ""}" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover, undefined, showing === "sensitive" && c.sensitive))}"` : ""} alt="">`}
              <h3>${c.locked ? `<span class="lock-mark" title="${c.unlocked_secs ? "Locked; open for now" : "Locked"}">🔒</span> ` : ""}${esc(c.name)}</h3>
-             <small>${c.present ? "" : "Not found on disk · "}${
+             <small>${c.present ? "" : "Not found on disk · "}${c.offline ? `<span class="offline-word">Offline</span>${c.start ? " · " : ""}` : ""}${
             c.start ? esc(dateAndRange(c.start, c.end)) : ""
           }</small>
              <small>${plural(c.count, "photo")} · ${fmtBytes(c.total_bytes)}</small>
@@ -2928,6 +2982,7 @@ function renderCollectionNow(keepLoupe = false) {
         <span>${importingColls.has(c.path) ? `<span id="import-status">${esc(importStatusText(importingColls.get(c.path)))}</span>` : shownCountText()}</span>
         <span>${plural(shown.length, "stack")}</span>
         <span>${fmtBytes(c.total_bytes)}</span>
+        ${c.offline ? `<span class="offline-word" title="Its drive is not there. Everything the catalog holds is shown; it comes back when the drive does.">Offline</span>` : ""}
       </div>
       ${scanActive ? `
       <div class="scan-strip">
@@ -4797,6 +4852,72 @@ function switchStack(g, prev, extra) {
   }, SWITCH_OUT_MS);
 }
 
+// The entry of a stack's photos (#886): each photo that lands on screen flies from the box of the card that was clicked to its own tile, a few
+// at a time. The drawer itself no longer slides in from the right (that read as the photos coming from the right): it fades in.
+const ENTRY_MAX = 36; // photos that fly: the rest are just there
+const ENTRY_STAGGER_MS = 16; // the start of each photo after the one before it
+const ENTRY_STAGGERED = 10; // ...up to this many in a row, so the last one starts about 160 ms in
+const ENTRY_MS = SC_SLIDE_MS + 70;
+
+/// The box the photos fly out from: the clicked stack's card (`stackEl`, or the card of stack `g` while it is on screen), else where the pointer is
+/// when the open was a click, else `{ edge: true }` (the drawer's own left edge). Taken before the stack column forms and moves the cards.
+/// `null` when motion is reduced: nothing flies.
+function entryOrigin(g, stackEl) {
+  if (prefersReducedMotion()) return null;
+  const el = stackEl && stackEl.isConnected ? stackEl : document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`);
+  if (el) {
+    const r = el.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth) {
+      return { left: r.left, top: r.top, width: r.width, height: r.height };
+    }
+  }
+  const ev = window.event; // the click that is being handled, if there is one
+  if (ev && typeof ev.clientX === "number" && /click|pointer|mouse/.test(ev.type || "")) return { left: ev.clientX - 30, top: ev.clientY - 30, width: 60, height: 60 };
+  return { edge: true };
+}
+
+/// Fly each on-screen photo of the new drawer from the box `from` to its tile. A ghost of the tile's picture does the flying (the drawer's scroll box
+/// would cut a tile off at its edge); the real tile waits, hidden, until its ghost lands.
+function flyFramesFrom(loupe, from) {
+  const scroll = loupe.querySelector(".loupe-scroll");
+  if (!scroll) return;
+  const box = scroll.getBoundingClientRect();
+  const lr = loupe.getBoundingClientRect();
+  const o = from.edge ? { left: lr.left - 30, top: lr.top + lr.height / 3, width: 60, height: 60 } : from;
+  const ox = o.left + o.width / 2;
+  const oy = o.top + o.height / 2;
+  let n = 0;
+  for (const fig of loupe.querySelectorAll(".frame-grid figure")) {
+    if (n >= ENTRY_MAX) break;
+    if (fig.classList.contains("filtered-out") || fig.classList.contains("winnow-off")) continue;
+    const img = fig.querySelector("img");
+    const r = (img || fig).getBoundingClientRect();
+    if (!(r.width > 0) || !(r.height > 0) || r.bottom < box.top || r.top > box.bottom) continue;
+    const ghost = document.createElement("div");
+    ghost.className = "entry-ghost";
+    const src = img && (img.currentSrc || img.getAttribute("src"));
+    if (src) ghost.style.backgroundImage = `url("${src}")`;
+    Object.assign(ghost.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+    document.body.appendChild(ghost);
+    const s = Math.max(0.05, Math.min(o.width / r.width, o.height / r.height));
+    const dx = ox - (r.left + r.width / 2);
+    const dy = oy - (r.top + r.height / 2);
+    fig.style.visibility = "hidden";
+    const land = () => {
+      fig.style.visibility = "";
+      ghost.remove();
+    };
+    const a = ghost.animate(
+      [{ transform: `translate(${dx}px, ${dy}px) scale(${s})`, opacity: 0 }, { opacity: 1, offset: 0.3 }, { transform: "none", opacity: 1 }],
+      { duration: ENTRY_MS, delay: Math.min(n, ENTRY_STAGGERED) * ENTRY_STAGGER_MS, easing: "cubic-bezier(.22,.7,.3,1)", fill: "backwards" }
+    );
+    a.onfinish = land;
+    a.oncancel = land;
+    setTimeout(land, ENTRY_MS + ENTRY_STAGGERED * ENTRY_STAGGER_MS + 400); // a frame that never reports its end still lands
+    n++;
+  }
+}
+
 function expandStack(g0, stackEl, keep) {
   // The real stack, whatever reduced one the tile was drawn from (#591).
   const g = groupings.find((x) => x.key === g0.key) || g0;
@@ -4837,6 +4958,7 @@ function expandStack(g0, stackEl, keep) {
   focusFile = landOn ? landOn.filename : gd.frames[0] ? gd.frames[0].filename : null;
   if (keep && keep.select && landOn) frameSelection = new Set([landOn.filename]); // a flag emptied the last stack: the landing photo is selected alone (#783)
   noteStackFocus(); // the frame it opens on is the likeliest Edit
+  const entryFrom = keep ? null : entryOrigin(g, stackEl); // where the photos fly out from (#886): taken now, before the column makes the cards move
 
   if (!synth) markOpenStack(g.key);
   applyBodyClasses();
@@ -4975,6 +5097,7 @@ function expandStack(g0, stackEl, keep) {
   wireFrameFigures(gd, panel);
   probeDrawerAspects(panel); // learn each frame's true aspect from its thumbnail
   layoutDrawer(); // initial justified layout (defaults until aspects load)
+  if (entryFrom) flyFramesFrom(loupe, entryFrom); // the photos fly out of the clicked card to their tiles (#886)
   paintQualityBadges(); // show sharpness marks if the pass has already run
   paintTrophy(panel); // crown the best-of-stack frame if scores exist
   // Score in the background if this collection isn't scored yet, so the trophy +

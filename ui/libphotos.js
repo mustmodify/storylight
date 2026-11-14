@@ -62,7 +62,7 @@ function libraryPhotosMount({ wrap, scroller, list, showing, open }) {
   const unread = (c, i) => !shut(c) && c.count > 0 && lists.has(i) && lists.get(i).length === 0;
   const headHtml = (c, i) =>
     `<h3>${c.locked ? `<span class="lock-mark">🔒</span> ` : ""}${esc(c.name)}</h3>` +
-    `<small>${c.present ? "" : "Not found on disk · "}${c.start ? esc(dateAndRange(c.start, c.end)) : ""}${c.start && !shut(c) ? " · " : ""}${shut(c) ? "" : plural(c.count, "photo")}${unread(c, i) ? " · Not read yet: open it to read its photos" : ""}</small>`;
+    `<small>${c.present ? "" : "Not found on disk · "}${c.offline ? `<span class="offline-word">Offline</span> · ` : ""}${c.start ? esc(dateAndRange(c.start, c.end)) : ""}${c.start && !shut(c) ? " · " : ""}${shut(c) ? "" : plural(c.count, "photo")}${unread(c, i) ? " · Not read yet: open it to read its photos" : ""}</small>`;
 
   function place(el, left, top, width, height) {
     el.style.cssText = `left:${left}px;top:${top}px;width:${width}px;height:${height}px`;
