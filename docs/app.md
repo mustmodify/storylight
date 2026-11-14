@@ -1001,5 +1001,10 @@ of here — this list is what's built but incomplete or approximate.
   `photo_search`. Two limits: the develop-state tags read the camera JPEG
   preview, so they describe how a frame looks *as shot* (coarse for absolute raw
   latitude), their thresholds are first-pass, and the **scene tags** (`landscape`,
-  `silhouette`, …) aren't built. (`person`, `people`, `face` and `no-people`
+  `silhouette`, …) are partly built: `outdoor`, `indoor`, `backlit` and `studio` come from the CLIP image model
+  (word cuts in `describe.rs`, measured on 461 frames; only on photos whose analysis record holds the image embedding, so
+  nothing changes until the model is installed). `indoor` has low reach (cut 1.3: 7 of about 25 indoor frames, none wrong); `macro`,
+  `silhouette`, `golden-hour` and `night` were not reliable enough to ship. Changing the words bumps `TAG_RULES` (now 2), so the
+  next start rewrites every tags line once, in the background: a lowest-class chore that waits for JW's work between collections
+  (about 0.5-6 ms of reading per photo, so a few minutes for ~35,000 photos; estimated, not timed end to end). (`person`, `people`, `face` and `no-people`
   come from the subject passes, see People and faces.)

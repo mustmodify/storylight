@@ -62,6 +62,12 @@ pub fn default_words() -> Vec<TagWord> {
         w("clouds", Some(1.5), &[]),
         w("butterfly", None, &[]),
         w("trees", None, &[]),
+        // The scene words of #120, measured on 461 frames (E:\research\120): each cut is where about 16 of 20 or better are right by eye. Macro,
+        // silhouette and golden hour had no honest cut and are not here; 'night' is the camera-fact tag already.
+        w("outdoor", Some(1.3), &["an outdoor photo", "a photo taken outdoors", "a photo of the outdoors"]),
+        w("indoor", Some(1.3), &["an indoor photo", "a photo taken inside a room", "a photo of the inside of a building"]),
+        w("backlit", Some(1.8), &["a backlit photo", "a photo with the sun behind the subject", "a photo shot into the light"]),
+        w("studio", Some(2.0), &["a studio photo", "a portrait in a photography studio with studio lighting", "a photo with a plain studio backdrop"]),
     ]
 }
 
@@ -329,6 +335,35 @@ pub(crate) mod tests {
     fn photo_of(word: &str) -> Embedding {
         let i = WORDS.iter().position(|w| *w == word).unwrap();
         Embedding { model: crate::describe::MODEL.into(), v: clip::quantize(&VECTORS[i]) }
+    }
+
+    /// Writes the baked rows of the scene words (#120): each default word's three templates and its phrasings through the text tower, as the app's word
+    /// set encodes them, in the format of `clip_words.rs`. By hand, with the model on this machine:
+    /// `cargo test -p storylight-library emit_baked_scene_rows -- --ignored --nocapture` (STORYLIGHT_CLIP_DIR, else E:\research\790\clip32).
+    #[test]
+    #[ignore = "writes baked vectors; needs the CLIP text model"]
+    fn emit_baked_scene_rows() {
+        let dir = std::env::var("STORYLIGHT_CLIP_DIR").unwrap_or_else(|_| r"E:\research\790\clip32".into());
+        let (model, tok) = (std::path::Path::new(&dir).join("onnx").join("text_model_int8.onnx"), std::path::Path::new(&dir).join("tokenizer.json"));
+        if !model.is_file() || !tok.is_file() {
+            eprintln!("no model at {dir}; nothing to write");
+            return;
+        }
+        let mut text = ClipText::open(&model, &tok).unwrap();
+        let (mut rows, mut names) = (String::new(), Vec::<String>::new());
+        for w in default_words().into_iter().skip(WORDS.len().min(8)).filter(|w| ["outdoor", "indoor", "backlit", "studio"].contains(&w.word.as_str())) {
+            let mut phrases: Vec<String> = TEMPLATES.iter().map(|t| t.replace("{}", &w.word.replace('-', " "))).collect();
+            phrases.extend(w.phrases.iter().cloned());
+            let v = text.embed_all(&phrases).unwrap();
+            rows.push_str(&format!("    [{}],
+", v.iter().map(|x| format!("{x:.5}")).collect::<Vec<_>>().join(", ")));
+            names.push(w.word.clone());
+        }
+        // The rows in the order of the default list, and the words, for `clip_words.rs`; written beside the model so a run is a file, not a screen.
+        let out = std::path::Path::new(&dir).join("scene_rows.txt");
+        std::fs::write(&out, format!("{}
+{rows}", names.join(","))).unwrap();
+        println!("wrote {} ({} rows: {})", out.display(), names.len(), names.join(", "));
     }
 
     #[test]
