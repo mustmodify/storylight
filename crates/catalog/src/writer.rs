@@ -133,6 +133,11 @@ pub fn drain(cat: &Catalog, failures: &mut SidecarFailures, now: Instant, deadli
             let _ = cat.sidecar_mark_clean(&path, &stamps);
             continue;
         }
+        // Looked at again, now that the state is read: a move can take the photo (and its sidecar) between the first look and
+        // here, and a write now would leave an orphan `.xmp` beside nothing (#486; the move also sweeps what slips past this).
+        if !media.is_file() {
+            continue;
+        }
         match crate::xmp::write_sidecar(&media, &state) {
             Ok(()) => {
                 let _ = cat.sidecar_mark_clean(&path, &stamps);

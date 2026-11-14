@@ -1322,6 +1322,16 @@ impl CatalogTx<'_> {
     /// EXIF pass has stored one in `exif` (see [`exif_captured_at`]), that wins
     /// (TODO #165(a): the scan used to write its mtime guess over it on every open,
     /// undoing #60).
+    /// A path a move took a photo from, whose file is not back (#486). The writers of a scan, which upsert rows, leave such a
+    /// path alone, so a move that runs during a first-open scan keeps its rows moved. Asked inside the writer's transaction, and
+    /// the move's catalog step comes after its disk step, so a row a writer makes before it is re-keyed by the move, and one it
+    /// would make after is for a file that is gone. The path is remembered for a while (the scan's own time), not for good, and
+    /// a file that is there again is not "gone".
+    fn gone_from_its_folder(key: &str) -> bool {
+        let moved = MOVED_AWAY.lock().unwrap_or_else(|e| e.into_inner());
+        moved.contains_key(key) && !Path::new(key).exists()
+    }
+
     pub fn load_image(&self, path: &str, captured_at: Option<i64>) -> Result<()> {
         self.load_image_cached(path, captured_at, &mut std::collections::HashMap::new())
     }
@@ -1336,6 +1346,9 @@ impl CatalogTx<'_> {
         folders: &mut std::collections::HashMap<String, Option<i64>>,
     ) -> Result<()> {
         let key = pathkey::canon(path);
+        if Self::gone_from_its_folder(&key) {
+            return Ok(()); // a move took the file while this scan was reading it: no row at the old path (#486)
+        }
         let filename = Path::new(&key)
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -1373,6 +1386,9 @@ impl CatalogTx<'_> {
         height: Option<u32>,
     ) -> Result<()> {
         let key = pathkey::canon(path);
+        if Self::gone_from_its_folder(&key) {
+            return Ok(()); // a move took the file while this scan was reading it: no row at the old path (#486)
+        }
         let filename = Path::new(&key)
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -1396,6 +1412,9 @@ impl CatalogTx<'_> {
     /// Creates the photo row if new; updates only `stats` (non-content).
     pub fn set_stats(&self, path: &str, stats_json: &str) -> Result<()> {
         let key = pathkey::canon(path);
+        if Self::gone_from_its_folder(&key) {
+            return Ok(()); // a move took the file while this scan was reading it: no row at the old path (#486)
+        }
         let filename = Path::new(&key)
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -1410,6 +1429,11 @@ impl CatalogTx<'_> {
         Ok(())
     }
 }
+
+/// Photos a move took from these paths, and when ([`CatalogTx::gone_from_its_folder`]). Process-wide: the move and the scan that
+/// races it are in one process, and the entries go after [`MOVED_AWAY_FOR`].
+static MOVED_AWAY: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> = std::sync::LazyLock::new(Default::default);
+const MOVED_AWAY_FOR: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// The `meta` key the damage note is kept under ([`Catalog::damage_note`]).
 const DAMAGE_KEY: &str = "catalog_damage_note";
@@ -2448,6 +2472,9 @@ impl Catalog {
         // UI handed them, and every stored path is canonical (see pathkey).
         let path = &pathkey::canon(path);
         let key = pathkey::canon(path);
+        if CatalogTx::gone_from_its_folder(&key) {
+            return Ok(()); // a move took the file: no row at the old path (#486)
+        }
         let filename = std::path::Path::new(path)
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
@@ -3800,6 +3827,14 @@ impl Catalog {
         for f in files {
             let old = pathkey::canon(&pathkey::join(&source_path, f));
             let new = pathkey::canon(&pathkey::join(&dest_path, f));
+            {
+                // The old path is where a scan writer must not make a row again; a photo coming back (an undo) is no longer away.
+                let mut moved = MOVED_AWAY.lock().unwrap_or_else(|e| e.into_inner());
+                let now = std::time::Instant::now();
+                moved.retain(|_, at| now.duration_since(*at) < MOVED_AWAY_FOR);
+                moved.remove(&new);
+                moved.insert(old.clone(), now);
+            }
             let photo: Option<(i64, Option<f64>)> = tx
                 .query_row("SELECT id, edited_at FROM photos WHERE path=?1", [&old], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?;

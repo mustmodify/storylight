@@ -54,7 +54,9 @@ fn volume_of(p: &Path) -> String {
 }
 
 /// Every sidecar a photo in `files` owns (Lightroom's: same stem, `.xmp`, matched without regard to case), as
-/// `(photo, sidecar)`. A JPEG beside its raw owns nothing.
+/// `(photo, sidecar)`. A JPEG beside its raw owns nothing. A sidecar several photos share (a CR3 and a DNG of one stem) is
+/// listed once, with the first of the photos moving; and it is left out when a photo that owns it stays in `dir`, because it is
+/// that photo's (a move never takes a sidecar from a photo that is not moving).
 fn sidecars_of(dir: &Path, files: &[String]) -> Vec<(String, String)> {
     let xmps: std::collections::HashMap<String, String> = std::fs::read_dir(dir)
         .map(|d| {
@@ -65,14 +67,52 @@ fn sidecars_of(dir: &Path, files: &[String]) -> Vec<(String, String)> {
                 .collect()
         })
         .unwrap_or_default();
+    let stem_of = |f: &str| Path::new(f).file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase());
+    // The media in `dir` that is not moving and owns a sidecar, by stem.
+    let staying: std::collections::HashSet<String> = std::fs::read_dir(dir)
+        .map(|d| {
+            d.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| !n.to_ascii_lowercase().ends_with(".xmp") && !files.iter().any(|f| f.eq_ignore_ascii_case(n)))
+                .filter(|n| storylight_catalog::xmp::owns_sidecar(&dir.join(n)))
+                .filter_map(|n| stem_of(&n))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut taken = std::collections::HashSet::new();
     files
         .iter()
         .filter(|f| storylight_catalog::xmp::owns_sidecar(&dir.join(f)))
         .filter_map(|f| {
-            let stem = Path::new(f).file_stem()?.to_string_lossy().to_ascii_lowercase();
+            let stem = stem_of(f)?;
+            if staying.contains(&stem) || !taken.insert(stem.clone()) {
+                return None;
+            }
             Some((f.clone(), xmps.get(&stem)?.clone()))
         })
         .collect()
+}
+
+/// The sidecars the Lightroom writer left in `from` for photos that are no longer there (#486): its drain can read a photo as
+/// dirty before the move and write its sidecar after it, which leaves an `.xmp` with no photo. Only the stems of the photos just
+/// moved are looked at, and a sidecar whose photo is still here, or that the move itself left (a name in `kept`), stays.
+fn sweep_orphan_sidecars(from: &Path, files: &[String], kept: &[String]) {
+    let Ok(entries) = std::fs::read_dir(from) else { return };
+    let names: Vec<String> = entries.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    for f in files {
+        let Some(stem) = Path::new(f).file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()) else { continue };
+        let owner_here = names.iter().any(|n| {
+            !n.to_ascii_lowercase().ends_with(".xmp") && Path::new(n).file_stem().is_some_and(|s| s.to_string_lossy().to_ascii_lowercase() == stem) && storylight_catalog::xmp::owns_sidecar(&from.join(n))
+        });
+        if owner_here {
+            continue;
+        }
+        for n in names.iter().filter(|n| n.to_ascii_lowercase() == format!("{stem}.xmp")) {
+            if !kept.contains(n) {
+                let _ = std::fs::remove_file(from.join(n));
+            }
+        }
+    }
 }
 
 fn mtime_ms(m: &std::fs::Metadata) -> i64 {
@@ -241,7 +281,9 @@ pub fn perform(cat: &Catalog, p: &Plan, disk: &Disk) -> Result<Vec<String>, Stri
     match made {
         Ok(facts) => {
             crate::commands::publish_facts(&facts, p.msg_id, p.actor, "update");
-            Ok(moved.finish(disk))
+            let left = moved.finish(disk);
+            sweep_orphan_sidecars(Path::new(p.from), p.files, &left);
+            Ok(left)
         }
         Err(e) => {
             moved.rollback();
@@ -480,5 +522,58 @@ mod tests {
         let left = perform(&cat, &Plan { from: &fa, to: &fb, files: &files2, to_name: None, actor: Actor::User, label: "Move".into(), msg_id: "m2" }, &disk2).unwrap();
         assert_eq!(left, vec!["IMG_3.CR3".to_string()]);
         assert!(a.join("IMG_3.CR3").exists() && b.join("IMG_3.CR3").exists(), "both copies exist");
+    }
+
+    // ---- #486: the rarer cases of a move ----
+
+    /// #486 (2): a CR3 and a DNG with one stem share one `.xmp`. Moving both takes it once; moving one leaves it with the one that
+    /// stays; and undo puts every file back.
+    #[test]
+    fn a_sidecar_shared_by_a_cr3_and_a_dng_moves_once_with_both_and_stays_with_the_one_left() {
+        let (_root, cat, a, b) = setup("shared");
+        std::fs::write(a.join("IMG_1.DNG"), vec![9u8; 2048]).unwrap();
+        let (fa, fb) = (a.to_string_lossy().replace('\\', "/"), b.to_string_lossy().replace('\\', "/"));
+        // both owners go: the sidecar goes once, with them
+        let r = send(&cat, SET, json!({ "from": fa, "to": fb, "files": ["IMG_1.CR3", "IMG_1.DNG"] }));
+        assert!(r.is_ok(), "moving both owners of one sidecar must not fail: {r:?}");
+        assert_eq!(ls(&b), vec!["IMG_1.CR3", "IMG_1.DNG", "IMG_1.xmp"]);
+        assert_eq!(ls(&a), vec!["IMG_2.CR3", "IMG_3.CR3"]);
+        let r = send(&cat, "history.undo", json!({ "scope": "library" })).unwrap();
+        assert_eq!(r["status"], "applied", "{r}");
+        assert_eq!(ls(&a), vec!["IMG_1.CR3", "IMG_1.DNG", "IMG_1.xmp", "IMG_2.CR3", "IMG_3.CR3"]);
+        assert!(ls(&b).is_empty());
+        // one owner goes, the other stays: the sidecar is the stayer's, so it is not taken
+        send(&cat, SET, json!({ "from": fa, "to": fb, "files": ["IMG_1.CR3"] })).unwrap();
+        assert_eq!(ls(&b), vec!["IMG_1.CR3"], "the DNG still in the source owns the sidecar");
+        assert!(a.join("IMG_1.xmp").is_file() && a.join("IMG_1.DNG").is_file());
+        let r = send(&cat, "history.undo", json!({ "scope": "library" })).unwrap();
+        assert_eq!(r["status"], "applied", "{r}");
+        assert_eq!(ls(&a), vec!["IMG_1.CR3", "IMG_1.DNG", "IMG_1.xmp", "IMG_2.CR3", "IMG_3.CR3"]);
+    }
+
+    /// #486 (3): a sidecar drain that lands after the move (here: a write that appears in the source as the original sidecar goes
+    /// to the bin) leaves no orphan `.xmp` beside nothing; a sidecar whose photo is still there is left alone.
+    #[test]
+    fn a_sidecar_written_into_the_source_after_a_move_is_swept_and_one_with_its_photo_is_not() {
+        let (root, cat, a, b) = setup("orphan");
+        let bin = to_bin(&root.0);
+        let late = |p: &Path| -> Result<(), String> {
+            bin(p)?;
+            if p.extension().is_some_and(|e| e == "xmp") {
+                std::fs::write(p, b"<x:xmpmeta>a drain that landed late</x:xmpmeta>").map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        };
+        let disk = Disk { recycler: &late, same_volume: Some(false) };
+        let (fa, fb) = (a.to_string_lossy().replace('\\', "/"), b.to_string_lossy().replace('\\', "/"));
+        let files = vec!["IMG_1.CR3".to_string()];
+        perform(&cat, &Plan { from: &fa, to: &fb, files: &files, to_name: None, actor: Actor::User, label: "Move".into(), msg_id: "m1" }, &disk).unwrap();
+        assert_eq!(ls(&a), vec!["IMG_2.CR3", "IMG_3.CR3"], "no orphan sidecar is left in the source");
+        assert_eq!(ls(&b), vec!["IMG_1.CR3", "IMG_1.xmp"]);
+        // a stray sidecar of a photo that is still here is not touched
+        std::fs::write(a.join("IMG_2.xmp"), b"keep").unwrap();
+        let two = vec!["IMG_3.CR3".to_string()];
+        perform(&cat, &Plan { from: &fa, to: &fb, files: &two, to_name: None, actor: Actor::User, label: "Move".into(), msg_id: "m2" }, &disk).unwrap();
+        assert!(a.join("IMG_2.xmp").is_file(), "IMG_2 is still in the source, so is its sidecar");
     }
 }

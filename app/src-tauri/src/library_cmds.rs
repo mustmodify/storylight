@@ -2372,9 +2372,15 @@ pub(crate) fn new_collection_from(
     {
         return Err(format!("A non-empty folder already exists at {}", dest.display()));
     }
+    let made_here = !dest.exists();
     std::fs::create_dir_all(&dest).map_err(err)?;
 
-    let (dest_str, orphaned) = move_to_new_collection(cat, &src, &dest, &files, name, &recycle, None, by)?;
+    let moved = move_to_new_collection(cat, &src, &dest, &files, name, &recycle, None, by);
+    if moved.is_err() && made_here {
+        // A failed move leaves no empty folder of the new collection's name (#486); `remove_dir` refuses one that holds anything.
+        let _ = std::fs::remove_dir(&dest);
+    }
+    let (dest_str, orphaned) = moved?;
 
     let mut c = lib::describe_collection(&dest_str, name, None);
     if !orphaned.is_empty() {
@@ -3200,6 +3206,43 @@ mod new_collection_tests {
 
     fn send(cat: &Catalog, topic: &str, payload: serde_json::Value) -> Result<serde_json::Value, String> {
         crate::commands::execute(crate::commands::find(topic).unwrap(), cat, storylight_bus::bus(), &storylight_bus::Message::backend(topic, payload))
+    }
+
+    /// #486 (4): a move that fails leaves no empty folder of the new collection's name behind.
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_move_does_not_leave_the_new_collections_empty_folder() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (root, cat, src) = request_world("fail486");
+        // A file another program holds open with no sharing: it cannot be moved, so the whole move is put back.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(src.join("IMG_0002.CR3")).unwrap();
+        let r = send(&cat, "photo.collection.set", serde_json::json!({ "from": src.to_string_lossy(), "files": two(), "name": "Birds" }));
+        assert!(r.is_err(), "the move must fail while a file is held: {r:?}");
+        drop(held);
+        assert_eq!(names(&src), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "IMG_0003.CR3", "img_0001.xmp"], "everything is back in the source");
+        let library = root.0.join("library");
+        let left = walk_dirs(&library);
+        assert!(!left.iter().any(|p| p.ends_with("Birds")), "the failed move's folder is not left behind: {left:?}");
+        // and a retry, now the file is free, goes through
+        let r = send(&cat, "photo.collection.set", serde_json::json!({ "from": src.to_string_lossy(), "files": two(), "name": "Birds" }));
+        assert!(r.is_ok(), "{r:?}");
+    }
+
+    /// Every folder under `dir`, by its path relative to it.
+    fn walk_dirs(dir: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                if e.path().is_dir() {
+                    out.push(e.path().strip_prefix(dir).unwrap().to_string_lossy().into_owned());
+                    stack.push(e.path());
+                }
+            }
+        }
+        out.sort();
+        out
     }
 
     #[test]
