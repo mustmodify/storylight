@@ -24,8 +24,10 @@ use storylight_vision::provider::{OpenOptions, Want};
 /// What the embedding was made with: another id is a record to embed again.
 pub const MODEL: &str = "clip-b32-int8";
 
-/// The words that make tags, in a stable order, with the margin each one is read at.
-pub const CUTS: [(&str, f32); 4] = [("waterfall", 2.0), ("river", 2.0), ("sunset", 1.5), ("clouds", 1.5)];
+/// The words that make tags, in a stable order, with the margin each one is read at. The last four are the scene words of #120, each cut where about
+/// 16 of 20 or better are right by eye on 461 frames (E:\research\120): outdoor 1.3 (160 of the top 160 right), backlit 1.8 (21 of 23), studio 2.0
+/// (37 of 39), indoor 1.3 (7 of 7, thin: few frames reach it). Macro, silhouette and golden hour had no honest cut; night is the camera-fact tag.
+pub const CUTS: [(&str, f32); 8] = [("waterfall", 2.0), ("river", 2.0), ("sunset", 1.5), ("clouds", 1.5), ("outdoor", 1.3), ("indoor", 1.3), ("backlit", 1.8), ("studio", 2.0)];
 
 /// One photo's embedding, as stored in its analysis record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
