@@ -23,6 +23,7 @@ pub mod develop;
 pub mod flag;
 pub mod hdr;
 pub mod sync;
+pub mod overflow;
 pub mod hdr_mosaic;
 pub mod hdr_orient;
 pub mod hdr_region;
