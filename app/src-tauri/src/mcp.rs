@@ -1817,13 +1817,42 @@ fn crop_source_note(kind: crate::rendered::ThumbKind, why: &Option<String>) -> S
     }
 }
 
+/// Where a loupe with no x/y is centred (#162): the camera's AF point from the maker notes (Canon CR3), else the middle of the
+/// largest face already detected, else the frame's centre. The `String` says which one it was, for the reply.
+fn default_loupe_centre(src: &std::path::Path) -> ((f32, f32), String) {
+    let af = storylight_ingest::afpoint::af_point(src);
+    // The stored detections are only read when there is no AF point to use.
+    let faces = if af.is_some() { Vec::new() } else { storylight_library::crop_hints(&src.to_string_lossy()).map(|h| h.faces).unwrap_or_default() };
+    loupe_centre_from(af, &faces)
+}
+
+/// [`default_loupe_centre`]'s choice, from what was found: the AF point, else the first (largest) face box, else the middle.
+fn loupe_centre_from(af: Option<(f32, f32)>, faces: &[[f32; 4]]) -> ((f32, f32), String) {
+    if let Some((x, y)) = af {
+        return ((x, y), format!("the camera's AF point (the point it focused on, from the maker notes) at x {x:.2}, y {y:.2}"));
+    }
+    if let Some(f) = faces.first() {
+        let (x, y) = ((f[0] + f[2]) / 2.0, (f[1] + f[3]) / 2.0);
+        return ((x, y), format!("the largest face found in the frame, at x {x:.2}, y {y:.2} (this file has no AF point to read)"));
+    }
+    ((0.5, 0.5), "the middle of the frame (no AF point in this file, and no face found in it)".to_string())
+}
+
 /// The loupe (#162): a 100% crop of one frame, so focus can be checked by eye
-/// rather than taken from a sharpness grade.
-fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, x: f32, y: f32, size: u32, want: crate::rendered::ThumbKind) -> Result<Value, String> {
+/// rather than taken from a sharpness grade. With no `x`/`y` it is centred on the AF point, else the largest face, else the
+/// middle ([`default_loupe_centre`]), and the reply says which.
+fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>, Option<f32>), size: u32, want: crate::rendered::ThumbKind) -> Result<Value, String> {
     use base64::Engine;
     let dir = collection_dir(cat, collection_id)?;
     let Some(src) = frame_file(&dir, filename) else {
         return Err(format!("{filename} is not in this collection (see frame_list)."));
+    };
+    let ((x, y), centred) = match at {
+        (None, None) => {
+            let (xy, how) = default_loupe_centre(&src);
+            (xy, format!("Centred on {how}."))
+        }
+        (x, y) => ((x.unwrap_or(0.5), y.unwrap_or(0.5)), "Centred where you asked (x/y).".to_string()),
     };
     let (crop, (w, h), (left, top), kind, why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want)?;
     let side = crop.width();
@@ -1833,7 +1862,7 @@ fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, x: f32, y: f32, 
         .map_err(|e| e.to_string())?;
     let key = format!(
         "{filename} - a {side}x{side} px crop at 100% from the {w}x{h} frame, top-left at ({left}, {top}) \
-         = {:.0}%-{:.0}% across, {:.0}%-{:.0}% down. {} Move with x/y (0-1).\n",
+         = {:.0}%-{:.0}% across, {:.0}%-{:.0}% down. {centred} {} Move with x/y (0-1).\n",
         left as f32 / w as f32 * 100.0,
         (left + side) as f32 / w as f32 * 100.0,
         top as f32 / h as f32 * 100.0,
@@ -3522,9 +3551,8 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 Some("crop_get") => match text("collection_id") {
                     None => Err("collection_id is required (see collection_list).".into()),
                     Some(id) => {
-                        let frac = |k: &str| {
-                            args.and_then(|a| a.get(k)).and_then(|v| v.as_f64()).unwrap_or(0.5).clamp(0.0, 1.0) as f32
-                        };
+                        let given = |k: &str| args.and_then(|a| a.get(k)).and_then(|v| v.as_f64()).map(|v| v.clamp(0.0, 1.0) as f32);
+                        let frac = |k: &str| given(k).unwrap_or(0.5);
                         let kind = match parse_crop_kind(text("kind")) {
                             Ok(k) => k,
                             Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
@@ -3549,8 +3577,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                     &ctx.catalog,
                                     id,
                                     name,
-                                    frac("x"),
-                                    frac("y"),
+                                    (given("x"), given("y")),
                                     int("size").unwrap_or(1024).clamp(64, 1600) as u32,
                                     kind,
                                 ),
@@ -5217,6 +5244,69 @@ mod tests {
         assert!(developed > plain + 40, "+2 EV shows in the default crop: {developed} vs {plain}");
         let bad = respond(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":{"collection_id": cid, "filename": "dark.png", "kind": "thumb-raw"}}}), &ctx).unwrap()["result"].clone();
         assert_eq!(bad["isError"], json!(true), "thumb-raw is internal, not a kind to ask for: {bad}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #162: with no x/y the loupe is centred on the camera's AF point (a CR3's maker notes), else the largest face, else the
+    /// middle; and the reply says which one it used.
+    #[test]
+    fn the_loupe_with_no_xy_centres_on_the_af_point_else_the_largest_face_else_the_middle() {
+        use storylight_ingest::afpoint::fixture::{af_info, cr3};
+        let root = std::env::temp_dir().join(format!("sl-mcp-loupe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // The AF point: point 0 of a 9 x 9 grid is up and left of the middle; the frame is shot upright, then on its side.
+        let upright = root.join("with_af.CR3");
+        std::fs::write(&upright, cr3(1, Some(af_info(9, 9, &[0], &[])))).unwrap();
+        let ((x, y), how) = default_loupe_centre(&upright);
+        assert!((x - (0.5 - 816.0 / 8192.0)).abs() < 0.01 && (y - (0.5 - 800.0 / 5464.0)).abs() < 0.01, "{x} {y}");
+        assert!(how.contains("AF point"), "{how}");
+        let on_its_side = root.join("with_af_turned.CR3");
+        std::fs::write(&on_its_side, cr3(6, Some(af_info(9, 9, &[0], &[])))).unwrap();
+        let ((tx, ty), _) = default_loupe_centre(&on_its_side);
+        assert!((tx - (1.0 - y)).abs() < 0.01 && (ty - x).abs() < 0.01, "a frame turned a quarter turns its AF point: {tx} {ty}");
+        // No AF record in the file: the file has no point, so the faces decide; without any, the middle.
+        let bare = root.join("no_af.CR3");
+        std::fs::write(&bare, cr3(1, None)).unwrap();
+        assert_eq!(default_loupe_centre(&bare), ((0.5, 0.5), loupe_centre_from(None, &[]).1), "no AF point, nothing stored for it: the middle");
+        let faces = [[0.2, 0.1, 0.4, 0.3], [0.6, 0.6, 0.7, 0.7]];
+        let ((fx, fy), how) = loupe_centre_from(None, &faces);
+        assert!((fx - 0.3).abs() < 1e-6 && (fy - 0.2).abs() < 1e-6 && how.contains("largest face"), "the first (largest) face: {fx} {fy} {how}");
+        let ((ax, ay), how) = loupe_centre_from(Some((0.8, 0.4)), &faces);
+        assert!((ax, ay) == (0.8, 0.4) && how.contains("AF point"), "the AF point wins over a face: {how}");
+        let (_, how) = loupe_centre_from(None, &[]);
+        assert!(how.contains("middle of the frame"), "{how}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #162: the reply of `crop_get` says what the crop is centred on; x/y given means "where you asked".
+    #[test]
+    fn crop_get_says_what_it_centred_on() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-loupe-reply-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        image::RgbImage::from_pixel(256, 192, image::Rgb([60, 60, 60])).save(coll.join("plain.png")).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let ask = |extra: Value| -> String {
+            let mut args = json!({"collection_id": cid, "filename": "plain.png", "size": 64, "kind": "thumb-embedded"});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":args}});
+            let r = respond(&msg, &ctx).unwrap()["result"].clone();
+            assert_ne!(r["isError"], json!(true), "{r}");
+            r["content"][0]["text"].as_str().unwrap().to_string()
+        };
+        let none = ask(json!({}));
+        assert!(none.contains("Centred on the middle of the frame"), "a PNG has no AF point and nothing found: {none}");
+        let asked = ask(json!({"x": 0.25, "y": 0.75}));
+        assert!(asked.contains("Centred where you asked"), "{asked}");
+        let one = ask(json!({"x": 0.9}));
+        assert!(one.contains("Centred where you asked"), "one of x/y given is still the caller's choice: {one}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
