@@ -462,6 +462,14 @@ impl Op {
                 Ok(Op::SetCollectionPrivacy { path: path.clone(), archived: was_archived, sensitive: was_sensitive })
             }
             Op::SetCover { collection, cover } => {
+                // A cover is a photo of its own collection. An older cover step whose photo has since moved to another
+                // collection (the history is rewritten to the photo's new path) must not point this one at it: that is a Conflict (#486).
+                if let Some(c) = cover {
+                    let home = pathkey::canon(collection);
+                    if pathkey::parent(&pathkey::canon(c)) != Some(home.as_str()) {
+                        return Err(Conflict { paths: vec![pathkey::canon(c)] }.into());
+                    }
+                }
                 let before = tx.cover_of(collection)?;
                 if before == *cover {
                     return Ok(Op::none());
@@ -845,6 +853,8 @@ impl Op {
                     for c in [from, to] {
                         let (name, removed) = tx.collection_state(c)?.unwrap_or_default();
                         out.push(Fact::Collection { path: pathkey::canon(c), name, removed });
+                        // The move clears a cover that was one of the moved photos: say what it is now, so a tile that shows it repaints (#486).
+                        out.push(Fact::Cover { collection: pathkey::canon(c), cover: tx.cover_of(c)? });
                     }
                 }
                 Op::SetHeld { .. } => {}
