@@ -4137,3 +4137,48 @@ mod home_versions_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+/// The cost of opening the Library, step by step, on a COPY of a real catalog (the survey's B3): set `STORYLIGHT_TIMING_CATALOG=<copy.slcat>` and run this test
+/// with `--ignored --nocapture`. Reads the catalog copy and lists the registered folders; writes nothing of JW's.
+#[cfg(test)]
+mod library_open_timing {
+    use super::*;
+
+    #[test]
+    #[ignore = "measures on a copy of a real catalog: STORYLIGHT_TIMING_CATALOG=<copy.slcat>"]
+    fn library_open_timing() {
+        let copy = std::env::var("STORYLIGHT_TIMING_CATALOG").unwrap_or_else(|_| "E:/research/library-open/copy.slcat".into());
+        if !std::path::Path::new(&copy).exists() {
+            return;
+        }
+        let (cat, _) = storylight_catalog::Catalog::open_at(std::path::Path::new(&copy), None).unwrap();
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
+        for round in 1..=3 {
+            let t = std::time::Instant::now();
+            let rows = cat.collections().unwrap();
+            let paths: Vec<String> = rows.iter().map(|(p, ..)| ing::pathkey::canon(p)).collect();
+            let all = cat.collection_privacy_all().unwrap();
+            let privs: Vec<_> = paths.iter().map(|p| all.get(p).cloned().unwrap_or_default()).collect();
+            let top = crate::privacy::top_of_set("library", &paths, &privs);
+            let entries: Vec<(String, String, Option<String>)> = rows.iter().enumerate().filter(|(i, _)| top[*i]).map(|(_, (path, name, _s, cover))| (path.clone(), name.clone(), cover.clone())).collect();
+            let a = ms(t);
+            let t2 = std::time::Instant::now();
+            let reach = crate::reach::Reach::new(&cat);
+            let b0 = ms(t2);
+            let t3 = std::time::Instant::now();
+            let described = crate::reach::collections_described(&cat, &entries);
+            let b = ms(t3);
+            let t4 = std::time::Instant::now();
+            let dated = dated_by_exif(&cat, described);
+            let c = ms(t4);
+            let _ = reach;
+            println!(
+                "round {round}: {} collections registered, {} at the top; catalog reads {a:.1} ms, Reach::new {b0:.1} ms, describe each (folder listings) {b:.1} ms, exif dates {c:.1} ms; total {:.1} ms ({} tiles)",
+                rows.len(),
+                entries.len(),
+                a + b0 + b + c,
+                dated.len()
+            );
+        }
+    }
+}
