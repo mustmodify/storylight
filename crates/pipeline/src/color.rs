@@ -74,13 +74,6 @@ pub struct ColorProfile {
     pub look: Option<crate::dcp::Look>,
 }
 
-impl PartialEq for ColorProfile {
-    /// By name — two profiles with the same name are the same profile, and the
-    /// tables are large enough that comparing them elementwise would be silly.
-    fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
-    }
-}
 
 impl ColorProfile {
     /// Rows flattened for a GPU uniform, each padded to a 16-byte row.
@@ -220,13 +213,23 @@ fn cct_from_xy(x: f32, y: f32) -> f32 {
 /// balance. The gains are what *make* a neutral neutral, so their reciprocal
 /// is what a neutral actually measured.
 fn as_shot_neutral(raw: &RawImage) -> [f32; 3] {
-    let wb = raw.wb_coeffs;
-    let g = |i: usize, fallback: f32| {
-        let v = wb[i];
-        if v.is_finite() && v > 0.0 { 1.0 / v } else { fallback }
-    };
-    [g(0, 0.5), g(1, 1.0), g(2, 0.7)]
+    neutral_from_coeffs(raw.wb_coeffs)
 }
+
+/// The neutral a camera's white-balance coefficients describe: their reciprocals. If any of the three is missing or not a positive number, ALL
+/// of them are replaced by [`FALLBACK_NEUTRAL`] (a typical daylight neutral for a Canon sensor: green 1, red about half and blue about
+/// two thirds of it), never a mix of real reciprocals and guesses: one that is not from the camera makes the others meaningless (#466 COL-30).
+fn neutral_from_coeffs(wb: [f32; 4]) -> [f32; 3] {
+    let ok = |v: f32| v.is_finite() && v > 0.0;
+    if ok(wb[0]) && ok(wb[1]) && ok(wb[2]) {
+        [1.0 / wb[0], 1.0 / wb[1], 1.0 / wb[2]]
+    } else {
+        FALLBACK_NEUTRAL
+    }
+}
+
+/// What stands in for a neutral when the file carries no usable white-balance coefficients.
+const FALLBACK_NEUTRAL: [f32; 3] = [0.5, 1.0, 0.7];
 
 /// Pick the matrix for the light the photo was actually taken under.
 ///
@@ -356,6 +359,21 @@ pub fn white_balance_for_neutral(rgb: [f32; 3]) -> Result<(f32, f32), WbRefusal>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #466 COL-30: a neutral comes from the camera's own coefficients, or wholly from the fallback: one coefficient that is missing, zero,
+    /// negative or not a number never leaves a mix of real reciprocals and guessed values.
+    #[test]
+    fn a_neutral_is_all_from_the_camera_or_all_the_fallback() {
+        assert_eq!(neutral_from_coeffs([2.0, 1.0, 1.25, 1.0]), [0.5, 1.0, 0.8], "all three good: their reciprocals");
+        for bad in [f32::NAN, 0.0, -1.0, f32::INFINITY] {
+            for at in 0..3 {
+                let mut wb = [2.0, 1.0, 1.25, 1.0];
+                wb[at] = bad;
+                assert_eq!(neutral_from_coeffs(wb), FALLBACK_NEUTRAL, "coefficient {at} = {bad}: all three fall back, none is mixed");
+            }
+        }
+        assert_eq!(neutral_from_coeffs([0.0; 4]), FALLBACK_NEUTRAL, "a file with no coefficients");
+    }
 
     /// Canon EOS R5, D65, from rawler's own camera database
     /// (`data/cameras/Canon/r5.toml`).

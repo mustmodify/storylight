@@ -6136,7 +6136,7 @@ mod tests {
             assert!((g - c).abs() < 1.0 / 255.0, "x={x}: gpu {g} cpu {c}");
             assert!((plain[i] - x.min(1.0)).abs() < 0.002, "x={x}: no look, round trip {}", plain[i]);
         }
-        // The point of it: a stop above white still has room.
+        // The point of it: above white (1.5 is about 0.6 stop over, 2.5 about 1.3) there is still room: below 1.0 and rising.
         assert!(toned[values.len() - 2] < 1.0 && toned[values.len() - 3] < toned[values.len() - 2]);
 
         // Colour too: the hue-keeping middle channel and the ProPhoto round
