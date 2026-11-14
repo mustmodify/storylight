@@ -128,6 +128,8 @@ fn keep_window_engine(key: String, vp: Viewport) {
 /// a panic, and never a fall back to Develop's device.
 fn take_engine() -> Result<Viewport, String> {
     #[cfg(test)]
+    assert_engine_lock_held();
+    #[cfg(test)]
     trace("take_engine");
     if let Some(p) = ENGINE.lock().unwrap_or_else(|e| e.into_inner()).take() {
         if p.vp.lost().is_none() {
@@ -197,10 +199,70 @@ fn park(mut vp: Viewport) {
 /// Every test that takes or parks the process-wide engine (an export, or `gpu_or_skip`, or a
 /// render through them) holds this for its whole run, so they run one at a time: another test's
 /// export empties `ENGINE` while it runs, and `engine_parked()` would read that (#609).
+///
+/// It is STRUCTURAL (#889): `take_engine` (test builds) refuses, with a panic naming the test, a test thread that does not hold it, so a new
+/// GPU test cannot forget it (#609's five forgetters were found by hand, #888). It is re-entrant: a thread that holds it and asks again (a helper
+/// of a test that already holds it) is let through, and only the outermost guard locks and unlocks.
 #[cfg(test)]
-pub(crate) fn engine_test_lock() -> std::sync::MutexGuard<'static, ()> {
-    static ENGINE_TEST: Mutex<()> = Mutex::new(());
-    ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner())
+pub(crate) fn engine_test_lock() -> EngineTestGuard {
+    let depth = LOCK_DEPTH.with(|d| d.get());
+    let guard = if depth == 0 {
+        let g = ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        LOCK_HELD.store(true, SeqCst);
+        Some(g)
+    } else {
+        None
+    };
+    LOCK_DEPTH.with(|d| d.set(depth + 1));
+    EngineTestGuard { _lock: guard }
+}
+
+#[cfg(test)]
+static ENGINE_TEST: Mutex<()> = Mutex::new(());
+/// Some test holds [`ENGINE_TEST`] now (a helper thread of that test takes the engine under it).
+#[cfg(test)]
+static LOCK_HELD: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    /// How many [`engine_test_lock`] guards this thread holds.
+    static LOCK_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The hold [`engine_test_lock`] gives; the outermost one releases the lock when it drops.
+#[cfg(test)]
+pub(crate) struct EngineTestGuard {
+    _lock: Option<std::sync::MutexGuard<'static, ()>>,
+}
+
+#[cfg(test)]
+impl Drop for EngineTestGuard {
+    fn drop(&mut self) {
+        let depth = LOCK_DEPTH.with(|d| {
+            d.set(d.get() - 1);
+            d.get()
+        });
+        if depth == 0 {
+            LOCK_HELD.store(false, SeqCst); // before `_lock` drops (a field drops after this)
+        }
+    }
+}
+
+/// `take_engine`'s check in test builds (#889): a test thread (its name is the test's path, with a `::`) must hold [`engine_test_lock`] itself;
+/// any other thread (a pool or job thread a test started) is let through while some test holds it, and refused when none does.
+#[cfg(test)]
+fn assert_engine_lock_held() {
+    let me = std::thread::current();
+    let name = me.name().unwrap_or("(unnamed)");
+    let is_test = name.contains("::");
+    let ok = if is_test { LOCK_DEPTH.with(|d| d.get()) > 0 } else { LOCK_HELD.load(SeqCst) };
+    if !ok {
+        panic!(
+            "the GPU engine is taken by {} `{name}` without engine_test_lock (#609, #889): the process-wide engine is shared, so take `let _own = crate::export::engine_test_lock();` at the top of the test (or of the test that starts this thread)
+{}",
+            if is_test { "the test" } else { "a thread of no test, or of a test that does not hold the lock:" },
+            std::backtrace::Backtrace::force_capture()
+        );
+    }
 }
 
 /// Whether the parked viewport exists (for the tests).
@@ -1054,6 +1116,33 @@ mod tests {
 
     fn skip_without_gpu() -> bool {
         !gpu_or_skip("the export test")
+    }
+
+    /// #889: the engine lock is structural. A test thread that takes the engine without holding `engine_test_lock` is refused with a panic that
+    /// names it; a holder is let through, asking again (re-entrant) does not deadlock, and a helper thread of no test is let through while a test
+    /// holds the lock. (`assert_engine_lock_held` is `take_engine`'s check; it needs no GPU.)
+    #[test]
+    fn the_engine_test_lock_is_structural_and_re_entrant() {
+        let refused = |name: &str| {
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(|| std::panic::catch_unwind(assert_engine_lock_held).err().map(|e| e.downcast_ref::<String>().cloned().unwrap_or_default()))
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+        let why = refused("some::test_that_forgot").expect("a test thread without the lock is refused");
+        assert!(why.contains("some::test_that_forgot") && why.contains("engine_test_lock"), "the panic names the test: {why}");
+        let own = engine_test_lock();
+        assert_engine_lock_held(); // the holder
+        let again = engine_test_lock(); // re-entrant: no deadlock
+        assert_engine_lock_held();
+        drop(again);
+        assert_engine_lock_held(); // the outer hold is still there
+        assert!(refused("another::test").is_some(), "the lock is this thread's own: another test thread still needs its own");
+        let helper = std::thread::Builder::new().name("a-pool-thread".into()).spawn(|| std::panic::catch_unwind(assert_engine_lock_held).is_ok()).unwrap().join().unwrap();
+        assert!(helper, "a thread of no test is let through while a test holds the lock");
+        drop(own);
     }
 
     /// The whole path on a JPEG source: the stored edit's crop sets the size, the flag is in the
