@@ -31,7 +31,7 @@ use crate::ImageStats;
 /// The version of the rules that turn stored numbers into tags (#530): every threshold and word list behind [`FrameTags`]. The catalog's tags
 /// lines are stored with the version that wrote them; raise this number in the same change that alters any rule (a threshold, a new tag,
 /// a renamed one) and the app rewrites every line in the background from the stored records, with no decode and no re-measure.
-pub const TAG_RULES: u32 = 2;
+pub const TAG_RULES: u32 = 3; // 2: the scene tags from the stored words (#120); 3: flat and high-contrast read the brightness spread (#193)
 
 /// One kind of tag, as the Analysis report names it.
 pub struct TagKind {
@@ -287,8 +287,8 @@ pub fn tip_of(kind: &TagKind, tag: &str) -> String {
         "blown-highlights" => Some(format!("Blown highlights: 5% or more of the frame is pure white, {preview}.")),
         "crushed-blacks" => Some(format!("Crushed blacks: 5% or more of the frame is pure black, {preview}.")),
         "dark-corners" => Some(format!("Corners much darker than the lens explains: a filter, hood or holder in the way, {preview}.")),
-        "flat" => Some(format!("Flat: little contrast (brightness spread below 40), {preview}.")),
-        "high-contrast" => Some(format!("High contrast: brightness spread above 75, {preview}.")),
+        "flat" => Some(format!("Flat: little contrast (brightness spread below {}), {preview}.", crate::FLAT_SPREAD)),
+        "high-contrast" => Some(format!("High contrast: brightness spread above {}, {preview}.", crate::HIGH_CONTRAST_SPREAD)),
         "low-key" => Some(format!("Low-key: more than 60% of the frame is dark, {preview}.")),
         "high-key" => Some(format!("High-key: more than 60% of the frame is bright, {preview}.")),
         "muted" => Some(format!("Muted: mean saturation below 10%, {preview}.")),
@@ -486,6 +486,20 @@ mod tests {
         assert!(tip.contains("Corners") && tip.contains("filter"), "{tip}");
     }
 
+    /// #193: `flat` and `high-contrast` read the same 5-to-95 brightness spread the contrast grade reads, not the deviation, so a frame cannot be tagged flat and
+    /// grade as a well-contrasted one.
+    #[test]
+    fn the_flat_and_high_contrast_tags_read_the_spread_the_contrast_grade_reads() {
+        let at = |spread: f64, std: f64| crate::tags_from_stats(&ImageStats { luma_mean: 100.0, luma_std: std, luma_spread: spread, chroma_mean: 0.2, r_mean: 100.0, b_mean: 100.0, ..Default::default() });
+        let has = |t: &[String], x: &str| t.iter().any(|s| s == x);
+        assert!(has(&at(110.0, 60.0), "flat"), "a narrow spread is flat whatever the deviation says");
+        assert!(!has(&at(130.0, 30.0), "flat"), "a deviation of 30 no longer makes a wide spread flat");
+        assert!(!has(&at(crate::FLAT_SPREAD, 60.0), "flat") && !has(&at(crate::HIGH_CONTRAST_SPREAD, 60.0), "high-contrast"), "the cuts themselves are neither");
+        assert!(has(&at(240.0, 50.0), "high-contrast"));
+        assert!(!has(&at(200.0, 90.0), "high-contrast"), "a high deviation alone no longer makes it high-contrast");
+        assert!(crate::FLAT_SPREAD < 160.0, "a frame tagged flat is below the contrast grade's top (160 and more)");
+    }
+
     #[test]
     fn each_kind_comes_from_its_own_source_and_all_keeps_the_order() {
         let exif = ExifFacts { width: Some(4000), height: Some(6000), iso: Some(6400), ..Default::default() };
@@ -543,7 +557,7 @@ mod rules_pin {
     }
 
     /// Update this together with `TAG_RULES` when the test below fails.
-    const PINNED: (u32, u64) = (2, 8252414573585523791);
+    const PINNED: (u32, u64) = (3, 17878360508214304217);
 
     #[test]
     fn a_changed_tag_rule_comes_with_a_new_tag_rules_version() {

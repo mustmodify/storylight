@@ -763,8 +763,9 @@ clipped shadows (% of frame, luma 251+ and 4 or less: tags `blown-highlights`
 and `crushed-blacks` at 5%) and mean brightness (of 255: `underexposed` below
 60, `overexposed` above 195) all show the exposure grade they are judged
 together for; brightness spread (95th minus 5th percentile, of 255) shows the
-contrast grade; brightness deviation (standard deviation, ungraded: `flat`
-below 40, `high-contrast` above 75) is the other contrast measure; bright and
+contrast grade, and tags `flat` below 123 and `high-contrast` above 226 (#193:
+one contrast number); brightness deviation (standard deviation, ungraded, tags
+nothing) is the other contrast measure; bright and
 dark area (`high-key`, `low-key` above 60%); colourfulness (Hasler-Susstrunk
 index) the colour grade, now shown in Colour. Colour shows the rest of the same measurement
 (saturation, mean red, green and blue, the cast). Each value is shown once: the
