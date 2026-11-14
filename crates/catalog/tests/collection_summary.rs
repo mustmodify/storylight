@@ -33,13 +33,17 @@ fn summary_counts_only_the_folders_own_photos() {
 
     assert_eq!(
         cat.photo_summary_in("e:/photography/2025").unwrap(),
-        PhotoSummary { photos: 3, indexed: 2, captured: Some((100, 300)) }
+        PhotoSummary { photos: 3, indexed: 2, captured: Some((100, 300)), undecodable: 0 }
     );
     assert_eq!(
         cat.photo_summary_in(r"E:\Photography\2025\Aruba").unwrap(),
-        PhotoSummary { photos: 1, indexed: 1, captured: Some((900, 900)) }
+        PhotoSummary { photos: 1, indexed: 1, captured: Some((900, 900)), undecodable: 0 }
     );
     assert_eq!(cat.photo_summary_in("e:/photography/never-opened").unwrap(), PhotoSummary::default());
+    // #90: a file the decoder could not read is counted, so a folder of nothing but those can be told from one with photos in it
+    cat.set_decode_error("e:/photography/2025/c.cr3", "not a raw").unwrap();
+    assert_eq!(cat.photo_summary_in("e:/photography/2025").unwrap().undecodable, 1);
+    assert_eq!(cat.photo_summary_in(r"E:\Photography\2025\Aruba").unwrap().undecodable, 0, "another folder's photos are not counted");
 }
 
 #[test]

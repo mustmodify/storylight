@@ -13,7 +13,25 @@
     "description": "List the collections (shoots) in the Storylight catalog with the id each is addressed by, plus what makes one usable: frame count, EXIF date range, stack count, and whether tags are ready. Catalog-only and fast. A collection that has never been opened in the app shows '-' for all of those. Start here to get a collection_id. The last column, access, says if a collection is 'locked' (shown by name only: no counts, dates or folder; every tool that touches it is refused until the user unlocks it in Storylight), 'unlocked in Storylight for N more minutes', 'archived' or 'sensitive' (the user's own marks; they change nothing for you). A collection the user has LOCKED with a password in Storylight is closed to you until they unlock it there (it stays open for a few minutes, then closes by itself): every tool that names it, to read or to write, is refused with '<name> is locked. Unlock it in Storylight to let Claude work in it.' You cannot unlock anything and no tool takes a password: tell the user and ask them to unlock it, do not retry.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "place": {
+          "type": "string",
+          "enum": ["all", "library", "overflow"],
+          "description": "Which collections: 'all' (default), 'library' (every collection that is not in an Overflow place) or 'overflow' (the collections read in place from the user's Overflow places, which can be hundreds)."
+        },
+        "offset": {
+          "type": "integer",
+          "description": "Where to start in the list (default 0). The reply says how many there are in all and the offset of the next page."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "How many collections to list (default 200, at most 1000)."
+        },
+        "show_undecodable": {
+          "type": "boolean",
+          "description": "List the folders in which every file the catalog knows failed to decode too (left out by default: there is nothing in them to work on). The reply says how many it left out."
+        }
+      },
       "additionalProperties": false
     }
   },

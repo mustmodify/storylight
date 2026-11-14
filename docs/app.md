@@ -426,7 +426,9 @@ smaller than `long_edge` is written at its own size and named in the reply,
 which also names the frames it wrote that have a stored Develop edit (any
 slider, crop, straighten, flip or rotation off its default) as not applied;
 with an optional `min_score` check). `sheet_get` shows a stack, chosen
-frames, or a stride sample of a whole collection, capped and paged at 30 tiles. `photo_flag_set` is the first **write** — set/clear a
+frames, or a stride sample of a whole collection, capped and paged at 30 tiles. `collection_list` is paged too (`offset`, `limit`, default 200; the reply
+gives the total and the next offset), can be limited to the Library or to the Overflow places (`place`: `all`, `library`, `overflow`), and leaves out a
+folder in which every file the catalog knows failed to decode (counted in the reply; `show_undecodable` lists them) (#90). `photo_flag_set` is the first **write** — set/clear a
 frame's pick/reject flag by sending the same `photo.flag.set` request the culling UI
 sends, so it is recorded in the library history and undoable — and it carries an `Actor`/`SeqId` origin (attribution + an origin id that is only carried: it never chains writes or groups undo;
 @docs/design/task-system.md §5). `stack_set` (make, change, rename or dissolve a stack)
