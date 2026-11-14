@@ -74,13 +74,6 @@ pub struct ColorProfile {
     pub look: Option<crate::dcp::Look>,
 }
 
-impl PartialEq for ColorProfile {
-    /// By name — two profiles with the same name are the same profile, and the
-    /// tables are large enough that comparing them elementwise would be silly.
-    fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
-    }
-}
 
 impl ColorProfile {
     /// Rows flattened for a GPU uniform, each padded to a 16-byte row.
@@ -220,13 +213,23 @@ fn cct_from_xy(x: f32, y: f32) -> f32 {
 /// balance. The gains are what *make* a neutral neutral, so their reciprocal
 /// is what a neutral actually measured.
 fn as_shot_neutral(raw: &RawImage) -> [f32; 3] {
-    let wb = raw.wb_coeffs;
-    let g = |i: usize, fallback: f32| {
-        let v = wb[i];
-        if v.is_finite() && v > 0.0 { 1.0 / v } else { fallback }
-    };
-    [g(0, 0.5), g(1, 1.0), g(2, 0.7)]
+    neutral_from_coeffs(raw.wb_coeffs)
 }
+
+/// The neutral a camera's white-balance coefficients describe: their reciprocals. If any of the three is missing or not a positive number, ALL
+/// of them are replaced by [`FALLBACK_NEUTRAL`] (a typical daylight neutral for a Canon sensor: green 1, red about half and blue about
+/// two thirds of it), never a mix of real reciprocals and guesses: one that is not from the camera makes the others meaningless (#466 COL-30).
+fn neutral_from_coeffs(wb: [f32; 4]) -> [f32; 3] {
+    let ok = |v: f32| v.is_finite() && v > 0.0;
+    if ok(wb[0]) && ok(wb[1]) && ok(wb[2]) {
+        [1.0 / wb[0], 1.0 / wb[1], 1.0 / wb[2]]
+    } else {
+        FALLBACK_NEUTRAL
+    }
+}
+
+/// What stands in for a neutral when the file carries no usable white-balance coefficients.
+const FALLBACK_NEUTRAL: [f32; 3] = [0.5, 1.0, 0.7];
 
 /// Pick the matrix for the light the photo was actually taken under.
 ///
@@ -313,10 +316,13 @@ fn compose(xyz2cam: [[f32; 3]; 4]) -> [[f32; 3]; 3] {
 }
 
 /// The White Balance gains the display shader applies (`white_balance` in `pipeline_common.wgsl`)
-/// for `temp` and `tint` in -1..1, on linear RGB. The picker below inverts exactly this.
+/// for `temp` and `tint` in -1..1, on linear RGB: the channel gains divided by their own Rec.709 luma, so a neutral keeps its brightness
+/// whatever the Temp and Tint (#466 COL-24). The picker below inverts exactly this (a common factor changes no neutral).
 pub fn white_balance_gain(temp: f32, tint: f32) -> [f32; 3] {
     let (t, g) = (temp * 0.3, tint * 0.3);
-    [(1.0 + t + g * 0.15).max(0.02), (1.0 - g).max(0.02), (1.0 - t + g * 0.15).max(0.02)]
+    let gain = [(1.0 + t + g * 0.15).max(0.02), (1.0 - g).max(0.02), (1.0 - t + g * 0.15).max(0.02)];
+    let luma = 0.2126 * gain[0] + 0.7152 * gain[1] + 0.0722 * gain[2];
+    gain.map(|v| v / luma)
 }
 
 /// Why a patch cannot give a white balance.
@@ -356,6 +362,43 @@ pub fn white_balance_for_neutral(rgb: [f32; 3]) -> Result<(f32, f32), WbRefusal>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #466 COL-24: white balance keeps a neutral's brightness: at every Temp and Tint the gains' own luma is 1, so a grey comes out as bright as
+    /// it went in (before, a Tint of +1 darkened it by about a third of a stop and a Temp of +1 brightened it), and the eyedropper still lands a
+    /// click on a grey on a neutral.
+    #[test]
+    fn white_balance_keeps_a_neutrals_brightness() {
+        for ti in -4..=4 {
+            for gi in -4..=4 {
+                let (temp, tint) = (ti as f32 / 4.0, gi as f32 / 4.0);
+                let g = white_balance_gain(temp, tint);
+                let luma = 0.2126 * g[0] + 0.7152 * g[1] + 0.0722 * g[2];
+                assert!((luma - 1.0).abs() < 1e-5, "temp {temp} tint {tint}: the gains' luma is {luma}");
+                // a click on a warm patch gives the Temp and Tint that make it neutral, and under them it is neutral
+                let patch = [0.30f32, 0.25, 0.20];
+                if let Ok((t, n)) = white_balance_for_neutral(patch) {
+                    let gain = white_balance_gain(t, n);
+                    let out = [patch[0] * gain[0], patch[1] * gain[1], patch[2] * gain[2]];
+                    assert!((out[0] - out[1]).abs() < 1e-4 && (out[2] - out[1]).abs() < 1e-4, "{out:?}");
+                }
+            }
+        }
+    }
+
+    /// #466 COL-30: a neutral comes from the camera's own coefficients, or wholly from the fallback: one coefficient that is missing, zero,
+    /// negative or not a number never leaves a mix of real reciprocals and guessed values.
+    #[test]
+    fn a_neutral_is_all_from_the_camera_or_all_the_fallback() {
+        assert_eq!(neutral_from_coeffs([2.0, 1.0, 1.25, 1.0]), [0.5, 1.0, 0.8], "all three good: their reciprocals");
+        for bad in [f32::NAN, 0.0, -1.0, f32::INFINITY] {
+            for at in 0..3 {
+                let mut wb = [2.0, 1.0, 1.25, 1.0];
+                wb[at] = bad;
+                assert_eq!(neutral_from_coeffs(wb), FALLBACK_NEUTRAL, "coefficient {at} = {bad}: all three fall back, none is mixed");
+            }
+        }
+        assert_eq!(neutral_from_coeffs([0.0; 4]), FALLBACK_NEUTRAL, "a file with no coefficients");
+    }
 
     /// Canon EOS R5, D65, from rawler's own camera database
     /// (`data/cameras/Canon/r5.toml`).

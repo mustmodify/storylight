@@ -116,12 +116,15 @@ fn luma(c: vec3<f32>) -> f32 {
 
 // White balance as channel gain. An approximation: real temperature works
 // through the camera matrix and an illuminant model, so this is warmer/cooler
-// rather than a true Kelvin value.
+// rather than a true Kelvin value. The gains are divided by their own luma, so a
+// neutral keeps its brightness whatever the Temp and Tint: the DNG pipeline's white
+// balance maps the neutral to the same white at the same luminance (#466 COL-24).
+// `color::white_balance_gain` is the CPU twin.
 fn white_balance(c: vec3<f32>, temp: f32, tint: f32) -> vec3<f32> {
     let t = temp * 0.3;
     let g = tint * 0.3;
-    let gain = vec3<f32>(1.0 + t + g * 0.15, 1.0 - g, 1.0 - t + g * 0.15);
-    return c * max(gain, vec3<f32>(0.02));
+    let gain = max(vec3<f32>(1.0 + t + g * 0.15, 1.0 - g, 1.0 - t + g * 0.15), vec3<f32>(0.02));
+    return c * (gain / luma(gain));
 }
 
 // Highlights / Shadows recover or open a weighted part of the range; Whites /

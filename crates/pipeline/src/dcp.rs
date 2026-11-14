@@ -41,7 +41,7 @@ use rawler::tags::DngTag;
 /// a fixed four-decimal primaries seed, diagonal-normalised so that the output
 /// space's own white maps to the PCS white (`dng_color_space::SetMatrixToPCS`).
 /// Reproducing that exactly is what makes our render match theirs; a Bradford
-/// step here is what a previous derivation got wrong.
+/// step here would not match Adobe's output.
 const PCS_D50_TO_SRGB: [[f32; 3]; 3] = [
     [3.133_616_6, -1.616_821_4, -0.490_739_7],
     [-0.978_654_7, 1.916_061_0, 0.033_512_7],
@@ -218,15 +218,17 @@ pub struct Dcp {
 }
 
 /// Colour temperature of an EXIF light source code, for the illuminants DCPs
-/// are calibrated under.
+/// are calibrated under: the DNG SDK's own list (as the SDK's `IlluminantToTemperature` has it), so a profile calibrated under any pair of
+/// them is blended (#466 COL-20). The fluorescent codes (2 and 12 to 16) and "other" have no single temperature there either, and stay
+/// unmapped: such a profile is not blended (its nearer slot is used).
 fn illuminant_cct(code: u16) -> Option<f32> {
     Some(match code {
-        17 | 3 => 2856.0, // Standard A, tungsten
-        20 => 5503.0,     // D55
-        21 => 6504.0,     // D65
-        22 => 7504.0,     // D75
-        23 => 5003.0,     // D50
-        1 => 5500.0,      // daylight
+        17 | 3 => 2856.0,        // Standard A, tungsten
+        24 => 3200.0,            // ISO studio tungsten
+        23 => 5003.0,            // D50
+        20 | 1 | 9 | 4 | 18 => 5503.0, // D55, daylight, fine weather, flash, Standard B
+        21 | 19 | 10 => 6504.0,  // D65, Standard C, cloudy
+        22 | 11 => 7504.0,       // D75, shade
         _ => return None,
     })
 }
@@ -279,6 +281,19 @@ impl Dcp {
     /// illuminants rather than assumed. The fallback when [`Dcp::blended_for`]
     /// can't blend.
     pub fn slot_for(&self, daylight_weight: f32) -> usize {
+        // Both calibration illuminants have a temperature: the slot nearer the shot's light, in mireds (a tie goes to the cooler one, so a
+        // weight of 0.5 stays on daylight as it always has). #466 COL-20: this used to know only Standard A and Tungsten as "warm".
+        let ccts = (self.illuminant[0].and_then(illuminant_cct), self.illuminant[1].and_then(illuminant_cct));
+        if let (Some(c0), Some(c1)) = ccts {
+            if c0 == c1 {
+                return 0; // the same light twice: nothing to choose
+            }
+            let mired = |k: f32| 1.0e6 / k;
+            let shot = mired(2856.0) + daylight_weight.clamp(0.0, 1.0) * (mired(6504.0) - mired(2856.0));
+            let (d0, d1) = ((shot - mired(c0)).abs(), (shot - mired(c1)).abs());
+            let tied = (d0 - d1).abs() < 0.01; // a hair of a mired: the midpoint, whatever the rounding
+            return if tied { usize::from(c0 < c1) } else if d0 < d1 { 0 } else { 1 };
+        }
         // EXIF light sources: 17 Standard A and 3 Tungsten are the warm end.
         let warm = |s: usize| matches!(self.illuminant[s], Some(17) | Some(3));
         let (tungsten, daylight) = match (warm(0), warm(1)) {
@@ -326,23 +341,7 @@ impl Dcp {
     /// matrices-only rendering is not a smaller version of this, it is a worse
     /// one.
     pub fn render(&self, cam: [f32; 3], slot: usize) -> Option<[f32; 3]> {
-        let fm = self.forward_matrix[slot.min(1)]?;
-        let xyz = mul(&fm, cam);
-        let mut pp = mul(&PCS_D50_TO_PROPHOTO, xyz);
-        if let Some(t) = self.hue_sat_map[slot.min(1)].as_ref().or(self.hue_sat_map[0].as_ref()) {
-            pp = t.apply(pp);
-        }
-        if let Some(curve) = &self.tone_curve {
-            pp = [
-                apply_curve(curve, pp[0]),
-                apply_curve(curve, pp[1]),
-                apply_curve(curve, pp[2]),
-            ];
-        }
-        if let Some(t) = &self.look_table {
-            pp = t.apply(pp);
-        }
-        Some(mul(&PROPHOTO_TO_SRGB, pp))
+        self.look(slot).map(|look| look.apply(cam))
     }
 
     /// Bundle this profile's taste for the render path, with the matrix steps
@@ -598,9 +597,8 @@ pub fn adobe_standard_direct(model: &str) -> Option<PathBuf> {
 /// Like [`for_camera`], but never waits: `None` while the index is still being
 /// built. A photo open uses this when no DCP profile was asked for — the pixels
 /// come from the camera's own matrix then, and the index only fills the picker,
-/// so the open must not wait on it. It did: on 2026-08-23 the first open after
-/// launch sat 8.8 s behind the below-normal-priority warm-up thread
-/// (principle 4 — an action is never implemented by waiting on a chore).
+/// so the open must not wait on it (principle 4: an action is never implemented
+/// by waiting on a chore).
 pub fn for_camera_if_ready(model: &str) -> Option<HashMap<String, PathBuf>> {
     let want = model.trim().to_ascii_lowercase();
     INDEX.get().map(|i| i.get(&want).cloned().unwrap_or_default())
@@ -621,7 +619,7 @@ static CACHE_FILE: OnceLock<PathBuf> = OnceLock::new();
 
 /// Where the index is remembered between launches (#520): the app says, once, before the index is built (`local_data_dir()/dcp-index.tsv`,
 /// which the tests redirect). A process that never says (a test, an example) builds the index in memory and writes no file: this crate
-/// has no business knowing the per-user folder, and a test that built the index used to write into the real one.
+/// has no business knowing the per-user folder (a test that built the index would otherwise write into the real one).
 pub fn set_cache_file(path: PathBuf) {
     let _ = CACHE_FILE.set(path);
 }
@@ -642,7 +640,7 @@ static INDEX_STATS: OnceLock<IndexStats> = OnceLock::new();
 /// ready instead of paying the scan on the interactive path. The thread runs
 /// below-normal priority — it's a startup chore, a good neighbour to boot
 /// (principle 2) — and nothing waits for it: not the window, not the intro
-/// screen, and (since 2026-08-23) not a photo open either, unless that photo
+/// screen, and not a photo open either, unless that photo
 /// was deliberately set to a DCP profile. Idempotent: [`index`]'s `OnceLock`
 /// collapses a racing caller into the same single build. `on_done` gets the
 /// cost, once.
@@ -705,6 +703,10 @@ fn build_index_at(roots: &[PathBuf], cache: Option<&Path>) -> (Index, IndexStats
                     parsed += 1;
                     match read(p) {
                         Ok(d) => Entry { mtime_ms, size, model: d.camera_model.trim().to_ascii_lowercase(), name: d.name },
+                        // The file could not be READ (locked, a network drive that blinked): that says nothing about the profile, so it is
+                        // left out of the index and the cache, and the next build reads it again (#466 COL-22). Only a file that was read
+                        // and does not parse is remembered as broken.
+                        Err(e) if e.downcast_ref::<std::io::Error>().is_some() => return,
                         Err(_) => Entry { mtime_ms, size, model: String::new(), name: String::new() },
                     }
                 }
@@ -900,6 +902,62 @@ mod tests {
         let (_, s4) = build_index(&[root.clone()], &cache);
         assert_eq!((s4.files, s4.parsed), (2, 0), "a removed file drops out");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #466 COL-22: a profile that could not be READ (here: another program holds it open) is not remembered as a broken one: once it can be
+    /// read it is read, where a file that was read and does not parse stays remembered (nothing re-read).
+    #[cfg(windows)]
+    #[test]
+    fn a_profile_that_could_not_be_read_is_not_remembered_as_broken() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = temp_dir("unreadable");
+        let root = d.join("profiles");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("locked.dcp"), b"not a profile").unwrap();
+        let cache = d.join("cache.tsv");
+        {
+            let _hold = std::fs::OpenOptions::new().read(true).share_mode(0).open(root.join("locked.dcp")).unwrap();
+            let (_, s1) = build_index(&[root.clone()], &cache);
+            assert_eq!(s1.parsed, 1, "it was tried");
+        }
+        let (_, s2) = build_index(&[root.clone()], &cache);
+        assert_eq!(s2.parsed, 1, "the failed READ was not remembered: the file is read again once it can be");
+        let (_, s3) = build_index(&[root.clone()], &cache);
+        assert_eq!(s3.parsed, 0, "a file that was read and does not parse IS remembered");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #466 COL-20: a profile calibrated under ANY two of the SDK's light sources is blended for the shot's light and falls back to its nearer
+    /// slot by temperature, not only the Standard A and D65 pair. Five of the 4,439 profiles Adobe ships are calibrated under Flash.
+    #[test]
+    fn a_profile_calibrated_under_any_listed_pair_is_blended_and_picks_its_nearer_slot() {
+        let id = |v: f32| [[v, 0.0, 0.0], [0.0, v, 0.0], [0.0, 0.0, v]];
+        let dcp = |a: u16, b: u16| Dcp { illuminant: [Some(a), Some(b)], forward_matrix: [Some(id(1.0)), Some(id(3.0))], ..Default::default() };
+        for (code, k) in [(4u16, 5503.0), (9, 5503.0), (10, 6504.0), (11, 7504.0), (18, 5503.0), (19, 6504.0), (24, 3200.0), (17, 2856.0), (21, 6504.0)] {
+            assert_eq!(illuminant_cct(code), Some(k), "code {code}");
+        }
+        for code in [2u16, 12, 13, 14, 15, 16, 255] {
+            assert_eq!(illuminant_cct(code), None, "code {code}: fluorescent and other have no single temperature");
+        }
+        // Flash (slot 0) and Tungsten (slot 1): daylight past the cool end keeps slot 0's matrix, tungsten slot 1's, the light between is a mix
+        let flash_tungsten = dcp(4, 3);
+        let at = |w: f32| flash_tungsten.blended_for(w).expect("flash and tungsten blend").forward_matrix[0].unwrap()[0][0];
+        assert_eq!(at(1.0), 1.0);
+        assert_eq!(at(0.0), 3.0);
+        assert!(at(0.5) > 1.0 && at(0.5) < 3.0, "a mix in between: {}", at(0.5));
+        assert_eq!((flash_tungsten.slot_for(1.0), flash_tungsten.slot_for(0.0)), (0, 1), "the nearer slot by temperature");
+        // the pair every Canon profile has, unchanged: tungsten first, and a weight of one half stays on daylight
+        let standard = dcp(17, 21);
+        assert_eq!((standard.slot_for(1.0), standard.slot_for(0.0), standard.slot_for(0.5)), (1, 0, 1));
+        let swapped = dcp(21, 17);
+        assert_eq!((swapped.slot_for(1.0), swapped.slot_for(0.0), swapped.slot_for(0.5)), (0, 1, 0));
+        // two light sources of one temperature (D65 and cloudy): nothing to blend, slot 0
+        assert!(dcp(21, 10).blended_for(0.5).is_none());
+        assert_eq!(dcp(21, 10).slot_for(0.0), 0);
+        // fluorescent has no temperature: no blend, and the old rule (Standard A and Tungsten are the warm end) still picks the slot
+        let fluorescent = dcp(2, 3);
+        assert!(fluorescent.blended_for(0.5).is_none());
+        assert_eq!((fluorescent.slot_for(1.0), fluorescent.slot_for(0.0)), (0, 1));
     }
 
     /// #520: with no cache file (a process nobody called `set_cache_file` in: every test, every example) the index is built in memory:

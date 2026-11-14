@@ -194,10 +194,11 @@ mod tests {
         assert!(!keys.contains(&"temp") && !keys.contains(&"tint"));
     }
 
-    /// A flat grey picture read by Auto the way the app reads a photo: `lens` and `temp` first, then `log_mean`.
+    /// A flat picture (a muted orange: white balance keeps a GREY's brightness, #466 COL-24, so only a colour shows it moving) read by Auto
+    /// the way the app reads a photo: `lens` and `temp` first, then `log_mean`.
     fn reading(lens: bool, temp: f32) -> Option<f32> {
         let (w, h) = (192u32, 144u32);
-        let px: Vec<u8> = (0..w * h).flat_map(|_| [110u8, 110, 110, 255]).collect();
+        let px: Vec<u8> = (0..w * h).flat_map(|_| [150u8, 100, 60, 255]).collect();
         let image = crate::DecodedImage { samples: crate::Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation: 1, decode_ms: 0.0 };
         let mut vp = crate::Viewport::new_offscreen(w, h, wgpu::TextureFormat::Rgba8Unorm).ok()?;
         vp.load_decoded_image(&image).expect("load");
