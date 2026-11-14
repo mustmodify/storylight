@@ -103,6 +103,7 @@ pub fn describe_from_catalog(cat: &Catalog, path: &str, name: &str, cover: Optio
         path: path.to_string(),
         name: name.to_string(),
         count: s.photos,
+        unread: s.photos == 0,
         total_bytes: 0,
         start,
         end,
@@ -217,6 +218,33 @@ mod tests {
         let lp = ing::pathkey::canon_keep_case(&lib_coll.to_string_lossy());
         cat.collection_add(&lp, "S", "registered").unwrap();
         assert_eq!(describe(&cat, &mut Reach::new(&cat), &lp, "S", None).count, 1, "a library collection is still read from its folder");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// #59: a collection answered from the catalog that the catalog holds no photo of (an Overflow folder that was only registered, never opened) is
+    /// marked unread, so the screen says "not read yet" instead of "0 photos"; one with photos is not, and one described from its folder never is.
+    #[test]
+    fn a_catalog_answered_collection_with_no_photo_recorded_is_unread() {
+        let (base, cat, lib_dir, m) = world("unread");
+        let (never, opened) = (m.join("2001").join("Never"), m.join("2001").join("Opened"));
+        put(&never, "a.cr3");
+        put(&opened, "b.cr3");
+        let never_p = register(&cat, &never, &[]); // registered by "Read Overflow now": folder listings only
+        let opened_p = register(&cat, &opened, &["b.cr3"]); // opened once: the catalog has a photo of it
+        let t = describe(&cat, &mut Reach::new(&cat), &never_p, "Never", None);
+        assert!(t.unread && t.count == 0, "never opened: not known, not empty: {t:?}");
+        let o = describe(&cat, &mut Reach::new(&cat), &opened_p, "Opened", None);
+        assert!(!o.unread && o.count == 1, "opened: its photos are the catalog's: {o:?}");
+        // an offline root too: the tile is the catalog's, and a never-opened one is unread
+        std::fs::remove_dir_all(base.join("M")).unwrap();
+        assert!(describe(&cat, &mut Reach::new(&cat), &never_p, "Never", None).unread, "offline and never read");
+        // a library folder is described from the folder: it has files, it is never marked
+        let lib_coll = lib_dir.join("2026").join("S");
+        put(&lib_coll, "a.cr3");
+        let lp = ing::pathkey::canon_keep_case(&lib_coll.to_string_lossy());
+        cat.collection_add(&lp, "S", "registered").unwrap();
+        let l = describe(&cat, &mut Reach::new(&cat), &lp, "S", None);
+        assert!(!l.unread && l.count == 1, "{l:?}");
         let _ = std::fs::remove_dir_all(&base);
     }
 

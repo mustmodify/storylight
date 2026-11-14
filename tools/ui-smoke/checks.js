@@ -7214,6 +7214,42 @@
       const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
       document.querySelector('[data-keymap-editor="all"] [data-bind="pick"]').dispatchEvent(tab);
       ok("Tab is not taken as a binding", JSON.stringify(KEYMAP) === savedKeys && keymapCapture === null, JSON.stringify(KEYMAP.pick));
+      // #248: more than one key per action
+      {
+        const press = (key) => document.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        const row = (act) => document.querySelector(`[data-keymap-editor="all"] [data-bind="${act}"]`).closest(".keymap-row");
+        const sets = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "keymap.set");
+        const stored = () => JSON.parse(sets().slice(-1)[0].args.payload.json);
+        renderKeymapEditor();
+        const n0 = sets().length;
+        KEYMAP.pick = ["p"];
+        renderKeymapEditor();
+        ok("#248: each key of an action is a chip, with an 'Add another key' button and no remove button while there is one key", row("pick").querySelectorAll(".keymap-key").length === 1 && !!row("pick").querySelector("[data-add]") && !row("pick").querySelector("[data-unbind]") && /Add another key/.test(row("pick").textContent), row("pick").textContent.replace(/\s+/g, " "));
+        row("pick").querySelector("[data-add]").click();
+        ok("...Add another key arms a capture for a new key", keymapCapture === "pick#+" && /press a key/.test(row("pick").textContent), String(keymapCapture));
+        press("q");
+        ok("...the key pressed is added after the others and saved with the keymap", JSON.stringify(KEYMAP.pick) === '["p","q"]' && sets().length === n0 + 1 && JSON.stringify(stored().pick) === '["p","q"]' && keymapCapture === null, JSON.stringify(KEYMAP.pick));
+        ok("...both are chips now, each with a remove button", row("pick").querySelectorAll(".keymap-key").length === 2 && row("pick").querySelectorAll("[data-unbind]").length === 2);
+        const keyAct = (k) => keyAction(new KeyboardEvent("keydown", { key: k }));
+        ok("...and either key does the action", keyAct("p") === "pick" && keyAct("q") === "pick");
+        row("pick").querySelector("[data-add]").click();
+        press("q");
+        ok("...a key the action already has is refused, and the list is unchanged", JSON.stringify(KEYMAP.pick) === '["p","q"]' && keymapCapture === "pick#+", JSON.stringify(KEYMAP.pick));
+        press("x");
+        ok("...a key another action owns is refused too (x is Reject)", JSON.stringify(KEYMAP.pick) === '["p","q"]' && keymapCapture === "pick#+" && !(KEYMAP.pick || []).includes("x"), JSON.stringify(KEYMAP.pick));
+        press("Escape");
+        ok("...Escape leaves the capture without a change", keymapCapture === null && JSON.stringify(KEYMAP.pick) === '["p","q"]');
+        row("pick").querySelectorAll("[data-bind]")[1].click();
+        ok("a chip pressed arms a capture of that key", keymapCapture === "pick#1", String(keymapCapture));
+        press("F9");
+        ok("...the key pressed replaces that one and leaves the other where it was", JSON.stringify(KEYMAP.pick) === '["p","F9"]' && JSON.stringify(stored().pick) === '["p","F9"]', JSON.stringify(KEYMAP.pick));
+        row("pick").querySelectorAll("[data-unbind]")[0].click();
+        ok("the cross removes a key and the change is saved", JSON.stringify(KEYMAP.pick) === '["F9"]' && JSON.stringify(stored().pick) === '["F9"]', JSON.stringify(KEYMAP.pick));
+        ok("...the last key has no cross: an action keeps one key", !row("pick").querySelector("[data-unbind]"));
+        row("pick").querySelector("[data-bind]").click();
+        press("p");
+        ok("...the first key is still replaced by pressing it", JSON.stringify(KEYMAP.pick) === '["p"]', JSON.stringify(KEYMAP.pick));
+      }
     } finally {
       if (startView && startView !== "settings") showView(startView);
       keymapCapture = null;
@@ -7566,6 +7602,23 @@
     } catch (e) {
       results.push({ name: "#893 the Library's screen side (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
+    // --- #59: a collection answered from the catalog with no photo recorded says "not read yet", not "0 photos · 0 B" ---
+    try {
+      const saved = { collections, openCollection, was: CANNED.library_collections };
+      CANNED.library_collections = [
+        { name: "Never opened", path: "M:/never", count: 0, total_bytes: 0, start: "", end: "", present: true, cover: null, unread: true, overflow: false },
+        { name: "Opened", path: "M:/opened", count: 12, total_bytes: 0, start: "2026-07-01", end: "2026-07-01", present: true, cover: "M:/opened/a.cr3", unread: false },
+      ];
+      await renderLibraryRoot();
+      const cards59 = [...document.querySelectorAll("#library-body .coll-card")];
+      ok("#59: a never-opened catalog-answered collection's card says 'Not read yet: open it to read its photos' and not '0 photos'", cards59.length === 2 && /Not read yet: open it to read its photos/.test(cards59[0].textContent) && !/0 photos|0 B/.test(cards59[0].textContent), cards59[0] && cards59[0].textContent.replace(/\s+/g, " "));
+      ok("...one the catalog has photos of keeps its count", /12 photos/.test(cards59[1].textContent) && !/Not read yet/.test(cards59[1].textContent));
+      CANNED.library_collections = saved.was;
+      collections = saved.collections;
+      openCollection = saved.openCollection;
+    } catch (e) {
+      results.push({ name: "#59 not read yet (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
     try {
       // LIB-142 / LIB-170: the library root's cards.
       const saved = { collections, openCollection, was: CANNED.library_collections };
@@ -7678,6 +7731,18 @@
             const unreadHeads = [...document.querySelectorAll("#library-photos .lp-head")];
             ok("one the catalog has no photos of (counted, never read) says 'Not read yet: open it to read its photos' and has no tiles", /Not read yet: open it to read its photos/.test(unreadHeads.find((x) => /Here/.test(x.textContent)).textContent) && !/Not read yet/.test(unreadHeads.find((x) => /Many/.test(x.textContent)).textContent) && document.querySelectorAll("#library-photos .lp-tile").length === 1);
             ok("...and the folder is not read for it: no other command than library_photos was asked", !window.__SL_CALLS.some((c) => /^library_(describe|photos_folder|exif)$/.test(c.cmd) && /here/.test(JSON.stringify(c.args))));
+            {
+              // #59: a catalog-answered collection the catalog has no photo of is counted 0 and marked unread: the Photos view says it was not read, not "0 photos"
+              const here59 = CANNED.library_collections.find((x) => x.path === "E:/here");
+              const was59 = { unread: here59.unread, count: here59.count };
+              Object.assign(here59, { unread: true, count: 0 });
+              CANNED.library_photos = { "E:/many": [["e:/many/a.cr3", "a.cr3"]], "E:/here": [] };
+              await renderLibraryRoot();
+              await new Promise((r) => setTimeout(r, 120));
+              const h59 = [...document.querySelectorAll("#library-photos .lp-head")].find((x) => /Here/.test(x.textContent));
+              ok("#59: in the Photos view a marked collection says 'Not read yet: open it to read its photos' and not '0 photos'", !!h59 && /Not read yet: open it to read its photos/.test(h59.textContent) && !/0 photos/.test(h59.textContent), h59 && h59.textContent);
+              Object.assign(here59, was59);
+            }
             CANNED.library_photos = { "E:/many": [["e:/many/a.cr3", "a.cr3"], ["e:/many/b.cr3", "b.cr3"], ["e:/many/c.cr3", "c.cr3"]], "E:/here": [["e:/here/a.cr3", "a.cr3"]] };
             await renderLibraryRoot();
             await new Promise((r) => setTimeout(r, 120));

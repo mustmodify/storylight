@@ -644,7 +644,7 @@ mod tests {
 
     #[test]
     fn a_locked_tile_has_no_cover_until_it_is_open() {
-        let c = lib::Collection { path: "c:/a".into(), name: "a".into(), count: 3, total_bytes: 9, start: String::new(), end: String::new(), present: true, offline: false, cover: Some("c:/a/1.jpg".into()) };
+        let c = lib::Collection { path: "c:/a".into(), name: "a".into(), count: 3, total_bytes: 9, start: String::new(), end: String::new(), present: true, offline: false, cover: Some("c:/a/1.jpg".into()), unread: false };
         let st = PrivacyState::default();
         let t0 = Instant::now();
         let lk = locked("c:/a");
