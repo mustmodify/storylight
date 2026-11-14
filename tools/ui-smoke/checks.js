@@ -15058,6 +15058,65 @@
       results.push({ name: "delete summary (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #132: an import that is not verified as a whole can still delete the photos that have an identical copy, after a count ---
+    try {
+      const realAlert = window.alert;
+      const said = [];
+      window.alert = (m) => said.push(String(m));
+      const calls = (cmd, from) => window.__SL_CALLS.slice(from).filter((c) => c.cmd === cmd);
+      const savedPreview = CANNED.ingest_delete_preview, savedDel = CANNED.ingest_delete_from_card;
+      const g = { key: "smoke-132", count: 3, content_hash: "h", shots: [{ path: "D:/DCIM/100/a.CR3", filename: "a.CR3" }], imported: { verified: false, destination: "E:/Photography/x", copies: [], imported_at: "2026-09-07 12:00:00", file_count: 2 } };
+      try {
+        // an unverified group is no longer refused outright: the count comes first, and says what would stay
+        CANNED.ingest_delete_preview = { deleted: 2, missing: ["IMG_0003.CR3"], unreadable: [], failed: [], not_on_card: [], refused: null };
+        CANNED.ingest_delete_from_card = { deleted: 2, missing: ["IMG_0003.CR3"], unreadable: [], failed: [], not_on_card: [], refused: null };
+        window.__SL_CONFIRM_ANSWER = false;
+        window.__SL_CONFIRMS = [];
+        let n0 = window.__SL_CALLS.length;
+        await confirmDelete(g);
+        const asked = window.__SL_CONFIRMS[0];
+        ok("an unverified import counts first: the check runs before anything is asked", calls("ingest_delete_preview", n0).length === 1, JSON.stringify(window.__SL_CONFIRMS));
+        ok("...the question names the count (2) and the photo that stays, and says it cannot be undone", !!asked && /2 photos/.test(asked.message) && /IMG_0003\.CR3/.test(asked.message) && /cannot be undone/.test(asked.message) && /Delete 2 from card/.test(asked.opts.okLabel), JSON.stringify(asked));
+        ok("...and on No nothing is deleted", calls("ingest_delete_from_card", n0).length === 0 && said.length === 0, JSON.stringify(said));
+        window.__SL_CONFIRM_ANSWER = true;
+        window.__SL_CONFIRMS = [];
+        n0 = window.__SL_CALLS.length;
+        await confirmDelete(g);
+        const del = calls("ingest_delete_from_card", n0)[0];
+        ok("...on Yes the delete is sent as a PARTIAL one for this key, after the check", !!del && del.args.partial === true && del.args.key === "smoke-132", JSON.stringify(del));
+        ok("...and the result is told, with what stayed on the card", said.some((m) => /Deleted 2 files/.test(m) && /IMG_0003\.CR3/.test(m)), JSON.stringify(said));
+        // nothing to delete: no question, no delete
+        CANNED.ingest_delete_preview = { deleted: 0, missing: ["a.CR3"], unreadable: [], failed: [], not_on_card: [], refused: null };
+        window.__SL_CONFIRMS = [];
+        said.length = 0;
+        n0 = window.__SL_CALLS.length;
+        await confirmDelete(g);
+        ok("when no photo has a copy it asks nothing and deletes nothing, and says so", window.__SL_CONFIRMS.length === 0 && calls("ingest_delete_from_card", n0).length === 0 && said.some((m) => /nothing can be deleted/.test(m)), JSON.stringify(said));
+        // a verified import is as before: no check, no partial
+        window.__SL_CONFIRM_ANSWER = true;
+        n0 = window.__SL_CALLS.length;
+        await confirmDelete({ ...g, imported: { ...g.imported, verified: true } });
+        const full = calls("ingest_delete_from_card", n0)[0];
+        ok("a verified import deletes as before (no check first, not partial)", calls("ingest_delete_preview", n0).length === 0 && !!full && !full.args.partial, JSON.stringify(full));
+        // the unfinished event offers it beside Finish import (and still not the plain Delete from card)
+        const unfinished = { key: "smoke-132u", name: "Roadside Flowers", start: "2026-09-07 10:00:00", end: "2026-09-07 10:00:00", count: 207, total_bytes: 10, shots: [g.shots[0]], content_hash: "h", changed_since_import: false, imported: { destination: "E:/Photography/2026/Roadside Flowers", content_hash: "h", copies: [], imported_at: "2026-09-07 12:00:00", file_count: 96, verified: false } };
+        const savedGroups = groups;
+        groups = [unfinished];
+        window.render();
+        const el = document.querySelector('.event[data-key="smoke-132u"]');
+        ok("an unfinished import offers 'Delete the copied photos from card' beside Finish import, and not the plain Delete from card", !!el && !!el.querySelector('[data-act="delete-copied"]') && !!el.querySelector('[data-act="finish"]') && !el.querySelector('[data-act="delete"]'), el && el.textContent.slice(0, 200));
+        groups = savedGroups;
+        window.render();
+      } finally {
+        CANNED.ingest_delete_preview = savedPreview;
+        CANNED.ingest_delete_from_card = savedDel;
+        window.alert = realAlert;
+        window.__SL_CONFIRM_ANSWER = undefined;
+      }
+    } catch (e) {
+      results.push({ name: "partial delete from card (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a slow open says so (review of 83d23dd #4) --------------------------
     try {
       showView("develop");
@@ -17190,6 +17249,119 @@
       }
     } catch (e) {
       results.push({ name: "palette elsewhere (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #790 step 2: photos that look like the typed words, and the editable tag-word list (the stub is the fake encoder) --------------------
+    try {
+      const r = paletteRig();
+      const realEnter = window.enterCollection;
+      const realWait = palette.searchWideAfterMs;
+      const wasWords = palette.words;
+      const entered = [];
+      const asked = () => window.__SL_CALLS.filter((c) => c.cmd === "library_words_search");
+      const avail = () => window.__SL_CALLS.filter((c) => c.cmd === "library_words_available");
+      const lookRows = () => r.rows().filter((n) => /photos that look like/.test(n.textContent));
+      try {
+        palette.searchWideAfterMs = 60;
+        window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
+        window.__SL_CANNED.library_search = [];
+        window.__SL_CANNED.library_describe = { path: "E:/Pisgah", name: "Pisgah", present: true };
+        // the model's text side is absent: asked once whether it is there, never asked to search, no row
+        palette.words = { q: null, hits: [], avail: null };
+        window.__SL_CANNED.library_words_available = false;
+        window.__SL_CANNED.library_words_search = [{ kind: "photo", name: "never.CR3", path: "E:/x/never.CR3", collection: "E:/x", member: null, fuzzy: false, sensitive: false, locked: false, score: 9 }];
+        const before = { asked: asked().length, avail: avail().length };
+        r.open("search butterfly on a flower");
+        await wait(250);
+        ok("words: with the text side absent the page asks once whether it is there, and finds out it is not", palette.words.avail === false && avail().length === before.avail + 1, String(palette.words.avail));
+        ok("...it never searches by words and shows no row of them", asked().length === before.asked && lookRows().length === 0 && !r.rows().some((n) => /never\.CR3/.test(n.textContent)));
+        r.type("search butterfly on a flower!");
+        await wait(250);
+        ok("...and does not ask again whether it is there", avail().length === before.avail + 1 && asked().length === before.asked);
+      } finally {
+        window.enterCollection = realEnter;
+        palette.searchWideAfterMs = realWait;
+        r.done();
+      }
+      const r2 = paletteRig();
+      try {
+        palette.searchWideAfterMs = 60;
+        window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
+        palette.words = { q: null, hits: [], avail: null };
+        window.__SL_CANNED.library_words_available = true;
+        const h = (name, coll, score, more) => ({ kind: "photo", name, path: coll + "/" + name, collection: coll, member: null, fuzzy: false, sensitive: false, locked: false, score, ...(more || {}) });
+        window.__SL_CANNED.library_words_search = [h("_T1A0170.CR3", "E:/Pisgah", 9.1), h("_T1A0171.CR3", "E:/Pisgah", 8.7), h("hidden.CR3", "E:/Secret", 8.5, { sensitive: true }), h("shut.CR3", "E:/Shut", 8.4, { locked: true })];
+        const n0 = asked().length;
+        r2.open("search butterfly on a flower");
+        await wait(250);
+        ok("words: with the text side installed the typed words are searched once, scoped to the library, 12 at most", asked().length === n0 + 1 && JSON.stringify(asked()[n0].args) === JSON.stringify({ text: "butterfly on a flower", scope: null, limit: 12 }), JSON.stringify(asked().slice(n0)));
+        const labels = r2.rows().map((n) => n.textContent);
+        const at = r2.rows().findIndex((n) => /photos that look like/.test(n.textContent));
+        ok("...they show under their own divider, best first, each saying where it is", at >= 0 && /look like .butterfly on a flower./.test(labels[at]) && labels[at + 1] === "_T1A0170.CR3 \u00b7 Pisgah" && labels[at + 2] === "_T1A0171.CR3 \u00b7 Pisgah", labels.join(" / "));
+        ok("...a photo of a Sensitive or shut Locked collection is left out", !labels.some((t) => /hidden\.CR3|shut\.CR3/.test(t)), labels.join(" / "));
+        r2.type("search butterfly on a flower!");
+        ok("...typing again drops them until the next pause", r2.rows().filter((n) => /photos that look like/.test(n.textContent)).length === 0);
+        await wait(250);
+        r2.type("search butterfly on a flower");
+        await wait(250);
+        palette.sel = r2.rows().findIndex((n) => /^_T1A0171\.CR3/.test(n.textContent));
+        paletteDraw();
+        r2.key("Enter");
+        await wait(60);
+        ok("...Enter on one opens its collection at that photo", entered.length > 0 && entered[entered.length - 1][0] === "E:/Pisgah" && entered[entered.length - 1][1] === "_T1A0171.CR3", JSON.stringify(entered));
+        r2.open("search waterfall");
+        await wait(250);
+        ok("...the rows follow the words typed now", r2.rows().filter((n) => /photos that look like/.test(n.textContent)).every((n) => /waterfall/.test(n.textContent)), r2.rows().map((n) => n.textContent).join(" / "));
+      } finally {
+        window.enterCollection = realEnter;
+        palette.searchWideAfterMs = realWait;
+        palette.words = wasWords;
+        window.__SL_CANNED.library_words_available = false;
+        window.__SL_CANNED.library_words_search = [];
+        window.__SL_CANNED.library_search = [];
+        r2.done();
+      }
+
+      // ---- Settings > Organize > Words for photos
+      const section = () => $("describe-words-section");
+      window.__SL_CANNED.describe_words_get = { available: false, words: [], defaults: [] };
+      fillSettingsForm();
+      await wait(60);
+      ok("words list: hidden where the text side is not installed", section().hidden === true);
+      const starting = [{ word: "waterfall", cut: 2, phrases: [] }, { word: "sunray", cut: null, phrases: ["sun rays through trees", "god rays"] }];
+      window.__SL_CANNED.describe_words_get = { available: true, words: [{ word: "waterfall", cut: 2, phrases: [] }, { word: "butterfly", cut: 3.5, phrases: ["monarch"] }], defaults: starting };
+      fillSettingsForm();
+      await wait(60);
+      ok("...shown where it is, filled one word a line: word | cut | other phrasings", section().hidden === false && $("describe-words").value === "waterfall | 2 |\nbutterfly | 3.5 | monarch", JSON.stringify($("describe-words").value));
+      ok("the editor's text reads back as the list (a word with no cut keeps none)", JSON.stringify(describeWordsParse(describeWordsText(starting)).words) === JSON.stringify(starting), JSON.stringify(describeWordsParse(describeWordsText(starting))));
+      ok("...a bad cut and a line with too many parts are named by line", /line 2.*number/.test(describeWordsParse("a | 1 |\nb | x |").error) && /line 1/.test(describeWordsParse("a | 1 | b | c").error));
+      const setCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "describe_words_set");
+      const s0 = setCalls().length;
+      $("describe-words").value = "waterfall | 2 |\nfog | 4 | thick fog; mist\n\n";
+      window.__SL_CANNED.describe_words_set = [{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }];
+      $("describe-words-save").click();
+      await wait(60);
+      ok("saving sends the list as parsed and shows what was kept", setCalls().length === s0 + 1 && JSON.stringify(setCalls()[s0].args.words) === JSON.stringify([{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }]) && /Saved/.test($("describe-words-note").textContent), JSON.stringify(setCalls().slice(s0)));
+      $("describe-words").value = "oops | many";
+      $("describe-words-save").click();
+      await wait(40);
+      const err = document.querySelector('.field-error[data-error="describe_words"]');
+      ok("a line that cannot be read is said under the editor and nothing is sent", !err.hidden && /line 1/.test(err.textContent) && setCalls().length === s0 + 1, err.textContent);
+      window.__SL_INVOKE_FAIL = { describe_words_set: "fog: the cut must be a number from 0 to 20" };
+      $("describe-words").value = "fog | 5 |";
+      $("describe-words-save").click();
+      await wait(40);
+      window.__SL_INVOKE_FAIL = null;
+      ok("...and a list the backend refuses says why, under the editor", !err.hidden && /cut must be a number/.test(err.textContent), err.textContent);
+      $("describe-words-reset").click();
+      ok("'Back to the starting list' puts the starting list in the box, to save", $("describe-words").value === describeWordsText(starting), $("describe-words").value);
+    } catch (e) {
+      window.__SL_INVOKE_FAIL = null;
+      results.push({ name: "photos that look like the words (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      window.__SL_CANNED.describe_words_get = { available: false, words: [], defaults: [] };
+      window.__SL_CANNED.describe_words_set = [];
+      fillSettingsForm();
     }
 
     // --- #754: collection hits are tiles on the command grid (JW, 2026-10-11: "Let's start with the 3:1") ---

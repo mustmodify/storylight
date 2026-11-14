@@ -29,6 +29,7 @@
 
 pub mod ade20k;
 pub mod clip;
+pub mod clip_text;
 pub mod clip_words;
 pub mod facemesh;
 pub mod geom;

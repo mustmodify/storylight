@@ -187,7 +187,7 @@ impl FrameTags {
     /// These tags with the describe-the-photo words (waterfall, river, sunset, clouds) of the stored embedding added to the look (#790).
     pub fn with_described(mut self, e: Option<&crate::describe::Embedding>) -> FrameTags {
         if let Some(e) = e {
-            for t in crate::describe::tags_of(e) {
+            for t in crate::describe_words::described_tags(e) {
                 if !self.look.contains(&t) {
                     self.look.push(t);
                 }

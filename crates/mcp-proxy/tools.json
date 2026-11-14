@@ -13,7 +13,25 @@
     "description": "List the collections (shoots) in the Storylight catalog with the id each is addressed by, plus what makes one usable: frame count, EXIF date range, stack count, and whether tags are ready. Catalog-only and fast. A collection that has never been opened in the app shows '-' for all of those. Start here to get a collection_id. The last column, access, says if a collection is 'locked' (shown by name only: no counts, dates or folder; every tool that touches it is refused until the user unlocks it in Storylight), 'unlocked in Storylight for N more minutes', 'archived' or 'sensitive' (the user's own marks; they change nothing for you). A collection the user has LOCKED with a password in Storylight is closed to you until they unlock it there (it stays open for a few minutes, then closes by itself): every tool that names it, to read or to write, is refused with '<name> is locked. Unlock it in Storylight to let Claude work in it.' You cannot unlock anything and no tool takes a password: tell the user and ask them to unlock it, do not retry.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "place": {
+          "type": "string",
+          "enum": ["all", "library", "overflow"],
+          "description": "Which collections: 'all' (default), 'library' (every collection that is not in an Overflow place) or 'overflow' (the collections read in place from the user's Overflow places, which can be hundreds)."
+        },
+        "offset": {
+          "type": "integer",
+          "description": "Where to start in the list (default 0). The reply says how many there are in all and the offset of the next page."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "How many collections to list (default 200, at most 1000)."
+        },
+        "show_undecodable": {
+          "type": "boolean",
+          "description": "List the folders in which every file the catalog knows failed to decode too (left out by default: there is nothing in them to work on). The reply says how many it left out."
+        }
+      },
       "additionalProperties": false
     }
   },
@@ -146,13 +164,17 @@
   },
   {
     "name": "photo_search",
-    "description": "Find photos carrying a tag, derived from what Storylight's index passes read — camera and develop-state tags need no model; subject and object tags come from the detectors. CAMERA-FACT tags (from EXIF): 'wide'/'tall' (orientation), 'wide-angle'/'telephoto' (focal length), 'low-light' (high ISO), 'long-exposure'/'action' (shutter), 'daylight'/'night' (capture hour). DEVELOP-STATE tags (measured from the preview, i.e. how the frame looks as shot): 'underexposed'/'overexposed', 'blown-highlights'/'crushed-blacks', 'flat'/'high-contrast', 'low-key'/'high-key', 'muted'/'vivid', 'warm-cast'/'cool-cast'. SUBJECT tags (from the person and face detectors, once a frame has been measured with them): 'person' (one or more people), 'people' (two or more), 'face' (a face found), 'no-people' (the detectors ran and found nobody). EXPRESSION tags (from the face models, once a frame's faces have been read): 'smiling', 'eyes-closed'. OBJECT tags (from the same detector run as the people, once a frame has been measured with it): 'animal' plus its kind (bird, cat, dog, horse, sheep, cow, elephant, bear, zebra, giraffe), and, by their own names, bicycle, car, motorbike, aeroplane, train, truck, boat, tie, frisbee, skis, snowboard, sports-ball, kite, skateboard, surfboard, wine-glass, book. No butterfly: that needs a different model. Pass a collection_id to scope to one shoot, or omit it for the whole catalog. Read-only. Tags exist only for collections opened in the app at least once (the passes run in the background on open, and the tags are searched from the catalog's index, so a search is fast on any size of library). Locked collections that are not unlocked in Storylight are left out, and the reply says how many were not searched. CAPTION: pass `caption` (words) to find photos whose caption has every word, in any order, a word may be part of a longer one (case-insensitive; catalog only, no index pass needed). TEXT: pass `text` to search a photo's filename, caption and tags the same way; with `tag` or `caption` too, all must hold. Captions are set with photo_caption_set, and frame_list shows them in a caption column when a folder has any.",
+    "description": "Find photos carrying a tag, derived from what Storylight's index passes read — camera and develop-state tags need no model; subject and object tags come from the detectors. CAMERA-FACT tags (from EXIF): 'wide'/'tall' (orientation), 'wide-angle'/'telephoto' (focal length), 'low-light' (high ISO), 'long-exposure'/'action' (shutter), 'daylight'/'night' (capture hour). DEVELOP-STATE tags (measured from the preview, i.e. how the frame looks as shot): 'underexposed'/'overexposed', 'blown-highlights'/'crushed-blacks', 'flat'/'high-contrast', 'low-key'/'high-key', 'muted'/'vivid', 'warm-cast'/'cool-cast'. SUBJECT tags (from the person and face detectors, once a frame has been measured with them): 'person' (one or more people), 'people' (two or more), 'face' (a face found), 'no-people' (the detectors ran and found nobody). EXPRESSION tags (from the face models, once a frame's faces have been read): 'smiling', 'eyes-closed'. OBJECT tags (from the same detector run as the people, once a frame has been measured with it): 'animal' plus its kind (bird, cat, dog, horse, sheep, cow, elephant, bear, zebra, giraffe), and, by their own names, bicycle, car, motorbike, aeroplane, train, truck, boat, tie, frisbee, skis, snowboard, sports-ball, kite, skateboard, surfboard, wine-glass, book. No butterfly: that needs a different model. Pass a collection_id to scope to one shoot, or omit it for the whole catalog. Read-only. Tags exist only for collections opened in the app at least once (the passes run in the background on open, and the tags are searched from the catalog's index, so a search is fast on any size of library). Locked collections that are not unlocked in Storylight are left out, and the reply says how many were not searched. CAPTION: pass `caption` (words) to find photos whose caption has every word, in any order, a word may be part of a longer one (case-insensitive; catalog only, no index pass needed). TEXT: pass `text` to search a photo's filename, caption and tags the same way; with `tag` or `caption` too, all must hold. Captions are set with photo_caption_set, and frame_list shows them in a caption column when a folder has any. WORDS: pass `words` (any phrase: butterfly on a flower, waves at dusk) to rank photos by what they SHOW, from the stored image-text embeddings (no photo is measured again); the best photos first, each with a score. It works only where Storylight has the image-text model installed, and says so when it does not; it can be scoped by collection_id and limited by limit, and cannot be combined with tag, caption or text. Locked collections that are not unlocked are left out.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "collection_id": {
           "type": "string",
           "description": "Optional collection uuid (from collection_list) to scope the search; omit to search every collection."
+        },
+        "words": {
+          "type": "string",
+          "description": "A phrase for what the photos show (needs the image-text model installed); ranks photos by it. Use alone."
         },
         "limit": {
           "type": "integer",

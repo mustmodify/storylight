@@ -194,6 +194,10 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
   drive unplugged, the folder renamed) nothing was read: `checked` is 0 and the
   record stays unverified. With the setting off the record stays unverified
   when files were freshly copied, and Delete from card is not offered.
+  An import that is not verified as a whole (a file failed to copy, or its verify never finished) can still delete from the card
+  the photos that have an identical copy (#132): the button counts them first (`ingest_delete_preview`, read only), the confirmation names
+  the count and the photos that stay, and the delete is sent as `partial`; the per-file check decides, so a card file with no identical
+  copy is never deleted. Unfinished events offer it as *Delete the copied photos from card* beside *Finish import*.
   `import_group(verify: true)` runs the same verification before it returns
   (tests, `rawler_check`); the app passes `false` and starts the chore.
 - **A primary import returns at once and the Library opens its collection
@@ -267,6 +271,8 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
 The Library page's **View** button (#871) shows the collections as Covers (one cover each, the default), Prints (each collection as a fanned stack of up to five of its photos, from `library_prints`: its picks, then each stack's first frame, then photos spread across the shoot; read from the catalog alone) or Photos (every photo under a header per collection: a disabled row until it is built). The choice is kept per collection set in the webview's storage (`sl.libraryView.<set>`).
 
 **Overflow in the page (#884).** Settings has an **Overflow** section (after Organize): each read-in-place place (#870) with its name, folder, an Online or Offline word (`overflow_places`, one `is_dir` per place), Remove, and "+ Add a place"; the folders a place skips and the ones it marks Sensitive are shown and not edited there. Every change saves like any setting, so an unplugged drive saves and a refusal (a place inside the library folder, two places overlapping) is said under the list. **Read Overflow now** sends `library.overflow.run`: while it runs the button is Cancel with the folders read so far, and the task's report is one line beside it. On the Library page a collection whose drive is not there says **Offline** (tile, Photos header and the collection's own header; a collection whose folder is gone from a drive that is there still says "Not found on disk"). When an Overflow place is set (or an Overflow collection exists) two buttons under the name, **Library** and **Overflow**, split the list on the tile's `overflow` flag, in every collection set; the choice is kept per set (`sl.libraryPlace.<set>`). A Sensitive Overflow collection is blurred like any Sensitive one.
+
+**Words for photos (#790 step 2).** Where the image-text model's TEXT side is installed (`clip_b32_text_int8.onnx` and `clip_b32_tokenizer.json` beside the image model; `describe_words::words_available`), two things switch on, and only there: (1) an editable list of tag words (Settings > Organize > Words for photos; a file `describe-words.json` in the local data folder, edited as `word | cut | other phrasing; another`): each word is encoded by the text tower and a photo gets the tag when its margin over the neutral prompt reaches the word's cut, a word with no cut being kept for the search only; saving writes the tags again in the background. The default list is the baked table's eight words with the cuts of the 16-of-20 eye check, so the default tags are the shipped ones. (2) Search by words: the palette's search shows, under "photos that look like ...", the photos whose stored image embeddings are closest to the typed phrase (`library_words_search`; Sensitive and shut Locked collections left out), and Claude's `photo_search` takes `words` (any phrase). The text side is a CLIP BPE tokenizer read from `tokenizer.json` (`crates/vision/src/clip_text.rs`, ids equal the Python tokenizers' on 53 phrases) and the text tower on the CPU (2.5 ms a phrase); no photo is decoded or measured again. Without the files nothing of this shows, runs or logs, and the baked words make the tags as before.
 
 Lists collections from the catalog, then clusters one into **draft stacks**.
 
@@ -422,7 +428,9 @@ smaller than `long_edge` is written at its own size and named in the reply,
 which also names the frames it wrote that have a stored Develop edit (any
 slider, crop, straighten, flip or rotation off its default) as not applied;
 with an optional `min_score` check). `sheet_get` shows a stack, chosen
-frames, or a stride sample of a whole collection, capped and paged at 30 tiles. `photo_flag_set` is the first **write** — set/clear a
+frames, or a stride sample of a whole collection, capped and paged at 30 tiles. `collection_list` is paged too (`offset`, `limit`, default 200; the reply
+gives the total and the next offset), can be limited to the Library or to the Overflow places (`place`: `all`, `library`, `overflow`), and leaves out a
+folder in which every file the catalog knows failed to decode (counted in the reply; `show_undecodable` lists them) (#90). `photo_flag_set` is the first **write** — set/clear a
 frame's pick/reject flag by sending the same `photo.flag.set` request the culling UI
 sends, so it is recorded in the library history and undoable — and it carries an `Actor`/`SeqId` origin (attribution + an origin id that is only carried: it never chains writes or groups undo;
 @docs/design/task-system.md §5). `stack_set` (make, change, rename or dissolve a stack)
