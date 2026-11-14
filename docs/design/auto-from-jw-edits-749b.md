@@ -52,3 +52,20 @@ None regresses sliders from a single user's catalogue with a render-based judge;
 ## 6. Recommendation
 
 Do steps 1 and 2 (CPU, an hour of work) and report the real counts and whether his corrections of Auto are consistent. That alone says whether stage B can beat stage A; only then spend GPU on the render judge.
+
+## 7. Result of steps 1 to 3 (2026-11-08, CPU only; the data stays in `E:\research\749\stageB`, not in git)
+
+**Step 1 and 2, the extract.** All 2,028 raws with JW's hand edits exist at their catalog path (209 folders; 463 have local masks). 1,125 of them (139 folders) also have the Auto step, so his correction of Auto is measurable (Auto = the value before his first touch of that slider). He touches Exposure on 552 of them, Contrast 442, Highlights 464, Shadows 525, Whites 517, Blacks 478, Saturation 251, Vibrance 188, Temp 414, Tint 164. His corrections go both ways on every slider (for example Highlights 148 up, 316 down; Whites 201 up, 316 down), typically 17 to 26 units when he touches a tone slider. Inside a folder with five or more edits they go the same way on 75 to 82 % of photos.
+
+**Step 3, four predictors of his correction** (mean absolute error, ratio to zero, averaged over the ten sliders, each on the photos it covers; the global median is 0 on every slider, so "zero" and "global median" are one predictor):
+
+| Predictor | Error vs zero | Covers |
+|---|---|---|
+| (c) the shoot's median, leave-one-out | -12 % | 1,090 of 1,125 (97 %); nearer than zero on 45 % |
+| (d) the first 1 edit he made in the folder | +36 % | 986 (88 %) |
+| (d) the first 2 edits | +22 % | 882 (78 %) |
+| (d) the first 3 edits | -1 % | 803 (71 %); nearer than zero on 41 % |
+
+At k = 3 Contrast (-18 %), Shadows (-13 %), Highlights (-12 %) and Exposure (-11 %) improve and Tint (+73 %) worsens. **His first edits in a shoot do not predict the rest better than doing nothing.** Only the whole shoot's median helps, and it needs the shoot already finished, so it is not available while he edits.
+
+**Outcome.** No GPU render judge was run. #749 stops at today's Auto (the Tech Lead's ruling 3115). The caveat: with most corrections at 0 on any one slider, zero is a hard baseline for absolute error; a render-dE judge could read differently, but nothing here suggests it would flip.
