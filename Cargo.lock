@@ -5383,6 +5383,7 @@ dependencies = [
  "imageproc",
  "ort",
  "rayon",
+ "serde_json",
  "sha2",
  "storylight-ingest",
  "ureq",
