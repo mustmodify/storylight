@@ -153,6 +153,70 @@ pub fn record(name: &'static str, cat: &'static str, start_us: u64, dur_us: u64)
     ring().lock().unwrap_or_else(|e| e.into_inner()).push(span, now);
 }
 
+/// A span for waiting: recorded when it took at least `min_us` (a queue that let the work straight in is not worth a bar).
+pub fn record_over(name: &'static str, cat: &'static str, start_us: u64, min_us: u64) {
+    if !enabled() {
+        return;
+    }
+    let dur = now_us().saturating_sub(start_us);
+    if dur >= min_us {
+        record(name, cat, start_us, dur);
+    }
+}
+
+/// How long one bar of a long run is: [`Chunked`] records the work in pieces of about this length, so a file-by-file copy is a few bars a
+/// second and not a bar a file.
+pub const CHUNK_US: u64 = 250_000;
+
+/// Work that goes on for a long time as many small steps (an import's files): `tick` after each step, and a span is recorded for each stretch of
+/// about [`CHUNK_US`]; `finish` (or the drop) records the last. One atomic load a step while the recorder is off.
+pub struct Chunked {
+    name: &'static str,
+    cat: &'static str,
+    start_us: u64,
+    every_us: u64,
+    live: bool,
+}
+
+impl Chunked {
+    pub fn new(name: &'static str, cat: &'static str) -> Chunked {
+        Chunked::with_every(name, cat, CHUNK_US)
+    }
+
+    pub fn with_every(name: &'static str, cat: &'static str, every_us: u64) -> Chunked {
+        let live = enabled();
+        Chunked { name, cat, start_us: if live { now_us() } else { 0 }, every_us, live }
+    }
+
+    pub fn tick(&mut self) {
+        if !self.live {
+            return;
+        }
+        let now = now_us();
+        if now.saturating_sub(self.start_us) >= self.every_us {
+            record(self.name, self.cat, self.start_us, now - self.start_us);
+            self.start_us = now;
+        }
+    }
+
+    pub fn finish(&mut self) {
+        if !self.live {
+            return;
+        }
+        let now = now_us();
+        if now > self.start_us {
+            record(self.name, self.cat, self.start_us, now - self.start_us);
+        }
+        self.live = false;
+    }
+}
+
+impl Drop for Chunked {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
 /// An event with a moment and no length: a click, a photo drawn, a task starting. The timeline shows it as a callout on its moment.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
@@ -544,6 +608,33 @@ mod tests {
     }
 
     /// An interned name is the same string every time, and a flood of distinct names is capped.
+    #[test]
+    fn a_long_run_is_recorded_in_chunks_and_a_wait_only_when_it_was_one() {
+        let _lock = test_lock();
+        let was = enabled();
+        set_enabled(true);
+        let me = this_thread();
+        let t0 = now_us();
+        {
+            let mut run = Chunked::with_every("chunk.test", "copy", 2_000);
+            for _ in 0..6 {
+                std::thread::sleep(Duration::from_millis(1));
+                run.tick();
+            }
+        } // the drop records the last stretch
+        record_over("wait.short", "wait", now_us(), 50_000); // no time at all
+        let waited = now_us();
+        std::thread::sleep(Duration::from_millis(3));
+        record_over("wait.long", "wait", waited, 1_000);
+        let mine: Vec<Span> = between(t0, now_us()).into_iter().filter(|s| s.tid == me).collect();
+        set_enabled(was);
+        let chunks: Vec<&Span> = mine.iter().filter(|s| s.name == "chunk.test" || s.name == "other").filter(|s| s.cat == "copy").collect();
+        assert!(chunks.len() >= 2 && chunks.len() <= 4, "six 1 ms steps in 2 ms chunks are a few spans, not six and not one: {}", chunks.len());
+        assert!(chunks.windows(2).all(|w| w[0].end_us() <= w[1].start_us + 1), "the chunks follow each other");
+        assert!(!mine.iter().any(|s| s.cat == "wait" && s.dur_us < 1_000), "a wait that was not one is not recorded");
+        assert_eq!(mine.iter().filter(|s| s.cat == "wait").count(), 1, "the long wait is");
+    }
+
     #[test]
     fn marks_are_kept_in_order_and_only_while_the_recorder_is_on() {
         let _lock = test_lock();
