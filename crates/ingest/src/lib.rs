@@ -3,6 +3,7 @@
 //! Design rule: **Storylight never writes to a source card.** All state (group
 //! names, import history) lives app-side, keyed by volume + group anchor.
 
+pub mod afpoint;
 pub mod capture;
 pub mod contentkey;
 pub mod copycheck;
