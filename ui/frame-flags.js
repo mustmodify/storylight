@@ -675,13 +675,16 @@ window.addEventListener("keydown", (e) => {
   const menuOpen = !!document.getElementById("frame-menu");
 
   // Next and prev are the keymap's (Settings > Keyboard rebinds them; #258). ArrowDown and ArrowUp are in their
-  // default lists but keep their own job here, a step by a whole row; any other key of the two moves one frame.
+  // default lists but keep their own job here, a step to the photo above or below (the nearest horizontal centre in the
+  // row above or below, Lightroom's rule; in a one-column list that is the previous or next); any other key of the two
+  // moves one frame (#905).
   const move = keyAction(e);
   if (move === "next" || move === "prev") {
     const dir = move === "next" ? 1 : -1;
     e.preventDefault();
-    // at level 3 the arrows all step one frame in stack order (a row can hold two verticals, #722)
-    return moveFocus((e.key === "ArrowDown" || e.key === "ArrowUp") && !previewViewIsOpen() ? rowStep(panel, dir) : dir);
+    // Up and Down go to the photo above or below, in the drawer's grid and in the level-3 column alike, where a row can
+    // hold two verticals (#722, #905); Left and Right (or a rebound key) step one frame.
+    return moveFocus(e.key === "ArrowDown" || e.key === "ArrowUp" ? rowStep(panel, dir) : dir);
   }
   switch (e.key) {
     case "PageDown":   if (winnowOn()) { e.preventDefault(); return winnowMovePage(1); } break;
