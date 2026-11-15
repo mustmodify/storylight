@@ -17,14 +17,21 @@
 //! - **Colour strength**: the mean chroma C* and its 90th percentile, over the pixels that are not near black
 //!   (their colour is noise). Saturation moves the mean; Vibrance moves the low end more than the top, which the
 //!   p90 to mean ratio shows.
+//! - **Colour mixer** (#79, version 2): for each of the eight bands of Develop > Color (the bands' own OKLab hue centres and crossfades, hsl_grade.rs),
+//!   how far the band's pixels sit from its centre in hue, how colourful they are and how light. What the band's Hue, Saturation and Luminance
+//!   sliders move, read off a developed picture.
+//! - **Colour grading** (#79, version 2): for the shadows, midtones and highlights (the grading's own zones), the mean OKLab a and b of the pixels
+//!   in them: the tint the three wheels put there.
+//! These two are measured and kept; the solve does not move their sliders (a vibe copies them, #828 slice 2 is what matches them).
 
 /// Bump when what [`measure`] computes changes: a vibe saved under an older version is measured again from its
 /// source photo.
-pub const MEASURE_VERSION: u32 = 1;
+pub const MEASURE_VERSION: u32 = 2;
 
 /// The percentiles of L* that are kept, in order.
 pub const L_PERCENTILES: [f32; 9] = [1.0, 5.0, 10.0, 25.0, 50.0, 75.0, 90.0, 95.0, 99.0];
 
+use crate::hsl_grade::{band_weights, to_oklab, HslGrade, BAND_HUE_DEG};
 use crate::PipelineParams;
 use anyhow::Result;
 
@@ -61,10 +68,115 @@ pub struct LightTargets {
     pub face_lstar: Option<f32>,
 }
 
+/// One band of the colour mixer, read off a picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BandTarget {
+    /// The band's share of the picture: its weight summed over the pixels, over the pixel count.
+    pub weight: f32,
+    /// The mean hue of the band's pixels less the band's centre, in OKLab degrees (-180..180); what the band's Hue slider moves.
+    pub hue_shift: f32,
+    /// The mean OKLab chroma of the band's pixels; what its Saturation slider moves.
+    pub chroma: f32,
+    /// The mean OKLab lightness of the band's pixels; what its Luminance slider moves.
+    pub lightness: f32,
+}
+
+/// The eight bands, in [`hsl_grade::BANDS`] order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MixerTargets {
+    pub bands: [BandTarget; 8],
+}
+
+impl MixerTargets {
+    /// Not measured (a look made before version 2, or a stand-in): every band empty.
+    pub const NONE: MixerTargets = MixerTargets { bands: [BandTarget { weight: 0.0, hue_shift: 0.0, chroma: 0.0, lightness: 0.0 }; 8] };
+}
+
+/// One tonal zone of the colour grading, read off a picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZoneTarget {
+    /// The zone's share of the picture.
+    pub weight: f32,
+    /// The mean OKLab a and b of the pixels in the zone, weighted by how much each belongs to it: the tint there.
+    pub a: f32,
+    pub b: f32,
+}
+
+/// Shadows, midtones, highlights, as the grading's own zones (Blending 50, Balance 0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GradingTargets {
+    pub zones: [ZoneTarget; 3],
+}
+
+impl GradingTargets {
+    pub const NONE: GradingTargets = GradingTargets { zones: [ZoneTarget { weight: 0.0, a: 0.0, b: 0.0 }; 3] };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LookTargets {
     pub colour: ColourTargets,
     pub light: LightTargets,
+    pub mixer: MixerTargets,
+    pub grading: GradingTargets,
+}
+
+/// A pixel's band weight counts in full from this OKLab chroma (a grey has no hue; under it the weight scales down to nothing at 0).
+const BAND_FULL_CHROMA: f32 = 0.06;
+/// Pixels with OKLab lightness under this are too dark for their colour to mean anything.
+const BAND_MIN_LIGHTNESS: f32 = 0.08;
+
+/// The colour mixer's and the colour grading's numbers of a picture (`rgb`: `w * h` sRGB pixels).
+fn measure_hsl(rgb: &[u8], n: usize) -> (MixerTargets, GradingTargets) {
+    let t = tables();
+    let grade = HslGrade::default();
+    let (mut sw, mut sh, mut sc, mut sl) = ([0.0f64; 8], [0.0f64; 8], [0.0f64; 8], [0.0f64; 8]);
+    let (mut zw, mut za, mut zb) = ([0.0f64; 3], [0.0f64; 3], [0.0f64; 3]);
+    for px in rgb[..n * 3].chunks_exact(3) {
+        let lab = to_oklab([t.lin[px[0] as usize], t.lin[px[1] as usize], t.lin[px[2] as usize]]);
+        let zones = grade.zone_weights(lab[0]);
+        for z in 0..3 {
+            zw[z] += zones[z] as f64;
+            za[z] += (zones[z] * lab[1]) as f64;
+            zb[z] += (zones[z] * lab[2]) as f64;
+        }
+        let chroma = (lab[1] * lab[1] + lab[2] * lab[2]).sqrt();
+        if lab[0] < BAND_MIN_LIGHTNESS || chroma < 1e-4 {
+            continue;
+        }
+        let hue = lab[2].atan2(lab[1]).to_degrees().rem_euclid(360.0);
+        let gate = (chroma / BAND_FULL_CHROMA).min(1.0);
+        let bands = band_weights(hue);
+        for k in 0..8 {
+            let w = (bands[k] * gate) as f64;
+            if w <= 0.0 {
+                continue;
+            }
+            let mut off = hue - BAND_HUE_DEG[k];
+            if off > 180.0 {
+                off -= 360.0;
+            } else if off < -180.0 {
+                off += 360.0;
+            }
+            sw[k] += w;
+            sh[k] += w * off as f64;
+            sc[k] += w * chroma as f64;
+            sl[k] += w * lab[0] as f64;
+        }
+    }
+    let total = n.max(1) as f64;
+    let mut mixer = MixerTargets::NONE;
+    for k in 0..8 {
+        if sw[k] > 1e-9 {
+            mixer.bands[k] = BandTarget { weight: (sw[k] / total) as f32, hue_shift: (sh[k] / sw[k]) as f32, chroma: (sc[k] / sw[k]) as f32, lightness: (sl[k] / sw[k]) as f32 };
+        }
+    }
+    let mut grading = GradingTargets::NONE;
+    for z in 0..3 {
+        if zw[z] > 1e-9 {
+            grading.zones[z] = ZoneTarget { weight: (zw[z] / total) as f32, a: (za[z] / zw[z]) as f32, b: (zb[z] / zw[z]) as f32 };
+        }
+    }
+    (mixer, grading)
 }
 
 /// Lookup tables for the conversion: sRGB byte to linear light, and the Lab companding function f(t) for t in
@@ -215,7 +327,10 @@ pub fn measure(rgb: &[u8], w: u32, h: u32, face: Option<(f32, f32, f32, f32)>) -
         *slot = l_hist.percentile(p);
     }
     let chroma_mean = if c_n == 0 { 0.0 } else { (c_sum / c_n as f64) as f32 };
+    let (mixer, grading) = measure_hsl(rgb, n);
     LookTargets {
+        mixer,
+        grading,
         colour: ColourTargets { cast_a, cast_b, chroma_mean, chroma_p90: c_hist.percentile(90.0) },
         light: LightTargets {
             lstar_p,
@@ -311,6 +426,24 @@ pub fn relative_targets(neutral_t: &LookTargets, neutral_s: &LookTargets, develo
     }
     t.light.clip_white = (t.light.clip_white + developed_s.light.clip_white - neutral_s.light.clip_white).clamp(0.0, 1.0);
     t.light.face_lstar = None;
+    // The colour mixer and the grading (#79): the same change, band by band and zone by zone. A band the target has none of keeps its own numbers: a
+    // hue shift of nothing is not a hue shift.
+    for k in 0..8 {
+        let (s, d) = (&neutral_s.mixer.bands[k], &developed_s.mixer.bands[k]);
+        if t.mixer.bands[k].weight > 0.0 && s.weight > 0.0 && d.weight > 0.0 {
+            let b = &mut t.mixer.bands[k];
+            b.hue_shift = (b.hue_shift + d.hue_shift - s.hue_shift).clamp(-180.0, 180.0);
+            b.chroma = (b.chroma + d.chroma - s.chroma).max(0.0);
+            b.lightness = (b.lightness + d.lightness - s.lightness).clamp(0.0, 1.0);
+        }
+    }
+    for z in 0..3 {
+        let (s, d) = (&neutral_s.grading.zones[z], &developed_s.grading.zones[z]);
+        if t.grading.zones[z].weight > 0.0 && s.weight > 0.0 && d.weight > 0.0 {
+            t.grading.zones[z].a += d.a - s.a;
+            t.grading.zones[z].b += d.b - s.b;
+        }
+    }
     t
 }
 
@@ -794,5 +927,150 @@ mod tests {
         let solved = solve(&mut render, &busy, &t, None).expect("solve");
         assert_eq!((solved.params.sharpen_amount, solved.params.vignette_amount), (0.6, -0.3));
         assert!(solved.residual < 3.0, "residual {}", solved.residual);
+    }
+
+    // ---- the colour mixer and the grading (#79) --------------------------------------------------------------------
+
+    /// sRGB bytes of an HSV colour (hue in degrees, s and v 0..1).
+    fn hsv(h: f32, s: f32, v: f32) -> [u8; 3] {
+        let (c, hp) = (v * s, (h / 60.0).rem_euclid(6.0));
+        let x = c * (1.0 - ((hp % 2.0) - 1.0).abs());
+        let (r, g, b) = match hp as u32 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        let m = v - c;
+        [((r + m) * 255.0).round() as u8, ((g + m) * 255.0).round() as u8, ((b + m) * 255.0).round() as u8]
+    }
+
+    /// A picture of every band's colours at three lightnesses, and three greys: 27 patches of 8 x 8 pixels.
+    fn palette() -> (Vec<u8>, u32, u32) {
+        let mut patches: Vec<[u8; 3]> = vec![];
+        for hue in [0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 270.0, 300.0] {
+            for v in [0.3, 0.6, 0.95] {
+                patches.push(hsv(hue, 0.7, v));
+            }
+        }
+        for g in [60u8, 128, 220] {
+            patches.push([g, g, g]);
+        }
+        let (w, h) = (patches.len() as u32 * 8, 8u32);
+        let mut px = Vec::with_capacity((w * h * 3) as usize);
+        for _ in 0..h {
+            for p in &patches {
+                for _ in 0..8 {
+                    px.extend_from_slice(p);
+                }
+            }
+        }
+        (px, w, h)
+    }
+
+    /// The palette as a developed picture: each pixel through the grade, in linear light.
+    fn graded(grade: &crate::hsl_grade::HslGrade) -> Vec<u8> {
+        let (px, _, _) = palette();
+        let lin = |v: u8| {
+            let c = v as f32 / 255.0;
+            if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        let enc = |l: f32| {
+            let l = l.clamp(0.0, 1.0);
+            let c = if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+            (c * 255.0).round() as u8
+        };
+        px.chunks_exact(3)
+            .flat_map(|p| {
+                let o = grade.apply([lin(p[0]), lin(p[1]), lin(p[2])]);
+                [enc(o[0]), enc(o[1]), enc(o[2])]
+            })
+            .collect()
+    }
+
+    fn look_of(px: &[u8]) -> LookTargets {
+        let (_, w, h) = palette();
+        measure(px, w, h, None)
+    }
+
+    #[test]
+    fn the_mixer_and_grading_of_a_picture_are_measured_and_a_plain_one_is_neutral() {
+        let (px, w, h) = palette();
+        let t = measure(&px, w, h, None);
+        assert!(t.mixer.bands.iter().all(|b| b.weight > 0.0 && b.chroma > 0.05 && b.lightness > 0.1), "every band has pixels in the palette: {:?}", t.mixer);
+        assert!(t.mixer.bands.iter().all(|b| b.hue_shift.abs() < 25.0), "a band's mean sits near its own centre: {:?}", t.mixer.bands.map(|b| b.hue_shift));
+        let sum: f32 = t.grading.zones.iter().map(|z| z.weight).sum();
+        assert!((sum - 1.0).abs() < 1e-3, "the three zones are the whole picture: {sum}");
+        let grey = measure(&flat(16, 16, [128, 128, 128]), 16, 16, None);
+        assert!(grey.mixer.bands.iter().all(|b| b.weight == 0.0 && b.chroma == 0.0), "a grey has no hue: {:?}", grey.mixer);
+        assert!(grey.grading.zones.iter().all(|z| z.a.abs() < 1e-3 && z.b.abs() < 1e-3), "and no tint: {:?}", grey.grading);
+    }
+
+    /// What the colour mixer's sliders do to a picture shows in its band, and only there.
+    #[test]
+    fn a_band_slider_moves_its_own_band_numbers_and_no_other() {
+        let before = look_of(&palette().0);
+        let move_one = |f: &dyn Fn(&mut crate::hsl_grade::HslGrade)| {
+            let mut g = crate::hsl_grade::HslGrade::default();
+            f(&mut g);
+            look_of(&graded(&g))
+        };
+        // Hue +100 on blue (band 5): the band's mean hue moves, its colourfulness and lightness hardly do
+        let hue = move_one(&|g| g.hue[5] = 1.0);
+        let moved = (hue.mixer.bands[5].hue_shift - before.mixer.bands[5].hue_shift).abs();
+        assert!(moved > 8.0, "the blue band's hue moved by {moved} degrees");
+        assert!((hue.mixer.bands[1].hue_shift - before.mixer.bands[1].hue_shift).abs() < 1.5, "the orange band did not");
+        // Saturation +100 on blue: its chroma rises
+        let sat = move_one(&|g| g.sat[5] = 1.0);
+        assert!(sat.mixer.bands[5].chroma > before.mixer.bands[5].chroma * 1.25, "{} -> {}", before.mixer.bands[5].chroma, sat.mixer.bands[5].chroma);
+        assert!((sat.mixer.bands[3].chroma / before.mixer.bands[3].chroma - 1.0).abs() < 0.05, "the green band's colour stayed");
+        // Luminance -100 on blue: its lightness falls
+        let lum = move_one(&|g| g.lum[5] = -1.0);
+        assert!(lum.mixer.bands[5].lightness < before.mixer.bands[5].lightness - 0.03, "{} -> {}", before.mixer.bands[5].lightness, lum.mixer.bands[5].lightness);
+        assert!((lum.mixer.bands[3].lightness - before.mixer.bands[3].lightness).abs() < 0.01, "the green band's light stayed");
+    }
+
+    /// The grading's wheels tint their own zone: blue shadows pull the shadows' b toward blue (negative), the highlights stay.
+    #[test]
+    fn a_wheel_tints_its_own_zone_and_no_other() {
+        let before = look_of(&palette().0);
+        let mut g = crate::hsl_grade::HslGrade::default();
+        g.wheel_hue[0] = 240.0;
+        g.wheel_sat[0] = 0.6;
+        let after = look_of(&graded(&g));
+        let (s0, s2) = (&before.grading.zones[0], &before.grading.zones[2]);
+        let (s1, s3) = (&after.grading.zones[0], &after.grading.zones[2]);
+        assert!(s1.b < s0.b - 0.008, "the shadows are bluer: b {} -> {}", s0.b, s1.b);
+        assert!((s3.b - s2.b).abs() < (s1.b - s0.b).abs() * 0.4, "the highlights hardly moved: {} -> {}", s2.b, s3.b);
+    }
+
+    /// A relative target takes the source's change band by band and zone by zone; with nothing changed the target keeps its own.
+    #[test]
+    fn a_relative_target_carries_the_mixer_and_grading_change() {
+        let neutral = look_of(&palette().0);
+        let mut g = crate::hsl_grade::HslGrade::default();
+        g.hue[5] = 1.0;
+        g.sat[0] = 0.5;
+        g.wheel_hue[0] = 240.0;
+        g.wheel_sat[0] = 0.6;
+        let developed = look_of(&graded(&g));
+        // the target is the palette too: it gets exactly the source's developed numbers
+        let rel = relative_targets(&neutral, &neutral, &developed);
+        for k in 0..8 {
+            near(rel.mixer.bands[k].hue_shift, developed.mixer.bands[k].hue_shift, 1e-3, "band hue");
+            near(rel.mixer.bands[k].chroma, developed.mixer.bands[k].chroma, 1e-4, "band chroma");
+        }
+        for z in 0..3 {
+            near(rel.grading.zones[z].b, developed.grading.zones[z].b, 1e-4, "zone b");
+        }
+        // nothing changed: the target keeps its own
+        let same = relative_targets(&neutral, &neutral, &neutral);
+        assert_eq!((same.mixer, same.grading), (neutral.mixer, neutral.grading));
+        // a band the target has none of (a grey picture) stays empty: a shift of nothing is not a shift
+        let grey = measure(&flat(16, 16, [128, 128, 128]), 16, 16, None);
+        let rel_grey = relative_targets(&grey, &neutral, &developed);
+        assert_eq!(rel_grey.mixer, MixerTargets::NONE);
     }
 }
