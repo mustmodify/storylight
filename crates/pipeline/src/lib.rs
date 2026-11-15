@@ -18,6 +18,7 @@ pub mod dcp;
 pub mod dngpack;
 pub mod hdr;
 pub mod hdr_regions;
+pub mod hsl_grade;
 pub mod lens;
 pub mod lensfun;
 pub mod look;
@@ -117,6 +118,17 @@ pub struct PipelineParams {
     // Noise reduction (Lightroom's Luminance / Color, scaled down)
     pub noise_luminance: f32, // 0..1: edge-preserving smoothing of brightness
     pub noise_color: f32,     // 0..1: smoothing of colour, brightness kept
+    // HSL (the colour mixer, #79): Lightroom's eight bands (red, orange, yellow, green, aqua, blue, purple, magenta), each -1..1 (its -100..100 over 100)
+    pub hsl_hue: [f32; 8],
+    pub hsl_sat: [f32; 8],
+    pub hsl_lum: [f32; 8],
+    // Colour grading (#79): the wheels in the order shadows, midtones, highlights, global. Hue 0..360 (the wheel's own hue), saturation 0..1, luminance -1..1;
+    // Blending 0..1 (Lightroom's 0..100 over 100, default 0.5) and Balance -1..1.
+    pub grading_hue: [f32; 4],
+    pub grading_sat: [f32; 4],
+    pub grading_lum: [f32; 4],
+    pub grading_blending: f32,
+    pub grading_balance: f32,
     // ---- Geometry (crop / straighten / flip) ----------------------------
     // The crop is an origin+size rect in **display space** — the image after
     // EXIF orientation, so (0,0,1,1) is always the whole picture the user sees
@@ -211,6 +223,22 @@ impl PipelineParams {
     }
 }
 
+impl PipelineParams {
+    /// The HSL and colour grading panels as the shader's and the CPU twin's one value (#79).
+    pub fn hsl_grade(&self) -> hsl_grade::HslGrade {
+        hsl_grade::HslGrade {
+            hue: self.hsl_hue,
+            sat: self.hsl_sat,
+            lum: self.hsl_lum,
+            wheel_hue: self.grading_hue,
+            wheel_sat: self.grading_sat,
+            wheel_lum: self.grading_lum,
+            blending: self.grading_blending,
+            balance: self.grading_balance,
+        }
+    }
+}
+
 impl Default for PipelineParams {
     fn default() -> Self {
         Self {
@@ -241,6 +269,14 @@ impl Default for PipelineParams {
             sharpen_masking: 0.0,
             noise_luminance: 0.0,
             noise_color: 0.0,
+            hsl_hue: [0.0; 8],
+            hsl_sat: [0.0; 8],
+            hsl_lum: [0.0; 8],
+            grading_hue: [0.0; 4],
+            grading_sat: [0.0; 4],
+            grading_lum: [0.0; 4],
+            grading_blending: 0.5,
+            grading_balance: 0.0,
             crop_x: 0.0,
             crop_y: 0.0,
             crop_w: 1.0,
@@ -1808,8 +1844,9 @@ fn mip_count_for(w: u32, h: u32) -> u32 {
 }
 
 /// Floats in the display/histogram `Params` uniform (`pipeline_common.wgsl`):
-/// twenty vec4s (the last five are the lens correction, `lens::LensCorrection::rows`).
-const PARAMS_FLOATS: usize = 84;
+/// thirty-two vec4s (the HSL and grading rows, `hsl_grade::HslGrade::rows`, are eleven of them, after the sharpening row; the last five are the lens
+/// correction, `lens::LensCorrection::rows`).
+const PARAMS_FLOATS: usize = 84 + hsl_grade::ROW_FLOATS;
 
 /// How far past the visible area a full-resolution window reaches on each
 /// side, as a fraction of that area: room to pan before it is rebuilt.
@@ -4219,7 +4256,7 @@ impl Viewport {
                     | ((self.image.as_ref().is_some_and(|i| i.base_look) as i32) << 5),
             )
         };
-        let data: [f32; PARAMS_FLOATS - lens::LENS_FLOATS - 4] = [
+        let data: [f32; PARAMS_FLOATS - lens::LENS_FLOATS - 4 - hsl_grade::ROW_FLOATS] = [
             // ev_contrast
             p.exposure_ev, p.contrast, sx, sy,
             // orient_wb_sat
@@ -4254,7 +4291,8 @@ impl Viewport {
         ];
         // The lens rows go after the array: the preview is the camera's own
         // finished JPEG, which a profile must not touch.
-        let mut data = [data.as_slice(), &lens::LensCorrection::rows(if preview { None } else { self.lens.as_ref() })].concat();
+        // HSL and colour grading (#79): eleven rows after the sharpening one, before the lens rows.
+        let mut data = [data.as_slice(), &p.hsl_grade().rows(), &lens::LensCorrection::rows(if preview { None } else { self.lens.as_ref() })].concat();
         data.resize(PARAMS_FLOATS - 4, 0.0);
         // masks: how many, and the one drawn as an overlay (the camera's own preview has neither)
         let mask_count = if preview { 0 } else { self.masks.len().min(masks::MAX_MASKS) };
