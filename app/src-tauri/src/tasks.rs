@@ -71,11 +71,58 @@ fn progress_step(done: usize, total: usize) -> u8 {
 static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 static TASKS: Mutex<Vec<TaskInfo>> = Mutex::new(Vec::new());
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-static LAST_EMIT_MS: AtomicU64 = AtomicU64::new(0);
-/// How many `tasks://changed` have gone out (the test reads it).
-static EMITS_SENT: AtomicU64 = AtomicU64::new(0);
-/// A trailing emit is already waiting to go out ([`emit`]).
-static EMIT_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The coalescing of `tasks://changed` ([`emit`]).
+static EMITS: Coalescer = Coalescer::new();
+
+/// What [`emit`] does with one change, decided from the time it is given (so a test can drive it with a clock of its own, #921).
+#[derive(Debug, PartialEq)]
+enum Step {
+    /// Send now.
+    Send,
+    /// Send in this many milliseconds (a trailing emit), then call [`Coalescer::trail_done`].
+    Trail(u64),
+    /// Inside the window: nothing to do.
+    Drop,
+}
+
+struct Coalescer {
+    last_ms: AtomicU64,
+    /// How many `tasks://changed` have gone out.
+    sent: AtomicU64,
+    /// A trailing emit is already waiting to go out.
+    pending: std::sync::atomic::AtomicBool,
+}
+
+impl Coalescer {
+    const fn new() -> Self {
+        Coalescer { last_ms: AtomicU64::new(0), sent: AtomicU64::new(0), pending: std::sync::atomic::AtomicBool::new(false) }
+    }
+
+    fn step(&self, now: u64, force: bool) -> Step {
+        let last = self.last_ms.load(Relaxed);
+        let since = now.saturating_sub(last);
+        // Claim the slot: of two emits arriving together after a quiet spell exactly one goes out, the other counts as inside the window.
+        if since >= EMIT_EVERY_MS && self.last_ms.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
+            return Step::Send;
+        }
+        if force && !self.pending.swap(true, Relaxed) {
+            return Step::Trail(EMIT_EVERY_MS - since.min(EMIT_EVERY_MS - 1));
+        }
+        Step::Drop
+    }
+
+    /// An emit went out at `now`: stamp the time and count it.
+    fn sent_at(&self, now: u64) {
+        self.last_ms.store(now, Relaxed);
+        self.sent.fetch_add(1, Relaxed);
+    }
+
+    /// The trailing emit went out at `now`: stamped first, so an emit arriving now is inside the window, and only then may another trailing one be asked for.
+    fn trail_done(&self, now: u64) {
+        self.sent_at(now);
+        self.pending.store(false, Relaxed);
+    }
+}
 
 pub fn init(app: tauri::AppHandle) {
     let _ = APP.set(app);
@@ -97,27 +144,25 @@ fn emit(force: bool) {
     // (about 4 a second in all): a forced change (start, finish, fail, waiting) inside the window is not dropped but sent by a
     // trailing emit at its end; a progress tick inside the window is simply dropped.
     // JW's log, 2026-11-15: 57,793 pause/resume flips in 3.7 minutes, each a forced emit of a thousand tasks.
-    let now = now_ms();
-    let last = LAST_EMIT_MS.load(Relaxed);
-    let since = now.saturating_sub(last);
-    // Claim the slot: of two emits arriving together after a quiet spell exactly one goes out, the other counts as inside the window.
-    if since >= EMIT_EVERY_MS && LAST_EMIT_MS.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
-        send_changed();
-        return;
-    }
-    if force && !EMIT_PENDING.swap(true, Relaxed) {
-        let wait = EMIT_EVERY_MS - since.min(EMIT_EVERY_MS - 1);
-        let _ = std::thread::Builder::new().name("tasks-emit".into()).spawn(move || {
-            std::thread::sleep(Duration::from_millis(wait));
-            send_changed(); // stamps the time first, so an emit arriving now is inside the window...
-            EMIT_PENDING.store(false, Relaxed); // ...and only then may another trailing one be asked for
-        });
+    match EMITS.step(now_ms(), force) {
+        Step::Send => send_changed(),
+        Step::Trail(wait) => {
+            let _ = std::thread::Builder::new().name("tasks-emit".into()).spawn(move || {
+                std::thread::sleep(Duration::from_millis(wait));
+                EMITS.trail_done(now_ms()); // stamps the time first, so an emit arriving now is inside the window, and only then lets another trailing one be asked for
+                send_list();
+            });
+        }
+        Step::Drop => {}
     }
 }
 
 fn send_changed() {
-    LAST_EMIT_MS.store(now_ms(), Relaxed);
-    EMITS_SENT.fetch_add(1, Relaxed);
+    EMITS.sent_at(now_ms());
+    send_list();
+}
+
+fn send_list() {
     if let Some(app) = APP.get() {
         let _ = app.emit("tasks://changed", list());
     }
@@ -1681,23 +1726,56 @@ mod progress_tests {
     }
 
     /// However many tasks change state, the screen hears at most about 4 `tasks://changed` a second, and the last change is not lost
-    /// (a trailing emit): 58,000 in 3.7 minutes must be impossible (JW's log, 2026-11-15).
+    /// (a trailing emit): 58,000 in 3.7 minutes must be impossible (JW's log, 2026-11-15). A clock of its own (#921): the time is a number
+    /// the test moves, a thousand forced changes a millisecond for five seconds, so a loaded machine cannot change what it measures.
     #[test]
     fn task_emits_are_coalesced_to_a_few_a_second() {
-        std::thread::sleep(Duration::from_millis(EMIT_EVERY_MS + 50)); // other tests' emits are out of the window
-        let before = EMITS_SENT.load(Relaxed);
-        let t = Instant::now();
-        let began = t;
-        while t.elapsed() < Duration::from_millis(1000) {
-            for _ in 0..200 {
-                emit(true); // a thousand flips a second
+        let c = Coalescer::new();
+        let (start, secs) = (10_000u64, 5u64);
+        let mut sent: Vec<u64> = Vec::new();
+        let mut due: Option<u64> = None;
+        let mut last_change = 0;
+        for t in start..start + secs * 1000 {
+            if due.is_some_and(|d| d <= t) {
+                c.trail_done(t);
+                sent.push(t);
+                due = None;
             }
-            std::thread::sleep(Duration::from_millis(2));
+            for _ in 0..200 {
+                last_change = t;
+                match c.step(t, true) {
+                    Step::Send => {
+                        c.sent_at(t);
+                        sent.push(t);
+                    }
+                    Step::Trail(wait) => due = Some(t + wait),
+                    Step::Drop => {}
+                }
+            }
         }
-        std::thread::sleep(Duration::from_millis(EMIT_EVERY_MS + 100)); // the trailing emit goes out
-        let sent = EMITS_SENT.load(Relaxed) - before;
-        let allowed = began.elapsed().as_millis() as u64 / EMIT_EVERY_MS + 2; // one per window, the first at once, and one more for a timer that fired a little late
-        assert!(sent >= 2 && sent <= allowed, "{sent} emits in {:?} of forced changes: at most one per {EMIT_EVERY_MS} ms ({allowed}), and at least the last one", began.elapsed());
+        // the storm over, the trailing emit goes out
+        let end = start + secs * 1000 + EMIT_EVERY_MS;
+        if let Some(d) = due.filter(|&d| d <= end) {
+            c.trail_done(d);
+            sent.push(d);
+        }
+        assert!(sent.windows(2).all(|w| w[1] - w[0] >= EMIT_EVERY_MS), "two emits closer than {EMIT_EVERY_MS} ms: {sent:?}");
+        assert!(sent.len() as u64 <= secs * 1000 / EMIT_EVERY_MS + 1, "{} emits in {secs} s: at most one per {EMIT_EVERY_MS} ms", sent.len());
+        assert!(sent.last().is_some_and(|&l| l >= last_change), "the last change was not sent: last emit {:?}, last change {last_change}", sent.last());
+        assert_eq!(c.sent.load(Relaxed), sent.len() as u64);
+    }
+
+    /// A progress tick (not forced) inside the window is dropped, not queued; after a quiet spell it goes out at once.
+    #[test]
+    fn a_progress_tick_inside_the_window_is_dropped() {
+        let c = Coalescer::new();
+        assert_eq!(c.step(10_000, false), Step::Send);
+        assert_eq!(c.step(10_100, false), Step::Drop);
+        assert_eq!(c.step(10_100, true), Step::Trail(EMIT_EVERY_MS - 100));
+        assert_eq!(c.step(10_120, true), Step::Drop, "one trailing emit at a time");
+        c.trail_done(10_250);
+        assert_eq!(c.step(10_300, false), Step::Drop);
+        assert_eq!(c.step(10_500, false), Step::Send);
     }
 
     #[test]
