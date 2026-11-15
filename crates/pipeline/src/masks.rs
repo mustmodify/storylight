@@ -20,8 +20,10 @@
 pub const MAX_MASKS: usize = 8;
 /// Components a mask may combine.
 pub const MAX_COMPONENTS: usize = 4;
-/// vec4s in one packed mask: head, three local rows, and two per component.
-pub const BLOCK_VEC4S: usize = 4 + 2 * MAX_COMPONENTS;
+/// vec4s in one packed mask: head, three local rows, two per component, and a last row of the locals that are not per-pixel adds (Smooth, #907).
+pub const BLOCK_VEC4S: usize = 5 + 2 * MAX_COMPONENTS;
+/// The float where that last row starts in a block.
+pub const BLOCK_TAIL: usize = 16 + 8 * MAX_COMPONENTS;
 /// Floats in one packed mask.
 pub const BLOCK_FLOATS: usize = BLOCK_VEC4S * 4;
 /// Floats in the whole mask buffer.
@@ -149,6 +151,9 @@ pub struct Local {
     pub vibrance: f32,
     pub texture: f32,
     pub clarity: f32,
+    /// Smooth (#907), 0..1: how much of the mask's broad, low-frequency luminance (creases, ridges) is flattened. Not a per-pixel add like the rest: the
+    /// smooth.rs field is built from every mask's alpha times this.
+    pub smooth: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -522,6 +527,7 @@ pub fn pack(masks: &[Mask]) -> Vec<f32> {
         b[4..8].copy_from_slice(&[l.exposure, l.contrast, l.highlights, l.shadows]);
         b[8..12].copy_from_slice(&[l.whites, l.blacks, l.temp, l.tint]);
         b[12..16].copy_from_slice(&[l.saturation, l.vibrance, l.texture, l.clarity]);
+        b[BLOCK_TAIL] = l.smooth;
         for (k, c) in comps.iter().enumerate() {
             let at = 16 + k * 8;
             let op = match c.op {
@@ -925,6 +931,10 @@ mod tests {
         assert_eq!(&packed[0..4], &[0.5, 1.0, 1.0, 0.0], "head: amount, invert, components");
         assert_eq!(packed[4], 0.5, "exposure");
         assert_eq!(packed[15], -0.2, "clarity is the last of the local rows");
+        assert_eq!(packed[BLOCK_TAIL], 0.0, "Smooth is off");
+        let mut sm = m.clone();
+        sm.local.smooth = 0.6;
+        assert_eq!(pack(&[sm])[BLOCK_TAIL], 0.6, "Smooth is the first float of the block's last row");
         assert_eq!(&packed[16..20], &[0.0, 1.0, 0.0, 0.0], "component: Add, inverted, luminance");
         assert_eq!(&packed[20..24], &[0.25, 0.05, 0.75, 0.1], "its range");
         assert_eq!(packed[BLOCK_FLOATS + 2], 1.0, "the second block has one component");
