@@ -6171,25 +6171,8 @@
     ok("9 frames are two even pages, not 8 and 1", JSON.stringify(sizes(9)) === "[5,4]", JSON.stringify(sizes(9)));
     ok("50 frames are 7 pages of 7 and 8", JSON.stringify(sizes(50)) === "[8,7,7,7,7,7,7]", JSON.stringify(sizes(50)));
     ok("pages keep the frames in order, each once", winnowPages(n(50)).flat().join() === n(50).join());
-    // Two landscape frames in a wide area sit side by side (a column each), not stacked.
-    const two = winnowGrid([1.5, 1.5], 1000, 500);
-    ok("two landscape frames in a wide area: two columns", two.cols === 2 && two.rows === 1, JSON.stringify(two));
-    const best = (aspects, w, h) => {
-      let top = 0;
-      for (let cols = 1; cols <= aspects.length; cols++) {
-        const rows = Math.ceil(aspects.length / cols), cw = (w - 6 * (cols - 1)) / cols, ch = (h - 6 * (rows - 1)) / rows;
-        top = Math.max(top, aspects.reduce((s2, a2) => { const fw = Math.min(cw, ch * a2); return s2 + fw * (fw / a2); }, 0));
-      }
-      return top;
-    };
-    const tenAr = Array(10).fill(1.5);
-    const ten = winnowGrid(tenAr, 1500, 800);
-    const tenArea = tenAr.reduce((s2, a2) => { const fw = Math.min(ten.cellW, ten.cellH * a2); return s2 + fw * (fw / a2); }, 0);
-    ok("ten landscape frames: a grid that holds them all and covers the most picture", ten.cols * ten.rows >= 10 && Math.abs(tenArea - best(tenAr, 1500, 800)) < 1, `${JSON.stringify(ten)} ${tenArea} vs ${best(tenAr, 1500, 800)}`);
-    const portrait = Array(6).fill(0.67);
-    const g6 = winnowGrid(portrait, 1400, 700);
-    const area = portrait.reduce((s2, a2) => { const fw = Math.min(g6.cellW, g6.cellH * a2); return s2 + fw * (fw / a2); }, 0);
-    ok("portrait frames: no other column count covers more", Math.abs(area - best(portrait, 1400, 700)) < 1, `${area} vs ${best(portrait, 1400, 700)}`);
+    ok("the page cap follows the window: a big room holds the most, a small one fewer, never fewer than one", winnowPageCap({ w: 1800, h: 1000 }) === WINNOW_PAGE_MAX && winnowPageCap({ w: 700, h: 400 }) < WINNOW_PAGE_MAX && winnowPageCap({ w: 100, h: 100 }) === 1, [winnowPageCap({ w: 1800, h: 1000 }), winnowPageCap({ w: 700, h: 400 }), winnowPageCap({ w: 100, h: 100 })].join());
+    ok("a smaller cap makes more, evenly sized pages", JSON.stringify(winnowPages(n(10), 3).map((p) => p.length)) === "[3,3,2,2]");
   });
 
   // --- the stack drawer's chrome: STYLE.md's rows, Utilities, pages below, buttons over the right-most photo (#672) ---
@@ -6509,24 +6492,31 @@
     }
   });
 
-  // --- Winnow: mixed orientations share a row height (#594) and the title names the page ---
-  section("winnow mixed orientations", () => {
-    ok("frames of one orientation are not 'mixed'", !winnowMixed([1.5, 1.5, 1.4]) && !winnowMixed([0.67, 0.7]));
-    ok("landscape and portrait together are", winnowMixed([1.5, 1.5, 0.67]));
-    const ars = [1.5, 1.5, 1.5, 0.67, 0.67];
-    const W = 1400, H = 700, GAP = 6;
-    const rows = winnowRows(ars, W, H, GAP);
-    const flat = rows.flatMap((r) => r.items.map((i) => i.index));
-    ok("every frame is in a row, once, in order", flat.join() === "0,1,2,3,4", flat.join());
-    ok("the frames of a row share its height", rows.every((r) => r.items.every((i) => Math.abs(i.h - r.items[0].h) < 1e-6)));
-    ok("each frame keeps its own aspect", rows.every((r) => r.items.every((i) => Math.abs(i.w / i.h - ars[i.index]) < 1e-6)));
-    ok("the rows fit the room", rows.every((r) => r.items.reduce((s2, i) => s2 + i.w, 0) + GAP * (r.items.length - 1) <= W + 1e-6) && rows.reduce((s2, r) => s2 + r.items[0].h, 0) + GAP * (rows.length - 1) <= H + 1e-6);
-    // The rows cover more picture than equal cells with the frames letterboxed.
-    const area = (arr) => arr.reduce((s2, i) => s2 + i.w * i.h, 0);
-    const rowsArea = area(rows.flatMap((r) => r.items));
-    const g = winnowGrid(ars, W, H, GAP);
-    const gridArea = ars.reduce((s2, a2) => { const fw = Math.min(g.cellW, g.cellH * a2); return s2 + fw * (fw / a2); }, 0);
-    ok("...and cover more picture than equal cells would", rowsArea > gridArea, `${Math.round(rowsArea)} vs ${Math.round(gridArea)}`);
+  // --- Winnow: every photo of a page has the same height, and the page fits the room (#904) ---
+  section("winnow one height", () => {
+    const cases = [[0.67, 1.5, 1.5, 1.5, 1.5, 1.5], [0.67, 0.67, 0.67, 1.5], [1.5, 1.5, 1.5, 1.5, 0.67], [3, 0.67, 1.5], [1.5], [0.67], [0.3, 3, 3, 0.3], [0.67, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5]];
+    for (const [W, H] of [[1000, 600], [1400, 700], [420, 800], [1800, 300]]) {
+      for (const [x, y] of [[0, 0], [8, 28]]) {
+        const bad = [];
+        for (const ars of cases) {
+          const r = winnowArrange(ars, W, H, 8, x, y);
+          const hs = new Set(r.boxes.map((b) => b.h));
+          if (hs.size !== 1) bad.push(`${ars}: heights ${[...hs]}`);
+          // the rows the browser's flex wrap makes from these boxes, in order: they must fit the room
+          let rows = 1, cur = 0;
+          for (const b of r.boxes) { if (cur > 0 && cur + 8 + b.w > W) { rows++; cur = b.w; } else cur += (cur > 0 ? 8 : 0) + b.w; }
+          const total = rows * r.boxes[0].h + (rows - 1) * 8;
+          if (total > H + 0.5 && r.boxes[0].h > 1 + y) bad.push(`${ars}: ${total} > ${H}`);
+          if (r.boxes.some((b) => b.w > W + 0.5)) bad.push(`${ars}: a tile wider than the room`);
+        }
+        ok(`every photo has one height, and the page fits ${W}x${H} (tile extras ${x},${y})`, bad.length === 0, bad.join(" | "));
+      }
+    }
+    const lone = winnowArrange([0.67, 1.5, 1.5, 1.5, 1.5, 1.5], 1000, 600, 8, 0, 0);
+    ok("a lone portrait among landscapes is no bigger than they are", lone.boxes.every((b) => b.h === lone.boxes[0].h), lone.boxes.map((b) => b.h).join());
+    const big = winnowArrange([1.5], 1000, 600, 8, 0, 0);
+    ok("a single landscape is as large as the room allows, and no taller", big.boxes[0].h <= 600 && big.boxes[0].w <= 1000 && big.boxes[0].h >= 590, JSON.stringify(big.boxes[0]));
+    ok("the photos keep their own aspects", winnowArrange([0.67, 1.5], 1000, 600, 8, 0, 0).boxes.every((b, i) => Math.abs(b.w / b.h - [0.67, 1.5][i]) < 0.02));
   });
 
   // --- winnow-view: a whole-window screen of just the stack's photos (#751) ----------------------------------
