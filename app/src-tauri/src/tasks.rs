@@ -72,6 +72,10 @@ static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 static TASKS: Mutex<Vec<TaskInfo>> = Mutex::new(Vec::new());
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static LAST_EMIT_MS: AtomicU64 = AtomicU64::new(0);
+/// How many `tasks://changed` have gone out (the test reads it).
+static EMITS_SENT: AtomicU64 = AtomicU64::new(0);
+/// A trailing emit is already waiting to go out ([`emit`]).
+static EMIT_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn init(app: tauri::AppHandle) {
     let _ = APP.set(app);
@@ -89,11 +93,31 @@ pub fn list() -> Vec<TaskInfo> {
 }
 
 fn emit(force: bool) {
+    // Every emit sends the whole task list, so however many tasks change at once the screen hears at most one every EMIT_EVERY_MS
+    // (about 4 a second in all): a forced change (start, finish, fail, waiting) inside the window is not dropped but sent by a
+    // trailing emit at its end; a progress tick inside the window is simply dropped.
+    // JW's log, 2026-11-15: 57,793 pause/resume flips in 3.7 minutes, each a forced emit of a thousand tasks.
     let now = now_ms();
-    if !force && now.saturating_sub(LAST_EMIT_MS.load(Relaxed)) < EMIT_EVERY_MS {
+    let last = LAST_EMIT_MS.load(Relaxed);
+    let since = now.saturating_sub(last);
+    // Claim the slot: of two emits arriving together after a quiet spell exactly one goes out, the other counts as inside the window.
+    if since >= EMIT_EVERY_MS && LAST_EMIT_MS.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
+        send_changed();
         return;
     }
-    LAST_EMIT_MS.store(now, Relaxed);
+    if force && !EMIT_PENDING.swap(true, Relaxed) {
+        let wait = EMIT_EVERY_MS - since.min(EMIT_EVERY_MS - 1);
+        let _ = std::thread::Builder::new().name("tasks-emit".into()).spawn(move || {
+            std::thread::sleep(Duration::from_millis(wait));
+            send_changed(); // stamps the time first, so an emit arriving now is inside the window...
+            EMIT_PENDING.store(false, Relaxed); // ...and only then may another trailing one be asked for
+        });
+    }
+}
+
+fn send_changed() {
+    LAST_EMIT_MS.store(now_ms(), Relaxed);
+    EMITS_SENT.fetch_add(1, Relaxed);
     if let Some(app) = APP.get() {
         let _ = app.emit("tasks://changed", list());
     }
@@ -655,6 +679,7 @@ fn throttle_for_job(resource: Resource, class: Class, task: u64, writes_disk: bo
         },
         THROTTLE_STEP,
         THROTTLE_TRICKLE,
+        RESUME_HOLD,
     );
 }
 
@@ -732,6 +757,10 @@ pub fn mark_waiting(id: u64, waiting: bool) {
 const THROTTLE_STEP: Duration = Duration::from_millis(250);
 /// Orange spacing — the "slow trickle" that keeps scans converging (design §7).
 const THROTTLE_TRICKLE: Duration = Duration::from_millis(200);
+/// A held chore goes on only after the band has stayed clear this long: a short burst of on-screen work that dips the band and lifts it
+/// again must not pause and resume every chore with it (JW's log, 2026-11-15: 24,647 pause/resume flips in two minutes, a thousand
+/// stats tasks each flipping with every dip).
+const RESUME_HOLD: Duration = Duration::from_secs(2);
 
 /// [`throttle_for_job`] with the health band and the two sleeps passed in, so a
 /// test can drive it with a band it controls.
@@ -745,6 +774,7 @@ fn throttle_with(
     band_now: &dyn Fn() -> Band,
     step: Duration,
     trickle: Duration,
+    hold: Duration,
 ) {
     if matches!(class, Class::Action) {
         return; // actions jump ahead of the health check — principle 3 over 2
@@ -754,10 +784,20 @@ fn throttle_with(
     // looks for (#382), whatever resource the chore itself leans on.
     let mut waiter: Option<(RedWaiter, Resource)> = None;
     let mut paused_at_us = 0u64; // when the pause began, on the recorder's clock (the timeline's Waiting lane, #817)
+    let mut clear_since: Option<Instant> = None; // since when the band has let the chore go, while it is held (`hold`)
     loop {
         let band = band_now();
         let held_for_disk = writes_disk && disk_full_now();
         let strategy = if held_for_disk { ThrottleStrategy::Wait } else { throttle_strategy(band) };
+        if matches!(strategy, ThrottleStrategy::Wait) {
+            clear_since = None;
+        } else if waiter.is_some() && !hold.is_zero() {
+            // held, and the band is clear for now: go on only once it has stayed clear for `hold`
+            if clear_since.get_or_insert_with(Instant::now).elapsed() < hold {
+                std::thread::sleep(step);
+                continue;
+            }
+        }
         match strategy {
             ThrottleStrategy::Wait => {
                 let counted_on = if held_for_disk { Resource::CatalogWrite } else { resource };
@@ -1156,7 +1196,7 @@ mod throttle_tests {
         let worker = std::thread::spawn(move || {
             let now = || if b.load(Relaxed) == RED { Band::Red } else { Band::Green };
             for _ in 0..6 {
-                throttle_with(Resource::Io, Class::Chore, u64::MAX, false, &|| false, &now, Duration::from_millis(5), Duration::from_millis(1));
+                throttle_with(Resource::Io, Class::Chore, u64::MAX, false, &|| false, &now, Duration::from_millis(5), Duration::from_millis(1), Duration::ZERO);
                 n.fetch_add(1, Relaxed);
                 std::thread::sleep(Duration::from_millis(10)); // the item's work
             }
@@ -1179,7 +1219,7 @@ mod throttle_tests {
         assert_eq!(items.load(Relaxed), parked_at, "no item starts while the band is red");
         // An action is never held.
         let t = Instant::now();
-        throttle_with(Resource::Io, Class::Action, u64::MAX, true, &|| true, &|| Band::Red, Duration::from_millis(5), Duration::from_millis(1));
+        throttle_with(Resource::Io, Class::Action, u64::MAX, true, &|| true, &|| Band::Red, Duration::from_millis(5), Duration::from_millis(1), Duration::ZERO);
         assert!(t.elapsed() < Duration::from_millis(100));
         // Green again: the rest of the items run.
         band.store(GREEN, Relaxed);
@@ -1348,7 +1388,7 @@ mod throttle_tests {
         let at_start = waiters();
         let step = Duration::from_millis(5);
         let trickle = Duration::from_millis(1);
-        let run = |writes: bool, class: Class, full: &dyn Fn() -> bool| throttle_with(Resource::IndexCpu, class, u64::MAX, writes, full, &|| Band::Green, step, trickle);
+        let run = |writes: bool, class: Class, full: &dyn Fn() -> bool| throttle_with(Resource::IndexCpu, class, u64::MAX, writes, full, &|| Band::Green, step, trickle, Duration::ZERO);
 
         // The disk is not full: a writing chore, a plain chore and an action all pass at once, with the processor green.
         let t = Instant::now();
@@ -1364,7 +1404,7 @@ mod throttle_tests {
         // A writing chore is held, counted as a catalog-write waiter, until space is freed.
         let full = std::sync::Arc::new(AtomicBool::new(true));
         let f = full.clone();
-        let worker = std::thread::spawn(move || throttle_with(Resource::IndexCpu, Class::Chore, u64::MAX, true, &|| f.load(Relaxed), &|| Band::Green, step, trickle));
+        let worker = std::thread::spawn(move || throttle_with(Resource::IndexCpu, Class::Chore, u64::MAX, true, &|| f.load(Relaxed), &|| Band::Green, step, trickle, Duration::ZERO));
         let t = Instant::now();
         while waiters() == at_start && t.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(2));
@@ -1398,7 +1438,7 @@ mod throttle_tests {
             let (f, n) = (full.clone(), items.clone());
             std::thread::spawn(move || {
                 for _ in 0..8 {
-                    throttle_with(Resource::IndexCpu, Class::Chore, u64::MAX, writes, &|| f.load(Relaxed), &|| Band::Green, Duration::from_millis(5), Duration::from_millis(1));
+                    throttle_with(Resource::IndexCpu, Class::Chore, u64::MAX, writes, &|| f.load(Relaxed), &|| Band::Green, Duration::from_millis(5), Duration::from_millis(1), Duration::ZERO);
                     n.fetch_add(1, Relaxed);
                     std::thread::sleep(Duration::from_millis(10)); // the item's work
                 }
@@ -1609,12 +1649,55 @@ mod progress_tests {
             r.store(false, Relaxed);
         });
         let now = || if red.load(Relaxed) { Band::Red } else { Band::Green };
-        throttle_with(Resource::Io, Class::Chore, u64::MAX, false, &|| false, &now, Duration::from_millis(5), Duration::from_millis(1));
+        throttle_with(Resource::Io, Class::Chore, u64::MAX, false, &|| false, &now, Duration::from_millis(5), Duration::from_millis(1), Duration::ZERO);
         lifter.join().unwrap();
         let spans: Vec<_> = storylight_flight::between(t0, storylight_flight::now_us()).into_iter().filter(|s| s.tid == me && s.cat == "wait").collect();
         storylight_flight::set_enabled(was);
         assert_eq!(spans.len(), 1, "one pause, one span: {spans:?}");
         assert!(spans[0].dur_us >= 30_000, "it lasts from the pause to the resume: {} us", spans[0].dur_us);
+    }
+
+    /// A held chore does not flip with every dip of the band: red, a short clear, red again, then clear for good: it goes on only
+    /// after the band has stayed clear for the hold, once, however many dips came before (JW's log, 2026-11-15: 24,647 flips).
+    #[test]
+    fn a_held_chore_goes_on_only_after_the_band_stays_clear_for_the_hold() {
+        let t0 = Instant::now();
+        let ms = || t0.elapsed().as_millis() as u64;
+        // red until 60 ms, clear 60 to 100 (a blip, shorter than the hold), red 100 to 140, clear from then on
+        let band = || {
+            let t = ms();
+            if t < 60 || (100..140).contains(&t) { Band::Red } else { Band::Green }
+        };
+        let hold = Duration::from_millis(120);
+        throttle_with(Resource::Io, Class::Chore, u64::MAX, false, &|| false, &band, Duration::from_millis(5), Duration::from_millis(1), hold);
+        let went_on_at = ms();
+        assert!(went_on_at >= 140 + 100, "it waited for 120 ms of clear after the last dip (went on at {went_on_at} ms)");
+        assert!(went_on_at < 140 + 400, "...and no longer than that (went on at {went_on_at} ms)");
+        // with no hold it is let go at the first clear moment, as before
+        let t1 = Instant::now();
+        let first_clear = || if t1.elapsed() < Duration::from_millis(30) { Band::Red } else { Band::Green };
+        throttle_with(Resource::Io, Class::Chore, u64::MAX, false, &|| false, &first_clear, Duration::from_millis(5), Duration::from_millis(1), Duration::ZERO);
+        assert!(t1.elapsed() < Duration::from_millis(100), "no hold, no extra wait: {:?}", t1.elapsed());
+    }
+
+    /// However many tasks change state, the screen hears at most about 4 `tasks://changed` a second, and the last change is not lost
+    /// (a trailing emit): 58,000 in 3.7 minutes must be impossible (JW's log, 2026-11-15).
+    #[test]
+    fn task_emits_are_coalesced_to_a_few_a_second() {
+        std::thread::sleep(Duration::from_millis(EMIT_EVERY_MS + 50)); // other tests' emits are out of the window
+        let before = EMITS_SENT.load(Relaxed);
+        let t = Instant::now();
+        let began = t;
+        while t.elapsed() < Duration::from_millis(1000) {
+            for _ in 0..200 {
+                emit(true); // a thousand flips a second
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::thread::sleep(Duration::from_millis(EMIT_EVERY_MS + 100)); // the trailing emit goes out
+        let sent = EMITS_SENT.load(Relaxed) - before;
+        let allowed = began.elapsed().as_millis() as u64 / EMIT_EVERY_MS + 2; // one per window, the first at once, and one more for a timer that fired a little late
+        assert!(sent >= 2 && sent <= allowed, "{sent} emits in {:?} of forced changes: at most one per {EMIT_EVERY_MS} ms ({allowed}), and at least the last one", began.elapsed());
     }
 
     #[test]

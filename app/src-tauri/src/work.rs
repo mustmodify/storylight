@@ -1169,6 +1169,41 @@ mod tests {
         workers.stop();
     }
 
+    /// JW's slow open after the Words model install (2026-11-15): a photo the user opens is measured ahead of a full backlog of
+    /// background analysis (the embedding backlog), within the normal budget: about one job's time, not the backlog's.
+    #[test]
+    fn an_on_screen_photo_is_served_ahead_of_a_full_analysis_backlog() {
+        let names: Vec<String> = (0..60).map(|i| format!("b{i:02}.jpg")).collect();
+        let dir = folder("backlog", &names.iter().map(String::as_str).collect::<Vec<_>>());
+        let open_file = Path::new(&dir).join("b59.jpg"); // the LAST of the backlog: served last unless it jumps the queue
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let open_done = Arc::new(Mutex::new(None::<Instant>));
+        let mut env = stats_env(&published, &measured);
+        let (od, of, count) = (open_done.clone(), open_file.clone(), measured.clone());
+        env.measure = Box::new(move |p| {
+            count.fetch_add(1, SeqCst);
+            std::thread::sleep(Duration::from_millis(40)); // an analysis job takes a moment: the whole backlog is 60 x 40 ms / 2 workers = 1.2 s
+            if p == of.as_path() {
+                *od.lock().unwrap() = Some(Instant::now());
+            }
+            lib::measured_with_stats_probe(lib::ImageStats::default())
+        });
+        let (q, env) = (WorkQueue::new(), Arc::new(env));
+        begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(|_| {}), 200, Duration::from_secs(3600), Duration::ZERO);
+        let workers = Workers::start(&q, 2, {
+            let env = env.clone();
+            move |j| step(&j, &env)
+        });
+        std::thread::sleep(Duration::from_millis(100)); // the backlog is going
+        let asked = Instant::now();
+        q.reprioritise(|j| if j.photo.ends_with("b59.jpg") { (Lane::Open, 0) } else { (Lane::Collection, j.order) });
+        eventually("the on-screen photo to be measured", || open_done.lock().unwrap().is_some());
+        let waited = open_done.lock().unwrap().unwrap().duration_since(asked);
+        assert!(waited < Duration::from_millis(400), "the on-screen photo waited {waited:?} behind the backlog (it would be about 1 s at the back)");
+        eventually("the backlog to finish", || measured.load(SeqCst) == 60);
+        workers.stop();
+    }
+
     /// #382: a nearly-full disk keeps the queue's chores back exactly as red does (every pass writes the catalog or the caches), with the
     /// processor green; an Open job still runs.
     #[test]
