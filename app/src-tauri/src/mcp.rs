@@ -4459,6 +4459,7 @@ mod tests {
     /// test: the model is off unless a test turns it on), and with it combined with another search it is the ordinary search as before.
     #[test]
     fn photo_search_by_words_says_so_where_the_model_is_not_installed() {
+        storylight_library::describe::hide_models_for_tests(true); // whatever this machine's models folder holds (#915: JW's install broke it)
         let dir = std::env::temp_dir().join(format!("sl-mcp-words-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
