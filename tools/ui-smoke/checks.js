@@ -1105,6 +1105,21 @@
       ok("...its radio is on, in the header's card and the drawer's", document.querySelectorAll("[data-view-collection=bento]:checked").length >= 1 && !radio("grid").checked);
       ok("the pick (c) is a 2x2 tile and the rest 1x1, placed on a CSS grid", bgrid().classList.contains("bento") && getComputedStyle(bgrid()).display === "grid" && fig("c").dataset.bento === "2x2" && ["a", "b", "d", "e", "f"].every((n) => fig(n).dataset.bento === "1x1"), [...document.querySelectorAll(".stack-loupe .frame-grid figure")].map((f) => f.dataset.bento).join());
       ok("...the pick's tile is as wide as two cells and a gap, and no tile overlaps another", (() => { const r = fig("c").getBoundingClientRect(), o = fig("a").getBoundingClientRect(); return r.width > o.width * 1.9 && r.height > o.height * 1.9; })());
+      // #923: the Bento shows the photo only; the focused tile is outlined; the keyboard still flags
+      const bfigs = () => [...document.querySelectorAll(".stack-loupe:not(.leaving) .frame-grid figure")];
+      bfigs().forEach((f) => f.querySelector(".tile-line")?.getAnimations().forEach((x) => x.finish()));
+      focusFile = "a.cr3";
+      frameSelection = new Set();
+      paintFrameSelection(document.querySelector(".stack-loupe:not(.leaving)"));
+      ok("#923: in Bento no name line shows at rest on any tile", bfigs().length === 6 && bfigs().every((f) => parseFloat(getComputedStyle(f.querySelector(".tile-line")).opacity) === 0));
+      ok("...no flag, trophy or shortlist mark, and no label edge, is drawn", bfigs().every((f) => [...f.querySelectorAll(".flag-badge, .trophy-badge, .tl-mark, .shortlist-mark, .q-badge, .badge-row")].every((b) => getComputedStyle(b).display === "none")) && bfigs().every((f) => getComputedStyle(f, "::after").content === "none" || getComputedStyle(f, "::after").display === "none"));
+      ok("...and the pick (c) has no outline at rest", getComputedStyle(fig("c"), "::before").display === "none" && getComputedStyle(fig("b"), "::before").display === "none");
+      ok("...the photo covers its whole tile, rounded", (() => { const f = fig("b"), i = f.querySelector("img.thumb"), fr = f.getBoundingClientRect(), ir = i.getBoundingClientRect(); return Math.abs(ir.width - fr.width) < 1 && Math.abs(ir.height - fr.height) < 1 && parseFloat(getComputedStyle(i).borderTopLeftRadius) >= 8; })());
+      ok("the focused tile (a) is outlined, thinly", fig("a").classList.contains("focus") && getComputedStyle(fig("a"), "::before").display !== "none" && parseFloat(getComputedStyle(fig("a"), "::before").borderTopWidth) <= 3 && parseFloat(getComputedStyle(fig("a"), "::before").borderTopWidth) > 0);
+      press("p");
+      ok("P on the focused tile still picks it (state changes, nothing drawn on the tile)", flagMap["e:/x/a.cr3"] === 1 && getComputedStyle(fig("a").querySelector(".tile-line")).opacity === "0" && [...fig("a").querySelectorAll(".flag-badge, .trophy-badge")].every((b) => getComputedStyle(b).display === "none"));
+      setFlags({ "e:/x/c.cr3": 1 });
+      layoutDrawer();
       setFlagFilter("picks");
       layoutDrawer();
       ok("the Filter applies in Bento: Picked shows only c", names() === "c", names());
@@ -1112,6 +1127,7 @@
       document.querySelector('.stack-loupe #card-view-stack [data-view-collection="grid"]').click();
       layoutDrawer();
       ok("Grid in the drawer's View card turns the same drawer into the even grid: titled Grid, no bento tiles left", gridViewOpen() && SL.getState().view.library.view === "grid" && !bgrid().classList.contains("bento") && getComputedStyle(bgrid()).display !== "grid" && !fig("c").dataset.bento && !document.body.classList.contains("bento-view") && document.querySelector(".stack-loupe .loupe-title").textContent === "Grid" && rememberedCollectionView("E:/x") === "grid");
+      ok("#923: Grid still shows its names (the line under each photo)", bfigs().length >= 4 && bfigs().every((f) => { const l = f.querySelector(".tile-line"); return parseFloat(getComputedStyle(l).opacity) === 1 && getComputedStyle(l.querySelector(".tl-name")).display !== "none"; }));
       press("Escape");
       ok("(Esc closes it back to the stacks)", !gridViewOpen() && rememberedCollectionView("E:/x") === "stacks");
       setFlags({});
