@@ -181,7 +181,7 @@ function setSortKey(which, key) {
     reorderOpenDrawer();
   } else {
     renderCollectionLive(stackOpen());
-    if (shortlistViewOpen()) reorderOpenDrawer(); // the Shortlist view is sorted by the collection's Sort (#839)
+    if (gridViewOpen()) reorderOpenDrawer(); // the Grid view is sorted by the collection's Sort (#839)
   }
 }
 // loose: a memo of the open stack as the drawer shows it, so reading it costs nothing until the stack or the order shown changes
@@ -208,9 +208,9 @@ function settleDrawerOrder() {
 }
 function drawerFrames(frames) {
   frames = frames.filter((f) => !isIgnored(f) && framePasses(f.path));
-  // The Shortlist view's frames come in the collection's Sort order already (the derived stack is sorted by it), and every shortlisted photo shows: no stack
+  // The Grid view's frames come in the collection's Sort order already (the derived stack is sorted by it), and every shortlisted photo shows: no stack
   // sort, no bracket tucked behind its base (#839)
-  if (shortlistViewOpen()) return frames;
+  if (gridViewOpen()) return frames;
   const ordered = sortFrames(frames, sortKeys.stack, flagOf, rankFrames);
   // Tuck a bracket's other RAWS behind its base, unless the user opened it. A bracket's result (the merged DNG, the camera's JPEG) is what the
   // bracket is for, and never tucked (#841: it vanished behind the badge after a restart, "merge is gone").
@@ -489,7 +489,7 @@ function wireFrameFigures(g0, panel) {
       noteStackFocus();
       paintFrameSelection(panel);
       // A click SELECTS (#881, JW 2026-11-08), and nothing opens, so nothing waits for a second click. Once preview-view is open, a plain click on
-      // another frame shows that photo in it. The Shortlist view (#839) always worked this way: now a stack does too.
+      // another frame shows that photo in it. The Grid view (#839) always worked this way: now a stack does too.
       if (plain && previewViewIsOpen()) previewViewShow(fig.dataset.path);
     });
 

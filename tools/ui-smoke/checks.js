@@ -813,8 +813,8 @@
     }
   });
 
-  // --- the Shortlist view (#839 slice 2): the View button, the drawer on the synthetic stack, and what must never reach the real stacks -------
-  section("the shortlist view", () => {
+  // --- the Grid and Bento views (#839 slice 2, #900): the View button, the drawer on the synthetic stack, and what must never reach the real stacks -------
+  section("the grid view", () => {
     const body = document.getElementById("library-body");
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, develop: openInDevelop, map: { ...shortlistMap }, flags: { ...flagMap }, filter: flagFilter, groupings, html: body.innerHTML, fail: window.__SL_BUS_FAIL, sel: new Set(selectedGroupings), sort: sortKeys.collection, store: (() => { try { return localStorage.getItem(COLLECTION_VIEW_STORE); } catch (e) { return null; } })() };
     const mark = window.__SL_CALLS.length;
@@ -832,7 +832,7 @@
       openInDevelop = () => {};
       libraryWas = onScreen("library");
       setScreen("library");
-      const SLK = SLState.SHORTLIST_KEY;
+      const SLK = SLState.GRID_KEY;
       const names = () => [...document.querySelectorAll(".stack-loupe:not(.leaving) .frame-grid figure[data-file]")].map((f) => f.dataset.file.replace(".cr3", "")).join("");
       const press = (key, extra = {}, target = document.body) => target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra }));
       const fig = (n) => document.querySelector(`.stack-loupe:not(.leaving) figure[data-file="${n}.cr3"]`);
@@ -845,59 +845,65 @@
       // ---- the View button on the collection header, with nothing on the shortlist yet
       const btn = document.querySelector(".collection-head .actions-main #menu-view-collection");
       ok("the collection header has a View button, in the main actions, hidden like Sort and Filter for an empty folder", !!btn && btn.textContent.trim() === "View" && !!btn.closest(".hmenu.frame-only") && !!btn.querySelector("svg"), btn && btn.outerHTML.slice(0, 120));
-      ok("its card has two radios, Stacks and Shortlist, under their own names and attributes (not the drawer View card's)", !!radio("stacks") && !!radio("shortlist") && radio("stacks").name === "view-collection" && radio("stacks").checked && !document.querySelector("#card-view-collection [data-view-size], #card-view-collection [data-view-mode]"));
-      ok("with nothing on the shortlist the Shortlist radio is disabled and says 0 on the shortlist", radio("shortlist").disabled && /0 on the shortlist/.test(radio("shortlist").parentElement.textContent), radio("shortlist").parentElement.textContent);
-      setCollectionView("shortlist");
-      ok("choosing Shortlist with nothing on it opens nothing", !shortlistViewOpen() && openGrouping === null && !document.querySelector(".stack-loupe"));
+      ok("its card has three radios, Stacks, Grid and Bento, under their own names and attributes (not the drawer View card's), Stacks on", !!radio("stacks") && !!radio("grid") && !!radio("bento") && COLLECTION_VIEWS.map((v) => v.id).join() === "stacks,grid,bento" && [...document.querySelectorAll("#card-view-collection label")].map((l) => l.textContent.trim()).join() === "Stacks,Grid,Bento" && radio("stacks").name === "view-collection" && radio("stacks").checked && !radio("grid").disabled && !document.querySelector("#card-view-collection [data-view-size], #card-view-collection [data-view-mode]"));
+      const keepGroupings = groupings;
+      groupings = [];
+      setCollectionView("grid");
+      ok("choosing Grid on a collection with no photos opens nothing", !gridViewOpen() && openGrouping === null && !document.querySelector(".stack-loupe"));
+      groupings = keepGroupings;
 
       // ---- the spike: the synthetic stack through the drawer, the preview and the full view leaves the real stacks exactly as they were
       for (const p of ["a", "c", "e", "f"]) shortlistMap[pathKey(`E:/x/${p}.cr3`)] = true;
       renderCollection();
       const before = { stacks: data().stacks, stackOf: data().stackOf, open: data().open, order: data().order, keys: Object.keys(data().stacks).join(), index: JSON.stringify(data().stackOf) };
       const unchanged = () => data().stacks === before.stacks && data().stackOf === before.stackOf && data().open === before.open && data().order === before.order && Object.keys(data().stacks).join() === before.keys && JSON.stringify(data().stackOf) === before.index;
-      ok("the Shortlist radio is on and counts the photos", !radio("shortlist").disabled && /4/.test(radio("shortlist").parentElement.textContent), radio("shortlist").parentElement.textContent);
-      radio("shortlist").click();
-      ok("choosing Shortlist opens the drawer on the synthetic stack (the store's open stack is its key, the view says so)", shortlistViewOpen() && openGrouping === SLK && SL.getState().view.library.view === "shortlist" && !!document.querySelector(`.stack-loupe[data-key="${SLK}"]`) && document.body.classList.contains("shortlist-view"), String(openGrouping));
+      radio("grid").click();
+      ok("choosing Grid opens the drawer on the synthetic stack (the store's open stack is its key, the view says so)", gridViewOpen() && openGrouping === SLK && SL.getState().view.library.view === "grid" && !!document.querySelector(`.stack-loupe[data-key="${SLK}"]`) && document.body.classList.contains("grid-view"), String(openGrouping));
+      ok("Grid shows EVERY photo the Filter lets through, flat, in Sort order: the shortlist is not a filter of the view (a, b, c, d, e, f)", names() === "abcdef" && !document.querySelector(".stack-loupe .grouping, .stack-loupe .stack"), names());
+      setFlagFilter("purs"); // the Filter card's Shortlisted box (with every flag): the shortlisted photos, the rest of this section is about those
+      ok("ticking Shortlisted in the Filter narrows it to the shortlisted photos (a, c, e, f)", names() === "acef", names());
       ok("SPIKE: the drawer on the synthetic stack leaves data.stacks and data.stackOf exactly as they were", unchanged(), JSON.stringify(Object.keys(data().stacks)));
       ok("...and openLoupeG is the derived stack, which is not among the stacks", openLoupeG.key === SLK && openLoupeG.synthetic === true && !data().stacks[SLK] && !Object.values(data().stackOf).includes(SLK));
       fig("c").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
       ok("SPIKE: the preview view on it (level 3) leaves them exactly as they were", previewViewIsOpen() && previewView.g.key === SLK && SL.getState().view.library.level === 3 && unchanged());
       fig("c").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
       ok("SPIKE: and the full view (a double click in the rail) too; its stack is the derived one", fullViewIsOpen() && fullView.g.key === SLK && unchanged(), fullViewIsOpen() && fullView.g && fullView.g.key);
-      ok("...full-view steps through the shortlisted photos only", fullView.frames.map((f) => f.filename).join() === "a.cr3,c.cr3,e.cr3,f.cr3", fullView.frames.map((f) => f.filename).join());
+      ok("...full-view steps through the photos the Filter shows", fullView.frames.map((f) => f.filename).join() === "a.cr3,c.cr3,e.cr3,f.cr3", fullView.frames.map((f) => f.filename).join());
       press("Escape");
       ok("(full-view closed, still the preview)", !fullViewIsOpen() && previewViewIsOpen() && unchanged());
       previewViewClose();
-      ok("...and closing the preview leaves the drawer open on the shortlist, the stacks untouched", shortlistViewOpen() && !previewViewIsOpen() && unchanged());
+      ok("...and closing the preview leaves the drawer open on the Grid, the stacks untouched", gridViewOpen() && !previewViewIsOpen() && unchanged());
 
       // ---- what the view shows
-      ok("the Shortlist view shows exactly the shortlisted photos, flat, in the collection's Sort order (shoot time)", names() === "acef", names());
+      ok("the Grid with Shortlisted ticked shows exactly the shortlisted photos, flat, in the collection's Sort order (shoot time)", names() === "acef", names());
       ok("...with no stack tiles: no card in the drawer, the stack column is hidden", !document.querySelector(".stack-loupe .grouping, .stack-loupe .stack") && getComputedStyle(body).display === "none");
       ok("...and the drawer starts at the left edge: there is no stack column beside it", getComputedStyle(document.querySelector(".stack-loupe")).left === "0px");
-      ok("the header says how many are on the shortlist", sub() === "4 on the shortlist" && document.querySelector(".stack-loupe .loupe-title").textContent === "Shortlist", sub());
+      ok("the header says how many are shown and hidden, and the title is Grid", sub() === "4 photos \u00b7 2 hidden" && document.querySelector(".stack-loupe .loupe-title").textContent === "Grid", sub());
       setFlags({ "e:/x/f.cr3": 1, "e:/x/a.cr3": -1 });
-      document.querySelector('#card-sort-shortlist [data-sort="flag"]').click();
-      ok("the drawer's Sort card is the collection's Sort: Flag puts the pick first, the reject last", sortKeys.collection === "flag" && shortlistViewOpen() && names() === "fcea", names() + " " + sortKeys.collection);
-      document.querySelector('#card-sort-shortlist [data-sort="time"]').click();
+      document.querySelector('#card-sort-grid [data-sort="flag"]').click();
+      ok("the drawer's Sort card is the collection's Sort: Flag puts the pick first, the reject last", sortKeys.collection === "flag" && gridViewOpen() && names() === "fcea", names() + " " + sortKeys.collection);
+      document.querySelector('#card-sort-grid [data-sort="time"]').click();
       ok("...and Shoot time puts them back", sortKeys.collection === "time" && names() === "acef", names());
 
       // ---- the flag filter and the Shortlisted filter apply, and the header says what is hidden
       setFlags({ "e:/x/f.cr3": 1, "e:/x/a.cr3": -1, "e:/x/b.cr3": 1 });
       setFlagFilter("picks");
-      ok("the flag filter applies in the Shortlist view (Picked: the shortlisted picks only, not b which is a pick off the shortlist)", names() === "f", names());
-      ok("...the header says what is hidden", sub() === "1 of 4 on the shortlist \u00b7 3 hidden", sub());
-      ok("...the drawer's own Filter card shows the filter and its counts", document.querySelector('#card-filter-shortlist input[data-flag="p"]').checked && !document.querySelector('#card-filter-shortlist input[data-flag="u"]').checked && document.querySelector('#card-filter-shortlist .hcount[data-count="s"]').textContent === "4");
+      ok("the flag filter applies in the Grid (Picked: every pick, b and f, shortlisted or not)", names() === "bf", names());
+      ok("...the header says what is hidden", sub() === "2 photos \u00b7 4 hidden", sub());
+      ok("...the drawer's own Filter card shows the filter and its counts", document.querySelector('#card-filter-grid input[data-flag="p"]').checked && !document.querySelector('#card-filter-grid input[data-flag="u"]').checked && document.querySelector('#card-filter-grid .hcount[data-count="s"]').textContent === "4");
       setFlagFilter("us");
-      ok("Shortlisted + Unflagged: the shortlisted photos with no flag (c, e)", names() === "ce" && sub() === "2 of 4 on the shortlist \u00b7 2 hidden", names() + " " + sub());
-      document.querySelector('#card-filter-shortlist input[data-flag="u"]').click();
+      ok("Shortlisted + Unflagged: the shortlisted photos with no flag (c, e)", names() === "ce" && sub() === "2 photos \u00b7 4 hidden", names() + " " + sub());
+      document.querySelector('#card-filter-grid input[data-flag="u"]').click();
       ok("ticking the Filter card in the drawer changes the filter (Unflagged off: nothing is left of Shortlisted alone)", flagFilter === "s" && names() === "", flagFilter + " " + names());
       setFlagFilter("all");
-      ok("the filter off: all four again", names() === "acef" && sub() === "4 on the shortlist", names());
+      ok("the filter off: every photo again", names() === "abcdef" && sub() === "6 photos", names());
+      setFlagFilter("purs");
+      ok("(Shortlisted ticked again: the four)", names() === "acef" && sub() === "4 photos \u00b7 2 hidden", names());
 
       // ---- the cursor, a single click, a double click, the rail, next and previous
       focusFile = "a.cr3";
       fig("c").click();
-      ok("a single click in the Shortlist view selects and puts the cursor there, and opens nothing", focusFile === "c.cr3" && frameSelection.has("c.cr3") && !previewViewIsOpen());
+      ok("a single click in the Grid selects and puts the cursor there, and opens nothing", focusFile === "c.cr3" && frameSelection.has("c.cr3") && !previewViewIsOpen());
       fig("c").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
       ok("a double click opens the preview view: level 3, on that photo", previewViewIsOpen() && previewView.path === "E:/x/c.cr3" && SL.getState().view.library.level === 3);
       ok("...the rail on the left lists only the shortlisted photos, as single tiles, and the picture is to its right", names() === "acef" && (() => { const l = document.querySelector(".stack-loupe"); return l.offsetLeft === 0 && Math.abs(document.querySelector("#preview-view").getBoundingClientRect().left - (l.offsetLeft + l.offsetWidth)) <= 1; })(), names()); // (layout boxes: the drawer may still be sliding in)
@@ -913,23 +919,23 @@
       ok("previous walks back to the first and stops there (a)", focusFile === "a.cr3" && previewView.path === "E:/x/a.cr3", focusFile);
       ok("(none of it touched the real stacks)", unchanged());
 
-      // ---- S in the Shortlist view removes the photo: it leaves the rail, the cursor and the preview move on
+      // ---- S in the Grid with Shortlisted ticked removes the photo: it leaves the rail, the cursor and the preview move on
       focusFile = "e.cr3";
       frameSelection = new Set(["e.cr3"]);
       previewViewFollow();
       press("s");
-      ok("S in the Shortlist view takes the photo off the shortlist, and it leaves the rail", !shortlistedOf("E:/x/e.cr3") && names() === "acf", names());
-      ok("...the cursor and the preview moved on to the next photo, the preview still open, the stacks untouched", focusFile === "f.cr3" && previewViewIsOpen() && previewView.path === "E:/x/f.cr3" && !frameSelection.has("e.cr3") && unchanged(), `${focusFile} ${previewView && previewView.path}`);
+      ok("S in the Grid takes the photo off the shortlist, and with Shortlisted ticked it leaves the rail", !shortlistedOf("E:/x/e.cr3") && names() === "acf", names());
+      ok("...the cursor and the preview moved on to the next photo, the preview still open, the stacks untouched", focusFile === "f.cr3" && previewViewIsOpen() && previewView.path === "E:/x/f.cr3" && !frameSelection.has("e.cr3") && unchanged(), `${focusFile} ${previewView && previewView.path} ${names()} ${previewViewIsOpen()} ${unchanged()} ${[...frameSelection]}`);
       previewViewClose();
-      ok("...the header counts one fewer", sub() === "3 on the shortlist", sub());
+      ok("...the header counts one fewer", sub() === "3 photos \u00b7 3 hidden", sub());
       fact("E:/x/b.cr3", true);
-      ok("a photo put on the shortlist (here by a fact, as Claude or an undo would) comes into the view, in its place in the order", names() === "abcf" && sub() === "4 on the shortlist" && unchanged(), names());
+      ok("a photo put on the shortlist (here by a fact, as Claude or an undo would) comes into the view, in its place in the order", names() === "abcf" && sub() === "4 photos \u00b7 2 hidden" && unchanged(), names());
       fact("E:/x/b.cr3", false);
       ok("...and leaves it again", names() === "acf");
       shortlistMap[pathKey("E:/x/e.cr3")] = true;
       ok("(e back on it, via the store)", names() === "acef", names());
 
-      // ---- what a stack has that the Shortlist view must not
+      // ---- what a stack has that the Grid must not
       ok("no rename: no pencil, and the title does nothing when clicked", !document.querySelector(".stack-loupe .loupe-rename") && (document.querySelector(".stack-loupe .loupe-title").click(), !document.querySelector(".stack-loupe .loupe-namerow input")));
       ok("no Utilities card: no Auto fix of the whole stack, no Dissolve", !document.querySelector('.stack-loupe [data-act="dissolve"], .stack-loupe [data-act="auto-stack"], .stack-loupe #menu-stack-utilities'));
       ok("no stack Sort card (Sort is the collection's)", !document.querySelector(".stack-loupe #card-sort-stack"));
@@ -939,7 +945,7 @@
       focusFile = "c.cr3";
       press("ArrowRight", { ctrlKey: true });
       press("ArrowLeft", { ctrlKey: true });
-      ok("Ctrl+Right and Ctrl+Left do nothing: the shortlist is one list, no neighbouring stack, the cursor stays", openGrouping === SLK && document.querySelector(".stack-loupe:not(.leaving)").dataset.key === k0 && focusFile === "c.cr3" && switchTarget === null, `${openGrouping} ${focusFile}`);
+      ok("Ctrl+Right and Ctrl+Left do nothing: the Grid is one list, no neighbouring stack, the cursor stays", openGrouping === SLK && document.querySelector(".stack-loupe:not(.leaving)").dataset.key === k0 && focusFile === "c.cr3" && switchTarget === null, `${openGrouping} ${focusFile}`);
       const sentStack = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && /^stack\./.test(c.args.topic));
       fig("c").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 100, clientY: 100, pointerId: 1 }));
       fig("c").dispatchEvent(new PointerEvent("pointermove", { bubbles: true, button: 0, clientX: 300, clientY: 300, pointerId: 1 }));
@@ -956,62 +962,84 @@
       try { lastOpenStack = ""; publishLibraryAttention(); } finally { Bus.publish = publish; }
       ok("what the open drawer tells Claude is photo paths only, never the synthetic key", sentAttention.length === 1 && sentAttention[0].payload.open.join() === "E:/x/a.cr3,E:/x/c.cr3,E:/x/e.cr3,E:/x/f.cr3" && !/shortlist\)/.test(JSON.stringify(sentAttention)), JSON.stringify(sentAttention));
 
-      // ---- flags work in the Shortlist view
+      // ---- flags work in the Grid
       frameSelection = new Set();
       focusFile = "c.cr3";
       press("p");
-      ok("flags still work in the Shortlist view: P picks the photo on the cursor", flagMap["e:/x/c.cr3"] === 1 && names() === "acef");
+      ok("flags still work in the Grid: P picks the photo on the cursor", flagMap["e:/x/c.cr3"] === 1 && names() === "acef");
 
       // ---- the choice is remembered per collection, and does not leak
       const stored = () => { try { return JSON.parse(localStorage.getItem(COLLECTION_VIEW_STORE) || "{}"); } catch (e) { return {}; } };
-      ok("choosing Shortlist was remembered for this collection only, under its path key", stored()[pathKey("E:/x")] === "shortlist" && Object.keys(stored()).length === 1, JSON.stringify(stored()));
-      ok("another collection is unaffected", rememberedCollectionView("E:/y") === "stacks" && rememberedCollectionView("E:/x") === "shortlist");
+      ok("choosing Grid was remembered for this collection only, under its path key", stored()[pathKey("E:/x")] === "grid" && Object.keys(stored()).length === 1, JSON.stringify(stored()));
+      ok("another collection is unaffected", rememberedCollectionView("E:/y") === "stacks" && rememberedCollectionView("E:/x") === "grid");
       press("Escape");
-      ok("Esc closes the Shortlist view back to the collection's stacks, and that is remembered", !shortlistViewOpen() && openGrouping === null && !document.querySelector(".stack-loupe:not(.leaving)") && rememberedCollectionView("E:/x") === "stacks" && JSON.stringify(stored()) === "{}", JSON.stringify(stored()));
-      ok("...the header's radio shows Stacks again", radio("stacks").checked && !radio("shortlist").checked);
-      radio("shortlist").click();
-      ok("(Shortlist again from the header)", shortlistViewOpen() && rememberedCollectionView("E:/x") === "shortlist");
+      ok("Esc closes the Grid back to the collection's stacks, and that is remembered", !gridViewOpen() && openGrouping === null && !document.querySelector(".stack-loupe:not(.leaving)") && rememberedCollectionView("E:/x") === "stacks" && JSON.stringify(stored()) === "{}", JSON.stringify(stored()));
+      ok("...the header's radio shows Stacks again", radio("stacks").checked && !radio("grid").checked);
+      radio("grid").click();
+      ok("(Grid again from the header)", gridViewOpen() && rememberedCollectionView("E:/x") === "grid");
       document.querySelector('.stack-loupe #card-view-stack [data-view-collection="stacks"]').click();
-      ok("Stacks in the drawer's own View card goes back too", !shortlistViewOpen() && rememberedCollectionView("E:/x") === "stacks");
-      document.querySelector('#card-view-collection [data-view-collection="shortlist"]').click();
+      ok("Stacks in the drawer's own View card goes back too", !gridViewOpen() && rememberedCollectionView("E:/x") === "stacks");
+      document.querySelector('#card-view-collection [data-view-collection="grid"]').click();
       document.querySelector('.stack-loupe [data-act="back"]').click();
-      ok("the close button of the drawer does the same", !shortlistViewOpen() && rememberedCollectionView("E:/x") === "stacks");
-      document.querySelector('#card-view-collection [data-view-collection="shortlist"]').click();
+      ok("the close button of the drawer does the same", !gridViewOpen() && rememberedCollectionView("E:/x") === "stacks");
+      document.querySelector('#card-view-collection [data-view-collection="grid"]').click();
       document.querySelector(".stack-loupe .loupe-coll").click();
-      ok("...and so does the collection link above the title", !shortlistViewOpen() && rememberedCollectionView("E:/x") === "stacks");
+      ok("...and so does the collection link above the title", !gridViewOpen() && rememberedCollectionView("E:/x") === "stacks");
 
-      // a collection entered again opens in the remembered view, once its shortlist and stacks are in; an empty shortlist falls back to Stacks
-      rememberCollectionView("E:/x", "shortlist");
+      // a collection entered again opens in the remembered view once its stacks are in
+      rememberCollectionView("E:/x", "bento");
       armRememberedView(openCollection);
-      ok("entering a collection left in the Shortlist view arms it, and waits for the shortlist to be read", !!shortlistViewPending && !shortlistViewOpen());
-      shortlistReadFor("E:/x");
-      ok("...and opens the Shortlist view when the shortlist is in", shortlistViewOpen() && names() === "acef" && shortlistViewPending === null, String(shortlistViewPending));
+      ok("entering a collection left in the Bento arms it (and the pre-#900 \"shortlist\" is Stacks)", !!gridViewPending && gridViewPending.view === "bento" && !gridViewOpen());
+      tryRememberedView();
+      ok("...and opens the Bento when the stacks are in", gridViewOpen() && SL.getState().view.library.view === "bento" && gridViewPending === null && document.querySelector(".stack-loupe .loupe-title").textContent === "Bento", String(gridViewPending));
       closeLoupe();
       armRememberedView({ path: "E:/y" });
-      ok("a collection never left in it arms nothing", shortlistViewPending === null);
-      for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+      ok("a collection never left in it arms nothing", gridViewPending === null);
+      try { const m = JSON.parse(localStorage.getItem(COLLECTION_VIEW_STORE) || "{}"); m[pathKey("E:/x")] = "shortlist"; localStorage.setItem(COLLECTION_VIEW_STORE, JSON.stringify(m)); } catch (e) {}
       armRememberedView(openCollection);
-      shortlistReadFor("E:/x");
-      ok("a collection whose shortlist is empty stays on Stacks, and the arming is spent", !shortlistViewOpen() && shortlistViewPending === null);
+      ok("an old remembered \"shortlist\" arms nothing: it is Stacks", gridViewPending === null && rememberedCollectionView("E:/x") === "stacks");
       rememberCollectionView("E:/x", "stacks");
 
-      // the last photo coming off the shortlist takes the view back to the stacks
-      shortlistMap[pathKey("E:/x/a.cr3")] = true;
-      openShortlistView();
-      ok("(Shortlist view on one photo)", shortlistViewOpen() && names() === "a");
-      focusFile = "a.cr3";
-      press("s");
-      ok("taking the last photo off the shortlist closes the view back to the stacks", !shortlistViewOpen() && openGrouping === null && !document.querySelector(".stack-loupe:not(.leaving)"));
       ok("(and never, in all of it, did the real stacks change)", unchanged());
+
+      // ---- the Bento (#900): the same drawer, the same photos, laid out as tiles of different sizes
+      const plan = (items, cols) => JSON.stringify(bentoPlan(items, cols).map((t) => [t.col, t.row, t.w, t.h]));
+      const one = { ar: 1.5 }, wide = { ar: 16 / 9 }, tall = { ar: 9 / 16 }, pickd = { ar: 1.5, pick: true };
+      ok("the bento rule: a pick is 2x2, a wide photo 2x1, a tall one 1x2, the rest 1x1", JSON.stringify([pickd, wide, tall, one, { ar: 1.6 }, { ar: 0.7 }].map((i) => bentoSpan(i, 4))) === JSON.stringify([{ w: 2, h: 2 }, { w: 2, h: 1 }, { w: 1, h: 2 }, { w: 1, h: 1 }, { w: 1, h: 1 }, { w: 1, h: 1 }]));
+      ok("...and never wider than the columns there are (a pick in one column is 1x1)", JSON.stringify(bentoSpan(pickd, 1)) === JSON.stringify({ w: 1, h: 1 }) && JSON.stringify(bentoSpan(wide, 1)) === JSON.stringify({ w: 1, h: 1 }));
+      ok("bentoPlan packs in order, each tile in the first free place", plan([pickd, one, one, one, one, wide, tall], 4) === "[[0,0,2,2],[2,0,1,1],[3,0,1,1],[2,1,1,1],[3,1,1,1],[0,2,2,1],[2,2,1,2]]", plan([pickd, one, one, one, one, wide, tall], 4));
+      ok("...a small tile fills the hole a big one left beside it", plan([wide, pickd, one], 3) === "[[0,0,2,1],[0,1,2,2],[2,0,1,1]]", plan([wide, pickd, one], 3));
+      ok("...no two tiles overlap, whatever the mix, and an empty set is an empty plan", (() => { const mix = Array.from({ length: 60 }, (_, i) => [one, wide, tall, pickd][(i * 7) % 4]); const cells = new Set(); for (const t of bentoPlan(mix, 5)) for (let r = 0; r < t.h; r++) for (let c = 0; c < t.w; c++) { const k = `${t.col + c},${t.row + r}`; if (cells.has(k) || t.col + c >= 5) return false; cells.add(k); } return bentoPlan([], 5).length === 0; })());
+      closeLoupe();
+      setFlagFilter("all");
+      setFlags({ "e:/x/c.cr3": 1 });
+      radio("bento").click();
+      layoutDrawer();
+      const bgrid = () => document.querySelector(".stack-loupe:not(.leaving) .frame-grid");
+      ok("choosing Bento opens the same drawer on the synthetic stack: titled Bento, the view says bento, no stacks, every photo (a to f)", gridViewOpen() && SL.getState().view.library.view === "bento" && document.querySelector(".stack-loupe .loupe-title").textContent === "Bento" && document.body.classList.contains("bento-view") && names() === "abcdef" && !document.querySelector(".stack-loupe .grouping, .stack-loupe .stack"), names());
+      ok("...and remembered per collection as bento", rememberedCollectionView("E:/x") === "bento");
+      ok("...its radio is on, in the header's card and the drawer's", document.querySelectorAll("[data-view-collection=bento]:checked").length >= 1 && !radio("grid").checked);
+      ok("the pick (c) is a 2x2 tile and the rest 1x1, placed on a CSS grid", bgrid().classList.contains("bento") && getComputedStyle(bgrid()).display === "grid" && fig("c").dataset.bento === "2x2" && ["a", "b", "d", "e", "f"].every((n) => fig(n).dataset.bento === "1x1"), [...document.querySelectorAll(".stack-loupe .frame-grid figure")].map((f) => f.dataset.bento).join());
+      ok("...the pick's tile is as wide as two cells and a gap, and no tile overlaps another", (() => { const r = fig("c").getBoundingClientRect(), o = fig("a").getBoundingClientRect(); return r.width > o.width * 1.9 && r.height > o.height * 1.9; })());
+      setFlagFilter("picks");
+      layoutDrawer();
+      ok("the Filter applies in Bento: Picked shows only c", names() === "c", names());
+      setFlagFilter("all");
+      document.querySelector('.stack-loupe #card-view-stack [data-view-collection="grid"]').click();
+      layoutDrawer();
+      ok("Grid in the drawer's View card turns the same drawer into the even grid: titled Grid, no bento tiles left", gridViewOpen() && SL.getState().view.library.view === "grid" && !bgrid().classList.contains("bento") && getComputedStyle(bgrid()).display !== "grid" && !fig("c").dataset.bento && !document.body.classList.contains("bento-view") && document.querySelector(".stack-loupe .loupe-title").textContent === "Grid" && rememberedCollectionView("E:/x") === "grid");
+      press("Escape");
+      ok("(Esc closes it back to the stacks)", !gridViewOpen() && rememberedCollectionView("E:/x") === "stacks");
+      setFlags({});
 
       // a real stack opened afterwards is a real stack
       expandStack(groupings[0], null);
-      ok("a real stack opened after it is a real stack again: its key, the stack Sort and Utilities, and a name to edit", openGrouping === "k1" && SL.getState().view.library.view === "stacks" && !!document.querySelector(".stack-loupe .loupe-rename") && !!document.querySelector(".stack-loupe #card-sort-stack") && !!document.querySelector('.stack-loupe [data-act="dissolve"]') && !document.body.classList.contains("shortlist-view"));
+      ok("a real stack opened after it is a real stack again: its key, the stack Sort and Utilities, and a name to edit", openGrouping === "k1" && SL.getState().view.library.view === "stacks" && !!document.querySelector(".stack-loupe .loupe-rename") && !!document.querySelector(".stack-loupe #card-sort-stack") && !!document.querySelector('.stack-loupe [data-act="dissolve"]') && !document.body.classList.contains("grid-view"));
     } finally {
       if (fullViewIsOpen()) fullViewClose();
       try { previewViewClose(); } catch (e) {}
       closeLoupe();
-      shortlistViewPending = null;
+      gridViewPending = null;
       legacyBack();
       toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
