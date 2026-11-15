@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
-use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
+use crate::mutations::{auto, backdrop, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
 use crate::mutations::{collection, collection_privacy, label_name, overflow, photo_collection, photo_delete, photo_export, photo_remove, timeline};
 
 /// What a command can see when it is asked to run (or whether it can).
@@ -241,6 +241,13 @@ const HUE_GET_AGENT: Agent = Agent {
 };
 
 const MASK_ADD_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"group":{"type":"string","enum":["sky","plants","person","water","building","ground","subject"],"description":"What to select."},"name":{"type":"string","description":"What to call the mask (default: the group)."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["path","group"]}"#;
+
+const BACKDROP_SMOOTH_PARAMS: &str = r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos."},"strength":{"type":"number","minimum":0,"maximum":100,"description":"Smooth's slider on the mask, 0 to 100 (default 60)."},"keep_shadows":{"type":"boolean","description":"Cast shadows are always left alone; only true (the default) is accepted."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths"]}"#;
+
+const BACKDROP_SMOOTH_AGENT: Agent = Agent {
+    about: "Smooth the backdrop of one or several photos (a studio's paper, wall or floor behind a subject): adds a mask named \"Smooth backdrop\" to each photo and puts Smooth on it, so the broad creases and ridges of the backdrop are flattened while its grain, colour, the fall of the light and its cast shadows stay. The mask is the wall and floor the region model sees, less the subject and a margin around it (the creases right under and beside the subject are left alone). Needs the subject model (models_list). Run as a task (a few seconds a photo; the reply is the task's id, it shows in the Tasks panel and says the share of each frame it smoothed when it ends); all the photos are changed as ONE undoable step in the library history (history_undo, no scope). The mask stays an ordinary, editable mask: change its Smooth, Amount or Invert (develop_set `masks`, or the Masks card), or delete it. A second run replaces the mask the first made. A photo with no wall or floor in it is left alone and named in the task's last line.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos."},"strength":{"type":"number","minimum":0,"maximum":100,"description":"Smooth's slider on the mask, 0 to 100 (default 60)."},"keep_shadows":{"type":"boolean","description":"Cast shadows are always left alone; only true (the default) is accepted."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
+};
 
 const MASK_SKY_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"mask":{"type":"string","description":"The id of the Sky mask in the photo's edit."},"mode":{"type":"string","enum":["clear","whole"],"description":"clear: the sky with the clouds weaker; whole: everything above the land, clouds and haze at full strength."},"precise":{"type":"boolean","description":"true: closed-form matting edges (slow the first time, a stored swap after); false: the ordinary ones."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["path","mask"]}"#;
 
@@ -727,6 +734,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: mask::add,
         mcp: Some(MASK_ADD_AGENT),
+    },
+    CommandSpec {
+        id: "develop.backdrop.smooth.run",
+        label: "Smooth backdrop",
+        menu: &[],
+        bindings: &[],
+        params: BACKDROP_SMOOTH_PARAMS,
+        enabled: always,
+        run: backdrop::run,
+        mcp: Some(BACKDROP_SMOOTH_AGENT),
     },
     CommandSpec {
         id: "develop.mask.sky.set",

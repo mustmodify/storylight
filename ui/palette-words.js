@@ -17,6 +17,10 @@
 //   stacks or its screen); "develop" = Develop only; absent = anywhere, Welcome included. A word that needs more than the screen has
 //   is not offered: on Welcome nothing is open, and a word must never act on the collection that was open last.
 
+/// What the backdrop smoothing is called (#908): the masks card's tile (ui/masks.js), the palette word's label below, and the mask it makes (Rust,
+/// mutations/backdrop.rs `MASK_NAME`: a test holds the two together).
+const SMOOTH_BACKDROP_LABEL = "Smooth backdrop";
+
 const PALETTE_WORDS = [
   { words: ["pick"], command: "photo.flag.set", params: { flag: "pick" }, label: "Pick", takes: "photos" , needs: "collection" },
   { words: ["reject"], command: "photo.flag.set", params: { flag: "reject" }, label: "Reject", takes: "photos" , needs: "collection" },
@@ -37,6 +41,7 @@ const PALETTE_WORDS = [
   { words: ["delete"], view: "deleteFiles", label: "Delete from disk (held 30 minutes, then the Recycle Bin)", takes: "photos", needs: "collection" },
   { words: ["untag"], command: "photo.tag.set", params: {}, mode: "remove", label: "Remove a tag", takes: "photos", value: "text" , needs: "collection" },
   { words: ["vibe"], command: "develop.vibe.run", params: {}, label: "Apply a vibe", takes: "photos", value: "text", generic: true , needs: "collection" },
+  { words: ["smooth", "backdrop", "smoothbackdrop"], command: "develop.backdrop.smooth.run", params: {}, label: SMOOTH_BACKDROP_LABEL, takes: "photos", value: "text", generic: true, needs: "collection" },
   { words: ["undo"], command: "history.undo", params: { scope: "library" }, label: "Undo", takes: "none", generic: true },
   { words: ["redo"], command: "history.redo", params: { scope: "library" }, label: "Redo", takes: "none", generic: true },
   { words: ["synchronize", "sync"], command: "library.sync.run", params: {}, label: "Synchronize", takes: "none", generic: true },

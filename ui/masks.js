@@ -119,6 +119,8 @@ const MASK_WORDS = {
   ai: "Select with AI...",
   aiTip: "Add a mask of what a model sees in this photo: the sky, the plants, a person, the water, a building or the ground. It takes a few seconds, once; the result is kept with the edit",
   aiBusy: "Finding it (see Tasks)...",
+  backdropTip: "Smooth the backdrop (the wall and floor behind the subject): adds a mask of it, kept clear of the subject, with Smooth on, which flattens its creases and keeps its grain and cast shadows. A few seconds, once; change Smooth, Amount or Invert on the mask afterwards",
+  backdropDone: "Smoothing the backdrop: the mask appears here when it is done",
   aiNoRegions: "not in this build",
   aiDownload: (mb) => `Download the subject model (${mb} MB)?\n\nThe subject mask needs a model that is not installed. It is checked after it downloads, and its progress shows in the Tasks panel.`,
   aiDownloading: "Downloading the subject model (see Tasks); choose Subject again when it is done",
@@ -226,6 +228,7 @@ const MASK_ICONS = {
   more: maskIcon('<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>'),
   rename: maskIcon('<path d="M4 20h4l10.500 -10.500a2.828 2.828 0 1 0 -4 -4l-10.500 10.500v4"/><path d="M13.500 6.500l4 4"/>'),
   invert: maskIcon('<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>'),
+  backdrop: maskIcon('<path d="M3 6h18"/><path d="M3 12q3 -3 6 0t6 0t6 0"/><path d="M3 18h18"/>'),
   raster: maskIcon('<circle cx="12" cy="12" r="3"/><path d="M4 8v-2a2 2 0 0 1 2 -2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/>'),
 };
 
@@ -238,6 +241,7 @@ const MASK_TILES = [
   { id: "water", label: "Water", ai: true },
   { id: "building", label: "Building", ai: true },
   { id: "ground", label: "Ground", ai: true },
+  { id: "backdrop", label: SMOOTH_BACKDROP_LABEL, ai: true }, // not a group of the model: one command makes the mask and puts Smooth on it (#908)
   { id: "luminance", label: "Brightness" },
   { id: "hue", label: "Colour" },
   { id: "linear", label: "Linear gradient" },
@@ -847,7 +851,7 @@ function paintMasksPanel(host, masks, drill) {
   const full = masks.length >= MASK_MAX;
   const tile = (t) => {
     const noOther = t.id === "mask" && !masks.length;
-    return `<button type="button" class="mask-tile" data-mask-${t.ai ? "ai" : "new"}="${t.id}" data-tile="${t.id}"${full || noOther ? " disabled" : ""} title="${esc(full ? MASK_WORDS.tileFull : noOther ? MASK_WORDS.needMask : t.ai ? MASK_WORDS.aiTip : MASK_WORDS.addTip)}">${MASK_ICONS[t.id] || ""}<span class="mask-tile-word">${esc(t.label)}</span><span class="mask-tile-note"></span></button>`;
+    return `<button type="button" class="mask-tile" data-mask-${t.ai ? "ai" : "new"}="${t.id}" data-tile="${t.id}"${full || noOther ? " disabled" : ""} title="${esc(full ? MASK_WORDS.tileFull : noOther ? MASK_WORDS.needMask : t.id === "backdrop" ? MASK_WORDS.backdropTip : t.ai ? MASK_WORDS.aiTip : MASK_WORDS.addTip)}">${MASK_ICONS[t.id] || ""}<span class="mask-tile-word">${esc(t.label)}</span><span class="mask-tile-note"></span></button>`;
   };
   const tiles = `<div class="mask-tiles-wrap"><div class="mask-section-head">${MASK_WORDS.tilesHead}</div>` +
     `<div class="mask-tiles-sub">${MASK_WORDS.tilesAi}</div><div class="mask-tiles">${MASK_TILES.filter((t) => t.ai).map(tile).join("")}</div>` +
@@ -1002,11 +1006,11 @@ function paintAiList(host) {
   for (const t of host.querySelectorAll(".mask-tile[data-mask-ai]")) {
     const id = t.dataset.maskAi;
     const note = t.querySelector(".mask-tile-note");
-    if (MASK_REGION_GROUPS.includes(id) && regions && !regions.installed) {
+    if ((MASK_REGION_GROUPS.includes(id) || id === "backdrop") && regions && !regions.installed) {
       t.disabled = true;
       if (note) note.textContent = MASK_WORDS.aiNoRegions;
       t.title = "Sky masks need the bundled region model, which this build doesn't have";
-    } else if (id === "subject" && subject && !subject.installed) {
+    } else if ((id === "subject" || id === "backdrop") && subject && !subject.installed) {
       if (note) note.textContent = MASK_WORDS.tileDownload(Math.round(subject.bytes / 1e6));
     }
   }
@@ -1035,6 +1039,21 @@ async function addAiMask(group) {
   try {
     await Bus.request("develop.mask.add", { path: currentDevelopPath, group });
     showKeyHint(MASK_WORDS.aiDone);
+    return true;
+  } catch (err) {
+    showKeyHint(String((err && err.message) || err));
+    return false;
+  }
+}
+
+/// Smooth the backdrop of the photo open in Develop (#908): one command makes the mask (the wall and floor, less the subject and a margin around it) and
+/// puts Smooth on it, as one step; the mask is added to the stored edit when its task ends, and the panel then shows what the edit holds.
+async function addBackdropMask() {
+  if (!currentDevelopPath) return false;
+  showKeyHint(MASK_WORDS.aiBusy);
+  try {
+    await Bus.request("develop.backdrop.smooth.run", { paths: [currentDevelopPath] });
+    showKeyHint(MASK_WORDS.backdropDone);
     return true;
   } catch (err) {
     showKeyHint(String((err && err.message) || err));
@@ -1108,12 +1127,12 @@ function wireMasksPanel(host) {
       const group = t.dataset.maskAi;
       const masks = developState.masks || [];
       if (masks.length >= MASK_MAX) return showKeyHint(MASK_WORDS.full);
-      if (group === "subject" && maskModels && maskModels.subject && !maskModels.subject.installed) {
+      if ((group === "subject" || group === "backdrop") && maskModels && maskModels.subject && !maskModels.subject.installed) {
         offerSubjectDownload().then(() => loadMaskModels());
         return;
       }
       renderMasksPanel.pendingFrom = masks.length; // when the mask arrives, the panel opens it
-      addAiMask(group).then((ok) => { if (!ok) renderMasksPanel.pendingFrom = null; });
+      (group === "backdrop" ? addBackdropMask() : addAiMask(group)).then((ok) => { if (!ok) renderMasksPanel.pendingFrom = null; });
     };
   });
   if (host.querySelector(".mask-tile[data-mask-ai]")) {

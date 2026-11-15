@@ -1648,7 +1648,7 @@
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
       ok("Masks is a group of Develop, with a dot only when the photo has masks", DEVELOP_TABS.some((t) => t.id === "masks") && !tabDirty("masks"));
-      ok("with none, the tab says so and offers the tiles (#853)", /No masks/.test(host.textContent) && !!host.querySelector('[data-mask-new="luminance"]') && host.querySelectorAll(".mask-tile").length === 12);
+      ok("with none, the tab says so and offers the tiles (#853)", /No masks/.test(host.textContent) && !!host.querySelector('[data-mask-new="luminance"]') && host.querySelectorAll(".mask-tile").length === 13);
 
       host.querySelector('[data-mask-new="luminance"]').click(); settleMasks();
       ok("The Brightness tile makes a brightness-range mask and opens it in the photo's edit: the highlights, with a soft edge, nothing adjusted yet",
@@ -1771,7 +1771,7 @@
       const host = document.getElementById("develop-controls");
       const tile = (id) => host.querySelector(`.mask-tile[data-tile="${id}"]`);
       const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
-      ok("twelve tiles, three across: seven AI, five by hand (the order is the spec's)", host.querySelectorAll(".mask-tile").length === 12 && [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.selectorText === ".mask-tiles" && /repeat\(3,/.test(r.style.gridTemplateColumns)); } catch (e) { return false; } }) && ["sky", "subject", "person", "plants", "water", "building", "ground", "luminance", "hue", "linear", "radial", "mask"].every((id, i) => host.querySelectorAll(".mask-tile")[i].dataset.tile === id));
+      ok("thirteen tiles, three across: eight AI (the seven groups, then Smooth backdrop #908), five by hand (the order is the spec's)", host.querySelectorAll(".mask-tile").length === 13 && [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.selectorText === ".mask-tiles" && /repeat\(3,/.test(r.style.gridTemplateColumns)); } catch (e) { return false; } }) && ["sky", "subject", "person", "plants", "water", "building", "ground", "backdrop", "luminance", "hue", "linear", "radial", "mask"].every((id, i) => host.querySelectorAll(".mask-tile")[i].dataset.tile === id));
       ok("every tile has an icon and a word", [...host.querySelectorAll(".mask-tile")].every((t) => !!t.querySelector("svg.mask-ico") && t.querySelector(".mask-tile-word").textContent.trim().length > 0));
       ok("the list is above the tiles (one constant says which)", MASKS_LIST_FIRST === (host.querySelector(".mask-list").compareDocumentPosition(host.querySelector(".mask-tiles-wrap")) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
       ok("Combine masks is off while the photo has no mask", tile("mask").disabled);
@@ -2194,7 +2194,12 @@
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
       const aiTile = (v) => host.querySelector(`.mask-tile[data-mask-ai="${v}"]`);
-      ok("the Masks tab has a tile for each of the seven AI groups", [...host.querySelectorAll(".mask-tile[data-mask-ai]")].map((t) => t.dataset.maskAi).join() === "sky,subject,person,plants,water,building,ground");
+      ok("the Masks tab has a tile for each of the seven AI groups, and the Smooth backdrop one (#908)", [...host.querySelectorAll(".mask-tile[data-mask-ai]")].map((t) => t.dataset.maskAi).join() === "sky,subject,person,plants,water,building,ground,backdrop");
+      const b0 = sentTo("develop.backdrop.smooth.run").length, g0 = sentTo("develop.mask.add").length;
+      aiTile("backdrop").click();
+      const asked = sentTo("develop.backdrop.smooth.run").slice(b0);
+      ok("the Smooth backdrop tile asks the backdrop command for the open photo, once, and not the group command", asked.length === 1 && JSON.stringify(asked[0].args.payload.paths) === '["E:/x/a.cr3"]' && sentTo("develop.mask.add").length === g0, JSON.stringify(asked));
+      renderMasksPanel.pendingFrom = null;
       const n0 = sentTo("develop.mask.add").length;
       aiTile("plants").click();
       const sent = sentTo("develop.mask.add").slice(n0);
@@ -5865,6 +5870,28 @@
       vibeList = saved;
       r.done();
     }
+  });
+
+  section("/backdrop smooths the backdrop of a photo from the palette (#908)", () => {
+    const r = paletteRig();
+    try {
+      r.open("backdrop _T1A5812");
+      r.key("Enter");
+      const got = sent("develop.backdrop.smooth.run").slice(-1)[0];
+      ok("/backdrop <photo> asks for the Smooth backdrop of that photo, at the default strength (none sent)", !!got && JSON.stringify(got.args.payload.paths) === '["E:/x/_T1A5812.CR3"]' && !("strength" in got.args.payload) && got.args.payload.actor === "user", got && JSON.stringify(got.args.payload));
+      r.open("smooth backdrop _T1A5812 40");
+      r.key("Enter");
+      const two = sent("develop.backdrop.smooth.run").slice(-1)[0];
+      ok("/smooth backdrop <photo> 40 is the same word, with the strength", !!two && two.args.payload.strength === 40 && two.args.payload.paths[0] === "E:/x/_T1A5812.CR3", two && JSON.stringify(two.args.payload));
+      const n0 = sent("develop.backdrop.smooth.run").length;
+      r.open("backdrop _T1A5812 strong");
+      r.key("Enter");
+      ok("a strength that is not 0 to 100 is refused with the range", sent("develop.backdrop.smooth.run").length === n0 && /0 to 100/.test(r.status()), r.status());
+      r.open("backdrop _T1A5812 101");
+      r.key("Enter");
+      ok("...101 too", sent("develop.backdrop.smooth.run").length === n0 && /0 to 100/.test(r.status()), r.status());
+      ok("the word's label is the one constant, and the masks card's tile says the same", PALETTE_WORDS.some((w) => w.command === "develop.backdrop.smooth.run" && w.label === SMOOTH_BACKDROP_LABEL) && MASK_TILES.some((t) => t.id === "backdrop" && t.ai && t.label === SMOOTH_BACKDROP_LABEL), SMOOTH_BACKDROP_LABEL);
+    } finally { r.done(); }
   });
 
   section("a photo token reaches only the open stack, else the open collection", () => {
