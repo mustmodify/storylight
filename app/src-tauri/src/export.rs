@@ -809,7 +809,8 @@ pub fn solve_for_vibe(
 /// What one tile of the look browser shows the photo under (#791).
 pub enum TileLook {
     /// A look solved to the photo: a built-in vibe, or a vibe saved with its look (the sliders that make this photo measure like it).
-    Solve(storylight_pipeline::look::LookTargets, storylight_pipeline::look::LookTargets),
+    /// (the vibe's colour mixer and grading values, put on as they are after the solve: they are creative intent, not matched, #828 slice 2)
+    Solve(storylight_pipeline::look::LookTargets, storylight_pipeline::look::LookTargets, serde_json::Map<String, serde_json::Value>),
     /// Sliders put on the photo's own edit: a vibe that copies values, or Auto at a share of its proposal (the same rule the click applies).
     Values(serde_json::Map<String, serde_json::Value>),
     /// Auto at this percent of its proposal as the click applies it: its sliders from the photo's own reading (the `parts` of the request that are on, and White
@@ -900,11 +901,16 @@ pub fn look_previews(cat: &Catalog, src: &str, cancel: &CancelFlag, tiles: &[Til
         let start = vp.params;
         if let Some(neutral) = &neutral_look {
             for t in tiles {
-                let TileLook::Solve(source_neutral, source_developed) = &t.look else { continue };
+                let TileLook::Solve(source_neutral, source_developed, colour) = &t.look else { continue };
                 stopped(cancel)?;
                 let target = look::relative_targets(neutral, source_neutral, source_developed);
                 let solved = look::solve(&mut |p: &storylight_pipeline::PipelineParams| render_params(vp, p), &start, &target, None)?;
-                let (rgb, w, h) = render_params(vp, &solved.params)?;
+                // the tone and colour solved first, then the colour mixer and grading numbers on top
+                let mut params = solved.params;
+                if !colour.is_empty() {
+                    crate::apply_colour_edit(&mut params, &with_values(colour)?);
+                }
+                let (rgb, w, h) = render_params(vp, &params)?;
                 on_one(&t.key, jpeg_of(&rgb, w, h)?);
             }
         }
@@ -1359,7 +1365,7 @@ mod tests {
         let cat = Catalog::open_at(&root.join("t.slcat"), None).unwrap().0;
         let solve = |k: &str, n: &str| {
             let (a, b) = storylight_pipeline::builtin_vibes::find(n).unwrap().looks();
-            Tile { key: k.to_string(), look: TileLook::Solve(a, b) }
+            Tile { key: k.to_string(), look: TileLook::Solve(a, b, serde_json::Map::new()) }
         };
         // given in the order a card draws them; the instant tiles come out first
         let items = vec![solve("low", "Low key"), solve("bright", "Bright and open"), Tile { key: "a100".into(), look: TileLook::Auto { share: 100.0, parts: serde_json::json!({}), texture: false } }, Tile { key: "a0".into(), look: TileLook::Auto { share: 0.0, parts: serde_json::json!({}), texture: false } }];

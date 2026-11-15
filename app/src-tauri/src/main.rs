@@ -1730,8 +1730,9 @@ fn tiles_of(cat: &storylight_catalog::Catalog, reqs: &[TileReq]) -> Vec<export::
         .filter_map(|r| {
             let look = match r.kind.as_str() {
                 "builtin" => {
-                    let (neutral, developed) = storylight_pipeline::builtin_vibes::find(&r.name)?.looks();
-                    export::TileLook::Solve(neutral, developed)
+                    let built = storylight_pipeline::builtin_vibes::find(&r.name)?;
+                    let (neutral, developed) = built.looks();
+                    export::TileLook::Solve(neutral, developed, mutations::vibe::colour_values(&mutations::vibe::Vibe::from_builtin(built)))
                 }
                 "vibe" => mutations::vibe::find(cat, &r.name)?.tile_look(),
                 "auto" => export::TileLook::Auto { share: r.share.unwrap_or(100.0), parts: r.parts.clone().unwrap_or_else(|| serde_json::json!({})), texture: r.texture },
