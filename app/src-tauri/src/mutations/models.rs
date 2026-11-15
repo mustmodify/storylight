@@ -111,6 +111,10 @@ pub fn download(c: &Ctx) -> Result<Run, String> {
         match r {
             Ok(()) => {
                 crate::bus_bridge::publish(CHANGED, json!({ "id": model.id }));
+                if model.id == "describe" {
+                    // the one-time embedding of every analysed photo starts on its own (#790)
+                    crate::resume::backfill_after_download();
+                }
                 Ok(dir.to_string_lossy().into_owned())
             }
             Err(e) if e.is::<models::Cancelled>() => Err(storylight_pipeline::Cancelled.into()),
@@ -142,5 +146,9 @@ mod tests {
         assert_eq!(by("subject")["bundled"], false);
         assert_eq!(by("subject")["bytes"], 224_005_088u64, "the size is there to show before asking");
         assert_eq!(by("person")["files"].as_array().unwrap().len(), 3);
+        assert_eq!(by("describe")["bundled"], false, "the Words model is a download");
+        assert_eq!(by("describe")["bytes"], 154_943_787u64);
+        assert_eq!(by("describe")["files"].as_array().unwrap().len(), 3);
+        assert!(by("describe")["what"].as_str().unwrap().starts_with("Words:"));
     }
 }

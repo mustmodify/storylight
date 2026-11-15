@@ -119,6 +119,32 @@ pub const MODELS: &[Model] = &[
             sha256: "5600024376f572a557870a5eb0afb1e5961636bef4e1e22132025467d0f03333",
         }],
     },
+    // CLIP ViT-B/32, int8 (#790; MODELS.md "Describe the photo"): the image side makes each photo's stored embedding (the scene tags),
+    // the text side and the tokenizer turn any words into the same space (the editable tag words and the search by words).
+    Model {
+        id: "describe",
+        what: "Words: tags like waterfall, sunset, outdoor and studio, and search by any words.",
+        files: &[
+            File {
+                name: "clip_b32_vision_int8.onnx",
+                url: Some("https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model_int8.onnx"),
+                bytes: 88_648_877,
+                sha256: "0ab0c1b3ace708e539633af1744d5a95247fe4e14d3e08ff197ef82a6cb9bd93",
+            },
+            File {
+                name: "clip_b32_text_int8.onnx",
+                url: Some("https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/text_model_int8.onnx"),
+                bytes: 64_070_791,
+                sha256: "18845f2ccc35223bb7fec403383a131154b11ac0918df25cf51986df5efd3a21",
+            },
+            File {
+                name: "clip_b32_tokenizer.json",
+                url: Some("https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/tokenizer.json"),
+                bytes: 2_224_119,
+                sha256: "f7f3b7af117d467b58374797691a6438d3e6b9e9cef800dfd5dced7f697a90cd",
+            },
+        ],
+    },
 ];
 
 /// The two eye models are exported locally (`export-face-mesh.py`), so they are not downloads and not in
@@ -350,6 +376,32 @@ mod tests {
         for m in MODELS {
             assert!(m.total_bytes() > 0 && m.files.iter().all(|f| f.sha256.len() == 64), "{}", m.id);
         }
+    }
+
+    /// #790: the Words model is one downloadable model of three files (both towers and the tokenizer) with the sizes and hashes
+    /// MODELS.md lists, under names the code looks for; its id is not another model's, and every file name is unique across models.
+    #[test]
+    fn the_words_model_is_one_download_of_both_towers_and_the_tokenizer() {
+        let m = find("describe").expect("the describe model");
+        assert!(m.downloadable());
+        assert_eq!(m.total_bytes(), 88_648_877 + 64_070_791 + 2_224_119);
+        let names: Vec<&str> = m.files.iter().map(|f| f.name).collect();
+        assert_eq!(names, ["clip_b32_vision_int8.onnx", "clip_b32_text_int8.onnx", "clip_b32_tokenizer.json"]);
+        assert_eq!(known_sha256("clip_b32_text_int8.onnx"), Some("18845f2ccc35223bb7fec403383a131154b11ac0918df25cf51986df5efd3a21"));
+        assert!(m.files.iter().all(|f| f.url.is_some_and(|u| u.starts_with("https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/"))));
+        let mut all: Vec<&str> = MODELS.iter().flat_map(|m| m.files).map(|f| f.name).collect();
+        let n = all.len();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), n, "no file name is in two models");
+        let mut ids: Vec<&str> = MODELS.iter().map(|m| m.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), MODELS.len());
+        // the names are the ones the image and text sides open
+        assert_eq!(crate::clip::IMAGE_FILE, names[0]);
+        assert_eq!(crate::clip_text::TEXT_FILE, names[1]);
+        assert_eq!(crate::clip_text::TOKENIZER_FILE, names[2]);
     }
 
     #[test]
