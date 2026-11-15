@@ -75,7 +75,21 @@ pub fn model_present() -> bool {
     }
 }
 
-static SESSION: Mutex<Option<Clip>> = Mutex::new(None);
+static SESSION: Mutex<Option<(usize, Clip)>> = Mutex::new(None);
+
+/// Whether Storylight's window is the one in front. While it is, the embedding runs on ONE inference thread (it pegged the processor
+/// at its default of a thread per core, JW's log 2026-11-15: cpu score 0.0 for four minutes); with the window behind or minimised it may
+/// use the whole machine. The app sets it from the window's focus events.
+static IN_FOREGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_in_foreground(front: bool) {
+    IN_FOREGROUND.store(front, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The inference threads the embedding uses now: 1 with the window in front, else 0 (the runtime's default, a thread per core).
+pub fn embed_threads() -> usize {
+    if IN_FOREGROUND.load(std::sync::atomic::Ordering::Relaxed) { 1 } else { 0 }
+}
 
 /// The embedding of a decoded preview: `rgb` is the full-size stored preview of the frame at `canon`. It is brought to the
 /// shared analysis size, turned upright by the file's orientation, and run through the model on the CPU (14 ms on the GPU,
@@ -86,13 +100,16 @@ pub fn embed_of_decoded(canon: &str, rgb: &RgbImage) -> Result<Embedding, String
     let small = crate::analysis_small(rgb).into_owned();
     let picture = crate::subjects::upright(small, o);
     let mut slot = SESSION.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.is_none() {
-        let c = std::panic::catch_unwind(|| Clip::open(&dir.join(clip::IMAGE_FILE), Want::Cpu, OpenOptions::default()))
+    let threads = embed_threads();
+    if slot.as_ref().map_or(true, |(t, _)| *t != threads) {
+        // opened again when the thread count changes (the window went to the back, or came to the front)
+        let opts = OpenOptions { intra_threads: threads, ..OpenOptions::default() };
+        let c = std::panic::catch_unwind(|| Clip::open(&dir.join(clip::IMAGE_FILE), Want::Cpu, opts))
             .map_err(|_| "opening the image model panicked".to_string())?
             .map_err(|e| format!("opening {}: {e}", clip::IMAGE_FILE))?;
-        *slot = Some(c);
+        *slot = Some((threads, c));
     }
-    let model = slot.as_mut().expect("just opened");
+    let model = &mut slot.as_mut().expect("just opened").1;
     let v = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| model.embed(&picture)))
         .map_err(|_| "the image model panicked".to_string())?
         .map_err(|e| format!("running the image model: {e}"))?;
