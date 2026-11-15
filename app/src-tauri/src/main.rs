@@ -1128,6 +1128,9 @@ pub(crate) struct DevelopEdit {
     /// the edit like every other setting (a JSON field with a default, so no schema change), and
     /// reach the pipeline through `apply_edit`.
     masks: Vec<MaskEdit>,
+    /// Removals (#913): the ordered list of spots LaMa fills (circle / brush in picture fractions; the shape is `storylight_vision::removals::Spot`).
+    /// Kept as JSON here: the fill service reads them, a bad one is refused where the edit is made (`develop::check_known`). Not in the XMP.
+    removals: Vec<serde_json::Value>,
     /// What Auto (#71) proposed for this photo and the strength it was applied at: the full-strength values of its
     /// eight sliders, so the strength can be changed later and the screen can say "edited" once any of them was moved by
     /// hand. Written by Auto in the same change as the sliders, carried back unchanged by every save of the edit,

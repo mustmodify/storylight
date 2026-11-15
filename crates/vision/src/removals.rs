@@ -19,6 +19,9 @@ use sha2::{Digest, Sha256};
 
 use crate::remove::{fill, Filled, Filler, SpotMask, Window};
 
+/// The most spots one photo's list holds (the Remove tool is for dust and small things; a list this long is a mistake).
+pub const MAX_SPOTS: usize = 200;
+
 /// What a spot is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shape {

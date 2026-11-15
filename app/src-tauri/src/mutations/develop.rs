@@ -179,6 +179,7 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
     ("effects", "Effects", &["texture", "clarity", "dehaze", "encrisp", "vignette_amount", "vignette_midpoint", "vignette_feather", "vignette_roundness"]),
     ("geometry", "Geometry", &["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v", "lens_correction"]),
     ("masks", "Masks", &["masks"]),
+    ("removals", "Removals", &["removals"]),
 ];
 
 /// The groups a paste carries when none are named.
@@ -255,6 +256,16 @@ fn check_known(settings: &Map<String, Value>) -> Result<(), String> {
                 if let Some(why) = crate::mask_reference_problem(&e.masks) {
                     return Err(format!("Not applied: masks ({why})."));
                 }
+            }
+        }
+        // #913: every removal is a circle or a brush stroke in picture fractions, and there are not more than the most
+        if let Some(v) = settings.get("removals") {
+            let list = v.as_array().ok_or("Not applied: removals is a list of spots.")?;
+            if list.len() > storylight_vision::removals::MAX_SPOTS {
+                return Err(format!("Not applied: removals (at most {} spots; this is {}).", storylight_vision::removals::MAX_SPOTS, list.len()));
+            }
+            for (i, s) in list.iter().enumerate() {
+                storylight_vision::removals::Spot::from_json(s).map_err(|e| format!("Not applied: removals (spot {}: {e}).", i + 1))?;
             }
         }
         return Ok(());
@@ -688,7 +699,7 @@ mod tests {
             }
         }
         let default: Vec<&str> = DEFAULT_GROUPS.to_vec();
-        assert!(!default.contains(&"geometry") && !default.contains(&"masks") && default.len() == GROUPS.len() - 2, "{default:?}");
+        assert!(!default.contains(&"geometry") && !default.contains(&"masks") && !default.contains(&"removals") && default.len() == GROUPS.len() - 3, "{default:?}");
         assert_eq!(group_keys(&[]).unwrap().len(), default.iter().map(|g| GROUPS.iter().find(|(n, ..)| n == g).unwrap().2.len()).sum::<usize>(), "no groups named means the default ones");
         assert!(!group_keys(&[]).unwrap().contains(&"crop_left"), "a paste with no groups named never carries the crop");
         assert!(group_keys(&["geometry".to_string()]).unwrap().contains(&"crop_left"));
@@ -721,6 +732,18 @@ mod tests {
         let e = err(json!([mask("a", "Sky", json!([lum])), mask("a", "Plants", json!([lum]))]));
         assert!(e.contains("same id"), "two masks with one id: {e}");
         assert!(err(json!([mask("a", "Loop", json!([reads("a")]))])).starts_with("Not applied: masks ("), "the refusal says it was not applied and names the setting");
+    }
+
+    /// #913: removals are an ordinary setting in a group of their own (off in a paste by default); a bad spot is refused by name and number.
+    #[test]
+    fn removals_are_a_setting_a_bad_spot_is_named_and_they_are_not_pasted_by_default() {
+        let ok = json!({ "removals": [{ "kind": "circle", "cx": 0.5, "cy": 0.5, "r": 0.01, "feather": 20 }, { "kind": "brush", "points": [[0.1, 0.1], [0.2, 0.2]], "size": 0.01, "feather": 20 }] });
+        assert!(check_settings(ok.as_object().unwrap()).is_ok());
+        let bad = json!({ "removals": [{ "kind": "circle", "cx": 0.5, "cy": 0.5, "r": 0.01, "feather": 20 }, { "kind": "wibble" }] });
+        let e = check_settings(bad.as_object().unwrap()).unwrap_err();
+        assert!(e.contains("removals") && e.contains("spot 2"), "{e}");
+        assert!(check_settings(json!({ "removals": 3 }).as_object().unwrap()).is_err());
+        assert!(!group_keys(&[]).unwrap().contains(&"removals") && group_keys(&["removals".to_string()]).unwrap() == vec!["removals"]);
     }
 
     #[test]
