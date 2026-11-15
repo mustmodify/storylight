@@ -762,6 +762,7 @@ function paletteGoTo(path) {
   paintGroupingSelection();
   updateGroupingMergeBar();
   document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`)?.scrollIntoView({ block: "nearest" });
+  if (g.count === 1) openSingleInFullView(g); // a single opens in full-view, as a double-click does (#928)
   return true;
 }
 

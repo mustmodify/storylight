@@ -6144,7 +6144,8 @@
       closeLoupe();
       r.open("s 9001");
       r.key("Enter");
-      ok("a single in the grid is selected and nothing opens", selectedGroupings.has("k3") && selectedGroupings.size === 1 && openGrouping === null);
+      ok("a single in the grid is selected and opens in full-view, no drawer (#928)", selectedGroupings.has("k3") && selectedGroupings.size === 1 && openGrouping === null && fullViewIsOpen());
+      fullViewClose(false);
     } finally { r.done(); }
   });
 
@@ -17813,6 +17814,74 @@
       }
     } catch (e) {
       results.push({ name: "palette elsewhere (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #929: one row a photo, a place word on each, and every row goes where it says ------------------------------------------------
+    try {
+      const r = paletteRig();
+      const realEnter = window.enterCollection;
+      const realWait = palette.searchWideAfterMs;
+      const entered = [];
+      const hit = (name, collection) => ({ kind: "photo", name, path: collection + "/" + name, collection, member: null });
+      const labelsOf = () => r.rows().filter((n) => n.classList.contains("photo") || n.classList.contains("else")).map((n) => n.textContent);
+      const rowFor = (re) => r.rows().find((n) => re.test(n.textContent));
+      try {
+        palette.searchWideAfterMs = 60;
+        window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
+        window.__SL_CANNED.library_describe = { path: "E:/x", name: "x", present: true };
+        // JW's case: the photo in view came back a second time from the library, and a click on a row did nothing
+        window.__SL_CANNED.library_search = [hit("_T1A5812.CR3", "E:/x")];
+        r.open("5812");
+        await wait(250);
+        ok("a photo in view and in the library's answer is one row", labelsOf().filter((t) => /_T1A5812/.test(t)).length === 1, labelsOf().join(" / "));
+        ok("...which says where it is: in this collection", /_T1A5812\.CR3 · in this collection$/.test(labelsOf().find((t) => /_T1A5812/.test(t)) || ""), labelsOf().join(" / "));
+        rowFor(/_T1A5812/).click();
+        ok("a click on it (the query is bare, no command) opens its stack with it selected, and closes the palette", !r.isOpen() && openGrouping === "k1" && frameSelection.has("_T1A5812.CR3") && focusFile === "_T1A5812.CR3", `${r.isOpen()} ${openGrouping} ${[...frameSelection]}`);
+        r.open("5813");
+        await wait(250);
+        ok("with its stack open the word is: in this stack", /_T1A5813\.CR3 · in this stack$/.test(labelsOf().find((t) => /_T1A5813/.test(t)) || ""), labelsOf().join(" / "));
+        rowFor(/_T1A5813/).click();
+        ok("...and a click selects it in the open stack", !r.isOpen() && openGrouping === "k1" && frameSelection.has("_T1A5813.CR3") && focusFile === "_T1A5813.CR3" && entered.length === 0, `${[...frameSelection]} ${entered.length}`);
+        fullViewOpen("E:/x/_T1A5811.CR3", groupings.find((x) => x.key === "k1"));
+        r.open("5811");
+        await wait(250);
+        ok("the photo shown in full-view is 'this image'", /_T1A5811\.CR3 · this image$/.test(labelsOf().find((t) => /_T1A5811/.test(t)) || ""), labelsOf().join(" / "));
+        rowFor(/_T1A5811/).click();
+        ok("...a click closes the palette and stays where it is", !r.isOpen() && fullViewIsOpen() && fullView.frames[fullView.index].path === "E:/x/_T1A5811.CR3");
+        fullViewClose(false);
+        // a photo of this collection that is not in the open stack: the library's row says so and goes to it, it does not re-enter the collection
+        window.__SL_CANNED.library_search = [hit("_T1A7001.CR3", "E:/x"), hit("_T1A0001.CR3", "E:/other/zoo")];
+        r.open("search 7001");
+        await wait(250);
+        ok("a photo of this collection that is not in view is 'in this collection'", labelsOf().some((t) => /^_T1A7001\.CR3 · in this collection$/.test(t)), labelsOf().join(" / "));
+        entered.length = 0;
+        rowFor(/^_T1A7001\.CR3 · in this collection/).click();
+        await wait(50);
+        ok("...and a click goes to it here, not through the collection's door", !r.isOpen() && entered.length === 0, JSON.stringify(entered));
+        closeLoupe();
+        window.__SL_CANNED.library_search = [hit("_T1A0001.CR3", "E:/other/zoo")];
+        r.open("search 0001");
+        await wait(250);
+        ok("a photo of another collection names that collection", labelsOf().some((t) => t === "_T1A0001.CR3 · zoo"), labelsOf().join(" / "));
+        rowFor(/_T1A0001/).click();
+        await wait(50);
+        ok("...and a click enters it", entered.length === 1 && entered[0][1] === "_T1A0001.CR3", JSON.stringify(entered));
+        // a single in the collection opens in full-view (#928)
+        window.__SL_CANNED.library_search = [];
+        r.open("9001");
+        await wait(250);
+        rowFor(/_T1A9001/).click();
+        ok("a click on a single's row opens it in full-view", !r.isOpen() && fullViewIsOpen() && fullView.frames[fullView.index].path === "E:/x/_T1A9001.CR3");
+        fullViewClose(false);
+      } finally {
+        if (fullViewIsOpen()) fullViewClose(false);
+        window.enterCollection = realEnter;
+        palette.searchWideAfterMs = realWait;
+        window.__SL_CANNED.library_search = [];
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette places (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- #790 step 2: photos that look like the typed words, and the editable tag-word list (the stub is the fake encoder) --------------------
