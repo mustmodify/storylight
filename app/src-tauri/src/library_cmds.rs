@@ -90,18 +90,20 @@ pub fn library_collections(
         .map(|c| {
             let p = all.get(&ing::pathkey::canon(&c.path)).cloned().unwrap_or_default();
             let overflow = reach.is_overflow(&c.path);
+            let place = reach.place_of(&c.path);
             let mut t = crate::privacy::tile(c, &p, &state, now);
             t.overflow = overflow;
+            t.place = place;
             t
         })
         .collect();
     Ok(tiles)
 }
 
-/// The Overflow places of Settings and whether each folder is there now (#884): `[{path, online}]`, in the settings' order.
+/// The folders Storylight looks in (Settings > Organize) and whether each is there now (#884, #896): `[{path, online, writable}]`, in the list's order.
 #[tauri::command(async)]
-pub fn overflow_places(cat: tauri::State<'_, CatalogState>) -> Result<Vec<crate::reach::PlaceState>, String> {
-    Ok(crate::reach::overflow_place_states(&cat.0.settings()))
+pub fn folder_states(cat: tauri::State<'_, CatalogState>) -> Result<Vec<crate::reach::PlaceState>, String> {
+    Ok(crate::reach::folder_states(&cat.0.settings()))
 }
 
 /// Every photo of a collection that the catalog holds (#871, the Library page's Photos view), as `[path, file name]` in shooting order (capture time,
@@ -3312,7 +3314,7 @@ mod new_collection_tests {
         std::fs::create_dir_all(&trip).unwrap();
         std::fs::write(trip.join("o.CR3"), b"overflow raw").unwrap();
         let mut s = cat.settings();
-        s.overflow = vec![storylight_ingest::OverflowRoot { path: storylight_catalog::pathkey::canon_keep_case(&m.to_string_lossy()), name: "Overflow".into(), ..Default::default() }];
+        s.overflow = vec![storylight_ingest::OverflowRoot { path: storylight_catalog::pathkey::canon_keep_case(&m.to_string_lossy()), name: "Overflow".into(), read_only: true, ..Default::default() }];
         cat.save_settings(&s).unwrap();
         cat.collection_add(&storylight_catalog::pathkey::canon_keep_case(&trip.to_string_lossy()), "Trip", "registered").unwrap();
         let e = send(&cat, "photo.collection.set", serde_json::json!({ "from": trip.to_string_lossy(), "files": ["o.CR3"], "name": "Taken" })).unwrap_err();

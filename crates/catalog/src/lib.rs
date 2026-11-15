@@ -23,7 +23,7 @@ mod search;
 pub mod privacy;
 mod sync;
 mod roots;
-pub use roots::{is_overflow_in, refuse_overflow_write, root_of_in, roots_in, validate_overflow, walk_rules_for, RootKind, RootRef, WalkRules};
+pub use roots::{is_overflow_in, refuse_overflow_write, root_of_in, roots_in, validate_folders, walk_rules_for, RootKind, RootRef, WalkRules};
 
 /// The setting "Apply lens corrections to new photos" (#688), true when it was never saved.
 fn lens_default(conn: &Connection) -> bool {
@@ -2172,13 +2172,18 @@ impl Catalog {
             }
         };
         let Some(json) = stored else { return ing::Settings::default() };
-        serde_json::from_str(&json).unwrap_or_else(|e| {
-            eprintln!("settings: the stored settings do not parse ({e}); using the defaults");
-            ing::Settings::default()
-        })
+        // `normalized`: the folder list is the truth (#896), and a blob from before it gets one from the library root and the Overflow places
+        serde_json::from_str::<ing::Settings>(&json)
+            .unwrap_or_else(|e| {
+                eprintln!("settings: the stored settings do not parse ({e}); using the defaults");
+                ing::Settings::default()
+            })
+            .normalized()
     }
 
     pub fn save_settings(&self, s: &ing::Settings) -> Result<()> {
+        // what is stored is the list AND what is derived from it (the library root, the Overflow places), so a program or a rebuild that reads only those still works
+        let s = &s.clone().normalized();
         let json = serde_json::to_string(s)?;
         self.writer().execute(
             "INSERT INTO settings(key,value) VALUES('app',?1)

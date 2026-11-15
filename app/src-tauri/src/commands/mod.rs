@@ -907,10 +907,10 @@ pub static COMMANDS: &[CommandSpec] = &[
     // Reads the Overflow places (#870 slice 2). Started only by this request: never at launch, never by a settings save. No MCP tool: no agent starts it.
     CommandSpec {
         id: "library.overflow.run",
-        label: "Read Overflow",
+        label: "Read a folder",
         menu: &[],
         bindings: &[],
-        params: r#"{"type":"object","properties":{}}"#,
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"One listed folder to read (a read-in-place one); none: every one."}}}"#,
         enabled: overflow::enabled,
         run: overflow::run,
         mcp: None,

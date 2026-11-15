@@ -323,6 +323,9 @@ pub struct CollectionTile {
     pub unlocked_secs: Option<u64>,
     /// In an Overflow place (#870): the Library page's "Overflow" place lists it, its "Library" place does not (#884).
     pub overflow: bool,
+    /// The listed folder (Settings > Organize > Folders) that holds it, as the settings spell it; empty for a collection in none (#896): the Library page
+    /// shows one place per listed folder.
+    pub place: String,
 }
 
 /// The tile for `c`. A Locked collection that is not open shows no cover.
@@ -331,7 +334,7 @@ pub fn tile(mut c: lib::Collection, p: &CollectionPrivacy, state: &PrivacyState,
     if p.locked && left.is_none() {
         c.cover = None;
     }
-    CollectionTile { c, archived: p.archived, sensitive: p.sensitive, locked: p.locked, unlocked_secs: left.map(|d| d.as_secs()), overflow: false }
+    CollectionTile { c, archived: p.archived, sensitive: p.sensitive, locked: p.locked, unlocked_secs: left.map(|d| d.as_secs()), overflow: false, place: String::new() }
 }
 
 /// What the UI needs to draw a collection's Utilities card.

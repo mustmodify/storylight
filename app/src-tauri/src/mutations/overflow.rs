@@ -59,14 +59,21 @@ pub struct Report {
 /// Walk every Overflow place of `settings` into `cat`, asking `cancelled` before each folder and telling `progress` how many folders (over all the
 /// places) have been looked at. What was registered when it stops stays. A place whose folder is not there is `offline` and nothing else.
 pub fn read_places(cat: &Catalog, settings: &Settings, cancelled: &dyn Fn() -> bool, progress: &dyn Fn(usize)) -> Result<Report, String> {
+    read_places_of(cat, settings, None, cancelled, progress)
+}
+
+/// [`read_places`] for one listed folder (#896: each folder's own Read now) when `only` names it, in whatever spelling; every read-in-place folder when `None`.
+pub fn read_places_of(cat: &Catalog, settings: &Settings, only: Option<&str>, cancelled: &dyn Fn() -> bool, progress: &dyn Fn(usize)) -> Result<Report, String> {
     let looked = Cell::new(0usize);
     let mut report = Report::default();
-    for o in &settings.overflow {
+    let want = only.map(|p| storylight_ingest::pathkey::canon(p.trim()));
+    // every listed folder but the one imports go into (Synchronize reads that one): the other writable ones and the Read-only ones (#896)
+    for o in settings.library_more.iter().chain(settings.overflow.iter()) {
         let path = o.path.trim();
-        if path.is_empty() {
+        if path.is_empty() || want.as_ref().is_some_and(|w| &storylight_ingest::pathkey::canon(path) != w) {
             continue;
         }
-        let name = if o.name.trim().is_empty() { "Overflow".to_string() } else { o.name.trim().to_string() };
+        let name = if o.name.trim().is_empty() { storylight_ingest::pathkey::display_name(path) } else { o.name.trim().to_string() };
         if report.cancelled || cancelled() {
             report.cancelled = true;
             break;
@@ -95,7 +102,7 @@ pub fn read_places(cat: &Catalog, settings: &Settings, cancelled: &dyn Fn() -> b
 /// What the task says when it is done.
 pub fn report_text(r: &Report) -> String {
     if r.places.is_empty() {
-        return "No Overflow place is set".into();
+        return "No folder to read is set".into();
     }
     let parts: Vec<String> = r
         .places
@@ -115,10 +122,19 @@ pub fn report_text(r: &Report) -> String {
 
 pub fn enabled(ctx: &Ctx) -> Result<(), String> {
     if RUNNING.load(Ordering::SeqCst) {
-        return Err("Overflow is already being read".into());
+        return Err("A folder is already being read".into());
     }
-    if ctx.cat.settings().overflow.iter().all(|o| o.path.trim().is_empty()) {
-        return Err("No Overflow place is set".into());
+    let settings = ctx.cat.settings();
+    if let Some(p) = ctx.msg.payload.get("path").and_then(|v| v.as_str()) {
+        // one folder: it has to be a listed folder other than the one imports go into, which is read by Synchronize
+        let k = storylight_ingest::pathkey::canon(p.trim());
+        if !settings.library_more.iter().chain(settings.overflow.iter()).any(|o| storylight_ingest::pathkey::canon(o.path.trim()) == k) {
+            return Err(if storylight_ingest::pathkey::canon(settings.library_root.trim()) == k { "This folder is read by Synchronize".into() } else { "That folder is not in the list".into() });
+        }
+        return Ok(());
+    }
+    if settings.library_more.iter().chain(settings.overflow.iter()).all(|o| o.path.trim().is_empty()) {
+        return Err("No folder to read is set".into());
     }
     Ok(())
 }
@@ -128,14 +144,15 @@ pub fn run(ctx: &Ctx) -> Result<Run, String> {
     let settings = ctx.cat.settings();
     let cat = CATALOG.get().cloned().ok_or("the catalog is not ready")?;
     if RUNNING.swap(true, Ordering::SeqCst) {
-        return Err("Overflow is already being read".into());
+        return Err("A folder is already being read".into());
     }
-    let spec = tasks::Spec { kind: "overflow-read", label: "Reading Overflow".into(), resource: tasks::Resource::Io, class: tasks::Class::Chore, total: 0, writes_disk: false };
+    let only = ctx.msg.payload.get("path").and_then(|v| v.as_str()).map(String::from);
+    let spec = tasks::Spec { kind: "overflow-read", label: "Reading folders".into(), resource: tasks::Resource::Io, class: tasks::Class::Chore, total: 0, writes_disk: false };
     let id = tasks::spawn_job_task(spec, move |task| {
         let _running = Running;
         let cancel = CancelFlag::default();
         tasks::register_cancel(task, cancel.clone());
-        let report = read_places(&cat, &settings, &|| cancel.is_set(), &|n| tasks::progress(task, n)).map_err(anyhow::Error::msg)?;
+        let report = read_places_of(&cat, &settings, only.as_deref(), &|| cancel.is_set(), &|n| tasks::progress(task, n)).map_err(anyhow::Error::msg)?;
         let text = report_text(&report);
         crate::applog::proc(&format!("overflow read: {text}"));
         crate::bus_bridge::publish(
@@ -189,6 +206,7 @@ mod tests {
             overflow: vec![OverflowRoot {
                 path: m.to_string_lossy().into_owned(),
                 name: "Overflow".into(),
+                read_only: true,
                 exclude: vec![m.join("2026").to_string_lossy().into_owned()],
                 sensitive: vec![m.join("Nudes Etc").to_string_lossy().into_owned()],
             }],
@@ -261,7 +279,7 @@ mod tests {
         assert!(report_text(&r).contains("is offline"), "{}", report_text(&r));
         // no place at all
         let none = read_places(&cat, &Settings::default(), &|| false, &|_| {}).unwrap();
-        assert_eq!(report_text(&none), "No Overflow place is set");
+        assert_eq!(report_text(&none), "No folder to read is set");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

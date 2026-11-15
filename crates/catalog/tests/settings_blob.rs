@@ -41,3 +41,29 @@ fn an_unreadable_blob_reads_as_defaults_and_a_save_writes_the_breadcrumb_whole()
     assert_eq!(std::fs::read_to_string(dir.join("library-root.txt")).unwrap(), "E:/Lib");
     assert!(!dir.join("library-root.txt.tmp").exists(), "no temp file is left behind");
 }
+
+/// #896 (JW: the entries migrated from Overflow come over with Read-only OFF): a settings blob from before the folder list, with an Overflow place, reads as a
+/// list of writable folders; the place is written to like the library; a place marked Read-only stays read in place.
+#[test]
+fn an_overflow_place_in_an_old_blob_comes_over_as_a_writable_folder_named_by_its_folder() {
+    use storylight_catalog::RootKind;
+    let dir = tmpdir("migrate");
+    let db = dir.join("catalog.slcat");
+    drop(Catalog::open_at(&db, None).unwrap());
+    let blob = r#"{"library_root":"E:/Photography","gap_secs":3600,"overflow":[{"path":"M:/media","name":"Overflow","exclude":["M:/media/2026"],"sensitive":["M:/media/Nudes Etc"]},{"path":"N:/ro","name":"Overflow","read_only":true}]}"#;
+    Connection::open(&db).unwrap().execute("INSERT INTO settings(key,value) VALUES('app', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [blob]).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
+    let s = cat.settings();
+    let list = s.folders.clone().expect("a list");
+    assert_eq!(list.iter().map(|f| (f.name.as_str(), f.read_only)).collect::<Vec<_>>(), [("Photography", false), ("media", false), ("ro", true)], "named by their folders; only the one marked Read-only is");
+    assert_eq!((list[1].exclude.clone(), list[1].sensitive.clone()), (vec!["M:/media/2026".to_string()], vec!["M:/media/Nudes Etc".to_string()]), "its rules came with it");
+    assert_eq!(s.import_destination, "E:/Photography", "imports still go where they went");
+    assert_eq!(cat.root_of("M:/media/1999/Trip/a.cr3").unwrap().kind, RootKind::Library, "the migrated folder is written to like the library");
+    assert_eq!(cat.root_of("N:/ro/x.cr3").unwrap().kind, RootKind::Overflow, "a Read-only one is read in place");
+    assert!(!cat.is_overflow("M:/media/x") && cat.is_overflow("N:/ro/x"));
+    // saving writes the list and the fields the rest of the program reads, and a second read changes nothing
+    cat.save_settings(&s).unwrap();
+    let again = cat.settings();
+    assert_eq!(again.folders, s.folders);
+    assert_eq!((again.library_root.as_str(), again.library_more.len(), again.overflow.len()), ("E:/Photography", 1, 1));
+}
