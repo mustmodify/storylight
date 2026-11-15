@@ -3515,6 +3515,10 @@
         // #914: a pick that is only picked (not selected, not current) is at least 2px, and a selected or current photo is heavier than any flag
         const w = (name) => parseFloat(getComputedStyle(grid.children[states.findIndex(([c]) => c === name)], "::before").borderTopWidth);
         ok(`a picked, unselected frame's outline is at least 2px, and a selected or current one is heavier ${where}`, w("pick") >= 2 && w("reject") >= 2 && w("selected") > w("pick") && w("focus") > w("pick") && w("pick selected") > w("pick"), [w("pick"), w("reject"), w("selected"), w("focus")].join());
+        if (where === "in Winnow") {
+          const ring = (name) => getComputedStyle(grid.children[states.findIndex(([c]) => c === name)], "::before").boxShadow;
+          ok("a pick and a reject have a 1px dark ring just inside their border on Winnow (#914 note 3), a plain photo none", /inset/.test(ring("pick")) && /inset/.test(ring("reject")) && /rgba\(0, 0, 0, 0\.7\)/.test(ring("pick")) && !/inset/.test(ring("")), `${ring("pick")} | ${ring("")}`);
+        }
         // the wash (#772): a selected photo has it, whatever its flag; nothing else does, the active photo included
         const wash = (f) => { const cs = getComputedStyle(f, "::before"); return cs.content === "none" ? "none" : /rgba\(217, 164, 65, 0\.32\)/.test(cs.backgroundImage) ? "wash" : "none"; };
         const washed = states.filter(([c], i) => wash(grid.children[i]) === "wash").map(([c]) => c);
@@ -6671,6 +6675,15 @@
       // the counts line
       const counts = () => document.querySelector(".stack-loupe .wv-counts")?.textContent || "";
       ok("the counts line shows the stack, the total, picked, rejected, unflagged and the page", /Garden › 8:25pm · 5 photos · 0 picked · 0 rejected · 5 unflagged · page 1 of 1/.test(counts()), counts());
+      {
+        // #914 note 4: the header has a band of its own: no photo starts above its bottom, so nothing is drawn over a figure
+        const hdrBottom = Math.max(...[".wv-counts", ".wv-top"].map((sel) => document.querySelector(sel).getBoundingClientRect().bottom));
+        const scroll = document.querySelector(".stack-loupe .loupe-scroll");
+        const overlaps = shown().filter((f) => f.getBoundingClientRect().top < hdrBottom - 0.5);
+        ok("the header has its own band above the photos: no figure overlaps it", shown().length > 0 && overlaps.length === 0 && parseFloat(getComputedStyle(scroll).paddingTop) >= hdrBottom - scroll.getBoundingClientRect().top - 0.5, `header bottom ${hdrBottom}, padding ${getComputedStyle(scroll).paddingTop}, first figure ${shown()[0] && shown()[0].getBoundingClientRect().top}`);
+        const cs = document.querySelector(".wv-counts").getBoundingClientRect(), tp = document.querySelector(".wv-top").getBoundingClientRect();
+        ok("...the counts line is one line that stops short of the controls, even in a narrow window", cs.height < 24 && cs.right <= tp.left + 0.5, `${cs.right} vs ${tp.left}, height ${cs.height}`);
+      }
       ok("...small and dim, overlaid at the top left, taking no room", getComputedStyle(document.querySelector(".wv-counts")).position === "fixed" && parseFloat(getComputedStyle(document.querySelector(".wv-counts")).fontSize) <= 13 && document.querySelector(".wv-counts").getBoundingClientRect().left < 40 && document.querySelector(".wv-counts").getBoundingClientRect().top < 40);
       focusFile = "a1.cr3";
       frameSelection = new Set();
