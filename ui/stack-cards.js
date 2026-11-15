@@ -767,7 +767,7 @@ function renderCollectionNow(keepLoupe = false) {
       </div>
       ${scanActive ? `
       <div class="scan-strip">
-        <span>Still grouping — <b id="scan-strip-num">…</b> / ${c.count}</span>
+        <span>Stacking <b id="scan-strip-num">…</b> / ${c.count}</span>
         <div class="scan-track"><div class="scan-fill" id="scan-strip-fill"></div></div>
       </div>` : ""}
       <!-- STYLE.md "Screen layout" (#673): actions | secondary and tertiary actions; the secondary group ends at the

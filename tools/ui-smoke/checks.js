@@ -8891,7 +8891,27 @@
         `loupe=${!!document.querySelector(".stack-loupe")} openGrouping=${openGrouping}`);
       inflightScans.delete(slow.path);
       groupingsCache.delete(slow.path);
+
+      // #926: a never-stacked collection shows its photos at once (flat, one per tile) while a SLOW stacker is still running.
+      removeLoupe();
+      const flatColl = { path: "E:/Photography/Never", name: "Never", count: 3 };
+      const one = (n, i) => ({ key: `fl-${n}`, uuid: null, is_stack: false, count: 1, start: `0${i}`, end: `0${i}`, seed: i, frames: [{ filename: `${n}.cr3`, path: `E:/Photography/Never/${n}.cr3`, captured: `10:0${i}` }] });
+      window.__SL_CANNED.library_open = [];
+      window.__SL_CANNED.library_flat = ["a", "b", "c"].map(one);
+      let endSlow;
+      Object.defineProperty(window.__SL_CANNED, "stacking.ensure", { configurable: true, enumerable: true, get: () => new Promise((r) => { endSlow = r; }) });
+      const slowVisit = enterCollection(flatColl); // the stacker has not answered
+      await wait(120);
+      ok("a never-stacked collection shows its first tiles before stacking ends", inflightScans.has(flatColl.path) && document.querySelectorAll("#library-body .grouping").length === 3,
+        `tiles=${document.querySelectorAll("#library-body .grouping").length}`);
+      ok("...and the header says Stacking n / N meanwhile", /Stacking\s+\S+\s*\/\s*3/.test((document.querySelector("#library-body .scan-strip") || {}).textContent || ""),
+        (document.querySelector("#library-body .scan-strip") || {}).textContent);
+      endSlow([]);
+      await slowVisit;
+      inflightScans.delete(flatColl.path);
+      groupingsCache.delete(flatColl.path);
     } finally {
+      delete window.__SL_CANNED.library_flat;
       expandStack = saved.expand;
       removeLoupe();
       openGrouping = null;

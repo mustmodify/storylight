@@ -232,7 +232,23 @@ async function enterCollection(c, focusFrame) {
       focusStack();
       slog(`opened ${c.name} from storage — ${groupings.length} stacks`);
     } else {
-      showScanPhase("sidecars"); // nothing to show yet: the bar says what the wait is (#113)
+      // Never stacked (#926, JW: "staring at an almost blank screen for WAYYYY too long"): every photo at once, as a flat grid in shooting
+      // order, from the catalog alone; the stacks fold in as the scan produces them (the partials below), and the header says "Stacking n / N".
+      let flat = [];
+      try { flat = await invoke("library_flat", { path: c.path }); } catch (_) { flat = []; }
+      if (!here()) {
+        if (inflightScans.get(c.path) === gen) inflightScans.delete(c.path);
+        return;
+      }
+      if (Array.isArray(flat) && flat.length) {
+        groupings = flat;
+        if (stackOpen()) pendingRegroup = true;
+        else renderCollection();
+        slog(`opened ${c.name} flat — ${flat.length} photos, nothing stacked yet`);
+        if (typeof SLStamp === "function") { try { SLStamp(`collection flat grid drawn (${flat.length} photos)`); } catch (_) {} }
+      } else {
+        showScanPhase("sidecars"); // nothing to show yet: the bar says what the wait is (#113)
+      }
     }
     await invoke("library_seed_sidecars", { path: c.path });
     if (!here()) {

@@ -775,6 +775,25 @@ pub(crate) fn read_stacks(cat: &storylight_catalog::Catalog, path: &str) -> Resu
     Ok(arrange(out, &positions, &entered))
 }
 
+/// The photos of a collection nothing has stacked yet, as ONE-photo groupings in shooting order (#926): what the screen shows at once while
+/// the first stacking runs, instead of a blank page for as long as it takes (11-37 s on a 876-photo shoot). Read from the catalog alone; stores
+/// nothing. The stacks fold in as the scan produces them, through the same partials a half-grouped collection already takes.
+pub(crate) fn flat_photos(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<lib::Grouping>, String> {
+    let mut imgs = cat.images_of(path).map_err(err)?;
+    imgs.retain(|i| lib::is_media_path(Path::new(&i.path)));
+    imgs.sort_by(|a, b| (a.captured_at.or(a.mtime).unwrap_or(i64::MAX), &a.path).cmp(&(b.captured_at.or(b.mtime).unwrap_or(i64::MAX), &b.path)));
+    Ok(imgs
+        .iter()
+        .filter_map(|img| lib::grouping_from_stored(path, vec![frame_of(path, &img.filename, img.captured_at, img.mtime)], None, false, None))
+        .collect())
+}
+
+/// `library_flat`: see [`flat_photos`].
+#[tauri::command(async)]
+pub fn library_flat(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Vec<lib::Grouping>, String> {
+    flat_photos(&cat.0, &path)
+}
+
 /// Open a collection from persisted state (the fast path). Empty vec when it has
 /// never been scanned — the caller then falls back to a scan.
 #[tauri::command(async)]
@@ -3636,6 +3655,32 @@ mod seed_fact_tests {
         assert!(flags(&cat).is_empty(), "opening the stacks did not seed the sidecar's pick: {:?}", flags(&cat));
         seed_sidecars(&cat, &dir);
         assert_eq!(flags(&cat), vec![1], "the seed does");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #926: a collection nothing has stacked still shows every photo at once, as one-photo groupings in shooting order, and stores nothing.
+    #[test]
+    fn a_never_stacked_collection_is_a_flat_run_of_single_photos_in_shooting_order() {
+        let root = std::env::temp_dir().join(format!("sl-flat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let shoot = root.join("Shoot");
+        std::fs::create_dir_all(&shoot).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap();
+        for i in [3, 1, 2, 0] {
+            let m = shoot.join(format!("IMG_{i:03}.CR3"));
+            std::fs::write(&m, b"raw").unwrap();
+            storylight_catalog::xmp::write_sidecar(&m, &storylight_catalog::xmp::SidecarState { flag: 0, label: None, params_json: None, params_version: 1, caption: None, exif_orientation: None }).unwrap();
+        }
+        let dir = shoot.to_string_lossy().into_owned();
+        open_stacks(&cat, &dir).unwrap();
+        seed_sidecars(&cat, &dir);
+        assert!(read_stacks(&cat, &dir).unwrap().is_empty(), "nothing is stacked");
+        let flat = flat_photos(&cat, &dir).unwrap();
+        let names: Vec<&str> = flat.iter().map(|g| g.frames[0].filename.as_str()).collect();
+        assert_eq!(names.len(), 4, "every photo: {names:?}");
+        assert!(flat.iter().all(|g| g.frames.len() == 1 && g.count == 1 && !g.is_stack), "one photo each, none a made stack");
+        assert!(names.windows(2).all(|w| w[0].to_ascii_lowercase() <= w[1].to_ascii_lowercase()), "in order: {names:?}");
+        assert!(read_stacks(&cat, &dir).unwrap().is_empty(), "and it stored nothing");
         let _ = std::fs::remove_dir_all(&root);
     }
 
