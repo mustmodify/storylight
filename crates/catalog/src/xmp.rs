@@ -325,12 +325,13 @@ fn our_props(s: &SidecarState) -> Vec<(&'static str, &'static str, Option<String
         // crs values before we write, and untouched is distinguishable from zero
         // (todo #463, XMP-24).
         let claim = |x: f64| x != 0.0;
+        let claim_key = |k: &str, x: f64| x != CRS_DEFAULTS.iter().find(|(d, _)| *d == k).map(|(_, v)| *v).unwrap_or(0.0);
         out.push(("crs", "ProcessVersion", Some("11.0".into())));
         if let Some(x) = num(v, "exposure").filter(|x| claim(*x)) {
             out.push(("crs", "Exposure2012", Some(format!("{}{:.2}", if x >= 0.0 { "+" } else { "" }, x))));
         }
         for (json_key, crs_name) in CRS_MAPPED {
-            if let Some(x) = num(v, json_key).filter(|x| claim(*x)) {
+            if let Some(x) = num(v, json_key).filter(|x| claim_key(json_key, *x)) {
                 out.push(("crs", crs_name, Some(format!("{}{}", if x > 0.0 { "+" } else { "" }, x.round() as i64))));
             }
         }
@@ -703,6 +704,59 @@ pub const CRS_MAPPED: &[(&str, &str)] = &[
     ("blacks", "Blacks2012"),
     ("vibrance", "Vibrance"),
     ("saturation", "Saturation"),
+    // HSL (the colour mixer) and colour grading (#79): Lightroom's own units, so the numbers go both ways as they are.
+    ("hsl_hue_red", "HueAdjustmentRed"),
+    ("hsl_hue_orange", "HueAdjustmentOrange"),
+    ("hsl_hue_yellow", "HueAdjustmentYellow"),
+    ("hsl_hue_green", "HueAdjustmentGreen"),
+    ("hsl_hue_aqua", "HueAdjustmentAqua"),
+    ("hsl_hue_blue", "HueAdjustmentBlue"),
+    ("hsl_hue_purple", "HueAdjustmentPurple"),
+    ("hsl_hue_magenta", "HueAdjustmentMagenta"),
+    ("hsl_sat_red", "SaturationAdjustmentRed"),
+    ("hsl_sat_orange", "SaturationAdjustmentOrange"),
+    ("hsl_sat_yellow", "SaturationAdjustmentYellow"),
+    ("hsl_sat_green", "SaturationAdjustmentGreen"),
+    ("hsl_sat_aqua", "SaturationAdjustmentAqua"),
+    ("hsl_sat_blue", "SaturationAdjustmentBlue"),
+    ("hsl_sat_purple", "SaturationAdjustmentPurple"),
+    ("hsl_sat_magenta", "SaturationAdjustmentMagenta"),
+    ("hsl_lum_red", "LuminanceAdjustmentRed"),
+    ("hsl_lum_orange", "LuminanceAdjustmentOrange"),
+    ("hsl_lum_yellow", "LuminanceAdjustmentYellow"),
+    ("hsl_lum_green", "LuminanceAdjustmentGreen"),
+    ("hsl_lum_aqua", "LuminanceAdjustmentAqua"),
+    ("hsl_lum_blue", "LuminanceAdjustmentBlue"),
+    ("hsl_lum_purple", "LuminanceAdjustmentPurple"),
+    ("hsl_lum_magenta", "LuminanceAdjustmentMagenta"),
+    ("grading_shadows_hue", "ColorGradeShadowHue"),
+    ("grading_shadows_sat", "ColorGradeShadowSat"),
+    ("grading_shadows_lum", "ColorGradeShadowLum"),
+    ("grading_midtones_hue", "ColorGradeMidtoneHue"),
+    ("grading_midtones_sat", "ColorGradeMidtoneSat"),
+    ("grading_midtones_lum", "ColorGradeMidtoneLum"),
+    ("grading_highlights_hue", "ColorGradeHighlightHue"),
+    ("grading_highlights_sat", "ColorGradeHighlightSat"),
+    ("grading_highlights_lum", "ColorGradeHighlightLum"),
+    ("grading_global_hue", "ColorGradeGlobalHue"),
+    ("grading_global_sat", "ColorGradeGlobalSat"),
+    ("grading_global_lum", "ColorGradeGlobalLum"),
+    ("grading_blending", "ColorGradeBlending"),
+    ("grading_balance", "ColorGradeBalance"),
+];
+
+/// The value of a mapped slider that means "untouched", where it is not zero: a sidecar write claims a `crs:` property only when its value differs from this
+/// (the stop-gap rule in `our_props`), so Blending's default 50 does not claim `crs:ColorGradeBlending` on every photo with an edit.
+const CRS_DEFAULTS: &[(&str, f64)] = &[("grading_blending", 50.0)];
+
+/// Lightroom's older Split Toning properties (before Color Grading, 2020): read, never written. They mean the Shadows and Highlights wheels' hue and
+/// saturation and the Balance. A sidecar that also has `crs:ColorGrade*` values uses those and ignores these.
+const CRS_LEGACY_SPLIT: &[(&str, &str)] = &[
+    ("SplitToningShadowHue", "grading_shadows_hue"),
+    ("SplitToningShadowSaturation", "grading_shadows_sat"),
+    ("SplitToningHighlightHue", "grading_highlights_hue"),
+    ("SplitToningHighlightSaturation", "grading_highlights_sat"),
+    ("SplitToningBalance", "grading_balance"),
 ];
 
 /// Lightroom's sharpening and noise reduction sliders, read from a sidecar but not written back
@@ -906,6 +960,7 @@ pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
     let mut prefixes: HashMap<String, String> = HashMap::new();
     let mut out = SidecarRead::default();
     let mut crs: std::collections::BTreeMap<&'static str, f64> = Default::default();
+    let mut legacy_split: std::collections::BTreeMap<&'static str, f64> = Default::default();
     let mut pick_fallback: Option<i8> = None;
     let mut has_crop: Option<bool> = None;
 
@@ -955,6 +1010,10 @@ pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
                                 if let Some(v) = val().and_then(|v| parse_crs_number(&v)) {
                                     crs.insert(key, v);
                                 }
+                            } else if let Some((_, key)) = CRS_LEGACY_SPLIT.iter().find(|(n, _)| *n == name) {
+                                if let Some(v) = val().and_then(|v| parse_crs_number(&v)) {
+                                    legacy_split.insert(*key, v);
+                                }
                             }
                         }
                         _ => {}
@@ -976,6 +1035,10 @@ pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
         }
     }
     out.caption = read_caption(&text);
+    // The older Split Toning stands in for the grading wheels only when the sidecar has no Color Grading of its own (#79).
+    if !crs.keys().any(|k| k.starts_with("grading_")) {
+        crs.extend(legacy_split);
+    }
     convert_crs_crop(&mut crs, has_crop);
     {
         let geom: serde_json::Map<String, serde_json::Value> = ["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten"]
@@ -1096,6 +1159,110 @@ mod tests {
         let x = fresh_sidecar(&s);
         assert!(x.contains(r#"xmpDM:pick="0""#));
         assert!(!x.contains("xmpDM:good"));
+    }
+
+    // ---- HSL and colour grading (#79) ----
+
+    fn temp_media(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-hsl-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        (dir.clone(), dir.join("IMG_0100.CR3"))
+    }
+
+    fn state_with(params: &str) -> SidecarState {
+        SidecarState { flag: 0, label: None, params_json: Some(params.to_string()), params_version: 1, caption: None, exif_orientation: None }
+    }
+
+    /// What we write for the colour mixer and colour grading is Lightroom's own property in its own units, claimed only when it was moved: an untouched
+    /// slider (0, and Blending at its default 50) claims nothing, so a Lightroom value beside it survives.
+    #[test]
+    fn hsl_and_grading_are_written_as_lightrooms_properties_and_only_when_moved() {
+        let (dir, media) = temp_media("write");
+        write_sidecar(
+            &media,
+            &state_with(r#"{"hsl_hue_green":34,"hsl_sat_green":60,"hsl_lum_blue":-100,"hsl_sat_red":0,"grading_midtones_hue":351,"grading_midtones_sat":9,"grading_shadows_lum":-20,"grading_blending":50,"grading_balance":0}"#),
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(sidecar_path(&media)).unwrap();
+        for want in [r#"crs:HueAdjustmentGreen="+34""#, r#"crs:SaturationAdjustmentGreen="+60""#, r#"crs:LuminanceAdjustmentBlue="-100""#, r#"crs:ColorGradeMidtoneHue="+351""#, r#"crs:ColorGradeMidtoneSat="+9""#, r#"crs:ColorGradeShadowLum="-20""#] {
+            assert!(text.contains(want), "{want} is not in {text}");
+        }
+        for not in ["SaturationAdjustmentRed", "ColorGradeBlending", "ColorGradeBalance"] {
+            assert!(!text.contains(not), "{not} (untouched) was claimed: {text}");
+        }
+        // Blending moved off its default is claimed.
+        write_sidecar(&media, &state_with(r#"{"grading_blending":70}"#)).unwrap();
+        assert!(std::fs::read_to_string(sidecar_path(&media)).unwrap().contains(r#"crs:ColorGradeBlending="+70""#));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sidecar with only Lightroom's values reads as our keys, in the same units (the other direction of the round trip).
+    #[test]
+    fn lightrooms_hsl_and_color_grading_are_read_as_our_keys() {
+        let (dir, media) = temp_media("read");
+        std::fs::write(
+            sidecar_path(&media),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:HueAdjustmentRed="-22"
+    crs:SaturationAdjustmentOrange="+12"
+    crs:LuminanceAdjustmentMagenta="-3"
+    crs:ColorGradeShadowHue="200"
+    crs:ColorGradeShadowSat="35"
+    crs:ColorGradeGlobalLum="-40"
+    crs:ColorGradeBlending="60"
+    crs:ColorGradeBalance="-10"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+        )
+        .unwrap();
+        let got: serde_json::Value = serde_json::from_str(&read_sidecar(&media).unwrap().crs_params.expect("crs values")).unwrap();
+        let n = |k: &str| got.get(k).and_then(|v| v.as_f64());
+        assert_eq!((n("hsl_hue_red"), n("hsl_sat_orange"), n("hsl_lum_magenta")), (Some(-22.0), Some(12.0), Some(-3.0)));
+        assert_eq!((n("grading_shadows_hue"), n("grading_shadows_sat"), n("grading_global_lum")), (Some(200.0), Some(35.0), Some(-40.0)));
+        assert_eq!((n("grading_blending"), n("grading_balance")), (Some(60.0), Some(-10.0)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The older Split Toning means the Shadows and Highlights wheels and Balance, when the sidecar has no Color Grading; with both, the Color Grading wins.
+    #[test]
+    fn the_older_split_toning_reads_as_the_wheels_and_color_grading_wins_over_it() {
+        let (dir, media) = temp_media("split");
+        let body = |extra: &str| {
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:SplitToningShadowHue="101" crs:SplitToningShadowSaturation="12" crs:SplitToningHighlightHue="192" crs:SplitToningHighlightSaturation="4" crs:SplitToningBalance="-20" {extra}/></rdf:RDF></x:xmpmeta>"#
+            )
+        };
+        std::fs::write(sidecar_path(&media), body("")).unwrap();
+        let got: serde_json::Value = serde_json::from_str(&read_sidecar(&media).unwrap().crs_params.unwrap()).unwrap();
+        let n = |k: &str| got.get(k).and_then(|v| v.as_f64());
+        assert_eq!((n("grading_shadows_hue"), n("grading_shadows_sat"), n("grading_highlights_hue"), n("grading_highlights_sat"), n("grading_balance")), (Some(101.0), Some(12.0), Some(192.0), Some(4.0), Some(-20.0)));
+        std::fs::write(sidecar_path(&media), body(r#"crs:ColorGradeMidtoneHue="351" crs:ColorGradeMidtoneSat="9""#)).unwrap();
+        let got: serde_json::Value = serde_json::from_str(&read_sidecar(&media).unwrap().crs_params.unwrap()).unwrap();
+        assert!(got.get("grading_shadows_sat").is_none() && got.get("grading_balance").is_none(), "the older properties are ignored beside Color Grading: {got}");
+        assert_eq!(got.get("grading_midtones_hue").and_then(|v| v.as_f64()), Some(351.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Lightroom HSL value we do not claim survives our write, and one we do claim is replaced.
+    #[test]
+    fn a_foreign_hsl_value_survives_a_write_that_does_not_claim_it() {
+        let (dir, media) = temp_media("foreign");
+        std::fs::write(
+            sidecar_path(&media),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:HueAdjustmentRed="+20" crs:SaturationAdjustmentGreen="-30" crs:ColorGradeBlending="70"/></rdf:RDF></x:xmpmeta>"#,
+        )
+        .unwrap();
+        write_sidecar(&media, &state_with(r#"{"hsl_sat_green":-45,"contrast":10}"#)).unwrap();
+        let text = std::fs::read_to_string(sidecar_path(&media)).unwrap();
+        assert!(text.contains(r#"crs:HueAdjustmentRed="+20""#) && text.contains(r#"crs:ColorGradeBlending="70""#), "Lightroom's own values are kept: {text}");
+        assert!(text.contains(r#"crs:SaturationAdjustmentGreen="-45""#) && !text.contains(r#"SaturationAdjustmentGreen="-30""#), "ours replaces the one we claim: {text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
