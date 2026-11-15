@@ -7,6 +7,7 @@ use storylight_ingest as ing;
 use storylight_library as lib;
 
 use crate::applog;
+use crate::home_mix;
 use crate::CatalogState;
 
 // Scope tag for grouping-level names / merges / splits in the catalog, defined once (LIB-87).
@@ -277,6 +278,7 @@ fn child_cards(cat: &storylight_catalog::Catalog, state: &crate::privacy::Privac
                     locked: true,
                     closed: true,
                     sensitive: mine.sensitive,
+                    tier: "",
                 });
             }
             if reach.from_catalog(&p) {
@@ -295,6 +297,7 @@ fn child_cards(cat: &storylight_catalog::Catalog, state: &crate::privacy::Privac
                     locked: mine.locked,
                     closed: false,
                     sensitive: mine.sensitive,
+                    tier: "",
                 });
             }
             let files = lib::media_listing(&p); // one read of the folder for all three (#299)
@@ -312,6 +315,7 @@ fn child_cards(cat: &storylight_catalog::Catalog, state: &crate::privacy::Privac
                 locked: mine.locked,
                 closed: false,
                 sensitive: mine.sensitive,
+                tier: "",
             })
         })
         .collect();
@@ -1524,12 +1528,17 @@ pub struct StackCard {
     pub count: usize,
     /// A few frame paths to draw the little stack, earliest first.
     pub sample: Vec<String>,
+    /// The tier of its collection (#919): recent, less_recent or older.
+    pub tier: &'static str,
 }
 
 #[derive(serde::Serialize)]
 pub struct PhotoCard {
     pub path: String,
     pub filename: String,
+    /// The collection it is from, and that collection's tier (#919).
+    pub collection: String,
+    pub tier: &'static str,
 }
 
 /// A collection as the home screen wants it: identity, a few sample frames for
@@ -1555,6 +1564,9 @@ pub struct CollCard {
     /// Locked and not open now: the tile is a name and an icon, and a click asks the password.
     pub closed: bool,
     pub sensitive: bool,
+    /// How recently the collection was shot, as Welcome mixes them (#919): recent, less_recent or older. Empty where Welcome is not the reader.
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub tier: &'static str,
 }
 
 /// A photo file that exists ([`ing::is_media_path`] checks the name only). The name is checked first: a sidecar or
@@ -1640,6 +1652,20 @@ pub struct HomeData {
     /// The page notes them before it draws, so the tile's thumbnail URL carries the version and a photo changed on disk gets a new
     /// address instead of its old picture, which the webview keeps for the whole session (thumb:// is `immutable`, #245).
     pub versions: std::collections::BTreeMap<String, i64>,
+    /// How the tiles drawn from split by how recently their collections were shot (#919).
+    pub mix: HomeMix,
+}
+
+/// The mix of what Welcome was given to draw (#919), for Claude's `screen_get` and the tests: how many tiles came from a RECENT collection (one of
+/// the 8 most recently shot), a LESS RECENT one (shot in the 12 months before those) and an OLDER one, out of how many collections Welcome may
+/// draw from, and the seed of the visit.
+#[derive(serde::Serialize, Clone, Debug, Default, PartialEq)]
+pub struct HomeMix {
+    pub recent: usize,
+    pub less_recent: usize,
+    pub older: usize,
+    pub collections: usize,
+    pub seed: u64,
 }
 
 /// A file's modification time in unix seconds, as `media_listing` reads it (so a tile and a frame list version a photo alike).
@@ -1683,16 +1709,76 @@ fn spread_indices(n: usize, k: usize) -> Vec<usize> {
     }
 }
 
-/// Everything the home screen shows: recent collections, a few random manual
-/// stacks, and recently-viewed photos. Read-only; missing files/folders are
-/// skipped so the home screen never shows dead tiles.
+/// How many collection tiles, stack tiles and photo fillers Welcome is given to draw from. The page shows as many as fit its window, from the
+/// front of each list, and each list is in the mix's own order (recent, less recent, recent, older), so any front part is the mix (#919).
+const HOME_COLLECTIONS: usize = 10;
+const HOME_STACKS: usize = 10;
+const HOME_PHOTOS: usize = 48;
+
+/// What Welcome shows: a mix of collections shot recently, less recently and long ago (#919), by the date of each collection's newest photo,
+/// not by what was opened last. Read-only; missing files/folders are skipped so the home screen never shows dead tiles. `seed` is the visit's:
+/// the same seed and catalog give the same tiles, and a new visit brings a new seed.
 #[tauri::command]
-pub async fn home_data(cat: tauri::State<'_, CatalogState>) -> Result<HomeData, String> {
+pub async fn home_data(cat: tauri::State<'_, CatalogState>, seed: Option<u64>) -> Result<HomeData, String> {
     let cat = CatalogState(cat.0.clone());
-    crate::tasks::blocking(move || Ok(home_data_now(&cat))).await
+    let seed = seed.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1));
+    crate::tasks::blocking(move || Ok(home_data_now(&cat, seed))).await
 }
 
-fn home_data_now(cat: &CatalogState) -> HomeData {
+/// One collection's photos for the filler tiles, best first (#919): the photos recently viewed in it (only a RECENT collection's), its picks, the
+/// first photo of each of its stacks, the scene nominees, then any photo; never a reject.
+fn filler_candidates(cat: &CatalogState, dir: &str, files: &[lib::MediaEntry], stacks: &[&ing::GroupingStack], viewed: &[String], recent_tier: bool, rng: &mut home_mix::Rng) -> Vec<String> {
+    let flags = cat.0.flags_under(dir).unwrap_or_default();
+    // the listing's own spelling of each path, by canonical path: the page draws these, and a tile's picture is found by it
+    let spelled: std::collections::HashMap<String, String> = files
+        .iter()
+        .map(|f| {
+            let s = ing::pathkey::from_path(&f.path);
+            (ing::pathkey::canon(&s), s)
+        })
+        .collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut add = |key: &str, out: &mut Vec<String>| {
+        let key = ing::pathkey::canon(key);
+        if flags.get(&key).is_some_and(|f| *f < 0) || !seen.insert(key.clone()) {
+            return;
+        }
+        if let Some(s) = spelled.get(&key) {
+            out.push(s.clone());
+        }
+    };
+    if recent_tier {
+        for v in viewed.iter().filter(|v| ing::pathkey::is_under(v, &ing::pathkey::canon(dir))) {
+            add(v, &mut out);
+        }
+    }
+    let mut picks: Vec<&String> = spelled.iter().filter(|(k, _)| flags.get(*k) == Some(&1)).map(|(_, s)| s).collect();
+    picks.sort();
+    let mut picks: Vec<String> = picks.into_iter().cloned().collect();
+    rng.shuffle(&mut picks);
+    for p in &picks {
+        add(p, &mut out);
+    }
+    let base = ing::pathkey::from_path(&PathBuf::from(dir));
+    let mut covers: Vec<String> = stacks
+        .iter()
+        .filter_map(|s| non_dng_names(&s.files).first().map(|f| ing::pathkey::join(&base, f)))
+        .collect();
+    rng.shuffle(&mut covers);
+    for c in &covers {
+        add(c, &mut out);
+    }
+    for n in scene_samples(files, 12, 120) {
+        add(&n, &mut out);
+    }
+    for n in sample_frames(files, 40) {
+        add(&n, &mut out);
+    }
+    out
+}
+
+fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
     // Welcome shows nothing from an Archived, Sensitive or Locked collection (#707): not its tile, its stacks or its recent photos.
     let hidden = crate::privacy::hidden_from_home(&cat.0.collection_privacy_all().unwrap_or_default());
     let colls = cat.0.collections().unwrap_or_default();
@@ -1712,129 +1798,154 @@ fn home_data_now(cat: &CatalogState) -> HomeData {
     };
     let grouping_names = cat.0.names(SCOPE).unwrap_or_default();
 
-    let mut versions: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
-    let recent_collections: Vec<CollCard> = cat
-        .0
-        .recents("collection", 20)
-        .unwrap_or_default()
+    // The collections Welcome may draw from, each with the date of its newest photo (its capture date, from the catalog: no folder is read for it).
+    let dirs: Vec<String> = colls
         .iter()
+        .map(|(p, ..)| ing::pathkey::canon(p))
         .filter(|p| PathBuf::from(p).is_dir() && !crate::privacy::is_hidden(p, &hidden))
-        .take(10)
-        .map(|p| {
-            // The folder is read ONCE for the description and both samples (#299): it was three reads,
-            // each with a stat or two per file.
-            let files = lib::media_listing(p);
-            let mut c = lib::describe_collection_from(p, &name_of(p), cover_of(p).as_deref(), &files);
-            apply_exif_dates(&cat.0, &mut c); // #60: real EXIF dates on the tile
-            let mtimes: std::collections::HashMap<String, i64> =
-                files.iter().filter_map(|f| Some((ing::pathkey::canon(&ing::pathkey::from_path(&f.path)), f.mtime?))).collect();
-            let card = CollCard {
-                path: c.path,
-                name: c.name,
-                count: c.count,
-                start: c.start,
-                end: c.end,
-                // The slideshow uses the first six; the rest feed the Welcome
-                // screen's 1x1 filler pool (so a fresh catalog with no develop
-                // history still fills the grid). Same directory read either way.
-                sample: sample_frames(&files, 20),
-                // Up to six per-scene nominees for the tile's strip; smaller
-                // tiles show fewer.
-                stacks: scene_samples(&files, 6, 120),
-                // One aggregate over the stored dimensions replaces six off-DOM
-                // thumbnail loads per tile (#141); None until the EXIF pass runs.
-                portrait: portrait_of(&cat.0, p),
-                locked: false, // (Welcome leaves Locked collections out altogether)
-                closed: false,
-                sensitive: false,
-            };
-            // The versions of the photos this tile draws, from the listing already read (no stat per file).
-            for p in card.sample.iter().chain(&card.stacks) {
-                let k = ing::pathkey::canon(p);
-                if let Some(m) = mtimes.get(&k) {
-                    versions.insert(k, *m);
-                }
-            }
-            card
-        })
         .collect();
+    let newest: Vec<Option<i64>> = dirs.iter().map(|d| cat.0.captured_range_under(d).ok().flatten().map(|(_, hi)| hi)).collect();
+    let tier_of = home_mix::tiers_of(&newest);
+    let mut mixer = home_mix::Mixer::new(tier_of.clone(), seed);
+    let mut rng = home_mix::Rng::new(seed.rotate_left(17) ^ 0xA5A5);
 
-    // Kept stacks (the user's own, not the scan's draft suggestions: those are
-    // always the newest and would crowd them out, #300) whose collection folder
-    // still exists, newest-created first. Stable order (no shuffle) so the home
-    // layout doesn't reshuffle every visit and a freshly made stack lands at the
-    // front rather than at a random slot.
+    // Each chosen collection's folder is read once, when it is first asked about.
+    let mut listings: std::collections::HashMap<usize, Vec<lib::MediaEntry>> = std::collections::HashMap::new();
+    let listing = |i: usize, listings: &mut std::collections::HashMap<usize, Vec<lib::MediaEntry>>| {
+        listings.entry(i).or_insert_with(|| lib::media_listing(&dirs[i])).len()
+    };
+
+    let mut versions: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    let mut recent_collections: Vec<CollCard> = Vec::new();
+    let mut tiled: std::collections::HashSet<usize> = std::collections::HashSet::new(); // a collection has one tile of its own
+    mixer.new_list();
+    for k in 0..HOME_COLLECTIONS {
+        let Some((i, tier)) = mixer.pick(home_mix::slot_tier(k), |i| !tiled.contains(&i) && listing(i, &mut listings) > 0) else { break };
+        tiled.insert(i);
+        let p = &dirs[i];
+        let files = &listings[&i];
+        let mut c = lib::describe_collection_from(p, &name_of(p), cover_of(p).as_deref(), files);
+        apply_exif_dates(&cat.0, &mut c); // #60: real EXIF dates on the tile
+        let mtimes: std::collections::HashMap<String, i64> =
+            files.iter().filter_map(|f| Some((ing::pathkey::canon(&ing::pathkey::from_path(&f.path)), f.mtime?))).collect();
+        let card = CollCard {
+            path: c.path,
+            name: c.name,
+            count: c.count,
+            start: c.start,
+            end: c.end,
+            // The slideshow uses the first six; the rest feed the Welcome screen's 1x1 filler pool
+            sample: sample_frames(files, 20),
+            // Up to six per-scene nominees for the tile's strip; smaller tiles show fewer.
+            stacks: scene_samples(files, 6, 120),
+            portrait: portrait_of(&cat.0, p),
+            locked: false, // (Welcome leaves Locked collections out altogether)
+            closed: false,
+            sensitive: false,
+            tier: tier.name(),
+        };
+        // The versions of the photos this tile draws, from the listing already read (no stat per file).
+        for p in card.sample.iter().chain(&card.stacks) {
+            let k = ing::pathkey::canon(p);
+            if let Some(m) = mtimes.get(&k) {
+                versions.insert(k, *m);
+            }
+        }
+        recent_collections.push(card);
+    }
+
+    // Kept stacks (the user's own, not the scan's draft suggestions: those are always the newest and would crowd them out, #300) of the
+    // collections Welcome draws from, a stack of more than one photo. Each collection gives its stacks in this visit's random order.
     let all_stacks = cat.0.kept_stacks_all().unwrap_or_default();
-    let mut stacks: Vec<&ing::GroupingStack> = all_stacks
-        .iter()
-        .filter(|p| known.contains_key(&p.collection) && !p.files.is_empty() && !crate::privacy::is_hidden(&p.collection, &hidden))
-        .collect();
-    stacks.reverse();
-    let random_stacks: Vec<StackCard> = stacks
-        .into_iter()
-        .take(10)
-        .filter_map(|p| {
-            let dir = known.get(&p.collection)?;
-            let base = PathBuf::from(dir);
-            // Sample a few evenly across the stack for the stack.
-            let n = p.files.len();
-            // A DNG is never a stack's sample while it has another kind of photo (#792).
-            let pool = non_dng_names(&p.files);
-            let m = pool.len();
-            let sample: Vec<String> = (0..4.min(m))
-                .map(|i| i * (m.saturating_sub(1)) / 3.max(1))
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .map(|i| ing::pathkey::join(&ing::pathkey::from_path(&base), pool[i]))
-                .filter(|pp| PathBuf::from(pp).is_file())
-                .collect();
-            for pp in &sample {
-                if let Some(m) = file_mtime(pp) {
-                    versions.insert(ing::pathkey::canon(pp), m);
-                }
-            }
-            // The stack's own name, or the grouping name the user gave it in the
-            // library view (keyed by "dir|anchor"; the anchor is one of the
-            // stack's files) — older renames only wrote the latter.
-            let name = p.name.clone().or_else(|| {
-                p.files
-                    .iter()
-                    .find_map(|f| grouping_names.get(&lib::grouping_key(dir, f)).cloned())
+    let stacks_of = |i: usize| -> Vec<&ing::GroupingStack> {
+        let own = dirs[i].to_ascii_lowercase();
+        all_stacks.iter().filter(|p| p.collection.to_ascii_lowercase() == own && p.files.len() > 1 && known.contains_key(&p.collection)).collect()
+    };
+    let mut stack_left: std::collections::HashMap<usize, Vec<(&ing::GroupingStack, Vec<String>)>> = std::collections::HashMap::new();
+    let mut random_stacks: Vec<StackCard> = Vec::new();
+    mixer.new_list();
+    for k in 0..HOME_STACKS {
+        let wanted = home_mix::slot_tier(k);
+        let picked = mixer.pick(wanted, |i| {
+            let left = stack_left.entry(i).or_insert_with(|| {
+                let dir = known.get(&dirs[i].to_ascii_lowercase()).cloned().unwrap_or_else(|| dirs[i].clone());
+                let base = PathBuf::from(&dir);
+                let mut mine: Vec<(&ing::GroupingStack, Vec<String>)> = stacks_of(i)
+                    .into_iter()
+                    .filter_map(|p| {
+                        // Sample a few evenly across the stack for the stack. A DNG is never a stack's sample while it has another kind of photo (#792).
+                        let pool = non_dng_names(&p.files);
+                        let m = pool.len();
+                        let sample: Vec<String> = (0..4.min(m))
+                            .map(|j| j * (m.saturating_sub(1)) / 3.max(1))
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .into_iter()
+                            .map(|j| ing::pathkey::join(&ing::pathkey::from_path(&base), pool[j]))
+                            .filter(|pp| PathBuf::from(pp).is_file())
+                            .collect();
+                        (!sample.is_empty()).then_some((p, sample))
+                    })
+                    .collect();
+                rng.shuffle(&mut mine);
+                mine
             });
-            Some(StackCard {
-                collection: dir.clone(),
-                collection_name: name_of(dir),
-                name,
-                count: n,
-                sample,
-            })
-        })
-        .collect();
-
-    let recent_photos: Vec<PhotoCard> = cat
-        .0
-        .recents("photo", 60)
-        .unwrap_or_default()
-        .iter()
-        .filter(|p| PathBuf::from(p).is_file() && !crate::privacy::is_hidden(p, &hidden))
-        .take(48)
-        .map(|p| {
-            if let Some(m) = file_mtime(p) {
-                versions.insert(ing::pathkey::canon(p), m);
+            !left.is_empty()
+        });
+        let Some((i, tier)) = picked else { break };
+        let (p, sample) = stack_left.get_mut(&i).and_then(|l| l.pop()).expect("the pick said one is left");
+        let dir = known.get(&p.collection).cloned().unwrap_or_else(|| dirs[i].clone());
+        for pp in &sample {
+            if let Some(m) = file_mtime(pp) {
+                versions.insert(ing::pathkey::canon(pp), m);
             }
-            PhotoCard {
-                filename: PathBuf::from(p)
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                path: p.clone(),
-            }
-        })
-        .collect();
+        }
+        // The stack's own name, or the grouping name the user gave it in the library view (keyed by "dir|anchor"; the anchor is one of the
+        // stack's files) — older renames only wrote the latter.
+        let name = p.name.clone().or_else(|| p.files.iter().find_map(|f| grouping_names.get(&lib::grouping_key(&dir, f)).cloned()));
+        random_stacks.push(StackCard { collection: dir.clone(), collection_name: name_of(&dir), name, count: p.files.len(), sample, tier: tier.name() });
+    }
 
+    // The filler photos (the grid fills with them after the collections and the stacks): from each chosen collection its best, never a reject.
+    // The photos viewed recently still come, but only from a RECENT collection and under the same cap (#919).
+    let viewed: Vec<String> = cat.0.recents("photo", 60).unwrap_or_default();
+    let mut left: std::collections::HashMap<usize, std::collections::VecDeque<String>> = std::collections::HashMap::new();
+    let mut recent_photos: Vec<PhotoCard> = Vec::new();
+    mixer.new_list();
+    for k in 0..HOME_PHOTOS {
+        let wanted = home_mix::slot_tier(k);
+        let picked = mixer.pick(wanted, |i| {
+            if !left.contains_key(&i) {
+                listing(i, &mut listings);
+                let mine = stacks_of(i);
+                let c = filler_candidates(cat, &dirs[i], &listings[&i], &mine, &viewed, tier_of[i] == home_mix::Tier::Recent, &mut rng);
+                left.insert(i, c.into());
+            }
+            !left[&i].is_empty()
+        });
+        let Some((i, tier)) = picked else { break };
+        let path = left.get_mut(&i).and_then(|l| l.pop_front()).expect("the pick said one is left");
+        if let Some(m) = file_mtime(&path) {
+            versions.insert(ing::pathkey::canon(&path), m);
+        }
+        recent_photos.push(PhotoCard {
+            filename: PathBuf::from(&path).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+            path,
+            collection: dirs[i].clone(),
+            tier: tier.name(),
+        });
+    }
+
+    let count = |t: &str| recent_collections.iter().map(|c| c.tier).chain(random_stacks.iter().map(|s| s.tier)).chain(recent_photos.iter().map(|p| p.tier)).filter(|x| *x == t).count();
+    let mix = HomeMix {
+        recent: count("recent"),
+        less_recent: count("less_recent"),
+        older: count("older"),
+        collections: dirs.len(),
+        seed,
+    };
     let has_any = !known.is_empty();
     let unfinished_imports = crate::resume::unfinished_imports(&cat.0).len();
-    HomeData { recent_collections, random_stacks, recent_photos, has_any, unfinished_imports, versions }
+    HomeData { recent_collections, random_stacks, recent_photos, has_any, unfinished_imports, versions, mix }
 }
 
 /// Image count per collection for the whole catalog, counted **on disk** — the
@@ -4124,7 +4235,7 @@ mod home_versions_tests {
         cat.record_recent("collection", &dir_s, 20).unwrap();
         let state = CatalogState(std::sync::Arc::new(cat));
 
-        let before = home_data_now(&state);
+        let before = home_data_now(&state, 1);
         let key = |n: &str| ing::pathkey::canon(&format!("{dir_s}/{n}"));
         assert!(!before.recent_collections.is_empty(), "the collection is on Welcome");
         for (n, secs) in [("a.jpg", 1_700_000_000i64), ("b.jpg", 1_700_000_100), ("c.jpg", 1_700_000_200)] {
@@ -4132,7 +4243,7 @@ mod home_versions_tests {
         }
         // a.jpg is edited elsewhere: its mtime moves; b and c do not
         std::fs::File::options().write(true).open(dir.join("a.jpg")).unwrap().set_modified(at(1_700_009_999)).unwrap();
-        let after = home_data_now(&state);
+        let after = home_data_now(&state, 1);
         assert_eq!(after.versions.get(&key("a.jpg")), Some(&1_700_009_999), "a changed photo has a new version");
         assert_eq!(after.versions.get(&key("b.jpg")), before.versions.get(&key("b.jpg")), "an unchanged one keeps its version");
         assert_eq!(after.versions.get(&key("c.jpg")), before.versions.get(&key("c.jpg")));
@@ -4187,5 +4298,147 @@ mod library_open_timing {
                 dated.len()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod home_mix_tests {
+    use super::*;
+
+    const DAY: i64 = 24 * 3600;
+
+    /// A catalog of `n` collections, one shot every 45 days back from `newest`, each with `files` jpgs and a stack of its first two; the
+    /// catalog, the root folder and the paths of the collections (newest first).
+    fn world(tag: &str, n: usize, files: usize) -> (CatalogState, std::path::PathBuf, Vec<String>) {
+        let root = std::env::temp_dir().join(format!("sl-home-mix-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap();
+        let newest = 1_800_000_000i64;
+        let mut dirs = Vec::new();
+        for c in 0..n {
+            let dir = root.join(format!("shoot{c:02}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let dir_s = dir.to_string_lossy().replace('\\', "/");
+            cat.collection_add(&dir_s, &format!("Shoot {c:02}"), "registered").unwrap();
+            let shot = newest - c as i64 * 45 * DAY;
+            let mut images = Vec::new();
+            for f in 0..files {
+                std::fs::File::create(dir.join(format!("p{f:02}.jpg"))).unwrap();
+                images.push(storylight_catalog::LoadedImage { path: format!("{dir_s}/p{f:02}.jpg"), captured_at: Some(shot - f as i64) });
+            }
+            cat.load_images(&images).unwrap();
+            if files >= 2 {
+                cat.stack_create(&dir_s, &["p00.jpg".to_string(), "p01.jpg".to_string()], None).unwrap();
+            }
+            dirs.push(dir_s);
+        }
+        (CatalogState(std::sync::Arc::new(cat)), root, dirs)
+    }
+
+    /// Every tile of the answer as (collection, tier): the collection tiles, the stack tiles, the photos.
+    fn tiles(d: &HomeData) -> Vec<(String, &'static str)> {
+        let c = d.recent_collections.iter().map(|c| (ing::pathkey::canon(&c.path), c.tier));
+        let s = d.random_stacks.iter().map(|s| (ing::pathkey::canon(&s.collection), s.tier));
+        let p = d.recent_photos.iter().map(|p| (ing::pathkey::canon(&p.collection), p.tier));
+        c.chain(s).chain(p).collect()
+    }
+
+    /// What a window of 10 collection tiles, 6 stack tiles and 16 photos shows: the front of each list.
+    fn window(d: &HomeData) -> Vec<(String, &'static str)> {
+        let c = d.recent_collections.iter().take(10).map(|c| (ing::pathkey::canon(&c.path), c.tier));
+        let s = d.random_stacks.iter().take(6).map(|s| (ing::pathkey::canon(&s.collection), s.tier));
+        let p = d.recent_photos.iter().take(16).map(|p| (ing::pathkey::canon(&p.collection), p.tier));
+        c.chain(s).chain(p).collect()
+    }
+
+    #[test]
+    fn forty_collections_over_five_years_give_the_mix_and_one_opened_a_hundred_times_is_not_favoured() {
+        let (cat, root, dirs) = world("forty", 40, 12);
+        // the oldest collection is the one he lives in: opened 100 times, its photos too
+        let old = dirs.last().unwrap();
+        for k in 0..100 {
+            cat.0.record_recent("collection", old, 20).unwrap();
+            cat.0.record_recent("photo", &format!("{old}/p{:02}.jpg", k % 12), 60).unwrap();
+        }
+        let d = home_data_now(&cat, 21);
+        let w = window(&d);
+        assert!(w.len() >= 30, "the window is full: {}", w.len());
+        let share = |t: &str| w.iter().filter(|(_, x)| *x == t).count() as f32 / w.len() as f32;
+        assert!((share("recent") - 0.5).abs() < 0.1, "recent {:?}", w);
+        assert!((share("less_recent") - 0.25).abs() < 0.1, "less recent {}", share("less_recent"));
+        assert!((share("older") - 0.25).abs() < 0.1, "older {}", share("older"));
+        let mut per = std::collections::HashMap::new();
+        for (c, _) in tiles(&d) {
+            *per.entry(c).or_insert(0) += 1;
+        }
+        assert!(per.values().all(|&n| n <= 2), "no collection more than twice: {per:?}");
+        assert!(per.get(&ing::pathkey::canon(old)).copied().unwrap_or(0) <= 2, "the one opened 100 times has no more than two");
+        // the tier counts the answer reports are the tiles' own
+        let total = d.mix.recent + d.mix.less_recent + d.mix.older;
+        assert_eq!(total, tiles(&d).len());
+        assert_eq!(d.mix.collections, 40);
+        // no tile has a neighbour from the same collection, in any of the three lists
+        for list in [d.recent_collections.iter().map(|c| ing::pathkey::canon(&c.path)).collect::<Vec<_>>(), d.random_stacks.iter().map(|s| ing::pathkey::canon(&s.collection)).collect(), d.recent_photos.iter().map(|p| ing::pathkey::canon(&p.collection)).collect()] {
+            assert!(list.windows(2).all(|w| w[0] != w[1]), "{list:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn three_collections_fill_with_no_blanks() {
+        let (cat, root, _) = world("three", 3, 12);
+        let d = home_data_now(&cat, 3);
+        assert_eq!(d.recent_collections.len(), 3, "each has its tile");
+        assert_eq!(d.random_stacks.len(), 3, "each has its stack (no stack is drawn twice)");
+        assert_eq!(d.recent_photos.len(), 3 * 12, "every photo of the three, once: the cap is raised, the slots not left empty");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_same_visit_draws_the_same_tiles_and_a_new_visit_a_different_older_tier() {
+        let (cat, root, _) = world("visit", 40, 6);
+        let key = |d: &HomeData| -> Vec<String> { d.recent_photos.iter().map(|p| p.path.clone()).collect() };
+        let a = home_data_now(&cat, 100);
+        let b = home_data_now(&cat, 100);
+        assert_eq!(key(&a), key(&b));
+        assert_eq!(a.recent_collections.iter().map(|c| c.path.clone()).collect::<Vec<_>>(), b.recent_collections.iter().map(|c| c.path.clone()).collect::<Vec<_>>());
+        let older = |d: &HomeData| -> Vec<String> { let mut v: Vec<String> = tiles(d).into_iter().filter(|(_, t)| *t == "older").map(|(c, _)| c).collect(); v.sort(); v };
+        let c = home_data_now(&cat, 101);
+        assert_ne!(older(&a), older(&c), "another visit, other old shoots");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sensitive_archived_and_locked_collections_are_absent_and_rejects_are_never_shown() {
+        let (cat, root, dirs) = world("hidden", 12, 8);
+        cat.0.set_collection_privacy(&dirs[0], false, true).unwrap(); // the newest is Sensitive
+        cat.0.set_collection_privacy(&dirs[1], true, false).unwrap(); // the next Archived
+        // reject every photo of a third but one
+        for f in 1..8 {
+            cat.0.set_flag(&format!("{}/p{f:02}.jpg", dirs[2]), -1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        }
+        for seed in 0..6 {
+            let d = home_data_now(&cat, seed);
+            let all = tiles(&d);
+            assert!(all.iter().all(|(c, _)| *c != ing::pathkey::canon(&dirs[0]) && *c != ing::pathkey::canon(&dirs[1])), "seed {seed}: a hidden collection is on Welcome");
+            assert!(d.recent_photos.iter().all(|p| !p.path.ends_with("p01.jpg") || !p.path.contains("shoot02")), "a reject is on Welcome");
+            for f in 2..8 {
+                assert!(d.recent_photos.iter().all(|p| !p.path.contains("shoot02") || !p.path.ends_with(&format!("p{f:02}.jpg"))), "seed {seed}: p{f:02} of shoot02 is a reject");
+            }
+            // the picks come first inside a collection: a pick is drawn before any other photo of its shoot
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_collections_picks_come_before_its_other_photos() {
+        let (cat, root, dirs) = world("picks", 1, 10);
+        cat.0.set_flag(&format!("{}/p07.jpg", dirs[0]), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        for seed in 0..5 {
+            let d = home_data_now(&cat, seed);
+            assert!(d.recent_photos[0].path.ends_with("p07.jpg"), "seed {seed}: {:?}", d.recent_photos.first().map(|p| &p.path));
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

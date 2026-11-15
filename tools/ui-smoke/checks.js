@@ -11363,6 +11363,45 @@
       results.push({ name: "welcome thumbnail versions (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- Welcome draws a mix of recent, less recent and older shoots (#919) ---------------------------------
+    try {
+      const saved = { data: homeNow().data, html: $("home-body").innerHTML, wasActive: onScreen("home") };
+      try {
+        setScreen("home");
+        const mk = (n, tier) => ({ path: `E:/Photography/Mix/${tier}${n}`, name: `${tier} ${n}`, count: 5, start: "2026-01-01", end: "2026-01-02", sample: [`E:/Photography/Mix/${tier}${n}/a.jpg`, `E:/Photography/Mix/${tier}${n}/b.jpg`], stacks: [], portrait: null, locked: false, closed: false, sensitive: false, tier });
+        const colls = [mk(1, "recent"), mk(2, "less_recent"), mk(3, "recent"), mk(4, "older")];
+        const fillers = [["recent", 5], ["less_recent", 6], ["recent", 7], ["older", 8]].map(([tier, n]) => ({ path: `E:/Photography/Mix/${tier}${n}/f.jpg`, filename: "f.jpg", collection: `E:/Photography/Mix/${tier}${n}`, tier }));
+        for (const f of fillers) thumbStatus.set(f.path, "ok");
+        const data = { recent_collections: colls, random_stacks: [], recent_photos: fillers, has_any: true, unfinished_imports: 0, versions: {}, mix: { recent: 4, less_recent: 2, older: 2, collections: 12, seed: 5 } };
+        SL.dispatch({ type: "fact/home.loaded", home: data });
+        renderHome();
+        const tiers = [...document.querySelectorAll("#home-body .home-tile[data-tier]")].map((t) => t.dataset.tier);
+        ok("#919: the collection tiles carry their tier", ["recent", "less_recent", "recent", "older"].every((t, i) => document.querySelectorAll("#home-body .home-tile[data-t=coll]")[i] && document.querySelectorAll("#home-body .home-tile[data-t=coll]")[i].dataset.tier === t), tiers.join());
+        const fl = [...document.querySelectorAll("#home-body .home-tile[data-t=filler]")];
+        ok("...and the filler photos, which come in the order the mix gave them", fl.length > 0 && fl.every((t, i) => t.dataset.tier === fillers[i].tier && t.dataset.path === fillers[i].path), fl.map((t) => t.dataset.tier).join());
+        const mode = homeMixMode();
+        const n = homeMixDrawn();
+        ok("...screen_get is told the mix on screen, counted from what is drawn", n.recent + n.less_recent + n.older === tiers.length && !!mode && new RegExp(`${n.recent} from the most recent`).test(mode) && deriveScreen().mode === mode, JSON.stringify([n, mode]));
+        // a visit draws with a seed of its own
+        const seedsOf = () => window.__SL_CALLS.filter((c) => c.cmd === "home_data").map((c) => c.args.seed);
+        const before = seedsOf().length;
+        await showHome();
+        await showHome();
+        const seeds = seedsOf().slice(before);
+        ok("each visit asks for Welcome with a seed, and a new visit a new one", seeds.length === 2 && seeds.every((x) => Number.isSafeInteger(x) && x >= 0) && seeds[0] !== seeds[1], JSON.stringify(seeds));
+        // without tiers (an older answer, the stub's) the mix line says nothing
+        SL.dispatch({ type: "fact/home.loaded", home: { ...data, recent_collections: [{ ...colls[0], tier: undefined }], recent_photos: [] } });
+        renderHome();
+        ok("with no tiers on the tiles the mix line is left out", homeMixMode() === null && deriveScreen().mode === null);
+      } finally {
+        SL.dispatch({ type: "fact/home.loaded", home: saved.data });
+        $("home-body").innerHTML = saved.html;
+        if (!saved.wasActive) clearScreen("home");
+      }
+    } catch (e) {
+      results.push({ name: "welcome's mix of shoots (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the vignette's third row is Midpoint, as in Lightroom (#616) ----------------------------------------
     try {
       const row = DEVELOP_SECTIONS.flatMap((s) => s.rows || []).find((r) => r.k === "vignette_midpoint");

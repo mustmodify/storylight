@@ -909,7 +909,7 @@ function deriveScreen() {
   const view = SL.getState().view.screen;
   if (!view) return null;
   const place = derivePlace();
-  if (view !== "library") return { screen: view === "home" ? "welcome" : view, detail: null, mode: null, place };
+  if (view !== "library") return { screen: view === "home" ? "welcome" : view, detail: null, mode: view === "home" && typeof homeMixMode === "function" ? homeMixMode() : null, place };
   const coll = openCollection;
   const grouping = openGrouping;
   // the screen word first and unchanged; what part of it comes after (screen_get: 'stack (Elk Falls): preview')
