@@ -108,13 +108,13 @@ async function showLibrary() {
 
 // ------------------------------------------------------------------ the Library's View button (#871)
 // Three ways to show the collections: Covers (a card with one cover, today's), Prints (each collection drawn as a fanned stack of a few of its photos,
-// the way a stack is drawn) and Photos (every photo, under a header per collection: ui/libphotos.js). The choice is remembered
+// the way a stack is drawn) and Grid (every photo, under a header per collection: ui/libgrid.js). The choice is remembered
 // per collection set (Library, Archived, Sensitive) and Covers is the default.
 
 const LIBRARY_VIEWS = [
   { id: "covers", label: "Covers", tip: "One cover for each collection" },
   { id: "prints", label: "Prints", tip: "Each collection as a stack of a few of its photos" },
-  { id: "photos", label: "Photos", tip: "Every photo, a header for each collection" },
+  { id: "grid", label: "Grid", tip: "Every photo, a header for each collection" },
 ];
 
 /// The Library view the set `set` is shown in: the remembered one, Covers when there is none or it is one that cannot be chosen.
@@ -123,6 +123,7 @@ function libraryViewOf(set) {
   try {
     v = localStorage.getItem(`sl.libraryView.${set}`) || "";
   } catch (_) {}
+  if (v === "photos") v = "grid"; // #902: the view was called Photos before it was Grid (a stored choice reads as the new name)
   const ok = LIBRARY_VIEWS.find((x) => x.id === v && !x.disabled);
   return ok ? ok.id : "covers";
 }
@@ -314,12 +315,12 @@ async function renderLibraryRoot() {
     return;
   }
   const prints = libraryViewOf(showing) === "prints";
-  libraryPhotosStop();
-  if (libraryViewOf(showing) === "photos") {
-    $("library-body").innerHTML = rootHead + '<div id="library-photos"></div>';
+  libraryGridStop();
+  if (libraryViewOf(showing) === "grid") {
+    $("library-body").innerHTML = rootHead + '<div id="library-grid"></div>';
     wireLibraryRootHead();
-    libraryPhotosView = libraryPhotosMount({ wrap: $("library-photos"), scroller: views.library, list: collections, showing, open: libraryOpenCollection });
-    if (renderLibraryRoot.keep != null) { views.library.scrollTop = renderLibraryRoot.keep; renderLibraryRoot.keep = null; libraryPhotosView.update(); }
+    libraryGridView = libraryGridMount({ wrap: $("library-grid"), scroller: views.library, list: collections, showing, open: libraryOpenCollection });
+    if (renderLibraryRoot.keep != null) { views.library.scrollTop = renderLibraryRoot.keep; renderLibraryRoot.keep = null; libraryGridView.update(); }
     return;
   }
   $("library-body").innerHTML =
@@ -347,14 +348,14 @@ async function renderLibraryRoot() {
   });
 }
 
-// loose: the Photos view showing on the Library root (ui/libphotos.js), so a redraw of the root can take its scroll listener off
-let libraryPhotosView = null;
-function libraryPhotosStop() {
-  if (libraryPhotosView) libraryPhotosView.stop();
-  libraryPhotosView = null;
+// loose: the Grid view showing on the Library root (ui/libgrid.js), so a redraw of the root can take its scroll listener off
+let libraryGridView = null;
+function libraryGridStop() {
+  if (libraryGridView) libraryGridView.stop();
+  libraryGridView = null;
 }
 
-/// A click on a collection of the Library root (a card, a Photos header) or on one of its photos (`fileName`): the collection opens, at that photo.
+/// A click on a collection of the Library root (a card, a Grid header) or on one of its photos (`fileName`): the collection opens, at that photo.
 async function libraryOpenCollection(c, fileName) {
   if (!c.present) {
     alert(`This folder is no longer at:\n${c.path}`);

@@ -248,7 +248,7 @@
     get: () => {
       const st = SL.getState();
       const k = st.view.library.stack;
-      return k ? SLState.stackByKey(st.view, st.data, k) : null; // the Shortlist view's synthetic stack is derived, not one of data.stacks (#839)
+      return k ? SLState.stackByKey(st.view, st.data, k) : null; // the Grid view's synthetic stack is derived, not one of data.stacks (#839)
     },
     set: (g) => {
       if (!g) {
@@ -396,6 +396,8 @@
   prefOpt("vibePooled", "vibePooled");
   prefOpt("autoFixStrength", "autoFixStrength");
   prefOpt("autoParts", "autoParts");
+  prefOpt("mixerBand", "mixerBand");
+  prefOpt("gradeWheel", "gradeWheel");
   // sectionCollapsed was a Map of section index -> collapsed: the same calls over the store
   const secs = () => SL.getState().view.prefs.sectionCollapsed;
   const sectionMap = {

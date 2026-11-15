@@ -28,7 +28,7 @@ no bundler, no framework**. Consequences:
 - Script order (@ui/index.html): `loading.js`, `score.js`, `sort.js`, `header-menus.js`, `bus.js`; then the store
   (`state/transforms.js`, `reconcile.js`, `restore.js`, `state.js`, `page.js`) and `nav.js`; then `main.js`, and after it
   `library-base.js`, `library-places.js`, `collection-scan.js`, `collection-open.js`, `stack-cards.js`, `stack-quality.js`, `stack-column.js`, `drawer-layout.js`, `frame-flags.js`, `frame-actions.js`, `open-photo.js`, `home.js` (the twelve files are what was `library.js`, split in #106 with no change in behaviour, loaded in this order), `cards.js`, `labels.js`, `scores.js`, `shortlist.js`, `winnow.js`, `fullview.js`, `previewview.js`, `renderfill.js`,
-  `marks.js`, `hdr.js`, `palette-words.js`, `palette.js`, `develop.js`, `paste.js`, `toolrow.js` (the shared tool row, #867), `libphotos.js` (the Library's Photos view, #871), `masks.js`, `vibes.js`, `analysis.js`
+  `marks.js`, `hdr.js`, `palette-words.js`, `palette.js`, `develop.js`, `paste.js`, `toolrow.js` (the shared tool row, #867), `libgrid.js` (the Library's Photos view, #871), `masks.js`, `vibes.js`, `analysis.js`
   and `devboard.js`. They are classic scripts that share one global scope (`$`, `esc`, `invoke`, `views`, `showView`,
   `SL`, helpers). Order matters: the store comes before `main.js` because timers and IPC replies ask it from the first
   moment.

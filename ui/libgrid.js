@@ -1,10 +1,10 @@
-// The Library page's Photos view (#871): every photo of the collection set in one grid, a header for each collection (its name, dates and
+// The Library page's Grid view (#871): every photo of the collection set in one grid, a header for each collection (its name, dates and
 // count; clicking it opens the collection), newest collection first. A big library has tens of thousands of photos, so only the rows near the
 // window exist: the layout is arithmetic (a header and rows of one cell size), a tile is made when its row comes within LP_AHEAD windows of the
-// view and dropped when it goes further, and a collection's photo list is asked for (`library_photos`, from the catalog alone) when its place
+// view and dropped when it goes further, and a collection's photo list is asked for (`library_grid`, from the catalog alone) when its place
 // comes near, not all at once. Its thumbnails are eager, so they are asked for well before they show (the look-ahead of #872).
 //
-// The pure parts (photosLayout, photosWindow) take numbers and give numbers, so ui-smoke can call them; libraryPhotosMount does the DOM.
+// The pure parts (gridLayout, gridWindow) take numbers and give numbers, so ui-smoke can call them; libraryGridMount does the DOM.
 
 const LP_GAP = 6; // between tiles
 const LP_MIN = 150; // the narrowest a tile gets
@@ -14,7 +14,7 @@ const LP_AHEAD = 3; // windows of look-ahead each side: rows, and photo lists as
 
 /// Where everything goes for a width: the columns, the tile size, and each collection's `{ top, gridTop, rows, height }`. `counts[i]` is how many photos
 /// collection i has (a Locked or missing one has 0 and is only its header).
-function photosLayout(counts, width) {
+function gridLayout(counts, width) {
   const w = Math.max(width, LP_MIN);
   const cols = Math.max(1, Math.floor((w + LP_GAP) / (LP_MIN + LP_GAP)));
   const cell = (w - LP_GAP * (cols - 1)) / cols;
@@ -31,7 +31,7 @@ function photosLayout(counts, width) {
 
 /// The collections that touch the y range `from..to` (in the layout's own coordinates) and, for each, the rows `r0..r1` of it that do (r1 < r0: none,
 /// its header only).
-function photosWindow(layout, from, to) {
+function gridWindow(layout, from, to) {
   const rowH = layout.cell + LP_GAP;
   const out = [];
   layout.sections.forEach((s, i) => {
@@ -41,9 +41,9 @@ function photosWindow(layout, from, to) {
   return out;
 }
 
-/// Draw the Photos view into `wrap` (an empty block in the Library's body). `list` is the collections (library_collections rows), `showing` the
+/// Draw the Grid view into `wrap` (an empty block in the Library's body). `list` is the collections (library_collections rows), `showing` the
 /// collection set, `scroller` the element that scrolls, `open(c, fileName)` what a click does. Returns `{ stop, update }`: stop takes its listeners off.
-function libraryPhotosMount({ wrap, scroller, list, showing, open }) {
+function libraryGridMount({ wrap, scroller, list, showing, open }) {
   const lists = new Map(); // collection index -> [[path, file name], ...] once asked for
   const asked = new Set();
   const els = new Map(); // "h:i" and "t:i:j" -> element
@@ -51,7 +51,7 @@ function libraryPhotosMount({ wrap, scroller, list, showing, open }) {
   let layoutKey = "";
   let raf = 0;
   let stopped = false;
-  wrap.classList.add("lp-wrap");
+  wrap.classList.add("lg-wrap");
 
   const shut = (c) => isClosedTile(c) || !c.present;
   const counts = () => list.map((c, i) => (shut(c) ? 0 : lists.has(i) ? lists.get(i).length : c.count || 0));
@@ -74,9 +74,9 @@ function libraryPhotosMount({ wrap, scroller, list, showing, open }) {
     want.forEach((i) => asked.add(i));
     let got = {};
     try {
-      got = await invoke("library_photos", { paths: want.map((i) => list[i].path) });
+      got = await invoke("library_grid", { paths: want.map((i) => list[i].path) });
     } catch (e) {
-      slog(`library_photos failed: ${e}`, "error");
+      slog(`library_grid failed: ${e}`, "error");
       return;
     }
     if (stopped) return;
@@ -96,7 +96,7 @@ function libraryPhotosMount({ wrap, scroller, list, showing, open }) {
     const width = wrap.clientWidth || 800;
     const key = `${width}|${counts().join(",")}`;
     if (relayout || key !== layoutKey || !layout) {
-      layout = photosLayout(counts(), width);
+      layout = gridLayout(counts(), width);
       layoutKey = key;
       wrap.style.height = `${layout.total}px`;
     }
@@ -104,7 +104,7 @@ function libraryPhotosMount({ wrap, scroller, list, showing, open }) {
     const top = scroller.getBoundingClientRect().top - wrap.getBoundingClientRect().top; // the window's top in the wrap's own coordinates
     const from = top - LP_AHEAD * viewH;
     const to = top + viewH + LP_AHEAD * viewH;
-    const seen = photosWindow(layout, from, to);
+    const seen = gridWindow(layout, from, to);
     const live = new Set();
     for (const { i, r0, r1 } of seen) {
       const c = list[i];
@@ -114,7 +114,7 @@ function libraryPhotosMount({ wrap, scroller, list, showing, open }) {
       let h = els.get(hk);
       if (!h) {
         h = document.createElement("div");
-        h.className = `lp-head${shut(c) ? " shut" : ""}`;
+        h.className = `lg-head${shut(c) ? " shut" : ""}`;
         h.dataset.s = String(i);
         h.innerHTML = headHtml(c, i);
         wrap.appendChild(h);
@@ -132,7 +132,7 @@ function libraryPhotosMount({ wrap, scroller, list, showing, open }) {
           let t = els.get(tk);
           if (!t) {
             t = document.createElement("div");
-            t.className = "lp-tile";
+            t.className = "lg-tile";
             t.dataset.s = String(i);
             t.dataset.j = String(j);
             t.setAttribute("role", "button");
@@ -166,11 +166,11 @@ function libraryPhotosMount({ wrap, scroller, list, showing, open }) {
   const ro = typeof ResizeObserver === "function" ? new ResizeObserver(onScroll) : null;
   if (ro) ro.observe(wrap);
   wrap.addEventListener("click", (e) => {
-    const t = e.target.closest(".lp-tile, .lp-head");
+    const t = e.target.closest(".lg-tile, .lg-head");
     if (!t) return;
     const c = list[Number(t.dataset.s)];
     if (!c) return;
-    if (t.classList.contains("lp-tile")) open(c, lists.get(Number(t.dataset.s))[Number(t.dataset.j)][1]);
+    if (t.classList.contains("lg-tile")) open(c, lists.get(Number(t.dataset.s))[Number(t.dataset.j)][1]);
     else open(c);
   });
   update(true);

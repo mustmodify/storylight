@@ -849,16 +849,16 @@
     .coll-card .stack.print { cursor: pointer; touch-action: auto; aspect-ratio: 4 / 3; padding: 6px 10px; box-sizing: border-box; }
     .coll-card .stack.print .sheet { inset: 6px 14%; }
     .coll-card.locked .stack.print { opacity: .5; }
-    /* The Photos view (#871, ui/libphotos.js): headers and tiles placed by the script inside one block as tall as all of them */
-    .lp-wrap { position: relative; }
-    .lp-head, .lp-tile { position: absolute; box-sizing: border-box; }
-    .lp-head { cursor: pointer; overflow: hidden; }
-    .lp-head h3 { font-size: 14.5px; font-weight: 600; margin: 4px 0 0; line-height: 1.3; }
-    .lp-head small { color: var(--dim); font-variant-numeric: tabular-nums; }
-    .lp-head.shut { opacity: .6; }
-    .lp-tile { cursor: pointer; border-radius: 4px; overflow: hidden; background: #131315; }
-    .lp-tile img { width: 100%; height: 100%; object-fit: cover; display: block; border: 0; }
-    .lp-tile:hover { outline: var(--photo-border-w-selected, 2px) solid var(--accent); outline-offset: -2px; }
+    /* The Grid view (#871, ui/libgrid.js): headers and tiles placed by the script inside one block as tall as all of them */
+    .lg-wrap { position: relative; }
+    .lg-head, .lg-tile { position: absolute; box-sizing: border-box; }
+    .lg-head { cursor: pointer; overflow: hidden; }
+    .lg-head h3 { font-size: 14.5px; font-weight: 600; margin: 4px 0 0; line-height: 1.3; }
+    .lg-head small { color: var(--dim); font-variant-numeric: tabular-nums; }
+    .lg-head.shut { opacity: .6; }
+    .lg-tile { cursor: pointer; border-radius: 4px; overflow: hidden; background: #131315; }
+    .lg-tile img { width: 100%; height: 100%; object-fit: cover; display: block; border: 0; }
+    .lg-tile:hover { outline: var(--photo-border-w-selected, 2px) solid var(--accent); outline-offset: -2px; }
     .coll-card .stack.print .sheet img { aspect-ratio: auto; border: 0; border-radius: 0; }
     .coll-card h3 { font-size: 14.5px; font-weight: 600; margin-top: 9px; line-height: 1.3; }
     .coll-card small { color: var(--dim); font-variant-numeric: tabular-nums; }
@@ -1542,8 +1542,8 @@
     body.stack-col #library-body .collection-head, body.stack-col #library-body .child-colls, body.stack-col #library-body .scan-strip { display: none; }
     /* The Shortlist view (#839): the drawer is the page. The stack cards are not shown, and the drawer starts at the left edge (at level 3 it is the frame column
        there, the picture to its right). */
-    body.stack-col.shortlist-view #library-body { display: none; }
-    body.shortlist-view .stack-loupe { left: 0; }
+    body.stack-col.grid-view #library-body { display: none; }
+    body.grid-view .stack-loupe { left: 0; }
     body.stack-col .groupings { --stack-gap-x: var(--sc-gap-x); grid-template-columns: repeat(var(--sc-n), var(--sc-card)); gap: var(--sc-gap-y) var(--sc-gap-x); }
     body.stack-col .grouping .flag-bar, body.stack-col .grouping-cap small { display: none; }
     body.stack-col .grouping-cap { margin-top: 6px; }
@@ -1760,7 +1760,7 @@
     .mask-sec-body { padding: 0 12px 12px; }
     .mask-sec.folded .mask-sec-body { display: none; }
     .mask-drill input[type=range] { accent-color: var(--mask); margin: 0; width: 100%; } /* the track runs from the label's left edge to the value's right edge */
-    .mask-amount { padding-bottom: 12px; margin-bottom: 10px; border-bottom: 1px solid #2a4a52; }
+    .mask-amount { padding: 8px 10px 12px; margin: 0 0 14px; border: 1px solid #2a4a52; border-radius: 8px; background: rgba(57, 195, 212, .07); } /* Amount is a block of its own, set apart from the sliders it scales (JW 210, #903) */
     .mask-amount-cap { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: #7fb9c2; margin-bottom: 4px; }
     .mask-adjust-cap { margin-bottom: 6px; }
     .mask-amount input[type=range] { height: 6px; }
@@ -1777,6 +1777,16 @@
     .mask-tree-head, .mask-tree-used { font-size: 11.5px; }
     .mask-tree-line.gone { color: var(--bad, #c55); }
     .mask-comp { border-top: 1px solid var(--line, #333); margin-top: 6px; padding-top: 4px; }
+    input[type="range"][data-ramp="hue"]::-webkit-slider-runnable-track { background: linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); border-radius: 3px; }
+    /* Develop > Color: the colour mixer's chips and the grading's wheel tabs (#79) */
+    .pick-chips { display: flex; gap: 6px; margin: 2px 0 12px; }
+    .pick-chip { flex: 1; height: 26px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); cursor: pointer; display: flex; align-items: center; justify-content: center; position: relative; padding: 0; }
+    .pick-chip .swatch { width: 14px; height: 14px; border-radius: 50%; }
+    .pick-chip.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .pick-chip.set::after, .pick-tab.set::after { content: ""; position: absolute; top: 3px; right: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+    .pick-tabs { display: flex; gap: 4px; margin: 2px 0 12px; }
+    .pick-tab { flex: 1; font: inherit; font-size: 12px; padding: 4px 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--dim); cursor: pointer; position: relative; }
+    .pick-tab.on { color: var(--text); border-color: var(--accent); }
     input[type="range"][data-ck="hue"]::-webkit-slider-runnable-track { background: linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); border-radius: 3px; }
     /* The live timeline (#817): /gantt docks it at the bottom; the lanes' labels on the left, one canvas for the bars, the events and their callouts. */
     :root { --gantt-grey: #cccccc; }
@@ -2728,7 +2738,7 @@
   <script src="./develop.js"></script>
   <script src="./paste.js"></script>
   <script src="./toolrow.js"></script>
-  <script src="./libphotos.js"></script>
+  <script src="./libgrid.js"></script>
   <script src="./masks.js"></script>
   <script src="./vibes.js"></script>
   <script src="./analysis.js"></script>

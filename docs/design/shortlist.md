@@ -79,6 +79,9 @@ drag, right-click and the palette; a saved override that mapped S to stack is dr
 
 ## 6. The View control and the Shortlist view
 
+> **Superseded by #900 (2026-11-08):** the Shortlist view no longer exists. The collection's View card is Stacks | Grid | Bento; Grid and Bento show every photo the Filter lets through, and the shortlist is only the Filter's Shortlisted box. The synthetic-stack machinery below is now the Grid's (key `(grid)`, `SLState.gridStack`).
+
+
 - **Where**: the collection header's `.actions-main` row (`renderCollectionNow`, built with `headerMenuHtml`): a new `View` button
   (the `view` icon exists) with a card holding two radios, **Stacks | Shortlist** (new radio names, so they never collide with the
   stack drawer's View card, whose `data-view-size`/`data-view-mode` stay). The docked collection bar clones every `.hmenu`

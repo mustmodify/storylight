@@ -23,9 +23,9 @@ function removeMenuItems(n) {
   ];
 }
 
-/// The file names of the photos in the open stack's drawer; null when no stack is open, or when it is the derived Shortlist view.
+/// The file names of the photos in the open stack's drawer; null when no stack is open, or when it is the derived Grid view.
 function openStackFiles() {
-  if (!stackOpen() || shortlistViewOpen() || !openLoupeG) return null;
+  if (!stackOpen() || gridViewOpen() || !openLoupeG) return null;
   return openLoupeG.frames.map((f) => f.filename);
 }
 
@@ -122,7 +122,7 @@ function showFrameMenu(x, y, g) {
   const menu = document.createElement("div");
   menu.id = "frame-menu";
   menu.className = "ctx-menu";
-  const synth = shortlistViewOpen(); // no "New stack from these" in the Shortlist view: it is not a stack (#839)
+  const synth = gridViewOpen(); // no "New stack from these" in the Grid view: it is not a stack (#839)
   const items = [
     ...(synth ? [] : [{ label: `New stack from ${n} photo${n === 1 ? "" : "s"}`, act: "stack" }]),
     { label: `Move ${n} photo${n === 1 ? "" : "s"} to a new collection…`, act: "collection" },
@@ -266,7 +266,7 @@ function wireFrameDrag(fig, g0, panel) {
   fig.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     e.preventDefault(); // suppress native image drag / text selection
-    if (shortlistViewOpen()) return; // the Shortlist view has no stacks to drop a photo on: nothing is dragged (#839)
+    if (gridViewOpen()) return; // the Grid view has no stacks to drop a photo on: nothing is dragged (#839)
     st = { x: e.clientX, y: e.clientY, moved: false, ghost: null, target: null, pid: e.pointerId };
   });
   fig.addEventListener("pointermove", (e) => {

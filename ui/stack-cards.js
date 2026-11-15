@@ -492,7 +492,7 @@ function stackHolding(names) {
 /// out the same is left alone, so a change elsewhere does not clear the user's
 /// selection in it (#584).
 function refreshOpenDrawer() {
-  if (shortlistViewOpen()) return syncShortlistDrawer(); // the Shortlist view is derived: it follows the photos, not a stack's membership (#839)
+  if (gridViewOpen()) return syncGridDrawer(); // the Grid view is derived: it follows the photos, not a stack's membership (#839)
   // What is on the drawer's screen, against the live stack: the open stack is read from the store, which has already taken the change, so the
   // comparison is with the figures the drawer is showing.
   const loupe = document.querySelector(".stack-loupe");
@@ -776,7 +776,7 @@ function renderCollectionNow(keepLoupe = false) {
         <div class="actions-main">
           ${headerMenuHtml("filter", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter, flagCounts()), "frame-only")}
           ${headerMenuHtml("sort", "Sort", "sort", sortCardHtml("collection", sortKeys.collection), "frame-only")}
-          ${headerMenuHtml("view-collection", "View", "view", collectionViewCardHtml({ view: "stacks", shortlisted: shortlistCount() }), "frame-only")}
+          ${headerMenuHtml("view-collection", "View", "view", collectionViewCardHtml({ view: "stacks" }), "frame-only")}
           ${headerMenuHtml("stack", "Stack", "stack", stackCardHtml({
             distance: stackingParams.max_distance,
             word: similarityWord(stackingParams.max_distance),
@@ -889,7 +889,7 @@ function renderCollectionNow(keepLoupe = false) {
   paintGridFlags();
   applyFlagFilter();
   observeVisibleStacks();
-  tryRememberedView(); // a collection left in the Shortlist view opens in it once its stacks and shortlist are here (#839)
+  tryRememberedView(); // a collection left in the Grid view opens in it once its stacks and shortlist are here (#839)
 }
 
 // Selection lives within the currently open grouping's frame grid.
