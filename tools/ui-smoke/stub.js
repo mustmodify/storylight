@@ -122,6 +122,9 @@ const CANNED = {
   histogram: { r: new Array(256).fill(0), g: new Array(256).fill(0), b: new Array(256).fill(0), luma: new Array(256).fill(0) },
   ingest_settings: {
     library_root: "E:/Photography",
+    folders: [{ path: "E:/Photography", name: "Photography", exclude: [], sensitive: [] }], // #896: the folders Storylight looks in; library_root and overflow are derived from them
+    import_destination: "E:/Photography",
+    overflow: [],
     folder_template: "{yyyy}/{name}",
     gap_secs: 3600,
     verify_after_copy: true,
@@ -157,7 +160,7 @@ const CANNED = {
   library_words_search: [], // the photos that look like the typed words (the fake encoder: what a check says it found)
   describe_words_get: { available: false, words: [], defaults: [] }, // the editable tag-word list
   describe_words_set: [], // what a save answers: the list as kept
-  overflow_places: [], // #884: [{path, online}] for each Overflow place of the settings; a check sets __SL_CANNED.overflow_places
+  folder_states: [], // #884, #896: [{path, online, writable}] for each listed folder of the settings; a check sets __SL_CANNED.folder_states
   ingest_duplicates: [], // the card files already in the library (#795)
   collection_privacy_get: { archived: false, sensitive: false, locked: false, own_archived: false, own_sensitive: false, own_locked: false, archived_from: null, sensitive_from: null, lock_owner: null, unlocked_secs: null }, // #707
   library_flags: {},

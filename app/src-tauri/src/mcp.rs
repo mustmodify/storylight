@@ -2138,9 +2138,9 @@ pub(crate) fn refuse_library_dir(cat: &Catalog, out: &std::path::Path) -> Result
     if !settings.library_root.trim().is_empty() {
         homes.push(settings.library_root.clone());
     }
-    for o in &settings.overflow {
+    for o in settings.library_more.iter().chain(settings.overflow.iter()) {
         if !o.path.trim().is_empty() {
-            homes.push(o.path.clone()); // a read-in-place root is no place to render into either (#870)
+            homes.push(o.path.clone()); // every other listed folder, read in place or not, is no place to render into either (#870, #896)
         }
     }
     for home in homes {
@@ -4487,7 +4487,7 @@ mod tests {
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         let mut settings = cat.settings();
         settings.library_root = root.join("lib").to_string_lossy().into_owned();
-        settings.overflow = vec![storylight_ingest::OverflowRoot { path: root.join("ov").to_string_lossy().into_owned(), name: "Overflow".into(), exclude: vec![], sensitive: vec![] }];
+        settings.overflow = vec![storylight_ingest::OverflowRoot { path: root.join("ov").to_string_lossy().into_owned(), name: "Overflow".into(), exclude: vec![], sensitive: vec![], read_only: true }];
         cat.save_settings(&settings).unwrap();
         // (folder, name, what is in it): a photo, files that all failed to decode, or nothing the catalog has seen
         for (place, name, kind) in [("lib", "A", "photo"), ("lib", "B", "photo"), ("lib", "Bad", "undecodable"), ("lib", "Empty", "nothing"), ("ov", "C", "photo"), ("ov", "D", "photo"), ("ov", "BadO", "undecodable")] {
