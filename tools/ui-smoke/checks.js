@@ -15796,6 +15796,50 @@
         await wait();
         ok("...and a second Escape closes the stack", openGrouping === null || !document.querySelector(".stack-loupe:not(.leaving)"), String(openGrouping));
 
+        // #901: the collection's title on its page renames it
+        {
+          closeLoupe();
+          renderCollection();
+          const renames = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "collection.name.set");
+          const h2 = () => document.querySelector("#library-body .collection-head h2");
+          ok("#901: the title says it can be renamed", /Rename/.test(h2().title) && h2().classList.contains("renamable"));
+          const r0 = renames().length;
+          h2().click();
+          let ti = h2().querySelector("input");
+          ok("#901: a click makes the title a text box with the name selected", !!ti && ti.value === "x" && ti.selectionStart === 0 && ti.selectionEnd === 1);
+          ti.value = "   ";
+          press("Enter", ti);
+          await wait();
+          ok("#901: an empty name is refused: nothing sent, the old name stays", renames().length === r0 && h2().textContent === "x" && openCollection.name === "x");
+          h2().click();
+          ti = h2().querySelector("input");
+          ti.value = "Escaped";
+          press("Escape", ti);
+          await wait();
+          ok("#901: Escape cancels", renames().length === r0 && h2().textContent === "x");
+          h2().click();
+          ti = h2().querySelector("input");
+          ti.value = "Elsewhere";
+          ti.blur();
+          await wait();
+          ok("#901: a click elsewhere cancels", renames().length === r0 && h2().textContent === "x");
+          h2().click();
+          ti = h2().querySelector("input");
+          ti.value = "  Lighting class  ";
+          press("Enter", ti);
+          await wait();
+          const sentR = renames().slice(r0);
+          ok("#901: Enter sends one rename, trimmed, by the collection's folder", sentR.length === 1 && sentR[0].args.payload.name === "Lighting class" && sentR[0].args.payload.path === "E:/x876" && sentR[0].args.payload.actor === "user", JSON.stringify(sentR.map((s) => s.args.payload)));
+          ok("...and the title shows it", h2().textContent === "Lighting class" && openCollection.name === "Lighting class" && !h2().querySelector("input"));
+          // inside a stack the header is hidden; the collection's name there is the link back (its own crumb), not a rename
+          expandStack(groupings[0], null);
+          await wait();
+          const crumb = document.getElementById("crumb-coll");
+          ok("#901: inside a stack the collection's name stays the link back", !!crumb && crumb.tagName === "BUTTON" && /Lighting class/.test(crumb.textContent) && !document.querySelector("#library-crumbs input"));
+          press("Escape", document.body);
+          await wait();
+        }
+
         // photos leaving the open collection from elsewhere (dragged to another collection, removed, undone): the open stack stays open with the rest
         {
           const emit = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });

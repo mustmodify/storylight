@@ -876,6 +876,9 @@
     .collection-head h2 {
       font-size: 30px; font-weight: 500; letter-spacing: -.01em; line-height: 1.15;
     }
+    .collection-head h2.renamable { cursor: text; width: fit-content; max-width: 100%; }
+    .collection-head h2.renamable:hover { text-decoration: underline dotted var(--dim); text-underline-offset: 6px; }
+    .collection-head h2 .collection-title-input { font-size: 30px; font-weight: 500; width: 100%; margin-left: 0; }
 
     /* a grouping drawn as a stack of prints */
     /* Spread apart, and a fifth column when there is room (#608). The columns are 235px at
