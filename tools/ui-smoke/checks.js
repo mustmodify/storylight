@@ -623,6 +623,15 @@
   });
 
   // --- the shortlist (#839): S, the mark, the Filter card's Shortlisted box, the header count -----------------------------
+
+  // a stand-in for the clipboard (#916): what was written, in order
+  const clipRig = () => {
+    const was = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const written = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t) => { written.push(t); } } });
+    return { written, done() { if (was) Object.defineProperty(navigator, "clipboard", was); else delete navigator.clipboard; } };
+  };
+
   section("the shortlist", () => {
     const body = document.getElementById("library-body");
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, develop: openInDevelop, map: { ...shortlistMap }, flags: { ...flagMap }, filter: flagFilter, groupings, html: body.innerHTML, fail: window.__SL_BUS_FAIL, sel: new Set(selectedGroupings) };
@@ -734,6 +743,36 @@
         hideFrameMenu();
       }
 
+      // Copy file path (#916): the drawer's menu
+      {
+        const clip = clipRig();
+        try {
+          const item = () => document.querySelector('#frame-menu [data-mact="copypath"]');
+          frameSelection = new Set(["b.cr3"]);
+          showFrameMenu(10, 10, g);
+          ok("#916: the frame menu has 'Copy file path' for one photo", !!item() && item().textContent === "Copy file path", item() && item().textContent);
+          item().click();
+          ok("...it copies that photo's path as Windows writes it, no trailing line", clip.written.length === 1 && clip.written[0] === "E:\\x\\b.cr3", JSON.stringify(clip.written));
+          frameSelection = new Set(["a.cr3", "b.cr3", "c.cr3"]);
+          showFrameMenu(10, 10, g);
+          ok("...with three selected it says 'Copy 3 file paths'", item().textContent === "Copy 3 file paths", item().textContent);
+          item().click();
+          ok("...and copies three lines, one path each, in the drawer's order", clip.written.length === 2 && clip.written[1] === "E:\\x\\a.cr3\nE:\\x\\b.cr3\nE:\\x\\c.cr3", JSON.stringify(clip.written[1]));
+          const was = openCollection;
+          openCollection = { ...(openCollection || {}), offline: true };
+          frameSelection = new Set(["a.cr3"]);
+          showFrameMenu(10, 10, g);
+          ok("...in an offline collection the item says so, and still copies", item().textContent === "Copy file path (offline)", item().textContent);
+          item().click();
+          ok("...the path is copied all the same", clip.written.length === 3 && clip.written[2] === "E:\\x\\a.cr3", JSON.stringify(clip.written[2]));
+          openCollection = was;
+        } finally {
+          clip.done();
+          frameSelection.clear();
+          hideFrameMenu();
+        }
+      }
+
       // the one condition for the mark
       ok("shortlistMarkShown is the one condition, and it says yes for the Stacks view", shortlistMarkShown("stacks") === true);
 
@@ -741,6 +780,20 @@
       focusFile = "b.cr3";
       previewViewOpen("E:/x/b.cr3", g);
       const pv = () => document.querySelector("#preview-view .pv-shortlisted");
+      {
+        // #916: the preview-view's photo has the menu too
+        const clip = clipRig();
+        try {
+          document.querySelector("#preview-view .pv-photo").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 60, clientY: 60 }));
+          const it = document.querySelector('#frame-menu [data-mact="copypath"]');
+          ok("#916: the preview-view's photo has 'Copy file path' on a right-click", !!it && it.textContent === "Copy file path", it && it.textContent);
+          if (it) it.click();
+          ok("...copying the photo shown", clip.written.length === 1 && clip.written[0] === "E:\\x\\b.cr3", JSON.stringify(clip.written));
+        } finally {
+          clip.done();
+          hideFrameMenu();
+        }
+      }
       ok("preview-view says nothing about the shortlist for a photo not on it", !!pv() && pv().hidden);
       press("s");
       ok("S in preview-view shortlists the photo shown and the info line says Shortlisted", shortlistedOf("E:/x/b.cr3") && !pv().hidden && /Shortlisted/.test(pv().textContent) && previewViewIsOpen(), pv() && pv().textContent);
@@ -1052,6 +1105,21 @@
       ok("...its radio is on, in the header's card and the drawer's", document.querySelectorAll("[data-view-collection=bento]:checked").length >= 1 && !radio("grid").checked);
       ok("the pick (c) is a 2x2 tile and the rest 1x1, placed on a CSS grid", bgrid().classList.contains("bento") && getComputedStyle(bgrid()).display === "grid" && fig("c").dataset.bento === "2x2" && ["a", "b", "d", "e", "f"].every((n) => fig(n).dataset.bento === "1x1"), [...document.querySelectorAll(".stack-loupe .frame-grid figure")].map((f) => f.dataset.bento).join());
       ok("...the pick's tile is as wide as two cells and a gap, and no tile overlaps another", (() => { const r = fig("c").getBoundingClientRect(), o = fig("a").getBoundingClientRect(); return r.width > o.width * 1.9 && r.height > o.height * 1.9; })());
+      // #923: the Bento shows the photo only; the focused tile is outlined; the keyboard still flags
+      const bfigs = () => [...document.querySelectorAll(".stack-loupe:not(.leaving) .frame-grid figure")];
+      bfigs().forEach((f) => f.querySelector(".tile-line")?.getAnimations().forEach((x) => x.finish()));
+      focusFile = "a.cr3";
+      frameSelection = new Set();
+      paintFrameSelection(document.querySelector(".stack-loupe:not(.leaving)"));
+      ok("#923: in Bento no name line shows at rest on any tile", bfigs().length === 6 && bfigs().every((f) => parseFloat(getComputedStyle(f.querySelector(".tile-line")).opacity) === 0));
+      ok("...no flag, trophy or shortlist mark, and no label edge, is drawn", bfigs().every((f) => [...f.querySelectorAll(".flag-badge, .trophy-badge, .tl-mark, .shortlist-mark, .q-badge, .badge-row")].every((b) => getComputedStyle(b).display === "none")) && bfigs().every((f) => getComputedStyle(f, "::after").content === "none" || getComputedStyle(f, "::after").display === "none"));
+      ok("...and the pick (c) has no outline at rest", getComputedStyle(fig("c"), "::before").display === "none" && getComputedStyle(fig("b"), "::before").display === "none");
+      ok("...the photo covers its whole tile, rounded", (() => { const f = fig("b"), i = f.querySelector("img.thumb"), fr = f.getBoundingClientRect(), ir = i.getBoundingClientRect(); return Math.abs(ir.width - fr.width) < 1 && Math.abs(ir.height - fr.height) < 1 && parseFloat(getComputedStyle(i).borderTopLeftRadius) >= 8; })());
+      ok("the focused tile (a) is outlined, thinly", fig("a").classList.contains("focus") && getComputedStyle(fig("a"), "::before").display !== "none" && parseFloat(getComputedStyle(fig("a"), "::before").borderTopWidth) <= 3 && parseFloat(getComputedStyle(fig("a"), "::before").borderTopWidth) > 0);
+      press("p");
+      ok("P on the focused tile still picks it (state changes, nothing drawn on the tile)", flagMap["e:/x/a.cr3"] === 1 && getComputedStyle(fig("a").querySelector(".tile-line")).opacity === "0" && [...fig("a").querySelectorAll(".flag-badge, .trophy-badge")].every((b) => getComputedStyle(b).display === "none"));
+      setFlags({ "e:/x/c.cr3": 1 });
+      layoutDrawer();
       setFlagFilter("picks");
       layoutDrawer();
       ok("the Filter applies in Bento: Picked shows only c", names() === "c", names());
@@ -1059,6 +1127,7 @@
       document.querySelector('.stack-loupe #card-view-stack [data-view-collection="grid"]').click();
       layoutDrawer();
       ok("Grid in the drawer's View card turns the same drawer into the even grid: titled Grid, no bento tiles left", gridViewOpen() && SL.getState().view.library.view === "grid" && !bgrid().classList.contains("bento") && getComputedStyle(bgrid()).display !== "grid" && !fig("c").dataset.bento && !document.body.classList.contains("bento-view") && document.querySelector(".stack-loupe .loupe-title").textContent === "Grid" && rememberedCollectionView("E:/x") === "grid");
+      ok("#923: Grid still shows its names (the line under each photo)", bfigs().length >= 4 && bfigs().every((f) => { const l = f.querySelector(".tile-line"); return parseFloat(getComputedStyle(l).opacity) === 1 && getComputedStyle(l.querySelector(".tl-name")).display !== "none"; }));
       press("Escape");
       ok("(Esc closes it back to the stacks)", !gridViewOpen() && rememberedCollectionView("E:/x") === "stacks");
       setFlags({});
@@ -5832,6 +5901,52 @@
     } finally { r.done(); }
   });
 
+  section("Copy file path: the stack cards' menu and the palette word (#916)", () => {
+    const r = paletteRig();
+    const clip = clipRig();
+    try {
+      ok("'copy path' typed with its space is the one word copypath, and the word needs a collection", paletteParse("copy path").cmdTok === "copypath" && paletteParse("/copy  path").cmdTok === "copypath" && PALETTE_WORDS.some((w) => w.words.includes("copypath") && w.view === "copyPath" && w.needs === "collection"));
+      ok("...the plain 'copy' (Copy settings, in Develop) is not taken over", paletteParse("copy").cmdTok === "copy" && paletteParse("copy settings").cmdTok === "copy");
+      const menuOn = (k) => showGridMenu(20, 20, groupings.find((x) => x.key === k));
+      const item = () => document.querySelector('#frame-menu [data-mact="copypath"]');
+      selectedGroupings.clear();
+      selectedGroupings.add("k3");
+      menuOn("k3");
+      ok("a stack card's menu has 'Copy file path' for a single photo", !!item() && item().textContent === "Copy file path", item() && item().textContent);
+      item().click();
+      ok("...which copies its path", clip.written.length === 1 && clip.written[0] === "E:\\x\\_T1A9001.CR3", JSON.stringify(clip.written));
+      selectedGroupings.clear();
+      selectedGroupings.add("k1");
+      menuOn("k1");
+      ok("a stack of three says 'Copy 3 file paths'", item().textContent === "Copy 3 file paths", item().textContent);
+      item().click();
+      const lines = clip.written[1].split("\n");
+      ok("...three lines, every photo of the stack once", lines.length === 3 && new Set(lines).size === 3 && lines.every((l) => /^E:\\x\\_T1A581[123]\.CR3$/.test(l)), JSON.stringify(clip.written[1]));
+      ok("...and the first line is the stack's cover (the card's face)", "E:/x/" + lines[0].split("\\").pop() === stackCardSheets(groupings[0]).slice(-1)[0], lines[0]);
+      selectedGroupings.add("k2");
+      menuOn("k1");
+      ok("two stacks selected: five paths", item().textContent === "Copy 5 file paths", item().textContent);
+      hideFrameMenu();
+      // the word acts on the selection
+      selectedGroupings.clear();
+      selectedGroupings.add("k2");
+      const word = paletteEntries().find((e) => e.words.includes("copypath"));
+      ok("copypath is offered with a collection open", !!word);
+      const plan = paletteStageB(word, "", "copypath").plan;
+      ok("the word plans a copy of the selection's paths", !!plan && typeof plan.run === "function" && /copy 2 file paths/.test(plan.what), JSON.stringify(plan && plan.what));
+      plan.run();
+      ok("...and running it writes the two lines", clip.written.length === 3 && clip.written[2].split("\n").length === 2, JSON.stringify(clip.written[2]));
+      ok("anything after the word is refused", !!paletteStageB(word, "5811", "copypath").plan.error);
+      r.open("copy path");
+      r.key("Enter");
+      ok("typed in the palette, 'copy path' + Enter copies the selection too", clip.written.length === 4 && clip.written[3] === clip.written[2], r.status());
+    } finally {
+      clip.done();
+      hideFrameMenu();
+      r.done();
+    }
+  });
+
   section("a value is the rest of the line, with no quotes", () => {
     const r = paletteRig();
     try {
@@ -7724,6 +7839,43 @@
       openCollection = saved.openCollection;
     } catch (e) {
       results.push({ name: "#59 not read yet (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
+      // Copy folder path (#916): a right-click on a collection card, and the toast
+      const saved = { collections, openCollection, was: CANNED.library_collections };
+      const clip = clipRig();
+      try {
+        CANNED.library_collections = [
+          { name: "Here", path: "E:/Photos/2026/Here", count: 1, total_bytes: 2000, start: "", end: "", present: true, cover: "E:/Photos/2026/Here/a.cr3" },
+          { name: "Away", path: "N:/Away", count: 1, total_bytes: 2000, start: "", end: "", present: true, offline: true, cover: "N:/Away/a.cr3" },
+        ];
+        await renderLibraryRoot();
+        const cards916 = [...document.querySelectorAll("#library-body .coll-card")];
+        const item = () => document.querySelector('#frame-menu [data-mact="copypath"]');
+        cards916[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 30 }));
+        ok("#916: a collection card's menu has 'Copy folder path'", !!item() && item().textContent === "Copy folder path", item() && item().textContent);
+        item().click();
+        await new Promise((r) => setTimeout(r, 30));
+        ok("...it copies the collection's folder as Windows writes it", clip.written.length === 1 && clip.written[0] === "E:\\Photos\\2026\\Here", JSON.stringify(clip.written));
+        ok("...and a toast says so", /Copied folder path/.test((document.querySelector(".key-hint") || {}).textContent || ""), (document.querySelector(".key-hint") || {}).textContent);
+        cards916[1].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 30 }));
+        ok("...an offline collection's item says (offline) and still copies", item().textContent === "Copy folder path (offline)", item().textContent);
+        item().click();
+        ok("...its folder is copied all the same", clip.written.length === 2 && clip.written[1] === "N:\\Away", JSON.stringify(clip.written));
+        // a single path's toast
+        await copyPathsToClipboard(["E:/x/a.cr3"]);
+        ok("a photo's path says 'Copied path', three say 'Copied 3 paths'", /^Copied path$/.test(document.querySelector(".key-hint").textContent));
+        await copyPathsToClipboard(["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/c.cr3"]);
+        ok("...three: 'Copied 3 paths'", /^Copied 3 paths$/.test(document.querySelector(".key-hint").textContent), document.querySelector(".key-hint").textContent);
+      } finally {
+        clip.done();
+        hideFrameMenu();
+        CANNED.library_collections = saved.was;
+        collections = saved.collections;
+        openCollection = saved.openCollection;
+      }
+    } catch (e) {
+      results.push({ name: "#916 Copy path on cards and preview-view (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
     try {
       // LIB-142 / LIB-170: the library root's cards.

@@ -106,3 +106,20 @@ esearch90\FINDINGS.md).
 | `clip_b32_vision_int8.onnx` | `onnx/vision_model_int8.onnx` | image tower, int8, 224 px | 88,648,877 | `0ab0c1b3ace708e539633af1744d5a95247fe4e14d3e08ff197ef82a6cb9bd93` |
 | `clip_b32_text_int8.onnx` | `onnx/text_model_int8.onnx` | text tower, int8, 77 ids padded with 0, `input_ids` only, `text_embeds` out | 64,070,791 | `18845f2ccc35223bb7fec403383a131154b11ac0918df25cf51986df5efd3a21` |
 | `clip_b32_tokenizer.json` | `tokenizer.json` | the byte-level BPE vocabulary and merges (read by `clip_text.rs`) | 2,224,119 | `f7f3b7af117d467b58374797691a6438d3e6b9e9cef800dfd5dced7f697a90cd` |
+
+## Remove: LaMa big-lama (#913; research #909 and #910)
+
+Carve's ONNX export of LaMa (Apache-2.0), https://huggingface.co/Carve/LaMa-ONNX. Model id `remove`; the app downloads it from the
+Models list (JW's yes, board 179) and never hosts a copy of its own. Input `image` [1,3,512,512] 0..1 and `mask` [1,1,512,512] (1 = paint),
+output 0..255. DirectML refuses 144 of its matrix multiplies (a 2-D matrix against a rank-5 tensor), so after the download
+the app makes a second file by the three node rewrites of #910, in `onnx_rewrite.rs` (the 432 nodes it touches are named in
+`lama_rewrite_table.txt`; `E:\research\909-dml\table_fix.py` made the table from the shape-inferred graph): rank-5 MatMul and rank-4 by 2-D MatMul
+become a Reshape, a 2-D MatMul and a Reshape back, and every `Einsum "ij,jk->ik"` becomes a MatMul. Same arithmetic: the rewritten file
+equals the original on the CPU to 0.0005 of 255, and on DirectML to 0.002 (130 ms a 512 fill on the RTX 2060, +703 MiB). The rewrite is
+byte for byte the same on every machine (a test makes it twice and checks the hash below). Both files' sizes and sha256 are pinned in
+`models.rs`; a rewrite that came out differently is never kept. Not fetched by `fetch-models.ps1`.
+
+| File (as saved) | What | Bytes | sha256 |
+|---|---|---|---|
+| `lama_fp32.onnx` | Carve's `lama_fp32.onnx`, as downloaded | 208,044,816 | `1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6` |
+| `lama_dml.onnx` | the above, rewritten for DirectML on this machine (the file the app runs) | 208,192,368 | `a8c2dacd7002f29fba85bd03940d2d33edb699d9c431a96f47ec26af9c10805b` |
