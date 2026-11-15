@@ -6186,6 +6186,35 @@
     }
   });
 
+  section("a Welcome photo tile opens in full-view over Welcome's tiles, not Develop (#928)", () => {
+    const host = document.getElementById("home-body");
+    const savedHtml = host.innerHTML;
+    const was = SL.getState().view.screen;
+    const develop = editInDevelop;
+    const calls = [];
+    editInDevelop = (...a) => { calls.push(a); };
+    const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    try {
+      setScreen("home");
+      host.innerHTML = ["a", "b", "c"].map((n) => `<div class="home-tile home-photo" data-t="filler" data-path="E:/h/${n}.cr3"></div>`).join("") + `<div class="home-tile home-stack" data-t="stack"></div>`;
+      ok("a tile's photo opens full-view", openHomePhotoInFullView("E:/h/b.cr3") === true && fullViewIsOpen() && fullView.frames[fullView.index].path === "E:/h/b.cr3" && calls.length === 0);
+      ok("...over Welcome's photo tiles in their on-screen order, and only those", fullView.frames.map((f) => f.path).join() === "E:/h/a.cr3,E:/h/b.cr3,E:/h/c.cr3", fullView.frames.map((f) => f.path).join());
+      ok("...and Welcome stays the screen", onScreen("home"));
+      press("ArrowRight");
+      ok("an arrow steps to the next tile's photo", fullView.frames[fullView.index].path === "E:/h/c.cr3");
+      press("Escape");
+      ok("Esc returns to Welcome", !fullViewIsOpen() && onScreen("home"));
+      openHomePhotoInFullView("E:/h/a.cr3");
+      press("Enter");
+      ok("Enter (Edit) goes to Develop on that photo, as a photo of its own", !fullViewIsOpen() && calls.length === 1 && calls[0][0] === "E:/h/a.cr3" && !calls[0][1], JSON.stringify(calls));
+    } finally {
+      if (fullViewIsOpen()) fullViewClose(false);
+      editInDevelop = develop;
+      host.innerHTML = savedHtml;
+      setScreen(was);
+    }
+  });
+
   section("/show sets the flag filter (#592)", () => {
     const r = paletteRig();
     try {
