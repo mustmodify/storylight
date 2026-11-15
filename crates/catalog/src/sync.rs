@@ -52,7 +52,7 @@ fn is_reparse_point(p: &Path) -> bool {
 
 /// Every folder under `root` (not `root` itself) that directly holds media, in path order. Reparse points are not
 /// followed, excluded folders ([`Catalog::is_excluded_dir`]) are not entered, and the walk stops at [`MAX_DEPTH`].
-fn media_folders(root: &Path, cancel: &AtomicBool) -> Vec<Folder> {
+fn media_folders(root: &Path, rules: &WalkRules, cancel: &AtomicBool) -> Vec<Folder> {
     let mut found = Vec::new();
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
@@ -65,7 +65,7 @@ fn media_folders(root: &Path, cancel: &AtomicBool) -> Vec<Folder> {
             let p = e.path();
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
-                let skip = p.file_name().map(|n| Catalog::is_excluded_dir(&n.to_string_lossy())).unwrap_or(true);
+                let skip = p.file_name().map(|n| Catalog::is_excluded_dir(&n.to_string_lossy())).unwrap_or(true) || rules.excludes(&p);
                 if !skip && depth < MAX_DEPTH && !is_reparse_point(&p) {
                     stack.push((p, depth + 1));
                 }
@@ -95,9 +95,16 @@ impl Catalog {
     /// (0 of M) and after each. An error when `root` is not a folder: an unplugged drive must not read as every
     /// collection gone.
     pub fn sync_library(&self, root: &str, cancel: &AtomicBool, progress: &mut dyn FnMut(usize, usize)) -> Result<SyncReport> {
+        self.sync_library_with(root, &WalkRules::default(), cancel, progress)
+    }
+
+    /// [`Self::sync_library`] for one listed folder with that folder's own rules (#898, [`crate::walk_rules_for`] and
+    /// [`crate::library_walk_rules`]): a folder in `rules.exclude` is not entered, and a collection found in or under a
+    /// `rules.sensitive` folder is registered Sensitive in the statement that creates it. A collection that is already known is left as it is.
+    pub fn sync_library_with(&self, root: &str, rules: &WalkRules, cancel: &AtomicBool, progress: &mut dyn FnMut(usize, usize)) -> Result<SyncReport> {
         let root_dir = PathBuf::from(root.trim());
         anyhow::ensure!(root_dir.is_dir(), "the library folder {} is not there", root_dir.display());
-        let folders = media_folders(&root_dir, cancel);
+        let folders = media_folders(&root_dir, rules, cancel);
         let mut report = SyncReport { folders: folders.len() as u32, ..Default::default() };
         progress(0, folders.len());
         for (i, f) in folders.iter().enumerate() {
@@ -105,7 +112,7 @@ impl Catalog {
                 report.cancelled = true;
                 return Ok(report);
             }
-            let (new_folder, new_photos) = self.sync_folder(f)?;
+            let (new_folder, new_photos) = self.sync_folder(f, rules)?;
             report.new_folders += new_folder as u32;
             report.new_photos += new_photos;
             progress(i + 1, folders.len());
@@ -119,14 +126,15 @@ impl Catalog {
     }
 
     /// One folder in one transaction: its collection, then a row for each file that has none.
-    fn sync_folder(&self, f: &Folder) -> Result<(bool, u32)> {
+    fn sync_folder(&self, f: &Folder, rules: &WalkRules) -> Result<(bool, u32)> {
         let path = pathkey::canon_keep_case(&pathkey::from_path(&f.dir));
         let name = f.dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         self.transaction(|tx| {
             let tx = &tx.tx;
+            // a folder the Sensitive rule covers is born Sensitive: one statement, so it is never visible in between (#707)
             let added = tx.execute(
-                "INSERT INTO collections(path,name,source) VALUES(?1,?2,'registered') ON CONFLICT(path) DO NOTHING",
-                params![path, name],
+                "INSERT INTO collections(path,name,source,sensitive) VALUES(?1,?2,'registered',?3) ON CONFLICT(path) DO NOTHING",
+                params![path, name, rules.is_sensitive(&path) as i64],
             )?;
             let coll: i64 = tx.query_row("SELECT id FROM collections WHERE path=?1", [&path], |r| r.get(0))?;
             tx.execute("UPDATE collections SET missing_since=NULL WHERE id=?1 AND missing_since IS NOT NULL", [coll])?;

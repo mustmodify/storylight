@@ -146,11 +146,11 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     // The photo's OWN root (#870): the library, or the Overflow place it is read in. Its holding folder is inside that root, so the move never
     // leaves the drive: an Overflow photo is held in `M:\.storylight-deleted`, the one sanctioned write to M.
     let settings = c.cat.settings();
-    if settings.library_root.trim().is_empty() && settings.overflow.is_empty() {
+    if settings.library_root.trim().is_empty() && settings.overflow.is_empty() && settings.library_more.is_empty() {
         return Err("Delete from disk needs a library folder (Settings): it only works inside it.".into());
     }
     let Some(root) = storylight_catalog::root_of_in(&settings, collection).map(|r| r.path) else {
-        return Err(format!("Delete from disk only works inside the library folder ({}) or an Overflow folder; {collection} is outside them.", pathkey::display(&settings.library_root)));
+        return Err(format!("Delete from disk only works inside the library folder ({}) or one of the other listed folders; {collection} is outside them.", pathkey::display(&settings.library_root)));
     };
     let expect: Vec<(String, u64)> = p
         .get("expect")
@@ -447,7 +447,7 @@ mod tests {
         let year = m.join("1999").join("Trip");
         std::fs::create_dir_all(&year).unwrap();
         let mut s = cat.settings();
-        s.overflow = vec![storylight_ingest::OverflowRoot { path: pathkey::canon_keep_case(&m.to_string_lossy()), name: "Overflow".into(), ..Default::default() }];
+        s.overflow = vec![storylight_ingest::OverflowRoot { path: pathkey::canon_keep_case(&m.to_string_lossy()), name: "Overflow".into(), read_only: true, ..Default::default() }];
         cat.save_settings(&s).unwrap();
         cat.collection_add(&pathkey::canon_keep_case(&year.to_string_lossy()), "Trip", "registered").unwrap();
         put(&cat, &year, "o.CR3", b"overflow raw");

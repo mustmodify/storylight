@@ -2887,6 +2887,26 @@ pub struct Settings {
     /// copied, moved or written to, apart from Delete's holding folder. Empty by default. An entry may name a drive that is not plugged in.
     #[serde(default)]
     pub overflow: Vec<OverflowRoot>,
+    /// The folders Storylight looks in for photos, as the Settings screen lists them (#896, JW: "a list of all folders where it looks for images"), each
+    /// with its own Read-only flag. The program reads them as `library_root` (the writable folder that holds the import destination), `library_more` (the other
+    /// writable ones) and `overflow` (the Read-only ones, read in place: #870); [`Settings::normalized`] keeps the list and those fields in step on every read and
+    /// save (so code that edits the fields keeps working). The screen sends the list, with `import_destination`, through [`Settings::from_folder_list`].
+    #[serde(default)]
+    pub folders: Option<Vec<OverflowRoot>>,
+    /// Where an import goes by default (#896): a folder inside `library_root`, e.g. `E:/Photography/Imports`; the folder template applies below it.
+    /// Empty (or outside `library_root`): `library_root` itself.
+    #[serde(default)]
+    pub import_destination: String,
+    /// The excluded and Sensitive folders of the folder imports go into (#896): kept so that choosing another folder for imports does not lose what was set
+    /// on it (the others keep theirs in `overflow`). Shown, and carried by the list; Synchronize does not apply them yet.
+    #[serde(default)]
+    pub library_exclude: Vec<String>,
+    #[serde(default)]
+    pub library_sensitive: Vec<String>,
+    /// The other folders that are not Read-only (#896): Storylight writes there like in `library_root` (sidecars, moves, HDR output), but imports go
+    /// into `library_root`'s. `overflow` is the Read-only ones, read in place (#870).
+    #[serde(default)]
+    pub library_more: Vec<OverflowRoot>,
 }
 
 /// One read-in-place place (#870): `{ path: "M:\media", name: "Overflow", exclude: ["M:\media\2026"], sensitive: ["M:\media\Nudes Etc"] }`.
@@ -2902,6 +2922,9 @@ pub struct OverflowRoot {
     /// Folders below it whose collections are registered SENSITIVE (#707) as the walk finds them, themselves and everything under them, so they
     /// never show on Home, in search or in Print until the user changes it.
     pub sensitive: Vec<String>,
+    /// Storylight writes nothing in this folder (#896, JW's Read-only box): no sidecars, no moves or HDR output, nothing at all but Delete's holding folder,
+    /// and imports cannot go into it. Off unless set, for a folder that comes from an Overflow place too.
+    pub read_only: bool,
 }
 
 fn unlock_minutes() -> u32 {
@@ -2951,7 +2974,108 @@ impl Default for Settings {
             allow_locked: false,
             unlock_minutes: unlock_minutes(),
             overflow: Vec::new(),
+            folders: None,
+            import_destination: String::new(),
+            library_exclude: Vec::new(),
+            library_sensitive: Vec::new(),
+            library_more: Vec::new(),
         }
+    }
+}
+
+impl Settings {
+    /// The listed folders split the way the rest of the program reads them (#896): `library_root` (the writable folder that holds the import destination),
+    /// its excludes and Sensitive folders, `library_more` (every other writable folder), `overflow` (the read-only ones, read in place: #870) and the
+    /// import destination, made to sit inside `library_root` (the root itself when empty or elsewhere). The same `list` always gives the same split.
+    fn split_folders(list: &[OverflowRoot], dest: &str) -> (String, Vec<String>, Vec<String>, Vec<OverflowRoot>, Vec<OverflowRoot>, String) {
+        let inside = |p: &str, root: &str| {
+            let (d, r) = (pathkey::canon(p), pathkey::canon(root));
+            !r.is_empty() && (d == r || pathkey::is_under(p, root))
+        };
+        let writable: Vec<&OverflowRoot> = list.iter().filter(|f| !f.read_only).collect();
+        let holder = writable.iter().position(|f| inside(dest, &f.path)).or(if writable.is_empty() { None } else { Some(0) });
+        let Some(h) = holder else { return (String::new(), vec![], vec![], vec![], list.to_vec(), String::new()) };
+        let lib = writable[h];
+        let dest = if inside(dest, &lib.path) { dest.trim().to_string() } else { lib.path.clone() };
+        let more = writable.iter().enumerate().filter(|(i, _)| *i != h).map(|(_, f)| (*f).clone()).collect();
+        let ro = list.iter().filter(|f| f.read_only).cloned().collect();
+        (lib.path.clone(), lib.exclude.clone(), lib.sensitive.clone(), more, ro, dest)
+    }
+
+    /// The settings with the folder list filled in (#896): the list is the folders Storylight looks in, each with a name, its excludes and Sensitive folders
+    /// and a Read-only flag (off unless set: Storylight writes sidecars, moves and the rest there). The program still reads `library_root`, `library_more`
+    /// and `overflow`; they are DERIVED from the list, and when code has edited them so they no longer match it (a rebuild putting back what the breadcrumbs
+    /// hold, a tool) the list is rebuilt from them instead. A list from before it existed is built from `library_root` and `overflow`, once, every folder
+    /// coming over with Read-only OFF (JW). Pure and idempotent. A folder on a drive that is not plugged in is as good as any other.
+    pub fn normalized(mut self) -> Settings {
+        let leaf = |p: &str| pathkey::display_name(p);
+        let named = |f: &OverflowRoot| {
+            let n = f.name.trim();
+            // the old default name "Overflow" was a word for the place, not a name of the folder: the folder's own name is the place's name now
+            let n = if n.is_empty() || n == "Overflow" { leaf(f.path.trim()) } else { n.to_string() };
+            OverflowRoot { path: f.path.trim().to_string(), name: n, exclude: f.exclude.clone(), sensitive: f.sensitive.clone(), read_only: f.read_only }
+        };
+        let list: Vec<OverflowRoot> = match self.folders.take() {
+            Some(l) if !l.is_empty() => {
+                let l: Vec<OverflowRoot> = l.iter().filter(|f| !f.path.trim().is_empty()).map(&named).collect();
+                // the program's own fields agree with the list: it is the truth; they do not: someone edited them, and they are
+                let (lr, ex, se, more, ro, _) = Settings::split_folders(&l, &self.import_destination);
+                let same = |a: &[OverflowRoot], b: &[OverflowRoot]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| pathkey::canon(&x.path) == pathkey::canon(&y.path));
+                let agrees = pathkey::canon(&lr) == pathkey::canon(&self.library_root) && same(&more, &self.library_more) && same(&ro, &self.overflow) && ex == self.library_exclude && se == self.library_sensitive;
+                if agrees { l } else { Settings::from_fields(&self, &named) }
+            }
+            _ => Settings::from_fields(&self, &named),
+        };
+        let (lr, ex, se, more, ro, dest) = Settings::split_folders(&list, &self.import_destination);
+        self.library_root = lr;
+        self.library_exclude = ex;
+        self.library_sensitive = se;
+        self.library_more = more;
+        self.overflow = ro;
+        self.import_destination = dest;
+        self.folders = if list.is_empty() { None } else { Some(list) };
+        self
+    }
+
+    /// The list the program's own fields spell: the library root, the other writable folders, then the read-only ones (the old Overflow places).
+    fn from_fields(&self, named: &dyn Fn(&OverflowRoot) -> OverflowRoot) -> Vec<OverflowRoot> {
+        let mut list = Vec::new();
+        if !self.library_root.trim().is_empty() {
+            list.push(named(&OverflowRoot { path: self.library_root.clone(), exclude: self.library_exclude.clone(), sensitive: self.library_sensitive.clone(), ..OverflowRoot::default() }));
+        }
+        for o in self.library_more.iter().chain(self.overflow.iter()) {
+            if !o.path.trim().is_empty() {
+                list.push(named(o));
+            }
+        }
+        list
+    }
+
+    /// The settings the Settings screen sent: its `folders` list (in its order, each with its Read-only flag) and `import_destination`, made into the
+    /// program's fields by [`Settings::normalized`]. A list that is empty empties them all. Without a list (an older screen, a tool) it is just `normalized`.
+    pub fn from_folder_list(mut self) -> Settings {
+        let Some(mut list) = self.folders.take() else { return self.normalized() };
+        list.retain(|f| !f.path.trim().is_empty());
+        if list.is_empty() {
+            self.library_root = String::new();
+            self.library_exclude = vec![];
+            self.library_sensitive = vec![];
+            self.library_more = vec![];
+            self.overflow = vec![];
+            self.import_destination = String::new();
+            self.folders = None;
+            return self.normalized();
+        }
+        // the fields are set from the list so that they agree with it: it is the truth
+        let (lr, ex, se, more, ro, dest) = Settings::split_folders(&list, &self.import_destination);
+        self.library_root = lr;
+        self.library_exclude = ex;
+        self.library_sensitive = se;
+        self.library_more = more;
+        self.overflow = ro;
+        self.import_destination = dest;
+        self.folders = Some(list);
+        self.normalized()
     }
 }
 
@@ -2975,7 +3099,9 @@ pub fn destination_for(settings: &Settings, name: &str, start: &str) -> PathBuf 
         .replace("{mm}", &m)
         .replace("{dd}", &d)
         .replace("{date}", &format!("{y}-{m}-{d}"));
-    let mut p = PathBuf::from(&settings.library_root);
+    // an import goes under the import destination (#896): a folder inside a listed folder; before the list, under the library root
+    let base = if settings.import_destination.trim().is_empty() { &settings.library_root } else { &settings.import_destination };
+    let mut p = PathBuf::from(base);
     for part in rel.split(['/', '\\']).filter(|s| !s.is_empty()) {
         p.push(part);
     }
@@ -3346,7 +3472,7 @@ mod settings_tests {
         let old: Settings = serde_json::from_str(r#"{"library_root":"E:/p","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
         assert!(old.overflow.is_empty(), "an older blob has no Overflow place");
         let mut s = Settings::default();
-        s.overflow = vec![OverflowRoot { path: "M:/media".into(), name: "Overflow".into(), exclude: vec!["M:/media/2026".into()], sensitive: vec!["M:/media/Nudes Etc".into()] }];
+        s.overflow = vec![OverflowRoot { path: "M:/media".into(), name: "Overflow".into(), exclude: vec!["M:/media/2026".into()], sensitive: vec!["M:/media/Nudes Etc".into()], read_only: true }];
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.overflow, s.overflow);
     }
@@ -5833,5 +5959,73 @@ mod copy_overlap_tests {
             let i: usize = ok[4..8].parse().unwrap();
             assert_eq!(fs::read(dest.join(ok)).unwrap(), fs::read(&shots[i].path).unwrap(), "{ok} is whole");
         }
+    }
+
+    /// #896: the list is filled in on every read; a settings blob from before it comes over whole, every folder with Read-only OFF (JW: "Storylight can write
+    /// to M"), the old default name "Overflow" giving way to the folder's own name; a place that is marked read-only stays read in place.
+    #[test]
+    fn a_blob_from_before_the_folder_list_comes_over_with_every_folder_writable_and_named_by_its_folder() {
+        let old: Settings = serde_json::from_str(
+            r#"{"library_root":"E:/Photography","folder_template":"{yyyy}/{name}","gap_secs":3600,"verify_after_copy":true,
+                "overflow":[{"path":"M:/media","name":"Overflow","exclude":["M:/media/2026"],"sensitive":["M:/media/Nudes Etc"]}]}"#,
+        )
+        .unwrap();
+        assert!(old.folders.is_none(), "an older blob has no list");
+        let n = old.clone().normalized();
+        let list = n.folders.clone().unwrap();
+        assert_eq!(list.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["E:/Photography", "M:/media"], "the library root first, then each Overflow place");
+        assert_eq!(list.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Photography", "media"], "each named by its folder, the word Overflow gone");
+        assert!(list.iter().all(|f| !f.read_only), "the folder that was an Overflow place comes over with Read-only OFF");
+        assert_eq!((list[1].exclude.clone(), list[1].sensitive.clone()), (old.overflow[0].exclude.clone(), old.overflow[0].sensitive.clone()), "its excludes and Sensitive folders come along");
+        assert_eq!(n.import_destination, "E:/Photography", "imports keep going where they went");
+        assert_eq!((n.library_root.as_str(), n.library_more.iter().map(|o| o.path.as_str()).collect::<Vec<_>>(), n.overflow.len()), ("E:/Photography", vec!["M:/media"], 0), "M is a writable folder, no longer read in place");
+        assert_eq!(n.clone().normalized().folders, n.folders, "normalizing again changes nothing");
+        // a folder marked Read-only is a read-in-place one
+        let ro = Settings { library_root: "E:/Photography".into(), overflow: vec![OverflowRoot { path: "M:/media".into(), read_only: true, ..OverflowRoot::default() }], ..Settings::default() }.normalized();
+        assert_eq!((ro.overflow.len(), ro.library_more.len(), ro.folders.unwrap()[1].read_only), (1, 0, true), "Read-only is what puts a folder in `overflow`");
+        // a name the user gave a place is kept
+        let named: Settings = serde_json::from_str(r#"{"overflow":[{"path":"M:/media","name":"Archive"}]}"#).unwrap();
+        assert_eq!(named.normalized().folders.unwrap().iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Archive"]);
+        // code that edits the program's fields (a rebuild putting back what the breadcrumbs hold) is not undone by the list
+        let mut edited = Settings { library_root: "E:/Photography".into(), ..Settings::default() }.normalized();
+        edited.library_root = "E:/Lib".into();
+        edited.overflow = vec![OverflowRoot { path: "M:/media".into(), read_only: true, ..OverflowRoot::default() }];
+        let e = edited.normalized();
+        assert_eq!((e.library_root.as_str(), e.overflow.len(), e.import_destination.as_str()), ("E:/Lib", 1, "E:/Lib"), "a field edited in code stands");
+        assert_eq!(e.folders.unwrap().len(), 2);
+        let none = Settings::default().normalized();
+        assert!(none.folders.is_none() && none.library_root.is_empty() && none.overflow.is_empty() && none.import_destination.is_empty(), "nothing set up: nothing invented");
+    }
+
+    /// #896: the screen's list: the first writable folder that holds the import destination is the library root, the other writable ones are `library_more`,
+    /// the read-only ones `overflow`; a read-only folder cannot hold the import destination; an emptied list empties it all.
+    #[test]
+    fn the_screens_list_makes_the_library_root_the_other_writable_folders_and_the_read_only_ones() {
+        let f = |p: &str, ro: bool| OverflowRoot { path: p.into(), read_only: ro, ..OverflowRoot::default() };
+        let s = Settings { folders: Some(vec![f("E:/Photography", false), f("M:/media", false), f("N:/old", true)]), import_destination: "M:/media/Imports".into(), ..Settings::default() }.from_folder_list();
+        assert_eq!(s.library_root, "M:/media", "the destination is inside M, so M is where imports land");
+        assert_eq!(s.library_more.iter().map(|o| o.path.as_str()).collect::<Vec<_>>(), ["E:/Photography"], "E is writable too");
+        assert_eq!(s.overflow.iter().map(|o| o.path.as_str()).collect::<Vec<_>>(), ["N:/old"], "and N is read in place");
+        assert_eq!(s.import_destination, "M:/media/Imports");
+        assert_eq!(s.folders.unwrap().iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["E:/Photography", "M:/media", "N:/old"], "the list keeps the screen's order");
+        let first = Settings { folders: Some(vec![f("E:/Photography", false), f("M:/media", false)]), ..Settings::default() }.from_folder_list();
+        assert_eq!((first.library_root.as_str(), first.import_destination.as_str()), ("E:/Photography", "E:/Photography"), "no destination: the first writable folder");
+        // a read-only folder cannot hold imports: the destination falls back to the first writable folder
+        let ro = Settings { folders: Some(vec![f("E:/Photography", false), f("M:/media", true)]), import_destination: "M:/media/x".into(), ..Settings::default() }.from_folder_list();
+        assert_eq!((ro.library_root.as_str(), ro.import_destination.as_str()), ("E:/Photography", "E:/Photography"));
+        let all_ro = Settings { folders: Some(vec![f("M:/media", true)]), ..Settings::default() }.from_folder_list();
+        assert!(all_ro.library_root.is_empty() && all_ro.overflow.len() == 1 && all_ro.import_destination.is_empty(), "every folder read-only: nowhere to import");
+        let emptied = Settings { folders: Some(vec![]), library_root: "E:/Photography".into(), overflow: vec![f("M:/media", true)], import_destination: "E:/Photography/New".into(), ..Settings::default() }.from_folder_list();
+        assert!(emptied.library_root.is_empty() && emptied.overflow.is_empty() && emptied.library_more.is_empty() && emptied.import_destination.is_empty() && emptied.folders.is_none(), "an emptied list empties it all");
+        // an import lands under the import destination, with the template below it
+        let d = destination_for(&Settings { folders: Some(vec![f("E:/Photography", false)]), import_destination: "E:/Photography/New".into(), folder_template: "{yyyy}/{name}".into(), ..Settings::default() }.from_folder_list(), "Trip", "2026-07-04 10:00:00");
+        assert_eq!(d, PathBuf::from("E:/Photography/New").join("2026").join("Trip"));
+        // the excludes of the folder that holds imports are kept with it, and go back with it
+        let rules = OverflowRoot { path: "M:/media".into(), exclude: vec!["M:/media/2026".into()], sensitive: vec!["M:/media/Nudes Etc".into()], ..OverflowRoot::default() };
+        let m = Settings { folders: Some(vec![f("E:/Photography", false), rules.clone()]), import_destination: "M:/media".into(), ..Settings::default() }.from_folder_list();
+        assert_eq!((m.library_exclude.clone(), m.library_sensitive.clone()), (rules.exclude.clone(), rules.sensitive.clone()));
+        assert_eq!(m.folders.unwrap()[1].exclude, rules.exclude, "still on its entry in the list");
+        // without a list it is the plain normalizing
+        assert_eq!(Settings { library_root: "E:/P".into(), ..Settings::default() }.from_folder_list().import_destination, "E:/P");
     }
 }

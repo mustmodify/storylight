@@ -23,7 +23,7 @@ mod search;
 pub mod privacy;
 mod sync;
 mod roots;
-pub use roots::{is_overflow_in, refuse_overflow_write, root_of_in, roots_in, validate_overflow, walk_rules_for, RootKind, RootRef, WalkRules};
+pub use roots::{is_overflow_in, refuse_overflow_write, root_of_in, roots_in, validate_folders, library_walk_rules, walk_rules_for, RootKind, RootRef, WalkRules};
 
 /// The setting "Apply lens corrections to new photos" (#688), true when it was never saved.
 fn lens_default(conn: &Connection) -> bool {
@@ -2172,13 +2172,39 @@ impl Catalog {
             }
         };
         let Some(json) = stored else { return ing::Settings::default() };
-        serde_json::from_str(&json).unwrap_or_else(|e| {
-            eprintln!("settings: the stored settings do not parse ({e}); using the defaults");
-            ing::Settings::default()
-        })
+        // `normalized`: the folder list and the fields the program reads are kept in step (#896)
+        Self::parse_settings(&json).normalized()
+    }
+
+    /// The stored blob as settings. One that does not parse whole is read field by field (a field of the wrong type, say a folder list written by another
+    /// build, costs only that field), so the library root, the Overflow places and every other setting that can be read survive (#896: this runs on the
+    /// real settings at the first launch of a build that adds the folder list); only a blob that is not a JSON object reads as the defaults.
+    fn parse_settings(json: &str) -> ing::Settings {
+        let first = match serde_json::from_str::<ing::Settings>(json) {
+            Ok(s) => return s,
+            Err(e) => e,
+        };
+        let Ok(serde_json::Value::Object(all)) = serde_json::from_str::<serde_json::Value>(json) else {
+            eprintln!("settings: the stored settings do not parse ({first}); using the defaults");
+            return ing::Settings::default();
+        };
+        let mut good = serde_json::Map::new();
+        let mut bad: Vec<&str> = Vec::new();
+        for (k, v) in &all {
+            let one = serde_json::Value::Object(std::iter::once((k.clone(), v.clone())).collect());
+            if serde_json::from_value::<ing::Settings>(one).is_ok() {
+                good.insert(k.clone(), v.clone());
+            } else {
+                bad.push(k);
+            }
+        }
+        eprintln!("settings: the stored settings do not parse whole ({first}); kept every field that reads, defaulted: {}", bad.join(", "));
+        serde_json::from_value(serde_json::Value::Object(good)).unwrap_or_default()
     }
 
     pub fn save_settings(&self, s: &ing::Settings) -> Result<()> {
+        // what is stored is the list AND what is derived from it (the library root, the Overflow places), so a program or a rebuild that reads only those still works
+        let s = &s.clone().normalized();
         let json = serde_json::to_string(s)?;
         self.writer().execute(
             "INSERT INTO settings(key,value) VALUES('app',?1)

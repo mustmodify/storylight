@@ -81,7 +81,7 @@ pub fn validate_settings(s: &storylight_ingest::Settings) -> Result<(), String> 
         Ok(())
     };
     folder("library_root", &s.library_root)?;
-    storylight_catalog::validate_overflow(s)?; // an Overflow folder on a drive that is not there is saved, not refused (#870)
+    storylight_catalog::validate_folders(s)?; // a folder on a drive that is not there is saved, not refused (#870, #896)
     folder("export_folder", &s.export_folder)?;
     folder("lensfun_folder", &s.lensfun_folder)?;
     let t = s.folder_template.trim();
@@ -140,10 +140,22 @@ fn handle(cat: &Arc<Catalog>, m: &Message) -> Result<Value, String> {
         INGEST_SETTINGS_SET => {
             let mut settings: storylight_ingest::Settings =
                 serde_json::from_value(m.payload.get("settings").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
-            // a caller that does not name the Overflow places (an older screen, a tool) leaves them as they are, not empty (#870)
-            if m.payload.get("settings").and_then(|s| s.get("overflow")).is_none() {
-                settings.overflow = cat.settings().overflow;
+            // The Settings screen sends the folder list and NOT the library root or the Overflow places (#896); a caller that names the library root (a tool, a
+            // test, an older screen: the Settings it read, edited) is editing those two as ever, and its copy of the list is ignored. Such a caller that does not
+            // name the Overflow places leaves them as they are, not empty (#870).
+            let named = |k: &str| m.payload.get("settings").and_then(|s| s.get(k)).is_some();
+            if named("library_root") || !named("folders") {
+                settings.folders = None;
+                if !named("overflow") {
+                    settings.overflow = cat.settings().overflow;
+                }
+                if !named("import_destination") {
+                    settings.import_destination = cat.settings().import_destination;
+                }
             }
+            // the screen's folder list (with the import destination) becomes the library root and the read-in-place places before anything is checked or saved (#896)
+            storylight_catalog::validate_folders(&settings)?; // on the list as the screen sent it: the import folder has to be inside a listed folder
+            let settings = settings.from_folder_list();
             validate_settings(&settings)?;
             let before = root_key(&cat.settings().library_root);
             cat.save_settings(&settings).map_err(err)?;
@@ -320,5 +332,67 @@ mod tests {
         assert_eq!(cat.names("event").unwrap().get("e1").map(String::as_str), Some("Garden"));
         bus.call(Message::backend(INGEST_NAME_SET, json!({ "key": "e1", "name": "" })), WAIT).unwrap();
         assert!(cat.names("event").unwrap().get("e1").is_none());
+    }
+
+    /// #896: the Settings screen sends the folder list (each folder with its Read-only flag) and the import destination, and neither the library root nor the
+    /// Overflow places: the writable folder that holds the import folder becomes the library root, the other writable ones `library_more`, the Read-only ones
+    /// `overflow`; a destination outside every listed folder or inside a Read-only one, overlapping folders and a relative path are refused with the field's
+    /// name and change nothing; a caller that still sends the library root edits the program's fields as ever.
+    #[test]
+    fn the_screens_folder_list_becomes_the_library_root_the_other_writable_folders_and_the_read_only_ones() {
+        let (bus, cat, _lane) = lane("folderlist");
+        let base = std::env::temp_dir().join(format!("sl-folder-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (a, b) = (base.join("E").join("Photography"), base.join("M").join("media"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let (pa, pb) = (a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned());
+        let send = |folders: serde_json::Value, dest: &str| {
+            let payload = json!({ "settings": { "folders": folders, "import_destination": dest, "folder_template": "{yyyy}/{name}", "gap_secs": 3600 } });
+            bus.call(Message::backend(INGEST_SETTINGS_SET, payload), WAIT)
+        };
+        let rules = (vec![format!("{pb}/2026")], vec![format!("{pb}/Nudes Etc")]);
+        // two writable folders, the destination inside the second: it is where imports go, the first is writable too, the list keeps its order
+        let dest = format!("{pb}/Imports");
+        send(json!([{ "path": pa }, { "path": pb, "exclude": rules.0, "sensitive": rules.1 }]), &dest).unwrap();
+        let s = cat.settings();
+        assert_eq!((s.library_root.as_str(), s.library_more.len(), s.library_more[0].path.as_str(), s.overflow.len(), s.import_destination.as_str()), (pb.as_str(), 1, pa.as_str(), 0, dest.as_str()), "{s:?}");
+        let list = s.folders.clone().unwrap();
+        assert_eq!(list.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), [pa.as_str(), pb.as_str()], "the list keeps the screen's order");
+        assert_eq!((list[1].name.as_str(), list[1].exclude.clone(), list[1].sensitive.clone()), ("media", rules.0.clone(), rules.1.clone()), "named by its folder, its rules kept");
+        assert_eq!((s.library_exclude.clone(), s.library_sensitive.clone()), (rules.0.clone(), rules.1.clone()), "and kept with it as the folder imports go into");
+        assert!(storylight_catalog::root_of_in(&s, &pa).is_some_and(|r| r.kind == storylight_catalog::RootKind::Library), "the other writable folder is written to like the library");
+        // Read-only: the folder is read in place, and imports go to the first writable one
+        send(json!([{ "path": pa }, { "path": pb, "exclude": rules.0, "sensitive": rules.1, "read_only": true }]), &pa).unwrap();
+        let s = cat.settings();
+        assert_eq!((s.library_root.as_str(), s.library_more.len(), s.overflow.len(), s.overflow[0].path.as_str(), s.overflow[0].exclude.clone()), (pa.as_str(), 0, 1, pb.as_str(), rules.0.clone()), "{s:?}");
+        assert!(storylight_catalog::root_of_in(&s, &pb).is_some_and(|r| r.kind == storylight_catalog::RootKind::Overflow), "a Read-only folder is read in place");
+        // an import folder inside a Read-only folder, or outside every listed folder, is refused by field, and the settings stay
+        let e = send(json!([{ "path": pa }, { "path": pb, "read_only": true }]), &format!("{pb}/x")).err().expect("refused");
+        assert!(e.starts_with("import_destination:") && e.contains("Read-only") && cat.settings().import_destination == pa, "{e}");
+        let outside = base.join("D").join("x").to_string_lossy().into_owned();
+        let e = send(json!([{ "path": pa }, { "path": pb }]), &outside).err().expect("refused");
+        assert!(e.starts_with("import_destination:") && cat.settings().import_destination == pa, "{e}");
+        // folders that overlap are refused, whatever the spelling
+        let e = send(json!([{ "path": pa }, { "path": format!("{pa}/sub") }]), &pa).err().expect("refused");
+        assert!(e.starts_with("folders:") && e.contains("overlap") && cat.settings().import_destination == pa, "{e}");
+        // not a full path
+        assert!(send(json!([{ "path": "media" }]), "").err().expect("refused").contains("full path"));
+        // a folder on a drive that is not there is saved (it reads as offline)
+        let gone = base.join("N").join("old").to_string_lossy().into_owned();
+        send(json!([{ "path": pa }, { "path": gone.clone() }]), &pa).unwrap();
+        let s = cat.settings();
+        assert_eq!((s.library_root.as_str(), s.library_more[0].path.as_str()), (pa.as_str(), gone.as_str()));
+        // a caller that names the library root edits the program's fields as ever, and its copy of the list does not undo that
+        let mut tool = cat.settings();
+        tool.library_root = pb.clone();
+        bus.call(Message::backend(INGEST_SETTINGS_SET, json!({ "settings": tool })), WAIT).unwrap();
+        let s = cat.settings();
+        assert_eq!((s.library_root.as_str(), s.import_destination.as_str()), (pb.as_str(), pb.as_str()), "the library root a tool set stands: {s:?}");
+        // the screen emptying the list empties the library root and the places
+        send(json!([]), "").unwrap();
+        let s = cat.settings();
+        assert!(s.library_root.is_empty() && s.overflow.is_empty() && s.library_more.is_empty() && s.folders.is_none() && s.import_destination.is_empty());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -45,6 +45,7 @@ fn the_walk_skips_the_excluded_and_duplicate_years_and_is_born_sensitive_under_n
     let o = OverflowRoot {
         path: m.to_string_lossy().into_owned(),
         name: "Overflow".into(),
+        read_only: true,
         exclude: vec![m.join("2026").to_string_lossy().into_owned()],
         sensitive: vec![m.join("Nudes Etc").to_string_lossy().into_owned()],
     };
@@ -72,7 +73,7 @@ fn an_overflow_photos_flags_never_write_a_sidecar_and_stay_dirty_while_the_libra
     let (base, cat, lib, m) = setup("sidecar");
     let s = Settings {
         library_root: lib.to_string_lossy().into_owned(),
-        overflow: vec![OverflowRoot { path: m.to_string_lossy().into_owned(), name: "Overflow".into(), ..Default::default() }],
+        overflow: vec![OverflowRoot { path: m.to_string_lossy().into_owned(), name: "Overflow".into(), read_only: true, ..Default::default() }],
         ..Settings::default()
     };
     cat.save_settings(&s).unwrap();
@@ -95,6 +96,7 @@ fn the_breadcrumb_keeps_the_overflow_places_and_the_librarys_file_is_unchanged()
     let o = OverflowRoot {
         path: m.to_string_lossy().into_owned(),
         name: "Overflow".into(),
+        read_only: true,
         exclude: vec![m.join("2026").to_string_lossy().into_owned()],
         sensitive: vec![m.join("Nudes Etc").to_string_lossy().into_owned()],
     };
@@ -102,7 +104,7 @@ fn the_breadcrumb_keeps_the_overflow_places_and_the_librarys_file_is_unchanged()
     let file = base.join("overflow-roots.json");
     assert!(file.is_file(), "written beside the catalog");
     let back: Vec<OverflowRoot> = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(back, vec![o]);
+    assert_eq!(back, vec![OverflowRoot { name: "media".into(), ..o }], "the place is named by its folder (#896), the folder's own name");
     assert_eq!(std::fs::read_to_string(base.join("library-root.txt")).unwrap().trim(), lib.to_string_lossy(), "the library's file is unchanged: one line");
     cat.save_settings(&Settings { library_root: lib.to_string_lossy().into_owned(), ..Settings::default() }).unwrap();
     assert!(!file.exists(), "with no Overflow place the file goes");
@@ -118,7 +120,7 @@ fn the_startup_prune_tests_a_folder_below_the_root_it_is_in() {
     let canon = |p: std::path::PathBuf| p.to_string_lossy().replace('\\', "/");
     cat.save_settings(&Settings {
         library_root: lib.to_string_lossy().into_owned(),
-        overflow: vec![OverflowRoot { path: o.to_string_lossy().into_owned(), name: "Overflow".into(), ..Default::default() }],
+        overflow: vec![OverflowRoot { path: o.to_string_lossy().into_owned(), name: "Overflow".into(), read_only: true, ..Default::default() }],
         ..Settings::default()
     })
     .unwrap();
