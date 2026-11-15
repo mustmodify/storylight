@@ -44,6 +44,11 @@ const DEV_TAB_KEY = "sl.develop.tab";
 const RAW_SHARPEN_DEFAULT = 40;
 const RAW_COLOR_NR_DEFAULT = 25;
 
+/// The colour mixer's eight bands and the grading's four wheels: the key part, the name, a swatch colour.
+const HSL_BANDS = [["red", "Red", "#e5484d"], ["orange", "Orange", "#f08c3a"], ["yellow", "Yellow", "#e8c93c"], ["green", "Green", "#4caf50"], ["aqua", "Aqua", "#3cc4c4"], ["blue", "Blue", "#4a7bd8"], ["purple", "Purple", "#8e5ad8"], ["magenta", "Magenta", "#d85aa8"]];
+const GRADE_WHEELS = [["shadows", "Shadows"], ["midtones", "Midtones"], ["highlights", "Highlights"], ["global", "Global"]];
+// (mixerBand, the colour whose sliders show, and gradeWheel, the wheel whose sliders show, are view.prefs.mixerBand and .gradeWheel)
+
 /// Every develop control. `k` is the key sent to the backend; `min/max/def`
 /// are UI units; `fmt` renders the readout. Labels favour plain language over
 /// Lightroom's jargon (JW: "I never understood Detail"), with the Lightroom
@@ -67,6 +72,66 @@ const DEVELOP_SECTIONS = [
     rows: [
       { k: "vibrance", label: "Vibrance", tip: "boosts the muted colours more than the strong ones", min: -100, max: 100, def: 0 },
       { k: "saturation", label: "Saturation", tip: "all colours equally", min: -100, max: 100, def: 0 },
+    ],
+  },
+  {
+    // The colour mixer (#79): eight colour chips, then Hue, Saturation and Luminance for the chosen colour. The 24 rows are all
+    // real rows (state, undo, reset, save); only the chosen colour's three are drawn (`shown`). Lightroom's units, -100..100.
+    tab: "color",
+    title: "Color mixer",
+    collapsed: true,
+    extras: "mixer",
+    shown: (r) => r.band === mixerBand,
+    rows: [
+      { k: "hsl_hue_red", band: "red", label: "Hue", tip: "shifts every red toward its neighbour", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_sat_red", band: "red", label: "Saturation", tip: "how strong the red is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_lum_red", band: "red", label: "Luminance", tip: "how light the red is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_hue_orange", band: "orange", label: "Hue", tip: "shifts every orange toward its neighbour", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_sat_orange", band: "orange", label: "Saturation", tip: "how strong the orange is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_lum_orange", band: "orange", label: "Luminance", tip: "how light the orange is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_hue_yellow", band: "yellow", label: "Hue", tip: "shifts every yellow toward its neighbour", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_sat_yellow", band: "yellow", label: "Saturation", tip: "how strong the yellow is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_lum_yellow", band: "yellow", label: "Luminance", tip: "how light the yellow is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_hue_green", band: "green", label: "Hue", tip: "shifts every green toward its neighbour", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_sat_green", band: "green", label: "Saturation", tip: "how strong the green is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_lum_green", band: "green", label: "Luminance", tip: "how light the green is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_hue_aqua", band: "aqua", label: "Hue", tip: "shifts every aqua toward its neighbour", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_sat_aqua", band: "aqua", label: "Saturation", tip: "how strong the aqua is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_lum_aqua", band: "aqua", label: "Luminance", tip: "how light the aqua is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_hue_blue", band: "blue", label: "Hue", tip: "shifts every blue toward its neighbour", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_sat_blue", band: "blue", label: "Saturation", tip: "how strong the blue is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_lum_blue", band: "blue", label: "Luminance", tip: "how light the blue is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_hue_purple", band: "purple", label: "Hue", tip: "shifts every purple toward its neighbour", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_sat_purple", band: "purple", label: "Saturation", tip: "how strong the purple is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_lum_purple", band: "purple", label: "Luminance", tip: "how light the purple is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_hue_magenta", band: "magenta", label: "Hue", tip: "shifts every magenta toward its neighbour", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_sat_magenta", band: "magenta", label: "Saturation", tip: "how strong the magenta is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_lum_magenta", band: "magenta", label: "Luminance", tip: "how light the magenta is", min: -100, max: 100, def: 0, curve: 1 },
+    ],
+  },
+  {
+    // Colour grading (#79): a tint for the shadows, the midtones, the highlights, or the whole picture (Global); Blending and Balance shape
+    // the ranges. Hue 0..360 on a rainbow track, Saturation 0..100, Luminance -100..100.
+    tab: "color",
+    title: "Color grading",
+    collapsed: true,
+    extras: "grading",
+    shown: (r) => !r.wheel || r.wheel === gradeWheel,
+    rows: [
+      { k: "grading_shadows_hue", wheel: "shadows", label: "Hue", tip: "the colour of the shadows tint", min: 0, max: 360, def: 0, curve: 1, ramp: "hue", fmt: (v) => `${Math.round(v)}\u00b0` },
+      { k: "grading_shadows_sat", wheel: "shadows", label: "Saturation", tip: "how strong the shadows tint is", min: 0, max: 100, def: 0, curve: 1 },
+      { k: "grading_shadows_lum", wheel: "shadows", label: "Luminance", tip: "lighten or darken the shadows", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "grading_midtones_hue", wheel: "midtones", label: "Hue", tip: "the colour of the midtones tint", min: 0, max: 360, def: 0, curve: 1, ramp: "hue", fmt: (v) => `${Math.round(v)}\u00b0` },
+      { k: "grading_midtones_sat", wheel: "midtones", label: "Saturation", tip: "how strong the midtones tint is", min: 0, max: 100, def: 0, curve: 1 },
+      { k: "grading_midtones_lum", wheel: "midtones", label: "Luminance", tip: "lighten or darken the midtones", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "grading_highlights_hue", wheel: "highlights", label: "Hue", tip: "the colour of the highlights tint", min: 0, max: 360, def: 0, curve: 1, ramp: "hue", fmt: (v) => `${Math.round(v)}\u00b0` },
+      { k: "grading_highlights_sat", wheel: "highlights", label: "Saturation", tip: "how strong the highlights tint is", min: 0, max: 100, def: 0, curve: 1 },
+      { k: "grading_highlights_lum", wheel: "highlights", label: "Luminance", tip: "lighten or darken the highlights", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "grading_global_hue", wheel: "global", label: "Hue", tip: "the colour of the global tint", min: 0, max: 360, def: 0, curve: 1, ramp: "hue", fmt: (v) => `${Math.round(v)}\u00b0` },
+      { k: "grading_global_sat", wheel: "global", label: "Saturation", tip: "how strong the global tint is", min: 0, max: 100, def: 0, curve: 1 },
+      { k: "grading_global_lum", wheel: "global", label: "Luminance", tip: "lighten or darken the global", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "grading_blending", label: "Blending", tip: "how much the shadows, midtones and highlights overlap", min: 0, max: 100, def: 50, curve: 1 },
+      { k: "grading_balance", label: "Balance", tip: "moves the line between shadows and highlights", min: -100, max: 100, def: 0, curve: 1 },
     ],
   },
   {
@@ -1884,6 +1949,9 @@ function resetGroup() {
 /// drag tick — hence toggling a class on six nodes rather than re-rendering
 /// the nav.
 function updateTabDots() {
+  // the colour mixer's chips and the grading's wheel tabs carry a dot while their values are set (#79)
+  document.querySelectorAll("[data-mixer-band]").forEach((c) => c.classList.toggle("set", ["hue", "sat", "lum"].some((p) => !!developState[`hsl_${p}_${c.dataset.mixerBand}`])));
+  document.querySelectorAll("[data-grade-wheel]").forEach((c) => c.classList.toggle("set", ["hue", "sat", "lum"].some((p) => !!developState[`grading_${c.dataset.gradeWheel}_${p}`])));
   const nav = $("dev-tabs");
   if (!nav) return;
   nav.querySelectorAll("[data-tab]").forEach((b) => {
@@ -2067,6 +2135,38 @@ function wireDevelopUtilities(card) {
 /// on the DOM; a section never toggled falls back to its own default.
 // (sectionCollapsed, section index -> collapsed, is view.prefs.sectionCollapsed)
 
+/// The colour mixer's chips: one per colour, a dot on the ones that are set; the chosen one's three sliders are drawn below (#79).
+function mixerExtrasHtml() {
+  return `<div class="pick-chips" role="tablist" aria-label="Colour">${HSL_BANDS.map(([band, name, rgb]) => {
+    const set = ["hue", "sat", "lum"].some((p) => developState[`hsl_${p}_${band}`] != null && developState[`hsl_${p}_${band}`] !== 0);
+    return `<button type="button" role="tab" class="pick-chip${band === mixerBand ? " on" : ""}${set ? " set" : ""}" data-mixer-band="${band}" aria-selected="${band === mixerBand}" title="${name}${set ? " (changed)" : ""}"><span class="swatch" style="background:${rgb}"></span></button>`;
+  }).join("")}</div>`;
+}
+
+/// The colour grading's wheel chooser: Shadows, Midtones, Highlights, Global, a dot on the ones that are set (#79).
+function gradingExtrasHtml() {
+  return `<div class="pick-tabs" role="tablist" aria-label="Wheel">${GRADE_WHEELS.map(([wheel, name]) => {
+    const set = ["hue", "sat", "lum"].some((p) => developState[`grading_${wheel}_${p}`]);
+    return `<button type="button" role="tab" class="pick-tab${wheel === gradeWheel ? " on" : ""}${set ? " set" : ""}" data-grade-wheel="${wheel}" aria-selected="${wheel === gradeWheel}">${name}</button>`;
+  }).join("")}</div>`;
+}
+
+/// Choosing a colour or a wheel only changes which sliders show: no edit, no undo step.
+function wireColourPickers(host) {
+  host.querySelectorAll("[data-mixer-band]").forEach((b) =>
+    b.addEventListener("click", () => {
+      mixerBand = b.dataset.mixerBand;
+      buildDevelopPanel();
+    })
+  );
+  host.querySelectorAll("[data-grade-wheel]").forEach((b) =>
+    b.addEventListener("click", () => {
+      gradeWheel = b.dataset.gradeWheel;
+      buildDevelopPanel();
+    })
+  );
+}
+
 function buildDevelopPanel() {
   const host = $("develop-controls");
   if (!host) return;
@@ -2097,6 +2197,7 @@ function buildDevelopPanel() {
     .filter(([s]) => s.tab === developTab)
     .map(([s, si]) => {
     const rows = s.rows
+      .filter((r) => !s.shown || s.shown(r))
       .map((r) => {
         const fmt = r.fmt || ((v) => `${v > 0 && r.min < 0 ? "+" : ""}${Math.round(v)}`);
         // The photo's value, not the default: the panel is rebuilt on every group
@@ -2108,7 +2209,7 @@ function buildDevelopPanel() {
               <span>${esc(r.label)}</span>
               <output data-out="${r.k}">${fmt(cur)}</output>
             </label>
-            <input type="range" data-slider="${r.k}"
+            <input type="range" data-slider="${r.k}"${r.ramp ? ` data-ramp="${r.ramp}"` : ""}
                    min="0" max="1" step="0.0002" value="${valueToPos(r, cur)}">
           </div>`;
       })
@@ -2125,6 +2226,8 @@ function buildDevelopPanel() {
           ${s.extras === "geometry" ? geometryExtrasHtml() : ""}
           ${s.extras === "wb" ? wbExtrasHtml() : ""}
           ${s.extras === "auto" ? autoExtrasHtml() : ""}
+          ${s.extras === "mixer" ? mixerExtrasHtml() : ""}
+          ${s.extras === "grading" ? gradingExtrasHtml() : ""}
           ${rows}
         </div>
       </section>`;
@@ -2167,6 +2270,7 @@ function buildDevelopPanel() {
   wireGeometry(host);
   wireWbEyedropper(host);
   wireAuto(host);
+  wireColourPickers(host);
 
   host.querySelectorAll("[data-toggle]").forEach((h) => {
     h.addEventListener("click", (e) => {
