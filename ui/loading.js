@@ -351,5 +351,15 @@ window.SLStamp = (function () {
     last = performance.now(); raf = requestAnimationFrame(frame);
   }
   statusTimer = setInterval(cycleStatus, 900);
-  safetyTimer = setTimeout(() => { if (!finishing) finish(); }, MAX_MS);  // safety net
+  // The safety net (#927, B): the catalog now opens in the background, so the splash is up long before the app can show anything. It
+  // never lets go on a timer alone: while the backend has not said the catalog is ready the net waits, and once it has, Home has MAX_MS
+  // from that moment to draw its photos before the net lets go.
+  let catalogIsReady = false;
+  function armSafety(ms) {
+    clearTimeout(safetyTimer);
+    safetyTimer = setTimeout(() => { if (finishing) return; if (!catalogIsReady) { armSafety(1000); return; } finish(); }, ms);
+  }
+  function catalogReady() { if (catalogIsReady) return; catalogIsReady = true; SLStamp("catalog ready (startup_error answered)"); if (!finishing) armSafety(MAX_MS); }
+  window.SLLoading.catalogReady = catalogReady;
+  armSafety(MAX_MS);
 })();

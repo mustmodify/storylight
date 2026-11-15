@@ -2542,6 +2542,106 @@ fn should_record_decode_error(
 /// process) before it gives up and does not start (#412).
 const PROCESS_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+// ------------------------------------------------------------------ the start-up gate (#927, B)
+// Setup returns at once and the catalog opens on the "startup" thread, so the splash is on screen in the first second. Every command the
+// page sends before that thread is done waits here, in the order it was sent, and runs on the main thread (where it would have run)
+// once the state it needs is managed. If the start failed, they are rejected with the reason, except `startup_error`, which is how the
+// page learns of it. (The page also holds its first screen until `startup_error` answers.)
+type InvokeFn = dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync;
+enum Gate {
+    Starting(Vec<tauri::ipc::Invoke<tauri::Wry>>),
+    Ready,
+    Failed(String),
+}
+static GATE: Mutex<Gate> = Mutex::new(Gate::Starting(Vec::new()));
+static GATE_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static INVOKE_INNER: std::sync::OnceLock<std::sync::Arc<InvokeFn>> = std::sync::OnceLock::new();
+
+/// Has the start finished well (the state every command reads is managed)?
+fn gate_ready() -> bool {
+    GATE_READY.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Wrap the real command handler so it sits behind the gate.
+fn gated<F>(inner: F) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static
+where
+    F: Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static,
+{
+    let inner: std::sync::Arc<InvokeFn> = std::sync::Arc::new(inner);
+    let _ = INVOKE_INNER.set(inner.clone());
+    move |invoke| {
+        if gate_ready() {
+            return inner(invoke);
+        }
+        let mut g = GATE.lock().unwrap_or_else(|p| p.into_inner());
+        match &mut *g {
+            Gate::Ready => {
+                drop(g);
+                inner(invoke)
+            }
+            Gate::Starting(queue) => {
+                queue.push(invoke);
+                true
+            }
+            Gate::Failed(why) => {
+                if invoke.message.command() == "startup_error" {
+                    drop(g);
+                    inner(invoke)
+                } else {
+                    let why = why.clone();
+                    drop(g);
+                    invoke.resolver.reject(why);
+                    true
+                }
+            }
+        }
+    }
+}
+
+/// The start is over: let the waiting commands through in order (on the main thread), or reject them with the reason.
+fn open_gate(app: &tauri::AppHandle, result: Result<(), String>) {
+    let ok = result.is_ok();
+    let app2 = app.clone();
+    let open = move || {
+        let queued = {
+            let mut g = GATE.lock().unwrap_or_else(|p| p.into_inner());
+            let next = match result {
+                Ok(()) => Gate::Ready,
+                Err(why) => Gate::Failed(why),
+            };
+            if ok {
+                GATE_READY.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            match std::mem::replace(&mut *g, next) {
+                Gate::Starting(q) => q,
+                _ => Vec::new(),
+            }
+        };
+        let why = match &*GATE.lock().unwrap_or_else(|p| p.into_inner()) {
+            Gate::Failed(w) => Some(w.clone()),
+            _ => None,
+        };
+        let n = queued.len();
+        for invoke in queued {
+            match (&why, INVOKE_INNER.get()) {
+                (None, Some(inner)) => {
+                    inner(invoke);
+                }
+                (Some(_), Some(inner)) if invoke.message.command() == "startup_error" => {
+                    inner(invoke);
+                }
+                (Some(w), _) => invoke.resolver.reject(w.clone()),
+                (None, None) => invoke.resolver.reject("Storylight's command handler was not installed".to_string()),
+            }
+        }
+        applog::startup(&format!("gate open: {n} command(s) were waiting"));
+    };
+    // on the main thread, where the page's commands run, so the queue drains in order before any later command is handled
+    if app2.run_on_main_thread(open).is_err() {
+        applog::warn("sys", "the start-up gate could not be opened on the main thread");
+    }
+}
+
 fn main() {
     configure_allocator();
     // One Storylight owns the catalog from its start to the end of its exit flush and backup: the single-instance
@@ -2615,7 +2715,7 @@ fn main() {
             let uri = request.uri().to_string();
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
-                responder.respond(if privacy::uri_refused(&app, &uri) { thumb_refused() } else { preview_response(&uri).await });
+                responder.respond(if !gate_ready() { thumb_not_found() } else if privacy::uri_refused(&app, &uri) { thumb_refused() } else { preview_response(&uri).await });
             });
         })
         // Rendered pictures for full-view: rendered://localhost/?path=&px= (rendered.rs).
@@ -2623,14 +2723,14 @@ fn main() {
             let uri = request.uri().to_string();
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
-                responder.respond(if privacy::uri_refused(&app, &uri) { thumb_refused() } else { rendered_response(&uri).await });
+                responder.respond(if !gate_ready() { thumb_not_found() } else if privacy::uri_refused(&app, &uri) { thumb_refused() } else { rendered_response(&uri).await });
             });
         })
         .register_asynchronous_uri_scheme_protocol("thumb", |ctx, request, responder| {
             let uri = request.uri().to_string();
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
-                responder.respond(if privacy::uri_refused(&app, &uri) { thumb_refused() } else { thumb_response(&uri).await });
+                responder.respond(if !gate_ready() { thumb_not_found() } else if privacy::uri_refused(&app, &uri) { thumb_refused() } else { thumb_response(&uri).await });
             });
         })
         // #927: the webview has loaded index.html (the page's own stamps follow from loading.js)
@@ -2660,6 +2760,13 @@ fn main() {
             // open then vanished. Instead we record it and still return Ok: the
             // window opens on the intro screen and the UI shows a dialog (it polls
             // `startup_error`), with an OK button that quits.
+            //
+            // #927 (B): all of that runs on its own thread, so `setup` returns at once and the window's webview (and the splash in
+            // it) loads while the catalog opens. Until it is done, every command the page sends waits in order at the gate
+            // (`gated`), so nothing reads state that is not managed yet (6253a244 crashed at launch that way).
+            let handle = app.handle().clone();
+            let spawned = std::thread::Builder::new().name("startup".into()).spawn(move || {
+            let app = &handle;
             let startup: Result<(), Box<dyn std::error::Error>> = (|| {
                 // Dev hook: force the fatal-startup path so the error dialog can be
                 // exercised without an actual bad catalog. Set SL_SIMULATE_STARTUP_ERROR.
@@ -2803,22 +2910,45 @@ fn main() {
                 storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
                 render::note_settings(&catalog.settings());
                 app.manage(CatalogState(catalog));
-                let window = app.get_webview_window("main").expect("main window");
-                let parent = HWND(window.hwnd()?.0);
-                let child = create_viewport_child(parent)?;
-                cutout::init(child.0 as isize);
-                app.manage(AppState { render: render::spawn_viewport(child.0 as isize, app.handle().clone()) });
+                // The viewport's child window belongs to the thread that creates it, and that thread must pump its messages: the main one.
+                let child = {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let on_main = app.clone();
+                    app.run_on_main_thread(move || {
+                        let made = (|| -> anyhow::Result<isize> {
+                            let window = on_main.get_webview_window("main").ok_or_else(|| anyhow::anyhow!("no main window"))?;
+                            let parent = HWND(window.hwnd()?.0);
+                            Ok(create_viewport_child(parent)?.0 as isize)
+                        })();
+                        let _ = tx.send(made.map_err(|e| format!("{e:#}")));
+                    })?;
+                    rx.recv()?.map_err(|e| -> Box<dyn std::error::Error> { e.into() })?
+                };
+                cutout::init(child);
+                app.manage(AppState { render: render::spawn_viewport(child, app.clone()) });
                 app.manage(decodes::init(decode_job));
                 Ok(())
             })();
-            if let Err(e) = startup {
-                applog::sys(&format!("FATAL startup: {e}"));
-                let _ = STARTUP_ERROR.set(e.to_string());
+            let opened = match startup {
+                Err(e) => {
+                    applog::sys(&format!("FATAL startup: {e}"));
+                    let _ = STARTUP_ERROR.set(e.to_string());
+                    Err(e.to_string())
+                }
+                Ok(()) => Ok(()),
+            };
+            applog::startup(if opened.is_ok() { "catalog and services ready, the gate opens" } else { "startup failed, the gate rejects" });
+            open_gate(app, opened);
+            });
+            if let Err(e) = spawned {
+                applog::sys(&format!("FATAL startup: could not start the startup thread: {e}"));
+                let _ = STARTUP_ERROR.set(format!("Storylight could not start its startup thread: {e}"));
+                open_gate(app.handle(), Err(format!("{e}")));
             }
             applog::startup("setup returns (the webview loads now)");
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(gated(tauri::generate_handler![
             set_viewport_rect,
             set_viewport_cutout,
             open_preview,
@@ -2946,7 +3076,7 @@ fn main() {
             library_cmds::library_dissolve_stack,
             library_cmds::library_add_collection,
             export::photo_export_run,
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("error while building Storylight")
         .run(|app, event| {
@@ -3433,6 +3563,25 @@ mod exit_work_tests {
 
     /// #88 (SHL-4): the single-instance plugin releases its lock on `Exit`, so the work has to begin before that: the
     /// event loop's closure asks for it on `ExitRequested`.
+    /// #927 (B): `setup` returns at once and the catalog opens on the "startup" thread, so the splash is on screen in the first second; every
+    /// command waits at the gate until the state it reads is managed. The order in the source is the contract: the thread starts BEFORE
+    /// the catalog opens, the state is managed BEFORE the gate opens, the viewport's child window is made on the main thread, and the
+    /// handler list sits inside `gated(...)`. (Nothing has opened the gate in this process.)
+    #[test]
+    fn startup_runs_on_its_own_thread_behind_a_gate_that_opens_after_the_state_is_managed() {
+        let src = include_str!("main.rs").split_whitespace().collect::<Vec<_>>().join(" ");
+        let body = src.split("fn main() {").nth(1).unwrap();
+        let at = |needle: &str| body.find(needle).unwrap_or_else(|| panic!("not found: {needle}"));
+        assert!(at("std::thread::Builder::new().name(\"startup\".into())") < at("Catalog::open_default()"), "the startup thread starts before the catalog opens");
+        assert!(at("app.manage(CatalogState(catalog));") < at("open_gate(app, opened);"), "CatalogState is managed before the gate opens");
+        assert!(at("app.manage(AppState {") < at("open_gate(app, opened);"), "AppState is managed before the gate opens");
+        assert!(at("app.manage(decodes::init(decode_job));") < at("open_gate(app, opened);"), "the decode pool is managed before the gate opens");
+        assert!(at("app.run_on_main_thread(") < at("create_viewport_child(parent)"), "the child window is made on the main thread");
+        assert!(body.contains(".invoke_handler(gated(tauri::generate_handler!["), "every command goes through the gate");
+        assert!(body.contains("]))"), "the handler list is closed inside gated(...)");
+        assert!(!gate_ready(), "nothing has opened the gate");
+    }
+
     #[test]
     fn the_exit_work_is_asked_for_before_the_plugin_releases_its_lock() {
         // whitespace-normalised, so line endings and indentation do not matter

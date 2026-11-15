@@ -3065,6 +3065,7 @@ async function startApp() {
   let startupErr = null;
   try { startupErr = await invoke("startup_error"); } catch { /* command missing on older build */ }
   if (startupErr) { showStartupError(startupErr); return; }
+  try { window.SLLoading && SLLoading.catalogReady && SLLoading.catalogReady(); } catch (_) {} // #927: the splash may now let go once Home has its photos
   try {
     await loadSettings();
   } catch (e) {

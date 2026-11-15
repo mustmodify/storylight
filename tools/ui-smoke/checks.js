@@ -19336,6 +19336,10 @@
       const list = src && (src.textContent.match(/const STATUS = \[([^\]]*)\]/) || [])[1];
       ok("the splash's timed status lines are found", !!list, String(list));
       ok("...none says 'Warming thumbnails' (nothing warms them at startup) or 'Ready' (only finish() says that)", !!list && !/Warming thumbnails|Ready/.test(list), String(list));
+      // #927 (B): the catalog opens in the background, so the splash holds until the backend says it is ready AND Home has its photos
+      const code = src ? src.textContent : "";
+      ok("#927: the splash exposes catalogReady, and the safety net waits while the catalog is not ready (never a timer alone)", typeof SLLoading.catalogReady === "function" && /if \(!catalogIsReady\) \{ armSafety\(1000\); return; \}/.test(code), "");
+      ok("...main.js tells it after startup_error answers with no error, and Home stamps when it has drawn from its data", /SLLoading\.catalogReady/.test(startApp.toString()) && /welcome data ready/.test(([...document.querySelectorAll("script[data-from]")].find((sc) => sc.getAttribute("data-from") === "home.js") || { textContent: "" }).textContent));
     }
 
     // --- SHL-63: prettyDate degrades to "" on a missing capture time, like dayPart and timePart, instead of throwing ---

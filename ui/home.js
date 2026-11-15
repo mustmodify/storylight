@@ -9,6 +9,7 @@ SL.render((next, prev) => {
   if (onScreen("home") && next.data.home.data) {
     renderHome();
     // First real screen is up — dismiss the startup light-field (idempotent).
+    if (!renderHome.stamped) { renderHome.stamped = true; try { SLStamp("welcome data ready, Home drawn"); } catch (_) {} }
     try { window.SLLoading && window.SLLoading.finish(); } catch (_) {}
   }
 });
