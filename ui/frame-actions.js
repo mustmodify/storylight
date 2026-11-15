@@ -84,7 +84,7 @@ async function deleteFromDisk(files, afterRemove) {
   if (!frames.length) return false;
   const path = openCollection.path;
   if (!(await confirmRemoval(frames, path, "delete"))) return false;
-  ownRemovals++;
+  // (#918: a counter here, ownRemovals, was never declared and nothing read it, so this threw before it deleted.)
   try {
     const r = await Bus.request("photo.delete.run", { collection: path, files: frames.map((f) => f.filename) });
     if (afterRemove) afterRemove();
@@ -98,8 +98,6 @@ async function deleteFromDisk(files, afterRemove) {
   } catch (e) {
     alert(`Could not delete these photos: ${e}`);
     return false;
-  } finally {
-    ownRemovals--;
   }
 }
 
@@ -252,6 +250,16 @@ function showFrameMenu(x, y, g) {
     if (panel) paintFrameSelection(panel);
     else renderCollection();
   };
+}
+
+/// Drill down into a card (double-click, Enter): a real stack flies open into the loupe. A single-image "stack" has nothing to cull inside
+/// a drawer, so its photo opens in full-view, stepping through the collection's photos (#928; it opened Develop before, #129).
+function drillIntoCard(g, stackEl) {
+  if (g.count === 1 && g.frames[0]) {
+    if (!openSingleInFullView(g)) openInDevelop(g.frames[0].path, g);
+    return;
+  }
+  expandStack(g, stackEl);
 }
 
 /// Move these frames (file names within the open collection) into a new collection the user names: the drawer's
@@ -610,15 +618,11 @@ function wireStackDrag(g0, stack) {
     }
   });
 
-  // Double-click drills down. A single-image "stack" has nothing to cull inside
-  // a drawer, so open the frame straight into Develop; a real stack flies open
-  // into the loupe. (#129)
+  // Double-click drills down (#129, #928)
   stack.addEventListener("dblclick", () => {
     // with a stack open the cards are the stack column, where a click already switches: no second act (#705)
     if (!!stackCol) return;
-    const g = cur();
-    if (g.count === 1 && g.frames[0]) openInDevelop(g.frames[0].path, g);
-    else expandStack(g, stack);
+    drillIntoCard(cur(), stack);
   });
 
   const finish = async (e) => {

@@ -1125,6 +1125,21 @@
       ok("...its radio is on, in the header's card and the drawer's", document.querySelectorAll("[data-view-collection=bento]:checked").length >= 1 && !radio("grid").checked);
       ok("the pick (c) is a 2x2 tile and the rest 1x1, placed on a CSS grid", bgrid().classList.contains("bento") && getComputedStyle(bgrid()).display === "grid" && fig("c").dataset.bento === "2x2" && ["a", "b", "d", "e", "f"].every((n) => fig(n).dataset.bento === "1x1"), [...document.querySelectorAll(".stack-loupe .frame-grid figure")].map((f) => f.dataset.bento).join());
       ok("...the pick's tile is as wide as two cells and a gap, and no tile overlaps another", (() => { const r = fig("c").getBoundingClientRect(), o = fig("a").getBoundingClientRect(); return r.width > o.width * 1.9 && r.height > o.height * 1.9; })());
+      // #923: the Bento shows the photo only; the focused tile is outlined; the keyboard still flags
+      const bfigs = () => [...document.querySelectorAll(".stack-loupe:not(.leaving) .frame-grid figure")];
+      bfigs().forEach((f) => f.querySelector(".tile-line")?.getAnimations().forEach((x) => x.finish()));
+      focusFile = "a.cr3";
+      frameSelection = new Set();
+      paintFrameSelection(document.querySelector(".stack-loupe:not(.leaving)"));
+      ok("#923: in Bento no name line shows at rest on any tile", bfigs().length === 6 && bfigs().every((f) => parseFloat(getComputedStyle(f.querySelector(".tile-line")).opacity) === 0));
+      ok("...no flag, trophy or shortlist mark, and no label edge, is drawn", bfigs().every((f) => [...f.querySelectorAll(".flag-badge, .trophy-badge, .tl-mark, .shortlist-mark, .q-badge, .badge-row")].every((b) => getComputedStyle(b).display === "none")) && bfigs().every((f) => getComputedStyle(f, "::after").content === "none" || getComputedStyle(f, "::after").display === "none"));
+      ok("...and the pick (c) has no outline at rest", getComputedStyle(fig("c"), "::before").display === "none" && getComputedStyle(fig("b"), "::before").display === "none");
+      ok("...the photo covers its whole tile, rounded", (() => { const f = fig("b"), i = f.querySelector("img.thumb"), fr = f.getBoundingClientRect(), ir = i.getBoundingClientRect(); return Math.abs(ir.width - fr.width) < 1 && Math.abs(ir.height - fr.height) < 1 && parseFloat(getComputedStyle(i).borderTopLeftRadius) >= 8; })());
+      ok("the focused tile (a) is outlined, thinly", fig("a").classList.contains("focus") && getComputedStyle(fig("a"), "::before").display !== "none" && parseFloat(getComputedStyle(fig("a"), "::before").borderTopWidth) <= 3 && parseFloat(getComputedStyle(fig("a"), "::before").borderTopWidth) > 0);
+      press("p");
+      ok("P on the focused tile still picks it (state changes, nothing drawn on the tile)", flagMap["e:/x/a.cr3"] === 1 && getComputedStyle(fig("a").querySelector(".tile-line")).opacity === "0" && [...fig("a").querySelectorAll(".flag-badge, .trophy-badge")].every((b) => getComputedStyle(b).display === "none"));
+      setFlags({ "e:/x/c.cr3": 1 });
+      layoutDrawer();
       setFlagFilter("picks");
       layoutDrawer();
       ok("the Filter applies in Bento: Picked shows only c", names() === "c", names());
@@ -1132,6 +1147,7 @@
       document.querySelector('.stack-loupe #card-view-stack [data-view-collection="grid"]').click();
       layoutDrawer();
       ok("Grid in the drawer's View card turns the same drawer into the even grid: titled Grid, no bento tiles left", gridViewOpen() && SL.getState().view.library.view === "grid" && !bgrid().classList.contains("bento") && getComputedStyle(bgrid()).display !== "grid" && !fig("c").dataset.bento && !document.body.classList.contains("bento-view") && document.querySelector(".stack-loupe .loupe-title").textContent === "Grid" && rememberedCollectionView("E:/x") === "grid");
+      ok("#923: Grid still shows its names (the line under each photo)", bfigs().length >= 4 && bfigs().every((f) => { const l = f.querySelector(".tile-line"); return parseFloat(getComputedStyle(l).opacity) === 1 && getComputedStyle(l.querySelector(".tl-name")).display !== "none"; }));
       press("Escape");
       ok("(Esc closes it back to the stacks)", !gridViewOpen() && rememberedCollectionView("E:/x") === "stacks");
       setFlags({});
@@ -6148,8 +6164,46 @@
       closeLoupe();
       r.open("s 9001");
       r.key("Enter");
-      ok("a single in the grid is selected and nothing opens", selectedGroupings.has("k3") && selectedGroupings.size === 1 && openGrouping === null);
+      ok("a single in the grid is selected and opens in full-view, no drawer (#928)", selectedGroupings.has("k3") && selectedGroupings.size === 1 && openGrouping === null && fullViewIsOpen());
+      fullViewClose(false);
     } finally { r.done(); }
+  });
+
+  section("a single opens in full-view, not Develop, and Esc comes back to its card (#928)", () => {
+    const r = paletteRig();
+    const develop = openInDevelop;
+    let developed = 0;
+    openInDevelop = () => { developed++; };
+    const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    try {
+      const single = groupings.find((x) => x.key === "k3");
+      drillIntoCard(single, null);
+      const shownPath = () => fullView.frames[fullView.index].path;
+      ok("the double-click's route opens full-view on the photo", fullViewIsOpen() && shownPath() === "E:/x/_T1A9001.CR3", String(fullViewIsOpen()));
+      ok("...and not Develop", developed === 0);
+      ok("...stepping through the collection's photos: each stack's cover and the singles", fullView.collection === true && fullView.frames.length === 3 && fullView.frames.some((f) => f.path === "E:/x/_T1A5811.CR3" || f.path === "E:/x/_T1A5812.CR3" || f.path === "E:/x/_T1A5813.CR3"), JSON.stringify(fullView.frames.map((f) => f.path)));
+      const at = fullView.index;
+      press(at < fullView.frames.length - 1 ? "ArrowRight" : "ArrowLeft");
+      ok("an arrow steps to the next photo of the grid", fullView.index !== at && shownPath() !== "E:/x/_T1A9001.CR3");
+      const shown = groupings.find((x) => x.frames.some((f) => f.path === shownPath()));
+      press("Escape");
+      ok("Esc leaves full-view for the collection, no drawer opened", !fullViewIsOpen() && !stackOpen() && openGrouping === null, `${fullViewIsOpen()} ${stackOpen()} ${openGrouping}`);
+      ok("...with the card of the photo that was shown selected", selectedGroupings.size === 1 && selectedGroupings.has(shown.key), [...selectedGroupings].join());
+      selectedGroupings.clear();
+      selectedGroupings.add("k3");
+      press("Enter");
+      ok("Enter on a selected single does the same", fullViewIsOpen() && shownPath() === "E:/x/_T1A9001.CR3" && developed === 0);
+      press("Escape");
+      selectedGroupings.clear();
+      selectedGroupings.add("k2");
+      press("Enter");
+      ok("a real stack still flies open into its drawer", !fullViewIsOpen() && openGrouping === "k2");
+      closeLoupe();
+    } finally {
+      if (fullViewIsOpen()) fullViewClose(false);
+      openInDevelop = develop;
+      r.done();
+    }
   });
 
   section("/show sets the flag filter (#592)", () => {
@@ -9749,6 +9803,30 @@
       } finally {
         openCollection = saved.coll; window.prompt = saved.prompt; window.alert = saved.alert; readAfterMove = saved.read; paintKeepingOpenStack = saved.paint; window.__SL_BUS_REPLY = saved.reply;
         groupings = saved.groupings;
+      }
+    }
+
+    // --- #918: Delete from disk runs: it used a counter nobody declared, so it threw before it asked the backend ----------------------------------
+    {
+      const saved = { coll: openCollection, alert: window.alert, confirm: confirmRemoval, read: readAfterMove, paint: paintKeepingOpenStack, reply: window.__SL_BUS_REPLY, groupings };
+      const alerts = [];
+      try {
+        openCollection = { name: "c918", path: "E:/c918" };
+        groupings = [{ key: "k918", uuid: "u-918", is_stack: false, count: 1, start: 0, end: 0, name: "", frames: [{ filename: "a.CR3", path: "E:/c918/a.CR3", captured: "10:00", epoch: 1000 }] }];
+        window.alert = (m) => alerts.push(String(m));
+        confirmRemoval = async () => true;
+        readAfterMove = async () => []; // the backend's read after the delete: the photo is gone
+        let painted = null;
+        paintKeepingOpenStack = () => { painted = groupings.length; };
+        window.__SL_BUS_REPLY = { ...(saved.reply || {}), "photo.delete.run": { skipped: [] } };
+        const n0 = window.__SL_CALLS.length;
+        let threw = null, r = null;
+        try { r = await deleteFromDisk(["a.CR3"], () => {}); } catch (e) { threw = e; }
+        const req = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.delete.run").map((c) => c.args.payload);
+        ok("#918: Delete from disk does not throw, asks the backend once with the folder and the files, and answers true", !threw && r === true && req.length === 1 && req[0].collection === "E:/c918" && JSON.stringify(req[0].files) === JSON.stringify(["a.CR3"]) && alerts.length === 0, String(threw) + " " + JSON.stringify(req) + " " + alerts.join("|"));
+        ok("...and the photo has left the grid: the collection is read again and repainted without it", painted === 0 && groupings.length === 0, String(painted));
+      } finally {
+        openCollection = saved.coll; window.alert = saved.alert; confirmRemoval = saved.confirm; readAfterMove = saved.read; paintKeepingOpenStack = saved.paint; window.__SL_BUS_REPLY = saved.reply; groupings = saved.groupings;
       }
     }
 
@@ -17756,6 +17834,74 @@
       }
     } catch (e) {
       results.push({ name: "palette elsewhere (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #929: one row a photo, a place word on each, and every row goes where it says ------------------------------------------------
+    try {
+      const r = paletteRig();
+      const realEnter = window.enterCollection;
+      const realWait = palette.searchWideAfterMs;
+      const entered = [];
+      const hit = (name, collection) => ({ kind: "photo", name, path: collection + "/" + name, collection, member: null });
+      const labelsOf = () => r.rows().filter((n) => n.classList.contains("photo") || n.classList.contains("else")).map((n) => n.textContent);
+      const rowFor = (re) => r.rows().find((n) => re.test(n.textContent));
+      try {
+        palette.searchWideAfterMs = 60;
+        window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
+        window.__SL_CANNED.library_describe = { path: "E:/x", name: "x", present: true };
+        // JW's case: the photo in view came back a second time from the library, and a click on a row did nothing
+        window.__SL_CANNED.library_search = [hit("_T1A5812.CR3", "E:/x")];
+        r.open("5812");
+        await wait(250);
+        ok("a photo in view and in the library's answer is one row", labelsOf().filter((t) => /_T1A5812/.test(t)).length === 1, labelsOf().join(" / "));
+        ok("...which says where it is: in this collection", /_T1A5812\.CR3 · in this collection$/.test(labelsOf().find((t) => /_T1A5812/.test(t)) || ""), labelsOf().join(" / "));
+        rowFor(/_T1A5812/).click();
+        ok("a click on it (the query is bare, no command) opens its stack with it selected, and closes the palette", !r.isOpen() && openGrouping === "k1" && frameSelection.has("_T1A5812.CR3") && focusFile === "_T1A5812.CR3", `${r.isOpen()} ${openGrouping} ${[...frameSelection]}`);
+        r.open("5813");
+        await wait(250);
+        ok("with its stack open the word is: in this stack", /_T1A5813\.CR3 · in this stack$/.test(labelsOf().find((t) => /_T1A5813/.test(t)) || ""), labelsOf().join(" / "));
+        rowFor(/_T1A5813/).click();
+        ok("...and a click selects it in the open stack", !r.isOpen() && openGrouping === "k1" && frameSelection.has("_T1A5813.CR3") && focusFile === "_T1A5813.CR3" && entered.length === 0, `${[...frameSelection]} ${entered.length}`);
+        fullViewOpen("E:/x/_T1A5811.CR3", groupings.find((x) => x.key === "k1"));
+        r.open("5811");
+        await wait(250);
+        ok("the photo shown in full-view is 'this image'", /_T1A5811\.CR3 · this image$/.test(labelsOf().find((t) => /_T1A5811/.test(t)) || ""), labelsOf().join(" / "));
+        rowFor(/_T1A5811/).click();
+        ok("...a click closes the palette and stays where it is", !r.isOpen() && fullViewIsOpen() && fullView.frames[fullView.index].path === "E:/x/_T1A5811.CR3");
+        fullViewClose(false);
+        // a photo of this collection that is not in the open stack: the library's row says so and goes to it, it does not re-enter the collection
+        window.__SL_CANNED.library_search = [hit("_T1A7001.CR3", "E:/x"), hit("_T1A0001.CR3", "E:/other/zoo")];
+        r.open("search 7001");
+        await wait(250);
+        ok("a photo of this collection that is not in view is 'in this collection'", labelsOf().some((t) => /^_T1A7001\.CR3 · in this collection$/.test(t)), labelsOf().join(" / "));
+        entered.length = 0;
+        rowFor(/^_T1A7001\.CR3 · in this collection/).click();
+        await wait(50);
+        ok("...and a click goes to it here, not through the collection's door", !r.isOpen() && entered.length === 0, JSON.stringify(entered));
+        closeLoupe();
+        window.__SL_CANNED.library_search = [hit("_T1A0001.CR3", "E:/other/zoo")];
+        r.open("search 0001");
+        await wait(250);
+        ok("a photo of another collection names that collection", labelsOf().some((t) => t === "_T1A0001.CR3 · zoo"), labelsOf().join(" / "));
+        rowFor(/_T1A0001/).click();
+        await wait(50);
+        ok("...and a click enters it", entered.length === 1 && entered[0][1] === "_T1A0001.CR3", JSON.stringify(entered));
+        // a single in the collection opens in full-view (#928)
+        window.__SL_CANNED.library_search = [];
+        r.open("9001");
+        await wait(250);
+        rowFor(/_T1A9001/).click();
+        ok("a click on a single's row opens it in full-view", !r.isOpen() && fullViewIsOpen() && fullView.frames[fullView.index].path === "E:/x/_T1A9001.CR3");
+        fullViewClose(false);
+      } finally {
+        if (fullViewIsOpen()) fullViewClose(false);
+        window.enterCollection = realEnter;
+        palette.searchWideAfterMs = realWait;
+        window.__SL_CANNED.library_search = [];
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette places (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- #790 step 2: photos that look like the typed words, and the editable tag-word list (the stub is the fake encoder) --------------------
