@@ -577,7 +577,7 @@ mod tests {
 
     #[test]
     fn groups_resolve_in_the_groups_order_with_the_defaults_when_none_are_named() {
-        assert_eq!(resolved_groups(&[]), ["light", "colour", "detail", "effects"]);
+        assert_eq!(resolved_groups(&[]), ["light", "colour", "hsl", "grading", "detail", "effects"]);
         assert_eq!(resolved_groups(&["Effects".to_string(), "light".to_string()]), ["light", "effects"], "in GROUPS order, whatever the case");
         assert_eq!(resolved_groups(&["geometry".to_string()]), ["geometry"]);
     }
