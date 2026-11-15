@@ -150,9 +150,12 @@ impl AiRaster {
     }
 }
 
-/// The ADE20K classes a studio backdrop is made of (#908): wall and floor. (Neither is in a mask group of its own: "building" holds the wall with
-/// the houses, and the floor is in no group.) CALIBRATE against JW's backdrop shoots: a seamless paper often reads as one or the other.
-pub const BACKDROP_CLASSES: [usize; 2] = [0, 3];
+/// The ADE20K classes a studio backdrop is made of (#908), from the region model run over 30 photos of JW's seamless-paper shoot Camille 1
+/// (E:/research/908): the paper WALL reads as `wall`, and the paper FLOOR SWEEP reads as `floor`, `bed` or `table` (each in several photos), with `ceiling`
+/// along the top of a high paper wall. Neither `curtain`, `rug` nor `screen` appeared (curtain 1 % of one photo, as a real curtain at the edge), so they are
+/// not in. `bed` and `table` are real furniture too: in a room shot they are taken for backdrop, which a Smooth that keeps grain and edges forgives.
+/// (Of these only the wall is in a mask group, "building", with the houses; the rest are in none.)
+pub const BACKDROP_CLASSES: [usize; 5] = [0, 3, 5, 7, 15];
 
 /// How far the backdrop mask keeps from the subject, as shares of the subject's box height (the Tech Lead's ruling, board 3267: about 3 %): the
 /// creases right under and beside the subject are the photo's to keep (JW), so the subject is GROWN by this before it is taken out of the backdrop,
@@ -275,7 +278,7 @@ pub fn make_backdrop(path: &str) -> Result<Backdrop, String> {
     let (w, h, region) = refine_to_raster(&picture, &region_map);
     let covered_region = region.iter().map(|&a| a as f64).sum::<f64>() / (region.len().max(1) as f64 * 255.0);
     if covered_region < BACKDROP_MIN_COVER as f64 {
-        return Err(format!("no wall or floor to smooth: the region model finds only {:.1}% of the frame to be wall or floor", covered_region * 100.0));
+        return Err(format!("no backdrop to smooth: the region model finds only {:.1}% of the frame to be wall, floor or the like", covered_region * 100.0));
     }
     let subject_dir = crate::subjects::models_dir_for(SUBJECT_MODEL)?;
     let subject_map = subject(&subject_dir, &picture)?;
@@ -285,7 +288,7 @@ pub fn make_backdrop(path: &str) -> Result<Backdrop, String> {
     }
     let (alpha, margin) = backdrop_alpha(&region, &subject_alpha, w as usize, h as usize);
     let covered = alpha.iter().map(|&a| a as f64).sum::<f64>() / (alpha.len().max(1) as f64 * 255.0);
-    let source = format!("model={model} backdrop classes=wall,floor less model={SUBJECT_MODEL} subject kept clear by {} px beside and {} px below raster={RASTER_LONG} v1", margin.0, margin.1);
+    let source = format!("model={model} backdrop classes=wall,floor,ceiling,bed,table less model={SUBJECT_MODEL} subject kept clear by {} px beside and {} px below raster={RASTER_LONG} v1", margin.0, margin.1);
     Ok(Backdrop { raster: AiRaster { w, h, alpha, source }, covered: covered as f32, margin_px: margin })
 }
 
@@ -731,9 +734,9 @@ mod tests {
     }
 
     #[test]
-    fn the_backdrop_classes_are_wall_and_floor() {
-        assert_eq!(storylight_vision::ade20k::CLASSES[BACKDROP_CLASSES[0]], "wall");
-        assert_eq!(storylight_vision::ade20k::CLASSES[BACKDROP_CLASSES[1]], "floor");
+    fn the_backdrop_classes_are_what_a_paper_backdrop_reads_as() {
+        let names: Vec<&str> = BACKDROP_CLASSES.iter().map(|&c| storylight_vision::ade20k::CLASSES[c]).collect();
+        assert_eq!(names, ["wall", "floor", "ceiling", "bed", "table"], "calibrated on Camille 1 (#908)");
     }
 
     /// A blue-over-green picture whose label has its edge a few rows low (the model's map is coarse): the
