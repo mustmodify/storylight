@@ -151,7 +151,7 @@ const CANNED = {
   mask_thumb: null, // #865: the real selection of a mask, drawn on the CPU when it needs no photo (null: keep the icon)
   develop_still: "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==", // #718: a one-pixel still
   library_collections: [],
-  library_photos: {}, // #871: {collection path: [[photo path, file name], ...]}, the Photos view; a check sets __SL_CANNED.library_photos
+  library_grid: {}, // #871: {collection path: [[photo path, file name], ...]}, the Photos view; a check sets __SL_CANNED.library_grid
   library_prints: {}, // #871: {collection path: [photo paths]}, the Prints view's piles; a check sets __SL_CANNED.library_prints
   library_words_available: false, // #790 step 2: whether the image-text model's text side is installed; a check sets __SL_CANNED.library_words_available
   library_words_search: [], // the photos that look like the typed words (the fake encoder: what a check says it found)

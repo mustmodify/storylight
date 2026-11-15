@@ -2872,7 +2872,7 @@ fn main() {
             library_cmds::describe_words_get,
             library_cmds::describe_words_set,
             library_cmds::library_words_search,
-            library_cmds::library_photos,
+            library_cmds::library_grid,
             privacy::collection_privacy_get,
             privacy::collection_lock_set,
             privacy::collection_unlock,

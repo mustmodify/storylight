@@ -7672,7 +7672,7 @@
           window.__SL_CALLS.splice(0, window.__SL_CALLS.length, ...window.__SL_CALLS.filter((c) => !(c.cmd === "bus_request" && (c.args.topic === "library.sync.run" || c.args.topic === "task.cancel"))));
         }
       }
-      // The View button (#871): Covers, Prints and Photos (not built: disabled); the choice is remembered per set
+      // The View button (#871): Covers, Prints and Grid; the choice is remembered per set
       {
         const savedPrints = CANNED.library_prints;
         const saveKeys = ["sl.libraryView.library", "sl.libraryView.sensitive"].map((k) => [k, localStorage.getItem(k)]);
@@ -7682,7 +7682,7 @@
           const head = document.querySelector("#library-body .screen-head");
           ok("the Library's head has a View button beside Synchronize", !!document.getElementById("menu-library-view") && !!head.querySelector(".actions-main #menu-library-view"));
           const radios = [...document.querySelectorAll("#card-library-view [data-library-view]")];
-          ok("...with Covers, Prints and Photos, Covers chosen", radios.map((r) => r.dataset.libraryView).join() === "covers,prints,photos" && radios[0].checked && !radios[1].checked, radios.map((r) => r.dataset.libraryView + (r.checked ? "*" : "")).join());
+          ok("...with Covers, Prints and Grid, Covers chosen", radios.map((r) => r.dataset.libraryView).join() === "covers,prints,grid" && radios[0].checked && !radios[1].checked, radios.map((r) => r.dataset.libraryView + (r.checked ? "*" : "")).join());
           ok("...and Photos can be chosen", !radios[2].disabled);
           ok("Covers is today's cards: a picture and no stack", !document.querySelector("#library-body .collections.prints") && !!document.querySelector("#library-body .coll-card img.thumb") && !document.querySelector("#library-body .stack.print"));
           CANNED.library_prints = { "E:/many": ["E:/many/a.cr3", "E:/many/b.cr3", "E:/many/c.cr3"], "E:/here": ["E:/here/a.cr3"] };
@@ -7706,48 +7706,48 @@
           await new Promise((r) => setTimeout(r, 40));
           // Photos (#871 part 3): every photo under a header per collection, only the rows near the window drawn
           {
-            const l = photosLayout([0, 10, 100000], 1000);
-            ok("photosLayout: the columns fit the width, a collection is its header and its rows, and the next one starts after it", l.cols === 6 && Math.abs(l.cell - (1000 - 6 * 5) / 6) < 1e-9 && l.sections[0].height === LP_HEAD && l.sections[1].rows === 2 && l.sections[2].top === l.sections[1].top + l.sections[1].height + LP_SECTION_GAP && l.total === l.sections[2].top + l.sections[2].height, JSON.stringify(l.sections.slice(0, 2)));
-            const w = photosWindow(l, l.sections[2].gridTop + 10 * (l.cell + LP_GAP), l.sections[2].gridTop + 12 * (l.cell + LP_GAP));
-            ok("photosWindow: only the collection and the rows in the range, so 100,000 photos draw a few rows", w.length === 1 && w[0].i === 2 && w[0].r0 === 10 && w[0].r1 === 12, JSON.stringify(w));
-            ok("...a range in no collection's rows gives its header only", photosWindow(l, 0, 1).length === 1 && photosWindow(l, 0, 1)[0].r1 < photosWindow(l, 0, 1)[0].r0);
+            const l = gridLayout([0, 10, 100000], 1000);
+            ok("gridLayout: the columns fit the width, a collection is its header and its rows, and the next one starts after it", l.cols === 6 && Math.abs(l.cell - (1000 - 6 * 5) / 6) < 1e-9 && l.sections[0].height === LP_HEAD && l.sections[1].rows === 2 && l.sections[2].top === l.sections[1].top + l.sections[1].height + LP_SECTION_GAP && l.total === l.sections[2].top + l.sections[2].height, JSON.stringify(l.sections.slice(0, 2)));
+            const w = gridWindow(l, l.sections[2].gridTop + 10 * (l.cell + LP_GAP), l.sections[2].gridTop + 12 * (l.cell + LP_GAP));
+            ok("gridWindow: only the collection and the rows in the range, so 100,000 photos draw a few rows", w.length === 1 && w[0].i === 2 && w[0].r0 === 10 && w[0].r1 === 12, JSON.stringify(w));
+            ok("...a range in no collection's rows gives its header only", gridWindow(l, 0, 1).length === 1 && gridWindow(l, 0, 1)[0].r1 < gridWindow(l, 0, 1)[0].r0);
           }
           const enterWas = enterCollection;
           const entered = [];
           enterCollection = async (c, f) => { entered.push([c.path, f]); };
           try {
-            CANNED.library_photos = { "E:/many": [["e:/many/a.cr3", "a.cr3"], ["e:/many/b.cr3", "b.cr3"], ["e:/many/c.cr3", "c.cr3"]], "E:/here": [["e:/here/a.cr3", "a.cr3"]] };
-            document.querySelector('#card-library-view [data-library-view="photos"]').click();
+            CANNED.library_grid = { "E:/many": [["e:/many/a.cr3", "a.cr3"], ["e:/many/b.cr3", "b.cr3"], ["e:/many/c.cr3", "c.cr3"]], "E:/here": [["e:/here/a.cr3", "a.cr3"]] };
+            document.querySelector('#card-library-view [data-library-view="grid"]').click();
             await new Promise((r) => setTimeout(r, 120));
-            const wrapP = document.getElementById("library-photos");
-            let heads = [...wrapP.querySelectorAll(".lp-head")];
-            let tiles = [...wrapP.querySelectorAll(".lp-tile")];
+            const wrapP = document.getElementById("library-grid");
+            let heads = [...wrapP.querySelectorAll(".lg-head")];
+            let tiles = [...wrapP.querySelectorAll(".lg-tile")];
             ok("Photos draws a header for each collection and a tile for each of its photos", heads.length === 3 && tiles.length === 4 && /Many/.test(wrapP.textContent) && /3 photos/.test(wrapP.textContent), `${heads.length} ${tiles.length}`);
-            ok("...the photos of a collection that is gone were not asked for, and the rest in one call", !window.__SL_CALLS.some((c) => c.cmd === "library_photos" && c.args.paths.includes("E:/gone")) && window.__SL_CALLS.filter((c) => c.cmd === "library_photos").length === 1);
+            ok("...the photos of a collection that is gone were not asked for, and the rest in one call", !window.__SL_CALLS.some((c) => c.cmd === "library_grid" && c.args.paths.includes("E:/gone")) && window.__SL_CALLS.filter((c) => c.cmd === "library_grid").length === 1);
             ok("a collection with photos in the catalog does not say it is unread", !heads.some((x) => /Not read yet/.test(x.textContent)));
-            CANNED.library_photos = { "E:/many": [["e:/many/a.cr3", "a.cr3"]], "E:/here": [] };
+            CANNED.library_grid = { "E:/many": [["e:/many/a.cr3", "a.cr3"]], "E:/here": [] };
             await renderLibraryRoot();
             await new Promise((r) => setTimeout(r, 120));
-            const unreadHeads = [...document.querySelectorAll("#library-photos .lp-head")];
-            ok("one the catalog has no photos of (counted, never read) says 'Not read yet: open it to read its photos' and has no tiles", /Not read yet: open it to read its photos/.test(unreadHeads.find((x) => /Here/.test(x.textContent)).textContent) && !/Not read yet/.test(unreadHeads.find((x) => /Many/.test(x.textContent)).textContent) && document.querySelectorAll("#library-photos .lp-tile").length === 1);
-            ok("...and the folder is not read for it: no other command than library_photos was asked", !window.__SL_CALLS.some((c) => /^library_(describe|photos_folder|exif)$/.test(c.cmd) && /here/.test(JSON.stringify(c.args))));
+            const unreadHeads = [...document.querySelectorAll("#library-grid .lg-head")];
+            ok("one the catalog has no photos of (counted, never read) says 'Not read yet: open it to read its photos' and has no tiles", /Not read yet: open it to read its photos/.test(unreadHeads.find((x) => /Here/.test(x.textContent)).textContent) && !/Not read yet/.test(unreadHeads.find((x) => /Many/.test(x.textContent)).textContent) && document.querySelectorAll("#library-grid .lg-tile").length === 1);
+            ok("...and the folder is not read for it: no other command than library_grid was asked", !window.__SL_CALLS.some((c) => /^library_(describe|photos_folder|exif)$/.test(c.cmd) && /here/.test(JSON.stringify(c.args))));
             {
-              // #59: a catalog-answered collection the catalog has no photo of is counted 0 and marked unread: the Photos view says it was not read, not "0 photos"
+              // #59: a catalog-answered collection the catalog has no photo of is counted 0 and marked unread: the Grid view says it was not read, not "0 photos"
               const here59 = CANNED.library_collections.find((x) => x.path === "E:/here");
               const was59 = { unread: here59.unread, count: here59.count };
               Object.assign(here59, { unread: true, count: 0 });
-              CANNED.library_photos = { "E:/many": [["e:/many/a.cr3", "a.cr3"]], "E:/here": [] };
+              CANNED.library_grid = { "E:/many": [["e:/many/a.cr3", "a.cr3"]], "E:/here": [] };
               await renderLibraryRoot();
               await new Promise((r) => setTimeout(r, 120));
-              const h59 = [...document.querySelectorAll("#library-photos .lp-head")].find((x) => /Here/.test(x.textContent));
-              ok("#59: in the Photos view a marked collection says 'Not read yet: open it to read its photos' and not '0 photos'", !!h59 && /Not read yet: open it to read its photos/.test(h59.textContent) && !/0 photos/.test(h59.textContent), h59 && h59.textContent);
+              const h59 = [...document.querySelectorAll("#library-grid .lg-head")].find((x) => /Here/.test(x.textContent));
+              ok("#59: in the Grid view a marked collection says 'Not read yet: open it to read its photos' and not '0 photos'", !!h59 && /Not read yet: open it to read its photos/.test(h59.textContent) && !/0 photos/.test(h59.textContent), h59 && h59.textContent);
               Object.assign(here59, was59);
             }
-            CANNED.library_photos = { "E:/many": [["e:/many/a.cr3", "a.cr3"], ["e:/many/b.cr3", "b.cr3"], ["e:/many/c.cr3", "c.cr3"]], "E:/here": [["e:/here/a.cr3", "a.cr3"]] };
+            CANNED.library_grid = { "E:/many": [["e:/many/a.cr3", "a.cr3"], ["e:/many/b.cr3", "b.cr3"], ["e:/many/c.cr3", "c.cr3"]], "E:/here": [["e:/here/a.cr3", "a.cr3"]] };
             await renderLibraryRoot();
             await new Promise((r) => setTimeout(r, 120));
-            heads = [...document.querySelectorAll("#library-photos .lp-head")];
-            tiles = [...document.querySelectorAll("#library-photos .lp-tile")];
+            heads = [...document.querySelectorAll("#library-grid .lg-head")];
+            tiles = [...document.querySelectorAll("#library-grid .lg-tile")];
             ok("...its tiles are eager thumbnails, none shimmering for a path it has no photo at", tiles.every((x) => x.querySelector("img").getAttribute("src").includes("thumb.localhost")));
             tiles.find((x) => x.getAttribute("aria-label") === "b.cr3").click();
             await new Promise((r) => setTimeout(r, 30));
@@ -7755,23 +7755,23 @@
             heads.find((x) => /Here/.test(x.textContent)).click();
             await new Promise((r) => setTimeout(r, 30));
             ok("...a click on a header opens the collection", JSON.stringify(entered[1]) === JSON.stringify(["E:/here", undefined]), JSON.stringify(entered));
-            ok("...and the choice is remembered", localStorage.getItem("sl.libraryView.library") === "photos");
+            ok("...and the choice is remembered", localStorage.getItem("sl.libraryView.library") === "grid");
             // a library of 60 collections of 5,000 photos each draws a few hundred tiles, not 300,000
             const bigWas = CANNED.library_collections;
             const manyPhotos = (n) => Array.from({ length: n }, (_, k) => [`e:/big/${k}.cr3`, `${k}.cr3`]);
             CANNED.library_collections = Array.from({ length: 60 }, (_, i) => ({ name: `Big ${i}`, path: `E:/big${i}`, count: 5000, total_bytes: 1, start: "", end: "", present: true, cover: null }));
-            CANNED.library_photos = Object.fromEntries(CANNED.library_collections.map((c) => [c.path, manyPhotos(5000)]));
+            CANNED.library_grid = Object.fromEntries(CANNED.library_collections.map((c) => [c.path, manyPhotos(5000)]));
             await renderLibraryRoot();
             await new Promise((r) => setTimeout(r, 150));
-            const drawn = document.querySelectorAll("#library-photos .lp-tile").length;
+            const drawn = document.querySelectorAll("#library-grid .lg-tile").length;
             ok("Photos with 300,000 photos draws only the rows near the window", drawn > 0 && drawn < 1500, String(drawn));
-            ok("...and asked for only the collections near it, not all 60", window.__SL_CALLS.filter((c) => c.cmd === "library_photos").flatMap((c) => c.args.paths).length < 10, String(window.__SL_CALLS.filter((c) => c.cmd === "library_photos").flatMap((c) => c.args.paths).length));
+            ok("...and asked for only the collections near it, not all 60", window.__SL_CALLS.filter((c) => c.cmd === "library_grid").flatMap((c) => c.args.paths).length < 10, String(window.__SL_CALLS.filter((c) => c.cmd === "library_grid").flatMap((c) => c.args.paths).length));
             CANNED.library_collections = bigWas;
           } finally {
             enterCollection = enterWas;
-            CANNED.library_photos = {};
-            libraryPhotosStop();
-            window.__SL_CALLS.splice(0, window.__SL_CALLS.length, ...window.__SL_CALLS.filter((c) => c.cmd !== "library_photos"));
+            CANNED.library_grid = {};
+            libraryGridStop();
+            window.__SL_CALLS.splice(0, window.__SL_CALLS.length, ...window.__SL_CALLS.filter((c) => c.cmd !== "library_grid"));
           }
           localStorage.setItem("sl.libraryView.library", "prints");
           await renderLibraryRoot();
@@ -7833,14 +7833,14 @@
           ok("the choice is remembered, and the head still says Library", localStorage.getItem("sl.libraryPlace.library") === "overflow" && /^Library/.test(document.querySelector("#library-body .screen-name").textContent));
           await renderLibraryRoot();
           ok("...after a redraw the Overflow place is still the one", names().join() === "Trip 1999,Day 2001");
-          // the Photos view shows the same: a header for each Overflow collection, with the word
+          // the Grid view shows the same: a header for each Overflow collection, with the word
           localStorage.setItem("sl.libraryView.library", "photos");
           await renderLibraryRoot();
           await sleep(60);
-          const lpHeads = [...document.querySelectorAll("#library-photos .lp-head")];
-          ok("the Photos view follows the place, and its header says Offline for an offline collection", lpHeads.length === 2 && /Offline/.test(lpHeads[0].textContent) && !/Offline/.test(lpHeads[1].textContent), lpHeads.map((h) => h.textContent).join(" | "));
+          const lpHeads = [...document.querySelectorAll("#library-grid .lg-head")];
+          ok("the Grid view follows the place, and its header says Offline for an offline collection", lpHeads.length === 2 && /Offline/.test(lpHeads[0].textContent) && !/Offline/.test(lpHeads[1].textContent), lpHeads.map((h) => h.textContent).join(" | "));
           localStorage.setItem("sl.libraryView.library", "covers");
-          libraryPhotosStop();
+          libraryGridStop();
           // no Overflow place left: a remembered Overflow place falls back to Library when there is nothing of Overflow to show
           withSettings({ overflow: [] });
           CANNED.library_collections = [row({ name: "Here", path: "E:/here" })];
@@ -7947,7 +7947,7 @@
           ok("Overflow page checks did not throw", false, String((e && e.stack) || e));
         } finally {
           for (const [k, v] of keys) v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v);
-          libraryPhotosStop();
+          libraryGridStop();
           CANNED.library_collections = savedState.was;
           CANNED.overflow_places = savedState.places;
           SL.dispatch({ type: "fact/settings.loaded", settings: savedState.settings });
