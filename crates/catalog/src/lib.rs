@@ -23,7 +23,7 @@ mod search;
 pub mod privacy;
 mod sync;
 mod roots;
-pub use roots::{is_overflow_in, refuse_overflow_write, root_of_in, roots_in, validate_folders, walk_rules_for, RootKind, RootRef, WalkRules};
+pub use roots::{is_overflow_in, refuse_overflow_write, root_of_in, roots_in, validate_folders, library_walk_rules, walk_rules_for, RootKind, RootRef, WalkRules};
 
 /// The setting "Apply lens corrections to new photos" (#688), true when it was never saved.
 fn lens_default(conn: &Connection) -> bool {

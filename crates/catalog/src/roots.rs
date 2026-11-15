@@ -136,6 +136,15 @@ pub fn walk_rules_for(settings: &Settings, o: &OverflowRoot) -> WalkRules {
     WalkRules { exclude, sensitive: o.sensitive.iter().filter(|s| !s.trim().is_empty()).map(|s| pathkey::canon(s)).collect() }
 }
 
+/// The rules for Synchronize of the folder imports go into (#898): its own excludes and Sensitive folders, kept with it as `library_exclude` and
+/// `library_sensitive`. No duplicate-year rule: this is the folder the other folders are measured against.
+pub fn library_walk_rules(settings: &Settings) -> WalkRules {
+    WalkRules {
+        exclude: settings.library_exclude.iter().filter(|e| !e.trim().is_empty()).map(|e| pathkey::canon(e)).collect(),
+        sensitive: settings.library_sensitive.iter().filter(|e| !e.trim().is_empty()).map(|e| pathkey::canon(e)).collect(),
+    }
+}
+
 impl Catalog {
     /// The root a path is in, by the settings now in force.
     pub fn root_of(&self, path: &str) -> Option<RootRef> {
