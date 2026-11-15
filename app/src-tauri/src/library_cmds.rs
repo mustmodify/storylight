@@ -1805,7 +1805,7 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
         .filter(|p| PathBuf::from(p).is_dir() && !crate::privacy::is_hidden(p, &hidden))
         .collect();
     let newest: Vec<Option<i64>> = dirs.iter().map(|d| cat.0.captured_range_under(d).ok().flatten().map(|(_, hi)| hi)).collect();
-    let tier_of = home_mix::tiers_of(&newest);
+    let tier_of = home_mix::tiers_of(&newest, home_mix::recent_count(HOME_COLLECTIONS + HOME_STACKS + HOME_PHOTOS));
     let mut mixer = home_mix::Mixer::new(tier_of.clone(), seed);
     let mut rng = home_mix::Rng::new(seed.rotate_left(17) ^ 0xA5A5);
 

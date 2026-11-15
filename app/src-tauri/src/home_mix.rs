@@ -3,8 +3,10 @@
 //! JW: "Too many of the images in 'Welcome' right now are Camille 1. I have many collections, should be more diverse. Let's say 50% recent,
 //! 25% somewhat more recent, 25% random from the past." The ruling (Tech Lead), by the collection's CAPTURE date, the date of its newest photo:
 //!
-//! - RECENT: the 8 most recently shot collections. LESS RECENT: the collections shot in the 12 months before the oldest of those 8 ("somewhat
-//!   more recent" is read as the band just before the most recent). OLDER: everything else, drawn at random.
+//! - RECENT: the N most recently shot collections, N = max(8, ceil(recent tiles / 2)) so that the 2-per-collection cap leaves room for the 50% at
+//!   any window size (the re-ruling: "JW's words are the 50/25/25 split; the 8 collections was my means, not his number"). LESS RECENT: the
+//!   collections shot in the 12 months before the oldest of those N ("somewhat more recent" is read as the band just before the most recent).
+//!   OLDER: everything else, drawn at random.
 //! - A tile is in the tier of its collection. The tiles of a list (collections, stacks, photos) go in the pattern recent, less, recent, older, so
 //!   any first part of a list is about 50/25/25, and the page may draw as many as fit.
 //! - At most [`CAP`] tiles from one collection (its tile, its stacks and its photos all count), and a tile is not from the same collection as the
@@ -16,8 +18,14 @@
 
 /// The most tiles from one collection, until a catalog too small for that is given more.
 pub const CAP: u32 = 2;
-/// How many of the most recently shot collections are RECENT.
+/// The fewest of the most recently shot collections that are RECENT.
 pub const RECENT_COLLECTIONS: usize = 8;
+
+/// How many collections are RECENT when Welcome is given `slots` tiles to draw from: half of the tiles are RECENT, and under the cap each
+/// collection holds [`CAP`] of them, so max(8, ceil(slots / 2 / CAP)).
+pub fn recent_count(slots: usize) -> usize {
+    RECENT_COLLECTIONS.max((slots / 2).div_ceil(CAP as usize))
+}
 /// The band before them that is LESS RECENT: twelve months, in seconds.
 pub const LESS_RECENT_SECS: i64 = 365 * 24 * 3600;
 
@@ -51,13 +59,14 @@ pub fn slot_tier(k: usize) -> Tier {
 }
 
 /// The tiers of collections whose newest photos were taken at `newest` (Unix seconds; `None` for a collection with no capture date known,
-/// which counts as older than any that has one). Answers each collection's tier, in the order given.
-pub fn tiers_of(newest: &[Option<i64>]) -> Vec<Tier> {
+/// which counts as older than any that has one), the `recent_n` most recently shot being RECENT ([`recent_count`]). Answers each collection's
+/// tier, in the order given.
+pub fn tiers_of(newest: &[Option<i64>], recent_n: usize) -> Vec<Tier> {
     let mut order: Vec<usize> = (0..newest.len()).collect();
     // newest first; a collection without a date after every one with a date
     order.sort_by_key(|&i| std::cmp::Reverse(newest[i].unwrap_or(i64::MIN)));
     let mut out = vec![Tier::Older; newest.len()];
-    let recent = &order[..RECENT_COLLECTIONS.min(order.len())];
+    let recent = &order[..recent_n.min(order.len())];
     for &i in recent {
         out[i] = Tier::Recent;
     }
@@ -175,7 +184,7 @@ mod tests {
 
     #[test]
     fn the_eight_newest_are_recent_the_year_before_them_is_less_recent_and_the_rest_older() {
-        let t = tiers_of(&forty());
+        let t = tiers_of(&forty(), 8);
         assert_eq!(t.iter().filter(|x| **x == Tier::Recent).count(), 8);
         assert!(t[..8].iter().all(|x| *x == Tier::Recent));
         // the 8th was shot 7 * 45 days back; the year before it holds the next 365 / 45 = 8 shoots
@@ -189,15 +198,15 @@ mod tests {
     fn a_collection_without_a_capture_date_is_older_than_any_with_one() {
         let mut n = forty();
         n[0] = None; // the newest has no date known
-        let t = tiers_of(&n);
+        let t = tiers_of(&n, 8);
         assert_eq!(t[0], Tier::Older);
         assert_eq!(t[8], Tier::Recent, "the next newest takes its place");
     }
 
     #[test]
     fn a_catalog_of_three_is_all_recent() {
-        assert_eq!(tiers_of(&[Some(5), Some(9), None]), [Tier::Recent; 3]);
-        assert!(tiers_of(&[]).is_empty());
+        assert_eq!(tiers_of(&[Some(5), Some(9), None], 8), [Tier::Recent; 3]);
+        assert!(tiers_of(&[], 8).is_empty());
     }
 
     /// Walks Welcome's lists the way the app does: 10 collection tiles, 10 stack tiles, 48 photos.
@@ -215,7 +224,7 @@ mod tests {
     #[test]
     fn forty_collections_give_about_half_recent_a_quarter_less_and_a_quarter_older_with_none_over_the_cap() {
         // a window's worth of tiles: 10 collections, 6 stacks, 16 photos (the 8 recent collections hold 16 tiles under the cap, half of 32)
-        let tiers = tiers_of(&forty());
+        let tiers = tiers_of(&forty(), 8);
         let got = walk(tiers, 7, &[10, 6, 16]);
         let all: Vec<_> = got.iter().flatten().collect();
         assert_eq!(all.len(), 32, "no slot is left empty");
@@ -229,7 +238,7 @@ mod tests {
         }
         assert!(per.values().all(|&c| c <= CAP as usize), "no collection more than twice: {per:?}");
         // and the whole supply (68 tiles) is under the cap too, the surplus going to the older tiers
-        let big = walk(tiers_of(&forty()), 7, &[10, 10, 48]);
+        let big = walk(tiers_of(&forty(), 8), 7, &[10, 10, 48]);
         let mut per = std::collections::HashMap::new();
         for (i, _) in big.iter().flatten() {
             *per.entry(*i).or_insert(0) += 1;
@@ -239,8 +248,33 @@ mod tests {
     }
 
     #[test]
+    fn the_recent_tier_widens_with_the_window_so_the_split_holds_at_any_size() {
+        assert_eq!(recent_count(0), 8);
+        assert_eq!(recent_count(32), 8);
+        assert_eq!(recent_count(64), 16);
+        assert_eq!(recent_count(68), 17);
+        // 64 tiles over 40 collections: 10 collections, 10 stacks, 44 photos; the 16 most recent are RECENT (32 tiles under the cap = 50%)
+        let tiers = tiers_of(&forty(), recent_count(64));
+        assert_eq!(tiers.iter().filter(|t| **t == Tier::Recent).count(), 16);
+        for seed in 0..10 {
+            let got = walk(tiers.clone(), seed, &[10, 10, 44]);
+            let all: Vec<_> = got.iter().flatten().collect();
+            assert_eq!(all.len(), 64, "seed {seed}: no slot is empty");
+            let n = |t: Tier| all.iter().filter(|(_, x)| *x == t).count() as f32 / all.len() as f32;
+            assert!((n(Tier::Recent) - 0.5).abs() < 0.06, "seed {seed}: recent {}", n(Tier::Recent));
+            assert!((n(Tier::Less) - 0.25).abs() < 0.06, "seed {seed}: less {}", n(Tier::Less));
+            assert!((n(Tier::Older) - 0.25).abs() < 0.06, "seed {seed}: older {}", n(Tier::Older));
+            let mut per = std::collections::HashMap::new();
+            for (i, _) in all.iter().copied() {
+                *per.entry(*i).or_insert(0) += 1;
+            }
+            assert!(per.values().all(|&c| c <= CAP as usize), "seed {seed}: {per:?}");
+        }
+    }
+
+    #[test]
     fn the_first_part_of_a_list_is_already_the_mix() {
-        let got = walk(tiers_of(&forty()), 3, &[48]);
+        let got = walk(tiers_of(&forty(), 8), 3, &[48]);
         let first: Vec<_> = got[0].iter().take(20).collect();
         let recent = first.iter().filter(|(_, t)| *t == Tier::Recent).count();
         assert!((9..=11).contains(&recent), "of the first 20, {recent} are recent");
@@ -249,7 +283,7 @@ mod tests {
     #[test]
     fn a_tile_is_never_from_the_same_collection_as_the_one_before() {
         for seed in 0..20 {
-            let got = walk(tiers_of(&forty()), seed, &[10, 10, 48]);
+            let got = walk(tiers_of(&forty(), 8), seed, &[10, 10, 48]);
             for list in &got {
                 for w in list.windows(2) {
                     assert_ne!(w[0].0, w[1].0, "seed {seed}");
@@ -260,7 +294,7 @@ mod tests {
 
     #[test]
     fn three_collections_fill_every_slot_by_raising_the_cap() {
-        let got = walk(tiers_of(&[Some(3), Some(2), Some(1)]), 1, &[10, 10, 48]);
+        let got = walk(tiers_of(&[Some(3), Some(2), Some(1)], 8), 1, &[10, 10, 48]);
         assert_eq!(got.iter().map(Vec::len).collect::<Vec<_>>(), [10, 10, 48], "no blanks");
     }
 
@@ -268,13 +302,13 @@ mod tests {
     fn a_tier_that_cannot_fill_its_share_passes_the_slots_on() {
         // 9 collections: 8 recent and 1 less recent, nothing older: the older slots go to the less recent, then the recent
         let n: Vec<_> = (0..9).map(|i| Some(1_000_000_000 - i * 10 * DAY)).collect();
-        let got = walk(tiers_of(&n), 4, &[10]);
+        let got = walk(tiers_of(&n, 8), 4, &[10]);
         assert_eq!(got[0].len(), 10);
     }
 
     #[test]
     fn a_collection_that_cannot_give_the_kind_is_passed_over() {
-        let tiers = tiers_of(&forty());
+        let tiers = tiers_of(&forty(), 8);
         let mut m = Mixer::new(tiers, 2);
         // only the odd ones can give a stack
         for k in 0..10 {
@@ -286,7 +320,7 @@ mod tests {
 
     #[test]
     fn the_same_seed_gives_the_same_tiles_and_another_seed_a_different_older_tier() {
-        let t = tiers_of(&forty());
+        let t = tiers_of(&forty(), 8);
         let a = walk(t.clone(), 11, &[10, 10, 48]);
         let b = walk(t.clone(), 11, &[10, 10, 48]);
         assert_eq!(a, b, "one visit draws one set");
