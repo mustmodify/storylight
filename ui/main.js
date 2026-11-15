@@ -883,26 +883,49 @@ function stackMode(s = {
   return "drawer";
 }
 
+/// Where the user is, beside the screen word (#906): the open collection's uuid, the open stack (its name), the photo in front (a path: in Develop and
+/// Analysis the one open, in full view the one shown, in a stack the preview's or the cursor's) and the selected photos (paths, at most SELECTION_CAP).
+/// The app turns the paths into names and the uuid into the collection's name for `screen_get`, and `develop_get` and the other per-photo tools use
+/// the photo when they are given no ids. A key left out (null) means nothing there.
+const SELECTION_CAP = 50;
+function derivePlace(view = SL.getState().view) {
+  const lib = view.library;
+  const develop = view.screen === "develop" || view.screen === "analysis";
+  const inLibrary = view.screen === "library";
+  const full = inLibrary && lib.full && Array.isArray(lib.full.paths) ? lib.full.paths[lib.full.index] : null;
+  const photo = develop ? view.develop.photo : inLibrary ? full || lib.photo : null;
+  const sel = inLibrary && lib.selection && Array.isArray(lib.selection.photos) ? lib.selection.photos.map((p) => String(p)) : [];
+  const g = inLibrary && lib.stack && typeof displayedStack === "function" ? displayedStack() : null;
+  return {
+    collection: inLibrary ? lib.collection || null : null,
+    stack: g ? g.name || g.title || null : null,
+    photo: photo ? String(photo) : null,
+    selection: sel.slice(0, SELECTION_CAP),
+    selected: sel.length,
+  };
+}
+
 function deriveScreen() {
   const view = SL.getState().view.screen;
   if (!view) return null;
-  if (view !== "library") return { screen: view === "home" ? "welcome" : view, detail: null, mode: null };
+  const place = derivePlace();
+  if (view !== "library") return { screen: view === "home" ? "welcome" : view, detail: null, mode: null, place };
   const coll = openCollection;
   const grouping = openGrouping;
   // the screen word first and unchanged; what part of it comes after (screen_get: 'stack (Elk Falls): preview')
-  if (grouping) return { screen: "stack", detail: coll ? coll.name : null, mode: stackMode() };
-  if (coll) return { screen: "collection", detail: coll.name, mode: null };
-  return { screen: "collections", detail: null, mode: null };
+  if (grouping) return { screen: "stack", detail: coll ? coll.name : null, mode: stackMode(), place };
+  if (coll) return { screen: "collection", detail: coll.name, mode: null, place };
+  return { screen: "collections", detail: null, mode: null, place };
 }
 
 /// One tick: report the screen if it changed since the last report that WENT THROUGH. A report that failed is asked again on the next tick (#851).
 function screenReportTick() {
   const now = deriveScreen();
   if (!now) return;
-  const key = JSON.stringify([now.screen, now.detail, now.mode]);
+  const key = JSON.stringify([now.screen, now.detail, now.mode, now.place]);
   if (key === lastScreen) return;
   lastScreen = key;
-  invoke("ui_screen_report", { screen: now.screen, detail: now.detail, mode: now.mode }).catch(() => {
+  invoke("ui_screen_report", { screen: now.screen, detail: now.detail, mode: now.mode, place: now.place }).catch(() => {
     if (lastScreen === key) lastScreen = null;
   });
 }

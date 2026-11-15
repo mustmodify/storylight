@@ -129,6 +129,132 @@ fn current_screen(screen: &uistate::Shared) -> String {
     }
 }
 
+/// Where the user is, as the app reports it (#906): the open collection, the open stack, the photo in front and the selected photos, resolved against
+/// the catalog. A collection that is Locked and shut is its name and nothing else.
+struct OpenPlace {
+    /// (uuid, name, shut)
+    collection: Option<(String, String, bool)>,
+    stack: Option<String>,
+    /// The photo in front: its file name.
+    photo: Option<String>,
+    /// The selected photos' file names, at most the UI's cap, and how many are selected in all.
+    selection: Vec<String>,
+    selected: usize,
+}
+
+fn open_place(ctx: &McpCtx) -> Option<OpenPlace> {
+    let raw = ctx.screen.lock().ok().and_then(|s| s.clone())?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    let place = v.get("place").filter(|p| p.is_object())?;
+    let text = |k: &str| place.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
+    let rows = ctx.catalog.collections_with_ids().ok()?;
+    let photo_path = text("photo");
+    // The photo's own folder is the collection it is in (Develop can be on a photo of a collection that is not the one the library has open); the
+    // open collection's uuid is for when no photo says.
+    let by_photo = photo_path.as_deref().and_then(|p| rows.iter().filter(|(_, dir, _)| pathkey::is_under(p, dir)).max_by_key(|(_, dir, _)| dir.len()));
+    let by_uuid = text("collection").and_then(|u| rows.iter().find(|(id, ..)| *id == u));
+    let found = by_photo.or(by_uuid);
+    let shut_paths = crate::privacy::shut_collections(&ctx.catalog, &ctx.privacy, std::time::Instant::now()).unwrap_or_default();
+    let shut = |path: &str| shut_paths.iter().any(|(p, _)| pathkey::canon(p) == pathkey::canon(path));
+    let names = |key: &str| -> Vec<String> {
+        place.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(|p| pathkey::file_name(p).to_string()).collect()).unwrap_or_default()
+    };
+    let collection = found.map(|(id, path, name)| (id.clone(), name.clone(), shut(path)));
+    let closed = collection.as_ref().is_some_and(|c| c.2);
+    Some(OpenPlace {
+        stack: if closed { None } else { text("stack") },
+        photo: if closed { None } else { photo_path.as_deref().map(|p| pathkey::file_name(p).to_string()) },
+        selection: if closed { Vec::new() } else { names("selection") },
+        selected: if closed { 0 } else { place.get("selected").and_then(Value::as_u64).unwrap_or(0) as usize },
+        collection,
+    })
+}
+
+/// The lines `screen_get` adds under the screen: where the user is. Nothing when the app has not said.
+fn place_lines(ctx: &McpCtx) -> String {
+    let Some(p) = open_place(ctx) else { return String::new() };
+    let mut out = String::new();
+    match &p.collection {
+        Some((_, name, true)) => out.push_str(&format!("\nOpen collection: {name} - locked, so its photos are not named. {}", crate::privacy::locked_message(name))),
+        Some((id, name, false)) => out.push_str(&format!("\nOpen collection: {name} (collection_id {id})")),
+        None => {}
+    }
+    if let Some(s) = &p.stack {
+        out.push_str(&format!("\nOpen stack: {s}"));
+    }
+    if let Some(f) = &p.photo {
+        out.push_str(&format!("\nPhoto in front: {f} - the current photo: leave collection_id and filenames out of a per-photo tool call (develop_get, histogram_get, frame_render, photo_flag_set and the like) to act on it"));
+    }
+    if p.selected > 0 {
+        let shown = p.selection.join(", ");
+        let more = if p.selected > p.selection.len() { format!(" and {} more", p.selected - p.selection.len()) } else { String::new() };
+        out.push_str(&format!("\nSelected: {} photo(s): {shown}{more}", p.selected));
+    }
+    out
+}
+
+/// The tools that act on photos named by `collection_id` and `filename`(s) (both required or the photo is), and whether each takes one `filename` rather
+/// than a list: from the tools' own schemas, so a new tool of that shape is covered without being listed here.
+fn per_photo_tools() -> &'static Vec<(String, bool)> {
+    static TOOLS: std::sync::OnceLock<Vec<(String, bool)>> = std::sync::OnceLock::new();
+    TOOLS.get_or_init(|| {
+        let mut out = Vec::new();
+        for t in raw_tools().as_array().into_iter().flatten() {
+            let Some(name) = t["name"].as_str() else { continue };
+            let props = &t["inputSchema"]["properties"];
+            // history_* take a collection and a filename only to narrow the library's history to one photo (leaving them out means the library), and
+            // stack_set's filenames are a new stack's frames.
+            if name.starts_with("history_") || name == "stack_set" || props.get("collection_id").is_none() {
+                continue;
+            }
+            if props.get("filename").is_some() {
+                out.push((name.to_string(), true));
+            } else if props.get("filenames").is_some() {
+                out.push((name.to_string(), false));
+            }
+        }
+        out
+    })
+}
+
+/// #906: a per-photo tool called with no `collection_id` and no filenames acts on the photo open in the app. `None`: not such a call. `Some(Err)`: it
+/// is, and nothing is open (or the collection is locked). `Some(Ok((message, note)))`: the call with the ids filled in, and the sentence that
+/// names the photo it used, for the front of the reply.
+fn fill_current_photo(msg: &Value, ctx: &McpCtx) -> Option<Result<(Value, String), String>> {
+    let params = msg.get("params")?;
+    let name = params.get("name")?.as_str()?;
+    let single = per_photo_tools().iter().find(|(n, _)| n == name)?.1;
+    let args = params.get("arguments").and_then(Value::as_object);
+    let given = |k: &str| args.is_some_and(|a| a.get(k).is_some_and(|v| !v.is_null()));
+    if ["collection_id", "filename", "filenames", "stack_id", "paths", "path", "from_filename"].iter().any(|k| given(k)) {
+        return None;
+    }
+    let nothing = "No photo is open; give collection_id and filenames.".to_string();
+    let Some(p) = open_place(ctx) else { return Some(Err(nothing)) };
+    let Some((id, collection, shut)) = p.collection.clone() else { return Some(Err(nothing)) };
+    if shut {
+        return Some(Err(crate::privacy::locked_message(&collection)));
+    }
+    let files: Vec<String> = match (&p.photo, single) {
+        (Some(f), _) => vec![f.clone()],
+        (None, false) if !p.selection.is_empty() => p.selection.clone(),
+        _ => return Some(Err(nothing)),
+    };
+    let mut filled = msg.clone();
+    if !filled.pointer("/params/arguments").is_some_and(Value::is_object) {
+        filled["params"]["arguments"] = json!({});
+    }
+    let obj = filled.pointer_mut("/params/arguments")?.as_object_mut()?;
+    obj.insert("collection_id".into(), json!(id));
+    if single {
+        obj.insert("filename".into(), json!(files[0]));
+    } else {
+        obj.insert("filenames".into(), json!(files));
+    }
+    let used = if files.len() == 1 { files[0].clone() } else { format!("{} selected photos ({})", files.len(), files.join(", ")) };
+    Some(Ok((filled, format!("No ids given, so this used the photo open in Storylight: {used} in {collection} (collection_id {id})."))))
+}
+
 /// The tool definitions (name, description, input schema) are data, kept in
 /// `crates/mcp-proxy/tools.json` — the one copy. The relay compiles in the same
 /// file as its while-the-app-is-down fallback, so the two cannot drift. Adding a
@@ -145,6 +271,25 @@ fn tools() -> Value {
 /// them: they are the standalone server `storylight-dev-mcp` (crates/devtools),
 /// which works while this app is closed.
 fn listed_tools() -> Value {
+    let mut all = raw_tools();
+    // #906: a per-photo tool acts on the photo open in the app when it is given no ids, so its ids are not required (a client checks the call against
+    // this schema), and its description says so.
+    for t in all.as_array_mut().into_iter().flatten() {
+        let Some(name) = t["name"].as_str().map(String::from) else { continue };
+        if !per_photo_tools().iter().any(|(n, _)| *n == name) {
+            continue;
+        }
+        if let Some(req) = t["inputSchema"]["required"].as_array_mut() {
+            req.retain(|r| !matches!(r.as_str(), Some("collection_id" | "filename" | "filenames")));
+        }
+        let was = t["description"].as_str().unwrap_or("").to_string();
+        t["description"] = json!(format!("{was} Omit collection_id and filename(s) to act on the photo open in the app (screen_get names it); the reply says which photo it used."));
+    }
+    all
+}
+
+/// The tools before the per-photo adjustments of [`listed_tools`].
+fn raw_tools() -> Value {
     let mut all = tools();
     let list = all.as_array_mut().expect("tools.json is an array");
     for c in crate::commands::COMMANDS {
@@ -3364,6 +3509,19 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
         }
         "tools/list" => ok(json!({ "tools": listed_tools() })),
         "tools/call" => {
+            // A per-photo tool given no ids acts on the photo open in the app (#906): the call is made again with them filled in, the reply led by a
+            // sentence naming the photo; with nothing open it is refused in one sentence.
+            match fill_current_photo(msg, ctx) {
+                Some(Err(m)) => return ok(json!({ "content": [{ "type": "text", "text": m }], "isError": true })),
+                Some(Ok((filled, note))) => {
+                    let mut reply = respond(&filled, ctx)?;
+                    if let Some(content) = reply.pointer_mut("/result/content").and_then(Value::as_array_mut) {
+                        content.insert(0, json!({ "type": "text", "text": note }));
+                    }
+                    return Some(reply);
+                }
+                None => {}
+            }
             let params = msg.get("params");
             let name = params.and_then(|p| p.get("name")).and_then(|n| n.as_str());
             let args = params.and_then(|p| p.get("arguments"));
@@ -3408,6 +3566,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
             let result = match name {
                 Some("screen_get") => {
                     let mut said = current_screen(&ctx.screen);
+                    said.push_str(&place_lines(ctx));
                     // A damaged-and-rebuilt catalog the user has not dismissed (#87): said here too, so Claude can tell them.
                     if let Some(note) = ctx.catalog.damage_note().ok().flatten() {
                         said.push_str(&format!("\n\nNote for the user (not yet dismissed): {}", note.text()));
@@ -5397,6 +5556,75 @@ mod tests {
         assert!(!t.contains("was damaged"), "dismissed: said no more: {t}");
         drop(ctx);
         drop(cat);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #906: screen_get names where the user is (the collection with its id, the stack, the photo in front, the selection), a per-photo tool given
+    /// no ids acts on the photo in front and says which, with nothing open it refuses in one sentence, and its ids are not required by its schema.
+    #[test]
+    fn the_current_photo_is_named_by_screen_get_and_used_by_the_per_photo_tools() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-current-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        let cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        for n in ["a.png", "b.png"] {
+            image::RgbImage::from_fn(200, 150, |x, _| image::Rgb([(x % 250) as u8, 90, 90])).save(coll.join(n)).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let report = |v: Value| *ctx.screen.lock().unwrap() = Some(v.to_string());
+
+        // Nothing reported, or no photo open: the tool refuses in the one sentence, and screen_get names no photo.
+        let (t, e) = call(&ctx, "develop_get", json!({}));
+        assert!(e && t == "No photo is open; give collection_id and filenames.", "{t}");
+        report(json!({"screen": "collection", "detail": "Shoot", "mode": null, "place": {"collection": cid, "stack": null, "photo": null, "selection": [], "selected": 0}}));
+        let (t, _) = call(&ctx, "screen_get", json!({}));
+        assert!(t.contains("Open collection: Shoot") && t.contains(&cid) && !t.contains("Photo in front"), "{t}");
+        let (t, e) = call(&ctx, "frame_metrics_get", json!({}));
+        assert!(e && t == "No photo is open; give collection_id and filenames.", "{t}");
+
+        // A photo in Develop: its own folder says the collection, and screen_get names the photo.
+        let a = pathkey::canon_keep_case(&coll.join("a.png").to_string_lossy());
+        let b = pathkey::canon_keep_case(&coll.join("b.png").to_string_lossy());
+        report(json!({"screen": "develop", "detail": null, "mode": null, "place": {"collection": null, "stack": null, "photo": a, "selection": [], "selected": 0}}));
+        let (t, _) = call(&ctx, "screen_get", json!({}));
+        assert!(t.starts_with("develop") && t.contains("Open collection: Shoot") && t.contains(&cid) && t.contains("Photo in front: a.png"), "{t}");
+        let (t, e) = call(&ctx, "frame_metrics_get", json!({}));
+        assert!(!e && t.contains("a.png") && t.contains("Shoot") && t.contains(&cid), "the note names the photo it used: {t}");
+        let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"frame_metrics_get","arguments":{}}});
+        let r = respond(&msg, &ctx).unwrap();
+        let all: String = r["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("a.png") && !all.contains("b.png"), "only the photo in front was measured: {all}");
+
+        // Ids given are used as given: the open photo is not mixed in.
+        let (t, e) = call(&ctx, "frame_metrics_get", json!({"collection_id": cid, "filenames": ["b.png"]}));
+        assert!(!e && t.contains("b.png") && !t.contains("No ids given"), "{t}");
+
+        // A stack's selection, in the library: screen_get lists it (with a count past the cap), and a tool that takes a list uses it when no photo is in front.
+        report(json!({"screen": "stack", "detail": "Shoot", "mode": "drawer", "place": {"collection": cid, "stack": "Morning", "photo": null, "selection": [a, b], "selected": 3}}));
+        let (t, _) = call(&ctx, "screen_get", json!({}));
+        assert!(t.contains("Open stack: Morning") && t.contains("Selected: 3 photo(s): a.png, b.png and 1 more"), "{t}");
+        let (t, e) = call(&ctx, "frame_metrics_get", json!({}));
+        assert!(!e && t.contains("2 selected photos") && t.contains("a.png") && t.contains("b.png"), "{t}");
+
+        // The schemas: the ids are not required of a per-photo tool, which says what leaving them out means; the history tools, where leaving them
+        // out means the library, are untouched.
+        let listed = listed_tools();
+        let tool = |n: &str| listed.as_array().unwrap().iter().find(|t| t["name"] == n).unwrap_or_else(|| panic!("{n} is not listed")).clone();
+        for n in ["develop_get", "histogram_get", "frame_metrics_get", "frame_render", "photo_flag_set"] {
+            let t = tool(n);
+            let req = t["inputSchema"]["required"].as_array().cloned().unwrap_or_default();
+            assert!(!req.iter().any(|r| r == "collection_id" || r == "filenames" || r == "filename"), "{n}: {req:?}");
+            assert!(t["description"].as_str().unwrap().contains("Omit collection_id and filename(s) to act on the photo open in the app"), "{n}");
+        }
+        assert!(!tool("history_list")["description"].as_str().unwrap().contains("Omit collection_id"));
+        assert!(!tool("stack_set")["description"].as_str().unwrap().contains("Omit collection_id"));
+        assert!(tool("screen_get")["description"].as_str().unwrap().contains("the CURRENT photo"));
+        drop(ctx);
+        cache.assert_cached_only_here();
         let _ = std::fs::remove_dir_all(&root);
     }
 

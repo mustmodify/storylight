@@ -9305,6 +9305,31 @@
       results.push({ name: "the screen report says which part of a stack (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #906: the screen report says where the user is: the collection, the stack, the photo in front, the selection ----------------
+    try {
+      const lib = (over) => ({ collection: "c-1", level: 1, stack: null, photo: null, selection: { photos: [] }, full: null, ...over });
+      const dev = derivePlace({ screen: "develop", develop: { photo: "E:/shoot/a.RAF" }, library: lib({ photo: "E:/shoot/zzz.RAF" }) });
+      ok("in Develop the photo in front is the one open there, not the library's cursor", dev.photo === "E:/shoot/a.RAF" && dev.collection === null, JSON.stringify(dev));
+      const an = derivePlace({ screen: "analysis", develop: { photo: "E:/shoot/b.RAF" }, library: lib({}) });
+      ok("in Analysis too", an.photo === "E:/shoot/b.RAF", JSON.stringify(an));
+      const full = derivePlace({ screen: "library", develop: { photo: null }, library: lib({ photo: "E:/shoot/c.RAF", full: { paths: ["E:/shoot/c.RAF", "E:/shoot/d.RAF"], index: 1 } }) });
+      ok("in full view it is the photo shown, and the collection is the open one", full.photo === "E:/shoot/d.RAF" && full.collection === "c-1", JSON.stringify(full));
+      const cur = derivePlace({ screen: "library", develop: { photo: null }, library: lib({ photo: "E:/shoot/c.RAF" }) });
+      ok("in the library it is the cursor's or the preview's photo", cur.photo === "E:/shoot/c.RAF", JSON.stringify(cur));
+      const many = Array.from({ length: SELECTION_CAP + 7 }, (_, i) => `E:/shoot/p${i}.RAF`);
+      const sel = derivePlace({ screen: "library", develop: { photo: null }, library: lib({ selection: { photos: many } }) });
+      ok("the selection is capped, with its whole count", sel.selection.length === SELECTION_CAP && sel.selected === SELECTION_CAP + 7, `${sel.selection.length} ${sel.selected}`);
+      const home = derivePlace({ screen: "home", develop: { photo: "E:/shoot/a.RAF" }, library: lib({ photo: "E:/x.RAF" }) });
+      ok("on Home there is no place", home.photo === null && home.collection === null && home.selected === 0, JSON.stringify(home));
+      const n0 = window.__SL_CALLS.length;
+      lastScreen = null;
+      screenReportTick();
+      const sent = window.__SL_CALLS.slice(n0).find((x) => x.cmd === "ui_screen_report");
+      ok("the report sent to the app carries the place", !!sent && sent.args.place && "photo" in sent.args.place && "selection" in sent.args.place, JSON.stringify(sent && sent.args));
+    } catch (e) {
+      results.push({ name: "the screen report says where the user is (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- #851 (e): a screen report that failed is sent again ---------------------------------------------------------------------
     try {
       const reports = () => window.__SL_CALLS.filter((c) => c.cmd === "ui_screen_report").length;
