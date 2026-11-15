@@ -84,7 +84,7 @@ async function deleteFromDisk(files, afterRemove) {
   if (!frames.length) return false;
   const path = openCollection.path;
   if (!(await confirmRemoval(frames, path, "delete"))) return false;
-  ownRemovals++;
+  // (#918: a counter here, ownRemovals, was never declared and nothing read it, so this threw before it deleted.)
   try {
     const r = await Bus.request("photo.delete.run", { collection: path, files: frames.map((f) => f.filename) });
     if (afterRemove) afterRemove();
@@ -98,8 +98,6 @@ async function deleteFromDisk(files, afterRemove) {
   } catch (e) {
     alert(`Could not delete these photos: ${e}`);
     return false;
-  } finally {
-    ownRemovals--;
   }
 }
 

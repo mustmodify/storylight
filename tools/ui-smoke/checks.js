@@ -9596,6 +9596,30 @@
       }
     }
 
+    // --- #918: Delete from disk runs: it used a counter nobody declared, so it threw before it asked the backend ----------------------------------
+    {
+      const saved = { coll: openCollection, alert: window.alert, confirm: confirmRemoval, read: readAfterMove, paint: paintKeepingOpenStack, reply: window.__SL_BUS_REPLY, groupings };
+      const alerts = [];
+      try {
+        openCollection = { name: "c918", path: "E:/c918" };
+        groupings = [{ key: "k918", uuid: "u-918", is_stack: false, count: 1, start: 0, end: 0, name: "", frames: [{ filename: "a.CR3", path: "E:/c918/a.CR3", captured: "10:00", epoch: 1000 }] }];
+        window.alert = (m) => alerts.push(String(m));
+        confirmRemoval = async () => true;
+        readAfterMove = async () => []; // the backend's read after the delete: the photo is gone
+        let painted = null;
+        paintKeepingOpenStack = () => { painted = groupings.length; };
+        window.__SL_BUS_REPLY = { ...(saved.reply || {}), "photo.delete.run": { skipped: [] } };
+        const n0 = window.__SL_CALLS.length;
+        let threw = null, r = null;
+        try { r = await deleteFromDisk(["a.CR3"], () => {}); } catch (e) { threw = e; }
+        const req = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.delete.run").map((c) => c.args.payload);
+        ok("#918: Delete from disk does not throw, asks the backend once with the folder and the files, and answers true", !threw && r === true && req.length === 1 && req[0].collection === "E:/c918" && JSON.stringify(req[0].files) === JSON.stringify(["a.CR3"]) && alerts.length === 0, String(threw) + " " + JSON.stringify(req) + " " + alerts.join("|"));
+        ok("...and the photo has left the grid: the collection is read again and repainted without it", painted === 0 && groupings.length === 0, String(painted));
+      } finally {
+        openCollection = saved.coll; window.alert = saved.alert; confirmRemoval = saved.confirm; readAfterMove = saved.read; paintKeepingOpenStack = saved.paint; window.__SL_BUS_REPLY = saved.reply; groupings = saved.groupings;
+      }
+    }
+
     // --- #859 slice 2: Remove from Storylight: the menu group, the confirmation dialog, the request ------------------------------------------
     {
       const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, dims: { ...dimsMap }, groupings, html: $("library-body").innerHTML, sel: frameSelection, gsel: new Set(selectedGroupings) };
