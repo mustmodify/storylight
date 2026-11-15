@@ -2870,6 +2870,11 @@ pub struct Settings {
     /// The gold wash over a selected photo, as a percent (0..=60, default 32; 0 turns it off).
     #[serde(default = "select_wash")]
     pub select_wash: u8,
+    /// Which defaults of the border widths this blob has been through (#914): 0 = before the widths became 2, 3 and 3 (a pick's green was too thin on a
+    /// warm, light photo). Reading a blob below 2 moves a saved width that still equals its OLD default (1, 2, 2) to the new one, ONCE: any other saved
+    /// width is JW's own choice and stays, and once the marker is 2 a deliberate `/border flagged 1` is not undone at the next start.
+    #[serde(default)]
+    pub border_defaults_v: u8,
     /// Collection privacy (Settings > Organize > Privacy, #707): which of the three features exist. A collection's Utilities card has a
     /// checkbox only for a feature that is on here. Archiving and Sensitive default on, Locked off (it has a warning to read first).
     /// Switching a feature off does not clear the flags already set on collections; it only takes the checkbox away.
@@ -2932,6 +2937,8 @@ fn unlock_minutes() -> u32 {
 }
 
 // #914 (JW 2026-11-15): a pick's green was too thin on a warm, light photo, so a flag is 2 px, and a selected or active photo 3 px (heavier than a flag)
+/// The border-width defaults now in force (see [`Settings::border_defaults_v`]).
+pub const BORDER_DEFAULTS_V: u8 = 2;
 fn border_flagged() -> u8 {
     2
 }
@@ -2970,6 +2977,7 @@ impl Default for Settings {
             border_selected: border_selected(),
             border_active: border_selected(),
             select_wash: select_wash(),
+            border_defaults_v: BORDER_DEFAULTS_V,
             allow_archiving: true,
             allow_sensitive: true,
             allow_locked: false,
@@ -3009,6 +3017,19 @@ impl Settings {
     /// hold, a tool) the list is rebuilt from them instead. A list from before it existed is built from `library_root` and `overflow`, once, every folder
     /// coming over with Read-only OFF (JW). Pure and idempotent. A folder on a drive that is not plugged in is as good as any other.
     pub fn normalized(mut self) -> Settings {
+        // the border widths, once (#914): a saved width that is still the old default moves to the new one
+        if self.border_defaults_v < BORDER_DEFAULTS_V {
+            if self.border_flagged == 1 {
+                self.border_flagged = border_flagged();
+            }
+            if self.border_selected == 2 {
+                self.border_selected = border_selected();
+            }
+            if self.border_active == 2 {
+                self.border_active = border_selected();
+            }
+            self.border_defaults_v = BORDER_DEFAULTS_V;
+        }
         let leaf = |p: &str| pathkey::display_name(p);
         let named = |f: &OverflowRoot| {
             let n = f.name.trim();
@@ -3507,6 +3528,19 @@ mod settings_tests {
         assert!(old.show_flag_in_preview, "a settings blob from before the setting reads as on");
         assert!(!old.advance_on_flag, "...and a blob from before the advance setting reads as off");
         assert_eq!((old.border_flagged, old.border_selected, old.border_active, old.select_wash), (2, 3, 3, 32), "...and one from before the border settings has the default widths and wash (#773)");
+        // #914: the saved border widths that are still the OLD defaults move to the new ones, once; a width JW chose stays; the marker makes it once
+        let saved = |json: &str| serde_json::from_str::<Settings>(json).unwrap().normalized();
+        let m = saved(r#"{"border_flagged":1,"border_selected":2,"border_active":2}"#);
+        assert_eq!((m.border_flagged, m.border_selected, m.border_active, m.border_defaults_v), (2, 3, 3, 2), "a saved 1/2/2 becomes 2/3/3");
+        let m = saved(r#"{"border_flagged":4,"border_selected":1,"border_active":2}"#);
+        assert_eq!((m.border_flagged, m.border_selected, m.border_active), (4, 1, 3), "a saved 4 stays 4 and a 1 on the selected width stays; only the widths equal to their old defaults move");
+        let m = saved(r#"{"border_flagged":1,"border_selected":2,"border_active":2,"border_defaults_v":2}"#);
+        assert_eq!((m.border_flagged, m.border_selected, m.border_active), (1, 2, 2), "once the marker is set, a saved 1 stays 1");
+        let again = m.clone().normalized();
+        assert_eq!((again.border_flagged, again.border_defaults_v), (1, 2), "and a second read changes nothing");
+        assert_eq!(Settings::default().border_defaults_v, BORDER_DEFAULTS_V, "a fresh settings blob has been through it");
+        let blank = saved(r#"{}"#);
+        assert_eq!((blank.border_flagged, blank.border_selected, blank.border_active), (2, 3, 3), "a blob with no widths gets the new defaults");
         let off = Settings { show_flag_in_preview: false, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
         assert!(!back.show_flag_in_preview, "off is kept");

@@ -142,6 +142,7 @@ const CANNED = {
     border_selected: 3,
     border_active: 3,
     select_wash: 32,
+    border_defaults_v: 2,
     allow_archiving: true,
     allow_sensitive: true,
     allow_locked: false,
