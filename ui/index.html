@@ -1130,6 +1130,8 @@
     .preview-view .pv-magnify .mask-ico { width: 24px; height: 24px; }
     .stack-loupe [data-act="back"] .hb-exp { display: none; }
     .stack-loupe [data-act="back"] .mask-ico { width: 16px; height: 16px; vertical-align: -3px; }
+    .stack-loupe .hb-closestack { display: none; } /* in the plain drawer the single button is already the ✕ (#899) */
+    body.preview-view-open .stack-loupe .hb-closestack { display: inline-block; }
     body.preview-view-open .stack-loupe [data-act="back"] .hb-x { display: none; }
     body.preview-view-open .stack-loupe [data-act="back"] .hb-exp { display: inline; }
     .preview-view img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; }

@@ -12641,6 +12641,19 @@
         ok("in the plain stack view the head button is ✕ (close the stack)", getComputedStyle(head.querySelector(".hb-x")).display !== "none" && /Close the stack/.test(head.title), head.title);
         fullViewClose();
 
+        // #899: in preview-view an ✕ sits just left of the », closes the stack outright (preview-view with it), and is not shown in the plain drawer
+        const xBtn = document.querySelector('.stack-loupe [data-act="close-stack"]');
+        ok("in the plain stack view the extra ✕ is hidden (the head button is already the ✕)", !!xBtn && getComputedStyle(xBtn).display === "none");
+        previewViewOpen(frames[0].path, g);
+        await wait(80);
+        const xb = document.querySelector('.stack-loupe [data-act="close-stack"]'), bk = document.querySelector('.stack-loupe [data-act="back"]');
+        ok("in preview-view the ✕ is shown, immediately left of the », titled 'Close stack (Esc)'", getComputedStyle(xb).display !== "none" && xb.nextElementSibling === bk && xb.getBoundingClientRect().right <= bk.getBoundingClientRect().left + 1 && xb.title === "Close stack (Esc)", xb.title);
+        xb.click();
+        await wait(120);
+        ok("...and a click closes the stack and preview-view together", !previewViewIsOpen() && !stackOpen(), String(previewViewIsOpen()) + String(stackOpen()));
+        expandStack(g, null);
+        await wait(120);
+
         previewViewOpen(frames[1].path, g);
         const before = calls("open_preview").length;
         await previewViewEdit();
