@@ -271,8 +271,9 @@ mod tests {
         assert_eq!(c.img.get_pixel(20, 20).0[0], 255);
         assert_eq!(c.img.get_pixel(0, 0).0[0], 0, "the box's corner is outside the circle");
         let b = Spot { shape: Shape::Brush { points: vec![(0.1, 0.5), (0.3, 0.5)], size: 0.01 }, feather: 0.0 }.rasterize(2000, 1000).unwrap();
-        assert_eq!((b.img.width(), b.img.height()), (410, 11 + 0), "a 400 px stroke 10 px thick, ends rounded: 410 by 10-11");
-        assert_eq!(b.img.get_pixel(205, 5).0[0], 255);
+        assert_eq!((b.img.width(), b.img.height()), (421, 21), "a 400 px stroke, size 0.01 of the 2000 px edge = 20 px thick, ends rounded: 420 by 20, plus the pixel");
+        assert_eq!(b.img.get_pixel(210, 10).0[0], 255);
+        assert_eq!(b.img.get_pixel(0, 0).0[0], 0, "the end is rounded, not square");
         assert!(circle(2.0, 2.0, 0.01).rasterize(100, 100).is_none(), "a spot off the picture is nothing");
     }
 
@@ -343,5 +344,64 @@ mod tests {
         let mut pr = Probe(Vec::new());
         r.run(&mut pr, 1600, 1000, &[circle(0.5, 0.5, 0.01), circle(0.51, 0.5, 0.01)], &mut src(&p)).unwrap();
         assert_eq!(pr.0, vec![false, true], "the first sees the photo, the second sees the first's fill");
+    }
+
+    /// The model on a dust spot: a smooth gradient with a dark disc on it comes back as the gradient, and nothing outside the window moved. Runs on the
+    /// CPU, so it is the same on every machine; skipped (printed) without the file, which `STORYLIGHT_LAMA_DML` or the models folder gives.
+    #[test]
+    fn a_dust_spot_on_a_smooth_gradient_is_removed_with_no_seam() {
+        use crate::provider::{OpenOptions, Want};
+        let dirs = [std::env::var("STORYLIGHT_LAMA_DML").ok().map(std::path::PathBuf::from), std::env::var("STORYLIGHT_MODELS").ok().map(|d| std::path::Path::new(&d).join(crate::remove::FILE)), Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models").join(crate::remove::FILE))];
+        let Some(file) = dirs.into_iter().flatten().find(|f| f.exists()) else {
+            eprintln!("skipped: {} not found (set STORYLIGHT_LAMA_DML)", crate::remove::FILE);
+            return;
+        };
+        let mut lama = crate::remove::Lama::open(&file, Want::Cpu, OpenOptions::default()).unwrap();
+        let (w, h) = (1200u32, 800u32);
+        let clean = RgbImage::from_fn(w, h, |x, y| image::Rgb([(60 + x * 120 / w) as u8, (90 + y * 100 / h) as u8, (140 - x * 40 / w) as u8]));
+        let mut dusty = clean.clone();
+        let (cx, cy, r) = (600.0f32, 400.0f32, 10.0f32);
+        for y in 0..h {
+            for x in 0..w {
+                if ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt() <= r {
+                    let p = dusty.get_pixel_mut(x, y);
+                    for c in 0..3 {
+                        p.0[c] = p.0[c].saturating_sub(60);
+                    }
+                }
+            }
+        }
+        let spot = Spot { shape: Shape::Circle { cx: cx / w as f32, cy: cy / h as f32, r: r / w.max(h) as f32 }, feather: 20.0 };
+        let mut rem = Remover::new();
+        let fills = rem.run(&mut lama, w, h, &[spot], &mut |win| Ok(image::imageops::crop_imm(&dusty, win.x, win.y, win.size, win.size).to_image())).unwrap();
+        let f = fills[0].as_ref().expect("a fill");
+        let mut out = dusty.clone();
+        f.apply(&mut out);
+        let mut worst = 0i32;
+        for y in 0..h {
+            for x in 0..w {
+                if ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt() <= r + 2.0 {
+                    for c in 0..3 {
+                        worst = worst.max((i32::from(out.get_pixel(x, y).0[c]) - i32::from(clean.get_pixel(x, y).0[c])).abs());
+                    }
+                }
+            }
+        }
+        eprintln!("dust: worst difference from the clean gradient inside the spot and its rim: {worst} of 255");
+        assert!(worst <= 8, "the spot is gone: worst {worst}");
+        let win = f.window;
+        let mut moved = 0;
+        for y in 0..h {
+            for x in 0..w {
+                let inside = x >= win.x && x < win.x + win.size && y >= win.y && y < win.y + win.size;
+                if !inside && out.get_pixel(x, y) != dusty.get_pixel(x, y) {
+                    moved += 1;
+                }
+            }
+        }
+        assert_eq!(moved, 0, "nothing outside the window changed");
+        // no seam at the window's edge: the paste weight is zero there, so the fill's border pixels never reach the photo
+        let s = win.size as usize;
+        assert!((0..s).all(|i| f.alpha[i] == 0.0 && f.alpha[(s - 1) * s + i] == 0.0 && f.alpha[i * s] == 0.0 && f.alpha[i * s + s - 1] == 0.0));
     }
 }

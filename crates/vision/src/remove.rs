@@ -299,6 +299,7 @@ pub fn mask_bbox(mask: &GrayImage) -> Option<(u32, u32, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::Want;
 
     #[test]
     fn a_small_spot_gets_a_window_at_the_photos_own_scale_and_a_big_one_a_shrunk_window() {
@@ -346,5 +347,26 @@ mod tests {
         assert_eq!(g.get_pixel(16, 13).0[0], 255);
         assert_eq!(g.get_pixel(19, 19).0[0], 0, "the corner is past the radius");
         assert_eq!(mask_bbox(&g), Some((13, 13, 19, 19)));
+    }
+
+    /// The GPU against the CPU on the same 512 window: the research measured 0.0007 of 255 between them (#910). Needs the file (`STORYLIGHT_LAMA_DML`)
+    /// and a free GPU, so it is ignored: run it with `--ignored` while JW's Storylight is closed (`STORYLIGHT_REQUIRE_GPU=1` makes a CPU fallback a failure).
+    #[test]
+    #[ignore = "GPU: needs STORYLIGHT_LAMA_DML and JW's Storylight closed"]
+    fn directml_fills_what_the_cpu_fills() {
+        use crate::provider::{Active, OpenOptions};
+        let file = std::path::PathBuf::from(std::env::var("STORYLIGHT_LAMA_DML").expect("STORYLIGHT_LAMA_DML"));
+        let img = RgbImage::from_fn(SIDE, SIDE, |x, y| image::Rgb([(40 + x / 3) as u8, (80 + y / 4) as u8, (150 - x / 8) as u8]));
+        let mask = GrayImage::from_fn(SIDE, SIDE, |x, y| image::Luma([if (240..272).contains(&x) && (200..232).contains(&y) { 255 } else { 0 }]));
+        let mut cpu = Lama::open(&file, Want::Cpu, OpenOptions::default()).unwrap();
+        let mut gpu = Lama::open(&file, Want::Gpu, OpenOptions::default()).unwrap();
+        eprintln!("gpu session: {:?} {:?}", gpu.opened.active, gpu.opened.note);
+        if std::env::var("STORYLIGHT_REQUIRE_GPU").is_ok() {
+            assert_eq!(gpu.opened.active, Active::DirectMl, "{:?}", gpu.opened.note);
+        }
+        let (a, b) = (cpu.run(&img, &mask).unwrap(), gpu.run(&img, &mask).unwrap());
+        let worst = a.pixels().zip(b.pixels()).flat_map(|(p, q)| (0..3).map(move |c| (i32::from(p.0[c]) - i32::from(q.0[c])).abs())).max().unwrap();
+        eprintln!("directml against cpu: worst difference {worst} of 255");
+        assert!(worst <= 2, "worst {worst}");
     }
 }
