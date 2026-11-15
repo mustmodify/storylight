@@ -1501,6 +1501,20 @@ fn noise_color_for(edit: &DevelopEdit, is_raw: bool) -> f32 {
     per_file(edit.noise_color, DEFAULT_RAW_COLOR_NR, is_raw).clamp(0.0, 100.0)
 }
 
+/// The colour mixer and the colour grading of an edit onto the pipeline params (#79): Lightroom's values over 100, the wheels' hue in degrees; the
+/// bands in Lightroom's order (red, orange, yellow, green, aqua, blue, purple, magenta), the wheels as shadows, midtones, highlights, global.
+fn apply_colour_edit(p: &mut storylight_pipeline::PipelineParams, edit: &DevelopEdit) {
+    let n = |x: f32| x / 100.0;
+    p.hsl_hue = [edit.hsl_hue_red, edit.hsl_hue_orange, edit.hsl_hue_yellow, edit.hsl_hue_green, edit.hsl_hue_aqua, edit.hsl_hue_blue, edit.hsl_hue_purple, edit.hsl_hue_magenta].map(n);
+    p.hsl_sat = [edit.hsl_sat_red, edit.hsl_sat_orange, edit.hsl_sat_yellow, edit.hsl_sat_green, edit.hsl_sat_aqua, edit.hsl_sat_blue, edit.hsl_sat_purple, edit.hsl_sat_magenta].map(n);
+    p.hsl_lum = [edit.hsl_lum_red, edit.hsl_lum_orange, edit.hsl_lum_yellow, edit.hsl_lum_green, edit.hsl_lum_aqua, edit.hsl_lum_blue, edit.hsl_lum_purple, edit.hsl_lum_magenta].map(n);
+    p.grading_hue = [edit.grading_shadows_hue, edit.grading_midtones_hue, edit.grading_highlights_hue, edit.grading_global_hue];
+    p.grading_sat = [edit.grading_shadows_sat, edit.grading_midtones_sat, edit.grading_highlights_sat, edit.grading_global_sat].map(n);
+    p.grading_lum = [edit.grading_shadows_lum, edit.grading_midtones_lum, edit.grading_highlights_lum, edit.grading_global_lum].map(n);
+    p.grading_blending = edit.grading_blending.unwrap_or(50.0).clamp(0.0, 100.0) / 100.0;
+    p.grading_balance = n(edit.grading_balance);
+}
+
 /// Map a UI-unit edit onto the viewport's pipeline params. Shared by the
 /// per-slider `set_params` and the stored-edit path in `open_image`.
 fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
@@ -1532,6 +1546,7 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
     v.params.sharpen_masking = edit.sharpen_masking.clamp(0.0, 100.0) / 100.0;
     v.params.noise_luminance = edit.noise_luminance.clamp(0.0, 100.0) / 100.0;
     v.params.noise_color = noise_color_for(edit, v.is_raw()) / 100.0;
+    apply_colour_edit(&mut v.params, edit);
     // Insets -> origin+size, clamped so a nonsense pair (left+right >= 1) can
     // never produce a zero or negative extent the shader would divide by.
     let l = edit.crop_left.clamp(0.0, 0.9);
@@ -3407,6 +3422,34 @@ mod exit_work_tests {
 
 #[cfg(test)]
 mod tests {
+    /// #79: the colour mixer and colour grading keys reach the pipeline params in Lightroom's order and units, and an edit with none of them is neutral.
+    #[test]
+    fn colour_edit_maps_onto_the_pipeline_params() {
+        let mut p = storylight_pipeline::PipelineParams::default();
+        super::apply_colour_edit(&mut p, &DevelopEdit::default());
+        assert_eq!(p.hsl_hue, [0.0; 8]);
+        assert_eq!(p.hsl_sat, [0.0; 8]);
+        assert_eq!(p.hsl_lum, [0.0; 8]);
+        assert_eq!(p.grading_sat, [0.0; 4]);
+        assert_eq!(p.grading_blending, 0.5, "an edit stored before the keys means Lightroom's Blending 50");
+        assert_eq!(p.grading_balance, 0.0);
+        let e = DevelopEdit {
+            hsl_hue_red: 100.0, hsl_hue_magenta: -50.0, hsl_sat_orange: 20.0, hsl_sat_purple: -100.0, hsl_lum_yellow: 10.0, hsl_lum_aqua: -30.0,
+            grading_shadows_hue: 240.0, grading_midtones_sat: 40.0, grading_highlights_lum: -20.0, grading_global_hue: 30.0,
+            grading_blending: Some(80.0), grading_balance: -60.0,
+            ..DevelopEdit::default()
+        };
+        super::apply_colour_edit(&mut p, &e);
+        assert_eq!(p.hsl_hue, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.5]);
+        assert_eq!(p.hsl_sat, [0.0, 0.2, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0]);
+        assert_eq!(p.hsl_lum, [0.0, 0.0, 0.1, 0.0, -0.3, 0.0, 0.0, 0.0]);
+        assert_eq!(p.grading_hue, [240.0, 0.0, 0.0, 30.0], "the wheel hue stays in degrees, in the order shadows, midtones, highlights, global");
+        assert_eq!(p.grading_sat, [0.0, 0.4, 0.0, 0.0]);
+        assert_eq!(p.grading_lum, [0.0, 0.0, -0.2, 0.0]);
+        assert_eq!(p.grading_blending, 0.8);
+        assert_eq!(p.grading_balance, -0.6);
+    }
+
     /// #261: a failed decode is recorded as undecodable only when the file itself is at fault.
     #[test]
     fn a_decode_failure_is_recorded_only_when_the_file_is_at_fault() {
