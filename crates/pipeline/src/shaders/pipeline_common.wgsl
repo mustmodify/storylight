@@ -65,6 +65,21 @@ struct Params {
     // Display only: capture sharpening. x: amount (0..1.5), yz: radius in
     // texture coordinates (u, v), w: masking (0..1).
     sharpen: vec4<f32>,
+    // HSL (#79; hsl_grade.rs HslGrade::rows): Hue, Saturation and Luminance of the eight bands, -1..1, red to magenta: the first four in `_a`, the
+    // last four in `_b`.
+    hsl_hue_a: vec4<f32>,
+    hsl_hue_b: vec4<f32>,
+    hsl_sat_a: vec4<f32>,
+    hsl_sat_b: vec4<f32>,
+    hsl_lum_a: vec4<f32>,
+    hsl_lum_b: vec4<f32>,
+    // Colour grading: each wheel as (direction a, direction b in OKLab, saturation 0..1, luminance -1..1).
+    grade_shadows: vec4<f32>,
+    grade_midtones: vec4<f32>,
+    grade_highlights: vec4<f32>,
+    grade_global: vec4<f32>,
+    // x: Blending 0..1, y: Balance -1..1, z: 1 when any HSL or grading value is set (0 skips the pass), w: unused.
+    grade_misc: vec4<f32>,
     // Lens correction (#604; lens.rs `LensCorrection::rows`; all zero = none).
     // x: distortion model (0 none, 1 poly3, 2 poly5, 3 ptlens), yzw: its k.
     lens_dist: vec4<f32>,
@@ -289,6 +304,122 @@ fn color_boost(c: vec3<f32>, sat: f32, vib: f32) -> vec3<f32> {
     let l2 = luma(col);
     col = mix(vec3<f32>(l2), col, max(1.0 + sat, 0.0));
     return col;
+}
+
+// ---- HSL and colour grading (#79; crates/pipeline/src/hsl_grade.rs is the CPU twin and pins these constants) -----------------------------
+// Lightroom's eight-band Hue / Saturation / Luminance and its Shadows, Midtones, Highlights and Global wheels with Blending and Balance, in
+// OKLab on display-linear colour. A colour with no chroma has no hue, so HSL leaves a grey alone. The numbers marked CALIBRATE in hsl_grade.rs are
+// first estimates, to be fitted to Lightroom's own exports (#895).
+var<private> HSL_BAND_HUE: array<f32, 8> = array<f32, 8>(29.23, 52.78, 109.77, 142.5, 194.77, 264.05, 293.77, 328.36);
+const HSL_HUE_SHIFT_DEG = 25.0;
+const HSL_LUM_STOPS = 1.2;
+const HSL_GATE_LO = 0.005;
+const HSL_GATE_HI = 0.04;
+const GRADE_TINT_CHROMA = 0.1;
+const GRADE_LUM_LIFT = 0.12;
+const GRADE_EDGE_SHADOW = 0.4;
+const GRADE_EDGE_HIGHLIGHT = 0.7;
+const GRADE_BALANCE_SHIFT = 0.15;
+const GRADE_FADE_MIN = 0.04;
+const GRADE_FADE_MAX = 0.3;
+
+fn oklab_from_linear(c: vec3<f32>) -> vec3<f32> {
+    let l = pow(max(0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b, 0.0), 1.0 / 3.0);
+    let m = pow(max(0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b, 0.0), 1.0 / 3.0);
+    let s = pow(max(0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b, 0.0), 1.0 / 3.0);
+    return vec3<f32>(
+        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    );
+}
+
+fn linear_from_oklab(lab: vec3<f32>) -> vec3<f32> {
+    let l = lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z;
+    let m = lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z;
+    let s = lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z;
+    let l3 = l * l * l;
+    let m3 = m * m * m;
+    let s3 = s * s * s;
+    return vec3<f32>(
+        4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
+        -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+        -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3,
+    );
+}
+
+// A band's value from a pair of rows: bands 0..3 are in the first, 4..7 in the second.
+fn hsl_band_value(a: vec4<f32>, b: vec4<f32>, i: u32) -> f32 {
+    return select(b[i - 4u], a[i], i < 4u);
+}
+
+fn hsl_band_weights(hue_deg: f32) -> array<f32, 8> {
+    var w: array<f32, 8>;
+    for (var i = 0u; i < 8u; i = i + 1u) {
+        w[i] = 0.0;
+    }
+    for (var i = 0u; i < 8u; i = i + 1u) {
+        let c0 = HSL_BAND_HUE[i];
+        var c1 = HSL_BAND_HUE[(i + 1u) % 8u];
+        if (c1 <= c0) {
+            c1 = c1 + 360.0;
+        }
+        var h = hue_deg - 360.0 * floor(hue_deg / 360.0);
+        if (h < c0) {
+            h = h + 360.0;
+        }
+        if (h >= c0 && h < c1) {
+            let t = (h - c0) / (c1 - c0);
+            let a = 0.5 * (1.0 + cos(3.14159265 * t));
+            w[i] = w[i] + a;
+            w[(i + 1u) % 8u] = w[(i + 1u) % 8u] + (1.0 - a);
+        }
+    }
+    return w;
+}
+
+fn hsl_grade(c: vec3<f32>) -> vec3<f32> {
+    if (params.grade_misc.z < 0.5) {
+        return c;
+    }
+    var lab = oklab_from_linear(c);
+    // HSL: the bands by the colour's hue.
+    var chroma = length(lab.yz);
+    let hue0 = atan2(lab.z, lab.y);
+    let w = hsl_band_weights(degrees(hue0));
+    var dh = 0.0;
+    var ds = 0.0;
+    var dl = 0.0;
+    for (var i = 0u; i < 8u; i = i + 1u) {
+        dh = dh + w[i] * hsl_band_value(params.hsl_hue_a, params.hsl_hue_b, i);
+        ds = ds + w[i] * hsl_band_value(params.hsl_sat_a, params.hsl_sat_b, i);
+        dl = dl + w[i] * hsl_band_value(params.hsl_lum_a, params.hsl_lum_b, i);
+    }
+    let gate = smoothstep(HSL_GATE_LO, HSL_GATE_HI, chroma);
+    let hue = hue0 + radians(dh * HSL_HUE_SHIFT_DEG);
+    chroma = chroma * max(1.0 + ds, 0.0);
+    // Luminance: the colour's light times 2^stops is one factor on all three OKLab terms (they are linear in the cube root of the light).
+    let k = exp2(HSL_LUM_STOPS * dl * gate / 3.0);
+    lab = vec3<f32>(lab.x * k, chroma * cos(hue) * k, chroma * sin(hue) * k);
+    // Grading: the zones by the lightness now.
+    let fade = GRADE_FADE_MIN + (GRADE_FADE_MAX - GRADE_FADE_MIN) * clamp(params.grade_misc.x, 0.0, 1.0);
+    let shift = GRADE_BALANCE_SHIFT * clamp(params.grade_misc.y, -1.0, 1.0);
+    let e1 = GRADE_EDGE_SHADOW - shift;
+    let e2 = GRADE_EDGE_HIGHLIGHT - shift;
+    let ws = 1.0 - smoothstep(e1 - fade, e1 + fade, lab.x);
+    let wh = smoothstep(e2 - fade, e2 + fade, lab.x);
+    let wm = max(1.0 - ws - wh, 0.0);
+    let total = max(ws + wm + wh, 1e-6);
+    let weights = vec4<f32>(ws / total, wm / total, wh / total, 1.0);
+    var wheels = array<vec4<f32>, 4>(params.grade_shadows, params.grade_midtones, params.grade_highlights, params.grade_global);
+    for (var z = 0u; z < 4u; z = z + 1u) {
+        let wz = weights[z];
+        let sat = wheels[z].z;
+        lab.y = lab.y + wz * sat * GRADE_TINT_CHROMA * wheels[z].x;
+        lab.z = lab.z + wz * sat * GRADE_TINT_CHROMA * wheels[z].y;
+        lab.x = lab.x + wz * wheels[z].w * GRADE_LUM_LIFT;
+    }
+    return max(linear_from_oklab(lab), vec3<f32>(0.0));
 }
 
 // Mip levels the blur pyramid samples at. MIP_LEVELS in lib.rs is 9 (levels
@@ -908,6 +1039,10 @@ fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
     c = dehaze_adaptive(c, raw, suv, params.tex_clarity_dehaze.w);
     // (A raw's Saturation and Vibrance are Lightroom's measured effect after its look: `lr_colour` in display_encode, #543.)
     c = color_boost(c, select(params.orient_wb_sat.w + G_LOCAL.sat, 0.0, raw_look), select(params.vib_tone.x + G_LOCAL.vib, 0.0, raw_look));
+    // (A raw's HSL and colour grading run in `display_encode`, after its look, next to its Saturation and Vibrance.)
+    if (!raw_look) {
+        c = hsl_grade(c);
+    }
     return max(c, vec3<f32>(0.0));
 }
 
@@ -991,6 +1126,7 @@ fn display_encode(c: vec3<f32>) -> vec3<f32> {
             + lr_effect(LR_ROW_CONTRAST, params.ev_contrast.y + G_LOCAL.contrast, yb);
         col = lr_lift(col, lift);
         col = lr_colour(col, params.vib_tone.x + G_LOCAL.vib, params.orient_wb_sat.w + G_LOCAL.sat);
+        col = hsl_grade(col);
         // The parametric curve, on the tone the pixel now has (a JPEG's runs in `graded_color`, where its tone already is the displayed one) (#489)
         col = parametric_curve(col, params.blacks_curve.y, params.blacks_curve.z, params.blacks_curve.w, params.curve_vig.x);
     }
