@@ -620,7 +620,7 @@ function renderHome() {
       if (!el.classList.contains("tier-small"))
         probeOrientation(el, (coll.sample || []).filter(homeShowable), Number(el.dataset.wport || 0), Number(el.dataset.hport || 0), coll.portrait);
     } else if (t === "filler") {
-      el.onclick = () => openInDevelop(el.dataset.path);
+      el.onclick = () => { if (!openHomePhotoInFullView(el.dataset.path)) openInDevelop(el.dataset.path); }; // looking at a photo is not editing it (#928)
       // A filler is disposable: if its thumbnail can't load, drop the whole tile
       // rather than leave a broken-image glyph in the grid. The dense layout
       // re-packs to close the hole.
@@ -762,6 +762,7 @@ function paletteGoTo(path) {
   paintGroupingSelection();
   updateGroupingMergeBar();
   document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`)?.scrollIntoView({ block: "nearest" });
+  if (g.count === 1) openSingleInFullView(g); // a single opens in full-view, as a double-click does (#928)
   return true;
 }
 
