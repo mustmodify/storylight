@@ -363,6 +363,9 @@ mod tests {
             eprintln!("rewritten: {} bytes sha256 {}", bytes.len(), crate::models::hex(&Sha256::digest(&bytes)));
             assert_eq!(bytes.len() as u64, d.bytes);
             assert_eq!(crate::models::hex(&Sha256::digest(&bytes)), d.sha256);
+            if let (0, Ok(keep)) = (run, std::env::var("STORYLIGHT_LAMA_KEEP")) {
+                std::fs::copy(&dst, keep).unwrap();
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

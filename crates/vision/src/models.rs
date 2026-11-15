@@ -184,7 +184,9 @@ pub const MODELS: &[Model] = &[
             bytes: 208_044_816,
             sha256: "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6",
         }],
-        derived: &[Derived { name: "lama_dml.onnx", from: "lama_fp32.onnx", bytes: 0, sha256: "0", make: make_lama_dml }],
+        derived: &[Derived { name: "lama_dml.onnx", from: "lama_fp32.onnx", bytes: 208_192_368,
+            sha256: "a8c2dacd7002f29fba85bd03940d2d33edb699d9c431a96f47ec26af9c10805b",
+            make: make_lama_dml }],
     },
 ];
 
