@@ -938,15 +938,15 @@
       fig("c").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
       ok("a double click opens the preview view: level 3, on that photo", previewViewIsOpen() && previewView.path === "E:/x/c.cr3" && SL.getState().view.library.level === 3);
       ok("...the rail on the left lists only the shortlisted photos, as single tiles, and the picture is to its right", names() === "acef" && (() => { const l = document.querySelector(".stack-loupe"); return l.offsetLeft === 0 && Math.abs(document.querySelector("#preview-view").getBoundingClientRect().left - (l.offsetLeft + l.offsetWidth)) <= 1; })(), names()); // (layout boxes: the drawer may still be sliding in)
-      press("ArrowDown");
+      press("ArrowRight");
       ok("next walks the shortlist: c to e (not to d, which is not on it)", focusFile === "e.cr3" && previewView.path === "E:/x/e.cr3", focusFile);
-      press("ArrowDown");
-      press("ArrowDown");
+      press("ArrowRight");
+      press("ArrowRight");
       ok("...and stops at the last shortlisted photo, f", focusFile === "f.cr3" && previewView.path === "E:/x/f.cr3", focusFile);
-      press("ArrowUp");
-      press("ArrowUp");
-      press("ArrowUp");
-      press("ArrowUp");
+      press("ArrowLeft");
+      press("ArrowLeft");
+      press("ArrowLeft");
+      press("ArrowLeft");
       ok("previous walks back to the first and stops there (a)", focusFile === "a.cr3" && previewView.path === "E:/x/a.cr3", focusFile);
       ok("(none of it touched the real stacks)", unchanged());
 
@@ -6950,6 +6950,12 @@
       ok("...while Down and Up still step a whole row", press("ArrowDown", "b.cr3") === "f.cr3" && press("ArrowUp", "f.cr3") === "b.cr3");
       setKeyBinding("next", ["ArrowRight", "ArrowDown"]);
       setKeyBinding("prev", ["ArrowLeft", "ArrowUp"]);
+      // #905: a row that holds two photos (the level-3 column's pair of verticals) between single ones
+      host.querySelector(".frame-grid").innerHTML = ["a", "b", "c", "d", "e"].map((n, i) => `<figure data-file="${n}.cr3" data-path="E:/x/${n}.cr3" style="width:${i === 1 || i === 2 ? 100 : 440}px;height:60px;flex:none;margin:0 ${i === 1 ? 10 : 0}px 0 0"></figure>`).join("");
+      loupeFrames = ["a", "b", "c", "d", "e"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` }));
+      ok("#905: Up from the right photo of a pair lands on the photo above it, not on its left neighbour", press("ArrowUp", "c.cr3") === "a.cr3" && press("ArrowUp", "b.cr3") === "a.cr3");
+      ok("...and Down from the single photo above goes to the nearer of the pair, and from the pair to the one below", ["b.cr3", "c.cr3"].includes(press("ArrowDown", "a.cr3")) && press("ArrowDown", "c.cr3") === "d.cr3");
+      ok("...while Left and Right still step one photo", press("ArrowLeft", "c.cr3") === "b.cr3" && press("ArrowRight", "b.cr3") === "c.cr3");
       // The legend says what the keys really are.
       const legend = document.createElement("span");
       legend.className = "flag-legend";
