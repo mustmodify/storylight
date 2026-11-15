@@ -6171,7 +6171,6 @@
     ok("9 frames are two even pages, not 8 and 1", JSON.stringify(sizes(9)) === "[5,4]", JSON.stringify(sizes(9)));
     ok("50 frames are 7 pages of 7 and 8", JSON.stringify(sizes(50)) === "[8,7,7,7,7,7,7]", JSON.stringify(sizes(50)));
     ok("pages keep the frames in order, each once", winnowPages(n(50)).flat().join() === n(50).join());
-    ok("the page cap follows the window: a big room holds the most, a small one fewer, never fewer than one", winnowPageCap({ w: 1800, h: 1000 }) === WINNOW_PAGE_MAX && winnowPageCap({ w: 700, h: 400 }) < WINNOW_PAGE_MAX && winnowPageCap({ w: 100, h: 100 }) === 1, [winnowPageCap({ w: 1800, h: 1000 }), winnowPageCap({ w: 700, h: 400 }), winnowPageCap({ w: 100, h: 100 })].join());
     ok("a smaller cap makes more, evenly sized pages", JSON.stringify(winnowPages(n(10), 3).map((p) => p.length)) === "[3,3,2,2]");
   });
 
@@ -6492,31 +6491,35 @@
     }
   });
 
-  // --- Winnow: every photo of a page has the same height, and the page fits the room (#904) ---
-  section("winnow one height", () => {
-    const cases = [[0.67, 1.5, 1.5, 1.5, 1.5, 1.5], [0.67, 0.67, 0.67, 1.5], [1.5, 1.5, 1.5, 1.5, 0.67], [3, 0.67, 1.5], [1.5], [0.67], [0.3, 3, 3, 0.3], [0.67, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5]];
-    for (const [W, H] of [[1000, 600], [1400, 700], [420, 800], [1800, 300]]) {
-      for (const [x, y] of [[0, 0], [8, 28]]) {
-        const bad = [];
-        for (const ars of cases) {
-          const r = winnowArrange(ars, W, H, 8, x, y);
-          const hs = new Set(r.boxes.map((b) => b.h));
-          if (hs.size !== 1) bad.push(`${ars}: heights ${[...hs]}`);
-          // the rows the browser's flex wrap makes from these boxes, in order: they must fit the room
-          let rows = 1, cur = 0;
-          for (const b of r.boxes) { if (cur > 0 && cur + 8 + b.w > W) { rows++; cur = b.w; } else cur += (cur > 0 ? 8 : 0) + b.w; }
-          const total = rows * r.boxes[0].h + (rows - 1) * 8;
-          if (total > H + 0.5 && r.boxes[0].h > 1 + y) bad.push(`${ars}: ${total} > ${H}`);
-          if (r.boxes.some((b) => b.w > W + 0.5)) bad.push(`${ars}: a tile wider than the room`);
-        }
-        ok(`every photo has one height, and the page fits ${W}x${H} (tile extras ${x},${y})`, bad.length === 0, bad.join(" | "));
-      }
+  // --- Winnow: the Survey layout, equal cells with each photo fitted inside, the whole page in the window (#904) ---
+  section("winnow survey", () => {
+    const fitsCell = (r, ars, x, y) => r.boxes.every((b, i) => b.w <= r.cellW + 0.5 && b.h <= r.cellH + 0.5 && Math.abs((b.w - x) / (b.h - y) - ars[i]) < 0.06);
+    const total = (r, gap) => ({ w: r.cols * r.cellW + gap * (r.cols - 1), h: r.rows * r.cellH + gap * (r.rows - 1) });
+    // JW's case: six portraits and a landscape in a window of about 2000 x 1100
+    const jw = [0.67, 0.67, 0.67, 0.67, 0.67, 0.67, 1.5];
+    const r7 = winnowArrange(jw, 1984, 1084, 8, 0, 0);
+    ok("six portraits and a landscape: equal cells, every photo inside its cell and keeping its shape", fitsCell(r7, jw, 0, 0) && r7.cols * r7.rows >= 7, JSON.stringify(r7));
+    ok("...nothing past the window", total(r7, 8).w <= 1984 && total(r7, 8).h <= 1084, JSON.stringify(total(r7, 8)));
+    ok("...no photo is bigger than another of its shape (the six portraits are one size)", new Set(r7.boxes.slice(0, 6).map((b) => `${b.w}x${b.h}`)).size === 1, r7.boxes.map((b) => `${b.w}x${b.h}`).join());
+    const four = winnowArrange([1.5, 1.5, 1.5, 1.5], 1984, 1084, 8, 0, 0);
+    ok("4 landscape photos make 2 x 2 in his window", four.cols === 2 && four.rows === 2, `${four.cols}x${four.rows}`);
+    const nine = winnowArrange(Array(9).fill(0.67), 1984, 1084, 8, 0, 0);
+    ok("9 portrait photos make 5 + 4 (a short last row), as in Lightroom's Survey", nine.cols === 5 && nine.rows === 2, `${nine.cols}x${nine.rows}`);
+    const one = winnowArrange([1.5], 1000, 600, 8, 0, 0);
+    ok("a single landscape alone fits the room, as large as it can be", one.boxes[0].w <= 1000 && one.boxes[0].h <= 600 && one.boxes[0].w >= 899, JSON.stringify(one.boxes[0]));
+    const cases = [[0.67, 1.5, 1.5, 1.5, 1.5, 1.5], [0.3, 3, 3, 0.3], [0.67], [1.5, 0.67, 1, 1.33, 0.75, 1.78, 0.56, 1.5]];
+    const bad = [];
+    for (const [W, H] of [[1000, 600], [1400, 700], [420, 800], [1800, 300]]) for (const [x, y] of [[0, 0], [8, 28]]) for (const ars of cases) {
+      const r = winnowArrange(ars, W, H, 8, x, y);
+      const t = total(r, 8);
+      if (!fitsCell(r, ars, x, y)) bad.push(`${W}x${H} ${ars}: a photo outside its cell`);
+      if (t.w > W + 1 || t.h > H + 1) bad.push(`${W}x${H} ${ars}: ${t.w}x${t.h}`);
     }
-    const lone = winnowArrange([0.67, 1.5, 1.5, 1.5, 1.5, 1.5], 1000, 600, 8, 0, 0);
-    ok("a lone portrait among landscapes is no bigger than they are", lone.boxes.every((b) => b.h === lone.boxes[0].h), lone.boxes.map((b) => b.h).join());
-    const big = winnowArrange([1.5], 1000, 600, 8, 0, 0);
-    ok("a single landscape is as large as the room allows, and no taller", big.boxes[0].h <= 600 && big.boxes[0].w <= 1000 && big.boxes[0].h >= 590, JSON.stringify(big.boxes[0]));
-    ok("the photos keep their own aspects", winnowArrange([0.67, 1.5], 1000, 600, 8, 0, 0).boxes.every((b, i) => Math.abs(b.w / b.h - [0.67, 1.5][i]) < 0.02));
+    ok("every page fits its room, with and without the tile extras, in wide, tall and narrow windows", bad.length === 0, bad.join(" | "));
+    ok("the page cap: a big room holds 8, a narrow one paginates, never fewer than one", winnowPageCap({ w: 1984, h: 1084 }) === WINNOW_PAGE_MAX && winnowPageCap({ w: 500, h: 1000 }) < WINNOW_PAGE_MAX && winnowPageCap({ w: 60, h: 60 }) >= 1, [winnowPageCap({ w: 1984, h: 1084 }), winnowPageCap({ w: 500, h: 1000 }), winnowPageCap({ w: 60, h: 60 })].join());
+    const capN = winnowPageCap({ w: 500, h: 1000 });
+    const capCells = winnowArrange(Array(capN).fill(1.5), 500, 1000, 8, 0, 0);
+    ok("...and the cells of a full page are at least a quarter of the window's height", capCells.cellH >= 250, `${capN} photos, cell ${capCells.cellW}x${capCells.cellH}`);
   });
 
   // --- winnow-view: a whole-window screen of just the stack's photos (#751) ----------------------------------
@@ -6630,8 +6633,8 @@
       ok("...each box is the photo's own shape, to 2 px", boxes.every((r) => Math.abs(r.width - r.height * 0.6667) <= 2), boxes.map((r) => `${Math.round(r.width)}x${Math.round(r.height)}`).join(" "));
       ok("...with nothing drawn behind or between them but the plain background", figs.every((f) => getComputedStyle(f).backgroundColor === "rgba(0, 0, 0, 0)" || getComputedStyle(f).backgroundImage === "none") && getComputedStyle(figs[0].parentElement).backgroundColor === "rgba(0, 0, 0, 0)");
       ok("...and they use at least 80% of the window's height or width", union(figs).h >= 0.8 * innerHeight || union(figs).w >= 0.8 * innerWidth, `${Math.round(union(figs).w)}x${Math.round(union(figs).h)} of ${innerWidth}x${innerHeight}`);
-      const gaps = boxes.slice(1).map((r, i) => (Math.abs(r.top - boxes[i].top) < 2 ? r.left - boxes[i].right : null)).filter((g) => g !== null);
-      ok("...a row's photos are 8 px apart", gaps.length > 0 && gaps.every((g) => Math.abs(g - 8) <= 1.5), gaps.join(","));
+      const steps = boxes.slice(1).map((r, i) => (Math.abs(r.top - boxes[i].top) < 2 ? (r.left + r.right) / 2 - (boxes[i].left + boxes[i].right) / 2 : null)).filter((g) => g !== null);
+      ok("...a row's photos sit in equal cells: their centres are one cell and a gap apart, all the same (Survey, #904)", steps.length > 0 && steps.every((g) => Math.abs(g - steps[0]) <= 1.5), steps.join(","));
       figs.forEach((f) => f.querySelector(".tile-line").getAnimations().forEach((a) => a.finish()));
       ok("...no tile line is showing on a bare photo (the name shows on hover only)", figs.every((f) => parseFloat(getComputedStyle(f.querySelector(".tile-line")).opacity) === 0));
 
