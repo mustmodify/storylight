@@ -71,8 +71,17 @@ pub fn model_present() -> bool {
     }
     #[cfg(not(test))]
     {
-        crate::subjects::models_dir_for(clip::IMAGE_FILE).is_ok()
+        !MODELS_HIDDEN.load(std::sync::atomic::Ordering::Relaxed) && crate::subjects::models_dir_for(clip::IMAGE_FILE).is_ok()
     }
+}
+
+/// Set by the tests of another crate (the app's) that need the image-text model to be absent whatever this machine's models folder
+/// holds: this crate's own `cfg(test)` switch does not exist in a library built for them. Nothing in the program sets it.
+static MODELS_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[doc(hidden)]
+pub fn hide_models_for_tests(hidden: bool) {
+    MODELS_HIDDEN.store(hidden, std::sync::atomic::Ordering::Relaxed);
 }
 
 static SESSION: Mutex<Option<(usize, Clip)>> = Mutex::new(None);
