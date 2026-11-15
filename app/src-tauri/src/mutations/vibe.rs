@@ -317,7 +317,7 @@ pub fn apply(c: &Ctx) -> Result<Run, String> {
     }
     // a vibe with no look to match brings its saved values; Strength blends them in from each photo's own (#912)
     let strength = (p.get("strength").and_then(Value::as_f64).unwrap_or(100.0) / 100.0).clamp(0.0, 1.0) as f32;
-    let absolute = absolute_of(&vibe);
+    let absolute = vibe.settings.clone(); // no look to solve: every saved value is a value to put on
     let mut per_photo = Map::new();
     for path in paths.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>()).unwrap_or_default() {
         let blend = blend_values(&absolute, &current_values(c.cat, path), strength);
@@ -391,8 +391,9 @@ struct Solves {
 }
 
 /// The settings groups whose numbers a vibe BLENDS in (#912, Tech Lead): everything a vibe brings that is not solved, except what is not an amount (a crop, a
-/// turn, a mask, a profile). The solved ones are Light and Colour (`MATCHED`), the Light group's curves excepted: they are copied like the rest.
-const BLENDED_GROUPS: &[&str] = &["light", "hsl", "grading", "detail", "effects"];
+/// turn, a mask, a profile). The solved ones (Light and Colour sliders, `MATCHED`) are the look solve's when the vibe has a look; a vibe with none brings every
+/// number as a value, and blends those too.
+const BLENDED_GROUPS: &[&str] = &["light", "colour", "hsl", "grading", "detail", "effects"];
 
 /// Is `key` one of the numbers a vibe blends from the photo's own value (see [`BLENDED_GROUPS`])?
 fn blended(key: &str, v: &Value) -> bool {
