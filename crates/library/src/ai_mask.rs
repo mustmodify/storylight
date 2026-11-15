@@ -176,6 +176,44 @@ pub struct Backdrop {
     pub covered: f32,
     /// How far the mask keeps from the subject sideways and upward, and downward, in raster pixels (0, 0 when there is no subject).
     pub margin_px: (usize, usize),
+    /// What the mask is made of, by the class the region model gives each pixel: (class name, share of the mask's weight), the largest first; what is
+    /// not one of the backdrop classes is "other". A room shot shows itself here (a lot of bed and table).
+    pub class_shares: Vec<(String, f32)>,
+}
+
+/// The shares of a mask's weight by region-model class: `labels` is the model's class per pixel over `lw` x `lh` (stretched over the `w` x `h` mask,
+/// nearest), `alpha` the mask. Classes in `names` are named; everything else adds up as "other". Only shares of at least 0.5 % are kept, largest first.
+pub fn class_shares(labels: &[u8], lw: usize, lh: usize, alpha: &[u8], w: usize, h: usize, names: &[(usize, &str)]) -> Vec<(String, f32)> {
+    let mut weight = vec![0f64; names.len() + 1];
+    let mut total = 0f64;
+    for y in 0..h {
+        for x in 0..w {
+            let a = alpha[y * w + x] as f64;
+            if a <= 0.0 {
+                continue;
+            }
+            let c = labels[(y * lh / h).min(lh - 1) * lw + (x * lw / w).min(lw - 1)] as usize;
+            let i = names.iter().position(|(k, _)| *k == c).unwrap_or(names.len());
+            weight[i] += a;
+            total += a;
+        }
+    }
+    if total <= 0.0 {
+        return Vec::new();
+    }
+    let mut out: Vec<(String, f32)> = weight
+        .iter()
+        .enumerate()
+        .map(|(i, wt)| (if i < names.len() { names[i].1.to_string() } else { "other".to_string() }, (*wt / total) as f32))
+        .filter(|(_, share)| *share >= 0.005)
+        .collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    out
+}
+
+/// `wall 61%, floor 30%, bed 9%`: the shares as the task's last line says them.
+pub fn class_shares_text(shares: &[(String, f32)]) -> String {
+    shares.iter().map(|(n, s)| format!("{n} {:.0}%", s * 100.0)).collect::<Vec<_>>().join(", ")
 }
 
 /// The margins the backdrop keeps from a subject whose box is `box_h` raster pixels tall: (sideways and upward, downward).
@@ -287,9 +325,12 @@ pub fn make_backdrop(path: &str) -> Result<Backdrop, String> {
         return Err("the region and subject rasters differ in size".into());
     }
     let (alpha, margin) = backdrop_alpha(&region, &subject_alpha, w as usize, h as usize);
+    let labels = storylight_vision::segment::argmax(&out.scores, out.classes, out.w, out.h);
+    let named: Vec<(usize, &str)> = BACKDROP_CLASSES.iter().map(|&c| (c, storylight_vision::ade20k::CLASSES[c])).collect();
+    let shares = class_shares(&labels, out.w, out.h, &alpha, w as usize, h as usize, &named);
     let covered = alpha.iter().map(|&a| a as f64).sum::<f64>() / (alpha.len().max(1) as f64 * 255.0);
     let source = format!("model={model} backdrop classes=wall,floor,ceiling,bed,table less model={SUBJECT_MODEL} subject kept clear by {} px beside and {} px below raster={RASTER_LONG} v1", margin.0, margin.1);
-    Ok(Backdrop { raster: AiRaster { w, h, alpha, source }, covered: covered as f32, margin_px: margin })
+    Ok(Backdrop { raster: AiRaster { w, h, alpha, source }, covered: covered as f32, margin_px: margin, class_shares: shares })
 }
 
 /// The picture at `path` the way the masks see it: the embedded preview (or the image), upright for its
@@ -731,6 +772,28 @@ mod tests {
         assert!(at(10, 9) && !at(10, 8), "1 up");
         assert!(at(10, 14) && !at(10, 15), "4 down");
         assert_eq!(g.iter().filter(|&&b| b).count(), 5 * (1 + 1 + 4), "a 5 x 6 block");
+    }
+
+    /// #908 (Tech Lead's ruling): the mask says what it is made of by class, so a room shot (a lot of bed and table) shows itself.
+    #[test]
+    fn the_mask_says_what_it_is_made_of_by_class() {
+        // a 4 x 2 label grid over a 8 x 4 mask: wall, wall, floor, bed / wall, wall, floor, table; the mask is full except its last column
+        let labels: Vec<u8> = vec![0, 0, 3, 7, 0, 0, 3, 15];
+        let alpha: Vec<u8> = (0..8 * 4).map(|i| if i % 8 == 7 { 0 } else { 255 }).collect();
+        let named: Vec<(usize, &str)> = vec![(0, "wall"), (3, "floor"), (7, "bed"), (15, "table")];
+        let s = class_shares(&labels, 4, 2, &alpha, 8, 4, &named);
+        let get = |n: &str| s.iter().find(|(k, _)| k == n).map(|(_, v)| *v).unwrap_or(0.0);
+        // wall 16 px, floor 8, bed 2, table 2 (the last label column's cells are half off), 28 in all
+        assert!((s.iter().map(|(_, v)| v).sum::<f32>() - 1.0).abs() < 1e-4, "{s:?}");
+        assert!(get("wall") > get("floor") && get("floor") > get("bed") && get("bed") == get("table") && get("bed") > 0.0, "{s:?}");
+        assert!(s.windows(2).all(|p| p[0].1 >= p[1].1), "largest first: {s:?}");
+        // a class outside the list is "other", and a share under half a percent is left out
+        let s = class_shares(&[0, 99], 2, 1, &[255, 255], 2, 1, &named);
+        assert_eq!(s.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), vec!["wall", "other"], "{s:?}");
+        assert!(class_shares(&[0], 1, 1, &[0], 1, 1, &named).is_empty(), "an empty mask has no shares");
+        // said as the task says it
+        let said = class_shares_text(&[("wall".into(), 0.61), ("floor".into(), 0.30), ("bed".into(), 0.09)]);
+        assert_eq!(said, "wall 61%, floor 30%, bed 9%");
     }
 
     #[test]

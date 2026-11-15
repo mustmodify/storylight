@@ -112,9 +112,9 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             }
             let file = std::path::Path::new(path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
             match treat(cat, path, strength) {
-                Ok((masks, covered)) => {
+                Ok((masks, covered, made_of)) => {
                     per.insert(path.clone(), json!({ "masks": masks }));
-                    done.push(format!("{file} {:.0}% of the frame", covered * 100.0));
+                    done.push(done_line(&file, covered, &made_of));
                 }
                 Err(why) => skipped.push(format!("{file}: {why}")),
             }
@@ -140,8 +140,18 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     Ok(Run::Done(json!({ "task": task, "photos": n, "strength": strength })))
 }
 
+/// What the task's last line says of one photo: the share of the frame the mask covers and what it is made of by region-model class, so a room shot (a
+/// lot of bed and table, which paper reads as too) shows itself: `IMG_1.CR3 62% of the frame (wall 61%, floor 30%, bed 9%)`.
+fn done_line(file: &str, covered: f32, made_of: &str) -> String {
+    if made_of.is_empty() {
+        format!("{file} {:.0}% of the frame", covered * 100.0)
+    } else {
+        format!("{file} {:.0}% of the frame ({made_of})", covered * 100.0)
+    }
+}
+
 /// One photo: its backdrop raster (stored with the catalog), and the photo's masks with ours in place; and the share of the frame the mask selects.
-fn treat(cat: &storylight_catalog::Catalog, path: &str, strength: f64) -> Result<(Vec<Value>, f32), String> {
+fn treat(cat: &storylight_catalog::Catalog, path: &str, strength: f64) -> Result<(Vec<Value>, f32, String), String> {
     let existing = mask::masks_of(cat, path)?;
     // room first: the models are seconds, a full photo should not spend them
     merge_masks(&existing, Value::Null).map_err(|e| format!("{MASK_NAME} was left off it: {e}"))?;
@@ -151,7 +161,7 @@ fn treat(cat: &storylight_catalog::Catalog, path: &str, strength: f64) -> Result
     cat.mask_raster_put(&id, row, made.raster.w, made.raster.h, &made.raster.alpha, &made.raster.source).map_err(|e| e.to_string())?;
     // the masks as they are NOW: the user may have changed them while the models ran
     let now = mask::masks_of(cat, path)?;
-    Ok((merge_masks(&now, mask_value(&id, strength))?, made.covered))
+    Ok((merge_masks(&now, mask_value(&id, strength))?, made.covered, storylight_library::ai_mask::class_shares_text(&made.class_shares)))
 }
 
 #[cfg(test)]
@@ -198,6 +208,12 @@ mod tests {
         let js = include_str!("../../../../ui/palette-words.js");
         assert!(js.contains(&format!("const SMOOTH_BACKDROP_LABEL = \"{MASK_NAME}\";")), "ui/palette-words.js SMOOTH_BACKDROP_LABEL is not {MASK_NAME:?}");
         assert_eq!(crate::commands::for_tool("develop_backdrop_smooth_run").map(|c| c.label), Some(MASK_NAME), "the command's label is the same words");
+    }
+
+    #[test]
+    fn the_last_line_says_what_the_mask_is_made_of() {
+        assert_eq!(done_line("a.CR3", 0.62, "wall 61%, floor 30%, bed 9%"), "a.CR3 62% of the frame (wall 61%, floor 30%, bed 9%)");
+        assert_eq!(done_line("b.CR3", 0.5, ""), "b.CR3 50% of the frame", "nothing to say of the classes, nothing said");
     }
 
     #[test]
