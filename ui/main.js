@@ -1573,8 +1573,8 @@ async function runImport(g, root, extraCopy, finishInto = null, opts = {}) {
     dest = await open({ directory: true, title: "Choose a folder for the extra copy" });
     if (!dest) return;
   } else if (!finishInto) {
-    if (!settings.library_root.trim()) {
-      alert("Choose a library folder first (Settings, Import).");
+    if (!importBase()) {
+      alert("Choose where imports go first (Settings, Import).");
       return openSettings("import");
     }
     if (!g.name) {
@@ -1905,13 +1905,12 @@ function setBorderSetting(key, value) {
   $(BORDER_FIELDS[key][0]).value = String(value);
   return saveSettings();
 }
-const SETTINGS_SECTIONS = ["import", "organize", "overflow", "culling", "develop", "quality", "export", "keyboard", "integrations", "advanced"];
+const SETTINGS_SECTIONS = ["import", "organize", "culling", "develop", "quality", "export", "keyboard", "integrations", "advanced"];
 
 /// The sections' icons: outline, stroke 2, round caps, the family of the header menus' icons (header-menus.js).
 const SETTINGS_ICONS = {
   import: '<rect x="6" y="3" width="12" height="18" rx="2"/><path d="M10 7v3M14 7v3"/>',
   organize: '<path d="M3 7a2 2 0 0 1 2 -2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2z"/>',
-  overflow: '<rect x="3" y="14" width="18" height="6" rx="2"/><path d="M5 14l2 -8h10l2 8"/><path d="M7 17h.01"/>',
   culling: '<path d="M5 21v-16"/><path d="M5 5h13l-2.5 4l2.5 4h-13"/>',
   develop: '<path d="M6 4v4M6 12v8M12 4v10M12 18v2M18 4v2M18 10v10"/><circle cx="6" cy="10" r="2"/><circle cx="12" cy="16" r="2"/><circle cx="18" cy="8" r="2"/>',
   quality: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18M3 12h18"/><path d="M7.5 7.5l9 9"/>',
@@ -2050,7 +2049,7 @@ $("describe-words-reset").onclick = () => {
 
 /// Fill every field from the settings in force.
 function fillSettingsForm() {
-  $("lib-root").value = settings.library_root;
+  $("lib-root").value = importBase();
   $("tmpl").value = settings.folder_template;
   $("gap").value = settings.gap_secs;
   syncGapPreset();
@@ -2075,7 +2074,7 @@ function fillSettingsForm() {
   $("rcd-export").checked = settings.rcd_export !== false;
   document.querySelectorAll(".field-error").forEach((e) => (e.hidden = true));
   updateTmplPreview();
-  paintOverflowSettings();
+  paintFolders();
   paintDescribeWords();
 }
 
@@ -2319,7 +2318,7 @@ $("gap").oninput = syncGapPreset;
 $("tmpl").oninput = updateTmplPreview;
 $("lib-root").oninput = updateTmplPreview;
 $("browse-root").onclick = async () => {
-  const d = await open({ directory: true, title: "Choose your library folder" });
+  const d = await open({ directory: true, title: "Choose the folder imports go into (inside one of your listed folders)", defaultPath: $("lib-root").value || (settings.folders && settings.folders[0] ? settings.folders[0].path : undefined) });
   if (d) {
     $("lib-root").value = d;
     updateTmplPreview();
@@ -2344,102 +2343,139 @@ $("browse-lensfun").onclick = async () => {
 $("copy-lensfun-url").onclick = async () => {
   try { await navigator.clipboard.writeText($("lensfun-url").textContent.trim()); } catch (e) { slog(`lensfun link not copied: ${e}`, "warn"); }
 };
-// ------------------------------------------------------------------ Settings > Overflow (#884)
-// The read-in-place places (#870): a name and a folder each, the Online or Offline word (asked of the backend, which looks at the drive), add and
-// remove, and the Read Overflow now button (the `library.overflow.run` request: progress, Cancel, one report line). The folders a place skips and the
-// ones it marks Sensitive are shown as they are and not edited here. Each change saves as every setting does, so a refusal is said under the list and
-// a place on a drive that is not there saves.
+// ------------------------------------------------------------------ Settings > Organize > Folders (#896; was Settings > Overflow, #884)
+// The folders Storylight looks in for photos (JW: "a list of all folders where it looks for images"): a folder each, the Online or Offline word (asked of
+// the backend, which looks at the drive), add and remove, and a Read now for each (the folder imports go into is read by Synchronize; the others by the
+// `library.overflow.run` request: progress, Cancel, one report line). The folders a folder skips and the ones it marks Sensitive are shown as they are and
+// not edited here. Each change saves as every setting does, so a refusal is said under the list and a folder on a drive that is not there saves.
 
-// What `overflow_places` last said, [{path, online}] in the saved order, and the running Read Overflow's task id, are kept on the page's own elements
-// (no state of their own to keep honest): the words of the rows read the first, the button the second.
-function overflowStatesGet() {
+// What `folder_states` last said, [{path, online, writable}] in the saved order, and the running read's task id, are kept on the page's own elements (no
+// state of their own to keep honest): the words of the rows read the first, the buttons the second.
+function folderStatesGet() {
   try {
-    return JSON.parse($("overflow-places").dataset.states || "[]");
+    return JSON.parse($("folder-list").dataset.states || "[]");
   } catch (e) {
     return [];
   }
 }
-function overflowTaskGet() {
-  const v = $("overflow-read").dataset.task;
+function folderTaskGet() {
+  const v = $("folder-list").dataset.task;
   return v ? Number(v) : null;
 }
-function overflowTaskSet(id) {
-  if (id === null) delete $("overflow-read").dataset.task;
-  else $("overflow-read").dataset.task = String(id);
+function folderTaskSet(id) {
+  if (id === null) delete $("folder-list").dataset.task;
+  else $("folder-list").dataset.task = String(id);
 }
 
-function overflowRowHtml(o, i) {
+/// The last part of a path, as the Library names a place (the folder's own name).
+const folderLeaf = (p) => String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+/// Is `path` the folder `root` or inside it (whatever the slashes and the case)?
+function pathInside(path, root) {
+  const norm = (x) => String(x || "").trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const [p, r] = [norm(path), norm(root)];
+  return r !== "" && (p === r || p.startsWith(r + "/"));
+}
+/// The settings with what the backend derives from the folder list (`Settings::normalized`): the library root (the writable folder that holds the import
+/// destination), the other writable folders, the Read-only ones (`overflow`) and the import destination, so the screen's copy of what it just saved reads as
+/// the backend's.
+function withDerivedFolders(s) {
+  const folders = (s.folders || []).filter((f) => (f.path || "").trim() !== "").map((f) => ({ ...f, path: f.path.trim(), name: (f.name || "").trim() || folderLeaf(f.path), read_only: !!f.read_only }));
+  const writable = folders.filter((f) => !f.read_only);
+  let dest = (s.import_destination || "").trim();
+  const holder = writable.find((f) => pathInside(dest, f.path)) || writable[0] || null;
+  if (!holder) dest = "";
+  else if (!pathInside(dest, holder.path)) dest = holder.path;
+  return { ...s, folders, import_destination: dest, library_root: holder ? holder.path : "", library_more: writable.filter((f) => f !== holder), overflow: folders.filter((f) => f.read_only) };
+}
+/// Where an import goes by default: the import destination, else the old library root (a screen not yet filled).
+const importBase = () => ((settings && (settings.import_destination || settings.library_root)) || "").trim();
+
+function folderRowHtml(f, i) {
   const list = (a) => (a && a.length ? a.map((p) => esc(p)).join("; ") : "none");
   return (
     `<div class="ov-place" data-ov="${i}">` +
-    `<div class="ov-top"><input type="text" class="ov-name" value="${esc(o.name || "")}" placeholder="Name in the Library" aria-label="Name of the place"><span class="ov-state"></span>` +
-    `<button type="button" class="btn ov-remove">Remove</button></div>` +
-    `<div class="row"><input type="text" class="ov-path" value="${esc(o.path || "")}" placeholder="M:\\media" aria-label="Folder of the place"><button type="button" class="btn ov-browse">Browse&hellip;</button></div>` +
-    `<div class="ov-list">Skipped: ${list(o.exclude)}</div><div class="ov-list">Sensitive: ${list(o.sensitive)}</div></div>`
+    `<div class="ov-top"><b class="ov-name">${esc(f.name || folderLeaf(f.path) || "New folder")}</b><span class="ov-state"></span><span class="ov-role"></span>` +
+    `<button type="button" class="btn ov-read">Read now</button><button type="button" class="btn ov-remove">Remove</button></div>` +
+    `<div class="row"><input type="text" class="ov-path" value="${esc(f.path || "")}" placeholder="M:\\media" aria-label="Folder"><button type="button" class="btn ov-browse">Browse&hellip;</button></div>` +
+    `<label class="ov-ro" title="Storylight writes nothing in a Read-only folder: no sidecars, no moves, no HDR output, and imports cannot go into it."><input type="checkbox" class="ov-readonly"${f.read_only ? " checked" : ""}> Read-only</label>` +
+    `<div class="ov-list">Skipped: ${list(f.exclude)}</div><div class="ov-list">Sensitive: ${list(f.sensitive)}</div></div>`
   );
 }
 
-/// The places the form shows, as settings: a row with no folder yet (just added) is not saved until it has one.
-function overflowFromForm() {
-  const host = $("overflow-places");
-  if (!host || host.dataset.painted !== "1") return settings.overflow || []; // not drawn yet: the saved ones travel as they were
-  const saved = settings.overflow || [];
-  return [...host.querySelectorAll(".ov-place")]
-    .map((r) => {
-      const old = saved[Number(r.dataset.ov)] || null; // a row added now has no saved self (index -1)
-      return { path: r.querySelector(".ov-path").value.trim(), name: r.querySelector(".ov-name").value.trim() || "Overflow", exclude: old ? old.exclude || [] : [], sensitive: old ? old.sensitive || [] : [] };
-    })
-    .filter((o) => o.path !== "");
-}
-
-/// Draw each saved place, then ask which are there.
-function paintOverflowSettings() {
-  const host = $("overflow-places");
-  if (!host) return;
-  const list = settings.overflow || [];
-  host.innerHTML = list.length ? list.map(overflowRowHtml).join("") : `<p class="hint" id="overflow-none">No place yet. Add one, like M:\\media.</p>`;
-  host.dataset.painted = "1";
-  host.querySelectorAll(".ov-place").forEach(wireOverflowRow);
-  paintOverflowButtons();
-  refreshOverflowStates();
-}
-
-async function refreshOverflowStates() {
-  try {
-    $("overflow-places").dataset.states = JSON.stringify((await invoke("overflow_places")) || []);
-  } catch (e) {
-    $("overflow-places").dataset.states = "[]";
+/// The folders the form shows, as settings: a row with no path yet (just added) is not saved until it has one. With none listed and an import folder
+/// typed, that folder is the first one listed (the old "library folder": typing it was adding it).
+function foldersFromForm() {
+  const host = $("folder-list");
+  const saved = settings.folders || [];
+  let list;
+  if (!host || host.dataset.painted !== "1") list = saved; // not drawn yet: the saved ones travel as they were
+  else {
+    list = [...host.querySelectorAll(".ov-place")]
+      .map((r) => {
+        const old = saved[Number(r.dataset.ov)] || null; // a row added now has no saved self (index -1)
+        const path = r.querySelector(".ov-path").value.trim();
+        return { path, name: old && old.path === path ? old.name || "" : "", exclude: old ? old.exclude || [] : [], sensitive: old ? old.sensitive || [] : [], read_only: r.querySelector(".ov-readonly").checked };
+      })
+      .filter((f) => f.path !== "");
   }
-  paintOverflowStates();
+  const dest = ($("lib-root") && $("lib-root").value.trim()) || "";
+  if (!list.length && dest) list = [{ path: dest, name: "", exclude: [], sensitive: [], read_only: false }];
+  return list;
 }
 
-/// The Online / Offline word of each row: of the folder as saved; a row not saved yet says so.
-function paintOverflowStates() {
-  document.querySelectorAll("#overflow-places .ov-place").forEach((r) => {
+/// Draw each saved folder, then ask which are there.
+function paintFolders() {
+  const host = $("folder-list");
+  if (!host) return;
+  const list = settings.folders || [];
+  host.innerHTML = list.length ? list.map(folderRowHtml).join("") : `<p class="hint" id="folder-none">No folder yet. Add one, like E:\\Photography.</p>`;
+  host.dataset.painted = "1";
+  host.querySelectorAll(".ov-place").forEach(wireFolderRow);
+  paintFolderButtons();
+  refreshFolderStates();
+}
+
+async function refreshFolderStates() {
+  try {
+    $("folder-list").dataset.states = JSON.stringify((await invoke("folder_states")) || []);
+  } catch (e) {
+    $("folder-list").dataset.states = "[]";
+  }
+  paintFolderStates();
+}
+
+/// The Online / Offline word of each row (of the folder as saved; a row not saved yet says so), and which one imports go into.
+function paintFolderStates() {
+  document.querySelectorAll("#folder-list .ov-place").forEach((r) => {
     const el = r.querySelector(".ov-state");
-    const st = overflowStatesGet()[Number(r.dataset.ov)];
+    const st = folderStatesGet()[Number(r.dataset.ov)];
     const here = r.querySelector(".ov-path").value.trim();
     const known = st && here !== "" && st.path.trim() === here;
     el.textContent = known ? (st.online ? "Online" : "Offline") : "Not saved yet";
     el.classList.toggle("online", !!known && st.online);
     el.classList.toggle("offline", !!known && !st.online);
+    r.querySelector(".ov-role").textContent = known && st.writable ? "imports go here" : "";
+    // the folder imports go into stays writable until another import folder is chosen (the backend refuses a Read-only import folder too)
+    const ro = r.querySelector(".ov-readonly");
+    ro.disabled = !!known && st.writable;
+    ro.title = ro.disabled ? "Imports go into this folder. Choose another import folder under Settings > Import first." : "";
   });
 }
 
-function wireOverflowRow(row) {
+function wireFolderRow(row) {
   const changed = async () => {
-    const before = JSON.stringify(overflowFromForm());
+    const before = JSON.stringify(foldersFromForm().map((f) => f.path));
     await saveSettings();
-    // saved as typed: draw again from the saved places (rows are numbered by them); a refusal leaves what was typed where it is
-    if (JSON.stringify(settings.overflow || []) === before && ![...document.querySelectorAll("#overflow-places .ov-path")].some((i) => i.value.trim() === "")) paintOverflowSettings();
-    else paintOverflowStates();
-    paintOverflowButtons();
+    // saved as typed: draw again from the saved folders (rows are numbered by them); a refusal leaves what was typed where it is
+    if (JSON.stringify((settings.folders || []).map((f) => f.path)) === before && ![...document.querySelectorAll("#folder-list .ov-path")].some((i) => i.value.trim() === "")) paintFolders();
+    else paintFolderStates();
+    paintFolderButtons();
   };
-  row.querySelector(".ov-name").addEventListener("change", changed);
   row.querySelector(".ov-path").addEventListener("change", changed);
+  row.querySelector(".ov-readonly").addEventListener("change", changed);
   row.querySelector(".ov-browse").onclick = async () => {
     const p = row.querySelector(".ov-path");
-    const d = await open({ directory: true, title: "Choose the Overflow folder", defaultPath: p.value || undefined });
+    const d = await open({ directory: true, title: "Choose a folder Storylight looks in", defaultPath: p.value || undefined });
     if (d) {
       p.value = d;
       p.dispatchEvent(new Event("change"));
@@ -2447,73 +2483,99 @@ function wireOverflowRow(row) {
   };
   row.querySelector(".ov-remove").onclick = async () => {
     const saved = Number(row.dataset.ov) >= 0;
-    if (saved && !(await askUser(`Remove the place “${row.querySelector(".ov-name").value || row.querySelector(".ov-path").value}”? Its collections stay in Storylight; the photos are not touched.`, { okLabel: "Remove", cancelLabel: "Keep" }))) return;
+    const path = row.querySelector(".ov-path").value.trim();
+    if (saved && pathInside(importBase(), path)) {
+      // the folder imports go into: it stays until another import folder is chosen (the backend refuses it too)
+      const at = document.querySelector('.field-error[data-error="folders"]');
+      at.textContent = "Imports go into this folder. Choose another import folder under Settings > Import first.";
+      at.hidden = false;
+      return;
+    }
+    if (saved && !(await askUser(`Remove the folder “${folderLeaf(path) || path}”? Its collections stay in Storylight; the photos are not touched.`, { okLabel: "Remove", cancelLabel: "Keep" }))) return;
     row.remove();
     if (saved) await changed();
-    else if (!document.querySelector("#overflow-places .ov-place")) paintOverflowSettings();
+    else if (!document.querySelector("#folder-list .ov-place")) paintFolders();
   };
+  row.querySelector(".ov-read").onclick = () => readFolder(row.querySelector(".ov-path").value.trim(), Number(row.dataset.ov));
 }
 
-$("overflow-add").onclick = () => {
-  const host = $("overflow-places");
-  const none = $("overflow-none");
+$("folder-add").onclick = () => {
+  const host = $("folder-list");
+  const none = $("folder-none");
   if (none) none.remove();
   host.dataset.painted = "1";
-  host.insertAdjacentHTML("beforeend", overflowRowHtml({ name: "Overflow", path: "", exclude: [], sensitive: [] }, -1));
+  host.insertAdjacentHTML("beforeend", folderRowHtml({ name: "", path: "", exclude: [], sensitive: [], read_only: false }, -1));
   const row = host.lastElementChild;
-  wireOverflowRow(row);
-  paintOverflowStates();
+  wireFolderRow(row);
+  paintFolderStates();
+  paintFolderButtons();
   row.querySelector(".ov-path").focus();
 };
 
-/// The Read Overflow now button's face: its word, the progress while it runs; off when no place is saved.
-function paintOverflowButtons() {
-  const b = $("overflow-read");
-  if (!b) return;
-  if (overflowTaskGet() === null) {
-    b.textContent = "Read Overflow now";
-    b.disabled = !(settings.overflow || []).some((o) => (o.path || "").trim() !== "");
-    b.title = "Walk each place and add the collections found. Nothing is copied or written to the drive.";
-    return;
-  }
-  b.disabled = false;
-  const t = (typeof tasksList !== "undefined" ? tasksList : []).find((x) => x.id === overflowTaskGet());
-  b.textContent = t && t.done ? `Cancel · ${t.done} folder${t.done === 1 ? "" : "s"} read` : "Cancel · reading folders…";
-  b.title = "Stop reading Overflow. What it has added stays; run it again to finish.";
+/// Each row's Read now button's face: its word, the progress while a read runs (on the row that runs it, Cancel); off for a folder not saved yet and
+/// for every other row while one runs.
+function paintFolderButtons() {
+  const host = $("folder-list");
+  if (!host) return;
+  const running = folderTaskGet();
+  const t = running === null ? null : (typeof tasksList !== "undefined" ? tasksList : []).find((x) => x.id === running);
+  host.querySelectorAll(".ov-place").forEach((r) => {
+    const b = r.querySelector(".ov-read");
+    const saved = Number(r.dataset.ov) >= 0 && r.querySelector(".ov-path").value.trim() !== "";
+    const mine = running !== null && String(r.dataset.reading) === "1";
+    if (running === null) {
+      b.textContent = "Read now";
+      b.disabled = !saved;
+      b.title = "Walk this folder and add the collections found. Nothing is copied or written to it.";
+    } else if (mine) {
+      b.disabled = false;
+      b.textContent = t && t.done ? `Cancel · ${t.done} folder${t.done === 1 ? "" : "s"} read` : "Cancel · reading folders…";
+      b.title = "Stop reading. What it has added stays; read it again to finish.";
+    } else {
+      b.disabled = true;
+      b.textContent = "Read now";
+    }
+  });
 }
 
-$("overflow-read").onclick = async () => {
-  if (overflowTaskGet() !== null) {
-    cancelTask(overflowTaskGet());
+/// Read one folder: the one imports go into is Synchronize's (`library.sync.run`), a read-in-place one `library.overflow.run` with its path.
+async function readFolder(path, index) {
+  if (folderTaskGet() !== null) {
+    cancelTask(folderTaskGet());
     return;
   }
+  const st = folderStatesGet()[index];
   try {
-    const r = await Bus.request("library.overflow.run", {});
-    overflowTaskSet(r.task);
-    $("overflow-report").textContent = "";
-    paintOverflowButtons();
+    const r = st && st.writable ? await Bus.request("library.sync.run", {}) : await Bus.request("library.overflow.run", { path });
+    folderTaskSet(r.task);
+    document.querySelectorAll("#folder-list .ov-place").forEach((x) => (x.dataset.reading = Number(x.dataset.ov) === index ? "1" : ""));
+    $("folder-report").textContent = "";
+    paintFolderButtons();
   } catch (e) {
-    showKeyHint(`Couldn't read Overflow: ${String(e).replace(/^Error: /, "")}`);
+    showKeyHint(`Couldn't read the folder: ${String(e).replace(/^Error: /, "")}`);
   }
-};
+}
 
 Bus.on("task/", (payload, msg) => {
-  if (overflowTaskGet() === null || !payload || payload.id !== overflowTaskGet()) return;
-  if (msg.topic === "task/progress") return void paintOverflowButtons();
+  if (folderTaskGet() === null || !payload || payload.id !== folderTaskGet()) return;
+  if (msg.topic === "task/progress") return void paintFolderButtons();
   if (msg.topic !== "task/done" && msg.topic !== "task/error") return;
-  overflowTaskSet(null);
+  folderTaskSet(null);
+  document.querySelectorAll("#folder-list .ov-place").forEach((x) => (x.dataset.reading = ""));
   const text = payload.detail === "cancelled" ? "Stopped. What was read stays; read again to finish." : String(payload.detail || "");
-  $("overflow-report").textContent = text;
-  slog(`overflow read: ${text}`);
-  paintOverflowButtons();
-  refreshOverflowStates();
+  $("folder-report").textContent = text;
+  slog(`folder read: ${text}`);
+  paintFolderButtons();
+  refreshFolderStates();
   if (typeof openCollection !== "undefined" && !openCollection && onScreen("library")) renderLibraryRoot(); // the new collections show
 });
 
 /// The settings as the form has them now.
 function settingsFromForm() {
   return {
-    library_root: $("lib-root").value,
+    // the folder list and where imports go (#896): the library root and the read-in-place places are derived from them by the backend
+    folders: foldersFromForm(),
+    import_destination: $("lib-root").value.trim(),
     folder_template: $("tmpl").value,
     gap_secs: Number($("gap").value),
     verify_after_copy: $("verify").checked,
@@ -2536,7 +2598,6 @@ function settingsFromForm() {
     rcd_preview_view: $("rcd-preview-view").checked,
     rcd_develop: $("rcd-develop").checked,
     rcd_export: $("rcd-export").checked,
-    overflow: overflowFromForm(), // the read-in-place places (#870, Settings > Overflow, #884)
   };
 }
 
@@ -2569,7 +2630,7 @@ function saveSettings() {
       showSettingsProblem(e);
       return;
     }
-    SL.dispatch({ type: "fact/settings.loaded", settings: next });
+    SL.dispatch({ type: "fact/settings.loaded", settings: withDerivedFolders(next) });
     applyBorderSettings();
     if (settings.gap_secs !== prevGap) await scan();
     else render();

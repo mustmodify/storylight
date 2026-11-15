@@ -174,28 +174,38 @@ async function fillPrints(body, list) {
   }
 }
 
-// ------------------------------------------------------------------ the Library's two places (#884)
-// A collection read in place from an Overflow folder (#870) shows in the Overflow place, every other in the Library place; a switch of two buttons
-// under the name chooses, in every collection set, and is there only when there is an Overflow place set or an Overflow collection to show.
-// The choice is remembered per set. (The sets are Library, Archived and Sensitive: this is not a fourth set, the collection list is the same.)
+// ------------------------------------------------------------------ the Library's places (#884, #896)
+// One place for each folder Storylight looks in (Settings > Organize > Folders), named by the folder's name (Photography, media): a collection shows in the
+// place of the folder that holds it (a collection in none shows with the folder imports go into). A switch of buttons under the name chooses, in every
+// collection set, and is there only when more than one folder is listed. The choice is remembered per set. (The sets are Library, Archived and Sensitive:
+// this is not a fourth set, the collection list is the same.)
 
-const LIBRARY_PLACES = [
-  { id: "library", label: "Library", tip: "Collections in the library folder" },
-  { id: "overflow", label: "Overflow", tip: "Collections read in place from the Overflow folders" },
-];
-
-function overflowPlaceSet() {
+/// The listed folders as places: [{ id: the folder as the settings spell it, label: its name, tip }], in the list's order.
+function libraryPlaces() {
   const s = typeof settings === "object" && settings ? settings : {};
-  return (s.overflow || []).some((o) => (o.path || "").trim() !== "");
+  return (s.folders || [])
+    .filter((f) => (f.path || "").trim() !== "")
+    .map((f) => ({ id: f.path, label: (f.name || "").trim() || folderLeaf(f.path), tip: `Collections in ${f.path}` }));
 }
 
-/// The place `set` shows: the remembered one, the Library place unless Overflow was chosen and there is an Overflow to show.
-function libraryPlaceOf(set, anyOverflow) {
+const samePlace = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
+
+/// The place a collection tile shows in: the folder that holds it, else the one imports go into.
+function libraryPlaceOfTile(c) {
+  const s = typeof settings === "object" && settings ? settings : {};
+  return c.place && c.place.trim() !== "" ? c.place : s.library_root || "";
+}
+
+/// The place `set` shows: the remembered folder when it is still listed, else the folder imports go into (the first when none is).
+function libraryPlaceOf(set) {
+  const places = libraryPlaces();
   let v = "";
   try {
     v = localStorage.getItem(`sl.libraryPlace.${set}`) || "";
   } catch (_) {}
-  return v === "overflow" && (anyOverflow || overflowPlaceSet()) ? "overflow" : "library";
+  const s = typeof settings === "object" && settings ? settings : {};
+  const found = places.find((p) => samePlace(p.id, v)) || places.find((p) => samePlace(p.id, s.library_root)) || places[0];
+  return found ? found.id : "";
 }
 
 function libraryPlaceSet(set, place) {
@@ -204,17 +214,18 @@ function libraryPlaceSet(set, place) {
   } catch (_) {}
 }
 
-function libraryPlaceSwitchHtml(anyOverflow, place) {
-  if (!anyOverflow && !overflowPlaceSet()) return "";
+function libraryPlaceSwitchHtml(place) {
+  const places = libraryPlaces();
+  if (places.length < 2) return "";
   return (
     `<div class="place-switch" role="group" aria-label="Place">` +
-    LIBRARY_PLACES.map((p) => `<button type="button" class="btn" data-library-place="${p.id}" aria-pressed="${p.id === place}" title="${esc(p.tip)}">${p.label}</button>`).join("") +
+    places.map((p) => `<button type="button" class="btn" data-library-place="${esc(p.id)}" aria-pressed="${samePlace(p.id, place)}" title="${esc(p.tip)}">${esc(p.label)}</button>`).join("") +
     `</div>`
   );
 }
 
-/// The Library list's head (STYLE.md "Screen layout", #673): the name, then the actions; under it the places switch when there is an Overflow.
-function libraryRootHeadHtml(anyOverflow = false, place = "library") {
+/// The Library list's head (STYLE.md "Screen layout", #673): the name, then the actions; under it the places switch when more than one folder is listed.
+function libraryRootHeadHtml(place = "") {
   // The name is the collection-set-view showing (#707): Library, Archived or Sensitive; Utilities > View Collections switches it.
   return (
     `<div class="screen-head"><h2 class="screen-name">${esc(collectionSetLabel(currentCollectionSet()))}</h2>` +
@@ -225,7 +236,7 @@ function libraryRootHeadHtml(anyOverflow = false, place = "library") {
     `</div>` +
     `<div class="actions-more">${headerMenuHtml("library-utilities", "Utilities", "utilities", viewCollectionsCardHtml())}</div>` +
     `</div></div>` +
-    libraryPlaceSwitchHtml(anyOverflow, place)
+    libraryPlaceSwitchHtml(place)
   );
 }
 
@@ -269,7 +280,7 @@ async function renderLibraryRoot() {
   verifyFailed = {};
   // STYLE.md "Screen layout" (#673): no breadcrumbs at the top level; the name row, then the actions row.
   $("library-crumbs").innerHTML = "";
-  let rootHead = libraryRootHeadHtml(false, libraryPlaceOf(showing, false));
+  let rootHead = libraryRootHeadHtml(libraryPlaceOf(showing));
   $("library-body").innerHTML = rootHead + '<div class="empty">Reading library…</div>';
   wireLibraryRootHead();
   let listed;
@@ -285,18 +296,18 @@ async function renderLibraryRoot() {
   }
   // The user opened a collection while this was reading: its screen is not for the list to draw over.
   if (openCollection) return;
-  // The two places (#884): the same list, the Overflow collections apart from the rest
-  const anyOverflow = listed.some((c) => c.overflow);
-  const place = libraryPlaceOf(showing, anyOverflow);
-  rootHead = libraryRootHeadHtml(anyOverflow, place);
-  collections = listed.filter((c) => (place === "overflow" ? !!c.overflow : !c.overflow));
+  // The places (#884, #896): the same list, each folder's collections apart from the rest (one folder, or none: all of them)
+  const place = libraryPlaceOf(showing);
+  rootHead = libraryRootHeadHtml(place);
+  const placeName = (libraryPlaces().find((p) => samePlace(p.id, place)) || {}).label || "";
+  collections = libraryPlaces().length < 2 ? listed : listed.filter((c) => samePlace(libraryPlaceOfTile(c), place));
   if (!collections.length) {
     $("library-body").innerHTML =
       rootHead +
-      (place === "overflow"
-        ? `<div class="empty">No Overflow ${esc(collectionSetLabel(showing))} collections.<br><small>Settings &rsaquo; Overflow: “Read Overflow now” adds the collections of each place.</small></div>`
-        : listed.length
-        ? `<div class="empty">Every ${esc(collectionSetLabel(showing))} collection is in Overflow.<br><small>Choose Overflow above.</small></div>`
+      (libraryPlaces().length > 1 && listed.length && showing === "library"
+        ? `<div class="empty">No ${esc(collectionSetLabel(showing))} collections in ${esc(placeName)} yet.<br><small>Settings &rsaquo; Organize &rsaquo; Folders: “Read now” adds the collections of a folder. Choose another folder above.</small></div>`
+        : libraryPlaces().length > 1 && listed.length
+        ? `<div class="empty">No ${esc(collectionSetLabel(showing))} collections in ${esc(placeName)}.<br><small>Choose another folder above.</small></div>`
         : showing === "library"
         ? '<div class="empty">No collections yet.<br><small>Import a card, or “+ Add collection” to point at an existing folder.</small></div>'
         : `<div class="empty">No ${esc(collectionSetLabel(showing))} collections.<br><small>Tick ${esc(collectionSetLabel(showing))} in a collection's Utilities card to put it here.</small></div>`);

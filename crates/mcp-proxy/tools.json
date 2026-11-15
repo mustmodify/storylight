@@ -17,7 +17,7 @@
         "place": {
           "type": "string",
           "enum": ["all", "library", "overflow"],
-          "description": "Which collections: 'all' (default), 'library' (every collection that is not in an Overflow place) or 'overflow' (the collections read in place from the user's Overflow places, which can be hundreds)."
+          "description": "Which collections: 'all' (default), 'library' (every collection that is not in a read-in-place folder: the folder imports go into, and any in no listed folder) or 'overflow' (the collections read in place from the user's other listed folders, which can be hundreds)."
         },
         "offset": {
           "type": "integer",

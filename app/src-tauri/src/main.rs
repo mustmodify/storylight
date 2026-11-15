@@ -2882,7 +2882,7 @@ fn main() {
             ingest_cmds::ingest_reveal,
             library_cmds::library_collections,
             library_cmds::library_prints,
-            library_cmds::overflow_places,
+            library_cmds::folder_states,
             library_cmds::library_words_available,
             library_cmds::describe_words_get,
             library_cmds::describe_words_set,
