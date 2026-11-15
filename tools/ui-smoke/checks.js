@@ -3073,8 +3073,8 @@
       const grey = (c) => { const m = /rgba?\((\d+), (\d+), (\d+)/.exec(c); return !!m && Math.abs(m[1] - m[2]) < 8 && Math.abs(m[2] - m[3]) < 8 && +m[1] > 0x20 && +m[1] < 0xa0; };
       ok("preview-view is on a grey background", grey(getComputedStyle(el()).backgroundColor), getComputedStyle(el()).backgroundColor);
       const pic = () => el().querySelector(".pv-pic");
-      const info = () => el().querySelector(".pv-info");
-      ok("the filename is the first line of the info block, and there is no bar, foot, X or flag icon (#731)", info().querySelector(".pv-l1 .pv-name").textContent === "a.cr3" && !el().querySelector(".pv-bar, .pv-foot, .pv-close, .pv-mark, .pv-flag"), info().innerHTML.slice(0, 200));
+      const info = () => el().querySelector(".pv-line");
+      ok("the filename is the first part of the one line under the photo, and there is no bar, foot, X or flag icon (#731)", info().querySelector(".pv-l1 .pv-name").textContent === "a.cr3" && !el().querySelector(".pv-bar, .pv-foot, .pv-close, .pv-mark, .pv-flag"), info().innerHTML.slice(0, 200));
       ok("no outline is drawn around the whole panel", getComputedStyle(el(), "::before").content === "none");
       const word = () => el().querySelector(".pv-flagword").textContent;
       const flagCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.flag.set");
@@ -3154,7 +3154,7 @@
       previewViewPaintFlag();
       ok("...an unflagged one none (green only when it is the stack's winner)", pvOutline() === (pvEl.dataset.trophy === "1" ? `2 ${GREEN} 2` : "none"), pvOutline());
 
-      // placement (#731): beside when the room left beside the photo holds the column and its gap, else under
+      // placement (#914 note 2): the photo as large as the pane leaves it, ONE line under it
       const R = (n) => n.getBoundingClientRect();
       const was = dimsMap["e:/x/b.cr3"];
       const setPane = (w, h, dims) => {
@@ -3162,26 +3162,27 @@
         pvEl.style.cssText = `left:0;top:0;width:${w}px;height:${h}px`;
         pvPlaceInside(pvEl);
       };
-      setPane(1400, 800, [4000, 6000]);
-      let ph = R(pvPhoto), inf = R(pvEl.querySelector(".pv-info"));
-      ok("a wide pane and a tall photo: the info is right of the photo, top-aligned, and the photo is the pane's height less two margins", pvEl.dataset.layout === "beside" && inf.left >= ph.right && Math.abs(inf.top - ph.top) <= 1 && Math.abs(ph.height - (800 - 2 * PV_MARGIN)) <= 1 && Math.round(inf.width) === PV_INFO_W, JSON.stringify([ph, inf]));
-      ok("...with the details and the flag control in the column", getComputedStyle(pvEl.querySelector(".pv-details")).display !== "none" && inf.bottom >= R(pvEl.querySelector(".pv-flagctl")).bottom - 1);
-      setPane(500, 800, [4000, 6000]);
-      ph = R(pvPhoto); inf = R(pvEl.querySelector(".pv-info"));
-      const lineTops = [".pv-l1", ".pv-cap", ".pv-flagctl"].map((q) => R(pvEl.querySelector(q)).top);
-      ok("a narrow pane: the info is under the photo at least as wide as it, in three lines (the details sit under them now, #845: they were hidden here until #845)", pvEl.dataset.layout === "under" && inf.top >= ph.bottom && Math.abs(inf.width - Math.max(ph.width, PV_INFO_W)) <= 1 && lineTops[0] < lineTops[1] && lineTops[1] < lineTops[2], JSON.stringify([pvEl.dataset.layout, ph, inf, lineTops]));
+      setPane(1000, 800, [4000, 6000]);
+      let ph = R(pvPhoto), line = R(pvEl.querySelector(".pv-line"));
+      ok("a tall photo in a 1000 x 800 pane is at least 85% of the pane's height, and nothing is cropped (its own shape)", ph.height >= 0.85 * 800 && Math.abs(ph.width / ph.height - 4000 / 6000) < 0.01 && ph.width <= 1000, `${ph.width}x${ph.height}`);
+      ok("...with one line under it, inside the pane: the name, its place in the stack, the flag control and Edit are all visible on it", line.top >= ph.bottom && line.bottom <= 800 + 0.5 && [".pv-name", ".pv-flagctl", ".pv-edit"].every((q) => { const r = R(pvEl.querySelector(q)); return r.width > 0 && r.height > 0 && r.top >= line.top - 1 && r.bottom <= line.bottom + 1 && r.left >= line.left - 1 && r.right <= line.right + 1; }), `${line.top}-${line.bottom} photo ends ${ph.bottom}`);
+      ok("...the name, the caption, the flag control and Edit sit in that order, left to right, on one row", (() => { const x = [".pv-l1", ".pv-cap", ".pv-flagctl", ".pv-edit"].map((q) => R(pvEl.querySelector(q))); return x.every((r, i) => i === 0 || r.left >= x[i - 1].right - 1) && Math.max(...x.map((r) => r.top)) - Math.min(...x.map((r) => r.top)) < 20; })());
       setPane(1000, 800, [6000, 4000]);
-      ph = R(pvPhoto); inf = R(pvEl.querySelector(".pv-info"));
-      ok("a wide photo in a pane with 600 px or more beside the info (#885): the info is beside it, the picture letterboxed in what is left", pvEl.dataset.layout === "beside" && inf.left >= ph.right && ph.width <= 1000 - 32 - 16 - 220 + 1 && ph.height < 800 - 32, `${pvEl.dataset.layout} ${ph.width}x${ph.height}`);
-      setPane(800, 800, [6000, 4000]);
-      ok("a pane that leaves under 600 px beside the info: the info goes under the photo", pvEl.dataset.layout === "under", pvEl.dataset.layout);
+      ph = R(pvPhoto);
+      ok("a wide photo takes the pane's width (less the margins), as large as it can be", Math.abs(ph.width - (1000 - 2 * PV_MARGIN)) <= 1 && Math.abs(ph.width / ph.height - 1.5) < 0.01, `${ph.width}x${ph.height}`);
+      setPane(500, 800, [4000, 6000]);
+      ph = R(pvPhoto); line = R(pvEl.querySelector(".pv-line"));
+      ok("a narrow pane: the photo is the width left and the line still fits under it, the pane's width", ph.width <= 500 - 2 * PV_MARGIN + 1 && line.top >= ph.bottom && line.right <= 500 + 0.5, `${ph.width}x${ph.height} line ${line.left}-${line.right}`);
+      setPane(1000, 800, [6000, 4000]);
       const longCap = "a long caption that cannot fit on one line of the narrow block ".repeat(3);
       pvCap.saved = longCap;
       pvCaptionPaint();
       const capEl = pvEl.querySelector(".pv-cap");
-      ok("under the photo a long caption is one line cut with an ellipsis", getComputedStyle(capEl).textOverflow === "ellipsis" && getComputedStyle(capEl).whiteSpace === "nowrap" && R(capEl).height <= 34, JSON.stringify([getComputedStyle(capEl).textOverflow, R(capEl).height]));
+      ok("a long caption is one line cut with an ellipsis, so the line stays one line", getComputedStyle(capEl).textOverflow === "ellipsis" && getComputedStyle(capEl).whiteSpace === "nowrap" && R(capEl).height <= 34, JSON.stringify([getComputedStyle(capEl).textOverflow, R(capEl).height]));
       pvCap.saved = "";
       pvCaptionPaint();
+      const mag = R(pvEl.querySelector(".pv-magnify")), ibtn = R(pvEl.querySelector(".pv-info-btn"));
+      ok("the (i) button sits beside the magnifier, on the photo's top right, the same size", ibtn.right <= mag.left + 0.5 && Math.abs(ibtn.top - mag.top) <= 1 && Math.abs(ibtn.width - mag.width) <= 1 && R(pvPhoto).right >= mag.right - 0.5, `${ibtn.left}-${ibtn.right} ${mag.left}-${mag.right}`);
       if (was) dimsMap["e:/x/b.cr3"] = was; else delete dimsMap["e:/x/b.cr3"];
 
       // the caption (#731): text at rest, click to edit, 15 characters switch it to a textarea, Enter saves
@@ -16766,41 +16767,44 @@
         ok("a file with no known size leaves its size row out", !label(nosz, "File size") && label(nosz, "File type") === "CR3", JSON.stringify(nosz));
         ok("the type size follows the window: larger at 2560 wide than at 1280, between 13 and 18 px", pvDetailsFontPx(2560) > pvDetailsFontPx(1280) && pvDetailsFontPx(1280) >= 13 && pvDetailsFontPx(2560) <= 18, `${pvDetailsFontPx(1280)} ${pvDetailsFontPx(2560)}`);
 
-        // slice 2: the rows the room holds, the least used first to go; /info; hidden only when none fit (#845)
+        // the drawer (#914 note 2): the (i) button opens it over the photo, it stays open from photo to photo, Esc and (i) shut it; /info does too
         const modeWas = pvInfoMode();
         const paneW0 = document.getElementById("preview-view").style.cssText;
         try {
-          pvInfoModeSet("auto");
+          pvInfoModeSet("off");
           const path = frames[0].path;
-          const el = (() => { pvShotCache.set(pathKey(path), shot); previewViewOpen(path, g); pvDetailsShow(path); return document.getElementById("preview-view"); })();
-          const size = (w, h) => { Object.assign(el.style, { right: "auto", bottom: "auto", width: `${w}px`, height: `${h}px` }); pvPlaceInside(el); };
-          const shownKeys = () => [...el.querySelectorAll(".pv-details .pv-drow .pv-dk")].map((k) => k.textContent);
+          pvShotCache.set(pathKey(path), shot);
+          previewViewOpen(path, g);
+          pvDetailsShow(path);
+          const el = document.getElementById("preview-view");
+          Object.assign(el.style, { right: "auto", bottom: "auto", width: "1200px", height: "800px" });
+          pvPlaceInside(el);
+          const box = () => el.querySelector(".pv-details");
+          const keys = () => [...el.querySelectorAll(".pv-details .pv-drow .pv-dk")].map((k) => k.textContent);
           const total = (el._pvRows || []).length;
-          size(1600, 1000);
-          ok("with room, every row is shown (a wide pane)", el.dataset.details === "all" && shownKeys().length === total && total === 9, `${el.dataset.details} ${shownKeys()} of ${total} ${el.dataset.layout} info ${Math.round(el.querySelector(".pv-info").clientWidth)}x${Math.round(el.querySelector(".pv-info").clientHeight)} scroll ${el.querySelector(".pv-info").scrollHeight} pane ${el.clientWidth}x${el.clientHeight}`);
-          let some = null, hidden = null, prev = null;
-          for (let h = 1000; h >= 120; h -= 10) {
-            size(1600, h);
-            if (!some && el.dataset.details === "some") some = { h, keys: shownKeys() };
-            if (el.dataset.details === "hidden") { hidden = h; break; }
-            prev = h;
-          }
-          ok("a cramped pane drops the LEAST used rows first (Camera, Lens, Focal length), never a Shutter / Aperture / ISO while one of those is kept", !!some && some.keys.length < total && (!some.keys.includes("Camera") || some.keys.includes("Lens")) && ["Shutter", "Aperture", "ISO"].every((k) => some.keys.includes(k)), JSON.stringify(some));
-          ok("...and a pane with no room at all hides the details (auto), the name and the flag control stay", hidden !== null && getComputedStyle(el.querySelector(".pv-details")).display === "none" && !!el.querySelector(".pv-flagctl"), String(hidden));
-          if (hidden) {
-            pvInfoModeSet("on"); size(1600, hidden);
-            const box = el.querySelector(".pv-details");
-            ok("/info on forces them on, over the photo on a dark pill when there is no room", el.dataset.details === "over" && box.classList.contains("over") && box.parentElement === el.querySelector(".pv-photo") && box.querySelectorAll(".pv-drow").length === total && getComputedStyle(box).backgroundColor !== "rgba(0, 0, 0, 0)", `${el.dataset.details} ${box.querySelectorAll(".pv-drow").length}`);
-            pvInfoModeSet("off"); size(1600, 1000);
-            ok("/info off hides them even with room", el.dataset.details === "off" && el.querySelector(".pv-details").hidden && shownKeys().length === 0, el.dataset.details);
-          }
-          pvInfoModeSet("auto"); size(1600, 1000);
+          const vis = () => getComputedStyle(box()).visibility === "visible" && box().getBoundingClientRect().width > 0;
+          ok("shut: the drawer is not on screen, yet every row is in the page (Claude's screen reads them either way)", el.dataset.info === "closed" && !vis() && keys().length === total && total === 9, `${el.dataset.info} ${keys().length}`);
+          el.querySelector(".pv-info-btn").click();
+          const pr = el.querySelector(".pv-photo").getBoundingClientRect();
+          // (the slide takes a moment: read the open state from the rect it ends at, with the transition off)
+          box().style.transition = "none";
+          const br = box().getBoundingClientRect();
+          ok("the (i) opens it: over the photo's right edge, inside the photo, below the two buttons, showing today's rows", el.dataset.info === "open" && vis() && br.right <= pr.right + 1 && br.left >= pr.left && br.top >= pr.top + 36 && keys().join() === "Taken,Shutter,Aperture,ISO,Focal length,Lens,Camera,File type,File size" && pvInfoMode() === "on", `${el.dataset.info} ${br.left}-${br.right} photo ${pr.left}-${pr.right}`);
+          ok("...the (i) says it is pressed", el.querySelector(".pv-info-btn").getAttribute("aria-pressed") === "true");
+          pvShotCache.set(pathKey(frames[1].path), shot);
+          previewViewShow(frames[1].path);
+          ok("it stays open on the next photo, with that photo's rows", el.dataset.info === "open" && vis() && keys().includes("File type") && [...el.querySelectorAll(".pv-details .pv-dv")].some((v) => v.textContent === "HDR merge (DNG)"), el.dataset.info);
+          document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+          ok("Esc shuts it, and preview-view stays open", el.dataset.info === "closed" && !vis() && pvInfoMode() === "off" && previewViewIsOpen());
+          el.querySelector(".pv-info-btn").click();
+          el.querySelector(".pv-info-btn").click();
+          ok("the (i) toggles it", el.dataset.info === "closed");
+          ok("there is no key for it ('i' is the eyedropper); the palette word is info, and no other word is", !("info" in KEYMAP) && !("previewInfo" in KEYMAP) && PALETTE_WORDS.some((w) => w.view === "info" && w.words.length === 1 && w.words[0] === "info") && !PALETTE_WORDS.some((w) => w.words.includes("details")));
           const word = { words: ["info"], view: "info" };
-          ok("/info is the word (no second name for it)", !PALETTE_WORDS.some((w) => w.words.includes("details")) && PALETTE_WORDS.some((w) => w.view === "info" && w.words.length === 1 && w.words[0] === "info"));
           paletteStageB(word, "", "info").plan.run();
-          ok("the /info word turns the details off when they show, and it is kept (storylight.pvInfo)", pvInfoMode() === "off" && localStorage.getItem("storylight.pvInfo") === "off" && el.dataset.details === "off", `${pvInfoMode()} ${el.dataset.details}`);
+          ok("the info word opens it, and it is kept for next time (storylight.pvInfo)", el.dataset.info === "open" && pvInfoMode() === "on" && localStorage.getItem("storylight.pvInfo") === "on", `${pvInfoMode()} ${el.dataset.info}`);
           paletteStageB(word, "", "info").plan.run();
-          ok("...and /info again turns them on", pvInfoMode() === "on" && el.dataset.details === "all", `${pvInfoMode()} ${el.dataset.details}`);
+          ok("...and the info word again shuts it", el.dataset.info === "closed" && pvInfoMode() === "off", `${pvInfoMode()} ${el.dataset.info}`);
         } finally {
           pvInfoModeSet(modeWas);
           document.getElementById("preview-view").style.cssText = paneW0;

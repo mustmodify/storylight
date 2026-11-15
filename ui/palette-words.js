@@ -52,7 +52,7 @@ const PALETTE_WORDS = [
   { words: ["full"], view: "full", label: "Full-view of the focused photo", takes: "none" , needs: "collection" },
   { words: ["back"], view: "back", label: "Back one level (Esc, the side button)", takes: "none" , needs: "collection" },
   { words: ["numbers", "number"], view: "numbers", label: "Numbers over the photos", takes: "none" , needs: "collection" },
-  { words: ["info"], view: "info", label: "Details beside the photo in preview-view: on / off", takes: "none" , needs: "collection" },
+  { words: ["info"], view: "info", label: "The info drawer (the photo's details) in preview-view: open / shut", takes: "none" , needs: "collection" },
   { words: ["show"], view: "show", label: "Show only some flags", takes: "none", value: "flags" , needs: "collection" },
   { words: ["maskview"], view: "maskView", label: "How a shown mask is drawn: heat, solid or off", takes: "none", value: "text", needs: "develop" },
   { words: ["border"], view: "border", label: "Photo border widths and the selection wash", takes: "none", value: "text" },

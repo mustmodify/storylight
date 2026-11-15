@@ -1126,7 +1126,7 @@
        full-view only. */
     .preview-view { position: fixed; z-index: calc(var(--z-drawer) - 10); background: #3a3a3e; }
     .preview-view[hidden] { display: none; }
-    .preview-view .pv-photo { position: absolute; }
+    .preview-view .pv-photo { position: absolute; overflow: hidden; }
     /* #881: the full-view magnifier in the photo's top-right corner (#867's icon button, a 24 px outline glass, teal on hover); the head button's » replaces its ✕ while preview-view is open */
     .preview-view .pv-magnify { position: absolute; top: 8px; right: 8px; width: 36px; height: 36px; background: rgba(0, 0, 0, .35); color: #e8e8e8; z-index: 3; }
     .preview-view .pv-magnify:hover { background: rgba(0, 0, 0, .55); }
@@ -1144,42 +1144,50 @@
        pick, red for a reject, none when unflagged (the trophy has no colour of its own, #782). */
     .preview-view[data-flag="pick"] .pv-photo { outline: var(--photo-border-w-active) solid var(--good); outline-offset: 2px; }
     .preview-view[data-flag="reject"] .pv-photo { outline: var(--photo-border-w-active) solid var(--bad); outline-offset: 2px; }
-    .preview-view .pv-info { position: absolute; display: flex; flex-direction: column; gap: 8px; min-width: 0; font-size: 13px; color: var(--text); }
-    .preview-view .pv-l1 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    /* #914 note 2: the line under the photo (name, place in the stack, caption, flag control, Edit) */
+    .preview-view .pv-line { position: absolute; display: flex; align-items: center; gap: 14px; min-width: 0; font-size: var(--pv-fs, 13px); color: var(--text); }
+    .preview-view .pv-nofn { flex: none; color: var(--dim); font-size: .85em; white-space: nowrap; }
+    .preview-view .pv-nofn:empty { display: none; }
+    .preview-view .pv-l1 { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; max-width: 34%; min-width: 0; }
     .preview-view .pv-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .preview-view[data-flag="reject"] .pv-name { color: var(--bad); }
     .preview-view .pv-trophy { display: none; flex: 0 0 auto; font-size: 14px; line-height: 1; }
     .preview-view[data-trophy="1"] .pv-trophy { display: inline-block; }
     /* The caption reads as text, not a box (#731): a faint dotted underline and a text cursor. Click edits it in place. */
-    .preview-view .pv-cap { min-height: 32px; box-sizing: border-box; padding: 6px 0; line-height: 20px; cursor: text; overflow-wrap: anywhere; text-decoration: underline dotted rgba(255,255,255,.28); text-underline-offset: 3px; outline: none; }
+    .preview-view .pv-cap { flex: 1 1 0; min-width: 0; min-height: 32px; box-sizing: border-box; padding: 6px 0; line-height: 20px; cursor: text; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-decoration: underline dotted rgba(255,255,255,.28); text-underline-offset: 3px; outline: none; }
     .preview-view .pv-cap.dim { color: var(--dim); }
     .preview-view .pv-cap:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
-    .preview-view .pv-cap.editing { padding: 0; text-decoration: none; }
+    .preview-view .pv-cap.editing { padding: 0; text-decoration: none; position: relative; overflow: visible; }
+    .preview-view .pv-cap.editing .pv-cap-edit { position: absolute; left: 0; right: 0; bottom: -6px; z-index: 7; } /* the editor grows up over the photo's foot */
     .preview-view .pv-cap-edit { display: block; width: 100%; box-sizing: border-box; padding: 6px 8px; font: inherit; line-height: 18px; color: var(--text); background: rgba(0,0,0,.25); border: 1px solid var(--line, #3a3a40); border-radius: 4px; resize: none; overflow: hidden; }
     .preview-view .pv-cap-edit:focus { outline: 1px solid var(--accent, #d9a441); }
-    .preview-view[data-layout="under"] .pv-cap:not(.editing) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     /* The details are labelled rows (#845): label dim, value in the text colour, the type size set from the window (--pv-fs, previewview.js). Beside the
        photo they are one column; under it they use the width, as many columns of rows as fit. */
-    .preview-view .pv-details { display: grid; grid-template-columns: repeat(auto-fill, minmax(15em, 1fr)); gap: 2px 1.6em; font-size: var(--pv-fs, 13px); }
-    .preview-view .pv-details[hidden] { display: none; }
-    .preview-view .pv-details.over { position: absolute; left: 10px; bottom: 10px; z-index: 6; grid-template-columns: auto; padding: 8px 12px; border-radius: 8px; background: rgba(10,9,14,.78); }
+    /* the details drawer (#914 note 2): over the photo's right edge, below the two buttons; its rows stay in the page when it is shut */
+    .preview-view .pv-details { position: absolute; top: 52px; right: 0; width: min(320px, 85%); max-height: calc(100% - 60px); overflow: auto; z-index: 4; box-sizing: border-box; padding: 10px 14px; border-radius: 8px 0 0 8px; background: rgba(10,9,14,.88); font-size: var(--pv-fs, 13px);
+      transform: translateX(100%); visibility: hidden; transition: transform .18s ease-out, visibility 0s linear .18s; }
+    .preview-view[data-info="open"] .pv-details { transform: translateX(0); visibility: visible; transition: transform .18s ease-out, visibility 0s; }
+    @media (prefers-reduced-motion: reduce) { .preview-view .pv-details { transition: none; } }
+    .preview-view .pv-info-btn { position: absolute; top: 8px; right: 52px; width: 36px; height: 36px; background: rgba(0, 0, 0, .35); color: #e8e8e8; z-index: 5; }
+    .preview-view .pv-info-btn:hover { background: rgba(0, 0, 0, .55); }
+    .preview-view .pv-info-btn.on { color: var(--mask); background: rgba(57, 195, 212, .22); }
+    .preview-view .pv-info-btn .mask-ico { width: 24px; height: 24px; }
     .preview-view .pv-drow { display: flex; gap: .6em; min-width: 0; }
     .preview-view .pv-dk { flex: 0 0 6.2em; color: var(--dim); }
     .preview-view .pv-dv { min-width: 0; color: var(--text); overflow-wrap: anywhere; }
     .preview-view .pv-name { font-size: calc(var(--pv-fs, 13px) * 1.25); font-weight: 600; }
     /* One flag control (#731): a word, not an icon; its keys show only when the menu is open. */
-    .preview-view .pv-flagctl { position: relative; align-self: flex-start; }
+    .preview-view .pv-flagctl { position: relative; flex: none; }
     .preview-view .pv-flagbtn { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px; font: inherit; color: var(--dim); background: transparent; border: 1px solid var(--line, #3a3a40); border-radius: 6px; cursor: pointer; }
     .preview-view[data-flag="pick"] .pv-flagbtn { color: var(--good); }
     .preview-view[data-flag="reject"] .pv-flagbtn { color: var(--bad); }
     .preview-view .pv-flagbtn:hover { background: rgba(255,255,255,.06); }
-    .preview-view .pv-flagmenu { position: absolute; left: 0; top: 100%; margin-top: 4px; z-index: 5; min-width: 150px; padding: 4px; background: var(--panel, #222); border: 1px solid var(--line, #3a3a40); border-radius: 6px; box-shadow: 0 6px 18px rgba(0,0,0,.5); }
+    .preview-view .pv-flagmenu { position: absolute; left: 0; bottom: 100%; margin-bottom: 4px; z-index: 5; min-width: 150px; padding: 4px; background: var(--panel, #222); border: 1px solid var(--line, #3a3a40); border-radius: 6px; box-shadow: 0 6px 18px rgba(0,0,0,.5); }
     .preview-view .pv-flagmenu[hidden] { display: none; }
-    .preview-view[data-layout="under"] .pv-flagmenu { top: auto; bottom: 100%; margin: 0 0 4px; }
     .preview-view .pv-flagmenu button { display: flex; justify-content: space-between; align-items: center; gap: 16px; width: 100%; padding: 5px 8px; font: inherit; color: var(--text); background: transparent; border: 0; border-radius: 4px; cursor: pointer; }
     .preview-view .pv-flagmenu button:hover, .preview-view .pv-flagmenu button.current { background: rgba(255,255,255,.1); }
     .preview-view .pv-flagmenu kbd { font: inherit; color: var(--dim); }
-    .preview-view .pv-edit { position: absolute; right: 22px; bottom: 22px; padding: 10px 22px; border-radius: 999px; border: 0; background: var(--accent); color: #111; font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.5); }
+    .preview-view .pv-edit { flex: none; padding: 7px 20px; border-radius: 999px; border: 0; background: var(--accent); color: #111; font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.5); }
     .preview-view .pv-edit:hover { filter: brightness(1.1); }
     .key-hint { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: var(--z-popover); background: var(--panel, #222); color: var(--text); border: 1px solid var(--line, #444); border-radius: 8px; padding: 8px 14px; font-size: 13px; pointer-events: none; }
     .grouping-cap small .hd { color: var(--dim); font-style: italic; }
