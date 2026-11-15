@@ -1993,7 +1993,7 @@
     .preview-view .pv-shortlisted[hidden] { display: none; }
     .fullview .fv-sl { color: var(--accent); }
     .stack-loupe .frame-grid figure.focus { --photo-border: var(--accent); }
-    :root { --photo-border-w-flagged: 1px; --photo-border-w-selected: 2px; --photo-border-w-active: 2px; --select-wash: .32;
+    :root { --photo-border-w-flagged: 2px; --photo-border-w-selected: 3px; --photo-border-w-active: 3px; --select-wash: .32;
       /* the photo's inset in its tile: the 2px gap plus the widest border, so nothing moves when a flag, a selection or the focus changes (#719);
          the widths are Settings > Culling and the palette's /border (#773), set on <html> by applyBorderSettings (main.js) */
       --photo-inset: calc(2px + max(var(--photo-border-w-flagged), var(--photo-border-w-selected), var(--photo-border-w-active))); }

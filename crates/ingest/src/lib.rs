@@ -2931,11 +2931,12 @@ fn unlock_minutes() -> u32 {
     10
 }
 
+// #914 (JW 2026-11-15): a pick's green was too thin on a warm, light photo, so a flag is 2 px, and a selected or active photo 3 px (heavier than a flag)
 fn border_flagged() -> u8 {
-    1
+    2
 }
 fn border_selected() -> u8 {
-    2
+    3
 }
 fn select_wash() -> u8 {
     32
@@ -3505,7 +3506,7 @@ mod settings_tests {
         let old: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
         assert!(old.show_flag_in_preview, "a settings blob from before the setting reads as on");
         assert!(!old.advance_on_flag, "...and a blob from before the advance setting reads as off");
-        assert_eq!((old.border_flagged, old.border_selected, old.border_active, old.select_wash), (1, 2, 2, 32), "...and one from before the border settings has the default widths and wash (#773)");
+        assert_eq!((old.border_flagged, old.border_selected, old.border_active, old.select_wash), (2, 3, 3, 32), "...and one from before the border settings has the default widths and wash (#773)");
         let off = Settings { show_flag_in_preview: false, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
         assert!(!back.show_flag_in_preview, "off is kept");

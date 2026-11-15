@@ -3124,19 +3124,19 @@
       focusFile = "c.cr3";
       delete flagMap["e:/x/c.cr3"];
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      ok("the current frame is gold and 2px when unflagged", fig("c").classList.contains("focus") && edge(fig("c")).w === 2 && edge(fig("c")).c === GOLD, JSON.stringify(edge(fig("c"))));
+      ok("the current frame is gold and 3px when unflagged", fig("c").classList.contains("focus") && edge(fig("c")).w === 3 && edge(fig("c")).c === GOLD, JSON.stringify(edge(fig("c"))));
       flagMap["e:/x/c.cr3"] = -1;
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      ok("...red and 2px when rejected (not thicker)", edge(fig("c")).w === 2 && edge(fig("c")).c === RED, JSON.stringify(edge(fig("c"))));
+      ok("...red and 3px when rejected (not thicker)", edge(fig("c")).w === 3 && edge(fig("c")).c === RED, JSON.stringify(edge(fig("c"))));
       flagMap["e:/x/c.cr3"] = 1;
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      ok("...green and 2px when picked (not thicker)", edge(fig("c")).w === 2 && edge(fig("c")).c === GREEN, JSON.stringify(edge(fig("c"))));
+      ok("...green and 3px when picked (not thicker)", edge(fig("c")).w === 3 && edge(fig("c")).c === GREEN, JSON.stringify(edge(fig("c"))));
       focusFile = "b.cr3";
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      ok("a flagged frame that is not the current one has a 1px border in its colour; the new current one has 2px", edge(fig("c")).w === 1 && edge(fig("c")).c === GREEN && edge(fig("b")).w === 2, JSON.stringify([edge(fig("c")), edge(fig("b"))]));
+      ok("a flagged frame that is not the current one has a 2px border in its colour; the new current one has 3px (#914)", edge(fig("c")).w === 2 && edge(fig("c")).c === GREEN && edge(fig("b")).w === 3, JSON.stringify([edge(fig("c")), edge(fig("b"))]));
       delete flagMap["e:/x/b.cr3"];
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      ok("...and the border follows the focus and the flag: unflagged again, gold, 2px", edge(fig("b")).c === GOLD && edge(fig("b")).w === 2);
+      ok("...and the border follows the focus and the flag: unflagged again, gold, 3px", edge(fig("b")).c === GOLD && edge(fig("b")).w === 3);
       // the real drawer tiles: the name, trophy and flag are in a line under the photo, and no figcaption or overlay badge is left
       ok("a real drawer tile has its name in the line under the photo, no hover caption", fig("b").querySelector(".tile-line .tl-name").textContent === "b.cr3" && !fig("b").querySelector("figcaption"));
       // preview-view (the shown photo is the active one, #719, #731): the outline is on the picture's own box and follows the flag
@@ -3146,10 +3146,10 @@
       const pvOutline = () => { const cs = getComputedStyle(pvPhoto); return cs.outlineStyle === "none" || !parseFloat(cs.outlineWidth) ? "none" : `${parseFloat(cs.outlineWidth)} ${cs.outlineColor} ${parseFloat(cs.outlineOffset)}`; };
       flagMap["e:/x/b.cr3"] = -1;
       previewViewPaintFlag();
-      ok("preview-view: a rejected photo has a 2px red outline with a 2px gap", pvOutline() === `2 ${RED} 2`, pvOutline());
+      ok("preview-view: a rejected photo has a 3px red outline with a 2px gap", pvOutline() === `3 ${RED} 2`, pvOutline());
       flagMap["e:/x/b.cr3"] = 1;
       previewViewPaintFlag();
-      ok("...a picked one the same in green", pvOutline() === `2 ${GREEN} 2`, pvOutline());
+      ok("...a picked one the same in green", pvOutline() === `3 ${GREEN} 2`, pvOutline());
       delete flagMap["e:/x/b.cr3"];
       previewViewPaintFlag();
       ok("...an unflagged one none (green only when it is the stack's winner)", pvOutline() === (pvEl.dataset.trophy === "1" ? `2 ${GREEN} 2` : "none"), pvOutline());
@@ -3492,10 +3492,10 @@
     host.className = "stack-loupe multi"; // (#805: the wash needs more than one selected)
     host.style.cssText = "position:fixed;left:0;top:0;width:900px;visibility:hidden";
     const states = [
-      ["", "none"], ["selected", "2 clear"], ["focus", "2 gold"], ["focus selected", "2 gold"],
-      ["pick", "1 green"], ["pick focus", "2 green"], ["pick selected", "2 green"],
-      ["reject", "1 red"], ["reject focus", "2 red"], ["reject selected", "2 red"],
-      ["trophy", "none"], ["trophy focus", "2 gold"], ["pick trophy", "1 green"], ["trophy selected", "2 clear"],
+      ["", "none"], ["selected", "3 clear"], ["focus", "3 gold"], ["focus selected", "3 gold"],
+      ["pick", "2 green"], ["pick focus", "3 green"], ["pick selected", "3 green"],
+      ["reject", "2 red"], ["reject focus", "3 red"], ["reject selected", "3 red"],
+      ["trophy", "none"], ["trophy focus", "3 gold"], ["pick trophy", "2 green"], ["trophy selected", "3 clear"],
     ];
     host.innerHTML = ["", " winnow"].map((m) => `<div class="frame-grid${m}">` +
       states.map(([c], i) => {
@@ -3512,6 +3512,9 @@
           const expect = want === "none" ? "none" : `${want.split(" ")[0]} ${col[want.split(" ")[1]]}`;
           ok(`${c || "a plain photo"}: ${want} ${where}`, read(f) === expect, `${read(f)} for ${expect}`);
         });
+        // #914: a pick that is only picked (not selected, not current) is at least 2px, and a selected or current photo is heavier than any flag
+        const w = (name) => parseFloat(getComputedStyle(grid.children[states.findIndex(([c]) => c === name)], "::before").borderTopWidth);
+        ok(`a picked, unselected frame's outline is at least 2px, and a selected or current one is heavier ${where}`, w("pick") >= 2 && w("reject") >= 2 && w("selected") > w("pick") && w("focus") > w("pick") && w("pick selected") > w("pick"), [w("pick"), w("reject"), w("selected"), w("focus")].join());
         // the wash (#772): a selected photo has it, whatever its flag; nothing else does, the active photo included
         const wash = (f) => { const cs = getComputedStyle(f, "::before"); return cs.content === "none" ? "none" : /rgba\(217, 164, 65, 0\.32\)/.test(cs.backgroundImage) ? "wash" : "none"; };
         const washed = states.filter(([c], i) => wash(grid.children[i]) === "wash").map(([c]) => c);
@@ -3520,14 +3523,14 @@
         // ...and it covers the photo's box only: from the photo's own edge, not the gap or the line under it
         const sel = grid.children[1], selBox = getComputedStyle(sel, "::before");
         // (the background is positioned from the border box's edge, which is `left` in from the tile's)
-        ok(`the wash starts at the photo's edge, 4px in from the tile ${where}`, Math.round(parseFloat(selBox.left) + parseFloat(selBox.backgroundPositionX)) === 4,
+        ok(`the wash starts at the photo's edge, 5px in from the tile ${where}`, Math.round(parseFloat(selBox.left) + parseFloat(selBox.backgroundPositionX)) === 5,
           `left ${selBox.left} position ${selBox.backgroundPositionX}`);
         // the gap: the photo is inset 4px in every tile, less the line under it; every border's inner edge is 2px from the photo
         // box's edge, so 2px from the photo
         const insets = [...grid.children].map((f) => { const fr = f.getBoundingClientRect(), ir = f.querySelector("img").getBoundingClientRect(); return [ir.left - fr.left, ir.top - fr.top, ir.width, ir.height].map((n) => Math.round(n * 10) / 10).join(","); });
-        ok(`every photo is inset 4px and one size, whatever its border ${where}`, insets.every((x) => x === "4,4,92,50"), [...new Set(insets)].join(" | "));
+        ok(`every photo is inset 5px (2px and the widest border, 3px) and one size, whatever its border ${where}`, insets.every((x) => x === "5,5,90,48"), [...new Set(insets)].join(" | "));
         const inner = [...grid.children].map((f) => { const cs = getComputedStyle(f, "::before"); return cs.content === "none" ? null : parseFloat(cs.top) + parseFloat(cs.borderTopWidth); }).filter((v) => v !== null);
-        ok(`...and a border's inner edge is always 2px from the box: a 2px gap to the photo ${where}`, inner.length > 0 && inner.every((v) => v === 2), inner.join(","));
+        ok(`...and a border's inner edge is always 3px from the box: a 2px gap to the photo ${where}`, inner.length > 0 && inner.every((v) => v === 3), inner.join(","));
         // the border's bottom edge sits above the line under the photo, with the same 2px gap
         const bottoms = [...grid.children].map((f) => { const cs = getComputedStyle(f, "::before"); if (cs.content === "none") return null; const fh = f.getBoundingClientRect().height; const img = f.querySelector("img").getBoundingClientRect(), fr = f.getBoundingClientRect(); return Math.round((fr.bottom - parseFloat(cs.bottom) - parseFloat(cs.borderBottomWidth)) - img.bottom); }).filter((v) => v !== null);
         ok(`...and at the bottom too ${where}`, bottoms.length > 0 && bottoms.every((v) => v === 2), bottoms.join(","));
@@ -3570,11 +3573,11 @@
     try {
       const o = (i) => { const cs = getComputedStyle(host.children[i].querySelector(".stack")); return cs.outlineStyle === "none" ? "none" : `${parseFloat(cs.outlineWidth)} ${cs.outlineColor} offset ${parseFloat(cs.outlineOffset)}`; };
       ok("a plain card has no border", o(0) === "none", o(0));
-      ok("a selected card is gold, 2px, with a 1px gap (#772)", o(1) === "2 rgb(217, 164, 65) offset 1", o(1));
+      ok("a selected card is gold, 3px, with a 1px gap (#772, #914)", o(1) === "3 rgb(217, 164, 65) offset 1", o(1));
       // the wash over a selected card's picture (#772): the selected card has it, a plain one and the open one do not
       const cardWash = (i) => { const cs = getComputedStyle(host.children[i].querySelector(".stack"), "::before"); return cs.content !== "none" && /rgba\(217, 164, 65, 0\.32\)/.test(cs.backgroundColor) ? "wash" : "none"; };
       ok("a selected card has the wash; a plain card and the open card do not", cardWash(1) === "wash" && cardWash(0) === "none" && cardWash(2) === "none", [cardWash(0), cardWash(1), cardWash(2)].join(","));
-      ok("the open card (the active one) is gold, 2px, with a 1px gap", o(2) === "2 rgb(217, 164, 65) offset 1", o(2));
+      ok("the open card (the active one) is gold, 3px, with a 1px gap", o(2) === "3 rgb(217, 164, 65) offset 1", o(2));
     } finally {
       host.remove();
     }
@@ -18263,22 +18266,24 @@
       try {
         fillSettingsForm();
         const ids = ["border-flagged", "border-selected", "border-active", "select-wash"];
-        ok("the four controls show the settings in force", ids.map((id) => document.getElementById(id).value).join() === "1,2,2,32", ids.map((id) => document.getElementById(id).value).join());
+        ok("the four controls show the settings in force", ids.map((id) => document.getElementById(id).value).join() === "2,3,3,32", ids.map((id) => document.getElementById(id).value).join());
         ok("they are in Settings > Culling, with a range and a help line each", !!document.querySelector('.settings-pane[data-section="culling"] #photo-borders') && document.querySelectorAll("#photo-borders .border-setting small").length === 4 && ids.slice(0, 3).every((id) => document.getElementById(id).min === "1" && document.getElementById(id).max === "4") && document.getElementById("select-wash").max === "60");
-        await set("border-active", 3);
-        ok("the active setting changes the active photo's border, and no other", width(tiles[2]) === 3 && width(tiles[0]) === 1 && width(tiles[1]) === 2 && width(tiles[3]) === 2, tiles.map(width).join());
+        await set("border-active", 4);
+        ok("the active setting changes the active photo's border, and no other", width(tiles[2]) === 4 && width(tiles[0]) === 2 && width(tiles[1]) === 3 && width(tiles[3]) === 3, tiles.map(width).join());
         await set("border-flagged", 4);
-        ok("the flagged setting changes a photo that is only flagged, and no other", width(tiles[0]) === 4 && width(tiles[1]) === 2 && width(tiles[2]) === 3, tiles.map(width).join());
+        ok("the flagged setting changes a photo that is only flagged, and no other", width(tiles[0]) === 4 && width(tiles[1]) === 3 && width(tiles[2]) === 4, tiles.map(width).join());
         await set("border-selected", 1);
-        ok("the selected setting changes selected photos, flagged or not, and no other", width(tiles[1]) === 1 && width(tiles[3]) === 1 && width(tiles[0]) === 4 && width(tiles[2]) === 3, tiles.map(width).join());
+        ok("the selected setting changes selected photos, flagged or not, and no other", width(tiles[1]) === 1 && width(tiles[3]) === 1 && width(tiles[0]) === 4 && width(tiles[2]) === 4, tiles.map(width).join());
         await set("select-wash", 50);
         ok("the wash setting changes the wash on selected photos only", Math.abs(washAlpha(tiles[1]) - 0.5) < 0.01 && Math.abs(washAlpha(tiles[3]) - 0.5) < 0.01 && washAlpha(tiles[0]) === null && washAlpha(tiles[2]) === null, tiles.map(washAlpha).join());
         await set("select-wash", 0);
         ok("a wash of 0 turns it off", washAlpha(tiles[1]) === 0 || washAlpha(tiles[1]) === null, String(washAlpha(tiles[1])));
         const inset = () => [...host.querySelectorAll("figure")].map((f) => Math.round((f.querySelector("img").getBoundingClientRect().left - f.getBoundingClientRect().left) * 10) / 10);
-        ok("the photo's inset is 2 + the widest border (flagged 4, selected 1, active 3: 6), the same on every tile", inset().every((v) => v === 6), inset().join());
+        ok("the photo's inset is 2 + the widest border (flagged 4, selected 1, active 4: 6), the same on every tile", inset().every((v) => v === 6), inset().join());
         await set("border-flagged", 1);
-        ok("...and follows the widest when it changes (active 3: 5)", inset().every((v) => v === 5), inset().join());
+        ok("...and follows the widest when it changes (active 4: 6; flagged back to 1 changes nothing)", inset().every((v) => v === 6), inset().join());
+        await set("border-active", 3);
+        ok("...and the widest falling gives the new inset (3: 5)", inset().every((v) => v === 5), inset().join());
         const c = paletteCompute("border active 4");
         ok("/border active 4 in the palette is a plan to set the active width", !!c && !!c.plan && typeof c.plan.run === "function" && c.plan.what === "border", JSON.stringify(c && c.plan && Object.keys(c.plan)));
         await c.plan.run();
@@ -18305,7 +18310,7 @@
       ok("at start the settings become the variables (a reload)", varOf("--photo-border-w-flagged") === "3px" && varOf("--photo-border-w-selected") === "4px" && varOf("--photo-border-w-active") === "1px" && varOf("--select-wash") === "0.1", ["--photo-border-w-flagged", "--photo-border-w-selected", "--photo-border-w-active", "--select-wash"].map(varOf).join());
       settings = { ...keep, border_active: 99, select_wash: -4, border_flagged: undefined };
       applyBorderSettings();
-      ok("...clamped to the ranges, and a blob without them is the defaults", varOf("--photo-border-w-active") === "4px" && varOf("--select-wash") === "0" && varOf("--photo-border-w-flagged") === "1px", ["--photo-border-w-active", "--select-wash", "--photo-border-w-flagged"].map(varOf).join());
+      ok("...clamped to the ranges, and a blob without them is the defaults", varOf("--photo-border-w-active") === "4px" && varOf("--select-wash") === "0" && varOf("--photo-border-w-flagged") === "2px", ["--photo-border-w-active", "--select-wash", "--photo-border-w-flagged"].map(varOf).join());
       settings = keep;
       applyBorderSettings();
     }
