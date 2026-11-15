@@ -27,7 +27,7 @@ use serde_json::{json, Map, Value};
 use storylight_catalog::Catalog;
 
 use storylight_pipeline::builtin_vibes::{self, Builtin};
-use storylight_pipeline::look::{ColourTargets, LightTargets, LookTargets, Solved, MEASURE_VERSION};
+use storylight_pipeline::look::{BandTarget, ColourTargets, GradingTargets, LightTargets, LookTargets, MixerTargets, Solved, ZoneTarget, MEASURE_VERSION};
 use storylight_pipeline::CancelFlag;
 
 use super::develop;
@@ -71,7 +71,32 @@ fn targets_to_json(t: &LookTargets) -> Value {
         "version": MEASURE_VERSION,
         "colour": { "cast_a": t.colour.cast_a, "cast_b": t.colour.cast_b, "chroma_mean": t.colour.chroma_mean, "chroma_p90": t.colour.chroma_p90 },
         "light": { "lstar_p": t.light.lstar_p, "clip_white": t.light.clip_white, "face_lstar": t.light.face_lstar },
+        // the colour mixer's eight bands and the grading's three zones (#79): what the Hue/Saturation/Luminance sliders and the wheels did to the picture
+        "mixer": t.mixer.bands.iter().map(|b| json!({ "weight": b.weight, "hue_shift": b.hue_shift, "chroma": b.chroma, "lightness": b.lightness })).collect::<Vec<_>>(),
+        "grading": t.grading.zones.iter().map(|z| json!({ "weight": z.weight, "a": z.a, "b": z.b })).collect::<Vec<_>>(),
     })
+}
+
+/// The mixer and grading of a stored look: a look stored before they were measured (MEASURE_VERSION 1) has none, which is every band and zone empty.
+fn hsl_from_json(v: &Value) -> (MixerTargets, GradingTargets) {
+    let f = |o: &Value, k: &str| o.get(k).and_then(Value::as_f64).map(|x| x as f32);
+    let mut mixer = MixerTargets::NONE;
+    if let Some(arr) = v.get("mixer").and_then(Value::as_array).filter(|a| a.len() == 8) {
+        for (slot, b) in mixer.bands.iter_mut().zip(arr) {
+            if let (Some(weight), Some(hue_shift), Some(chroma), Some(lightness)) = (f(b, "weight"), f(b, "hue_shift"), f(b, "chroma"), f(b, "lightness")) {
+                *slot = BandTarget { weight, hue_shift, chroma, lightness };
+            }
+        }
+    }
+    let mut grading = GradingTargets::NONE;
+    if let Some(arr) = v.get("grading").and_then(Value::as_array).filter(|a| a.len() == 3) {
+        for (slot, z) in grading.zones.iter_mut().zip(arr) {
+            if let (Some(weight), Some(a), Some(b)) = (f(z, "weight"), f(z, "a"), f(z, "b")) {
+                *slot = ZoneTarget { weight, a, b };
+            }
+        }
+    }
+    (mixer, grading)
 }
 
 fn targets_from_json(v: &Value) -> Option<LookTargets> {
@@ -85,7 +110,10 @@ fn targets_from_json(v: &Value) -> Option<LookTargets> {
     for (slot, x) in lstar_p.iter_mut().zip(arr) {
         *slot = x.as_f64()? as f32;
     }
+    let (mixer, grading) = hsl_from_json(v);
     Some(LookTargets {
+        mixer,
+        grading,
         colour: ColourTargets { cast_a: f(c, "cast_a")?, cast_b: f(c, "cast_b")?, chroma_mean: f(c, "chroma_mean")?, chroma_p90: f(c, "chroma_p90")? },
         light: LightTargets { lstar_p, clip_white: f(l, "clip_white")?, face_lstar: f(l, "face_lstar") },
     })
@@ -620,7 +648,14 @@ mod tests {
     }
 
     fn sample_look() -> LookTargets {
+        let mut mixer = MixerTargets::NONE;
+        mixer.bands[0] = BandTarget { weight: 0.12, hue_shift: -6.5, chroma: 0.14, lightness: 0.61 };
+        mixer.bands[5] = BandTarget { weight: 0.3, hue_shift: 3.25, chroma: 0.09, lightness: 0.44 };
+        let mut grading = GradingTargets::NONE;
+        grading.zones = [ZoneTarget { weight: 0.3, a: -0.01, b: -0.02 }, ZoneTarget { weight: 0.5, a: 0.005, b: 0.02 }, ZoneTarget { weight: 0.2, a: 0.01, b: 0.03 }];
         LookTargets {
+            mixer,
+            grading,
             colour: ColourTargets { cast_a: 1.5, cast_b: 6.0, chroma_mean: 22.0, chroma_p90: 48.0 },
             light: LightTargets { lstar_p: [4.0, 10.0, 16.0, 30.0, 52.0, 70.0, 84.0, 90.0, 96.0], clip_white: 0.01, face_lstar: Some(61.0) },
         }
@@ -636,6 +671,13 @@ mod tests {
         let mut faceless = targets_to_json(&t);
         faceless["light"]["face_lstar"] = Value::Null;
         assert_eq!(targets_from_json(&faceless).unwrap().light.face_lstar, None);
+        // a look stored before the mixer and the grading were measured (version 1) reads with every band and zone empty
+        let mut old = targets_to_json(&t);
+        old.as_object_mut().unwrap().remove("mixer");
+        old.as_object_mut().unwrap().remove("grading");
+        let read = targets_from_json(&old).unwrap();
+        assert_eq!((read.mixer, read.grading), (MixerTargets::NONE, GradingTargets::NONE));
+        assert_eq!(read.colour, t.colour);
     }
 
     /// A vibe matches its look only when it carries Light or Colour; Detail alone copies.

@@ -10,7 +10,7 @@
 //!
 //! The deltas are re-measured with `cargo run --release --example builtin_vibes` when `look::MEASURE_VERSION` changes or a built-in's numbers do.
 
-use crate::look::{ColourTargets, LightTargets, LookTargets, L_PERCENTILES};
+use crate::look::{ColourTargets, GradingTargets, LightTargets, LookTargets, MixerTargets, L_PERCENTILES};
 use crate::PipelineParams;
 
 /// What a built-in changes in a look: each field is a difference of looks, not a look.
@@ -67,6 +67,8 @@ impl LookDelta {
 pub const BASELINE: LookTargets = LookTargets {
     colour: ColourTargets { cast_a: 0.0, cast_b: 0.0, chroma_mean: 30.0, chroma_p90: 55.0 },
     light: LightTargets { lstar_p: [8.0, 16.0, 24.0, 38.0, 52.0, 66.0, 78.0, 87.0, 94.0], clip_white: 0.01, face_lstar: None },
+    mixer: MixerTargets::NONE,
+    grading: GradingTargets::NONE,
 };
 
 /// One built-in vibe.

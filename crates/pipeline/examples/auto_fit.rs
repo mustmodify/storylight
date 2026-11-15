@@ -137,6 +137,7 @@ fn mean_look(all: &[&LookTargets]) -> LookTargets {
     }
     t.light.lstar_p = [0.0; 9];
     t.light.face_lstar = None;
+    // (the colour mixer and the grading are not part of Auto: left as the first look's)
     for l in all {
         t.colour.cast_a += l.colour.cast_a / n;
         t.colour.cast_b += l.colour.cast_b / n;
