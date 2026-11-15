@@ -2029,6 +2029,24 @@
       background-size: calc(100% - 2 * (2px + var(--bw))) calc(100% - 2 * (2px + var(--bw)));
     }
 
+    /* The Bento shows the PHOTO ONLY (#923, JW: "It should look more like the Welcome screen"): each photo covers its whole tile with rounded
+       corners (Welcome's .home-tile .art radius), a tight gutter (drawer-layout.js), and nothing at rest: no line under it (name, trophy, flag),
+       no badges, no label edge, no pick or reject outline. The focused tile has a thin outline (so the keyboard works) and a selected one the
+       same; a hover shows the name faintly. Grid and Stacks are not touched. */
+    body.bento-view .stack-loupe { --tile-line: 0px; --photo-inset: 0px; }
+    body.bento-view .stack-loupe .frame-grid figure { background: none; border-radius: 10px; overflow: hidden; }
+    body.bento-view .stack-loupe .frame-grid figure > img:not(.winnow-zoom) { width: 100%; height: 100%; margin: 0; border-radius: 10px; object-fit: cover; }
+    body.bento-view .stack-loupe .frame-grid figure .flag-badge, body.bento-view .stack-loupe .frame-grid figure .q-badge,
+    body.bento-view .stack-loupe .frame-grid figure .badge-row, body.bento-view .stack-loupe .frame-grid figure .shortlist-mark,
+    body.bento-view .stack-loupe .frame-grid figure .tl-mark, body.bento-view .stack-loupe .frame-grid figure[data-label]::after { display: none !important; }
+    body.bento-view .stack-loupe .frame-grid figure .tile-line { left: 0; right: 0; bottom: 0; height: 22px; padding: 0 8px; background: linear-gradient(transparent, rgba(0,0,0,.6)); color: #fff; opacity: 0; transition: opacity .15s; pointer-events: none; }
+    body.bento-view .stack-loupe .frame-grid figure:hover .tile-line { opacity: .9; }
+    body.bento-view .stack-loupe .frame-grid figure.reject .tl-name { color: #fff; }
+    body.bento-view .stack-loupe .frame-grid figure:not(.focus):not(.selected)::before { display: none; }
+    body.bento-view .stack-loupe .frame-grid figure.focus::before, body.bento-view .stack-loupe .frame-grid figure.selected::before {
+      left: 0; top: 0; right: 0; bottom: 0; border: 2px solid var(--accent); border-radius: 10px; --bw: 2px;
+    }
+
     /* settings */
     dialog {
       background: var(--panel); color: var(--text); border: 1px solid var(--line);
