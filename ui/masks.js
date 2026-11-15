@@ -28,6 +28,7 @@ const MASK_LOCALS = [
   { k: "vibrance", label: "Vibrance", min: -100, max: 100, step: 1 },
   { k: "texture", label: "Texture", min: -100, max: 500, step: 1 },
   { k: "clarity", label: "Clarity", min: -100, max: 100, step: 1 },
+  { k: "smooth", label: "Smooth", min: 0, max: 100, step: 1, tip: "flatten creases and broad ridges in what the mask selects (paper backdrop, floor), keeping the grain, the colour and the light falloff" },
 ];
 
 /// What a component can select, and the sliders each kind has (all in the units the backend takes: percent of

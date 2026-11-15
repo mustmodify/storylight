@@ -25,6 +25,7 @@ pub mod look;
 pub mod masks;
 pub mod noise;
 pub mod rcd;
+pub mod smooth;
 mod cancel;
 pub mod rawread;
 

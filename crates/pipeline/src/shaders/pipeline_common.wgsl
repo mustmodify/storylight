@@ -709,6 +709,7 @@ struct MaskBlock {
     l2: vec4<f32>, // whites, blacks, temp, tint
     l3: vec4<f32>, // saturation, vibrance, texture, clarity
     comps: array<vec4<f32>, 8>,
+    l4: vec4<f32>, // smooth (#907: read by the smooth field's pass, not by the per-pixel adds)
 }
 struct MaskSet {
     blocks: array<MaskBlock, 8>,
@@ -734,9 +735,9 @@ fn raster_alpha(layer: i32, p: vec2<f32>) -> f32 {
 // What the masks add to the global sliders at this pixel.
 struct LocalAdj {
     ev: f32, contrast: f32, hi: f32, sh: f32, wh: f32, bl: f32,
-    temp: f32, tint: f32, sat: f32, vib: f32, tex: f32, cla: f32,
+    temp: f32, tint: f32, sat: f32, vib: f32, tex: f32, cla: f32, smooth_w: f32,
 }
-var<private> G_LOCAL: LocalAdj = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+var<private> G_LOCAL: LocalAdj = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 // What the range masks read of this pixel (see apply_masks): luminance, hue in degrees, saturation.
 var<private> G_MASK_V: f32 = 0.0;
 var<private> G_MASK_H: f32 = 0.0;
@@ -864,7 +865,7 @@ fn mask_alpha(i: u32, v: f32, h: f32, s: f32) -> f32 {
 // pixel's colour after the global white balance and Exposure, as the screen encodes it (luminance, hue,
 // saturation): a range mask does not move when its own local sliders change the pixel.
 fn apply_masks(raw: vec3<f32>) {
-    G_LOCAL = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    G_LOCAL = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     let n = min(u32(params.masks.x), 8u);
     if (n == 0u) {
         return;
@@ -895,6 +896,7 @@ fn apply_masks(raw: vec3<f32>) {
             G_LOCAL.vib = G_LOCAL.vib + a * b.l3.y;
             G_LOCAL.tex = G_LOCAL.tex + a * b.l3.z;
             G_LOCAL.cla = G_LOCAL.cla + a * b.l3.w;
+            G_LOCAL.smooth_w = G_LOCAL.smooth_w + a * b.l4.x;
         }
     }
 }

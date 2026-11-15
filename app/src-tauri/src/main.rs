@@ -1306,6 +1306,8 @@ pub(crate) struct LocalEdit {
     vibrance: f32,
     texture: f32,
     clarity: f32,
+    /// Smooth (#907): 0..100, how much of the mask's creases and broad ridges is flattened.
+    smooth: f32,
 }
 
 impl MaskEdit {
@@ -1364,6 +1366,7 @@ impl MaskEdit {
                 vibrance: n(l.vibrance),
                 texture: (l.texture / 100.0).clamp(-1.0, storylight_pipeline::TEXTURE_MAX),
                 clarity: n(l.clarity),
+                smooth: (l.smooth / 100.0).clamp(0.0, 1.0),
             },
         };
         // a mask with its eye shut adds nothing: its sliders are zero in the render (zero is exactly "nothing", the tests of #147), while
