@@ -245,7 +245,7 @@ const MASK_TILES = [
 ];
 
 /// How long the drill-in and the way back take, in ms: 280 x 1.25 (JW: "maybe 25% slower"), one constant so a later tweak is one line (#853).
-const MASK_MOTION_MS = 350;
+const MASK_MOTION_MS = 440; // 25% slower than 350 (JW 210, #903); 350 was 25% over the mockup's 280
 const MASK_MOTION_EASE = "cubic-bezier(.2,.8,.2,1)";
 
 /// The mask drawn over the photo now, counting from 1 (0 = none). View state.
@@ -646,16 +646,18 @@ function maskCardInner(m, i, head) {
 }
 
 /// The tools of a mask's card, in this place's order (the first is the last to collapse): the list's row has the eye and the trash, the open card's
-/// header the eye and Show where, and the X, which never collapses.
+/// header the eye, Show where, the trash and the X, which never collapses (JW 210, #903: the trash is in the header too, as in the list).
+/// (Show where, the overlay, stays a button there until JW settles the icons he asked about.)
 function maskTools(m, i, head) {
   const live = m.enabled !== false;
   return [
     { id: "eye", icon: live ? MASK_ICONS.eye : MASK_ICONS.eyeOff, label: live ? MASK_WORDS.eyeItemOn : MASK_WORDS.eyeItemOff, tip: live ? MASK_WORDS.eyeOn : MASK_WORDS.eyeOff, pressed: live, attrs: `data-mask-eye="${i}"`, cls: live ? " mask-eye" : " mask-eye off" },
     head
       ? { id: "where", icon: MASK_ICONS.where, label: MASK_WORDS.showWhere, pressedLabel: MASK_WORDS.hideWhere, tip: MASK_WORDS.showWhereTip, pressed: i + 1 === maskOverlay, attrs: `data-mask-where="${i}"`, cls: " mask-where" }
-      : { id: "del", icon: MASK_ICONS.trash, label: MASK_WORDS.delItem, tip: MASK_WORDS.trashTip, danger: true, attrs: `data-mask-del="${i}"` },
+      : null,
+    { id: "del", icon: MASK_ICONS.trash, label: MASK_WORDS.delItem, tip: MASK_WORDS.trashTip, danger: true, attrs: `data-mask-del="${i}"` },
     ...(head ? [{ id: "close", icon: MASK_ICONS.close, label: MASK_WORDS.close, tip: MASK_WORDS.closeTip, pin: true, attrs: `id="mask-back"`, cls: " mask-close" }] : []),
-  ];
+  ].filter(Boolean);
 }
 
 const maskToolRowOpts = (i) => ({ id: String(i), rowCls: "mask-card-ctl", btnCls: "mask-ibtn", more: { attrs: `data-mask-more="${i}"`, cls: " mask-more", tip: MASK_WORDS.moreTip, icon: MASK_ICONS.more } });
@@ -687,7 +689,6 @@ function maskMenuItems(m, i, head, host) {
     ...(head ? [] : [{ act: "where", label: i + 1 === maskOverlay ? MASK_WORDS.hideWhere : MASK_WORDS.showWhere, icon: MASK_ICONS.where, tip: MASK_WORDS.showWhereTip, run: run("where") }]),
     { act: "rename", label: MASK_WORDS.rename, icon: MASK_ICONS.rename, run: run("rename") },
     { act: "invert", label: MASK_WORDS.invertItem, icon: MASK_ICONS.invert, tip: MASK_WORDS.invertItemTip, checked: !!m.invert, run: run("invert") },
-    ...(head ? [{ act: "delete", label: MASK_WORDS.delItem, icon: MASK_ICONS.trash, tip: MASK_WORDS.trashTip, danger: true, run: run("delete") }] : []),
   ];
 }
 
