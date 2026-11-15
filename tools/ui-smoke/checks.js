@@ -632,6 +632,26 @@
     return { written, done() { if (was) Object.defineProperty(navigator, "clipboard", was); else delete navigator.clipboard; } };
   };
 
+  section("a Develop frame's round trip is taken apart (#920)", () => {
+    const o = performance.timeOrigin;
+    // sent at t0 = 100 (page time), taken by Rust 2 ms later, 3 ms in the queue (1 of it device checks), 1 ms applying, 0.8 ms rendering, 5 ms
+    // from the render thread's reply to the page's hands
+    const res = { latency_ms: 1.8, rx_unix_ms: o + 102, replied_unix_ms: o + 102 + 3 + 1 + 0.8 + 6, queue_ms: 3, check_ms: 1, apply_ms: 1, render_ms: 0.8 };
+    const t1 = 100 + 2 + 3 + 1 + 0.8 + 6 + 5;
+    const p = devFrameParts(90, 100, t1, res);
+    const near = (a, b) => Math.abs(a - b) < 0.01;
+    ok("the parts: the wait for the frame in flight, the way there, the queue (without the checks), the checks, the edits, the frame", near(p.input_wait, 10) && near(p.ipc_out, 2) && near(p.queue, 2) && near(p.check, 1) && near(p.apply, 1) && near(p.render, 0.8), JSON.stringify(p));
+    ok("...the hand-over inside Rust, the way back, and the whole round trip", near(p.hop, 6) && near(p.ipc_back, 5) && near(p.rtt, t1 - 100), JSON.stringify(p));
+    ok("...a reply without Rust's stamps (the stub's) gives the round trip and the wait only", (() => { const q = devFrameParts(90, 100, 130, { latency_ms: 1 }); return near(q.rtt, 30) && near(q.input_wait, 10) && q.queue === undefined; })());
+    const was = { ...devFrameLog };
+    devFrameLog.inputAt = 0;
+    devNoteInput("exposure");
+    const first = devFrameLog.inputAt;
+    devNoteInput("exposure");
+    ok("the slider's NAME is noted with the input, and the first input since the last frame is the one that counts", devFrameLog.k === "exposure" && first > 0 && devFrameLog.inputAt === first);
+    Object.assign(devFrameLog, was);
+  });
+
   section("the shortlist", () => {
     const body = document.getElementById("library-body");
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, develop: openInDevelop, map: { ...shortlistMap }, flags: { ...flagMap }, filter: flagFilter, groupings, html: body.innerHTML, fail: window.__SL_BUS_FAIL, sel: new Set(selectedGroupings) };

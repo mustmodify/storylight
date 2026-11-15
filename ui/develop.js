@@ -2245,6 +2245,7 @@ function buildDevelopPanel() {
       developState[k] = v;
       const fmt = row.fmt || ((x) => `${x > 0 && row.min < 0 ? "+" : ""}${Math.round(x)}`);
       host.querySelector(`[data-out="${k}"]`).textContent = fmt(v);
+      devNoteInput(k);
       pushDevelop();
     });
     // Persist on release only — input fires per drag pixel, change once.
@@ -2726,6 +2727,50 @@ function resetDevelop() {
   resetZoom();
 }
 
+// ---- where a Develop frame's time goes (#920, measure only) -------------------------------------------------------------------------
+// The slider being dragged (its NAME, never a value) and when the first input since the last frame went out arrived. pushDevelop stamps
+// each frame with them, and `devFrameNote` takes the round trip apart from what Rust says of its own half; the slow frames and one in ten of
+// the rest go to the event log as `ui.develop.frame`, with the slider's name.
+// (one object, not three variables: it is the page's scratch for the frame log, `k` the slider last moved and `at` when, `inputAt` when the first
+// input since the last frame was sent arrived (0 when none waits), `count` thins the log)
+const devFrameLog = { k: null, at: 0, inputAt: 0, count: 0 };
+function devNoteInput(k) {
+  const now = performance.now();
+  devFrameLog.k = k;
+  devFrameLog.at = now;
+  if (!devFrameLog.inputAt) devFrameLog.inputAt = now;
+}
+/// One frame's round trip in its parts, in milliseconds. `t0` is when the command was sent, `t1` when its answer reached the page, `res` what
+/// Rust answered; `input_wait` is how long the input waited for the frame in flight, `paint` how long the page took to draw next.
+function devFrameParts(inputAt, t0, t1, res) {
+  const n = (x) => (typeof x === "number" && isFinite(x) ? x : null);
+  const origin = performance.timeOrigin;
+  const out = { rtt: t1 - t0, input_wait: t0 - inputAt, core: n(res.latency_ms) };
+  if (n(res.rx_unix_ms) !== null && n(res.replied_unix_ms) !== null && n(res.queue_ms) !== null) {
+    out.ipc_out = res.rx_unix_ms - (origin + t0);
+    out.check = res.check_ms;
+    out.queue = Math.max(0, res.queue_ms - (res.check_ms || 0));
+    out.apply = res.apply_ms;
+    out.render = res.render_ms;
+    out.hop = res.replied_unix_ms - res.rx_unix_ms - res.queue_ms - res.apply_ms - res.render_ms;
+    out.ipc_back = origin + t1 - res.replied_unix_ms;
+  }
+  return out;
+}
+function devFrameNote(who, inputAt, t0, t1, res) {
+  if (!res || typeof EvLog === "undefined") return;
+  const parts = devFrameParts(inputAt, t0, t1, res);
+  const slow = parts.rtt >= 25;
+  if (!slow && ++devFrameLog.count % 10 !== 0) return;
+  const r = (x) => (x === null || x === undefined ? undefined : Math.round(x * 10) / 10);
+  requestAnimationFrame(() => {
+    const paint = performance.now() - t1;
+    const extra = { slider: who || "other", slow };
+    for (const [k, v] of Object.entries({ ...parts, paint })) if (k !== "rtt") extra[k] = r(v);
+    EvLog.event("develop.frame", { ms: parts.rtt, extra });
+  });
+}
+
 // loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let devRendering = false;
 // loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
@@ -2749,9 +2794,13 @@ async function pushDevelop() {
   devRendering = true;
   try {
     const t0 = performance.now();
+    const who = devFrameLog.k && t0 - devFrameLog.at < 400 ? devFrameLog.k : null; // the slider being dragged, for the frame log (#920)
+    const inputAt = devFrameLog.inputAt || t0;
+    devFrameLog.inputAt = 0;
     // effectiveEdit(), not developState: a group being held back renders at its
     // defaults while the sliders keep showing what they are set to.
-    const res = await invoke("set_params", { edit: effectiveEdit() });
+    const res = await invoke("set_params", { edit: effectiveEdit(), slider: who });
+    devFrameNote(who, inputAt, t0, performance.now(), res);
     statsEl.textContent = `Render: ${res.latency_ms.toFixed(1)} ms core\nRound-trip: ${(
       performance.now() - t0
     ).toFixed(1)} ms`;

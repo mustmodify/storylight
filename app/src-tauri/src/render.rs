@@ -50,6 +50,34 @@ use crate::{applog, apply_edit, DevelopEdit, CROP_TOOL_ACTIVE, OPEN_GEN, SUPERSE
 /// a non-raw that is wider than this ([`Viewport::decode_rgb_image`]).
 static MAX_TEXTURE_SIDE: AtomicU32 = AtomicU32::new(16384);
 
+/// Where the time of the last Develop frame went on the render thread (#920): the page asks for it after its `set_params` returns, so a
+/// frame's round trip can be taken apart. One request is in flight at a time (`pushDevelop`), so the last frame is the answered one.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct FrameStamps {
+    /// From the command handing the edit over to the render thread starting on its batch (the channel, the wake-up, any batch ahead of it).
+    pub queue_ms: f32,
+    /// The device checks before the batch (`Keeper::check` and `ensure`).
+    pub check_ms: f32,
+    /// The batch up to the frame: the edits applied.
+    pub apply_ms: f32,
+    /// The frame itself (`Target::render`).
+    pub render_ms: f32,
+    /// The wall clock, Unix microseconds, as the replies were sent.
+    pub replied_unix_us: u64,
+}
+
+static FRAME_STAMPS: std::sync::Mutex<FrameStamps> = std::sync::Mutex::new(FrameStamps { queue_ms: 0.0, check_ms: 0.0, apply_ms: 0.0, render_ms: 0.0, replied_unix_us: 0 });
+
+/// The stamps of the last Develop frame answered.
+pub fn frame_stamps() -> FrameStamps {
+    *FRAME_STAMPS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The wall clock in Unix microseconds (the page's `performance.timeOrigin + performance.now()` is on the same clock, to a millisecond or so).
+pub fn unix_us() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as u64).unwrap_or(0)
+}
+
 /// Settings > Image quality > Demosaic, for Develop's own viewport (`rcd_develop`, #711): the settings save keeps it, and
 /// the viewport reads it before each frame, so a change rebuilds an open 100% window at once.
 static DEVELOP_RCD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -233,8 +261,8 @@ pub enum Msg<T: Target> {
         sent: Instant,
         reply: Reply<Loaded<T::Stats>>,
     },
-    /// A slider edit; answered with the render's milliseconds.
-    Params { edit: DevelopEdit, reply: Reply<f32> },
+    /// A slider edit; answered with the render's milliseconds. `sent` is when the command took it, for the queue wait (#920).
+    Params { edit: DevelopEdit, reply: Reply<f32>, sent: Instant },
     CropTool { active: bool, guide: Option<u32> },
     /// The photo's lens correction on or off (#688): the profile to correct with, or none.
     Lens { lens: Option<LensProfile> },
@@ -515,6 +543,8 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
 /// What one batch leaves to do after it is applied.
 struct Pending<T: Target> {
     params: Vec<Reply<f32>>,
+    /// When the oldest edit of this batch was handed over (#920).
+    oldest_sent: Option<Instant>,
     loads: Vec<(Reply<Loaded<T::Stats>>, T::Stats, u128, Instant)>,
     dirty: bool,
 }
@@ -527,6 +557,8 @@ struct State<T: Target> {
     /// When a blank frame (`Msg::Blank`) finished presenting on its own, until
     /// the next photo's first frame replaces it.
     blank_shown: Option<Instant>,
+    /// How long the device checks before this batch took (#920).
+    check_ms: f32,
 }
 
 fn run<T, M, P, R>(rx: Receiver<Msg<T>>, make: M, mut place: P, reset: R)
@@ -549,7 +581,7 @@ where
         tell: false,
     };
     k.ensure();
-    let mut s: State<T> = State { histograms: Vec::new(), loaded_gen: 0, blank_shown: None };
+    let mut s: State<T> = State { histograms: Vec::new(), loaded_gen: 0, blank_shown: None, check_ms: 0.0 };
     let mut carry: Option<Msg<T>> = None;
     loop {
         let first = match carry.take() {
@@ -572,10 +604,12 @@ where
             batch.push(m);
         }
         // Shutting down: don't build a device on the way out.
+        let checking = Instant::now();
         if !batch.iter().any(|m| matches!(m, Msg::Quit)) {
             k.check();
             k.ensure();
         }
+        s.check_ms = checking.elapsed().as_secs_f32() * 1000.0;
         let mut quit = false;
         let painting = storylight_flight::span("viewport.batch", "render"); // the flight recorder (#763)
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -654,7 +688,7 @@ fn apply_batch<T, P>(
     let last_rect = last(|m| matches!(m, Msg::Rect { .. }));
     let last_panes = last(|m| matches!(m, Msg::Panes(_)));
 
-    let mut p: Pending<T> = Pending { params: Vec::new(), loads: Vec::new(), dirty: false };
+    let mut p: Pending<T> = Pending { params: Vec::new(), oldest_sent: None, loads: Vec::new(), dirty: false };
     let mut tiles: Vec<(u32, Reply<TilePixels>)> = Vec::new();
     let mut coverages: Vec<Reply<(f32, f32)>> = Vec::new();
     let mut mask_thumbs: Vec<(Vec<u32>, Reply<Vec<MaskThumb>>)> = Vec::new();
@@ -740,12 +774,13 @@ fn apply_batch<T, P>(
                     }
                 }
             }
-            Msg::Params { edit, reply } => {
+            Msg::Params { edit, reply, sent } => {
                 let Some(t) = target.as_mut() else {
                     let _ = reply.send(Err("viewport not ready".into()));
                     continue;
                 };
                 p.params.push(reply);
+                p.oldest_sent.get_or_insert(sent);
                 if Some(i) == last_params {
                     t.apply(&edit);
                     p.dirty = true;
@@ -806,10 +841,16 @@ fn apply_batch<T, P>(
             });
         }
     };
+    let apply_ms = start.elapsed().as_secs_f32() * 1000.0;
+    let rendering = Instant::now();
     let rendered: Result<(), String> = match (p.dirty, target.as_mut()) {
-        (true, Some(t)) => t.render().map_err(|e| e.to_string()),
+        (true, Some(t)) => {
+            let _frame = storylight_flight::span("develop.render", "render"); // the flight recorder (#920)
+            t.render().map_err(|e| e.to_string())
+        }
         _ => Ok(()),
     };
+    let render_ms = rendering.elapsed().as_secs_f32() * 1000.0;
     if let Err(e) = &rendered {
         applog::warn("render", &format!("render failed: {e}"));
     }
@@ -824,6 +865,13 @@ fn apply_batch<T, P>(
     // slider moves); each photo load that drew is an event, below
     if rendered.is_ok() && !p.params.is_empty() && ms >= SLOW_RENDER_MS {
         crate::page_events::event(crate::applog::Event::new("render.slow").ms(f64::from(ms)).n(p.params.len() as u64));
+    }
+    if let Some(sent) = p.oldest_sent {
+        // where this frame's time went (#920): the queue before the thread took it, then the checks, the edits, the frame
+        let queue_ms = sent.elapsed().as_secs_f32() * 1000.0 - ms;
+        let queue_us = (queue_ms.max(0.0) * 1000.0) as u64;
+        storylight_flight::record("develop.queue", "render", storylight_flight::now_us().saturating_sub(queue_us + (ms * 1000.0) as u64), queue_us);
+        *FRAME_STAMPS.lock().unwrap_or_else(|e| e.into_inner()) = FrameStamps { queue_ms: queue_ms.max(0.0), check_ms: s.check_ms, apply_ms, render_ms, replied_unix_us: unix_us() };
     }
     for r in p.params {
         let _ = r.send(rendered.clone().map(|_| ms));
@@ -1022,7 +1070,7 @@ mod tests {
 
     fn params(r: &Render<Fake>, exposure: f32) -> oneshot::Receiver<Result<f32, String>> {
         let (tx, rx) = oneshot::channel();
-        r.send(Msg::Params { edit: edit(exposure), reply: tx });
+        r.send(Msg::Params { edit: edit(exposure), reply: tx, sent: Instant::now() });
         rx
     }
 
@@ -1316,6 +1364,28 @@ mod tests {
                 Err(TIMED_OUT.to_string())
             );
         });
+    }
+
+    /// Where a frame's time went (#920): the render thread says how long the frame itself took, how long the edit waited behind another batch,
+    /// and when it replied (the wall clock), for the page to take its round trip apart.
+    #[test]
+    fn a_frame_says_where_its_time_went() {
+        let _g = gen_lock();
+        let (r, _log) = start(40);
+        rect(&r, 10.0, 10.0);
+        assert!(wait(params(&r, -1.0)).is_ok());
+        // a second edit arrives while the first batch's frame is on: its wait is about the rest of that frame
+        let first = params(&r, 0.0);
+        std::thread::sleep(Duration::from_millis(10));
+        let second = params(&r, 1.0);
+        assert!(wait(first).is_ok());
+        let after_first = frame_stamps();
+        assert!(after_first.render_ms >= 35.0, "the frame took its 40 ms: {after_first:?}");
+        assert!(wait(second).is_ok());
+        let f = frame_stamps();
+        assert!(f.render_ms >= 35.0, "{f:?}");
+        assert!(f.queue_ms >= 15.0, "the second edit waited behind the first frame: {f:?}");
+        assert!(f.replied_unix_us > 0 && unix_us().saturating_sub(f.replied_unix_us) < 5_000_000, "{f:?}");
     }
 
     /// A drag that outpaces the GPU: every tick queued behind a slow render

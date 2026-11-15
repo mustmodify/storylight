@@ -569,6 +569,14 @@ async fn list_profiles(model: String) -> Result<Vec<String>, String> {
 #[derive(Serialize)]
 struct RenderResult {
     latency_ms: f32,
+    /// Where the frame's time went (#920), for the page to put its round trip together: the wall clock as the command was taken and as the
+    /// render thread replied (Unix milliseconds), and the render thread's own parts.
+    rx_unix_ms: f64,
+    replied_unix_ms: f64,
+    queue_ms: f32,
+    check_ms: f32,
+    apply_ms: f32,
+    render_ms: f32,
 }
 
 /// Where the viewport sits, in CSS pixels; a zero size hides it. Sent to the
@@ -1578,11 +1586,28 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
 /// drawn, with how long the render thread spent on it; the UI keeps one in
 /// flight and sends the latest when it returns (`pushDevelop`).
 #[tauri::command]
-async fn set_params(app: tauri::AppHandle, edit: DevelopEdit) -> Result<RenderResult, String> {
+async fn set_params(app: tauri::AppHandle, edit: DevelopEdit, slider: Option<String>) -> Result<RenderResult, String> {
+    let rx_us = render::unix_us();
+    let rx_flight_us = storylight_flight::now_us();
     let (tx, rx) = tokio::sync::oneshot::channel();
-    app.state::<AppState>().render.send(render::Msg::Params { edit, reply: tx });
+    app.state::<AppState>().render.send(render::Msg::Params { edit, reply: tx, sent: std::time::Instant::now() });
     let latency_ms = render::await_reply("set_params", rx).await?;
-    Ok(RenderResult { latency_ms })
+    // the flight recorder (#920): the whole command, named for the slider being dragged (a name only, never a value)
+    let name = match slider.as_deref() {
+        Some(s) if !s.is_empty() && s.len() <= 32 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') => format!("develop.cmd:{s}"),
+        _ => "develop.cmd".to_string(),
+    };
+    storylight_flight::record(storylight_flight::intern(&name), "render", rx_flight_us, storylight_flight::now_us().saturating_sub(rx_flight_us));
+    let f = render::frame_stamps();
+    Ok(RenderResult {
+        latency_ms,
+        rx_unix_ms: rx_us as f64 / 1000.0,
+        replied_unix_ms: f.replied_unix_us as f64 / 1000.0,
+        queue_ms: f.queue_ms,
+        check_ms: f.check_ms,
+        apply_ms: f.apply_ms,
+        render_ms: f.render_ms,
+    })
 }
 
 /// Turn the open photo's lens correction on or off (#688): the viewport corrects with the photo's lens profile or
