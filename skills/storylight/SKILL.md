@@ -65,7 +65,7 @@ The user can LOCK a collection with a password of its own in Storylight. You can
 
 | Tool | Use it to | Cost |
 |---|---|---|
-| `screen_get` | see what the user is looking at in the app | instant |
+| `screen_get` | see what the user is looking at in the app: the screen, the open collection (name and `collection_id`), stack, the photo in front and the selected photos. **"The current photo" = leave `collection_id` and `filenames` out** of a per-photo tool (`develop_get`, `histogram_get`, `frame_render`, `photo_flag_set` and the like); the reply names the photo it used | instant |
 | `collection_list` | get `collection_id`s, with each shoot's frame count, dates, stacks and whether tags are ready, and its `access` (`locked`, `unlocked in Storylight for N more minutes`, `archived`, `sensitive`) (start here) | instant |
 | `frame_list` | enumerate a collection's filenames, flags, capture times, camera-fact tags; filter `flag:"pick"` etc. `sort:"time"` gives shoot order (filename order is not, when the camera's counter wraps, e.g. _T1A9999 then _T1A0001) | catalog only, fast |
 | `sheet_list` | a collection's stacks in shoot order: `stack_id`, name, size, first-last frame (singles listed apart) | fast |
