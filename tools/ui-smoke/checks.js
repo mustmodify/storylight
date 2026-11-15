@@ -15773,10 +15773,17 @@
         st.spans = Array.from({ length: 2500 }, (_, i) => sp("handler.load", i % 3 ? "handler" : "decode", at(1) + i * 10_000, 3000 + (i % 7) * 4000));
         st.marks = Array.from({ length: 40 }, (_, i) => ({ n: "event." + i, at: at(2) + i * 600_000, ms: null }));
         st.now = NOW; st.at = performance.now();
-        ganttDraw();
-        let total = 0;
-        for (let i = 0; i < 20; i++) total += ganttDraw();
-        ok("#817: a frame costs under 1 ms with 2500 spans and 40 events", total / 20 < 1, `${(total / 20).toFixed(2)} ms`);
+        // 15 measured frames after 3 warm-up ones (#911). The bar is on the 4th fastest (the lower quartile): under 1 ms; and the 12th fastest (the upper
+        // quartile) must be under 4 ms. The frame's wall time is all the page can read, and another process taking the core only ever makes a frame
+        // SLOWER: measured on this machine the idle median is 0.4 ms, and with another suite running alongside a run's median went up to 0.9 to 1.5 ms
+        // while its fastest frames stayed at 0.3 to 0.8 ms. So a median fails on load alone (2 of 15 runs), where a low quantile does not; and a cost
+        // that is really in the frame raises every frame, the fastest too, so it still fails (planted: +2 ms fails). The upper quartile guards a frame that
+        // is slow most of the time, not one spike (a loaded frame was seen at 3.9 ms, so a cap on the worst frame would flake). No gate on how loaded the
+        // machine is: a skip under load would hide a regression.
+        for (let i = 0; i < 3; i++) ganttDraw();
+        const costs = Array.from({ length: 15 }, () => ganttDraw()).sort((a, b) => a - b);
+        const lowerQuartile = costs[3], upperQuartile = costs[11];
+        ok("#817: a frame costs under 1 ms (the 4th fastest of 15, after 3 warm-up frames) with 2500 spans and 40 events, and the 12th fastest under 4 ms", lowerQuartile < 1 && upperQuartile < 4, `4th fastest ${lowerQuartile.toFixed(2)} ms, 12th fastest ${upperQuartile.toFixed(2)} ms, median ${costs[7].toFixed(2)} ms, worst ${costs[14].toFixed(2)} ms`);
         r.open("gantt");
         r.key("Enter");
         await wait(100);
