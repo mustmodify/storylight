@@ -106,7 +106,8 @@ function applyBodyClasses() {
   const v = SL.getState().view.library;
   const cl = document.body.classList;
   cl.toggle("loupe-open", v.level >= 2 && !!v.stack);
-  cl.toggle("shortlist-view", v.stack === SLState.SHORTLIST_KEY); // (not the const of ui/shortlist.js: this runs while library.js loads) the Shortlist view (#839): the drawer is the page, there is no stack column
+  cl.toggle("grid-view", v.stack === SLState.GRID_KEY); // (not the const of ui/shortlist.js: this runs while library.js loads) the Grid view (#839): the drawer is the page, there is no stack column
+  cl.toggle("bento-view", v.stack === SLState.GRID_KEY && v.view === "bento"); // the Bento layout of the Grid view (#900)
   cl.toggle("preview-view-open", v.level === 3);
   // the stack's head button is ✕ (close the stack) and, in preview-view, » (close the photo; the stack stays), #881
   for (const b of document.querySelectorAll('.stack-loupe [data-act="back"]')) b.title = v.level === 3 ? "Expand: close the photo (Esc)" : "Close the stack (Esc)";
@@ -324,9 +325,9 @@ function enterStackColumn() {
   flipFrom(first);
 }
 
-/// The Shortlist view's counterpart of enterStackColumn (#839): the column's geometry (its variables, which the preview's frame column and the picture's
-/// place are measured from) is set, but the stack cards are not shown (body.shortlist-view hides them), so there is nothing to slide.
-function enterShortlistColumn() {
+/// The Grid view's counterpart of enterStackColumn (#839): the column's geometry (its variables, which the preview's frame column and the picture's
+/// place are measured from) is set, but the stack cards are not shown (body.grid-view hides them), so there is nothing to slide.
+function enterGridColumn() {
   if (stackCol) return;
   const view = views.library;
   const sb = view.offsetWidth - view.clientWidth;

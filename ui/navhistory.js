@@ -24,7 +24,7 @@ function navLocation(view) {
     if (loc.coll && lib.stack) {
       loc.stack = lib.stack;
       loc.level = lib.level;
-      if (lib.stack === SLState.SHORTLIST_KEY) loc.view = "shortlist";
+      if (lib.stack === SLState.GRID_KEY) loc.view = lib.view === "bento" ? "bento" : "grid";
       if (lib.level === 3) loc.photo = lib.photo;
     }
     return loc;
@@ -77,7 +77,7 @@ function navCanRestore(loc) {
   if (loc.screen !== "library") return true;
   if (!loc.coll) return true;
   if (openCollection && samePath(openCollection.path, loc.coll)) {
-    if (loc.stack && loc.stack !== SLState.SHORTLIST_KEY && !groupings.some((g) => g.key === loc.stack)) return false;
+    if (loc.stack && loc.stack !== SLState.GRID_KEY && !groupings.some((g) => g.key === loc.stack)) return false;
     return true;
   }
   if (Array.isArray(collections) && collections.length) return collections.some((c) => samePath(c.path, loc.coll));
@@ -137,8 +137,8 @@ async function navGoto(loc) {
     if (loc.scroll != null) views.library.scrollTop = loc.scroll;
     return true;
   }
-  if (loc.stack === SLState.SHORTLIST_KEY) {
-    if (!shortlistViewOpen()) openShortlistView();
+  if (loc.stack === SLState.GRID_KEY) {
+    if (!gridViewOpen()) openGridView();
     return true;
   }
   let plan = SLState.restore.plan({ path: loc.coll, stack: loc.stack, level: loc.level, photo: loc.photo }, SL.getState().data);

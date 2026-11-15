@@ -156,8 +156,8 @@ function applyFlagFilter() {
     empty.classList.toggle("no-flags", emptyFlagFilter(flagFilter)); // nothing chosen: the empty state says so (index.html)
   }
   paintFilterCounts(flagCounts()); // a flag changed (or a stack arrived): the card's counts follow
-  paintCollectionViewCard(); // ...and the View card's shortlist count (#839)
-  const slCard = document.getElementById("card-filter-shortlist"); // the Shortlist view's own Filter card follows the filter, whoever changed it
+  paintCollectionViewCard();
+  const slCard = document.getElementById("card-filter-grid"); // the Grid view's own Filter card follows the filter, whoever changed it
   if (slCard) {
     const letters = FILTER_LETTERS[flagFilter] || flagFilter;
     slCard.querySelectorAll("input[data-flag]").forEach((i) => (i.checked = String(letters).includes(i.dataset.flag)));
@@ -187,8 +187,6 @@ function loupeSubText(g) {
   const v = visibleStacks([g], flagFilter)[0];
   const shown = v ? v.frames.length : 0;
   const hidden = g.frames.length - shown;
-  // the Shortlist view's header: "15 on the shortlist", and what a filter hides (#839)
-  if (isShortlistStack(g)) return hidden ? `${shown} of ${g.frames.length} on the shortlist \u00b7 ${hidden} hidden` : `${shown} on the shortlist`;
   return `${shown} photo${shown === 1 ? "" : "s"}${hidden ? ` \u00b7 ${hidden} hidden` : ""}`;
 }
 
@@ -435,10 +433,10 @@ SL.render((next, prev) => {
     if ((a.flag || 0) !== (b.flag || 0) || !!a.shortlisted !== !!b.shortlisted) changed.push(k);
   }
   if (!changed.length) return;
+  syncGridDrawer(); // the Grid view with Shortlisted ticked: a photo that came on or off the shortlist comes into or leaves it (first: it reads the order the drawer was settled in, which a re-rank below would replace)
   rankingAfterFlag(changed);
   const panel = document.querySelector(".stack-loupe .frame-panel");
   if (panel) paintFlags(panel);
-  syncShortlistDrawer(); // the Shortlist view: a photo that came on or off the shortlist comes into or leaves it (#839)
   // only the cards that hold a changed photo need their flag marks again (the grid's own stale check inside still looks at all)
   const changedSet = new Set(changed);
   const cards = new Set(groupings.filter((g) => g.frames.some((f) => changedSet.has(pathKey(f.path)))).map((g) => g.key));

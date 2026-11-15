@@ -873,7 +873,7 @@ let lastScreen = null;
 function stackMode(s = {
   full: typeof fullView !== "undefined" && !!fullView,
   winnow: typeof winnowState !== "undefined" && !!winnowState.on,
-  shortlist: typeof shortlistViewOpen === "function" && shortlistViewOpen(),
+  shortlist: typeof gridViewOpen === "function" && gridViewOpen(),
   preview: typeof previewViewIsOpen === "function" && previewViewIsOpen(),
 }) {
   if (s.full) return "full view";

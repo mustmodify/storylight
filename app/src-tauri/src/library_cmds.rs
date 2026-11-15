@@ -115,7 +115,7 @@ pub fn collection_photos(cat: &storylight_catalog::Catalog, path: &str) -> Vec<(
 
 /// The photos of the collections at `paths` (#871): `{path: [[photo, file name], ...]}`; a Locked collection that is not open answers an empty list.
 #[tauri::command(async)]
-pub fn library_photos(
+pub fn library_grid(
     cat: tauri::State<'_, CatalogState>,
     state: tauri::State<'_, crate::privacy::PrivacyState>,
     paths: Vec<String>,

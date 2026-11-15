@@ -222,11 +222,11 @@ function backToGrouping() {
   // openGrouping). Open the stack again: the one that holds the frame being left,
   // found by membership because a scan may have changed its key meanwhile (#312).
   const cur = developContext.frames[developContext.index];
-  if (developContext.key === SHORTLIST_KEY) {
-    // it was the Shortlist view's: open that view again (it is derived, so there is no real stack to find), on the photo being left (#839)
-    openShortlistView();
+  if (developContext.key === GRID_KEY) {
+    // it was the Grid view's: open that view again (it is derived, so there is no real stack to find), on the photo being left (#839)
+    openGridView();
     const here = loupeFrames.find((f) => cur && f.path === cur.path);
-    const sg = shortlistViewOpen() ? openLoupeG : null;
+    const sg = gridViewOpen() ? openLoupeG : null;
     if (!here || !sg) return;
     focusFile = here.filename;
     frameSelection = new Set([focusFile]);
