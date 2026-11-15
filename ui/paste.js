@@ -10,6 +10,8 @@
 const SETTINGS_GROUPS = [
   { id: "light", name: "Light", on: true, keys: ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "curve_highlights", "curve_lights", "curve_darks", "curve_shadows"] },
   { id: "colour", name: "Color", on: true, keys: ["temp", "tint", "vibrance", "saturation", "profile"] },
+  { id: "hsl", name: "Color mixer", on: true, keys: ["hsl_hue_red", "hsl_hue_orange", "hsl_hue_yellow", "hsl_hue_green", "hsl_hue_aqua", "hsl_hue_blue", "hsl_hue_purple", "hsl_hue_magenta", "hsl_sat_red", "hsl_sat_orange", "hsl_sat_yellow", "hsl_sat_green", "hsl_sat_aqua", "hsl_sat_blue", "hsl_sat_purple", "hsl_sat_magenta", "hsl_lum_red", "hsl_lum_orange", "hsl_lum_yellow", "hsl_lum_green", "hsl_lum_aqua", "hsl_lum_blue", "hsl_lum_purple", "hsl_lum_magenta"] },
+  { id: "grading", name: "Color grading", on: true, keys: ["grading_shadows_hue", "grading_shadows_sat", "grading_shadows_lum", "grading_midtones_hue", "grading_midtones_sat", "grading_midtones_lum", "grading_highlights_hue", "grading_highlights_sat", "grading_highlights_lum", "grading_global_hue", "grading_global_sat", "grading_global_lum", "grading_blending", "grading_balance"] },
   { id: "detail", name: "Detail", on: true, keys: ["sharpen_amount", "sharpen_radius", "sharpen_masking", "noise_luminance", "noise_color"] },
   { id: "effects", name: "Effects", on: true, keys: ["texture", "clarity", "dehaze", "encrisp", "vignette_amount", "vignette_midpoint", "vignette_feather", "vignette_roundness"] },
   { id: "geometry", name: "Geometry", on: false, keys: ["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v", "lens_correction"] },
