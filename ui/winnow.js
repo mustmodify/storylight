@@ -228,28 +228,29 @@ function winnowPaintHeader() {
   }
 }
 
-/// A page of photos with aspects `ars`, as large as they fit in `w` x `h` with `gap` between them. A photo's tile is its
-/// picture plus `x` across and `y` down (zero for a bare photo; the stack view's margins and name line for a tile). Returns
-/// { mode: "grid", cols, cellW, cellH, boxes } (equal cells, each photo fitted into its cell) or { mode: "rows", boxes }
-/// (mixed orientations: rows that share a height), `boxes` the width and height of every tile, in order.
+/// The Survey layout (#904, Lightroom's Survey view): `ars` (width / height of each photo) in EQUAL cells, columns x rows, the column count (1 to n) whose
+/// fitted photos cover the most picture in the `w` x `h` room, with `gap` between cells. A photo is its picture plus `x` across and `y` down (zero for a bare
+/// photo; the stack view's margins and name line for a tile), fitted inside its cell keeping its shape, so a portrait and a landscape come out about the
+/// same size. Returns { cols, rows, cellW, cellH, boxes }, `boxes` the width and height of every tile, in order. The last row is as short as it is; the
+/// view centres it.
 function winnowArrange(ars, w, h, gap, x, y) {
-  // ONE height for every photo of the page (#904): the tallest at which the photos, flowed in order into rows of the room's width, still fit the room's
-  // height. Row after row of a different height made a lone portrait taller than its neighbours, and a landscape on a row of its own could outgrow the room.
-  const tileW = (hh, a) => Math.floor(hh * a) + x;
-  const flow = (hh) => {
-    let rows = 1, cur = 0;
-    for (const a of ars) {
-      const tw = tileW(hh, a);
-      if (cur > 0 && cur + gap + tw > w) { rows++; cur = tw; } else cur += (cur > 0 ? gap : 0) + tw;
-    }
-    return rows;
+  const n = ars.length;
+  if (!n || w <= 0 || h <= 0) return { cols: 1, rows: 1, cellW: Math.max(0, w), cellH: Math.max(0, h), boxes: [] };
+  const fit = (cellW, cellH, a) => {
+    const pw = Math.max(1, Math.min(cellW - x, (cellH - y) * a));
+    return { w: Math.floor(pw) + x, h: Math.floor(pw / a) + y, area: pw * (pw / a) };
   };
-  const fits = (hh) => ars.every((a) => tileW(hh, a) <= w) && flow(hh) * (hh + y) + (flow(hh) - 1) * gap <= h;
-  let lo = 1, hi = Math.max(1, h - y);
-  if (!fits(lo)) hi = lo; // a room too small for any size: the smallest tiles, never bigger than the room allows
-  else for (let k = 0; k < 24; k++) { const mid = (lo + hi) / 2; if (fits(mid)) lo = mid; else hi = mid; }
-  const hh = Math.max(1, Math.floor(lo));
-  return { mode: "rows", rowH: hh, boxes: ars.map((a) => ({ w: tileW(hh, a), h: hh + y })) };
+  let best = null;
+  for (let cols = 1; cols <= n; cols++) {
+    const rows = Math.ceil(n / cols);
+    const cellW = Math.floor((w - gap * (cols - 1)) / cols), cellH = Math.floor((h - gap * (rows - 1)) / rows);
+    if (cellW <= x || cellH <= y) continue;
+    const boxes = ars.map((a) => fit(cellW, cellH, a));
+    const area = boxes.reduce((sum, b) => sum + b.area, 0);
+    if (!best || area > best.area + 1e-6) best = { cols, rows, cellW, cellH, boxes, area };
+  }
+  if (!best) best = { cols: 1, rows: n, cellW: Math.max(1, Math.floor(w)), cellH: Math.max(1, Math.floor((h - gap * (n - 1)) / n)), boxes: ars.map(() => ({ w: 1, h: 1 })) };
+  return { cols: best.cols, rows: best.rows, cellW: best.cellW, cellH: best.cellH, boxes: best.boxes.map((b) => ({ w: b.w, h: b.h })) };
 }
 
 /// The room a Winnow page has: the drawer's scroll area less its padding, { w, h }, or null when there is none to measure.
@@ -263,15 +264,17 @@ function winnowRoom(grid) {
   };
 }
 
-/// Fewest picture height a page is worth, and the most photos a page of this room holds at it (#904: fewer per page when the window is small,
-/// so a photo is never a thumbnail; WINNOW_PAGE_MAX is still the most).
-const WINNOW_MIN_H = 130;
+/// The most photos a page of this room holds (#904): at most WINNOW_PAGE_MAX, and fewer while the equal cells would be under WINNOW_MIN_CELL of the room's
+/// height (a typical 3:2 landscape decides the column count; the pages' sizes are then even, winnowPages).
+const WINNOW_MIN_CELL = 0.25;
 function winnowPageCap(room = winnowRoom()) {
   if (!room || room.w <= 0 || room.h <= 0) return WINNOW_PAGE_MAX;
-  const x = winnowState.details ? 8 : 0, y = winnowState.details ? TILE_LINE + 8 : 0, gap = 8;
-  const rows = Math.max(1, Math.floor((room.h + gap) / (WINNOW_MIN_H + y + gap)));
-  const across = Math.max(1, Math.floor((room.w + gap) / (WINNOW_MIN_H * 1.5 + x + gap)));
-  return Math.max(1, Math.min(WINNOW_PAGE_MAX, rows * across));
+  const x = winnowState.details ? 8 : 0, y = winnowState.details ? TILE_LINE + 8 : 0;
+  for (let n = WINNOW_PAGE_MAX; n > 1; n--) {
+    const a = winnowArrange(Array(n).fill(1.5), room.w, room.h, 8, x, y);
+    if (a.cellH >= room.h * WINNOW_MIN_CELL) return n;
+  }
+  return 1;
 }
 
 /// layoutDrawer's Winnow half: one page of the pass's figures, as large as the window allows, in the arrangement that
@@ -290,11 +293,11 @@ function winnowLayout(grid) {
     f.classList.toggle("winnow-off", !onPage.has(f));
     f.style.width = "";
     f.style.height = "";
+    f.style.margin = "";
   }
-  if (!page.length) {
-    grid.style.removeProperty("--winnow-cols");
-    return true;
-  }
+  grid.style.width = "";
+  grid.style.marginInline = "";
+  if (!page.length) return true;
   const w = room ? room.w : grid.clientWidth;
   const h = room ? room.h : 400;
   winnowDeclarePage(page);
@@ -305,15 +308,15 @@ function winnowLayout(grid) {
   const tile = winnowState.details;
   const a = winnowArrange(ars, w, h, GAP, tile ? 8 : 0, tile ? TILE_LINE + 8 : 0);
   grid.style.minHeight = `${Math.floor(h)}px`;
-  grid.classList.toggle("winnow-rows", a.mode === "rows");
-  if (a.mode === "grid") {
-    grid.style.setProperty("--winnow-cols", String(a.cols));
-    grid.style.setProperty("--winnow-cell-w", `${a.cellW}px`);
-    grid.style.setProperty("--winnow-cell-h", `${a.cellH}px`);
-  }
+  // the container is exactly `cols` cells wide, so the rows break where the Survey wants them; each figure sits centred in its own cell (its margins
+  // make up the rest of the cell), and a shorter last row is centred by the container
+  grid.style.width = `${a.cols * a.cellW + GAP * (a.cols - 1)}px`;
+  grid.style.marginInline = "auto";
   page.forEach((f, i) => {
-    f.style.width = `${a.boxes[i].w}px`;
-    f.style.height = `${a.boxes[i].h}px`;
+    const b = a.boxes[i];
+    f.style.width = `${b.w}px`;
+    f.style.height = `${b.h}px`;
+    f.style.margin = `${Math.floor((a.cellH - b.h) / 2)}px ${Math.floor((a.cellW - b.w) / 2)}px ${Math.ceil((a.cellH - b.h) / 2)}px ${Math.ceil((a.cellW - b.w) / 2)}px`;
   });
   return true;
 }
