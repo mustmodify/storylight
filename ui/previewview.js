@@ -54,6 +54,12 @@ function previewViewEl() {
   el.querySelector(".pv-photo").insertAdjacentHTML("beforeend", `<button class="pv-info-btn mask-ibtn" type="button" title="Info" aria-pressed="false">${maskIcon('<circle cx="12" cy="12" r="9"/><path d="M12 8h.01"/><path d="M11 12h1v4h1"/>')}</button>`);
   document.getElementById("view-library").appendChild(el);
   el.querySelector(".pv-edit").addEventListener("click", () => previewViewEdit());
+  // right-click the photo: Copy file path (#916)
+  el.querySelector(".pv-photo").addEventListener("contextmenu", (ev) => {
+    if (!previewView) return;
+    ev.preventDefault();
+    showPathMenu(ev.clientX, ev.clientY, { paths: [previewView.path], offline: !!(openCollection && openCollection.offline) });
+  });
   el.querySelector(".pv-info-btn").addEventListener("click", (ev) => {
     ev.stopPropagation();
     pvInfoModeSet(pvInfoShown() ? "off" : "on");

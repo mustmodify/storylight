@@ -345,6 +345,12 @@ async function renderLibraryRoot() {
   if (renderLibraryRoot.keep != null) { views.library.scrollTop = renderLibraryRoot.keep; renderLibraryRoot.keep = null; }
   document.querySelectorAll(".coll-card").forEach((el) => {
     el.onclick = () => libraryOpenCollection(collections[Number(el.dataset.i)]);
+    // right-click a card: Copy folder path (#916)
+    el.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      const c = collections[Number(el.dataset.i)];
+      showPathMenu(ev.clientX, ev.clientY, { paths: [c.path], folder: true, offline: !!c.offline });
+    });
   });
 }
 

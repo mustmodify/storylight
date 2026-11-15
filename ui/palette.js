@@ -138,7 +138,7 @@ function paletteWelcomeRows() {
 // ------------------------------------------------------------------ reading the line
 
 function paletteParse(text) {
-  const t = String(text).replace(/^\s*\/?\s*/, "");
+  const t = String(text).replace(/^\s*\/?\s*/, "").replace(/^copy\s+path\b/i, "copypath"); // "copy path" is one word (#916)
   const m = /^(\S*)(\s+)?([\s\S]*)$/.exec(t);
   return { cmdTok: m[1], spaced: !!m[2], rest: m[3] || "" };
 }
@@ -475,6 +475,19 @@ function paletteStageB(entry, rest, p, spaced = false) {
       p,
       rows: [{ kind: "note", label: on ? "close the live timeline" : "dock the live timeline at the bottom: the last 30 seconds of what Storylight is doing" }],
       plan: extra ? need("gantt takes nothing after it") : { run: () => SL.dispatch({ type: "gantt.open.set", on: !on }), what: on ? "close the timeline" : "open the timeline", word },
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
+  if (entry.view === "copyPath") {
+    // /copy path (#916): the selection's file paths, else the current photo's, one per line
+    const extra = rest.trim();
+    const paths = copyPathTargets();
+    return {
+      p,
+      rows: [{ kind: "note", label: paths.length ? `copy ${paths.length === 1 ? "the file path" : `${paths.length} file paths`} to the clipboard` : "select a photo first" }],
+      plan: extra ? need("copy path takes nothing after it") : !paths.length ? need("select a photo first") : { run: () => copyPathsToClipboard(paths), what: paths.length === 1 ? "copy the file path" : `copy ${paths.length} file paths`, word },
       entry,
       stage: "target",
       marks: [],
