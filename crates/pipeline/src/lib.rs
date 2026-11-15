@@ -18,6 +18,7 @@ pub mod dcp;
 pub mod dngpack;
 pub mod hdr;
 pub mod hdr_regions;
+pub mod haze;
 pub mod hsl_grade;
 pub mod lens;
 pub mod lensfun;
@@ -2307,7 +2308,7 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
         entries: &[
             wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                     view_dimension: wgpu::TextureViewDimension::D2,
@@ -2317,13 +2318,13 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -2334,7 +2335,7 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
             // The full-resolution window (`Detail`), or a 1×1 stand-in.
             wgpu::BindGroupLayoutEntry {
                 binding: 3,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                     view_dimension: wgpu::TextureViewDimension::D2,
@@ -2346,7 +2347,7 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
             // reduction is on (`ImagePlane::denoised`), else binding 0 again.
             wgpu::BindGroupLayoutEntry {
                 binding: 4,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                     view_dimension: wgpu::TextureViewDimension::D2,
@@ -2357,7 +2358,7 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
             // The edge-aware base plane (`ImagePlane::base`), or the stand-in.
             wgpu::BindGroupLayoutEntry {
                 binding: 5,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                     view_dimension: wgpu::TextureViewDimension::D2,
@@ -2368,14 +2369,14 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
             // The masks (`masks::pack`).
             wgpu::BindGroupLayoutEntry {
                 binding: 6,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                 count: None,
             },
             // The masks' rasters (`Viewport::set_mask_raster`).
             wgpu::BindGroupLayoutEntry {
                 binding: 7,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                     view_dimension: wgpu::TextureViewDimension::D2Array,
@@ -2386,7 +2387,7 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
             // Lightroom's measured slider effects (`lr_tone`), read with textureLoad.
             wgpu::BindGroupLayoutEntry {
                 binding: 8,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: false },
                     view_dimension: wgpu::TextureViewDimension::D2,
@@ -2397,7 +2398,7 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
             // How dark each place goes while a small selection is shown (masks.rs fade_field): the display's alone (#855).
             wgpu::BindGroupLayoutEntry {
                 binding: 9,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                     view_dimension: wgpu::TextureViewDimension::D2,
@@ -2408,7 +2409,7 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
             // Smooth's field (#907), read by graded_color: the histogram and the export see it too.
             wgpu::BindGroupLayoutEntry {
                 binding: 10,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                     view_dimension: wgpu::TextureViewDimension::D2,
@@ -5925,24 +5926,53 @@ mod tests {
         assert!(wrong.is_empty(), "write_params and the P_* positions disagree:\n{}", wrong.join("\n"));
     }
 
-    /// Positive Dehaze is variant B, the relative veil (JW, 2026-08-30: "A and B
-    /// are fine. I guess B."): the haze in a pixel is a share of its OWN darkest
-    /// channel, so a neutral is darkened in proportion to its brightness, and
-    /// white stays white. Variant A pulled a mid-grey 0.4 down to about 0.21 at
-    /// +100; B takes it to about 0.17. (#364)
+    /// Dehaze and Encrisp keep the picture's brightness (#917): the GPU's two steps, each divided by the frame's own brightness change, are
+    /// `haze.rs`, the CPU twin, over a plain picture (no other slider, so the shader's tone chain is the identity and the output is linear). A
+    /// hazy and a clear part, dark rocks, a bright patch; each slider alone at both ends and both together.
     #[test]
-    fn positive_dehaze_clears_haze_as_a_share_of_each_pixels_own_darkest_channel() {
+    fn dehaze_and_encrisp_on_the_gpu_are_the_cpu_twin() {
         let Some((device, queue)) = gpu_device() else {
             crate::tests::no_gpu("DX12 adapter");
             return;
         };
-        let rgb: Vec<[f32; 3]> = [0.4f32, 1.0].iter().map(|&g| [g; 3]).collect();
-        let out: Vec<f32> = render_rgb_with(&device, &queue, &rgb, 2, 1, [0.0; 4], 0, &[(P_DEHAZE, 1.0)])
-            .iter()
-            .map(|p| p[1])
+        let (w, h) = (96usize, 64usize);
+        let rgb: Vec<[f32; 3]> = (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+                let rock = 0.03 + 0.05 * ((x * 40.0).sin() * (y * 31.0).cos()).abs();
+                let base = if y < 0.3 { 0.55 + 0.1 * x } else if y < 0.55 { 0.12 + 0.06 * (x * 9.0).sin().abs() } else { rock };
+                let haze = if x < 0.5 { 0.6 } else { 0.0 };
+                [0, 1, 2].map(|k| {
+                    let c = base * [0.95, 1.0, 1.05][k];
+                    c * (1.0 - haze) + [0.62, 0.66, 0.72][k] * haze
+                })
+            })
             .collect();
-        assert!((0.15..=0.19).contains(&out[0]), "a plain grey 0.4 at Dehaze +100 should come out near 0.17 (variant B), came out {}", out[0]);
-        assert!(out[1] >= 0.97, "white stays white, came out {}", out[1]);
+        let pyr = crate::haze::Pyramid::new(w, h, rgb.clone());
+        let mut wrong = Vec::new();
+        for (dehaze, encrisp) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.5, 0.0), (0.0, 1.0), (0.0, -1.0), (0.0, 0.6), (1.0, 1.0), (-1.0, -1.0)] {
+            let got = render_rgb_with(&device, &queue, &rgb, w as u32, h as u32, [0.0; 4], 0, &[(P_DEHAZE, dehaze), (P_ENCRISP, encrisp)]);
+            let want = crate::haze::apply_image(
+                &crate::haze::Frame { raw: &pyr, before: &pyr },
+                &crate::haze::Haze { dehaze, encrisp, ev: 0.0, is_raw: false },
+            );
+            let mut worst = (0.0f32, 0usize);
+            for (i, (g, wnt)) in got.iter().zip(&want).enumerate() {
+                // the local contrast that rides along (Clarity's blur) is in the shader and not in the twin: a share of a few percent
+                let tol = 0.004 + 0.12 * wnt[1];
+                let d = (g[1] - wnt[1]).abs() - tol;
+                if d > worst.0 {
+                    worst = (d, i);
+                }
+            }
+            if worst.0 > 0.0 {
+                wrong.push(format!(
+                    "dehaze {dehaze} encrisp {encrisp}: pixel {} the GPU gave {}, the twin {} (tolerance exceeded by {})",
+                    worst.1, got[worst.1][1], want[worst.1][1], worst.0
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "the GPU's haze steps against the CPU twin:\n{}", wrong.join("\n"));
     }
 
     /// A raw's Highlights, Whites, Blacks, Shadows and Contrast are Lightroom's measured effect (`lr_tone`, #543),
@@ -6253,8 +6283,9 @@ mod tests {
                 if out[64] < grey_floor {
                     wrong.push(format!("dehaze {amount} flags {flags}: middle grey 0.18 came out {}", out[64]));
                 }
-                if !out[..64].windows(2).all(|w| w[1] > w[0]) {
-                    let at = out[..64].windows(2).position(|w| w[1] <= w[0]).unwrap_or(0);
+                // (the frame's own brightness change divides the result, so the top of the ramp may reach the white clip: it still rises until then)
+                if !out[..64].windows(2).all(|w| w[1] > w[0] || w[1] >= 0.99) {
+                    let at = out[..64].windows(2).position(|w| w[1] <= w[0] && w[1] < 0.99).unwrap_or(0);
                     wrong.push(format!(
                         "dehaze {amount} flags {flags}: the ramp stops rising at input {} (out {} then {})",
                         ramp[at], out[at], out[at + 1]
@@ -6271,14 +6302,15 @@ mod tests {
             wrong.push(format!("dehaze 0: {c} came out {got}"));
         }
         // Negative: mix(c, veil colour, 0.35 * 0.22 * -amount), G channel (0.92): a fifth of what it was, to match
-        // Lightroom's (#543).
+        // Lightroom's (#543), divided by the frame's own brightness change (#917): the CPU twin's.
+        let strip = crate::haze::Pyramid::new(65, 1, rgb.clone());
         for amount in [-0.5f32, -1.0] {
             let out = render(amount, 0);
-            let h = 0.35 * 0.22 * -amount;
-            let bad = ramp.iter().zip(&out).find(|&(&c, &got)| {
-                let want = c * (1.0 - h) + 0.92 * h;
-                (got - want).abs() > 1e-4 + 0.005 * want
-            });
+            let twin = crate::haze::apply_image(
+                &crate::haze::Frame { raw: &strip, before: &strip },
+                &crate::haze::Haze { dehaze: amount, encrisp: 0.0, ev: 0.0, is_raw: false },
+            );
+            let bad = ramp.iter().zip(&out).zip(&twin).find(|&((_, &got), want)| (got - want[1]).abs() > 1e-4 + 0.005 * want[1]).map(|((c, g), _)| (c, g));
             if let Some((c, got)) = bad {
                 wrong.push(format!("dehaze {amount}: {c} should blend toward the veil, came out {got}"));
             }

@@ -116,6 +116,8 @@ fn sharpen_ratio(suv: vec2<f32>, raw: vec3<f32>) -> f32 {
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    // Dehaze's and Encrisp's brightness gains of the frame (#917), worked out here once per vertex instead of once per pixel.
+    @location(1) @interpolate(flat) haze: vec2<f32>,
 };
 
 @vertex
@@ -125,6 +127,7 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
     let y = f32(i32(vi >> 1u) * 4 - 1);
     out.pos = vec4<f32>(x, -y, 0.0, 1.0);
     out.uv = vec2<f32>((x + 1.0) * 0.5, (y + 1.0) * 0.5);
+    out.haze = haze_gains(params.tex_clarity_dehaze.z, params.tex_clarity_dehaze.w);
     return out;
 }
 
@@ -446,6 +449,7 @@ fn photo_pixel(in: VsOut) -> vec4<f32> {
     // the gradient masks. From the source coordinate before the lens moved it, so a gradient is where the
     // corrected picture shows it.
     G_POS = to_display(suv_out, i32(params.masks.z));
+    G_HAZE = in.haze;
     var c = graded_color(raw, suv);
     let sharpen = sharpen_ratio(suv, raw);
     // Vignette shades the OUTPUT frame, not the original rectangle: crop into a

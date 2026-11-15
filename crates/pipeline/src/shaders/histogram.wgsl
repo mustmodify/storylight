@@ -51,6 +51,8 @@ fn inside_crop(suv: vec2<f32>) -> bool {
     return t.x >= 0.0 && t.x <= 1.0 && t.y >= 0.0 && t.y <= 1.0;
 }
 
+var<workgroup> wg_haze: vec2<f32>;
+
 @compute @workgroup_size(16, 16, 1)
 fn histogram_cs(
     @builtin(global_invocation_id) gid: vec3<u32>,
@@ -62,7 +64,13 @@ fn histogram_cs(
     for (var i = li; i < 1024u; i += 256u) {
         atomicStore(&local_buckets[i], 0u);
     }
+    // Dehaze's and Encrisp's gains of the frame (#917), one per workgroup (the display works them out per draw): the first invocation does it
+    // and the barrier below makes it visible.
+    if (li == 0u) {
+        wg_haze = haze_gains(params.tex_clarity_dehaze.z, params.tex_clarity_dehaze.w);
+    }
     workgroupBarrier();
+    G_HAZE = wg_haze;
 
     let dims = textureDimensions(img);
     if (gid.x < dims.x && gid.y < dims.y) {

@@ -186,8 +186,8 @@ const LR_ROW_WHITES = 33;
 const LR_ROW_CONTRAST = 44;
 const LR_ROW_VIBRANCE = 55;
 const LR_ROW_SATURATION = 66;
-var<private> LR_SAT_Y: array<f32, 9> = array<f32, 9>(0.05, 0.15, 0.25, 0.375, 0.575, 0.85, 0.9, 0.95, 1.0);
-var<private> LR_TONE_Y: array<f32, 9> = array<f32, 9>(
+var<private> LR_SAT_Y: array<f32, 64> = array<f32, 64>(0.05, 0.15, 0.25, 0.375, 0.575, 0.85, 0.9, 0.95, 1.0);
+var<private> LR_TONE_Y: array<f32, 64> = array<f32, 64>(
     0.031373, 0.094118, 0.188235, 0.313725, 0.439216, 0.564706, 0.690196, 0.815686, 0.941176,
 );
 
@@ -622,22 +622,29 @@ fn dehaze_relative_veil(c: vec3<f32>, a: f32) -> vec3<f32> {
 // dehaze reads as a midtone punch too. It is the same for every pixel, so it
 // can't tell a hazy patch of frame from a clear one right next to it -- see
 // `dehaze_adaptive` for that.
-fn dehaze(c: vec3<f32>, raw_luma: f32, suv: vec2<f32>, amt: f32) -> vec3<f32> {
-    if (abs(amt) < 0.001) {
-        return c;
-    }
-    var col = c;
+//
+// It keeps the picture's brightness (#917): the veil and the blend move every pixel, so the frame's own brightness change, `gain`
+// (`haze_gains`), divides the result and the frame's median holds. The contrast that #543 matched to Lightroom is kept.
+fn dehaze_step(c: vec3<f32>, amt: f32) -> vec3<f32> {
     // Lightroom's negative Dehaze is about a fifth of what this was: against JW's export of -30 on a sunrise (local
     // contrast 0.83 of the zero render, the darkest 2% lifted 30 levels) ours cut local contrast to 0.40 and lifted
     // the darkest 2% by 102 (#543). Positive Dehaze already matched (contrast 1.12 vs 1.13).
     let a0 = clamp(amt, -1.0, 1.0);
     let a = select(a0, a0 * 0.22, a0 < 0.0);
     if (a > 0.0) {
-        col = dehaze_relative_veil(col, a);
-    } else {
-        let airlight = vec3<f32>(0.9, 0.92, 0.97);
-        col = mix(col, airlight, -a * 0.35);
+        return dehaze_relative_veil(c, a);
     }
+    let airlight = vec3<f32>(0.9, 0.92, 0.97);
+    return mix(c, airlight, -a * 0.35);
+}
+
+fn dehaze(c: vec3<f32>, raw_luma: f32, suv: vec2<f32>, amt: f32, gain: f32) -> vec3<f32> {
+    if (abs(amt) < 0.001) {
+        return c;
+    }
+    let a0 = clamp(amt, -1.0, 1.0);
+    let a = select(a0, a0 * 0.22, a0 < 0.0);
+    var col = dehaze_step(c, amt) / gain;
     let r = local_contrast_ratio(raw_luma, suv, LOD_CLARITY);
     col = col * mix(1.0, r, a * 0.25);
     return max(col, vec3<f32>(0.0));
@@ -652,10 +659,13 @@ fn dehaze(c: vec3<f32>, raw_luma: f32, suv: vec2<f32>, amt: f32) -> vec3<f32> {
 // A hazier patch of the frame blurs to something brighter and whiter, so its
 // "dark channel" reads higher, transmission reads lower, and it gets more
 // correction than a clear patch right next to it in the same frame.
-fn dehaze_adaptive(c: vec3<f32>, raw: vec3<f32>, suv: vec2<f32>, amt: f32) -> vec3<f32> {
-    if (abs(amt) < 0.001) {
-        return c;
-    }
+//
+// It keeps the picture's brightness (#917): the recovered-over-raw ratio multiplies every pixel and the negative blend lifts every pixel, so the
+// frame's own brightness change, `gain` (`haze_gains`), divides the result and the frame's median holds; what stays is the change of the HAZE
+// (a hazy patch gains depth, a clear one stays about where it is). The negative blend is capped at 0.3 (it was 0.5, a white-out at -100).
+const ENCRISP_NEG_BLEND = 0.3;
+
+fn encrisp_step(c: vec3<f32>, raw: vec3<f32>, suv: vec2<f32>, amt: f32) -> vec3<f32> {
     var col = c;
     let a = clamp(amt, -1.0, 1.0);
 
@@ -681,14 +691,107 @@ fn dehaze_adaptive(c: vec3<f32>, raw: vec3<f32>, suv: vec2<f32>, amt: f32) -> ve
         col = col * mix(1.0, ratio, a);
     } else {
         // Negative: blend toward the estimated atmosphere -- adds haze back.
-        col = mix(col, atmosphere, -a * 0.5);
+        col = mix(col, atmosphere, -a * ENCRISP_NEG_BLEND);
     }
+    return max(col, vec3<f32>(0.0));
+}
 
+fn dehaze_adaptive(c: vec3<f32>, raw: vec3<f32>, suv: vec2<f32>, amt: f32, gain: f32) -> vec3<f32> {
+    if (abs(amt) < 0.001) {
+        return c;
+    }
+    let a = clamp(amt, -1.0, 1.0);
+    var col = encrisp_step(c, raw, suv, amt) / gain;
     // A share of Clarity's wide-radius local contrast rides along, since
     // real dehaze reads as a midtone punch too.
     let r = local_contrast_ratio(luma(raw), suv, LOD_CLARITY);
     col = col * mix(1.0, r, a * 0.2);
     return max(col, vec3<f32>(0.0));
+}
+
+// The frame's own brightness change by Dehaze and by Encrisp (#917; crates/pipeline/src/haze.rs is the CPU twin): the median luma of an 8 x 8
+// grid of taps of the coarse mip (the whole picture, the crop does not move it) after the step over the median before it, taken through the same
+// tone chain as the pixel, with no mask's local sliders. (1, 1) when both sliders are 0, so the pixel path costs nothing then.
+// A tap reads the mip level at which the picture's short side is still about 24 texels, at most level 6 (haze.rs `tap_lod`).
+// The two gains of the frame the pixel is in. They are the same for every pixel, so they are worked out once per draw in the vertex shader (display.wgsl,
+// passed flat) and once per workgroup in the histogram, and 64 taps cost nothing per pixel. Every caller of `graded_color` sets this first.
+var<private> G_HAZE: vec2<f32> = vec2<f32>(1.0, 1.0);
+const HAZE_GAIN_MIN = 0.25;
+const HAZE_GAIN_MAX = 4.0;
+
+// One step's change of the frame's brightness (haze.rs `gain_of`): the taps ranked by their luma before the step, the middle half's mean change in
+// stops. (A plain median jumps when the middle falls on the edge between two of a frame's distinct tones.)
+fn haze_gain_of(before: array<f32, 64>, after: array<f32, 64>) -> f32 {
+    var order: array<i32, 64>;
+    for (var i = 0; i < 64; i = i + 1) {
+        order[i] = i;
+    }
+    for (var i = 1; i < 64; i = i + 1) {
+        let x = order[i];
+        var j = i - 1;
+        loop {
+            if (j < 0 || before[order[j]] <= before[x]) {
+                break;
+            }
+            order[j + 1] = order[j];
+            j = j - 1;
+        }
+        order[j + 1] = x;
+    }
+    var stops = 0.0;
+    for (var i = 16; i < 48; i = i + 1) {
+        let k = order[i];
+        stops = stops + log2(max(after[k], 1e-6) / max(before[k], 1e-6));
+    }
+    return clamp(exp2(stops / 32.0), HAZE_GAIN_MIN, HAZE_GAIN_MAX);
+}
+
+fn haze_gains(dz: f32, en: f32) -> vec2<f32> {
+    let on_d = abs(dz) >= 0.001;
+    let on_e = abs(en) >= 0.001;
+    if (!on_d && !on_e) {
+        return vec2<f32>(1.0);
+    }
+    let saved_local = G_LOCAL;
+    let saved_ratio = G_RATIO;
+    G_LOCAL = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    let dims = textureDimensions(img, 0);
+    let tap_lod = clamp(floor(log2(f32(min(dims.x, dims.y)) / 24.0)), 0.0, 6.0);
+    var raws: array<vec3<f32>, 64>;
+    var c0: array<vec3<f32>, 64>;
+    var uvs: array<vec2<f32>, 64>;
+    var l0: array<f32, 64>;
+    for (var i = 0; i < 64; i = i + 1) {
+        let suv = vec2<f32>((f32(i % 8) + 0.5) / 8.0, (f32(i / 8) + 0.5) / 8.0);
+        uvs[i] = suv;
+        raws[i] = textureSampleLevel(img, samp, suv, tap_lod).rgb;
+        c0[i] = tone_chain(raws[i], suv);
+        l0[i] = luma(c0[i]);
+    }
+    var gd = 1.0;
+    var ge = 1.0;
+    var l1: array<f32, 64>;
+    if (on_d) {
+        for (var i = 0; i < 64; i = i + 1) {
+            l1[i] = luma(dehaze_step(c0[i], dz));
+        }
+        gd = haze_gain_of(l0, l1);
+    }
+    if (on_e) {
+        var l2: array<f32, 64>;
+        for (var i = 0; i < 64; i = i + 1) {
+            var c1 = c0[i];
+            if (on_d) {
+                c1 = dehaze_step(c0[i], dz) / gd;
+            }
+            l1[i] = luma(c1);
+            l2[i] = luma(encrisp_step(c1, raws[i], uvs[i], en));
+        }
+        ge = haze_gain_of(l1, l2);
+    }
+    G_LOCAL = saved_local;
+    G_RATIO = saved_ratio;
+    return vec2<f32>(gd, ge);
 }
 
 // The power Contrast raises each channel to about middle grey. Above zero it
@@ -1013,25 +1116,17 @@ fn smooth_flatten(c: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
     return c * exp2(-(small - f.r) * f.g);
 }
 
-fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
-    var c = raw;
-    let raw_luma = luma(raw);
-
-    // The masks' local sliders (#147), weighted by each mask's alpha at this pixel, are added to
-    // the global ones below: one per-pixel stage, so the histogram and every export tile agree.
-    // The range masks read the pixel as the user sees it before any local change: after the GLOBAL
-    // white balance and Exposure, so a hue picked off the screen lands where it was picked. A mask's own
-    // Temp and Tint never move what it selects.
-    apply_masks(white_balance(raw, params.orient_wb_sat.y, params.orient_wb_sat.z));
-
-    c = white_balance(c, params.orient_wb_sat.y + G_LOCAL.temp, params.orient_wb_sat.z + G_LOCAL.tint);
+// The chain from the source colour to just before Texture and Clarity: white balance, exposure, Smooth, the local base, tone, Contrast and the
+// curve rows, with the masks' local sliders as `G_LOCAL` holds them. The pixel and `haze_gains`'s taps (with no local sliders) run the same code.
+fn tone_chain(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
+    var c = white_balance(raw, params.orient_wb_sat.y + G_LOCAL.temp, params.orient_wb_sat.z + G_LOCAL.tint);
     c = c * exp2(params.ev_contrast.x + G_LOCAL.ev);
     c = smooth_flatten(c, suv);
     // The local base (#650): how bright this pixel's surroundings are, in proportion to the pixel.
     G_RATIO = 1.0;
     let base_log = textureSampleLevel(base_img, samp, suv, 0.0).r;
     if (base_log > -100.0) {
-        G_RATIO = clamp(exp2(base_log) / max(raw_luma, 1e-4), 0.125, 8.0);
+        G_RATIO = clamp(exp2(base_log) / max(luma(raw), 1e-4), 0.125, 8.0);
     }
     c = tone(c, params.vib_tone.y + G_LOCAL.hi, params.vib_tone.z + G_LOCAL.sh, params.vib_tone.w + G_LOCAL.wh, params.blacks_curve.x + G_LOCAL.bl);
 
@@ -1054,9 +1149,25 @@ fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
             params.curve_vig.x,
         );
     }
+    return c;
+}
+
+fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
+    var c = raw;
+    let raw_luma = luma(raw);
+
+    // The masks' local sliders (#147), weighted by each mask's alpha at this pixel, are added to
+    // the global ones below: one per-pixel stage, so the histogram and every export tile agree.
+    // The range masks read the pixel as the user sees it before any local change: after the GLOBAL
+    // white balance and Exposure, so a hue picked off the screen lands where it was picked. A mask's own
+    // Temp and Tint never move what it selects.
+    apply_masks(white_balance(raw, params.orient_wb_sat.y, params.orient_wb_sat.z));
+
+    c = tone_chain(c, suv);
+    let raw_look = ((i32(params.geom.w) >> 5) & 1) == 1;
     c = texture_clarity(c, raw_luma, suv, params.tex_clarity_dehaze.x + G_LOCAL.tex, params.tex_clarity_dehaze.y + G_LOCAL.cla);
-    c = dehaze(c, raw_luma, suv, params.tex_clarity_dehaze.z);
-    c = dehaze_adaptive(c, raw, suv, params.tex_clarity_dehaze.w);
+    c = dehaze(c, raw_luma, suv, params.tex_clarity_dehaze.z, G_HAZE.x);
+    c = dehaze_adaptive(c, raw, suv, params.tex_clarity_dehaze.w, G_HAZE.y);
     // (A raw's Saturation and Vibrance are Lightroom's measured effect after its look: `lr_colour` in display_encode, #543.)
     c = color_boost(c, select(params.orient_wb_sat.w + G_LOCAL.sat, 0.0, raw_look), select(params.vib_tone.x + G_LOCAL.vib, 0.0, raw_look));
     // (A raw's HSL and colour grading run in `display_encode`, after its look, next to its Saturation and Vibrance.)
