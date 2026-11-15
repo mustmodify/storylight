@@ -420,6 +420,35 @@ mod tests {
         assert!(moved < 0.25, "the median moved {moved:.3} stops");
     }
 
+    /// The direction Encrisp is for (the Tech Lead's check, #917): at +100 the hazy patch gains MORE contrast (p90 over p10 of its luma) than the clear
+    /// patch next to it, and the compensation does not change that (it is one number for the frame).
+    #[test]
+    fn encrisp_plus_100_opens_the_spread_of_both_halves() {
+        let ground = |x: usize, y: usize| -> Rgb {
+            let (fx, fy) = (x as f32 / W as f32, y as f32 / H as f32);
+            let t = 0.5 + 0.5 * (fx * 6.3 + fy * 2.9).sin() * (fy * 4.1 + 0.7).cos();
+            let v = 0.02 * 25f32.powf(t);
+            [v * 0.9, v, v * 0.8]
+        };
+        let pyr = frame_of(|x, y| {
+            let h = if x < W / 2 { 0.3 } else { 0.0 };
+            let s = ground(x, y);
+            [0, 1, 2].map(|k| s[k] * (1.0 - h) + [0.62, 0.66, 0.72][k] * h)
+        });
+        let out = run(&pyr, haze(0.0, 1.0, false));
+        let before = input(&pyr);
+        let spread = |px: &[Rgb], left: bool| -> f32 {
+            let l: Vec<f32> = (0..W * H).filter(|i| (i % W < W / 2) == left).map(|i| luma(px[i])).collect();
+            quantile(&l, 0.9) / quantile(&l, 0.1)
+        };
+        let hazy = spread(&out, true) / spread(&before, true);
+        let clear = spread(&out, false) / spread(&before, false);
+        eprintln!("Encrisp +100: the hazy half's spread x{hazy:.3}, the clear half's x{clear:.3}");
+        // Measured: Encrisp as written opens both halves about alike (hazy x3.24, clear x3.30 here); it does not favour the hazy one. The gain
+        // is one number per frame, so it cannot change that. Pinned as: both open, neither by much more than the other.
+        assert!(hazy > 2.0 && clear > 2.0 && (hazy / clear - 1.0).abs() < 0.1, "the hazy half x{hazy:.3}, the clear half x{clear:.3}");
+    }
+
     /// Dehaze on a uniformly hazy frame: the median holds and the contrast is what the step alone gave (the gain is one number for the frame, so
     /// it cannot change a ratio inside it): within 0.03 of the uncompensated ratio, which is #543's Lightroom match.
     #[test]

@@ -5975,6 +5975,51 @@ mod tests {
         assert!(wrong.is_empty(), "the GPU's haze steps against the CPU twin:\n{}", wrong.join("\n"));
     }
 
+    /// Parity alone can pass a wrong twin (#917), so the DIRECTION of each slider is checked on the GPU too: Dehaze +100 raises the p5 to p95 spread of
+    /// the luma, Encrisp +100 raises the hazy half's contrast (p90 over p10) more than the clear half's, Encrisp -100 lowers the spread.
+    #[test]
+    fn dehaze_and_encrisp_move_the_spread_the_right_way_on_the_gpu() {
+        let Some((device, queue)) = gpu_device() else {
+            crate::tests::no_gpu("DX12 adapter");
+            return;
+        };
+        let (w, h) = (96usize, 64usize);
+        let rgb: Vec<[f32; 3]> = (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+                let t = 0.5 + 0.5 * (x * 6.3 + y * 2.9).sin() * (y * 4.1 + 0.7).cos();
+                let v = 0.02 * 25f32.powf(t);
+                let haze = if x < 0.5 { 0.3 } else { 0.0 };
+                [0, 1, 2].map(|k| v * [0.9, 1.0, 0.8][k] * (1.0 - haze) + [0.62, 0.66, 0.72][k] * haze)
+            })
+            .collect();
+        let spread = |out: &[[f32; 3]], left: Option<bool>, lo: f32, hi: f32| -> f32 {
+            let mut l: Vec<f32> = (0..w * h).filter(|i| left.is_none_or(|l| ((i % w) < w / 2) == l)).map(|i| out[i][1]).collect();
+            l.sort_by(|a, b| a.total_cmp(b));
+            l[((l.len() - 1) as f32 * hi) as usize] / l[((l.len() - 1) as f32 * lo) as usize]
+        };
+        let render = |dehaze: f32, encrisp: f32| render_rgb_with(&device, &queue, &rgb, w as u32, h as u32, [0.0; 4], 0, &[(P_DEHAZE, dehaze), (P_ENCRISP, encrisp)]);
+        let base = render(0.0, 0.0);
+        let mut wrong = Vec::new();
+        let (s0, d_up) = (spread(&base, None, 0.05, 0.95), spread(&render(1.0, 0.0), None, 0.05, 0.95));
+        if d_up <= s0 * 1.02 {
+            wrong.push(format!("Dehaze +100 should raise the p5 to p95 spread: {s0} -> {d_up}"));
+        }
+        let up = render(0.0, 1.0);
+        let (hazy, clear) = (
+            spread(&up, Some(true), 0.1, 0.9) / spread(&base, Some(true), 0.1, 0.9),
+            spread(&up, Some(false), 0.1, 0.9) / spread(&base, Some(false), 0.1, 0.9),
+        );
+        if hazy <= clear {
+            wrong.push(format!("Encrisp +100 should give the hazy half more contrast than the clear half: x{hazy} against x{clear}"));
+        }
+        let e_down = spread(&render(0.0, -1.0), None, 0.05, 0.95);
+        if e_down >= s0 {
+            wrong.push(format!("Encrisp -100 should lower the spread: {s0} -> {e_down}"));
+        }
+        assert!(wrong.is_empty(), "the haze sliders' direction on the GPU:\n{}", wrong.join("\n"));
+    }
+
     /// A raw's Highlights, Whites, Blacks, Shadows and Contrast are Lightroom's measured effect (`lr_tone`, #543),
     /// applied after the default look on what the screen shows: over grey pixels the shader moves each by what the
     /// table says at the grey's display level, within a level and a half. (Before, a raw's Highlights and Whites
