@@ -876,6 +876,9 @@
     .collection-head h2 {
       font-size: 30px; font-weight: 500; letter-spacing: -.01em; line-height: 1.15;
     }
+    .collection-head h2.renamable { cursor: text; width: fit-content; max-width: 100%; }
+    .collection-head h2.renamable:hover { text-decoration: underline dotted var(--dim); text-underline-offset: 6px; }
+    .collection-head h2 .collection-title-input { font-size: 30px; font-weight: 500; width: 100%; margin-left: 0; }
 
     /* a grouping drawn as a stack of prints */
     /* Spread apart, and a fifth column when there is room (#608). The columns are 235px at
@@ -1130,6 +1133,8 @@
     .preview-view .pv-magnify .mask-ico { width: 24px; height: 24px; }
     .stack-loupe [data-act="back"] .hb-exp { display: none; }
     .stack-loupe [data-act="back"] .mask-ico { width: 16px; height: 16px; vertical-align: -3px; }
+    .stack-loupe .hb-closestack { display: none; } /* in the plain drawer the single button is already the ✕ (#899) */
+    body.preview-view-open .stack-loupe .hb-closestack { display: inline-block; }
     body.preview-view-open .stack-loupe [data-act="back"] .hb-x { display: none; }
     body.preview-view-open .stack-loupe [data-act="back"] .hb-exp { display: inline; }
     .preview-view img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; }
@@ -1769,6 +1774,16 @@
     .mask-tree-head, .mask-tree-used { font-size: 11.5px; }
     .mask-tree-line.gone { color: var(--bad, #c55); }
     .mask-comp { border-top: 1px solid var(--line, #333); margin-top: 6px; padding-top: 4px; }
+    input[type="range"][data-ramp="hue"]::-webkit-slider-runnable-track { background: linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); border-radius: 3px; }
+    /* Develop > Color: the colour mixer's chips and the grading's wheel tabs (#79) */
+    .pick-chips { display: flex; gap: 6px; margin: 2px 0 12px; }
+    .pick-chip { flex: 1; height: 26px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); cursor: pointer; display: flex; align-items: center; justify-content: center; position: relative; padding: 0; }
+    .pick-chip .swatch { width: 14px; height: 14px; border-radius: 50%; }
+    .pick-chip.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .pick-chip.set::after, .pick-tab.set::after { content: ""; position: absolute; top: 3px; right: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+    .pick-tabs { display: flex; gap: 4px; margin: 2px 0 12px; }
+    .pick-tab { flex: 1; font: inherit; font-size: 12px; padding: 4px 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--dim); cursor: pointer; position: relative; }
+    .pick-tab.on { color: var(--text); border-color: var(--accent); }
     input[type="range"][data-ck="hue"]::-webkit-slider-runnable-track { background: linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); border-radius: 3px; }
     /* The live timeline (#817): /gantt docks it at the bottom; the lanes' labels on the left, one canvas for the bars, the events and their callouts. */
     :root { --gantt-grey: #cccccc; }

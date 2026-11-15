@@ -895,6 +895,7 @@ function expandStack(g0, stackEl, keep) {
           : `<h2 class="loupe-title" title="Click to name this stack">${esc(title)}</h2>
         <button class="icon-btn loupe-rename" title="Rename this stack">✎</button>`}
         <span style="flex:1"></span>
+        <button class="icon-btn hb-closestack" data-act="close-stack" title="Close stack (Esc)"><span>✕</span></button>
         <button class="icon-btn" data-act="back" title="${previewViewIsOpen() ? "Expand: close the photo (Esc)" : "Close the stack (Esc)"}"><span class="hb-x">✕</span><span class="hb-exp">${maskIcon('<path d="M6 6l6 6-6 6M13 6l6 6-6 6"/>')}</span></button>
       </div>
       <div class="loupe-row loupe-meta">
@@ -939,6 +940,7 @@ function expandStack(g0, stackEl, keep) {
   const panel = loupe.querySelector(".frame-panel");
   // the close button goes out one level: preview-view first (level 3 to 2), then the drawer (2 to 1)
   loupe.querySelector(".loupe-coll").onclick = () => closeLoupeByUser();
+  loupe.querySelector('[data-act="close-stack"]').onclick = () => closeLoupeByUser(); // #899: the X left of the » closes the stack outright, from preview-view too
   loupe.querySelector('[data-act="back"]').onclick = () => (previewViewIsOpen() ? previewViewClose() : closeLoupeByUser());
   wireHeaderMenus(loupe);
   if (synth) {

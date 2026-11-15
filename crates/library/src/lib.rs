@@ -9,6 +9,13 @@
 mod analysis;
 pub use analysis::Measured;
 
+/// Whether the image-text embedding (#790) still has to be made for `path`: the model's file is installed and the frame's stored record lacks a
+/// current embedding (and has not failed on this model). A frame with no record needs it too: its analysis pass measures it with the rest. False
+/// everywhere while the model is not installed. The backfill after the Words model is downloaded queues exactly these photos.
+pub fn clip_embedding_needed(path: &std::path::Path) -> bool {
+    analysis::clip_needed_for(path, describe::model_present())
+}
+
 /// The faces stored in a frame's analysis record, each as `[x1, y1, x2, y2]` fractions of
 /// the upright frame, largest first; `None` when the frame has no record or none with
 /// detections. Reads the record only: no decode, no waiting for a pass (Winnow's matching

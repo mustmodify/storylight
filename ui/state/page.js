@@ -396,6 +396,8 @@
   prefOpt("vibePooled", "vibePooled");
   prefOpt("autoFixStrength", "autoFixStrength");
   prefOpt("autoParts", "autoParts");
+  prefOpt("mixerBand", "mixerBand");
+  prefOpt("gradeWheel", "gradeWheel");
   // sectionCollapsed was a Map of section index -> collapsed: the same calls over the store
   const secs = () => SL.getState().view.prefs.sectionCollapsed;
   const sectionMap = {
