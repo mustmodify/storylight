@@ -88,7 +88,7 @@ pub fn download(c: &Ctx) -> Result<Run, String> {
         return Ok(Run::Done(json!({ "id": id, "already": true })));
     }
     let dir = storylight_library::subjects::user_models_dir();
-    if let Some(why) = refusal(m.total_bytes(), free_bytes(&dir)) {
+    if let Some(why) = refusal(m.disk_bytes(), free_bytes(&dir)) {
         return Err(why);
     }
     let model: &'static Model = m;
