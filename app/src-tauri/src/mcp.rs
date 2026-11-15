@@ -3168,6 +3168,32 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 "Started making the {group} mask of {file} (task {task}, shown in the Tasks panel; a few seconds). The model runs once and its selection is stored with the edit; when it finishes the mask is added to the photo's masks as ONE undoable step in the library history (history_undo, no scope). Check develop_get for the new mask (it adjusts nothing yet: set its local sliders with develop_set `masks`). If the photo is open in Develop it updates by itself."
             )))
         }
+        "develop.backdrop.smooth.run" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let names = strings("filenames");
+            if names.is_empty() {
+                return Err("filenames is a list of photos in the collection (see frame_list).".into());
+            }
+            let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+            if !missing.is_empty() {
+                return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
+            }
+            let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
+            let mut payload = json!({ "paths": paths, "actor": Actor::Assistant });
+            for key in ["strength", "keep_shadows"] {
+                if let Some(v) = args.and_then(|a| a.get(key)) {
+                    payload[key] = v.clone();
+                }
+            }
+            let reply = bus_request(crate::mutations::backdrop::RUN, payload)?;
+            let task = reply.get("task").and_then(Value::as_u64).unwrap_or(0);
+            let strength = reply.get("strength").and_then(Value::as_f64).unwrap_or(crate::mutations::backdrop::DEFAULT_STRENGTH);
+            Ok(text_reply(format!(
+                "Started \"{}\" on {} photo(s) (task {task}, shown in the Tasks panel, cancellable; a few seconds a photo). Each photo gets an ordinary mask of its wall and floor, less the subject and a margin around it, with Smooth at {strength:.0}; its cast shadows, grain and colour stay. When it ends the task's last line says the share of each frame it smoothed, and every photo is changed as ONE undoable step in the library history (history_undo, no scope). Nothing is changed until then. The mask stays editable: develop_get lists it, develop_set `masks` changes its Smooth, Amount or Invert, the Masks card shows it. If a photo is open in Develop it updates by itself.",
+                crate::mutations::backdrop::MASK_NAME,
+                names.len()
+            )))
+        }
         "develop.vibe.remove" => {
             let name = text("name").ok_or("name is required: the vibe to delete (see develop_vibe_list).")?;
             let reply = bus_request(crate::mutations::vibe::REMOVE, json!({ "name": name }))?;

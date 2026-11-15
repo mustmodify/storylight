@@ -575,6 +575,8 @@ function paletteStageB(entry, rest, p, spaced = false) {
 
   // /rescore 1.24 scores what the selection or the focused photo is; /rescore . 1.24 says so with the dot (#710).
   if (entry.command === "photo.score.set" && rest.trim().split(/\s+/).filter(Boolean).length === 1) rest = ". " + rest.trim();
+  // /smooth backdrop <photo | .> [strength] is the same word as /backdrop <photo | .> [strength] (#908)
+  if (entry.command === "develop.backdrop.smooth.run" && p && String(p.cmdTok || "").toLowerCase() === "smooth") rest = rest.replace(/^\s*backdrop\b\s*/i, "");
   const { targetTok, value } = paletteSplit(rest);
   if (!targetTok) {
     const hint = entry.command === "photo.score.set" ? `${word} what? ${word} 1.24 scores the selection 0 to 4.3, ${word} auto clears it` : entry.takes === "stack" ? `${word} what? "." names the open or selected stack` : `${word} what? Name a photo, or "." for the selection`;
@@ -614,6 +616,20 @@ function paletteStageB(entry, rest, p, spaced = false) {
         const verb = flag === "pick" ? "Pick" : flag === "reject" ? "Reject" : "Clear the flag on";
         plan = { topic: "photo.flag.set", payload: { paths, flag }, what: `${verb} ${paths.length} photo${paths.length === 1 ? "" : "s"}`, word };
       }
+    }
+  } else if (entry.command === "develop.backdrop.smooth.run") {
+    // /backdrop <photo | .> [0-100]: the Smooth backdrop mask (#908) on that photo or the selection, Smooth at the number (60 when none), as one step.
+    let paths;
+    if (dot) {
+      paths = paletteSelectedPaths();
+      if (!paths.length) plan = need("nothing is selected");
+    } else if (one.error) plan = need(one.error);
+    else paths = [one.frame.path];
+    if (!plan) {
+      const given = String(value || "").trim();
+      const strength = given === "" ? null : Number(given);
+      if (given !== "" && !(Number.isFinite(strength) && strength >= 0 && strength <= 100)) plan = need(`${word} takes a photo or ".", then optionally Smooth's strength, 0 to 100`);
+      else plan = { topic: "develop.backdrop.smooth.run", payload: { paths, ...(strength === null ? {} : { strength }), actor: "user" }, what: `${SMOOTH_BACKDROP_LABEL} on ${paths.length} photo${paths.length === 1 ? "" : "s"}`, word };
     }
   } else if (entry.command === "develop.vibe.run") {
     // /vibe <photo | .> <name>: a saved look (#649) on that photo or the selection, as one step.

@@ -150,6 +150,145 @@ impl AiRaster {
     }
 }
 
+/// The ADE20K classes a studio backdrop is made of (#908): wall and floor. (Neither is in a mask group of its own: "building" holds the wall with
+/// the houses, and the floor is in no group.) CALIBRATE against JW's backdrop shoots: a seamless paper often reads as one or the other.
+pub const BACKDROP_CLASSES: [usize; 2] = [0, 3];
+
+/// How far the backdrop mask keeps from the subject, as shares of the subject's box height (the Tech Lead's ruling, board 3267: about 3 %): the
+/// creases right under and beside the subject are the photo's to keep (JW), so the subject is GROWN by this before it is taken out of the backdrop,
+/// which stops the Smooth short of it. Sideways and upward `BACKDROP_MARGIN_SIDE`; downward `BACKDROP_MARGIN_BELOW`, twice as much, since the creases
+/// JW keeps are under the feet or the seat. Never under `BACKDROP_MARGIN_MIN_PX` raster pixels (a small subject still gets a margin).
+pub const BACKDROP_MARGIN_SIDE: f32 = 0.03;
+pub const BACKDROP_MARGIN_BELOW: f32 = 0.06;
+pub const BACKDROP_MARGIN_MIN_PX: usize = 4;
+
+/// The least share of the frame the wall and floor must cover for there to be a backdrop to smooth.
+pub const BACKDROP_MIN_COVER: f32 = 0.02;
+
+/// What a backdrop raster is, and what it cost to say so.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Backdrop {
+    pub raster: AiRaster,
+    /// The share of the frame the mask selects, 0..1.
+    pub covered: f32,
+    /// How far the mask keeps from the subject sideways and upward, and downward, in raster pixels (0, 0 when there is no subject).
+    pub margin_px: (usize, usize),
+}
+
+/// The margins the backdrop keeps from a subject whose box is `box_h` raster pixels tall: (sideways and upward, downward).
+pub fn backdrop_margins(box_h: usize) -> (usize, usize) {
+    let of = |share: f32| ((box_h as f32 * share).round() as usize).max(BACKDROP_MARGIN_MIN_PX);
+    (of(BACKDROP_MARGIN_SIDE), of(BACKDROP_MARGIN_BELOW))
+}
+
+/// `mask` grown: a pixel is set when any set pixel lies within `rx` across it, and between `up` above it and `down` below it. (Growing the subject
+/// DOWNWARD means looking UP from a pixel under it, so the window reaches `down` rows up and `up` rows down.)
+fn grow(mask: &[bool], w: usize, h: usize, rx: usize, up: usize, down: usize) -> Vec<bool> {
+    // across, with a running count
+    let mut across = vec![false; w * h];
+    for y in 0..h {
+        let row = &mask[y * w..(y + 1) * w];
+        let mut count = row[..=rx.min(w - 1)].iter().filter(|&&b| b).count();
+        for x in 0..w {
+            across[y * w + x] = count > 0;
+            if x + rx + 1 < w && row[x + rx + 1] {
+                count += 1;
+            }
+            if x >= rx && row[x - rx] {
+                count -= 1;
+            }
+        }
+    }
+    // down the rows: a pixel is set when a set pixel is `down` rows above it .. `up` rows below it
+    let mut out = vec![false; w * h];
+    for x in 0..w {
+        let col = |y: usize| across[y * w + x];
+        let mut count = (0..=up.min(h - 1)).filter(|&y| col(y)).count();
+        for y in 0..h {
+            out[y * w + x] = count > 0;
+            if y + up + 1 < h && col(y + up + 1) {
+                count += 1;
+            }
+            if y >= down && col(y - down) {
+                count -= 1;
+            }
+        }
+    }
+    out
+}
+
+/// The backdrop mask's alpha: where the wall and floor are (`region`), and not where the subject is nor within its margins ([`backdrop_margins`], of
+/// the subject's box height; further below it than beside it). Both inputs are `w` x `h` alphas of the same picture. The mask fades in past the
+/// margin instead of stopping at a line. Returns the alpha and the margins used ((0, 0) when there is no subject).
+pub fn backdrop_alpha(region: &[u8], subject: &[u8], w: usize, h: usize) -> (Vec<u8>, (usize, usize)) {
+    let is_subject: Vec<bool> = subject.iter().map(|&a| a >= 26).collect();
+    let rows: Vec<usize> = (0..h).filter(|&y| is_subject[y * w..(y + 1) * w].iter().any(|&b| b)).collect();
+    let (Some(&top), Some(&bottom)) = (rows.first(), rows.last()) else {
+        return (region.to_vec(), (0, 0));
+    };
+    let (side, below) = backdrop_margins(bottom - top + 1);
+    let grown = grow(&is_subject, w, h, side, side, below);
+    // soft: the hard edge of the grown subject is blurred over half the sideways margin
+    let clear: Vec<f32> = grown.iter().map(|&g| if g { 0.0 } else { 1.0 }).collect();
+    let soft = box_blur(&clear, w, h, (side / 2).max(2));
+    (region.iter().zip(&soft).map(|(&r, &s)| ((r as f32) * s + 0.5) as u8).collect(), (side, below))
+}
+
+/// A separable box blur of radius `r` (edge pixels held).
+fn box_blur(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+    let n = (2 * r + 1) as f32;
+    let mut tmp = vec![0f32; w * h];
+    for y in 0..h {
+        let row = &v[y * w..(y + 1) * w];
+        let mut sum: f32 = (0..=2 * r).map(|k| row[k.saturating_sub(r).min(w - 1)]).sum();
+        for x in 0..w {
+            tmp[y * w + x] = sum / n;
+            let add = row[(x + r + 1).min(w - 1)];
+            let sub = row[x.saturating_sub(r)];
+            sum += add - sub;
+        }
+    }
+    let mut out = vec![0f32; w * h];
+    for x in 0..w {
+        let col = |yy: usize| tmp[yy * w + x];
+        let mut sum: f32 = (0..=2 * r).map(|k| col(k.saturating_sub(r).min(h - 1))).sum();
+        for y in 0..h {
+            out[y * w + x] = sum / n;
+            sum += col((y + r + 1).min(h - 1)) - col(y.saturating_sub(r));
+        }
+    }
+    out
+}
+
+/// The backdrop mask of the picture at `path` (#908): the wall and floor the region model sees, less the subject (BiRefNet) and a margin around it.
+/// Needs both models (the region model ships with the app, the subject model is a download); the error says which is missing. `Err` also when the
+/// frame has next to no wall or floor in it (a landscape): there is no backdrop to smooth.
+pub fn make_backdrop(path: &str) -> Result<Backdrop, String> {
+    availability("ground")?;
+    availability("subject")?;
+    let picture = picture(path)?;
+    let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
+    let dir = crate::subjects::models_dir_for(model)?;
+    let (out, kind) = run_semantic(&dir, &picture)?;
+    let group_of: Vec<Option<usize>> = (0..out.classes).map(|c| if BACKDROP_CLASSES.contains(&c) { Some(0) } else { None }).collect();
+    let region_map = group_probs(&out.scores, out.classes, out.w, out.h, kind, &group_of, 1).swap_remove(0);
+    let (w, h, region) = refine_to_raster(&picture, &region_map);
+    let covered_region = region.iter().map(|&a| a as f64).sum::<f64>() / (region.len().max(1) as f64 * 255.0);
+    if covered_region < BACKDROP_MIN_COVER as f64 {
+        return Err(format!("no wall or floor to smooth: the region model finds only {:.1}% of the frame to be wall or floor", covered_region * 100.0));
+    }
+    let subject_dir = crate::subjects::models_dir_for(SUBJECT_MODEL)?;
+    let subject_map = subject(&subject_dir, &picture)?;
+    let (sw, sh, subject_alpha) = refine_full_to_raster(&picture, &subject_map);
+    if (sw, sh) != (w, h) {
+        return Err("the region and subject rasters differ in size".into());
+    }
+    let (alpha, margin) = backdrop_alpha(&region, &subject_alpha, w as usize, h as usize);
+    let covered = alpha.iter().map(|&a| a as f64).sum::<f64>() / (alpha.len().max(1) as f64 * 255.0);
+    let source = format!("model={model} backdrop classes=wall,floor less model={SUBJECT_MODEL} subject kept clear by {} px beside and {} px below raster={RASTER_LONG} v1", margin.0, margin.1);
+    Ok(Backdrop { raster: AiRaster { w, h, alpha, source }, covered: covered as f32, margin_px: margin })
+}
+
 /// The picture at `path` the way the masks see it: the embedded preview (or the image), upright for its
 /// EXIF orientation, at most the working size on its long side.
 pub fn picture(path: &str) -> Result<RgbImage, String> {
@@ -539,6 +678,62 @@ mod tests {
         assert!(group_index("cat").unwrap_err().contains("sky"), "the error names the choices");
         assert_eq!(GROUPS.len() + 1, GROUP_NAMES.len(), "the groups of the small model, and the subject");
         assert!(matches!(target("subject"), Ok(Target::Subject)));
+    }
+
+    /// #908: the backdrop is the wall and floor less the subject AND a margin around it, so the creases right under the subject (its feet, its seat) are
+    /// left alone: the margin is a share of the subject's box height, further below the subject than beside it, and the mask fades in past it.
+    #[test]
+    fn the_backdrop_keeps_clear_of_the_subject_and_further_below_it_than_beside_it() {
+        let (w, h) = (400usize, 400usize);
+        // wall and floor everywhere but the right quarter; the subject a 200-row block in the middle (rows 100..300, columns 150..230)
+        let region: Vec<u8> = (0..w * h).map(|i| if i % w < 300 { 255 } else { 0 }).collect();
+        let subject: Vec<u8> = (0..w * h).map(|i| if (150..230).contains(&(i % w)) && (100..300).contains(&(i / w)) { 255 } else { 0 }).collect();
+        let (a, used) = backdrop_alpha(&region, &subject, w, h);
+        let (side, below) = backdrop_margins(200);
+        assert_eq!(used, (side, below));
+        assert_eq!((side, below), (6, 12), "3 % and 6 % of a 200 px box");
+        assert!(below > side, "more room below the subject than beside it");
+        let at = |x: usize, y: usize| a[y * w + x];
+        assert_eq!(at(190, 200), 0, "not on the subject");
+        // a crease band just below the subject (its feet) is left alone, all of it within the margin below
+        for dy in 0..=below - 4 {
+            assert_eq!(at(190, 300 + dy), 0, "{dy} px under the feet");
+        }
+        assert_eq!(at(150, 300 + 2), 0, "nor under the corner");
+        // beside it, the margin is the smaller one: the same distance that is clear below is open beside
+        let d = side + 3;
+        assert!(at(229 + d, 200) > 0, "{d} px to the side is past the sideways margin: {}", at(229 + d, 200));
+        assert_eq!(at(299 - 0, 200), 255, "far from the subject on the wall: all of it");
+        assert_eq!(at(10, 10), 255, "the open wall");
+        assert_eq!(at(350, 10), 0, "outside the wall and floor: nothing");
+        // it fades in below the margin: monotone along a column under the subject, and full well below
+        let col: Vec<u8> = (300..400).map(|y| at(190, y)).collect();
+        assert!(col.windows(2).all(|p| p[0] <= p[1]), "fades in: {col:?}");
+        assert_eq!(col[col.len() - 1], 255, "well under the subject: all of it");
+        // no subject: the whole region, and no margin
+        let (none, used) = backdrop_alpha(&region, &vec![0u8; w * h], w, h);
+        assert_eq!((none, used), (region.clone(), (0, 0)));
+        // a small subject still gets a margin
+        assert_eq!(backdrop_margins(20), (BACKDROP_MARGIN_MIN_PX, BACKDROP_MARGIN_MIN_PX.max(1)));
+    }
+
+    #[test]
+    fn growing_a_mask_reaches_further_in_the_directions_asked() {
+        let (w, h) = (21usize, 21usize);
+        let mut m = vec![false; w * h];
+        m[10 * w + 10] = true; // one pixel in the middle
+        let g = grow(&m, w, h, 2, 1, 4); // across 2, upward 1, downward 4
+        let at = |x: usize, y: usize| g[y * w + x];
+        assert!(at(12, 10) && !at(13, 10), "2 across");
+        assert!(at(10, 9) && !at(10, 8), "1 up");
+        assert!(at(10, 14) && !at(10, 15), "4 down");
+        assert_eq!(g.iter().filter(|&&b| b).count(), 5 * (1 + 1 + 4), "a 5 x 6 block");
+    }
+
+    #[test]
+    fn the_backdrop_classes_are_wall_and_floor() {
+        assert_eq!(storylight_vision::ade20k::CLASSES[BACKDROP_CLASSES[0]], "wall");
+        assert_eq!(storylight_vision::ade20k::CLASSES[BACKDROP_CLASSES[1]], "floor");
     }
 
     /// A blue-over-green picture whose label has its edge a few rows low (the model's map is coarse): the
