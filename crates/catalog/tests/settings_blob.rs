@@ -67,3 +67,23 @@ fn an_overflow_place_in_an_old_blob_comes_over_as_a_writable_folder_named_by_its
     assert_eq!(again.folders, s.folders);
     assert_eq!((again.library_root.as_str(), again.library_more.len(), again.overflow.len()), ("E:/Photography", 1, 1));
 }
+
+/// #896: the stored settings are read on JW's real catalog at the first launch of the build with the folder list. A blob that does not parse whole (a field of
+/// the wrong type) loses only that field: the library root, the Overflow places and everything else that reads survive; the settings are never reset to blank.
+#[test]
+fn a_blob_with_one_field_of_the_wrong_type_keeps_the_library_root_and_every_other_field() {
+    let dir = tmpdir("wrongtype");
+    let db = dir.join("catalog.slcat");
+    drop(Catalog::open_at(&db, None).unwrap());
+    let blob = r#"{"library_root":"E:/Photography","gap_secs":777,"overflow":[{"path":"M:/media"}],"folders":"not a list","import_destination":42,"unlock_minutes":"ten"}"#;
+    Connection::open(&db).unwrap().execute("INSERT INTO settings(key,value) VALUES('app', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [blob]).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
+    let s = cat.settings();
+    assert_eq!((s.library_root.as_str(), s.gap_secs, s.library_more.len()), ("E:/Photography", 777, 1), "the library root and what else reads are kept (the old place comes over as a writable folder): {s:?}");
+    assert_eq!(s.unlock_minutes, storylight_ingest::Settings::default().unlock_minutes, "only the unreadable field is the default");
+    assert_eq!(s.folders.as_ref().map(|l| l.len()), Some(2), "and the list is built from what was kept");
+    // a blob that is not an object at all is still the defaults
+    Connection::open(&db).unwrap().execute("UPDATE settings SET value='[1,2]' WHERE key='app'", []).unwrap();
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
+    assert!(cat.settings().library_root.is_empty());
+}
