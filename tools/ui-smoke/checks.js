@@ -141,7 +141,38 @@
     const titles = () => [...document.querySelectorAll("#develop-controls .dev-section-head span:first-child")].map((s) => s.textContent);
     ok("Light shows Light + Tone curve", JSON.stringify(titles()) === JSON.stringify(["Light", "Tone curve"]), titles().join(","));
     setDevelopTab("color");
-    ok("Color shows White balance + Colour strength", JSON.stringify(titles()) === JSON.stringify(["White balance", "Colour strength"]), titles().join(","));
+    ok("Color shows White balance + Colour strength", JSON.stringify(titles()) === JSON.stringify(["White balance", "Colour strength", "Color mixer", "Color grading"]), titles().join(","));
+    // --- #79: the colour mixer and colour grading cards ----------------------
+    {
+      const sliders = () => [...document.querySelectorAll("#develop-controls [data-slider]")].map((e) => e.dataset.slider);
+      const chips = [...document.querySelectorAll("#develop-controls [data-mixer-band]")];
+      ok("#79: the colour mixer has eight colour chips, red chosen", chips.length === 8 && chips[0].dataset.mixerBand === "red" && chips[0].classList.contains("on") && chips.filter((c) => c.classList.contains("on")).length === 1);
+      ok("...and shows only that colour's Hue, Saturation and Luminance", JSON.stringify(sliders().filter((k) => k.startsWith("hsl_"))) === JSON.stringify(["hsl_hue_red", "hsl_sat_red", "hsl_lum_red"]), sliders().filter((k) => k.startsWith("hsl_")).join());
+      chips[3].click();
+      ok("choosing Green shows Green's three sliders and none of Red's", JSON.stringify(sliders().filter((k) => k.startsWith("hsl_"))) === JSON.stringify(["hsl_hue_green", "hsl_sat_green", "hsl_lum_green"]) && mixerBand === "green");
+      const wasDirty = tabDirty("color");
+      developState.hsl_sat_green = -29;
+      buildDevelopPanel();
+      ok("a changed colour has a dot on its chip, and the Color tab is marked changed", document.querySelector('[data-mixer-band="green"]').classList.contains("set") && !document.querySelector('[data-mixer-band="red"]').classList.contains("set") && tabDirty("color") && !wasDirty);
+      const sl = document.querySelector('[data-slider="hsl_sat_green"]');
+      ok("its slider shows the value, in Lightroom's units", document.querySelector('[data-out="hsl_sat_green"]').textContent === "-29" && Math.abs(posToValue(DEVELOP_SECTIONS.flatMap((x) => x.rows).find((r) => r.k === "hsl_sat_green"), parseFloat(sl.value)) + 29) < 1);
+      document.querySelector('[data-reset="' + DEVELOP_SECTIONS.findIndex((x) => x.extras === "mixer") + '"]').click();
+      ok("the mixer's Reset clears every colour at once", DEVELOP_SECTIONS.find((x) => x.extras === "mixer").rows.every((r) => developState[r.k] === 0) && !document.querySelector("[data-mixer-band].set"));
+      // grading
+      const tabs = [...document.querySelectorAll("#develop-controls [data-grade-wheel]")];
+      ok("#79: the grading has four wheels, Shadows chosen, and its Blending (50) and Balance (0)", tabs.map((t) => t.dataset.gradeWheel).join() === "shadows,midtones,highlights,global" && tabs[0].classList.contains("on") && sliders().includes("grading_blending") && sliders().includes("grading_balance") && document.querySelector('[data-out="grading_blending"]').textContent === "50" && document.querySelector('[data-out="grading_balance"]').textContent === "0");
+      ok("...with only the chosen wheel's Hue (0 to 360, on a rainbow track), Saturation and Luminance", JSON.stringify(sliders().filter((k) => k.startsWith("grading_s"))) === JSON.stringify(["grading_shadows_hue", "grading_shadows_sat", "grading_shadows_lum"]) && document.querySelector('[data-slider="grading_shadows_hue"]').dataset.ramp === "hue");
+      tabs[2].click();
+      ok("choosing Highlights swaps the three", sliders().filter((k) => /^grading_(shadows|midtones|highlights|global)_/.test(k)).join() === "grading_highlights_hue,grading_highlights_sat,grading_highlights_lum" && gradeWheel === "highlights");
+      const hue = DEVELOP_SECTIONS.flatMap((x) => x.rows).find((r) => r.k === "grading_highlights_hue");
+      ok("a hue of 200 reads as 200 degrees, and Blending 50 is the default (not a change)", hue.fmt(200) === "200\u00b0" && !tabDirty("color"));
+      developState.grading_balance = 40;
+      ok("a changed Balance marks the tab", tabDirty("color"));
+      developState.grading_balance = 0;
+      gradeWheel = "shadows";
+      mixerBand = "red";
+      buildDevelopPanel();
+    }
     setDevelopTab("shape");
     ok("Shape shows Crop & rotate", titles().length === 1 && titles()[0] === "Crop & rotate", titles().join(","));
     ok("Shape's section is NOT collapsed (it is the only one)", !document.querySelector("#develop-controls .dev-section.collapsed"));
@@ -15820,7 +15851,7 @@
           h2().click();
           ti = h2().querySelector("input");
           ti.value = "Elsewhere";
-          ti.blur();
+          ti.dispatchEvent(new FocusEvent("blur"));
           await wait();
           ok("#901: a click elsewhere cancels", renames().length === r0 && h2().textContent === "x");
           h2().click();
