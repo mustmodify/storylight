@@ -9,6 +9,11 @@
 //! not what is applied.
 //!
 //! The deltas are re-measured with `cargo run --release --example builtin_vibes` when `look::MEASURE_VERSION` changes or a built-in's numbers do.
+//!
+//! Slice 2 (#828, JW 171): eight built-ins also carry Develop > Color numbers (the colour mixer and the colour grading). Those are NOT matched:
+//! they are creative intent (a teal-and-orange split is the same choice on any photo, not a correction for the light), so a vibe puts them on as
+//! absolute values times its Strength, on top of the tone and colour solve. The delta of such a built-in is measured from its Light and Colour
+//! numbers only (`params_on` leaves the mixer and grading keys alone), or the solve would chase with Saturation and Temp what the mixer is about to do.
 
 use crate::look::{ColourTargets, GradingTargets, LightTargets, LookTargets, MixerTargets, L_PERCENTILES};
 use crate::PipelineParams;
@@ -79,7 +84,8 @@ pub struct Builtin {
     pub group: &'static str,
     /// One line: what it does to a picture.
     pub about: &'static str,
-    /// The authored numbers (Develop's units), only the sliders a look decides: Light and Colour.
+    /// The authored numbers (Develop's units): the sliders a look decides (Light and Colour), which are solved, and the colour mixer's and the
+    /// grading's (`hsl_*`, `grading_*`), which are put on as they are, times Strength.
     pub settings: &'static [(&'static str, f32)],
     /// What those numbers do, measured (the builtin_vibes example writes `builtin_vibes_deltas.rs`).
     pub delta: LookDelta,
@@ -94,7 +100,8 @@ struct Def {
 }
 
 impl Builtin {
-    /// The authored numbers as pipeline parameters, on top of `base` (neutral for the measure).
+    /// The authored Light and Colour numbers as pipeline parameters, on top of `base` (neutral for the measure). The mixer's and the grading's keys are
+    /// not read here: they are not matched (see the module doc).
     pub fn params_on(&self, mut p: PipelineParams) -> PipelineParams {
         for (k, v) in self.settings {
             let slot = match *k {
@@ -134,14 +141,25 @@ impl Builtin {
 }
 
 /// The groups the built-ins are browsed by, in the order they are listed.
-pub const GROUPS: &[&str] = &["Clean", "Moody", "Soft", "Time and weather"];
+pub const GROUPS: &[&str] = &["Clean", "Moody", "Soft", "Time and weather", "Split tone", "Seasons", "Colour tuning"];
+
+/// Is this setting one of the colour mixer's or the grading's (#79)? Those are put on as authored, not solved.
+pub fn is_colour_group_key(key: &str) -> bool {
+    key.starts_with("hsl_") || key.starts_with("grading_")
+}
+
+/// Does a setting of the colour mixer or the grading stand for an AMOUNT (so Strength scales it), or for a place (a wheel's hue in degrees, Blending, Balance:
+/// where the tint sits, not how much)?
+pub fn colour_key_is_amount(key: &str) -> bool {
+    !(key.starts_with("grading_") && (key.ends_with("_hue") || key == "grading_blending" || key == "grading_balance"))
+}
 
 const fn d(name: &'static str, group: &'static str, about: &'static str, settings: &'static [(&'static str, f32)]) -> Def {
     Def { name, group, about, settings }
 }
 
 /// How many built-ins there are.
-pub const COUNT: usize = 15;
+pub const COUNT: usize = 23;
 
 /// The built-in vibes (#828), as authored: our own names and numbers, by intent.
 const DEFS: [Def; COUNT] = [
@@ -160,6 +178,15 @@ const DEFS: [Def; COUNT] = [
     d("Golden light", "Time and weather", "Warm light, the highlights eased, the colour lifted.", &[("temp", 18.0), ("tint", 4.0), ("highlights", -15.0), ("shadows", 8.0), ("vibrance", 12.0)]),
     d("Cool morning", "Time and weather", "Cool and clear, a touch lighter.", &[("exposure", 0.1), ("temp", -16.0), ("tint", -3.0), ("highlights", -10.0), ("vibrance", 8.0)]),
     d("Overcast lift", "Time and weather", "For grey days: a little warmth, more contrast, the shadows opened.", &[("exposure", 0.15), ("temp", 8.0), ("contrast", 12.0), ("highlights", -10.0), ("shadows", 15.0), ("vibrance", 14.0)]),
+    // slice 2 (#828, JW 171): the tone and colour numbers are solved; the hsl_* and grading_* ones are put on as they are, times Strength
+    d("Amber and steel", "Split tone", "Warm amber in the highlights, cool steel blue in the shadows.", &[("contrast", 6.0), ("vibrance", 6.0), ("grading_shadows_hue", 220.0), ("grading_shadows_sat", 16.0), ("grading_highlights_hue", 40.0), ("grading_highlights_sat", 26.0), ("grading_balance", -10.0)]),
+    d("Deep blue and ice", "Split tone", "Deep blue-violet in the shadows, a pale icy cyan in the highlights.", &[("contrast", 8.0), ("temp", -4.0), ("grading_shadows_hue", 250.0), ("grading_shadows_sat", 22.0), ("grading_highlights_hue", 190.0), ("grading_highlights_sat", 14.0)]),
+    d("Teal and orange", "Split tone", "Teal shadows and orange highlights, the skin and the sky pulled apart.", &[("contrast", 10.0), ("vibrance", 8.0), ("grading_shadows_hue", 190.0), ("grading_shadows_sat", 30.0), ("grading_highlights_hue", 35.0), ("grading_highlights_sat", 30.0), ("hsl_sat_orange", 12.0), ("hsl_lum_blue", -10.0), ("hsl_sat_aqua", 8.0)]),
+    d("Autumn", "Seasons", "Greens turned toward gold, the oranges and yellows richer, a warm shadow.", &[("temp", 6.0), ("contrast", 6.0), ("vibrance", 6.0), ("hsl_hue_green", -35.0), ("hsl_sat_green", -20.0), ("hsl_sat_orange", 18.0), ("hsl_sat_yellow", 12.0), ("hsl_lum_orange", 6.0), ("grading_shadows_hue", 25.0), ("grading_shadows_sat", 12.0)]),
+    d("Winter", "Seasons", "Cool and quiet: the warm colours drained, a blue cast in the light and the shade.", &[("temp", -10.0), ("contrast", 4.0), ("exposure", 0.05), ("hsl_sat_orange", -18.0), ("hsl_sat_yellow", -25.0), ("hsl_sat_green", -30.0), ("hsl_lum_blue", 8.0), ("grading_highlights_hue", 210.0), ("grading_highlights_sat", 14.0), ("grading_shadows_hue", 235.0), ("grading_shadows_sat", 12.0)]),
+    d("Summer haze", "Seasons", "Light and warm, the sky softened and the blacks lifted, a golden glow in the highlights.", &[("exposure", 0.15), ("contrast", -10.0), ("blacks", 14.0), ("temp", 8.0), ("highlights", -10.0), ("hsl_sat_blue", -12.0), ("hsl_lum_blue", 12.0), ("hsl_sat_yellow", 10.0), ("grading_highlights_hue", 50.0), ("grading_highlights_sat", 18.0), ("grading_shadows_hue", 30.0), ("grading_shadows_sat", 8.0)]),
+    d("Warm skin", "Colour tuning", "Skin a little warmer and lighter, the reds calmer, the yellows evened out.", &[("temp", 4.0), ("vibrance", 4.0), ("shadows", 6.0), ("hsl_sat_orange", 10.0), ("hsl_lum_orange", 12.0), ("hsl_sat_red", -6.0), ("hsl_hue_red", 6.0), ("hsl_sat_yellow", -10.0)]),
+    d("Muted greens", "Colour tuning", "Leaves and grass calmer and darker, the yellow-greens eased toward olive.", &[("vibrance", -4.0), ("hsl_sat_green", -45.0), ("hsl_lum_green", -12.0), ("hsl_hue_green", 12.0), ("hsl_sat_yellow", -20.0), ("hsl_hue_yellow", -10.0)]),
 ];
 
 /// The built-ins with their measured deltas.
@@ -198,8 +225,14 @@ mod tests {
             assert!(!b.about.is_empty() && b.about.len() <= 120, "{} says in a line what it does", b.name);
             assert!(!b.name.is_empty() && b.name.chars().count() <= 60);
             for (k, v) in b.settings {
-                assert!(["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "temp", "tint", "vibrance", "saturation"].contains(k), "{}: {k} is a Light or Colour slider", b.name);
-                assert!(v.abs() <= if *k == "exposure" { 4.0 } else { 100.0 }, "{}: {k} {v} is in range", b.name);
+                let tone = ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "temp", "tint", "vibrance", "saturation"].contains(k);
+                assert!(tone || is_colour_group_key(k), "{}: {k} is a Light, Colour, colour mixer or grading slider", b.name);
+                if is_colour_group_key(k) {
+                    let hue = k.starts_with("grading_") && k.ends_with("_hue");
+                    assert!(if hue { (0.0..=360.0).contains(v) } else { v.abs() <= 100.0 }, "{}: {k} {v} is in range", b.name);
+                } else {
+                    assert!(v.abs() <= if *k == "exposure" { 4.0 } else { 100.0 }, "{}: {k} {v} is in range", b.name);
+                }
             }
         }
         for g in GROUPS {

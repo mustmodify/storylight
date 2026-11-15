@@ -85,7 +85,7 @@ fn main() -> anyhow::Result<()> {
     let mut text = String::new();
     text.push_str("//! The measured deltas of the built-in vibes (#828 1a): WRITTEN by the builtin_vibes example; not edited by hand.\n");
     text.push_str(&format!("//! The median of each built-in's change in look over {PICK} varied photos (neutral render to render with its numbers on, 256 px).\n//! Numbers only.\n\n"));
-    text.push_str("use crate::builtin_vibes::LookDelta;\n\npub const DELTAS: [LookDelta; 15] = [\n");
+    text.push_str(&format!("use crate::builtin_vibes::LookDelta;\n\npub const DELTAS: [LookDelta; {COUNT}] = [\n"));
     println!("\n{:<18} {:>7} {:>7} {:>7} {:>7}   L* change at p5 / p50 / p95   (spread of p50: min..max)", "built-in", "cast_a", "cast_b", "chroma", "p90");
     for (n, b) in BUILTINS.iter().enumerate() {
         let m = LookDelta::median(&changes[n]);

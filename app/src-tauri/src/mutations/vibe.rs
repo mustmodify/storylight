@@ -132,7 +132,7 @@ impl Vibe {
     /// What the look browser shows for this vibe on a photo (#791): its look solved to the photo when it has one, else its saved values on the photo's own edit.
     pub fn tile_look(&self) -> crate::export::TileLook {
         match self.looks() {
-            Some((neutral, developed)) => crate::export::TileLook::Solve(neutral, developed),
+            Some((neutral, developed)) => crate::export::TileLook::Solve(neutral, developed, colour_values(self, 1.0)),
             None => crate::export::TileLook::Values(copied_settings(self, 100.0)),
         }
     }
@@ -142,7 +142,16 @@ impl Vibe {
         let (neutral, developed) = b.looks();
         Vibe {
             name: b.name.to_string(),
-            groups: vec!["light".to_string(), "colour".to_string()],
+            groups: {
+                let mut g = vec!["light".to_string(), "colour".to_string()];
+                if b.settings.iter().any(|(k, _)| k.starts_with("hsl_")) {
+                    g.push("hsl".to_string());
+                }
+                if b.settings.iter().any(|(k, _)| k.starts_with("grading_")) {
+                    g.push("grading".to_string());
+                }
+                g
+            },
             settings: b.settings.iter().map(|(k, v)| (k.to_string(), json!((f64::from(*v) * 100.0).round() / 100.0))).collect(),
             targets: Some(targets_to_json(&developed)),
             neutral: Some(targets_to_json(&neutral)),
@@ -306,7 +315,9 @@ pub fn apply(c: &Ctx) -> Result<Run, String> {
     if let Some((neutral, developed)) = vibe.looks() {
         return apply_matching(c, &vibe, &Looks { neutral, developed }, &paths);
     }
-    let mut payload = json!({ "paths": paths, "settings": vibe.settings, "mode": "set", "vibe": vibe.name });
+    // a vibe with no look to match copies its values; the colour mixer's and grading's still go on times Strength
+    let strength = (p.get("strength").and_then(Value::as_f64).unwrap_or(100.0) / 100.0).clamp(0.0, 1.0) as f32;
+    let mut payload = json!({ "paths": paths, "settings": settings_at(&vibe.settings, strength), "mode": "set", "vibe": vibe.name });
     if let Some(actor) = p.get("actor") {
         payload["actor"] = actor.clone();
     }
@@ -363,6 +374,32 @@ struct Solves {
     skipped: Vec<String>,
     /// How many matched photos could not fully match.
     weak: usize,
+}
+
+/// A colour mixer or colour grading value as a vibe puts it on (#828 slice 2, JW 171): these are creative intent, the same choice on any photo, so they are
+/// NOT solved: they go on as saved, times Strength. An amount (a band's Hue, Saturation or Luminance, a wheel's Saturation or Luminance) scales; a place (a
+/// wheel's hue, Blending, Balance) does not, and at Strength 0 none of them is written at all, so the photo is untouched.
+fn scaled_colour_value(key: &str, v: &Value, strength: f32) -> Option<Value> {
+    if !builtin_vibes::is_colour_group_key(key) {
+        return Some(v.clone());
+    }
+    if strength <= 0.0 {
+        return None;
+    }
+    match (builtin_vibes::colour_key_is_amount(key), v.as_f64()) {
+        (true, Some(x)) => Some(json!((x * f64::from(strength) * 100.0).round() / 100.0)),
+        _ => Some(v.clone()),
+    }
+}
+
+/// The vibe's colour mixer and colour grading values at `strength` (0..1): what goes on top of the tone and colour solve.
+pub fn colour_values(vibe: &Vibe, strength: f32) -> Map<String, Value> {
+    vibe.settings.iter().filter(|(k, _)| builtin_vibes::is_colour_group_key(k)).filter_map(|(k, v)| scaled_colour_value(k, v, strength).map(|x| (k.clone(), x))).collect()
+}
+
+/// The vibe's saved values with the colour mixer's and the grading's scaled by `strength` (0..1); everything else as saved.
+fn settings_at(settings: &Map<String, Value>, strength: f32) -> Map<String, Value> {
+    settings.iter().filter_map(|(k, v)| scaled_colour_value(k, v, strength).map(|x| (k.clone(), x))).collect()
 }
 
 /// The saved values of the sliders a look decides, scaled by `strength` from neutral: what a photo in other light gets.
@@ -473,13 +510,15 @@ fn solve_all(cat: &storylight_catalog::Catalog, vibe: &Vibe, looks: &Looks, list
 
 /// The change that puts the solved values on the photos: what is copied (the saved values less the sliders the
 /// look decides) for all, the solved values per photo, as `develop::many` takes them.
-fn apply_payload(vibe: &Vibe, list: &[String], per: Map<String, Value>, actor: Option<&Value>, seq: Option<&Value>) -> Value {
+fn apply_payload(vibe: &Vibe, list: &[String], per: Map<String, Value>, strength: f32, actor: Option<&Value>, seq: Option<&Value>) -> Value {
     // A photo with no entry in `per` was left out (too different from the source): it is not touched at all.
     let keep: std::collections::HashSet<String> = per.keys().map(|k| storylight_catalog::pathkey::canon(k)).collect();
     let list: Vec<String> = list.iter().filter(|p| keep.contains(&storylight_catalog::pathkey::canon(p))).cloned().collect();
     let list = &list[..];
     let decided: Vec<&str> = MATCHED.iter().filter(|(g, _)| vibe.groups.iter().any(|x| x == g)).flat_map(|(_, k)| k.iter().copied()).collect();
-    let absolute: Map<String, Value> = vibe.settings.iter().filter(|(k, _)| !decided.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+    // the tone and colour were solved per photo; what is left goes on as saved, the colour mixer's and the grading's times Strength (#828 slice 2): the
+    // same values on every photo, whatever light it was shot in, set in the same change as the solve (one undo step)
+    let absolute = settings_at(&vibe.settings.iter().filter(|(k, _)| !decided.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect(), strength);
     let mut payload = json!({ "paths": list, "settings": absolute, "per_photo": per, "mode": "set", "vibe": vibe.name });
     for (key, v) in [("actor", actor), ("seq", seq)] {
         if let Some(v) = v {
@@ -538,7 +577,7 @@ fn apply_matching(c: &Ctx, vibe: &Vibe, looks: &Looks, paths: &Value) -> Result<
             if solves.per.is_empty() {
                 return Ok(format!("Nothing applied: {} left all {n} photos unchanged ({line})", vibe.name));
             }
-            let payload = apply_payload(&vibe, &list, solves.per, actor.as_ref(), seq.as_ref());
+            let payload = apply_payload(&vibe, &list, solves.per, strength, actor.as_ref(), seq.as_ref());
             storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
             Ok(format!("Applied {} to {n} photos: {line}", vibe.name))
         });
@@ -554,7 +593,7 @@ fn apply_matching(c: &Ctx, vibe: &Vibe, looks: &Looks, paths: &Value) -> Result<
         // Every photo would look too different from the source: nothing is written.
         return Ok(Run::Done(json!({ "changed": 0, "photos": n, "matched_count": matched, "copied_count": copied, "skipped_count": skipped, "couldnt_match": weak, "line": line, "strength": strength * 100.0, "results": solves.results, "matched_look": true })));
     }
-    let payload = apply_payload(vibe, &list, solves.per, p.get("actor"), p.get("seq"));
+    let payload = apply_payload(vibe, &list, solves.per, strength, p.get("actor"), p.get("seq"));
     let results = solves.results;
     match develop::many(&payload)? {
         Run::Ops(mut change) => {
@@ -795,7 +834,7 @@ mod tests {
         assert_eq!(solves.results[0]["how"], json!("matched"));
         let ev = solves.per[&path]["exposure"].as_f64().unwrap();
         assert!((ev - 0.5).abs() < 0.25, "the +0.5 EV look comes back as about +0.5: {ev}");
-        let payload = apply_payload(&vibe, &list, solves.per, None, None);
+        let payload = apply_payload(&vibe, &list, solves.per, 1.0, None, None);
         assert_eq!(payload["settings"], json!({ "sharpen_amount": 30 }), "the sliders the look decides are not copied; detail is");
         develop::check_settings(payload["per_photo"][&path].as_object().unwrap()).expect("the solved values are valid settings");
 
@@ -822,7 +861,7 @@ mod tests {
             assert_eq!(copies.per[&other_path]["exposure"].as_f64(), Some(0.25), "the saved +0.5 EV at half strength");
         }
         // A photo left out has no entry in `per` and is not even in the change's paths.
-        let untouched = apply_payload(&vibe, &[other_path.clone(), path.clone()], solves_per_for(&path), None, None);
+        let untouched = apply_payload(&vibe, &[other_path.clone(), path.clone()], solves_per_for(&path), 1.0, None, None);
         assert_eq!(untouched["paths"], json!([path]));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -863,5 +902,126 @@ mod tests {
         let two = median_settings(json!({ "a": { "exposure": 0.2 }, "b": { "exposure": 0.4 } }).as_object().unwrap());
         assert_eq!(two["exposure"].as_f64(), Some(0.3), "the middle of two is their mean");
         assert!(median_settings(&Map::new()).is_empty());
+    }
+
+    // ---- #828 slice 2: the colour mixer and grading go on as saved, times Strength, on top of the tone solve ----------------------------
+
+    fn teal() -> Vibe {
+        Vibe::from_builtin(builtin_vibes::find("Teal and orange").unwrap())
+    }
+
+    /// A built-in that carries mixer or grading numbers carries those groups; one that does not, does not. The eight new ones are in their groups.
+    #[test]
+    fn the_colour_built_ins_carry_the_mixer_and_grading_groups() {
+        let t = teal();
+        assert_eq!(t.groups, ["light", "colour", "hsl", "grading"]);
+        assert!(t.settings.contains_key("hsl_sat_orange") && t.settings.contains_key("grading_shadows_hue") && t.settings.contains_key("contrast"));
+        let winter = Vibe::from_builtin(builtin_vibes::find("Winter").unwrap());
+        assert!(winter.groups.contains(&"hsl".to_string()) && winter.groups.contains(&"grading".to_string()));
+        let amber = Vibe::from_builtin(builtin_vibes::find("Amber and steel").unwrap());
+        assert!(amber.groups.contains(&"grading".to_string()) && !amber.groups.contains(&"hsl".to_string()), "only grading numbers: no mixer group");
+        let skin = Vibe::from_builtin(builtin_vibes::find("Warm skin").unwrap());
+        assert!(skin.groups.contains(&"hsl".to_string()) && !skin.groups.contains(&"grading".to_string()));
+        for name in ["Amber and steel", "Deep blue and ice", "Teal and orange", "Autumn", "Winter", "Summer haze", "Warm skin", "Muted greens"] {
+            let b = builtin_vibes::find(name).unwrap_or_else(|| panic!("{name} is a built-in"));
+            assert!(b.settings.iter().any(|(k, _)| builtin_vibes::is_colour_group_key(k)), "{name} carries mixer or grading numbers");
+            assert!(b.settings.iter().any(|(k, _)| !builtin_vibes::is_colour_group_key(k)), "{name} has tone or colour numbers for the solve (its delta is measured from them)");
+        }
+        let bright = Vibe::from_builtin(builtin_vibes::find("Bright and open").unwrap());
+        assert_eq!(bright.groups, ["light", "colour"], "the older built-ins are as they were");
+    }
+
+    /// Strength scales an amount (a band's Hue, Saturation and Luminance, a wheel's Saturation and Luminance) and not a place (a wheel's hue, Blending, Balance);
+    /// at Strength 0 none of them is written, so the photo is untouched.
+    #[test]
+    fn strength_scales_the_amounts_and_zero_writes_nothing() {
+        let t = teal();
+        let full = colour_values(&t, 1.0);
+        assert_eq!((full["hsl_sat_orange"].as_f64(), full["grading_shadows_hue"].as_f64(), full["grading_shadows_sat"].as_f64()), (Some(12.0), Some(190.0), Some(30.0)));
+        let half = colour_values(&t, 0.5);
+        assert_eq!((half["hsl_sat_orange"].as_f64(), half["hsl_lum_blue"].as_f64(), half["grading_shadows_sat"].as_f64()), (Some(6.0), Some(-5.0), Some(15.0)));
+        assert_eq!(half["grading_shadows_hue"].as_f64(), Some(190.0), "a wheel's hue is where the tint sits, not how much");
+        assert_eq!(half["grading_highlights_hue"].as_f64(), Some(35.0));
+        assert!(!full.contains_key("contrast") && !full.contains_key("vibrance"), "only the mixer and the grading");
+        assert!(colour_values(&t, 0.0).is_empty(), "Strength 0 writes none of them");
+        // a place stays whatever the strength: Balance on Amber and steel
+        let amber = Vibe::from_builtin(builtin_vibes::find("Amber and steel").unwrap());
+        assert_eq!(colour_values(&amber, 0.4)["grading_balance"].as_f64(), Some(-10.0));
+    }
+
+    /// What a photo is given besides its solve: the same mixer and grading values whatever the photo, times Strength; the tone and colour are the solve's, so
+    /// they are not in the common values. One change: the values travel in the same payload as the per-photo solve (one undo step).
+    #[test]
+    fn the_payload_puts_the_colour_values_on_every_photo_the_same_and_leaves_the_solved_ones_to_the_solve() {
+        let t = teal();
+        let paths = vec!["E:/a.cr3".to_string(), "E:/b.cr3".to_string()];
+        let mut per = Map::new();
+        per.insert("E:/a.cr3".into(), json!({ "contrast": 9.0, "vibrance": 5.0 }));
+        per.insert("E:/b.cr3".into(), json!({ "contrast": 14.0, "vibrance": 2.0 }));
+        let p = apply_payload(&t, &paths, per.clone(), 0.5, None, None);
+        let common = p["settings"].as_object().unwrap();
+        assert_eq!((common["hsl_sat_orange"].as_f64(), common["grading_shadows_sat"].as_f64(), common["grading_shadows_hue"].as_f64()), (Some(6.0), Some(15.0), Some(190.0)));
+        assert!(!common.contains_key("contrast") && !common.contains_key("vibrance"), "the solve's sliders are the photos' own: {common:?}");
+        assert!(p["per_photo"].as_object().unwrap().values().all(|v| v.as_object().unwrap().keys().all(|k| !builtin_vibes::is_colour_group_key(k))), "the per-photo values are tone and colour only");
+        assert_eq!(p["mode"], json!("set"), "one change, one undo step");
+        // Strength 0: neither the mixer nor the grading is written
+        let zero = apply_payload(&t, &paths, per, 0.0, None, None);
+        assert!(zero["settings"].as_object().unwrap().keys().all(|k| !builtin_vibes::is_colour_group_key(k)), "{:?}", zero["settings"]);
+    }
+
+    /// A vibe saved from a photo with mixer or grading values keeps them (and the groups it was saved with) through its store.
+    #[test]
+    fn a_vibe_saved_with_mixer_or_grading_values_keeps_them() {
+        let settings = json!({ "hsl_hue_green": -20.0, "hsl_sat_blue": 15.0, "grading_shadows_hue": 230.0, "grading_shadows_sat": 25.0, "grading_balance": 12.0 }).as_object().unwrap().clone();
+        let v = Vibe { name: "Mine".into(), groups: vec!["hsl".into(), "grading".into()], settings: settings.clone(), targets: None, neutral: None, built_in: None };
+        let back = Vibe::from_json(&v.to_json()).expect("reads back");
+        assert_eq!(back.settings, settings);
+        assert_eq!(back.groups, ["hsl", "grading"]);
+        assert!(back.looks().is_none(), "no light or colour group: nothing is matched, the values are copied");
+        // copied vibes take Strength too: half of the amounts, the same places
+        let half = settings_at(&back.settings, 0.5);
+        assert_eq!((half["hsl_hue_green"].as_f64(), half["grading_shadows_sat"].as_f64(), half["grading_shadows_hue"].as_f64(), half["grading_balance"].as_f64()), (Some(-10.0), Some(12.5), Some(230.0), Some(12.0)));
+        assert!(settings_at(&back.settings, 0.0).is_empty(), "Strength 0 leaves the photo as it was");
+    }
+
+    /// On two photos in different light a colour built-in is solved to its tone and colour change (every photo, whatever its light), and the mixer and
+    /// grading values are the same for both: the solve leaves them alone.
+    #[test]
+    fn a_colour_built_in_gives_two_photos_in_different_light_the_same_mixer_and_grading() {
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("the colour built-in vibes") {
+            return;
+        }
+        let t = teal();
+        let root = std::env::temp_dir().join(format!("sl-colour-builtin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut warm = image::RgbImage::new(160, 120);
+        for (x, _, px) in warm.enumerate_pixels_mut() {
+            let g = 20.0 + 150.0 * x as f32 / 159.0;
+            *px = image::Rgb([g as u8, (g * 0.75) as u8, (g * 0.55) as u8]);
+        }
+        let mut cool = image::RgbImage::new(160, 120);
+        for (x, _, px) in cool.enumerate_pixels_mut() {
+            let g = 30.0 + 140.0 * x as f32 / 159.0;
+            *px = image::Rgb([(g * 0.6) as u8, (g * 0.8) as u8, g as u8]);
+        }
+        let (a, b) = (root.join("a.jpg"), root.join("b.jpg"));
+        warm.save(&a).unwrap();
+        cool.save(&b).unwrap();
+        let (pa, pb) = (a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned());
+        let cat = Catalog::open_at(&root.join("t.slcat"), None).unwrap().0;
+        let (neutral, developed) = t.looks().unwrap();
+        let solves = solve_all(&cat, &t, &Looks { neutral, developed }, &[pa.clone(), pb.clone()], 1.0, false, &CancelFlag::default(), &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((solves.matched, solves.copied, solves.skipped.len(), solves.weak), (2, 0, 0, 0), "both solved, both within MATCH_OK of the stored change: {:?}", solves.results);
+        for p in [&pa, &pb] {
+            let s = solves.per[p].as_object().unwrap();
+            assert!(s.keys().all(|k| !builtin_vibes::is_colour_group_key(k)), "{p}: the solve moves no mixer or grading slider: {s:?}");
+        }
+        let payload = apply_payload(&t, &[pa.clone(), pb.clone()], solves.per, 1.0, None, None);
+        let common = payload["settings"].as_object().unwrap();
+        assert_eq!(common["hsl_sat_orange"].as_f64(), Some(12.0), "the same for every photo in the batch");
+        develop::check_settings(common).expect("the values are valid settings");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
