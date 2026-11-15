@@ -66,17 +66,31 @@ impl Reach {
     pub fn is_overflow(&self, path: &str) -> bool {
         root_of_in(&self.settings, path).is_some_and(|r| r.kind == RootKind::Overflow)
     }
+
+    /// The listed folder that holds this collection, as the settings spell it (the Library page's place, #896); empty for a collection in none.
+    pub fn place_of(&self, path: &str) -> String {
+        root_of_in(&self.settings, path).map(|r| r.path).unwrap_or_default()
+    }
 }
 
-/// One Overflow place and whether its folder is there now (Settings > Overflow shows Online or Offline, #884). One `is_dir` each.
+/// One listed folder and whether it is there now (Settings > Organize > Folders shows Online or Offline, #884, #896). One `is_dir` each.
 #[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct PlaceState {
     pub path: String,
     pub online: bool,
+    /// Imports go into this folder (it holds the import destination): the others are read in place (#896).
+    pub writable: bool,
 }
 
-pub fn overflow_place_states(settings: &ing::Settings) -> Vec<PlaceState> {
-    settings.overflow.iter().map(|o| PlaceState { path: o.path.clone(), online: !o.path.trim().is_empty() && Path::new(o.path.trim()).is_dir() }).collect()
+/// Each listed folder (#896), in the list's order: whether it is there now, and whether it is the one imports go into. An unplugged drive reads offline.
+pub fn folder_states(settings: &ing::Settings) -> Vec<PlaceState> {
+    let lib = ing::pathkey::canon(&settings.library_root);
+    settings
+        .folders
+        .iter()
+        .flatten()
+        .map(|o| PlaceState { path: o.path.clone(), online: !o.path.trim().is_empty() && Path::new(o.path.trim()).is_dir(), writable: !lib.is_empty() && ing::pathkey::canon(&o.path) == lib })
+        .collect()
 }
 
 /// Is the collection at `path` offline right now? For the code that would otherwise scan a folder that is not there.
@@ -156,7 +170,7 @@ mod tests {
         let cat = Catalog::open_at(&base.join("c.slcat"), None).unwrap().0;
         let mut s = cat.settings();
         s.library_root = ing::pathkey::canon_keep_case(&lib_dir.to_string_lossy());
-        s.overflow = vec![OverflowRoot { path: ing::pathkey::canon_keep_case(&m.to_string_lossy()), name: "Overflow".into(), ..Default::default() }];
+        s.overflow = vec![OverflowRoot { path: ing::pathkey::canon_keep_case(&m.to_string_lossy()), name: "Overflow".into(), read_only: true, ..Default::default() }];
         cat.save_settings(&s).unwrap();
         (base, cat, lib_dir, m)
     }
@@ -258,13 +272,13 @@ mod tests {
         let r = Reach::new(&cat);
         assert!(r.is_overflow(&ov) && !r.is_overflow(&lp), "only a collection inside an Overflow place is Overflow");
         let s = cat.settings();
-        let st = overflow_place_states(&s);
-        assert_eq!((st.len(), st[0].online), (1, true), "plugged in: {st:?}");
+        let st = folder_states(&s);
+        assert_eq!((st.len(), st[0].online, st[0].writable, st[1].online, st[1].writable), (2, true, true, true, false), "plugged in: the library folder first, the one imports go into: {st:?}");
         std::fs::remove_dir_all(base.join("M")).unwrap();
-        assert!(!overflow_place_states(&s)[0].online, "unplugged: offline, and still listed");
+        assert!(!folder_states(&s)[1].online && folder_states(&s)[0].online, "unplugged: offline, and still listed");
         let mut blank = s.clone();
-        blank.overflow[0].path = "  ".into();
-        assert!(!overflow_place_states(&blank)[0].online, "an empty path is not online");
+        blank.folders.as_mut().unwrap()[1].path = "  ".into();
+        assert!(!folder_states(&blank)[1].online, "an empty path is not online");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -1285,18 +1285,21 @@
     .removed-list .rm-row { display: flex; align-items: center; gap: 10px; padding: 3px 0; font-size: 13px; }
     .removed-list .rm-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .removed-list .rm-when, .removed-list .rm-gone { color: var(--dim); font-size: 12px; }
-    /* Settings > Overflow (#884): one box for each place, its Online or Offline word at the top right */
+    /* Settings > Organize > Folders (#884, #896): one box for each folder, its Online or Offline word at the top right */
     .ov-place { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; }
     .ov-place .ov-top { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
     .ov-place .ov-top input[type=text] { flex: 1; min-width: 0; }
     .ov-place .ov-state { font-size: 12px; color: var(--dim); white-space: nowrap; }
     .ov-place .ov-state.online { color: #6bbf7a; }
     .ov-place .ov-state.offline { color: #e0a96b; }
+    .ov-place .ov-role { font-size: 12px; color: var(--faint); white-space: nowrap; flex: 1; }
+    .ov-place .ov-name { flex: 0 1 auto; }
     .ov-place .row { display: flex; gap: 8px; margin-bottom: 8px; }
     .ov-place .row input[type=text] { flex: 1; min-width: 0; }
+    .ov-place .ov-ro { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
     .ov-place .ov-list { color: var(--dim); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
     .ov-actions { display: flex; align-items: center; gap: 10px; margin: 10px 0 6px; flex-wrap: wrap; }
-    #overflow-report { color: var(--dim); font-size: 12px; }
+    #folder-report { color: var(--dim); font-size: 12px; }
     /* the Library's two places (#884) and the Offline word */
     .place-switch { display: flex; gap: 6px; margin: 4px 0 12px; }
     .place-switch .btn[aria-pressed="true"] { background: var(--raised); color: var(--accent); }
@@ -2364,7 +2367,6 @@
         <nav id="settings-nav" class="settings-nav" aria-label="Settings sections">
           <button type="button" data-section="import"><span class="settings-icon"></span><span>Import</span></button>
           <button type="button" data-section="organize"><span class="settings-icon"></span><span>Organize</span></button>
-          <button type="button" data-section="overflow"><span class="settings-icon"></span><span>Overflow</span></button>
           <button type="button" data-section="culling"><span class="settings-icon"></span><span>Culling</span></button>
           <button type="button" data-section="develop"><span class="settings-icon"></span><span>Develop</span></button>
           <button type="button" data-section="quality"><span class="settings-icon"></span><span>Image quality</span></button>
@@ -2379,11 +2381,13 @@
             <h2>Import</h2>
             <p class="hint">Where imported events are filed, and how they are grouped.</p>
             <div class="field">
-              <label for="lib-root">Library folder</label>
+              <label for="lib-root">Import into</label>
               <div class="row">
                 <input type="text" id="lib-root" placeholder="E:\Photography" />
                 <button class="btn" id="browse-root">Browse&hellip;</button>
               </div>
+              <div class="dest">A folder inside one of the folders Storylight looks in (Settings &rsaquo; Organize &rsaquo; Folders). The pattern below says what goes under it.</div>
+              <p class="field-error" data-error="import_destination" hidden></p>
               <p class="field-error" data-error="library_root" hidden></p>
             </div>
             <div class="field">
@@ -2420,6 +2424,15 @@
 
           <section class="settings-pane" data-section="organize" hidden>
             <h2>Organize</h2>
+            <h3 id="folders-heading">Folders</h3>
+            <p class="hint">The folders Storylight looks in for photos. Imports go into one of them (the one that holds the folder chosen under Settings &rsaquo; Import); the others are read where they are: nothing is copied, moved or written next to them. Their collections show in the Library, a place for each folder, and stay (named, counted, with their covers) when a drive is unplugged. Reading walks a folder and adds the collections it finds; it runs when you press Read now, never by itself, and Cancel keeps what it has added. The folders it skips and the folders it marks Sensitive are set in the settings file for now.</p>
+            <div id="folder-list"></div>
+            <p class="field-error" data-error="folders" hidden></p>
+            <div class="ov-actions">
+              <button type="button" class="btn" id="folder-add">+ Add a folder</button>
+              <span id="folder-report"></span>
+            </div>
+            <h3>Showing</h3>
             <p class="hint">How the library is shown.</p>
             <div class="checkline">
               <input type="checkbox" id="show-flag-in-preview" />
@@ -2466,19 +2479,6 @@
             <h3 id="removed-heading">Removed from Storylight</h3>
             <p class="hint">Photos you removed from Storylight with Remove. Their files are still on disk. Bring back adds a photo to its collection again, and its .xmp sidecar, when it has one, brings back the pick, label, caption and Lightroom-compatible edit it holds. (Photos you deleted from disk are not here: they are in the Windows Recycle Bin.)</p>
             <div id="removed-list" class="removed-list"></div>
-          </section>
-
-          <section class="settings-pane" data-section="overflow" hidden>
-            <h2>Overflow</h2>
-            <p class="hint">Folders of photos that stay where they are, on another drive, and are read in place: nothing is copied, moved or written next to them. Their collections show in the Library under Overflow, and stay (named, counted, with their covers) while the drive is unplugged.</p>
-            <div id="overflow-places"></div>
-            <p class="field-error" data-error="overflow" hidden></p>
-            <div class="ov-actions">
-              <button type="button" class="btn" id="overflow-add">+ Add a place</button>
-              <button type="button" class="btn" id="overflow-read">Read Overflow now</button>
-              <span id="overflow-report"></span>
-            </div>
-            <p class="hint">Reading walks each place's folders and adds the collections it finds. It runs when you press the button, never by itself, and Cancel keeps what it has added. The folders it skips and the folders it marks Sensitive are set in the settings file for now and shown here as they are.</p>
           </section>
 
           <section class="settings-pane" data-section="culling" hidden>
