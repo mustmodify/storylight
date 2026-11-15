@@ -173,6 +173,16 @@ function libraryGridMount({ wrap, scroller, list, showing, open }) {
     if (t.classList.contains("lg-tile")) open(c, lists.get(Number(t.dataset.s))[Number(t.dataset.j)][1]);
     else open(c);
   });
+  // right-click a header: Copy folder path; a photo: Copy file path (#916)
+  wrap.addEventListener("contextmenu", (e) => {
+    const t = e.target.closest(".lg-tile, .lg-head");
+    if (!t) return;
+    const c = list[Number(t.dataset.s)];
+    if (!c) return;
+    e.preventDefault();
+    if (t.classList.contains("lg-tile")) showPathMenu(e.clientX, e.clientY, { paths: [lists.get(Number(t.dataset.s))[Number(t.dataset.j)][0]], offline: !!c.offline });
+    else showPathMenu(e.clientX, e.clientY, { paths: [c.path], folder: true, offline: !!c.offline });
+  });
   update(true);
   return {
     update: () => update(true),
