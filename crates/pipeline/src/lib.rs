@@ -5179,7 +5179,9 @@ mod tests {
             });
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &bind, &[]);
-            pass.draw(0..3, 0..1);
+            for _ in 0..TEST_DRAWS.with(|d| d.get()) {
+                pass.draw(0..3, 0..1);
+            }
         }
         encoder.copy_texture_to_buffer(
             target.as_image_copy(),
@@ -5709,6 +5711,118 @@ mod tests {
         assert!(wrong.is_empty(), "the Light sliders:
 {}", wrong.join("
 "));
+    }
+
+    thread_local! {
+        /// How many times the test renderer draws the picture into its target (the last draw is what is read); more than one only to time a pass.
+        static TEST_DRAWS: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
+    }
+
+    /// The uniform rows of [`hsl_grade::HslGrade`] as overrides of the test Params: they start at float 60, after the sharpening row.
+    fn hsl_overrides(g: &hsl_grade::HslGrade) -> Vec<(usize, f32)> {
+        g.rows().iter().enumerate().map(|(i, v)| (60 + i, *v)).collect()
+    }
+
+    /// #79: the shader's HSL and colour grading is `HslGrade::apply`, for several panels and colours (display-linear, not a raw so nothing else
+    /// moves them), and a panel with every value zero leaves the picture exactly as it was.
+    #[test]
+    fn the_gpu_hsl_and_grading_match_the_cpu_twin() {
+        let Some((device, queue)) = gpu_device() else {
+            crate::tests::no_gpu("DX12 adapter");
+            return;
+        };
+        let rgb: Vec<[f32; 3]> = vec![
+            [0.2, 0.05, 0.03], [0.5, 0.3, 0.1], [0.4, 0.4, 0.05], [0.1, 0.5, 0.1], [0.05, 0.4, 0.4], [0.05, 0.1, 0.6], [0.3, 0.05, 0.5], [0.5, 0.1, 0.4],
+            [0.3, 0.3, 0.3], [0.04, 0.04, 0.04], [0.8, 0.75, 0.7], [0.18, 0.2, 0.17],
+        ];
+        let n = rgb.len() as u32;
+        let mut panels: Vec<(&str, hsl_grade::HslGrade)> = Vec::new();
+        let mut g = hsl_grade::HslGrade::default();
+        g.hue = [0.6, -0.4, 0.5, -0.7, 0.3, 0.8, -0.5, 0.4];
+        panels.push(("hue", g));
+        let mut g = hsl_grade::HslGrade::default();
+        g.sat = [0.3, -0.5, 0.4, -0.8, 0.2, -0.3, 0.5, -0.2];
+        panels.push(("saturation", g));
+        let mut g = hsl_grade::HslGrade::default();
+        g.lum = [0.4, -0.3, 0.5, -0.6, 0.2, -0.8, 0.3, -0.4];
+        panels.push(("luminance", g));
+        let mut g = hsl_grade::HslGrade::default();
+        g.wheel_hue = [210.0, 40.0, 330.0, 120.0];
+        g.wheel_sat = [0.6, 0.4, 0.5, 0.2];
+        g.wheel_lum = [-0.3, 0.2, 0.3, -0.1];
+        g.blending = 0.7;
+        g.balance = -0.3;
+        panels.push(("wheels", g));
+        let mut g = hsl_grade::HslGrade::default();
+        g.hue[3] = 0.5;
+        g.sat[5] = -0.4;
+        g.lum[0] = 0.3;
+        g.wheel_hue = [20.0, 0.0, 200.0, 300.0];
+        g.wheel_sat = [0.0, 0.0, 0.4, 0.3];
+        g.balance = 0.5;
+        g.blending = 0.2;
+        panels.push(("both", g));
+        let mut wrong = Vec::new();
+        let off = render_rgb_with(&device, &queue, &rgb, n, 1, [0.0; 4], 0, &[]);
+        let zero = render_rgb_with(&device, &queue, &rgb, n, 1, [0.0; 4], 0, &hsl_overrides(&hsl_grade::HslGrade::default()));
+        for i in 0..rgb.len() {
+            if off[i] != zero[i] {
+                wrong.push(format!("an untouched panel moved pixel {i}: {:?} to {:?}", off[i], zero[i]));
+            }
+        }
+        for (name, g) in &panels {
+            assert!(g.active(), "{name}");
+            let got = render_rgb_with(&device, &queue, &rgb, n, 1, [0.0; 4], 0, &hsl_overrides(g));
+            for (i, c) in rgb.iter().enumerate() {
+                let want = g.apply(*c);
+                for k in 0..3 {
+                    let (a, b) = (got[i][k].clamp(0.0, 1.0), want[k].clamp(0.0, 1.0));
+                    if (a - b).abs() > 0.01 + 0.02 * b {
+                        wrong.push(format!("{name}, pixel {i} {c:?} channel {k}: gpu {a:.4}, cpu {b:.4}"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "the GPU's HSL and grading against the CPU twin:\n{}", wrong.join("\n"));
+    }
+
+    /// #79 cost: the HSL and grading pass, measured as the wall time of a display render of a fit-view sized picture with a full panel against none
+    /// (printed; the budget is 1 ms a frame and the whole render's setup is in both). Run with --nocapture to read it.
+    #[test]
+    #[ignore = "a measurement: run alone, `--ignored --test-threads 1 --nocapture`; beside other GPU tests its numbers mean nothing"]
+    fn the_hsl_and_grading_pass_costs_little() {
+        let Some((device, queue)) = gpu_device() else {
+            crate::tests::no_gpu("DX12 adapter");
+            return;
+        };
+        let (w, h) = (1920u32, 1280u32);
+        let rgb: Vec<[f32; 3]> = (0..w * h).map(|i| [0.1 + 0.5 * ((i % w) as f32 / w as f32), 0.2 + 0.3 * ((i / w) as f32 / h as f32), 0.15]).collect();
+        let mut g = hsl_grade::HslGrade::default();
+        g.hue = [0.3; 8];
+        g.sat = [0.2; 8];
+        g.lum = [0.1; 8];
+        g.wheel_sat = [0.3; 4];
+        g.wheel_hue = [10.0, 60.0, 200.0, 300.0];
+        let on = hsl_overrides(&g);
+        // One draw's GPU time: the render with 1 draw against the same render with 41, over 40 (the setup and the readback cancel).
+        let one_draw = |over: &[(usize, f32)]| {
+            let run = |draws: u32| {
+                TEST_DRAWS.with(|d| d.set(draws));
+                let _ = render_rgb_with(&device, &queue, &rgb, w, h, [0.0; 4], 0, over);
+                let t = std::time::Instant::now();
+                let mut best = f64::MAX;
+                for _ in 0..3 {
+                    let _ = render_rgb_with(&device, &queue, &rgb, w, h, [0.0; 4], 0, over);
+                }
+                best = best.min(t.elapsed().as_secs_f64() * 1000.0 / 3.0);
+                best
+            };
+            let (few, many) = (run(1), run(41));
+            TEST_DRAWS.with(|d| d.set(1));
+            (many - few) / 40.0
+        };
+        let (a, b) = (one_draw(&[]), one_draw(&on));
+        eprintln!("HSL cost: a draw takes {a:.3} ms without, {b:.3} ms with a full panel ({:+.3} ms) at {w}x{h}", b - a);
     }
 
     /// A raw's Vibrance and Saturation are Lightroom's measured change of HSV saturation (`lr_tone`, #543),
