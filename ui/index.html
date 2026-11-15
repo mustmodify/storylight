@@ -1041,7 +1041,10 @@
     body.winnow-view .stack-loupe, body.winnow-view.preview-view-open .stack-loupe {
       position: fixed; inset: 0; width: auto; border: 0; border-radius: 0; box-shadow: none; background: #08070b; z-index: var(--z-drawer); transition: none;
     }
-    body.winnow-view .stack-loupe .loupe-scroll { padding: 8px; scrollbar-gutter: auto; overflow: hidden; }
+    /* the header (the counts line and the controls) has a band of its own above the photos (#914 note 4: it ran over the first photo); the pages' layout is worked out
+       from the room under it, since it reads the scroll area less its padding */
+    :root { --wv-band: 40px; }
+    body.winnow-view .stack-loupe .loupe-scroll { padding: var(--wv-band) 8px 8px; scrollbar-gutter: auto; overflow: hidden; }
     /* The Survey layout (#904): equal cells; JS sizes the container to its columns and each figure to its photo, with margins that make up its cell */
     .stack-loupe .frame-grid.winnow { display: flex; flex-wrap: wrap; justify-content: center; align-content: center; gap: 8px; padding: 0; }
     .stack-loupe .frame-grid.winnow figure { min-width: 0; min-height: 0; position: relative; overflow: hidden; }
@@ -1060,9 +1063,11 @@
     .stack-loupe.wv-bare .frame-grid.winnow figure.selected::before, .stack-loupe.wv-bare .frame-grid.winnow figure.focus::before,
     .stack-loupe.wv-bare .frame-grid.winnow figure.pick::before, .stack-loupe.wv-bare .frame-grid.winnow figure.reject::before { left: 0; top: 0; right: 0; bottom: 0; }
     .stack-loupe.wv-bare .frame-grid.winnow figure.selected::before { background-position: 0 0; background-size: 100% 100%; background-origin: padding-box; }
+    /* #914 note 3: a pick or a reject has a 1px dark ring just inside its border, so the green and the red read on a light photo as well as a dark one */
+    .stack-loupe .frame-grid.winnow figure.pick::before, .stack-loupe .frame-grid.winnow figure.reject::before { box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .7); }
     /* The overlays take no room: the counts at the top left, the controls at the top right and the page arrows at the bottom
        right, the last two fading out when the pointer has been still (.wv-idle). */
-    .wv-counts { position: fixed; left: 14px; top: 10px; z-index: calc(var(--z-drawer) + 10); font-size: 12px; color: rgba(255,255,255,.62); pointer-events: none;
+    .wv-counts { position: fixed; left: 14px; top: 10px; max-width: calc(100vw - 340px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; z-index: calc(var(--z-drawer) + 10); font-size: 12px; color: rgba(255,255,255,.62); pointer-events: none;
       text-shadow: 0 1px 3px rgba(0,0,0,.95), 0 0 12px rgba(0,0,0,.85); }
     .wv-counts .pick { color: var(--good); font-weight: 400; }
     .wv-counts .rej { color: var(--bad); font-weight: 400; }
