@@ -2633,7 +2633,15 @@ fn main() {
                 responder.respond(if privacy::uri_refused(&app, &uri) { thumb_refused() } else { thumb_response(&uri).await });
             });
         })
+        // #927: the webview has loaded index.html (the page's own stamps follow from loading.js)
+        .on_page_load(|_webview, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                applog::startup("webview loaded index.html");
+            }
+        })
         .setup(|app| {
+            // #927: setup runs with the window already created (its webview cannot load until setup returns)
+            applog::startup("window created, setup begins");
             tasks::init(app.handle().clone());
             // The message bus: install the backend→frontend bridge and the
             // diagnostic subscriber before any command can publish.
@@ -2665,7 +2673,9 @@ fn main() {
                 // The catalog opens (and, first run after the update, migrates the
                 // JSON ledger) before any command can run.
                 let t = std::time::Instant::now();
+                applog::startup("catalog open begins");
                 let (catalog, recovery) = storylight_catalog::Catalog::open_default()?;
+                applog::startup("catalog open ends");
                 if let Some(note) = recovery {
                     applog::warn("sys", &note);
                 }
@@ -2805,6 +2815,7 @@ fn main() {
                 applog::sys(&format!("FATAL startup: {e}"));
                 let _ = STARTUP_ERROR.set(e.to_string());
             }
+            applog::startup("setup returns (the webview loads now)");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

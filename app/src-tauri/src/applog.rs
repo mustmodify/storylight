@@ -495,8 +495,39 @@ pub fn error(cat: &str, msg: &str) {
     write("ERROR", cat, msg);
 }
 
+/// A startup milestone (#927, JW 2026-11-15: "the splash took several seconds to appear"): one line saying how many ms after the process
+/// started it happened, and the same as an event, so a slow launch explains itself.
+pub fn startup(label: &str) {
+    startup_at(label, mono_ms());
+}
+
+fn startup_at(label: &str, ms: f64) {
+    write("INFO", "perf", &format!("startup · {label} — {ms:.0} ms since start"));
+    event(&Event::new("startup.stamp").ms(ms).extra(serde_json::json!({ "what": label })));
+}
+
+/// Ms since process start of a moment given as unix ms, from the same two clocks read now (the page's stamps are unix ms: it has no
+/// view of the process clock).
+fn since_start_ms(at_unix_ms: f64, now_unix_ms: f64, mono_now_ms: f64) -> f64 {
+    at_unix_ms - (now_unix_ms - mono_now_ms)
+}
+
+/// The page's own stamps arrive as ui lines `startup · <label> @<unix ms>` (loading.js's SLStamp: it runs before the bus exists, so it
+/// buffers); true when `msg` was one, and it was logged as a milestone.
+fn startup_from_ui(msg: &str) -> bool {
+    let Some(rest) = msg.strip_prefix("startup · ") else { return false };
+    let Some((label, at)) = rest.rsplit_once(" @") else { return false };
+    let Ok(at) = at.trim().parse::<f64>() else { return false };
+    let now = Local::now().timestamp_millis() as f64;
+    startup_at(&format!("page: {label}"), since_start_ms(at, now, mono_ms()));
+    true
+}
+
 /// A UI line forwarded from the frontend; the level arrives as a string.
 pub fn ui_line(level: &str, msg: &str) {
+    if startup_from_ui(msg) {
+        return;
+    }
     match level {
         "error" => write("ERROR", "ui", msg),
         "warn" => write("WARN", "ui", msg),
@@ -526,6 +557,15 @@ pub fn base(path: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn startup_stamps_from_the_page_are_ms_since_the_process_started() {
+        // the process started 5000 ms ago on the unix clock; the page stamped 1200 ms after that
+        assert_eq!(super::since_start_ms(1_000_001_200.0, 1_000_005_000.0, 5000.0), 1200.0);
+        assert!(super::startup_from_ui("startup · splash first frame @1000001200.5"));
+        assert!(!super::startup_from_ui("view → home"));
+        assert!(!super::startup_from_ui("startup · no stamp"));
+    }
+
     use super::*;
 
     fn day(s: &str) -> NaiveDate {

@@ -10,10 +10,31 @@
 // crossfading to a gel background (the app chrome is still the charcoal theme —
 // see TODO #137: adopt the light-field as the app background).
 // ---------------------------------------------------------------------------
+// Startup milestones (#927). The splash runs before the bus exists, so a stamp is buffered here and sent as a `ui.log.add` line
+// (`startup · <label> @<unix ms>`; the backend turns it into ms since process start) the moment Bus is there; main.js calls
+// SLStamp.flush() once it is.
+window.SLStamp = (function () {
+  const q = [];
+  function flush() {
+    if (typeof Bus === "undefined" || !Bus.send) return;
+    while (q.length) {
+      const [label, at] = q[0];
+      try { Bus.send("ui.log.add", { level: "info", msg: `startup · ${label} @${at.toFixed(1)}` }); } catch (_) { return; }
+      q.shift();
+    }
+  }
+  function stamp(label) { q.push([label, performance.timeOrigin + performance.now()]); flush(); }
+  stamp.flush = flush;
+  stamp.pending = () => q.length;
+  return stamp;
+})();
 (function () {
   "use strict";
   const host = document.getElementById("sl-loading");
   if (!host) return;
+  let drewFirst = false;
+  const firstFrameDrawn = () => { if (!drewFirst) { drewFirst = true; SLStamp("splash first frame drawn"); } };
+  SLStamp("loading.js starts");
   const canvas = document.getElementById("sl-field");
   const ctx = canvas.getContext("2d", { alpha: false });
   const statusEl = document.getElementById("sl-status");
@@ -197,6 +218,7 @@
     const boost = (phase === "warp") ? (mode === "aurora" ? 6 : mode === "prism" ? 3 : mode === "waves" ? 2 : 0) : 0;
     t += dt * cfg.speed * (0.25 + 0.75 * env.motion) + dt * warp * boost;
     drawMode();
+    firstFrameDrawn();
     raf = requestAnimationFrame(frame);
   }
 
@@ -271,7 +293,7 @@
   // Drop the resize listener too: without it, every window resize for the rest of
   // the session re-allocated a multi-megapixel backing store on a canvas that is
   // no longer in the document.
-  function cleanup() { if (done) return; done = true; cancelAnimationFrame(raf); clearInterval(statusTimer); clearTimeout(safetyTimer); removeEventListener("resize", resize); if (unlistenHealth) { try { unlistenHealth(); } catch (_) {} unlistenHealth = null; } if (host && host.parentNode) host.parentNode.removeChild(host); }
+  function cleanup() { if (done) return; done = true; SLStamp("splash finished (removed)"); cancelAnimationFrame(raf); clearInterval(statusTimer); clearTimeout(safetyTimer); removeEventListener("resize", resize); if (unlistenHealth) { try { unlistenHealth(); } catch (_) {} unlistenHealth = null; } if (host && host.parentNode) host.parentNode.removeChild(host); }
 
   function playOut() {
     if (statusEl) statusEl.textContent = "Ready";
@@ -320,7 +342,7 @@
 
   // ---- boot ------------------------------------------------------------
   resize();
-  if (reduce) { setPhase("sustain"); env.motion = 1; env.presence = 1; drawMode(); }
+  if (reduce) { setPhase("sustain"); env.motion = 1; env.presence = 1; drawMode(); firstFrameDrawn(); }
   else {
     // Alive and fully visible from frame one — no motion ramp, no fade-in. The
     // field just drifts (its own slow motion) while the words sit there to be

@@ -9748,6 +9748,28 @@
       }
     }
 
+    // --- #927: the splash's startup stamps wait for the bus, then go once, in order, as `startup · <label> @<unix ms>` ui lines -------------
+    {
+      const realSend = Bus.send, sent = [];
+      try {
+        Bus.send = null; // the bus is not there yet
+        SLStamp("smoke-a");
+        SLStamp("smoke-b");
+        const held = SLStamp.pending();
+        Bus.send = (topic, payload) => { sent.push({ topic, payload }); };
+        SLStamp.flush();
+        const mine = sent.filter((m) => /smoke-/.test(m.payload.msg));
+        ok("#927: stamps made before the bus is there are held, then sent once it is, in order, none twice",
+          held === 2 && SLStamp.pending() === 0 && mine.length === 2 && mine.every((m) => m.topic === "ui.log.add" && m.payload.level === "info" && /^startup · smoke-[ab] @\d+(\.\d)?$/.test(m.payload.msg)) && /smoke-a/.test(mine[0].payload.msg) && /smoke-b/.test(mine[1].payload.msg), JSON.stringify(mine));
+        SLStamp.flush();
+        ok("...and a second flush sends nothing more", sent.filter((m) => /smoke-/.test(m.payload.msg)).length === 2);
+        const t0 = Date.now();
+        sent.length = 0; SLStamp("smoke-c");
+        const at = parseFloat(String(sent[0] && sent[0].payload.msg).split(" @")[1]);
+        ok("...a stamp is the page's clock in unix ms (so the backend can say ms since process start)", Math.abs(at - t0) < 2000, String(at));
+      } finally { Bus.send = realSend; }
+    }
+
     // --- #918: Delete from disk runs: it used a counter nobody declared, so it threw before it asked the backend ----------------------------------
     {
       const saved = { coll: openCollection, alert: window.alert, confirm: confirmRemoval, read: readAfterMove, paint: paintKeepingOpenStack, reply: window.__SL_BUS_REPLY, groupings };

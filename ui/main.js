@@ -467,6 +467,7 @@ document.addEventListener(
 // Forward discrete UI actions (and any error) to the Rust logger, which files
 // them under the `ui` bucket. Fire-and-forget: logging must never block or throw
 // into the UI. Keep calls to real user actions — never per-pointer-move.
+try { SLStamp.flush(); } catch (_) {} // #927: the splash's stamps wait for the bus; it is here now (loading.js)
 function slog(msg, level = "info") {
   try { Bus.send("ui.log.add", { level, msg }); } catch (_) {}
   if (level === "error") console.error(msg);
@@ -794,6 +795,7 @@ const tabs = {
 
 function showView(name) {
   slog(`view → ${name}`);
+  if (name === "home" && !showView.stamped) { showView.stamped = true; try { SLStamp("view → home"); } catch (_) {} }
   // Leaving Develop by any route (back link, Esc, a header tab) is a new
   // position (publishAttention in library.js): the backend frees the decodes it
   // kept for the neighbours rather than holding them while browsing. Coming back
