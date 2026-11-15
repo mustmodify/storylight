@@ -96,7 +96,8 @@ pub fn on_health(band: Band, disk_full: bool) {
         let resource = if disk_full { tasks::Resource::CatalogWrite } else { tasks::Resource::IndexCpu };
         *hold = if waiting { Some((disk_full, tasks::hold_at_red(resource))) } else { None };
         for run in registry().iter() {
-            tasks::mark_waiting(run.task(), waiting);
+            // #926: the on-screen collection's work is never shown as paused by the health guard (it is not held)
+            tasks::mark_waiting(run.task(), waiting && !collection_on_screen(run.collection()));
         }
     }
 }
@@ -121,6 +122,11 @@ struct Focus {
 pub fn develop_shows(path: &str) -> bool {
     let key = storylight_ingest::pathkey::canon(path);
     lock(&FOCUS).as_ref().is_some_and(|f| f.develop && f.open.len() == 1 && f.open.iter().any(|p| storylight_ingest::pathkey::canon(p) == key))
+}
+
+/// Is `collection` the one the user is on (from `attention/set`, or a scan just begun in it)? Its work is foreground (#926).
+pub fn collection_on_screen(collection: &str) -> bool {
+    lock(&FOCUS).as_ref().and_then(|f| f.collection.as_deref()).is_some_and(|c| c == canon(collection))
 }
 
 /// Whether the user is in Develop right now. The render fill (fill.rs) waits while they are: its
@@ -907,8 +913,11 @@ impl Run for ScanRun {
     fn task(&self) -> u64 {
         self.task
     }
+    /// #926: the stacking of the collection the user is ON is the user's own work, not a chore: `Open`, which the health band never holds
+    /// back (at red only `Open` and `Action` run) and which the per-item throttle lets by. A scan of a collection the user is not on
+    /// stays a `Collection` chore and yields.
     fn lane(&self) -> Lane {
-        Lane::Collection
+        if collection_on_screen(&self.collection) { Lane::Open } else { Lane::Collection }
     }
     fn order_base(&self) -> u64 {
         0
@@ -1225,6 +1234,44 @@ mod tests {
         assert!(!apply_band(&q, Band::Green, false), "space freed");
         eventually("the chores to run once the disk has room", || measured.load(SeqCst) == 4);
         workers.stop();
+    }
+
+    /// #926 (JW 11-15: stacking of the collection ON SCREEN was paused by the health guard, "staring at an almost blank screen"): at red
+    /// the scan of the open collection still runs (and is not marked waiting), while another collection's scan waits for green.
+    #[test]
+    fn at_red_the_on_screen_collections_stacking_still_runs_and_another_collections_waits() {
+        let _own = lock(&FOCUS_TEST);
+        let (here, away) = (folder("fg-here", &["a.jpg", "b.jpg", "c.jpg"]), folder("fg-away", &["x.jpg", "y.jpg"]));
+        let fingerprinted = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (q, env) = (WorkQueue::new(), {
+            let seen = fingerprinted.clone();
+            let mut e = stub_env(&Published::default(), &Arc::new(AtomicUsize::new(0)));
+            e.fingerprint = Box::new(move |p| {
+                seen.lock().unwrap().push(p.file_name().unwrap().to_string_lossy().into_owned());
+                None
+            });
+            Arc::new(e)
+        });
+        assert!(apply_band(&q, Band::Red, false), "red");
+        let files = |d: &str, names: &[&str]| -> Vec<PathBuf> { names.iter().map(|n| Path::new(d).join(n)).collect() };
+        let _away = begin_scan(&q, &away, &files(&away, &["x.jpg", "y.jpg"]), Arc::new(lib::ScanBuffer::default()), Arc::new(AtomicUsize::new(0)), 9_000_926);
+        let _here = begin_scan(&q, &here, &files(&here, &["a.jpg", "b.jpg", "c.jpg"]), Arc::new(lib::ScanBuffer::default()), Arc::new(AtomicUsize::new(0)), 9_000_927);
+        assert!(collection_on_screen(&here) && !collection_on_screen(&away), "the scan just begun is the collection being looked at");
+        let workers = Workers::start(&q, 2, {
+            let env = env.clone();
+            move |j| step(&j, &env)
+        });
+        eventually("the on-screen collection's three frames to be fingerprinted at red", || fingerprinted.lock().unwrap().len() >= 3);
+        std::thread::sleep(Duration::from_millis(200));
+        let mut got = fingerprinted.lock().unwrap().clone();
+        got.sort();
+        assert_eq!(got, ["a.jpg", "b.jpg", "c.jpg"], "only the open collection's frames ran at red; the other collection's wait");
+        assert_eq!(q.len(), 2, "the other collection's two frames stay queued");
+        assert!(!apply_band(&q, Band::Green, false));
+        eventually("the other collection to go on at green", || fingerprinted.lock().unwrap().len() == 5);
+        workers.stop();
+        set_focus(&json!({ "screen": "home" }));
+        registry().retain(|r| canon(r.collection()) != canon(&here) && canon(r.collection()) != canon(&away));
     }
 
     /// #45 B2, review of 96984d6: a job running twice (pushed again while it ran) is
