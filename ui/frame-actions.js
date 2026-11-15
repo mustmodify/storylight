@@ -84,7 +84,7 @@ async function deleteFromDisk(files, afterRemove) {
   if (!frames.length) return false;
   const path = openCollection.path;
   if (!(await confirmRemoval(frames, path, "delete"))) return false;
-  ownRemovals++;
+  // (#918: a counter here, ownRemovals, was never declared and nothing read it, so this threw before it deleted.)
   try {
     const r = await Bus.request("photo.delete.run", { collection: path, files: frames.map((f) => f.filename) });
     if (afterRemove) afterRemove();
@@ -98,8 +98,6 @@ async function deleteFromDisk(files, afterRemove) {
   } catch (e) {
     alert(`Could not delete these photos: ${e}`);
     return false;
-  } finally {
-    ownRemovals--;
   }
 }
 
@@ -115,6 +113,75 @@ if (window.Bus) window.Bus.on("photo.remove.changed", (p) => {
   }).catch(() => {});
 });
 
+/// A path as Windows writes it (#916): the page keeps them with forward slashes.
+const winPath = (p) => String(p).replace(/\//g, "\\");
+
+/// The menus' and the palette's "Copy file path" (#916): what the clipboard gets (one path per line) and the item's words. `offline` is the
+/// collection's own flag: a file that is not there still copies its path, and the item says so.
+function copyPathText(paths) {
+  return paths.map(winPath).join("\n");
+}
+function copyPathLabel(n, offline) {
+  return `${n === 1 ? "Copy file path" : `Copy ${n} file paths`}${offline ? " (offline)" : ""}`;
+}
+/// Copy `paths` (full paths, one per line) or, with `folder`, the one folder path. A toast says what was copied.
+async function copyPathsToClipboard(paths, { folder = false } = {}) {
+  if (!paths.length) return;
+  try {
+    await navigator.clipboard.writeText(copyPathText(paths));
+    showKeyHint(folder ? "Copied folder path" : paths.length === 1 ? "Copied path" : `Copied ${paths.length} paths`);
+  } catch (e) {
+    showKeyHint(`Couldn't copy: ${String(e).replace(/^Error: /, "")}`);
+    slog(`copy path failed: ${e}`, "warn");
+  }
+}
+/// The paths of the photos the drawer's selection names, in the drawer's order (#916).
+function drawerSelectedPaths() {
+  const every = openLoupeG ? openLoupeG.frames : loupeFrames;
+  return every.filter((f) => frameSelection.has(f.filename)).map((f) => f.path);
+}
+/// The paths of the photos in the selected stack cards, each stack's cover first (#916).
+function gridSelectedPaths() {
+  const out = [];
+  for (const g of groupings) {
+    if (!selectedGroupings.has(g.key)) continue;
+    const sheets = stackCardSheets(g);
+    const cover = sheets.length ? sheets[sheets.length - 1] : null;
+    if (cover) out.push(cover);
+    for (const f of g.frames) if (f.path !== cover) out.push(f.path);
+  }
+  return out;
+}
+
+/// A one-item right-click menu (#916): "Copy file path" on the preview-view's photo and on the Collections view's photos, "Copy folder path" on its
+/// collection cards. It is the #frame-menu node, so it is dismissed as the others are.
+function showPathMenu(x, y, { paths, folder = false, offline = false }) {
+  hideFrameMenu();
+  const menu = document.createElement("div");
+  menu.id = "frame-menu";
+  menu.className = "ctx-menu";
+  const label = folder ? `Copy folder path${offline ? " (offline)" : ""}` : copyPathLabel(paths.length, offline);
+  menu.innerHTML = ctxItemHtml({ label, act: "copypath" });
+  document.body.appendChild(menu);
+  const r = menu.getBoundingClientRect();
+  menu.style.left = `${Math.min(x, window.innerWidth - r.width - 8)}px`;
+  menu.style.top = `${Math.min(y, window.innerHeight - r.height - 8)}px`;
+  menu.querySelector('[data-mact="copypath"]').onclick = () => { hideFrameMenu(); copyPathsToClipboard(paths, { folder }); };
+}
+
+/// What "copy path" copies (#916): the selection (selected photos, else the photos of the selected stacks), else the photo preview-view shows, else
+/// the focused photo.
+function copyPathTargets() {
+  const sel = drawerSelectedPaths();
+  if (sel.length) return sel;
+  const grid = gridSelectedPaths();
+  if (grid.length) return grid;
+  if (typeof previewView !== "undefined" && previewView) return [previewView.path];
+  const every = openLoupeG ? openLoupeG.frames : loupeFrames;
+  const f = focusFile ? every.find((x) => x.filename === focusFile) : null;
+  return f ? [f.path] : [];
+}
+
 function showFrameMenu(x, y, g) {
   hideFrameMenu();
   const n = frameSelection.size;
@@ -127,6 +194,7 @@ function showFrameMenu(x, y, g) {
     ...(synth ? [] : [{ label: `New stack from ${n} photo${n === 1 ? "" : "s"}`, act: "stack" }]),
     { label: `Move ${n} photo${n === 1 ? "" : "s"} to a new collection…`, act: "collection" },
     { label: shortlistMenuLabel(drawerLabelPaths()), act: "shortlist" },
+    { label: copyPathLabel(n, openCollection && openCollection.offline), act: "copypath" },
     { sep: true },
     { label: n === 1 ? "Edit this photo" : "Edit first selected", act: "edit" },
     { label: "Clear selection", act: "clear" },
@@ -156,6 +224,7 @@ function showFrameMenu(x, y, g) {
     }
   };
   menu.querySelector('[data-mact="shortlist"]').onclick = () => { hideFrameMenu(); applyShortlist(); };
+  menu.querySelector('[data-mact="copypath"]').onclick = () => { hideFrameMenu(); copyPathsToClipboard(drawerSelectedPaths()); };
   menu.querySelector('[data-mact="collection"]').onclick = () => {
     hideFrameMenu();
     moveToNewCollection(files, clearFrameSelection);

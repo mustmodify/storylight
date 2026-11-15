@@ -37,6 +37,8 @@ const PALETTE_WORDS = [
   { words: ["shortlist", "sl"], command: "photo.shortlist.set", params: {}, label: "Shortlist", takes: "photos", generic: true , needs: "collection" },
   { words: ["caption"], command: "photo.caption.set", params: {}, label: "Caption photos", takes: "photos", value: "text", generic: true , needs: "collection" },
   // Remove / delete (#859): a UI word, not a registry command: both ask in the confirmation dialog first (ui/removal.js), so a typed line never removes by itself.
+  // Copy file path (#916): "copy path" typed with its space reads as this word (ui/palette.js)
+  { words: ["copypath"], view: "copyPath", label: "Copy the file path of the photo or selection (one per line)", takes: "photos", needs: "collection" },
   { words: ["remove"], view: "removeFiles", label: "Remove from Storylight (the files stay on disk)", takes: "photos", needs: "collection" },
   { words: ["delete"], view: "deleteFiles", label: "Delete from disk (held 30 minutes, then the Recycle Bin)", takes: "photos", needs: "collection" },
   { words: ["untag"], command: "photo.tag.set", params: {}, mode: "remove", label: "Remove a tag", takes: "photos", value: "text" , needs: "collection" },
@@ -52,7 +54,7 @@ const PALETTE_WORDS = [
   { words: ["full"], view: "full", label: "Full-view of the focused photo", takes: "none" , needs: "collection" },
   { words: ["back"], view: "back", label: "Back one level (Esc, the side button)", takes: "none" , needs: "collection" },
   { words: ["numbers", "number"], view: "numbers", label: "Numbers over the photos", takes: "none" , needs: "collection" },
-  { words: ["info"], view: "info", label: "Details beside the photo in preview-view: on / off", takes: "none" , needs: "collection" },
+  { words: ["info"], view: "info", label: "The info drawer (the photo's details) in preview-view: open / shut", takes: "none" , needs: "collection" },
   { words: ["show"], view: "show", label: "Show only some flags", takes: "none", value: "flags" , needs: "collection" },
   { words: ["maskview"], view: "maskView", label: "How a shown mask is drawn: heat, solid or off", takes: "none", value: "text", needs: "develop" },
   { words: ["border"], view: "border", label: "Photo border widths and the selection wash", takes: "none", value: "text" },

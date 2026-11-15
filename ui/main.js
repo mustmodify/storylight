@@ -1905,7 +1905,7 @@ async function loadSettings() {
 // Settings > Culling and the palette's `/border` set four numbers: the border of a flagged, a selected and the active photo (1-4 px)
 // and the wash over a selected one (0-60 %). They drive #772's CSS variables on <html>, so the drawer, the frame column and Winnow
 // change at once; the photo's inset in its tile follows the widest border (index.html), so nothing moves.
-const BORDER_FIELDS = { border_flagged: ["border-flagged", 1], border_selected: ["border-selected", 2], border_active: ["border-active", 2], select_wash: ["select-wash", 32] };
+const BORDER_FIELDS = { border_flagged: ["border-flagged", 2], border_selected: ["border-selected", 3], border_active: ["border-active", 3], select_wash: ["select-wash", 32] }; // 2 / 3 / 3: #914
 const borderValue = (key) => {
   const [, dflt] = BORDER_FIELDS[key];
   const n = Number(settings && settings[key]);

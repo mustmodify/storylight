@@ -517,6 +517,7 @@ function showGridMenu(x, y, g) {
   const allSingles = [...selectedGroupings].every((k) => { const c = groupings.find((x) => x.key === k); return c && c.count === 1; });
   items.push({ sep: true }, { label: `Move ${photos.length} photo${photos.length === 1 ? "" : "s"} to a new collection…`, act: "collection" });
   if (allSingles) items.push({ label: gridShortlistMenuLabel(gridLabelPaths()), act: "shortlist" });
+  items.push({ label: copyPathLabel(gridSelectedPaths().length, openCollection && openCollection.offline), act: "copypath" });
   items.push(...removeMenuItems(photos.length));
   const menu = document.createElement("div");
   menu.id = "frame-menu";
@@ -538,6 +539,7 @@ function showGridMenu(x, y, g) {
   };
   const shortlistBtn = menu.querySelector('[data-mact="shortlist"]');
   if (shortlistBtn) shortlistBtn.onclick = () => { hideFrameMenu(); applyGridShortlist(); };
+  menu.querySelector('[data-mact="copypath"]').onclick = () => { hideFrameMenu(); copyPathsToClipboard(gridSelectedPaths()); };
   menu.querySelector('[data-mact="remove"]').onclick = () => {
     hideFrameMenu();
     removeFromStorylight(photos, () => {

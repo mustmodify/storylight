@@ -623,6 +623,15 @@
   });
 
   // --- the shortlist (#839): S, the mark, the Filter card's Shortlisted box, the header count -----------------------------
+
+  // a stand-in for the clipboard (#916): what was written, in order
+  const clipRig = () => {
+    const was = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const written = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t) => { written.push(t); } } });
+    return { written, done() { if (was) Object.defineProperty(navigator, "clipboard", was); else delete navigator.clipboard; } };
+  };
+
   section("the shortlist", () => {
     const body = document.getElementById("library-body");
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, develop: openInDevelop, map: { ...shortlistMap }, flags: { ...flagMap }, filter: flagFilter, groupings, html: body.innerHTML, fail: window.__SL_BUS_FAIL, sel: new Set(selectedGroupings) };
@@ -734,6 +743,36 @@
         hideFrameMenu();
       }
 
+      // Copy file path (#916): the drawer's menu
+      {
+        const clip = clipRig();
+        try {
+          const item = () => document.querySelector('#frame-menu [data-mact="copypath"]');
+          frameSelection = new Set(["b.cr3"]);
+          showFrameMenu(10, 10, g);
+          ok("#916: the frame menu has 'Copy file path' for one photo", !!item() && item().textContent === "Copy file path", item() && item().textContent);
+          item().click();
+          ok("...it copies that photo's path as Windows writes it, no trailing line", clip.written.length === 1 && clip.written[0] === "E:\\x\\b.cr3", JSON.stringify(clip.written));
+          frameSelection = new Set(["a.cr3", "b.cr3", "c.cr3"]);
+          showFrameMenu(10, 10, g);
+          ok("...with three selected it says 'Copy 3 file paths'", item().textContent === "Copy 3 file paths", item().textContent);
+          item().click();
+          ok("...and copies three lines, one path each, in the drawer's order", clip.written.length === 2 && clip.written[1] === "E:\\x\\a.cr3\nE:\\x\\b.cr3\nE:\\x\\c.cr3", JSON.stringify(clip.written[1]));
+          const was = openCollection;
+          openCollection = { ...(openCollection || {}), offline: true };
+          frameSelection = new Set(["a.cr3"]);
+          showFrameMenu(10, 10, g);
+          ok("...in an offline collection the item says so, and still copies", item().textContent === "Copy file path (offline)", item().textContent);
+          item().click();
+          ok("...the path is copied all the same", clip.written.length === 3 && clip.written[2] === "E:\\x\\a.cr3", JSON.stringify(clip.written[2]));
+          openCollection = was;
+        } finally {
+          clip.done();
+          frameSelection.clear();
+          hideFrameMenu();
+        }
+      }
+
       // the one condition for the mark
       ok("shortlistMarkShown is the one condition, and it says yes for the Stacks view", shortlistMarkShown("stacks") === true);
 
@@ -741,6 +780,20 @@
       focusFile = "b.cr3";
       previewViewOpen("E:/x/b.cr3", g);
       const pv = () => document.querySelector("#preview-view .pv-shortlisted");
+      {
+        // #916: the preview-view's photo has the menu too
+        const clip = clipRig();
+        try {
+          document.querySelector("#preview-view .pv-photo").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 60, clientY: 60 }));
+          const it = document.querySelector('#frame-menu [data-mact="copypath"]');
+          ok("#916: the preview-view's photo has 'Copy file path' on a right-click", !!it && it.textContent === "Copy file path", it && it.textContent);
+          if (it) it.click();
+          ok("...copying the photo shown", clip.written.length === 1 && clip.written[0] === "E:\\x\\b.cr3", JSON.stringify(clip.written));
+        } finally {
+          clip.done();
+          hideFrameMenu();
+        }
+      }
       ok("preview-view says nothing about the shortlist for a photo not on it", !!pv() && pv().hidden);
       press("s");
       ok("S in preview-view shortlists the photo shown and the info line says Shortlisted", shortlistedOf("E:/x/b.cr3") && !pv().hidden && /Shortlisted/.test(pv().textContent) && previewViewIsOpen(), pv() && pv().textContent);
@@ -3073,8 +3126,8 @@
       const grey = (c) => { const m = /rgba?\((\d+), (\d+), (\d+)/.exec(c); return !!m && Math.abs(m[1] - m[2]) < 8 && Math.abs(m[2] - m[3]) < 8 && +m[1] > 0x20 && +m[1] < 0xa0; };
       ok("preview-view is on a grey background", grey(getComputedStyle(el()).backgroundColor), getComputedStyle(el()).backgroundColor);
       const pic = () => el().querySelector(".pv-pic");
-      const info = () => el().querySelector(".pv-info");
-      ok("the filename is the first line of the info block, and there is no bar, foot, X or flag icon (#731)", info().querySelector(".pv-l1 .pv-name").textContent === "a.cr3" && !el().querySelector(".pv-bar, .pv-foot, .pv-close, .pv-mark, .pv-flag"), info().innerHTML.slice(0, 200));
+      const info = () => el().querySelector(".pv-line");
+      ok("the filename is the first part of the one line under the photo, and there is no bar, foot, X or flag icon (#731)", info().querySelector(".pv-l1 .pv-name").textContent === "a.cr3" && !el().querySelector(".pv-bar, .pv-foot, .pv-close, .pv-mark, .pv-flag"), info().innerHTML.slice(0, 200));
       ok("no outline is drawn around the whole panel", getComputedStyle(el(), "::before").content === "none");
       const word = () => el().querySelector(".pv-flagword").textContent;
       const flagCalls = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.flag.set");
@@ -3124,19 +3177,19 @@
       focusFile = "c.cr3";
       delete flagMap["e:/x/c.cr3"];
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      ok("the current frame is gold and 2px when unflagged", fig("c").classList.contains("focus") && edge(fig("c")).w === 2 && edge(fig("c")).c === GOLD, JSON.stringify(edge(fig("c"))));
+      ok("the current frame is gold and 3px when unflagged", fig("c").classList.contains("focus") && edge(fig("c")).w === 3 && edge(fig("c")).c === GOLD, JSON.stringify(edge(fig("c"))));
       flagMap["e:/x/c.cr3"] = -1;
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      ok("...red and 2px when rejected (not thicker)", edge(fig("c")).w === 2 && edge(fig("c")).c === RED, JSON.stringify(edge(fig("c"))));
+      ok("...red and 3px when rejected (not thicker)", edge(fig("c")).w === 3 && edge(fig("c")).c === RED, JSON.stringify(edge(fig("c"))));
       flagMap["e:/x/c.cr3"] = 1;
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      ok("...green and 2px when picked (not thicker)", edge(fig("c")).w === 2 && edge(fig("c")).c === GREEN, JSON.stringify(edge(fig("c"))));
+      ok("...green and 3px when picked (not thicker)", edge(fig("c")).w === 3 && edge(fig("c")).c === GREEN, JSON.stringify(edge(fig("c"))));
       focusFile = "b.cr3";
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      ok("a flagged frame that is not the current one has a 1px border in its colour; the new current one has 2px", edge(fig("c")).w === 1 && edge(fig("c")).c === GREEN && edge(fig("b")).w === 2, JSON.stringify([edge(fig("c")), edge(fig("b"))]));
+      ok("a flagged frame that is not the current one has a 2px border in its colour; the new current one has 3px (#914)", edge(fig("c")).w === 2 && edge(fig("c")).c === GREEN && edge(fig("b")).w === 3, JSON.stringify([edge(fig("c")), edge(fig("b"))]));
       delete flagMap["e:/x/b.cr3"];
       paintFrameSelection(document.querySelector(".stack-loupe"));
-      ok("...and the border follows the focus and the flag: unflagged again, gold, 2px", edge(fig("b")).c === GOLD && edge(fig("b")).w === 2);
+      ok("...and the border follows the focus and the flag: unflagged again, gold, 3px", edge(fig("b")).c === GOLD && edge(fig("b")).w === 3);
       // the real drawer tiles: the name, trophy and flag are in a line under the photo, and no figcaption or overlay badge is left
       ok("a real drawer tile has its name in the line under the photo, no hover caption", fig("b").querySelector(".tile-line .tl-name").textContent === "b.cr3" && !fig("b").querySelector("figcaption"));
       // preview-view (the shown photo is the active one, #719, #731): the outline is on the picture's own box and follows the flag
@@ -3146,15 +3199,15 @@
       const pvOutline = () => { const cs = getComputedStyle(pvPhoto); return cs.outlineStyle === "none" || !parseFloat(cs.outlineWidth) ? "none" : `${parseFloat(cs.outlineWidth)} ${cs.outlineColor} ${parseFloat(cs.outlineOffset)}`; };
       flagMap["e:/x/b.cr3"] = -1;
       previewViewPaintFlag();
-      ok("preview-view: a rejected photo has a 2px red outline with a 2px gap", pvOutline() === `2 ${RED} 2`, pvOutline());
+      ok("preview-view: a rejected photo has a 3px red outline with a 2px gap", pvOutline() === `3 ${RED} 2`, pvOutline());
       flagMap["e:/x/b.cr3"] = 1;
       previewViewPaintFlag();
-      ok("...a picked one the same in green", pvOutline() === `2 ${GREEN} 2`, pvOutline());
+      ok("...a picked one the same in green", pvOutline() === `3 ${GREEN} 2`, pvOutline());
       delete flagMap["e:/x/b.cr3"];
       previewViewPaintFlag();
       ok("...an unflagged one none (green only when it is the stack's winner)", pvOutline() === (pvEl.dataset.trophy === "1" ? `2 ${GREEN} 2` : "none"), pvOutline());
 
-      // placement (#731): beside when the room left beside the photo holds the column and its gap, else under
+      // placement (#914 note 2): the photo as large as the pane leaves it, ONE line under it
       const R = (n) => n.getBoundingClientRect();
       const was = dimsMap["e:/x/b.cr3"];
       const setPane = (w, h, dims) => {
@@ -3162,26 +3215,27 @@
         pvEl.style.cssText = `left:0;top:0;width:${w}px;height:${h}px`;
         pvPlaceInside(pvEl);
       };
-      setPane(1400, 800, [4000, 6000]);
-      let ph = R(pvPhoto), inf = R(pvEl.querySelector(".pv-info"));
-      ok("a wide pane and a tall photo: the info is right of the photo, top-aligned, and the photo is the pane's height less two margins", pvEl.dataset.layout === "beside" && inf.left >= ph.right && Math.abs(inf.top - ph.top) <= 1 && Math.abs(ph.height - (800 - 2 * PV_MARGIN)) <= 1 && Math.round(inf.width) === PV_INFO_W, JSON.stringify([ph, inf]));
-      ok("...with the details and the flag control in the column", getComputedStyle(pvEl.querySelector(".pv-details")).display !== "none" && inf.bottom >= R(pvEl.querySelector(".pv-flagctl")).bottom - 1);
-      setPane(500, 800, [4000, 6000]);
-      ph = R(pvPhoto); inf = R(pvEl.querySelector(".pv-info"));
-      const lineTops = [".pv-l1", ".pv-cap", ".pv-flagctl"].map((q) => R(pvEl.querySelector(q)).top);
-      ok("a narrow pane: the info is under the photo at least as wide as it, in three lines (the details sit under them now, #845: they were hidden here until #845)", pvEl.dataset.layout === "under" && inf.top >= ph.bottom && Math.abs(inf.width - Math.max(ph.width, PV_INFO_W)) <= 1 && lineTops[0] < lineTops[1] && lineTops[1] < lineTops[2], JSON.stringify([pvEl.dataset.layout, ph, inf, lineTops]));
+      setPane(1000, 800, [4000, 6000]);
+      let ph = R(pvPhoto), line = R(pvEl.querySelector(".pv-line"));
+      ok("a tall photo in a 1000 x 800 pane is at least 85% of the pane's height, and nothing is cropped (its own shape)", ph.height >= 0.85 * 800 && Math.abs(ph.width / ph.height - 4000 / 6000) < 0.01 && ph.width <= 1000, `${ph.width}x${ph.height}`);
+      ok("...with one line under it, inside the pane: the name, its place in the stack, the flag control and Edit are all visible on it", line.top >= ph.bottom && line.bottom <= 800 + 0.5 && [".pv-name", ".pv-flagctl", ".pv-edit"].every((q) => { const r = R(pvEl.querySelector(q)); return r.width > 0 && r.height > 0 && r.top >= line.top - 1 && r.bottom <= line.bottom + 1 && r.left >= line.left - 1 && r.right <= line.right + 1; }), `${line.top}-${line.bottom} photo ends ${ph.bottom}`);
+      ok("...the name, the caption, the flag control and Edit sit in that order, left to right, on one row", (() => { const x = [".pv-l1", ".pv-cap", ".pv-flagctl", ".pv-edit"].map((q) => R(pvEl.querySelector(q))); return x.every((r, i) => i === 0 || r.left >= x[i - 1].right - 1) && Math.max(...x.map((r) => r.top)) - Math.min(...x.map((r) => r.top)) < 20; })());
       setPane(1000, 800, [6000, 4000]);
-      ph = R(pvPhoto); inf = R(pvEl.querySelector(".pv-info"));
-      ok("a wide photo in a pane with 600 px or more beside the info (#885): the info is beside it, the picture letterboxed in what is left", pvEl.dataset.layout === "beside" && inf.left >= ph.right && ph.width <= 1000 - 32 - 16 - 220 + 1 && ph.height < 800 - 32, `${pvEl.dataset.layout} ${ph.width}x${ph.height}`);
-      setPane(800, 800, [6000, 4000]);
-      ok("a pane that leaves under 600 px beside the info: the info goes under the photo", pvEl.dataset.layout === "under", pvEl.dataset.layout);
+      ph = R(pvPhoto);
+      ok("a wide photo takes the pane's width (less the margins), as large as it can be", Math.abs(ph.width - (1000 - 2 * PV_MARGIN)) <= 1 && Math.abs(ph.width / ph.height - 1.5) < 0.01, `${ph.width}x${ph.height}`);
+      setPane(500, 800, [4000, 6000]);
+      ph = R(pvPhoto); line = R(pvEl.querySelector(".pv-line"));
+      ok("a narrow pane: the photo is the width left and the line still fits under it, the pane's width", ph.width <= 500 - 2 * PV_MARGIN + 1 && line.top >= ph.bottom && line.right <= 500 + 0.5, `${ph.width}x${ph.height} line ${line.left}-${line.right}`);
+      setPane(1000, 800, [6000, 4000]);
       const longCap = "a long caption that cannot fit on one line of the narrow block ".repeat(3);
       pvCap.saved = longCap;
       pvCaptionPaint();
       const capEl = pvEl.querySelector(".pv-cap");
-      ok("under the photo a long caption is one line cut with an ellipsis", getComputedStyle(capEl).textOverflow === "ellipsis" && getComputedStyle(capEl).whiteSpace === "nowrap" && R(capEl).height <= 34, JSON.stringify([getComputedStyle(capEl).textOverflow, R(capEl).height]));
+      ok("a long caption is one line cut with an ellipsis, so the line stays one line", getComputedStyle(capEl).textOverflow === "ellipsis" && getComputedStyle(capEl).whiteSpace === "nowrap" && R(capEl).height <= 34, JSON.stringify([getComputedStyle(capEl).textOverflow, R(capEl).height]));
       pvCap.saved = "";
       pvCaptionPaint();
+      const mag = R(pvEl.querySelector(".pv-magnify")), ibtn = R(pvEl.querySelector(".pv-info-btn"));
+      ok("the (i) button sits beside the magnifier, on the photo's top right, the same size", ibtn.right <= mag.left + 0.5 && Math.abs(ibtn.top - mag.top) <= 1 && Math.abs(ibtn.width - mag.width) <= 1 && R(pvPhoto).right >= mag.right - 0.5, `${ibtn.left}-${ibtn.right} ${mag.left}-${mag.right}`);
       if (was) dimsMap["e:/x/b.cr3"] = was; else delete dimsMap["e:/x/b.cr3"];
 
       // the caption (#731): text at rest, click to edit, 15 characters switch it to a textarea, Enter saves
@@ -3492,10 +3546,10 @@
     host.className = "stack-loupe multi"; // (#805: the wash needs more than one selected)
     host.style.cssText = "position:fixed;left:0;top:0;width:900px;visibility:hidden";
     const states = [
-      ["", "none"], ["selected", "2 clear"], ["focus", "2 gold"], ["focus selected", "2 gold"],
-      ["pick", "1 green"], ["pick focus", "2 green"], ["pick selected", "2 green"],
-      ["reject", "1 red"], ["reject focus", "2 red"], ["reject selected", "2 red"],
-      ["trophy", "none"], ["trophy focus", "2 gold"], ["pick trophy", "1 green"], ["trophy selected", "2 clear"],
+      ["", "none"], ["selected", "3 clear"], ["focus", "3 gold"], ["focus selected", "3 gold"],
+      ["pick", "2 green"], ["pick focus", "3 green"], ["pick selected", "3 green"],
+      ["reject", "2 red"], ["reject focus", "3 red"], ["reject selected", "3 red"],
+      ["trophy", "none"], ["trophy focus", "3 gold"], ["pick trophy", "2 green"], ["trophy selected", "3 clear"],
     ];
     host.innerHTML = ["", " winnow"].map((m) => `<div class="frame-grid${m}">` +
       states.map(([c], i) => {
@@ -3512,6 +3566,13 @@
           const expect = want === "none" ? "none" : `${want.split(" ")[0]} ${col[want.split(" ")[1]]}`;
           ok(`${c || "a plain photo"}: ${want} ${where}`, read(f) === expect, `${read(f)} for ${expect}`);
         });
+        // #914: a pick that is only picked (not selected, not current) is at least 2px, and a selected or current photo is heavier than any flag
+        const w = (name) => parseFloat(getComputedStyle(grid.children[states.findIndex(([c]) => c === name)], "::before").borderTopWidth);
+        ok(`a picked, unselected frame's outline is at least 2px, and a selected or current one is heavier ${where}`, w("pick") >= 2 && w("reject") >= 2 && w("selected") > w("pick") && w("focus") > w("pick") && w("pick selected") > w("pick"), [w("pick"), w("reject"), w("selected"), w("focus")].join());
+        if (where === "in Winnow") {
+          const ring = (name) => getComputedStyle(grid.children[states.findIndex(([c]) => c === name)], "::before").boxShadow;
+          ok("a pick and a reject have a 1px dark ring just inside their border on Winnow (#914 note 3), a plain photo none", /inset/.test(ring("pick")) && /inset/.test(ring("reject")) && /rgba\(0, 0, 0, 0\.7\)/.test(ring("pick")) && !/inset/.test(ring("")), `${ring("pick")} | ${ring("")}`);
+        }
         // the wash (#772): a selected photo has it, whatever its flag; nothing else does, the active photo included
         const wash = (f) => { const cs = getComputedStyle(f, "::before"); return cs.content === "none" ? "none" : /rgba\(217, 164, 65, 0\.32\)/.test(cs.backgroundImage) ? "wash" : "none"; };
         const washed = states.filter(([c], i) => wash(grid.children[i]) === "wash").map(([c]) => c);
@@ -3520,14 +3581,14 @@
         // ...and it covers the photo's box only: from the photo's own edge, not the gap or the line under it
         const sel = grid.children[1], selBox = getComputedStyle(sel, "::before");
         // (the background is positioned from the border box's edge, which is `left` in from the tile's)
-        ok(`the wash starts at the photo's edge, 4px in from the tile ${where}`, Math.round(parseFloat(selBox.left) + parseFloat(selBox.backgroundPositionX)) === 4,
+        ok(`the wash starts at the photo's edge, 5px in from the tile ${where}`, Math.round(parseFloat(selBox.left) + parseFloat(selBox.backgroundPositionX)) === 5,
           `left ${selBox.left} position ${selBox.backgroundPositionX}`);
         // the gap: the photo is inset 4px in every tile, less the line under it; every border's inner edge is 2px from the photo
         // box's edge, so 2px from the photo
         const insets = [...grid.children].map((f) => { const fr = f.getBoundingClientRect(), ir = f.querySelector("img").getBoundingClientRect(); return [ir.left - fr.left, ir.top - fr.top, ir.width, ir.height].map((n) => Math.round(n * 10) / 10).join(","); });
-        ok(`every photo is inset 4px and one size, whatever its border ${where}`, insets.every((x) => x === "4,4,92,50"), [...new Set(insets)].join(" | "));
+        ok(`every photo is inset 5px (2px and the widest border, 3px) and one size, whatever its border ${where}`, insets.every((x) => x === "5,5,90,48"), [...new Set(insets)].join(" | "));
         const inner = [...grid.children].map((f) => { const cs = getComputedStyle(f, "::before"); return cs.content === "none" ? null : parseFloat(cs.top) + parseFloat(cs.borderTopWidth); }).filter((v) => v !== null);
-        ok(`...and a border's inner edge is always 2px from the box: a 2px gap to the photo ${where}`, inner.length > 0 && inner.every((v) => v === 2), inner.join(","));
+        ok(`...and a border's inner edge is always 3px from the box: a 2px gap to the photo ${where}`, inner.length > 0 && inner.every((v) => v === 3), inner.join(","));
         // the border's bottom edge sits above the line under the photo, with the same 2px gap
         const bottoms = [...grid.children].map((f) => { const cs = getComputedStyle(f, "::before"); if (cs.content === "none") return null; const fh = f.getBoundingClientRect().height; const img = f.querySelector("img").getBoundingClientRect(), fr = f.getBoundingClientRect(); return Math.round((fr.bottom - parseFloat(cs.bottom) - parseFloat(cs.borderBottomWidth)) - img.bottom); }).filter((v) => v !== null);
         ok(`...and at the bottom too ${where}`, bottoms.length > 0 && bottoms.every((v) => v === 2), bottoms.join(","));
@@ -3570,11 +3631,11 @@
     try {
       const o = (i) => { const cs = getComputedStyle(host.children[i].querySelector(".stack")); return cs.outlineStyle === "none" ? "none" : `${parseFloat(cs.outlineWidth)} ${cs.outlineColor} offset ${parseFloat(cs.outlineOffset)}`; };
       ok("a plain card has no border", o(0) === "none", o(0));
-      ok("a selected card is gold, 2px, with a 1px gap (#772)", o(1) === "2 rgb(217, 164, 65) offset 1", o(1));
+      ok("a selected card is gold, 3px, with a 1px gap (#772, #914)", o(1) === "3 rgb(217, 164, 65) offset 1", o(1));
       // the wash over a selected card's picture (#772): the selected card has it, a plain one and the open one do not
       const cardWash = (i) => { const cs = getComputedStyle(host.children[i].querySelector(".stack"), "::before"); return cs.content !== "none" && /rgba\(217, 164, 65, 0\.32\)/.test(cs.backgroundColor) ? "wash" : "none"; };
       ok("a selected card has the wash; a plain card and the open card do not", cardWash(1) === "wash" && cardWash(0) === "none" && cardWash(2) === "none", [cardWash(0), cardWash(1), cardWash(2)].join(","));
-      ok("the open card (the active one) is gold, 2px, with a 1px gap", o(2) === "2 rgb(217, 164, 65) offset 1", o(2));
+      ok("the open card (the active one) is gold, 3px, with a 1px gap", o(2) === "3 rgb(217, 164, 65) offset 1", o(2));
     } finally {
       host.remove();
     }
@@ -5824,6 +5885,52 @@
     } finally { r.done(); }
   });
 
+  section("Copy file path: the stack cards' menu and the palette word (#916)", () => {
+    const r = paletteRig();
+    const clip = clipRig();
+    try {
+      ok("'copy path' typed with its space is the one word copypath, and the word needs a collection", paletteParse("copy path").cmdTok === "copypath" && paletteParse("/copy  path").cmdTok === "copypath" && PALETTE_WORDS.some((w) => w.words.includes("copypath") && w.view === "copyPath" && w.needs === "collection"));
+      ok("...the plain 'copy' (Copy settings, in Develop) is not taken over", paletteParse("copy").cmdTok === "copy" && paletteParse("copy settings").cmdTok === "copy");
+      const menuOn = (k) => showGridMenu(20, 20, groupings.find((x) => x.key === k));
+      const item = () => document.querySelector('#frame-menu [data-mact="copypath"]');
+      selectedGroupings.clear();
+      selectedGroupings.add("k3");
+      menuOn("k3");
+      ok("a stack card's menu has 'Copy file path' for a single photo", !!item() && item().textContent === "Copy file path", item() && item().textContent);
+      item().click();
+      ok("...which copies its path", clip.written.length === 1 && clip.written[0] === "E:\\x\\_T1A9001.CR3", JSON.stringify(clip.written));
+      selectedGroupings.clear();
+      selectedGroupings.add("k1");
+      menuOn("k1");
+      ok("a stack of three says 'Copy 3 file paths'", item().textContent === "Copy 3 file paths", item().textContent);
+      item().click();
+      const lines = clip.written[1].split("\n");
+      ok("...three lines, every photo of the stack once", lines.length === 3 && new Set(lines).size === 3 && lines.every((l) => /^E:\\x\\_T1A581[123]\.CR3$/.test(l)), JSON.stringify(clip.written[1]));
+      ok("...and the first line is the stack's cover (the card's face)", "E:/x/" + lines[0].split("\\").pop() === stackCardSheets(groupings[0]).slice(-1)[0], lines[0]);
+      selectedGroupings.add("k2");
+      menuOn("k1");
+      ok("two stacks selected: five paths", item().textContent === "Copy 5 file paths", item().textContent);
+      hideFrameMenu();
+      // the word acts on the selection
+      selectedGroupings.clear();
+      selectedGroupings.add("k2");
+      const word = paletteEntries().find((e) => e.words.includes("copypath"));
+      ok("copypath is offered with a collection open", !!word);
+      const plan = paletteStageB(word, "", "copypath").plan;
+      ok("the word plans a copy of the selection's paths", !!plan && typeof plan.run === "function" && /copy 2 file paths/.test(plan.what), JSON.stringify(plan && plan.what));
+      plan.run();
+      ok("...and running it writes the two lines", clip.written.length === 3 && clip.written[2].split("\n").length === 2, JSON.stringify(clip.written[2]));
+      ok("anything after the word is refused", !!paletteStageB(word, "5811", "copypath").plan.error);
+      r.open("copy path");
+      r.key("Enter");
+      ok("typed in the palette, 'copy path' + Enter copies the selection too", clip.written.length === 4 && clip.written[3] === clip.written[2], r.status());
+    } finally {
+      clip.done();
+      hideFrameMenu();
+      r.done();
+    }
+  });
+
   section("a value is the rest of the line, with no quotes", () => {
     const r = paletteRig();
     try {
@@ -6668,6 +6775,15 @@
       // the counts line
       const counts = () => document.querySelector(".stack-loupe .wv-counts")?.textContent || "";
       ok("the counts line shows the stack, the total, picked, rejected, unflagged and the page", /Garden › 8:25pm · 5 photos · 0 picked · 0 rejected · 5 unflagged · page 1 of 1/.test(counts()), counts());
+      {
+        // #914 note 4: the header has a band of its own: no photo starts above its bottom, so nothing is drawn over a figure
+        const hdrBottom = Math.max(...[".wv-counts", ".wv-top"].map((sel) => document.querySelector(sel).getBoundingClientRect().bottom));
+        const scroll = document.querySelector(".stack-loupe .loupe-scroll");
+        const overlaps = shown().filter((f) => f.getBoundingClientRect().top < hdrBottom - 0.5);
+        ok("the header has its own band above the photos: no figure overlaps it", shown().length > 0 && overlaps.length === 0 && parseFloat(getComputedStyle(scroll).paddingTop) >= hdrBottom - scroll.getBoundingClientRect().top - 0.5, `header bottom ${hdrBottom}, padding ${getComputedStyle(scroll).paddingTop}, first figure ${shown()[0] && shown()[0].getBoundingClientRect().top}`);
+        const cs = document.querySelector(".wv-counts").getBoundingClientRect(), tp = document.querySelector(".wv-top").getBoundingClientRect();
+        ok("...the counts line is one line that stops short of the controls, even in a narrow window", cs.height < 24 && cs.right <= tp.left + 0.5, `${cs.right} vs ${tp.left}, height ${cs.height}`);
+      }
       ok("...small and dim, overlaid at the top left, taking no room", getComputedStyle(document.querySelector(".wv-counts")).position === "fixed" && parseFloat(getComputedStyle(document.querySelector(".wv-counts")).fontSize) <= 13 && document.querySelector(".wv-counts").getBoundingClientRect().left < 40 && document.querySelector(".wv-counts").getBoundingClientRect().top < 40);
       focusFile = "a1.cr3";
       frameSelection = new Set();
@@ -7707,6 +7823,43 @@
       openCollection = saved.openCollection;
     } catch (e) {
       results.push({ name: "#59 not read yet (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
+      // Copy folder path (#916): a right-click on a collection card, and the toast
+      const saved = { collections, openCollection, was: CANNED.library_collections };
+      const clip = clipRig();
+      try {
+        CANNED.library_collections = [
+          { name: "Here", path: "E:/Photos/2026/Here", count: 1, total_bytes: 2000, start: "", end: "", present: true, cover: "E:/Photos/2026/Here/a.cr3" },
+          { name: "Away", path: "N:/Away", count: 1, total_bytes: 2000, start: "", end: "", present: true, offline: true, cover: "N:/Away/a.cr3" },
+        ];
+        await renderLibraryRoot();
+        const cards916 = [...document.querySelectorAll("#library-body .coll-card")];
+        const item = () => document.querySelector('#frame-menu [data-mact="copypath"]');
+        cards916[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 30 }));
+        ok("#916: a collection card's menu has 'Copy folder path'", !!item() && item().textContent === "Copy folder path", item() && item().textContent);
+        item().click();
+        await new Promise((r) => setTimeout(r, 30));
+        ok("...it copies the collection's folder as Windows writes it", clip.written.length === 1 && clip.written[0] === "E:\\Photos\\2026\\Here", JSON.stringify(clip.written));
+        ok("...and a toast says so", /Copied folder path/.test((document.querySelector(".key-hint") || {}).textContent || ""), (document.querySelector(".key-hint") || {}).textContent);
+        cards916[1].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 30 }));
+        ok("...an offline collection's item says (offline) and still copies", item().textContent === "Copy folder path (offline)", item().textContent);
+        item().click();
+        ok("...its folder is copied all the same", clip.written.length === 2 && clip.written[1] === "N:\\Away", JSON.stringify(clip.written));
+        // a single path's toast
+        await copyPathsToClipboard(["E:/x/a.cr3"]);
+        ok("a photo's path says 'Copied path', three say 'Copied 3 paths'", /^Copied path$/.test(document.querySelector(".key-hint").textContent));
+        await copyPathsToClipboard(["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/c.cr3"]);
+        ok("...three: 'Copied 3 paths'", /^Copied 3 paths$/.test(document.querySelector(".key-hint").textContent), document.querySelector(".key-hint").textContent);
+      } finally {
+        clip.done();
+        hideFrameMenu();
+        CANNED.library_collections = saved.was;
+        collections = saved.collections;
+        openCollection = saved.openCollection;
+      }
+    } catch (e) {
+      results.push({ name: "#916 Copy path on cards and preview-view (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
     try {
       // LIB-142 / LIB-170: the library root's cards.
@@ -9576,6 +9729,30 @@
       } finally {
         openCollection = saved.coll; window.prompt = saved.prompt; window.alert = saved.alert; readAfterMove = saved.read; paintKeepingOpenStack = saved.paint; window.__SL_BUS_REPLY = saved.reply;
         groupings = saved.groupings;
+      }
+    }
+
+    // --- #918: Delete from disk runs: it used a counter nobody declared, so it threw before it asked the backend ----------------------------------
+    {
+      const saved = { coll: openCollection, alert: window.alert, confirm: confirmRemoval, read: readAfterMove, paint: paintKeepingOpenStack, reply: window.__SL_BUS_REPLY, groupings };
+      const alerts = [];
+      try {
+        openCollection = { name: "c918", path: "E:/c918" };
+        groupings = [{ key: "k918", uuid: "u-918", is_stack: false, count: 1, start: 0, end: 0, name: "", frames: [{ filename: "a.CR3", path: "E:/c918/a.CR3", captured: "10:00", epoch: 1000 }] }];
+        window.alert = (m) => alerts.push(String(m));
+        confirmRemoval = async () => true;
+        readAfterMove = async () => []; // the backend's read after the delete: the photo is gone
+        let painted = null;
+        paintKeepingOpenStack = () => { painted = groupings.length; };
+        window.__SL_BUS_REPLY = { ...(saved.reply || {}), "photo.delete.run": { skipped: [] } };
+        const n0 = window.__SL_CALLS.length;
+        let threw = null, r = null;
+        try { r = await deleteFromDisk(["a.CR3"], () => {}); } catch (e) { threw = e; }
+        const req = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.delete.run").map((c) => c.args.payload);
+        ok("#918: Delete from disk does not throw, asks the backend once with the folder and the files, and answers true", !threw && r === true && req.length === 1 && req[0].collection === "E:/c918" && JSON.stringify(req[0].files) === JSON.stringify(["a.CR3"]) && alerts.length === 0, String(threw) + " " + JSON.stringify(req) + " " + alerts.join("|"));
+        ok("...and the photo has left the grid: the collection is read again and repainted without it", painted === 0 && groupings.length === 0, String(painted));
+      } finally {
+        openCollection = saved.coll; window.alert = saved.alert; confirmRemoval = saved.confirm; readAfterMove = saved.read; paintKeepingOpenStack = saved.paint; window.__SL_BUS_REPLY = saved.reply; groupings = saved.groupings;
       }
     }
 
@@ -16750,41 +16927,44 @@
         ok("a file with no known size leaves its size row out", !label(nosz, "File size") && label(nosz, "File type") === "CR3", JSON.stringify(nosz));
         ok("the type size follows the window: larger at 2560 wide than at 1280, between 13 and 18 px", pvDetailsFontPx(2560) > pvDetailsFontPx(1280) && pvDetailsFontPx(1280) >= 13 && pvDetailsFontPx(2560) <= 18, `${pvDetailsFontPx(1280)} ${pvDetailsFontPx(2560)}`);
 
-        // slice 2: the rows the room holds, the least used first to go; /info; hidden only when none fit (#845)
+        // the drawer (#914 note 2): the (i) button opens it over the photo, it stays open from photo to photo, Esc and (i) shut it; /info does too
         const modeWas = pvInfoMode();
         const paneW0 = document.getElementById("preview-view").style.cssText;
         try {
-          pvInfoModeSet("auto");
+          pvInfoModeSet("off");
           const path = frames[0].path;
-          const el = (() => { pvShotCache.set(pathKey(path), shot); previewViewOpen(path, g); pvDetailsShow(path); return document.getElementById("preview-view"); })();
-          const size = (w, h) => { Object.assign(el.style, { right: "auto", bottom: "auto", width: `${w}px`, height: `${h}px` }); pvPlaceInside(el); };
-          const shownKeys = () => [...el.querySelectorAll(".pv-details .pv-drow .pv-dk")].map((k) => k.textContent);
+          pvShotCache.set(pathKey(path), shot);
+          previewViewOpen(path, g);
+          pvDetailsShow(path);
+          const el = document.getElementById("preview-view");
+          Object.assign(el.style, { right: "auto", bottom: "auto", width: "1200px", height: "800px" });
+          pvPlaceInside(el);
+          const box = () => el.querySelector(".pv-details");
+          const keys = () => [...el.querySelectorAll(".pv-details .pv-drow .pv-dk")].map((k) => k.textContent);
           const total = (el._pvRows || []).length;
-          size(1600, 1000);
-          ok("with room, every row is shown (a wide pane)", el.dataset.details === "all" && shownKeys().length === total && total === 9, `${el.dataset.details} ${shownKeys()} of ${total} ${el.dataset.layout} info ${Math.round(el.querySelector(".pv-info").clientWidth)}x${Math.round(el.querySelector(".pv-info").clientHeight)} scroll ${el.querySelector(".pv-info").scrollHeight} pane ${el.clientWidth}x${el.clientHeight}`);
-          let some = null, hidden = null, prev = null;
-          for (let h = 1000; h >= 120; h -= 10) {
-            size(1600, h);
-            if (!some && el.dataset.details === "some") some = { h, keys: shownKeys() };
-            if (el.dataset.details === "hidden") { hidden = h; break; }
-            prev = h;
-          }
-          ok("a cramped pane drops the LEAST used rows first (Camera, Lens, Focal length), never a Shutter / Aperture / ISO while one of those is kept", !!some && some.keys.length < total && (!some.keys.includes("Camera") || some.keys.includes("Lens")) && ["Shutter", "Aperture", "ISO"].every((k) => some.keys.includes(k)), JSON.stringify(some));
-          ok("...and a pane with no room at all hides the details (auto), the name and the flag control stay", hidden !== null && getComputedStyle(el.querySelector(".pv-details")).display === "none" && !!el.querySelector(".pv-flagctl"), String(hidden));
-          if (hidden) {
-            pvInfoModeSet("on"); size(1600, hidden);
-            const box = el.querySelector(".pv-details");
-            ok("/info on forces them on, over the photo on a dark pill when there is no room", el.dataset.details === "over" && box.classList.contains("over") && box.parentElement === el.querySelector(".pv-photo") && box.querySelectorAll(".pv-drow").length === total && getComputedStyle(box).backgroundColor !== "rgba(0, 0, 0, 0)", `${el.dataset.details} ${box.querySelectorAll(".pv-drow").length}`);
-            pvInfoModeSet("off"); size(1600, 1000);
-            ok("/info off hides them even with room", el.dataset.details === "off" && el.querySelector(".pv-details").hidden && shownKeys().length === 0, el.dataset.details);
-          }
-          pvInfoModeSet("auto"); size(1600, 1000);
+          const vis = () => getComputedStyle(box()).visibility === "visible" && box().getBoundingClientRect().width > 0;
+          ok("shut: the drawer is not on screen, yet every row is in the page (Claude's screen reads them either way)", el.dataset.info === "closed" && !vis() && keys().length === total && total === 9, `${el.dataset.info} ${keys().length}`);
+          el.querySelector(".pv-info-btn").click();
+          const pr = el.querySelector(".pv-photo").getBoundingClientRect();
+          // (the slide takes a moment: read the open state from the rect it ends at, with the transition off)
+          box().style.transition = "none";
+          const br = box().getBoundingClientRect();
+          ok("the (i) opens it: over the photo's right edge, inside the photo, below the two buttons, showing today's rows", el.dataset.info === "open" && vis() && br.right <= pr.right + 1 && br.left >= pr.left && br.top >= pr.top + 36 && keys().join() === "Taken,Shutter,Aperture,ISO,Focal length,Lens,Camera,File type,File size" && pvInfoMode() === "on", `${el.dataset.info} ${br.left}-${br.right} photo ${pr.left}-${pr.right}`);
+          ok("...the (i) says it is pressed", el.querySelector(".pv-info-btn").getAttribute("aria-pressed") === "true");
+          pvShotCache.set(pathKey(frames[1].path), shot);
+          previewViewShow(frames[1].path);
+          ok("it stays open on the next photo, with that photo's rows", el.dataset.info === "open" && vis() && keys().includes("File type") && [...el.querySelectorAll(".pv-details .pv-dv")].some((v) => v.textContent === "HDR merge (DNG)"), el.dataset.info);
+          document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+          ok("Esc shuts it, and preview-view stays open", el.dataset.info === "closed" && !vis() && pvInfoMode() === "off" && previewViewIsOpen());
+          el.querySelector(".pv-info-btn").click();
+          el.querySelector(".pv-info-btn").click();
+          ok("the (i) toggles it", el.dataset.info === "closed");
+          ok("there is no key for it ('i' is the eyedropper); the palette word is info, and no other word is", !("info" in KEYMAP) && !("previewInfo" in KEYMAP) && PALETTE_WORDS.some((w) => w.view === "info" && w.words.length === 1 && w.words[0] === "info") && !PALETTE_WORDS.some((w) => w.words.includes("details")));
           const word = { words: ["info"], view: "info" };
-          ok("/info is the word (no second name for it)", !PALETTE_WORDS.some((w) => w.words.includes("details")) && PALETTE_WORDS.some((w) => w.view === "info" && w.words.length === 1 && w.words[0] === "info"));
           paletteStageB(word, "", "info").plan.run();
-          ok("the /info word turns the details off when they show, and it is kept (storylight.pvInfo)", pvInfoMode() === "off" && localStorage.getItem("storylight.pvInfo") === "off" && el.dataset.details === "off", `${pvInfoMode()} ${el.dataset.details}`);
+          ok("the info word opens it, and it is kept for next time (storylight.pvInfo)", el.dataset.info === "open" && pvInfoMode() === "on" && localStorage.getItem("storylight.pvInfo") === "on", `${pvInfoMode()} ${el.dataset.info}`);
           paletteStageB(word, "", "info").plan.run();
-          ok("...and /info again turns them on", pvInfoMode() === "on" && el.dataset.details === "all", `${pvInfoMode()} ${el.dataset.details}`);
+          ok("...and the info word again shuts it", el.dataset.info === "closed" && pvInfoMode() === "off", `${pvInfoMode()} ${el.dataset.info}`);
         } finally {
           pvInfoModeSet(modeWas);
           document.getElementById("preview-view").style.cssText = paneW0;
@@ -18263,22 +18443,24 @@
       try {
         fillSettingsForm();
         const ids = ["border-flagged", "border-selected", "border-active", "select-wash"];
-        ok("the four controls show the settings in force", ids.map((id) => document.getElementById(id).value).join() === "1,2,2,32", ids.map((id) => document.getElementById(id).value).join());
+        ok("the four controls show the settings in force", ids.map((id) => document.getElementById(id).value).join() === "2,3,3,32", ids.map((id) => document.getElementById(id).value).join());
         ok("they are in Settings > Culling, with a range and a help line each", !!document.querySelector('.settings-pane[data-section="culling"] #photo-borders') && document.querySelectorAll("#photo-borders .border-setting small").length === 4 && ids.slice(0, 3).every((id) => document.getElementById(id).min === "1" && document.getElementById(id).max === "4") && document.getElementById("select-wash").max === "60");
-        await set("border-active", 3);
-        ok("the active setting changes the active photo's border, and no other", width(tiles[2]) === 3 && width(tiles[0]) === 1 && width(tiles[1]) === 2 && width(tiles[3]) === 2, tiles.map(width).join());
+        await set("border-active", 4);
+        ok("the active setting changes the active photo's border, and no other", width(tiles[2]) === 4 && width(tiles[0]) === 2 && width(tiles[1]) === 3 && width(tiles[3]) === 3, tiles.map(width).join());
         await set("border-flagged", 4);
-        ok("the flagged setting changes a photo that is only flagged, and no other", width(tiles[0]) === 4 && width(tiles[1]) === 2 && width(tiles[2]) === 3, tiles.map(width).join());
+        ok("the flagged setting changes a photo that is only flagged, and no other", width(tiles[0]) === 4 && width(tiles[1]) === 3 && width(tiles[2]) === 4, tiles.map(width).join());
         await set("border-selected", 1);
-        ok("the selected setting changes selected photos, flagged or not, and no other", width(tiles[1]) === 1 && width(tiles[3]) === 1 && width(tiles[0]) === 4 && width(tiles[2]) === 3, tiles.map(width).join());
+        ok("the selected setting changes selected photos, flagged or not, and no other", width(tiles[1]) === 1 && width(tiles[3]) === 1 && width(tiles[0]) === 4 && width(tiles[2]) === 4, tiles.map(width).join());
         await set("select-wash", 50);
         ok("the wash setting changes the wash on selected photos only", Math.abs(washAlpha(tiles[1]) - 0.5) < 0.01 && Math.abs(washAlpha(tiles[3]) - 0.5) < 0.01 && washAlpha(tiles[0]) === null && washAlpha(tiles[2]) === null, tiles.map(washAlpha).join());
         await set("select-wash", 0);
         ok("a wash of 0 turns it off", washAlpha(tiles[1]) === 0 || washAlpha(tiles[1]) === null, String(washAlpha(tiles[1])));
         const inset = () => [...host.querySelectorAll("figure")].map((f) => Math.round((f.querySelector("img").getBoundingClientRect().left - f.getBoundingClientRect().left) * 10) / 10);
-        ok("the photo's inset is 2 + the widest border (flagged 4, selected 1, active 3: 6), the same on every tile", inset().every((v) => v === 6), inset().join());
+        ok("the photo's inset is 2 + the widest border (flagged 4, selected 1, active 4: 6), the same on every tile", inset().every((v) => v === 6), inset().join());
         await set("border-flagged", 1);
-        ok("...and follows the widest when it changes (active 3: 5)", inset().every((v) => v === 5), inset().join());
+        ok("...and follows the widest when it changes (active 4: 6; flagged back to 1 changes nothing)", inset().every((v) => v === 6), inset().join());
+        await set("border-active", 3);
+        ok("...and the widest falling gives the new inset (3: 5)", inset().every((v) => v === 5), inset().join());
         const c = paletteCompute("border active 4");
         ok("/border active 4 in the palette is a plan to set the active width", !!c && !!c.plan && typeof c.plan.run === "function" && c.plan.what === "border", JSON.stringify(c && c.plan && Object.keys(c.plan)));
         await c.plan.run();
@@ -18305,7 +18487,7 @@
       ok("at start the settings become the variables (a reload)", varOf("--photo-border-w-flagged") === "3px" && varOf("--photo-border-w-selected") === "4px" && varOf("--photo-border-w-active") === "1px" && varOf("--select-wash") === "0.1", ["--photo-border-w-flagged", "--photo-border-w-selected", "--photo-border-w-active", "--select-wash"].map(varOf).join());
       settings = { ...keep, border_active: 99, select_wash: -4, border_flagged: undefined };
       applyBorderSettings();
-      ok("...clamped to the ranges, and a blob without them is the defaults", varOf("--photo-border-w-active") === "4px" && varOf("--select-wash") === "0" && varOf("--photo-border-w-flagged") === "1px", ["--photo-border-w-active", "--select-wash", "--photo-border-w-flagged"].map(varOf).join());
+      ok("...clamped to the ranges, and a blob without them is the defaults", varOf("--photo-border-w-active") === "4px" && varOf("--select-wash") === "0" && varOf("--photo-border-w-flagged") === "2px", ["--photo-border-w-active", "--select-wash", "--photo-border-w-flagged"].map(varOf).join());
       settings = keep;
       applyBorderSettings();
     }
