@@ -492,7 +492,7 @@ function stackHolding(names) {
 /// out the same is left alone, so a change elsewhere does not clear the user's
 /// selection in it (#584).
 function refreshOpenDrawer() {
-  if (shortlistViewOpen()) return syncShortlistDrawer(); // the Shortlist view is derived: it follows the photos, not a stack's membership (#839)
+  if (gridViewOpen()) return syncGridDrawer(); // the Grid view is derived: it follows the photos, not a stack's membership (#839)
   // What is on the drawer's screen, against the live stack: the open stack is read from the store, which has already taken the change, so the
   // comparison is with the figures the drawer is showing.
   const loupe = document.querySelector(".stack-loupe");
@@ -690,6 +690,54 @@ function renderCollection(keepLoupe = false) {
   if (groupings.length) EvLog.sinceOnce("stacks.shown", { path: openCollection.path, n: groupings.length });
 }
 
+/// #901: the collection's title on its page is the rename: a click makes it a text box with the name selected; Enter saves (one
+/// `collection.name.set`, one undo step), Esc or a click elsewhere cancels, an empty name is refused (the old one stays). Only the
+/// display name changes, never the folder. Inside an open stack the header is not shown; the collection's name there is the link back.
+function wireCollectionTitle(c) {
+  const h2 = document.querySelector("#library-body .collection-head h2");
+  if (!h2) return;
+  h2.classList.add("renamable");
+  h2.title = "Rename (the name shown here; the folder on disk keeps its name)";
+  h2.onclick = () => {
+    if (h2.querySelector("input")) return;
+    const input = document.createElement("input");
+    input.className = "grouping-name-input collection-title-input";
+    input.value = c.name;
+    input.setAttribute("aria-label", "Collection name");
+    h2.textContent = "";
+    h2.appendChild(input);
+    input.focus();
+    input.select();
+    let settled = false;
+    const end = (save) => {
+      if (settled) return;
+      settled = true;
+      const name = input.value.trim();
+      if (save && name && name !== c.name) {
+        const was = c.name;
+        c.name = name; // the screen takes it at once; a refusal puts the old one back
+        Bus.request("collection.name.set", { path: c.path, name, actor: "user" }).catch((e) => {
+          if (c.name === name) c.name = was;
+          h2.textContent = c.name;
+          slog(`rename failed, name put back: ${e}`, "error");
+        });
+        setWindowTitle(name);
+        const compact = document.querySelector(".coll-compact .title");
+        if (compact) compact.textContent = name;
+      }
+      h2.textContent = c.name;
+    };
+    input.onclick = (e) => e.stopPropagation();
+    input.onkeydown = (e) => {
+      if (e.key !== "Enter" && e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      end(e.key === "Enter" && true);
+    };
+    input.onblur = () => end(false); // a click elsewhere cancels
+  };
+}
+
 function renderCollectionNow(keepLoupe = false) {
   if (!openCollection) return; // the user left the collection while a rename or a request was pending: nothing to draw
   // A render in the background (a partial, a ranking) must not take the title from the screen
@@ -728,7 +776,7 @@ function renderCollectionNow(keepLoupe = false) {
         <div class="actions-main">
           ${headerMenuHtml("filter", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter, flagCounts()), "frame-only")}
           ${headerMenuHtml("sort", "Sort", "sort", sortCardHtml("collection", sortKeys.collection), "frame-only")}
-          ${headerMenuHtml("view-collection", "View", "view", collectionViewCardHtml({ view: "stacks", shortlisted: shortlistCount() }), "frame-only")}
+          ${headerMenuHtml("view-collection", "View", "view", collectionViewCardHtml({ view: "stacks" }), "frame-only")}
           ${headerMenuHtml("stack", "Stack", "stack", stackCardHtml({
             distance: stackingParams.max_distance,
             word: similarityWord(stackingParams.max_distance),
@@ -768,6 +816,7 @@ function renderCollectionNow(keepLoupe = false) {
   renderGridCards(grid, shown);
   lb.querySelector(".collection-head").classList.toggle("no-frames", noPhotos);
   wireChildCollections();
+  wireCollectionTitle(c);
   $("reset-groupings").onclick = async () => {
     // A request: the reset receiver records every kept stack first, so Ctrl+Z
     // brings them all back. Counted as in flight so its own stack.changed fact
@@ -840,7 +889,7 @@ function renderCollectionNow(keepLoupe = false) {
   paintGridFlags();
   applyFlagFilter();
   observeVisibleStacks();
-  tryRememberedView(); // a collection left in the Shortlist view opens in it once its stacks and shortlist are here (#839)
+  tryRememberedView(); // a collection left in the Grid view opens in it once its stacks and shortlist are here (#839)
 }
 
 // Selection lives within the currently open grouping's frame grid.

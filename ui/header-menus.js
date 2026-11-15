@@ -69,18 +69,25 @@ function filterCardHtml(letters, counts = {}) {
 /// Keep the Filter card's counts current: the number of photos of the whole collection with each flag, not what the filter shows.
 function paintFilterCounts(counts) {
   for (const c of ["p", "u", "r", "s"]) {
-    // the collection header's card, and the Shortlist view's own copy in its drawer header (#839)
-    for (const el of document.querySelectorAll(`#card-filter .hcount[data-count="${c}"], #card-filter-shortlist .hcount[data-count="${c}"]`)) el.textContent = String(counts[c] ?? "");
+    // the collection header's card, and the Grid view's own copy in its drawer header (#839)
+    for (const el of document.querySelectorAll(`#card-filter .hcount[data-count="${c}"], #card-filter-grid .hcount[data-count="${c}"]`)) el.textContent = String(counts[c] ?? "");
   }
 }
 
-/// The collection header's View card (#839): how the collection is shown, Stacks or Shortlist (a flat grid of the shortlisted photos only). `view` is
-/// "stacks" or "shortlist"; `shortlisted` how many photos are on the shortlist (Shortlist is disabled while there are none). `name` is the radios'
-/// group, so the card in the collection header and the copy in the Shortlist view's drawer header never share one. These are NOT the stack drawer's
+/// The collection's views and their labels, in the one place (#900): Stacks (the stack cards), Grid (every photo, no stacks, an even grid) and Bento
+/// (every photo, no stacks, tiles of different sizes). None of them filters; the Filter card does that, in any of the three. "Grid" is the one word for
+/// "just photos in a grid" (#902: the Library page's View card says it too).
+const COLLECTION_VIEWS = [
+  { id: "stacks", label: "Stacks" },
+  { id: "grid", label: "Grid" },
+  { id: "bento", label: "Bento" },
+];
+
+/// The collection header's View card (#839, #900): how the collection is shown. `view` is one of COLLECTION_VIEWS' ids. `name` is the radios'
+/// group, so the card in the collection header and the copy in the Grid view's drawer header never share one. These are NOT the stack drawer's
 /// View card (viewCardHtml: size and grid/winnow, data-view-size / data-view-mode), which is another card with other radios.
-function collectionViewCardHtml({ view = "stacks", shortlisted = 0, name = "view-collection" } = {}) {
-  return `<label class="hrow"><input type="radio" name="${name}" data-view-collection="stacks"${view === "stacks" ? " checked" : ""}> Stacks</label>` +
-    `<label class="hrow"><input type="radio" name="${name}" data-view-collection="shortlist"${view === "shortlist" ? " checked" : ""}${shortlisted ? "" : " disabled"}> Shortlist <span class="hcount" data-count="view-shortlist">${shortlisted ? shortlisted : "0 on the shortlist"}</span></label>`;
+function collectionViewCardHtml({ view = "stacks", name = "view-collection" } = {}) {
+  return COLLECTION_VIEWS.map((v) => `<label class="hrow"><input type="radio" name="${name}" data-view-collection="${v.id}"${view === v.id ? " checked" : ""}> ${v.label}</label>`).join("");
 }
 
 /// The Sort card: one radio per order. `which` says which list it sorts ("collection" or "stack").
@@ -99,7 +106,7 @@ function viewCardHtml({ size = "s", winnow = false, modes = true } = {}) {
   const sizes = [["s", "Small"], ["m", "Medium"], ["l", "Large"]]
     .map(([k, name]) => `<label class="hrow"><input type="radio" name="view-size" data-view-size="${k}"${k === size ? " checked" : ""}> ${name}</label>`)
     .join("");
-  if (!modes) return `<div class="hgroup-title">Size</div>${sizes}`; // the Shortlist view has no Winnow (#839)
+  if (!modes) return `<div class="hgroup-title">Size</div>${sizes}`; // the Grid view has no Winnow (#839)
   return `<div class="hgroup-title">Size</div>${sizes}<div class="hsep"></div>` +
     `<label class="hrow"><input type="radio" name="view-mode" data-view-mode="grid"${winnow ? "" : " checked"}> Grid</label>` +
     `<label class="hrow"><input type="radio" name="view-mode" data-view-mode="winnow"${winnow ? " checked" : ""}> Winnow <kbd>W</kbd></label>`;

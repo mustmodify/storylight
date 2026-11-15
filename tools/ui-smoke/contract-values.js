@@ -248,7 +248,7 @@ function check(root, facts) {
     else if (r[0] !== lo || r[1] !== hi) problems.push(`${key}: develop.js ${lo}..${hi}, range_of ${r[0]}..${r[1]}`);
   }
   for (const key of Object.keys(facts.slider_ranges)) {
-    if (!sliders.some(([k]) => k === key)) problems.push(`${key}: in range_of but no slider of that name in develop.js`);
+    if (!sliders.some(([k]) => k === key) && !(key in NOT_ON_PAGE)) problems.push(`${key}: in range_of but no slider of that name in develop.js`);
   }
 
   // #102: ui/paste.js keeps its own list of the setting groups (the card Copy opens); it must say what GROUPS says, and tick by default the

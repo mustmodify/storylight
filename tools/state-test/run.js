@@ -89,29 +89,29 @@ for (const c of reconcileCases) {
     return s;
   };
   const names = (g) => g.frames.map((f) => f.filename).join("");
-  record("shortlistStack: the shortlisted photos of every stack, flat, in the collection's Sort order (shoot time)", () => {
+  record("gridStack: EVERY photo of every stack, shortlisted or not, flat, in the collection's Sort order (shoot time)", () => {
     const s = mkState({ "e:/x/a.cr3": { shortlisted: true }, "e:/x/c.cr3": { shortlisted: true }, "e:/x/d.cr3": { shortlisted: true } });
-    const g = S.shortlistStack(s.view, s.data);
-    eq([g.key, g.name, names(g)], [S.SHORTLIST_KEY, "Shortlist", "d.cr3c.cr3a.cr3"]);
+    const g = S.gridStack(s.view, s.data);
+    eq([g.key, g.name, names(g)], [S.GRID_KEY, "Grid", "d.cr3b.cr3c.cr3a.cr3"]);
   });
-  record("shortlistStack: the frames are the real frame objects, and a Flag sort puts picks first", () => {
+  record("gridStack: the frames are the real frame objects, and a Flag sort puts picks first", () => {
     const s = mkState({ "e:/x/a.cr3": { shortlisted: true, flag: 1 }, "e:/x/c.cr3": { shortlisted: true }, "e:/x/d.cr3": { shortlisted: true, flag: -1 } }, "flag");
-    const g = S.shortlistStack(s.view, s.data);
+    const g = S.gridStack(s.view, s.data);
     is(g.frames[0] === s.data.open[0].frames[0], "a is the same object as the stack's frame");
-    eq(names(g), "a.cr3c.cr3d.cr3");
+    eq(names(g), "a.cr3b.cr3c.cr3d.cr3");
   });
-  record("shortlistStack: the same object while the photos on it are the same (a flag elsewhere does not make a new one)", () => {
+  record("gridStack: the same object while the photos on it are the same (a flag elsewhere does not make a new one)", () => {
     const s = mkState({ "e:/x/a.cr3": { shortlisted: true } });
-    const g1 = S.shortlistStack(s.view, s.data);
+    const g1 = S.gridStack(s.view, s.data);
     const d2 = Object.assign({}, s.data, { photos: Object.assign({}, s.data.photos, { "e:/x/b.cr3": { flag: 1 } }) });
-    is(S.shortlistStack(s.view, d2) === g1, "unchanged");
-    const d3 = Object.assign({}, s.data, { photos: Object.assign({}, s.data.photos, { "e:/x/b.cr3": { shortlisted: true } }) });
-    is(S.shortlistStack(s.view, d3) !== g1 && names(S.shortlistStack(s.view, d3)) === "b.cr3a.cr3", "another photo on it is another stack");
+    is(S.gridStack(s.view, d2) === g1, "unchanged");
+    const d3 = Object.assign({}, s.data, { open: [...s.data.open, { key: "k3", frames: [fr("e", "10:04")] }] });
+    is(S.gridStack(s.view, d3) !== g1 && names(S.gridStack(s.view, d3)) === "d.cr3b.cr3c.cr3a.cr3e.cr3", "another photo in the collection is another stack");
   });
   record("stackByKey: a real stack by its key, the Shortlist's by its key, nothing for no key; data.stacks never holds the synthetic one", () => {
     const s = mkState({ "e:/x/a.cr3": { shortlisted: true } });
-    is(S.stackByKey(s.view, s.data, "k1") === s.data.stacks.k1 && S.stackByKey(s.view, s.data, S.SHORTLIST_KEY).synthetic === true && S.stackByKey(s.view, s.data, null) === null);
-    is(!(S.SHORTLIST_KEY in s.data.stacks));
+    is(S.stackByKey(s.view, s.data, "k1") === s.data.stacks.k1 && S.stackByKey(s.view, s.data, S.GRID_KEY).synthetic === true && S.stackByKey(s.view, s.data, null) === null);
+    is(!(S.GRID_KEY in s.data.stacks));
   });
 }
 
@@ -261,7 +261,7 @@ record("the dev action log gets the type, the time and the frame of every dispat
     Object.assign(v.library, patch);
     return v;
   };
-  record("restore: the Shortlist view's synthetic stack is not saved: a restore lands on the grid (#839)", () => eq(R.identity(view({ stack: S.SHORTLIST_KEY, view: "shortlist", level: 3, photo: "E:/c/b.cr3" }), "E:/c"), { v: 1, path: "E:/c" }));
+  record("restore: the Shortlist view's synthetic stack is not saved: a restore lands on the grid (#839)", () => eq(R.identity(view({ stack: S.GRID_KEY, view: "grid", level: 3, photo: "E:/c/b.cr3" }), "E:/c"), { v: 1, path: "E:/c" }));
   record("restore: the root saves nothing but the version", () => eq(R.identity(view({}), null), { v: 1 }));
   record("restore: a collection at the grid saves its path only", () => eq(R.identity(view({ collection: "u" }), "E:/c"), { v: 1, path: "E:/c" }));
   record("restore: an open stack saves the stack, level and photo", () => eq(R.identity(view({ stack: "s1", level: 3, photo: "E:/c/b.cr3" }), "E:/c"), { v: 1, path: "E:/c", stack: "s1", level: 3, photo: "E:/c/b.cr3" }));

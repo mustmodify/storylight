@@ -152,6 +152,44 @@
     "blacks",
     "vibrance",
     "saturation",
+    "hsl_hue_red",
+    "hsl_hue_orange",
+    "hsl_hue_yellow",
+    "hsl_hue_green",
+    "hsl_hue_aqua",
+    "hsl_hue_blue",
+    "hsl_hue_purple",
+    "hsl_hue_magenta",
+    "hsl_sat_red",
+    "hsl_sat_orange",
+    "hsl_sat_yellow",
+    "hsl_sat_green",
+    "hsl_sat_aqua",
+    "hsl_sat_blue",
+    "hsl_sat_purple",
+    "hsl_sat_magenta",
+    "hsl_lum_red",
+    "hsl_lum_orange",
+    "hsl_lum_yellow",
+    "hsl_lum_green",
+    "hsl_lum_aqua",
+    "hsl_lum_blue",
+    "hsl_lum_purple",
+    "hsl_lum_magenta",
+    "grading_shadows_hue",
+    "grading_shadows_sat",
+    "grading_shadows_lum",
+    "grading_midtones_hue",
+    "grading_midtones_sat",
+    "grading_midtones_lum",
+    "grading_highlights_hue",
+    "grading_highlights_sat",
+    "grading_highlights_lum",
+    "grading_global_hue",
+    "grading_global_sat",
+    "grading_global_lum",
+    "grading_blending",
+    "grading_balance",
     "sharpen_amount",
     "sharpen_radius",
     "sharpen_masking",
@@ -176,7 +214,45 @@
     "exposure",
     "flip_h",
     "flip_v",
+    "grading_balance",
+    "grading_blending",
+    "grading_global_hue",
+    "grading_global_lum",
+    "grading_global_sat",
+    "grading_highlights_hue",
+    "grading_highlights_lum",
+    "grading_highlights_sat",
+    "grading_midtones_hue",
+    "grading_midtones_lum",
+    "grading_midtones_sat",
+    "grading_shadows_hue",
+    "grading_shadows_lum",
+    "grading_shadows_sat",
     "highlights",
+    "hsl_hue_aqua",
+    "hsl_hue_blue",
+    "hsl_hue_green",
+    "hsl_hue_magenta",
+    "hsl_hue_orange",
+    "hsl_hue_purple",
+    "hsl_hue_red",
+    "hsl_hue_yellow",
+    "hsl_lum_aqua",
+    "hsl_lum_blue",
+    "hsl_lum_green",
+    "hsl_lum_magenta",
+    "hsl_lum_orange",
+    "hsl_lum_purple",
+    "hsl_lum_red",
+    "hsl_lum_yellow",
+    "hsl_sat_aqua",
+    "hsl_sat_blue",
+    "hsl_sat_green",
+    "hsl_sat_magenta",
+    "hsl_sat_orange",
+    "hsl_sat_purple",
+    "hsl_sat_red",
+    "hsl_sat_yellow",
     "lens_correction",
     "masks",
     "noise_color",
@@ -246,6 +322,58 @@
         "profile"
       ],
       "name": "Color",
+      "on": true
+    },
+    {
+      "id": "hsl",
+      "keys": [
+        "hsl_hue_red",
+        "hsl_hue_orange",
+        "hsl_hue_yellow",
+        "hsl_hue_green",
+        "hsl_hue_aqua",
+        "hsl_hue_blue",
+        "hsl_hue_purple",
+        "hsl_hue_magenta",
+        "hsl_sat_red",
+        "hsl_sat_orange",
+        "hsl_sat_yellow",
+        "hsl_sat_green",
+        "hsl_sat_aqua",
+        "hsl_sat_blue",
+        "hsl_sat_purple",
+        "hsl_sat_magenta",
+        "hsl_lum_red",
+        "hsl_lum_orange",
+        "hsl_lum_yellow",
+        "hsl_lum_green",
+        "hsl_lum_aqua",
+        "hsl_lum_blue",
+        "hsl_lum_purple",
+        "hsl_lum_magenta"
+      ],
+      "name": "Color mixer",
+      "on": true
+    },
+    {
+      "id": "grading",
+      "keys": [
+        "grading_shadows_hue",
+        "grading_shadows_sat",
+        "grading_shadows_lum",
+        "grading_midtones_hue",
+        "grading_midtones_sat",
+        "grading_midtones_lum",
+        "grading_highlights_hue",
+        "grading_highlights_sat",
+        "grading_highlights_lum",
+        "grading_global_hue",
+        "grading_global_sat",
+        "grading_global_lum",
+        "grading_blending",
+        "grading_balance"
+      ],
+      "name": "Color grading",
       "on": true
     },
     {
@@ -341,7 +469,159 @@
       -5.0,
       5.0
     ],
+    "grading_balance": [
+      -100.0,
+      100.0
+    ],
+    "grading_blending": [
+      0.0,
+      100.0
+    ],
+    "grading_global_hue": [
+      0.0,
+      360.0
+    ],
+    "grading_global_lum": [
+      -100.0,
+      100.0
+    ],
+    "grading_global_sat": [
+      0.0,
+      100.0
+    ],
+    "grading_highlights_hue": [
+      0.0,
+      360.0
+    ],
+    "grading_highlights_lum": [
+      -100.0,
+      100.0
+    ],
+    "grading_highlights_sat": [
+      0.0,
+      100.0
+    ],
+    "grading_midtones_hue": [
+      0.0,
+      360.0
+    ],
+    "grading_midtones_lum": [
+      -100.0,
+      100.0
+    ],
+    "grading_midtones_sat": [
+      0.0,
+      100.0
+    ],
+    "grading_shadows_hue": [
+      0.0,
+      360.0
+    ],
+    "grading_shadows_lum": [
+      -100.0,
+      100.0
+    ],
+    "grading_shadows_sat": [
+      0.0,
+      100.0
+    ],
     "highlights": [
+      -100.0,
+      100.0
+    ],
+    "hsl_hue_aqua": [
+      -100.0,
+      100.0
+    ],
+    "hsl_hue_blue": [
+      -100.0,
+      100.0
+    ],
+    "hsl_hue_green": [
+      -100.0,
+      100.0
+    ],
+    "hsl_hue_magenta": [
+      -100.0,
+      100.0
+    ],
+    "hsl_hue_orange": [
+      -100.0,
+      100.0
+    ],
+    "hsl_hue_purple": [
+      -100.0,
+      100.0
+    ],
+    "hsl_hue_red": [
+      -100.0,
+      100.0
+    ],
+    "hsl_hue_yellow": [
+      -100.0,
+      100.0
+    ],
+    "hsl_lum_aqua": [
+      -100.0,
+      100.0
+    ],
+    "hsl_lum_blue": [
+      -100.0,
+      100.0
+    ],
+    "hsl_lum_green": [
+      -100.0,
+      100.0
+    ],
+    "hsl_lum_magenta": [
+      -100.0,
+      100.0
+    ],
+    "hsl_lum_orange": [
+      -100.0,
+      100.0
+    ],
+    "hsl_lum_purple": [
+      -100.0,
+      100.0
+    ],
+    "hsl_lum_red": [
+      -100.0,
+      100.0
+    ],
+    "hsl_lum_yellow": [
+      -100.0,
+      100.0
+    ],
+    "hsl_sat_aqua": [
+      -100.0,
+      100.0
+    ],
+    "hsl_sat_blue": [
+      -100.0,
+      100.0
+    ],
+    "hsl_sat_green": [
+      -100.0,
+      100.0
+    ],
+    "hsl_sat_magenta": [
+      -100.0,
+      100.0
+    ],
+    "hsl_sat_orange": [
+      -100.0,
+      100.0
+    ],
+    "hsl_sat_purple": [
+      -100.0,
+      100.0
+    ],
+    "hsl_sat_red": [
+      -100.0,
+      100.0
+    ],
+    "hsl_sat_yellow": [
       -100.0,
       100.0
     ],

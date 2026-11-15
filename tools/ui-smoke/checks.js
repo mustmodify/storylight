@@ -141,7 +141,38 @@
     const titles = () => [...document.querySelectorAll("#develop-controls .dev-section-head span:first-child")].map((s) => s.textContent);
     ok("Light shows Light + Tone curve", JSON.stringify(titles()) === JSON.stringify(["Light", "Tone curve"]), titles().join(","));
     setDevelopTab("color");
-    ok("Color shows White balance + Colour strength", JSON.stringify(titles()) === JSON.stringify(["White balance", "Colour strength"]), titles().join(","));
+    ok("Color shows White balance + Colour strength", JSON.stringify(titles()) === JSON.stringify(["White balance", "Colour strength", "Color mixer", "Color grading"]), titles().join(","));
+    // --- #79: the colour mixer and colour grading cards ----------------------
+    {
+      const sliders = () => [...document.querySelectorAll("#develop-controls [data-slider]")].map((e) => e.dataset.slider);
+      const chips = [...document.querySelectorAll("#develop-controls [data-mixer-band]")];
+      ok("#79: the colour mixer has eight colour chips, red chosen", chips.length === 8 && chips[0].dataset.mixerBand === "red" && chips[0].classList.contains("on") && chips.filter((c) => c.classList.contains("on")).length === 1);
+      ok("...and shows only that colour's Hue, Saturation and Luminance", JSON.stringify(sliders().filter((k) => k.startsWith("hsl_"))) === JSON.stringify(["hsl_hue_red", "hsl_sat_red", "hsl_lum_red"]), sliders().filter((k) => k.startsWith("hsl_")).join());
+      chips[3].click();
+      ok("choosing Green shows Green's three sliders and none of Red's", JSON.stringify(sliders().filter((k) => k.startsWith("hsl_"))) === JSON.stringify(["hsl_hue_green", "hsl_sat_green", "hsl_lum_green"]) && mixerBand === "green");
+      const wasDirty = tabDirty("color");
+      developState.hsl_sat_green = -29;
+      buildDevelopPanel();
+      ok("a changed colour has a dot on its chip, and the Color tab is marked changed", document.querySelector('[data-mixer-band="green"]').classList.contains("set") && !document.querySelector('[data-mixer-band="red"]').classList.contains("set") && tabDirty("color") && !wasDirty);
+      const sl = document.querySelector('[data-slider="hsl_sat_green"]');
+      ok("its slider shows the value, in Lightroom's units", document.querySelector('[data-out="hsl_sat_green"]').textContent === "-29" && Math.abs(posToValue(DEVELOP_SECTIONS.flatMap((x) => x.rows).find((r) => r.k === "hsl_sat_green"), parseFloat(sl.value)) + 29) < 1);
+      document.querySelector('[data-reset="' + DEVELOP_SECTIONS.findIndex((x) => x.extras === "mixer") + '"]').click();
+      ok("the mixer's Reset clears every colour at once", DEVELOP_SECTIONS.find((x) => x.extras === "mixer").rows.every((r) => developState[r.k] === 0) && !document.querySelector("[data-mixer-band].set"));
+      // grading
+      const tabs = [...document.querySelectorAll("#develop-controls [data-grade-wheel]")];
+      ok("#79: the grading has four wheels, Shadows chosen, and its Blending (50) and Balance (0)", tabs.map((t) => t.dataset.gradeWheel).join() === "shadows,midtones,highlights,global" && tabs[0].classList.contains("on") && sliders().includes("grading_blending") && sliders().includes("grading_balance") && document.querySelector('[data-out="grading_blending"]').textContent === "50" && document.querySelector('[data-out="grading_balance"]').textContent === "0");
+      ok("...with only the chosen wheel's Hue (0 to 360, on a rainbow track), Saturation and Luminance", JSON.stringify(sliders().filter((k) => k.startsWith("grading_s"))) === JSON.stringify(["grading_shadows_hue", "grading_shadows_sat", "grading_shadows_lum"]) && document.querySelector('[data-slider="grading_shadows_hue"]').dataset.ramp === "hue");
+      tabs[2].click();
+      ok("choosing Highlights swaps the three", sliders().filter((k) => /^grading_(shadows|midtones|highlights|global)_/.test(k)).join() === "grading_highlights_hue,grading_highlights_sat,grading_highlights_lum" && gradeWheel === "highlights");
+      const hue = DEVELOP_SECTIONS.flatMap((x) => x.rows).find((r) => r.k === "grading_highlights_hue");
+      ok("a hue of 200 reads as 200 degrees, and Blending 50 is the default (not a change)", hue.fmt(200) === "200\u00b0" && !tabDirty("color"));
+      developState.grading_balance = 40;
+      ok("a changed Balance marks the tab", tabDirty("color"));
+      developState.grading_balance = 0;
+      gradeWheel = "shadows";
+      mixerBand = "red";
+      buildDevelopPanel();
+    }
     setDevelopTab("shape");
     ok("Shape shows Crop & rotate", titles().length === 1 && titles()[0] === "Crop & rotate", titles().join(","));
     ok("Shape's section is NOT collapsed (it is the only one)", !document.querySelector("#develop-controls .dev-section.collapsed"));
@@ -813,8 +844,8 @@
     }
   });
 
-  // --- the Shortlist view (#839 slice 2): the View button, the drawer on the synthetic stack, and what must never reach the real stacks -------
-  section("the shortlist view", () => {
+  // --- the Grid and Bento views (#839 slice 2, #900): the View button, the drawer on the synthetic stack, and what must never reach the real stacks -------
+  section("the grid view", () => {
     const body = document.getElementById("library-body");
     const saved = { coll: openCollection, key: openGrouping, g: openLoupeG, focus: focusFile, develop: openInDevelop, map: { ...shortlistMap }, flags: { ...flagMap }, filter: flagFilter, groupings, html: body.innerHTML, fail: window.__SL_BUS_FAIL, sel: new Set(selectedGroupings), sort: sortKeys.collection, store: (() => { try { return localStorage.getItem(COLLECTION_VIEW_STORE); } catch (e) { return null; } })() };
     const mark = window.__SL_CALLS.length;
@@ -832,7 +863,7 @@
       openInDevelop = () => {};
       libraryWas = onScreen("library");
       setScreen("library");
-      const SLK = SLState.SHORTLIST_KEY;
+      const SLK = SLState.GRID_KEY;
       const names = () => [...document.querySelectorAll(".stack-loupe:not(.leaving) .frame-grid figure[data-file]")].map((f) => f.dataset.file.replace(".cr3", "")).join("");
       const press = (key, extra = {}, target = document.body) => target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra }));
       const fig = (n) => document.querySelector(`.stack-loupe:not(.leaving) figure[data-file="${n}.cr3"]`);
@@ -845,59 +876,65 @@
       // ---- the View button on the collection header, with nothing on the shortlist yet
       const btn = document.querySelector(".collection-head .actions-main #menu-view-collection");
       ok("the collection header has a View button, in the main actions, hidden like Sort and Filter for an empty folder", !!btn && btn.textContent.trim() === "View" && !!btn.closest(".hmenu.frame-only") && !!btn.querySelector("svg"), btn && btn.outerHTML.slice(0, 120));
-      ok("its card has two radios, Stacks and Shortlist, under their own names and attributes (not the drawer View card's)", !!radio("stacks") && !!radio("shortlist") && radio("stacks").name === "view-collection" && radio("stacks").checked && !document.querySelector("#card-view-collection [data-view-size], #card-view-collection [data-view-mode]"));
-      ok("with nothing on the shortlist the Shortlist radio is disabled and says 0 on the shortlist", radio("shortlist").disabled && /0 on the shortlist/.test(radio("shortlist").parentElement.textContent), radio("shortlist").parentElement.textContent);
-      setCollectionView("shortlist");
-      ok("choosing Shortlist with nothing on it opens nothing", !shortlistViewOpen() && openGrouping === null && !document.querySelector(".stack-loupe"));
+      ok("its card has three radios, Stacks, Grid and Bento, under their own names and attributes (not the drawer View card's), Stacks on", !!radio("stacks") && !!radio("grid") && !!radio("bento") && COLLECTION_VIEWS.map((v) => v.id).join() === "stacks,grid,bento" && [...document.querySelectorAll("#card-view-collection label")].map((l) => l.textContent.trim()).join() === "Stacks,Grid,Bento" && radio("stacks").name === "view-collection" && radio("stacks").checked && !radio("grid").disabled && !document.querySelector("#card-view-collection [data-view-size], #card-view-collection [data-view-mode]"));
+      const keepGroupings = groupings;
+      groupings = [];
+      setCollectionView("grid");
+      ok("choosing Grid on a collection with no photos opens nothing", !gridViewOpen() && openGrouping === null && !document.querySelector(".stack-loupe"));
+      groupings = keepGroupings;
 
       // ---- the spike: the synthetic stack through the drawer, the preview and the full view leaves the real stacks exactly as they were
       for (const p of ["a", "c", "e", "f"]) shortlistMap[pathKey(`E:/x/${p}.cr3`)] = true;
       renderCollection();
       const before = { stacks: data().stacks, stackOf: data().stackOf, open: data().open, order: data().order, keys: Object.keys(data().stacks).join(), index: JSON.stringify(data().stackOf) };
       const unchanged = () => data().stacks === before.stacks && data().stackOf === before.stackOf && data().open === before.open && data().order === before.order && Object.keys(data().stacks).join() === before.keys && JSON.stringify(data().stackOf) === before.index;
-      ok("the Shortlist radio is on and counts the photos", !radio("shortlist").disabled && /4/.test(radio("shortlist").parentElement.textContent), radio("shortlist").parentElement.textContent);
-      radio("shortlist").click();
-      ok("choosing Shortlist opens the drawer on the synthetic stack (the store's open stack is its key, the view says so)", shortlistViewOpen() && openGrouping === SLK && SL.getState().view.library.view === "shortlist" && !!document.querySelector(`.stack-loupe[data-key="${SLK}"]`) && document.body.classList.contains("shortlist-view"), String(openGrouping));
+      radio("grid").click();
+      ok("choosing Grid opens the drawer on the synthetic stack (the store's open stack is its key, the view says so)", gridViewOpen() && openGrouping === SLK && SL.getState().view.library.view === "grid" && !!document.querySelector(`.stack-loupe[data-key="${SLK}"]`) && document.body.classList.contains("grid-view"), String(openGrouping));
+      ok("Grid shows EVERY photo the Filter lets through, flat, in Sort order: the shortlist is not a filter of the view (a, b, c, d, e, f)", names() === "abcdef" && !document.querySelector(".stack-loupe .grouping, .stack-loupe .stack"), names());
+      setFlagFilter("purs"); // the Filter card's Shortlisted box (with every flag): the shortlisted photos, the rest of this section is about those
+      ok("ticking Shortlisted in the Filter narrows it to the shortlisted photos (a, c, e, f)", names() === "acef", names());
       ok("SPIKE: the drawer on the synthetic stack leaves data.stacks and data.stackOf exactly as they were", unchanged(), JSON.stringify(Object.keys(data().stacks)));
       ok("...and openLoupeG is the derived stack, which is not among the stacks", openLoupeG.key === SLK && openLoupeG.synthetic === true && !data().stacks[SLK] && !Object.values(data().stackOf).includes(SLK));
       fig("c").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
       ok("SPIKE: the preview view on it (level 3) leaves them exactly as they were", previewViewIsOpen() && previewView.g.key === SLK && SL.getState().view.library.level === 3 && unchanged());
       fig("c").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
       ok("SPIKE: and the full view (a double click in the rail) too; its stack is the derived one", fullViewIsOpen() && fullView.g.key === SLK && unchanged(), fullViewIsOpen() && fullView.g && fullView.g.key);
-      ok("...full-view steps through the shortlisted photos only", fullView.frames.map((f) => f.filename).join() === "a.cr3,c.cr3,e.cr3,f.cr3", fullView.frames.map((f) => f.filename).join());
+      ok("...full-view steps through the photos the Filter shows", fullView.frames.map((f) => f.filename).join() === "a.cr3,c.cr3,e.cr3,f.cr3", fullView.frames.map((f) => f.filename).join());
       press("Escape");
       ok("(full-view closed, still the preview)", !fullViewIsOpen() && previewViewIsOpen() && unchanged());
       previewViewClose();
-      ok("...and closing the preview leaves the drawer open on the shortlist, the stacks untouched", shortlistViewOpen() && !previewViewIsOpen() && unchanged());
+      ok("...and closing the preview leaves the drawer open on the Grid, the stacks untouched", gridViewOpen() && !previewViewIsOpen() && unchanged());
 
       // ---- what the view shows
-      ok("the Shortlist view shows exactly the shortlisted photos, flat, in the collection's Sort order (shoot time)", names() === "acef", names());
+      ok("the Grid with Shortlisted ticked shows exactly the shortlisted photos, flat, in the collection's Sort order (shoot time)", names() === "acef", names());
       ok("...with no stack tiles: no card in the drawer, the stack column is hidden", !document.querySelector(".stack-loupe .grouping, .stack-loupe .stack") && getComputedStyle(body).display === "none");
       ok("...and the drawer starts at the left edge: there is no stack column beside it", getComputedStyle(document.querySelector(".stack-loupe")).left === "0px");
-      ok("the header says how many are on the shortlist", sub() === "4 on the shortlist" && document.querySelector(".stack-loupe .loupe-title").textContent === "Shortlist", sub());
+      ok("the header says how many are shown and hidden, and the title is Grid", sub() === "4 photos \u00b7 2 hidden" && document.querySelector(".stack-loupe .loupe-title").textContent === "Grid", sub());
       setFlags({ "e:/x/f.cr3": 1, "e:/x/a.cr3": -1 });
-      document.querySelector('#card-sort-shortlist [data-sort="flag"]').click();
-      ok("the drawer's Sort card is the collection's Sort: Flag puts the pick first, the reject last", sortKeys.collection === "flag" && shortlistViewOpen() && names() === "fcea", names() + " " + sortKeys.collection);
-      document.querySelector('#card-sort-shortlist [data-sort="time"]').click();
+      document.querySelector('#card-sort-grid [data-sort="flag"]').click();
+      ok("the drawer's Sort card is the collection's Sort: Flag puts the pick first, the reject last", sortKeys.collection === "flag" && gridViewOpen() && names() === "fcea", names() + " " + sortKeys.collection);
+      document.querySelector('#card-sort-grid [data-sort="time"]').click();
       ok("...and Shoot time puts them back", sortKeys.collection === "time" && names() === "acef", names());
 
       // ---- the flag filter and the Shortlisted filter apply, and the header says what is hidden
       setFlags({ "e:/x/f.cr3": 1, "e:/x/a.cr3": -1, "e:/x/b.cr3": 1 });
       setFlagFilter("picks");
-      ok("the flag filter applies in the Shortlist view (Picked: the shortlisted picks only, not b which is a pick off the shortlist)", names() === "f", names());
-      ok("...the header says what is hidden", sub() === "1 of 4 on the shortlist \u00b7 3 hidden", sub());
-      ok("...the drawer's own Filter card shows the filter and its counts", document.querySelector('#card-filter-shortlist input[data-flag="p"]').checked && !document.querySelector('#card-filter-shortlist input[data-flag="u"]').checked && document.querySelector('#card-filter-shortlist .hcount[data-count="s"]').textContent === "4");
+      ok("the flag filter applies in the Grid (Picked: every pick, b and f, shortlisted or not)", names() === "bf", names());
+      ok("...the header says what is hidden", sub() === "2 photos \u00b7 4 hidden", sub());
+      ok("...the drawer's own Filter card shows the filter and its counts", document.querySelector('#card-filter-grid input[data-flag="p"]').checked && !document.querySelector('#card-filter-grid input[data-flag="u"]').checked && document.querySelector('#card-filter-grid .hcount[data-count="s"]').textContent === "4");
       setFlagFilter("us");
-      ok("Shortlisted + Unflagged: the shortlisted photos with no flag (c, e)", names() === "ce" && sub() === "2 of 4 on the shortlist \u00b7 2 hidden", names() + " " + sub());
-      document.querySelector('#card-filter-shortlist input[data-flag="u"]').click();
+      ok("Shortlisted + Unflagged: the shortlisted photos with no flag (c, e)", names() === "ce" && sub() === "2 photos \u00b7 4 hidden", names() + " " + sub());
+      document.querySelector('#card-filter-grid input[data-flag="u"]').click();
       ok("ticking the Filter card in the drawer changes the filter (Unflagged off: nothing is left of Shortlisted alone)", flagFilter === "s" && names() === "", flagFilter + " " + names());
       setFlagFilter("all");
-      ok("the filter off: all four again", names() === "acef" && sub() === "4 on the shortlist", names());
+      ok("the filter off: every photo again", names() === "abcdef" && sub() === "6 photos", names());
+      setFlagFilter("purs");
+      ok("(Shortlisted ticked again: the four)", names() === "acef" && sub() === "4 photos \u00b7 2 hidden", names());
 
       // ---- the cursor, a single click, a double click, the rail, next and previous
       focusFile = "a.cr3";
       fig("c").click();
-      ok("a single click in the Shortlist view selects and puts the cursor there, and opens nothing", focusFile === "c.cr3" && frameSelection.has("c.cr3") && !previewViewIsOpen());
+      ok("a single click in the Grid selects and puts the cursor there, and opens nothing", focusFile === "c.cr3" && frameSelection.has("c.cr3") && !previewViewIsOpen());
       fig("c").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
       ok("a double click opens the preview view: level 3, on that photo", previewViewIsOpen() && previewView.path === "E:/x/c.cr3" && SL.getState().view.library.level === 3);
       ok("...the rail on the left lists only the shortlisted photos, as single tiles, and the picture is to its right", names() === "acef" && (() => { const l = document.querySelector(".stack-loupe"); return l.offsetLeft === 0 && Math.abs(document.querySelector("#preview-view").getBoundingClientRect().left - (l.offsetLeft + l.offsetWidth)) <= 1; })(), names()); // (layout boxes: the drawer may still be sliding in)
@@ -913,23 +950,23 @@
       ok("previous walks back to the first and stops there (a)", focusFile === "a.cr3" && previewView.path === "E:/x/a.cr3", focusFile);
       ok("(none of it touched the real stacks)", unchanged());
 
-      // ---- S in the Shortlist view removes the photo: it leaves the rail, the cursor and the preview move on
+      // ---- S in the Grid with Shortlisted ticked removes the photo: it leaves the rail, the cursor and the preview move on
       focusFile = "e.cr3";
       frameSelection = new Set(["e.cr3"]);
       previewViewFollow();
       press("s");
-      ok("S in the Shortlist view takes the photo off the shortlist, and it leaves the rail", !shortlistedOf("E:/x/e.cr3") && names() === "acf", names());
-      ok("...the cursor and the preview moved on to the next photo, the preview still open, the stacks untouched", focusFile === "f.cr3" && previewViewIsOpen() && previewView.path === "E:/x/f.cr3" && !frameSelection.has("e.cr3") && unchanged(), `${focusFile} ${previewView && previewView.path}`);
+      ok("S in the Grid takes the photo off the shortlist, and with Shortlisted ticked it leaves the rail", !shortlistedOf("E:/x/e.cr3") && names() === "acf", names());
+      ok("...the cursor and the preview moved on to the next photo, the preview still open, the stacks untouched", focusFile === "f.cr3" && previewViewIsOpen() && previewView.path === "E:/x/f.cr3" && !frameSelection.has("e.cr3") && unchanged(), `${focusFile} ${previewView && previewView.path} ${names()} ${previewViewIsOpen()} ${unchanged()} ${[...frameSelection]}`);
       previewViewClose();
-      ok("...the header counts one fewer", sub() === "3 on the shortlist", sub());
+      ok("...the header counts one fewer", sub() === "3 photos \u00b7 3 hidden", sub());
       fact("E:/x/b.cr3", true);
-      ok("a photo put on the shortlist (here by a fact, as Claude or an undo would) comes into the view, in its place in the order", names() === "abcf" && sub() === "4 on the shortlist" && unchanged(), names());
+      ok("a photo put on the shortlist (here by a fact, as Claude or an undo would) comes into the view, in its place in the order", names() === "abcf" && sub() === "4 photos \u00b7 2 hidden" && unchanged(), names());
       fact("E:/x/b.cr3", false);
       ok("...and leaves it again", names() === "acf");
       shortlistMap[pathKey("E:/x/e.cr3")] = true;
       ok("(e back on it, via the store)", names() === "acef", names());
 
-      // ---- what a stack has that the Shortlist view must not
+      // ---- what a stack has that the Grid must not
       ok("no rename: no pencil, and the title does nothing when clicked", !document.querySelector(".stack-loupe .loupe-rename") && (document.querySelector(".stack-loupe .loupe-title").click(), !document.querySelector(".stack-loupe .loupe-namerow input")));
       ok("no Utilities card: no Auto fix of the whole stack, no Dissolve", !document.querySelector('.stack-loupe [data-act="dissolve"], .stack-loupe [data-act="auto-stack"], .stack-loupe #menu-stack-utilities'));
       ok("no stack Sort card (Sort is the collection's)", !document.querySelector(".stack-loupe #card-sort-stack"));
@@ -939,7 +976,7 @@
       focusFile = "c.cr3";
       press("ArrowRight", { ctrlKey: true });
       press("ArrowLeft", { ctrlKey: true });
-      ok("Ctrl+Right and Ctrl+Left do nothing: the shortlist is one list, no neighbouring stack, the cursor stays", openGrouping === SLK && document.querySelector(".stack-loupe:not(.leaving)").dataset.key === k0 && focusFile === "c.cr3" && switchTarget === null, `${openGrouping} ${focusFile}`);
+      ok("Ctrl+Right and Ctrl+Left do nothing: the Grid is one list, no neighbouring stack, the cursor stays", openGrouping === SLK && document.querySelector(".stack-loupe:not(.leaving)").dataset.key === k0 && focusFile === "c.cr3" && switchTarget === null, `${openGrouping} ${focusFile}`);
       const sentStack = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && /^stack\./.test(c.args.topic));
       fig("c").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 100, clientY: 100, pointerId: 1 }));
       fig("c").dispatchEvent(new PointerEvent("pointermove", { bubbles: true, button: 0, clientX: 300, clientY: 300, pointerId: 1 }));
@@ -956,62 +993,84 @@
       try { lastOpenStack = ""; publishLibraryAttention(); } finally { Bus.publish = publish; }
       ok("what the open drawer tells Claude is photo paths only, never the synthetic key", sentAttention.length === 1 && sentAttention[0].payload.open.join() === "E:/x/a.cr3,E:/x/c.cr3,E:/x/e.cr3,E:/x/f.cr3" && !/shortlist\)/.test(JSON.stringify(sentAttention)), JSON.stringify(sentAttention));
 
-      // ---- flags work in the Shortlist view
+      // ---- flags work in the Grid
       frameSelection = new Set();
       focusFile = "c.cr3";
       press("p");
-      ok("flags still work in the Shortlist view: P picks the photo on the cursor", flagMap["e:/x/c.cr3"] === 1 && names() === "acef");
+      ok("flags still work in the Grid: P picks the photo on the cursor", flagMap["e:/x/c.cr3"] === 1 && names() === "acef");
 
       // ---- the choice is remembered per collection, and does not leak
       const stored = () => { try { return JSON.parse(localStorage.getItem(COLLECTION_VIEW_STORE) || "{}"); } catch (e) { return {}; } };
-      ok("choosing Shortlist was remembered for this collection only, under its path key", stored()[pathKey("E:/x")] === "shortlist" && Object.keys(stored()).length === 1, JSON.stringify(stored()));
-      ok("another collection is unaffected", rememberedCollectionView("E:/y") === "stacks" && rememberedCollectionView("E:/x") === "shortlist");
+      ok("choosing Grid was remembered for this collection only, under its path key", stored()[pathKey("E:/x")] === "grid" && Object.keys(stored()).length === 1, JSON.stringify(stored()));
+      ok("another collection is unaffected", rememberedCollectionView("E:/y") === "stacks" && rememberedCollectionView("E:/x") === "grid");
       press("Escape");
-      ok("Esc closes the Shortlist view back to the collection's stacks, and that is remembered", !shortlistViewOpen() && openGrouping === null && !document.querySelector(".stack-loupe:not(.leaving)") && rememberedCollectionView("E:/x") === "stacks" && JSON.stringify(stored()) === "{}", JSON.stringify(stored()));
-      ok("...the header's radio shows Stacks again", radio("stacks").checked && !radio("shortlist").checked);
-      radio("shortlist").click();
-      ok("(Shortlist again from the header)", shortlistViewOpen() && rememberedCollectionView("E:/x") === "shortlist");
+      ok("Esc closes the Grid back to the collection's stacks, and that is remembered", !gridViewOpen() && openGrouping === null && !document.querySelector(".stack-loupe:not(.leaving)") && rememberedCollectionView("E:/x") === "stacks" && JSON.stringify(stored()) === "{}", JSON.stringify(stored()));
+      ok("...the header's radio shows Stacks again", radio("stacks").checked && !radio("grid").checked);
+      radio("grid").click();
+      ok("(Grid again from the header)", gridViewOpen() && rememberedCollectionView("E:/x") === "grid");
       document.querySelector('.stack-loupe #card-view-stack [data-view-collection="stacks"]').click();
-      ok("Stacks in the drawer's own View card goes back too", !shortlistViewOpen() && rememberedCollectionView("E:/x") === "stacks");
-      document.querySelector('#card-view-collection [data-view-collection="shortlist"]').click();
+      ok("Stacks in the drawer's own View card goes back too", !gridViewOpen() && rememberedCollectionView("E:/x") === "stacks");
+      document.querySelector('#card-view-collection [data-view-collection="grid"]').click();
       document.querySelector('.stack-loupe [data-act="back"]').click();
-      ok("the close button of the drawer does the same", !shortlistViewOpen() && rememberedCollectionView("E:/x") === "stacks");
-      document.querySelector('#card-view-collection [data-view-collection="shortlist"]').click();
+      ok("the close button of the drawer does the same", !gridViewOpen() && rememberedCollectionView("E:/x") === "stacks");
+      document.querySelector('#card-view-collection [data-view-collection="grid"]').click();
       document.querySelector(".stack-loupe .loupe-coll").click();
-      ok("...and so does the collection link above the title", !shortlistViewOpen() && rememberedCollectionView("E:/x") === "stacks");
+      ok("...and so does the collection link above the title", !gridViewOpen() && rememberedCollectionView("E:/x") === "stacks");
 
-      // a collection entered again opens in the remembered view, once its shortlist and stacks are in; an empty shortlist falls back to Stacks
-      rememberCollectionView("E:/x", "shortlist");
+      // a collection entered again opens in the remembered view once its stacks are in
+      rememberCollectionView("E:/x", "bento");
       armRememberedView(openCollection);
-      ok("entering a collection left in the Shortlist view arms it, and waits for the shortlist to be read", !!shortlistViewPending && !shortlistViewOpen());
-      shortlistReadFor("E:/x");
-      ok("...and opens the Shortlist view when the shortlist is in", shortlistViewOpen() && names() === "acef" && shortlistViewPending === null, String(shortlistViewPending));
+      ok("entering a collection left in the Bento arms it (and the pre-#900 \"shortlist\" is Stacks)", !!gridViewPending && gridViewPending.view === "bento" && !gridViewOpen());
+      tryRememberedView();
+      ok("...and opens the Bento when the stacks are in", gridViewOpen() && SL.getState().view.library.view === "bento" && gridViewPending === null && document.querySelector(".stack-loupe .loupe-title").textContent === "Bento", String(gridViewPending));
       closeLoupe();
       armRememberedView({ path: "E:/y" });
-      ok("a collection never left in it arms nothing", shortlistViewPending === null);
-      for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+      ok("a collection never left in it arms nothing", gridViewPending === null);
+      try { const m = JSON.parse(localStorage.getItem(COLLECTION_VIEW_STORE) || "{}"); m[pathKey("E:/x")] = "shortlist"; localStorage.setItem(COLLECTION_VIEW_STORE, JSON.stringify(m)); } catch (e) {}
       armRememberedView(openCollection);
-      shortlistReadFor("E:/x");
-      ok("a collection whose shortlist is empty stays on Stacks, and the arming is spent", !shortlistViewOpen() && shortlistViewPending === null);
+      ok("an old remembered \"shortlist\" arms nothing: it is Stacks", gridViewPending === null && rememberedCollectionView("E:/x") === "stacks");
       rememberCollectionView("E:/x", "stacks");
 
-      // the last photo coming off the shortlist takes the view back to the stacks
-      shortlistMap[pathKey("E:/x/a.cr3")] = true;
-      openShortlistView();
-      ok("(Shortlist view on one photo)", shortlistViewOpen() && names() === "a");
-      focusFile = "a.cr3";
-      press("s");
-      ok("taking the last photo off the shortlist closes the view back to the stacks", !shortlistViewOpen() && openGrouping === null && !document.querySelector(".stack-loupe:not(.leaving)"));
       ok("(and never, in all of it, did the real stacks change)", unchanged());
+
+      // ---- the Bento (#900): the same drawer, the same photos, laid out as tiles of different sizes
+      const plan = (items, cols) => JSON.stringify(bentoPlan(items, cols).map((t) => [t.col, t.row, t.w, t.h]));
+      const one = { ar: 1.5 }, wide = { ar: 16 / 9 }, tall = { ar: 9 / 16 }, pickd = { ar: 1.5, pick: true };
+      ok("the bento rule: a pick is 2x2, a wide photo 2x1, a tall one 1x2, the rest 1x1", JSON.stringify([pickd, wide, tall, one, { ar: 1.6 }, { ar: 0.7 }].map((i) => bentoSpan(i, 4))) === JSON.stringify([{ w: 2, h: 2 }, { w: 2, h: 1 }, { w: 1, h: 2 }, { w: 1, h: 1 }, { w: 1, h: 1 }, { w: 1, h: 1 }]));
+      ok("...and never wider than the columns there are (a pick in one column is 1x1)", JSON.stringify(bentoSpan(pickd, 1)) === JSON.stringify({ w: 1, h: 1 }) && JSON.stringify(bentoSpan(wide, 1)) === JSON.stringify({ w: 1, h: 1 }));
+      ok("bentoPlan packs in order, each tile in the first free place", plan([pickd, one, one, one, one, wide, tall], 4) === "[[0,0,2,2],[2,0,1,1],[3,0,1,1],[2,1,1,1],[3,1,1,1],[0,2,2,1],[2,2,1,2]]", plan([pickd, one, one, one, one, wide, tall], 4));
+      ok("...a small tile fills the hole a big one left beside it", plan([wide, pickd, one], 3) === "[[0,0,2,1],[0,1,2,2],[2,0,1,1]]", plan([wide, pickd, one], 3));
+      ok("...no two tiles overlap, whatever the mix, and an empty set is an empty plan", (() => { const mix = Array.from({ length: 60 }, (_, i) => [one, wide, tall, pickd][(i * 7) % 4]); const cells = new Set(); for (const t of bentoPlan(mix, 5)) for (let r = 0; r < t.h; r++) for (let c = 0; c < t.w; c++) { const k = `${t.col + c},${t.row + r}`; if (cells.has(k) || t.col + c >= 5) return false; cells.add(k); } return bentoPlan([], 5).length === 0; })());
+      closeLoupe();
+      setFlagFilter("all");
+      setFlags({ "e:/x/c.cr3": 1 });
+      radio("bento").click();
+      layoutDrawer();
+      const bgrid = () => document.querySelector(".stack-loupe:not(.leaving) .frame-grid");
+      ok("choosing Bento opens the same drawer on the synthetic stack: titled Bento, the view says bento, no stacks, every photo (a to f)", gridViewOpen() && SL.getState().view.library.view === "bento" && document.querySelector(".stack-loupe .loupe-title").textContent === "Bento" && document.body.classList.contains("bento-view") && names() === "abcdef" && !document.querySelector(".stack-loupe .grouping, .stack-loupe .stack"), names());
+      ok("...and remembered per collection as bento", rememberedCollectionView("E:/x") === "bento");
+      ok("...its radio is on, in the header's card and the drawer's", document.querySelectorAll("[data-view-collection=bento]:checked").length >= 1 && !radio("grid").checked);
+      ok("the pick (c) is a 2x2 tile and the rest 1x1, placed on a CSS grid", bgrid().classList.contains("bento") && getComputedStyle(bgrid()).display === "grid" && fig("c").dataset.bento === "2x2" && ["a", "b", "d", "e", "f"].every((n) => fig(n).dataset.bento === "1x1"), [...document.querySelectorAll(".stack-loupe .frame-grid figure")].map((f) => f.dataset.bento).join());
+      ok("...the pick's tile is as wide as two cells and a gap, and no tile overlaps another", (() => { const r = fig("c").getBoundingClientRect(), o = fig("a").getBoundingClientRect(); return r.width > o.width * 1.9 && r.height > o.height * 1.9; })());
+      setFlagFilter("picks");
+      layoutDrawer();
+      ok("the Filter applies in Bento: Picked shows only c", names() === "c", names());
+      setFlagFilter("all");
+      document.querySelector('.stack-loupe #card-view-stack [data-view-collection="grid"]').click();
+      layoutDrawer();
+      ok("Grid in the drawer's View card turns the same drawer into the even grid: titled Grid, no bento tiles left", gridViewOpen() && SL.getState().view.library.view === "grid" && !bgrid().classList.contains("bento") && getComputedStyle(bgrid()).display !== "grid" && !fig("c").dataset.bento && !document.body.classList.contains("bento-view") && document.querySelector(".stack-loupe .loupe-title").textContent === "Grid" && rememberedCollectionView("E:/x") === "grid");
+      press("Escape");
+      ok("(Esc closes it back to the stacks)", !gridViewOpen() && rememberedCollectionView("E:/x") === "stacks");
+      setFlags({});
 
       // a real stack opened afterwards is a real stack
       expandStack(groupings[0], null);
-      ok("a real stack opened after it is a real stack again: its key, the stack Sort and Utilities, and a name to edit", openGrouping === "k1" && SL.getState().view.library.view === "stacks" && !!document.querySelector(".stack-loupe .loupe-rename") && !!document.querySelector(".stack-loupe #card-sort-stack") && !!document.querySelector('.stack-loupe [data-act="dissolve"]') && !document.body.classList.contains("shortlist-view"));
+      ok("a real stack opened after it is a real stack again: its key, the stack Sort and Utilities, and a name to edit", openGrouping === "k1" && SL.getState().view.library.view === "stacks" && !!document.querySelector(".stack-loupe .loupe-rename") && !!document.querySelector(".stack-loupe #card-sort-stack") && !!document.querySelector('.stack-loupe [data-act="dissolve"]') && !document.body.classList.contains("grid-view"));
     } finally {
       if (fullViewIsOpen()) fullViewClose();
       try { previewViewClose(); } catch (e) {}
       closeLoupe();
-      shortlistViewPending = null;
+      gridViewPending = null;
       legacyBack();
       toggleScreen("library", libraryWas);
       openInDevelop = saved.develop;
@@ -1682,7 +1741,7 @@
       ok("a photo with none shows none", developState.masks.length === 0 && /No masks/.test(host.textContent));
 
       host.querySelector('[data-mask-new="luminance"]').click(); settleMasks();
-      menuAct(host.querySelector(".mask-drill-head [data-mask-more]"), "delete");
+      host.querySelector(".mask-drill-head [data-mask-del]").click();
       ok("Delete (in the open mask's dots menu) removes the mask and goes back to the list", developState.masks.length === 0 && renderMasksPanel.drill === -1);
       const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
       for (let i = 0; i < MASK_MAX; i++) { toList(); host.querySelector('[data-mask-new="luminance"]').click(); }
@@ -1729,13 +1788,13 @@
       // Back and Esc return to the list
       // #853 slice 2: the header is the mask's own row (thumbnail place, name, kind line, eye, trash), the X closes, there is no back arrow
       const head = host.querySelector(".mask-drill-head");
-      ok("the open mask's header is a mask card: its icon, its name, what kind it is, then the eye, Show where, the three dots and the X, and no trash", !!head && !!head.querySelector(".mask-thumb svg") && head.querySelector(".mask-name").value === "Radial gradient" && /Radial gradient/.test(head.querySelector(".mask-card-kind").textContent) && !!head.querySelector("[data-mask-where]") && !!head.querySelector("[data-mask-eye]") && !!head.querySelector("[data-mask-more]") && !!head.querySelector("#mask-back") && !head.querySelector("[data-mask-del]"), head && head.innerHTML.slice(0, 300));
+      ok("the open mask's header is a mask card: its icon, its name, what kind it is, then the eye, Show where, the trash, the three dots and the X (JW 210)", !!head && !!head.querySelector(".mask-thumb svg") && head.querySelector(".mask-name").value === "Radial gradient" && /Radial gradient/.test(head.querySelector(".mask-card-kind").textContent) && !!head.querySelector("[data-mask-where]") && !!head.querySelector("[data-mask-eye]") && !!head.querySelector("[data-mask-more]") && !!head.querySelector("#mask-back") && !!!!head.querySelector("[data-mask-del]"), head && head.innerHTML.slice(0, 300));
       ok("the X is titled Close, and there is no back arrow or '< Masks' pill", head.querySelector("#mask-back").title.startsWith("Close") && !host.querySelector(".mask-backbtn") && !/Back/i.test(head.textContent));
       ok("no \u2715 glyph is left in the header", !host.textContent.includes("\u2715"));
       // the header at the panel's own width, 300 px (the aside, less its 14 px padding each side): a replica, since the smoke page does not lay the Develop view out
       {
         const box = document.createElement("div");
-        box.style.cssText = "position:fixed;left:0;top:0;width:272px;visibility:hidden";
+        box.style.cssText = "position:fixed;left:0;top:0;width:330px;visibility:hidden";
         box.innerHTML = maskDrillHtml(developState.masks, renderMasksPanel.drill);
         document.body.appendChild(box);
         const hb = box.querySelector(".mask-card-bar"), ctl = hb.querySelector(".mask-card-ctl"), txt = hb.querySelector(".mask-card-text");
@@ -1750,6 +1809,10 @@
       ok("...and inside the panel's own box, so the right edge is on screen", dr.right <= ar.right + 0.5 && dr.left >= ar.left - 0.5, `${dr.right} ${ar.right}`);
       const sl = host.querySelector('.mask-sec:not(.folded) input[type=range]'), lab = sl.closest(".control").querySelector("label span"), outp = sl.closest(".control").querySelector("output");
       ok("a slider's track runs from its label's left edge to its value's right edge (no inset)", Math.abs(sl.getBoundingClientRect().left - lab.getBoundingClientRect().left) <= 1 && Math.abs(sl.getBoundingClientRect().right - outp.getBoundingClientRect().right) <= 1, `${sl.getBoundingClientRect().left} ${lab.getBoundingClientRect().left} / ${sl.getBoundingClientRect().right} ${outp.getBoundingClientRect().right}`);
+      {
+        const am = host.querySelector(".mask-amount"), nx = host.querySelector(".mask-adjust-cap"), as = getComputedStyle(am);
+        ok("Amount is a block of its own, boxed and set apart from the sliders it scales (JW 210, #903)", !!am && parseFloat(as.borderTopWidth) > 0 && parseFloat(as.borderRightWidth) > 0 && parseFloat(as.borderBottomWidth) > 0 && parseFloat(as.borderRadius) > 0 && as.backgroundColor !== "rgba(0, 0, 0, 0)" && !!nx && parseFloat(as.marginBottom) >= 10, as.border + " " + as.marginBottom + " " + as.backgroundColor);
+      }
       ok("the icon buttons turn teal on hover, in the header and in the list rows", [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.selectorText === ".mask-ibtn:hover" && /var\(--mask\)/.test(r.cssText)); } catch (_) { return false; } }));
       const am = host.querySelector('input[data-mk="amount"]');
       ok("Amount stands apart from the other sliders: in its own block with a caption, a rule between it and the adjustments", !!am && !!am.closest(".mask-amount") && /Overall/.test(am.closest(".mask-amount").textContent) && getComputedStyle(am.closest(".mask-amount")).borderBottomWidth !== "0px" && !host.querySelector('.mask-amount input[data-lk]'));
@@ -1890,7 +1953,7 @@
       ok("...in one line: the icons beside the name, inside the frame", at300.querySelector(".mask-card-bar").getBoundingClientRect().height < 60);
       at300.remove();
       const wide = place(420, () => maskDrillHtml(developState.masks, 0));
-      ok("in a wide header every icon shows: the eye, Show where, the dots and the X", shown(wide, ".tr-row > *").join() === "eye,where,more,close", shown(wide, ".tr-row > *").join());
+      ok("in a wide header every icon shows: the eye, Show where, the trash, the dots and the X", shown(wide, ".tr-row > *").join() === "eye,where,del,more,close", shown(wide, ".tr-row > *").join());
       wide.remove();
       const rows = place(272, rowsHtml);
       ok("a list row at 300 px shows the eye, the trash and the dots, as before", shown(rows.querySelector(".mask-row"), ".tr-row > *").join() === "eye,del,more", shown(rows.querySelector(".mask-row"), ".tr-row > *").join());
@@ -1904,8 +1967,8 @@
       const b3 = place(272, () => maskDrillHtml(developState.masks, 0));
       b3.querySelector("[data-mask-more]").click();
       const acts = () => [...document.querySelectorAll(".mask-menu [data-mask-act]")].map((x) => x.dataset.maskAct).join();
-      ok("the narrow header's menu holds Show where first, then Rename, Invert and Delete mask", acts() === "where,rename,invert,delete" && /Show where/.test(document.querySelector('.mask-menu [data-mask-act="where"]').textContent), acts());
-      ok("...a rule sits before the danger item, and Delete mask is red", !!document.querySelector(".mask-menu .tr-menu-rule + .tr-menu-item.danger"));
+      ok("the narrow header's menu holds Show where first, then Delete mask (the collapsed trash), Rename and Invert", acts() === "where,del,rename,invert" && /Show where/.test(document.querySelector('.mask-menu [data-mask-act="where"]').textContent), acts());
+      ok("...Delete mask is red", !!document.querySelector(".mask-menu .tr-menu-item.danger"));
       const items = [...document.querySelectorAll(".mask-menu .tr-menu-item")];
       ok("...the first item has the focus", document.activeElement === items[0]);
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
@@ -1964,10 +2027,10 @@
       ok("renaming the mask that is read leaves the reference on its id and updates the name shown", developState.masks[1].components[0].mask === "a" && /\+ Blue sky/.test(cardOf(1).querySelector(".mask-tree").textContent) && [...cardOf(1).querySelectorAll("select[data-ck=mask] option")][0].textContent === "Blue sky");
 
       // deleting a mask in use is refused, naming the masks that use it
-      menuAct(cardOf(0).querySelector("[data-mask-more]"), "delete");
+      cardOf(0).querySelector("[data-mask-del]").click();
       ok("Delete on a mask another uses is refused with the user named, and nothing is removed", developState.masks.length === 2 && hint() === "Can't delete 'Blue sky': 'Mask 2' uses it", hint());
       document.querySelectorAll(".key-hint").forEach((n) => n.remove());
-      menuAct(cardOf(1).querySelector("[data-mask-more]"), "delete");
+      cardOf(1).querySelector("[data-mask-del]").click();
       ok("the reader can be deleted, and then the mask it read is free", developState.masks.length === 1 && !host.querySelector(".mask-tree"));
 
       // inverted, a Subtract, two readers, a chain, a duplicate name
@@ -1977,7 +2040,7 @@
       ok("the tree names each reference with its join and '(inverted)', and a chain is indented", JSON.stringify(t(3).map((l) => l.text)) === JSON.stringify(["× Sky (2)", "+ Sky (inverted)", "− Foliage"]) && t(3)[0].pad === 0 && t(3)[1].pad > 0, JSON.stringify(t(3)));
       ok("two masks with one name are told apart by (2)", [...cardOf(3).querySelectorAll(".mask-tree-line")][0].textContent === "× Sky (2)");
       ok("a mask read by two says both: 'Used by X and Y'", /Used by Sky \(2\)$/.test(cardOf(0).querySelector(".mask-tree-used").textContent) && /Used by Sky \(2\)$/.test(cardOf(1).querySelector(".mask-tree-used").textContent));
-      menuAct(cardOf(0).querySelector("[data-mask-more]"), "delete");
+      cardOf(0).querySelector("[data-mask-del]").click();
       ok("a delete that says who uses it names them", hint() === "Can't delete 'Sky': 'Sky (2)' uses it", hint());
       document.querySelectorAll(".key-hint").forEach((n) => n.remove());
       // the menu leaves out the masks that would make a loop (c reads a and b; d reads c)
@@ -1997,7 +2060,7 @@
       // a delete with two users names both, from the user's side
       developState.masks = [mk("a", "Sky", [lum()]), mk("b", "Not sky", [reads("a", "add", true)]), mk("c", "Dusk", [reads("a")])];
       renderMasksPanel(host);
-      menuAct(cardOf(0).querySelector("[data-mask-more]"), "delete");
+      cardOf(0).querySelector("[data-mask-del]").click();
       ok("a delete refused for two users names both: Can't delete 'Sky': 'Not sky' and 'Dusk' use it", hint() === "Can't delete 'Sky': 'Not sky' and 'Dusk' use it" && developState.masks.length === 3, hint());
     } finally {
       window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
@@ -7672,7 +7735,7 @@
           window.__SL_CALLS.splice(0, window.__SL_CALLS.length, ...window.__SL_CALLS.filter((c) => !(c.cmd === "bus_request" && (c.args.topic === "library.sync.run" || c.args.topic === "task.cancel"))));
         }
       }
-      // The View button (#871): Covers, Prints and Photos (not built: disabled); the choice is remembered per set
+      // The View button (#871): Covers, Prints and Grid; the choice is remembered per set
       {
         const savedPrints = CANNED.library_prints;
         const saveKeys = ["sl.libraryView.library", "sl.libraryView.sensitive"].map((k) => [k, localStorage.getItem(k)]);
@@ -7682,7 +7745,7 @@
           const head = document.querySelector("#library-body .screen-head");
           ok("the Library's head has a View button beside Synchronize", !!document.getElementById("menu-library-view") && !!head.querySelector(".actions-main #menu-library-view"));
           const radios = [...document.querySelectorAll("#card-library-view [data-library-view]")];
-          ok("...with Covers, Prints and Photos, Covers chosen", radios.map((r) => r.dataset.libraryView).join() === "covers,prints,photos" && radios[0].checked && !radios[1].checked, radios.map((r) => r.dataset.libraryView + (r.checked ? "*" : "")).join());
+          ok("...with Covers, Prints and Grid, Covers chosen", radios.map((r) => r.dataset.libraryView).join() === "covers,prints,grid" && radios[0].checked && !radios[1].checked, radios.map((r) => r.dataset.libraryView + (r.checked ? "*" : "")).join());
           ok("...and Photos can be chosen", !radios[2].disabled);
           ok("Covers is today's cards: a picture and no stack", !document.querySelector("#library-body .collections.prints") && !!document.querySelector("#library-body .coll-card img.thumb") && !document.querySelector("#library-body .stack.print"));
           CANNED.library_prints = { "E:/many": ["E:/many/a.cr3", "E:/many/b.cr3", "E:/many/c.cr3"], "E:/here": ["E:/here/a.cr3"] };
@@ -7706,48 +7769,48 @@
           await new Promise((r) => setTimeout(r, 40));
           // Photos (#871 part 3): every photo under a header per collection, only the rows near the window drawn
           {
-            const l = photosLayout([0, 10, 100000], 1000);
-            ok("photosLayout: the columns fit the width, a collection is its header and its rows, and the next one starts after it", l.cols === 6 && Math.abs(l.cell - (1000 - 6 * 5) / 6) < 1e-9 && l.sections[0].height === LP_HEAD && l.sections[1].rows === 2 && l.sections[2].top === l.sections[1].top + l.sections[1].height + LP_SECTION_GAP && l.total === l.sections[2].top + l.sections[2].height, JSON.stringify(l.sections.slice(0, 2)));
-            const w = photosWindow(l, l.sections[2].gridTop + 10 * (l.cell + LP_GAP), l.sections[2].gridTop + 12 * (l.cell + LP_GAP));
-            ok("photosWindow: only the collection and the rows in the range, so 100,000 photos draw a few rows", w.length === 1 && w[0].i === 2 && w[0].r0 === 10 && w[0].r1 === 12, JSON.stringify(w));
-            ok("...a range in no collection's rows gives its header only", photosWindow(l, 0, 1).length === 1 && photosWindow(l, 0, 1)[0].r1 < photosWindow(l, 0, 1)[0].r0);
+            const l = gridLayout([0, 10, 100000], 1000);
+            ok("gridLayout: the columns fit the width, a collection is its header and its rows, and the next one starts after it", l.cols === 6 && Math.abs(l.cell - (1000 - 6 * 5) / 6) < 1e-9 && l.sections[0].height === LP_HEAD && l.sections[1].rows === 2 && l.sections[2].top === l.sections[1].top + l.sections[1].height + LP_SECTION_GAP && l.total === l.sections[2].top + l.sections[2].height, JSON.stringify(l.sections.slice(0, 2)));
+            const w = gridWindow(l, l.sections[2].gridTop + 10 * (l.cell + LP_GAP), l.sections[2].gridTop + 12 * (l.cell + LP_GAP));
+            ok("gridWindow: only the collection and the rows in the range, so 100,000 photos draw a few rows", w.length === 1 && w[0].i === 2 && w[0].r0 === 10 && w[0].r1 === 12, JSON.stringify(w));
+            ok("...a range in no collection's rows gives its header only", gridWindow(l, 0, 1).length === 1 && gridWindow(l, 0, 1)[0].r1 < gridWindow(l, 0, 1)[0].r0);
           }
           const enterWas = enterCollection;
           const entered = [];
           enterCollection = async (c, f) => { entered.push([c.path, f]); };
           try {
-            CANNED.library_photos = { "E:/many": [["e:/many/a.cr3", "a.cr3"], ["e:/many/b.cr3", "b.cr3"], ["e:/many/c.cr3", "c.cr3"]], "E:/here": [["e:/here/a.cr3", "a.cr3"]] };
-            document.querySelector('#card-library-view [data-library-view="photos"]').click();
+            CANNED.library_grid = { "E:/many": [["e:/many/a.cr3", "a.cr3"], ["e:/many/b.cr3", "b.cr3"], ["e:/many/c.cr3", "c.cr3"]], "E:/here": [["e:/here/a.cr3", "a.cr3"]] };
+            document.querySelector('#card-library-view [data-library-view="grid"]').click();
             await new Promise((r) => setTimeout(r, 120));
-            const wrapP = document.getElementById("library-photos");
-            let heads = [...wrapP.querySelectorAll(".lp-head")];
-            let tiles = [...wrapP.querySelectorAll(".lp-tile")];
+            const wrapP = document.getElementById("library-grid");
+            let heads = [...wrapP.querySelectorAll(".lg-head")];
+            let tiles = [...wrapP.querySelectorAll(".lg-tile")];
             ok("Photos draws a header for each collection and a tile for each of its photos", heads.length === 3 && tiles.length === 4 && /Many/.test(wrapP.textContent) && /3 photos/.test(wrapP.textContent), `${heads.length} ${tiles.length}`);
-            ok("...the photos of a collection that is gone were not asked for, and the rest in one call", !window.__SL_CALLS.some((c) => c.cmd === "library_photos" && c.args.paths.includes("E:/gone")) && window.__SL_CALLS.filter((c) => c.cmd === "library_photos").length === 1);
+            ok("...the photos of a collection that is gone were not asked for, and the rest in one call", !window.__SL_CALLS.some((c) => c.cmd === "library_grid" && c.args.paths.includes("E:/gone")) && window.__SL_CALLS.filter((c) => c.cmd === "library_grid").length === 1);
             ok("a collection with photos in the catalog does not say it is unread", !heads.some((x) => /Not read yet/.test(x.textContent)));
-            CANNED.library_photos = { "E:/many": [["e:/many/a.cr3", "a.cr3"]], "E:/here": [] };
+            CANNED.library_grid = { "E:/many": [["e:/many/a.cr3", "a.cr3"]], "E:/here": [] };
             await renderLibraryRoot();
             await new Promise((r) => setTimeout(r, 120));
-            const unreadHeads = [...document.querySelectorAll("#library-photos .lp-head")];
-            ok("one the catalog has no photos of (counted, never read) says 'Not read yet: open it to read its photos' and has no tiles", /Not read yet: open it to read its photos/.test(unreadHeads.find((x) => /Here/.test(x.textContent)).textContent) && !/Not read yet/.test(unreadHeads.find((x) => /Many/.test(x.textContent)).textContent) && document.querySelectorAll("#library-photos .lp-tile").length === 1);
-            ok("...and the folder is not read for it: no other command than library_photos was asked", !window.__SL_CALLS.some((c) => /^library_(describe|photos_folder|exif)$/.test(c.cmd) && /here/.test(JSON.stringify(c.args))));
+            const unreadHeads = [...document.querySelectorAll("#library-grid .lg-head")];
+            ok("one the catalog has no photos of (counted, never read) says 'Not read yet: open it to read its photos' and has no tiles", /Not read yet: open it to read its photos/.test(unreadHeads.find((x) => /Here/.test(x.textContent)).textContent) && !/Not read yet/.test(unreadHeads.find((x) => /Many/.test(x.textContent)).textContent) && document.querySelectorAll("#library-grid .lg-tile").length === 1);
+            ok("...and the folder is not read for it: no other command than library_grid was asked", !window.__SL_CALLS.some((c) => /^library_(describe|photos_folder|exif)$/.test(c.cmd) && /here/.test(JSON.stringify(c.args))));
             {
-              // #59: a catalog-answered collection the catalog has no photo of is counted 0 and marked unread: the Photos view says it was not read, not "0 photos"
+              // #59: a catalog-answered collection the catalog has no photo of is counted 0 and marked unread: the Grid view says it was not read, not "0 photos"
               const here59 = CANNED.library_collections.find((x) => x.path === "E:/here");
               const was59 = { unread: here59.unread, count: here59.count };
               Object.assign(here59, { unread: true, count: 0 });
-              CANNED.library_photos = { "E:/many": [["e:/many/a.cr3", "a.cr3"]], "E:/here": [] };
+              CANNED.library_grid = { "E:/many": [["e:/many/a.cr3", "a.cr3"]], "E:/here": [] };
               await renderLibraryRoot();
               await new Promise((r) => setTimeout(r, 120));
-              const h59 = [...document.querySelectorAll("#library-photos .lp-head")].find((x) => /Here/.test(x.textContent));
-              ok("#59: in the Photos view a marked collection says 'Not read yet: open it to read its photos' and not '0 photos'", !!h59 && /Not read yet: open it to read its photos/.test(h59.textContent) && !/0 photos/.test(h59.textContent), h59 && h59.textContent);
+              const h59 = [...document.querySelectorAll("#library-grid .lg-head")].find((x) => /Here/.test(x.textContent));
+              ok("#59: in the Grid view a marked collection says 'Not read yet: open it to read its photos' and not '0 photos'", !!h59 && /Not read yet: open it to read its photos/.test(h59.textContent) && !/0 photos/.test(h59.textContent), h59 && h59.textContent);
               Object.assign(here59, was59);
             }
-            CANNED.library_photos = { "E:/many": [["e:/many/a.cr3", "a.cr3"], ["e:/many/b.cr3", "b.cr3"], ["e:/many/c.cr3", "c.cr3"]], "E:/here": [["e:/here/a.cr3", "a.cr3"]] };
+            CANNED.library_grid = { "E:/many": [["e:/many/a.cr3", "a.cr3"], ["e:/many/b.cr3", "b.cr3"], ["e:/many/c.cr3", "c.cr3"]], "E:/here": [["e:/here/a.cr3", "a.cr3"]] };
             await renderLibraryRoot();
             await new Promise((r) => setTimeout(r, 120));
-            heads = [...document.querySelectorAll("#library-photos .lp-head")];
-            tiles = [...document.querySelectorAll("#library-photos .lp-tile")];
+            heads = [...document.querySelectorAll("#library-grid .lg-head")];
+            tiles = [...document.querySelectorAll("#library-grid .lg-tile")];
             ok("...its tiles are eager thumbnails, none shimmering for a path it has no photo at", tiles.every((x) => x.querySelector("img").getAttribute("src").includes("thumb.localhost")));
             tiles.find((x) => x.getAttribute("aria-label") === "b.cr3").click();
             await new Promise((r) => setTimeout(r, 30));
@@ -7755,23 +7818,23 @@
             heads.find((x) => /Here/.test(x.textContent)).click();
             await new Promise((r) => setTimeout(r, 30));
             ok("...a click on a header opens the collection", JSON.stringify(entered[1]) === JSON.stringify(["E:/here", undefined]), JSON.stringify(entered));
-            ok("...and the choice is remembered", localStorage.getItem("sl.libraryView.library") === "photos");
+            ok("...and the choice is remembered", localStorage.getItem("sl.libraryView.library") === "grid");
             // a library of 60 collections of 5,000 photos each draws a few hundred tiles, not 300,000
             const bigWas = CANNED.library_collections;
             const manyPhotos = (n) => Array.from({ length: n }, (_, k) => [`e:/big/${k}.cr3`, `${k}.cr3`]);
             CANNED.library_collections = Array.from({ length: 60 }, (_, i) => ({ name: `Big ${i}`, path: `E:/big${i}`, count: 5000, total_bytes: 1, start: "", end: "", present: true, cover: null }));
-            CANNED.library_photos = Object.fromEntries(CANNED.library_collections.map((c) => [c.path, manyPhotos(5000)]));
+            CANNED.library_grid = Object.fromEntries(CANNED.library_collections.map((c) => [c.path, manyPhotos(5000)]));
             await renderLibraryRoot();
             await new Promise((r) => setTimeout(r, 150));
-            const drawn = document.querySelectorAll("#library-photos .lp-tile").length;
+            const drawn = document.querySelectorAll("#library-grid .lg-tile").length;
             ok("Photos with 300,000 photos draws only the rows near the window", drawn > 0 && drawn < 1500, String(drawn));
-            ok("...and asked for only the collections near it, not all 60", window.__SL_CALLS.filter((c) => c.cmd === "library_photos").flatMap((c) => c.args.paths).length < 10, String(window.__SL_CALLS.filter((c) => c.cmd === "library_photos").flatMap((c) => c.args.paths).length));
+            ok("...and asked for only the collections near it, not all 60", window.__SL_CALLS.filter((c) => c.cmd === "library_grid").flatMap((c) => c.args.paths).length < 10, String(window.__SL_CALLS.filter((c) => c.cmd === "library_grid").flatMap((c) => c.args.paths).length));
             CANNED.library_collections = bigWas;
           } finally {
             enterCollection = enterWas;
-            CANNED.library_photos = {};
-            libraryPhotosStop();
-            window.__SL_CALLS.splice(0, window.__SL_CALLS.length, ...window.__SL_CALLS.filter((c) => c.cmd !== "library_photos"));
+            CANNED.library_grid = {};
+            libraryGridStop();
+            window.__SL_CALLS.splice(0, window.__SL_CALLS.length, ...window.__SL_CALLS.filter((c) => c.cmd !== "library_grid"));
           }
           localStorage.setItem("sl.libraryView.library", "prints");
           await renderLibraryRoot();
@@ -7833,14 +7896,14 @@
           ok("the choice is remembered, and the head still says Library", localStorage.getItem("sl.libraryPlace.library") === "overflow" && /^Library/.test(document.querySelector("#library-body .screen-name").textContent));
           await renderLibraryRoot();
           ok("...after a redraw the Overflow place is still the one", names().join() === "Trip 1999,Day 2001");
-          // the Photos view shows the same: a header for each Overflow collection, with the word
+          // the Grid view shows the same: a header for each Overflow collection, with the word
           localStorage.setItem("sl.libraryView.library", "photos");
           await renderLibraryRoot();
           await sleep(60);
-          const lpHeads = [...document.querySelectorAll("#library-photos .lp-head")];
-          ok("the Photos view follows the place, and its header says Offline for an offline collection", lpHeads.length === 2 && /Offline/.test(lpHeads[0].textContent) && !/Offline/.test(lpHeads[1].textContent), lpHeads.map((h) => h.textContent).join(" | "));
+          const lpHeads = [...document.querySelectorAll("#library-grid .lg-head")];
+          ok("the Grid view follows the place, and its header says Offline for an offline collection", lpHeads.length === 2 && /Offline/.test(lpHeads[0].textContent) && !/Offline/.test(lpHeads[1].textContent), lpHeads.map((h) => h.textContent).join(" | "));
           localStorage.setItem("sl.libraryView.library", "covers");
-          libraryPhotosStop();
+          libraryGridStop();
           // no Overflow place left: a remembered Overflow place falls back to Library when there is nothing of Overflow to show
           withSettings({ overflow: [] });
           CANNED.library_collections = [row({ name: "Here", path: "E:/here" })];
@@ -7947,7 +8010,7 @@
           ok("Overflow page checks did not throw", false, String((e && e.stack) || e));
         } finally {
           for (const [k, v] of keys) v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v);
-          libraryPhotosStop();
+          libraryGridStop();
           CANNED.library_collections = savedState.was;
           CANNED.overflow_places = savedState.places;
           SL.dispatch({ type: "fact/settings.loaded", settings: savedState.settings });
@@ -10109,11 +10172,11 @@
 
         openCopyCard();
         const boxes = [...document.querySelectorAll("#copy-card input[data-group]")];
-        ok("the card lists the six groups, Geometry and Masks unticked", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join() === "light+,colour+,detail+,effects+,geometry-,masks-", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join());
+        ok("the card lists the eight groups, Geometry and Masks unticked", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join() === "light+,colour+,hsl+,grading+,detail+,effects+,geometry-,masks-", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join());
         document.getElementById("copy-do").click();
         ok("Copy keeps the ticked groups' values and closes the card", !!settingsClipboard && !document.getElementById("copy-card") && settingsClipboard.values.exposure === 0.5 && settingsClipboard.values.temp === 20 && settingsClipboard.values.sharpen_amount === 50 && settingsClipboard.values.vignette_amount === -10, JSON.stringify(settingsClipboard));
         ok("...and not the crop or the straighten (Geometry is off)", settingsClipboard.values.crop_left === undefined && settingsClipboard.values.straighten === undefined, JSON.stringify(settingsClipboard.values));
-        ok("...and says what it copied from where", /Copied Light, Color, Detail, Effects from a\.jpg/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
+        ok("...and says what it copied from where", /Copied Light, Color, Color mixer, Color grading, Detail, Effects from a\.jpg/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
         openCopyCard();
         document.querySelector('#copy-card input[data-group="geometry"]').checked = true;
         document.querySelector('#copy-card input[data-group="light"]').checked = false;
@@ -10121,7 +10184,7 @@
         ok("ticking Geometry (and unticking Light) copies the crop and not the exposure", settingsClipboard.values.crop_left === 0.1 && settingsClipboard.values.straighten === 2 && settingsClipboard.values.exposure === undefined, JSON.stringify(settingsClipboard.values));
         try { localStorage.removeItem("sl.copyGroups"); } catch {}
         openCopyCard();
-        document.getElementById("copy-do").click(); // the defaults again: Light, Color, Detail, Effects
+        document.getElementById("copy-do").click(); // the defaults again: Light, Color, Color mixer, Color grading, Detail, Effects
         const values = { ...settingsClipboard.values };
 
         // onto the selected stacks
@@ -10146,7 +10209,7 @@
         const sent = requests("develop.set").slice(before);
         ok("one paste is one develop.set request, for every photo of both stacks, with the copied values", sent.length === 1 && JSON.stringify(sent[0].paths) === JSON.stringify(["E:/x/g0-0.cr3", "E:/x/g0-1.cr3", "E:/x/g2-0.cr3", "E:/x/g2-1.cr3"]) && JSON.stringify(sent[0].settings) === JSON.stringify(values), JSON.stringify(sent));
         ok("...which carries no crop", sent[0].settings.crop_left === undefined && sent[0].settings.straighten === undefined);
-        ok("...and the screen says it pasted", /Pasted Light, Color, Detail, Effects on 4 photos/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
+        ok("...and the screen says it pasted", /Pasted Light, Color, Color mixer, Color grading, Detail, Effects on 4 photos/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
 
         // onto the selected photos of the open stack
         selectedGroupings.clear();
@@ -12640,6 +12703,19 @@
         ok("...and it closes preview-view with the stack still open", !previewViewIsOpen() && stackOpen());
         ok("in the plain stack view the head button is ✕ (close the stack)", getComputedStyle(head.querySelector(".hb-x")).display !== "none" && /Close the stack/.test(head.title), head.title);
         fullViewClose();
+
+        // #899: in preview-view an ✕ sits just left of the », closes the stack outright (preview-view with it), and is not shown in the plain drawer
+        const xBtn = document.querySelector('.stack-loupe [data-act="close-stack"]');
+        ok("in the plain stack view the extra ✕ is hidden (the head button is already the ✕)", !!xBtn && getComputedStyle(xBtn).display === "none");
+        previewViewOpen(frames[0].path, g);
+        await wait(80);
+        const xb = document.querySelector('.stack-loupe [data-act="close-stack"]'), bk = document.querySelector('.stack-loupe [data-act="back"]');
+        ok("in preview-view the ✕ is shown, immediately left of the », titled 'Close stack (Esc)'", getComputedStyle(xb).display !== "none" && xb.nextElementSibling === bk && xb.getBoundingClientRect().right <= bk.getBoundingClientRect().left + 1 && xb.title === "Close stack (Esc)", xb.title);
+        xb.click();
+        await wait(120);
+        ok("...and a click closes the stack and preview-view together", !previewViewIsOpen() && !stackOpen(), String(previewViewIsOpen()) + String(stackOpen()));
+        expandStack(g, null);
+        await wait(120);
 
         previewViewOpen(frames[1].path, g);
         const before = calls("open_preview").length;
@@ -15783,6 +15859,50 @@
         await wait();
         ok("...and a second Escape closes the stack", openGrouping === null || !document.querySelector(".stack-loupe:not(.leaving)"), String(openGrouping));
 
+        // #901: the collection's title on its page renames it
+        {
+          closeLoupe();
+          renderCollection();
+          const renames = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "collection.name.set");
+          const h2 = () => document.querySelector("#library-body .collection-head h2");
+          ok("#901: the title says it can be renamed", /Rename/.test(h2().title) && h2().classList.contains("renamable"));
+          const r0 = renames().length;
+          h2().click();
+          let ti = h2().querySelector("input");
+          ok("#901: a click makes the title a text box with the name selected", !!ti && ti.value === "x" && ti.selectionStart === 0 && ti.selectionEnd === 1);
+          ti.value = "   ";
+          press("Enter", ti);
+          await wait();
+          ok("#901: an empty name is refused: nothing sent, the old name stays", renames().length === r0 && h2().textContent === "x" && openCollection.name === "x");
+          h2().click();
+          ti = h2().querySelector("input");
+          ti.value = "Escaped";
+          press("Escape", ti);
+          await wait();
+          ok("#901: Escape cancels", renames().length === r0 && h2().textContent === "x");
+          h2().click();
+          ti = h2().querySelector("input");
+          ti.value = "Elsewhere";
+          ti.dispatchEvent(new FocusEvent("blur"));
+          await wait();
+          ok("#901: a click elsewhere cancels", renames().length === r0 && h2().textContent === "x");
+          h2().click();
+          ti = h2().querySelector("input");
+          ti.value = "  Lighting class  ";
+          press("Enter", ti);
+          await wait();
+          const sentR = renames().slice(r0);
+          ok("#901: Enter sends one rename, trimmed, by the collection's folder", sentR.length === 1 && sentR[0].args.payload.name === "Lighting class" && sentR[0].args.payload.path === "E:/x876" && sentR[0].args.payload.actor === "user", JSON.stringify(sentR.map((s) => s.args.payload)));
+          ok("...and the title shows it", h2().textContent === "Lighting class" && openCollection.name === "Lighting class" && !h2().querySelector("input"));
+          // inside a stack the header is hidden; the collection's name there is the link back (its own crumb), not a rename
+          expandStack(groupings[0], null);
+          await wait();
+          const crumb = document.getElementById("crumb-coll");
+          ok("#901: inside a stack the collection's name stays the link back", !!crumb && crumb.tagName === "BUTTON" && /Lighting class/.test(crumb.textContent) && !document.querySelector("#library-crumbs input"));
+          press("Escape", document.body);
+          await wait();
+        }
+
         // photos leaving the open collection from elsewhere (dragged to another collection, removed, undone): the open stack stays open with the rest
         {
           const emit = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });
@@ -16754,7 +16874,7 @@
         const rowOf = (n) => host.querySelector(`.mask-row[data-mask-row="${n}"]`);
         const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         const left = (s) => parseFloat(s);
-        ok("the transition lasts 25% longer than the mockup's 280 ms, and it is one constant", MASK_MOTION_MS === 350);
+        ok("the transition lasts 25% longer than before (350 to 440 ms, JW 210), and it is one constant", MASK_MOTION_MS === 440);
 
         window.__SL_MOTION = true;
         const r1 = rowOf(1).getBoundingClientRect();

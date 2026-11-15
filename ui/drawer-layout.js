@@ -168,6 +168,25 @@ function seatPhoto(fig, cw, ch, ar) {
   fig.style.setProperty("--pb-x", x + "px");
   fig.style.setProperty("--pb-y", y + "px");
 }
+/// Is the Bento the view (#900)? (the Grid view's other way to lay its photos out)
+function bentoOn() {
+  const lib = SL.getState().view.library;
+  return lib.stack === SLState.GRID_KEY && lib.view === "bento";
+}
+/// Take the Bento's placement off the grid (any layout that is not the Bento starts from a plain flex grid).
+function clearBento(grid) {
+  if (!grid.classList.contains("bento")) return;
+  grid.classList.remove("bento");
+  grid.style.display = "";
+  grid.style.gridTemplateColumns = "";
+  grid.style.gridAutoRows = "";
+  for (const fig of grid.children) {
+    if (fig.tagName !== "FIGURE") continue;
+    fig.style.gridColumn = "";
+    fig.style.gridRow = "";
+    delete fig.dataset.bento;
+  }
+}
 function unseatPhotos(grid) {
   for (const fig of grid.children) {
     if (fig.tagName !== "FIGURE") continue;
@@ -205,10 +224,50 @@ function frameColumnPlan({ room, over, card, s, gap, win }) {
   return { n, c: Math.max(0, Math.floor((inner - (n - 1) * gap) / n)), w, share };
 }
 
+/// The Bento (#900): every photo the Filter lets through, no stacks, packed as a bento grid of tiles of different sizes. The rule, kept simple:
+///   - a PICKED photo takes a 2x2 tile;
+///   - a wide one (16:9 or wider) takes 2x1, a tall one (9:16 or taller) 1x2;
+///   - every other photo is 1x1.
+/// Tiles are placed in the order the drawer shows (the collection's Sort, capture time by default), each in the first free place scanning from the top
+/// left, so a small tile fills a hole an earlier big one left. `cols` is how many unit cells fit across; a tile is never wider than that.
+/// Pure (numbers in, numbers out), so ui-smoke calls it on a fake set.
+const BENTO_WIDE = 16 / 9 - 0.01, BENTO_TALL = 9 / 16 + 0.01;
+function bentoSpan({ ar = 1.5, pick = false }, cols) {
+  let w = 1, h = 1;
+  if (pick) { w = 2; h = 2; }
+  else if (ar >= BENTO_WIDE) w = 2;
+  else if (ar <= BENTO_TALL) h = 2;
+  if (w > cols) { h = Math.max(1, Math.round((h * cols) / w)); w = cols; }
+  return { w, h };
+}
+function bentoPlan(items, cols) {
+  cols = Math.max(1, Math.floor(cols) || 1);
+  const rows = []; // rows[r][c] is true when that cell is taken
+  const row = (r) => rows[r] || (rows[r] = new Array(cols).fill(false));
+  let firstOpen = 0; // every row above this one is full
+  const out = [];
+  for (const it of items) {
+    const { w, h } = bentoSpan(it, cols);
+    let placed = null;
+    for (let r = firstOpen; !placed; r++) {
+      for (let c = 0; c + w <= cols && !placed; c++) {
+        let free = true;
+        for (let dr = 0; dr < h && free; dr++) for (let dc = 0; dc < w && free; dc++) if (row(r + dr)[c + dc]) free = false;
+        if (free) placed = { col: c, row: r, w, h };
+      }
+    }
+    for (let dr = 0; dr < h; dr++) for (let dc = 0; dc < w; dc++) row(placed.row + dr)[placed.col + dc] = true;
+    while (rows[firstOpen] && rows[firstOpen].every(Boolean)) firstOpen++;
+    out.push(placed);
+  }
+  return out;
+}
+
 function layoutDrawer() {
   const grid = document.querySelector(".stack-loupe .frame-grid");
   if (!grid) return;
   unseatPhotos(grid); // a cell layout seats each photo again below; level 3, Winnow and the rows draw them filling the tile
+  clearBento(grid); // the Bento places its tiles again below, if it is the view
   placePreviewView(); // the drawer's width (the frame column, at level 3) decides where the picture starts
   // Level 3: the frames are one column, each one shrunk-stack-card wide, in stack order.
   if (previewViewIsOpen() && !winnowState.on) {
@@ -297,6 +356,27 @@ function layoutDrawer() {
   const minW = stackColumnCardWidth();
   let n = DRAWER_ACROSS[loupeSize] || DRAWER_ACROSS.s;
   while (n > 1 && tileAt(n) < minW) n--;
+  if (bentoOn()) {
+    // #900: unit cells n across (a 4:3 cell, and the line under the photo), tiles spanning 1x1, 2x1, 1x2 or 2x2 cells by bentoPlan's rule
+    const cw = Math.floor(tileAt(n)), ch = Math.floor((cw * 3) / 4), unitH = ch + TILE_LINE;
+    const plan = bentoPlan(figs.map((f, k) => ({ ar: ars[k], pick: flagOf(f.dataset.path) === 1 })), n);
+    grid.classList.add("bento");
+    grid.style.display = "grid";
+    grid.style.gridTemplateColumns = `repeat(${n}, ${cw}px)`;
+    grid.style.gridAutoRows = `${unitH}px`;
+    figs.forEach((fig, k) => {
+      const t = plan[k];
+      fig.style.gridColumn = `${t.col + 1} / span ${t.w}`;
+      fig.style.gridRow = `${t.row + 1} / span ${t.h}`;
+      fig.style.width = "auto";
+      fig.style.height = "auto";
+      fig.dataset.bento = `${t.w}x${t.h}`;
+      seatPhoto(fig, t.w * cw + (t.w - 1) * GAP, t.h * unitH + (t.h - 1) * GAP - TILE_LINE, ars[k]);
+    });
+    fitDrawerTiles(grid);
+    alignDrawerChrome();
+    return;
+  }
   if (!drawerJustified) {
     // Every photo in a cell of the same size (JW, 2026-10-11, #742; the Tech Lead's 1070): n cells across fill the row exactly,
     // the cell has the shape of the stack's median photo, and each photo sits whole inside it, centred, in its own shape.
@@ -531,7 +611,7 @@ function sayStackEnd(dir) {
 /// switches in place as a click on the stack would; the photo it lands on is the first (next) or the last (previous),
 /// and preview-view and full-view show it.
 function goToStack(dir) {
-  if (shortlistViewOpen()) return; // the shortlist is one list: there is no neighbouring stack (#839)
+  if (gridViewOpen()) return; // the shortlist is one list: there is no neighbouring stack (#839)
   const current = switchTarget || (fullViewIsOpen() ? fullView.g.key : openGrouping);
   if (!current) return;
   const target = neighbourStack(current, dir);
@@ -565,7 +645,7 @@ window.addEventListener(
     if (!(stackOpen() || fullViewIsOpen())) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    goToStack(act === "nextStack" ? 1 : -1); // (it does nothing in the Shortlist view, #839)
+    goToStack(act === "nextStack" ? 1 : -1); // (it does nothing in the Grid view, #839)
   },
   true
 );
@@ -746,8 +826,8 @@ function flyFramesFrom(loupe, from) {
 function expandStack(g0, stackEl, keep) {
   // The real stack, whatever reduced one the tile was drawn from (#591).
   const g = groupings.find((x) => x.key === g0.key) || g0;
-  const synth = isShortlistStack(g); // the Shortlist view (#839): the same drawer on the derived stack, which is none of the real ones
-  if (!synth) shortlistViewPending = null; // the user opened a stack: a remembered Shortlist view no longer opens by itself
+  const synth = isGridStack(g); // the Grid view (#839): the same drawer on the derived stack, which is none of the real ones
+  if (!synth) gridViewPending = null; // the user opened a stack: a remembered Grid view no longer opens by itself
   const prev = document.querySelector(".stack-loupe:not(.leaving)");
   // opening one (not closing the open one) is a click for the event log (#818)
   if (!keep && !(openGrouping === g.key && prev)) EvLog.click("open.stack", { path: openCollection ? openCollection.path : undefined, n: (g.frames || []).length });
@@ -787,10 +867,10 @@ function expandStack(g0, stackEl, keep) {
 
   if (!synth) markOpenStack(g.key);
   applyBodyClasses();
-  if (synth) enterShortlistColumn(); // no cards in the column: the drawer is the page
+  if (synth) enterGridColumn(); // no cards in the column: the drawer is the page
   else enterStackColumn(); // level 2: the cards shrink into the column as the drawer slides in (a switch keeps it)
 
-  const title = g.name || timeRange(g.start, g.end);
+  const title = synth ? COLLECTION_VIEWS.find((v) => v.id === (SL.getState().view.library.view === "bento" ? "bento" : "grid")).label : g.name || timeRange(g.start, g.end);
   slog(`open stack: ${title} (${g.count} frames)`);
   setWindowTitle(openCollection.name, title); // the stack is part of where you are (#586)
   $("library-crumbs").innerHTML =
@@ -811,10 +891,11 @@ function expandStack(g0, stackEl, keep) {
       <div class="loupe-row loupe-collrow"><button type="button" class="loupe-coll" title="Back to the collection (Esc)">${esc(openCollection.name)}</button><span>›</span></div>
       <div class="loupe-row loupe-namerow">
         ${synth
-          ? `<h2 class="loupe-title" title="The photos you put on this collection's shortlist">${esc(title)}</h2>`
+          ? `<h2 class="loupe-title" title="Every photo of the collection that the Filter lets through">${esc(title)}</h2>`
           : `<h2 class="loupe-title" title="Click to name this stack">${esc(title)}</h2>
         <button class="icon-btn loupe-rename" title="Rename this stack">✎</button>`}
         <span style="flex:1"></span>
+        <button class="icon-btn hb-closestack" data-act="close-stack" title="Close stack (Esc)"><span>✕</span></button>
         <button class="icon-btn" data-act="back" title="${previewViewIsOpen() ? "Expand: close the photo (Esc)" : "Close the stack (Esc)"}"><span class="hb-x">✕</span><span class="hb-exp">${maskIcon('<path d="M6 6l6 6-6 6M13 6l6 6-6 6"/>')}</span></button>
       </div>
       <div class="loupe-row loupe-meta">
@@ -824,9 +905,9 @@ function expandStack(g0, stackEl, keep) {
       </div>
       <div class="loupe-row loupe-actions">
         ${synth
-          ? `${headerMenuHtml("sort-shortlist", "Sort", "sort", sortCardHtml("shortlist", sortKeys.collection))}
-        ${headerMenuHtml("filter-shortlist", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter, flagCounts()))}
-        ${headerMenuHtml("view-stack", "View", "view", collectionViewCardHtml({ view: "shortlist", shortlisted: g.frames.length, name: "view-collection-drawer" }) + '<div class="hsep"></div>' + viewCardHtml({ size: loupeSize, modes: false }))}`
+          ? `${headerMenuHtml("sort-grid", "Sort", "sort", sortCardHtml("grid", sortKeys.collection))}
+        ${headerMenuHtml("filter-grid", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter, flagCounts()))}
+        ${headerMenuHtml("view-stack", "View", "view", collectionViewCardHtml({ view: SL.getState().view.library.view === "bento" ? "bento" : "grid", name: "view-collection-drawer" }) + '<div class="hsep"></div>' + viewCardHtml({ size: loupeSize, modes: false }))}`
           : `${headerMenuHtml("sort-stack", "Sort", "sort", sortCardHtml("stack", sortKeys.stack))}
         ${headerMenuHtml("view-stack", "View", "view", viewCardHtml({ size: loupeSize, winnow: winnowState.on }))}
         <span style="flex:1"></span>
@@ -839,7 +920,7 @@ function expandStack(g0, stackEl, keep) {
     <div class="wv-top" hidden></div>`;
   document.getElementById("view-library").appendChild(loupe);
   drawerRender(loupe, gd);
-  winnowMount(loupe, g); // (not for the Shortlist view: it has no Winnow, winnowMount only turns it off)
+  winnowMount(loupe, g); // (not for the Grid view: it has no Winnow, winnowMount only turns it off)
   if (keep && !keep.instant) {
     // the new photos start faded out; they fade in once the first screenful of tiles has loaded
     const scroll = loupe.querySelector(".loupe-scroll");
@@ -859,13 +940,14 @@ function expandStack(g0, stackEl, keep) {
   const panel = loupe.querySelector(".frame-panel");
   // the close button goes out one level: preview-view first (level 3 to 2), then the drawer (2 to 1)
   loupe.querySelector(".loupe-coll").onclick = () => closeLoupeByUser();
+  loupe.querySelector('[data-act="close-stack"]').onclick = () => closeLoupeByUser(); // #899: the X left of the » closes the stack outright, from preview-view too
   loupe.querySelector('[data-act="back"]').onclick = () => (previewViewIsOpen() ? previewViewClose() : closeLoupeByUser());
   wireHeaderMenus(loupe);
   if (synth) {
-    // the Shortlist view's Sort is the collection's, and so is its Filter (a Filter that hides photos says so in the header)
-    loupe.querySelector("#card-sort-shortlist").onchange = (e) => e.target.dataset.sort && setSortKey("collection", e.target.dataset.sort);
-    loupe.querySelector("#card-filter-shortlist").onchange = () => {
-      const letters = [...loupe.querySelector("#card-filter-shortlist").querySelectorAll("input:checked")].map((i) => i.dataset.flag).join("");
+    // the Grid view's Sort is the collection's, and so is its Filter (a Filter that hides photos says so in the header)
+    loupe.querySelector("#card-sort-grid").onchange = (e) => e.target.dataset.sort && setSortKey("collection", e.target.dataset.sort);
+    loupe.querySelector("#card-filter-grid").onchange = () => {
+      const letters = [...loupe.querySelector("#card-filter-grid").querySelectorAll("input:checked")].map((i) => i.dataset.flag).join("");
       setFlagFilter(filterForLetters(letters));
     };
   } else {
@@ -882,7 +964,7 @@ function expandStack(g0, stackEl, keep) {
   };
   paintViewCard();
   // Click the title to name/rename the stack — the same act as on the grid.
-  // (the Shortlist view's title is not a stack's name: nothing to rename, no Utilities card with Auto fix of the whole stack or Dissolve)
+  // (the Grid view's title is not a stack's name: nothing to rename, no Utilities card with Auto fix of the whole stack or Dissolve)
   if (!synth) {
   loupe.querySelector(".loupe-title").onclick = () => beginLoupeRename(g, loupe);
   loupe.querySelector(".loupe-rename").onclick = () => {
