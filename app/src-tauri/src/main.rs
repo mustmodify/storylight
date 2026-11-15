@@ -2943,6 +2943,10 @@ fn main() {
             // and let the page ask "Haven't finished moving photos. Quit
             // anyway?" (JW, 2026-08-30). The page answers by calling quit_app,
             // which exits without another close request. Nothing here waits.
+            // The embedding of every photo (a background chore) runs on one thread while the window is in front.
+            if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Focused(front), .. } = &event {
+                storylight_library::describe::set_in_foreground(*front);
+            }
             if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } = &event {
                 let moves = library_cmds::moves_in_progress();
                 let now = std::time::Instant::now();

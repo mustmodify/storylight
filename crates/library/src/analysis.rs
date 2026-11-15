@@ -1057,6 +1057,24 @@ pub(crate) mod tests {
         assert!(crate::tags::FrameTags::default().with_described(back.clip.as_ref()).look.contains(&"waterfall".to_string()));
     }
 
+    /// The backfill after the Words model is installed does the embedding and nothing else for a photo whose analysis is current: the
+    /// subjects and the scene shares are not run again (JW's log 2026-11-15: a model install must not re-measure a photo). Of the three
+    /// models a pass may run, exactly one is wanted.
+    #[test]
+    fn a_photo_current_except_its_embedding_wants_exactly_one_model() {
+        let id = "models-x";
+        let word = storylight_vision::clip_words::VECTORS[0];
+        let current_but_clip = Measured {
+            subjects_failed: Some(id.into()), // (done as far as a pass goes: not retried)
+            scene: Some(crate::scene::SceneShares::of_classes(&vec![0.0f32; 150])),
+            ..Measured::default()
+        };
+        let wanted = |m: &Measured| [needs_subjects(m, id), m.scene.as_ref().map_or(true, |s| !s.is_current()), needs_clip_with(m, true)];
+        assert_eq!(wanted(&current_but_clip), [false, false, true], "subjects, scene, embedding: only the embedding");
+        let with_clip = Measured { clip: Some(crate::describe::Embedding { model: crate::describe::MODEL.into(), v: storylight_vision::clip::quantize(&word) }), ..current_but_clip };
+        assert_eq!(wanted(&with_clip), [false, false, false], "nothing at all once the embedding is there");
+    }
+
     /// #790, the backfill after the Words model is installed: only a frame whose stored record has no current embedding is queued; one with
     /// its embedding, or whose embedding failed on this model, is not; nothing is while the model's file is absent.
     #[test]

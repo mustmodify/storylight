@@ -100,7 +100,7 @@ static CATALOG: std::sync::OnceLock<Arc<Catalog>> = std::sync::OnceLock::new();
 
 /// Queue the image-text embedding (#790) for every analysed photo that lacks one, in every registered collection but those in `except`
 /// (already queued by the caller). Each collection is its ordinary analysis pass at the background lane, throttled and yielding like the
-/// rest, and its progress is in Tasks. Returns how many photos were queued; nothing while the model is not installed.
+/// rest, and its progress is in Tasks. It queues the analysis pass only, no render fill ([`run_analysis_only`]). Returns how many photos were queued; nothing while the model is not installed.
 fn backfill_embeddings(cat: &Arc<Catalog>, except: &HashSet<String>) -> usize {
     if !lib::describe::model_present() {
         return 0;
@@ -113,10 +113,27 @@ fn backfill_embeddings(cat: &Arc<Catalog>, except: &HashSet<String>) -> usize {
         let step = step_for(cat, collection);
         if step.has_stats_work() {
             queued += step.files.iter().filter(|f| !step.skip_stats.contains(*f)).count();
-            run(cat, std::slice::from_ref(&step));
+            let task = run_analysis_only(cat, &step);
+            wait_for_task(task); // one collection's pass at a time: a thousand queued tasks, each held and released by the health band, flooded the screen (JW, 2026-11-15)
         }
     }
     queued
+}
+
+/// Queue only the analysis pass of `step` (the embedding is made there), never the render fill: installing the Words model must not
+/// redraw a picture or measure a photo again, and the fill is a GPU and decode chore that competes with what is on the screen (JW,
+/// 2026-11-15: a preview's "Rendering..." stayed up after the install, when ~70 collections each queued a fill with the embedding).
+fn run_analysis_only(cat: &Arc<Catalog>, step: &Step) -> u64 {
+    let task = crate::work::start_stats(cat.clone(), &step.collection, &step.skip_stats);
+    crate::applog::proc(&format!("embedding: {} - {} to analyse", crate::applog::base(&step.collection), step.files.iter().filter(|f| !step.skip_stats.contains(*f)).count()));
+    task
+}
+
+/// Block (on the backfill's own thread) until the task `id` has ended: done, failed or gone from the list.
+fn wait_for_task(id: u64) {
+    while crate::tasks::list().iter().any(|t| t.id == id && t.state == "running") {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
 }
 
 /// The Words model has just been installed: the one-time embedding of every photo starts on its own, off the caller's thread.
