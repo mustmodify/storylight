@@ -13,9 +13,9 @@
 function probeDrawerAspects(panel) {
   let needsLayout = false;
   panel.querySelectorAll("figure").forEach((fig) => {
-    const d = dimsMap[pathKey((fig.dataset.path || ""))];
-    if (d && d[0] > 0 && d[1] > 0) {
-      fig.dataset.ar = (d[0] / d[1]).toFixed(4);
+    const shown = shownAspect(fig.dataset.path || ""); // #925: the displayed shape (crop, quarter turns), else the catalog's dimensions
+    if (shown > 0) {
+      fig.dataset.ar = shown.toFixed(4);
       needsLayout = true;
       return;
     }
