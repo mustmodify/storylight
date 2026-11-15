@@ -17033,7 +17033,23 @@
         watch = thumbAheadWatch(scroller, body);
         await wait(150);
         const loading = (i) => body.querySelector(`img[data-i="${i}"]`).loading;
-        ok("a tile near the viewport is eager at once, one within four viewports too", loading(0) === "eager" && loading(5) === "eager" && loading(9) === "eager", [0, 5, 9].map(loading).join());
+        ok("a tile near the viewport is eager at once; one further out waits for the scroller to be still (#926)", loading(0) === "eager" && loading(1) === "eager" && loading(9) === "lazy", [0, 1, 9].map(loading).join());
+        await wait(THUMB_FAR_IDLE_MS + 150);
+        ok("...and once it has been still, every tile within four viewports is eager too", loading(5) === "eager" && loading(9) === "eager", [5, 9].map(loading).join());
+        {
+          const fired = [];
+          let cb = null;
+          const gate = thumbFarGate(100, (f) => { cb = f; return 1; }, () => { cb = null; });
+          const a = { loading: "lazy" }, b = { loading: "lazy" };
+          gate.offer(a);
+          gate.offer(b);
+          ok("the far gate holds what it is offered", gate.held() === 2 && a.loading === "lazy" && !!cb);
+          gate.moved();
+          ok("a move restarts the wait, still nothing eager", a.loading === "lazy" && !!cb);
+          gate.forget(b);
+          cb();
+          ok("when it has been still, what is held goes eager, and a tile forgotten (made eager by being near) is left alone", a.loading === "eager" && b.loading === "lazy" && gate.held() === 0);
+        }
         ok("a tile far beyond the look-ahead stays lazy: a big library is not asked for all at once", loading(30) === "lazy" && loading(59) === "lazy", [30, 59].map(loading).join());
         // (a scroll's observer callback needs a frame this harness does not run; the scroll case was measured in real Chrome, see #872)
         const seen = [];
@@ -17051,7 +17067,7 @@
       } catch (e) {
         results.push({ name: "thumbnail look-ahead (threw)", pass: false, detail: String((e && e.stack) || e) });
       } finally {
-        if (watch) { watch.io.disconnect(); watch.mo.disconnect(); }
+        if (watch) { watch.io.disconnect(); watch.near.disconnect(); watch.mo.disconnect(); }
         scroller.remove();
       }
     }

@@ -781,6 +781,24 @@ pub(crate) fn read_stacks(cat: &storylight_catalog::Catalog, path: &str) -> Resu
 pub(crate) fn flat_photos(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<lib::Grouping>, String> {
     let mut imgs = cat.images_of(path).map_err(err)?;
     imgs.retain(|i| lib::is_media_path(Path::new(&i.path)));
+    if imgs.is_empty() {
+        // The catalog has no rows for the folder yet (a first open, before the scan has listed it): read the folder itself. A directory
+        // listing and a stat per file, no decode, so the photos are on screen at once, with their thumbnails as they come (#926).
+        let mut files: Vec<(i64, String)> = std::fs::read_dir(path)
+            .map_err(err)?
+            .flatten()
+            .filter(|e| e.path().is_file() && lib::is_media_path(&e.path()))
+            .map(|e| {
+                let mtime = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+                (mtime, e.file_name().to_string_lossy().into_owned())
+            })
+            .collect();
+        files.sort();
+        return Ok(files
+            .iter()
+            .filter_map(|(mtime, name)| lib::grouping_from_stored(path, vec![frame_of(path, name, None, Some(*mtime))], None, false, None))
+            .collect());
+    }
     imgs.sort_by(|a, b| (a.captured_at.or(a.mtime).unwrap_or(i64::MAX), &a.path).cmp(&(b.captured_at.or(b.mtime).unwrap_or(i64::MAX), &b.path)));
     Ok(imgs
         .iter()
@@ -3681,6 +3699,29 @@ mod seed_fact_tests {
         assert!(flat.iter().all(|g| g.frames.len() == 1 && g.count == 1 && !g.is_stack), "one photo each, none a made stack");
         assert!(names.windows(2).all(|w| w[0].to_ascii_lowercase() <= w[1].to_ascii_lowercase()), "in order: {names:?}");
         assert!(read_stacks(&cat, &dir).unwrap().is_empty(), "and it stored nothing");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #926: a folder the catalog has no rows for yet is read from disk (a listing, no decode): its photos are there at once, other files are not.
+    #[test]
+    fn a_folder_the_catalog_does_not_know_yet_is_listed_from_disk() {
+        let root = std::env::temp_dir().join(format!("sl-flat-disk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let shoot = root.join("Fresh");
+        std::fs::create_dir_all(&shoot).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap();
+        for n in ["IMG_2.CR3", "IMG_1.CR3", "IMG_3.jpg", "notes.txt"] {
+            std::fs::write(shoot.join(n), b"x").unwrap();
+        }
+        let dir = shoot.to_string_lossy().into_owned();
+        assert!(cat.images_of(&dir).unwrap().is_empty(), "the catalog knows nothing of it");
+        let flat = flat_photos(&cat, &dir).unwrap();
+        let mut names: Vec<&str> = flat.iter().map(|g| g.frames[0].filename.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["IMG_1.CR3", "IMG_2.CR3", "IMG_3.jpg"], "the photos, not the text file");
+        assert!(flat.iter().all(|g| g.frames.len() == 1 && !g.is_stack));
+        assert!(cat.images_of(&dir).unwrap().is_empty(), "and nothing was stored");
+        assert!(flat_photos(&cat, &root.join("Nowhere").to_string_lossy()).is_err() || flat_photos(&cat, &root.join("Nowhere").to_string_lossy()).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

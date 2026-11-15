@@ -788,26 +788,72 @@ async function paletteGoElsewhere(hit, text) {
 // tiles within THUMB_AHEAD_VIEWPORTS viewports either side of the grid's scroller are made eager: the request goes out well before it is
 // needed, and a tile further off stays lazy, so a big library is never asked for all at once.
 const THUMB_AHEAD_VIEWPORTS = 4;
+/// #926: the first screenful's requests are not queued behind the rest. Tiles within THUMB_NEAR_VIEWPORTS of the view are made eager at once;
+/// the further ones (up to THUMB_AHEAD_VIEWPORTS) wait until the scroller has been still for THUMB_FAR_IDLE_MS, so at an open or a jump the
+/// handler's queue holds what the user is looking at first, and the scroll position decides the order, not the order the tiles were drawn.
+const THUMB_NEAR_VIEWPORTS = 1;
+const THUMB_FAR_IDLE_MS = 250;
+
+/// The far tiles' gate: `offer(img)` holds a far tile; `moved()` says the scroller moved (restarts the wait); once still for `idleMs`, every
+/// tile held goes eager. `setT`/`clearT` are injectable for the tests.
+function thumbFarGate(idleMs, setT = setTimeout, clearT = clearTimeout) {
+  const held = new Set();
+  let timer = null;
+  const flush = () => {
+    timer = null;
+    for (const i of held) i.loading = "eager";
+    held.clear();
+  };
+  const arm = () => {
+    if (timer) clearT(timer);
+    timer = setT(flush, idleMs);
+  };
+  return {
+    offer: (img) => {
+      held.add(img);
+      arm();
+    },
+    moved: () => {
+      if (held.size) arm();
+    },
+    forget: (img) => held.delete(img),
+    held: () => held.size,
+  };
+}
 
 /// Make a tile eager once it is within the look-ahead of the scroller. `scroller` is the element that scrolls the grid, `body` where the
 /// tiles are (drawn and redrawn by innerHTML: a MutationObserver finds the new ones).
 function thumbAheadWatch(scroller, body) {
   if (!scroller || !body || typeof IntersectionObserver !== "function" || typeof MutationObserver !== "function") return null;
-  const io = new IntersectionObserver(
+  const gate = thumbFarGate(THUMB_FAR_IDLE_MS);
+  scroller.addEventListener("scroll", () => gate.moved(), { passive: true });
+  const near = new IntersectionObserver(
     (entries) => {
       for (const e of entries) {
         if (!e.isIntersecting) continue;
         e.target.loading = "eager";
+        gate.forget(e.target);
+        near.unobserve(e.target);
+        io.unobserve(e.target);
+      }
+    },
+    { root: scroller, rootMargin: `${THUMB_NEAR_VIEWPORTS * 100}% 0px` }
+  );
+  const io = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        gate.offer(e.target);
         io.unobserve(e.target);
       }
     },
     { root: scroller, rootMargin: `${THUMB_AHEAD_VIEWPORTS * 100}% 0px` }
   );
   const lazy = (n) => (n.nodeType !== 1 ? [] : n.matches("img.thumb[loading=lazy]") ? [n] : [...n.querySelectorAll("img.thumb[loading=lazy]")]);
-  const mo = new MutationObserver((muts) => muts.forEach((m) => m.addedNodes.forEach((n) => lazy(n).forEach((i) => io.observe(i)))));
+  const mo = new MutationObserver((muts) => muts.forEach((m) => m.addedNodes.forEach((n) => lazy(n).forEach((i) => (near.observe(i), io.observe(i))))));
   mo.observe(body, { childList: true, subtree: true });
-  lazy(body).forEach((i) => io.observe(i));
-  return { io, mo };
+  lazy(body).forEach((i) => (near.observe(i), io.observe(i)));
+  return { io, near, mo };
 }
 
 /// How long the thumb:// requests take as the page sees them (from the request to the last byte: the wait for the handler, the handler's own
