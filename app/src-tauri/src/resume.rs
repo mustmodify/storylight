@@ -70,23 +70,63 @@ pub fn collections_to_resume(cat: &Catalog, limit: usize) -> Vec<String> {
 
 /// What to queue for the `limit` most recent collections.
 pub fn plan(cat: &Catalog, limit: usize) -> Vec<Step> {
-    collections_to_resume(cat, limit)
+    collections_to_resume(cat, limit).into_iter().map(|collection| step_for(cat, collection)).collect()
+}
+
+/// One collection's share: its files, and the ones needing nothing from the analysis pass. A photo whose stats are current is left
+/// alone unless the Words model is installed and its record has no image-text embedding yet (#790): that one is queued again, and the
+/// pass measures only the embedding (the rest of its record answers).
+fn step_for(cat: &Catalog, collection: String) -> Step {
+    let paths = lib::media_files_under(&collection, &HashSet::new());
+    let files: Vec<String> = paths.iter().map(|p| storylight_catalog::pathkey::from_path(p)).collect();
+    let current: HashSet<String> = cat
+        .analysis_under(&collection)
+        .unwrap_or_default()
         .into_iter()
-        .map(|collection| {
-            let files: Vec<String> = lib::media_files_under(&collection, &HashSet::new())
-                .into_iter()
-                .map(|p| storylight_catalog::pathkey::from_path(&p))
-                .collect();
-            let skip_stats: HashSet<String> = cat
-                .analysis_under(&collection)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|(_, _, stats)| stats.as_deref().is_some_and(lib::stats_json_is_current))
-                .map(|(p, _, _)| p)
-                .collect();
-            Step { collection, files, skip_stats }
-        })
-        .collect()
+        .filter(|(_, _, stats)| stats.as_deref().is_some_and(lib::stats_json_is_current))
+        .map(|(p, _, _)| p)
+        .collect();
+    let skip_stats = paths
+        .iter()
+        .map(|p| (storylight_catalog::pathkey::from_path(p), p))
+        .filter(|(key, p)| current.contains(key) && !lib::clip_embedding_needed(p))
+        .map(|(key, _)| key)
+        .collect();
+    Step { collection, files, skip_stats }
+}
+
+/// The catalog, for the backfill that starts when the Words model has just been downloaded.
+static CATALOG: std::sync::OnceLock<Arc<Catalog>> = std::sync::OnceLock::new();
+
+/// Queue the image-text embedding (#790) for every analysed photo that lacks one, in every registered collection but those in `except`
+/// (already queued by the caller). Each collection is its ordinary analysis pass at the background lane, throttled and yielding like the
+/// rest, and its progress is in Tasks. Returns how many photos were queued; nothing while the model is not installed.
+fn backfill_embeddings(cat: &Arc<Catalog>, except: &HashSet<String>) -> usize {
+    if !lib::describe::model_present() {
+        return 0;
+    }
+    let mut queued = 0;
+    for (collection, ..) in cat.collections().unwrap_or_default() {
+        if except.iter().any(|e| e.eq_ignore_ascii_case(&collection)) || !PathBuf::from(&collection).is_dir() {
+            continue;
+        }
+        let step = step_for(cat, collection);
+        if step.has_stats_work() {
+            queued += step.files.iter().filter(|f| !step.skip_stats.contains(*f)).count();
+            run(cat, std::slice::from_ref(&step));
+        }
+    }
+    queued
+}
+
+/// The Words model has just been installed: the one-time embedding of every photo starts on its own, off the caller's thread.
+pub fn backfill_after_download() {
+    let Some(cat) = CATALOG.get().cloned() else { return };
+    let _ = std::thread::Builder::new().name("embed-backfill".into()).spawn(move || {
+        storylight_pipeline::lower_current_thread_priority();
+        let n = backfill_embeddings(&cat, &HashSet::new());
+        crate::applog::proc(&format!("words model installed: {n} photo(s) queued for their embedding"));
+    });
 }
 
 /// Queue the steps: the render fill (it skips what has a render) and the stats pass (it skips what is current).
@@ -102,14 +142,15 @@ pub fn run(cat: &Arc<Catalog>, steps: &[Step]) {
 
 /// At startup, a moment after the window is up: pick the recent collections' work up again.
 pub fn spawn_after_startup(cat: Arc<Catalog>) {
+    let _ = CATALOG.set(cat.clone());
     let _ = std::thread::Builder::new().name("resume".into()).spawn(move || {
         std::thread::sleep(AFTER_STARTUP);
         storylight_pipeline::lower_current_thread_priority();
         let steps = plan(&cat, COLLECTIONS);
-        if steps.is_empty() {
-            return;
-        }
         run(&cat, &steps);
+        // A backfill the last run did not finish (the Words model is installed, some photos have no embedding yet) goes on in the other collections.
+        let done: HashSet<String> = steps.iter().map(|s| s.collection.clone()).collect();
+        backfill_embeddings(&cat, &done);
     });
 }
 
