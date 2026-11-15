@@ -3,7 +3,8 @@
 //! Each writable folder of Settings > Organize > Folders (the one imports go into, then the others) is read with its own rules: the folders it
 //! excludes are not entered, the year folders the import folder also has are not read again from another folder, and what is found under a
 //! Sensitive folder is born Sensitive. A folder whose drive is not there is skipped and reported offline: nothing is added, nothing marked missing.
-//! The task's report has one line per folder. (A Read-only folder is read by its own Read now.)
+//! A Read-only folder is read too (Read-only only stops writes INTO it; Synchronize writes the catalog and nothing beside the files: no sidecar,
+//! no marker). The task's report has one line per folder.
 //!
 //! No payload. The reply is `{ "task": <id> }` at once; the walk runs as a task (a chore on plain disk I/O, cancellable with
 //! `task.cancel`), progress is "folder N of M", and `task/done` carries the report as its detail: "41 new folders, 12,804 new
@@ -50,14 +51,14 @@ pub struct Target {
     pub rules: storylight_catalog::WalkRules,
 }
 
-/// The folders Synchronize reads, in the list's order of importance: the one imports go into, then the other writable ones.
+/// The folders Synchronize reads, in the list's order of importance: the one imports go into, then the other listed folders, Read-only ones last.
 pub fn sync_targets(s: &Settings) -> Vec<Target> {
     let mut v = Vec::new();
     let root = s.library_root.trim();
     if !root.is_empty() {
         v.push(Target { name: storylight_ingest::pathkey::display_name(root), path: root.to_string(), rules: storylight_catalog::library_walk_rules(s) });
     }
-    for o in s.library_more.iter().filter(|o| !o.path.trim().is_empty()) {
+    for o in s.library_more.iter().chain(s.overflow.iter()).filter(|o| !o.path.trim().is_empty()) {
         v.push(Target { name: name_of(o), path: o.path.trim().to_string(), rules: storylight_catalog::walk_rules_for(s, o) });
     }
     v
@@ -215,7 +216,7 @@ mod tests {
     fn synchronize_reads_every_listed_folder_with_its_own_rules_and_skips_an_offline_one() {
         let base = std::env::temp_dir().join(format!("sl-sync898-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let (e, m, gone) = (base.join("E").join("Photography"), base.join("M").join("media"), base.join("Z").join("old"));
+        let (e, m, gone, ro) = (base.join("E").join("Photography"), base.join("M").join("media"), base.join("Z").join("old"), base.join("N").join("ro"));
         std::fs::create_dir_all(&e).unwrap();
         std::fs::create_dir_all(&m).unwrap();
         put(&e.join("2025").join("Wedding"), "a.cr3");
@@ -226,6 +227,9 @@ mod tests {
         put(&m.join("1998"), "c.cr3");
         put(&m.join("Skip"), "s.cr3"); // M's exclude
         put(&m.join("Nudes Etc"), "n.cr3"); // M's Sensitive
+        put(&ro.join("2025"), "r1.cr3"); // a Read-only folder: E has 2025 too, not read again
+        put(&ro.join("2020"), "r2.cr3");
+        put(&ro.join("Skip"), "r3.cr3"); // its exclude
         let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
         let (cat, _) = Catalog::open_at(&base.join("c.slcat"), None).unwrap();
         // a collection that is already known is left as it is, even one the rules would now skip
@@ -238,11 +242,13 @@ mod tests {
                 OverflowRoot { path: s(&m), name: "media".into(), exclude: vec![s(&m.join("Skip"))], sensitive: vec![s(&m.join("Nudes Etc"))], ..OverflowRoot::default() },
                 OverflowRoot { path: s(&gone), name: "old".into(), ..OverflowRoot::default() },
             ],
+            overflow: vec![OverflowRoot { path: s(&ro), name: "ro".into(), read_only: true, exclude: vec![s(&ro.join("Skip"))], ..OverflowRoot::default() }],
             ..Settings::default()
         };
         let none = AtomicBool::new(false);
+        let before = listing(&ro);
         let r = sync_folders(&cat, &settings, &none, &mut |_, _| {}).unwrap();
-        assert_eq!(r.iter().map(|f| (f.name.as_str(), f.report.is_some())).collect::<Vec<_>>(), [("Photography", true), ("media", true), ("old", false)], "one report per folder; the missing drive is skipped");
+        assert_eq!(r.iter().map(|f| (f.name.as_str(), f.report.is_some())).collect::<Vec<_>>(), [("Photography", true), ("media", true), ("old", false), ("ro", true)], "one report per folder, the Read-only one last; the missing drive is skipped");
         let colls = |sensitive: bool| {
             let mut v: Vec<String> = cat
                 .collections_with_ids()
@@ -254,11 +260,14 @@ mod tests {
             v.sort();
             v
         };
-        assert_eq!(colls(false), ["1998", "Scratch", "Trip", "Wedding"].map(String::from), "no excluded folder, no duplicate year registered (Scratch was known before; the two Trips are one name here)");
+        assert_eq!(colls(false), ["1998", "2020", "Scratch", "Trip", "Wedding"].map(String::from), "no excluded folder, no duplicate year registered (Scratch was known before; the two Trips are one name here)");
         assert_eq!(colls(true), ["Nudes Etc", "Trip"].map(String::from), "the folders under a Sensitive folder are born Sensitive");
         let n = |name: &str| r.iter().find(|f| f.name == name).and_then(|f| f.report.clone()).unwrap();
         assert_eq!((n("Photography").new_folders, n("Photography").new_photos), (2, 2), "Wedding and Private/Trip: {:?}", n("Photography"));
         assert_eq!((n("media").new_folders, n("media").new_photos), (3, 3), "1999/Trip, 1998 and Nudes Etc: {:?}", n("media"));
+        assert_eq!((n("ro").new_folders, n("ro").new_photos), (1, 1), "a Read-only folder is read: only 2020 (2025 is E's year, Skip is excluded): {:?}", n("ro"));
+        assert_eq!(listing(&ro), before, "no file or folder in the Read-only folder was added, removed or touched (names; sizes and modified times of the files)");
+        assert_eq!(cat.photo_summary_in(&pathkey_of(&ro.join("2020"))).map(|p| p.photos).unwrap_or(0), 1, "and its photo row is in the catalog");
         assert!(cat.collections_missing().unwrap().is_empty(), "an offline folder marks nothing missing");
         let text = folders_text(&r);
         assert!(text.starts_with("Photography: 2 new folders, 2 new photos; media: 3 new folders, 3 new photos; old is offline"), "{text}");
@@ -271,6 +280,24 @@ mod tests {
         assert_eq!(folders_text(&r1), "Nothing new");
         assert!(sync_targets(&Settings::default()).is_empty());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Every file and folder under `dir` with its size and modified time, sorted.
+    fn listing(dir: &std::path::Path) -> Vec<(String, u64, Option<std::time::SystemTime>)> {
+        fn walk(d: &std::path::Path, out: &mut Vec<(String, u64, Option<std::time::SystemTime>)>) {
+            for e in std::fs::read_dir(d).unwrap().filter_map(|e| e.ok()) {
+                let m = e.metadata().unwrap();
+                // (a folder's own modified time is filled in late by Windows, so only files carry size and time)
+                out.push((e.path().to_string_lossy().into_owned(), if m.is_dir() { 0 } else { m.len() }, if m.is_dir() { None } else { m.modified().ok() }));
+                if m.is_dir() {
+                    walk(&e.path(), out);
+                }
+            }
+        }
+        let mut v = Vec::new();
+        walk(dir, &mut v);
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
     }
 
     fn pathkey_of(p: &std::path::Path) -> String {
