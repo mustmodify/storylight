@@ -10109,11 +10109,11 @@
 
         openCopyCard();
         const boxes = [...document.querySelectorAll("#copy-card input[data-group]")];
-        ok("the card lists the six groups, Geometry and Masks unticked", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join() === "light+,colour+,detail+,effects+,geometry-,masks-", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join());
+        ok("the card lists the eight groups, Geometry and Masks unticked", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join() === "light+,colour+,hsl+,grading+,detail+,effects+,geometry-,masks-", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join());
         document.getElementById("copy-do").click();
         ok("Copy keeps the ticked groups' values and closes the card", !!settingsClipboard && !document.getElementById("copy-card") && settingsClipboard.values.exposure === 0.5 && settingsClipboard.values.temp === 20 && settingsClipboard.values.sharpen_amount === 50 && settingsClipboard.values.vignette_amount === -10, JSON.stringify(settingsClipboard));
         ok("...and not the crop or the straighten (Geometry is off)", settingsClipboard.values.crop_left === undefined && settingsClipboard.values.straighten === undefined, JSON.stringify(settingsClipboard.values));
-        ok("...and says what it copied from where", /Copied Light, Color, Detail, Effects from a\.jpg/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
+        ok("...and says what it copied from where", /Copied Light, Color, Color mixer, Color grading, Detail, Effects from a\.jpg/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
         openCopyCard();
         document.querySelector('#copy-card input[data-group="geometry"]').checked = true;
         document.querySelector('#copy-card input[data-group="light"]').checked = false;
@@ -10121,7 +10121,7 @@
         ok("ticking Geometry (and unticking Light) copies the crop and not the exposure", settingsClipboard.values.crop_left === 0.1 && settingsClipboard.values.straighten === 2 && settingsClipboard.values.exposure === undefined, JSON.stringify(settingsClipboard.values));
         try { localStorage.removeItem("sl.copyGroups"); } catch {}
         openCopyCard();
-        document.getElementById("copy-do").click(); // the defaults again: Light, Color, Detail, Effects
+        document.getElementById("copy-do").click(); // the defaults again: Light, Color, Color mixer, Color grading, Detail, Effects
         const values = { ...settingsClipboard.values };
 
         // onto the selected stacks
@@ -10146,7 +10146,7 @@
         const sent = requests("develop.set").slice(before);
         ok("one paste is one develop.set request, for every photo of both stacks, with the copied values", sent.length === 1 && JSON.stringify(sent[0].paths) === JSON.stringify(["E:/x/g0-0.cr3", "E:/x/g0-1.cr3", "E:/x/g2-0.cr3", "E:/x/g2-1.cr3"]) && JSON.stringify(sent[0].settings) === JSON.stringify(values), JSON.stringify(sent));
         ok("...which carries no crop", sent[0].settings.crop_left === undefined && sent[0].settings.straighten === undefined);
-        ok("...and the screen says it pasted", /Pasted Light, Color, Detail, Effects on 4 photos/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
+        ok("...and the screen says it pasted", /Pasted Light, Color, Color mixer, Color grading, Detail, Effects on 4 photos/.test(document.querySelector(".key-hint")?.textContent || ""), document.querySelector(".key-hint")?.textContent);
 
         // onto the selected photos of the open stack
         selectedGroupings.clear();
