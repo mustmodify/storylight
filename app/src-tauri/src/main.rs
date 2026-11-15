@@ -1911,8 +1911,9 @@ fn probe_lightroom() -> bool {
 /// (app/src-tauri/src/mcp.rs). Nothing is written to disk, so there is no stale
 /// last-known-screen to mislead a reader after the app closes.
 #[tauri::command]
-fn ui_screen_report(state: tauri::State<'_, UiScreen>, screen: String, detail: Option<String>, mode: Option<String>) {
-    let body = serde_json::json!({ "screen": screen, "detail": detail, "mode": mode }).to_string();
+fn ui_screen_report(state: tauri::State<'_, UiScreen>, screen: String, detail: Option<String>, mode: Option<String>, place: Option<serde_json::Value>) {
+    // `place` (#906): where the user is, as the UI knows it: { collection: uuid, stack: name, photo: path, selection: [paths], selected: n }.
+    let body = serde_json::json!({ "screen": screen, "detail": detail, "mode": mode, "place": place }).to_string();
     if let Ok(mut slot) = state.0.lock() {
         *slot = Some(body);
     }
