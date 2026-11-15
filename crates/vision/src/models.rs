@@ -26,12 +26,26 @@ pub struct File {
     pub sha256: &'static str,
 }
 
+/// A file made on this machine from a downloaded one, after the download (#913: LaMa, rewritten for DirectML). Its size and
+/// sha256 are pinned as well, so a rewrite that came out differently is never kept; the source is only ever Carve's own file.
+#[derive(Debug, Clone, Copy)]
+pub struct Derived {
+    pub name: &'static str,
+    /// The name of the downloaded file it is made from.
+    pub from: &'static str,
+    pub bytes: u64,
+    pub sha256: &'static str,
+    pub make: fn(&Path, &Path) -> Result<()>,
+}
+
 /// A model, as the user knows it: what it is for, and the files it takes.
 #[derive(Debug, Clone, Copy)]
 pub struct Model {
     pub id: &'static str,
     pub what: &'static str,
     pub files: &'static [File],
+    /// Files made from `files` once they are in place; empty for every model but one.
+    pub derived: &'static [Derived],
 }
 
 impl Model {
@@ -47,8 +61,17 @@ impl Model {
     /// Are all the files in `dir`, each with the exact size? (The hash is checked when it is fetched; hashing
     /// a gigabyte on every look would make the list slow.)
     pub fn present(&self, dir: &Path) -> bool {
-        self.files.iter().all(|f| file_present(dir, f))
+        self.files.iter().all(|f| file_present(dir, f)) && self.derived.iter().all(|d| derived_present(dir, d))
     }
+
+    /// The disk the model needs when installed: the download and what is made from it.
+    pub fn disk_bytes(&self) -> u64 {
+        self.total_bytes() + self.derived.iter().map(|d| d.bytes).sum::<u64>()
+    }
+}
+
+fn derived_present(dir: &Path, d: &Derived) -> bool {
+    std::fs::metadata(dir.join(d.name)).is_ok_and(|m| m.is_file() && m.len() == d.bytes)
 }
 
 fn file_present(dir: &Path, f: &File) -> bool {
@@ -66,6 +89,7 @@ pub const MODELS: &[Model] = &[
             bytes: 232_589,
             sha256: "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
         }],
+        derived: &[],
     },
     Model {
         id: "person",
@@ -90,6 +114,7 @@ pub const MODELS: &[Model] = &[
                 sha256: "2146837ddc24e4ab5e7c39d96ffe986d1d9048fdd4d02b37a0af5b59b17821c1",
             },
         ],
+        derived: &[],
     },
     Model {
         id: "regions",
@@ -108,6 +133,7 @@ pub const MODELS: &[Model] = &[
                 sha256: "f55ad3f8de6ab359111448fca0cb669147f60cac44c1ade28f1064003f81bb9d",
             },
         ],
+        derived: &[],
     },
     Model {
         id: "subject",
@@ -118,6 +144,7 @@ pub const MODELS: &[Model] = &[
             bytes: 224_005_088,
             sha256: "5600024376f572a557870a5eb0afb1e5961636bef4e1e22132025467d0f03333",
         }],
+        derived: &[],
     },
     // CLIP ViT-B/32, int8 (#790; MODELS.md "Describe the photo"): the image side makes each photo's stored embedding (the scene tags),
     // the text side and the tokenizer turn any words into the same space (the editable tag words and the search by words).
@@ -144,6 +171,20 @@ pub const MODELS: &[Model] = &[
                 sha256: "f7f3b7af117d467b58374797691a6438d3e6b9e9cef800dfd5dced7f697a90cd",
             },
         ],
+        derived: &[],
+    },
+    // LaMa big-lama, the removal model (#913; MODELS.md "Remove"). Carve's file is downloaded as it is, then rewritten here
+    // for DirectML (onnx_rewrite.rs); both files' sizes and sha256 are pinned, and we never host a modified copy.
+    Model {
+        id: "remove",
+        what: "Remove: paints out a spot, a wire or a stray mark, filling it from what is round it.",
+        files: &[File {
+            name: "lama_fp32.onnx",
+            url: Some("https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx"),
+            bytes: 208_044_816,
+            sha256: "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6",
+        }],
+        derived: &[Derived { name: "lama_dml.onnx", from: "lama_fp32.onnx", bytes: 0, sha256: "0", make: make_lama_dml }],
     },
 ];
 
@@ -206,6 +247,37 @@ pub fn download(m: &Model, dir: &Path, progress: &mut dyn FnMut(u64, u64) -> boo
         let url = f.url.expect("checked above");
         fetch_to(url, &dir.join(f.name), f.bytes, f.sha256, &mut |got| progress(before + got, total))?;
         before += f.bytes;
+    }
+    make_derived(m, dir)
+}
+
+fn make_lama_dml(from: &Path, to: &Path) -> Result<()> {
+    crate::onnx_rewrite::rewrite_lama_for_directml(from, to).map(|_| ())
+}
+
+/// Make each derived file of `m` that `dir` does not hold, from the downloaded file it names, and keep it only when its size and
+/// sha256 are the pinned ones. Nothing is left behind on a failure.
+pub fn make_derived(m: &Model, dir: &Path) -> Result<()> {
+    for d in m.derived {
+        if derived_present(dir, d) {
+            continue;
+        }
+        let dest = dir.join(d.name);
+        (d.make)(&dir.join(d.from), &dest).with_context(|| format!("making {} from {}", d.name, d.from))?;
+        let ok = (|| -> Result<()> {
+            let mut f = std::fs::File::open(&dest)?;
+            let mut hash = Sha256::new();
+            let n = std::io::copy(&mut f, &mut hash)?;
+            let sum = hex(&hash.finalize());
+            if n != d.bytes || sum != d.sha256 {
+                bail!("{} came out {n} bytes with sha256 {sum}, expected {} bytes and {}; it was not kept", d.name, d.bytes, d.sha256);
+            }
+            Ok(())
+        })();
+        if let Err(e) = ok {
+            let _ = std::fs::remove_file(&dest);
+            return Err(e);
+        }
     }
     Ok(())
 }
@@ -409,7 +481,7 @@ mod tests {
         let d = dir("skip");
         // a one-file model whose file is already in place: no network is touched (the url is dead)
         const FILES: &[File] = &[File { name: "a.bin", url: Some("http://127.0.0.1:9/never"), bytes: 4, sha256: "x" }];
-        let m = Model { id: "t", what: "t", files: FILES };
+        let m = Model { id: "t", what: "t", files: FILES, derived: &[] };
         std::fs::write(d.join("a.bin"), b"abcd").unwrap();
         let mut last = (0, 0);
         download(&m, &d, &mut |done, total| {

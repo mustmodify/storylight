@@ -1,0 +1,432 @@
+/generator/model/model.5/conv1/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.5/conv1/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.5/conv1/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.5/conv1/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.5/conv1/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.5/conv1/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.5/conv1/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.5/conv1/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.5/conv1/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.5/conv1/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.5/conv1/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.5/conv1/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.5/conv2/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.5/conv2/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.5/conv2/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.5/conv2/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.5/conv2/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.5/conv2/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.5/conv2/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.5/conv2/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.5/conv2/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.5/conv2/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.5/conv2/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.5/conv2/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.6/conv1/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.6/conv1/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.6/conv1/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.6/conv1/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.6/conv1/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.6/conv1/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.6/conv1/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.6/conv1/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.6/conv1/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.6/conv1/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.6/conv1/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.6/conv1/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.6/conv2/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.6/conv2/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.6/conv2/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.6/conv2/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.6/conv2/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.6/conv2/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.6/conv2/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.6/conv2/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.6/conv2/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.6/conv2/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.6/conv2/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.6/conv2/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.7/conv1/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.7/conv1/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.7/conv1/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.7/conv1/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.7/conv1/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.7/conv1/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.7/conv1/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.7/conv1/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.7/conv1/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.7/conv1/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.7/conv1/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.7/conv1/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.7/conv2/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.7/conv2/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.7/conv2/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.7/conv2/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.7/conv2/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.7/conv2/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.7/conv2/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.7/conv2/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.7/conv2/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.7/conv2/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.7/conv2/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.7/conv2/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.8/conv1/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.8/conv1/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.8/conv1/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.8/conv1/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.8/conv1/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.8/conv1/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.8/conv1/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.8/conv1/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.8/conv1/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.8/conv1/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.8/conv1/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.8/conv1/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.8/conv2/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.8/conv2/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.8/conv2/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.8/conv2/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.8/conv2/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.8/conv2/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.8/conv2/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.8/conv2/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.8/conv2/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.8/conv2/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.8/conv2/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.8/conv2/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.9/conv1/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.9/conv1/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.9/conv1/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.9/conv1/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.9/conv1/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.9/conv1/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.9/conv1/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.9/conv1/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.9/conv1/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.9/conv1/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.9/conv1/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.9/conv1/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.9/conv2/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.9/conv2/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.9/conv2/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.9/conv2/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.9/conv2/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.9/conv2/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.9/conv2/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.9/conv2/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.9/conv2/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.9/conv2/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.9/conv2/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.9/conv2/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.10/conv1/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.10/conv1/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.10/conv1/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.10/conv1/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.10/conv1/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.10/conv1/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.10/conv1/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.10/conv1/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.10/conv1/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.10/conv1/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.10/conv1/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.10/conv1/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.10/conv2/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.10/conv2/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.10/conv2/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.10/conv2/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.10/conv2/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.10/conv2/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.10/conv2/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.10/conv2/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.10/conv2/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.10/conv2/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.10/conv2/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.10/conv2/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.11/conv1/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.11/conv1/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.11/conv1/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.11/conv1/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.11/conv1/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.11/conv1/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.11/conv1/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.11/conv1/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.11/conv1/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.11/conv1/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.11/conv1/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.11/conv1/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.11/conv2/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.11/conv2/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.11/conv2/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.11/conv2/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.11/conv2/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.11/conv2/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.11/conv2/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.11/conv2/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.11/conv2/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.11/conv2/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.11/conv2/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.11/conv2/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.12/conv1/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.12/conv1/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.12/conv1/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.12/conv1/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.12/conv1/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.12/conv1/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.12/conv1/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.12/conv1/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.12/conv1/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.12/conv1/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.12/conv1/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.12/conv1/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.12/conv2/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.12/conv2/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.12/conv2/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.12/conv2/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.12/conv2/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.12/conv2/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.12/conv2/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.12/conv2/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.12/conv2/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.12/conv2/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.12/conv2/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.12/conv2/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.13/conv1/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.13/conv1/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.13/conv1/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.13/conv1/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.13/conv1/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.13/conv1/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.13/conv1/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.13/conv1/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.13/conv1/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.13/conv1/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.13/conv1/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.13/conv1/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.13/conv2/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.13/conv2/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.13/conv2/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.13/conv2/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.13/conv2/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.13/conv2/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.13/conv2/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.13/conv2/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.13/conv2/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.13/conv2/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.13/conv2/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.13/conv2/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.14/conv1/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.14/conv1/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.14/conv1/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.14/conv1/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.14/conv1/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.14/conv1/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.14/conv1/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.14/conv1/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.14/conv1/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.14/conv1/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.14/conv1/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.14/conv1/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.14/conv2/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.14/conv2/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.14/conv2/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.14/conv2/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.14/conv2/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.14/conv2/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.14/conv2/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.14/conv2/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.14/conv2/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.14/conv2/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.14/conv2/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.14/conv2/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.15/conv1/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.15/conv1/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.15/conv1/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.15/conv1/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.15/conv1/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.15/conv1/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.15/conv1/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.15/conv1/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.15/conv1/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.15/conv1/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.15/conv1/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.15/conv1/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.15/conv2/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.15/conv2/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.15/conv2/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.15/conv2/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.15/conv2/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.15/conv2/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.15/conv2/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.15/conv2/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.15/conv2/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.15/conv2/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.15/conv2/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.15/conv2/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.16/conv1/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.16/conv1/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.16/conv1/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.16/conv1/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.16/conv1/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.16/conv1/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.16/conv1/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.16/conv1/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.16/conv1/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.16/conv1/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.16/conv1/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.16/conv1/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.16/conv2/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.16/conv2/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.16/conv2/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.16/conv2/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.16/conv2/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.16/conv2/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.16/conv2/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.16/conv2/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.16/conv2/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.16/conv2/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.16/conv2/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.16/conv2/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.17/conv1/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.17/conv1/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.17/conv1/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.17/conv1/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.17/conv1/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.17/conv1/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.17/conv1/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.17/conv1/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.17/conv1/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.17/conv1/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.17/conv1/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.17/conv1/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.17/conv2/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.17/conv2/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.17/conv2/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.17/conv2/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.17/conv2/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.17/conv2/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.17/conv2/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.17/conv2/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.17/conv2/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.17/conv2/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.17/conv2/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.17/conv2/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.18/conv1/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.18/conv1/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.18/conv1/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.18/conv1/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.18/conv1/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.18/conv1/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.18/conv1/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.18/conv1/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.18/conv1/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.18/conv1/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.18/conv1/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.18/conv1/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.18/conv2/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.18/conv2/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.18/conv2/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.18/conv2/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.18/conv2/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.18/conv2/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.18/conv2/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.18/conv2/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.18/conv2/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.18/conv2/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.18/conv2/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.18/conv2/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.19/conv1/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.19/conv1/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.19/conv1/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.19/conv1/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.19/conv1/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.19/conv1/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.19/conv1/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.19/conv1/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.19/conv1/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.19/conv1/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.19/conv1/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.19/conv1/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.19/conv2/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.19/conv2/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.19/conv2/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.19/conv2/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.19/conv2/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.19/conv2/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.19/conv2/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.19/conv2/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.19/conv2/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.19/conv2/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.19/conv2/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.19/conv2/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.20/conv1/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.20/conv1/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.20/conv1/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.20/conv1/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.20/conv1/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.20/conv1/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.20/conv1/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.20/conv1/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.20/conv1/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.20/conv1/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.20/conv1/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.20/conv1/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.20/conv2/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.20/conv2/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.20/conv2/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.20/conv2/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.20/conv2/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.20/conv2/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.20/conv2/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.20/conv2/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.20/conv2/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.20/conv2/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.20/conv2/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.20/conv2/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.21/conv1/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.21/conv1/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.21/conv1/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.21/conv1/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.21/conv1/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.21/conv1/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.21/conv1/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.21/conv1/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.21/conv1/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.21/conv1/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.21/conv1/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.21/conv1/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.21/conv2/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.21/conv2/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.21/conv2/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.21/conv2/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.21/conv2/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.21/conv2/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.21/conv2/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.21/conv2/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.21/conv2/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.21/conv2/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.21/conv2/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.21/conv2/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.22/conv1/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.22/conv1/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.22/conv1/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.22/conv1/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.22/conv1/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.22/conv1/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.22/conv1/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.22/conv1/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.22/conv1/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.22/conv1/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.22/conv1/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.22/conv1/ffc/convg2g/fu/Einsum_5	es	0	
+/generator/model/model.22/conv2/ffc/convg2g/fu/rttn/MatMul	m4	64	1,192,64,33
+/generator/model/model.22/conv2/ffc/convg2g/fu/rttn/MatMul_1	m4	64	1,192,64,33
+/generator/model/model.22/conv2/ffc/convg2g/fu/rttn/MatMul_2	m5	64	1,192,33,64,1
+/generator/model/model.22/conv2/ffc/convg2g/fu/rttn/MatMul_3	m5	64	1,192,33,64,1
+/generator/model/model.22/conv2/ffc/convg2g/fu/rttn/MatMul_4	m5	64	1,192,33,64,1
+/generator/model/model.22/conv2/ffc/convg2g/fu/rttn/MatMul_5	m5	64	1,192,33,64,1
+/generator/model/model.22/conv2/ffc/convg2g/fu/Einsum	es	0	
+/generator/model/model.22/conv2/ffc/convg2g/fu/Einsum_1	es	0	
+/generator/model/model.22/conv2/ffc/convg2g/fu/Einsum_2	es	0	
+/generator/model/model.22/conv2/ffc/convg2g/fu/Einsum_3	es	0	
+/generator/model/model.22/conv2/ffc/convg2g/fu/Einsum_4	es	0	
+/generator/model/model.22/conv2/ffc/convg2g/fu/Einsum_5	es	0	
