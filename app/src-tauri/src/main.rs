@@ -3173,7 +3173,7 @@ mod mask_tests {
             "masks": [{
                 "id": "a", "name": "Sky", "invert": true, "amount": 80,
                 "components": [{ "op": "subtract", "invert": true, "kind": "luminance", "lo": 25, "lo_feather": 5, "hi": 75, "hi_feather": 10 }],
-                "local": { "exposure": -0.7, "highlights": -40, "clarity": 20 }
+                "local": { "exposure": -0.7, "highlights": -40, "clarity": 20, "smooth": 60 }
             }]
         }))
         .unwrap();
@@ -3184,6 +3184,9 @@ mod mask_tests {
         let Kind::Luminance { lo, lo_feather, hi, hi_feather } = m.components[0].kind else { panic!("a luminance range") };
         assert_eq!((lo, lo_feather, hi, hi_feather), (0.25, 0.05, 0.75, 0.1), "percent become fractions");
         assert_eq!((m.local.exposure, m.local.highlights, m.local.clarity, m.local.contrast), (-0.7, -0.4, 0.2, 0.0), "the local sliders are the global ones' units");
+        assert!((m.local.smooth - 0.6).abs() < 1e-6, "Smooth (#907) is 0..100 over 100");
+        let past: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{ "local": { "smooth": 250 } }, { "local": { "smooth": -5 } }] })).unwrap();
+        assert_eq!((past.masks[0].to_pipeline().local.smooth, past.masks[1].to_pipeline().local.smooth), (1.0, 0.0), "Smooth stays in 0..1");
         // a hue range: degrees stay degrees, the saturation floor is a fraction
         let sky: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{ "components": [{ "kind": "hue", "hue": 725, "width": 40, "feather": 500, "min_sat": 20 }] }] })).unwrap();
         let Kind::Hue { center, width, feather, min_sat } = sky.masks[0].to_pipeline().components[0].kind else { panic!("a hue range") };

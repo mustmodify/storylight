@@ -46,23 +46,23 @@ pub struct Field {
     pub weight: Vec<f32>,
 }
 
-/// The sigma in texels of a reference sigma, for a grid of `w` texels standing for a picture `full_w` pixels wide.
-pub fn sigma_texels(reference: f32, w: usize, full_w: f32) -> f32 {
-    // the reference sigmas are for a 1440 wide picture; the grid is the whole picture at `w` texels
-    let _ = full_w;
-    reference * (w as f32 / REFERENCE_WIDTH)
+/// The sigmas in texels of a reference sigma (across, down), for a `w` x `h` grid that is the WHOLE picture, whose own aspect (width over height) is
+/// `aspect`: the reference sigmas are for a picture 1440 wide, and a texel covers `picture width / w` pixels across but `picture height / h` down.
+pub fn sigma_texels(reference: f32, w: usize, h: usize, aspect: f32) -> (f32, f32) {
+    (reference * w as f32 / REFERENCE_WIDTH, reference * h as f32 * aspect / REFERENCE_WIDTH)
 }
 
 /// A separable Gaussian over `ch` interleaved channels of a `w` x `h` plane. `edge`: replicate the frame's edge (true) or treat outside as zero
 /// (false, for the weighted sums that are divided by their weight afterwards).
-fn blur(src: &[f32], ch: usize, w: usize, h: usize, sigma: f32, replicate: bool) -> Vec<f32> {
-    if sigma < 0.3 {
-        return src.to_vec();
-    }
+fn kernel(sigma: f32) -> Vec<f32> {
     let r = (sigma * 3.0).ceil() as i64;
     let k: Vec<f32> = (-r..=r).map(|d| (-(d * d) as f32 / (2.0 * sigma * sigma)).exp()).collect();
     let norm: f32 = k.iter().sum();
-    let k: Vec<f32> = k.iter().map(|v| v / norm).collect();
+    k.iter().map(|v| v / norm).collect()
+}
+
+fn blur(src: &[f32], ch: usize, w: usize, h: usize, sigma: (f32, f32), replicate: bool) -> Vec<f32> {
+    let (kx, ky) = (if sigma.0 < 0.3 { vec![1.0] } else { kernel(sigma.0) }, if sigma.1 < 0.3 { vec![1.0] } else { kernel(sigma.1) });
     let at = |x: i64, y: i64, c: usize, buf: &[f32]| -> f32 {
         let (xi, yi) = if replicate { (x.clamp(0, w as i64 - 1), y.clamp(0, h as i64 - 1)) } else { (x, y) };
         if xi < 0 || yi < 0 || xi >= w as i64 || yi >= h as i64 {
@@ -76,7 +76,8 @@ fn blur(src: &[f32], ch: usize, w: usize, h: usize, sigma: f32, replicate: bool)
         for x in 0..w as i64 {
             for c in 0..ch {
                 let mut s = 0.0;
-                for (i, kv) in k.iter().enumerate() {
+                let r = (kx.len() / 2) as i64;
+                for (i, kv) in kx.iter().enumerate() {
                     s += kv * at(x + i as i64 - r, y, c, src);
                 }
                 tmp[(y as usize * w + x as usize) * ch + c] = s;
@@ -88,7 +89,8 @@ fn blur(src: &[f32], ch: usize, w: usize, h: usize, sigma: f32, replicate: bool)
         for x in 0..w as i64 {
             for c in 0..ch {
                 let mut s = 0.0;
-                for (i, kv) in k.iter().enumerate() {
+                let r = (ky.len() / 2) as i64;
+                for (i, kv) in ky.iter().enumerate() {
                     s += kv * at(x, y + i as i64 - r, c, &tmp);
                 }
                 out[(y as usize * w + x as usize) * ch + c] = s;
@@ -99,13 +101,13 @@ fn blur(src: &[f32], ch: usize, w: usize, h: usize, sigma: f32, replicate: bool)
 }
 
 /// The field of a photo: `lum` its linear luminance and `weight` the mask's weight (alpha times the Smooth strength, 0..1), both `w` x `h` on the
-/// coarse grid.
-pub fn field(lum: &[f32], weight: &[f32], w: usize, h: usize) -> Field {
+/// coarse grid; `aspect` is the picture's width over its height (the grid is the whole picture, whatever its shape).
+pub fn field(lum: &[f32], weight: &[f32], w: usize, h: usize, aspect: f32) -> Field {
     let n = w * h;
     assert!(lum.len() == n && weight.len() == n);
-    let s_large = sigma_texels(SIGMA_LARGE, w, REFERENCE_WIDTH);
-    let s_lit = sigma_texels(SIGMA_LIT, w, REFERENCE_WIDTH);
-    let s_feather = sigma_texels(SIGMA_FEATHER, w, REFERENCE_WIDTH);
+    let s_large = sigma_texels(SIGMA_LARGE, w, h, aspect);
+    let s_lit = sigma_texels(SIGMA_LIT, w, h, aspect);
+    let s_feather = sigma_texels(SIGMA_FEATHER, w, h, aspect);
     let lum: Vec<f32> = lum.iter().map(|v| v.max(1e-5)).collect();
     let core0: Vec<f32> = weight.iter().map(|v| if *v >= WEIGHT_MIN { v.clamp(0.0, 1.0) } else { 0.0 }).collect();
     // 1. the broad level of everything the mask selects (a first normalised blur)
@@ -179,8 +181,8 @@ mod tests {
 
     /// The photo after Smooth, by the twin: each luminance by the gain with its own small blur (a 5 px blur of the scene).
     fn smoothed(lum: &[f32], weight: &[f32]) -> Vec<f32> {
-        let f = field(lum, weight, W, H);
-        let small = blur(lum, 1, W, H, sigma_texels(SIGMA_SMALL, W, REFERENCE_WIDTH), true);
+        let f = field(lum, weight, W, H, W as f32 / H as f32);
+        let small = blur(lum, 1, W, H, sigma_texels(SIGMA_SMALL, W, H, W as f32 / H as f32), true);
         (0..W * H).map(|i| lum[i] * gain(small[i].log2(), f.large[i], f.weight[i])).collect()
     }
 
@@ -216,7 +218,7 @@ mod tests {
         assert!(after < before * 0.55, "creases and grain-free ridges drop by about half or more: {before} -> {after}");
         // the grain is the 5 px detail: its own spread stays (measured on the high-pass of both)
         let hp = |v: &[f32]| -> f32 {
-            let lo = blur(v, 1, W, H, 1.6, true);
+            let lo = blur(v, 1, W, H, (1.6, 1.6), true);
             let mut s = 0.0;
             let mut n = 0.0;
             for y in 70..150 {
@@ -290,7 +292,7 @@ mod tests {
     #[test]
     fn an_empty_mask_gives_a_neutral_field() {
         let lum = vec![0.3f32; W * H];
-        let f = field(&lum, &vec![0.0; W * H], W, H);
+        let f = field(&lum, &vec![0.0; W * H], W, H, W as f32 / H as f32);
         assert!(f.weight.iter().all(|w| *w == 0.0));
     }
 }

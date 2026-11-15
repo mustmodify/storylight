@@ -13,6 +13,10 @@
 // of one texel holding -1000 means there is none (a preview, a failed build).
 @group(0) @binding(5) var base_img: texture_2d<f32>;
 
+// Smooth's field (#907, smooth.wgsl / smooth.rs): a coarse plane over the whole picture, red = log2 of the broad luminance of the lit mask, green =
+// the feathered weight M (0 where no mask has Smooth; a stand-in of one zero texel means none).
+@group(0) @binding(10) var smooth_img: texture_2d<f32>;
+
 // How much brighter the pixel's local surroundings are than the pixel itself (>1 for a pixel in a
 // bright neighbourhood darker than it), set by graded_color for this invocation and read by `tone`
 // and `top_tone`: Highlights and Shadows weigh `luma(c) * G_RATIO`, the pixel's own luminance
@@ -996,6 +1000,19 @@ fn overlay_alpha() -> f32 {
 // shader uses `textureSample` (screen-space-derivative auto-LOD, for free
 // antialiasing when the image is shown minified) which is fragment-stage
 // only, so it can't live in here where a compute shader also calls this.
+// Smooth (#907): the luminance of the picture's creases and broad ridges flattened where a mask asked: the pixel's luminance blurred to about 5 px
+// (grain stays) is pulled to the broad level of the lit mask by the field's weight, `c *= 2^-((small - large) * M)`: the colour and the falloff
+// stay. The blur is read off the mip chain: a level whose texel is about 3.5 sigma wide (a box of that width is a Gaussian of that sigma).
+fn smooth_flatten(c: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
+    let f = textureSampleLevel(smooth_img, samp, suv, 0.0);
+    if (f.g < 0.002) {
+        return c;
+    }
+    let sigma_px = 5.0 * f32(textureDimensions(img, 0).x) / 1440.0;
+    let small = log2(max(luma(textureSampleLevel(img, samp, suv, max(log2(3.46 * sigma_px), 0.0)).rgb), 1e-5));
+    return c * exp2(-(small - f.r) * f.g);
+}
+
 fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
     var c = raw;
     let raw_luma = luma(raw);
@@ -1009,6 +1026,7 @@ fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
 
     c = white_balance(c, params.orient_wb_sat.y + G_LOCAL.temp, params.orient_wb_sat.z + G_LOCAL.tint);
     c = c * exp2(params.ev_contrast.x + G_LOCAL.ev);
+    c = smooth_flatten(c, suv);
     // The local base (#650): how bright this pixel's surroundings are, in proportion to the pixel.
     G_RATIO = 1.0;
     let base_log = textureSampleLevel(base_img, samp, suv, 0.0).r;

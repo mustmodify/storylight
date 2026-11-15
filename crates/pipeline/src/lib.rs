@@ -1616,6 +1616,207 @@ fn build_base(device: &wgpu::Device, queue: &wgpu::Queue, pass: &BasePass, image
     Some(BasePlane { texture, view })
 }
 
+// ---- Smooth's field (#907) ------------------------------------------------------------------------------------
+
+/// The side of the field's square grid, in texels: the whole picture, stretched to it (`smooth::sigma_texels` works out the sigmas per axis).
+const SMOOTH_SIDE: u32 = 256;
+/// Bytes between the per-step parameter slots of [`SmoothPass`] (a dynamic uniform offset must be a multiple of 256).
+const SMOOTH_SLOT: u64 = 256;
+/// Steps of the field's build (smooth.wgsl): the input, the blurs of the first broad level and of the 8 px level, the lit test, two more blur pairs, the final.
+const SMOOTH_STEPS: u64 = 11;
+
+/// The compute passes that build Smooth's field into the viewport's plane (smooth.wgsl; smooth.rs is its CPU twin). Made the first time a mask has Smooth.
+struct SmoothPass {
+    layout: wgpu::BindGroupLayout,
+    /// input, blur, lit, final.
+    pipelines: [wgpu::ComputePipeline; 4],
+    /// rgba32float scratch planes of the grid's size: A (input), T (a blur's first half), C (first broad level), D (8 px blur), E (lit), F (broad), G (feather).
+    scratch: Vec<wgpu::TextureView>,
+    /// 1 x 1 textures for the bindings a step does not use (the layout has every entry for every step).
+    dummy_read: wgpu::TextureView,
+    dummy_write32: wgpu::TextureView,
+    dummy_write16: wgpu::TextureView,
+    uniform: wgpu::Buffer,
+}
+
+impl SmoothPass {
+    fn new(device: &wgpu::Device) -> Option<Self> {
+        let c = wgpu::ShaderStages::COMPUTE;
+        let d2 = wgpu::TextureViewDimension::D2;
+        let tex = |binding: u32, filterable: bool, dim: wgpu::TextureViewDimension| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: c,
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable }, view_dimension: dim, multisampled: false },
+            count: None,
+        };
+        let storage = |binding: u32, format| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: c,
+            ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: d2 },
+            count: None,
+        };
+        let uniform_entry = |binding: u32, dynamic: bool| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: c,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: dynamic, min_binding_size: None },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("smooth-bind"),
+            entries: &[
+                tex(0, true, d2),
+                wgpu::BindGroupLayoutEntry { binding: 1, visibility: c, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                uniform_entry(2, false),
+                tex(5, true, d2),
+                uniform_entry(6, false),
+                tex(7, true, wgpu::TextureViewDimension::D2Array),
+                tex(8, false, d2),
+                tex(20, false, d2),
+                tex(21, false, d2),
+                tex(22, false, d2),
+                storage(23, wgpu::TextureFormat::Rgba32Float),
+                storage(24, wgpu::TextureFormat::Rgba16Float),
+                uniform_entry(25, true),
+            ],
+        });
+        let source = format!("{}\n{}", include_str!("shaders/pipeline_common.wgsl"), include_str!("shaders/smooth.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("smooth"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("smooth-layout"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
+        let make = |entry: &str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pl),
+                module: &shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let pipelines = [make("smooth_input_cs"), make("smooth_blur_cs"), make("smooth_lit_cs"), make("smooth_final_cs")];
+        let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING;
+        let plane = |label: &str, side: u32, format| allocate_texture(device, label, side, side, 1, format, usage).ok().map(|t| t.create_view(&Default::default()));
+        let mut scratch = Vec::new();
+        for i in 0..7 {
+            scratch.push(plane(&format!("smooth-{i}"), SMOOTH_SIDE, wgpu::TextureFormat::Rgba32Float)?);
+        }
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("smooth-params"),
+            size: SMOOTH_SLOT * SMOOTH_STEPS,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Some(Self {
+            layout,
+            pipelines,
+            scratch,
+            dummy_read: plane("smooth-dummy-read", 1, wgpu::TextureFormat::Rgba32Float)?,
+            dummy_write32: plane("smooth-dummy-write32", 1, wgpu::TextureFormat::Rgba32Float)?,
+            dummy_write16: plane("smooth-dummy-write16", 1, wgpu::TextureFormat::Rgba16Float)?,
+            uniform,
+        })
+    }
+}
+
+/// What a Smooth build reads of the viewport.
+struct SmoothInputs<'a> {
+    image: &'a wgpu::TextureView,
+    sampler: &'a wgpu::Sampler,
+    params: &'a wgpu::Buffer,
+    base: &'a wgpu::TextureView,
+    masks: &'a wgpu::Buffer,
+    rasters: &'a wgpu::TextureView,
+    lr: &'a wgpu::TextureView,
+    /// The working image's size and mip count: a grid texel's input is read at the mip whose texel is as big.
+    width: u32,
+    height: u32,
+    mips: u32,
+}
+
+/// The plane Smooth's field is written into: the grid's side, rgba16float, red = log2 of the broad luminance, green = the feathered weight; all zero = none.
+fn smooth_plane(device: &wgpu::Device) -> Option<(wgpu::Texture, wgpu::TextureView)> {
+    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC; // (COPY_SRC: the tests read the field back)
+    let t = allocate_texture(device, "smooth-plane", SMOOTH_SIDE, SMOOTH_SIDE, 1, wgpu::TextureFormat::Rgba16Float, usage).ok()?;
+    let v = t.create_view(&Default::default());
+    Some((t, v))
+}
+
+/// One step of the field's build.
+struct SmoothStep {
+    pipeline: usize,
+    read: [Option<usize>; 3],
+    write: Option<usize>,
+    axis: u32,
+    replicate: u32,
+    sigma: (f32, f32),
+}
+
+/// Build the field of the masks held by the viewport into `plane` (submitted, not waited on): smooth.wgsl's steps, in smooth.rs's order.
+fn build_smooth(device: &wgpu::Device, queue: &wgpu::Queue, pass: &SmoothPass, plane: &wgpu::TextureView, inp: &SmoothInputs) {
+    let aspect = inp.width as f32 / inp.height.max(1) as f32;
+    let side = SMOOTH_SIDE as usize;
+    let sl = smooth::sigma_texels(smooth::SIGMA_LARGE, side, side, aspect);
+    let sf = smooth::sigma_texels(smooth::SIGMA_FEATHER, side, side, aspect);
+    let sn = smooth::sigma_texels(smooth::SIGMA_LIT, side, side, aspect);
+    let lod = (inp.width.max(inp.height) as f32 / SMOOTH_SIDE as f32).max(1.0).log2().min(inp.mips.saturating_sub(1) as f32);
+    let (a, t, c, d, e, f, g) = (0usize, 1usize, 2usize, 3usize, 4usize, 5usize, 6usize);
+    let blur = |src: usize, dst: usize, axis: u32, replicate: u32, sigma: (f32, f32)| SmoothStep { pipeline: 1, read: [Some(src), None, None], write: Some(dst), axis, replicate, sigma };
+    let steps = [
+        SmoothStep { pipeline: 0, read: [None, None, None], write: Some(a), axis: 0, replicate: 0, sigma: (0.0, 0.0) },
+        blur(a, t, 0, 0, sl),
+        blur(t, c, 1, 0, sl),
+        blur(a, t, 0, 1, sn),
+        blur(t, d, 1, 1, sn),
+        SmoothStep { pipeline: 2, read: [Some(a), Some(c), Some(d)], write: Some(e), axis: 0, replicate: 0, sigma: (0.0, 0.0) },
+        blur(e, t, 0, 0, sl),
+        blur(t, f, 1, 0, sl),
+        blur(e, t, 0, 1, sf),
+        blur(t, g, 1, 1, sf),
+        SmoothStep { pipeline: 3, read: [Some(f), Some(g), Some(a)], write: None, axis: 0, replicate: 0, sigma: (0.0, 0.0) },
+    ];
+    debug_assert_eq!(steps.len() as u64, SMOOTH_STEPS);
+    let mut words = vec![0u32; (SMOOTH_SLOT * SMOOTH_STEPS / 4) as usize];
+    for (i, s) in steps.iter().enumerate() {
+        let at = i * (SMOOTH_SLOT / 4) as usize;
+        let row: [u32; 12] = [
+            SMOOTH_SIDE, SMOOTH_SIDE, s.axis, s.replicate, s.sigma.0.to_bits(), s.sigma.1.to_bits(), lod.to_bits(),
+            smooth::LIT_DROP_EV.to_bits(), smooth::WEIGHT_MIN.to_bits(), 0, 0, 0,
+        ];
+        words[at..at + 12].copy_from_slice(&row);
+    }
+    queue.write_buffer(&pass.uniform, 0, bytemuck::cast_slice(&words));
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("smooth") });
+    for (i, s) in steps.iter().enumerate() {
+        let read = |k: usize| s.read[k].map_or(&pass.dummy_read, |ix| &pass.scratch[ix]);
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("smooth-bind"),
+            layout: &pass.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(inp.image) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(inp.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: inp.params.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(inp.base) },
+                wgpu::BindGroupEntry { binding: 6, resource: inp.masks.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(inp.rasters) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(inp.lr) },
+                wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(read(0)) },
+                wgpu::BindGroupEntry { binding: 21, resource: wgpu::BindingResource::TextureView(read(1)) },
+                wgpu::BindGroupEntry { binding: 22, resource: wgpu::BindingResource::TextureView(read(2)) },
+                wgpu::BindGroupEntry { binding: 23, resource: wgpu::BindingResource::TextureView(s.write.map_or(&pass.dummy_write32, |ix| &pass.scratch[ix])) },
+                wgpu::BindGroupEntry { binding: 24, resource: wgpu::BindingResource::TextureView(if s.write.is_none() { plane } else { &pass.dummy_write16 }) },
+                wgpu::BindGroupEntry {
+                    binding: 25,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &pass.uniform, offset: 0, size: std::num::NonZeroU64::new(48) }),
+                },
+            ],
+        });
+        let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("smooth"), timestamp_writes: None });
+        cp.set_pipeline(&pass.pipelines[s.pipeline]);
+        cp.set_bind_group(0, &bind, &[(i as u64 * SMOOTH_SLOT) as u32]);
+        cp.dispatch_workgroups(SMOOTH_SIDE.div_ceil(8), SMOOTH_SIDE.div_ceil(8), 1);
+    }
+    queue.submit([encoder.finish()]);
+}
+
 /// Compute pass that turns a non-raw image's pixels into the working image's
 /// linear light (convert.wgsl), a band of rows at a time: the sRGB curve is
 /// applied on the GPU, not by a table on the render thread. The source is an
@@ -1750,6 +1951,17 @@ impl HistogramPass {
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                // Smooth's field (#907), as the display's binding 10.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
@@ -2193,6 +2405,17 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
                 },
                 count: None,
             },
+            // Smooth's field (#907), read by graded_color: the histogram and the export see it too.
+            wgpu::BindGroupLayoutEntry {
+                binding: 10,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     });
 
@@ -2302,6 +2525,16 @@ pub struct Viewport {
     fade_tex: wgpu::Texture,
     fade_view: wgpu::TextureView,
     mask_fade_for: u32,
+    /// Smooth's field (#907): written by `update_smooth` when a mask has Smooth, all zero (no effect) otherwise. The plane stays one size, for every photo.
+    #[allow(dead_code)]
+    smooth_tex: wgpu::Texture,
+    smooth_view: wgpu::TextureView,
+    /// The compute passes that write it, made the first time they are needed (None: not yet, or the GPU refused).
+    smooth_pass: Option<SmoothPass>,
+    /// What the plane was last built for (masks, exposure, orientation, rasters, image); None: it must be built before the next draw that needs it.
+    smooth_key: Option<u64>,
+    /// The plane holds a field (some mask had Smooth when it was built), so it is cleared when none has.
+    smooth_live: bool,
     /// Lightroom's measured slider effects ([`lr_table_view`]).
     lr_view: wgpu::TextureView,
     /// What is on each raster layer, by the name the caller gave it (an empty one: nothing).
@@ -2485,6 +2718,7 @@ impl Viewport {
         queue.write_buffer(&masks_buf, 0, bytemuck::cast_slice(&masks::pack(&[])));
         let (rasters_tex, rasters_view) = rasters_texture(&device);
         let (fade_tex, fade_view) = fade_texture(&device);
+        let (smooth_tex, smooth_view) = smooth_plane(&device).ok_or_else(|| anyhow!("the GPU refused Smooth's plane"))?;
         let lr_view = lr_table_view(&device, &queue);
 
         let demosaic = DemosaicPass::new(&device);
@@ -2542,6 +2776,11 @@ impl Viewport {
             rasters_view,
             fade_tex,
             fade_view,
+            smooth_tex,
+            smooth_view,
+            smooth_pass: None,
+            smooth_key: None,
+            smooth_live: false,
             mask_fade_for: 0,
             lr_view,
             raster_tags: vec![String::new(); masks::MAX_RASTERS],
@@ -3088,6 +3327,7 @@ impl Viewport {
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&self.fade_view) },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&self.smooth_view) },
             ],
         })
     }
@@ -3704,6 +3944,7 @@ impl Viewport {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let base_view = base.as_ref().map_or(&self.no_base, |b| &b.view);
         self.bind_group = Some(self.display_bind(&view, &view, &self.no_detail, base_view));
+        self.smooth_key = None; // a new image: the field is built again if a mask needs it
         self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("histogram-bind"),
@@ -3717,6 +3958,7 @@ impl Viewport {
                     wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&self.smooth_view) },
                 ],
             })
         });
@@ -3812,6 +4054,7 @@ impl Viewport {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let base_view = base.as_ref().map_or(&self.no_base, |b| &b.view);
         self.bind_group = Some(self.display_bind(&view, &view, &self.no_detail, base_view));
+        self.smooth_key = None; // a new image: the field is built again if a mask needs it
         self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("histogram-bind"),
@@ -3825,6 +4068,7 @@ impl Viewport {
                     wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&self.smooth_view) },
                 ],
             })
         });
@@ -4115,6 +4359,7 @@ impl Viewport {
         for ([px, py, pw, ph], (sx, sy), u) in &draws {
             let (px, py, pw, ph, sx, sy) = (*px, *py, *pw, *ph, *sx, *sy);
             self.write_params(orient, sx, sy, previewing, img_aspect, u);
+            self.update_smooth();
 
             let mut encoder = self
                 .device
@@ -4220,6 +4465,48 @@ impl Viewport {
         self.raster_tags.get(layer).map_or("", |s| s.as_str())
     }
 
+    /// Bring Smooth's field up to date (#907): built into the plane when a mask has Smooth and something it depends on changed (the masks, their rasters, the
+    /// exposure, the orientation, the image), and cleared once when the last Smooth is turned off. Call after `write_params` (it reads the params and
+    /// the masks as uploaded). Cheap when nothing changed, free when no mask has Smooth.
+    fn update_smooth(&mut self) {
+        let active = self.masks.iter().any(|m| m.local.smooth > 0.0);
+        if !active && !self.smooth_live {
+            return;
+        }
+        let Some(img) = &self.image else { return };
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for f in masks::pack(&self.masks) {
+            f.to_bits().hash(&mut h);
+        }
+        (self.params.exposure_ev.to_bits(), self.params.rotate_quarters, img.width, img.height, img.orientation).hash(&mut h);
+        self.raster_tags.hash(&mut h);
+        let key = h.finish();
+        if self.smooth_key == Some(key) {
+            return;
+        }
+        if self.smooth_pass.is_none() {
+            self.smooth_pass = SmoothPass::new(&self.device);
+        }
+        let Some(pass) = &self.smooth_pass else { return };
+        let base = img.base.as_ref().map_or(&self.no_base, |b| &b.view);
+        let inp = SmoothInputs {
+            image: &img.view,
+            sampler: &self.sampler,
+            params: &self.params_buf,
+            base,
+            masks: &self.masks_buf,
+            rasters: &self.rasters_view,
+            lr: &self.lr_view,
+            width: img.width,
+            height: img.height,
+            mips: img.texture.mip_level_count(),
+        };
+        build_smooth(&self.device, &self.queue, pass, &self.smooth_view, &inp);
+        self.smooth_key = Some(key);
+        self.smooth_live = active;
+    }
+
     fn write_params(&self, orient: f32, sx: f32, sy: f32, preview: bool, aspect: f32, u: &PaneUniform) {
         let (view, outline, label, band, detail) = (u.view, u.outline, u.label, u.band, u.detail);
         let p = &self.params;
@@ -4321,6 +4608,17 @@ impl Viewport {
     /// render-hot-path frame during a drag). Fails while the histogram shader is
     /// still compiling after the viewport was created (a few seconds at most): ask again.
     pub fn histogram(&mut self) -> Result<HistogramData> {
+        // The params and Smooth's field first (the field is built with the viewport's own `&mut`): the histogram reads both as they are uploaded here.
+        let prepared = self.image.as_ref().map(|img| {
+            let orient = compose_quarter_turns(img.orientation, self.params.rotate_quarters);
+            let (w, h) = (img.width as f32, img.height as f32);
+            let (dw, dh) = if matches!(orient, 5 | 6 | 7 | 8) { (h, w) } else { (w, h) };
+            (orient as f32, dw / dh.max(1e-6))
+        });
+        if let Some((orient, aspect)) = prepared {
+            self.write_params(orient, 1.0, 1.0, false, aspect, &PaneUniform::WHOLE);
+            self.update_smooth();
+        }
         let Some(hp) = &self.histogram else {
             return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
         };
@@ -4340,7 +4638,6 @@ impl Viewport {
         let orient = compose_quarter_turns(img.orientation, self.params.rotate_quarters);
         let rotated = matches!(orient, 5 | 6 | 7 | 8);
         let (dw, dh) = if rotated { (h as f32, w as f32) } else { (w as f32, h as f32) };
-        self.write_params(orient as f32, 1.0, 1.0, false, dw / dh.max(1e-6), &PaneUniform::WHOLE);
         self.queue.write_buffer(&hp.buckets_buf, 0, &[0u8; 1024 * 4]);
 
         let Some(bg) = &self.histogram_bind_group else {
@@ -4766,6 +5063,7 @@ mod tests {
     mod non_raw_open;
     mod raw_reads;
     mod slider_strips;
+    mod smooth_gpu;
     mod texture;
 
     // --- highlight reconstruction (the magenta-sky fix) ---------------------
@@ -5152,6 +5450,7 @@ mod tests {
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&no_rasters.1) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&no_lr) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&no_fade) },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&no_base) },
             ],
         });
 
