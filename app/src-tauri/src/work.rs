@@ -73,6 +73,12 @@ fn apply_band(queue: &WorkQueue, band: Band, disk_full: bool) -> bool {
     red
 }
 
+/// Is anything in the queue actually kept back at red? Only the lanes behind `Open` are (the limit at red is `Open`): the on-screen
+/// collection's own work (#926) is foreground, runs, and is no "chore waiting" for the Tasks panel or the busy banner JW reads.
+fn chores_are_held(queue: &WorkQueue) -> bool {
+    queue.len_by_lane().iter().enumerate().any(|(i, n)| *n > 0 && i > Lane::Open as usize)
+}
+
 /// Held while chores are kept back at red: counts as a chore waiting at red (the
 /// 15-minute banner).
 /// and whether it is held for a full disk (counted as a catalog-write waiter, so the banner says "disk") or for the processor.
@@ -88,7 +94,7 @@ static HOLD: Mutex<Option<(bool, tasks::RedHold)>> = Mutex::new(None);
 pub fn on_health(band: Band, disk_full: bool) {
     let Some(rt) = RUNTIME.get() else { return };
     let red = apply_band(&rt.queue, band, disk_full);
-    let waiting = red && !rt.queue.is_empty();
+    let waiting = red && chores_are_held(&rt.queue);
     let mut hold = lock(&HOLD);
     // The reason can change while held (the disk fills while the processor was red): count the hold where the banner looks.
     let reason_changed = hold.as_ref().is_some_and(|h| h.0 != disk_full);
@@ -1234,6 +1240,18 @@ mod tests {
         assert!(!apply_band(&q, Band::Green, false), "space freed");
         eventually("the chores to run once the disk has room", || measured.load(SeqCst) == 4);
         workers.stop();
+    }
+
+    /// #926: the busy banner and the Tasks panel count only jobs red really holds: a queue holding nothing but foreground work is not "waiting".
+    #[test]
+    fn only_jobs_behind_the_open_lane_count_as_held_chores() {
+        let dir = folder("held", &["a.jpg", "b.jpg"]);
+        let q = WorkQueue::new();
+        assert!(!chores_are_held(&q), "an empty queue holds nothing");
+        begin_quality(&q, &dir, Vec::new(), Box::new(|| {})); // Collection-lane chores
+        assert!(chores_are_held(&q), "chores queued behind the open lane are held at red");
+        q.reprioritise(|j| (Lane::Open, j.order));
+        assert!(!chores_are_held(&q), "all of it foreground: nothing is held, nothing is waiting");
     }
 
     /// #926 (JW 11-15: stacking of the collection ON SCREEN was paused by the health guard, "staring at an almost blank screen"): at red
