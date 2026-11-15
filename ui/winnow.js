@@ -1,6 +1,6 @@
 // Winnow: choosing the best frames of a stack side by side (docs/design/compare-view.md,
 // #579). Since #751 (JW, 2026-10-11) it is winnow-view: a whole-window screen like full-view, with only the
-// stack's photos on it, a page of at most WINNOW_PAGE_MAX at a time, each as large as the window allows in its
+// stack's photos on it, a page of at most WINNOW_PAGE_MAX at a time (fewer when the window is small, #904), every photo of a page the same height (the largest the page fits at), each in its
 // own shape, "no bands at all" ("We just want to view the images max size available"). The drawer's own figures
 // stay the photos (so flags, selection, the cursor, trophies and the hold-to-zoom keep working): while it is on, the
 // app's header and banners, the stack column, the stack's header and preview-view are hidden (body.winnow-view)
@@ -64,72 +64,6 @@ function winnowPages(items, max = WINNOW_PAGE_MAX) {
     at += size;
   }
   return out;
-}
-
-/// The grid that makes `aspects` (width / height of each frame) as large as the room
-/// allows: columns x rows with equal cells, each frame fitted into its cell keeping its
-/// own aspect. Returns { cols, rows, cellW, cellH } for a `w` x `h` area with `gap`.
-function winnowGrid(aspects, w, h, gap = 6) {
-  const n = aspects.length;
-  if (!n || w <= 0 || h <= 0) return { cols: 1, rows: 1, cellW: Math.max(0, w), cellH: Math.max(0, h) };
-  let best = null;
-  for (let cols = 1; cols <= n; cols++) {
-    const rows = Math.ceil(n / cols);
-    const cellW = (w - gap * (cols - 1)) / cols;
-    const cellH = (h - gap * (rows - 1)) / rows;
-    if (cellW <= 0 || cellH <= 0) continue;
-    // The area the frames actually cover: each fitted into its cell.
-    let area = 0;
-    for (const a of aspects) {
-      const fw = Math.min(cellW, cellH * a);
-      area += fw * (fw / a);
-    }
-    if (!best || area > best.area + 1e-6) best = { cols, rows, cellW, cellH, area };
-  }
-  return best ? { cols: best.cols, rows: best.rows, cellW: best.cellW, cellH: best.cellH } : { cols: 1, rows: n, cellW: w, cellH: h / n };
-}
-
-/// Does this page mix landscape and portrait frames?
-function winnowMixed(aspects) {
-  return aspects.some((a) => a > 1.05) && aspects.some((a) => a < 0.95);
-}
-
-/// Rows for a page of mixed orientations (the doc, 3.2): frames in order, each row one
-/// height shared by its frames, each frame keeping its own aspect, the rows scaled to fit
-/// the `w` x `h` room. The number of rows is the one that covers the most picture.
-/// Returns [{ h, items: [{ index, w, h }] }].
-function winnowRows(aspects, w, h, gap = 6) {
-  const n = aspects.length;
-  const total = aspects.reduce((s, a) => s + a, 0);
-  let best = null;
-  for (let r = 1; r <= n; r++) {
-    // Cut the frames into r runs of about equal summed aspect (equal row heights).
-    const groups = [];
-    let cur = [], sum = 0;
-    for (let i = 0; i < n; i++) {
-      cur.push(i);
-      sum += aspects[i];
-      const rowsLeft = r - groups.length - 1;
-      const framesLeft = n - i - 1;
-      if (rowsLeft > 0 && (sum >= total / r || framesLeft === rowsLeft)) {
-        groups.push(cur);
-        cur = [];
-        sum = 0;
-      }
-    }
-    if (cur.length) groups.push(cur);
-    const heights = groups.map((g) => (w - gap * (g.length - 1)) / g.reduce((s, i) => s + aspects[i], 0));
-    const room = h - gap * (groups.length - 1);
-    const scale = Math.min(1, room / heights.reduce((s, x) => s + x, 0));
-    if (!(scale > 0)) continue;
-    const rows = groups.map((g, k) => ({
-      h: heights[k] * scale,
-      items: g.map((i) => ({ index: i, w: heights[k] * scale * aspects[i], h: heights[k] * scale })),
-    }));
-    const area = rows.reduce((s, row) => s + row.items.reduce((t, it) => t + it.w * it.h, 0), 0);
-    if (!best || area > best.area + 1e-6) best = { rows, area };
-  }
-  return best ? best.rows : [];
 }
 
 // ---- the view -----------------------------------------------------------------------
@@ -202,7 +136,7 @@ function winnowSetPass(pass) {
 
 function winnowMovePage(delta) {
   if (!winnowState.on) return;
-  const pages = winnowPages(winnowPassFigures()).length;
+  const pages = winnowPages(winnowPassFigures(), winnowPageCap()).length;
   winnowState.page = Math.max(0, Math.min(pages - 1, winnowState.page + delta));
   winnowPaintHeader();
   layoutDrawer();
@@ -211,7 +145,7 @@ function winnowMovePage(delta) {
 /// Bring the page holding the cursor frame on screen (the arrows cross page edges).
 function winnowShowFocus() {
   if (!winnowState.on || !focusFile) return;
-  const pages = winnowPages(winnowPassFigures());
+  const pages = winnowPages(winnowPassFigures(), winnowPageCap());
   const at = pages.findIndex((p) => p.some((f) => f.dataset.file === focusFile));
   if (at >= 0 && at !== winnowState.page) {
     winnowState.page = at;
@@ -245,7 +179,7 @@ function winnowPaintHeader() {
   const loupe = document.querySelector(".stack-loupe");
   if (!loupe) return;
   if (typeof paintViewCard === "function") paintViewCard(); // the View card's Grid / Winnow follows the W key (#808)
-  const pages = winnowState.on ? winnowPages(winnowPassFigures()).length || 1 : 0;
+  const pages = winnowState.on ? winnowPages(winnowPassFigures(), winnowPageCap()).length || 1 : 0;
   const page = Math.min(winnowState.page, Math.max(0, pages - 1)) + 1;
   // The title names the page while Winnow is on (#586).
   if (openCollection) setWindowTitle(openCollection.name, winnowState.title, winnowState.on ? WINNOW_WORDS.page(page, pages) : "");
@@ -299,23 +233,45 @@ function winnowPaintHeader() {
 /// { mode: "grid", cols, cellW, cellH, boxes } (equal cells, each photo fitted into its cell) or { mode: "rows", boxes }
 /// (mixed orientations: rows that share a height), `boxes` the width and height of every tile, in order.
 function winnowArrange(ars, w, h, gap, x, y) {
-  const fit = (cellW, cellH, a) => {
-    const pw = Math.max(1, Math.min(cellW - x, (cellH - y) * a));
-    return { w: Math.floor(pw) + x, h: Math.floor(pw / a) + y };
+  // ONE height for every photo of the page (#904): the tallest at which the photos, flowed in order into rows of the room's width, still fit the room's
+  // height. Row after row of a different height made a lone portrait taller than its neighbours, and a landscape on a row of its own could outgrow the room.
+  const tileW = (hh, a) => Math.floor(hh * a) + x;
+  const flow = (hh) => {
+    let rows = 1, cur = 0;
+    for (const a of ars) {
+      const tw = tileW(hh, a);
+      if (cur > 0 && cur + gap + tw > w) { rows++; cur = tw; } else cur += (cur > 0 ? gap : 0) + tw;
+    }
+    return rows;
   };
-  if (true) {
-    // Rows that share a height, whatever the orientations (#751: with equal cells the photos sit apart, which is a band): the arrangement
-    // of winnowRows, then each row's height again with the tile's extras. winnowGrid stays for the pages' own arithmetic.
-    const groups = winnowRows(ars, w, h, gap).map((r) => r.items.map((it) => it.index));
-    const hs = groups.map((g) => Math.max(1, (w - gap * (g.length - 1) - x * g.length) / g.reduce((sum, i) => sum + ars[i], 0)));
-    const room = h - gap * (groups.length - 1) - y * groups.length;
-    const scale = Math.min(1, room / hs.reduce((sum, v) => sum + v, 0));
-    const boxes = new Array(ars.length);
-    groups.forEach((g, k) => g.forEach((i) => { boxes[i] = { w: Math.floor(hs[k] * scale * ars[i]) + x, h: Math.floor(hs[k] * scale) + y }; }));
-    return { mode: "rows", boxes };
-  }
-  const g = winnowGrid(ars, w, h, gap);
-  return { mode: "grid", cols: g.cols, cellW: Math.floor(g.cellW), cellH: Math.floor(g.cellH), boxes: ars.map((a) => fit(g.cellW, g.cellH, a)) };
+  const fits = (hh) => ars.every((a) => tileW(hh, a) <= w) && flow(hh) * (hh + y) + (flow(hh) - 1) * gap <= h;
+  let lo = 1, hi = Math.max(1, h - y);
+  if (!fits(lo)) hi = lo; // a room too small for any size: the smallest tiles, never bigger than the room allows
+  else for (let k = 0; k < 24; k++) { const mid = (lo + hi) / 2; if (fits(mid)) lo = mid; else hi = mid; }
+  const hh = Math.max(1, Math.floor(lo));
+  return { mode: "rows", rowH: hh, boxes: ars.map((a) => ({ w: tileW(hh, a), h: hh + y })) };
+}
+
+/// The room a Winnow page has: the drawer's scroll area less its padding, { w, h }, or null when there is none to measure.
+function winnowRoom(grid) {
+  const scroll = (grid && grid.closest(".loupe-scroll")) || document.querySelector(".stack-loupe .loupe-scroll");
+  if (!scroll) return null;
+  const sc = getComputedStyle(scroll);
+  return {
+    w: scroll.clientWidth - (parseFloat(sc.paddingLeft) || 0) - (parseFloat(sc.paddingRight) || 0),
+    h: scroll.clientHeight - (parseFloat(sc.paddingTop) || 0) - (parseFloat(sc.paddingBottom) || 0),
+  };
+}
+
+/// Fewest picture height a page is worth, and the most photos a page of this room holds at it (#904: fewer per page when the window is small,
+/// so a photo is never a thumbnail; WINNOW_PAGE_MAX is still the most).
+const WINNOW_MIN_H = 130;
+function winnowPageCap(room = winnowRoom()) {
+  if (!room || room.w <= 0 || room.h <= 0) return WINNOW_PAGE_MAX;
+  const x = winnowState.details ? 8 : 0, y = winnowState.details ? TILE_LINE + 8 : 0, gap = 8;
+  const rows = Math.max(1, Math.floor((room.h + gap) / (WINNOW_MIN_H + y + gap)));
+  const across = Math.max(1, Math.floor((room.w + gap) / (WINNOW_MIN_H * 1.5 + x + gap)));
+  return Math.max(1, Math.min(WINNOW_PAGE_MAX, rows * across));
 }
 
 /// layoutDrawer's Winnow half: one page of the pass's figures, as large as the window allows, in the arrangement that
@@ -325,7 +281,8 @@ function winnowLayout(grid) {
   grid.classList.add("winnow");
   const figs = Array.prototype.filter.call(grid.children, (el) => el.tagName === "FIGURE");
   const inPass = winnowState.pass === 2 ? figs.filter((f) => flagOf(f.dataset.path) === 1) : figs;
-  const pages = winnowPages(inPass);
+  const room = winnowRoom(grid);
+  const pages = winnowPages(inPass, winnowPageCap(room));
   winnowState.page = Math.max(0, Math.min(pages.length - 1, winnowState.page));
   const page = pages[winnowState.page] || [];
   const onPage = new Set(page);
@@ -338,10 +295,8 @@ function winnowLayout(grid) {
     grid.style.removeProperty("--winnow-cols");
     return true;
   }
-  const scroll = grid.closest(".loupe-scroll");
-  const sc = scroll ? getComputedStyle(scroll) : null;
-  const w = scroll ? scroll.clientWidth - (parseFloat(sc.paddingLeft) || 0) - (parseFloat(sc.paddingRight) || 0) : grid.clientWidth;
-  const h = scroll ? scroll.clientHeight - (parseFloat(sc.paddingTop) || 0) - (parseFloat(sc.paddingBottom) || 0) : 400;
+  const w = room ? room.w : grid.clientWidth;
+  const h = room ? room.h : 400;
   winnowDeclarePage(page);
   if (w <= 0 || h <= 0) return true;
   const GAP = 8;
