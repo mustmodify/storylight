@@ -12,7 +12,8 @@
 //!
 //! Slice 2 (#828, JW 171): eight built-ins also carry Develop > Color numbers (the colour mixer and the colour grading). Those are NOT matched:
 //! they are creative intent (a teal-and-orange split is the same choice on any photo, not a correction for the light), so a vibe puts them on as
-//! absolute values times its Strength, on top of the tone and colour solve. The delta of such a built-in is measured from its Light and Colour
+//! absolute values, blended in from the photo's own by its Strength (#912: new = current + Strength x (vibe - current)), on top of the tone and
+//! colour solve. The delta of such a built-in is measured from its Light and Colour
 //! numbers only (`params_on` leaves the mixer and grading keys alone), or the solve would chase with Saturation and Temp what the mixer is about to do.
 
 use crate::look::{ColourTargets, GradingTargets, LightTargets, LookTargets, MixerTargets, L_PERCENTILES};
@@ -85,7 +86,7 @@ pub struct Builtin {
     /// One line: what it does to a picture.
     pub about: &'static str,
     /// The authored numbers (Develop's units): the sliders a look decides (Light and Colour), which are solved, and the colour mixer's and the
-    /// grading's (`hsl_*`, `grading_*`), which are put on as they are, times Strength.
+    /// grading's (`hsl_*`, `grading_*`), which are put on as they are, blended in by Strength.
     pub settings: &'static [(&'static str, f32)],
     /// What those numbers do, measured (the builtin_vibes example writes `builtin_vibes_deltas.rs`).
     pub delta: LookDelta,
@@ -148,12 +149,6 @@ pub fn is_colour_group_key(key: &str) -> bool {
     key.starts_with("hsl_") || key.starts_with("grading_")
 }
 
-/// Does a setting of the colour mixer or the grading stand for an AMOUNT (so Strength scales it), or for a place (a wheel's hue in degrees, Blending, Balance:
-/// where the tint sits, not how much)?
-pub fn colour_key_is_amount(key: &str) -> bool {
-    !(key.starts_with("grading_") && (key.ends_with("_hue") || key == "grading_blending" || key == "grading_balance"))
-}
-
 const fn d(name: &'static str, group: &'static str, about: &'static str, settings: &'static [(&'static str, f32)]) -> Def {
     Def { name, group, about, settings }
 }
@@ -178,7 +173,7 @@ const DEFS: [Def; COUNT] = [
     d("Golden light", "Time and weather", "Warm light, the highlights eased, the colour lifted.", &[("temp", 18.0), ("tint", 4.0), ("highlights", -15.0), ("shadows", 8.0), ("vibrance", 12.0)]),
     d("Cool morning", "Time and weather", "Cool and clear, a touch lighter.", &[("exposure", 0.1), ("temp", -16.0), ("tint", -3.0), ("highlights", -10.0), ("vibrance", 8.0)]),
     d("Overcast lift", "Time and weather", "For grey days: a little warmth, more contrast, the shadows opened.", &[("exposure", 0.15), ("temp", 8.0), ("contrast", 12.0), ("highlights", -10.0), ("shadows", 15.0), ("vibrance", 14.0)]),
-    // slice 2 (#828, JW 171): the tone and colour numbers are solved; the hsl_* and grading_* ones are put on as they are, times Strength
+    // slice 2 (#828, JW 171): the tone and colour numbers are solved; the hsl_* and grading_* ones are put on as authored, blended in by Strength
     d("Amber and steel", "Split tone", "Warm amber in the highlights, cool steel blue in the shadows.", &[("contrast", 6.0), ("vibrance", 6.0), ("grading_shadows_hue", 220.0), ("grading_shadows_sat", 16.0), ("grading_highlights_hue", 40.0), ("grading_highlights_sat", 26.0), ("grading_balance", -10.0)]),
     d("Deep blue and ice", "Split tone", "Deep blue-violet in the shadows, a pale icy cyan in the highlights.", &[("contrast", 8.0), ("temp", -4.0), ("grading_shadows_hue", 250.0), ("grading_shadows_sat", 22.0), ("grading_highlights_hue", 190.0), ("grading_highlights_sat", 14.0)]),
     d("Teal and orange", "Split tone", "Teal shadows and orange highlights, the skin and the sky pulled apart.", &[("contrast", 10.0), ("vibrance", 8.0), ("grading_shadows_hue", 190.0), ("grading_shadows_sat", 30.0), ("grading_highlights_hue", 35.0), ("grading_highlights_sat", 30.0), ("hsl_sat_orange", 12.0), ("hsl_lum_blue", -10.0), ("hsl_sat_aqua", 8.0)]),
