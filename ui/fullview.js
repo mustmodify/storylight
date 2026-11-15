@@ -31,9 +31,27 @@ let FV_DEEP_MS = 180;       // how long the view rests before the full-resolutio
 
 /// The frames a full-view steps through: the open drawer's order when it is showing, else the
 /// stack's own; hidden ones (a Lightroom-merged DNG, a flag the filter hides) are skipped.
-function fullViewFrames(g) {
+function fullViewFrames(g, collection = false) {
+  if (collection) return collectionCoverFrames();
   const drawer = stackOpen() && loupeFrames.length ? loupeFrames : g.frames;
   return drawer.filter((f) => !isIgnored(f) && framePasses(f.path));
+}
+
+/// The photos full-view steps through when it was opened on a single from the collection's grid (#928): each card's photo, in
+/// the grid's order (a stack shows its cover), the ones the flag filter hides left out.
+function collectionCoverFrames() {
+  const out = [];
+  for (const s of visibleStacks(groupings, flagFilter)) {
+    const cover = s.frames.length > 1 ? rankFrames(s.frames).winner || s.frames[0] : s.frames[0];
+    if (cover && !isIgnored(cover) && framePasses(cover.path)) out.push(cover);
+  }
+  return out;
+}
+
+/// Double-click or Enter on a single (an unstacked photo): full-view on it, stepping through the collection's photos (#928). False when
+/// the photo is not among the ones the grid shows.
+function openSingleInFullView(g) {
+  return !!g.frames[0] && fullViewOpen(g.frames[0].path, g, { collection: true });
 }
 
 /// The index a step of `delta` from `index` lands on in a stack of `count`, or -1 at either end.
@@ -172,9 +190,9 @@ function fullViewEl() {
 }
 
 /// Open full-view on `path`, a frame of `g`. False when the photo is not in the stack.
-function fullViewOpen(path, g, { fromPreview = false } = {}) {
+function fullViewOpen(path, g, { fromPreview = false, collection = false } = {}) {
   if (!g) return false;
-  const frames = fullViewFrames(g);
+  const frames = fullViewFrames(g, collection);
   const index = frames.findIndex((f) => f.path === path);
   if (index < 0) return false;
   // fromPreview: it was opened from preview-view (level 3), which is where Back returns to (#743)
@@ -182,7 +200,7 @@ function fullViewOpen(path, g, { fromPreview = false } = {}) {
   // and the centre) is in the store, view.library.full, and reads and writes of those four go there.
   if (g.key !== SLState.GRID_KEY && !SL.getState().data.stacks[g.key]) SL.dispatch({ type: "fact/stack.put", stack: g }); // the stack it steps through is among the stacks (the Grid view's synthetic one is derived instead, #839)
   if (fullView) { fullViewDeepRelease(); fullViewDeepReset(); } // one already open (/full again): the backend's hold on its photo goes first (#849)
-  fullView = { full: null, deep: null, deepAsks: 0, deepUrl: "", deepTimer: null, deepSeq: 0, deepHeld: false };
+  fullView = { collection, full: null, deep: null, deepAsks: 0, deepUrl: "", deepTimer: null, deepSeq: 0, deepHeld: false };
   let fvMemo = { g: null, paths: null, frames: null };
   Object.defineProperty(fullView, "g", { enumerable: true, configurable: true, get: () => { const st = SL.getState(); return SLState.stackByKey(st.view, st.data, (st.view.library.full || {}).stack); } });
   Object.defineProperty(fullView, "fromPreview", { enumerable: true, configurable: true, get: () => !!(SL.getState().view.library.full || {}).fromPreview });
@@ -536,7 +554,7 @@ function fullViewFlag(flag) {
 /// Edit leaves it alone, since Develop's own Back returns here.
 function fullViewClose(focus = true) {
   if (!fullView) return;
-  const { frames, index } = fullView;
+  const { frames, index, collection } = fullView;
   const toPreview = fullView.fromPreview && typeof previewViewIsOpen === "function" && previewViewIsOpen();
   fullViewDeepRelease();
   fullViewDeepReset();
@@ -566,6 +584,16 @@ function fullViewClose(focus = true) {
     const fig = panel.querySelector(`figure[data-file="${CSS.escape(focusFile)}"]`);
     if (fig) fig.scrollIntoView({ block: "nearest" });
   }
+  // Opened on a single from the grid (#928): Esc is the grid with that photo's card selected and in view
+  if (focus && collection && frames[index]) {
+    const shown = groupings.find((x) => x.frames.some((f) => f.path === frames[index].path));
+    if (shown) {
+      selectedGroupings.clear();
+      selectedGroupings.add(shown.key);
+      paintGroupingSelection();
+      document.querySelector(`.grouping[data-key="${CSS.escape(shown.key)}"]`)?.scrollIntoView({ block: "nearest" });
+    }
+  }
   // Back to preview-view on the photo full-view ended on (#743)
   if (toPreview) {
     const path = frames[index].path;
@@ -588,10 +616,12 @@ function fullViewBack() {
 /// cache), so the photo does not blank or turn back into the unedited one while the raw decodes.
 async function fullViewEdit() {
   if (!fullView) return;
-  const { frames, index, g, fromPreview } = fullView;
+  const { frames, index, g, fromPreview, collection } = fullView;
   const path = frames[index].path;
+  // stepped over the collection (#928): the photo shown may be in another stack than the one it was opened on
+  const own = collection ? groupings.find((x) => x.frames.some((f) => f.path === path)) || g : g;
   fullViewClose(false);
-  await editInDevelop(path, g, { fromFullView: true, fromFullViewPreview: fromPreview });
+  await editInDevelop(path, own, { fromFullView: true, fromFullViewPreview: fromPreview, fromFullViewCollection: collection });
 }
 
 // Keys while it is open. Capture phase and stopped: the drawer's and Develop's handlers, which

@@ -6148,6 +6148,43 @@
     } finally { r.done(); }
   });
 
+  section("a single opens in full-view, not Develop, and Esc comes back to its card (#928)", () => {
+    const r = paletteRig();
+    const develop = openInDevelop;
+    let developed = 0;
+    openInDevelop = () => { developed++; };
+    const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    try {
+      const single = groupings.find((x) => x.key === "k3");
+      drillIntoCard(single, null);
+      const shownPath = () => fullView.frames[fullView.index].path;
+      ok("the double-click's route opens full-view on the photo", fullViewIsOpen() && shownPath() === "E:/x/_T1A9001.CR3", String(fullViewIsOpen()));
+      ok("...and not Develop", developed === 0);
+      ok("...stepping through the collection's photos: each stack's cover and the singles", fullView.collection === true && fullView.frames.length === 3 && fullView.frames.some((f) => f.path === "E:/x/_T1A5811.CR3" || f.path === "E:/x/_T1A5812.CR3" || f.path === "E:/x/_T1A5813.CR3"), JSON.stringify(fullView.frames.map((f) => f.path)));
+      const at = fullView.index;
+      press(at < fullView.frames.length - 1 ? "ArrowRight" : "ArrowLeft");
+      ok("an arrow steps to the next photo of the grid", fullView.index !== at && shownPath() !== "E:/x/_T1A9001.CR3");
+      const shown = groupings.find((x) => x.frames.some((f) => f.path === shownPath()));
+      press("Escape");
+      ok("Esc leaves full-view for the collection, no drawer opened", !fullViewIsOpen() && !stackOpen() && openGrouping === null, `${fullViewIsOpen()} ${stackOpen()} ${openGrouping}`);
+      ok("...with the card of the photo that was shown selected", selectedGroupings.size === 1 && selectedGroupings.has(shown.key), [...selectedGroupings].join());
+      selectedGroupings.clear();
+      selectedGroupings.add("k3");
+      press("Enter");
+      ok("Enter on a selected single does the same", fullViewIsOpen() && shownPath() === "E:/x/_T1A9001.CR3" && developed === 0);
+      press("Escape");
+      selectedGroupings.clear();
+      selectedGroupings.add("k2");
+      press("Enter");
+      ok("a real stack still flies open into its drawer", !fullViewIsOpen() && openGrouping === "k2");
+      closeLoupe();
+    } finally {
+      if (fullViewIsOpen()) fullViewClose(false);
+      openInDevelop = develop;
+      r.done();
+    }
+  });
+
   section("/show sets the flag filter (#592)", () => {
     const r = paletteRig();
     try {
