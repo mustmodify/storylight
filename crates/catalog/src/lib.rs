@@ -21,6 +21,9 @@ use storylight_ingest as ing;
 pub mod backup;
 mod search;
 pub mod privacy;
+pub mod statuses;
+use statuses::NEW_IMPORT_STATUS;
+pub use statuses::{CollectionStatus, StatusEdit, STATUS_COLORS, STATUS_NAME_MAX};
 mod sync;
 mod roots;
 pub use roots::{is_overflow_in, refuse_overflow_write, root_of_in, roots_in, validate_folders, library_walk_rules, walk_rules_for, RootKind, RootRef, WalkRules};
@@ -668,6 +671,9 @@ impl CatalogTx<'_> {
             "INSERT INTO collections(path,name,source) VALUES(?1,?2,?3) ON CONFLICT(path) DO NOTHING",
             params![pathkey::canon_keep_case(path), name, source],
         )?;
+        if n > 0 && source == "import" {
+            self.tx.execute(NEW_IMPORT_STATUS, params![pathkey::canon_keep_case(path)])?; // #922: a new import starts at the first status
+        }
         Ok(n > 0)
     }
 
@@ -2291,11 +2297,14 @@ impl Catalog {
         // UI handed them, and every stored path is canonical (see pathkey).
         let path = &pathkey::canon_keep_case(path);
         let conn = self.writer();
-        conn.execute(
+        let n = conn.execute(
             "INSERT INTO collections(path,name,source) VALUES(?1,?2,?3)
              ON CONFLICT(path) DO NOTHING",
             params![path, name, source],
         )?;
+        if n > 0 && source == "import" {
+            conn.execute(NEW_IMPORT_STATUS, params![path])?; // #922: a new import starts at the first status
+        }
         let id: i64 =
             conn.query_row("SELECT id FROM collections WHERE path=?1", [path], |r| r.get(0))?;
         Ok(id)

@@ -42,6 +42,7 @@ pub mod vibe;
 pub mod stack;
 pub mod collection;
 pub mod collection_privacy;
+pub mod collection_status;
 pub mod score;
 pub mod shortlist;
 pub mod tag;

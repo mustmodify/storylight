@@ -171,6 +171,11 @@ const CANNED = {
     { slot: 1, color: "red", name: "Red" }, { slot: 2, color: "yellow", name: "Yellow" }, { slot: 3, color: "green", name: "Green" },
     { slot: 4, color: "blue", name: "Blue" }, { slot: 5, color: "purple", name: "Purple" },
   ],
+  collection_statuses_get: { // #922: the defaults, as a fresh catalog has them; nobody has one; a check sets __SL_CANNED.collection_statuses_get
+    statuses: [{ id: 1, name: "Unprocessed", color: "orange" }, { id: 2, name: "To post", color: "blue" }, { id: 3, name: "Done and posted", color: "green" }],
+    assigned: {}, counts: {}, colors: ["orange", "blue", "green", "red", "yellow", "purple", "teal", "grey"],
+  },
+  collection_statuses_set: null,
   library_scores: {},
   library_shortlist: [], // #839: the canonical paths on the collection's shortlist; a check sets __SL_CANNED.library_shortlist
   library_dims: {},

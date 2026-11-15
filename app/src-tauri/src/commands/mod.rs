@@ -22,7 +22,7 @@ use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
 use crate::mutations::{auto, backdrop, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
-use crate::mutations::{collection, collection_privacy, label_name, overflow, photo_collection, photo_delete, photo_export, photo_remove, timeline};
+use crate::mutations::{collection, collection_privacy, collection_status, label_name, overflow, photo_collection, photo_delete, photo_export, photo_remove, timeline};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -154,6 +154,7 @@ pub fn publish_facts(facts: &[Fact], by: &str, actor: Actor, cause: &str) {
             Fact::Shortlist { path, on } => shortlist::publish_changed(path, *on),
             Fact::Collection { path, name, removed } => collection::publish_changed(path, name, *removed),
             Fact::Privacy { path, archived, sensitive } => collection_privacy::publish_changed(path, *archived, *sensitive),
+            Fact::Status { path, status } => collection_status::publish_changed(path, *status),
             Fact::Moved { from, to, files } => photo_collection::publish_changed(from, to, files),
             Fact::Removed { collection, files, back } => photo_remove::publish_changed(collection, files, *back),
         }
@@ -364,6 +365,11 @@ const COLLECTION_RENAME_AGENT: Agent = Agent {
 const COLLECTION_REMOVE_AGENT: Agent = Agent {
     about: "Remove a collection from the library: the catalog forgets it (it leaves every list and search). Its photos, flags, edits and stacks stay stored, and NO file or folder is touched or deleted; adding the folder again, or history_undo, brings it back whole. One undoable step in the library history (history_undo, no scope). Changes the user's library - use it only when they asked for it.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."}},"required":["collection_id"],"additionalProperties":false}"#,
+};
+
+const COLLECTION_STATUS_AGENT: Agent = Agent {
+    about: "Set, or clear, a collection's status: one of the user's own named, coloured statuses (collection_list shows the list and each collection's; the defaults are Unprocessed, To post, Done and posted, and the user can rename, add and remove them in Settings). Pass `status` (a status's name, whatever the case; null or an empty string clears it). A collection has one status or none; it is kept in the catalog (not the Lightroom sidecar) and the app shows it as a colour on the collection's tile and a dropdown in its header. One undoable step in the library history (history_undo, no scope). Changes the user's library - use it only when they asked for it.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"status":{"type":["string","null"],"description":"The status's name from collection_list; null or an empty string clears it."}},"required":["collection_id","status"],"additionalProperties":false}"#,
 };
 
 const SCORE_AGENT: Agent = Agent {
@@ -624,6 +630,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| collection_privacy::run(c),
         mcp: None,
+    },
+    CommandSpec {
+        id: "collection.status.set",
+        label: "Set a collection's status",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection's folder."},"status":{"type":["integer","string","null"],"description":"A status's id or name; null clears it."},"actor":{"type":"string"}},"required":["path","status"]}"#,
+        enabled: always,
+        run: |c| collection_status::run(c),
+        mcp: Some(COLLECTION_STATUS_AGENT),
     },
     CommandSpec {
         id: "develop.set",

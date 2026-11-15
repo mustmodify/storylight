@@ -1943,6 +1943,33 @@
     [data-label="green"] { --label-color: var(--label-green); }
     [data-label="blue"] { --label-color: var(--label-blue); }
     [data-label="purple"] { --label-color: var(--label-purple); }
+    /* Collection statuses (#922): a colour dot on a Library tile, the dropdown in a collection's header, the Settings rows. The palette is fixed, so
+       the colours stay distinct and readable on the dark UI; orange, blue and green are the starting three. */
+    :root { --status-orange: #ee8a3c; --status-blue: #4f8fe0; --status-green: #5fb36a; --status-red: #e0554f; --status-yellow: #e4c14a; --status-purple: #a566d6; --status-teal: #3fb8b0; --status-grey: #9a9ca3; }
+    .coll-status-dot { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 50%; vertical-align: baseline; margin-right: 6px; background: var(--status-color, transparent); }
+    .coll-status-dot[data-status-color=""] { display: none; }
+    .coll-status-btn .coll-status-dot[data-status-color=""], .coll-status-menu .coll-status-dot[data-status-color=""], .coll-status-row .coll-status-dot[data-status-color=""] { display: inline-block; background: none; box-shadow: inset 0 0 0 1px var(--faint); }
+    .coll-status-dot[data-status-color="orange"] { --status-color: var(--status-orange); }
+    .coll-status-dot[data-status-color="blue"] { --status-color: var(--status-blue); }
+    .coll-status-dot[data-status-color="green"] { --status-color: var(--status-green); }
+    .coll-status-dot[data-status-color="red"] { --status-color: var(--status-red); }
+    .coll-status-dot[data-status-color="yellow"] { --status-color: var(--status-yellow); }
+    .coll-status-dot[data-status-color="purple"] { --status-color: var(--status-purple); }
+    .coll-status-dot[data-status-color="teal"] { --status-color: var(--status-teal); }
+    .coll-status-dot[data-status-color="grey"] { --status-color: var(--status-grey); }
+    .coll-title-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+    .coll-title-row h2 { min-width: 0; }
+    .coll-status-btn { display: inline-flex; align-items: center; gap: 0; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+    .coll-status-btn:hover { background: var(--raised); }
+    .coll-status-btn .coll-status-caret { margin-left: 8px; color: var(--dim); font-size: 11px; }
+    .coll-status-menu button { display: flex; align-items: center; }
+    .coll-status-menu button[aria-checked="true"]::after { content: "✓"; margin-left: auto; padding-left: 14px; color: var(--accent); }
+    .coll-status-list { display: grid; gap: 6px; max-width: 760px; margin: 6px 0; }
+    .coll-status-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .coll-status-row .coll-status-dot { margin-right: 0; }
+    .coll-status-row .coll-status-input { flex: 1; min-width: 160px; }
+    .coll-status-count, .coll-status-ask { color: var(--dim); }
+    .coll-card h3 .coll-status-dot, .lg-head h3 .coll-status-dot { width: 9px; height: 9px; margin-right: 7px; position: relative; top: -1px; }
     .label-names { display: grid; gap: 6px; max-width: 420px; }
     .label-name-row { display: flex; align-items: center; gap: 8px; }
     .label-swatch { flex: none; width: 14px; height: 14px; border-radius: 3px; background: var(--label-color); }
@@ -2459,6 +2486,11 @@
                   reject shows on the picture itself. It is never shown in Develop.</small>
               </label>
             </div>
+            <h3 id="coll-status-heading">Collection statuses</h3>
+            <p class="hint">A collection can have one status, chosen from the dropdown beside its name; the Library shows it as a colour on the collection's tile, and its Filter can show collections by status. A new import starts with the first status; collections you already have start with none. Removing a status in use asks what those collections become.</p>
+            <div id="coll-status-list" class="coll-status-list"></div>
+            <p class="field-error" id="coll-status-error" role="alert" hidden></p>
+            <div class="ov-actions"><button type="button" class="btn" id="coll-status-add">+ Add a status</button></div>
             <h3 id="privacy-heading">Privacy</h3>
             <p class="hint">Which privacy features a collection's Utilities card offers. Switching one off does not clear what is already set.</p>
             <div class="checkline">
@@ -2731,6 +2763,7 @@
   <script src="./import_dups.js"></script>
   <script src="./cards.js"></script>
   <script src="./labels.js"></script>
+  <script src="./collection-status.js"></script>
   <script src="./scores.js"></script>
   <script src="./shortlist.js"></script>
   <script src="./winnow.js"></script>

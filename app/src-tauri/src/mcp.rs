@@ -753,15 +753,18 @@ fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState, place: &
         return Ok(text_reply(said));
     }
     let mut out = String::from(
-        "collection_id | name | frames | dates | stacks | tags | path | access\n",
+        "collection_id | name | frames | dates | stacks | tags | path | access | status\n",
     );
+    let statuses = cat.collection_statuses().map_err(|e| e.to_string())?;
+    let status_ids = cat.collection_status_map().map_err(|e| e.to_string())?;
+    let status_of = |path: &str| status_ids.get(&pathkey::canon(path)).and_then(|id| statuses.iter().find(|s| s.id == *id)).map(|s| s.name.clone()).unwrap_or_else(|| "-".to_string());
     let unopened = kept.iter().filter(|k| k.5.as_ref().is_some_and(|s| s.photos == 0)).count();
     let page: Vec<_> = kept.iter().skip(offset).take(limit).collect();
     for (uuid, path, name, p, shut, summary) in &page {
         let access = crate::privacy::access_words(p, state, now);
         // A Locked collection that is not unlocked in Storylight is its name and nothing else: no counts, dates, tags or folder (#707 item 8c)
         let Some(s) = summary.as_ref().filter(|_| !shut) else {
-            out.push_str(&format!("{uuid} | {name} | - | - | - | - | - | {access}\n"));
+            out.push_str(&format!("{uuid} | {name} | - | - | - | - | - | {access} | -\n"));
             continue;
         };
         let (stacks, singles) = cat.stack_counts(uuid).map_err(|e| e.to_string())?;
@@ -779,7 +782,7 @@ fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState, place: &
                 (n, i) if i >= n => "yes".to_string(),
                 (n, i) => format!("{i}/{n}"),
             },
-            format!("{} | {access}", pathkey::display(path))
+            format!("{} | {access} | {}", pathkey::display(path), status_of(path))
         ));
     }
     out.push_str(
@@ -791,6 +794,10 @@ fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState, place: &
          (a 1 is usually a flag carried in from a sidecar). dates = EXIF capture range. tags = \
          whether the index pass has read every frame (frame_list and photo_search need it).\n",
     );
+    out.push_str(&format!(
+        "status = the collection's status, one of the user's own ('-' means none): {}. collection_status_set changes it.\n",
+        if statuses.is_empty() { "the user has defined none".to_string() } else { statuses.iter().map(|s| format!("{} ({})", s.name, s.color)).collect::<Vec<_>>().join(", ") }
+    ));
     if unopened > 0 {
         out.push_str(&format!("{unopened} collection(s) have not been opened yet.\n"));
     }
@@ -2943,6 +2950,25 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let reply = bus_request(crate::mutations::collection::RENAME, json!({ "path": dir, "name": name, "actor": Actor::Assistant }))?;
             let n = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
             Ok(text_reply(if n == 0 { "Nothing changed: it already has that name.".to_string() } else { format!("Renamed the collection to {name}. ONE undoable step in the library history (history_undo, no scope).") }))
+        }
+        "collection.status.set" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let status = match args.and_then(|a| a.get("status")) {
+                None => return Err("status is required: a status's name from collection_list, or null for none.".into()),
+                Some(Value::Null) => Value::Null,
+                Some(Value::String(s)) => json!(s),
+                Some(_) => return Err("status is a status's name, or null.".into()),
+            };
+            let reply = bus_request(crate::mutations::collection_status::TOPIC, json!({ "path": dir, "status": status, "actor": Actor::Assistant }))?;
+            let said = match &status {
+                Value::String(s) if !s.trim().is_empty() => format!("Set {} to {}", pathkey::display(&dir), s.trim()),
+                _ => format!("Cleared the status of {}", pathkey::display(&dir)),
+            };
+            Ok(text_reply(if reply.get("changed").and_then(Value::as_bool).unwrap_or(false) {
+                format!("{said}. ONE undoable step in the library history (history_undo, no scope).")
+            } else {
+                "Nothing changed: it already has that status.".to_string()
+            }))
         }
         "collection.remove" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;

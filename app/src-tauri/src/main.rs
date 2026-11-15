@@ -2909,6 +2909,8 @@ fn main() {
             library_cmds::library_flags,
             library_cmds::library_labels,
             library_cmds::library_label_names,
+            library_cmds::collection_statuses_get,
+            library_cmds::collection_statuses_set,
             library_cmds::library_scores,
             library_cmds::library_shortlist,
             library_cmds::library_dims,
