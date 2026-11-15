@@ -499,7 +499,7 @@ function paletteStageB(entry, rest, p, spaced = false) {
     const next = shown || now === "on" ? "off" : "on";
     return {
       p,
-      rows: [{ kind: "note", label: next === "off" ? "hide the details in preview-view (kept for next time)" : "show the details in preview-view, over the photo when there is no room (kept for next time)" }],
+      rows: [{ kind: "note", label: next === "off" ? "shut the info drawer in preview-view (kept for next time)" : "open the info drawer over the photo in preview-view (kept for next time)" }],
       plan: extra ? need("info takes nothing after it") : { run: () => pvInfoModeSet(next), what: next === "off" ? "hide details" : "show details", word },
       entry,
       stage: "target",
