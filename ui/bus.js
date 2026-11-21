@@ -166,10 +166,31 @@
   // The one listener for the whole bus: every backend-origin message arrives
   // here as a `bus://message` event and is dispatched to JS subscribers.
   // The backend sends what is waiting as one array a frame at most (#761), in the order published; a lone message object is understood too.
+  // A bucket (#945) is applied as ONE unit: its messages go to their subscribers in order, and whatever a subscriber asked for with
+  // `Bus.afterBucket(fn)` (a repaint, a layout) runs once after the last of them, not once per message.
+  let inBucket = false;
+  const afterBucket = new Set();
+  function runBucket(messages) {
+    inBucket = true;
+    try {
+      for (const m of messages) dispatch(m);
+    } finally {
+      inBucket = false;
+      const todo = [...afterBucket];
+      afterBucket.clear();
+      for (const fn of todo) {
+        try {
+          fn();
+        } catch (e) {
+          console.error("Bus afterBucket threw:", e);
+        }
+      }
+    }
+  }
   listen("bus://message", (ev) => {
     const p = ev.payload;
-    if (Array.isArray(p)) for (const m of p) dispatch(m);
-    else dispatch(p);
+    if (Array.isArray(p)) runBucket(p);
+    else runBucket([p]);
   });
 
   window.Bus = {
@@ -182,6 +203,13 @@
         const i = subs.indexOf(rec);
         if (i >= 0) subs.splice(i, 1);
       };
+    },
+
+    /// Run `fn` once after the bucket being delivered now has reached all its subscribers (the same `fn` asked for by many messages runs once);
+    /// outside a bucket, at once. For the repaint a message wants: ask for it here and a bucket of 300 messages paints once.
+    afterBucket(fn) {
+      if (inBucket) afterBucket.add(fn);
+      else fn();
     },
 
     /// Publish a message onto the bus. It reaches Rust subscribers (over the

@@ -7171,6 +7171,32 @@
     }
   });
 
+  // --- #945 slice 2: a bucket from the backend is applied as one unit ---------------------
+  section("a bucket of bus messages repaints once, not once per message", () => {
+    let paints = 0, heard = 0;
+    const paint = () => { paints++; };
+    const off = window.Bus.on("test945/", () => { heard++; window.Bus.afterBucket(paint); });
+    try {
+      const msgs = (n) => Array.from({ length: n }, (_, i) => ({ topic: "test945/progress", payload: { i }, origin: "backend" }));
+      window.__SL_EMIT("bus://message", msgs(300));
+      ok("every message of the bucket is heard", heard === 300, String(heard));
+      ok("...and the repaint they asked for runs once", paints === 1, String(paints));
+      window.__SL_EMIT("bus://message", msgs(2));
+      ok("the next bucket repaints once more", paints === 2 && heard === 302, `${paints} ${heard}`);
+      window.__SL_EMIT("bus://message", msgs(1)[0]);
+      ok("a lone message is a bucket of one", paints === 3, String(paints));
+      window.__SL_EMIT("bus://message", []);
+      ok("an empty bucket paints nothing", paints === 3, String(paints));
+      window.Bus.afterBucket(paint);
+      ok("outside a bucket the repaint is at once", paints === 4, String(paints));
+      // a subscriber that throws does not stop the bucket or its repaint
+      const off2 = window.Bus.on("test945/", () => { throw new Error("boom"); });
+      const err = console.error; console.error = () => {};
+      try { window.__SL_EMIT("bus://message", msgs(3)); } finally { console.error = err; off2(); }
+      ok("a throwing subscriber leaves the bucket whole", heard === 306 && paints === 5, `${heard} ${paints}`);
+    } finally { off(); }
+  });
+
   // --- #311: the drawer marks a frame the decoder refused ---------------------
   section("the drawer shows the undecodable warning on a refused frame", () => {
     const saved = undecodable;
