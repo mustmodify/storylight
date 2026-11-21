@@ -17,6 +17,74 @@
 
 use serde_json::{json, Map, Value};
 
+// ---- exact pixels (#935; JW: "I want exactly that pixel, not the one above/below it") -----------------------------------
+// Pixel i covers [i, i + 1) and its centre is i + 0.5, in EVERY system: a place is a point of the continuous plane, 0 to the photo's
+// width across and 0 to its height down, and the pixel a place is in is its floor. Proportions are f64 and are given with 9 decimals (a
+// pixel of a 50,000 px photo is 0.00002 of it). A size in whole pixels is rounded half up (never below 1); `exact` refuses a crop whose
+// edges are not on whole pixels instead of rounding it.
+
+/// The pixel a place is in (its floor); a place on the far edge belongs to no pixel of the photo.
+pub fn pixel_of(x: f64) -> i64 {
+    x.floor() as i64
+}
+
+/// The centre of pixel `i`.
+pub fn pixel_centre(i: i64) -> f64 {
+    i as f64 + 0.5
+}
+
+/// A size in pixels as whole pixels: half up, at least 1.
+pub fn round_size(v: f64) -> u32 {
+    ((v + 0.5).floor().max(1.0)).min(u32::MAX as f64) as u32
+}
+
+/// A proportion to 9 decimals.
+pub fn round9(v: f64) -> f64 {
+    (v * 1e9).round() / 1e9
+}
+
+/// A spot in full-size pixels as the fractions the colour readers take inside (0..1 of the photo). Refused when it is off the photo.
+pub fn spot_to_fractions(f: Frame, x: f64, y: f64) -> Result<(f64, f64), String> {
+    if !(x.is_finite() && y.is_finite()) || x < 0.0 || y < 0.0 || x > f.w || y > f.h {
+        return Err(format!("x and y are pixels of the full-size photo, 0 to {} across and 0 to {} down (upright, uncropped, from the top-left).", f.w, f.h));
+    }
+    Ok((x / f.w, y / f.h))
+}
+
+/// A proportion of the photo (0..1 across, 0..1 down) in full-size pixels.
+pub fn fractions_to_spot(f: Frame, x: f64, y: f64) -> [f64; 2] {
+    [x * f.w, y * f.h]
+}
+
+/// A crop box `[x1, y1, x2, y2]` in full-size pixels as the four insets the edit stores (left, top, right, bottom: 0..1 of the photo).
+/// With `exact` the edges must be whole pixels; otherwise they are rounded to the nearest whole pixel (half up) so the crop holds a whole
+/// number of pixels, whatever fraction the caller held.
+pub fn crop_box_to_insets(f: Frame, b: [f64; 4], exact: bool) -> Result<[f64; 4], String> {
+    if !b.iter().all(|v| v.is_finite()) || !(b[0] < b[2] && b[1] < b[3]) {
+        return Err("crop_box is [x1, y1, x2, y2] in pixels of the full-size photo with x1 < x2 and y1 < y2.".into());
+    }
+    if b[0] < 0.0 || b[1] < 0.0 || b[2] > f.w || b[3] > f.h {
+        return Err(format!("crop_box lies outside the photo ({} x {} pixels).", f.w, f.h));
+    }
+    let edge = |v: f64| -> Result<f64, String> {
+        let r = (v + 0.5).floor();
+        if exact && (v - r).abs() > 1e-6 {
+            return Err(format!("crop_exact: {v} is not a whole pixel; give whole pixel edges, or leave crop_exact off to round to the nearest."));
+        }
+        Ok(r)
+    };
+    let (x1, y1, x2, y2) = (edge(b[0])?, edge(b[1])?, edge(b[2])?, edge(b[3])?);
+    if x1 >= x2 || y1 >= y2 {
+        return Err("the crop holds no whole pixel once rounded".into());
+    }
+    Ok([x1 / f.w, y1 / f.h, 1.0 - x2 / f.w, 1.0 - y2 / f.h])
+}
+
+/// The size a crop with these insets has in whole pixels (the same rule: half up), for a caller that reads the crop back.
+pub fn crop_size(f: Frame, insets: [f64; 4]) -> (u32, u32) {
+    (round_size(f.w * (1.0 - insets[0] - insets[2])), round_size(f.h * (1.0 - insets[1] - insets[3])))
+}
+
 /// A photo's upright full size, in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
@@ -298,7 +366,7 @@ pub fn convert(args: &Value, frame: Frame, view: Option<CropView>) -> Result<Val
     if points.is_empty() && sizes.is_empty() && rects.is_empty() {
         return Err("give points ([[x, y]]), sizes ([[w, h]]) and/or rects ([[x, y, w, h]]) to convert".into());
     }
-    let round = |v: f64| (v * 1e6).round() / 1e6;
+    let round = round9;
     let mut out = Map::new();
     if !points.is_empty() {
         let v: Result<Vec<Value>, String> = points
@@ -368,6 +436,36 @@ mod tests {
         assert!(close(point_from_pixels(img, F, [1831.0, 1759.0]).unwrap(), [100.0, 40.0]));
         assert!(close(size_to_pixels(img, F, [10.0, 10.0]).unwrap(), [20.0, 20.0]));
         assert!(point_to_pixels(Space::Image { left: 0.0, top: 0.0, scale: 0.0 }, F, [1.0, 1.0]).is_err());
+    }
+
+    #[test]
+    fn a_pixel_covers_i_to_i_plus_one_and_every_system_round_trips_at_fifty_thousand_pixels() {
+        let f = Frame { w: 50_000.0, h: 33_333.0 };
+        assert_eq!((pixel_of(10.0), pixel_of(10.999999), pixel_of(11.0)), (10, 10, 11));
+        assert_eq!(pixel_centre(10), 10.5);
+        for i in (0..50_000).step_by(1) {
+            let x = pixel_centre(i);
+            let frac = point_from_pixels(Space::Fractions, f, [x, 1.5]).unwrap();
+            let back = point_to_pixels(Space::Fractions, f, [round9(frac[0]), round9(frac[1])]).unwrap();
+            assert_eq!(pixel_of(back[0] + 1e-4), i, "pixel {i} comes back as {} through fractions", back[0]);
+            let pct = point_from_pixels(Space::Percent, f, [x, 1.5]).unwrap();
+            let back = point_to_pixels(Space::Percent, f, [round9(pct[0]), round9(pct[1])]).unwrap();
+            assert_eq!(pixel_of(back[0] + 1e-4), i, "pixel {i} through percent");
+        }
+        // the whole conversion tool prints enough decimals: one pixel of 50,000 is 0.00002
+        let r = convert(&json!({"from": "pixels", "to": "fractions", "points": [[24999.5, 100.0]]}), f, None).unwrap();
+        assert_eq!(r["points"][0][0], json!(0.49999));
+        // the exact-pixels crop: whole edges round-trip through the insets
+        for left in [0.0, 1.0, 12_345.0, 49_998.0] {
+            let ins = crop_box_to_insets(f, [left, 10.0, left + 2.0, 20.0], true).unwrap();
+            assert_eq!((crop_size(f, ins).0, crop_size(f, ins).1), (2, 10), "left {left}");
+            assert_eq!((ins[0] * f.w).round(), left);
+        }
+        assert!(crop_box_to_insets(f, [0.4, 0.0, 10.0, 10.0], true).unwrap_err().contains("not a whole pixel"));
+        assert_eq!(crop_box_to_insets(f, [0.4, 0.0, 10.4, 10.0], false).unwrap()[0], 0.0, "rounded half up to the nearest pixel");
+        assert_eq!(round_size(2.5), 3);
+        assert_eq!(round_size(0.2), 1, "never below one pixel");
+        assert!(crop_box_to_insets(f, [5.0, 5.0, 5.2, 9.0], false).unwrap_err().contains("no whole pixel"));
     }
 
     #[test]

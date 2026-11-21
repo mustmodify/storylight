@@ -1595,7 +1595,7 @@ fn histogram_get(cat: &Catalog, collection_id: &str, filenames: &[String], edite
                 // inside the faces or people, on the same picture, with the crop of the edit that was developed
                 let area = (region != "frame").then(|| {
                     let edit = if edited { crate::stored_edit(cat, &src_str).ok().flatten().unwrap_or_default() } else { Default::default() };
-                    region_report(region, &src, &edit, d.image.w, d.image.h, &d.image.rgb)
+                    region_report(region, &src, &edit, d.image.w, d.image.h, &d.image.rgb, photo_frame(cat, &src.to_string_lossy()))
                 });
                 Ok((frame, area))
             });
@@ -1630,10 +1630,7 @@ fn photo_frame(cat: &Catalog, path: &str) -> Option<crate::units::Frame> {
 /// photo, or its size is not known yet.
 fn pixels_to_fractions(cat: &Catalog, path: &str, x: f64, y: f64) -> Result<(f64, f64), String> {
     let f = photo_frame(cat, path).ok_or("The photo's size is not known yet, so a spot in pixels cannot be placed on it.")?;
-    if !(x.is_finite() && y.is_finite()) || x < 0.0 || y < 0.0 || x > f.w || y > f.h {
-        return Err(format!("x and y are pixels of the full-size photo, 0 to {} across and 0 to {} down (upright, uncropped, from the top-left).", f.w, f.h));
-    }
-    Ok((x / f.w, y / f.h))
+    crate::units::spot_to_fractions(f, x, y)
 }
 
 /// The `masks` of a settings map, stored form -> the interface's full-size pixels (#935).
@@ -1648,6 +1645,7 @@ fn masks_to_interface(cat: &Catalog, path: &str, settings: &mut serde_json::Map<
 fn masks_from_interface(cat: &Catalog, path: &str, settings: &mut serde_json::Map<String, Value>) -> Result<(), String> {
     // #935: crop_box [x1, y1, x2, y2] (pixels of the full-size photo, upright, top-left) is the crop in the same unit as everything else;
     // the edit stores insets (0..1 of the turned frame), so it is converted here for this photo
+    let exact = settings.remove("crop_exact").and_then(|v| v.as_bool()).unwrap_or(false);
     if let Some(b) = settings.remove("crop_box") {
         let v: Vec<f64> = b.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
         if v.len() != 4 || !(v[0] < v[2] && v[1] < v[3]) {
@@ -1658,10 +1656,8 @@ fn masks_from_interface(cat: &Catalog, path: &str, settings: &mut serde_json::Ma
         if quarters.rem_euclid(4) != 0 {
             return Err(format!("Not applied: {path} is turned by the user's quarter-turns, which crop_box does not map through yet; set crop_left, crop_top, crop_right and crop_bottom (insets, 0 to 1 of the turned frame), or turn it back first."));
         }
-        if v[0] < 0.0 || v[1] < 0.0 || v[2] > frame.w || v[3] > frame.h {
-            return Err(format!("crop_box lies outside the photo ({} x {} pixels).", frame.w, frame.h));
-        }
-        for (k, val) in [("crop_left", v[0] / frame.w), ("crop_top", v[1] / frame.h), ("crop_right", 1.0 - v[2] / frame.w), ("crop_bottom", 1.0 - v[3] / frame.h)] {
+        let ins = crate::units::crop_box_to_insets(frame, [v[0], v[1], v[2], v[3]], exact)?;
+        for (k, val) in [("crop_left", ins[0]), ("crop_top", ins[1]), ("crop_right", ins[2]), ("crop_bottom", ins[3])] {
             settings.insert(k.into(), json!(val));
         }
     }
@@ -1732,7 +1728,7 @@ const REGION_MAX_BOXES: usize = 4;
 
 /// What `histogram_get`'s `region` says about one developed photo: the numbers inside each face or person box,
 /// or why there are none (no detections, or an edit whose rotation or flip the boxes are not mapped through).
-fn region_report(kind: &str, src: &std::path::Path, edit: &crate::DevelopEdit, w: u32, h: u32, rgb: &[u8]) -> Value {
+fn region_report(kind: &str, src: &std::path::Path, edit: &crate::DevelopEdit, w: u32, h: u32, rgb: &[u8], frame: Option<crate::units::Frame>) -> Value {
     let boxes = match kind {
         "face" => storylight_library::stored_face_boxes(src),
         _ => storylight_library::stored_person_boxes(src),
@@ -1747,8 +1743,15 @@ fn region_report(kind: &str, src: &std::path::Path, edit: &crate::DevelopEdit, w
     let measured: Vec<Value> = boxes
         .iter()
         .take(REGION_MAX_BOXES)
-        .filter_map(|b| box_on_picture(*b, crop))
-        .filter_map(|b| measure_box(w, h, rgb, b).map(|hist| json!({ "box": b, "histogram": hist })))
+        .filter_map(|b| box_on_picture(*b, crop).map(|on| (*b, on)))
+        // `box` is of the developed picture (what was measured); `box_pixels` is the same face in pixels of the full-size photo (#935)
+        .filter_map(|(whole, b)| {
+            let px = frame.map(|f| {
+                let (a, z) = (crate::units::fractions_to_spot(f, whole[0] as f64, whole[1] as f64), crate::units::fractions_to_spot(f, whole[2] as f64, whole[3] as f64));
+                [a[0], a[1], z[0], z[1]]
+            });
+            measure_box(w, h, rgb, b).map(|hist| json!({ "box": b, "box_pixels": px, "histogram": hist }))
+        })
         .collect();
     if measured.is_empty() {
         return json!({ "kind": kind, "found": boxes.len(), "note": format!("every {kind} box lies outside the crop") });
@@ -1885,7 +1888,10 @@ fn frame_analysis_get(cat: &Catalog, collection_id: &str, filenames: &[String]) 
         out.push_str(&format!("{name}\n{}\n", report.to_text()));
         // #935: the boxes and landmarks above are percent of the frame; here they are in the one unit every tool takes, PIXELS of the full-size photo
         if let (Some(o), Some(f)) = (&report.overlay, photo_frame(cat, &path_str)) {
-            let px = |x: f32, y: f32| format!("({:.0}, {:.0})", x as f64 * f.w, y as f64 * f.h);
+            let px = |x: f32, y: f32| {
+                let p = crate::units::fractions_to_spot(f, x as f64, y as f64);
+                format!("({:.1}, {:.1})", p[0], p[1])
+            };
             let mut lines = Vec::new();
             for b in o.persons.iter().chain(o.faces.iter()) {
                 let mut l = format!("  {}: top-left {}, bottom-right {}", b.label, px(b.x1, b.y1), px(b.x2, b.y2));
@@ -3930,7 +3936,8 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         let given = |k: &str| -> Option<f32> {
                             let v = args.and_then(|a| a.get(k)).and_then(|v| v.as_f64())?;
                             let f = frame?;
-                            Some((v / if k == "x" { f.w } else { f.h }).clamp(0.0, 1.0) as f32)
+                            let at = if k == "x" { crate::units::spot_to_fractions(f, v, 0.0) } else { crate::units::spot_to_fractions(f, 0.0, v) };
+                            Some(if k == "x" { at.ok()?.0 } else { at.ok()?.1 }.clamp(0.0, 1.0) as f32)
                         };
                         let frac = |k: &str| given(k).unwrap_or(0.5);
                         let kind = match parse_crop_kind(text("kind")) {
