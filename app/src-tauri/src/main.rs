@@ -7,6 +7,7 @@
 mod applog;
 mod bus_bridge;
 mod cache_keys;
+mod coalesce;
 mod clipboard;
 mod commands;
 mod cutout;

@@ -86,13 +86,61 @@ fn step_for(cat: &Catalog, collection: String) -> Step {
         .filter(|(_, _, stats)| stats.as_deref().is_some_and(lib::stats_json_is_current))
         .map(|(p, _, _)| p)
         .collect();
-    let skip_stats = paths
-        .iter()
-        .map(|p| (storylight_catalog::pathkey::from_path(p), p))
-        .filter(|(key, p)| current.contains(key) && !lib::clip_embedding_needed(p))
-        .map(|(key, _)| key)
-        .collect();
+    // a collection whose embedding pass already ended for this model and file count is not queued for it again (see above)
+    let tried = tried_before(&tried_path(), &collection, paths.len());
+    let skip_stats = frames_to_skip(paths.iter().map(|p| (storylight_catalog::pathkey::from_path(p), lib::clip_embedding_needed(p))), &current, tried);
+    // Why a collection is queued again, counted by the embedding's state (#945: each launch queued every collection and the log could not say why)
+    let mut why: std::collections::BTreeMap<&'static str, usize> = std::collections::BTreeMap::new();
+    for p in &paths {
+        *why.entry(lib::clip_embedding_state(p)).or_insert(0) += 1;
+    }
+    let stats_current = paths.iter().filter(|p| current.contains(&storylight_catalog::pathkey::from_path(p))).count();
+    crate::applog::proc(&format!(
+        "resume check: {} - {} files, {stats_current} with current stats, {} to skip{}; embedding: {why:?}",
+        crate::applog::base(&collection),
+        paths.len(),
+        skip_stats.len(),
+        if tried { ", embedding already tried for this model" } else { "" }
+    ));
     Step { collection, files, skip_stats }
+}
+
+// ---- an embedding that was tried is not tried again at every launch (#945) --------------------------------------------------------------------
+// JW's log, 2026-11-15 and 11-21: every launch queued EVERY collection for its image-text embedding (610 passes at 21:35, 4 launches in a day, the
+// same counts each time) because the frames still had none afterwards, and the passes' traffic hung his window. Whatever the reason a frame stays without
+// one, a collection whose embedding pass ENDED for this model and this number of files is not queued for it again: the next try is when the model or the
+// files change. What is remembered is a small file next to the analysis cache: collection key -> "model|files".
+const TRIED_FILE: &str = "embedding-tried.json";
+
+fn tried_path() -> PathBuf {
+    storylight_ingest::localdata::local_data_dir().join(TRIED_FILE)
+}
+
+fn tried_value(files: usize) -> String {
+    format!("{}|{files}", lib::describe::MODEL)
+}
+
+fn tried_read(path: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Was the embedding pass of `collection` (with `files` files) already run to its end for the current model?
+fn tried_before(path: &std::path::Path, collection: &str, files: usize) -> bool {
+    tried_read(path).get(&storylight_catalog::pathkey::canon(collection)).is_some_and(|v| *v == tried_value(files))
+}
+
+fn tried_mark(path: &std::path::Path, collection: &str, files: usize) {
+    let mut m = tried_read(path);
+    m.insert(storylight_catalog::pathkey::canon(collection), tried_value(files));
+    if let Ok(b) = serde_json::to_vec(&m) {
+        let _ = storylight_ingest::write_atomic(path, &b);
+    }
+}
+
+/// The frames the stats pass leaves alone: those with current stats and, unless this collection's embedding was `tried` already, with their embedding too.
+/// `frames` is each frame's key and whether it still needs its embedding. Pure, so the launch / backfill / launch sequence is a test.
+fn frames_to_skip(frames: impl Iterator<Item = (String, bool)>, current: &HashSet<String>, tried: bool) -> HashSet<String> {
+    frames.filter(|(key, needs_clip)| current.contains(key) && (tried || !needs_clip)).map(|(key, _)| key).collect()
 }
 
 /// The catalog, for the backfill that starts when the Words model has just been downloaded.
@@ -114,7 +162,8 @@ fn backfill_embeddings(cat: &Arc<Catalog>, except: &HashSet<String>) -> usize {
         if step.has_stats_work() {
             queued += step.files.iter().filter(|f| !step.skip_stats.contains(*f)).count();
             let task = run_analysis_only(cat, &step);
-            wait_for_task(task); // one collection's pass at a time: a thousand queued tasks, each held and released by the health band, flooded the screen (JW, 2026-11-15)
+            wait_for_task(task);
+            mark_if_done(task, &step); // one collection's pass at a time: a thousand queued tasks, each held and released by the health band, flooded the screen (JW, 2026-11-15)
         }
     }
     queued
@@ -127,6 +176,13 @@ fn run_analysis_only(cat: &Arc<Catalog>, step: &Step) -> u64 {
     let task = crate::work::start_stats(cat.clone(), &step.collection, &step.skip_stats);
     crate::applog::proc(&format!("embedding: {} - {} to analyse", crate::applog::base(&step.collection), step.files.iter().filter(|f| !step.skip_stats.contains(*f)).count()));
     task
+}
+
+/// The pass of `step` ended well: remember that its embedding was tried (see [`tried_mark`]).
+fn mark_if_done(task: u64, step: &Step) {
+    if crate::tasks::list().iter().any(|t| t.id == task && t.state == "done") {
+        tried_mark(&tried_path(), &step.collection, step.files.len());
+    }
 }
 
 /// Block (on the backfill's own thread) until the task `id` has ended: done, failed or gone from the list.
@@ -151,7 +207,12 @@ pub fn run(cat: &Arc<Catalog>, steps: &[Step]) {
     for step in steps {
         let queued = crate::fill::start(cat, &step.collection, &step.files);
         if step.has_stats_work() {
-            crate::work::start_stats(cat.clone(), &step.collection, &step.skip_stats);
+            let task = crate::work::start_stats(cat.clone(), &step.collection, &step.skip_stats);
+            let step = step.clone();
+            let _ = std::thread::Builder::new().name("embed-tried".into()).spawn(move || {
+                wait_for_task(task);
+                mark_if_done(task, &step);
+            });
         }
         crate::applog::proc(&format!("resume: {} - {queued} picture(s) to draw, {} to analyse", crate::applog::base(&step.collection), step.files.iter().filter(|f| !step.skip_stats.contains(*f)).count()));
     }
@@ -189,6 +250,45 @@ mod tests {
             image::RgbImage::new(8, 8).save(dir.join(format!("p{i}.png"))).unwrap();
         }
         storylight_catalog::pathkey::canon_keep_case(&dir.to_string_lossy())
+    }
+
+    #[test]
+    fn a_collection_whose_embedding_pass_ended_is_not_queued_for_it_at_every_launch() {
+        let (_c, root) = cat("tried");
+        let file = root.join("embedding-tried.json");
+        assert!(!tried_before(&file, "E:/Photography/2026/Sunrise", 162), "nothing tried yet");
+        tried_mark(&file, "E:\\Photography\\2026\\Sunrise", 162);
+        assert!(tried_before(&file, "e:/photography/2026/sunrise", 162), "the same collection, however spelled");
+        assert!(!tried_before(&file, "e:/photography/2026/sunrise", 163), "a photo added: tried again");
+        assert!(!tried_before(&file, "e:/photography/2026/other", 162), "another collection: its own");
+        tried_mark(&file, "e:/photography/2026/other", 5);
+        assert!(tried_before(&file, "e:/photography/2026/sunrise", 162) && tried_before(&file, "e:/photography/2026/other", 5), "marks add up");
+        std::fs::write(&file, b"not json").unwrap();
+        assert!(!tried_before(&file, "e:/photography/2026/sunrise", 162), "a damaged file is no mark");
+    }
+
+    /// #945: launch 1 queues a collection whose frames lack an embedding; its pass ends; launch 2 queues nothing (JW's 4 launches a day queued the same
+    /// 610 passes each time and hung his window), until a photo is added.
+    #[test]
+    fn launch_backfill_launch_queues_a_collection_once() {
+        let (_c, root) = cat("sequence");
+        let file = root.join("embedding-tried.json");
+        let collection = "e:/photography/2026/sunrise";
+        let keys: Vec<String> = (0..162).map(|i| format!("{collection}/p{i}.cr3")).collect();
+        let current: HashSet<String> = keys.iter().cloned().collect(); // every frame has current stats, none has an embedding
+        let queued = |n_files: usize, current: &HashSet<String>| {
+            let frames = keys.iter().take(n_files).map(|k| (k.clone(), true));
+            let tried = tried_before(&file, collection, n_files);
+            frames_to_skip(frames, current, tried).len()
+        };
+        assert_eq!(162 - queued(162, &current), 162, "launch 1: all 162 queued");
+        tried_mark(&file, collection, 162); // the pass ended
+        assert_eq!(162 - queued(162, &current), 0, "launch 2: nothing queued");
+        assert_eq!(162 - queued(162, &current), 0, "launch 3: nothing queued");
+        let mut more = current.clone();
+        more.remove(&keys[161]); // a photo whose stats are missing is still measured
+        assert_eq!(162 - queued(162, &more), 1, "a frame with no current stats is queued whatever was tried");
+        assert_eq!(161 - queued(161, &current), 161, "a different file count: tried again");
     }
 
     #[test]
