@@ -16,7 +16,11 @@
       "properties": {
         "place": {
           "type": "string",
-          "enum": ["all", "library", "overflow"],
+          "enum": [
+            "all",
+            "library",
+            "overflow"
+          ],
           "description": "Which collections: 'all' (default), 'library' (every collection that is not in a read-in-place folder: the folder imports go into, and any in no listed folder) or 'overflow' (the collections read in place from the user's other listed folders, which can be hundreds)."
         },
         "offset": {
@@ -116,7 +120,7 @@
   },
   {
     "name": "crop_get",
-    "description": "A loupe: a 100% (pixel-for-pixel) square crop of one frame, returned as an image, to check focus by eye - on eyes, a face, or whatever should be sharp. Use it when a sharpness grade is in doubt (a D/F on a shallow-depth-of-field portrait may be a sharp subject on a soft background) or before picking a winner from a stack. By default it is cut from the DEVELOPED photo at 100% (thumb-generated: the user's edits shown, drawn on the graphics card from the raw, a few seconds a frame); the reply says which kind it used. Pass kind 'thumb-embedded' for the camera's full-size embedded JPEG instead (about a second, no raw decode, in-camera sharpening, no edits), which is also the fallback if the graphics device cannot draw. Place it with x/y as fractions of the upright frame; find the spot on a sheet_get tile first. With NO x/y (a single `filename`) it is centred on the camera's own AF point, read from the file's maker notes (Canon CR3), else the middle of the largest face already detected, else the frame's centre, and the reply says which it used; give x/y to override. (`filenames` keeps its fixed x/y, default the centre, so the panels show the same spot.) To compare focus, eyes or a face across a burst, pass `filenames` (2 to 8 frames) instead of `filename`: ONE image comes back with the same x/y region of each frame side by side at 100%, numbered in reading order like sheet_get and named under each panel, so a winner can be chosen in one look instead of one call and one image per frame (the panels default to 512 px each so eight fit one view).",
+    "description": "A loupe: a 100% (pixel-for-pixel) square crop of one frame, returned as an image, to check focus by eye - on eyes, a face, or whatever should be sharp. Use it when a sharpness grade is in doubt (a D/F on a shallow-depth-of-field portrait may be a sharp subject on a soft background) or before picking a winner from a stack. By default it is cut from the DEVELOPED photo at 100% (thumb-generated: the user's edits shown, drawn on the graphics card from the raw, a few seconds a frame); the reply says which kind it used. Pass kind 'thumb-embedded' for the camera's full-size embedded JPEG instead (about a second, no raw decode, in-camera sharpening, no edits), which is also the fallback if the graphics device cannot draw. Place it with x/y in PIXELS of the full-size photo (upright, uncropped, from the top-left); the reply gives the crop's box in the same pixels, at scale 1. Use units_convert for a spot written as fractions or percent. With NO x/y (a single `filename`) it is centred on the camera's own AF point, read from the file's maker notes (Canon CR3), else the middle of the largest face already detected, else the frame's centre, and the reply says which it used; give x/y to override. (`filenames` keeps its fixed x/y, default the centre, so the panels show the same spot: x/y are pixels of the FIRST frame, and the same relative spot is cut from the others.) To compare focus, eyes or a face across a burst, pass `filenames` (2 to 8 frames) instead of `filename`: ONE image comes back with the same x/y region of each frame side by side at 100%, numbered in reading order like sheet_get and named under each panel, so a winner can be chosen in one look instead of one call and one image per frame (the panels default to 512 px each so eight fit one view).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -137,11 +141,11 @@
         },
         "x": {
           "type": "number",
-          "description": "Centre of the crop, across: 0 = left edge, 1 = right edge. Default with a single filename and no x/y: the AF point, else the largest face, else 0.5; with filenames, 0.5."
+          "description": "Centre of the crop, across, in PIXELS of the full-size photo (upright, uncropped, from the top-left; units_convert brings in fractions or percent). Default with a single filename and no x/y: the AF point, else the largest face, else the middle; with filenames, the middle."
         },
         "y": {
           "type": "number",
-          "description": "Centre of the crop, down: 0 = top, 1 = bottom. Default with a single filename and no x/y: the AF point, else the largest face, else 0.5; with filenames, 0.5."
+          "description": "Centre of the crop, down, in the same pixels. Default as for x."
         },
         "size": {
           "type": "integer",
@@ -486,6 +490,101 @@
       },
       "required": [
         "id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "units_convert",
+    "description": "Convert places on a photo between unit systems. EVERY tool speaks ONE unit: PIXELS of the full-size photo, upright (orientation applied), uncropped, from the top-left, x right and y down, fractional values allowed; a size is in the same pixels, so a circle is rx = ry. Use this to bring in a place written another way, and to read one back. Convert points ([[x, y]]), sizes ([[w, h]], or an ellipse's two radii) and/or rects ([[x, y, w, h]]). Systems: pixels (full-size, the unit every tool speaks), fractions (0-1, Lightroom/XMP), percent (0-100), image (pixels of an image a tool returned: give box and scale), cropped (0-1 across and down the view Develop shows after the crop and turns). Name the photo (collection_id + filename) so its size, crop and turns are known, or give width and height. Straighten and flips are not supported by 'cropped'.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string",
+          "enum": [
+            "pixels",
+            "fractions",
+            "percent",
+            "image",
+            "cropped"
+          ]
+        },
+        "to": {
+          "type": "string",
+          "enum": [
+            "pixels",
+            "fractions",
+            "percent",
+            "image",
+            "cropped"
+          ]
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "description": "[[x, y], ...] in the from system."
+        },
+        "sizes": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "description": "[[w, h], ...] in the from system."
+        },
+        "rects": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "description": "[[x, y, w, h], ...] in the from system."
+        },
+        "collection_id": {
+          "type": "string",
+          "description": "The collection's id from collection_list (a uuid)."
+        },
+        "filename": {
+          "type": "string",
+          "description": "The photo (its full size, crop and turns are read)."
+        },
+        "width": {
+          "type": "number",
+          "description": "The photo's full-size width in pixels, when no photo is named."
+        },
+        "height": {
+          "type": "number",
+          "description": "The photo's full-size height in pixels, when no photo is named."
+        },
+        "box": {
+          "description": "For image: the returned image's top-left in full-size pixels, {left, top} or [left, top], as the tool reported it."
+        },
+        "scale": {
+          "type": "number",
+          "description": "For image: image pixels per full-size pixel, as the tool reported it (default 1)."
+        },
+        "crop": {
+          "type": "object",
+          "description": "For cropped without a photo: insets {left, top, right, bottom}, 0 to 1."
+        },
+        "quarters": {
+          "type": "integer",
+          "description": "For cropped without a photo: clockwise quarter-turns."
+        }
+      },
+      "required": [
+        "from",
+        "to"
       ],
       "additionalProperties": false
     }

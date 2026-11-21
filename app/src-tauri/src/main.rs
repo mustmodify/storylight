@@ -17,6 +17,7 @@ mod health;
 mod mcp;
 mod mcp_pipe;
 mod mutations;
+mod units;
 mod previews;
 mod process_lock;
 mod rendered;

@@ -1,0 +1,421 @@
+//! ONE unit system for places on a photo (#935; JW 2026-11-15: "the one unit system is PIXELS of the full-size photo (upright,
+//! uncropped, top-left), not fractions. Sizes are in the same pixels, so a circle is rx = ry").
+//!
+//! Every Develop and MCP tool speaks full-size pixels: the photo as it is after its EXIF orientation (upright), before any crop
+//! or turn the user made in Develop, x right and y down from the top-left corner, fractional values allowed. A size is in the same
+//! pixels both ways. `units_convert` maps the other conventions a caller may hold into them and back:
+//!
+//! - **pixels**: the unit itself.
+//! - **fractions**: 0 to 1 of the photo's width (x, a width) or height (y, a height): Lightroom's and XMP's mask convention.
+//! - **percent**: the same, 0 to 100.
+//! - **image**: pixels in an image a tool returned, given the box (`left`, `top`) and `scale` that tool reported (image pixels per
+//!   full-size pixel; 1 for a 100% crop).
+//! - **cropped**: 0 to 1 across and down the view Develop shows after the user's crop and quarter-turns.
+//!
+//! How masks are STORED is not part of this: they keep their own stored form and are converted at the interface (`mask_to_stored`,
+//! `mask_from_stored`), so the picture they select does not move.
+
+use serde_json::{json, Map, Value};
+
+/// A photo's upright full size, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub w: f64,
+    pub h: f64,
+}
+
+/// The cropped view: the crop's insets (0..1 of the turned frame, as the edit stores them) and the user's clockwise quarter-turns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CropView {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+    pub quarters: i32,
+}
+
+/// A way of writing a place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Space {
+    Pixels,
+    Fractions,
+    Percent,
+    /// Pixels of a returned image: `left`, `top` of its box in full-size pixels, and its `scale` (image pixels per full-size pixel).
+    Image { left: f64, top: f64, scale: f64 },
+    Cropped(CropView),
+}
+
+impl Space {
+    pub const NAMES: &'static str = "pixels, fractions, percent, image, cropped";
+}
+
+fn turned(frame: Frame, quarters: i32) -> Frame {
+    if quarters.rem_euclid(2) == 1 { Frame { w: frame.h, h: frame.w } } else { frame }
+}
+
+/// A point in `from` to full-size pixels.
+pub fn point_to_pixels(from: Space, frame: Frame, p: [f64; 2]) -> Result<[f64; 2], String> {
+    Ok(match from {
+        Space::Pixels => p,
+        Space::Fractions => [p[0] * frame.w, p[1] * frame.h],
+        Space::Percent => [p[0] / 100.0 * frame.w, p[1] / 100.0 * frame.h],
+        Space::Image { left, top, scale } => {
+            if !(scale.is_finite() && scale > 0.0) {
+                return Err("scale must be above 0 (the scale the tool reported: image pixels per full-size pixel)".into());
+            }
+            [left + p[0] / scale, top + p[1] / scale]
+        }
+        Space::Cropped(c) => {
+            check_view(c)?;
+            let t = turned(frame, c.quarters);
+            let (a, b) = ((c.left + p[0] * (1.0 - c.left - c.right)) * t.w, (c.top + p[1] * (1.0 - c.top - c.bottom)) * t.h);
+            // undo the user's clockwise turns: a point of the turned frame back in the upright one
+            match c.quarters.rem_euclid(4) {
+                1 => [b, frame.h - a],
+                2 => [frame.w - a, frame.h - b],
+                3 => [frame.w - b, a],
+                _ => [a, b],
+            }
+        }
+    })
+}
+
+/// A point in full-size pixels to `to`.
+pub fn point_from_pixels(to: Space, frame: Frame, p: [f64; 2]) -> Result<[f64; 2], String> {
+    Ok(match to {
+        Space::Pixels => p,
+        Space::Fractions => [p[0] / frame.w, p[1] / frame.h],
+        Space::Percent => [p[0] / frame.w * 100.0, p[1] / frame.h * 100.0],
+        Space::Image { left, top, scale } => {
+            if !(scale.is_finite() && scale > 0.0) {
+                return Err("scale must be above 0 (the scale the tool reported: image pixels per full-size pixel)".into());
+            }
+            [(p[0] - left) * scale, (p[1] - top) * scale]
+        }
+        Space::Cropped(c) => {
+            check_view(c)?;
+            let t = turned(frame, c.quarters);
+            let (a, b) = match c.quarters.rem_euclid(4) {
+                1 => (frame.h - p[1], p[0]),
+                2 => (frame.w - p[0], frame.h - p[1]),
+                3 => (p[1], frame.w - p[0]),
+                _ => (p[0], p[1]),
+            };
+            [(a / t.w - c.left) / (1.0 - c.left - c.right), (b / t.h - c.top) / (1.0 - c.top - c.bottom)]
+        }
+    })
+}
+
+/// A size (a width and a height, or the two radii of an ellipse) in `from` to full-size pixels.
+pub fn size_to_pixels(from: Space, frame: Frame, s: [f64; 2]) -> Result<[f64; 2], String> {
+    Ok(match from {
+        Space::Pixels => s,
+        Space::Fractions => [s[0] * frame.w, s[1] * frame.h],
+        Space::Percent => [s[0] / 100.0 * frame.w, s[1] / 100.0 * frame.h],
+        Space::Image { scale, .. } => {
+            if !(scale.is_finite() && scale > 0.0) {
+                return Err("scale must be above 0 (the scale the tool reported: image pixels per full-size pixel)".into());
+            }
+            [s[0] / scale, s[1] / scale]
+        }
+        Space::Cropped(c) => {
+            check_view(c)?;
+            let t = turned(frame, c.quarters);
+            let (da, db) = (s[0] * (1.0 - c.left - c.right) * t.w, s[1] * (1.0 - c.top - c.bottom) * t.h);
+            if c.quarters.rem_euclid(2) == 1 { [db, da] } else { [da, db] }
+        }
+    })
+}
+
+/// A size in full-size pixels to `to`.
+pub fn size_from_pixels(to: Space, frame: Frame, s: [f64; 2]) -> Result<[f64; 2], String> {
+    Ok(match to {
+        Space::Pixels => s,
+        Space::Fractions => [s[0] / frame.w, s[1] / frame.h],
+        Space::Percent => [s[0] / frame.w * 100.0, s[1] / frame.h * 100.0],
+        Space::Image { scale, .. } => {
+            if !(scale.is_finite() && scale > 0.0) {
+                return Err("scale must be above 0 (the scale the tool reported: image pixels per full-size pixel)".into());
+            }
+            [s[0] * scale, s[1] * scale]
+        }
+        Space::Cropped(c) => {
+            check_view(c)?;
+            let t = turned(frame, c.quarters);
+            let (da, db) = if c.quarters.rem_euclid(2) == 1 { (s[1], s[0]) } else { (s[0], s[1]) };
+            [da / t.w / (1.0 - c.left - c.right), db / t.h / (1.0 - c.top - c.bottom)]
+        }
+    })
+}
+
+fn check_view(c: CropView) -> Result<(), String> {
+    if !(c.left + c.right < 0.999 && c.top + c.bottom < 0.999 && c.left >= 0.0 && c.right >= 0.0 && c.top >= 0.0 && c.bottom >= 0.0) {
+        return Err("the crop leaves nothing of the photo (left + right and top + bottom must each be under 1)".into());
+    }
+    Ok(())
+}
+
+// ---- masks: pixels at the interface, the stored form inside ---------------------------------------------------------------
+
+/// Which stored fields of a component are places (x, y) pairs, and which are sizes. A radial's `cx`, `cy` are percent of the width and the
+/// height; its `rx`, `ry` are BOTH percent of the HEIGHT (so equal radii are a circle); a linear's points are percent of the width and the height.
+const POINTS: [(&str, &str); 3] = [("cx", "cy"), ("x0", "y0"), ("x1", "y1")];
+
+/// A component as the interface speaks it (full-size pixels) to the stored form (percent). Only a radial and a linear gradient have places.
+pub fn component_to_stored(c: &mut Value, frame: Frame) {
+    let Some(o) = c.as_object_mut() else { return };
+    let kind = o.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
+    let num = |o: &Map<String, Value>, k: &str| o.get(k).and_then(Value::as_f64);
+    if kind == "radial" {
+        for (xk, yk) in [("cx", "cy")] {
+            if let (Some(x), Some(y)) = (num(o, xk), num(o, yk)) {
+                o.insert(xk.into(), json!(x / frame.w * 100.0));
+                o.insert(yk.into(), json!(y / frame.h * 100.0));
+            }
+        }
+        // both radii are stored as percent of the picture's HEIGHT: pixels over the height keep a pixel circle a circle
+        for k in ["rx", "ry"] {
+            if let Some(r) = num(o, k) {
+                o.insert(k.into(), json!(r / frame.h * 100.0));
+            }
+        }
+    } else if kind == "linear" {
+        for (xk, yk) in [POINTS[1], POINTS[2]] {
+            if let (Some(x), Some(y)) = (num(o, xk), num(o, yk)) {
+                o.insert(xk.into(), json!(x / frame.w * 100.0));
+                o.insert(yk.into(), json!(y / frame.h * 100.0));
+            }
+        }
+    }
+}
+
+/// The reverse: a stored component to the interface's pixels.
+pub fn component_from_stored(c: &mut Value, frame: Frame) {
+    let Some(o) = c.as_object_mut() else { return };
+    let kind = o.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
+    let num = |o: &Map<String, Value>, k: &str| o.get(k).and_then(Value::as_f64);
+    if kind == "radial" {
+        if let (Some(x), Some(y)) = (num(o, "cx"), num(o, "cy")) {
+            o.insert("cx".into(), json!(x / 100.0 * frame.w));
+            o.insert("cy".into(), json!(y / 100.0 * frame.h));
+        }
+        for k in ["rx", "ry"] {
+            if let Some(r) = num(o, k) {
+                o.insert(k.into(), json!(r / 100.0 * frame.h));
+            }
+        }
+    } else if kind == "linear" {
+        for (xk, yk) in [POINTS[1], POINTS[2]] {
+            if let (Some(x), Some(y)) = (num(o, xk), num(o, yk)) {
+                o.insert(xk.into(), json!(x / 100.0 * frame.w));
+                o.insert(yk.into(), json!(y / 100.0 * frame.h));
+            }
+        }
+    }
+}
+
+/// A list of masks from the interface (pixels) to the stored form.
+pub fn masks_to_stored(masks: &mut [Value], frame: Frame) {
+    for m in masks {
+        for c in m.get_mut("components").and_then(Value::as_array_mut).into_iter().flatten() {
+            component_to_stored(c, frame);
+        }
+    }
+}
+
+/// A list of stored masks to the interface (pixels).
+pub fn masks_from_stored(masks: &mut [Value], frame: Frame) {
+    for m in masks {
+        for c in m.get_mut("components").and_then(Value::as_array_mut).into_iter().flatten() {
+            component_from_stored(c, frame);
+        }
+    }
+}
+
+// ---- the tool -------------------------------------------------------------------------------------------------------------
+
+/// Parse a space from the tool's arguments: `name` (one of [`Space::NAMES`]) with, for `image`, `box` ({left, top} or [left, top]) and `scale`,
+/// and for `cropped`, `crop` ({left, top, right, bottom} insets, 0..1) and `quarters`.
+pub fn space_from(name: &str, args: &Value, view: Option<CropView>) -> Result<Space, String> {
+    let n = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64);
+    match name {
+        "pixels" => Ok(Space::Pixels),
+        "fractions" => Ok(Space::Fractions),
+        "percent" => Ok(Space::Percent),
+        "image" => {
+            let b = args.get("box").ok_or("image needs box (the left/top of the returned image in full-size pixels) and scale, as the tool that returned it reported them")?;
+            let (left, top) = match b {
+                Value::Array(a) if a.len() >= 2 => (a[0].as_f64(), a[1].as_f64()),
+                _ => (n(b, "left").or_else(|| n(b, "x")), n(b, "top").or_else(|| n(b, "y"))),
+            };
+            let scale = args.get("scale").and_then(Value::as_f64).unwrap_or(1.0);
+            match (left, top) {
+                (Some(left), Some(top)) => Ok(Space::Image { left, top, scale }),
+                _ => Err("box is {left, top} (or [left, top]) in full-size pixels".into()),
+            }
+        }
+        "cropped" => {
+            if let Some(v) = view {
+                return Ok(Space::Cropped(v));
+            }
+            let c = args.get("crop").ok_or("cropped needs the photo (filename, to read its crop) or crop {left, top, right, bottom} (insets, 0 to 1) and quarters")?;
+            Ok(Space::Cropped(CropView {
+                left: n(c, "left").unwrap_or(0.0),
+                top: n(c, "top").unwrap_or(0.0),
+                right: n(c, "right").unwrap_or(0.0),
+                bottom: n(c, "bottom").unwrap_or(0.0),
+                quarters: args.get("quarters").and_then(Value::as_i64).unwrap_or(0) as i32,
+            }))
+        }
+        other => Err(format!("'{other}' is not a unit system; they are {}.", Space::NAMES)),
+    }
+}
+
+/// `units_convert`: `from` and `to` (a system each), and `points` ([[x, y], ...]), `sizes` ([[w, h], ...]: widths and heights, or the two
+/// radii of an ellipse), and/or `rects` ([[x, y, w, h], ...]). Returns the same lists in the `to` system. `view` is the photo's crop and
+/// turns when the caller named a photo (and so `cropped` needs no `crop`).
+pub fn convert(args: &Value, frame: Frame, view: Option<CropView>) -> Result<Value, String> {
+    let name = |k: &str| args.get(k).and_then(Value::as_str).ok_or_else(|| format!("{k} is required: one of {}.", Space::NAMES));
+    let from = space_from(name("from")?, args, view)?;
+    let to = space_from(name("to")?, args, view)?;
+    let list = |k: &str, n: usize| -> Result<Vec<Vec<f64>>, String> {
+        match args.get(k) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(a)) => a
+                .iter()
+                .map(|row| {
+                    let r: Option<Vec<f64>> = row.as_array().map(|r| r.iter().filter_map(Value::as_f64).collect());
+                    match r {
+                        Some(r) if r.len() == n && row.as_array().map(Vec::len) == Some(n) => Ok(r),
+                        _ => Err(format!("{k} is a list of [{}] numbers", ["x", "y", "w", "h"][..n].join(", "))),
+                    }
+                })
+                .collect(),
+            Some(_) => Err(format!("{k} is a list of arrays of numbers")),
+        }
+    };
+    let (points, sizes, rects) = (list("points", 2)?, list("sizes", 2)?, list("rects", 4)?);
+    if points.is_empty() && sizes.is_empty() && rects.is_empty() {
+        return Err("give points ([[x, y]]), sizes ([[w, h]]) and/or rects ([[x, y, w, h]]) to convert".into());
+    }
+    let round = |v: f64| (v * 1e6).round() / 1e6;
+    let mut out = Map::new();
+    if !points.is_empty() {
+        let v: Result<Vec<Value>, String> = points
+            .iter()
+            .map(|p| {
+                let px = point_to_pixels(from, frame, [p[0], p[1]])?;
+                let q = point_from_pixels(to, frame, px)?;
+                Ok(json!([round(q[0]), round(q[1])]))
+            })
+            .collect();
+        out.insert("points".into(), Value::Array(v?));
+    }
+    if !sizes.is_empty() {
+        let v: Result<Vec<Value>, String> = sizes
+            .iter()
+            .map(|s| {
+                let px = size_to_pixels(from, frame, [s[0], s[1]])?;
+                let q = size_from_pixels(to, frame, px)?;
+                Ok(json!([round(q[0]), round(q[1])]))
+            })
+            .collect();
+        out.insert("sizes".into(), Value::Array(v?));
+    }
+    if !rects.is_empty() {
+        let v: Result<Vec<Value>, String> = rects
+            .iter()
+            .map(|r| {
+                // the rect's two corners, so a turn or a crop moves it right; the result is the box that holds them
+                let a = point_to_pixels(from, frame, [r[0], r[1]])?;
+                let b = point_to_pixels(from, frame, [r[0] + r[2], r[1] + r[3]])?;
+                let (qa, qb) = (point_from_pixels(to, frame, a)?, point_from_pixels(to, frame, b)?);
+                let (x0, x1) = (qa[0].min(qb[0]), qa[0].max(qb[0]));
+                let (y0, y1) = (qa[1].min(qb[1]), qa[1].max(qb[1]));
+                Ok(json!([round(x0), round(y0), round(x1 - x0), round(y1 - y0)]))
+            })
+            .collect();
+        out.insert("rects".into(), Value::Array(v?));
+    }
+    out.insert("from".into(), json!(name("from")?));
+    out.insert("to".into(), json!(name("to")?));
+    out.insert("photo_size".into(), json!([frame.w, frame.h]));
+    Ok(Value::Object(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const F: Frame = Frame { w: 6000.0, h: 4000.0 };
+
+    fn close(a: [f64; 2], b: [f64; 2]) -> bool {
+        (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6
+    }
+
+    #[test]
+    fn fractions_and_percent_map_to_pixels_and_back() {
+        assert!(close(point_to_pixels(Space::Fractions, F, [0.5, 0.25]).unwrap(), [3000.0, 1000.0]));
+        assert!(close(point_to_pixels(Space::Percent, F, [50.0, 25.0]).unwrap(), [3000.0, 1000.0]));
+        assert!(close(point_from_pixels(Space::Fractions, F, [3000.0, 1000.0]).unwrap(), [0.5, 0.25]));
+        assert!(close(size_to_pixels(Space::Fractions, F, [0.1, 0.1]).unwrap(), [600.0, 400.0]), "a fraction circle is an ellipse in pixels: sizes follow each axis");
+    }
+
+    #[test]
+    fn a_returned_image_maps_by_its_box_and_scale() {
+        let img = Space::Image { left: 1631.0, top: 1679.0, scale: 0.5 };
+        assert!(close(point_to_pixels(img, F, [100.0, 40.0]).unwrap(), [1831.0, 1759.0]), "a half-size image: its pixels are two full-size ones");
+        assert!(close(point_from_pixels(img, F, [1831.0, 1759.0]).unwrap(), [100.0, 40.0]));
+        assert!(close(size_to_pixels(img, F, [10.0, 10.0]).unwrap(), [20.0, 20.0]));
+        assert!(point_to_pixels(Space::Image { left: 0.0, top: 0.0, scale: 0.0 }, F, [1.0, 1.0]).is_err());
+    }
+
+    #[test]
+    fn the_cropped_view_undoes_the_crop_and_the_turns() {
+        let crop = Space::Cropped(CropView { left: 0.25, top: 0.0, right: 0.25, bottom: 0.0, quarters: 0 });
+        assert!(close(point_to_pixels(crop, F, [0.5, 0.5]).unwrap(), [3000.0, 2000.0]), "the middle of the view is the middle of the frame");
+        assert!(close(point_to_pixels(crop, F, [0.0, 0.0]).unwrap(), [1500.0, 0.0]));
+        assert!(close(size_to_pixels(crop, F, [1.0, 1.0]).unwrap(), [3000.0, 4000.0]), "the whole view is the cropped half");
+        // one clockwise turn: the upright top-left corner is at the turned view's top-right
+        let turned = Space::Cropped(CropView { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0, quarters: 1 });
+        assert!(close(point_from_pixels(turned, F, [0.0, 0.0]).unwrap(), [1.0, 0.0]));
+        assert!(close(point_to_pixels(turned, F, [1.0, 0.0]).unwrap(), [0.0, 0.0]));
+        assert!(close(point_to_pixels(turned, F, [0.0, 0.0]).unwrap(), [0.0, 4000.0]), "and its top-left is the upright bottom-left");
+        assert!(close(size_to_pixels(turned, F, [1.0, 0.5]).unwrap(), [3000.0, 4000.0]));
+        for q in 0..4 {
+            let s = Space::Cropped(CropView { left: 0.1, top: 0.2, right: 0.05, bottom: 0.3, quarters: q });
+            let p = [1234.5, 987.25];
+            let back = point_to_pixels(s, F, point_from_pixels(s, F, p).unwrap()).unwrap();
+            assert!(close(back, p), "quarters {q}: {back:?}");
+            let z = [321.0, 123.0];
+            assert!(close(size_to_pixels(s, F, size_from_pixels(s, F, z).unwrap()).unwrap(), z), "sizes round-trip at {q} turns");
+        }
+        assert!(point_to_pixels(Space::Cropped(CropView { left: 0.6, top: 0.0, right: 0.6, bottom: 0.0, quarters: 0 }), F, [0.5, 0.5]).is_err());
+    }
+
+    #[test]
+    fn a_pixel_circle_stays_a_circle_in_the_stored_form() {
+        let mut m = vec![json!({ "components": [{ "kind": "radial", "cx": 3000.0, "cy": 1000.0, "rx": 200.0, "ry": 200.0 }, { "kind": "luminance", "lo": 5.0 }] })];
+        masks_to_stored(&mut m, F);
+        let c = &m[0]["components"][0];
+        assert_eq!((c["cx"].as_f64(), c["cy"].as_f64(), c["rx"].as_f64(), c["ry"].as_f64()), (Some(50.0), Some(25.0), Some(5.0), Some(5.0)), "percent across and down; both radii percent of the height");
+        assert_eq!(m[0]["components"][1]["lo"], 5.0, "a brightness range has no place and is left alone");
+        masks_from_stored(&mut m, F);
+        assert_eq!(m[0]["components"][0]["rx"], m[0]["components"][0]["ry"], "equal in pixels both ways");
+        assert!((m[0]["components"][0]["cx"].as_f64().unwrap() - 3000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_tool_converts_points_sizes_and_rects_and_names_what_is_wrong() {
+        let r = convert(&json!({ "from": "fractions", "to": "pixels", "points": [[0.5, 0.5]], "sizes": [[0.01, 0.01]], "rects": [[0.1, 0.1, 0.2, 0.5]] }), F, None).unwrap();
+        assert_eq!(r["points"][0], json!([3000.0, 2000.0]));
+        assert_eq!(r["sizes"][0], json!([60.0, 40.0]));
+        assert_eq!(r["rects"][0], json!([600.0, 400.0, 1200.0, 2000.0]));
+        let r = convert(&json!({ "from": "image", "to": "pixels", "box": { "left": 1631, "top": 1679 }, "scale": 1, "points": [[10, 20]] }), F, None).unwrap();
+        assert_eq!(r["points"][0], json!([1641.0, 1699.0]));
+        assert!(convert(&json!({ "from": "inches", "to": "pixels", "points": [[1, 1]] }), F, None).unwrap_err().contains("'inches' is not a unit system"));
+        assert!(convert(&json!({ "from": "pixels", "to": "percent" }), F, None).unwrap_err().contains("give points"));
+        assert!(convert(&json!({ "from": "pixels", "to": "percent", "points": [[1]] }), F, None).unwrap_err().contains("points is a list of [x, y]"));
+        assert!(convert(&json!({ "from": "image", "to": "pixels", "points": [[1, 1]] }), F, None).unwrap_err().contains("box"));
+    }
+}
