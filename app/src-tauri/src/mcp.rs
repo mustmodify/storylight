@@ -3263,6 +3263,22 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let coord = |k: &str| args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: pixels of the full-size photo (upright, uncropped, from the top-left)."));
             let (x, y) = (coord("x")?, coord("y")?);
             let (fx, fy) = pixels_to_fractions(&ctx.catalog, &file.to_string_lossy(), x, y)?;
+            // #935: with x2 and y2 the answer is the colours in the box (x, y)-(x2, y2): a hue by saturation histogram
+            if args.and_then(|a| a.get("x2")).is_some() || args.and_then(|a| a.get("y2")).is_some() {
+                let (x2, y2) = (coord("x2")?, coord("y2")?);
+                let (fx2, fy2) = pixels_to_fractions(&ctx.catalog, &file.to_string_lossy(), x2, y2)?;
+                let (bins, used, of) = crate::export::develop_hue_histogram(&ctx.catalog, &file.to_string_lossy(), [fx as f32, fy as f32, fx2 as f32, fy2 as f32], &call_cancel()).map_err(|f| f.message())?;
+                let names = ["red", "orange", "yellow", "yellow-green", "green", "spring green", "cyan", "azure", "blue", "violet", "magenta", "rose"];
+                let mut out = format!("Colours in the box ({x:.0}, {y:.0}) to ({x2:.0}, {y2:.0}) of {filename}, as a hue range mask reads them (the photo's own White Balance and Exposure on; {used} of {of} pixels counted, blown and black ones left out). Rows are hue bins of 30 degrees centred on 0, 30, 60 ...; columns are saturation 0-25%, 25-50%, 50-75%, 75-100%.
+");
+                for (i, row) in bins.iter().enumerate() {
+                    if row.iter().sum::<u32>() > 0 {
+                        out.push_str(&format!("{:>3} deg {:<13} {:>7} {:>7} {:>7} {:>7}
+", i * 30, names[i], row[0], row[1], row[2], row[3]));
+                    }
+                }
+                return Ok(text_reply(out));
+            }
             let reply = bus_request("develop.hue.get", json!({ "path": file.to_string_lossy(), "x": fx, "y": fy }))?;
             let num = |k: &str| reply.get(k).and_then(Value::as_f64).unwrap_or(0.0);
             Ok(text_reply(format!(

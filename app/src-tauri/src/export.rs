@@ -574,6 +574,50 @@ pub struct Patch {
     pub encoded_used: usize,
 }
 
+
+/// The colours inside a box, as the range masks read them (#935): a histogram of the screen's encoded colour in the box
+/// (`[x0, y0, x1, y1]`, fractions of the upright, uncropped photo), 12 hue bins of 30 degrees (bin 0 is 345 to 15, red) by 4
+/// saturation bins (0-25%, 25-50%, 50-75%, 75-100%). The photo's own global White Balance and Exposure are on, the crop and turns off,
+/// so the box is in the same place the pixels unit names. Blown and black pixels are left out. Returns the counts and the pixels in the box.
+pub fn develop_hue_histogram(cat: &Catalog, src: &str, rect: [f32; 4], cancel: &CancelFlag) -> Result<([[u32; 4]; 12], u32, u32), Failure> {
+    let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+    let flat = crate::DevelopEdit {
+        profile: stored.profile.clone(),
+        lens_correction: stored.lens_correction,
+        exposure: stored.exposure,
+        temp: stored.temp,
+        tint: stored.tint,
+        sharpen_amount: Some(0.0),
+        noise_color: Some(0.0),
+        ..Default::default()
+    };
+    let developed = develop_with(cat, src, cancel, Some(flat), &mut |vp| vp.export_fit_rgb8(1600))?;
+    let img = developed.image;
+    let (w, h) = (img.w as usize, img.h as usize);
+    let (x0, x1) = (((rect[0].min(rect[2]) * w as f32) as usize).min(w), ((rect[0].max(rect[2]) * w as f32).ceil() as usize).min(w));
+    let (y0, y1) = (((rect[1].min(rect[3]) * h as f32) as usize).min(h), ((rect[1].max(rect[3]) * h as f32).ceil() as usize).min(h));
+    let mut bins = [[0u32; 4]; 12];
+    let (mut used, mut of) = (0u32, 0u32);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            of += 1;
+            let i = (y * w + x) * 3;
+            let (r, g, b) = (img.rgb[i] as f32, img.rgb[i + 1] as f32, img.rgb[i + 2] as f32);
+            let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+            if hi >= 250.0 || hi < 4.0 {
+                continue;
+            }
+            let sat = (hi - lo) / hi;
+            let d = hi - lo;
+            let hue = if d == 0.0 { 0.0 } else if hi == r { 60.0 * (((g - b) / d).rem_euclid(6.0)) } else if hi == g { 60.0 * ((b - r) / d + 2.0) } else { 60.0 * ((r - g) / d + 4.0) };
+            let hb = (((hue + 15.0) / 30.0) as usize) % 12;
+            let sb = ((sat * 4.0) as usize).min(3);
+            bins[hb][sb] += 1;
+            used += 1;
+        }
+    }
+    Ok((bins, used, of))
+}
 pub fn develop_patch(cat: &Catalog, src: &str, x: f32, y: f32, cancel: &CancelFlag) -> Result<Patch, Failure> {
     develop_patch_as(cat, src, x, y, cancel, false)
 }
