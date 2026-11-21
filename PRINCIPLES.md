@@ -1,12 +1,85 @@
-# How we code
+# Principles
 
-The engineering principles every change to Storylight follows: tests, honesty about what is true, the image passes, the window thread,
-commands and Ops. Each rule comes from a real mistake, named so you can judge when it applies. The development process (worktrees,
-the build script, landing) is @CONTRIBUTING.md; the agents' rules and roles are @AGENTS.md; the system map is @ARCHITECTURE.md.
+There is one north star, and everything else serves it: **elevating the photographer's images and experience, centered
+on their vision** (@README.md). This file is how we serve it in code, in order of authority:
 
-The section numbers are the ones these rules had in CONTRIBUTING.md, so a code comment citing "CONTRIBUTING §6b" means §6b here.
+1. **The four principles** (numbered 1 to 4): JW's primary directives, the order in which work yields. Code comments
+   that say "principle 2" mean these.
+2. **The engineering standards**: the few practices JW has blessed.
+3. **How we code** (§5 to §6c, the numbers these rules had in CONTRIBUTING.md; they are not principles 5 and 6): the
+   working rules that put the principles into practice, each from a real mistake. Each says which principle it serves.
+   Where a rule here seems to conflict with a principle, the principle wins.
+
+The development process (worktrees, the build script, landing) is @CONTRIBUTING.md; the agents' rules and roles are
+@AGENTS.md; the system map is @ARCHITECTURE.md.
 
 ---
+
+## The four principles: the priority order (read this first)
+
+These four are **the principles**. Together with the north star above (elevate your photography), they are JW's **primary directives** — they
+outrank everything else in these docs, and if other guidance seems to conflict
+with them, they win. (Don't confuse them with SPEC §1's "four deliberate upgrades
+over Adobe" — those are product features, not these.)
+
+When two pieces of work want the same resource, this is the order they lose in.
+It is a ranking, not a list of goals — the point is what yields to what.
+
+1. **The user experience takes precedence.** The app stays responsive and
+   legible at all times. A frame that does not paint, a hover that does not
+   light, a drag that does not start — those outrank finishing anything.
+2. **Then being a good neighbour.** Storylight does not use up the machine.
+   Someone else's build, browser and video call are still running.
+3. **Then the user's actions.** What the photographer is doing *right now* and
+   waiting on: merging two stacks, flagging a frame, opening a drawer. Rank 2
+   over rank 3 does not hold an action back: **a heavy action gives up its
+   speed, not its turn.** The health gate never holds an action (it returns at
+   once for one); a heavy one, like an import, is paced instead (a pause
+   between files, longer as the machine gets worse).
+4. **Then the chores.** Indexing, fingerprinting, the grouping scan, sidecar
+   drains, thumbnail warming — **including the ones an action set off**.
+   Opening a collection starts a scan; the scan is a by-product, so it is a
+   chore. What *triggered* work does not set its rank; whether someone is
+   waiting on it does.
+
+Three rules follow:
+
+- **A chore is pausable, not merely cancellable.** The scan yields to keep the
+  machine usable, and yields again so an action can be served.
+- **Never a completely blank tile.** A visible loading state is acceptable
+  (JW: "pretty unfortunate but I could live with it"), a real picture is
+  better, nothing at all is not.
+- **A bounded image window is one strategy, not a requirement** — worth
+  reaching for if memory or scroll performance demands it; not a promise.
+
+The reasoning, and what these cost today, is in @docs/async.md.
+
+## Engineering standards
+
+We can only elevate photography by excellence and efficiency in coding. Extra
+time should be devoted to refactoring, creating efficient pipelines and
+workflows, providing stakeholder visibility, creating reusable pieces,
+verifying we have an efficient process. Specific practices we want to follow
+are:
+
+1. **The preview is worked out at the size you see.** An edit that treats each
+   pixel on its own gives a screen-size preview that basically predicts the
+   full-size result; one that looks at its neighbours depends on scale, which a
+   smaller preview can't show. Export renders the same pipeline at full size, tile by tile (`export.rs`). Stage
+   by stage: @docs/architecture/pipeline.md, "Working at the size you see".
+2. **The graphics card is an implementation detail.** Other cards, or none,
+   should be workable behind a narrow interface. What is built today:
+   @docs/SPEC.md §3 (GPU) and §4 (P-4.6).
+
+
+---
+
+# How we code
+
+**§5 and §6** keep us honest about what works, which every principle depends on. **§6a** serves principles 2 and 4: one
+decode per image, and chores that yield. **§6b** is principle 1 made enforceable: the UI never waits, and anything that
+blocks it needs JW's explicit permission. **§6c** makes every change one command, so a person, the keyboard and Claude
+all take the same path.
 
 ## 5. Run the code you changed
 
@@ -105,6 +178,8 @@ So, whenever you add or change a chore that touches image files:
 - **No synchronous work on the window's thread (JW's rule).** See §6b.
 
 ## 6b. Never do synchronous work on the window's thread
+
+*Serves principle 1: the user experience takes precedence.*
 
 **JW, 2026-11-21: "Anything blocking the UI requires explicit permission"**: his own yes, for that case, before it
 lands. "The UI" is two threads: the window's (below) and the page's, which runs ui/*.js. Anything that keeps the page

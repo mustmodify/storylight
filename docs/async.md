@@ -22,7 +22,7 @@ It is a ranking, not a list of nice ideas — the point is what yields to what.
    immediate answer. Rank 2 over rank 3 does not hold an action back: **a heavy
    action gives up its speed, not its turn.** The health gate never holds an
    action (it returns at once for one); a heavy one, like an import, is paced
-   instead (README principles; the rule is spelled out under the throttle, below).
+   instead (the principles, @PRINCIPLES.md; the rule is spelled out under the throttle, below).
 4. **Then the chores.** Indexing, fingerprinting, the grouping scan, sidecar
    drains, thumbnail warming — **including the ones a user action set off**.
    Opening a collection starts a scan; the scan is still a chore. What
@@ -419,7 +419,7 @@ pause pipe was a stopgap for.
   2026-08-23: the user asked for it), so it is never held at red. Instead it is
   **paced**: `tasks::pace` pauses it between files, 200 ms at orange and 500 ms
   at red on CPU or memory, so it gives up speed rather than its turn. That is the
-  rule for every action, not just import (README principles): **a heavy action gives
+  rule for every action, not just import (the principles, @PRINCIPLES.md): **a heavy action gives
   up its speed, not its turn**, and the health gate returns at once for
   `Class::Action` (`tasks::throttle_with`). Disk
   free space doesn't pace it, because pausing can't make a full disk emptier. Still deferred (the scheduler pass, #45/#46): the

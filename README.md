@@ -161,62 +161,11 @@ Notes that are load-bearing, not decoration:
   the same five colours is `SLScore.color` (@ui/score.js). Everything that paints
   a score reads one of those two — nothing re-derives a ramp.
 
-## The four principles — the priority order (read this first)
+## The four principles and the engineering standards
 
-These four are **the principles**. Together with the North Star at the top of
-this file (elevate your photography), they are JW's **primary directives** — they
-outrank everything else in these docs, and if other guidance seems to conflict
-with them, they win. (Don't confuse them with SPEC §1's "four deliberate upgrades
-over Adobe" — those are product features, not these.)
-
-When two pieces of work want the same resource, this is the order they lose in.
-It is a ranking, not a list of goals — the point is what yields to what.
-
-1. **The user experience takes precedence.** The app stays responsive and
-   legible at all times. A frame that does not paint, a hover that does not
-   light, a drag that does not start — those outrank finishing anything.
-2. **Then being a good neighbour.** Storylight does not use up the machine.
-   Someone else's build, browser and video call are still running.
-3. **Then the user's actions.** What the photographer is doing *right now* and
-   waiting on: merging two stacks, flagging a frame, opening a drawer. Rank 2
-   over rank 3 does not hold an action back: **a heavy action gives up its
-   speed, not its turn.** The health gate never holds an action (it returns at
-   once for one); a heavy one, like an import, is paced instead (a pause
-   between files, longer as the machine gets worse).
-4. **Then the chores.** Indexing, fingerprinting, the grouping scan, sidecar
-   drains, thumbnail warming — **including the ones an action set off**.
-   Opening a collection starts a scan; the scan is a by-product, so it is a
-   chore. What *triggered* work does not set its rank; whether someone is
-   waiting on it does.
-
-Three rules follow:
-
-- **A chore is pausable, not merely cancellable.** The scan yields to keep the
-  machine usable, and yields again so an action can be served.
-- **Never a completely blank tile.** A visible loading state is acceptable
-  (JW: "pretty unfortunate but I could live with it"), a real picture is
-  better, nothing at all is not.
-- **A bounded image window is one strategy, not a requirement** — worth
-  reaching for if memory or scroll performance demands it; not a promise.
-
-The reasoning, and what these cost today, is in @docs/async.md.
-
-## Engineering standards
-
-We can only elevate photography by excellence and efficiency in coding. Extra
-time should be devoted to refactoring, creating efficient pipelines and
-workflows, providing stakeholder visibility, creating reusable pieces,
-verifying we have an efficient process. Specific practices we want to follow
-are:
-
-1. **The preview is worked out at the size you see.** An edit that treats each
-   pixel on its own gives a screen-size preview that basically predicts the
-   full-size result; one that looks at its neighbours depends on scale, which a
-   smaller preview can't show. Export of edited pixels is not built yet. Stage
-   by stage: @docs/architecture/pipeline.md, "Working at the size you see".
-2. **The graphics card is an implementation detail.** Other cards, or none,
-   should be workable behind a narrow interface. What is built today:
-   @docs/SPEC.md §3 (GPU) and §4 (P-4.6).
+JW's primary directives, in priority order: **1. the user experience takes precedence; 2. then being a good
+neighbour; 3. then the user's actions; 4. then the chores.** They outrank everything else in these docs. They,
+the engineering standards and how we code are in @PRINCIPLES.md; read it first.
 
 ## The big pieces
 

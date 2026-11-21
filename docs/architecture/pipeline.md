@@ -452,7 +452,7 @@ contact-sheet tiles; its math and the shader's must stay in lockstep.
 ## Working at the size you see
 
 This section describes what is built and adds no rules. The idea behind it is
-@README.md "Engineering standards".
+@PRINCIPLES.md "Engineering standards".
 
 **What the preview does.** No screen-sized, edited copy of the photo is made.
 `load_decoded` (a raw) and `load_decoded_image` (a JPEG/TIFF/PNG) each build the
