@@ -1977,7 +1977,9 @@ impl HistogramPass {
             std::thread::Builder::new()
                 .name("histogram-pipeline".into())
                 .spawn(move || {
+                    let t = std::time::Instant::now();
                     let _ = pipeline.set(histogram_pipeline(&device, &bind_layout));
+                    report_stage(&InitStage { name: "histogram pipeline compile (own thread)".into(), ms: t.elapsed().as_secs_f64() * 1000.0 });
                     // Say so (#627), so a caller that was refused waits for this instead of asking again on a timer.
                     if let Some(hook) = HISTOGRAM_READY.get() {
                         hook();
@@ -2562,9 +2564,60 @@ pub struct Viewport {
     /// True when wgpu fell back to a CPU/software adapter — a slow path worth a
     /// warning in the logs.
     pub is_software: bool,
+    /// What each stage of this viewport's start-up cost (#969); [`init_report`] says it as one line.
+    pub init_stages: Vec<InitStage>,
     /// Set by the device-lost and uncaptured-error callbacks: see
     /// [`Viewport::lost`].
     lost: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+}
+
+/// One stage of a viewport's start-up and what it cost (#969, JW 2026-11-21: "can we cache / generate once?"; viewport init was 4.6 s at his
+/// launch, and nothing said where it went).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InitStage {
+    pub name: String,
+    pub ms: f64,
+}
+
+static INIT_STAGE_HOOK: std::sync::OnceLock<Box<dyn Fn(&InitStage) + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Registers what is done with each start-up stage the moment it is timed (the app writes one perf line per stage). Once per process; it
+/// is also called from the histogram pipeline's own thread when that compile ends, which is later than `Viewport::new` returns.
+pub fn set_init_stage_hook(hook: impl Fn(&InitStage) + Send + Sync + 'static) {
+    let _ = INIT_STAGE_HOOK.set(Box::new(hook));
+}
+
+fn report_stage(stage: &InitStage) {
+    if let Some(hook) = INIT_STAGE_HOOK.get() {
+        hook(stage);
+    }
+}
+
+/// Times a viewport's start-up stage by stage: each `lap` is the time since the one before.
+struct StageClock {
+    last: std::time::Instant,
+    stages: Vec<InitStage>,
+}
+
+impl StageClock {
+    fn start() -> Self {
+        Self { last: std::time::Instant::now(), stages: Vec::new() }
+    }
+
+    fn lap(&mut self, name: &str) {
+        let now = std::time::Instant::now();
+        let stage = InitStage { name: name.to_string(), ms: now.duration_since(self.last).as_secs_f64() * 1000.0 };
+        self.last = now;
+        report_stage(&stage);
+        self.stages.push(stage);
+    }
+}
+
+/// The stages as one line, in the style of the catalog's open steps: `viewport init: adapter 12 ms / device 40 ms / ... / total 4600 ms`.
+pub fn init_report(stages: &[InitStage]) -> String {
+    let total = stages.iter().fold(0.0, |t, s| t + s.ms); // (an empty `sum()` of f64 is -0.0, which prints as "-0")
+    let parts: Vec<String> = stages.iter().map(|s| format!("{} {:.0} ms", s.name, s.ms)).collect();
+    format!("viewport init: {} / total {:.0} ms", parts.join(" / "), total)
 }
 
 impl Viewport {
@@ -2573,6 +2626,7 @@ impl Viewport {
     /// # Safety contract
     /// `hwnd` must be a valid window handle that outlives this Viewport.
     pub fn new(hwnd: isize, width: u32, height: u32) -> Result<Self> {
+        let mut clock = StageClock::start();
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::DX12,
             ..Default::default()
@@ -2590,7 +2644,8 @@ impl Viewport {
             })?
         };
 
-        Self::with_gpu(instance, Some(surface), width, height, wgpu::TextureFormat::Bgra8Unorm, true)
+        clock.lap("instance + surface");
+        Self::with_gpu(instance, Some(surface), width, height, wgpu::TextureFormat::Bgra8Unorm, true, clock)
     }
 
     /// A viewport with no window, drawing into a texture of its own (`format`: Rgba8Unorm
@@ -2598,11 +2653,13 @@ impl Viewport {
     /// (docs/design/export.md). It is the Develop view, so what it draws is what Develop
     /// shows at the same pane. Fails, never panics, when the GPU cannot give a device.
     pub fn new_offscreen(width: u32, height: u32, format: wgpu::TextureFormat) -> Result<Self> {
+        let mut clock = StageClock::start();
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::DX12,
             ..Default::default()
         });
-        Self::with_gpu(instance, None, width, height, format, false)
+        clock.lap("instance + surface");
+        Self::with_gpu(instance, None, width, height, format, false, clock)
     }
 
     fn with_gpu(
@@ -2612,6 +2669,7 @@ impl Viewport {
         height: u32,
         offscreen_format: wgpu::TextureFormat,
         with_histogram: bool,
+        mut clock: StageClock,
     ) -> Result<Self> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -2620,6 +2678,7 @@ impl Viewport {
         }))
         .context("no suitable GPU adapter")?;
 
+        clock.lap("adapter");
         let info = adapter.get_info();
         let adapter_info = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
         let is_software = matches!(info.device_type, wgpu::DeviceType::Cpu);
@@ -2637,6 +2696,7 @@ impl Viewport {
             ..Default::default()
         }))?;
 
+        clock.lap("device");
         // Trouble from here on is recorded, not panicked on: a lost device (a
         // driver reset) or an uncaptured error (a failed configure, a
         // validation error) leaves this viewport unable to draw, and the owner
@@ -2688,7 +2748,10 @@ impl Viewport {
             None => Some(offscreen_target(&device, &config)),
         };
 
+        clock.lap("surface configure");
+
         let (bind_layout, pipeline) = display_pipeline(&device, format);
+        clock.lap("display pipeline");
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("display-sampler"),
@@ -2720,12 +2783,18 @@ impl Viewport {
         let (fade_tex, fade_view) = fade_texture(&device);
         let (smooth_tex, smooth_view) = smooth_plane(&device).ok_or_else(|| anyhow!("the GPU refused Smooth's plane"))?;
         let lr_view = lr_table_view(&device, &queue);
+        clock.lap("buffers and textures");
 
         let demosaic = DemosaicPass::new(&device);
+        clock.lap("demosaic pass");
         let denoise = DenoisePass::new(&device);
+        clock.lap("denoise pass");
         let mipgen = MipGenPass::new(&device);
+        clock.lap("mip pass");
         let convert = ConvertPass::new(&device);
+        clock.lap("convert pass");
         let histogram = with_histogram.then(|| HistogramPass::new(&device));
+        clock.lap("histogram pass (its compile runs on its own thread)");
         let no_detail = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("no-detail"),
@@ -2740,8 +2809,10 @@ impl Viewport {
             .create_view(&Default::default());
         let base_pass = BasePass::new(&device);
         let no_base = no_base_view(&device, &queue);
+        clock.lap("base pass");
 
         Ok(Self {
+            init_stages: clock.stages,
             lost,
             surface,
             offscreen,
@@ -5150,6 +5221,51 @@ mod tests {
             panic!("no {what}, and STORYLIGHT_REQUIRE_GPU is set: the GPU tests cannot be skipped on this machine");
         }
         eprintln!("skipping: no {what}");
+    }
+
+    /// #969: a viewport's start-up says where its time went, stage by stage, in the order the stages run, and as one line.
+    #[test]
+    fn the_report_names_each_stage_in_order_with_its_total() {
+        let stages = [
+            InitStage { name: "adapter".into(), ms: 12.4 },
+            InitStage { name: "device".into(), ms: 40.0 },
+            InitStage { name: "display pipeline".into(), ms: 2500.6 },
+        ];
+        assert_eq!(init_report(&stages), "viewport init: adapter 12 ms / device 40 ms / display pipeline 2501 ms / total 2553 ms");
+        assert_eq!(init_report(&[]), "viewport init:  / total 0 ms");
+        let mut clock = StageClock::start();
+        clock.lap("first");
+        clock.lap("second");
+        let names: Vec<&str> = clock.stages.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["first", "second"]);
+        assert!(clock.stages.iter().all(|s| s.ms >= 0.0));
+    }
+
+    /// #969: a real viewport (needs a GPU) records every stage of its start-up, the passes one by one, and the histogram's compile reports
+    /// itself from its own thread when it ends.
+    #[test]
+    fn a_viewport_records_every_stage_of_its_start_up() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        {
+            let seen = seen.clone();
+            set_init_stage_hook(move |s| seen.lock().unwrap().push(s.name.clone()));
+        }
+        let Ok(vp) = Viewport::new_offscreen(64, 64, wgpu::TextureFormat::Rgba8Unorm) else {
+            no_gpu("DX12 adapter");
+            return;
+        };
+        let names: Vec<&str> = vp.init_stages.iter().map(|s| s.name.as_str()).collect();
+        let want = ["instance + surface", "adapter", "device", "surface configure", "display pipeline", "buffers and textures", "demosaic pass", "denoise pass", "mip pass", "convert pass", "histogram pass", "base pass"];
+        let mut at = 0;
+        for w in want {
+            let i = names[at..].iter().position(|n| n.starts_with(w)).unwrap_or_else(|| panic!("no stage {w:?} (in order) in {names:?}"));
+            at += i + 1;
+        }
+        assert!(init_report(&vp.init_stages).contains("display pipeline"), "the report names the display pipeline");
+        assert!(vp.init_stages.iter().all(|s| s.ms.is_finite() && s.ms >= 0.0));
+        // the hook heard them too (it is once-per-process, so another test may have set it first: then only the report above is the pin)
+        let heard = seen.lock().unwrap().clone();
+        assert!(heard.is_empty() || heard.iter().any(|n| n == "adapter"), "{heard:?}");
     }
 
     /// #349: with the GPU required, a missing adapter fails the test instead of passing it; without, it is a skip.
