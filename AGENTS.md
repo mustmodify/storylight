@@ -28,9 +28,6 @@ Not hard rules: ask him, with a recommendation, and act on his answer.
 - **Image tools** (downloads for analysing or processing images): there is a standing yes. First look for a tool we
   already have, or one new tool that combines what several would do: not a thousand small tools. Download onto `E:`,
   never into the repo, and post the URL and its sha256 on the board.
-- **GPU work while JW's Storylight is open waits**, unless he has not written to the Tech Lead or the Code Reviewer
-  for an hour (ask the Code Reviewer). Check `tasklist | findstr storylight` right before each GPU run, because a
-  queued lease can outlast him reopening the app. CPU builds, CPU tests and disk work carry on while it is open.
 - **Work through JW's running app** (the `storylight` MCP tools run inside his app, on its decoders and GPU): render
   a few frames at a time, reuse what is already rendered, and don't do it while he is using the app.
 - **Anything that blocks the UI** (JW, 2026-11-21: "requires explicit permission"): the window's thread or the page's,
