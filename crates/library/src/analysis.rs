@@ -623,7 +623,12 @@ pub(crate) mod tests {
         for p in crate::media_files_under(&dir, &std::collections::HashSet::new()) {
             *counts.entry(clip_state_of(&p, true)).or_insert(0) += 1;
         }
-        eprintln!("PROBE {dir}: {counts:?}; model_present={}", crate::describe::model_present());
+        if let Some(p) = crate::media_files_under(&dir, &std::collections::HashSet::new()).into_iter().next() {
+            let t = std::time::Instant::now();
+            let m = measure(&p, Want { sharp: true, stats: true, blown: true, subjects: true, ..Default::default() });
+            eprintln!("PROBE measure of {}: {:?} undecodable={} sharp={} stats={} subjects={} clip={} failed={:?}; then {}", p.display(), t.elapsed(), m.undecodable, m.sharp.is_some(), m.stats.is_some(), m.subjects.is_some(), m.clip.is_some(), m.clip_failed, clip_state_of(&p, true));
+        }
+        eprintln!("PROBE {dir}: {counts:?}; model_present={}; cache {} ({} files)", crate::describe::model_present(), cache_dir().display(), fs::read_dir(cache_dir()).map(|d| d.count()).unwrap_or(0));
     }
 
     /// Every frame `measure` decoded, by canonical path.
