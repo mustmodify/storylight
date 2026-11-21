@@ -474,6 +474,7 @@ function placePreviewView() {
   if (!el) return;
   if (!previewView || !loupe) {
     el.hidden = true;
+    frameColumnHandlePlace(null);
     return;
   }
   pvWatch(loupe, el);
@@ -485,8 +486,89 @@ function placePreviewView() {
   const op = loupe.offsetParent;
   const drawerRight = (op ? op.getBoundingClientRect().left - op.scrollLeft + op.clientLeft : 0) + loupe.offsetLeft + loupe.offsetWidth;
   el.style.cssText = `left:${Math.round(drawerRight)}px;right:0;top:${stackColumnTop()}px;bottom:0`;
+  frameColumnHandlePlace(Math.round(drawerRight));
   pvPlaceInside(el);
   if (wasHidden && !prefersReducedMotion()) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: "ease-out" });
+}
+
+// ---- the frame column's right edge is a drag handle (#932) ---------------------------------------------------------------------------
+// JW: "In 3-panel stack view, I want to be able to drag the right side of the middle panel to resize it, remember size by stack". A 6 px grab zone on
+// the border with the photo pane; while dragging the tiles re-plan live (at most once a frame), the width is kept per stack as a share of the view's
+// width (drawer-layout.js: frameColumnShareSet), a double click forgets it, Esc during a drag cancels it. The width in play while dragging is on the
+// handle (`data-live`), so layoutDrawer reads it from there.
+function frameColumnHandle(create) {
+  let h = document.getElementById("fc-handle");
+  if (!h && create) {
+    h = document.createElement("div");
+    h.id = "fc-handle";
+    h.setAttribute("role", "separator");
+    h.setAttribute("aria-orientation", "vertical");
+    h.title = "Drag to resize the frames; double-click to reset";
+    h.addEventListener("pointerdown", frameColumnDragStart);
+    h.addEventListener("dblclick", () => {
+      frameColumnShareSet(frameColumnStackId(), 0);
+      delete h.dataset.live;
+      layoutDrawer();
+    });
+    document.body.appendChild(h);
+  }
+  return h;
+}
+function frameColumnHandlePlace(edgeX) {
+  const h = frameColumnHandle(edgeX !== null);
+  if (!h) return;
+  if (edgeX === null) {
+    h.hidden = true;
+    return;
+  }
+  h.hidden = false;
+  h.style.cssText = `left:${edgeX - 3}px;top:${stackColumnTop()}px;bottom:0;width:6px`;
+}
+function frameColumnDragStart(e) {
+  if (e.button !== 0) return;
+  const h = e.currentTarget;
+  const loupe = document.querySelector(".stack-loupe:not(.leaving)");
+  if (!loupe) return;
+  e.preventDefault();
+  const left = loupe.getBoundingClientRect().left;
+  const win = views.library.getBoundingClientRect().width;
+  let queued = false;
+  h.classList.add("dragging");
+  try { h.setPointerCapture(e.pointerId); } catch (_) {}
+  const move = (ev) => {
+    h.dataset.live = String(frameColumnShareOf(ev.clientX - left, win)); // frameColumnPlan clamps it; the plan's width is what is drawn
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; if (h.dataset.live) layoutDrawer(); });
+  };
+  const end = (ev, cancel) => {
+    h.removeEventListener("pointermove", move);
+    h.removeEventListener("pointerup", up);
+    h.removeEventListener("pointercancel", abort);
+    document.removeEventListener("keydown", key, true);
+    h.classList.remove("dragging");
+    try { h.releasePointerCapture(ev.pointerId); } catch (_) {}
+    const live = parseFloat(h.dataset.live || "0");
+    delete h.dataset.live;
+    if (!cancel && live > 0) {
+      // keep what the plan actually drew (clamped), not the raw pointer
+      const drawn = loupe.getBoundingClientRect().width;
+      frameColumnShareSet(frameColumnStackId(), frameColumnShareOf(drawn, win));
+    }
+    layoutDrawer();
+  };
+  const up = (ev) => end(ev, false);
+  const abort = (ev) => end(ev, true);
+  const key = (ev) => {
+    if (ev.key !== "Escape") return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    end({ pointerId: e.pointerId }, true);
+  };
+  h.addEventListener("pointermove", move);
+  h.addEventListener("pointerup", up);
+  h.addEventListener("pointercancel", abort);
+  document.addEventListener("keydown", key, true);
 }
 
 /// Where the frame that was clicked sits in the frame column once it opens, as a fraction of the column's height. JW
