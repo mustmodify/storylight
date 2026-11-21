@@ -2879,7 +2879,30 @@ impl Catalog {
             )?,
             None => conn.query_row(COLS, [], row)?,
         };
-        Ok((p.unwrap_or(0), l.unwrap_or(0)))
+        let (mut p, mut l) = (p.unwrap_or(0), l.unwrap_or(0));
+        // #925: a photo is counted by the shape it SHOWS, not the camera's: a crop and the quarter turns of its edit move it between the two
+        let crops = self.crops_under(dir)?;
+        if !crops.is_empty() {
+            for (path, (w, h)) in self.dims_under(dir)? {
+                let Some(c) = crops.get(&path) else { continue };
+                let raw_portrait = h > w;
+                let (mut sw, mut sh) = (w as f32, h as f32);
+                if (c[4] as i32) % 2 == 1 {
+                    std::mem::swap(&mut sw, &mut sh);
+                }
+                sw *= 1.0 - c[0] - c[2];
+                sh *= 1.0 - c[1] - c[3];
+                let shown_portrait = sh > sw;
+                if raw_portrait && !shown_portrait {
+                    p = p.saturating_sub(1);
+                    l += 1;
+                } else if !raw_portrait && shown_portrait {
+                    l = l.saturating_sub(1);
+                    p += 1;
+                }
+            }
+        }
+        Ok((p, l))
     }
 
     /// Set (or clear, with 0) the flag on one photo path. One UPSERT.
