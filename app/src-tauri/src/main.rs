@@ -7,6 +7,7 @@
 mod applog;
 mod bus_bridge;
 mod cache_keys;
+mod coalesce;
 mod clipboard;
 mod commands;
 mod cutout;
@@ -34,6 +35,7 @@ mod event_read;
 mod page_events;
 mod rollup;
 mod lens;
+mod home_mix;
 mod library_cmds;
 mod render;
 mod tag_index;

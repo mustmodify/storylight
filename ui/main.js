@@ -746,11 +746,8 @@ function openHealthDropdown() {
   // In Develop the photo is a native window above every DOM element; the viewport
   // steps aside so the dropdown shows over it (STYLE.md "the native viewport").
   suspendViewportForOverlay(true, "health", dd);
-  // Anchor under the pill, right-aligned so it never runs off-screen.
-  const r = pill.getBoundingClientRect();
-  dd.style.top = `${Math.round(r.bottom + 6)}px`;
-  dd.style.right = `${Math.round(window.innerWidth - r.right)}px`;
-  dd.style.left = "auto";
+  // Anchor under the pill, right-aligned, and kept inside the window (#944).
+  placePopup(dd, { rect: pill.getBoundingClientRect(), align: "right" });
 }
 function closeHealthDropdown() {
   const dd = $("health-dropdown");
@@ -909,7 +906,7 @@ function deriveScreen() {
   const view = SL.getState().view.screen;
   if (!view) return null;
   const place = derivePlace();
-  if (view !== "library") return { screen: view === "home" ? "welcome" : view, detail: null, mode: null, place };
+  if (view !== "library") return { screen: view === "home" ? "welcome" : view, detail: null, mode: view === "home" && typeof homeMixMode === "function" ? homeMixMode() : null, place };
   const coll = openCollection;
   const grouping = openGrouping;
   // the screen word first and unchanged; what part of it comes after (screen_get: 'stack (Elk Falls): preview')

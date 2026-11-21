@@ -163,9 +163,7 @@ function showPathMenu(x, y, { paths, folder = false, offline = false }) {
   const label = folder ? `Copy folder path${offline ? " (offline)" : ""}` : copyPathLabel(paths.length, offline);
   menu.innerHTML = ctxItemHtml({ label, act: "copypath" });
   document.body.appendChild(menu);
-  const r = menu.getBoundingClientRect();
-  menu.style.left = `${Math.min(x, window.innerWidth - r.width - 8)}px`;
-  menu.style.top = `${Math.min(y, window.innerHeight - r.height - 8)}px`;
+  placePopup(menu, { x, y });
   menu.querySelector('[data-mact="copypath"]').onclick = () => { hideFrameMenu(); copyPathsToClipboard(paths, { folder }); };
 }
 
@@ -202,10 +200,7 @@ function showFrameMenu(x, y, g) {
   ];
   menu.innerHTML = items.map(ctxItemHtml).join("");
   document.body.appendChild(menu);
-  // Keep the menu on screen.
-  const r = menu.getBoundingClientRect();
-  menu.style.left = `${Math.min(x, window.innerWidth - r.width - 8)}px`;
-  menu.style.top = `${Math.min(y, window.innerHeight - r.height - 8)}px`;
+  placePopup(menu, { x, y });
 
   const mkStack = menu.querySelector('[data-mact="stack"]');
   if (mkStack) mkStack.onclick = async () => {

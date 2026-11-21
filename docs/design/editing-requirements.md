@@ -258,7 +258,7 @@ Claude working through the MCP tools (#623). JW (174, 2026-09-20): Claude tools 
 | E4 | Match a stack to one reference frame for exposure and white balance (Capture One's Smart Adjustments). It fits Storylight's stacks. | SHOULD |
 | E5 | Adaptive presets: a saved look that carries AI masks, rebuilt per photo, with an Amount 0-200 (needs M6/M7/M12). | SHOULD |
 | E6 | Fix it (decided shape; needs #80 and a teacher model with a usable licence). | LATER |
-| E7 | Learn JW's own style from his edits. Competitors need 2,500-3,000 edited photos, so first count how many edited photos JW's catalog and his Lightroom sidecars hold. | LATER |
+| E7 | Learn JW's own style from his edits. Competitors need 2,500-3,000 edited photos, so first count how many edited photos JW's catalog and his Lightroom sidecars hold. Its one place is #864 (JW 2026-11-07): an ML Auto, if built, is a method choice on Develop's Auto card, not a separate button, and the record of what he changes after Auto is what it learns from. | LATER |
 | E8 | Remove distractions (people, reflections) and generative remove. Adobe's is cloud-only; no local, open-licence route was found. | LATER |
 
 ## 5. Questions for JW, one at a time

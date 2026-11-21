@@ -146,5 +146,11 @@ fn a_collection_hit_carries_what_its_palette_tile_shows() {
 
     let never = hits.iter().find(|h| h.name == "Witchy never opened").unwrap().facts.clone().unwrap();
     assert_eq!((never.photos, never.stacks, never.first_at, never.cover), (0, 0, None, None), "a collection never opened has nothing catalogued");
-    assert!(hits.iter().filter(|h| h.kind != SearchKind::Collection).all(|h| h.facts.is_none()), "only a collection hit has tile facts");
+    // #943: a stack and a photo hit carry tile facts too: the stack its first frame, that frame's date and its member count; the photo itself
+    let stack = cat.search("pair", 20).unwrap().into_iter().find(|h| h.kind == SearchKind::Stack).expect("the stack is found");
+    let f = stack.facts.expect("a stack hit has its tile facts");
+    assert_eq!((f.photos, f.stacks, f.first_at, f.cover.as_deref()), (2, 0, Some(1_000), Some("e:/p/witchy/a.cr3")), "{f:?}");
+    let photo = cat.search("c.cr3", 20).unwrap().into_iter().find(|h| h.kind == SearchKind::Photo).expect("the photo is found");
+    let f = photo.facts.expect("a photo hit has its tile facts");
+    assert_eq!((f.photos, f.stacks, f.first_at, f.cover.as_deref()), (1, 0, Some(3_000), Some("e:/p/witchy/c.cr3")), "{f:?}");
 }

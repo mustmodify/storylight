@@ -33,13 +33,17 @@ function homeCountsDerived() {
 /// Import first, then recent collections, then stacks, then recent photos, in
 /// priority order — only as many as fit the current window. Square shape gives
 /// cohesion; each type is styled differently within it.
+/// How long the last visit's tiles wait before they are drawn while this visit's are read.
+const HOME_STAND_IN_MS = 150;
 async function showHome() {
   showView("home");
   const host = $("home-body");
-  // Render whatever we have instantly (no flash), but always refetch so a stack
-  // or collection just created in the library shows up without a manual refresh.
-  if (homeNow().data) renderHome();
-  else host.innerHTML = '<div class="home-empty">Loading…</div>';
+  // Always refetch, so a stack or collection just created in the library shows up without a manual refresh. Each visit has its own seed (#919):
+  // Welcome's mix of recent, less recent and older shoots is drawn anew with it, and the same seed gives the same tiles.
+  const fresh = invoke("home_data", { seed: Math.floor(Math.random() * 2 ** 52) });
+  let arrived = false;
+  const landed = fresh.then(() => { arrived = true; }, () => { arrived = true; });
+  if (!homeNow().data) host.innerHTML = '<div class="home-empty">Loading…</div>';
   // Home shows tiles from every collection, so it needs the whole catalog's
   // undecodable list — not the per-collection slice the library view uses.
   invoke("library_undecodable", { path: null })
@@ -54,8 +58,14 @@ async function showHome() {
   invoke("collection_image_counts")
     .then((rows) => SL.dispatch({ type: "fact/home.counts.loaded", rows: rows || [] }))
     .catch(() => {});
+  // The last visit's tiles stand in while this visit's draw is read, but only after a beat: a draw that comes at once is drawn alone, so the
+  // tiles do not change under him once he is looking.
+  if (homeNow().data) {
+    await Promise.race([landed, new Promise((r) => setTimeout(r, HOME_STAND_IN_MS))]);
+    if (!arrived && onScreen("home")) renderHome();
+  }
   try {
-    SL.dispatch({ type: "fact/home.loaded", home: await invoke("home_data") });
+    SL.dispatch({ type: "fact/home.loaded", home: await fresh });
   } catch (e) {
     if (!homeNow().data) host.innerHTML = `<div class="home-empty">${esc(e)}</div>`;
     try { window.SLLoading && window.SLLoading.finish(); } catch (_) {} // don't strand the splash on error
@@ -612,6 +622,9 @@ function renderHome() {
   host.querySelectorAll(".home-tile").forEach((el) => {
     const t = el.dataset.t;
     const i = Number(el.dataset.i);
+    // how recently its collection was shot (#919), for the mix line of screen_get and the checks
+    const tier = t === "coll" ? (d.recent_collections[i] || {}).tier : t === "stack" ? (d.random_stacks[i] || {}).tier : t === "filler" ? ((d.recent_photos || []).find((ph) => ph.path === el.dataset.path) || {}).tier : "";
+    if (tier) el.dataset.tier = tier;
     if (t === "import") el.onclick = () => showView("import");
     else if (t === "coll") {
       const coll = d.recent_collections[i];
@@ -769,13 +782,26 @@ function paletteGoTo(path) {
 /// Enter on an "elsewhere" row (docs/design/command-palette.md section 3a): a photo opens its
 /// collection and its stack, a stack opens the collection and the stack, a collection opens
 /// as it is, with no filter (JW, 2026-10-11, #753; enterCollection clears one left from before). `hit` is a library_search row.
+/// How long a search hit on a photo waits for its collection's stacks before the photo is shown on its own (#942).
+const PALETTE_FOCUS_WAIT_MS = 1500;
+
 async function paletteGoElsewhere(hit, text) {
   const c = await invoke("library_describe", { path: hit.collection }).catch(() => null);
   if (!c) return false;
   if (hit.kind === "collection") {
     await enterCollection(c);
   } else {
-    await enterCollection(c, hit.kind === "photo" ? hit.name : hit.member || undefined);
+    const focus = hit.kind === "photo" ? hit.name : hit.member || undefined;
+    const entering = enterCollection(c, focus); // not awaited: it returns when the collection's scan is done, minutes for one never grouped (#942)
+    if (hit.kind === "photo" && hit.path) {
+      // The photo's stack opens when its collection's stacks are known; a collection with none yet (its first scan is running) would
+      // leave JW on a grid with nothing selected, so after a moment the photo is shown on its own and the stack request is dropped.
+      const settled = await Promise.race([entering.then(() => true), new Promise((r) => setTimeout(() => r(false), PALETTE_FOCUS_WAIT_MS))]);
+      if (!settled && pendingFocus.has(c.path) && openCollection && pathKey(openCollection.path) === pathKey(c.path)) {
+        pendingFocus.delete(c.path);
+        openPhotoAloneInFullView(hit.path);
+      }
+    }
   }
   return true;
 }
@@ -856,4 +882,17 @@ function thumbServedWatch(scroller) {
 if (typeof document !== "undefined" && document.getElementById("view-library")) {
   thumbAheadWatch(document.getElementById("view-library"), document.getElementById("library-body"));
   thumbServedWatch(document.getElementById("view-library"));
+}
+
+/// The tiles on Welcome by how recently their collections were shot (#919): { recent, less_recent, older } of what is drawn now.
+function homeMixDrawn(host = document.getElementById("home-body")) {
+  const n = { recent: 0, less_recent: 0, older: 0 };
+  if (host) host.querySelectorAll(".home-tile[data-tier]").forEach((el) => { if (el.dataset.tier in n) n[el.dataset.tier]++; });
+  return n;
+}
+/// What screen_get says after "welcome:" (#919): the mix on screen, or nothing when no tile has a tier.
+function homeMixMode() {
+  const n = homeMixDrawn();
+  const all = n.recent + n.less_recent + n.older;
+  return all ? `${all} tiles: ${n.recent} from the most recent shoots, ${n.less_recent} from the year before them, ${n.older} older` : null;
 }
