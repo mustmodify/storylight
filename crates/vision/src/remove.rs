@@ -190,37 +190,95 @@ pub fn feather_alpha(mask: &GrayImage, feather: f32) -> Vec<f32> {
     d.iter().map(|&v| (1.0 - v / feather.max(1e-3)).clamp(0.0, 1.0)).collect()
 }
 
+/// Anything that fills a 512 window: the model, or a stand-in in a test.
+pub trait Filler {
+    fn fill_512(&mut self, image: &RgbImage, mask: &GrayImage) -> Result<RgbImage>;
+}
+
+impl Filler for Lama {
+    fn fill_512(&mut self, image: &RgbImage, mask: &GrayImage) -> Result<RgbImage> {
+        self.run(image, mask)
+    }
+}
+
+/// A spot's mask, cut to its own box: `img` is on (255) where the picture is to be painted, and its top-left is (`x`, `y`) in the photo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpotMask {
+    pub x: u32,
+    pub y: u32,
+    pub img: GrayImage,
+}
+
+impl SpotMask {
+    fn bbox(&self) -> (u32, u32, u32, u32) {
+        (self.x, self.y, self.x + self.img.width() - 1, self.y + self.img.height() - 1)
+    }
+
+    fn at(&self, px: u32, py: u32) -> u8 {
+        if px >= self.x && py >= self.y && px - self.x < self.img.width() && py - self.y < self.img.height() {
+            self.img.get_pixel(px - self.x, py - self.y).0[0]
+        } else {
+            0
+        }
+    }
+}
+
 /// What a fill gives back: the window's pixels, to be written over the photo at `window`, and the weight of each (0 where the photo
 /// stays, 1 where the fill replaces it, between over the feathered edge).
+#[derive(Debug, Clone, PartialEq)]
 pub struct Filled {
     pub window: Window,
     pub rgb: RgbImage,
     pub alpha: Vec<f32>,
 }
 
-/// Fill the spot marked by `mask` (the photo's size, on above 127). `crop` returns the photo's pixels for a rectangle (x, y, side) as
-/// an RGB image of that side: the window the plan chose is read through it, so the caller keeps the photo in whatever form it has.
-pub fn fill(lama: &mut Lama, w: u32, h: u32, mask: &GrayImage, crop: &mut dyn FnMut(Window) -> Result<RgbImage>) -> Result<Option<Filled>> {
-    ensure!(mask.dimensions() == (w, h), "the mask is not the photo's size");
-    let Some(bbox) = mask_bbox(mask) else { return Ok(None) };
-    let Some(win) = plan_window(w, h, bbox) else { return Ok(None) };
+impl Filled {
+    /// Write the fill over `img` (the photo, or the photo with earlier fills on it).
+    pub fn apply(&self, img: &mut RgbImage) {
+        self.apply_into(img, 0, 0);
+    }
+
+    /// Write the fill over `img` when `img` is the part of the photo whose top-left is (`ox`, `oy`); what falls outside it is dropped.
+    pub fn apply_into(&self, img: &mut RgbImage, ox: u32, oy: u32) {
+        let w = self.window;
+        for y in 0..w.size {
+            let Some(iy) = (w.y + y).checked_sub(oy).filter(|v| *v < img.height()) else { continue };
+            for x in 0..w.size {
+                let Some(ix) = (w.x + x).checked_sub(ox).filter(|v| *v < img.width()) else { continue };
+                let a = self.alpha[(y * w.size + x) as usize];
+                if a <= 0.0 {
+                    continue;
+                }
+                let (src, dst) = (self.rgb.get_pixel(x, y).0, img.get_pixel_mut(ix, iy));
+                for c in 0..3 {
+                    dst.0[c] = (f32::from(src[c]) * a + f32::from(dst.0[c]) * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+}
+
+/// Fill one spot in a `w` x `h` photo. `crop` returns the photo's pixels for the window the plan chose (a square of `window.size`, at
+/// the photo's own scale), so the caller keeps the photo in whatever form it has. `extra_feather` widens the paste edge, px at the photo's
+/// scale (the spot's own Feather). `None` for an empty spot.
+pub fn fill(filler: &mut dyn Filler, w: u32, h: u32, spot: &SpotMask, extra_feather: f32, crop: &mut dyn FnMut(Window) -> Result<RgbImage>) -> Result<Option<Filled>> {
+    ensure!(spot.img.width() > 0 && spot.img.height() > 0, "an empty spot");
+    let Some(win) = plan_window(w, h, spot.bbox()) else { return Ok(None) };
     let src = crop(win)?;
     ensure!(src.dimensions() == (win.size, win.size), "the window crop is the wrong size");
-    let cm = GrayImage::from_fn(win.size, win.size, |x, y| *mask.get_pixel(win.x + x, win.y + y));
+    let cm = GrayImage::from_fn(win.size, win.size, |x, y| image::Luma([spot.at(win.x + x, win.y + y)]));
     let (src5, cm5) = if win.size == SIDE {
-        (src.clone(), cm.clone())
+        (src, cm.clone())
     } else {
-        (
-            imageops::resize(&src, SIDE, SIDE, imageops::FilterType::Triangle),
-            imageops::resize(&cm, SIDE, SIDE, imageops::FilterType::Nearest),
-        )
+        (imageops::resize(&src, SIDE, SIDE, imageops::FilterType::Triangle), imageops::resize(&cm, SIDE, SIDE, imageops::FilterType::Nearest))
     };
     // The fill sees the mask grown at the model's scale; the paste uses the grown mask at the photo's scale.
     let grown5 = grow(&cm5, GROW_PX);
-    let o5 = lama.run(&src5, &grown5)?;
+    let o5 = filler.fill_512(&src5, &grown5)?;
     let o = if win.size == SIDE { o5 } else { imageops::resize(&o5, win.size, win.size, imageops::FilterType::CatmullRom) };
     let grown = if win.size == SIDE { grown5 } else { grow(&cm, (GROW_PX as f32 * win.shrink()).round() as u32) };
-    let alpha = feather_alpha(&grown, if win.size == SIDE { FEATHER_1X } else { FEATHER_SHRUNK });
+    let base = if win.size == SIDE { FEATHER_1X } else { FEATHER_SHRUNK };
+    let alpha = feather_alpha(&grown, base + extra_feather.max(0.0));
     Ok(Some(Filled { window: win, rgb: o, alpha }))
 }
 
@@ -241,6 +299,7 @@ pub fn mask_bbox(mask: &GrayImage) -> Option<(u32, u32, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::Want;
 
     #[test]
     fn a_small_spot_gets_a_window_at_the_photos_own_scale_and_a_big_one_a_shrunk_window() {
@@ -288,5 +347,26 @@ mod tests {
         assert_eq!(g.get_pixel(16, 13).0[0], 255);
         assert_eq!(g.get_pixel(19, 19).0[0], 0, "the corner is past the radius");
         assert_eq!(mask_bbox(&g), Some((13, 13, 19, 19)));
+    }
+
+    /// The GPU against the CPU on the same 512 window: the research measured 0.0007 of 255 between them (#910). Needs the file (`STORYLIGHT_LAMA_DML`)
+    /// and a free GPU, so it is ignored: run it with `--ignored` while JW's Storylight is closed (`STORYLIGHT_REQUIRE_GPU=1` makes a CPU fallback a failure).
+    #[test]
+    #[ignore = "GPU: needs STORYLIGHT_LAMA_DML and JW's Storylight closed"]
+    fn directml_fills_what_the_cpu_fills() {
+        use crate::provider::{Active, OpenOptions};
+        let file = std::path::PathBuf::from(std::env::var("STORYLIGHT_LAMA_DML").expect("STORYLIGHT_LAMA_DML"));
+        let img = RgbImage::from_fn(SIDE, SIDE, |x, y| image::Rgb([(40 + x / 3) as u8, (80 + y / 4) as u8, (150 - x / 8) as u8]));
+        let mask = GrayImage::from_fn(SIDE, SIDE, |x, y| image::Luma([if (240..272).contains(&x) && (200..232).contains(&y) { 255 } else { 0 }]));
+        let mut cpu = Lama::open(&file, Want::Cpu, OpenOptions::default()).unwrap();
+        let mut gpu = Lama::open(&file, Want::Gpu, OpenOptions::default()).unwrap();
+        eprintln!("gpu session: {:?} {:?}", gpu.opened.active, gpu.opened.note);
+        if std::env::var("STORYLIGHT_REQUIRE_GPU").is_ok() {
+            assert_eq!(gpu.opened.active, Active::DirectMl, "{:?}", gpu.opened.note);
+        }
+        let (a, b) = (cpu.run(&img, &mask).unwrap(), gpu.run(&img, &mask).unwrap());
+        let worst = a.pixels().zip(b.pixels()).flat_map(|(p, q)| (0..3).map(move |c| (i32::from(p.0[c]) - i32::from(q.0[c])).abs())).max().unwrap();
+        eprintln!("directml against cpu: worst difference {worst} of 255");
+        assert!(worst <= 2, "worst {worst}");
     }
 }

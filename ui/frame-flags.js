@@ -797,7 +797,7 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     if (!first) return void showKeyHint(`Select a stack first, then press ${keyLabel((KEYMAP.stack || [""])[0] || "")} to open it.`);
     const el = document.querySelector(`.grouping[data-key="${CSS.escape(first.key)}"] .stack`);
-    expandStack(first, el);
+    drillIntoCard(first, el);
     return;
   }
   if (!selectedGroupings.size) return;

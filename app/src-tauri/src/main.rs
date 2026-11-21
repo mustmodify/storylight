@@ -34,6 +34,7 @@ mod event_read;
 mod page_events;
 mod rollup;
 mod lens;
+mod home_mix;
 mod library_cmds;
 mod render;
 mod tag_index;

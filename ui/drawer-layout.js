@@ -13,9 +13,9 @@
 function probeDrawerAspects(panel) {
   let needsLayout = false;
   panel.querySelectorAll("figure").forEach((fig) => {
-    const d = dimsMap[pathKey((fig.dataset.path || ""))];
-    if (d && d[0] > 0 && d[1] > 0) {
-      fig.dataset.ar = (d[0] / d[1]).toFixed(4);
+    const shown = shownAspect(fig.dataset.path || ""); // #925: the displayed shape (crop, quarter turns), else the catalog's dimensions
+    if (shown > 0) {
+      fig.dataset.ar = shown.toFixed(4);
       needsLayout = true;
       return;
     }
@@ -180,6 +180,7 @@ function clearBento(grid) {
   grid.style.display = "";
   grid.style.gridTemplateColumns = "";
   grid.style.gridAutoRows = "";
+  grid.style.gap = "";
   for (const fig of grid.children) {
     if (fig.tagName !== "FIGURE") continue;
     fig.style.gridColumn = "";
@@ -357,13 +358,17 @@ function layoutDrawer() {
   let n = DRAWER_ACROSS[loupeSize] || DRAWER_ACROSS.s;
   while (n > 1 && tileAt(n) < minW) n--;
   if (bentoOn()) {
-    // #900: unit cells n across (a 4:3 cell, and the line under the photo), tiles spanning 1x1, 2x1, 1x2 or 2x2 cells by bentoPlan's rule
-    const cw = Math.floor(tileAt(n)), ch = Math.floor((cw * 3) / 4), unitH = ch + TILE_LINE;
+    // #900: unit cells n across (a 4:3 cell), tiles spanning 1x1, 2x1, 1x2 or 2x2 cells by bentoPlan's rule.
+    // #923: photos only, like Welcome's tiles: no line under the photo, a tight gutter, the photo covering its whole tile (index.html, body.bento-view)
+    const BG = 4;
+    const cw = Math.floor((W - BG * (n - 1)) / n), unitH = Math.floor((cw * 3) / 4);
     const plan = bentoPlan(figs.map((f, k) => ({ ar: ars[k], pick: flagOf(f.dataset.path) === 1 })), n);
     grid.classList.add("bento");
     grid.style.display = "grid";
+    grid.style.gap = BG + "px";
     grid.style.gridTemplateColumns = `repeat(${n}, ${cw}px)`;
     grid.style.gridAutoRows = `${unitH}px`;
+    unseatPhotos(grid);
     figs.forEach((fig, k) => {
       const t = plan[k];
       fig.style.gridColumn = `${t.col + 1} / span ${t.w}`;
@@ -371,7 +376,6 @@ function layoutDrawer() {
       fig.style.width = "auto";
       fig.style.height = "auto";
       fig.dataset.bento = `${t.w}x${t.h}`;
-      seatPhoto(fig, t.w * cw + (t.w - 1) * GAP, t.h * unitH + (t.h - 1) * GAP - TILE_LINE, ars[k]);
     });
     fitDrawerTiles(grid);
     alignDrawerChrome();
@@ -437,7 +441,7 @@ function fitDrawerTiles(grid) {
   for (const fig of grid.children) {
     if (fig.tagName !== "FIGURE" || fig.classList.contains("filtered-out")) continue;
     const r = fig.getBoundingClientRect();
-    fitTileImg(fig.querySelector("img.thumb"), fig.dataset.path, r.width, r.height - TILE_LINE);
+    fitTileImg(fig.querySelector("img.thumb"), fig.dataset.path, r.width, r.height - (grid.classList.contains("bento") ? 0 : TILE_LINE));
   }
 }
 
