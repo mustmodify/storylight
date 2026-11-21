@@ -20,11 +20,16 @@ your own checkout's `target\` to close its window and, if it is still open after
 **⚠ Agent/CI landmine — MSIX AppData virtualization.** A Storylight process
 launched from inside the Claude desktop app's shell (any Claude Code session,
 including subagents) inherits Claude's MSIX package identity, and Windows
-silently redirects its `%APPDATA%`/`%LOCALAPPDATA%` file I/O into
+redirects part of its `%APPDATA%`/`%LOCALAPPDATA%` file I/O into
 `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\{Roaming,Local}`. The paths look
-identical in code and in the shell, but they are a **different universe** from
-the one the user's own launches (Start menu, taskbar pin, Explorer) see: a
-different catalog, different logs, different caches. Reads from the agent
+identical in code and in the shell. **It is not a separate universe:** a file the
+container has no copy of is read and written in the user's real folder. On
+2026-11-21 a dev build launched from an agent shell opened JW's real catalog and
+log, wrote his real catalog backups, and left its SQLite `-shm`/`-wal` in the
+container (a split that can corrupt a database). On 2026-08-08 the same kind of
+launch had written a separate catalog into the container. Which one happens
+depends on what the container holds, so an agent-launched exe can never be
+assumed to be isolated from the user's data. Reads from the agent
 shell (python, `ls`, `tail`) see the merged view (see below): a file the container
 has no copy of is read from the user's real files, one it does has the container's
 copy, so a read can be either universe. This cost us a confusing

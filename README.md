@@ -21,12 +21,19 @@ outrank everything else in these docs, and if other guidance seems to conflict
 with them, they win. (Don't confuse them with SPEC §1's "four deliberate upgrades
 over Adobe" — those are product features, not these.)
 
-When two pieces of work want the same resource, this is the order they lose in.
-It is a ranking, not a list of goals — the point is what yields to what.
+0. **Measure, don't speculate.** Whether something is slow, fast, or the cause of a problem is a guess until a
+   measurement shows it, and the other principles are applied to measurements, not guesses. Say what was measured,
+   where and when; a cause nobody has measured is called a hypothesis. (JW, 2026-11-21: "We have repeatedly made
+   incorrect decisions about the other principles by guessing whether something was slow.")
 
 1. **The user experience takes precedence.** The app stays responsive and
    legible at all times. A frame that does not paint, a hover that does not
    light, a drag that does not start — those outrank finishing anything.
+
+   **1a. Never a blank state.** Responsive is not enough: a place where something belongs (a tile, a preview, a panel)
+   is never empty. A visible loading state is acceptable (JW: "pretty unfortunate but I could live with it"), a
+   real picture is better, nothing at all is not.
+
 2. **Then being a good neighbour.** Storylight does not use up the machine.
    Someone else's build, browser and video call are still running.
 3. **Then the user's actions.** What the photographer is doing *right now* and
@@ -41,13 +48,10 @@ It is a ranking, not a list of goals — the point is what yields to what.
    chore. What *triggered* work does not set its rank; whether someone is
    waiting on it does.
 
-Three rules follow:
+Two rules follow:
 
 - **A chore is pausable, not merely cancellable.** The scan yields to keep the
   machine usable, and yields again so an action can be served.
-- **Never a completely blank tile.** A visible loading state is acceptable
-  (JW: "pretty unfortunate but I could live with it"), a real picture is
-  better, nothing at all is not.
 - **A bounded image window is one strategy, not a requirement** — worth
   reaching for if memory or scroll performance demands it; not a promise.
 

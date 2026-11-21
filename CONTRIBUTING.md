@@ -422,12 +422,14 @@ section 1, Landing, step 7), never a build of main or of your branch. Most "my c
 - **`storylight-mcp.exe` is locked by every open Claude Code session's relay.**
   To rebuild it you either restart those sessions or kill the relays, which
   breaks MCP calls in progress elsewhere. Post on the board if you do.
-- **An app you launch from Claude Code sees a different `%APPDATA%`.** The
-  desktop app's MSIX packaging redirects it into a container. So an app you
-  start reads and writes a different catalog than JW's. This caused the false
-  "the catalog was wiped" alarm of 2026-08-08. Use the MCP tools against JW's
-  running app to see real state. The details are in @docs/app.md's opening
-  warning.
+- **An app you launch from Claude Code opens JW's REAL catalog and log.** The desktop app's MSIX packaging
+  redirects only part of its AppData: a file the container has no copy of is read *and written* in JW's real
+  folder. On 2026-11-21 at 15:08 a dev build launched for a launch proof opened his real `catalog.slcat` and log,
+  ran resume checks and stats on it, and took the exit backup into his real `catalog-backups`, while its SQLite
+  `-shm`/`-wal` files appeared in the container as well (a split that can corrupt a database). On 2026-08-08 the
+  same kind of launch wrote a fresh catalog into the container instead, which caused the false "the catalog was
+  wiped" alarm. Which happens depends on which files the container holds, so neither can be relied on. Use the
+  MCP tools against JW's running app to see real state; @docs/app.md's opening warning has the details.
 - **Nothing you write under `%APPDATA%` or `%LOCALAPPDATA%` reaches JW's app.**
   Every shell a Claude session runs inherits the same redirect, so a copy to
   `%APPDATA%\Storylight\models` lands in
