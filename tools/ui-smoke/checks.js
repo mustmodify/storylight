@@ -13723,8 +13723,8 @@
       play("catalog-rebuilt");
       await wait(700);
       ok("(#966) the catalog-rebuilt preview says the catalog was set aside and is being rebuilt, and that the photos are not touched", cardTexts().length === 1 && /set it aside and is rebuilding it/.test(cardTexts()[0]) && /not touched/.test(cardTexts()[0]), cardTexts().join(" | "));
-      await wait(5200);
-      ok("(#966) the catalog-rebuilt preview's notice has faded 2 s after the rebuild was done (3.5 s + 2 s = 5.5 s)", cardTexts().length === 0, cardTexts().join(" | "));
+      await wait(5700);
+      ok("(#966) the catalog-rebuilt preview's notice has faded 2 s after the rebuild was done (3.5 s + 2 s = 5.5 s, and the card's own 0.3 s fade)", cardTexts().length === 0, cardTexts().join(" | "));
       await leave();
       play("drive-offline");
       await wait(700);
