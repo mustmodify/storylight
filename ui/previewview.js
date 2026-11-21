@@ -549,12 +549,13 @@ function frameColumnDragStart(e) {
     h.classList.remove("dragging");
     try { h.releasePointerCapture(ev.pointerId); } catch (_) {}
     const live = parseFloat(h.dataset.live || "0");
-    delete h.dataset.live;
     if (!cancel && live > 0) {
-      // keep what the plan actually drew (clamped), not the raw pointer
+      // keep what the plan actually drew (clamped), not the raw pointer: lay out at the last pointer position first (the frame's may not have run)
+      layoutDrawer();
       const drawn = loupe.getBoundingClientRect().width;
       frameColumnShareSet(frameColumnStackId(), frameColumnShareOf(drawn, win));
     }
+    delete h.dataset.live;
     layoutDrawer();
   };
   const up = (ev) => end(ev, false);

@@ -3075,6 +3075,42 @@
         layoutDrawer();
         ok("#885: a shape arriving late does not change the column", Math.abs(Math.round(loupe().getBoundingClientRect().width) - before) <= 1, `${before} vs ${loupe().getBoundingClientRect().width}`);
       }
+      {
+        // #932: the frame column's right edge drags; the width is the stack's own, Esc cancels, a double click resets
+        const h = document.getElementById("fc-handle");
+        ok("#932: the frame column has a drag handle on its right edge", !!h && !h.hidden && Math.abs(h.getBoundingClientRect().left + 3 - loupe().getBoundingClientRect().right) <= 2, h ? `${h.getBoundingClientRect().left} vs ${loupe().getBoundingClientRect().right}` : "none");
+        if (h) {
+          const wid = () => Math.round(loupe().getBoundingClientRect().width);
+          const base = wid(), left = loupe().getBoundingClientRect().left, id = frameColumnStackId();
+          const pe = (type, x, tgt = h) => tgt.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 7, clientX: x, clientY: 300 }));
+          frameColumnShareSet(id, 0);
+          pe("pointerdown", left + base);
+          pe("pointermove", left + 640);
+          layoutDrawer();
+          ok("#932: dragging the edge sets the column's width as it moves", Math.abs(wid() - 640) <= 2, `${wid()} vs 640`);
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+          ok("#932: Esc during the drag puts the column back and remembers nothing", Math.abs(wid() - base) <= 2 && frameColumnShareGet(id) === 0, `${wid()} vs ${base}`);
+          pe("pointerdown", left + base);
+          pe("pointermove", left + 700);
+          pe("pointerup", left + 700);
+          layoutDrawer();
+          ok("#932: letting go keeps the width, remembered for this stack", Math.abs(wid() - 700) <= 2 && frameColumnShareGet(id) > 0, `${wid()}`);
+          ok("#932: a drag past the limits stays inside them (the picture keeps 40%)", (() => { pe("pointerdown", left + 700); pe("pointermove", left + 5000); layoutDrawer(); const w = wid(); document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); return w <= innerWidth * 0.6 && w >= base - 2; })());
+          layoutDrawer();
+          const other = { ...g, key: "pv-other932", uuid: "u-other932", frames: frames.map((f) => ({ ...f, path: f.path.replace("q", "o9") })) };
+          other.frames.forEach((f) => { dimsMap[f.path.toLowerCase()] = [4000, 6000]; });
+          previewViewClose(); removeLoupe(); expandStack(other, null);
+          loupe().classList.remove("entering"); loupe().getAnimations().forEach((a) => a.finish());
+          previewViewOpen(other.frames[2].path, other); layoutDrawer();
+          ok("#932: another stack keeps the default width", Math.abs(wid() - base) <= 2, `${wid()} vs ${base}`);
+          previewViewClose(); removeLoupe(); expandStack(g, null);
+          loupe().classList.remove("entering"); loupe().getAnimations().forEach((a) => a.finish());
+          previewViewOpen(g.frames[2].path, g); layoutDrawer();
+          ok("#932: coming back to the stack finds its width", Math.abs(wid() - 700) <= 2, `${wid()}`);
+          document.getElementById("fc-handle").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+          ok("#932: a double click on the edge forgets it", Math.abs(wid() - base) <= 2 && frameColumnShareGet(id) === 0, `${wid()}`);
+        }
+      }
       previewViewClose();
       layoutDrawer();
       ok("closing preview-view gives the drawer back its level 2 width", Math.abs(loupe().getBoundingClientRect().width - widthAtLevel2) <= 1.5, `${loupe().getBoundingClientRect().width} vs ${widthAtLevel2}`);
