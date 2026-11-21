@@ -434,6 +434,22 @@ pub(crate) fn clip_needed_for(path: &Path, model_present: bool) -> bool {
     model_present && stored(path).map_or(true, |m| needs_clip_with(&m, model_present))
 }
 
+/// Why `path` does or does not need its embedding, in one word, for the log (#945: a launch queued every collection again and nobody could say why):
+/// "ready", "no record", "no embedding", "old embedding", "failed", "undecodable", or "no model".
+pub(crate) fn clip_state_of(path: &Path, model_present: bool) -> &'static str {
+    if !model_present {
+        return "no model";
+    }
+    let Some(m) = stored(path) else { return "no record" };
+    match &m.clip {
+        Some(e) if e.is_current() => "ready",
+        _ if m.clip_failed.as_deref() == Some(crate::describe::MODEL) => "failed",
+        Some(_) => "old embedding",
+        None if m.undecodable => "undecodable",
+        None => "no embedding",
+    }
+}
+
 fn needs_clip_with(m: &Measured, model_present: bool) -> bool {
     model_present && m.clip.as_ref().map_or(true, |e| !e.is_current()) && m.clip_failed.as_deref() != Some(crate::describe::MODEL)
 }
@@ -596,6 +612,24 @@ pub(crate) mod tests {
     }
 
     use super::*;
+
+    /// #945, by hand: `PROBE_DIR=<a collection folder> cargo test -p storylight-library --lib -- --ignored --nocapture embedding_state_probe` prints, for each
+    /// frame of that folder, why it does or does not need its image-text embedding (reads the real analysis cache; makes nothing).
+    #[test]
+    #[ignore]
+    fn embedding_state_probe() {
+        let Ok(dir) = std::env::var("PROBE_DIR") else { return };
+        let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for p in crate::media_files_under(&dir, &std::collections::HashSet::new()) {
+            *counts.entry(clip_state_of(&p, true)).or_insert(0) += 1;
+        }
+        if let Some(p) = crate::media_files_under(&dir, &std::collections::HashSet::new()).into_iter().next() {
+            let t = std::time::Instant::now();
+            let m = measure(&p, Want { sharp: true, stats: true, blown: true, subjects: true, ..Default::default() });
+            eprintln!("PROBE measure of {}: {:?} undecodable={} sharp={} stats={} subjects={} clip={} failed={:?}; then {}", p.display(), t.elapsed(), m.undecodable, m.sharp.is_some(), m.stats.is_some(), m.subjects.is_some(), m.clip.is_some(), m.clip_failed, clip_state_of(&p, true));
+        }
+        eprintln!("PROBE {dir}: {counts:?}; model_present={}; cache {} ({} files)", crate::describe::model_present(), cache_dir().display(), fs::read_dir(cache_dir()).map(|d| d.count()).unwrap_or(0));
+    }
 
     /// Every frame `measure` decoded, by canonical path.
     pub(crate) static DECODED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());

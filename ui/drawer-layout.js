@@ -524,12 +524,31 @@ function reorderOpenDrawer() {
 
 // Subscribe once: the backend publishes quality/ranked when a collection's scores
 // are ready (app/src-tauri/src/library_cmds.rs). Bus-triggered ranking.
-if (window.Bus) window.Bus.on("quality/ranked", (p) => {
-  if (!p || !p.collection) return;
-  if (p.frames) qualityPartial(p.collection, p.frames);
-  else if (p.done) qualityDone(p.collection);
-  else refreshRanking(p.collection);
-});
+// #945: a 4,097-photo pass sent 57 of these a second and each one was a repaint of every card and badge: the page stopped answering. The scores
+// of the frames messages gather here and are painted once per QUALITY_PAINT_MS (the backend sends at most four a second too); `done` paints what waits first.
+if (window.Bus) {
+  const QUALITY_PAINT_MS = 200;
+  const waiting = new Map(); // collection path -> { file name: score } not yet painted
+  let timer = 0;
+  const paintWaiting = () => {
+    if (timer) clearTimeout(timer);
+    timer = 0;
+    const all = [...waiting];
+    waiting.clear();
+    for (const [path, frames] of all) qualityPartial(path, frames);
+  };
+  window.slQualityPaintNow = paintWaiting;
+  window.Bus.on("quality/ranked", (p) => {
+    if (!p || !p.collection) return;
+    if (p.frames) {
+      waiting.set(p.collection, Object.assign(waiting.get(p.collection) || {}, p.frames));
+      if (!timer) timer = setTimeout(paintWaiting, QUALITY_PAINT_MS);
+    } else if (p.done) {
+      paintWaiting();
+      qualityDone(p.collection);
+    } else refreshRanking(p.collection);
+  });
+}
 // A library walk ended (#324): one notice with the count, and the lists show what it found.
 if (window.Bus) window.Bus.on("library/collections.found", (p) => {
   if (!p) return;
