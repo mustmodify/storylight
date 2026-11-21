@@ -765,11 +765,7 @@ function renderCollectionNow(keepLoupe = false) {
         <span>${fmtBytes(c.total_bytes)}</span>
         ${c.offline ? `<span class="offline-word" title="Its drive is not there. Everything the catalog holds is shown; it comes back when the drive does.">Offline</span>` : ""}
       </div>
-      ${scanActive ? `
-      <div class="scan-strip">
-        <span>Still grouping — <b id="scan-strip-num">…</b> / ${c.count}</span>
-        <div class="scan-track"><div class="scan-fill" id="scan-strip-fill"></div></div>
-      </div>` : ""}
+      <!-- No "Still grouping" line here (#972, JW 245): a line that goes away when grouping ends moved everything up. Grouping past 5 s is told on the waiting card (#970). -->
       <!-- STYLE.md "Screen layout" (#673): actions | secondary and tertiary actions; the secondary group ends at the
            header's right edge. -->
       <div class="actions actions-split">
