@@ -106,7 +106,7 @@ async function navGoto(loc) {
   if (onScreen("hdr")) hdrClose();
   if (onScreen("develop")) {
     if (loc.screen === "develop") return true; // already in Develop (the photo it shows is its own business)
-    await tabs.library.onclick();
+    await libraryTabBackToDrawer();
     await navTick();
   } else if (!onScreen("library")) {
     showView("library");

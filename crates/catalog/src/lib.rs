@@ -223,8 +223,8 @@ pub struct SearchHit {
     pub member: Option<String>,
     /// Found by a loose (typo) match, not an exact one (#697).
     pub fuzzy: bool,
-    /// For a collection: what its palette tile shows (#754), read in the same query, so there is no call per tile.
-    /// None for a stack or a photo.
+    /// What its palette tile shows (#754, #943), read in the same query, so there is no call per tile: a collection's cover, first
+    /// date and counts; a stack's first frame, that frame's date and its member count; a photo's own picture and date (one photo).
     pub facts: Option<CollectionHitFacts>,
 }
 

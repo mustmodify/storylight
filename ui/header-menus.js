@@ -136,6 +136,71 @@ function importUtilitiesCardHtml() {
   return `<button type="button" class="btn hrow-btn" id="rescan-cards">Rescan cards</button>`;
 }
 
+// ------------------------------------------------------------------ placing a card (#944)
+// JW: "Menus open outside the window: the Grid drawer's Sort card hangs off the left edge, because the CSS right-aligns every .hcard in .loupe-head".
+// The CSS puts a card under its button (left- or right-aligned); this puts it INSIDE the window, in one place, for every header card: it
+// measures the card where the CSS put it, slides it sideways to keep CARD_EDGE px from the window's edges, flips it above the button when
+// it does not fit below, caps its height (it then scrolls) when it fits neither way, and caps its width at the window's. Re-run on resize.
+const CARD_EDGE = 8, CARD_GAP = 6;
+/// Pure: where a card of box `r` (left, right, top, bottom, width, height: as the CSS left it, no adjustment) goes in a window `vw` x `vh`,
+/// under a button whose top is `anchorTop`. Returns { dx: slide in px, flip: open above the button, maxH: a height cap in px, or 0 for none }.
+function cardPlacement(r, anchorTop, vw, vh) {
+  let dx = 0;
+  if (r.width > vw - 2 * CARD_EDGE || r.left < CARD_EDGE) dx = CARD_EDGE - r.left;
+  else if (r.right > vw - CARD_EDGE) dx = vw - CARD_EDGE - r.right;
+  let flip = false, maxH = 0;
+  if (r.bottom > vh - CARD_EDGE) {
+    const below = vh - CARD_EDGE - r.top, above = anchorTop - CARD_GAP - CARD_EDGE;
+    if (above > below) { flip = true; if (r.height > above) maxH = Math.max(0, Math.floor(above)); }
+    else maxH = Math.max(0, Math.floor(below));
+  }
+  return { dx: Math.round(dx), flip, maxH };
+}
+/// Put the open header card `card` inside the window (see above). Safe to call again: it starts from the CSS place each time.
+function placeHeaderCard(card) {
+  if (!card || card.hidden) return;
+  const st = card.style;
+  st.translate = ""; st.top = ""; st.bottom = ""; st.maxHeight = ""; st.overflowY = "";
+  st.boxSizing = "border-box"; st.maxWidth = `${Math.max(0, innerWidth - 2 * CARD_EDGE)}px`;
+  const r = card.getBoundingClientRect();
+  const anchor = (card.parentElement || card).getBoundingClientRect();
+  const p = cardPlacement({ left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }, anchor.top, innerWidth, innerHeight);
+  if (p.dx) st.translate = `${p.dx}px 0`;
+  if (p.flip) { st.top = "auto"; st.bottom = `calc(100% + ${CARD_GAP}px)`; }
+  if (p.maxH) { st.maxHeight = `${p.maxH}px`; st.overflowY = "auto"; }
+}
+window.addEventListener("resize", () => document.querySelectorAll(".hcard:not([hidden])").forEach(placeHeaderCard));
+
+/// Pure: where a fixed popup of w x h goes in a window vw x vh. `x` is the left edge it would like; it opens at `yBelow` (the pointer's y, or the
+/// anchor's bottom + a gap), or above that at `yAbove` (the pointer's y, or the anchor's top - a gap) when it does not fit below. Returns
+/// { left, top, maxH } with maxH 0 for no cap: the popup stays CARD_EDGE px inside the window; when it fits on neither side it takes the
+/// bigger side, capped (and scrolling).
+function popupPlacement(w, h, x, yBelow, yAbove, vw, vh) {
+  const left = w > vw - 2 * CARD_EDGE ? CARD_EDGE : Math.max(CARD_EDGE, Math.min(vw - CARD_EDGE - w, x));
+  const below = vh - CARD_EDGE - yBelow, above = yAbove - CARD_EDGE;
+  if (h <= below) return { left, top: Math.max(CARD_EDGE, yBelow), maxH: 0 };
+  if (h <= above) return { left, top: Math.min(yAbove - h, vh - CARD_EDGE - h), maxH: 0 };
+  if (above > below) return { left, top: CARD_EDGE, maxH: Math.max(0, Math.floor(above)) };
+  return { left, top: Math.max(CARD_EDGE, yBelow), maxH: Math.max(0, Math.floor(below)) };
+}
+/// Put the fixed popup `el` (already in the page) inside the window, from the pointer ({ x, y }) or from a button ({ rect, align: "left" | "right" }:
+/// under it, right edge to right edge for "right"). The one place the context menus, the tool row's menu, the badges' menus and the health
+/// dropdown are placed (#944).
+function placePopup(el, at) {
+  const st = el.style;
+  st.maxHeight = ""; st.overflowY = ""; st.right = "auto"; st.bottom = "auto";
+  st.boxSizing = "border-box"; st.maxWidth = `${Math.max(0, innerWidth - 2 * CARD_EDGE)}px`;
+  const w = el.offsetWidth, h = el.offsetHeight;
+  let x, yBelow, yAbove;
+  if (at.rect) {
+    x = at.align === "right" ? at.rect.right - w : at.rect.left;
+    yBelow = at.rect.bottom + 4; yAbove = at.rect.top - 4;
+  } else { x = at.x; yBelow = yAbove = at.y; }
+  const p = popupPlacement(w, h, x, yBelow, yAbove, innerWidth, innerHeight);
+  st.left = `${Math.round(p.left)}px`; st.top = `${Math.round(p.top)}px`;
+  if (p.maxH) { st.maxHeight = `${p.maxH}px`; st.overflowY = "auto"; }
+}
+
 // ------------------------------------------------------------------ wiring
 
 // loose: which card the docked bar opened (its id), so a re-render of the header (a ticked box redraws it) puts the card under the docked button again
@@ -174,6 +239,7 @@ function dockCard(id, wrap) {
   card.__home = card.__home || card.parentElement;
   wrap.appendChild(card);
   card.hidden = false;
+  placeHeaderCard(card);
   wrap.querySelector(".hbtn").setAttribute("aria-expanded", "true");
   dockedMenu = id;
   return true;
@@ -202,6 +268,7 @@ function wireHeaderMenus(root) {
       closeHeaderMenus();
       if (!wasOpen) {
         card.hidden = false;
+        placeHeaderCard(card);
         btn.setAttribute("aria-expanded", "true");
         SL.dispatch({ type: "library.menu.set", id: card.id.replace(/^card-/, "") });
       }

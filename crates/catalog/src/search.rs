@@ -161,14 +161,14 @@ impl Catalog {
                 "SELECT p.name, c.path, c.path, \
                         (SELECT ph.filename FROM entries e JOIN photos ph ON ph.id = e.child_id \
                          WHERE e.parent_kind='stack' AND e.parent_id=p.id AND e.child_kind='photo' \
-                         ORDER BY e.position, e.rowid LIMIT 1), lower(p.name), NULL, NULL, NULL, NULL",
+                         ORDER BY e.position, e.rowid LIMIT 1), lower(p.name),                         (SELECT ph.path FROM entries e JOIN photos ph ON ph.id = e.child_id                          WHERE e.parent_kind='stack' AND e.parent_id=p.id AND e.child_kind='photo'                          ORDER BY e.position, e.rowid LIMIT 1),                         (SELECT ph.captured_at FROM entries e JOIN photos ph ON ph.id = e.child_id                          WHERE e.parent_kind='stack' AND e.parent_id=p.id AND e.child_kind='photo'                          ORDER BY e.position, e.rowid LIMIT 1),                         (SELECT COUNT(*) FROM entries e WHERE e.parent_kind='stack' AND e.parent_id=p.id AND e.child_kind='photo'), 0",
                 "FROM stacks p JOIN collections c ON c.id = p.collection_id",
                 "p.id",
             ),
             SearchKind::Photo => (
                 "photos_fts",
                 "ph.filename || ' ' || ifnull(ph.caption, '') || ' ' || ifnull(ph.tags, '')",
-                "SELECT ph.filename, ph.path, c.path, NULL, lower(ph.filename || ' ' || ifnull(ph.caption, '') || ' ' || ifnull(ph.tags, '')), NULL, NULL, NULL, NULL",
+                "SELECT ph.filename, ph.path, c.path, NULL, lower(ph.filename || ' ' || ifnull(ph.caption, '') || ' ' || ifnull(ph.tags, '')), ph.path, ph.captured_at, 1, 0",
                 "FROM photos ph JOIN collections c ON c.id = ph.collection_id",
                 "ph.id",
             ),
@@ -204,11 +204,8 @@ impl Catalog {
         sql.push_str(&format!(" WHERE {} ORDER BY {order} LIMIT {fetch}", wheres.join(" AND ")));
         let mut st = conn.prepare_cached(&sql)?;
         let rows = st.query_map(rusqlite::params_from_iter(args.iter()), |r| {
-            let facts = if kind == SearchKind::Collection {
-                Some(CollectionHitFacts { cover: r.get(5)?, first_at: r.get(6)?, photos: r.get(7)?, stacks: r.get(8)? })
-            } else {
-                None
-            };
+            // every kind carries its tile facts (#754, #943): a photo is its own cover, date and one photo; a stack its first frame's, and its members
+            let facts = Some(CollectionHitFacts { cover: r.get(5)?, first_at: r.get(6)?, photos: r.get(7)?, stacks: r.get(8)? });
             Ok((SearchHit { kind, name: r.get(0)?, path: r.get(1)?, collection: r.get(2)?, member: r.get(3)?, fuzzy: false, facts }, r.get::<_, String>(4)?))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

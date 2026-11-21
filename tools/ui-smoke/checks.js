@@ -7213,6 +7213,25 @@
       ok("...and the other stack's was not touched", card("k2").firstElementChild === first2);
       qualityPartial("E:/elsewhere", { "z.cr3": q });
       ok("scores for a collection that isn't open are not kept", !qualityScores["z.cr3"]);
+      // #945: a flood of score messages (57 a second for 43 s from a 4,097-photo pass) is painted in batches, not once each
+      {
+        const realPartial = qualityPartial, realDone = qualityDone;
+        const calls = [];
+        qualityPartial = (path, frames) => calls.push({ path, n: Object.keys(frames).length });
+        let doneCalls = 0;
+        qualityDone = () => { doneCalls++; };
+        try {
+          window.slQualityPaintNow();
+          calls.length = 0;
+          for (let i = 0; i < 300; i++) window.Bus.publish("quality/ranked", { collection: "E:/x", frames: { [`f${i}.cr3`]: q } });
+          ok("300 score messages paint nothing yet", calls.length === 0, String(calls.length));
+          window.slQualityPaintNow();
+          ok("...and one paint takes them all", calls.length === 1 && calls[0].n === 300, JSON.stringify(calls));
+          window.Bus.publish("quality/ranked", { collection: "E:/x", frames: { "late.cr3": q } });
+          window.Bus.publish("quality/ranked", { collection: "E:/x", done: true });
+          ok("done paints what waits first, then finishes", calls.length === 2 && calls[1].n === 1 && doneCalls === 1, JSON.stringify(calls) + doneCalls);
+        } finally { qualityPartial = realPartial; qualityDone = realDone; }
+      }
     } finally {
       body.innerHTML = saved.html;
       groupings = saved.groupings;
@@ -9554,17 +9573,50 @@
         removeLoupe(); grid();
         await leaveAndBack(one[0].path, gs);
         ok("a single photo opened from the grid: Back is the grid, not a one-photo drawer", !document.querySelector(".stack-loupe") && !!document.querySelector('.grouping[data-key="k850s"]'), `${!!document.querySelector(".stack-loupe")}`);
-        // (e): the Library tab from Develop returns to the drawer and its preview-view that were open
-        removeLoupe(); grid();
+        // (e), changed by #947 (JW 216: the Library tab is always the list of collections; it used to return Develop to the drawer and its preview-view)
+        const coll947 = openCollection || developContext.collection; // the collection these checks come back to after the tab has shown the list
+        openCollection = coll947; removeLoupe(); grid();
         expandStack(g, document.querySelector(`.grouping[data-key="k850"] .stack`));
         previewViewOpen(many[7].path, g);
         openInDevelop(many[7].path, g);
         await wait(60);
         tabs.library.onclick();
+        await wait(300);
+        const onList = () => onScreen("library") && !openCollection && !stackOpen() && !previewViewIsOpen() && !fullViewIsOpen() && !!$("add-collection");
+        ok("#947: the Library tab from Develop shows the collections list (it used to return to the drawer)", onList(), `${SL.getState().view.screen} coll=${!!openCollection} stack=${stackOpen()} preview=${previewViewIsOpen()}`);
+        // ...and Back from Develop still returns to the drawer (#850): the tab no longer does, Back keeps it
+        openCollection = coll947; removeLoupe(); grid();
+        expandStack(g, document.querySelector(`.grouping[data-key="k850"] .stack`));
+        previewViewOpen(many[7].path, g);
+        openInDevelop(many[7].path, g);
         await wait(60);
-        ok("the Library tab from Develop returns to the open drawer and its preview-view (it used to close both)", onScreen("library") && !!document.querySelector(".stack-loupe") && previewViewIsOpen(), `${onScreen("library")} ${!!document.querySelector(".stack-loupe")} ${previewViewIsOpen()}`);
+        backToGrouping(); // Develop's own way back (the ← button, Back)
+        await wait(300);
+        ok("#947: Back from Develop still returns to the open drawer and its preview-view (#850)", onScreen("library") && stackOpen() && previewViewIsOpen(), `${SL.getState().view.screen} stack=${stackOpen()} preview=${previewViewIsOpen()}`);
+        // from a drawer with a preview-view, a full-view, and an open collection
+        tabs.library.onclick();
+        await wait(300);
+        ok("#947: the Library tab from a drawer with its preview-view open shows the collections list", onList(), `${SL.getState().view.screen} coll=${!!openCollection} stack=${stackOpen()}`);
+        openCollection = coll947; removeLoupe(); grid();
+        fullViewOpen(many[2].path, g, { collection: true });
+        await wait(60);
+        tabs.library.onclick();
+        await wait(300);
+        ok("#947: the Library tab from the full-view shows the collections list", onList(), `${SL.getState().view.screen} coll=${!!openCollection} full=${fullViewIsOpen()}`);
+        openCollection = coll947; removeLoupe(); grid();
+        ok("#947 setup: a collection is open", !!openCollection);
+        tabs.library.onclick();
+        await wait(300);
+        ok("#947: the Library tab from an open collection shows the collections list", onList(), `coll=${!!openCollection}`);
+        for (const screen of ["settings", "import", "home", "analysis"]) {
+          showView(screen);
+          await wait(30);
+          tabs.library.onclick();
+          await wait(300);
+          ok(`#947: the Library tab from ${screen} shows the collections list`, onList(), `${SL.getState().view.screen} coll=${!!openCollection}`);
+        }
         // #877: Develop opened from a stack is a place; Back from it is that stack
-        removeLoupe(); grid();
+        openCollection = coll947; removeLoupe(); grid();
         noHistory();
         expandStack(g, document.querySelector(`.grouping[data-key="k850"] .stack`));
         await wait(400);
@@ -17970,6 +18022,43 @@
           await wait(50);
           ok("elsewhere: Enter on " + want + "'s row opens its collection at that frame", entered.length && entered[entered.length - 1][1] === want, JSON.stringify(entered));
         }
+        // #942: a photo hit in a collection never grouped (its first scan takes minutes) still ends on the photo
+        window.enterCollection = (c, focus) => { pendingFocus.set(c.path, focus); openCollection = { path: c.path, name: "zoo" }; return new Promise(() => {}); };
+        window.__SL_CANNED.library_search = [{ kind: "photo", name: "BH1A1043.CR3", path: "E:/other/zoo/BH1A1043.CR3", collection: "E:/other/zoo", member: null }];
+        r.open("1043");
+        await wait(250);
+        palette.sel = r.rows().findIndex((n) => /^BH1A1043/.test(n.textContent));
+        paletteDraw();
+        r.key("Enter");
+        await wait(PALETTE_FOCUS_WAIT_MS + 300);
+        ok("elsewhere (#942): a photo hit in a collection with no stacks yet ends on the photo in full-view, and the stack request is dropped", fullViewIsOpen() && fullView.frames.length === 1 && fullView.frames[0].path === "E:/other/zoo/BH1A1043.CR3" && !pendingFocus.has("E:/other/zoo"), JSON.stringify({ open: fullViewIsOpen(), pending: pendingFocus.has("E:/other/zoo") }));
+        if (fullViewIsOpen()) fullViewClose(false);
+        // #943: a stack and a photo hit are tiles the size of a collection's, with their picture, name, where they are and date; a hit in a
+        // Sensitive collection stays a row
+        const at = Date.UTC(2026, 9, 5, 12) / 1000;
+        const tile = (kind, name, collection, member, facts, more) => ({ kind, name, path: kind === "photo" ? collection + "/" + name : collection, collection, member: member || null, facts, ...(more || {}) });
+        window.__SL_CANNED.library_search = [
+          tile("collection", "Zoo trip", "E:/other/zoo", null, { cover: "E:/other/zoo/a.CR3", first_at: at, photos: 40, stacks: 9 }),
+          tile("stack", "golden hour", "E:/other/pisgah", "_T1A0001.CR3", { cover: "E:/other/pisgah/_T1A0001.CR3", first_at: at, photos: 3, stacks: 0 }),
+          tile("photo", "_T1A7777.CR3", "E:/other/zoo", null, { cover: "E:/other/zoo/_T1A7777.CR3", first_at: at, photos: 1, stacks: 0 }),
+          tile("photo", "_T1A8888.CR3", "E:/other/priv", null, { cover: "E:/other/priv/_T1A8888.CR3", first_at: at, photos: 1, stacks: 0 }, { sensitive: true }),
+        ];
+        r.open("search 7777");
+        await wait(250);
+        const tiles = [...document.querySelectorAll("#palette-list .palette-row.tile")];
+        const sizeOf = (n) => { const b = n.getBoundingClientRect(); return Math.round(b.width) + "x" + Math.round(b.height); };
+        ok("elsewhere (#943): the collection, the stack and the photo are three tiles", tiles.length === 3, tiles.map((n) => n.textContent).join(" / "));
+        ok("elsewhere (#943): ...in that order, all one size", tiles.length === 3 && /Zoo trip/.test(tiles[0].textContent) && /golden hour/.test(tiles[1].textContent) && /_T1A7777/.test(tiles[2].textContent) && new Set(tiles.map(sizeOf)).size === 1, tiles.map(sizeOf).join(" "));
+        ok("elsewhere (#943): a stack's tile says stack and its count, with its first frame's picture and date ", tiles.length === 3 && /stack · 3 photos/.test(tiles[1].textContent) && /Oct 5, 2026/.test(tiles[1].textContent) && !!tiles[1].querySelector("img.pt-img[src*='_t1a0001' i]"), tiles[1] && tiles[1].textContent);
+        ok("elsewhere (#943): a photo's tile has its picture, its file name, where it is and its date", tiles.length === 3 && !!tiles[2].querySelector("img.pt-img[src*='_t1a7777' i]") && /_T1A7777\.CR3/.test(tiles[2].textContent) && /zoo/.test(tiles[2].textContent) && /Oct 5, 2026/.test(tiles[2].textContent), tiles[2] && tiles[2].textContent);
+        ok("elsewhere (#943): a hit in a Sensitive collection is not a tile", !tiles.some((n) => /_T1A8888/.test(n.textContent)));
+        palette.sel = r.rows().findIndex((n) => n.classList.contains("tile") && /golden hour/.test(n.textContent));
+        paletteDraw();
+        entered.length = 0;
+        window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
+        r.key("Enter");
+        await wait(50);
+        ok("elsewhere (#943): Enter on a stack tile opens that stack", entered.length === 1 && entered[0][1] === "_T1A0001.CR3", JSON.stringify(entered));
       } finally {
         window.enterCollection = realEnter;
         palette.searchWideAfterMs = realWait;
@@ -20619,6 +20708,73 @@
       ok("browser storage is written only under the per-viewer preference keys on the list", bad.length === 0, bad.join(", "));
     });
 
+    // --- header cards stay inside the window (#944) ---
+    section("header cards stay inside the window (#944)", () => {
+      const vw = 1000, vh = 700;
+      const box = (l, t, w, h) => ({ left: l, right: l + w, top: t, bottom: t + h, width: w, height: h });
+      ok("a card inside the window is left alone", JSON.stringify(cardPlacement(box(100, 50, 270, 200), 40, vw, vh)) === JSON.stringify({ dx: 0, flip: false, maxH: 0 }));
+      ok("hanging off the left edge: slid right to 8 px", cardPlacement(box(-120, 50, 270, 200), 40, vw, vh).dx === 128);
+      ok("hanging off the right edge: slid left to 8 px", cardPlacement(box(900, 50, 270, 200), 40, vw, vh).dx === 1000 - 8 - 1170);
+      ok("wider than the window: pinned at the left edge (its width is capped at the window's)", cardPlacement(box(-50, 50, 1200, 200), 40, vw, vh).dx === 58);
+      const low = cardPlacement(box(100, 550, 270, 300), 540, vw, vh);
+      ok("not fitting below, with more room above: flipped above the button", low.flip === true, JSON.stringify(low));
+      ok("not fitting above either: its height is capped at the room it has", cardPlacement(box(100, 100, 270, 900), 90, vw, vh).maxH === vh - 8 - 100);
+      // the other popups (#944): placed from the pointer or a button by the same code
+      const pp = (w, h, x, yb, ya) => popupPlacement(w, h, x, yb, ya, vw, vh);
+      ok("a popup in the middle opens at the pointer", JSON.stringify(pp(200, 100, 300, 300, 300)) === JSON.stringify({ left: 300, top: 300, maxH: 0 }));
+      ok("at the right edge it is pulled in to 8 px", pp(200, 100, 950, 300, 300).left === 1000 - 8 - 200);
+      ok("at a negative x it is pushed to 8 px", pp(200, 100, -60, 300, 300).left === 8);
+      ok("near the bottom it opens upward from the pointer", pp(200, 300, 300, 600, 600).top === 300);
+      ok("too tall for either side it takes the bigger side, capped", (() => { const p = pp(200, 900, 300, 200, 200); return p.maxH === 700 - 8 - 200 || p.maxH === 192; })());
+      ok("wider than the window: at 8 px", pp(1200, 100, 300, 100, 100).left === 8);
+      {
+        const spots = [[2, 2], [innerWidth - 2, 2], [2, innerHeight - 2], [innerWidth - 2, innerHeight - 2]];
+        for (const [x, y] of spots) {
+          const m = document.createElement("div");
+          m.className = "ctx-menu";
+          m.innerHTML = `<div style="width:230px;height:260px">items</div>`;
+          document.body.appendChild(m);
+          placePopup(m, { x, y });
+          const r = m.getBoundingClientRect();
+          ok(`a context menu opened at ${x},${y} of a ${innerWidth} x ${innerHeight} window is inside it`, r.left >= 7.5 && r.right <= innerWidth - 7.5 && r.top >= 7.5 && r.bottom <= innerHeight - 7.5, `${Math.round(r.left)}..${Math.round(r.right)} x ${Math.round(r.top)}..${Math.round(r.bottom)}`);
+          m.remove();
+        }
+        const b = document.createElement("button");
+        b.style.cssText = "position:fixed;right:0;bottom:0;width:30px;height:20px";
+        document.body.appendChild(b);
+        const m = document.createElement("div");
+        m.className = "tr-menu";
+        m.innerHTML = `<div style="width:200px;height:300px">items</div>`;
+        document.body.appendChild(m);
+        placePopup(m, { rect: b.getBoundingClientRect(), align: "right" });
+        const r = m.getBoundingClientRect();
+        ok("a button's menu at the window's bottom-right corner opens above it, inside the window", r.bottom <= b.getBoundingClientRect().top && r.right <= innerWidth - 7.5 && r.top >= 7.5, `${Math.round(r.left)}..${Math.round(r.right)} x ${Math.round(r.top)}..${Math.round(r.bottom)}`);
+        m.remove(); b.remove();
+      }
+      // the DOM: a real header menu at each of the window's edges, opened
+      const host = document.createElement("div");
+      host.style.cssText = "position:fixed;z-index:1;left:0;top:0;width:100vw;height:100vh;pointer-events:none";
+      document.body.appendChild(host);
+      try {
+        const spots = { "left edge": "left:0;top:20px", "right edge": "right:0;top:20px", "bottom left": "left:0;bottom:4px", "bottom right": "right:0;bottom:4px" };
+        for (const [where, css] of Object.entries(spots)) {
+          for (const cls of ["", "loupe-head"]) {
+            const wrap = document.createElement("div");
+            wrap.className = cls;
+            wrap.style.cssText = `position:absolute;${css};pointer-events:auto`;
+            wrap.innerHTML = headerMenuHtml("t944", "Sort", "view", `<div style="height:${where.startsWith("bottom") ? 400 : 120}px;width:300px">rows</div>`);
+            host.appendChild(wrap);
+            const card = wrap.querySelector(".hcard");
+            card.hidden = false;
+            placeHeaderCard(card);
+            const r = card.getBoundingClientRect();
+            ok(`a header card at the ${where}${cls ? " in a drawer head" : ""} is inside the window, ${innerWidth} x ${innerHeight}`, r.left >= 7.5 && r.right <= innerWidth - 7.5 && r.top >= -0.5 && r.bottom <= innerHeight - 7.5, `${Math.round(r.left)}..${Math.round(r.right)} x ${Math.round(r.top)}..${Math.round(r.bottom)}`);
+            wrap.remove();
+          }
+        }
+      } finally { host.remove(); }
+    });
+
     // --- the aurora (#137): the splash's own colours over the unchanged background; off when plain ---
     section("the aurora (#137)", () => {
       const A = window.slAurora;
@@ -20643,6 +20799,35 @@
       const st = A.state();
       ok("the canvas, when drawn, is at most 60,000 pixels", st.canvasPx <= 60000, String(st.canvasPx));
       ok("the setting is remembered under one key", localStorage.getItem("auroraBackground") === "aurora");
+      // the cost probe (#137): one aurora.cost event per 60 timed redraws, with the median and p95 of the draw ms and the canvas
+      const sent = [];
+      const was = EvLog.event;
+      EvLog.event = (ev, f) => { sent.push({ ev, f }); };
+      try {
+        A.costReset();
+        for (let i = 0; i < 59; i++) A.costNote(1 + (i % 10) * 0.1);
+        ok("no cost event before 60 redraws", sent.length === 0, String(sent.length));
+        A.costNote(5);
+        ok("the 60th redraw sends one aurora.cost", sent.length === 1 && sent[0].ev === "aurora.cost", JSON.stringify(sent[0]));
+        const f = sent[0] && sent[0].f;
+        ok("...with the median ms, n, p95, canvas pixels, theme, the stopped seconds by reason and reduced motion", !!f && f.n === 60 && typeof f.ms === "number" && f.ms > 0.9 && f.ms < 2 && f.extra.p95 >= f.ms && "canvas_px" in f.extra && typeof f.extra.theme === "string" && ["stopped_off_s", "stopped_red_s", "stopped_focus_s", "reduced_motion"].every((k) => k in f.extra), JSON.stringify(f));
+        const s = A.costSummary([1, 2, 3, 4, 100]);
+        ok("the summary is the median and the p95 of the list", s.median === 3 && s.p95 === 100 && s.n === 5, JSON.stringify(s));
+      } finally { EvLog.event = was; }
+      // a red health band stands the aurora still instead of turning it off (#948, JW 217)
+      const screenWas = SL.getState().view.screen;
+      showView("library");
+      A.setMode("aurora");
+      const before = A.state();
+      window.__SL_EMIT("health://tick", { score: 0.5, band: "red" });
+      const red = A.state();
+      ok("#948: a red health tick keeps the aurora on the body and the canvas shown, and stops the timer", before.on === red.on && red.on && red.shown && !red.running && red.red, JSON.stringify({ before, red }));
+      window.__SL_EMIT("health://tick", { score: 3.2, band: "green" });
+      const green = A.state();
+      ok("#948: a green tick runs it again (when the window has focus), still on", green.on && green.shown && !green.red && (green.running || !document.hasFocus() || document.hidden), JSON.stringify(green));
+      window.__SL_EMIT("health://tick", { score: 0.5, band: "red" });
+      window.__SL_EMIT("health://tick", { score: 3.2, band: "green" });
+      showView(screenWas);
     });
 
     // --- the body's "what is open" classes have ONE writer, applyBodyClasses, from the store (VS5) ---
