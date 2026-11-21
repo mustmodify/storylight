@@ -53,8 +53,9 @@ const registered = [
 
 const uiFiles = [...fs.readdirSync(path.join(root, "ui")), ...fs.readdirSync(path.join(root, "ui/state")).map((f) => `state/${f}`)].filter((f) => f.endsWith(".js"));
 const uiSource = uiFiles.map((f) => fs.readFileSync(path.join(root, "ui", f), "utf8")).join("\n");
+// (`inv(...)` too: loading.js reads the page's invoke into `inv`, and a `log_ui` that was no longer a command slipped past this scrape, 2026-11-21)
 const invoked = [
-  ...new Set([...uiSource.matchAll(/invoke\(\s*"([a-z_][a-z0-9_]*)"/g)].map((m) => m[1])),
+  ...new Set([...uiSource.matchAll(/\b(?:invoke|inv)\(\s*"([a-z_][a-z0-9_]*)"/g)].map((m) => m[1])),
 ].sort();
 
 // --- the arguments too (DVT-36) and the stub's canned replies (DVT-38) ------
