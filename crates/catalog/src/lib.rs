@@ -1722,6 +1722,7 @@ impl Catalog {
             }
         }
 
+        Self::set_aside_strays(db_path);
         let conn = Connection::open(db_path)
             .with_context(|| format!("open catalog at {}", db_path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -2016,14 +2017,54 @@ impl Catalog {
             s.push(suffix);
             PathBuf::from(s)
         };
-        std::fs::rename(db_path, aside).with_context(|| format!("move {} to {}", db_path.display(), aside.display()))?;
+        // The log and the shared-memory file go FIRST, the catalog last (#965): a kill between the moves then leaves the damaged catalog in
+        // place, which the next open judges damaged again and sets aside again. The other order left a log beside NO catalog, which a fresh
+        // catalog's open could replay.
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
         for suffix in ["-wal", "-shm"] {
             let from = beside(db_path, suffix);
             if from.exists() {
-                std::fs::rename(&from, beside(aside, suffix)).with_context(|| format!("move {}", from.display()))?;
+                let to = beside(aside, suffix);
+                if let Err(e) = std::fs::rename(&from, &to) {
+                    Self::move_back(&moved);
+                    return Err(e).with_context(|| format!("move {}", from.display()));
+                }
+                moved.push((from, to));
             }
         }
+        if let Err(e) = std::fs::rename(db_path, aside) {
+            Self::move_back(&moved); // the catalog could not be moved: put its log back, so nothing has changed
+            return Err(e).with_context(|| format!("move {} to {}", db_path.display(), aside.display()));
+        }
         Ok(())
+    }
+
+    /// Put files moved by [`Self::set_aside`] back where they were (best effort: a failure leaves them where they are, and nothing is deleted).
+    fn move_back(moved: &[(PathBuf, PathBuf)]) {
+        for (from, to) in moved.iter().rev() {
+            let _ = std::fs::rename(to, from);
+        }
+    }
+
+    /// A -wal or -shm beside a catalog that is not there (a kill during an older build's set-aside, or a copied-away catalog) would be replayed into
+    /// the fresh catalog the open is about to make. They are moved aside under a name that says so, never deleted (#965).
+    fn set_aside_strays(db_path: &Path) {
+        if db_path.exists() {
+            return;
+        }
+        let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        for suffix in ["-wal", "-shm"] {
+            let mut s = db_path.as_os_str().to_owned();
+            s.push(suffix);
+            let from = PathBuf::from(s);
+            if from.exists() {
+                let mut to = from.as_os_str().to_owned();
+                to.push(format!(".stray-{ts}"));
+                if let Err(e) = std::fs::rename(&from, PathBuf::from(&to)) {
+                    eprintln!("catalog: could not set aside the stray {}: {e}", from.display());
+                }
+            }
+        }
     }
 
     /// The write connection. Every INSERT/UPDATE/DELETE and every transaction
