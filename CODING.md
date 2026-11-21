@@ -1,12 +1,42 @@
 # How we code
 
-The engineering principles every change to Storylight follows: tests, honesty about what is true, the image passes, the window thread,
-commands and Ops. Each rule comes from a real mistake, named so you can judge when it applies. The development process (worktrees,
-the build script, landing) is @CONTRIBUTING.md; the agents' rules and roles are @AGENTS.md; the system map is @ARCHITECTURE.md.
+The engineering standards and the working rules every change to Storylight follows. They put the four principles into
+practice: the principles themselves, JW's primary directives, are at the top of [README.md](./README.md), and where a
+rule here seems to conflict with one, the principle wins. Code comments that say "principle 2" mean those four.
 
-The section numbers are the ones these rules had in CONTRIBUTING.md, so a code comment citing "CONTRIBUTING §6b" means §6b here.
+The working rules keep the section numbers they had in CONTRIBUTING.md (§5 to §6c), so a comment citing "CONTRIBUTING
+§6b" means §6b here. Each comes from a real mistake, named so you can judge when it applies, and says which principle it
+serves. The development process (worktrees, the build script, landing) is @CONTRIBUTING.md; the agents' rules and roles
+are @AGENTS.md; the system map is @ARCHITECTURE.md.
 
 ---
+
+## Engineering standards
+
+We can only elevate photography by excellence and efficiency in coding. Extra
+time should be devoted to refactoring, creating efficient pipelines and
+workflows, providing stakeholder visibility, creating reusable pieces,
+verifying we have an efficient process. Specific practices we want to follow
+are:
+
+1. **The preview is worked out at the size you see.** An edit that treats each
+   pixel on its own gives a screen-size preview that basically predicts the
+   full-size result; one that looks at its neighbours depends on scale, which a
+   smaller preview can't show. Export renders the same pipeline at full size, tile by tile (`export.rs`). Stage
+   by stage: @docs/architecture/pipeline.md, "Working at the size you see".
+2. **The graphics card is an implementation detail.** Other cards, or none,
+   should be workable behind a narrow interface. What is built today:
+   @docs/SPEC.md §3 (GPU) and §4 (P-4.6).
+
+
+---
+
+# The working rules
+
+**§5 and §6** keep us honest about what works, which every principle depends on. **§6a** serves principles 2 and 4: one
+decode per image, and chores that yield. **§6b** is principle 1 made enforceable: the UI never waits, and anything that
+blocks it needs JW's explicit permission. **§6c** makes every change one command, so a person, the keyboard and Claude
+all take the same path.
 
 ## 5. Run the code you changed
 
@@ -105,6 +135,14 @@ So, whenever you add or change a chore that touches image files:
 - **No synchronous work on the window's thread (JW's rule).** See §6b.
 
 ## 6b. Never do synchronous work on the window's thread
+
+*Serves principle 1: the user experience takes precedence.*
+
+**JW, 2026-11-21: "Anything blocking the UI requires explicit permission"**: his own yes, for that case, before it
+lands. "The UI" is two threads: the window's (below) and the page's, which runs ui/*.js. Anything that keeps the page
+from painting or answering a click counts too: a long synchronous loop in a handler, a layout per message, or background
+work sending the page more messages than it can draw (the freeze of 2026-11-15, #945). Background work reaches the page
+coalesced, a few messages a second at most.
 
 JW has asked for this for weeks, and sessions kept adding synchronous
 commands anyway, because a plain `#[tauri::command] fn` is the easy default
