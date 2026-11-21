@@ -8,6 +8,7 @@ mod applog;
 mod bus_bridge;
 mod cache_keys;
 mod clipboard;
+mod foreground;
 mod commands;
 mod cutout;
 mod decodes;
@@ -2422,6 +2423,7 @@ async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
 
 async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     let t0 = std::time::Instant::now(); // the answer is timed from here, by how it was made (thumb_stats, #872)
+    let _ui = foreground::begin("thumbnail"); // a background render stands aside while this is out, and a slow one is logged with what ran (#931)
     let Ok(url) = tauri::Url::parse(uri) else {
         return thumb_not_found();
     };

@@ -179,6 +179,10 @@ pub fn init(app: tauri::AppHandle) {
             Origin::Frontend => "frontend",
         };
         applog::proc(&format!("bus {from} · {}", m.topic));
+        // the screen moved (#931): a background render stands aside for a moment
+        if m.origin == Origin::Frontend && matches!(m.topic.as_str(), "ui.location.set" | "attention/set") {
+            crate::foreground::touch();
+        }
     });
 
     let _ = SUBS.set(Mutex::new(vec![bridge, firehose]));

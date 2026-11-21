@@ -59,6 +59,11 @@ thread_local! {
 /// Say how far the call has got, in whatever unit it counts (tiles, photos), so the Tasks panel shows it.
 fn call_progress(done: usize, total: usize) {
     if let Some(id) = CALL_TASK.with(|t| t.get()) {
+        // Between two frames: what the user is looking at goes first (#931). The call waits while a screen request is out.
+        if done > 0 {
+            let cancel = call_cancel();
+            crate::foreground::yield_to_ui(&|| cancel.is_set());
+        }
         crate::tasks::set_total(id, total);
         crate::tasks::progress(id, done);
     }
