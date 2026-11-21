@@ -656,4 +656,8 @@
 
   // Expose for console use / a future menu item.
   window.Bus.showMessages = openPanel;
+
+  // The page's pulse (#945): once a second, so the backend knows the page is answering. When it is not for 4 s the bridge holds what it would
+  // send (bus_bridge.rs) instead of piling more on a window that cannot take it. A hidden window's timer slows to once a second at worst.
+  setInterval(() => { try { window.Bus.publish("ui.heartbeat"); } catch (e) {} }, 1000);
 })();
