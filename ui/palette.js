@@ -183,14 +183,14 @@ function paletteCompute(text) {
     if (cands.length > PALETTE_ROWS && !palette.expanded.has("commands")) cmdRows.push({ kind: "more", id: "commands", label: `+${cands.length - PALETTE_ROWS} more` });
     if (q) {
       const here = paletteMatchPhotos(q, paletteTargets(true), paletteTagsOf);
-      const wide = paletteElseRows(q, { divider: false, hereCount: here.length });
+      const wide = paletteElseRows(q, { divider: false, hereCount: here.length, exclude: here });
       const rows = [...wide, ...palettePhotoRows(here), ...cmdRows];
       const at = rows[palette.sel];
       const first = cands[0];
       const plan = at && at.kind === "else"
-        ? { run: () => paletteGoElsewhere(at.hit, q), what: "search", word: "search" }
+        ? { run: () => paletteElseRun(at.hit, q), what: "search", word: "search" }
         : at && at.kind === "photo"
-        ? { run: () => paletteGoTo(at.frame.path), what: "search", word: "search" }
+        ? { run: () => paletteOpenPhoto(at.frame.path), what: "search", word: "search" }
         : at && at.kind === "command"
         ? paletteStageB(at.entry, "", p).plan
         : first && !wide.length
@@ -235,9 +235,33 @@ function paletteSelectionRow() {
   return { kind: "selection", label: bits.length ? `the selection: ${bits.join(" and ")}` : "the selection: nothing selected" };
 }
 
+/// Where a photo is, for its row (#929), the first that applies: "this image" (shown now in full-view or the stack's preview-view), "in this stack"
+/// (a stack is open and holds it), "in this collection"; "" for a photo of another collection (its row names that one).
+function palettePlace(path, collection) {
+  const k = pathKey(path);
+  const shown = fullViewIsOpen() && fullView && fullView.frames[fullView.index] ? fullView.frames[fullView.index].path : previewViewIsOpen() && previewView ? previewView.path : null;
+  if (shown && pathKey(shown) === k) return "this image";
+  const open = paletteOpenStack();
+  if (open && open.frames.some((f) => pathKey(f.path) === k)) return "in this stack";
+  if (openCollection && (collection === undefined || pathKey(collection) === pathKey(openCollection.path)) && groupings.some((g) => g.frames.some((f) => pathKey(f.path) === k))) return "in this collection";
+  return "";
+}
+
+/// Enter or a click on a photo of this collection: "this image" closes the palette and stays; any other goes to it.
+function paletteOpenPhoto(path) {
+  if (palettePlace(path) === "this image") return true;
+  return paletteGoTo(path);
+}
+
+/// What Enter does on an "elsewhere" row: a photo that is in the open collection goes to it where it is; any other opens its collection.
+function paletteElseRun(hit, q) {
+  if (hit.kind === "photo" && hit.path && palettePlace(hit.path, hit.collection)) return paletteOpenPhoto(hit.path);
+  return paletteGoElsewhere(hit, q);
+}
+
 function palettePhotoRows(frames, max = PALETTE_ROWS) {
   const open = palette.expanded.has("photos");
-  const rows = frames.slice(0, open ? frames.length : max).map((f) => ({ kind: "photo", frame: f, label: f.filename }));
+  const rows = frames.slice(0, open ? frames.length : max).map((f) => ({ kind: "photo", frame: f, label: `${f.filename} · ${palettePlace(f.path) || "in this collection"}` }));
   if (frames.length > max && !open) rows.push({ kind: "more", id: "photos", label: `+${frames.length - max} more` });
   return rows;
 }
@@ -281,19 +305,21 @@ function paletteWordsAsk(q, seq) {
   } else if (palette.words.avail) go();
 }
 
-function paletteElseRowsBase(q, { divider = true, hereCount = 1 } = {}) {
+function paletteElseRowsBase(q, { divider = true, hereCount = 1, exclude = [] } = {}) {
+  const listed = new Set(exclude.map((f) => pathKey(f.path))); // a photo already a row above is not a second row here (#929)
+  const elseHits = palette.else.hits.filter((h) => !(h.kind === "photo" && h.path && listed.has(pathKey(h.path))));
   // Still waiting for the library: say so, instead of letting a quiet list read as "nothing found" (#696).
   if (palette.else.q !== q) return q && !hereCount ? [{ kind: "note", label: `Nothing in this collection; searching the rest of your library\u2026`, spin: true }] : [];
   const rows = divider ? [{ kind: "divider", label: "elsewhere in the library" }] : [];
-  if (!palette.else.hits.length) return [...rows, { kind: "note", label: hereCount ? "nothing elsewhere" : `Nothing in your library matches "${q}"` }];
-  if (!palette.else.hits.some((h) => !h.sensitive)) return [...rows, ...sensitiveResultRows(palette.else.hits.filter((h) => h.sensitive), palette.expanded.has("sensitive-results"))];
+  if (!elseHits.length) return [...rows, { kind: "note", label: hereCount ? "nothing elsewhere" : `Nothing in your library matches "${q}"` }];
+  if (!elseHits.some((h) => !h.sensitive)) return [...rows, ...sensitiveResultRows(elseHits.filter((h) => h.sensitive), palette.expanded.has("sensitive-results"))];
   // A collection hit that carries its facts is a tile on the command grid (#754), before the rows of stacks and photos.
   const isTile = (h) => h.kind === "collection" && !!h.facts;
   const groups = new Map();
   // collections first, then stacks, then photos
   const order = { collection: 0, stack: 1, photo: 2 };
   // exact hits before loose (typo) ones, then collections, stacks, photos
-  const split = splitSensitiveHits(palette.else.hits); // hits in Sensitive collections wait behind "Other Results" (#707)
+  const split = splitSensitiveHits(elseHits); // hits in Sensitive collections wait behind "Other Results" (#707)
   const hits = split.plain.slice().sort((a, b) => (a.fuzzy ? 1 : 0) - (b.fuzzy ? 1 : 0) || (order[a.kind] ?? 3) - (order[b.kind] ?? 3));
   for (const h of hits) {
     if (isTile(h)) continue;
@@ -302,7 +328,7 @@ function paletteElseRowsBase(q, { divider = true, hereCount = 1 } = {}) {
   }
   const where = (h) => String(h.collection).split(/[\\/]/).filter(Boolean).pop() || h.collection;
   const tiles = hits.filter(isTile).slice(0, PALETTE_TILES).map((h) => ({ kind: "else", tile: true, hit: h, label: h.name }));
-  const plain = (h) => (h.kind === "photo" ? `${h.name} · ${where(h)}` : h.kind === "stack" ? `${h.name} (stack · ${where(h)})` : `${h.name} (collection)`);
+  const plain = (h) => (h.kind === "photo" ? `${h.name} · ${(h.path && palettePlace(h.path, h.collection)) || where(h)}` : h.kind === "stack" ? `${h.name} (stack · ${where(h)})` : `${h.name} (collection)`);
   const label = (h) => (h.fuzzy ? "~ " : "") + plain(h); // a loose match says so
   const shown = [];
   for (const hits of groups.values()) {
@@ -410,16 +436,16 @@ function paletteStageB(entry, rest, p, spaced = false) {
     const rows = q ? palettePhotoRows(hits) : [{ kind: "note", label: "type part of a filename or a tag" }];
     const marks = hits.map((f) => f.path);
     // Nothing here: wait for the library before saying so (#696), and once its results show, the line is gone.
-    const wide = q ? paletteElseRows(q, { hereCount: hits.length }) : [];
+    const wide = q ? paletteElseRows(q, { hereCount: hits.length, exclude: hits }) : [];
     rows.push(...wide);
     const at = rows[palette.sel];
     const plan = at && at.kind === "else"
-      ? { run: () => paletteGoElsewhere(at.hit, q), what: "search", word }
+      ? { run: () => paletteElseRun(at.hit, q), what: "search", word }
       : !q
       ? need("type part of a filename")
       : !hits.length
       ? need(`no photo here matches "${q}"`)
-      : { run: () => paletteGoTo((at && at.frame ? at.frame : hits[0]).path), what: "search", word };
+      : { run: () => paletteOpenPhoto((at && at.frame ? at.frame : hits[0]).path), what: "search", word };
     return { p, rows, plan, entry, stage: "target", marks };
   }
   if (entry.view === "back") {
@@ -1164,7 +1190,8 @@ $("palette-list").addEventListener("click", (e) => {
   if (!r || (r.kind !== "command" && r.kind !== "photo" && r.kind !== "else")) return;
   palette.sel = i;
   if (r.kind === "else") return paletteEnter(false);
-  if (palette.view.entry && palette.view.entry.view === "search" && r.kind === "photo") return paletteEnter(false);
+  // a photo in a plain search (no command typed) and in /search goes to it; with a command typed it fills the line (#929: that click did nothing)
+  if (r.kind === "photo" && ((palette.view.entry && palette.view.entry.view === "search") || !(palette.view.p && palette.view.p.spaced))) return paletteEnter(false);
   paletteAccept();
   $("palette-input").focus();
 });

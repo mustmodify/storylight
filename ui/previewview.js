@@ -42,7 +42,7 @@ function previewViewEl() {
   el.innerHTML =
     `<div class="pv-photo"><img class="pv-thumb" alt="" draggable="false"><img class="pv-pic" alt="" draggable="false">${photoNumberHtml("")}<div class="pv-details" hidden></div></div>` +
     `<div class="pv-line">` +
-    `<div class="pv-l1"><span class="pv-name"></span><span class="pv-trophy" title="Best of this stack">🏆</span><span class="pv-nofn"></span></div>` +
+    `<div class="pv-l1"><span class="pv-name"></span><span class="pv-trophy" title="Best of this stack">🏆</span></div>` +
     `<div class="pv-cap"></div>` +
     `<div class="pv-flagctl"><button class="pv-flagbtn" type="button" aria-haspopup="menu" aria-expanded="false"><span class="pv-flagword">Unflagged</span><span class="pv-chev">▾</span></button>` +
     `<span class="pv-shortlisted" hidden><span class="shortlist-mark" aria-hidden="true"></span>Shortlisted</span>` +
@@ -112,6 +112,9 @@ let pvThumbAspect = 0; // the shown photo's shape from its thumbnail, only when 
 
 /// The shown photo's width / height from the catalog's dimensions, or from the drawer's frame; 0 when neither knows.
 function pvKnownAspect(path) {
+  orientAsk(); // the crops and turns of this collection, read once (cards.js); a change places the box again
+  const shown = shownAspect(path); // #925: the DISPLAYED shape: the crop's, swapped for an odd number of quarter turns
+  if (shown > 0) return shown;
   const d = dimsMap[pathKey(path)];
   if (d && d[0] > 0 && d[1] > 0) return d[0] / d[1];
   const fig = document.querySelector(`.stack-loupe figure[data-path="${CSS.escape(path)}"]`);
@@ -586,8 +589,6 @@ function previewViewShow(path) {
   el.querySelector(".pv-name").textContent = frameNameOf(path);
   const at = typeof openLoupeG !== "undefined" && openLoupeG && openLoupeG.frames ? openLoupeG.frames.findIndex((f) => f.path === path) : -1;
   el.querySelector(".photo-num text").textContent = at >= 0 ? String(at + 1) : ""; // /numbers: its place in the stack, as on the drawer's tiles
-  const total = typeof openLoupeG !== "undefined" && openLoupeG && openLoupeG.frames ? openLoupeG.frames.length : 0;
-  el.querySelector(".pv-nofn").textContent = at >= 0 && total ? `${at + 1} of ${total}` : "";
   pvThumbAspect = 0;
   paintChangeDots(); // the picture carries the "marked for change" dot of the photo it shows (#747)
   pvFlagMenuClose();
