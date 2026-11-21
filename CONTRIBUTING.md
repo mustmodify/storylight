@@ -5,7 +5,7 @@ Storylight at the same time. Each rule below comes from a real mistake, and the 
 the rule applies. The other three docs every session reads:
 
 - @AGENTS.md: JW's hard rules, the roles, how to talk to JW, coordination. Read it first.
-- @PRINCIPLES.md: how we code (tests that fail first, the window thread, commands and Ops).
+- @PRINCIPLES.md: the four principles (the priority order), the engineering standards, and how we code.
 - @ARCHITECTURE.md: the system map; @README.md: what the product is and whose decision is whose.
 
 ---
@@ -141,7 +141,7 @@ first build is just cold.
   build products unused for 2 days swept from the worktree it built (never green's). The seed doesn't grow: `seed` replaces it whole (4.8 GB of files on
   2026-08-30, shared by hard links with the checkout it came from, so
   little of it is extra disk while that checkout's `target\` lives).
-- **Our own tooling obeys principle 2 too.** JW is using this machine while we
+- **Our own tooling obeys principle 2 too** (PRINCIPLES.md: be a good neighbour). JW is using this machine while we
   build. On 2026-08-23 a session copied the main `target/` (gigabytes) into a
   new worktree while other work was running, and JW reported the computer had
   locked up (the second time that day). Build with limited parallelism:

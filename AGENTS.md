@@ -1,7 +1,7 @@
 # Agents: the rules every Claude session follows
 
 Every session working on Storylight (the Code Reviewer, the Tech Lead, the devs) reads this first, then
-CONTRIBUTING.md (the development process) and PRINCIPLES.md (how we code). README.md says what the product is
+CONTRIBUTING.md (the development process) and PRINCIPLES.md (the four principles, the engineering standards, and how we code). README.md says what the product is
 and whose decision is whose; ARCHITECTURE.md maps the system. These rules replace the private notes sessions used to
 keep: if a note in your memory disagrees with this file, this file wins. A new standing rule goes in here only with
 JW's yes.
