@@ -5110,6 +5110,15 @@
       const firstTop = Math.min(...[...document.querySelectorAll("#library-body .groupings .grouping")].map((g) => g.getBoundingClientRect().top));
       const sheetTops = [...document.querySelectorAll("#library-body .groupings .grouping")].filter((g) => g.getBoundingClientRect().top === firstTop).flatMap((g) => [...g.querySelectorAll(".sheet")].map((s) => s.getBoundingClientRect().top));
       ok("the highest sheet of the first row is at least 20px below the buttons", sheetTops.length > 0 && Math.min(...sheetTops) - actions.bottom >= 20, `${Math.min(...sheetTops)} vs ${actions.bottom} (${sheetTops.length} sheets)`);
+      // #972 (JW 245): no "Still grouping" line in the header; the stacks do not jump up when grouping ends
+      const gridTop = () => document.querySelector("#library-body .groupings").getBoundingClientRect().top;
+      scanActive = true;
+      renderCollection();
+      const topWhile = gridTop();
+      ok("(#972) while grouping runs the collection header has no 'Still grouping' line", !/Still grouping/.test($("library-body").textContent) && !document.querySelector("#library-body .collection-head .scan-strip"), $("library-body").querySelector(".collection-head").textContent.replace(/\s+/g, " "));
+      scanActive = false;
+      renderCollection();
+      ok("...and the stack grid's top does not move when grouping ends", Math.abs(gridTop() - topWhile) <= 1, `${topWhile} -> ${gridTop()}`);
     } finally {
       body.innerHTML = saved.html;
       $("library-crumbs").innerHTML = saved.crumbs;
