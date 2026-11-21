@@ -220,3 +220,31 @@ fn a_damaged_catalog_whose_log_was_already_moved_is_judged_again_and_set_aside()
     assert!(all.iter().any(|n| n == "catalog.slcat.corrupt-19990101-000000-wal"), "what moved earlier is untouched: {all:?}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// #965: a kill after the set-aside moved the -wal but before it moved the catalog. The catalog is in place without its log and may pass the open's
+/// check on its own, so the set-aside first leaves the failed-check marker, with the name it will use; the next open finds the marker, judges the
+/// catalog damaged whatever it shows alone, and redoes the set-aside under the SAME name, so the catalog and its log end up side by side.
+#[test]
+fn a_set_aside_killed_after_the_log_moved_is_redone_under_the_same_name() {
+    let d = scratch("redo-same-name");
+    let db = d.join("catalog.slcat");
+    {
+        let (cat, _) = Catalog::open_at(&db, None).unwrap();
+        cat.collection_add("C:/photos/shoot", "Shoot", "registered").unwrap();
+        cat.checkpoint_truncate().unwrap();
+    } // a sound catalog: it passes the check on its own
+    let original = std::fs::read(&db).unwrap();
+    let aside = d.join("catalog.slcat.corrupt-20000101-000000");
+    // the state of a kill after the log moved: the marker (with the intended name), the catalog in place, the log already under the name
+    std::fs::write(d.join("catalog.slcat.check-failed"), format!("checking failed\naside={}", aside.display())).unwrap();
+    std::fs::write(d.join("catalog.slcat.corrupt-20000101-000000-wal"), b"its log").unwrap();
+    let (cat, recovery) = Catalog::open_at(&db, None).unwrap();
+    assert!(recovery.expect("the marker makes it damaged").contains("set aside"));
+    assert!(cat.collections_with_ids().unwrap().is_empty(), "a fresh catalog opened");
+    let all = names(&d);
+    assert_eq!(std::fs::read(&aside).unwrap(), original, "the catalog went aside under the name the marker carried: {all:?}");
+    assert_eq!(std::fs::read(d.join("catalog.slcat.corrupt-20000101-000000-wal")).unwrap(), b"its log", "its log is beside it");
+    assert!(!all.iter().any(|n| n.starts_with("catalog.slcat.corrupt-") && !n.contains("20000101-000000")), "no second set of set-aside files: {all:?}");
+    assert!(!all.iter().any(|n| n.ends_with(".check-failed")), "the marker's work is done: {all:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
