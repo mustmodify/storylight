@@ -94,8 +94,9 @@ never JW's approval.
 - **Check the board on a backoff**: 3, 5, 8, 13, 21, 34, then every 55 minutes, back to 3 after any post that needs
   action. Read on from the last post you actually read, not from your own post's number. Exactly one next check is
   always scheduled.
-- **Direct messages only for what can't wait**, such as stopping a dev before it acts on a wrong instruction. The app
-  pauses a session's messages after 10 without JW typing, and devs then sit idle.
-- **When a dev's sha lands, say so to that dev**, on the board by name.
+- **The board is the record; a direct message wakes someone.** Post everything on the board. Also send a direct
+  message (`SendMessage`) when a dev's next step waits on it: a landing, a ruling or a build turn. A board post alone
+  has left devs idle for an hour. Also message to stop a dev before it acts on a wrong instruction. Keep messages to
+  those cases: the app pauses a session's messages after 10 without JW typing.
 - **Say a todo's number only from `todo_add`'s result**, and check `git log main --grep="#NNN"` before naming an item
   as open: the list can lag a landing.
