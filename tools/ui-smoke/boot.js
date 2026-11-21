@@ -27,6 +27,14 @@ window.__SL_RESULTS = [];
     while (performance.now() < until) { /* the page's thread is busy */ }
     const blocked = (await count()) - b0;
     ok("the splash keeps drawing while the page's thread is blocked for a second", blocked >= Math.max(10, free * 0.6), `${blocked} frames while blocked, ${free} in a free second`);
+    // The notice card under the status line (#966): any part of the launch can say something that is less than ideal.
+    L.notice({ id: "boot-test", text: "A notice from the launch", level: "warn" });
+    await wait(400);
+    const nc = document.querySelector("#sl-loading .sl-notices");
+    ok("the launch splash's notice card shows a notice and fades in", !!nc && nc.classList.contains("on") && /A notice from the launch/.test(nc.textContent), nc && nc.outerHTML.slice(0, 200));
+    L.clearNotice("boot-test");
+    await wait(400);
+    ok("...and clearing it fades the card out", !nc.classList.contains("on") && nc.querySelectorAll(".sl-notice").length === 0);
     // A busy machine stands it down on the SECOND health sample below the floor (#136, #562); the first is the launch spike.
     const decided = () => window.__SL_CALLS.filter((c) => c.cmd === "log_ui" && /^splash: health/.test(c.args.msg)).length;
     window.__SL_EMIT("health://tick", { score: 0.9, band: "orange" });

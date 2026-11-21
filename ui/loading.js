@@ -240,6 +240,67 @@ function fieldProgram(scope, inWorker) {
   return api;
 }
 
+/// The splash's three dark themes and their accent colours (the first paint's CSS in index.html has the same three).
+const SL_THEMES = ["darkroom", "bluehour", "ember"];
+const SL_ACCENT = { darkroom: "#b98cff", bluehour: "#5fd0c4", ember: "#f0916b" };
+
+/// The words of the startup notices, keyed by id, in one table (#966; docs/design/startup-notices.md). A backend source sends an id
+/// and any argument (the drive letter); the words live here. EVERY WORD IS A DRAFT FOR JW: they change here and nowhere else.
+const SL_NOTICE_WORDS = {
+  busy: { level: "warn", text: () => "Your computer is busy, so this may take a while. Closing other programs will help: Storylight is slowing down so it doesn't make things worse." },
+  "catalog-rebuilt": { level: "warn", text: () => "Last time the catalog failed its check, so Storylight set it aside and is rebuilding it. Your photos are not touched." },
+  "drive-offline": { level: "warn", text: (a) => `Drive ${(a && a.drive) || "?"}: isn't connected. Its collections will show when it is.` },
+};
+/// A notice for the card from its id: { id, text, level } (an id with no words is not a notice).
+function slNotice(id, args) {
+  const w = SL_NOTICE_WORDS[id];
+  return w ? { id, level: w.level, text: w.text(args || {}) } : null;
+}
+
+/// The startup notice card (#966): one card on the splash that holds what is less than ideal about this launch, from any part of it.
+/// A notice is { id, text, detail, level } ("info" or "warn", the amber mark); a source updates or clears its own by id. At most three show: a
+/// fourth replaces the oldest info one (the oldest of all if none is info). The card fades in (300 ms) with its first notice and out when it
+/// has none; its background is solid, so the field behind it does not show through (the CSS in index.html).
+function makeNoticeCard(holder) {
+  const list = [];
+  let clearTimer = 0;
+  function paint() {
+    clearTimeout(clearTimer);
+    if (list.length) {
+      holder.textContent = "";
+      for (const n of list) {
+        const el = document.createElement("div");
+        el.className = `sl-notice ${n.level}`;
+        el.dataset.id = n.id;
+        el.textContent = n.text;
+        if (n.detail) el.title = n.detail;
+        holder.appendChild(el);
+      }
+      holder.classList.add("on");
+    } else {
+      holder.classList.remove("on");
+      clearTimer = setTimeout(() => { if (!list.length) holder.textContent = ""; }, 320); // after the fade
+    }
+  }
+  return {
+    notice(n) {
+      if (!n || !n.id) return;
+      const rec = { id: String(n.id), text: String(n.text || ""), detail: n.detail ? String(n.detail) : "", level: n.level === "warn" ? "warn" : "info" };
+      const at = list.findIndex((x) => x.id === rec.id);
+      if (at >= 0) list[at] = rec;
+      else {
+        if (list.length >= 3) { const old = list.findIndex((x) => x.level === "info"); list.splice(old >= 0 ? old : 0, 1); }
+        list.push(rec);
+      }
+      paint();
+    },
+    clearNotice(id) {
+      const at = list.findIndex((x) => x.id === String(id));
+      if (at >= 0) { list.splice(at, 1); paint(); }
+    },
+  };
+}
+
 (function () {
   "use strict";
   const host = document.getElementById("sl-loading");
@@ -250,8 +311,7 @@ function fieldProgram(scope, inWorker) {
 
   // ---- theme + mode (random per launch) --------------------------------
   // The theme was picked by the inline script in #sl-loading, before the first paint (its CSS still is in that theme).
-  const THEMES = ["darkroom", "bluehour", "ember"];
-  const ACCENT = { darkroom: "#b98cff", bluehour: "#5fd0c4", ember: "#f0916b" };
+  const THEMES = SL_THEMES, ACCENT = SL_ACCENT;
   const palKey = THEMES.includes(host.dataset.theme) ? host.dataset.theme : THEMES[(Math.random() * 3) | 0];
   host.dataset.theme = palKey;
   window.slSplashTheme = palKey;   // this launch's pick: the app's aurora follows it (#137)
@@ -483,7 +543,8 @@ function fieldProgram(scope, inWorker) {
     }
   }
 
-  window.SLLoading = { finish: finish, error: showError, frames: frameCount, where, stats };
+  const card = makeNoticeCard(document.getElementById("sl-notices") || document.createElement("div"));
+  window.SLLoading = { finish: finish, error: showError, frames: frameCount, where, stats, notice: card.notice, clearNotice: card.clearNotice, noticeById: (id, args) => card.notice(slNotice(id, args)) };
 
   // ---- boot ------------------------------------------------------------
   start();
