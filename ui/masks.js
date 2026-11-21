@@ -248,6 +248,11 @@ const MASK_ICONS = {
   more: maskIcon('<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>'),
   rename: maskIcon('<path d="M4 20h4l10.500 -10.500a2.828 2.828 0 1 0 -4 -4l-10.500 10.500v4"/><path d="M13.500 6.500l4 4"/>'),
   invert: maskIcon('<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>'),
+  lips: maskIcon('<path d="M3 12q4 -5 9 -2q5 -3 9 2q-4 6 -9 6q-5 0 -9 -6z"/><path d="M3 12h18"/>'),
+  teeth: maskIcon('<rect x="4" y="8" width="16" height="8" rx="3"/><path d="M9 8v8M12 8v8M15 8v8"/>'),
+  eyes: maskIcon('<path d="M2 12q5 -7 10 0q5 7 10 0"/><circle cx="12" cy="12" r="2"/>'),
+  irises: maskIcon('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/>'),
+  face_skin: maskIcon('<ellipse cx="12" cy="12" rx="7" ry="9"/><path d="M9 10h.01M15 10h.01M9 16q3 2 6 0"/>'),
   backdrop: maskIcon('<path d="M3 6h18"/><path d="M3 12q3 -3 6 0t6 0t6 0"/><path d="M3 18h18"/>'),
   raster: maskIcon('<circle cx="12" cy="12" r="3"/><path d="M4 8v-2a2 2 0 0 1 2 -2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/>'),
 };
@@ -262,6 +267,12 @@ const MASK_TILES = [
   { id: "building", label: "Building", ai: true },
   { id: "ground", label: "Ground", ai: true },
   { id: "backdrop", label: SMOOTH_BACKDROP_LABEL, ai: true }, // not a group of the model: one command makes the mask and puts Smooth on it (#908)
+  // the parts of a face, cut from the face mesh (#937): develop.mask.add makes one mask per face
+  { id: "lips", label: "Lips", ai: true },
+  { id: "teeth", label: "Teeth", ai: true },
+  { id: "eyes", label: "Eyes", ai: true },
+  { id: "irises", label: "Irises", ai: true },
+  { id: "face_skin", label: "Face skin", ai: true },
   { id: "luminance", label: "Brightness" },
   { id: "hue", label: "Colour" },
   { id: "linear", label: "Linear gradient" },

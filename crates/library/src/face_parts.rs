@@ -108,6 +108,25 @@ pub fn pieces(group: &str, mesh: &[[f32; 2]], aspect: f32) -> Result<Vec<Piece>,
     })
 }
 
+/// The pieces of `group` for the faces of the photo at `path`, one list per face, largest face first. `face` (1 is the largest) picks one
+/// face; `None` takes every face. Decodes the stored preview and runs the face model and Face Mesh (seconds): call it from a task.
+pub fn make(path: &str, group: &str, face: Option<usize>) -> Result<Vec<Vec<Piece>>, String> {
+    if !is_group(group) {
+        return Err(format!("no face part called {group:?}; the parts are {}", GROUPS.join(", ")));
+    }
+    let canon = storylight_ingest::pathkey::from_path(std::path::Path::new(path));
+    let rgb = crate::guarded_decode(&canon, crate::preview_full_rgb_inner).ok_or_else(|| format!("{path} could not be decoded"))?;
+    let o = storylight_ingest::orientation_of(std::path::Path::new(&canon));
+    let (w, h) = if matches!(o, 5..=8) { (rgb.height(), rgb.width()) } else { (rgb.width(), rgb.height()) };
+    let aspect = w as f32 / h.max(1) as f32;
+    let meshes = crate::subjects::face_meshes(&canon, &rgb)?;
+    let chosen: Vec<&Vec<[f32; 2]>> = match face {
+        None => meshes.iter().collect(),
+        Some(n) => vec![n.checked_sub(1).and_then(|i| meshes.get(i)).ok_or_else(|| format!("face {n} is not there: the photo has {} face(s), numbered from 1, largest first", meshes.len()))?],
+    };
+    chosen.into_iter().map(|m| pieces(group, m, aspect)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1139,6 +1139,91 @@ pub(crate) fn measure_outcome(path: &str, rgb: &RgbImage) -> (Outcome, StageMs) 
     (Outcome::Measured(subjects), t_ms)
 }
 
+/// An upright fraction back from the stored (unrotated) image's fractions: the inverse of [`to_stored`].
+fn from_stored(a: f32, b: f32, o: u32) -> (f32, f32) {
+    match o {
+        3 => (1.0 - a, 1.0 - b),
+        6 => (1.0 - b, a),
+        8 => (b, 1.0 - a),
+        _ => (a, b),
+    }
+}
+
+/// Every face's 478 mesh points as fractions of the upright frame (#937), largest face first, for the face-part masks
+/// ([`crate::face_parts`]). `rgb` is the decoded stored preview of `path`. Runs the face detector and Face Mesh afresh (the stored record keeps
+/// no mesh); an error says why there is none (models missing, no face).
+pub fn face_meshes(path: &str, rgb: &RgbImage) -> Result<Vec<Vec<[f32; 2]>>, String> {
+    let det = detectors()?;
+    if !det.set.eyes {
+        return Err("the face mesh models are not installed, so face parts cannot be found".into());
+    }
+    let o = storylight_ingest::orientation_of(Path::new(path));
+    let long = rgb.width().max(rgb.height()).max(1);
+    let s = (DETECT_LONG_SIDE as f32 / long as f32).min(1.0);
+    let (sw, sh) = (((rgb.width() as f32 * s).round() as u32).max(1), ((rgb.height() as f32 * s).round() as u32).max(1));
+    let k = (long / DETECT_LONG_SIDE).max(1);
+    let small = if k > 1 { imageops::resize(&box_down(rgb, k), sw, sh, imageops::FilterType::Triangle) } else { imageops::resize(rgb, sw, sh, imageops::FilterType::Triangle) };
+    let small = upright(small, o);
+    let (uw, uh) = (small.width() as f32, small.height() as f32);
+    let dets = det.with(|pair| pair.face.detect(&small, FACE_THRESHOLD).ok().map(|f| f.dets)).done().flatten().unwrap_or_default();
+    let (pw, ph) = if matches!(o, 5..=8) { (rgb.height(), rgb.width()) } else { (rgb.width(), rgb.height()) };
+    let mut faces: Vec<Face> = dets
+        .iter()
+        .filter(|d| d.landmarks.is_some())
+        .map(|d| {
+            let rect = Rect { x1: d.bbox.x1 / uw, y1: d.bbox.y1 / uh, x2: d.bbox.x2 / uw, y2: d.bbox.y2 / uh };
+            Face {
+                rect,
+                score: d.score,
+                landmarks: d.landmarks.map(|lm| lm.map(|(x, y)| (x / uw, y / uh))),
+                tiled: false,
+                px: ((rect.width() * pw as f32).round() as u32, (rect.height() * ph as f32).round() as u32),
+                luma: None,
+                vs_rest_ev: None,
+                spread_ev: None,
+                left_right_ev: None,
+                top_bottom_ev: None,
+                clip_any: None,
+                sharp: None,
+                eyes: None,
+            }
+        })
+        .collect();
+    if faces.is_empty() {
+        return Err("no face was found in this photo".into());
+    }
+    faces.sort_by(|a, b| b.rect.area().total_cmp(&a.rect.area()));
+    let crops: Vec<(RgbImage, CropGeom)> = faces.iter().map(|f| eye_crop(f, rgb, o)).collect();
+    let (w, h) = (rgb.width() as f32, rgb.height() as f32);
+    let meshes = det
+        .with(|pair| -> Vec<Option<Vec<[f32; 2]>>> {
+            let Some((mesh, _)) = pair.eyes.as_mut() else { return Vec::new() };
+            crops
+                .iter()
+                .map(|(c, g)| {
+                    let (m, _) = mesh.run(c).ok()?;
+                    Some(
+                        m.points
+                            .iter()
+                            .map(|p| {
+                                let (x, y) = g.to_image(p[0], p[1]);
+                                let (u, v) = from_stored(x / w, y / h, o);
+                                [u, v]
+                            })
+                            .collect(),
+                    )
+                })
+                .collect()
+        })
+        .done()
+        .unwrap_or_default();
+    let out: Vec<Vec<[f32; 2]>> = meshes.into_iter().flatten().collect();
+    if out.is_empty() {
+        return Err("the face mesh could not read any face in this photo".into());
+    }
+    Ok(out)
+}
+
 /// The face's Face Mesh input: centred on the box, a square of
 /// [`facemesh::CROP_SCALE`] times its longer side, turned so the line from the
 /// subject's right eye to their left is level. Cut from the full-size stored

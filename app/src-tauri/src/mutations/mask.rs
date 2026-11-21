@@ -99,6 +99,9 @@ pub fn add(c: &Ctx) -> Result<Run, String> {
     let group = p.get("group").and_then(Value::as_str).ok_or_else(|| {
         format!("group is required: what to select ({}).", storylight_library::ai_mask::GROUP_NAMES.join(", "))
     })?.to_string();
+    if storylight_library::face_parts::is_group(&group) {
+        return add_face_part(c, path, group);
+    }
     storylight_library::ai_mask::check_group(&group)?;
     if let Err(why) = storylight_library::ai_mask::availability(&group) {
         static LOGGED: std::sync::Once = std::sync::Once::new();
@@ -149,6 +152,102 @@ pub fn add(c: &Ctx) -> Result<Run, String> {
         Ok(name.clone())
     });
     Ok(Run::Done(json!({ "task": task, "group": group })))
+}
+
+/// A face-part mask (#937: lips, teeth, eyes, irises, face_skin): one mask per face, each of polygon components from the face mesh (the
+/// pieces add or subtract; teeth also keep only the bright pixels). `face` (1 = the largest) picks one face; without it every face gets its own mask.
+fn add_face_part(c: &Ctx, path: String, group: String) -> Result<Run, String> {
+    use storylight_library::face_parts::{label, Join};
+    let p = &c.msg.payload;
+    let face = match p.get("face") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_u64().filter(|n| *n >= 1).ok_or("face must be a whole number from 1 (the largest face)")? as usize),
+    };
+    let base = p.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    if !c.cat.photo_exists(&path).map_err(|e| e.to_string())? {
+        return Err(format!("Not made: {path} is not in the catalog."));
+    }
+    if masks_of(c.cat, &path)?.len() >= MAX_MASKS {
+        return Err(format!("Not made: a photo has at most {MAX_MASKS} masks; delete one first."));
+    }
+    let (actor, seq) = (p.get("actor").cloned(), p.get("seq").cloned());
+    let file = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let spec = tasks::Spec {
+        kind: "face-mask",
+        label: format!("{} mask of {file}", label(&group)),
+        resource: tasks::Resource::IndexCpu,
+        class: tasks::Class::Action,
+        total: 2,
+        writes_disk: false,
+    };
+    let job_group = group.clone();
+    let task = tasks::spawn_job_task(spec, move |task| {
+        let cat = crate::CATALOG.get().ok_or_else(|| anyhow::anyhow!("the catalog is not ready"))?;
+        tasks::progress(task, 0);
+        let faces = storylight_library::face_parts::make(&path, &job_group, face).map_err(anyhow::Error::msg)?;
+        tasks::progress(task, 1);
+        let mut masks = masks_of(cat, &path).map_err(anyhow::Error::msg)?;
+        let many = faces.len() > 1;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let mut made = 0;
+        for (i, pieces) in faces.iter().enumerate() {
+            if masks.len() >= MAX_MASKS {
+                break;
+            }
+            let number = face.unwrap_or(i + 1);
+            let name = match (&base, many || face.is_some()) {
+                (Some(b), true) => format!("{b} {number}"),
+                (Some(b), false) => b.clone(),
+                (None, true) => format!("{} {number}", label(&job_group)),
+                (None, false) => label(&job_group).to_string(),
+            };
+            masks.push(face_mask_json(&job_group, &name, number, stamp, pieces.iter().map(|q| (q.join == Join::Subtract, &q.points, q.feather))));
+            made += 1;
+        }
+        if made == 0 {
+            anyhow::bail!("a photo has at most {MAX_MASKS} masks; delete one first");
+        }
+        let mut payload = json!({ "paths": [path], "settings": { "masks": masks }, "mode": "set" });
+        for (k, v) in [("actor", actor), ("seq", seq)] {
+            if let Some(v) = v {
+                payload[k] = v;
+            }
+        }
+        storylight_bus::bus()
+            .call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(30))
+            .map_err(anyhow::Error::msg)?;
+        Ok(format!("{made} mask(s)"))
+    });
+    Ok(Run::Done(json!({ "task": task, "group": group })))
+}
+
+/// A face-part mask: each piece a polygon component (points and feather as the stored percents); teeth also intersect with the bright pixels.
+fn face_mask_json<'a>(group: &str, name: &str, face: usize, stamp: u128, pieces: impl Iterator<Item = (bool, &'a Vec<[f32; 2]>, f32)>) -> Value {
+    let mut components: Vec<Value> = pieces
+        .map(|(subtract, points, feather)| {
+            json!({
+                "op": if subtract { "subtract" } else { "add" },
+                "invert": false,
+                "kind": "polygon",
+                "points": points.iter().map(|p| [p[0] * 100.0, p[1] * 100.0]).collect::<Vec<_>>(),
+                "polygon_feather": feather * 100.0,
+            })
+        })
+        .collect();
+    if group == "teeth" {
+        components.push(json!({ "op": "intersect", "invert": false, "kind": "luminance", "lo": 40.0, "lo_feather": 15.0, "hi": 100.0, "hi_feather": 0.0 }));
+    }
+    json!({
+        "id": format!("face-{group}-{face}-{stamp:x}"),
+        "name": name,
+        "group": group,
+        "sky_mode": "",
+        "rasters": {},
+        "invert": false,
+        "amount": 100,
+        "components": components,
+        "local": {}
+    })
 }
 
 /// The key of a sky selection in a mask's `rasters`: `clear`, `clear+precise`, `whole`, `whole+precise`.
