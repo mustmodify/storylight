@@ -1113,7 +1113,8 @@
     .fullview .fv-pct { position: absolute; left: 28px; bottom: 22px; font-size: 48px; font-weight: 600; line-height: 1; color: #fff; background: rgba(0,0,0,.55); padding: 4px 12px; border-radius: 10px; opacity: 0; transition: opacity .25s; pointer-events: none; }
     .fullview .fv-pct.on { opacity: .9; }
     /* the detail chip (#958): the level of detail on screen, and the one on its way in grey; it replaces the Rendering pill in full-view */
-    .fullview .fv-chip { position: absolute; left: 28px; bottom: 92px; z-index: 5; display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; line-height: 1; color: #fff; background: rgba(0,0,0,.55); padding: 7px 12px; border-radius: 999px; }
+    .fullview .fv-chip { position: absolute; left: 28px; bottom: 92px; z-index: 5; display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; line-height: 1; color: #fff; background: rgba(0,0,0,.55); padding: 7px 12px; border-radius: 999px; transition: opacity .5s; }
+    .fullview .fv-chip[data-visible="0"] { opacity: 0; pointer-events: none; }
     .fullview .fv-chip[hidden] { display: none; }
     .fullview .fv-chip .fv-lvl { display: inline-flex; align-items: center; gap: 6px; }
     .fullview .fv-chip .fv-lvl.grey { color: rgba(255,255,255,.45); }

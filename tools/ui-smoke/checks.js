@@ -13524,13 +13524,13 @@
         fullView.full = fullViewFullSize([8192, 5464], null);
         loaded(el);
         fullViewApply(false);
-        ok("(#958) fitted on the rendered picture, the chip says 'preview' and nothing is on its way", !chip().hidden && chip().dataset.cur === "preview" && chip().dataset.target === "" && /preview/.test(chip().textContent), chip().outerHTML);
+        ok("(#958) fitted on the rendered picture, the chip says 'preview' and nothing is on its way", !chip().hidden && chip().dataset.cur === "rendered" && chip().dataset.target === "" && /preview/.test(chip().textContent), chip().outerHTML);
         FV_DEEP_MS = 500; // the ask stays pending, so the chip shows it on its way
         zoomAll(el);
-        ok("(#958) zoomed past the rendered size with the ask pending: 'preview', an arrow, and 'full res' in grey with the working sign", chip().dataset.cur === "preview" && chip().dataset.target === "full" && !!chip().querySelector(".fv-lvl.grey") && !!chip().querySelector(".fv-arrow") && !!chip().querySelector(".fv-working") && !chip().querySelector(".fv-retry"), chip().innerHTML);
+        ok("(#958) zoomed past the rendered size with the ask pending: 'preview', an arrow, and 'full res' in grey with the working sign", chip().dataset.cur === "rendered" && chip().dataset.target === "full" && !!chip().querySelector(".fv-lvl.grey") && !!chip().querySelector(".fv-arrow") && !!chip().querySelector(".fv-working") && !chip().querySelector(".fv-retry"), chip().innerHTML);
         FV_DEEP_MS = 10;
         await wait(620); // the pending ask is made, and the stub's image fails to load: the ask failed
-        ok("(#958) a failed ask keeps the current level and puts Retry beside the grey target", !!fullView.deepFailed && chip().dataset.cur === "preview" && !!chip().querySelector(".fv-retry") && !chip().querySelector(".fv-working"), chip().innerHTML);
+        ok("(#958) a failed ask keeps the current level and puts Retry beside the grey target", !!fullView.deepFailed && chip().dataset.cur === "rendered" && !!chip().querySelector(".fv-retry") && !chip().querySelector(".fv-working"), chip().innerHTML);
         // the window arrives (as if): the chip is 'full res' alone
         const win = fullViewDeepWindow(fullViewVisible(fullView.t, el.clientWidth, el.clientHeight));
         fullView.deep = win;
@@ -13559,6 +13559,60 @@
       }
     } catch (e) {
       results.push({ name: "the detail chip (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- when the detail chip shows (#958, JW 215): 10 s after a photo is first shown, while a better level loads and 10 s after, and while the mouse moves (+2 s) ---
+    try {
+      const savedMs = FV_DEEP_MS;
+      const pth = "E:/x/chip-vis.cr3";
+      const g = { key: "chv", uuid: "u-chv", is_stack: true, count: 1, start: 0, end: 0, frames: [{ filename: "v.cr3", path: pth, captured: "10:00" }], name: "CHV" };
+      const chip = () => document.querySelector("#fullview .fv-chip");
+      const vis = () => chip().dataset.visible;
+      try {
+        FV_DEEP_MS = 60000; // an ask that stays pending: the picture is "about to load" for the whole test
+        dimsMap[pth.toLowerCase()] = [8192, 5464];
+        fullViewOpen(pth, g);
+        fullView.full = fullViewFullSize([8192, 5464], null);
+        const el = document.getElementById("fullview");
+        const pic = el.querySelector(".fv-pic");
+        pic.dataset.asked = "x"; pic.dataset.loaded = "x"; delete pic.dataset.failed;
+        fullViewApply(false);
+        ok("(#958) the chip is up when a photo is first shown", vis() === "1", chip().outerHTML);
+        await wait(9000);
+        ok("(#958) ...still up 9 s later", vis() === "1", vis());
+        await wait(1500);
+        ok("(#958) ...and faded out 10 s after the photo was first shown when nothing is loading", vis() === "0", vis());
+        el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 50, clientY: 50 }));
+        ok("(#958) a mouse move over the picture brings it back", vis() === "1", vis());
+        await wait(1800);
+        ok("(#958) ...it stays 1.8 s after the mouse stops", vis() === "1", vis());
+        await wait(500);
+        ok("(#958) ...and fades out 2 s after the mouse stops", vis() === "0", vis());
+        // a better level on its way keeps it up for as long as it is on its way
+        for (let i = 0; i < FV_ZOOM_MAX; i++) fullViewZoomIn(el.clientWidth / 2, el.clientHeight / 2);
+        ok("(#958) zoomed past the rendered size, the ask is waiting: the chip is up", chip().dataset.target === "full" && vis() === "1", chip().outerHTML);
+        await wait(11000);
+        ok("(#958) ...and still up 11 s later (past the 10 s windows), the better level still on its way", vis() === "1", vis());
+        // it arrives: the chip says full res, and stays 10 s more
+        const win = fullViewDeepWindow(fullViewVisible(fullView.t, el.clientWidth, el.clientHeight));
+        fullView.deep = win;
+        fullView.deepLoading = false;
+        clearTimeout(fullView.deepTimer);
+        fullView.deepTimer = null;
+        el.querySelector(".fv-deep").classList.add("shown");
+        fullViewApply(false);
+        ok("(#958) when it arrives the chip shows full res alone, still up", chip().dataset.cur === "full" && chip().dataset.target === "" && vis() === "1", chip().outerHTML);
+        await wait(9000);
+        ok("(#958) ...still up 9 s after it arrived", vis() === "1", vis());
+        await wait(1500);
+        ok("(#958) ...and faded out 10 s after it arrived", vis() === "0", vis());
+      } finally {
+        FV_DEEP_MS = savedMs;
+        if (fullView) fullViewClose(false);
+        delete dimsMap[pth.toLowerCase()];
+      }
+    } catch (e) {
+      results.push({ name: "when the detail chip shows (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- Develop's R and I are commands with keys the keymap rebinds; its arrows and Esc are the keymap's (#258) ----
