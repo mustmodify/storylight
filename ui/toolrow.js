@@ -77,10 +77,7 @@ function toolRowMenuOpen(root, btn, tools, opts) {
     return `${rule}<button type="button" role="${check ? "menuitemcheckbox" : "menuitem"}"${check ? ` aria-checked="${e.checked ? "true" : "false"}"` : ""} class="tr-menu-item${e.danger ? " danger" : ""}${e.checked ? " checked" : ""}" ${actAttr}="${esc(e.act)}" title="${esc(e.tip || "")}">${e.icon || ""}<span>${esc(e.label)}</span>${e.checked ? `<i aria-hidden="true">✓</i>` : ""}</button>`;
   }).join("");
   document.body.appendChild(el);
-  const r = btn.getBoundingClientRect();
-  const w = el.offsetWidth;
-  el.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w))}px`;
-  el.style.top = `${Math.min(window.innerHeight - el.offsetHeight - 8, r.bottom + 4)}px`;
+  placePopup(el, { rect: btn.getBoundingClientRect(), align: "right" });
   btn.setAttribute("aria-expanded", "true");
   const away = (e) => { if (!el.contains(e.target) && !btn.contains(e.target)) toolMenuClose(); };
   const gone = () => toolMenuClose();
