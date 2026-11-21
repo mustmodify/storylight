@@ -296,10 +296,65 @@ pub fn mask_bbox(mask: &GrayImage) -> Option<(u32, u32, u32, u32)> {
     b
 }
 
+/// What the fill does to a window of LINEAR light before LaMa sees it (#913, Tech Lead ruling 3380): the window is scaled so its median luma is mid-grey
+/// (LaMa was trained on display-referred pictures), but never by so much that the 99.5th-percentile channel goes past 1.0, or a fill in a bright area
+/// (sky near the sun, a white dress) would clip in the sRGB encode and come back flat. The same factor undoes it after.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gain {
+    /// The factor the window is multiplied by.
+    pub gain: f32,
+    /// What mid-grey alone asked for, before the cap (when it differs from `gain` the cap held it back).
+    pub wanted: f32,
+    /// The cap: the factor that would put the 99.5th-percentile channel at 1.0.
+    pub cap: f32,
+}
+
+/// Linear mid-grey (sRGB 0.5).
+pub const MID_GREY_LINEAR: f32 = 0.2140;
+
+/// The gain for a window of linear RGB (`rgb`: r,g,b triples). An empty or black window gets 1.
+pub fn window_gain(rgb: &[f32]) -> Gain {
+    let n = rgb.len() / 3;
+    if n == 0 {
+        return Gain { gain: 1.0, wanted: 1.0, cap: f32::INFINITY };
+    }
+    let mut luma: Vec<f32> = (0..n).map(|i| 0.2126 * rgb[i * 3] + 0.7152 * rgb[i * 3 + 1] + 0.0722 * rgb[i * 3 + 2]).collect();
+    let mut chan: Vec<f32> = rgb.iter().map(|v| v.max(0.0)).collect();
+    let nth = |v: &mut Vec<f32>, q: f32| {
+        let k = (((v.len() - 1) as f32) * q).round() as usize;
+        v.select_nth_unstable_by(k, |a, b| a.total_cmp(b));
+        v[k]
+    };
+    let median = nth(&mut luma, 0.5);
+    let top = nth(&mut chan, 0.995);
+    if median <= 1e-6 || top <= 1e-6 {
+        return Gain { gain: 1.0, wanted: 1.0, cap: f32::INFINITY };
+    }
+    let (wanted, cap) = (MID_GREY_LINEAR / median, 1.0 / top);
+    Gain { gain: wanted.min(cap), wanted, cap }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::provider::Want;
+
+    #[test]
+    fn the_gain_takes_the_median_to_mid_grey_and_is_capped_so_bright_areas_do_not_clip() {
+        let dark: Vec<f32> = (0..300).map(|_| 0.02).collect();
+        let g = window_gain(&dark);
+        assert!((g.gain - g.wanted).abs() < 1e-6 && (g.gain * 0.02 - MID_GREY_LINEAR).abs() < 1e-3 && g.gain * 0.02 <= 1.0, "{g:?}");
+        // a bright window with a few specular pixels: mid-grey would push the top past 1, so the cap holds
+        let mut sky: Vec<f32> = (0..3000).map(|_| 0.1).collect();
+        for v in sky.iter_mut().take(60) { *v = 4.0; } // 2% of the channels, above the 99.5th percentile
+        let g = window_gain(&sky);
+        assert!(g.gain <= g.wanted && g.gain * 4.0 > 1.0 || (g.gain - g.cap).abs() < 1e-6, "{g:?}");
+        let mut top: Vec<f32> = sky.iter().map(|v| v * g.gain).collect();
+        top.sort_by(|a, b| a.total_cmp(b));
+        assert!(top[(top.len() as f32 * 0.995) as usize - 1] <= 1.0 + 1e-4, "the 99.5th percentile stays at or under 1: {g:?}");
+        assert_eq!(window_gain(&[]).gain, 1.0);
+        assert_eq!(window_gain(&vec![0.0; 30]).gain, 1.0);
+    }
 
     #[test]
     fn a_small_spot_gets_a_window_at_the_photos_own_scale_and_a_big_one_a_shrunk_window() {
