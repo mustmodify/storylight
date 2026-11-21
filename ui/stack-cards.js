@@ -879,6 +879,7 @@ function renderCollectionNow(keepLoupe = false) {
     const card = $(`card-${openMenu}`);
     if (card) {
       card.hidden = false;
+      placeHeaderCard(card);
       $(`menu-${openMenu}`).setAttribute("aria-expanded", "true");
     }
   }
