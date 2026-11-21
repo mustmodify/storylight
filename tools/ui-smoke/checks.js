@@ -20483,7 +20483,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "auroraBackground"];
+      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "auroraBackground", "auroraTheme"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];
@@ -20510,24 +20510,17 @@
       ok("browser storage is written only under the per-viewer preference keys on the list", bad.length === 0, bad.join(", "));
     });
 
-    // --- the aurora (#137): the colours come from the photos on screen; calm; off when plain ---
+    // --- the aurora (#137): the splash's own colours over the unchanged background; off when plain ---
     section("the aurora (#137)", () => {
       const A = window.slAurora;
-      ok("the aurora module is loaded", !!A && typeof A.pick === "function");
+      ok("the aurora module is loaded", !!A && Array.isArray(A.themes));
       if (!A) return;
-      const flat = (r, g, b, n = 48 * 48) => { const a = new Uint8ClampedArray(n * 4); for (let i = 0; i < n; i++) { a[i * 4] = r; a[i * 4 + 1] = g; a[i * 4 + 2] = b; a[i * 4 + 3] = 255; } return a; };
-      const hueOf = (r, g, b) => A.oklch(r, g, b).h;
-      const near = (x, y, d) => { const q = Math.abs(x - y) % 360; return Math.min(q, 360 - q) <= d; };
-      // an orange set and a leaf-green set: the pair is orange + green, calmed
-      const p = A.pick([flat(220, 110, 30), flat(220, 110, 30), flat(60, 150, 50)]);
-      ok("a set of orange and green photos picks orange and green", p && ((near(p.hA, hueOf(220, 110, 30), 12) && near(p.hB, hueOf(60, 150, 50), 12)) || (near(p.hB, hueOf(220, 110, 30), 12) && near(p.hA, hueOf(60, 150, 50), 12))), JSON.stringify(p));
-      ok("the pair is calm: L 0.62, C at most 0.12", p && Math.abs(p.L - 0.62) < 1e-6 && p.C <= 0.12 + 1e-9);
-      const one = A.pick([flat(60, 150, 50)]);
-      ok("one dominant colour: B leans 40 degrees off A", one && near(one.hB, one.hA, 40.5) && !near(one.hB, one.hA, 39), JSON.stringify(one));
-      ok("a saturated colour with one channel at 255 is not blown", !!A.pick([flat(255, 40, 40)]));
-      ok("near-white, near-black and grey are left out (nothing coloured: no pick)", A.pick([flat(245, 245, 245), flat(10, 10, 12), flat(128, 128, 128)]) === null);
-      const tiny = A.pick([flat(220, 110, 30, 2000), flat(30, 60, 220, 20)]);
-      ok("a colour under 3% of the strongest bin does not become B", tiny && near(tiny.hB, tiny.hA, 40.5), JSON.stringify(tiny));
+      ok("the themes are the splash's three", ["darkroom", "bluehour", "ember"].every((t) => A.themes.includes(t)) && A.themes.length === 3);
+      ok("no picker: nothing reads the photos' pixels", typeof A.pick === "undefined");
+      A.setTheme("ember");
+      ok("the theme is remembered", A.theme() === "ember" && localStorage.getItem("auroraTheme") === "ember");
+      A.setTheme("nonsense");
+      ok("an unknown theme falls back to Darkroom", A.theme() === "darkroom");
       // setting: plain turns it off, aurora (the default) on the Welcome screen turns it on
       A.setMode("plain");
       ok("Background = Plain: no aurora on the body", !document.body.classList.contains("aurora-on"));
