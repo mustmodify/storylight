@@ -32,7 +32,7 @@ let FV_DEEP_MS = 180;       // how long the view rests before the full-resolutio
 /// The frames a full-view steps through: the open drawer's order when it is showing, else the
 /// stack's own; hidden ones (a Lightroom-merged DNG, a flag the filter hides) are skipped.
 function fullViewFrames(g, collection = false, home = false) {
-  if (home) return homePhotoFrames();
+  if (home) return g.frames && g.frames.length ? g.frames : homePhotoFrames(); // one given photo, or Welcome's tiles
   if (collection) return collectionCoverFrames();
   const drawer = stackOpen() && loupeFrames.length ? loupeFrames : g.frames;
   return drawer.filter((f) => !isIgnored(f) && framePasses(f.path));
@@ -52,6 +52,13 @@ function collectionCoverFrames() {
 /// The photos Welcome shows as tiles, in their on-screen order (#928): the list full-view steps through when a tile opened it.
 function homePhotoFrames() {
   return [...document.querySelectorAll("#home-body .home-photo[data-path]")].map((el) => ({ path: el.dataset.path, filename: el.dataset.path.split(/[\/]/).pop() }));
+}
+
+/// One photo on its own in full-view, over whatever screen is showing (#942): a search hit in a collection that has not been grouped yet has no
+/// stack to open, but the photo is there to look at. Esc leaves it; Edit opens Develop on it.
+function openPhotoAloneInFullView(path) {
+  const filename = String(path).split(/[\/]/).pop();
+  return fullViewOpen(path, { key: HOME_FULL_KEY, frames: [{ path, filename }], count: 1 }, { home: true });
 }
 
 /// A click on one of Welcome's photo tiles: full-view on it, stepping through Welcome's tiles; Esc is Welcome again, Edit is Develop (#928).

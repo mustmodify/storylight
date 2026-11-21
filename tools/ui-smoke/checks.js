@@ -17900,6 +17900,17 @@
           await wait(50);
           ok("elsewhere: Enter on " + want + "'s row opens its collection at that frame", entered.length && entered[entered.length - 1][1] === want, JSON.stringify(entered));
         }
+        // #942: a photo hit in a collection never grouped (its first scan takes minutes) still ends on the photo
+        window.enterCollection = (c, focus) => { pendingFocus.set(c.path, focus); openCollection = { path: c.path, name: "zoo" }; return new Promise(() => {}); };
+        window.__SL_CANNED.library_search = [{ kind: "photo", name: "BH1A1043.CR3", path: "E:/other/zoo/BH1A1043.CR3", collection: "E:/other/zoo", member: null }];
+        r.open("1043");
+        await wait(250);
+        palette.sel = r.rows().findIndex((n) => /^BH1A1043/.test(n.textContent));
+        paletteDraw();
+        r.key("Enter");
+        await wait(PALETTE_FOCUS_WAIT_MS + 300);
+        ok("elsewhere (#942): a photo hit in a collection with no stacks yet ends on the photo in full-view, and the stack request is dropped", fullViewIsOpen() && fullView.frames.length === 1 && fullView.frames[0].path === "E:/other/zoo/BH1A1043.CR3" && !pendingFocus.has("E:/other/zoo"), JSON.stringify({ open: fullViewIsOpen(), pending: pendingFocus.has("E:/other/zoo") }));
+        if (fullViewIsOpen()) fullViewClose(false);
       } finally {
         window.enterCollection = realEnter;
         palette.searchWideAfterMs = realWait;

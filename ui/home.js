@@ -782,13 +782,26 @@ function paletteGoTo(path) {
 /// Enter on an "elsewhere" row (docs/design/command-palette.md section 3a): a photo opens its
 /// collection and its stack, a stack opens the collection and the stack, a collection opens
 /// as it is, with no filter (JW, 2026-10-11, #753; enterCollection clears one left from before). `hit` is a library_search row.
+/// How long a search hit on a photo waits for its collection's stacks before the photo is shown on its own (#942).
+const PALETTE_FOCUS_WAIT_MS = 1500;
+
 async function paletteGoElsewhere(hit, text) {
   const c = await invoke("library_describe", { path: hit.collection }).catch(() => null);
   if (!c) return false;
   if (hit.kind === "collection") {
     await enterCollection(c);
   } else {
-    await enterCollection(c, hit.kind === "photo" ? hit.name : hit.member || undefined);
+    const focus = hit.kind === "photo" ? hit.name : hit.member || undefined;
+    const entering = enterCollection(c, focus); // not awaited: it returns when the collection's scan is done, minutes for one never grouped (#942)
+    if (hit.kind === "photo" && hit.path) {
+      // The photo's stack opens when its collection's stacks are known; a collection with none yet (its first scan is running) would
+      // leave JW on a grid with nothing selected, so after a moment the photo is shown on its own and the stack request is dropped.
+      const settled = await Promise.race([entering.then(() => true), new Promise((r) => setTimeout(() => r(false), PALETTE_FOCUS_WAIT_MS))]);
+      if (!settled && pendingFocus.has(c.path) && openCollection && pathKey(openCollection.path) === pathKey(c.path)) {
+        pendingFocus.delete(c.path);
+        openPhotoAloneInFullView(hit.path);
+      }
+    }
   }
   return true;
 }
