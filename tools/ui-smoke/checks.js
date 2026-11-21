@@ -3252,6 +3252,32 @@
       pvCaptionPaint();
       const mag = R(pvEl.querySelector(".pv-magnify")), ibtn = R(pvEl.querySelector(".pv-info-btn"));
       ok("the (i) button sits beside the magnifier, on the photo's top right, the same size", ibtn.right <= mag.left + 0.5 && Math.abs(ibtn.top - mag.top) <= 1 && Math.abs(ibtn.width - mag.width) <= 1 && R(pvPhoto).right >= mag.right - 0.5, `${ibtn.left}-${ibtn.right} ${mag.left}-${mag.right}`);
+      // #925: the outline hugs the DISPLAYED picture: the crop's shape, swapped for an odd number of quarter turns
+      {
+        const crops = orientState().crops, bk = pathKey("E:/x/b.cr3");
+        const shape = (dims) => { setPane(1000, 800, dims); const r = R(pvPhoto); return { r, ar: r.width / r.height }; };
+        let s = shape([4000, 6000]);
+        ok("#925: a portrait photo with no edit has a portrait box", Math.abs(s.ar - 4000 / 6000) < 0.01, String(s.ar));
+        crops.set(bk, { w: 1, h: 1, turned: true });
+        s = shape([4000, 6000]);
+        ok("#925: the same photo turned 90 degrees has a LANDSCAPE box, its outline's aspect the picture's (6000x4000) within 1%", Math.abs(s.ar / (6000 / 4000) - 1) < 0.01 && s.r.width > s.r.height, String(s.ar));
+        crops.set(bk, { w: 1, h: 0.84375, turned: false });
+        s = shape([6000, 4000]);
+        ok("#925: a photo cropped to 16:9 has a 16:9 box", Math.abs(s.ar / (16 / 9) - 1) < 0.01, String(s.ar));
+        // the drawer's tile and Winnow's cell read data-ar: one read of the same helper, kept up to date when the crop is read or dropped
+        const figEl = document.querySelector('.stack-loupe figure[data-path]');
+        if (figEl) {
+          crops.set(pathKey(figEl.dataset.path), { w: 1, h: 0.84375, turned: false });
+          dimsMap[pathKey(figEl.dataset.path)] = dimsMap[pathKey(figEl.dataset.path)] || [6000, 4000];
+          orientRelay();
+          ok("#925: a frame's tile takes the crop's shape (its data-ar)", Math.abs(+figEl.dataset.ar / shownAspect(figEl.dataset.path) - 1) < 0.01 && Math.abs(+figEl.dataset.ar - (shownAspect(figEl.dataset.path))) < 0.01, figEl.dataset.ar);
+          crops.delete(pathKey(figEl.dataset.path));
+        }
+        crops.delete(bk);
+        s = shape([4000, 6000]);
+        ok("#925: the crop gone, the box returns to the original shape", Math.abs(s.ar - 4000 / 6000) < 0.01, String(s.ar));
+        ok("#925: 'n of N' shows once on the line under the photo", (pvEl.querySelector(".pv-line").textContent.match(/\d+ of \d+/g) || []).length <= 1 && !pvEl.querySelector(".pv-nofn"), pvEl.querySelector(".pv-line").textContent);
+      }
       if (was) dimsMap["e:/x/b.cr3"] = was; else delete dimsMap["e:/x/b.cr3"];
 
       // the caption (#731): text at rest, click to edit, 15 characters switch it to a textarea, Enter saves
@@ -6144,8 +6170,75 @@
       closeLoupe();
       r.open("s 9001");
       r.key("Enter");
-      ok("a single in the grid is selected and nothing opens", selectedGroupings.has("k3") && selectedGroupings.size === 1 && openGrouping === null);
+      ok("a single in the grid is selected and opens in full-view, no drawer (#928)", selectedGroupings.has("k3") && selectedGroupings.size === 1 && openGrouping === null && fullViewIsOpen());
+      fullViewClose(false);
     } finally { r.done(); }
+  });
+
+  section("a single opens in full-view, not Develop, and Esc comes back to its card (#928)", () => {
+    const r = paletteRig();
+    const develop = openInDevelop;
+    let developed = 0;
+    openInDevelop = () => { developed++; };
+    const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    try {
+      const single = groupings.find((x) => x.key === "k3");
+      drillIntoCard(single, null);
+      const shownPath = () => fullView.frames[fullView.index].path;
+      ok("the double-click's route opens full-view on the photo", fullViewIsOpen() && shownPath() === "E:/x/_T1A9001.CR3", String(fullViewIsOpen()));
+      ok("...and not Develop", developed === 0);
+      ok("...stepping through the collection's photos: each stack's cover and the singles", fullView.collection === true && fullView.frames.length === 3 && fullView.frames.some((f) => f.path === "E:/x/_T1A5811.CR3" || f.path === "E:/x/_T1A5812.CR3" || f.path === "E:/x/_T1A5813.CR3"), JSON.stringify(fullView.frames.map((f) => f.path)));
+      const at = fullView.index;
+      press(at < fullView.frames.length - 1 ? "ArrowRight" : "ArrowLeft");
+      ok("an arrow steps to the next photo of the grid", fullView.index !== at && shownPath() !== "E:/x/_T1A9001.CR3");
+      const shown = groupings.find((x) => x.frames.some((f) => f.path === shownPath()));
+      press("Escape");
+      ok("Esc leaves full-view for the collection, no drawer opened", !fullViewIsOpen() && !stackOpen() && openGrouping === null, `${fullViewIsOpen()} ${stackOpen()} ${openGrouping}`);
+      ok("...with the card of the photo that was shown selected", selectedGroupings.size === 1 && selectedGroupings.has(shown.key), [...selectedGroupings].join());
+      selectedGroupings.clear();
+      selectedGroupings.add("k3");
+      press("Enter");
+      ok("Enter on a selected single does the same", fullViewIsOpen() && shownPath() === "E:/x/_T1A9001.CR3" && developed === 0);
+      press("Escape");
+      selectedGroupings.clear();
+      selectedGroupings.add("k2");
+      press("Enter");
+      ok("a real stack still flies open into its drawer", !fullViewIsOpen() && openGrouping === "k2");
+      closeLoupe();
+    } finally {
+      if (fullViewIsOpen()) fullViewClose(false);
+      openInDevelop = develop;
+      r.done();
+    }
+  });
+
+  section("a Welcome photo tile opens in full-view over Welcome's tiles, not Develop (#928)", () => {
+    const host = document.getElementById("home-body");
+    const savedHtml = host.innerHTML;
+    const was = SL.getState().view.screen;
+    const develop = editInDevelop;
+    const calls = [];
+    editInDevelop = (...a) => { calls.push(a); };
+    const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    try {
+      setScreen("home");
+      host.innerHTML = ["a", "b", "c"].map((n) => `<div class="home-tile home-photo" data-t="filler" data-path="E:/h/${n}.cr3"></div>`).join("") + `<div class="home-tile home-stack" data-t="stack"></div>`;
+      ok("a tile's photo opens full-view", openHomePhotoInFullView("E:/h/b.cr3") === true && fullViewIsOpen() && fullView.frames[fullView.index].path === "E:/h/b.cr3" && calls.length === 0);
+      ok("...over Welcome's photo tiles in their on-screen order, and only those", fullView.frames.map((f) => f.path).join() === "E:/h/a.cr3,E:/h/b.cr3,E:/h/c.cr3", fullView.frames.map((f) => f.path).join());
+      ok("...and Welcome stays the screen", onScreen("home"));
+      press("ArrowRight");
+      ok("an arrow steps to the next tile's photo", fullView.frames[fullView.index].path === "E:/h/c.cr3");
+      press("Escape");
+      ok("Esc returns to Welcome", !fullViewIsOpen() && onScreen("home"));
+      openHomePhotoInFullView("E:/h/a.cr3");
+      press("Enter");
+      ok("Enter (Edit) goes to Develop on that photo, as a photo of its own", !fullViewIsOpen() && calls.length === 1 && calls[0][0] === "E:/h/a.cr3" && !calls[0][1], JSON.stringify(calls));
+    } finally {
+      if (fullViewIsOpen()) fullViewClose(false);
+      editInDevelop = develop;
+      host.innerHTML = savedHtml;
+      setScreen(was);
+    }
   });
 
   section("/show sets the flag filter (#592)", () => {
@@ -11377,6 +11470,45 @@
       }
     } catch (e) {
       results.push({ name: "welcome thumbnail versions (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- Welcome draws a mix of recent, less recent and older shoots (#919) ---------------------------------
+    try {
+      const saved = { data: homeNow().data, html: $("home-body").innerHTML, wasActive: onScreen("home") };
+      try {
+        setScreen("home");
+        const mk = (n, tier) => ({ path: `E:/Photography/Mix/${tier}${n}`, name: `${tier} ${n}`, count: 5, start: "2026-01-01", end: "2026-01-02", sample: [`E:/Photography/Mix/${tier}${n}/a.jpg`, `E:/Photography/Mix/${tier}${n}/b.jpg`], stacks: [], portrait: null, locked: false, closed: false, sensitive: false, tier });
+        const colls = [mk(1, "recent"), mk(2, "less_recent"), mk(3, "recent"), mk(4, "older")];
+        const fillers = [["recent", 5], ["less_recent", 6], ["recent", 7], ["older", 8]].map(([tier, n]) => ({ path: `E:/Photography/Mix/${tier}${n}/f.jpg`, filename: "f.jpg", collection: `E:/Photography/Mix/${tier}${n}`, tier }));
+        for (const f of fillers) thumbStatus.set(f.path, "ok");
+        const data = { recent_collections: colls, random_stacks: [], recent_photos: fillers, has_any: true, unfinished_imports: 0, versions: {}, mix: { recent: 4, less_recent: 2, older: 2, collections: 12, seed: 5 } };
+        SL.dispatch({ type: "fact/home.loaded", home: data });
+        renderHome();
+        const tiers = [...document.querySelectorAll("#home-body .home-tile[data-tier]")].map((t) => t.dataset.tier);
+        ok("#919: the collection tiles carry their tier", ["recent", "less_recent", "recent", "older"].every((t, i) => document.querySelectorAll("#home-body .home-tile[data-t=coll]")[i] && document.querySelectorAll("#home-body .home-tile[data-t=coll]")[i].dataset.tier === t), tiers.join());
+        const fl = [...document.querySelectorAll("#home-body .home-tile[data-t=filler]")];
+        ok("...and the filler photos, which come in the order the mix gave them", fl.length > 0 && fl.every((t, i) => t.dataset.tier === fillers[i].tier && t.dataset.path === fillers[i].path), fl.map((t) => t.dataset.tier).join());
+        const mode = homeMixMode();
+        const n = homeMixDrawn();
+        ok("...screen_get is told the mix on screen, counted from what is drawn", n.recent + n.less_recent + n.older === tiers.length && !!mode && new RegExp(`${n.recent} from the most recent`).test(mode) && deriveScreen().mode === mode, JSON.stringify([n, mode]));
+        // a visit draws with a seed of its own
+        const seedsOf = () => window.__SL_CALLS.filter((c) => c.cmd === "home_data").map((c) => c.args.seed);
+        const before = seedsOf().length;
+        await showHome();
+        await showHome();
+        const seeds = seedsOf().slice(before);
+        ok("each visit asks for Welcome with a seed, and a new visit a new one", seeds.length === 2 && seeds.every((x) => Number.isSafeInteger(x) && x >= 0) && seeds[0] !== seeds[1], JSON.stringify(seeds));
+        // without tiers (an older answer, the stub's) the mix line says nothing
+        SL.dispatch({ type: "fact/home.loaded", home: { ...data, recent_collections: [{ ...colls[0], tier: undefined }], recent_photos: [] } });
+        renderHome();
+        ok("with no tiers on the tiles the mix line is left out", homeMixMode() === null && deriveScreen().mode === null);
+      } finally {
+        SL.dispatch({ type: "fact/home.loaded", home: saved.data });
+        $("home-body").innerHTML = saved.html;
+        if (!saved.wasActive) clearScreen("home");
+      }
+    } catch (e) {
+      results.push({ name: "welcome's mix of shoots (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the vignette's third row is Midpoint, as in Lightroom (#616) ----------------------------------------
@@ -17778,6 +17910,74 @@
       results.push({ name: "palette elsewhere (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #929: one row a photo, a place word on each, and every row goes where it says ------------------------------------------------
+    try {
+      const r = paletteRig();
+      const realEnter = window.enterCollection;
+      const realWait = palette.searchWideAfterMs;
+      const entered = [];
+      const hit = (name, collection) => ({ kind: "photo", name, path: collection + "/" + name, collection, member: null });
+      const labelsOf = () => r.rows().filter((n) => n.classList.contains("photo") || n.classList.contains("else")).map((n) => n.textContent);
+      const rowFor = (re) => r.rows().find((n) => re.test(n.textContent));
+      try {
+        palette.searchWideAfterMs = 60;
+        window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
+        window.__SL_CANNED.library_describe = { path: "E:/x", name: "x", present: true };
+        // JW's case: the photo in view came back a second time from the library, and a click on a row did nothing
+        window.__SL_CANNED.library_search = [hit("_T1A5812.CR3", "E:/x")];
+        r.open("5812");
+        await wait(250);
+        ok("a photo in view and in the library's answer is one row", labelsOf().filter((t) => /_T1A5812/.test(t)).length === 1, labelsOf().join(" / "));
+        ok("...which says where it is: in this collection", /_T1A5812\.CR3 · in this collection$/.test(labelsOf().find((t) => /_T1A5812/.test(t)) || ""), labelsOf().join(" / "));
+        rowFor(/_T1A5812/).click();
+        ok("a click on it (the query is bare, no command) opens its stack with it selected, and closes the palette", !r.isOpen() && openGrouping === "k1" && frameSelection.has("_T1A5812.CR3") && focusFile === "_T1A5812.CR3", `${r.isOpen()} ${openGrouping} ${[...frameSelection]}`);
+        r.open("5813");
+        await wait(250);
+        ok("with its stack open the word is: in this stack", /_T1A5813\.CR3 · in this stack$/.test(labelsOf().find((t) => /_T1A5813/.test(t)) || ""), labelsOf().join(" / "));
+        rowFor(/_T1A5813/).click();
+        ok("...and a click selects it in the open stack", !r.isOpen() && openGrouping === "k1" && frameSelection.has("_T1A5813.CR3") && focusFile === "_T1A5813.CR3" && entered.length === 0, `${[...frameSelection]} ${entered.length}`);
+        fullViewOpen("E:/x/_T1A5811.CR3", groupings.find((x) => x.key === "k1"));
+        r.open("5811");
+        await wait(250);
+        ok("the photo shown in full-view is 'this image'", /_T1A5811\.CR3 · this image$/.test(labelsOf().find((t) => /_T1A5811/.test(t)) || ""), labelsOf().join(" / "));
+        rowFor(/_T1A5811/).click();
+        ok("...a click closes the palette and stays where it is", !r.isOpen() && fullViewIsOpen() && fullView.frames[fullView.index].path === "E:/x/_T1A5811.CR3");
+        fullViewClose(false);
+        // a photo of this collection that is not in the open stack: the library's row says so and goes to it, it does not re-enter the collection
+        window.__SL_CANNED.library_search = [hit("_T1A7001.CR3", "E:/x"), hit("_T1A0001.CR3", "E:/other/zoo")];
+        r.open("search 7001");
+        await wait(250);
+        ok("a photo of this collection that is not in view is 'in this collection'", labelsOf().some((t) => /^_T1A7001\.CR3 · in this collection$/.test(t)), labelsOf().join(" / "));
+        entered.length = 0;
+        rowFor(/^_T1A7001\.CR3 · in this collection/).click();
+        await wait(50);
+        ok("...and a click goes to it here, not through the collection's door", !r.isOpen() && entered.length === 0, JSON.stringify(entered));
+        closeLoupe();
+        window.__SL_CANNED.library_search = [hit("_T1A0001.CR3", "E:/other/zoo")];
+        r.open("search 0001");
+        await wait(250);
+        ok("a photo of another collection names that collection", labelsOf().some((t) => t === "_T1A0001.CR3 · zoo"), labelsOf().join(" / "));
+        rowFor(/_T1A0001/).click();
+        await wait(50);
+        ok("...and a click enters it", entered.length === 1 && entered[0][1] === "_T1A0001.CR3", JSON.stringify(entered));
+        // a single in the collection opens in full-view (#928)
+        window.__SL_CANNED.library_search = [];
+        r.open("9001");
+        await wait(250);
+        rowFor(/_T1A9001/).click();
+        ok("a click on a single's row opens it in full-view", !r.isOpen() && fullViewIsOpen() && fullView.frames[fullView.index].path === "E:/x/_T1A9001.CR3");
+        fullViewClose(false);
+      } finally {
+        if (fullViewIsOpen()) fullViewClose(false);
+        window.enterCollection = realEnter;
+        palette.searchWideAfterMs = realWait;
+        window.__SL_CANNED.library_search = [];
+        r.done();
+      }
+    } catch (e) {
+      results.push({ name: "palette places (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- #790 step 2: photos that look like the typed words, and the editable tag-word list (the stub is the fake encoder) --------------------
     try {
       const r = paletteRig();
@@ -20322,7 +20522,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
+      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "auroraBackground", "auroraTheme"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];
@@ -20347,6 +20547,32 @@
       ok("the loose-state tags may only go down (this is state still to move into the store)", looseState <= LOOSE_STATE_MAX, `${looseState} > ${LOOSE_STATE_MAX}`);
       const bad = [...keys].filter((k) => !STORAGE_KEYS.includes(k));
       ok("browser storage is written only under the per-viewer preference keys on the list", bad.length === 0, bad.join(", "));
+    });
+
+    // --- the aurora (#137): the splash's own colours over the unchanged background; off when plain ---
+    section("the aurora (#137)", () => {
+      const A = window.slAurora;
+      ok("the aurora module is loaded", !!A && Array.isArray(A.themes));
+      if (!A) return;
+      ok("the themes are the splash's three", ["darkroom", "bluehour", "ember"].every((t) => A.themes.includes(t)) && A.themes.length === 3);
+      ok("no picker: nothing reads the photos' pixels", typeof A.pick === "undefined");
+      A.setTheme("ember");
+      ok("the theme is remembered", A.theme() === "ember" && localStorage.getItem("auroraTheme") === "ember");
+      A.setTheme("nonsense");
+      ok("an unknown choice falls back to Same as splash", A.choice() === "splash");
+      window.slSplashTheme = "bluehour";
+      ok("Same as splash follows this launch's pick", A.theme() === "bluehour");
+      A.setTheme("ember");
+      ok("a fixed pick overrides the splash's", A.theme() === "ember");
+      A.setTheme("splash");
+      // setting: plain turns it off, aurora (the default) on the Welcome screen turns it on
+      A.setMode("plain");
+      ok("Background = Plain: no aurora on the body", !document.body.classList.contains("aurora-on"));
+      ok("Background = Plain: it is not running", !A.state().running);
+      A.setMode("aurora");
+      const st = A.state();
+      ok("the canvas, when drawn, is at most 60,000 pixels", st.canvasPx <= 60000, String(st.canvasPx));
+      ok("the setting is remembered under one key", localStorage.getItem("auroraBackground") === "aurora");
     });
 
     // --- the body's "what is open" classes have ONE writer, applyBodyClasses, from the store (VS5) ---

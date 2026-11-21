@@ -162,7 +162,8 @@ async function enterCollection(c, focusFrame) {
     if (!g) return;
     pendingFocus.delete(c.path);
     const stackEl = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`);
-    expandStack(g, stackEl);
+    if (g.count === 1) { if (!openSingleInFullView(g)) expandStack(g, stackEl); } // a single opens in full-view (#928)
+    else expandStack(g, stackEl);
   };
 
   // If a scan for this collection is already running (we left it to continue in

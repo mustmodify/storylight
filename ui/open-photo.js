@@ -15,7 +15,7 @@ async function editInDevelop(path, g, flags, still) {
 }
 editInDevelop.seq = 0;
 
-async function openInDevelop(path, grouping, { fromFullView = false, fromPreviewView = false, fromFullViewPreview = false } = {}) {
+async function openInDevelop(path, grouping, { fromFullView = false, fromPreviewView = false, fromFullViewPreview = false, fromFullViewCollection = false } = {}) {
   slog(`develop open: ${path.split(/[\\/]/).pop()}`);
   Bus.send("recent.photo.add", { path });
   if (grouping) {
@@ -31,6 +31,7 @@ async function openInDevelop(path, grouping, { fromFullView = false, fromPreview
       frames: grouping.frames,
       index: Math.max(0, grouping.frames.findIndex((f) => f.path === path)),
       fromFullView, // Back returns to full-view on the photo being developed (#605)
+      fromFullViewCollection, // ...and that full-view was a single's, over the collection's photos (#928)
       fromFullViewPreview, // ...and that full-view came from preview-view, which Back from it returns to (#743)
       fromPreviewView, // ...or to preview-view (#612)
     };
@@ -241,6 +242,10 @@ function backToGrouping() {
   }
   const g = cur && groupings.find((x) => x.frames.some((f) => f.path === cur.path));
   if (!g) return;
+  if (developContext.fromFullViewCollection) { // full-view over the collection's photos (#928): back to it, with no drawer
+    fullViewOpen(cur.path, g, { collection: true });
+    return;
+  }
   if (developContext.fromGrid) { // it was opened from the grid (a single photo's card): Back is the grid, the card in view, not a one-photo drawer (#850)
     document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`)?.scrollIntoView({ block: "nearest" });
     return;
