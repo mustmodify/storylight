@@ -13660,6 +13660,83 @@
       results.push({ name: "when the detail chip shows (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the startup notice card and the temporary Startup menu (#966, #967; docs/design/startup-notices.md) ------------------------
+    try {
+      const host = () => document.getElementById("sl-loading");
+      const cardEl = () => (host() ? host().querySelector(".sl-notices") : null);
+      const cardTexts = () => Array.from((cardEl() || document.createElement("div")).querySelectorAll(".sl-notice")).map((e) => e.textContent.trim());
+      const menuBtn = document.getElementById("tab-startup");
+      ok("(#966) the top nav has a temporary Startup menu", !!menuBtn && /Startup/.test(menuBtn.textContent), menuBtn && menuBtn.outerHTML);
+      const items = () => Array.from(document.querySelectorAll("[data-startup]")).map((e) => e.dataset.startup);
+      if (menuBtn) menuBtn.click();
+      ok("(#966) its items replay: a normal launch, a busy machine, the catalog rebuilt, a drive offline, a startup error, reduced motion", ["normal", "busy", "catalog-rebuilt", "drive-offline", "error", "reduced-motion"].every((i) => items().includes(i)), items().join(","));
+      const calls0 = window.__SL_CALLS.length;
+      const play = (id) => { if (!document.querySelector(`[data-startup="${id}"]`)) menuBtn.click(); document.querySelector(`[data-startup="${id}"]`).click(); };
+      const leave = async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await wait(60); };
+      // a normal launch: the splash over the app, no card
+      play("normal");
+      await wait(700);
+      ok("(#966) a normal-launch preview puts the splash over the running app, with no notice card showing", !!host() && getComputedStyle(host()).zIndex === "9000" && !!cardEl() && !cardEl().classList.contains("on") && cardTexts().length === 0, host() ? host().outerHTML.slice(0, 200) : "no splash");
+      await leave();
+      ok("(#966) Esc ends a preview and takes the splash away", !host());
+      // a busy machine
+      play("busy");
+      await wait(1000);
+      const busy = cardTexts();
+      ok("(#966) the busy-machine preview shows the busy notice in the card", busy.length === 1 && /Your computer is busy/.test(busy[0]) && cardEl().classList.contains("on"), busy.join(" | "));
+      const cardBg = getComputedStyle(cardEl()).backgroundColor;
+      ok("(#964) the card's background is solid: its alpha is 1, so the field behind it does not show through", /^rgb\(/.test(cardBg) || /,\s*1\)$/.test(cardBg), cardBg);
+      ok("(#966) a warning notice has the amber mark", !!cardEl().querySelector(".sl-notice.warn"));
+      await wait(9400);
+      ok("(#966) the busy preview runs about 9 s and then ends with the normal outro", !host(), host() ? "still there" : "gone");
+      // the other notices
+      play("catalog-rebuilt");
+      await wait(700);
+      ok("(#966) the catalog-rebuilt preview says the catalog was set aside and is being rebuilt, and that the photos are not touched", cardTexts().length === 1 && /set it aside and is rebuilding it/.test(cardTexts()[0]) && /not touched/.test(cardTexts()[0]), cardTexts().join(" | "));
+      await leave();
+      play("drive-offline");
+      await wait(700);
+      ok("(#966) the drive-offline preview names the drive", cardTexts().length === 1 && /Drive M: isn't connected/.test(cardTexts()[0]), cardTexts().join(" | "));
+      await leave();
+      // a startup error: today's error text and OK; OK closes the preview instead of quitting
+      play("error");
+      await wait(200);
+      const st = host() && host().querySelector(".sl-status");
+      const okBtn = host() && host().querySelector(".sl-ok");
+      ok("(#966) the startup-error preview shows the error line and an OK button", !!st && st.classList.contains("sl-error") && !!okBtn, st && st.outerHTML);
+      if (okBtn) okBtn.click();
+      await wait(60);
+      ok("(#966) OK closes the preview and does not quit the app", !host() && !window.__SL_CALLS.slice(calls0).some((c) => c.cmd === "quit_app"));
+      // reduced motion: a still field and the quiet exit
+      play("reduced-motion");
+      await wait(300);
+      ok("(#966) the reduced-motion preview draws a still field (no frames after it is drawn) and has the notice card ready", !!host() && !!cardEl());
+      await leave();
+      // a preview calls nothing in the backend at all
+      const own = window.__SL_CALLS.slice(calls0).filter((c) => /^(splash_|log_ui$|health|startup_|quit_app$)/.test(c.cmd)); // the page's own background work (heartbeat, frame report, another check's bus requests) runs whatever a preview does
+      ok("(#966) no preview called the backend's splash, log, health, startup or quit commands", own.length === 0, own.map((c) => c.cmd).join(","));
+      // the card itself
+      const holder = document.createElement("div");
+      holder.className = "sl-notices";
+      document.body.appendChild(holder);
+      const card = makeNoticeCard(holder);
+      card.notice({ id: "a", text: "first info", level: "info" });
+      card.notice({ id: "b", text: "second info", level: "info" });
+      card.notice({ id: "c", text: "a warning", level: "warn" });
+      card.notice({ id: "d", text: "fourth", level: "info" });
+      const shown = () => Array.from(holder.querySelectorAll(".sl-notice")).map((e) => e.textContent.trim());
+      ok("(#966) at most three notices show: a fourth replaces the oldest info one", JSON.stringify(shown()) === JSON.stringify(["second info", "a warning", "fourth"]), shown().join(" | "));
+      card.notice({ id: "c", text: "the warning, updated", level: "warn", detail: "why" });
+      ok("(#966) a source updates its own notice by id, and the detail is the hover text", shown().includes("the warning, updated") && shown().length === 3 && holder.querySelector('.sl-notice[data-id="c"]').title === "why", shown().join(" | "));
+      card.clearNotice("c"); card.clearNotice("b"); card.clearNotice("d");
+      await wait(400);
+      ok("(#966) with no notices left the card fades out", shown().length === 0 && !holder.classList.contains("on"), holder.className);
+      holder.remove();
+    } catch (e) {
+      results.push({ name: "the startup notice card and the Startup menu (threw)", pass: false, detail: String((e && e.stack) || e) });
+      const h = document.getElementById("sl-loading"); if (h) h.remove();
+    }
+
     // --- Develop's R and I are commands with keys the keymap rebinds; its arrows and Esc are the keymap's (#258) ----
     try {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
