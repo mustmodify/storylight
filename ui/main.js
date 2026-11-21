@@ -661,9 +661,21 @@ async function startCatalogNotice() {
     el.hidden = true;
     return;
   }
+  showCatalogNotice(el, note);
+}
+
+// A catalog check after the launch found damage (#949): the notice shows now, though nothing is set aside until the next start.
+Bus.on("catalog.check_failed", (p) => {
+  const el = $("catalog-notice");
+  if (el && p && p.text) showCatalogNotice(el, { text: p.text, path: null, pending: true });
+});
+
+function showCatalogNotice(el, note) {
   $("catalog-notice-text").textContent = note.text;
-  $("catalog-notice-show").onclick = () => invoke("ingest_reveal", { path: note.path }).catch(() => {});
+  $("catalog-notice-show").hidden = !note.path; // a pending notice has no damaged copy yet
+  $("catalog-notice-show").onclick = () => note.path && invoke("ingest_reveal", { path: note.path }).catch(() => {});
   $("catalog-notice-close").onclick = async () => {
+    if (note.pending) { el.hidden = true; return; } // nothing stored to dismiss: the marker does its work at the next start
     try {
       await invoke("catalog_damage_dismiss");
     } catch (e) {

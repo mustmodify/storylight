@@ -1706,7 +1706,7 @@ impl Catalog {
                     db_path.display()
                 )
             })?;
-            note_open_step("quick_check", &mut step);
+            note_open_step("first-page check", &mut step);
             if let Some(why) = verdict {
                 let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
                 let aside = db_path.with_extension(format!("slcat.corrupt-{ts}"));
@@ -1716,6 +1716,7 @@ impl Catalog {
                         db_path.display()
                     )
                 })?;
+                let _ = std::fs::remove_file(failed_check_marker(db_path)); // the marker's work is done; the set-aside copy is kept
                 recovery = Some(format!("catalog failed its integrity check ({why}); set aside as {} and rebuilt fresh", aside.display()));
                 damaged = Some(DamageNote { why, aside: aside.to_string_lossy().into_owned(), at: ts.to_string() });
             }
@@ -1965,25 +1966,46 @@ impl Catalog {
         Ok(())
     }
 
-    /// `Ok(None)`: the catalog is sound. `Ok(Some(why))`: it is damaged (SQLite says the file is corrupt or not a database, or
-    /// `quick_check` finds a problem). `Err`: it could not be checked (a lock that did not clear, an unreadable file), which is
-    /// no verdict on the catalog.
+    /// The verdict at OPEN (#949): only what is found without reading the file. A catalog a check left a marker for on the last launch
+    /// ([`Catalog::record_failed_check`]) is damaged; a file SQLite will not read its first page of is damaged (`NotADatabase`, `Corrupt`);
+    /// one that could not be read for another reason (locked, a disk error) is `Err`. The whole-file `quick_check` is NOT run here: it
+    /// took 7.4 s on a 319 MB catalog and held the splash back; it runs after the launch ([`Catalog::background_check`]).
+    /// `Ok(None)`: no sign of damage. `Ok(Some(why))`: damaged.
     fn integrity_verdict(db_path: &Path) -> Result<Option<String>> {
         use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
         let damaged = |e: &rusqlite::Error| matches!(e, rusqlite::Error::SqliteFailure(f, _) if matches!(f.code, DatabaseCorrupt | NotADatabase));
+        let marker = failed_check_marker(db_path);
+        let marked = std::fs::read_to_string(&marker).ok();
         let conn = Connection::open(db_path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        // `quick_check`, not `integrity_check`, on every open (finding #24):
-        // it runs on launch, and the full check is O(DB) — it re-walks index vs.
-        // content for the whole file. `quick_check` skips that cross-verification
-        // (the expensive part) while still catching structural corruption, which
-        // is what the rebuild-fresh recovery path below actually acts on.
+        match conn.query_row("PRAGMA schema_version", [], |r| r.get::<_, i64>(0)) {
+            Ok(_) => Ok(marked.map(|why| format!("found on the last launch: {}", why.trim()))),
+            Err(e) if damaged(&e) => Ok(Some(e.to_string())),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The whole-file check (#949), for a thread after the launch: `PRAGMA quick_check` on a connection of its own (`quick_check`, not
+    /// `integrity_check`, finding #24: it skips the index cross-verification and still finds the structural damage the rebuild acts on).
+    /// `Ok(None)`: sound. `Ok(Some(why))`: damaged. Reads the whole file: seconds on a large catalog, so never on the launch path.
+    pub fn background_check(db_path: &Path) -> Result<Option<String>> {
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        let damaged = |e: &rusqlite::Error| matches!(e, rusqlite::Error::SqliteFailure(f, _) if matches!(f.code, DatabaseCorrupt | NotADatabase));
+        let conn = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         match conn.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)) {
             Ok(v) if v == "ok" => Ok(None),
             Ok(v) => Ok(Some(format!("quick_check: {v}"))),
             Err(e) if damaged(&e) => Ok(Some(e.to_string())),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// A background check found damage: leave a marker beside the catalog, so the NEXT open sets it aside and rebuilds, as an open that
+    /// found the damage itself would (the live catalog cannot be moved while it is open). The marker is a small text file with the verdict;
+    /// the open removes it once the damaged catalog is set aside. Nothing is deleted here.
+    pub fn record_failed_check(db_path: &Path, why: &str) -> std::io::Result<()> {
+        std::fs::write(failed_check_marker(db_path), why)
     }
 
     /// Move the damaged catalog and its -wal and -shm to `aside` (and `aside-wal`, `aside-shm`). Nothing is deleted; if the
@@ -6060,4 +6082,11 @@ static OPEN_STEPS: Mutex<Vec<(&'static str, f64)>> = Mutex::new(Vec::new());
 fn note_open_step(name: &'static str, since: &mut std::time::Instant) {
     OPEN_STEPS.lock().unwrap_or_else(|e| e.into_inner()).push((name, since.elapsed().as_secs_f64() * 1000.0));
     *since = std::time::Instant::now();
+}
+
+/// The marker a failed background check leaves beside the catalog ([`Catalog::record_failed_check`]).
+fn failed_check_marker(db_path: &Path) -> PathBuf {
+    let mut s = db_path.as_os_str().to_owned();
+    s.push(".check-failed");
+    PathBuf::from(s)
 }

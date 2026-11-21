@@ -6239,6 +6239,16 @@
     ok("the page's own gate is in place", !!window.SLStartup && typeof window.SLStartup.invoke === "function");
   });
 
+  section("a failed catalog check after the launch shows a notice now, without a damaged copy to show (#949)", () => {
+    const el = document.getElementById("catalog-notice");
+    window.Bus.publish("catalog.check_failed", { text: "Storylight's check of its catalog found damage. It will be set aside and rebuilt the next time Storylight starts." });
+    ok("the notice is shown", el && !el.hidden && /found damage/.test(document.getElementById("catalog-notice-text").textContent), el && el.hidden);
+    ok("it says it is rebuilt at the next start", /next time Storylight starts/.test(document.getElementById("catalog-notice-text").textContent));
+    ok("there is no damaged copy to show yet", document.getElementById("catalog-notice-show").hidden);
+    document.getElementById("catalog-notice-close").click();
+    ok("it can be dismissed", el.hidden);
+  });
+
   section("a Welcome photo tile opens in full-view over Welcome's tiles, not Develop (#928)", () => {
     const host = document.getElementById("home-body");
     const savedHtml = host.innerHTML;

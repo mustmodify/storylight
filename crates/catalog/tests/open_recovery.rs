@@ -114,3 +114,59 @@ fn a_sound_catalog_leaves_no_note() {
     assert!(cat.damage_note().unwrap().is_none());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A catalog made, closed, then damaged away from its first page: SQLite still reads page 1, so only the whole-file check sees it.
+fn damaged_inside(tag: &str) -> (PathBuf, PathBuf) {
+    let d = scratch(tag);
+    let db = d.join("catalog.slcat");
+    {
+        let (cat, _) = Catalog::open_at(&db, None).unwrap();
+        drop(cat);
+    }
+    let mut bytes = std::fs::read(&db).unwrap();
+    let page = 4096usize;
+    assert!(bytes.len() > page * 6, "the catalog has pages to damage");
+    // a table page well inside the file: its cell pointers are garbage, so quick_check finds it and page 1 is untouched
+    let at = (bytes.len() / page - 2) * page;
+    for b in &mut bytes[at..at + page] {
+        *b = 0xFF;
+    }
+    std::fs::write(&db, &bytes).unwrap();
+    (d, db)
+}
+
+/// #949: opening does no whole-file check (it took 7.4 s on a 319 MB catalog): damage inside the file does not stop or change the open, and
+/// the check that runs after the launch finds it.
+#[test]
+fn open_does_no_whole_file_check_and_the_background_check_finds_the_damage() {
+    let (d, db) = damaged_inside("open-no-check");
+    let (_cat, recovery) = Catalog::open_at(&db, None).expect("the open does not look inside the file");
+    assert!(recovery.is_none(), "nothing was set aside at the open: {recovery:?}");
+    assert!(names(&d).iter().all(|n| !n.contains("corrupt-")), "no set-aside: {:?}", names(&d));
+    let why = Catalog::background_check(&db).unwrap().expect("the background check sees the damage");
+    assert!(!why.is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// #949: a failed background check leaves a marker, and the NEXT open sets the catalog aside and rebuilds, the same handler as an open that
+/// found the damage itself; the set-aside copy is kept and the marker is gone.
+#[test]
+fn a_failed_background_check_makes_the_next_open_set_the_catalog_aside() {
+    let d = scratch("marker");
+    let db = d.join("catalog.slcat");
+    {
+        let (cat, _) = Catalog::open_at(&db, None).unwrap();
+        drop(cat);
+    }
+    let before = std::fs::read(&db).unwrap();
+    Catalog::record_failed_check(&db, "quick_check: row 7 missing from index").unwrap();
+    assert!(names(&d).iter().any(|n| n.ends_with(".check-failed")));
+    let (_cat, recovery) = Catalog::open_at(&db, None).unwrap();
+    let note = recovery.expect("the marker is a verdict of damage");
+    assert!(note.contains("set aside") && note.contains("row 7 missing from index"), "{note}");
+    let all = names(&d);
+    let aside = all.iter().find(|n| n.starts_with("catalog.slcat.corrupt-")).expect("the damaged catalog is kept").clone();
+    assert_eq!(std::fs::read(d.join(&aside)).unwrap().len(), before.len(), "the set-aside copy is the catalog that was marked, whole");
+    assert!(all.iter().all(|n| !n.ends_with(".check-failed")), "the marker is gone: {all:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}

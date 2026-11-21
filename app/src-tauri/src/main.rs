@@ -2158,6 +2158,51 @@ fn tasks_list() -> Vec<tasks::TaskInfo> {
     tasks::list()
 }
 
+/// The notice a failed catalog check leaves for the page (#949), until the app ends: the page asks for it with `catalog_damage_get` and is told
+/// by the bus topic `catalog.check_failed` when it arrives later.
+static CHECK_FAILED_NOTICE: Mutex<Option<String>> = Mutex::new(None);
+
+/// How long after the catalog opens the check waits, so the Library has painted and the first screen's own work is done.
+const CATALOG_CHECK_DELAY: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The whole-file `quick_check`, on a low-priority thread of its own after the launch (#949: it was 7.4 s of the open on a 319 MB catalog).
+fn spawn_catalog_check(db: std::path::PathBuf) {
+    let _ = std::thread::Builder::new().name("catalog-check".into()).spawn(move || {
+        std::thread::sleep(CATALOG_CHECK_DELAY);
+        storylight_library::lower_current_thread_priority();
+        check_catalog(&db);
+    });
+}
+
+/// Run the check and act on the verdict: logged either way; a bad one leaves the marker the next open acts on (the live catalog cannot be
+/// set aside while it is open), and puts a notice on the page now. Returns the notice, if any.
+fn check_catalog(db: &std::path::Path) -> Option<String> {
+    let t = std::time::Instant::now();
+    let verdict = storylight_catalog::Catalog::background_check(db);
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    match verdict {
+        Ok(None) => {
+            applog::sys(&format!("catalog quick_check {ms:.0} ms: ok"));
+            None
+        }
+        Ok(Some(why)) => {
+            applog::warn("sys", &format!("catalog quick_check {ms:.0} ms: {why}"));
+            if let Err(e) = storylight_catalog::Catalog::record_failed_check(db, &why) {
+                applog::warn("sys", &format!("could not leave the marker for the next start: {e}"));
+            }
+            let text = "Storylight's check of its catalog found damage. The catalog will be set aside and rebuilt from your photos and their sidecars the next time Storylight starts; the damaged copy is kept. Close and open Storylight to do it now.".to_string();
+            *CHECK_FAILED_NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.clone());
+            bus_bridge::publish("catalog.check_failed", serde_json::json!({ "text": text }));
+            Some(text)
+        }
+        Err(e) => {
+            // could not be checked (locked, a disk error): not a verdict of damage, so nothing is marked
+            applog::warn("sys", &format!("catalog quick_check {ms:.0} ms: could not run: {e:#}"));
+            None
+        }
+    }
+}
+
 /// The fatal startup error, if any — the UI polls this on load and, when set,
 /// shows a dialog over the intro screen instead of running its normal init
 /// (which would fail, since the catalog never came up). `None` on a clean start.
@@ -2292,7 +2337,10 @@ fn log_events(cat: tauri::State<'_, CatalogState>, privacy: tauri::State<'_, pri
 /// asks once at start and shows it on every screen until it is dismissed.
 #[tauri::command(async)]
 fn catalog_damage_get(cat: tauri::State<'_, CatalogState>) -> Option<serde_json::Value> {
-    cat.0.damage_note().ok().flatten().map(|n| serde_json::json!({ "text": n.text(), "path": n.aside, "at": n.at }))
+    cat.0.damage_note().ok().flatten().map(|n| serde_json::json!({ "text": n.text(), "path": n.aside, "at": n.at })).or_else(|| {
+        // a check after this launch found damage (#949): nothing is set aside yet, so no copy to show
+        CHECK_FAILED_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).clone().map(|text| serde_json::json!({ "text": text, "path": null, "pending": true }))
+    })
 }
 
 /// Dismiss the damage note for good. The damaged copy is never touched.
@@ -2733,6 +2781,8 @@ fn main() {
                 }
                 let catalog = std::sync::Arc::new(catalog);
                 let _ = CATALOG.set(catalog.clone());
+                // The whole-file integrity check no longer holds the open back (#949): it runs here, once the launch has settled, at low priority.
+                spawn_catalog_check(storylight_catalog::catalog_path());
                 // The caches key on a file's content (#50); the catalog remembers each file's key beside its stamp.
                 {
                     let (cat, peeker) = (catalog.clone(), catalog.clone());
@@ -3448,6 +3498,32 @@ fn exit_work(app: &tauri::AppHandle) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod catalog_check_tests {
+    /// #949: a bad verdict from the check after the launch leaves the marker the next open acts on, and puts the notice where the page reads it.
+    #[test]
+    fn a_bad_background_verdict_shows_the_notice_and_leaves_the_marker() {
+        let d = std::env::temp_dir().join(format!("storylight-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let db = d.join("catalog.slcat");
+        std::fs::write(&db, b"this is not a database, it is a long enough run of bytes for sqlite to call it a file that is not a database at all").unwrap();
+        let text = super::check_catalog(&db).expect("a damaged catalog gives a notice");
+        assert!(text.contains("found damage") && text.contains("set aside and rebuilt the next time Storylight starts"), "{text}");
+        assert_eq!(super::CHECK_FAILED_NOTICE.lock().unwrap().as_deref(), Some(text.as_str()), "the page reads it from here");
+        assert!(d.join("catalog.slcat.check-failed").exists(), "the marker for the next open");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #949: the open itself no longer runs the whole-file check.
+    #[test]
+    fn open_at_does_not_run_the_whole_file_check() {
+        let src = include_str!("../../../crates/catalog/src/lib.rs");
+        let open_at = src.split("pub fn open_at(").nth(1).unwrap().split("pub fn damage_note(").next().unwrap();
+        assert!(!open_at.contains("quick_check"), "open_at must not run quick_check; the check runs after the launch (background_check)");
+    }
 }
 
 #[cfg(test)]
