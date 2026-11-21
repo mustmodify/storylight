@@ -11620,7 +11620,10 @@
         await showHome();
         await showHome();
         const seeds = seedsOf().slice(before);
-        ok("each visit asks for Welcome with a seed, and a new visit a new one", seeds.length === 2 && seeds.every((x) => Number.isSafeInteger(x) && x >= 0) && seeds[0] !== seeds[1], JSON.stringify(seeds));
+        ok("(#971) every visit of the run asks for Welcome with the SAME seed, so the tiles and their order are kept: the run's seed was chosen once", seeds.length === 2 && seeds.every((x) => Number.isSafeInteger(x) && x >= 0) && seeds[0] === seeds[1] && seeds[0] === homeRun.seed, JSON.stringify([seeds, homeRun.seed]));
+        const first = homeRun.seed;
+        await showHome();
+        ok("...and a third visit the same again (the seed is not drawn anew once chosen)", seedsOf().slice(-1)[0] === first && homeRun.seed === first);
         // without tiers (an older answer, the stub's) the mix line says nothing
         SL.dispatch({ type: "fact/home.loaded", home: { ...data, recent_collections: [{ ...colls[0], tier: undefined }], recent_photos: [] } });
         renderHome();
