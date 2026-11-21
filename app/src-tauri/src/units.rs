@@ -186,6 +186,23 @@ pub fn component_to_stored(c: &mut Value, frame: Frame) {
                 o.insert(yk.into(), json!(y / frame.h * 100.0));
             }
         }
+    } else if kind == "polygon" {
+        // #936: points [[x, y], ...] in pixels; polygon_feather a fraction (0..1) of the shorter side, stored as percent
+        map_points(o, |x, y| [x / frame.w * 100.0, y / frame.h * 100.0]);
+        if let Some(f) = num(o, "polygon_feather") {
+            o.insert("polygon_feather".into(), json!(f * 100.0));
+        }
+    }
+}
+
+/// Every [x, y] of a component's `points` through `f`.
+fn map_points(o: &mut Map<String, Value>, f: impl Fn(f64, f64) -> [f64; 2]) {
+    if let Some(Value::Array(pts)) = o.get_mut("points") {
+        for p in pts.iter_mut() {
+            if let (Some(x), Some(y)) = (p.get(0).and_then(Value::as_f64), p.get(1).and_then(Value::as_f64)) {
+                *p = json!(f(x, y));
+            }
+        }
     }
 }
 
@@ -210,6 +227,11 @@ pub fn component_from_stored(c: &mut Value, frame: Frame) {
                 o.insert(xk.into(), json!(x / 100.0 * frame.w));
                 o.insert(yk.into(), json!(y / 100.0 * frame.h));
             }
+        }
+    } else if kind == "polygon" {
+        map_points(o, |x, y| [x / 100.0 * frame.w, y / 100.0 * frame.h]);
+        if let Some(f) = num(o, "polygon_feather") {
+            o.insert("polygon_feather".into(), json!(f / 100.0));
         }
     }
 }
@@ -368,6 +390,21 @@ mod tests {
         assert!(close(point_from_pixels(img, F, [1831.0, 1759.0]).unwrap(), [100.0, 40.0]));
         assert!(close(size_to_pixels(img, F, [10.0, 10.0]).unwrap(), [20.0, 20.0]));
         assert!(point_to_pixels(Space::Image { left: 0.0, top: 0.0, scale: 0.0 }, F, [1.0, 1.0]).is_err());
+    }
+
+    #[test]
+    fn a_polygons_points_and_feather_go_to_the_stored_form_and_back() {
+        let mut c = json!({"kind": "polygon", "points": [[600.0, 400.0], [3000.0, 2000.0]], "polygon_feather": 0.05});
+        component_to_stored(&mut c, F);
+        assert_eq!(c["points"], json!([[10.0, 10.0], [50.0, 50.0]]));
+        assert!((c["polygon_feather"].as_f64().unwrap() - 5.0).abs() < 1e-9);
+        component_from_stored(&mut c, F);
+        assert_eq!(c["points"], json!([[600.0, 400.0], [3000.0, 2000.0]]));
+        assert!((c["polygon_feather"].as_f64().unwrap() - 0.05).abs() < 1e-9);
+        // a radial's angle is degrees both ways and is not touched
+        let mut r = json!({"kind": "radial", "cx": 3000.0, "cy": 2000.0, "rx": 400.0, "ry": 400.0, "angle": 30.0});
+        component_to_stored(&mut r, F);
+        assert_eq!(r["angle"], json!(30.0));
     }
 
     #[test]

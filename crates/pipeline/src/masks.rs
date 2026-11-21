@@ -26,8 +26,14 @@ pub const BLOCK_VEC4S: usize = 5 + 2 * MAX_COMPONENTS;
 pub const BLOCK_TAIL: usize = 16 + 8 * MAX_COMPONENTS;
 /// Floats in one packed mask.
 pub const BLOCK_FLOATS: usize = BLOCK_VEC4S * 4;
-/// Floats in the whole mask buffer.
-pub const BUFFER_FLOATS: usize = MAX_MASKS * BLOCK_FLOATS;
+/// The most points one polygon component may have (#936): a longer one is refused by name by the command registry.
+pub const MAX_POLYGON_POINTS: usize = 256;
+/// Points all of a photo's polygons may have together: the shader's pool, two points to a vec4 (#936).
+pub const POLY_POOL_POINTS: usize = 2048;
+/// Floats in the polygon pool, after the mask blocks.
+pub const POOL_FLOATS: usize = POLY_POOL_POINTS * 2;
+/// Floats in the whole mask buffer: the blocks, then the polygon points' pool.
+pub const BUFFER_FLOATS: usize = MAX_MASKS * BLOCK_FLOATS + POOL_FLOATS;
 
 /// How a component joins what the mask has so far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +66,12 @@ pub enum Kind {
     /// An ellipse: selected inside, easing off over the outer `feather` (0..1) of its radius. `cx`, `cy`
     /// are in the picture's own space; `rx`, `ry` are in units of the picture's HEIGHT, so equal radii
     /// are a circle.
-    Radial { cx: f32, cy: f32, rx: f32, ry: f32, feather: f32 },
+    /// `angle` turns it clockwise, in degrees, about its centre (0 is the ellipse with `rx` across and `ry` down; #936).
+    Radial { cx: f32, cy: f32, rx: f32, ry: f32, feather: f32, angle: f32 },
+    /// A closed polygon (#936): selected inside, easing off over the inner `feather` (a fraction of the picture's shorter side) of its
+    /// edge. Its points are `start`..`start + count` of the mask's `points` (the picture's own space, 0..1), in order, closed from the
+    /// last to the first; fewer than 3 select nothing.
+    Polygon { start: u32, count: u32, feather: f32 },
     /// A stored raster a model made (sky, plants, the subject...): the alpha of layer `layer` of the
     /// viewport's raster textures ([`MAX_RASTERS`] of them, each [`RASTER_SIZE`] square over the picture's
     /// own space, sampled bilinearly), so it stays on its content like a gradient does.
@@ -162,7 +173,40 @@ pub struct Mask {
     /// 0..1: how strongly the mask applies.
     pub amount: f32,
     pub components: Vec<Component>,
+    /// The points of the mask's polygon components (#936), one after another; a `Kind::Polygon` names its run.
+    pub points: Vec<[f32; 2]>,
     pub local: Local,
+}
+
+/// The polygon's weight at `pos` (0..1 of the picture, `aspect` = width / height): inside the polygon (even-odd), full beyond `feather`
+/// (a fraction of the shorter side) from the edge and easing to 0 at the edge; outside, 0. Distances are in a square space (x scaled by the
+/// aspect), so the feather is the same width everywhere. The shader's `polygon_weight`, line for line.
+pub fn polygon_weight(pts: &[[f32; 2]], pos: [f32; 2], aspect: f32, feather: f32) -> f32 {
+    if pts.len() < 3 {
+        return 0.0;
+    }
+    let p = [pos[0] * aspect, pos[1]];
+    let mut inside = false;
+    let mut best = f32::MAX;
+    let mut j = pts.len() - 1;
+    for i in 0..pts.len() {
+        let a = [pts[j][0] * aspect, pts[j][1]];
+        let b = [pts[i][0] * aspect, pts[i][1]];
+        if (b[1] > p[1]) != (a[1] > p[1]) && p[0] < (a[0] - b[0]) * (p[1] - b[1]) / (a[1] - b[1]) + b[0] {
+            inside = !inside;
+        }
+        let ab = [b[0] - a[0], b[1] - a[1]];
+        let ap = [p[0] - a[0], p[1] - a[1]];
+        let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+        let t = if len2 > 1e-12 { ((ap[0] * ab[0] + ap[1] * ab[1]) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        let d = [ap[0] - ab[0] * t, ap[1] - ab[1] * t];
+        best = best.min(d[0] * d[0] + d[1] * d[1]);
+        j = i;
+    }
+    if !inside {
+        return 0.0;
+    }
+    ease_up(0.0, feather.max(0.0) * aspect.min(1.0), best.sqrt())
 }
 
 /// `smoothstep` with the shader's convention for a zero-width edge: a step.
@@ -185,7 +229,7 @@ fn ease_down(e0: f32, e1: f32, x: f32) -> f32 {
 impl Component {
     /// This component's weight at pixel `p`, before its invert. `other` is what a mask reference reads (the alpha of the mask
     /// at that place in the list, 0 when it is not available yet).
-    fn weight(&self, p: Pixel, other: &dyn Fn(u32) -> f32) -> f32 {
+    fn weight(&self, p: Pixel, pts: &[[f32; 2]], other: &dyn Fn(u32) -> f32) -> f32 {
         match self.kind {
             Kind::Luminance { lo, lo_feather, hi, hi_feather } => ease_up(lo - lo_feather, lo, p.luma) * ease_down(hi, hi + hi_feather, p.luma),
             Kind::Hue { center, width, feather, min_sat } => {
@@ -204,10 +248,19 @@ impl Component {
                 let t = ((ap[0] * ab[0] + ap[1] * ab[1]) / len2).clamp(0.0, 1.0);
                 1.0 - t * t * (3.0 - 2.0 * t)
             }
-            Kind::Radial { cx, cy, rx, ry, feather } => {
-                let v = [(p.pos[0] - cx) * p.aspect / rx.max(1e-6), (p.pos[1] - cy) / ry.max(1e-6)];
-                let d = (v[0] * v[0] + v[1] * v[1]).sqrt();
+            Kind::Radial { cx, cy, rx, ry, feather, angle } => {
+                let v = [(p.pos[0] - cx) * p.aspect, p.pos[1] - cy];
+                // turned back by the ellipse's own clockwise angle (y is down): an angle of 0 changes nothing
+                let (s, c) = angle.to_radians().sin_cos();
+                let u = [v[0] * c + v[1] * s, -v[0] * s + v[1] * c];
+                let q = [u[0] / rx.max(1e-6), u[1] / ry.max(1e-6)];
+                let d = (q[0] * q[0] + q[1] * q[1]).sqrt();
                 ease_down(1.0 - feather, 1.0, d)
+            }
+            Kind::Polygon { start, count, feather } => {
+                let s = (start as usize).min(pts.len());
+                let e = (s + count as usize).min(pts.len());
+                polygon_weight(&pts[s..e], p.pos, p.aspect, feather)
             }
             Kind::Raster { layer } => p.raster.get(layer as usize).copied().unwrap_or(0.0),
             Kind::Mask { target } => other(target),
@@ -226,7 +279,7 @@ impl Mask {
     pub fn alpha_with(&self, p: Pixel, other: &dyn Fn(u32) -> f32) -> f32 {
         let mut a = 0.0f32;
         for c in self.components.iter() {
-            let w = c.weight(p, other);
+            let w = c.weight(p, &self.points, other);
             let w = if c.invert { 1.0 - w } else { w };
             a = match c.op {
                 Op::Add => a.max(w),
@@ -524,9 +577,11 @@ pub fn pack(masks: &[Mask]) -> Vec<f32> {
             }
         }
     }
+    let mut next_point = 0usize; // the polygon pool's fill, in points
     for (blk, &mi) in order.iter().enumerate() {
         let m = &masks[mi];
-        let b = &mut out[blk * BLOCK_FLOATS..(blk + 1) * BLOCK_FLOATS];
+        let (blocks, pool) = out.split_at_mut(MAX_MASKS * BLOCK_FLOATS);
+        let b = &mut blocks[blk * BLOCK_FLOATS..(blk + 1) * BLOCK_FLOATS];
         debug_assert!(m.components.len() <= MAX_COMPONENTS, "the command registry refuses a mask past {MAX_COMPONENTS} components (#934); pack never drops one");
         let comps = &m.components[..m.components.len().min(MAX_COMPONENTS)];
         let l = &m.local;
@@ -555,9 +610,24 @@ pub fn pack(masks: &[Mask]) -> Vec<f32> {
                     b[at..at + 4].copy_from_slice(&[op, c.invert as u8 as f32, 2.0, 0.0]);
                     b[at + 4..at + 8].copy_from_slice(&[x0, y0, x1, y1]);
                 }
-                Kind::Radial { cx, cy, rx, ry, feather } => {
-                    b[at..at + 4].copy_from_slice(&[op, c.invert as u8 as f32, 3.0, feather]);
+                Kind::Radial { cx, cy, rx, ry, feather, angle } => {
+                    // the angle rides in the kind's fraction (3 + angle / 360 * 0.49), so an angle of 0 packs exactly as it always did
+                    let kind = 3.0 + angle.rem_euclid(360.0) / 360.0 * 0.49;
+                    b[at..at + 4].copy_from_slice(&[op, c.invert as u8 as f32, kind, feather]);
                     b[at + 4..at + 8].copy_from_slice(&[cx, cy, rx, ry]);
+                }
+                Kind::Polygon { start, count, feather } => {
+                    // the points go to the pool (two to a vec4); a run that does not fit selects nothing
+                    let s = (start as usize).min(m.points.len());
+                    let run = &m.points[s..(s + count as usize).min(m.points.len())];
+                    let n = if run.len() <= MAX_POLYGON_POINTS && next_point + run.len() <= POLY_POOL_POINTS { run.len() } else { 0 };
+                    for (k, p) in run[..n].iter().enumerate() {
+                        let at_pt = (next_point + k) * 2;
+                        pool[at_pt..at_pt + 2].copy_from_slice(p);
+                    }
+                    b[at..at + 4].copy_from_slice(&[op, c.invert as u8 as f32, 6.0, feather]);
+                    b[at + 4..at + 8].copy_from_slice(&[next_point as f32, n as f32, 0.0, 0.0]);
+                    next_point += n;
                 }
                 Kind::Raster { layer } => {
                     b[at..at + 4].copy_from_slice(&[op, c.invert as u8 as f32, 4.0, layer as f32]);
@@ -676,7 +746,7 @@ mod tests {
     }
 
     fn mask(components: Vec<Component>) -> Mask {
-        Mask { invert: false, amount: 1.0, components, local: Local::default() }
+        Mask { invert: false, amount: 1.0, components, points: Vec::new(), local: Local::default() }
     }
 
     #[test]
@@ -760,13 +830,112 @@ mod tests {
     }
 
     fn rad(cx: f32, cy: f32, rx: f32, ry: f32, feather: f32) -> Component {
-        Component { op: Op::Add, invert: false, kind: Kind::Radial { cx, cy, rx, ry, feather } }
+        Component { op: Op::Add, invert: false, kind: Kind::Radial { cx, cy, rx, ry, feather, angle: 0.0 } }
     }
 
     fn at(x: f32, y: f32, aspect: f32) -> Pixel {
         Pixel::default().at([x, y], aspect)
     }
 
+
+    fn rot(cx: f32, cy: f32, rx: f32, ry: f32, angle: f32) -> Component {
+        Component { op: Op::Add, invert: false, kind: Kind::Radial { cx, cy, rx, ry, feather: 0.0, angle } }
+    }
+
+    /// A mask of one polygon (#936): its points in the mask's pool.
+    fn poly_mask(points: &[[f32; 2]], feather: f32) -> Mask {
+        let mut m = mask(vec![Component { op: Op::Add, invert: false, kind: Kind::Polygon { start: 0, count: points.len() as u32, feather } }]);
+        m.points = points.to_vec();
+        m
+    }
+
+    #[test]
+    fn a_radial_with_an_angle_of_zero_is_todays_radial_exactly() {
+        let (plain, zero) = (mask(vec![rad(0.5, 0.4, 0.3, 0.2, 0.4)]), mask(vec![rot(0.5, 0.4, 0.3, 0.2, 0.0)]));
+        let zero = Mask { components: vec![Component { kind: Kind::Radial { cx: 0.5, cy: 0.4, rx: 0.3, ry: 0.2, feather: 0.4, angle: 0.0 }, ..zero.components[0] }], ..zero };
+        for i in 0..=20 {
+            for j in 0..=20 {
+                let p = at(i as f32 / 20.0, j as f32 / 20.0, 1.5);
+                assert_eq!(plain.alpha(p), zero.alpha(p), "at {i},{j}");
+            }
+        }
+        // and it packs exactly as before: kind 3, nothing in the fraction
+        assert_eq!(pack(&[zero])[16 + 2], 3.0);
+    }
+
+    #[test]
+    fn a_radial_turns_clockwise_about_its_centre() {
+        // a long flat ellipse (rx 0.4, ry 0.05, in heights) at the middle of a square picture, turned 90 degrees: it is now tall
+        let flat = mask(vec![rot(0.5, 0.5, 0.4, 0.05, 0.0)]);
+        let turned = mask(vec![rot(0.5, 0.5, 0.4, 0.05, 90.0)]);
+        assert_eq!(flat.alpha(at(0.8, 0.5, 1.0)), 1.0);
+        assert_eq!(flat.alpha(at(0.5, 0.8, 1.0)), 0.0);
+        assert_eq!(turned.alpha(at(0.8, 0.5, 1.0)), 0.0, "no longer across");
+        assert_eq!(turned.alpha(at(0.5, 0.8, 1.0)), 1.0, "now down");
+        // 45 degrees clockwise (y is down): the long axis runs from the top-left to the bottom-right
+        let diag = mask(vec![rot(0.5, 0.5, 0.4, 0.05, 45.0)]);
+        assert_eq!(diag.alpha(at(0.7, 0.7, 1.0)), 1.0, "bottom-right of the middle is on the axis");
+        assert_eq!(diag.alpha(at(0.7, 0.3, 1.0)), 0.0, "top-right is off it");
+        // a turn of 360 is none
+        assert_eq!(mask(vec![rot(0.5, 0.5, 0.4, 0.05, 360.0)]).alpha(at(0.8, 0.5, 1.0)), 1.0);
+    }
+
+    #[test]
+    fn a_four_point_polygon_selects_the_same_places_as_that_rectangle() {
+        let rect = [[0.2, 0.3], [0.7, 0.3], [0.7, 0.8], [0.2, 0.8]];
+        let m = poly_mask(&rect, 0.0);
+        for i in 0..=40 {
+            for j in 0..=40 {
+                let (x, y) = (i as f32 / 40.0, j as f32 / 40.0);
+                let inside = x > 0.2 && x < 0.7 && y > 0.3 && y < 0.8;
+                let edge = [0.2, 0.7].iter().any(|e| (x - e).abs() < 1e-6) || [0.3, 0.8].iter().any(|e| (y - e).abs() < 1e-6);
+                if !edge {
+                    assert_eq!(m.alpha(at(x, y, 1.5)) == 1.0, inside, "at {x},{y}");
+                }
+            }
+        }
+        // the same on another shaped picture, and wound the other way
+        let rev = [rect[3], rect[2], rect[1], rect[0]];
+        assert_eq!(poly_mask(&rev, 0.0).alpha(at(0.4, 0.5, 0.7)), 1.0);
+        assert_eq!(m.alpha(at(0.9, 0.5, 0.7)), 0.0);
+    }
+
+    #[test]
+    fn a_polygons_feather_rises_monotonically_from_the_edge_inward_and_is_full_beyond_it() {
+        let rect = [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]];
+        let m = poly_mask(&rect, 0.2);
+        // across the left edge on the middle row of a square picture: outside 0, then rising to full at 0.2 in
+        let row: Vec<f32> = (0..=60).map(|i| m.alpha(at(0.05 + i as f32 * 0.005, 0.5, 1.0))).collect();
+        assert_eq!(row[0], 0.0, "outside");
+        for w in row.windows(2) {
+            assert!(w[1] >= w[0] - 1e-6, "monotone: {} then {}", w[0], w[1]);
+        }
+        assert!(row.iter().any(|&a| a > 0.1 && a < 0.9), "it eases");
+        assert_eq!(m.alpha(at(0.5, 0.5, 1.0)), 1.0, "full beyond the feather");
+        assert_eq!(m.alpha(at(0.5, 0.5, 1.0)), 1.0);
+        // its width is the same in a wide picture: a fraction of the SHORTER side (the height here)
+        let wide = poly_mask(&[[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]], 0.2);
+        assert!((wide.alpha(at(0.5, 0.1 + 0.2 * 0.5, 2.0)) - 0.5).abs() < 0.02, "half way through the feather in height");
+        // fewer than three points select nothing
+        assert_eq!(poly_mask(&[[0.1, 0.1], [0.9, 0.9]], 0.0).alpha(at(0.5, 0.5, 1.0)), 0.0);
+    }
+
+    #[test]
+    fn polygons_pack_into_the_pool_one_after_another_and_a_run_that_does_not_fit_selects_nothing() {
+        let a = poly_mask(&[[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]], 0.0);
+        let b = poly_mask(&[[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]], 0.0);
+        let buf = pack(&[a, b]);
+        let pool = MAX_MASKS * BLOCK_FLOATS;
+        assert_eq!(buf.len(), BUFFER_FLOATS);
+        assert_eq!(&buf[16 + 2..16 + 4], &[6.0, 0.0], "block 0, component 0: kind 6, feather 0");
+        assert_eq!(&buf[16 + 4..16 + 6], &[0.0, 3.0], "its run: from 0, 3 points");
+        assert_eq!(&buf[BLOCK_FLOATS + 16 + 4..BLOCK_FLOATS + 16 + 6], &[3.0, 4.0], "the next mask's run starts after it");
+        assert_eq!(&buf[pool..pool + 4], &[0.1, 0.1, 0.9, 0.1]);
+        assert_eq!(&buf[pool + 6..pool + 8], &[0.2, 0.2], "the second mask's first point is the pool's fourth");
+        let big: Vec<[f32; 2]> = (0..MAX_POLYGON_POINTS + 1).map(|i| [i as f32 / 300.0, 0.5]).collect();
+        let m = poly_mask(&big, 0.0);
+        assert_eq!(pack(&[m])[16 + 5], 0.0, "over the cap it packs as no points (the registry refuses it by name before)");
+    }
     #[test]
     fn a_linear_gradient_is_full_at_its_start_nothing_at_its_end_and_holds_beyond() {
         let m = mask(vec![lin(0.25, 0.5, 0.75, 0.5)]);
@@ -996,7 +1165,7 @@ mod tests {
     /// used to be the 5th that was cut), and 16 masks of 16 fill the buffer exactly.
     #[test]
     fn sixteen_components_all_count_and_sixteen_masks_of_sixteen_pack() {
-        let ring = |k: usize| Component { op: Op::Add, invert: false, kind: Kind::Radial { cx: 0.05 + 0.05 * k as f32, cy: 0.5, rx: 0.02, ry: 0.02, feather: 0.0 } };
+        let ring = |k: usize| Component { op: Op::Add, invert: false, kind: Kind::Radial { cx: 0.05 + 0.05 * k as f32, cy: 0.5, rx: 0.02, ry: 0.02, feather: 0.0, angle: 0.0 } };
         let m = mask((0..MAX_COMPONENTS).map(ring).collect());
         let at = |k: usize| Pixel::default().at([0.05 + 0.05 * k as f32, 0.5], 1.0);
         for k in 0..MAX_COMPONENTS {
@@ -1006,7 +1175,7 @@ mod tests {
         without_last.components.pop();
         assert!(without_last.alpha(at(MAX_COMPONENTS - 1)) < 0.01, "and without the 16th that place is not selected");
         let packed = pack(&vec![m.clone(); MAX_MASKS]);
-        assert_eq!(packed.len(), MAX_MASKS * BLOCK_FLOATS);
+        assert_eq!(packed.len(), BUFFER_FLOATS);
         assert_eq!(BLOCK_FLOATS, 148, "37 vec4s a block: 16 x 148 x 4 bytes is 9.5 KB, far under the 64 KB uniform limit");
         for blk in 0..MAX_MASKS {
             let b = &packed[blk * BLOCK_FLOATS..(blk + 1) * BLOCK_FLOATS];
@@ -1020,7 +1189,7 @@ mod tests {
     /// #934 Flatten: the grid of a mask of places is its alpha at each cell (no Amount), a colour rule has none, and a raster is read.
     #[test]
     fn the_flatten_grid_is_the_masks_selection_and_not_for_a_colour_rule() {
-        let ring = |k: usize| Component { op: Op::Add, invert: false, kind: Kind::Radial { cx: 0.05 + 0.05 * k as f32, cy: 0.5, rx: 0.02, ry: 0.02, feather: 0.5 } };
+        let ring = |k: usize| Component { op: Op::Add, invert: false, kind: Kind::Radial { cx: 0.05 + 0.05 * k as f32, cy: 0.5, rx: 0.02, ry: 0.02, feather: 0.5, angle: 0.0 } };
         let mut m = mask((0..MAX_COMPONENTS).map(ring).collect());
         m.amount = 0.3;
         let (w, h) = (300u32, 200u32);

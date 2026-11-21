@@ -274,7 +274,7 @@ mod tests {
     fn a_full_photo_is_skipped_unless_the_mask_is_already_there_and_nothing_is_evicted() {
         let full: Vec<Value> = (0..MAX_MASKS).map(user_mask).collect();
         let why = merge_masks(&full, mask_value("r", 100.0)).unwrap_err();
-        assert!(why.contains("already has 8 masks"), "{why}");
+        assert!(why.contains("already has 16 masks"), "{why}");
         // eight masks one of which is ours: replaced, the other seven stay
         let mut mine: Vec<Value> = (0..MAX_MASKS - 1).map(user_mask).collect();
         mine.push(mask_value("old", 100.0));

@@ -717,6 +717,8 @@ struct MaskBlock {
 }
 struct MaskSet {
     blocks: array<MaskBlock, 16>,
+    // the polygon components' points (#936), two to a vec4, all polygons one after another (masks.rs POLY_POOL_POINTS = 2048)
+    pts: array<vec4<f32>, 1024>,
 }
 @group(0) @binding(6) var<uniform> mask_set: MaskSet;
 // The AI masks' rasters (masks.rs `Kind::Raster`): one 1024 x 1024 layer each over the picture's own space.
@@ -806,6 +808,51 @@ fn hue_sat(c: vec3<f32>) -> vec2<f32> {
     return vec2<f32>(h, select(0.0, d / mx, mx > 1e-6));
 }
 
+// A point of the polygon pool.
+fn poly_point(i: u32) -> vec2<f32> {
+    let v = mask_set.pts[i >> 1u];
+    return select(v.xy, v.zw, (i & 1u) == 1u);
+}
+
+// A polygon's weight at the pixel: the `n` points from `first`, even-odd inside, easing in over `feather` (a fraction of the shorter side)
+// from the edge; outside 0. masks.rs `polygon_weight`, line for line.
+fn polygon_weight(first: u32, n: u32, feather: f32) -> f32 {
+    if (n < 3u) {
+        return 0.0;
+    }
+    let aspect = max(params.masks.w, 1e-6);
+    let p = vec2<f32>(G_POS.x * aspect, G_POS.y);
+    var inside = false;
+    var best = 3.4e38;
+    var pj = poly_point(first + n - 1u);
+    for (var i = 0u; i < n; i = i + 1u) {
+        let pi = poly_point(first + i);
+        let a = vec2<f32>(pj.x * aspect, pj.y);
+        let b = vec2<f32>(pi.x * aspect, pi.y);
+        if ((b.y > p.y) != (a.y > p.y) && p.x < (a.x - b.x) * (p.y - b.y) / (a.y - b.y) + b.x) {
+            inside = !inside;
+        }
+        let ab = b - a;
+        let ap = p - a;
+        let len2 = dot(ab, ab);
+        var t = 0.0;
+        if (len2 > 1e-12) {
+            t = clamp(dot(ap, ab) / len2, 0.0, 1.0);
+        }
+        let d = ap - ab * t;
+        best = min(best, dot(d, d));
+        pj = pi;
+    }
+    if (!inside) {
+        return 0.0;
+    }
+    let width = max(feather, 0.0) * min(aspect, 1.0);
+    if (width <= 0.0) {
+        return 1.0;
+    }
+    return smoothstep(0.0, width, sqrt(best));
+}
+
 // Mask `i`'s alpha at a pixel of luminance `v`, hue `h` (degrees) and saturation `s`.
 fn mask_alpha(i: u32, v: f32, h: f32, s: f32) -> f32 {
     var a = 0.0;
@@ -833,7 +880,13 @@ fn mask_alpha(i: u32, v: f32, h: f32, s: f32) -> f32 {
         } else if (ca.z < 3.5) {
             // radial gradient: an ellipse whose radii are in units of the picture's height
             let aspect = max(params.masks.w, 1e-6);
-            let q = vec2<f32>((G_POS.x - cb.x) * aspect / max(cb.z, 1e-6), (G_POS.y - cb.y) / max(cb.w, 1e-6));
+            // turned back by its own clockwise angle (y is down), which rides in the kind's fraction: kind = 3 + angle / 360 * 0.49
+            let v = vec2<f32>((G_POS.x - cb.x) * aspect, G_POS.y - cb.y);
+            let ang = radians((ca.z - 3.0) / 0.49 * 360.0);
+            let sn = sin(ang);
+            let cs = cos(ang);
+            let u = vec2<f32>(v.x * cs + v.y * sn, -v.x * sn + v.y * cs);
+            let q = vec2<f32>(u.x / max(cb.z, 1e-6), u.y / max(cb.w, 1e-6));
             w = ease_down(1.0 - ca.w, 1.0, length(q));
         } else if (ca.z < 4.5) {
             // a stored raster: layer `ca.w`
@@ -841,12 +894,15 @@ fn mask_alpha(i: u32, v: f32, h: f32, s: f32) -> f32 {
             if (ca.w < 7.5) {
                 w = raster_alpha(i32(ca.w + 0.5), G_POS);
             }
-        } else {
+        } else if (ca.z < 5.5) {
             // another mask (#150): the alpha of the block `ca.w`, which the host packed before this one (255: none)
             let s = u32(ca.w + 0.5);
             if (s < i) {
                 w = G_ALPHA[s];
             }
+        } else {
+            // a polygon (#936): its points `cb.y` from the pool's `cb.x`, feather in `ca.w`
+            w = polygon_weight(u32(cb.x + 0.5), u32(cb.y + 0.5), ca.w);
         }
         if (ca.y > 0.5) {
             w = 1.0 - w;
@@ -917,7 +973,7 @@ fn gradient_handles(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     var k = 0u;
     var found = false;
     for (var i = 0u; i < 16u; i = i + 1u) {
-        if (!found && i < u32(mask_set.blocks[which - 1u].head.z) && mask_set.blocks[which - 1u].comps[2u * i].z > 1.5 && mask_set.blocks[which - 1u].comps[2u * i].z < 3.5) {
+        if (!found && i < u32(mask_set.blocks[which - 1u].head.z) && ((mask_set.blocks[which - 1u].comps[2u * i].z > 1.5 && mask_set.blocks[which - 1u].comps[2u * i].z < 3.5) || mask_set.blocks[which - 1u].comps[2u * i].z > 5.5)) {
             k = i;
             found = true;
         }
@@ -944,12 +1000,40 @@ fn gradient_handles(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
         let n = normalize(vec2<f32>(-ab.y, ab.x) + vec2<f32>(1e-6));
         line_d = min(line_d, min(abs(dot(p - a, n)), abs(dot(p - b, n))));
         dot_d = min(length(p - a), length(p - b));
+    } else if (ca.z > 5.5) {
+        // a polygon (#936): its edges and a dot at each point
+        let n = u32(cb.y + 0.5);
+        var pj = poly_point(u32(cb.x + 0.5) + n - 1u);
+        for (var i = 0u; i < n; i = i + 1u) {
+            let pi = poly_point(u32(cb.x + 0.5) + i);
+            let a = vec2<f32>(pj.x * aspect, pj.y) / px;
+            let b = vec2<f32>(pi.x * aspect, pi.y) / px;
+            let ab = b - a;
+            let t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+            line_d = min(line_d, length(p - (a + ab * t)));
+            dot_d = min(dot_d, length(p - b));
+            pj = pi;
+        }
     } else {
         let ctr = vec2<f32>(cb.x * aspect, cb.y) / px;
         let r = vec2<f32>(max(cb.z, 1e-6), max(cb.w, 1e-6)) / px;
-        let q = (p - ctr) / r;
+        // turned by its own clockwise angle (#936): the outline and the handles turn with it
+        let ang = radians((ca.z - 3.0) / 0.49 * 360.0);
+        let sn = sin(ang);
+        let cs = cos(ang);
+        let v = p - ctr;
+        let q = vec2<f32>(v.x * cs + v.y * sn, -v.x * sn + v.y * cs) / r;
         line_d = abs(length(q) - 1.0) * min(r.x, r.y);
-        dot_d = min(length(p - ctr), min(length(p - (ctr + vec2<f32>(r.x, 0.0))), length(p - (ctr + vec2<f32>(0.0, r.y)))));
+        let ex = vec2<f32>(cs, sn) * r.x;
+        let ey = vec2<f32>(-sn, cs) * r.y;
+        // the rotate handle: a dot 22 pixels past the top of the ellipse (up when the angle is 0), joined to it by a line
+        let up = vec2<f32>(sn, -cs);
+        let along = dot(v, up);
+        if (along > r.y && along < r.y + 22.0) {
+            line_d = min(line_d, abs(dot(v, vec2<f32>(cs, sn))));
+        }
+        let rot = ctr + up * (r.y + 22.0);
+        dot_d = min(length(p - ctr), min(length(p - (ctr + ex)), min(length(p - (ctr + ey)), length(p - rot))));
     }
     if (line_d < 1.0 || dot_d < 6.0) {
         return vec3<f32>(1.0, 0.86, 0.25);

@@ -1666,7 +1666,7 @@ fn masks_from_interface(cat: &Catalog, path: &str, settings: &mut serde_json::Ma
         }
     }
     if let Some(Value::Array(masks)) = settings.get_mut("masks") {
-        let has_places = masks.iter().any(|m| m["components"].as_array().is_some_and(|c| c.iter().any(|c| matches!(c["kind"].as_str(), Some("radial" | "linear")))));
+        let has_places = masks.iter().any(|m| m["components"].as_array().is_some_and(|c| c.iter().any(|c| matches!(c["kind"].as_str(), Some("radial" | "linear" | "polygon")))));
         if has_places {
             let frame = photo_frame(cat, path).ok_or_else(|| format!("Not applied: the size of {path} is not known yet, so places in pixels cannot be set on it."))?;
             crate::units::masks_to_stored(masks, frame);
@@ -6450,6 +6450,25 @@ mod tests {
         assert!(!e);
         let why = crate::mutations::mask::flatten(&cat, &p, &masks_of("c.jpg"), "c1", Some(1.5)).unwrap_err();
         assert!(why.contains("'Skin' reads the photo's colours"), "a colour range is refused by name: {why}");
+        // #936: a polygon in pixels and a turned radial round-trip; fewer than 3 points and more than 256 are refused by name
+        let shapes = json!([{"id": "sh", "name": "Shapes", "components": [
+            {"op": "add", "kind": "polygon", "points": [[600, 400], [3000, 400], [3000, 2000]], "polygon_feather": 0.05},
+            {"op": "add", "kind": "radial", "cx": 3000, "cy": 2000, "rx": 400, "ry": 200, "radial_feather": 20, "angle": 30}
+        ], "local": {"exposure": 0.2}}]);
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": shapes}}));
+        assert!(!e, "a polygon and a turned radial are accepted: {t}");
+        let (t, _) = call(&ctx, "develop_get", json!({"collection_id": cid, "filename": "c.jpg"}));
+        let g: Value = serde_json::from_str(&t).unwrap();
+        let comps = g["photos"][0]["settings"]["masks"][0]["components"].clone();
+        assert_eq!(comps[0]["points"], json!([[600.0, 400.0], [3000.0, 400.0], [3000.0, 2000.0]]), "{comps}");
+        assert!((comps[0]["polygon_feather"].as_f64().unwrap() - 0.05).abs() < 1e-6 && comps[1]["angle"].as_f64() == Some(30.0), "{comps}");
+        let few = json!([{"id": "f", "name": "Few", "components": [{"op": "add", "kind": "polygon", "points": [[1, 1], [2, 2]]}]}]);
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": few}}));
+        assert!(e && t.contains("Few") && t.contains("at least 3"), "{t}");
+        let many: Vec<Value> = (0..257).map(|i| json!([i + 1, (i % 7) + 1])).collect();
+        let big = json!([{"id": "b", "name": "Big", "components": [{"op": "add", "kind": "polygon", "points": many}]}]);
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": big}}));
+        assert!(e && t.contains("Big") && t.contains("at most 256"), "{t}");
 
         // stack_reset: forget the kept stacks; the history can bring them back
         let (t, e) = call(&ctx, "stack_reset", json!({"collection_id": cid}));

@@ -1223,6 +1223,8 @@ pub(crate) enum KindEdit {
     /// An ellipse at (`cx`, `cy`) with radii `rx`, `ry` (percent of the picture's height), easing off over
     /// the outer `radial_feather` percent of its radius.
     Radial,
+    /// A closed polygon of `points` (percent of the picture), easing in over the inner `polygon_feather` percent of the picture's shorter side (#936).
+    Polygon,
     /// A raster a model made (sky, plants, the subject...): the catalog's `mask_rasters` row `raster`.
     Raster,
     /// Another mask of the same edit (#150): the mask whose id is `mask`. Stored by id, never by name or place.
@@ -1257,6 +1259,12 @@ pub(crate) struct ComponentEdit {
     rx: f32,
     ry: f32,
     radial_feather: f32,
+    /// A radial's turn about its centre, degrees clockwise (#936).
+    angle: f32,
+    /// A polygon's points, [x, y] in percent of the picture (width across, height down), in order, closed from the last to the first (#936).
+    points: Vec<[f32; 2]>,
+    /// A polygon's soft edge: percent of the picture's shorter side, easing in from the edge.
+    polygon_feather: f32,
     /// A raster mask's raster: its id in the catalog (`Catalog::mask_raster_get`).
     raster: String,
     /// A mask-reference component's target: the `id` of another mask of the edit (#150).
@@ -1286,6 +1294,9 @@ impl Default for ComponentEdit {
             rx: 30.0,
             ry: 30.0,
             radial_feather: 50.0,
+            angle: 0.0,
+            points: Vec::new(),
+            polygon_feather: 0.0,
             raster: String::new(),
             mask: String::new(),
         }
@@ -1332,13 +1343,26 @@ impl MaskEdit {
         let pct = |x: f32| (x / 100.0).clamp(0.0, 1.0);
         let n = |x: f32| (x / 100.0).clamp(-1.0, 1.0);
         let l = &self.local;
+        // the polygons' points, one run after another (#936); a Polygon component names its run
+        let mut pool: Vec<[f32; 2]> = Vec::new();
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for c in &self.components {
+            if c.kind == KindEdit::Polygon {
+                runs.push((pool.len() as u32, c.points.len() as u32));
+                pool.extend(c.points.iter().map(|p| [(p[0] / 100.0).clamp(0.0, 1.0), (p[1] / 100.0).clamp(0.0, 1.0)]));
+            } else {
+                runs.push((0, 0));
+            }
+        }
         let mut mask = m::Mask {
+            points: pool,
             invert: self.invert,
             amount: pct(self.amount),
             components: self
                 .components
                 .iter()
-                .map(|c| m::Component {
+                .enumerate()
+                .map(|(ci, c)| m::Component {
                     op: match c.op {
                         OpEdit::Add => m::Op::Add,
                         OpEdit::Subtract => m::Op::Subtract,
@@ -1348,7 +1372,8 @@ impl MaskEdit {
                     kind: match c.kind {
                         KindEdit::Luminance => m::Kind::Luminance { lo: pct(c.lo), lo_feather: pct(c.lo_feather), hi: pct(c.hi), hi_feather: pct(c.hi_feather) },
                         KindEdit::Linear => m::Kind::Linear { x0: c.x0 / 100.0, y0: c.y0 / 100.0, x1: c.x1 / 100.0, y1: c.y1 / 100.0 },
-                        KindEdit::Radial => m::Kind::Radial { cx: c.cx / 100.0, cy: c.cy / 100.0, rx: (c.rx / 100.0).max(0.001), ry: (c.ry / 100.0).max(0.001), feather: pct(c.radial_feather) },
+                        KindEdit::Radial => m::Kind::Radial { cx: c.cx / 100.0, cy: c.cy / 100.0, rx: (c.rx / 100.0).max(0.001), ry: (c.ry / 100.0).max(0.001), feather: pct(c.radial_feather), angle: c.angle },
+                        KindEdit::Polygon => m::Kind::Polygon { start: runs[ci].0, count: runs[ci].1, feather: pct(c.polygon_feather) },
                         KindEdit::Hue => m::Kind::Hue { center: c.hue.rem_euclid(360.0), width: c.width.clamp(0.0, 180.0), feather: c.feather.clamp(0.0, 180.0), min_sat: pct(c.min_sat) },
                         KindEdit::Raster => m::Kind::Raster { layer: layers.iter().position(|id| *id == c.raster).map_or(u32::MAX, |i| i as u32) },
                         KindEdit::Mask => m::Kind::Mask { target: if c.mask.is_empty() { m::NO_MASK } else { ids.iter().position(|id| *id == c.mask).map_or(m::NO_MASK, |i| i as u32) } },
@@ -1394,6 +1419,21 @@ pub(crate) fn mask_limit_problem(masks: &[MaskEdit]) -> Option<String> {
             let label = if m.name.trim().is_empty() { format!("mask {}", i + 1) } else { format!("mask '{}'", m.name.trim()) };
             return Some(format!("{label} has {} components; at most {max_comps}; flatten the mask to combine them (flatten: \"{}\")", m.components.len(), m.id));
         }
+    }
+    for (i, m) in masks.iter().enumerate() {
+        let label = if m.name.trim().is_empty() { format!("mask {}", i + 1) } else { format!("mask '{}'", m.name.trim()) };
+        for c in m.components.iter().filter(|c| c.kind == KindEdit::Polygon) {
+            if c.points.len() < 3 {
+                return Some(format!("{label} has a polygon of {} point(s); at least 3 (it is closed from the last point to the first)", c.points.len()));
+            }
+            if c.points.len() > storylight_pipeline::masks::MAX_POLYGON_POINTS {
+                return Some(format!("{label} has a polygon of {} points; at most {}", c.points.len(), storylight_pipeline::masks::MAX_POLYGON_POINTS));
+            }
+        }
+    }
+    let total: usize = masks.iter().map(|m| m.components.iter().filter(|c| c.kind == KindEdit::Polygon).map(|c| c.points.len()).sum::<usize>()).sum();
+    if total > storylight_pipeline::masks::POLY_POOL_POINTS {
+        return Some(format!("the photo's polygons have {total} points in all; at most {}", storylight_pipeline::masks::POLY_POOL_POINTS));
     }
     None
 }
@@ -3239,7 +3279,7 @@ mod mask_tests {
         ] }] })).unwrap();
         let comps = g.masks[0].to_pipeline().components;
         assert_eq!(comps[0].kind, Kind::Linear { x0: 0.25, y0: 0.0, x1: 0.75, y1: 1.0 });
-        assert_eq!(comps[1].kind, Kind::Radial { cx: 0.4, cy: 0.6, rx: 0.2, ry: 0.3, feather: 0.25 });
+        assert_eq!(comps[1].kind, Kind::Radial { cx: 0.4, cy: 0.6, rx: 0.2, ry: 0.3, feather: 0.25, angle: 0.0 });
         // an edit stored before masks existed has none, and a mask with little in it has the defaults
         let old: DevelopEdit = serde_json::from_value(serde_json::json!({ "exposure": 1.0 })).unwrap();
         assert!(old.masks.is_empty());
@@ -3365,11 +3405,11 @@ mod mask_tests {
     /// #147: more masks than the shader holds are left out, not an error.
     #[test]
     fn masks_beyond_the_limit_are_left_out_when_the_edit_is_applied() {
-        let many: Vec<serde_json::Value> = (0..12).map(|i| serde_json::json!({ "id": i.to_string() })).collect();
+        let many: Vec<serde_json::Value> = (0..20).map(|i| serde_json::json!({ "id": i.to_string() })).collect();
         let edit: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": many })).unwrap();
-        assert_eq!(edit.masks.len(), 12);
+        assert_eq!(edit.masks.len(), 20);
         let taken = edit.masks.iter().take(storylight_pipeline::masks::MAX_MASKS).count();
-        assert_eq!(taken, 8);
+        assert_eq!(taken, 16);
     }
 }
 
