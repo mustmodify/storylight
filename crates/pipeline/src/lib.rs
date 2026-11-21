@@ -2061,7 +2061,7 @@ fn mip_count_for(w: u32, h: u32) -> u32 {
 /// Floats in the display/histogram `Params` uniform (`pipeline_common.wgsl`):
 /// thirty-two vec4s (the HSL and grading rows, `hsl_grade::HslGrade::rows`, are eleven of them, after the sharpening row; the last five are the lens
 /// correction, `lens::LensCorrection::rows`).
-const PARAMS_FLOATS: usize = 84 + hsl_grade::ROW_FLOATS;
+const PARAMS_FLOATS: usize = 96 + hsl_grade::ROW_FLOATS;
 
 /// How far past the visible area a full-resolution window reaches on each
 /// side, as a fraction of that area: room to pan before it is rebuilt.
@@ -2096,8 +2096,9 @@ pub struct Pane {
     pub label: Option<String>,
     /// Device pixels per font pixel; the band is [`LABEL_BAND_UNITS`] of them tall.
     pub label_px: f32,
-    /// The zoom percentage (#624), drawn over the picture in the pane's bottom-right corner at half strength on a dim backing: digits,
-    /// '%' and '.' only, at most [`LABEL_MAX`] characters. None for none. The photo is a native window above the page, so no page element
+    /// The zoom percentage (#624) and, after it, a word on how much detail the picture holds (#958: '824% · full res', 'preview ▸ full res…'),
+    /// drawn over the picture in the pane's bottom-right corner on a dim backing: digits, lowercase letters, 'R' and the symbols of
+    /// [`badge_code`], at most [`BADGE_MAX`] characters. None for none. The photo is a native window above the page, so no page element
     /// can sit over it; this is drawn by the display shader, in the pane's own draw.
     pub badge: Option<String>,
     /// Device pixels per font pixel of the badge's text (the digits are seven of them tall).
@@ -2177,6 +2178,64 @@ pub const LABEL_MAX: usize = 12;
 /// Label band height in font pixels: 7 for the glyphs, 2 above and below.
 pub const LABEL_BAND_UNITS: f32 = 11.0;
 
+/// Glyphs a badge can hold: twelve floats of four 6-bit codes (24 bits each, which an f32 holds exactly).
+pub const BADGE_MAX: usize = 48;
+
+/// The badge font's code for a character: 0-9 digits, 10 '×', 11 space, 12 '%', 13 '.', 14 '·', 15 '▸', 16 '…', 17 '(', 18 ')', 19 'R',
+/// 20-45 'a'-'z', 46 '+', 47 '-'. (63 ends the text.) None for a character the font lacks: it is drawn as a space (display.wgsl's FONT).
+fn badge_code(ch: char) -> Option<u32> {
+    Some(match ch {
+        '0'..='9' => ch as u32 - '0' as u32,
+        '×' => 10,
+        ' ' => 11,
+        '%' => 12,
+        '.' => 13,
+        '·' => 14,
+        '▸' => 15,
+        '…' => 16,
+        '(' => 17,
+        ')' => 18,
+        'R' => 19,
+        'a'..='z' => 20 + (ch as u32 - 'a' as u32),
+        '+' => 46,
+        '-' => 47,
+        _ => return None,
+    })
+}
+
+/// What the zoom badge says after the percent (#958). 'preview' means the rendered level of the picture (the working image, as in
+/// full view's chip), not the preview view. One place for the words, so they are changed in one.
+pub const BADGE_FULL_RES: &str = " · full res";
+pub const BADGE_LOADING: &str = " · preview ▸ full res…";
+/// The raw window was refused (the GPU could not hold it). No button: the photo is a native window over the page and takes no page
+/// clicks, so zooming again is the retry (Tech Lead, #958).
+pub const BADGE_FAILED: &str = " · preview (zoom again to retry)";
+
+/// The badge's text for a picture the full-resolution window should be showing: the percent and the word for the window's state.
+/// `enlarged`: this pane is shown past the working image; `have_window`: the window is built; `refused`: the GPU refused one.
+fn badge_text(percent: &str, enlarged: bool, have_window: bool, refused: bool) -> String {
+    let word = match (enlarged, have_window, refused) {
+        (false, _, _) => "",
+        (true, true, _) => BADGE_FULL_RES,
+        (true, false, true) => BADGE_FAILED,
+        (true, false, false) => BADGE_LOADING,
+    };
+    format!("{percent}{word}")
+}
+
+/// Pack a badge's text into the shader's six-bit glyph codes, four to a float, [`BADGE_MAX`] at most (the rest cut), 63 after the last.
+fn encode_badge(text: &str) -> [f32; 12] {
+    let mut codes = [63u32; BADGE_MAX];
+    for (slot, ch) in codes.iter_mut().zip(text.chars()) {
+        *slot = badge_code(ch).unwrap_or(11);
+    }
+    let mut out = [0.0f32; 12];
+    for (i, f) in out.iter_mut().enumerate() {
+        *f = codes[i * 4..i * 4 + 4].iter().enumerate().fold(0u32, |acc, (j, c)| acc | (c << (6 * j))) as f32;
+    }
+    out
+}
+
 /// Pack a label into the shader's glyph codes: 0-9 digits, 10 '×', 11 space,
 /// 12 '%', 13 '.', 15 end. Six codes per float, 4 bits each — 24 bits, which an f32 holds
 /// exactly. Anything the font lacks becomes a space; past LABEL_MAX is cut.
@@ -2206,6 +2265,8 @@ struct PaneUniform {
     /// Where the full-resolution window sits on the working image (origin +
     /// size, 0..1); size zero = this draw uses the working image alone.
     detail: [f32; 4],
+    /// The badge's glyphs (#958): [`encode_badge`], read when `label.w` is 2.
+    badge: [f32; 12],
 }
 
 impl PaneUniform {
@@ -2215,6 +2276,7 @@ impl PaneUniform {
         label: [0.0; 4],
         band: [0.0; 4],
         detail: [0.0; 4],
+        badge: [0.0; 12],
     };
 }
 
@@ -4427,6 +4489,8 @@ impl Viewport {
         // Indices into `draws` of pictures shown bigger than the working
         // image, and the part of it (0..1) each one shows.
         let mut enlarged: Vec<(usize, [f32; 4])> = Vec::new();
+        // The draws that carry a badge, with the percent the page sent: the word after it is settled once the window is.
+        let mut badged: Vec<(usize, String)> = Vec::new();
         for pane in &panes {
             let [rx, ry, rw, rh] = pane.rect;
             let (px, py) = ((rx * vw).round().max(0.0), (ry * vh).round().max(0.0));
@@ -4461,12 +4525,13 @@ impl Viewport {
             // The zoom percentage (#624): the shader draws it inside this pane's own draw, over the photo. The backing is the text and
             // one font pixel round it; the badge sits two font pixels in from the picture's bottom-right corner.
             if let (Some(text), true) = (pane.badge.as_deref().filter(|t| !t.is_empty()), pane.badge_px >= 1.0) {
-                let [a, b] = encode_label(text);
-                let (n, s) = (text.chars().count().min(LABEL_MAX) as f32, pane.badge_px);
+                let (n, s) = (text.chars().count().min(BADGE_MAX) as f32, pane.badge_px);
                 let (bw, bh) = ((n * 6.0 - 1.0) * s + 2.0 * s, 9.0 * s);
                 let (bx, by) = ((px + pw - bw - 2.0 * s).max(px), (py + ih - bh - 2.0 * s).max(py));
-                photo.label = [a, b, s, 2.0];
+                photo.label = [0.0, 0.0, s, 2.0];
                 photo.band = [bx, by, bw, bh];
+                photo.badge = encode_badge(text);
+                badged.push((draws.len(), text.to_string()));
             }
             draws.push(([px, py, pw, ih], scale, photo));
             if let (Some(text), true) = (&pane.label, band >= 1.0) {
@@ -4491,6 +4556,19 @@ impl Viewport {
                     draws[*i].2.detail = rect;
                 }
             }
+        }
+        // The word after the percent, now that the window's state is known (a uniform update, nothing that waits). The badge's backing
+        // grows with the text; the pane's own corner is where it sits.
+        for (i, percent) in &badged {
+            let (is_enlarged, have) = (enlarged.iter().any(|(e, _)| e == i), draws[*i].2.detail[2] > 0.0);
+            let text = badge_text(percent, is_enlarged, have, self.detail_refused.is_some());
+            let (draw_rect, uniform) = (draws[*i].0, &mut draws[*i].2);
+            let s = uniform.label[2];
+            let n = text.chars().count().min(BADGE_MAX) as f32;
+            let (bw, bh) = ((n * 6.0 - 1.0) * s + 2.0 * s, 9.0 * s);
+            let [px, py, pw, ph] = draw_rect;
+            uniform.band = [(px + pw - bw - 2.0 * s).max(px), (py + ph - bh - 2.0 * s).max(py), bw, bh];
+            uniform.badge = encode_badge(&text);
         }
 
         let mut cleared = false;
@@ -4646,7 +4724,7 @@ impl Viewport {
     }
 
     fn write_params(&self, orient: f32, sx: f32, sy: f32, preview: bool, aspect: f32, u: &PaneUniform) {
-        let (view, outline, label, band, detail) = (u.view, u.outline, u.label, u.band, u.detail);
+        let (view, outline, label, band, detail, badge) = (u.view, u.outline, u.label, u.band, u.detail, u.badge);
         let p = &self.params;
         // One photosite (one pixel, for a non-raw) in texture coordinates,
         // which span the working image. Sharpening's radius is in photosites,
@@ -4714,6 +4792,10 @@ impl Viewport {
             detail[0], detail[1], detail[2], detail[3],
             // sharpen: amount, radius in texture coordinates (u, v), masking
             sharpen_amount, radius_u, radius_v, p.sharpen_masking,
+            // badge: the zoom badge's glyphs, six-bit codes four to a float (#958)
+            badge[0], badge[1], badge[2], badge[3],
+            badge[4], badge[5], badge[6], badge[7],
+            badge[8], badge[9], badge[10], badge[11],
         ];
         // The lens rows go after the array: the preview is the camera's own
         // finished JPEG, which a profile must not touch.
@@ -6243,9 +6325,9 @@ mod tests {
         static TEST_DRAWS: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
     }
 
-    /// The uniform rows of [`hsl_grade::HslGrade`] as overrides of the test Params: they start at float 60, after the sharpening row.
+    /// The uniform rows of [`hsl_grade::HslGrade`] as overrides of the test Params: they start at float 72, after the sharpening row and the badge glyphs (#958).
     fn hsl_overrides(g: &hsl_grade::HslGrade) -> Vec<(usize, f32)> {
-        g.rows().iter().enumerate().map(|(i, v)| (60 + i, *v)).collect()
+        g.rows().iter().enumerate().map(|(i, v)| (72 + i, *v)).collect()
     }
 
     /// #79: the shader's HSL and colour grading is `HslGrade::apply`, for several panels and colours (display-linear, not a raw so nothing else
@@ -8951,6 +9033,122 @@ mod tests {
         vp.panes = vec![pane(None)];
         drawn(&mut vp);
         assert_eq!(vp.read_offscreen().unwrap(), plain, "no badge draws nothing");
+    }
+
+    /// #958: the word after the percent follows the full-resolution window's state, and every word fits the badge.
+    #[test]
+    fn the_badge_word_follows_the_full_resolution_windows_state() {
+        assert_eq!(badge_text("824%", true, true, false), "824% · full res");
+        assert_eq!(badge_text("824%", true, false, false), "824% · preview ▸ full res…");
+        assert_eq!(badge_text("824%", true, false, true), "824% · preview (zoom again to retry)");
+        assert_eq!(badge_text("47%", false, false, false), "47%", "a picture not past the working image says only the percent");
+        assert_eq!(badge_text("47%", false, false, true), "47%", "...whatever the window did for another pane");
+        for word in [BADGE_FULL_RES, BADGE_LOADING, BADGE_FAILED] {
+            let text = format!("4.9%{word}");
+            assert!(text.chars().count() <= BADGE_MAX, "{text:?} fits in {BADGE_MAX} glyphs");
+            assert!(text.chars().all(|c| badge_code(c).is_some()), "{text:?} has a glyph for every character");
+        }
+    }
+
+    /// The glyph bitmaps of display.wgsl's FONT, parsed from the shader source: seven rows a glyph, five bits a row, leftmost pixel in bit 4.
+    fn wgsl_font() -> Vec<[u32; 7]> {
+        let src = include_str!("shaders/display.wgsl");
+        let body = &src[src.find("var<private> FONT").expect("the font")..];
+        let body = &body[body.find("array<u32,").unwrap()..];
+        let body = &body[body.find('(').unwrap()..body.find(");").unwrap()];
+        let rows: Vec<u32> = body
+            .lines()
+            .map(|l| l.split("//").next().unwrap())
+            .flat_map(|l| l.split(',').map(str::trim).filter(|t| t.starts_with("0x")).map(|t| u32::from_str_radix(t.trim_start_matches("0x").trim_end_matches('u'), 16).unwrap()).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(rows.len() % 7, 0, "whole glyphs of seven rows");
+        rows.chunks(7).map(|c| [c[0], c[1], c[2], c[3], c[4], c[5], c[6]]).collect()
+    }
+
+    /// #958: the badge is free text now, up to BADGE_MAX glyphs of six bits each (four to a float, twelve floats), so it can say '824% · full res'
+    /// or 'preview ▸ full res…'. Every character the words need has its own code, and the shader's font has a glyph for each code.
+    #[test]
+    fn the_badge_text_packs_into_six_bit_codes_and_every_code_has_a_glyph() {
+        let decode = |t: &str| -> Vec<u32> {
+            let f = encode_badge(t);
+            (0..BADGE_MAX).map(|i| ((f[i / 4] as u32) >> (6 * (i % 4))) & 63).collect()
+        };
+        assert_eq!(&decode("4.9%")[..5], &[4, 13, 9, 12, 63], "digits, point, percent, then the end code");
+        assert_eq!(BADGE_MAX, 48);
+        let long = "824% · preview ▸ full res… (zoom again to retry) and some more words";
+        assert_eq!(decode(long).iter().filter(|&&c| c != 63).count(), BADGE_MAX, "cut at BADGE_MAX glyphs, never spilling past the twelve floats");
+        // every character the badge's words use, none of them a blank by accident
+        let font = wgsl_font();
+        for ch in "0123456789×%.·▸…()+-Rabcdefghijklmnopqrstuvwxyz".chars() {
+            let code = badge_code(ch).unwrap_or_else(|| panic!("{ch:?} has no badge code"));
+            assert!((code as usize) < font.len(), "{ch:?} (code {code}) has a glyph in the shader's font ({} glyphs)", font.len());
+            assert!(font[code as usize].iter().any(|&r| r != 0), "{ch:?} is not blank");
+        }
+        assert_eq!(badge_code(' '), Some(11));
+        assert_eq!(badge_code('Q'), None, "a character the font lacks has no code (it is drawn as a space)");
+        assert_eq!(decode("a Q")[..4], [20, 11, 11, 63], "...and encodes as a space");
+        // no two letters look alike
+        let letters: Vec<char> = ('a'..='z').chain(['R']).collect();
+        for (i, a) in letters.iter().enumerate() {
+            for b in &letters[i + 1..] {
+                assert_ne!(font[badge_code(*a).unwrap() as usize], font[badge_code(*b).unwrap() as usize], "{a} and {b} are drawn the same");
+            }
+        }
+    }
+
+    /// #958, offscreen: every glyph the badge gained is drawn as its bitmap. Twelve to a badge at three device pixels a font pixel; each lit font
+    /// pixel is white, each unlit one is the photo darkened by the backing, so a lit pixel is at least 250 on every channel and an unlit one is not.
+    #[test]
+    fn every_new_badge_glyph_is_drawn_as_its_bitmap() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(512)).expect("load");
+        drawn(&mut vp);
+        let font = wgsl_font();
+        let s = 3usize;
+        let groups = ["abcdefghijkl", "mnopqrstuvwx", "yzR·▸…()+-  ", "824% · full"];
+        for text in groups {
+            vp.panes = vec![Pane { rect: [0.0, 0.0, 1.0, 1.0], window: [0.0, 0.0, 1.0, 1.0], outline: None, label: None, label_px: 0.0, badge: Some(text.to_string()), badge_px: s as f32 }];
+            drawn(&mut vp);
+            let img = vp.read_offscreen().expect("the photo with the badge");
+            let n = text.chars().count();
+            let (bw, bh) = ((n * 6 - 1) * s + 2 * s, 9 * s);
+            let (bx, by) = (256 - bw - 2 * s, 256 - bh - 2 * s);
+            for (gi, ch) in text.chars().enumerate() {
+                let rows = font[badge_code(ch).expect("a code") as usize];
+                for cy in 0..7usize {
+                    for cx in 0..5usize {
+                        let (x, y) = (bx + s + gi * 6 * s + cx * s + s / 2, by + s + cy * s + s / 2);
+                        let i = (y * 256 + x) * 4;
+                        let lit = img[i] >= 250 && img[i + 1] >= 250 && img[i + 2] >= 250;
+                        let want = (rows[cy] >> (4 - cx)) & 1 == 1;
+                        assert_eq!(lit, want, "glyph {ch:?} (#{gi} of {text:?}) font pixel ({cx}, {cy}): lit {lit}, its bitmap says {want}");
+                    }
+                }
+            }
+        }
+        // a long badge draws its last glyph too (the old label held twelve): 26 glyphs at two device pixels
+        let text = "824% · preview ▸ full res…";
+        let (mut wide, s2) = (Viewport::new_offscreen(512, 256, wgpu::TextureFormat::Rgba8Unorm).expect("a second viewport"), 2usize);
+        wide.load_decoded(&synthetic_raw(512)).expect("load");
+        drawn(&mut wide);
+        wide.panes = vec![Pane { rect: [0.0, 0.0, 1.0, 1.0], window: [0.0, 0.0, 1.0, 1.0], outline: None, label: None, label_px: 0.0, badge: Some(text.to_string()), badge_px: s2 as f32 }];
+        drawn(&mut wide);
+        let img = wide.read_offscreen().expect("wide");
+        let n = text.chars().count();
+        let (bw, bh) = ((n * 6 - 1) * s2 + 2 * s2, 9 * s2);
+        let (bx, by) = (512 - bw - 2 * s2, 256 - bh - 2 * s2);
+        let last = font[badge_code('…').unwrap() as usize];
+        let (gi, cy) = (n - 1, 6usize);
+        let lit_at = |cx: usize| {
+            let (x, y) = (bx + s2 + gi * 6 * s2 + cx * s2 + s2 / 2, by + s2 + cy * s2 + s2 / 2);
+            let i = (y * 512 + x) * 4;
+            img[i] >= 250 && img[i + 1] >= 250 && img[i + 2] >= 250
+        };
+        assert_eq!(last[cy], 0x15, "the ellipsis is three dots on the bottom row");
+        assert!(lit_at(0) && !lit_at(1) && lit_at(2) && !lit_at(3) && lit_at(4), "the last of 26 glyphs is drawn: three dots");
     }
 
     /// The badge's glyphs: '%' and '.' have codes, and every other character the font lacks is a space.

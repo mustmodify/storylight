@@ -13,14 +13,25 @@
   const MARKUP =
     '<canvas id="sl-field"></canvas>' +
     '<div class="sl-splash"><div class="sl-mark">story<span>light</span></div><div class="sl-sub">Elevating Photography</div>' +
-    '<div class="sl-status" id="sl-status">Preparing your library</div><div class="sl-notices" id="sl-notices"></div></div>';
+    '<div class="sl-status" id="sl-status">Preparing your library</div><div class="sl-steps" id="sl-steps"></div><div class="sl-notices" id="sl-notices"></div></div>';
 
   // One entry per situation: its menu label, how long the splash runs (ms), and what happens when. `at` entries run at their time.
   const SITUATIONS = [
     { id: "normal", label: "Normal launch", ms: 5500, at: [] },
-    { id: "busy", label: "Busy machine", ms: 9000, at: [[800, (c) => c.noticeById("busy")]] },
-    { id: "catalog-rebuilt", label: "Catalog rebuilt", ms: 6500, at: [[500, (c) => c.noticeById("catalog-rebuilt")]] },
-    { id: "drive-offline", label: "Drive offline", ms: 6500, at: [[500, (c) => c.noticeById("drive-offline", { drive: "M" })]] },
+    { id: "busy", label: "Busy machine", ms: 9000, at: [[800, (c) => c.noticeById("busy")], [4800, (c) => c.clear("busy")]] }, // busy fades 2 s after the machine stops being busy
+    // Slow step: the checklist fades in at 5 s; "Getting Develop ready" runs to 11 s (the others finish in the first 2.6 s)
+    { id: "slow", label: "Slow step", ms: 11500, at: [], steps: (t) => [
+      { id: "catalog", state: t < 400 ? "running" : "done", ms: Math.min(t, 400) },
+      { id: "home", state: t < 1300 ? "running" : "done", ms: Math.min(t, 1300) },
+      { id: "pictures", state: t < 1300 ? "waiting" : t < 2600 ? "running" : "done", ms: t < 1300 ? 0 : Math.min(t - 1300, 1300) },
+      { id: "develop", state: t < 11000 ? "running" : "done", ms: Math.min(t, 11000) },
+    ] },
+    // Choppy machine: the field's frames come 160 ms apart (a fake frame source), so the frame-rate rule trips and it eases to a still
+    { id: "choppy", label: "Choppy machine", ms: 7000, choppy: true, at: [] },
+    // No worker: the splash drawn on the page's own thread, the way the launch draws it where a worker cannot start (every preview is drawn so; this one says it)
+    { id: "no-worker", label: "No worker (drawn on the page)", ms: 5500, at: [] },
+    { id: "catalog-rebuilt", label: "Catalog rebuilt", ms: 6500, at: [[500, (c) => c.noticeById("catalog-rebuilt")], [3500, (c) => c.clear("catalog-rebuilt")]] }, // fades 2 s after the rebuild is done
+    { id: "drive-offline", label: "Drive offline (needs OK)", ms: 6500, at: [[500, (c) => c.noticeById("drive-offline", { drive: "M" })]] },
     { id: "error", label: "Startup error", error: "Storylight couldn't start: the catalog could not be opened. (This is a preview.)" },
     { id: "reduced-motion", label: "Reduced motion", ms: 5500, still: true, at: [[500, (c) => c.noticeById("busy")]] },
   ];
@@ -31,6 +42,7 @@
     if (!live) return;
     const l = live; live = null;
     l.timers.forEach(clearTimeout);
+    if (l.card) slCarryOverHome(l.card.pending()); // a notice that needs his OK outlives the preview, like the launch's
     document.removeEventListener("keydown", l.onKey, true);
     try { l.field.stop(); } catch (_) {}
     l.host.remove();
@@ -56,7 +68,9 @@
     host.innerHTML = MARKUP;
     document.body.appendChild(host);
     const reduce = !!s.still || matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const field = fieldProgram(window, false);
+    // a choppy machine: the field's frame source is a slow one, so its own frames are 160 ms apart
+    const slow = { document, setTimeout: (...a) => window.setTimeout(...a), clearTimeout: (h) => window.clearTimeout(h), requestAnimationFrame: (f) => window.setTimeout(() => f(performance.now()), 160), cancelAnimationFrame: (h) => window.clearTimeout(h) };
+    const field = fieldProgram(s.choppy ? slow : window, false);
     const mode = ["aurora", "caustics", "waves", "prism"][(Math.random() * 4) | 0];
     field.init({ canvas: host.querySelector("#sl-field"), theme, mode, still: reduce || !!s.error, w: Math.max(1, innerWidth), h: Math.max(1, innerHeight), dpr: 1 });
     const card = makeNoticeCard(host.querySelector(".sl-notices"));
@@ -65,7 +79,8 @@
     document.addEventListener("keydown", l.onKey, true);
     host.addEventListener("click", () => { if (live === l) end(); });
     live = l;
-    const api = { noticeById: (nid, args) => card.notice(slNotice(nid, args)) };
+    const api = { noticeById: (nid, args) => card.notice(slNotice(nid, args)), clear: (nid) => card.clearNotice(nid) };
+    l.card = card;
     if (s.error) {
       const st = host.querySelector(".sl-status");
       st.textContent = s.error;
@@ -77,6 +92,13 @@
       return;
     }
     l.timers.push(setTimeout(() => { const st = host.querySelector(".sl-status"); if (st) st.textContent = "Reading the catalog"; }, 900));
+    if (s.steps) {
+      const list = makeChecklist(host.querySelector(".sl-steps")), t0 = performance.now();
+      const paint = () => list.update(s.steps(performance.now() - t0));
+      paint();
+      l.timers.push(setInterval(paint, 250)); // (clearTimeout clears an interval too)
+      l.timers.push(setTimeout(() => list.show(true), 5000));
+    }
     for (const [at, fn] of s.at) l.timers.push(setTimeout(() => { if (live === l) fn(api); }, at));
     l.timers.push(setTimeout(() => { if (live === l) outro(l, reduce); }, s.ms));
   }
@@ -101,5 +123,5 @@
     document.addEventListener("pointerdown", outside, true);
   });
 
-  window.SLStartupPreview = { play, end, situations: SITUATIONS.map((s) => s.id) };
+  window.SLStartupPreview = { play, end, situations: SITUATIONS.map((s) => s.id), state: () => (live ? live.field.calm() : null) };
 })();

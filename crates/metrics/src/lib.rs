@@ -269,6 +269,24 @@ pub struct Monitor {
     /// The disk we care about (where the catalog + caches live); the disk whose
     /// mount point is the longest prefix of this path is scored.
     working_path: std::path::PathBuf,
+    /// The last sample's whole-machine CPU busy percent, and this program's own share of the machine (percent), for [`Monitor::cpu_shares`].
+    last_busy: f32,
+    last_own: f32,
+    /// (when, this program's CPU time in 100 ns units) at the last sample, for the own share (Windows).
+    #[cfg(windows)]
+    own_prev: Option<(std::time::Instant, u64)>,
+}
+
+/// This program's kernel plus user CPU time so far, in 100 ns units (Windows).
+#[cfg(windows)]
+fn own_cpu_100ns() -> Option<u64> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    // SAFETY: GetCurrentProcess is a pseudo-handle that needs no closing; the four FILETIMEs are live locals.
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u).ok()? };
+    let ft = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+    Some(ft(k) + ft(u))
 }
 
 /// Bytes as GiB to one decimal: whole numbers read "0 / 15 GiB free" on a nearly full disk.
@@ -292,7 +310,42 @@ impl Monitor {
             disks: sysinfo::Disks::new_with_refreshed_list(),
             probe: gpu::default_probe(),
             working_path,
+            last_busy: 0.0,
+            last_own: 0.0,
+            #[cfg(windows)]
+            own_prev: None,
         }
+    }
+
+    /// This program's share of the whole machine's CPU since the last call, in percent. Measured: sysinfo's per-process refresh costs 11 ms even for one
+    /// process (it reads every process on Windows), too much for a 1.5 s sampler, so on Windows the program's own CPU time comes from
+    /// GetProcessTimes, which takes microseconds. Elsewhere sysinfo's refresh of this one process is used.
+    fn own_share(&mut self, n_cpus: usize) -> f32 {
+        #[cfg(windows)]
+        {
+            let now = std::time::Instant::now();
+            let cpu = own_cpu_100ns();
+            let share = match (self.own_prev, cpu) {
+                (Some((t0, c0)), Some(c1)) if now > t0 => {
+                    let wall = now.duration_since(t0).as_secs_f64();
+                    (c1.saturating_sub(c0) as f64 / 1e7 / (wall * n_cpus.max(1) as f64) * 100.0) as f32
+                }
+                _ => 0.0,
+            };
+            self.own_prev = cpu.map(|c| (now, c));
+            share.clamp(0.0, 100.0)
+        }
+        #[cfg(not(windows))]
+        {
+            let Ok(pid) = sysinfo::get_current_pid() else { return 0.0 };
+            self.sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+            self.sys.process(pid).map(|p| (p.cpu_usage() / n_cpus.max(1) as f32).clamp(0.0, 100.0)).unwrap_or(0.0)
+        }
+    }
+
+    /// The last sample's whole-machine CPU busy percent and this program's own share of the machine (percent). Both 0 before a sample.
+    pub fn cpu_shares(&self) -> (f32, f32) {
+        (self.last_busy, self.last_own)
     }
 
     /// Swap in a different GPU probe (tests, or a fitted vendor probe later).
@@ -309,15 +362,21 @@ impl Monitor {
         self.sys.refresh_cpu_usage();
 
         let cpus = self.sys.cpus();
+        let n_cpus = cpus.len();
         let busy = if cpus.is_empty() {
             0.0
         } else {
-            cpus.iter().map(|c| c.cpu_usage()).sum::<f32>() / cpus.len() as f32
+            cpus.iter().map(|c| c.cpu_usage()).sum::<f32>() / n_cpus as f32
         };
+        // This program's own share of the machine, so a caller can tell the machine's load from other programs' (the splash's busy rule,
+        // #966). A process's cpu_usage is a percent of ONE core, so it is divided by the core count.
+        self.last_busy = busy.clamp(0.0, 100.0);
+        self.last_own = 0.0;
+        self.last_own = self.own_share(n_cpus);
         let processor = Metric {
             kind: "processor",
             score: score_processor(busy),
-            detail: format!("{busy:.0}% busy across {} cores", cpus.len()),
+            detail: format!("{busy:.0}% busy across {n_cpus} cores"),
         };
 
         let total = self.sys.total_memory();
@@ -563,5 +622,54 @@ mod tests {
         let line_gib: f64 = health.memory.detail.split(" / ").next().unwrap().parse().unwrap();
         let gib = available as f64 / (1u64 << 30) as f64;
         assert!((gib - line_gib).abs() <= 0.1, "the sample's own line: {} for {gib}", health.memory.detail);
+    }
+
+    #[test]
+    fn a_sample_reports_the_machines_busy_share_and_this_programs_own() {
+        let mut m = Monitor::new(std::env::temp_dir());
+        let _ = m.sample();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let _ = m.sample();
+        let (busy, own) = m.cpu_shares();
+        assert!((0.0..=100.0).contains(&busy), "the machine's busy share is a percent ({busy})");
+        assert!((0.0..=100.0).contains(&own), "this program's share of the machine is a percent ({own})");
+    }
+
+    /// What a sample costs the health thread, with this program's own CPU share in it (the splash's busy rule). Printed with --nocapture, with what sysinfo's
+    /// per-process refresh would have cost (measured 11 ms for ONE process, 17 ms for all: why it is not used on Windows).
+    #[test]
+    fn a_whole_sample_with_this_programs_own_cpu_share_stays_under_5_ms() {
+        let mut m = Monitor::new(std::env::temp_dir());
+        let _ = m.sample();
+        let n = 40;
+        let t = std::time::Instant::now();
+        let mut system_only = std::time::Duration::ZERO;
+        for _ in 0..n {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let s = std::time::Instant::now();
+            let _ = m.sample();
+            system_only += s.elapsed();
+        }
+        let per_sample = system_only.as_secs_f64() * 1000.0 / n as f64;
+        let mut sys = sysinfo::System::new();
+        let pid = sysinfo::get_current_pid().unwrap();
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+        let r = std::time::Instant::now();
+        for _ in 0..n {
+            sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+        }
+        let own = r.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        let all = {
+            let mut s2 = sysinfo::System::new();
+            s2.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+            let a = std::time::Instant::now();
+            for _ in 0..5 {
+                s2.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+            }
+            a.elapsed().as_secs_f64() * 1000.0 / 5.0
+        };
+        let _ = t;
+        println!("MEASURED: a whole sample() takes {per_sample:.2} ms; refreshing only this program's process {own:.3} ms; refreshing EVERY process {all:.2} ms");
+        assert!(per_sample < 5.0, "a whole sample took {per_sample:.2} ms (this program's own share is read with GetProcessTimes, not sysinfo's {own:.1} ms per-process refresh)");
     }
 }
