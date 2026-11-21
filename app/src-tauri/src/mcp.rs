@@ -2870,7 +2870,8 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
         }
         "develop.wb.eyedropper.run" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
-            let filename = text("filename").ok_or("filename is required.")?;
+            let one = strings("filenames");
+            let filename = text("filename").or(if one.len() == 1 { Some(one[0].as_str()) } else { None }).ok_or("filename is required (one photo; a filenames list of one is fine).")?;
             let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
             let coord = |k: &str| {
                 args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: pixels of the full-size photo (upright, uncropped, from the top-left)."))
@@ -3213,7 +3214,8 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
         }
         "develop.hue.get" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
-            let filename = text("filename").ok_or("filename is required.")?;
+            let one = strings("filenames");
+            let filename = text("filename").or(if one.len() == 1 { Some(one[0].as_str()) } else { None }).ok_or("filename is required (one photo; a filenames list of one is fine).")?;
             let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
             let coord = |k: &str| args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: pixels of the full-size photo (upright, uncropped, from the top-left)."));
             let (x, y) = (coord("x")?, coord("y")?);
@@ -3810,7 +3812,14 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     None => Err("collection_id is required (see collection_list).".into()),
                 },
                 Some("develop_get") => match text("collection_id") {
-                    Some(id) => develop_get(&ctx.catalog, id, &strings("filenames")),
+                    Some(id) => {
+                        // #935: filename (one photo) or filenames, like develop_set
+                        let mut names = strings("filenames");
+                        if names.is_empty() {
+                            names = text("filename").map(|n| vec![n.to_string()]).unwrap_or_default();
+                        }
+                        develop_get(&ctx.catalog, id, &names)
+                    }
                     None => Err("collection_id is required (see collection_list).".into()),
                 },
                 Some("frame_analysis_get") => match text("collection_id") {
@@ -6335,6 +6344,9 @@ mod tests {
         assert_eq!((c0["cx"].as_f64(), c0["cy"].as_f64(), c0["rx"].as_f64(), c0["ry"].as_f64()), (Some(5.0), Some(50.0), Some(3.0), Some(3.0)), "stored: {c0}");
         let (t, e) = call(&ctx, "develop_get", json!({"collection_id": cid, "filenames": ["c.jpg"]}));
         assert!(!e, "{t}");
+        let (t2, e2) = call(&ctx, "develop_get", json!({"collection_id": cid, "filename": "c.jpg"}));
+        assert!(!e2, "develop_get takes filename too, like develop_set: {t2}");
+        assert_eq!(serde_json::from_str::<Value>(&t2).unwrap()["photos"][0]["filename"], "c.jpg");
         let got: Value = serde_json::from_str(&t).unwrap();
         let g0 = &got["photos"][0]["settings"]["masks"][0]["components"][0];
         assert_eq!((g0["cx"].as_f64(), g0["cy"].as_f64(), g0["rx"].as_f64(), g0["ry"].as_f64()), (Some(300.0), Some(2000.0), Some(120.0), Some(120.0)), "develop_get speaks pixels: {g0}");

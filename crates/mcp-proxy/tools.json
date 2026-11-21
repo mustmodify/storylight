@@ -305,11 +305,14 @@
           "items": {
             "type": "string"
           }
+        },
+        "filename": {
+          "type": "string",
+          "description": "One photo's filename within the collection; the same as a filenames list of one."
         }
       },
       "required": [
-        "collection_id",
-        "filenames"
+        "collection_id"
       ],
       "additionalProperties": false
     }
