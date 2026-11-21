@@ -63,7 +63,7 @@ pub(crate) fn flatten(cat: &storylight_catalog::Catalog, path: &str, masks: &[Va
     let ids: Vec<String> = edit.masks.iter().map(|m| m.id.clone()).collect();
     let pm: Vec<_> = edit.masks.iter().map(|m| m.to_pipeline_in(&layers, &ids)).collect();
     if storylight_pipeline::masks::reads_pixels(&pm, at) {
-        return Err(format!("Not flattened: {name} reads the photo's colours (a brightness or colour range, here or in a mask it reads), which a stored selection cannot hold. Flatten the masks made of places (radials, gradients, stored selections), or remove the colour range first."));
+        return Err(format!("Not flattened: {name} reads the photo's colours (a brightness or colour range, here or in a mask it reads), so it can't be flattened yet. A mask may have {} components, so it fits without flattening.", storylight_pipeline::masks::MAX_COMPONENTS));
     }
     let aspect = match aspect.filter(|a| a.is_finite() && *a > 0.05) {
         Some(a) => a,
