@@ -20573,6 +20573,21 @@
       const st = A.state();
       ok("the canvas, when drawn, is at most 60,000 pixels", st.canvasPx <= 60000, String(st.canvasPx));
       ok("the setting is remembered under one key", localStorage.getItem("auroraBackground") === "aurora");
+      // the cost probe (#137): one aurora.cost event per 60 timed redraws, with the median and p95 of the draw ms and the canvas
+      const sent = [];
+      const was = EvLog.event;
+      EvLog.event = (ev, f) => { sent.push({ ev, f }); };
+      try {
+        A.costReset();
+        for (let i = 0; i < 59; i++) A.costNote(1 + (i % 10) * 0.1);
+        ok("no cost event before 60 redraws", sent.length === 0, String(sent.length));
+        A.costNote(5);
+        ok("the 60th redraw sends one aurora.cost", sent.length === 1 && sent[0].ev === "aurora.cost", JSON.stringify(sent[0]));
+        const f = sent[0] && sent[0].f;
+        ok("...with the median ms, n, p95, canvas pixels, theme, the stopped seconds by reason and reduced motion", !!f && f.n === 60 && typeof f.ms === "number" && f.ms > 0.9 && f.ms < 2 && f.extra.p95 >= f.ms && "canvas_px" in f.extra && typeof f.extra.theme === "string" && ["stopped_off_s", "stopped_red_s", "stopped_focus_s", "reduced_motion"].every((k) => k in f.extra), JSON.stringify(f));
+        const s = A.costSummary([1, 2, 3, 4, 100]);
+        ok("the summary is the median and the p95 of the list", s.median === 3 && s.p95 === 100 && s.n === 5, JSON.stringify(s));
+      } finally { EvLog.event = was; }
     });
 
     // --- the body's "what is open" classes have ONE writer, applyBodyClasses, from the store (VS5) ---
