@@ -20688,7 +20688,7 @@
 
     // --- the Export screen (#954): which photos, the strip, where, the size, the names, then the progress ---
     section("the Export screen (#954)", () => {
-      const lists = (s, h, p) => ({ selected: Array.from({ length: s }, (_, i) => `E:/x/S${i}.cr2`), shortlist: Array.from({ length: h }, (_, i) => `E:/x/H${i}.cr2`), picks: Array.from({ length: p }, (_, i) => `E:/x/P${i}.cr2`) });
+      const lists = (s, h, p, u = 0) => ({ selected: Array.from({ length: s }, (_, i) => `E:/x/S${i}.cr2`), shortlist: Array.from({ length: h }, (_, i) => `E:/x/H${i}.cr2`), picks: Array.from({ length: p }, (_, i) => `E:/x/P${i}.cr2`), unrejected: Array.from({ length: u }, (_, i) => `E:/x/U${i}.cr2`) });
       ok("the default tile: two or more selected -> Selected", exportDefaultSource(lists(2, 5, 5)) === "selected");
       ok("the default tile: one selected with a shortlist -> Shortlist", exportDefaultSource(lists(1, 3, 5)) === "shortlist");
       ok("the default tile: none selected with a shortlist -> Shortlist", exportDefaultSource(lists(0, 3, 5)) === "shortlist");
@@ -20708,6 +20708,13 @@
         const strip = $("export-strip");
         ok("the strip shows the chosen photos, 40 of them", strip.querySelectorAll("img.export-thumb").length === 40);
         ok("the strip is capped at three rows of tiles, and scrolls past them", strip.getBoundingClientRect().height <= exportStripMaxPx() + 1 && strip.scrollHeight > strip.clientHeight, `${strip.getBoundingClientRect().height} cap ${exportStripMaxPx()} scroll ${strip.scrollHeight}/${strip.clientHeight}`);
+        ok("a fourth tile, All but rejected, is a radio button too", !!host.querySelector('[data-export-source="unrejected"]') && host.querySelectorAll(".export-sources [role=radio], .export-sources .export-tile").length === 4 && host.querySelector('[data-export-source="unrejected"]').disabled);
+        exportScreen.lists = lists(3, 40, 7, 400);
+        renderExport();
+        host.querySelector('[data-export-source="unrejected"]').click();
+        ok("a long strip (400 photos) is drawn in pieces: the first piece at once, the rest in the following frames, never in one go", $("export-strip").querySelectorAll("img.export-thumb").length === EXPORT_THUMB_CHUNK && /Export 400 photos/.test($("export-run").textContent));
+        for (let i = 0; i < 3; i++) exportFillStrip(exportScreen.fillToken); // the following frames' pieces
+        ok("...and the pieces complete the strip: all 400 are there, each once", $("export-strip").querySelectorAll("img.export-thumb").length === 400);
         exportScreen.lists = lists(3, 40, 7);
         renderExport();
         host.querySelector('[data-export-source="picks"]').click();

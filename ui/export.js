@@ -12,6 +12,7 @@ const EXPORT_SOURCES = [
   { id: "selected", label: "Selected" },
   { id: "shortlist", label: "Shortlist" },
   { id: "picks", label: "Picks" },
+  { id: "unrejected", label: "All but rejected" }, // every photo of the collection that is not rejected (JW, through the Tech Lead)
 ];
 /// The sizes: the long edge in px, null for the original (the crop's own size). Custom takes the typed number.
 const EXPORT_SIZES = [
@@ -25,6 +26,8 @@ const EXPORT_CUSTOM_KEY = "sl.exportCustomPx";
 const EXPORT_STRIP_ROWS = 3;
 const EXPORT_TILE_PX = 84; // a thumbnail's side in the strip; its height with the gap sets the strip's cap
 const EXPORT_TILE_GAP = 6;
+/// A strip of thousands of thumbnails is drawn in pieces, one piece a frame, so building it never holds the page (PRINCIPLES 6b: nothing blocks the UI).
+const EXPORT_THUMB_CHUNK = 120;
 const EXPORT_QUALITY_LINE = "JPEG, quality 100"; // until JW answers 210 (quality 100 or the encoder's usual high setting)
 
 const exportScreen = {
@@ -32,12 +35,13 @@ const exportScreen = {
   size: "original",
   custom: 4096,
   dir: "",
-  lists: { selected: [], shortlist: [], picks: [] },
+  lists: { selected: [], shortlist: [], picks: [], unrejected: [] },
   clashes: 0,
   clashToken: 0,
   run: null, // { task } while the export is made and after it: the polled status is `status`
   status: null,
   poll: 0,
+  fillToken: 0,
   error: "",
 };
 
@@ -51,6 +55,7 @@ function exportListsNow() {
     selected: once(sel),
     shortlist: once(all.filter((f) => shortlistedOf(f.path)).map((f) => f.path)),
     picks: once(all.filter((f) => SL.flagOf(f.path) === 1).map((f) => f.path)),
+    unrejected: once(all.filter((f) => SL.flagOf(f.path) !== -1).map((f) => f.path)),
   };
 }
 
@@ -81,6 +86,20 @@ function exportCurrentPaths() {
   return exportScreen.lists[exportScreen.source] || [];
 }
 
+function exportThumbHtml(p) {
+  return `<img class="export-thumb" alt="" draggable="false" loading="lazy" src="${esc(thumbSrc(p, 160))}" title="${esc(p.split(/[\\/]/).pop())}">`;
+}
+
+/// The rest of a long strip, one piece a frame; a newer draw (the tile changed, the screen left) stops the old one.
+function exportFillStrip(token) {
+  const strip = $("export-strip"), paths = exportCurrentPaths();
+  if (!strip || token !== exportScreen.fillToken) return;
+  const have = strip.querySelectorAll("img.export-thumb").length;
+  if (have >= paths.length) return;
+  strip.insertAdjacentHTML("beforeend", paths.slice(have, have + EXPORT_THUMB_CHUNK).map(exportThumbHtml).join(""));
+  requestAnimationFrame(() => exportFillStrip(token));
+}
+
 /// The page, from the state. `st` is `exportScreen` (or a copy in a test); `recent` the recent folders, newest first.
 function exportHtml(st, recent) {
   const paths = st.lists[st.source] || [];
@@ -93,14 +112,14 @@ function exportHtml(st, recent) {
       s.id === "custom" ? `<span class="export-custom"><input type="number" id="export-custom-px" min="${EXPORT_CUSTOM_MIN}" max="${EXPORT_CUSTOM_MAX}" step="1" value="${st.custom}" aria-label="Custom long edge in pixels"> px</span>` : ""
     }</button>`;
   const { bad } = exportEdge(st.size, st.custom);
-  const thumbs = paths.map((p) => `<img class="export-thumb" alt="" draggable="false" loading="lazy" src="${esc(thumbSrc(p, 160))}" title="${esc(p.split(/[\\/]/).pop())}">`).join("");
+  const thumbs = paths.slice(0, EXPORT_THUMB_CHUNK).map(exportThumbHtml).join("");
   const options = recent.map((r) => `<option value="${esc(r)}"></option>`).join("");
   const n = paths.length;
   const names = !st.dir ? "" : st.clashes ? `${st.clashes} of these names are already in that folder: ${st.clashes === 1 ? "it is" : "they are"} saved as -2, -3 and so on, never over the file there.` : "Every name is free in that folder. A name already there is never overwritten.";
   const can = n > 0 && !!st.dir.trim() && !bad;
   return `<div class="export-wrap">
     <h3 class="export-h">Which photos</h3>
-    <div class="mask-tiles export-tiles" role="radiogroup" aria-label="Which photos">${EXPORT_SOURCES.map(tile).join("")}</div>
+    <div class="mask-tiles export-tiles export-sources" role="radiogroup" aria-label="Which photos">${EXPORT_SOURCES.map(tile).join("")}</div>
     <div class="export-strip" id="export-strip" style="max-height:${exportStripMaxPx()}px">${thumbs || '<span class="export-none">No photos to export</span>'}</div>
     <h3 class="export-h">Where</h3>
     <div class="export-where"><input type="text" id="export-dir" class="export-dir" list="export-recent" value="${esc(st.dir)}" placeholder="A folder outside your library" spellcheck="false" aria-label="Export folder"><datalist id="export-recent">${options}</datalist><button type="button" class="btn" id="export-choose">Choose…</button></div>
@@ -138,6 +157,8 @@ function renderExport() {
   const st = exportScreen;
   host.innerHTML = st.run ? exportProgressHtml(st.status || { total: 0, index: 0, current: "", written: [], problems: [], done: false, cancelled: false }) : exportHtml(st, exportRecent());
   exportWire(host);
+  const token = ++st.fillToken;
+  if (!st.run && exportCurrentPaths().length > EXPORT_THUMB_CHUNK) requestAnimationFrame(() => exportFillStrip(token));
 }
 
 function exportRecent() {
@@ -146,6 +167,7 @@ function exportRecent() {
 }
 
 function exportBack() {
+  exportScreen.fillToken++;
   clearInterval(exportScreen.poll);
   exportScreen.poll = 0;
   exportScreen.run = null;
