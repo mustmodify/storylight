@@ -2770,6 +2770,14 @@ impl Viewport {
         Self::with_gpu(instance, None, width, height, format, true, clock)
     }
 
+    /// A probe's viewport (#969): offscreen, on an instance the probe built (another shader compiler or another backend).
+    #[cfg(test)]
+    fn offscreen_on(instance: wgpu::Instance, width: u32, height: u32, format: wgpu::TextureFormat) -> Result<Self> {
+        let mut clock = StageClock::start();
+        clock.lap("instance + surface");
+        Self::with_gpu(instance, None, width, height, format, true, clock)
+    }
+
     fn with_gpu(
         instance: wgpu::Instance,
         surface: Option<wgpu::Surface<'static>>,
@@ -5427,6 +5435,36 @@ mod tests {
                 };
                 eprintln!("PROBE round {round} {name}: {}", init_report(&vp.init_stages, vp.init_total_ms));
             }
+        }
+    }
+
+    /// #969 DXC trial and Vulkan comparison (a probe, branch only): the same viewport start-up with FXC, with Microsoft's DXC loaded from the
+    /// Windows SDK (never copied anywhere), and on Vulkan. Run by hand: `-- --ignored --nocapture probe_dxc_and_vulkan`.
+    #[test]
+    #[ignore = "a probe: needs the GPU and the Windows SDK's dxcompiler.dll and dxil.dll; prints timings"]
+    fn probe_dxc_and_vulkan() {
+        let sdk = r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64";
+        let flags = wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL; // a release-like build's
+        let make = |name: &str, backends: wgpu::Backends, compiler: wgpu::Dx12Compiler| {
+            let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+                backends,
+                flags,
+                backend_options: wgpu::BackendOptions { dx12: wgpu::Dx12BackendOptions { shader_compiler: compiler }, ..Default::default() },
+            });
+            match Viewport::offscreen_on(instance, 64, 64, wgpu::TextureFormat::Rgba8Unorm) {
+                Ok(vp) => eprintln!("PROBE {name}: {}", init_report(&vp.init_stages, vp.init_total_ms)),
+                Err(e) => eprintln!("PROBE {name}: FAILED {e:?}"),
+            }
+        };
+        let dxc = || wgpu::Dx12Compiler::DynamicDxc {
+            dxc_path: format!(r"{sdk}\dxcompiler.dll"),
+            dxil_path: format!(r"{sdk}\dxil.dll"),
+            max_shader_model: wgpu::DxcShaderModel::V6_7,
+        };
+        for round in 1..=2 {
+            make(&format!("round {round} FXC optimised (DX12)"), wgpu::Backends::DX12, wgpu::Dx12Compiler::Fxc);
+            make(&format!("round {round} DXC from the SDK (DX12)"), wgpu::Backends::DX12, dxc());
+            make(&format!("round {round} Vulkan"), wgpu::Backends::VULKAN, wgpu::Dx12Compiler::Fxc);
         }
     }
 
