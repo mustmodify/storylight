@@ -5531,6 +5531,85 @@ mod tests {
         }
     }
 
+    /// #969 draw times (a probe, branch only), alternating four compilers/flag sets so drift hits all alike: FXC optimised (release-like flags),
+    /// FXC with the debug flags (what JW's debug build runs today), DXC optimised (wgpu passes DXC no -O flag: the default, O3), DXC with the debug
+    /// flags (-Zi -Od). Three workloads per frame: the fit picture, a 1:1 window of 1600x1000 photosites (Develop at 100%), and one full export.
+    /// 5 warm-ups, then 30 timed draws each; median and p90. STORYLIGHT_PROBE_FRAMES = raw paths separated by ';'.
+    #[test]
+    #[ignore = "a probe: needs the GPU, the SDK's DXC and STORYLIGHT_PROBE_FRAMES"]
+    fn probe_draw_times_four_ways() {
+        let frames = std::env::var("STORYLIGHT_PROBE_FRAMES").expect("set STORYLIGHT_PROBE_FRAMES");
+        let sdk = r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64";
+        let optimised = wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL;
+        let debugging = wgpu::InstanceFlags::debugging();
+        let inst = |dxc: bool, flags: wgpu::InstanceFlags| {
+            let compiler = if dxc {
+                wgpu::Dx12Compiler::DynamicDxc { dxc_path: format!(r"{sdk}\dxcompiler.dll"), dxil_path: format!(r"{sdk}\dxil.dll"), max_shader_model: wgpu::DxcShaderModel::V6_7 }
+            } else {
+                wgpu::Dx12Compiler::Fxc
+            };
+            wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, flags, backend_options: wgpu::BackendOptions { dx12: wgpu::Dx12BackendOptions { shader_compiler: compiler }, ..Default::default() } })
+        };
+        let fmt = wgpu::TextureFormat::Rgba8Unorm;
+        let names = ["FXC optimised", "FXC debug (today)", "DXC optimised", "DXC debug"];
+        let mut vps = Vec::new();
+        for (dxc, flags) in [(false, optimised), (false, debugging), (true, optimised), (true, debugging)] {
+            match Viewport::offscreen_on(inst(dxc, flags), 1600, 1000, fmt) {
+                Ok(v) => vps.push(v),
+                Err(_) => {
+                    no_gpu("DX12 adapter");
+                    return;
+                }
+            }
+        }
+        let edit = |p: &mut PipelineParams| {
+            p.exposure_ev = 0.6; p.contrast = 0.3; p.highlights = -0.5; p.shadows = 0.5; p.whites = 0.2; p.blacks = -0.2;
+            p.texture = 0.5; p.clarity = 0.4; p.dehaze = 0.3; p.vibrance = 0.3; p.saturation = 0.1; p.temp = 0.1;
+            p.sharpen_amount = 0.6; p.noise_luminance = 0.3; p.vignette_amount = -0.3; p.hsl_sat[2] = 0.4; p.hsl_hue[5] = 0.2;
+        };
+        let stat = |mut v: Vec<f64>| {
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            (v[v.len() / 2], v[(v.len() * 9 / 10).min(v.len() - 1)])
+        };
+        for path in frames.split(';').filter(|p| !p.is_empty()) {
+            let file = Path::new(path).file_name().unwrap().to_string_lossy().to_string();
+            for vp in vps.iter_mut() {
+                vp.load_image(Path::new(path)).expect("load the frame");
+                edit(&mut vp.params);
+            }
+            let (fw, fh) = vps[0].export_frame_size().expect("a frame");
+            let win = [0.35f32, 0.35, 1600.0 / fw as f32, 1000.0 / fh as f32];
+            for (work, reps) in [("fit 1600", 35usize), ("1:1 window 1600x1000", 35)] {
+                let mut times = vec![Vec::<f64>::new(); 4];
+                for i in 0..reps {
+                    for (k, vp) in vps.iter_mut().enumerate() {
+                        let t = std::time::Instant::now();
+                        if work.starts_with("fit") { vp.export_fit_rgb8(1600).expect("draw"); } else { vp.export_window_rgb8(win).expect("draw"); }
+                        let ms = t.elapsed().as_secs_f64() * 1000.0;
+                        if i >= 5 { times[k].push(ms); }
+                    }
+                }
+                for (k, t) in times.into_iter().enumerate() {
+                    let (med, p90) = stat(t);
+                    eprintln!("PROBE {file} {work} {}: median {med:.1} ms, p90 {p90:.1} ms", names[k]);
+                }
+            }
+            let mut full = vec![Vec::<f64>::new(); 4];
+            for _ in 0..3 {
+                for (k, vp) in vps.iter_mut().enumerate() {
+                    let t = std::time::Instant::now();
+                    let img = vp.export_rgb8(2048, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export");
+                    full[k].push(t.elapsed().as_secs_f64() * 1000.0);
+                    if k == 0 { eprintln!("PROBE {file} full export is {}x{}, {} tiles", img.w, img.h, img.times.tiles); }
+                }
+            }
+            for (k, t) in full.into_iter().enumerate() {
+                let (med, _) = stat(t.clone());
+                eprintln!("PROBE {file} full export {}: median of 3 {med:.0} ms (runs {:?})", names[k], t.iter().map(|x| x.round() as i64).collect::<Vec<_>>());
+            }
+        }
+    }
+
     /// #969: a real viewport (needs a GPU) records every stage of its start-up, the passes one by one, and the histogram's compile reports
     /// itself from its own thread when it ends.
     #[test]
