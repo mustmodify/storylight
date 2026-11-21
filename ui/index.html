@@ -1695,6 +1695,29 @@
     .mask-bar { display: flex; gap: 8px; padding: 6px 0; }
     /* The Masks tab (#853): the list of masks, the 3-across tiles that make one, and one mask's settings behind a Back bar */
     .mask-section-head { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); margin: 10px 0 6px; }
+    /* the Export screen (#954): the tiles are the masks' tiles, used as radio buttons */
+    .export-screen { max-width: 760px; margin: 0 auto; padding: 14px 18px 40px; }
+    .export-head { display: flex; align-items: center; gap: 10px; }
+    .export-title { margin: 0; font-size: 18px; }
+    .export-h { margin: 18px 0 8px; font-size: 13px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
+    .mask-tiles.export-tiles { grid-template-columns: repeat(3, 1fr); }
+    .mask-tiles.export-sizes { grid-template-columns: repeat(4, 1fr); }
+    .export-tile.on { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+    .export-custom { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--dim); }
+    .export-custom input { width: 64px; background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 2px 4px; font: inherit; }
+    .export-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; overflow-y: auto; align-content: flex-start; }
+    .export-thumb { width: 84px; height: 84px; object-fit: cover; border-radius: 4px; background: #0c0c0e; }
+    .export-none { color: var(--dim); font-size: 12px; padding: 14px 0; }
+    .export-where { display: flex; gap: 8px; }
+    .export-dir { flex: 1; min-width: 0; background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; }
+    .export-line { margin: 8px 0 0; font-size: 12px; color: var(--dim); }
+    .export-warn { margin: 8px 0 0; font-size: 12px; color: #e0a040; }
+    .export-go { display: flex; gap: 8px; margin-top: 18px; }
+    .export-now { max-width: 320px; max-height: 240px; border-radius: 6px; display: block; }
+    .export-nowname { font-size: 12px; color: var(--dim); margin: 4px 0 10px; }
+    .export-bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+    .export-fill { height: 100%; background: var(--accent); transition: width .3s; }
+    .export-fails { font-size: 12px; color: #e0a040; padding-left: 18px; }
     .mask-tiles-sub { font-size: 12px; color: var(--dim); margin: 6px 0 4px; }
     /* a mask's card: the list's row and the open mask's header are the same thing (#853) */
     .mask-card-bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: var(--raised); border: 1px solid var(--line, #444); border-radius: 8px; }
@@ -2253,6 +2276,14 @@
   </section>
 
   <!-- ---------------- import ---------------- -->
+  <!-- ---------------- Export photos (ui/export.js, #954): a view without a tab, opened from the collection's Utilities card ---------------- -->
+  <section id="view-export" class="view">
+    <div class="export-screen">
+      <div class="actions export-head"><h2 class="export-title">Export photos</h2><span style="flex:1"></span><button type="button" class="btn" id="export-head-back">Back to collection</button></div>
+      <div id="export-body"></div>
+    </div>
+  </section>
+
   <section id="view-import" class="view">
     <div class="import-wrap">
       <!-- the actions row (STYLE.md, Screen layout): Import has no name or metadata to put above it -->
@@ -2775,6 +2806,7 @@
   <script src="./renderfill.js"></script>
   <script src="./marks.js"></script>
   <script src="./hdr.js"></script>
+  <script src="./export.js"></script>
   <script src="./gantt.js"></script>
   <script src="./palette-words.js"></script>
   <script src="./palette.js"></script>

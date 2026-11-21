@@ -465,6 +465,7 @@ function goOut() {
   if (closeOnTop()) return;
   if (previewViewIsOpen() && onScreen("library")) { previewViewClose(); return; }
   if (onScreen("hdr")) { hdrClose(); return; }
+  if (onScreen("export")) { exportBack(); return; } // Back from the Export screen is the collection it came from (#954)
   if (onScreen("library") && stackOpen()) { closeLoupeByUser(); return; }
   // Zoomed in Develop: Back steps out one zoom level before it leaves (JW).
   if (onScreen("develop") && zoomOutOne()) return;

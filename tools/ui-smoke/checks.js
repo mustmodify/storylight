@@ -20592,7 +20592,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "auroraBackground", "auroraTheme"];
+      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "auroraBackground", "auroraTheme", "EXPORT_CUSTOM_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];
@@ -20684,6 +20684,68 @@
           }
         }
       } finally { host.remove(); }
+    });
+
+    // --- the Export screen (#954): which photos, the strip, where, the size, the names, then the progress ---
+    section("the Export screen (#954)", () => {
+      const lists = (s, h, p) => ({ selected: Array.from({ length: s }, (_, i) => `E:/x/S${i}.cr2`), shortlist: Array.from({ length: h }, (_, i) => `E:/x/H${i}.cr2`), picks: Array.from({ length: p }, (_, i) => `E:/x/P${i}.cr2`) });
+      ok("the default tile: two or more selected -> Selected", exportDefaultSource(lists(2, 5, 5)) === "selected");
+      ok("the default tile: one selected with a shortlist -> Shortlist", exportDefaultSource(lists(1, 3, 5)) === "shortlist");
+      ok("the default tile: none selected with a shortlist -> Shortlist", exportDefaultSource(lists(0, 3, 5)) === "shortlist");
+      ok("the default tile: no selection and no shortlist -> Picks", exportDefaultSource(lists(0, 0, 4)) === "picks");
+      ok("the size choices: the original has no edge, Small 1024, Medium 2048, Custom what is typed within 100-20000", exportEdge("original", 0).edge === null && exportEdge("small", 0).edge === 1024 && exportEdge("medium", 0).edge === 2048 && exportEdge("custom", 3000).edge === 3000 && exportEdge("custom", 99).bad && exportEdge("custom", 20001).bad && !exportEdge("custom", 100).bad && !exportEdge("custom", 20000).bad && exportEdge("custom", "abc").bad);
+      const was = { screen: SL.getState().view.screen, lists: exportScreen.lists, source: exportScreen.source, size: exportScreen.size, dir: exportScreen.dir, run: exportScreen.run, status: exportScreen.status };
+      const settingsWas = SL.getState().data.settings;
+      try {
+        SL.dispatch({ type: "fact/settings.loaded", settings: { ...settingsWas, export_recent: ["E:/out/c", "E:/out/b", "E:/out/a"], export_folder: "E:/out/c" } });
+        Object.assign(exportScreen, { lists: lists(0, 40, 0), source: "shortlist", size: "original", dir: "E:/out/c", run: null, status: null, clashes: 0, error: "" });
+        showView("export");
+        renderExport();
+        const host = $("export-body");
+        const tile = (id) => host.querySelector(`[data-export-source="${id}"]`);
+        ok("a tile with no photos is disabled; the others are not", tile("selected").disabled && !tile("shortlist").disabled && tile("picks").disabled);
+        ok("the tiles are radio buttons, the chosen one checked", host.querySelector('[role="radiogroup"]') && tile("shortlist").getAttribute("aria-checked") === "true" && tile("selected").getAttribute("aria-checked") === "false");
+        const strip = $("export-strip");
+        ok("the strip shows the chosen photos, 40 of them", strip.querySelectorAll("img.export-thumb").length === 40);
+        ok("the strip is capped at three rows of tiles, and scrolls past them", strip.getBoundingClientRect().height <= exportStripMaxPx() + 1 && strip.scrollHeight > strip.clientHeight, `${strip.getBoundingClientRect().height} cap ${exportStripMaxPx()} scroll ${strip.scrollHeight}/${strip.clientHeight}`);
+        exportScreen.lists = lists(3, 40, 7);
+        renderExport();
+        host.querySelector('[data-export-source="picks"]').click();
+        ok("clicking Picks puts the 7 picks in the strip at once", $("export-strip").querySelectorAll("img.export-thumb").length === 7 && /Export 7 photos/.test($("export-run").textContent));
+        ok("the folder field offers the three recent folders, newest first", [...host.querySelectorAll("#export-recent option")].map((o) => o.value).join("|") === "E:/out/c|E:/out/b|E:/out/a");
+        ok("the quality line says what is written", /JPEG, quality 100/.test($("export-quality").textContent));
+        host.querySelector('[data-export-size="small"]').click();
+        ok("the Small tile is chosen (1024 px)", exportScreen.size === "small" && exportEdge(exportScreen.size, exportScreen.custom).edge === 1024 && $("export-body").querySelector('[data-export-size="small"]').getAttribute("aria-checked") === "true");
+        const px = $("export-custom-px");
+        px.value = "50";
+        px.dispatchEvent(new Event("input"));
+        ok("a custom size under 100 px says so and cannot be exported", exportScreen.size === "custom" && $("export-run").disabled && !!$("export-bad"));
+        px.value = "3000";
+        px.dispatchEvent(new Event("input"));
+        ok("a custom size of 3000 px is accepted and remembered", !$("export-run").disabled && localStorage.getItem(EXPORT_CUSTOM_KEY) === "3000");
+        exportScreen.dir = "";
+        renderExport();
+        ok("with no folder there is nothing to export into", $("export-run").disabled);
+        exportScreen.dir = "E:/out/c";
+        exportScreen.clashes = 2;
+        renderExport();
+        ok("the screen says how many names are already in the folder, and that they are numbered, never overwritten", /2 of these names are already in that folder/.test($("export-names").textContent) && /-2, -3/.test($("export-names").textContent));
+        exportScreen.clashes = 0;
+        renderExport();
+        ok("with no clashes it says every name is free, and that an existing one is never overwritten", /Every name is free/.test($("export-names").textContent) && /never overwritten/.test($("export-names").textContent));
+        // the progress and the end
+        const st = { task: 7, total: 4, index: 2, current: "E:/x/P1.cr2", written: ["E:/out/c/P0.jpg"], problems: [], done: false, cancelled: false };
+        const prog = document.createElement("div");
+        prog.innerHTML = exportProgressHtml(st);
+        ok("progress: photo n of N, the current thumbnail and a Cancel button", /Exporting photo 2 of 4/.test(prog.textContent) && !!prog.querySelector("img.export-now") && !!prog.querySelector("#export-cancel"));
+        prog.innerHTML = exportProgressHtml({ ...st, done: true, written: ["a", "b", "c"], problems: [["E:/x/P3.cr2", "no decoder"]] });
+        ok("done: N exported, the failure listed, Open folder and Back to collection", /3 exported, 1 failed/.test(prog.textContent) && /P3\.cr2/.test(prog.textContent) && !!prog.querySelector("#export-open") && !!prog.querySelector("#export-back"));
+        ok("the Utilities card has Export photos...", /Export photos/.test(utilitiesCardHtml()));
+      } finally {
+        exportScreen.lists = was.lists; exportScreen.source = was.source; exportScreen.size = was.size; exportScreen.dir = was.dir; exportScreen.run = was.run; exportScreen.status = was.status;
+        SL.dispatch({ type: "fact/settings.loaded", settings: settingsWas });
+        showView(was.screen);
+      }
     });
 
     // --- the aurora (#137): the splash's own colours over the unchanged background; off when plain ---

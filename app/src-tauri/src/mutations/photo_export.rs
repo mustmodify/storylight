@@ -43,7 +43,7 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
     }
     let out_dir = c.msg.payload.get("out_dir").and_then(Value::as_str);
     let cat = CATALOG.get().cloned().ok_or("the catalog is not ready")?;
-    let task = crate::export::start_export(cat, paths, out_dir, super::actor_of(&c.msg.payload))?;
+    let task = crate::export::start_export(cat, paths, out_dir, None, super::actor_of(&c.msg.payload))?;
     Ok(Run::Done(json!({ "task": task })))
 }
 

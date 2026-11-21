@@ -778,6 +778,7 @@ const views = {
   settings: $("view-settings"), // the Settings tab (#674)
   hdr: $("view-hdr"), // the HDR merge screen (ui/hdr.js): no tab, opened from a bracket's badge
   dev: $("view-dev"),
+  export: $("view-export"), // the Export screen (ui/export.js): no tab, opened from the collection's Utilities > Export photos (#954)
 };
 const tabs = {
   home: $("tab-home"),

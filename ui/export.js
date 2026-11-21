@@ -1,0 +1,292 @@
+// The Export screen (#954, part of #84; JW 2026-11-21 items 209 and 218): opened from the collection's Utilities > "Export photos...", a view of its own
+// like Import (Esc or Back returns to the collection). Top to bottom: which photos (Selected / Shortlist / Picks, three tiles used as radio buttons),
+// the photos themselves (a strip of thumbnails, at most three rows, then it scrolls), where (a folder field that offers the three most recent export
+// folders, and Choose...), the size (Original / Small 1024 / Medium 2048 / Custom px), a line on what will be written, the names already taken in that
+// folder, and the Export button, which gives way to the progress and then to "N exported".
+//
+// The screen's state is ONE object, `exportScreen`; the page is drawn from it by `exportHtml` (pure: state in, HTML out, so ui-smoke can call it).
+// The work is the backend's `photo_export_run` (one task for all the photos; originals' names, never overwritten) and `export_status` (polled while
+// it runs: photo n of N, the current one, what was written and what failed).
+
+const EXPORT_SOURCES = [
+  { id: "selected", label: "Selected" },
+  { id: "shortlist", label: "Shortlist" },
+  { id: "picks", label: "Picks" },
+];
+/// The sizes: the long edge in px, null for the original (the crop's own size). Custom takes the typed number.
+const EXPORT_SIZES = [
+  { id: "original", label: "Original size", note: "full resolution", edge: null },
+  { id: "small", label: "Small", note: "1024 px long edge", edge: 1024 },
+  { id: "medium", label: "Medium", note: "2048 px long edge", edge: 2048 },
+  { id: "custom", label: "Custom", note: "" },
+];
+const EXPORT_CUSTOM_MIN = 100, EXPORT_CUSTOM_MAX = 20000; // the backend's range (export.rs EXPORT_LONG_EDGE_MIN / MAX)
+const EXPORT_CUSTOM_KEY = "sl.exportCustomPx";
+const EXPORT_STRIP_ROWS = 3;
+const EXPORT_TILE_PX = 84; // a thumbnail's side in the strip; its height with the gap sets the strip's cap
+const EXPORT_TILE_GAP = 6;
+const EXPORT_QUALITY_LINE = "JPEG, quality 100"; // until JW answers 210 (quality 100 or the encoder's usual high setting)
+
+const exportScreen = {
+  source: "shortlist",
+  size: "original",
+  custom: 4096,
+  dir: "",
+  lists: { selected: [], shortlist: [], picks: [] },
+  clashes: 0,
+  clashToken: 0,
+  run: null, // { task } while the export is made and after it: the polled status is `status`
+  status: null,
+  poll: 0,
+  error: "",
+};
+
+/// The photos each tile stands for, from what the collection page shows now: the selected stacks and singles (or the selected frames of the open
+/// drawer), the shortlisted photos, the picked ones. Paths, each once.
+function exportListsNow() {
+  const sel = typeof stackOpen === "function" && stackOpen() ? drawerLabelPaths() : gridLabelPaths();
+  const all = (typeof groupings !== "undefined" ? groupings : []).flatMap((g) => g.frames || []);
+  const once = (a) => [...new Set(a)];
+  return {
+    selected: once(sel),
+    shortlist: once(all.filter((f) => shortlistedOf(f.path)).map((f) => f.path)),
+    picks: once(all.filter((f) => SL.flagOf(f.path) === 1).map((f) => f.path)),
+  };
+}
+
+/// The tile that starts selected: Selected when more than one photo is selected, else Shortlist when it has any, else Picks; none of them has a
+/// photo: Selected (all three tiles are off then).
+function exportDefaultSource(lists) {
+  if (lists.selected.length > 1) return "selected";
+  if (lists.shortlist.length) return "shortlist";
+  if (lists.picks.length) return "picks";
+  return lists.selected.length ? "selected" : "shortlist";
+}
+
+/// The long edge to ask for: null (the original), 1024, 2048, or the custom number clamped to the range; NaN custom -> null edge with `bad`.
+function exportEdge(size, custom) {
+  const s = EXPORT_SIZES.find((x) => x.id === size) || EXPORT_SIZES[0];
+  if (s.id !== "custom") return { edge: s.edge, bad: false };
+  const n = Math.round(Number(custom));
+  const bad = !Number.isFinite(n) || n < EXPORT_CUSTOM_MIN || n > EXPORT_CUSTOM_MAX;
+  return { edge: bad ? null : n, bad };
+}
+
+/// The strip's tallest height: three rows of tiles and the gaps between them.
+function exportStripMaxPx() {
+  return EXPORT_STRIP_ROWS * EXPORT_TILE_PX + (EXPORT_STRIP_ROWS - 1) * EXPORT_TILE_GAP;
+}
+
+function exportCurrentPaths() {
+  return exportScreen.lists[exportScreen.source] || [];
+}
+
+/// The page, from the state. `st` is `exportScreen` (or a copy in a test); `recent` the recent folders, newest first.
+function exportHtml(st, recent) {
+  const paths = st.lists[st.source] || [];
+  const tile = (t) => {
+    const n = st.lists[t.id].length;
+    return `<button type="button" class="mask-tile export-tile${st.source === t.id ? " on" : ""}" data-export-source="${t.id}" role="radio" aria-checked="${st.source === t.id}"${n ? "" : " disabled"}><span class="mask-tile-word">${t.label}</span><span class="mask-tile-note">${n} photo${n === 1 ? "" : "s"}</span></button>`;
+  };
+  const sizeTile = (s) =>
+    `<button type="button" class="mask-tile export-tile${st.size === s.id ? " on" : ""}" data-export-size="${s.id}" role="radio" aria-checked="${st.size === s.id}"><span class="mask-tile-word">${s.label}</span><span class="mask-tile-note">${s.id === "custom" ? "" : s.note}</span>${
+      s.id === "custom" ? `<span class="export-custom"><input type="number" id="export-custom-px" min="${EXPORT_CUSTOM_MIN}" max="${EXPORT_CUSTOM_MAX}" step="1" value="${st.custom}" aria-label="Custom long edge in pixels"> px</span>` : ""
+    }</button>`;
+  const { bad } = exportEdge(st.size, st.custom);
+  const thumbs = paths.map((p) => `<img class="export-thumb" alt="" draggable="false" loading="lazy" src="${esc(thumbSrc(p, 160))}" title="${esc(p.split(/[\\/]/).pop())}">`).join("");
+  const options = recent.map((r) => `<option value="${esc(r)}"></option>`).join("");
+  const n = paths.length;
+  const names = !st.dir ? "" : st.clashes ? `${st.clashes} of these names are already in that folder: ${st.clashes === 1 ? "it is" : "they are"} saved as -2, -3 and so on, never over the file there.` : "Every name is free in that folder. A name already there is never overwritten.";
+  const can = n > 0 && !!st.dir.trim() && !bad;
+  return `<div class="export-wrap">
+    <h3 class="export-h">Which photos</h3>
+    <div class="mask-tiles export-tiles" role="radiogroup" aria-label="Which photos">${EXPORT_SOURCES.map(tile).join("")}</div>
+    <div class="export-strip" id="export-strip" style="max-height:${exportStripMaxPx()}px">${thumbs || '<span class="export-none">No photos to export</span>'}</div>
+    <h3 class="export-h">Where</h3>
+    <div class="export-where"><input type="text" id="export-dir" class="export-dir" list="export-recent" value="${esc(st.dir)}" placeholder="A folder outside your library" spellcheck="false" aria-label="Export folder"><datalist id="export-recent">${options}</datalist><button type="button" class="btn" id="export-choose">Choose…</button></div>
+    <h3 class="export-h">Size</h3>
+    <div class="mask-tiles export-tiles export-sizes" role="radiogroup" aria-label="Size">${EXPORT_SIZES.map(sizeTile).join("")}</div>
+    ${bad ? `<p class="export-warn" id="export-bad">The long edge is between ${EXPORT_CUSTOM_MIN} and ${EXPORT_CUSTOM_MAX} px.</p>` : ""}
+    <p class="export-line" id="export-quality">${EXPORT_QUALITY_LINE}</p>
+    <p class="export-line" id="export-names">Each file keeps its original name with .jpg. ${esc(names)}</p>
+    ${st.error ? `<p class="export-warn" id="export-error">${esc(st.error)}</p>` : ""}
+    <div class="export-go"><button type="button" class="btn primary" id="export-run"${can ? "" : " disabled"}>Export ${n} photo${n === 1 ? "" : "s"}</button></div>
+  </div>`;
+}
+
+/// The progress and the end: photo n of N with the current one's thumbnail and Cancel; then "N exported" with the failures, Open folder and Back.
+function exportProgressHtml(s) {
+  const name = (p) => esc(String(p || "").split(/[\\/]/).pop());
+  if (!s.done) {
+    const pct = s.total ? Math.round(((Math.max(s.index, 1) - 1) / s.total) * 100) : 0;
+    return `<div class="export-wrap export-progress"><h3 class="export-h">Exporting photo ${Math.max(s.index, 1)} of ${s.total}</h3>
+      ${s.current ? `<img class="export-now" alt="" src="${esc(thumbSrc(s.current, 320))}"><div class="export-nowname">${name(s.current)}</div>` : ""}
+      <div class="export-bar"><div class="export-fill" style="width:${pct}%"></div></div>
+      <div class="export-go"><button type="button" class="btn" id="export-cancel">Cancel</button></div></div>`;
+  }
+  const n = s.written.length;
+  const fails = s.problems.filter(([, why]) => why !== "cancelled");
+  return `<div class="export-wrap export-done"><h3 class="export-h" id="export-result">${n} exported${s.cancelled ? ", then cancelled" : ""}${fails.length ? `, ${fails.length} failed` : ""}</h3>
+    ${fails.length ? `<ul class="export-fails">${fails.map(([p, why]) => `<li><b>${name(p)}</b>: ${esc(why)}</li>`).join("")}</ul>` : ""}
+    <div class="export-go"><button type="button" class="btn" id="export-open">Open folder</button><button type="button" class="btn primary" id="export-back">Back to collection</button></div></div>`;
+}
+
+/// Draw the screen: the form, the progress or the result, whichever the state is in.
+function renderExport() {
+  const host = $("export-body");
+  if (!host) return;
+  const st = exportScreen;
+  host.innerHTML = st.run ? exportProgressHtml(st.status || { total: 0, index: 0, current: "", written: [], problems: [], done: false, cancelled: false }) : exportHtml(st, exportRecent());
+  exportWire(host);
+}
+
+function exportRecent() {
+  const r = (typeof settings !== "undefined" && settings && settings.export_recent) || [];
+  return r.slice(0, 3);
+}
+
+function exportBack() {
+  clearInterval(exportScreen.poll);
+  exportScreen.poll = 0;
+  exportScreen.run = null;
+  exportScreen.status = null;
+  showLibrary(); // the collection that was open
+}
+
+function exportWire(host) {
+  const st = exportScreen;
+  host.querySelectorAll("[data-export-source]").forEach((b) => (b.onclick = () => {
+    if (b.disabled) return;
+    st.source = b.dataset.exportSource;
+    st.error = "";
+    renderExport();
+    exportCheckNames();
+  }));
+  host.querySelectorAll("[data-export-size]").forEach((b) => (b.onclick = (e) => {
+    if (e.target && e.target.id === "export-custom-px") return;
+    st.size = b.dataset.exportSize;
+    renderExport();
+  }));
+  const px = host.querySelector("#export-custom-px");
+  if (px) {
+    px.onfocus = () => { if (st.size !== "custom") { st.size = "custom"; renderExport(); $("export-custom-px").focus(); } };
+    px.oninput = () => {
+      st.custom = px.value;
+      st.size = "custom";
+      const { bad } = exportEdge("custom", px.value);
+      if (!bad) try { localStorage.setItem(EXPORT_CUSTOM_KEY, String(Math.round(Number(px.value)))); } catch (_) {}
+      host.querySelector("#export-run").disabled = !(exportCurrentPaths().length && st.dir.trim() && !bad);
+      const warn = host.querySelector("#export-bad");
+      if (warn) warn.hidden = !bad;
+      else if (bad) renderExport();
+    };
+  }
+  const dir = host.querySelector("#export-dir");
+  if (dir) {
+    dir.oninput = () => {
+      st.dir = dir.value;
+      host.querySelector("#export-run").disabled = !(exportCurrentPaths().length && st.dir.trim() && !exportEdge(st.size, st.custom).bad);
+    };
+    dir.onchange = () => { st.dir = dir.value.trim(); exportCheckNames(); };
+  }
+  const choose = host.querySelector("#export-choose");
+  if (choose) choose.onclick = async () => {
+    const picked = await open({ directory: true, defaultPath: st.dir || (settings && settings.export_folder) || undefined, title: "Choose the folder exports go to" });
+    if (!picked) return;
+    st.dir = picked;
+    renderExport();
+    exportCheckNames();
+  };
+  const go = host.querySelector("#export-run");
+  if (go) go.onclick = exportStart;
+  const cancel = host.querySelector("#export-cancel");
+  if (cancel) cancel.onclick = () => { if (st.run) cancelTask(st.run.task); cancel.disabled = true; };
+  const openBtn = host.querySelector("#export-open");
+  if (openBtn) openBtn.onclick = () => invoke("ingest_reveal", { path: st.dir }).catch(() => {});
+  const back = host.querySelector("#export-back");
+  if (back) back.onclick = exportBack;
+}
+
+/// How many names the chosen photos would find taken in the folder (asked of the backend; a late answer for an older choice is dropped).
+async function exportCheckNames() {
+  const st = exportScreen, token = ++st.clashToken;
+  if (!st.dir.trim()) { st.clashes = 0; return; }
+  try {
+    const n = await invoke("export_name_clashes", { dir: st.dir.trim(), paths: exportCurrentPaths() });
+    if (token !== st.clashToken || st.run) return;
+    st.clashes = n;
+    const line = $("export-names");
+    if (line) renderExport();
+  } catch (e) {
+    slog(`export: names not checked: ${e}`, "warn");
+  }
+}
+
+async function exportStart() {
+  const st = exportScreen;
+  const { edge, bad } = exportEdge(st.size, st.custom);
+  const paths = exportCurrentPaths();
+  if (bad || !paths.length || !st.dir.trim()) return;
+  st.error = "";
+  try {
+    const task = await invoke("photo_export_run", { paths, outDir: st.dir.trim(), longEdge: edge });
+    st.run = { task };
+    st.status = { task, total: paths.length, index: 0, current: "", written: [], problems: [], done: false, cancelled: false };
+    slog(`export started: ${paths.length} photo(s) to ${st.dir}${edge ? ` at ${edge} px` : ""}`);
+    renderExport();
+    clearInterval(st.poll);
+    st.poll = setInterval(exportPoll, 400);
+  } catch (e) {
+    st.error = String((e && e.message) || e);
+    slog(`export refused: ${st.error}`, "error");
+    renderExport();
+  }
+}
+
+async function exportPoll() {
+  const st = exportScreen;
+  if (!st.run) { clearInterval(st.poll); st.poll = 0; return; }
+  let s = null;
+  try { s = await invoke("export_status"); } catch (_) {}
+  if (!s || s.task !== st.run.task) return;
+  st.status = s;
+  if (s.done) {
+    clearInterval(st.poll);
+    st.poll = 0;
+    try { SL.dispatch({ type: "fact/settings.loaded", settings: await invoke("ingest_settings") }); } catch (_) {} // the folder is the newest recent one now
+  }
+  renderExport();
+}
+
+/// Open the screen for the open collection (the Utilities card's Export photos...).
+function openExportScreen() {
+  const st = exportScreen;
+  st.lists = exportListsNow();
+  st.source = exportDefaultSource(st.lists);
+  st.size = "original";
+  try { st.custom = Number(localStorage.getItem(EXPORT_CUSTOM_KEY)) || 4096; } catch (_) { st.custom = 4096; }
+  st.dir = (typeof settings !== "undefined" && settings && settings.export_folder) || "";
+  st.run = null;
+  st.status = null;
+  st.error = "";
+  st.clashes = 0;
+  showView("export");
+  setWindowTitle("Export photos");
+  renderExport();
+  exportCheckNames();
+}
+
+// Esc leaves the screen like Back (a typing field keeps its Esc)
+window.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !onScreen("export")) return;
+  if (e.target && e.target.matches && e.target.matches("input, textarea")) return;
+  e.preventDefault();
+  if (exportScreen.run && !(exportScreen.status && exportScreen.status.done)) return; // an export in progress is cancelled with its button
+  exportBack();
+});
+
+// the header's Back button
+{
+  const b = document.getElementById("export-head-back");
+  if (b) b.onclick = exportBack;
+}

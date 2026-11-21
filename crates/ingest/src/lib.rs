@@ -2839,6 +2839,9 @@ pub struct Settings {
     /// both set this one value.
     #[serde(default)]
     pub export_folder: String,
+    /// The last export folders, newest first, at most [`EXPORT_RECENT_MAX`] (the Export screen offers them; #954). `export_folder` is the first.
+    #[serde(default)]
+    pub export_recent: Vec<String>,
     /// Where the user keeps the lensfun lens database (its `data/db` folder), read for the
     /// lens corrections (#604). Empty until chosen; none of the database is bundled.
     #[serde(default)]
@@ -2968,6 +2971,7 @@ impl Default for Settings {
             show_flag_in_preview: true,
             advance_on_flag: false,
             export_folder: String::new(),
+            export_recent: Vec::new(),
             lensfun_folder: String::new(),
             lens_correction_default: true,
             rcd_preview_view: true,
@@ -2992,7 +2996,24 @@ impl Default for Settings {
     }
 }
 
+/// How many export folders the Export screen remembers (#954).
+pub const EXPORT_RECENT_MAX: usize = 3;
+
 impl Settings {
+    /// An export went to `dir`: it is the export folder now and the newest of the recent ones. A folder already in the list moves to the front (the
+    /// same folder written another way, by case or slash, counts as the same), and the list keeps at most [`EXPORT_RECENT_MAX`] (#954).
+    pub fn remember_export_folder(&mut self, dir: &str) {
+        let dir = dir.trim();
+        if dir.is_empty() {
+            return;
+        }
+        let key = |s: &str| s.trim().replace('\\', "/").trim_end_matches('/').to_lowercase();
+        self.export_recent.retain(|r| key(r) != key(dir));
+        self.export_recent.insert(0, dir.to_string());
+        self.export_recent.truncate(EXPORT_RECENT_MAX);
+        self.export_folder = dir.to_string();
+    }
+
     /// The listed folders split the way the rest of the program reads them (#896): `library_root` (the writable folder that holds the import destination),
     /// its excludes and Sensitive folders, `library_more` (every other writable folder), `overflow` (the read-only ones, read in place: #870) and the
     /// import destination, made to sit inside `library_root` (the root itself when empty or elsewhere). The same `list` always gives the same split.
@@ -3464,6 +3485,21 @@ mod thumb_size_tests {
 
 #[cfg(test)]
 mod settings_tests {
+    /// #954: the recent export folders: newest first, no repeats (a folder written another way is the same one), at most three; the first is the export folder.
+    #[test]
+    fn recent_export_folders_are_newest_first_without_repeats_and_at_most_three() {
+        let mut s = super::Settings::default();
+        for d in ["E:/a", "E:/b", "E:/c", "E:/d"] {
+            s.remember_export_folder(d);
+        }
+        assert_eq!(s.export_recent, ["E:/d", "E:/c", "E:/b"], "the oldest falls off");
+        s.remember_export_folder("e:\\C\\");
+        assert_eq!(s.export_recent, ["e:\\C\\", "E:/d", "E:/b"], "the same folder moves to the front, written as given");
+        assert_eq!(s.export_folder, "e:\\C\\");
+        s.remember_export_folder("  ");
+        assert_eq!(s.export_recent.len(), 3, "an empty folder is not remembered");
+    }
+
     use super::*;
 
     /// #864: 'Store data to train Auto' is on unless the user turned it off (JW: default on), and a blob from before reads as on.

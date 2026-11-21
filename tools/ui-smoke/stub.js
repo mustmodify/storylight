@@ -130,6 +130,7 @@ const CANNED = {
     verify_after_copy: true,
     store_lightroom_sidecars: true,
     export_folder: "",
+    export_recent: [], // #954
     lensfun_folder: "",
     lens_correction_default: true,
     rcd_preview_view: true,
@@ -174,6 +175,9 @@ const CANNED = {
   library_scores: {},
   library_shortlist: [], // #839: the canonical paths on the collection's shortlist; a check sets __SL_CANNED.library_shortlist
   library_dims: {},
+  export_name_clashes: 0, // #954: how many of the export's names are already in the folder; a check sets __SL_CANNED.export_name_clashes
+  export_status: null, // #954: the running export's progress
+  photo_export_run: 7, // #954: the export task's id
   library_crops: {}, // #880: the edits that change a photo's shape, [l, t, r, b, quarter turns] by path; a check sets __SL_CANNED.library_crops
   frames_tags: {}, // the palette's tag search; a check sets __SL_CANNED.frames_tags
   crop_hints: {}, // where the eyes, faces and heads are (#758); a check sets __SL_CANNED.crop_hints

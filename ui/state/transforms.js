@@ -195,7 +195,7 @@
   const def = S.define;
 
   // --- view: which screen is showing ---
-  const SCREENS = ["home", "import", "library", "develop", "analysis", "hdr", "settings", "dev", ""];
+  const SCREENS = ["home", "import", "library", "develop", "analysis", "hdr", "export", "settings", "dev", ""];
   def("screen.set", (v, d, { screen }) => {
     if (!SCREENS.includes(screen)) throw new Error(`${screen} is not a screen`);
     return same(v.screen === screen ? v : Object.assign({}, v, { screen, from: v.screen || v.from }), d);

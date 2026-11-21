@@ -867,6 +867,7 @@ function renderCollectionNow(keepLoupe = false) {
     renderCollection();
   };
   $("reveal-collection").onclick = () => invoke("ingest_reveal", { path: c.path });
+  $("export-photos").onclick = () => { closeHeaderMenus(); openExportScreen(); }; // the Export screen (#954)
   // The header's cards (#593): the flag filter (#82), the sort and the rest.
   wireHeaderMenus($("library-body"));
   loadPrivacyRows(c); // the Archived / Sensitive / Locked boxes of the Utilities card (#707)

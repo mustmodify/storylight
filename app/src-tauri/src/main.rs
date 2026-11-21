@@ -2936,6 +2936,8 @@ fn main() {
             library_cmds::library_dissolve_stack,
             library_cmds::library_add_collection,
             export::photo_export_run,
+            export::export_name_clashes,
+            export::export_status,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Storylight")
