@@ -6212,6 +6212,33 @@
     }
   });
 
+  section("the startup gate: the page is up at once and commands wait for the backend (#946)", () => {
+    const calls = [];
+    const raw = (cmd) => { calls.push(cmd); return cmd === "startup_error" ? new Promise(() => {}) : Promise.resolve(cmd + ":done"); };
+    const gate = window.makeStartupGate(raw);
+    gate.invoke("library_open", { path: "x" });
+    gate.invoke("build_info");
+    gate.invoke("startup_error");
+    gate.invoke("photo_flag_set");
+    ok("the gate asks the backend once, for itself and for the page's boot", calls.filter((c) => c === "startup_error").length === 1, calls.join());
+    ok("a command with no state goes at once", calls.includes("build_info"), calls.join());
+    ok("a command that needs the catalog is held while the backend starts", !calls.includes("library_open") && !calls.includes("photo_flag_set") && !gate.isOpen(), calls.join());
+    // ready: each held command goes once, in the order sent
+    gate.settle(null);
+    ok("when the backend is ready the held commands go, once each, in order", calls.join() === "build_info,startup_error,library_open,photo_flag_set" && gate.isOpen() && gate.held() === 0, calls.join());
+    gate.settle(null);
+    ok("a second ready releases nothing again", calls.length === 4, calls.join());
+    // failed: the held commands are refused with the error, and later ones too
+    const log2 = [];
+    const g2 = window.makeStartupGate((c) => { log2.push(c); return new Promise(() => {}); });
+    const refused = [];
+    g2.invoke("library_open").catch((e) => refused.push(e));
+    g2.settle("catalog is newer");
+    g2.invoke("photo_flag_set").catch((e) => refused.push(e));
+    ok("a failed startup reaches the held commands as that error, none of them runs", !log2.includes("library_open") && !log2.includes("photo_flag_set") && g2.held() === 0 && !g2.isOpen(), log2.join());
+    ok("the page's own gate is in place", !!window.SLStartup && typeof window.SLStartup.invoke === "function");
+  });
+
   section("a Welcome photo tile opens in full-view over Welcome's tiles, not Develop (#928)", () => {
     const host = document.getElementById("home-body");
     const savedHtml = host.innerHTML;

@@ -1679,10 +1679,16 @@ impl Catalog {
         Self::open_at(db_path, None)
     }
 
+    /// The time each step of the last open took, in order, drained: the app logs them after the open (#946: the 7 s open was one step, `quick_check`).
+    pub fn take_open_steps() -> Vec<(&'static str, f64)> {
+        std::mem::take(&mut *OPEN_STEPS.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     /// Testable core of `open_default`. `label_defaults` is the app-level
     /// default label names file (seeded with built-ins when absent).
     pub fn open_at(db_path: &Path, label_defaults: Option<&Path>) -> Result<(Self, Option<String>)> {
         let mut recovery = None;
+        let mut step = std::time::Instant::now();
         let mut damaged: Option<DamageNote> = None;
 
         // A corrupt catalog is set aside, never silently zeroed (the old
@@ -1700,6 +1706,7 @@ impl Catalog {
                     db_path.display()
                 )
             })?;
+            note_open_step("quick_check", &mut step);
             if let Some(why) = verdict {
                 let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
                 let aside = db_path.with_extension(format!("slcat.corrupt-{ts}"));
@@ -1734,7 +1741,9 @@ impl Catalog {
         // the steps this catalog has not seen, stamps each after it commits,
         // and refuses a catalog from a newer build (finding #12).
         let mut conn = conn;
+        note_open_step("pragmas", &mut step);
         schema::migrate(&mut conn, db_path)?;
+        note_open_step("migrate", &mut step);
         // The files an older build left beside the catalog (.bak1-3, .pre-v<N>) go into catalog-backups\ (#88).
         let adopted = backup::adopt_old(db_path, chrono::Local::now().naive_local());
         if adopted > 0 {
@@ -1743,7 +1752,9 @@ impl Catalog {
 
         // The read pool opens after the write connection has established WAL +
         // the -shm file, so the read-only connections can attach to it.
+        note_open_step("backups", &mut step);
         let readers = ReadPool::open(db_path, READ_POOL_SIZE)?;
+        note_open_step("read pool", &mut step);
         let checkpointer = std::sync::Arc::new(checkpoint::Checkpointer::new(db_path));
         let thread = {
             let cp = checkpointer.clone();
@@ -6040,4 +6051,13 @@ mod backup_tests {
         assert!(backup::verify(&empty_db).unwrap_err().to_string().contains("missing"), "a database without a catalog's tables");
         let _ = std::fs::remove_dir_all(&d);
     }
+}
+
+/// The steps of the last `open_at`, with their milliseconds ([`Catalog::take_open_steps`]).
+static OPEN_STEPS: Mutex<Vec<(&'static str, f64)>> = Mutex::new(Vec::new());
+
+/// Record how long the step that just ended took, and start timing the next.
+fn note_open_step(name: &'static str, since: &mut std::time::Instant) {
+    OPEN_STEPS.lock().unwrap_or_else(|e| e.into_inner()).push((name, since.elapsed().as_secs_f64() * 1000.0));
+    *since = std::time::Instant::now();
 }

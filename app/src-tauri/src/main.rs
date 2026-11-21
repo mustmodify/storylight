@@ -2161,9 +2161,30 @@ fn tasks_list() -> Vec<tasks::TaskInfo> {
 /// The fatal startup error, if any — the UI polls this on load and, when set,
 /// shows a dialog over the intro screen instead of running its normal init
 /// (which would fail, since the catalog never came up). `None` on a clean start.
+///
+/// It answers when the startup worker has finished (#946): the page is up while the catalog opens, and this is the page's cue that the rest of the
+/// backend is ready. Async, so the wait is not on the window's thread.
 #[tauri::command]
-fn startup_error() -> Option<String> {
+async fn startup_error() -> Option<String> {
+    let _ = tauri::async_runtime::spawn_blocking(startup_wait).await;
     STARTUP_ERROR.get().cloned()
+}
+
+/// Whether the startup worker (setup's catalog open and everything after it) has finished, and the signal for it.
+static STARTUP_DONE: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+
+/// Called by the startup worker when it ends, well or not: lets `startup_error` answer.
+fn startup_done() {
+    *STARTUP_DONE.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    STARTUP_DONE.1.notify_all();
+}
+
+/// Block until [`startup_done`] (on a blocking thread, never the window's).
+fn startup_wait() {
+    let mut done = STARTUP_DONE.0.lock().unwrap_or_else(|e| e.into_inner());
+    while !*done {
+        done = STARTUP_DONE.1.wait(done).unwrap_or_else(|e| e.into_inner());
+    }
 }
 
 /// How long after a held close a second close request goes through.
@@ -2653,7 +2674,15 @@ fn main() {
             // open then vanished. Instead we record it and still return Ok: the
             // window opens on the intro screen and the UI shows a dialog (it polls
             // `startup_error`), with an OK button that quits.
-            let startup: Result<(), Box<dyn std::error::Error>> = (|| {
+            //
+            // It runs on a worker thread (#946): setup returns at once, the window thread goes on to make the webview, and the splash (the
+            // page's own HTML) is on screen while the catalog opens and the services start. Run inside setup, the 7 s catalog open kept
+            // the window thread from pumping its messages, so the page could not even be made until it was done. The page holds every
+            // command that needs the catalog until `startup_error` answers (ui/startup-gate.js); a panic is reported the same way, so the
+            // splash never waits for ever. Nothing before this line opens the catalog or touches a file of the library.
+            let app = app.handle().clone();
+            std::thread::Builder::new().name("startup".into()).spawn(move || {
+            let startup: Result<(), Box<dyn std::error::Error>> = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), Box<dyn std::error::Error>> {
                 // Dev hook: force the fatal-startup path so the error dialog can be
                 // exercised without an actual bad catalog. Set SL_SIMULATE_STARTUP_ERROR.
                 if std::env::var("SL_SIMULATE_STARTUP_ERROR").is_ok() {
@@ -2680,6 +2709,10 @@ fn main() {
                     for line in lost.lines() {
                         applog::warn("sys", &format!("grouping key re-key: {line}"));
                     }
+                }
+                // where the open's time went, step by step (#946)
+                for (name, ms) in storylight_catalog::Catalog::take_open_steps() {
+                    applog::perf(&format!("catalog open: {name}"), ms, 200.0);
                 }
                 applog::sys("catalog open");
                 applog::perf("catalog open", t.elapsed().as_secs_f64() * 1000.0, 500.0);
@@ -2794,18 +2827,28 @@ fn main() {
                 storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
                 render::note_settings(&catalog.settings());
                 app.manage(CatalogState(catalog));
+                // A child window belongs to the thread that makes it and needs that thread's message loop: the window's own thread makes
+                // it, and this one waits for the answer.
                 let window = app.get_webview_window("main").expect("main window");
-                let parent = HWND(window.hwnd()?.0);
-                let child = create_viewport_child(parent)?;
-                cutout::init(child.0 as isize);
-                app.manage(AppState { render: render::spawn_viewport(child.0 as isize, app.handle().clone()) });
+                let parent = window.hwnd()?.0 as isize;
+                let (tx, rx) = std::sync::mpsc::channel();
+                app.run_on_main_thread(move || {
+                    let made = create_viewport_child(HWND(parent as *mut std::ffi::c_void)).map(|h| h.0 as isize).map_err(|e| e.to_string());
+                    let _ = tx.send(made);
+                })?;
+                let child = rx.recv().map_err(|e| e.to_string())??;
+                cutout::init(child);
+                app.manage(AppState { render: render::spawn_viewport(child, app.clone()) });
                 app.manage(decodes::init(decode_job));
                 Ok(())
-            })();
+            }))
+            .unwrap_or_else(|_| Err("Storylight's startup failed (a panic; see the log).".into()));
             if let Err(e) = startup {
                 applog::sys(&format!("FATAL startup: {e}"));
                 let _ = STARTUP_ERROR.set(e.to_string());
             }
+            startup_done();
+            })?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -3405,6 +3448,27 @@ fn exit_work(app: &tauri::AppHandle) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod startup_order_tests {
+    /// #946: the splash is the page's own HTML, and the page cannot be made while setup holds the window's thread. Setup therefore does no
+    /// catalog work itself: everything from the catalog open on runs on the "startup" worker, and `startup_error` (the page's cue) waits
+    /// for it. (6253a244 passed every test and still crashed at launch, so this pins the ORDER of the source, not only its parts.)
+    #[test]
+    fn setup_starts_the_worker_before_any_catalog_work_and_the_page_waits_for_it() {
+        let src = include_str!("main.rs").split_whitespace().collect::<Vec<_>>().join(" ");
+        let (_, setup) = src.split_once(".setup(|app| {").expect("the setup closure");
+        let setup = setup.split(".invoke_handler(").next().unwrap();
+        let (before, worker) = setup.split_once("std::thread::Builder::new().name(\"startup\".into()).spawn(").expect("setup starts the startup worker");
+        for heavy in ["open_default(", "commands::init(", "ui_writes::init(", "CatalogState(", "Catalog::open", "resume::spawn_after_startup", "create_viewport_child(", "mcp::serve_pipe"] {
+            assert!(!before.contains(heavy), "{heavy} runs in setup before the worker: the splash would wait for it");
+            assert!(worker.contains(heavy), "{heavy} runs on the startup worker");
+        }
+        assert!(worker.contains("startup_done();"), "the worker says when it is done, however it ended");
+        assert!(src.contains("async fn startup_error()") && src.contains("spawn_blocking(startup_wait)"), "the page's cue waits for the worker, off the window's thread");
+        assert!(worker.contains("app.run_on_main_thread("), "the viewport's child window is made by the window's own thread");
+    }
 }
 
 #[cfg(test)]
