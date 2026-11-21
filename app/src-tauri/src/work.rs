@@ -353,24 +353,30 @@ struct QualityRun {
     outbox: Mutex<ScoreOutbox>,
 }
 
-/// The least time between two `quality/ranked` messages of one pass: the scores that arrive meanwhile go out together in the next one.
-const SCORES_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+/// The least time between two `quality/ranked` messages of one pass (the same gate as the task list's, `coalesce.rs`): the scores that arrive
+/// meanwhile go out together in the next one.
+const SCORES_EVERY_MS: u64 = 250;
 
-/// Scores gathered for the window: merged by frame name, handed out at most once per [`SCORES_EVERY`].
-#[derive(Default)]
+/// Scores gathered for the window: merged by frame name, handed out when the gate lets one through.
 struct ScoreOutbox {
     held: serde_json::Map<String, serde_json::Value>,
-    last: Option<std::time::Instant>,
+    gate: crate::coalesce::Coalescer,
+}
+
+impl Default for ScoreOutbox {
+    fn default() -> Self {
+        ScoreOutbox { held: serde_json::Map::new(), gate: crate::coalesce::Coalescer::new(SCORES_EVERY_MS) }
+    }
 }
 
 impl ScoreOutbox {
-    /// Add `ready`; the merged scores to send now, or `None` when the last send was too recent (they wait for the next call or [`Self::flush`]).
-    fn add(&mut self, ready: serde_json::Map<String, serde_json::Value>, now: std::time::Instant) -> Option<serde_json::Map<String, serde_json::Value>> {
+    /// Add `ready` at `now_ms`; the merged scores to send now, or `None` when the gate is shut (they wait for the next call or [`Self::flush`]).
+    fn add(&mut self, ready: serde_json::Map<String, serde_json::Value>, now_ms: u64) -> Option<serde_json::Map<String, serde_json::Value>> {
         self.held.extend(ready);
-        if self.held.is_empty() || self.last.is_some_and(|t| now.duration_since(t) < SCORES_EVERY) {
+        if self.held.is_empty() || self.gate.step(now_ms, false) != crate::coalesce::Step::Send {
             return None;
         }
-        self.last = Some(now);
+        self.gate.sent_at(now_ms);
         Some(std::mem::take(&mut self.held))
     }
     /// Whatever is waiting, now (the pass is over).
@@ -409,7 +415,7 @@ impl Run for QualityRun {
             Ok(serde_json::Value::Object(o)) => o,
             _ => serde_json::Map::new(),
         };
-        let send = lock(&self.outbox).add(ready, std::time::Instant::now());
+        let send = lock(&self.outbox).add(ready, crate::coalesce::now_ms());
         if let Some(frames) = send {
             (env.publish)("quality/ranked", serde_json::json!({ "collection": self.body.collection, "frames": frames }));
         }
@@ -1194,8 +1200,7 @@ mod tests {
             m
         };
         let mut out = ScoreOutbox::default();
-        let t0 = std::time::Instant::now();
-        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+        let ms = |n: u64| 10_000 + n;
         let mut got = 0usize;
         let mut sent = 0usize;
         if let Some(m) = out.add(one("a"), ms(0)) {

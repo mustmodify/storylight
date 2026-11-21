@@ -613,6 +613,19 @@ pub(crate) mod tests {
 
     use super::*;
 
+    /// #945, by hand: `PROBE_DIR=<a collection folder> cargo test -p storylight-library --lib -- --ignored --nocapture embedding_state_probe` prints, for each
+    /// frame of that folder, why it does or does not need its image-text embedding (reads the real analysis cache; makes nothing).
+    #[test]
+    #[ignore]
+    fn embedding_state_probe() {
+        let Ok(dir) = std::env::var("PROBE_DIR") else { return };
+        let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for p in crate::media_files_under(&dir, &std::collections::HashSet::new()) {
+            *counts.entry(clip_state_of(&p, true)).or_insert(0) += 1;
+        }
+        eprintln!("PROBE {dir}: {counts:?}; model_present={}", crate::describe::model_present());
+    }
+
     /// Every frame `measure` decoded, by canonical path.
     pub(crate) static DECODED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 

@@ -166,6 +166,21 @@ pub fn cap_held(batch: Vec<Message>, max: usize) -> Vec<Message> {
         .collect()
 }
 
+/// Hold `batch` while the page is silent (`silent()` is more than [`PAGE_STALE_MS`]): after each `nap` take what the outbox gathered, coalesce it and cap it,
+/// until the page answers or `max_naps` naps have passed. Returns the batch to send, the most messages it held at once and the naps taken.
+fn hold_while_silent(mut batch: Vec<Message>, outbox: &Outbox, silent: impl Fn() -> Option<u64>, nap: impl Fn(), max_naps: usize) -> (Vec<Message>, usize, usize) {
+    let mut peak = batch.len();
+    let mut naps = 0;
+    while silent().is_some_and(|s| s > PAGE_STALE_MS) && naps < max_naps {
+        nap();
+        naps += 1;
+        batch.append(&mut outbox.queue.lock().unwrap_or_else(|p| p.into_inner()));
+        batch = cap_held(coalesce(batch), HELD_MAX);
+        peak = peak.max(batch.len());
+    }
+    (batch, peak, naps)
+}
+
 /// How many messages of each topic went to the window, logged every 10 s when there were many (#945: "bridge message counts" for the next freeze).
 #[derive(Default)]
 struct TopicCounts {
@@ -179,16 +194,23 @@ impl TopicCounts {
             *self.n.entry(m.topic.clone()).or_insert(0) += 1;
         }
         if since.elapsed() >= Duration::from_secs(10) {
-            let total: usize = self.n.values().sum();
-            if total >= 300 {
-                let mut v: Vec<(&String, &usize)> = self.n.iter().collect();
-                v.sort_by(|a, b| b.1.cmp(a.1));
-                let top: Vec<String> = v.iter().take(6).map(|(t, n)| format!("{t} x{n}")).collect();
-                crate::applog::proc(&format!("bridge sent {total} messages to the window in {:.0} s: {}", since.elapsed().as_secs_f64(), top.join(", ")));
+            if let Some(line) = self.summary(since.elapsed().as_secs_f64()) {
+                crate::applog::proc(&line);
             }
             self.n.clear();
             self.since = Some(Instant::now());
         }
+    }
+    /// The log line for the counts so far (`secs` long): `None` when there were fewer than 300 messages, the busiest six topics otherwise.
+    fn summary(&self, secs: f64) -> Option<String> {
+        let total: usize = self.n.values().sum();
+        if total < 300 {
+            return None;
+        }
+        let mut v: Vec<(&String, &usize)> = self.n.iter().collect();
+        v.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        let top: Vec<String> = v.iter().take(6).map(|(t, n)| format!("{t} x{n}")).collect();
+        Some(format!("bridge sent {total} messages to the window in {secs:.0} s: {}", top.join(", ")))
     }
 }
 
@@ -215,14 +237,9 @@ pub fn spawn_bridge(outbox: Arc<Outbox>, send: impl Fn(Vec<Message>) + Send + 's
                 // the page is not answering: hold, do not pile more on a window that cannot take it (#945)
                 if page_silent_ms().is_some_and(|s| s > PAGE_STALE_MS) {
                     let t = Instant::now();
-                    let mut peak = batch.len();
-                    while page_silent_ms().is_some_and(|s| s > PAGE_STALE_MS) && t.elapsed().as_secs() < HOLD_MAX_S {
-                        std::thread::sleep(Duration::from_millis(250));
-                        batch.append(&mut outbox.queue.lock().unwrap_or_else(|p| p.into_inner()));
-                        batch = cap_held(coalesce(batch), HELD_MAX);
-                        peak = peak.max(batch.len());
-                    }
-                    crate::applog::warn("bus", &format!("the page did not answer for {:.1} s: held {} messages (most waiting {peak}), sent when it did", t.elapsed().as_secs_f64(), batch.len()));
+                    let (held, peak, naps) = hold_while_silent(batch, &outbox, page_silent_ms, || std::thread::sleep(Duration::from_millis(250)), HOLD_MAX_S as usize * 4);
+                    batch = held;
+                    crate::applog::warn("bus", &format!("the page did not answer for {:.1} s: held {} messages (most waiting {peak}, {naps} waits), sent when it did", t.elapsed().as_secs_f64(), batch.len()));
                 }
                 counts.note(&batch);
                 send(batch);
@@ -519,6 +536,45 @@ mod tests {
         assert_eq!(cap_held(batch.clone(), 100).len(), batch.len(), "under the cap nothing goes");
         let all_kept = cap_held(batch, 3);
         assert_eq!(all_kept.iter().filter(|x| x.topic != "task/progress").count(), 11, "only droppable ones go, even past the cap");
+    }
+
+    #[test]
+    fn the_bridge_counts_what_it_sends_per_topic_and_says_so_only_when_it_is_many() {
+        let m = |t: &str| Message::backend(t, serde_json::Value::Null);
+        let mut c = TopicCounts::default();
+        c.note(&(0..100).map(|_| m("quality/ranked")).collect::<Vec<_>>());
+        assert!(c.summary(10.0).is_none(), "a quiet ten seconds says nothing");
+        c.note(&(0..250).map(|_| m("quality/ranked")).chain((0..50).map(|_| m("task/progress"))).collect::<Vec<_>>());
+        let line = c.summary(10.0).expect("a busy ten seconds is logged");
+        assert!(line.contains("400 messages") && line.contains("quality/ranked x350, task/progress x50"), "{line}");
+    }
+
+    #[test]
+    fn a_silent_page_is_held_from_and_gets_everything_once_it_answers() {
+        let outbox = Outbox::new();
+        let m = |t: &str, i: i64| Message::backend(t, serde_json::json!({ "i": i }));
+        let calls = std::cell::Cell::new(0usize);
+        // the page is silent for the first three looks, then answers
+        let silent = || {
+            calls.set(calls.get() + 1);
+            Some(if calls.get() <= 3 { 9000 } else { 100 })
+        };
+        let naps = std::cell::Cell::new(0i64);
+        let nap = || {
+            naps.set(naps.get() + 1);
+            outbox.push(m("health/sample", naps.get())); // replaceable: only the newest survives
+            outbox.push(m("quality/ranked", naps.get())); // a result: all survive
+        };
+        let (out, _peak, n) = hold_while_silent(vec![m("a/done", 0)], &outbox, silent, nap, 100);
+        assert_eq!(n, 3, "it waited exactly while the page was silent");
+        assert_eq!(out.iter().filter(|x| x.topic == "quality/ranked").count(), 3, "no result is lost");
+        assert_eq!(out.iter().filter(|x| x.topic == "health/sample").count(), 1, "the replaceable fact is the newest only");
+        assert!(out.iter().any(|x| x.topic == "a/done"));
+        // a page that never beat (still loading) is not held at all; a page silent for ever is held at most max_naps
+        let (out2, _, n2) = hold_while_silent(vec![m("a/done", 1)], &outbox, || None, || {}, 100);
+        assert_eq!((out2.len(), n2), (1, 0));
+        let (_, _, n3) = hold_while_silent(vec![m("a/done", 2)], &outbox, || Some(1_000_000), || {}, 7);
+        assert_eq!(n3, 7, "the hold has an end");
     }
 
     #[test]

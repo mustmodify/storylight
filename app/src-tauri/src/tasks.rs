@@ -24,6 +24,7 @@ use crate::applog;
 const KEEP: usize = 24;
 /// Progress events are paced: at most one `tasks://changed` per this interval,
 /// except state changes (start/finish/fail) which always emit.
+use crate::coalesce::{Coalescer, Step};
 const EMIT_EVERY_MS: u64 = 250;
 
 #[derive(Serialize, Clone)]
@@ -72,67 +73,14 @@ static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 static TASKS: Mutex<Vec<TaskInfo>> = Mutex::new(Vec::new());
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 /// The coalescing of `tasks://changed` ([`emit`]).
-static EMITS: Coalescer = Coalescer::new();
-
-/// What [`emit`] does with one change, decided from the time it is given (so a test can drive it with a clock of its own, #921).
-#[derive(Debug, PartialEq)]
-enum Step {
-    /// Send now.
-    Send,
-    /// Send in this many milliseconds (a trailing emit), then call [`Coalescer::trail_done`].
-    Trail(u64),
-    /// Inside the window: nothing to do.
-    Drop,
-}
-
-struct Coalescer {
-    last_ms: AtomicU64,
-    /// How many `tasks://changed` have gone out.
-    sent: AtomicU64,
-    /// A trailing emit is already waiting to go out.
-    pending: std::sync::atomic::AtomicBool,
-}
-
-impl Coalescer {
-    const fn new() -> Self {
-        Coalescer { last_ms: AtomicU64::new(0), sent: AtomicU64::new(0), pending: std::sync::atomic::AtomicBool::new(false) }
-    }
-
-    fn step(&self, now: u64, force: bool) -> Step {
-        let last = self.last_ms.load(Relaxed);
-        let since = now.saturating_sub(last);
-        // Claim the slot: of two emits arriving together after a quiet spell exactly one goes out, the other counts as inside the window.
-        if since >= EMIT_EVERY_MS && self.last_ms.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
-            return Step::Send;
-        }
-        if force && !self.pending.swap(true, Relaxed) {
-            return Step::Trail(EMIT_EVERY_MS - since.min(EMIT_EVERY_MS - 1));
-        }
-        Step::Drop
-    }
-
-    /// An emit went out at `now`: stamp the time and count it.
-    fn sent_at(&self, now: u64) {
-        self.last_ms.store(now, Relaxed);
-        self.sent.fetch_add(1, Relaxed);
-    }
-
-    /// The trailing emit went out at `now`: stamped first, so an emit arriving now is inside the window, and only then may another trailing one be asked for.
-    fn trail_done(&self, now: u64) {
-        self.sent_at(now);
-        self.pending.store(false, Relaxed);
-    }
-}
+static EMITS: Coalescer = Coalescer::new(EMIT_EVERY_MS);
 
 pub fn init(app: tauri::AppHandle) {
     let _ = APP.set(app);
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    crate::coalesce::now_ms()
 }
 
 pub fn list() -> Vec<TaskInfo> {
@@ -1730,7 +1678,7 @@ mod progress_tests {
     /// the test moves, a thousand forced changes a millisecond for five seconds, so a loaded machine cannot change what it measures.
     #[test]
     fn task_emits_are_coalesced_to_a_few_a_second() {
-        let c = Coalescer::new();
+        let c = Coalescer::new(EMIT_EVERY_MS);
         let (start, secs) = (10_000u64, 5u64);
         let mut sent: Vec<u64> = Vec::new();
         let mut due: Option<u64> = None;
@@ -1768,7 +1716,7 @@ mod progress_tests {
     /// A progress tick (not forced) inside the window is dropped, not queued; after a quiet spell it goes out at once.
     #[test]
     fn a_progress_tick_inside_the_window_is_dropped() {
-        let c = Coalescer::new();
+        let c = Coalescer::new(EMIT_EVERY_MS);
         assert_eq!(c.step(10_000, false), Step::Send);
         assert_eq!(c.step(10_100, false), Step::Drop);
         assert_eq!(c.step(10_100, true), Step::Trail(EMIT_EVERY_MS - 100));
