@@ -13764,6 +13764,24 @@
       const h = document.getElementById("sl-loading"); if (h) h.remove();
     }
 
+    // --- every dropdown and popup menu has a solid background (#964, JW 2026-11-21: "dropdown menus should not have a transparent background") ----
+    try {
+      const alphaOf = (c) => { const m = String(c).match(/rgba?\(([^)]*)\)/); if (!m) return c === "transparent" ? 0 : -1; const p = m[1].split(",").map(parseFloat); return p.length > 3 ? p[3] : 1; };
+      const probe = (make) => { const holder = document.createElement("div"); holder.style.cssText = "position:fixed;left:-9999px;top:0"; document.body.appendChild(holder); const el = make(holder); const cs = getComputedStyle(el); const r = { bg: cs.backgroundColor, bf: cs.backdropFilter || cs.webkitBackdropFilter || "none" }; holder.remove(); return r; };
+      const plain = (cls) => probe((h) => { const d = document.createElement("div"); d.className = cls; h.appendChild(d); return d; });
+      const menus = { "ctx-menu": plain("ctx-menu"), "decode-menu": plain("decode-menu"), "tr-menu": plain("tr-menu"), "hcard": plain("hcard"), "palette": plain("palette"), "health-dropdown": probe((h) => { const d = document.createElement("div"); d.id = "health-dropdown"; h.appendChild(d); return d; }),
+        "startup-menu": probe((h) => { const d = document.createElement("div"); d.id = "startup-menu"; h.appendChild(d); return d; }), "sl-notices": plain("sl-notices"), "coll-compact": plain("coll-compact"),
+        "pv-flagmenu": probe((h) => { const v = document.createElement("div"); v.className = "preview-view"; const d = document.createElement("div"); d.className = "pv-flagmenu"; v.appendChild(d); h.appendChild(v); return d; }),
+        "select": probe((h) => { const s = document.createElement("select"); s.innerHTML = "<option>a</option>"; h.appendChild(s); return s; }),
+        "select option": probe((h) => { const s = document.createElement("select"); s.innerHTML = "<option>a</option>"; h.appendChild(s); return s.firstChild; }),
+        ".hdr-cond select": probe((h) => { const w = document.createElement("div"); w.className = "hdr-cond"; w.innerHTML = "<select><option>a</option></select>"; h.appendChild(w); return w.firstChild; }),
+        ".mask-drill select option": probe((h) => { const w = document.createElement("div"); w.className = "mask-drill"; w.innerHTML = "<select><option>a</option></select>"; h.appendChild(w); return w.firstChild.firstChild; }) };
+      const bad = Object.entries(menus).filter(([, v]) => alphaOf(v.bg) !== 1 || (v.bf && v.bf !== "none")).map(([k, v]) => `${k}: ${v.bg} ${v.bf}`);
+      ok("(#964) every dropdown, popup menu and select's list has a solid background (alpha 1, no backdrop blur)", bad.length === 0, bad.join(" | "));
+    } catch (e) {
+      results.push({ name: "the menus' backgrounds (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the ease to a still (#966): the frame-rate rule, and the Choppy machine / No worker previews ------------------------------------
     try {
       const calm = () => fieldProgram(window, false).newCalm();

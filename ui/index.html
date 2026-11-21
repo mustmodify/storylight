@@ -1396,7 +1396,7 @@
       position: fixed; left: 0; right: 0; z-index: var(--z-sticky);
       display: flex; align-items: center; gap: 18px;
       padding: 7px 26px;
-      background: rgba(28, 28, 31, .93); backdrop-filter: blur(8px);
+      background: #1c1c1f; /* solid: nothing shows through it (#964; it was 93% with a blur) */
       border-bottom: 1px solid var(--line);
     }
     /* The lesson from the Lightroom banner: an author `display` outranks the
@@ -1702,6 +1702,10 @@
     .hdr-src-row.off b { color: var(--dim); }
     .hdr-marquee { position: fixed; z-index: var(--z-drag); border: 1px solid #fff; background: rgba(120, 170, 255, 0.18); pointer-events: none; }
     .hdr-cond { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; margin: 6px 0; }
+    /* Every select, and the list it opens, has a solid menu surface (#964, JW 2026-11-21: "dropdown menus should not have a transparent background"):
+       an unstyled option was transparent over the popup. Rules with a class below keep their own solid fill. */
+    select { background-color: var(--raised); color: var(--text); color-scheme: dark; }
+    select option, select optgroup { background-color: var(--raised); color: var(--text); }
     .hdr-cond select { font: inherit; max-width: 10em; }
     .hdr-crop { margin: 6px 0; }
     .hdr-crop img { width: 100%; height: auto; display: block; border-radius: 3px; }
