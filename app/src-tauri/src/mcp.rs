@@ -2000,15 +2000,21 @@ fn crop_one(
     y: f32,
     size: u32,
     want: crate::rendered::ThumbKind,
+    overlay: Option<(&str, bool)>,
 ) -> Result<(image::RgbImage, (u32, u32), (u32, u32), crate::rendered::ThumbKind, Option<String>), String> {
+    if overlay.is_some() && want != crate::rendered::ThumbKind::Generated {
+        return Err("A mask overlay needs the developed photo (kind thumb-generated).".into());
+    }
     use crate::rendered::ThumbKind;
     let mut why = None;
     if want == ThumbKind::Generated {
-        match crate::export::develop_crop(cat, src, x, y, size, &call_cancel()) {
+        match crate::export::develop_crop(cat, src, x, y, size, overlay, &call_cancel()) {
             Ok((img, dims, corner)) => {
                 let rgb = image::RgbImage::from_raw(img.w, img.h, img.rgb).ok_or("the developed crop does not match its size")?;
                 return Ok((rgb, dims, corner, ThumbKind::Generated, None));
             }
+            // an overlay is never swapped for the camera's JPEG: it would show no mask and say nothing
+            Err(f) if overlay.is_some() => return Err(f.message()),
             Err(f) => why = Some(f.message()),
         }
     }
@@ -2061,7 +2067,7 @@ fn loupe_centre_from(af: Option<(f32, f32)>, faces: &[[f32; 4]]) -> ((f32, f32),
 /// The loupe (#162): a 100% crop of one frame, so focus can be checked by eye
 /// rather than taken from a sharpness grade. With no `x`/`y` it is centred on the AF point, else the largest face, else the
 /// middle ([`default_loupe_centre`]), and the reply says which.
-fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>, Option<f32>), size: u32, want: crate::rendered::ThumbKind) -> Result<Value, String> {
+fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>, Option<f32>), size: u32, want: crate::rendered::ThumbKind, overlay: Option<(&str, bool)>) -> Result<Value, String> {
     use base64::Engine;
     let dir = collection_dir(cat, collection_id)?;
     let Some(src) = frame_file(&dir, filename) else {
@@ -2074,7 +2080,7 @@ fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>
         }
         (x, y) => ((x.unwrap_or(0.5), y.unwrap_or(0.5)), "Centred where you asked (x/y).".to_string()),
     };
-    let (crop, (w, h), (left, top), kind, why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want)?;
+    let (crop, (w, h), (left, top), kind, why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want, overlay)?;
     let side = crop.width();
     let mut jpeg = Vec::new();
     image::DynamicImage::ImageRgb8(crop)
@@ -2119,7 +2125,7 @@ fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], x: f3
     for name in filenames {
         let src = frame_file(&dir, name).expect("checked above");
         // One frame at a time: the picture is dropped once its square is cut.
-        let (crop, (w, h), (left, top), kind, _why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want).map_err(|e| format!("{name}: {e}"))?;
+        let (crop, (w, h), (left, top), kind, _why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want, None).map_err(|e| format!("{name}: {e}"))?;
         let side = crop.width();
         key.push_str(&format!(
             "{}. {name} - {side}x{side} px at 100% (scale 1) from the {w}x{h} frame, box in full-size pixels: x {left} to {}, y {top} to {}, {}.\n",
@@ -3897,6 +3903,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                     (given("x"), given("y")),
                                     int("size").unwrap_or(1024).clamp(64, 1600) as u32,
                                     kind,
+                                    text("mask").map(|id| (id, text("overlay") == Some("alpha"))),
                                 ),
                                 None => Err("filename (one frame, e.g. '_T1A7392.CR3') or filenames (up to 8) is required.".into()),
                             }

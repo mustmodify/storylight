@@ -158,6 +158,18 @@
             "thumb-embedded"
           ],
           "description": "Which picture to cut from: thumb-generated (default; the developed photo, edits shown) or thumb-embedded (the camera's own JPEG, no edits, faster)."
+        },
+        "mask": {
+          "type": "string",
+          "description": "A mask's id from develop_get (one frame, the developed kind): the crop is drawn with that mask shown red where it selects, as Develop's overlay does. Needs filename, not filenames."
+        },
+        "overlay": {
+          "type": "string",
+          "enum": [
+            "red",
+            "alpha"
+          ],
+          "description": "With mask: 'red' (default) over the photo, or 'alpha' the mask's own grey values alone (white = fully selected)."
         }
       },
       "required": [

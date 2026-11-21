@@ -529,10 +529,24 @@ pub fn develop_crop(
     cx: f32,
     cy: f32,
     size: u32,
+    overlay: Option<(&str, bool)>,
     cancel: &CancelFlag,
 ) -> Result<(storylight_pipeline::ExportImage, (u32, u32), (u32, u32)), Failure> {
     let mut geometry = ((0, 0), (0, 0));
+    // #935: overlay = (a mask's id, alpha only): the mask drawn red where it selects, or as its grey alpha, as Develop shows it
+    let shown = match overlay {
+        Some((id, alpha)) => {
+            let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+            let at = stored.masks.iter().position(|m| m.id == id).ok_or_else(|| failed(format!("this photo has no mask '{id}'")))?;
+            Some((at as u32 + 1, alpha))
+        }
+        None => None,
+    };
     let developed = develop_with(cat, src, cancel, None, &mut |vp| {
+        if let Some((which, alpha)) = shown {
+            vp.show_mask(which);
+            vp.mask_overlay_style = if alpha { storylight_pipeline::masks::OVERLAY_ALPHA_ONLY } else { 0 };
+        }
         let (fw, fh) = vp.export_frame_size().ok_or_else(|| anyhow::anyhow!("no image is loaded"))?;
         let side = size.max(64).min(fw.min(fh));
         let left = ((cx.clamp(0.0, 1.0) * fw as f32) as i64 - side as i64 / 2).clamp(0, (fw - side) as i64) as u32;
