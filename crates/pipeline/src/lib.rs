@@ -2566,6 +2566,8 @@ pub struct Viewport {
     pub is_software: bool,
     /// What each stage of this viewport's start-up cost (#969); [`init_report`] says it as one line.
     pub init_stages: Vec<InitStage>,
+    /// The wall time of the whole start-up, ms.
+    pub init_total_ms: f64,
     /// Set by the device-lost and uncaptured-error callbacks: see
     /// [`Viewport::lost`].
     lost: std::sync::Arc<std::sync::Mutex<Option<String>>>,
@@ -2593,15 +2595,50 @@ fn report_stage(stage: &InitStage) {
     }
 }
 
+/// What the app does on each thread that builds a pass during a viewport's start-up: it returns a guard that is dropped when the thread is
+/// done (the app lowers the thread's priority while the splash is up, so the splash's animation is drawn first: #969).
+static INIT_WORKER_HOOK: std::sync::OnceLock<Box<dyn Fn() -> Box<dyn std::any::Any> + Send + Sync>> = std::sync::OnceLock::new();
+
+pub fn set_init_worker_hook(hook: impl Fn() -> Box<dyn std::any::Any> + Send + Sync + 'static) {
+    let _ = INIT_WORKER_HOOK.set(Box::new(hook));
+}
+
+/// Runs `f` as a named start-up stage on this thread and says what it cost.
+fn staged<T>(name: &str, f: impl FnOnce() -> T) -> (T, InitStage) {
+    let t = std::time::Instant::now();
+    let v = f();
+    let stage = InitStage { name: name.to_string(), ms: t.elapsed().as_secs_f64() * 1000.0 };
+    report_stage(&stage);
+    (v, stage)
+}
+
+/// [`staged`] on a worker thread of the start-up, under the app's worker hook (below normal priority while the splash is up).
+fn staged_worker<T>(name: &str, f: impl FnOnce() -> T) -> (T, InitStage) {
+    let _guard = INIT_WORKER_HOOK.get().map(|h| h());
+    staged(name, f)
+}
+
+/// A scoped thread's result; its panic, if it had one, goes on up this thread (the render thread's keeper survives it).
+fn join_scoped<T>(h: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
+}
+
 /// Times a viewport's start-up stage by stage: each `lap` is the time since the one before.
 struct StageClock {
+    begin: std::time::Instant,
     last: std::time::Instant,
     stages: Vec<InitStage>,
 }
 
 impl StageClock {
     fn start() -> Self {
-        Self { last: std::time::Instant::now(), stages: Vec::new() }
+        let now = std::time::Instant::now();
+        Self { begin: now, last: now, stages: Vec::new() }
+    }
+
+    /// Adds stages that were timed elsewhere (on other threads), without reporting them again.
+    fn add(&mut self, stage: InitStage) {
+        self.stages.push(stage);
     }
 
     fn lap(&mut self, name: &str) {
@@ -2614,10 +2651,10 @@ impl StageClock {
 }
 
 /// The stages as one line, in the style of the catalog's open steps: `viewport init: adapter 12 ms / device 40 ms / ... / total 4600 ms`.
-pub fn init_report(stages: &[InitStage]) -> String {
-    let total = stages.iter().fold(0.0, |t, s| t + s.ms); // (an empty `sum()` of f64 is -0.0, which prints as "-0")
+/// `total_ms` is the wall time: the passes are built at the same time (#969), so it is less than the stages added up.
+pub fn init_report(stages: &[InitStage], total_ms: f64) -> String {
     let parts: Vec<String> = stages.iter().map(|s| format!("{} {:.0} ms", s.name, s.ms)).collect();
-    format!("viewport init: {} / total {:.0} ms", parts.join(" / "), total)
+    format!("viewport init: {} / total {:.0} ms (wall, the passes run side by side)", parts.join(" / "), total_ms)
 }
 
 impl Viewport {
@@ -2660,6 +2697,15 @@ impl Viewport {
         });
         clock.lap("instance + surface");
         Self::with_gpu(instance, None, width, height, format, false, clock)
+    }
+
+    /// A probe's viewport (#969): offscreen, on an instance with the given flags, so the debug layer's cost can be told from the compiler's.
+    #[cfg(test)]
+    fn offscreen_with_flags(width: u32, height: u32, format: wgpu::TextureFormat, flags: wgpu::InstanceFlags) -> Result<Self> {
+        let mut clock = StageClock::start();
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, flags, ..Default::default() });
+        clock.lap("instance + surface");
+        Self::with_gpu(instance, None, width, height, format, true, clock)
     }
 
     fn with_gpu(
@@ -2750,51 +2796,73 @@ impl Viewport {
 
         clock.lap("surface configure");
 
-        let (bind_layout, pipeline) = display_pipeline(&device, format);
-        clock.lap("display pipeline");
+        // The passes' shaders compile at the same time (#969): each on its own thread, so the launch costs about its slowest, not their sum.
+        // The creating thread builds the display pipeline and the buffers meanwhile. Nothing here touches the window's or the page's thread:
+        // this runs on the render thread, which was waiting on all of it anyway.
+        let (main_part, (demosaic, denoise, mipgen, convert, histogram, base_pass)) = std::thread::scope(|scope| {
+            let h_demosaic = scope.spawn(|| staged_worker("demosaic pass", || DemosaicPass::new(&device)));
+            let h_denoise = scope.spawn(|| staged_worker("denoise pass", || DenoisePass::new(&device)));
+            let h_mip = scope.spawn(|| staged_worker("mip pass", || MipGenPass::new(&device)));
+            let h_convert = scope.spawn(|| staged_worker("convert pass", || ConvertPass::new(&device)));
+            let h_hist = with_histogram.then(|| scope.spawn(|| staged_worker("histogram pass (its compile runs on its own thread)", || HistogramPass::new(&device))));
+            let h_base = scope.spawn(|| staged_worker("base pass", || BasePass::new(&device)));
+            let main_part = (|| -> Result<_> {
+                let ((bind_layout, pipeline), display_stage) = staged("display pipeline", || display_pipeline(&device, format));
+                let (resources, buffers_stage) = staged("buffers and textures", || -> Result<_> {
+                    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+                        label: Some("display-sampler"),
+                        mag_filter: wgpu::FilterMode::Linear,
+                        min_filter: wgpu::FilterMode::Linear,
+                        // Linear mip filtering: `textureSampleLevel(.., lod)` at a
+                        // fractional LOD blends between mip levels, which is what makes
+                        // the Texture/Clarity/Dehaze blur samples smooth rather than
+                        // stepping visibly between pyramid levels.
+                        mipmap_filter: wgpu::FilterMode::Linear,
+                        ..Default::default()
+                    });
 
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("display-sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            // Linear mip filtering: `textureSampleLevel(.., lod)` at a
-            // fractional LOD blends between mip levels, which is what makes
-            // the Texture/Clarity/Dehaze blur samples smooth rather than
-            // stepping visibly between pyramid levels.
-            mipmap_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
+                    let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("params"),
+                        size: PARAMS_FLOATS as u64 * 4,
+                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+
+                    let masks_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("masks"),
+                        size: (masks::BUFFER_FLOATS * 4) as u64,
+                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    queue.write_buffer(&masks_buf, 0, bytemuck::cast_slice(&masks::pack(&[])));
+                    let (rasters_tex, rasters_view) = rasters_texture(&device);
+                    let (fade_tex, fade_view) = fade_texture(&device);
+                    let (smooth_tex, smooth_view) = smooth_plane(&device).ok_or_else(|| anyhow!("the GPU refused Smooth's plane"))?;
+                    let lr_view = lr_table_view(&device, &queue);
+                    Ok((sampler, params_buf, masks_buf, rasters_tex, rasters_view, fade_tex, fade_view, smooth_tex, smooth_view, lr_view))
+                });
+                Ok((bind_layout, pipeline, resources?, display_stage, buffers_stage))
+            })();
+            let passes = (join_scoped(h_demosaic), join_scoped(h_denoise), join_scoped(h_mip), join_scoped(h_convert), h_hist.map(join_scoped), join_scoped(h_base));
+            (main_part, passes)
         });
-
-        let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("params"),
-            size: PARAMS_FLOATS as u64 * 4,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let masks_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("masks"),
-            size: (masks::BUFFER_FLOATS * 4) as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(&masks_buf, 0, bytemuck::cast_slice(&masks::pack(&[])));
-        let (rasters_tex, rasters_view) = rasters_texture(&device);
-        let (fade_tex, fade_view) = fade_texture(&device);
-        let (smooth_tex, smooth_view) = smooth_plane(&device).ok_or_else(|| anyhow!("the GPU refused Smooth's plane"))?;
-        let lr_view = lr_table_view(&device, &queue);
-        clock.lap("buffers and textures");
-
-        let demosaic = DemosaicPass::new(&device);
-        clock.lap("demosaic pass");
-        let denoise = DenoisePass::new(&device);
-        clock.lap("denoise pass");
-        let mipgen = MipGenPass::new(&device);
-        clock.lap("mip pass");
-        let convert = ConvertPass::new(&device);
-        clock.lap("convert pass");
-        let histogram = with_histogram.then(|| HistogramPass::new(&device));
-        clock.lap("histogram pass (its compile runs on its own thread)");
+        let (bind_layout, pipeline, resources, display_stage, buffers_stage) = main_part?;
+        let (sampler, params_buf, masks_buf, rasters_tex, rasters_view, fade_tex, fade_view, smooth_tex, smooth_view, lr_view) = resources;
+        // the stages in the order of the report (each was already reported as it ended)
+        clock.add(display_stage);
+        clock.add(buffers_stage);
+        let (demosaic, s1) = demosaic;
+        let (denoise, s2) = denoise;
+        let (mipgen, s3) = mipgen;
+        let (convert, s4) = convert;
+        let (histogram, s5) = match histogram {
+            Some((h, st)) => (Some(h), Some(st)),
+            None => (None, None),
+        };
+        let (base_pass, s6) = base_pass;
+        for st in [Some(s1), Some(s2), Some(s3), Some(s4), s5, Some(s6)].into_iter().flatten() {
+            clock.add(st);
+        }
         let no_detail = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("no-detail"),
@@ -2807,11 +2875,10 @@ impl Viewport {
                 view_formats: &[],
             })
             .create_view(&Default::default());
-        let base_pass = BasePass::new(&device);
         let no_base = no_base_view(&device, &queue);
-        clock.lap("base pass");
 
         Ok(Self {
+            init_total_ms: clock.begin.elapsed().as_secs_f64() * 1000.0,
             init_stages: clock.stages,
             lost,
             surface,
@@ -5231,14 +5298,54 @@ mod tests {
             InitStage { name: "device".into(), ms: 40.0 },
             InitStage { name: "display pipeline".into(), ms: 2500.6 },
         ];
-        assert_eq!(init_report(&stages), "viewport init: adapter 12 ms / device 40 ms / display pipeline 2501 ms / total 2553 ms");
-        assert_eq!(init_report(&[]), "viewport init:  / total 0 ms");
+        assert_eq!(
+            init_report(&stages, 2600.2),
+            "viewport init: adapter 12 ms / device 40 ms / display pipeline 2501 ms / total 2600 ms (wall, the passes run side by side)"
+        );
+        assert_eq!(init_report(&[], 0.0), "viewport init:  / total 0 ms (wall, the passes run side by side)");
         let mut clock = StageClock::start();
         clock.lap("first");
         clock.lap("second");
         let names: Vec<&str> = clock.stages.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["first", "second"]);
         assert!(clock.stages.iter().all(|s| s.ms >= 0.0));
+    }
+
+    /// #969: the passes of a start-up are built side by side: three stages of 100 ms each take about 100 ms of wall time, each still
+    /// named with its own cost (what the stage log shows).
+    #[test]
+    fn staged_workers_run_side_by_side_and_each_names_its_cost() {
+        let t = std::time::Instant::now();
+        let stages: Vec<InitStage> = std::thread::scope(|scope| {
+            let hs: Vec<_> = ["a", "b", "c"]
+                .into_iter()
+                .map(|n| scope.spawn(move || staged_worker(n, || std::thread::sleep(std::time::Duration::from_millis(150))).1))
+                .collect();
+            hs.into_iter().map(join_scoped).collect()
+        });
+        let wall = t.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(stages.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert!(stages.iter().all(|s| s.ms >= 140.0), "each stage names its own cost: {stages:?}");
+        assert!(wall < 400.0, "three 150 ms stages side by side took {wall:.0} ms, not the 450 ms of one after the other");
+    }
+
+    /// #969 probe, run by hand (`-- --ignored --nocapture`) with Storylight CLOSED: what the instance's debug flags cost a viewport's
+    /// start-up, on this machine's own GPU. A debug build's default instance has the debug layer and unoptimised shader compiles on; a
+    /// release build's does not. Alternates the two, so the first run's cold driver cache shows apart from the flags' own cost.
+    #[test]
+    #[ignore = "a probe: needs the GPU, prints timings; run by hand with Storylight closed"]
+    fn probe_what_the_debug_flags_cost_the_viewports_start_up() {
+        let release_like = wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL;
+        let debugging = wgpu::InstanceFlags::debugging();
+        for round in 1..=2 {
+            for (name, flags) in [("release-like flags", release_like), ("debugging flags", debugging)] {
+                let Ok(vp) = Viewport::offscreen_with_flags(64, 64, wgpu::TextureFormat::Rgba8Unorm, flags) else {
+                    no_gpu("DX12 adapter");
+                    return;
+                };
+                eprintln!("PROBE round {round} {name}: {}", init_report(&vp.init_stages, vp.init_total_ms));
+            }
+        }
     }
 
     /// #969: a real viewport (needs a GPU) records every stage of its start-up, the passes one by one, and the histogram's compile reports
@@ -5261,8 +5368,10 @@ mod tests {
             let i = names[at..].iter().position(|n| n.starts_with(w)).unwrap_or_else(|| panic!("no stage {w:?} (in order) in {names:?}"));
             at += i + 1;
         }
-        assert!(init_report(&vp.init_stages).contains("display pipeline"), "the report names the display pipeline");
+        assert!(init_report(&vp.init_stages, vp.init_total_ms).contains("display pipeline"), "the report names the display pipeline");
         assert!(vp.init_stages.iter().all(|s| s.ms.is_finite() && s.ms >= 0.0));
+        let sum: f64 = vp.init_stages.iter().map(|s| s.ms).sum();
+        assert!(vp.init_total_ms <= sum + 50.0, "the wall time ({:.0} ms) is not more than the stages added up ({sum:.0} ms)", vp.init_total_ms);
         // the hook heard them too (it is once-per-process, so another test may have set it first: then only the report above is the pin)
         let heard = seen.lock().unwrap().clone();
         assert!(heard.is_empty() || heard.iter().any(|n| n == "adapter"), "{heard:?}");
