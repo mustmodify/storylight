@@ -13473,6 +13473,75 @@
       results.push({ name: "full-view full-resolution window (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the detail chip and the ask that cannot be starved (#958) ------------------------------------
+    try {
+      const savedMs = FV_DEEP_MS;
+      const mk = (n) => ({ filename: `${n}.cr3`, path: `E:/x/chip-${n}.cr3`, captured: `10:0${n}` });
+      const frames = [mk("a"), mk("b")];
+      const g = { key: "chp", uuid: "u-chp", is_stack: true, count: 2, start: 0, end: 1, frames, name: "CHP" };
+      const loaded = (el) => {
+        const pic = el.querySelector(".fv-pic");
+        pic.dataset.asked = pic.dataset.asked || "x";
+        pic.dataset.loaded = pic.dataset.asked;
+        delete pic.dataset.failed;
+      };
+      const chip = () => document.querySelector("#fullview .fv-chip");
+      const zoomAll = (el) => { for (let i = 0; i < FV_ZOOM_MAX; i++) fullViewZoomIn(el.clientWidth / 2, el.clientHeight / 2); };
+      try {
+        FV_DEEP_MS = 20;
+        // 1. a stream of updates cannot keep the ask from being made: the wait is reset again and again, and the ask comes anyway
+        dimsMap[frames[0].path.toLowerCase()] = [8192, 5464];
+        fullViewOpen(frames[0].path, g);
+        fullView.full = fullViewFullSize([8192, 5464], null);
+        const el = document.getElementById("fullview");
+        zoomAll(el);
+        const t0 = Date.now();
+        while (Date.now() - t0 < 300 && fullView.deepAsks === 0) { fullViewApply(false); await wait(8); }
+        ok("(#958) the raw window is asked for within 500 ms though the view is updated every few ms", fullView.deepAsks >= 1 && Date.now() - t0 < 500, `${fullView.deepAsks} asks after ${Date.now() - t0} ms`);
+        // 2. the chip: preview (and the arrow to full res while the ask is out), then full res alone when the window has arrived
+        await wait(60);
+        fullViewClose(false);
+        fullViewOpen(frames[0].path, g);
+        fullView.full = fullViewFullSize([8192, 5464], null);
+        loaded(el);
+        fullViewApply(false);
+        ok("(#958) fitted on the rendered picture, the chip says 'preview' and nothing is on its way", !chip().hidden && chip().dataset.cur === "preview" && chip().dataset.target === "" && /preview/.test(chip().textContent), chip().outerHTML);
+        FV_DEEP_MS = 500; // the ask stays pending, so the chip shows it on its way
+        zoomAll(el);
+        ok("(#958) zoomed past the rendered size with the ask pending: 'preview', an arrow, and 'full res' in grey with the working sign", chip().dataset.cur === "preview" && chip().dataset.target === "full" && !!chip().querySelector(".fv-lvl.grey") && !!chip().querySelector(".fv-arrow") && !!chip().querySelector(".fv-working") && !chip().querySelector(".fv-retry"), chip().innerHTML);
+        FV_DEEP_MS = 10;
+        await wait(620); // the pending ask is made, and the stub's image fails to load: the ask failed
+        ok("(#958) a failed ask keeps the current level and puts Retry beside the grey target", !!fullView.deepFailed && chip().dataset.cur === "preview" && !!chip().querySelector(".fv-retry") && !chip().querySelector(".fv-working"), chip().innerHTML);
+        // the window arrives (as if): the chip is 'full res' alone
+        const win = fullViewDeepWindow(fullViewVisible(fullView.t, el.clientWidth, el.clientHeight));
+        fullView.deep = win;
+        fullView.deepFailed = false;
+        fullView.deepLoading = false;
+        el.querySelector(".fv-deep").classList.add("shown");
+        fullViewApply(false);
+        ok("(#958) when the window covers the view the chip says 'full res' and nothing is on its way", chip().dataset.cur === "full" && chip().dataset.target === "" && /full res/.test(chip().textContent), chip().outerHTML);
+        fullViewClose(false);
+        // 3. JW's photo: cropped to ~1530 px, so the rendered picture holds every pixel it has: no ask, and the chip says full res
+        const cropped = fullViewFullSize([5586, 8352], { crop_left: 0.39, crop_right: 0.336, crop_top: 0.345, crop_bottom: 0.472 });
+        ok("(#958) the cropped photo's own size is under the rendered picture's", Math.max(cropped.w, cropped.h) < 2560, JSON.stringify(cropped));
+        dimsMap[frames[1].path.toLowerCase()] = [5586, 8352];
+        fullViewOpen(frames[1].path, g);
+        fullView.full = cropped;
+        loaded(el);
+        FV_DEEP_MS = 20;
+        zoomAll(el);
+        await wait(80);
+        ok("(#958) a photo with no more pixels than the rendered picture asks for nothing, and the chip says 'full res' (it is at its own detail)", fullView.deepAsks === 0 && fullView.deepTimer === null && chip().dataset.cur === "full" && chip().dataset.target === "", `${fullView.deepAsks} ${chip().outerHTML}`);
+      } finally {
+        FV_DEEP_MS = savedMs;
+        if (fullView) fullViewClose(false);
+        delete dimsMap[frames[0].path.toLowerCase()];
+        delete dimsMap[frames[1].path.toLowerCase()];
+      }
+    } catch (e) {
+      results.push({ name: "the detail chip (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- Develop's R and I are commands with keys the keymap rebinds; its arrows and Esc are the keymap's (#258) ----
     try {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
