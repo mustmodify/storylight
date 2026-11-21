@@ -8,9 +8,6 @@
 
 use storylight_pipeline::haze::*;
 
-const W: usize = 96;
-const H: usize = 64;
-
 fn q(v: &[f32], p: f32) -> f32 {
     let mut s = v.to_vec();
     s.sort_by(|a, b| a.total_cmp(b));
@@ -59,47 +56,154 @@ fn reads(pyr: &Pyramid, r: &Region) -> (f32, f32, f32) {
 }
 
 const SETTINGS: [(&str, f32, f32); 4] = [("enc+50", 0.0, 0.5), ("enc+100", 0.0, 1.0), ("dehaze+50", 0.5, 0.0), ("dehaze+100", 1.0, 0.0)];
+/// The fixed Encrisp: the patch radius as pixels at a 1400-px-wide frame, scaled to the frame's width.
+const FIXED: [(&str, f32, f32); 4] = [("fix7+50", 7.0, 0.5), ("fix7+100", 7.0, 1.0), ("fix15+50", 15.0, 0.5), ("fix15+100", 15.0, 1.0)];
 
-fn measure(name: &str, pyr: &Pyramid, regions: &[Region]) -> Vec<Vec<Rgb>> {
+fn radius_for(w: usize, px_at_1400: f32) -> usize {
+    ((px_at_1400 * w as f32 / 1400.0).round() as usize).max(1)
+}
+
+/// The atmosphere's mip level, relative to the frame: the level whose texel is about 4.6% of the width (64 px at 1400 px wide, as now).
+fn atm_lod(w: usize) -> usize {
+    ((w as f32 * 0.0457).log2().round().max(0.0) as usize).min(6)
+}
+
+/// A blur-free dark channel: the per-pixel min over RGB at the full-res level, then a min filter of radius `r` (a (2r+1) square, separable).
+fn dark_map(pyr: &Pyramid, r: usize) -> Vec<f32> {
+    let (w, h) = pyr.size();
+    let px = px_of(pyr);
+    let d: Vec<f32> = px.iter().map(|c| c[0].min(c[1]).min(c[2])).collect();
+    let mut tmp = vec![0.0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let (a, b) = (x.saturating_sub(r), (x + r).min(w - 1));
+            tmp[y * w + x] = (a..=b).map(|i| d[y * w + i]).fold(f32::MAX, f32::min);
+        }
+    }
+    let mut out = vec![0.0f32; w * h];
+    for y in 0..h {
+        let (a, b) = (y.saturating_sub(r), (y + r).min(h - 1));
+        for x in 0..w {
+            out[y * w + x] = (a..=b).map(|j| tmp[j * w + x]).fold(f32::MAX, f32::min);
+        }
+    }
+    out
+}
+
+fn gain_of64(before: &[f32], after: &[f32]) -> f32 {
+    let n = before.len();
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| before[a].total_cmp(&before[b]));
+    let mid = &order[n / 4..n - n / 4];
+    let stops: f32 = mid.iter().map(|&i| (after[i].max(1e-6) / before[i].max(1e-6)).log2()).sum::<f32>() / mid.len() as f32;
+    stops.exp2().clamp(GAIN_MIN, GAIN_MAX)
+}
+
+/// Encrisp's positive step with the dark channel given (`dark`, from `dark_map`) and the atmosphere read at `lod`; the rest is `encrisp_step`'s.
+fn fixed_step(c: Rgb, raw: Rgb, atm: Rgb, dark: f32, a: f32) -> Rgb {
+    let atmosphere = atm.map(|x| (x * 1.35).clamp(0.15, 1.0));
+    let a_luma = luma(atmosphere).max(0.05);
+    let t = (1.0 - 0.85 * dark / a_luma).clamp(0.3, 1.0);
+    let recovered = [0, 1, 2].map(|k| (raw[k] - atmosphere[k] * (1.0 - t)) / t);
+    let ratio = (luma(recovered) / luma(raw).max(1e-4)).clamp(0.5, 1.8);
+    let m = 1.0 + (ratio - 1.0) * a;
+    c.map(|x| (x * m).max(0.0))
+}
+
+/// The whole picture through the fixed Encrisp at amount `a`, with the frame's gain.
+fn fixed_image(pyr: &Pyramid, dark: &[f32], a: f32) -> Vec<Rgb> {
+    let (w, h) = pyr.size();
+    let lod = atm_lod(w);
+    let dpyr = Pyramid::new(w, h, dark.iter().map(|&d| [d, d, d]).collect());
+    let tl = tap_lod(w, h);
+    let mut l0 = Vec::new();
+    let mut l1 = Vec::new();
+    for j in 0..TAP_GRID {
+        for i in 0..TAP_GRID {
+            let (u, v) = ((i as f32 + 0.5) / TAP_GRID as f32, (j as f32 + 0.5) / TAP_GRID as f32);
+            let c = pyr.sample(tl, u, v);
+            l0.push(luma(c));
+            l1.push(luma(fixed_step(c, c, pyr.sample(lod, u, v), dpyr.sample(tl, u, v)[0], a)));
+        }
+    }
+    let g = gain_of64(&l0, &l1);
+    let mut out = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            let (u, v) = ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+            let c = pyr.sample(0, u, v);
+            out.push(fixed_step(c, c, pyr.sample(lod, u, v), dark[y * w + x], a).map(|v| v / g));
+        }
+    }
+    out
+}
+
+/// Share of the region's pixels the fixed Encrisp opens at all (t < 0.8), for the dark channel `dark`.
+fn fixed_low(pyr: &Pyramid, dark: &[f32], r: &Region) -> f32 {
+    let (w, h) = pyr.size();
+    let lod = atm_lod(w);
+    let (mut low, mut n) = (0.0, 0.0);
+    for y in r.y0..r.y1 {
+        for x in r.x0..r.x1 {
+            let (u, v) = ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+            let a = pyr.sample(lod, u, v).map(|x| (x * 1.35).clamp(0.15, 1.0));
+            if 1.0 - 0.85 * dark[y * w + x] / luma(a).max(0.05) < 0.8 {
+                low += 1.0;
+            }
+            n += 1.0;
+        }
+    }
+    low / n
+}
+
+fn measure(name: &str, pyr: &Pyramid, regions: &[Region]) -> (Vec<String>, Vec<Vec<Rgb>>) {
     let before = px_of(pyr);
-    let (w, _) = pyr.size();
-    println!("\n== {name} ==");
+    let (w, h) = pyr.size();
+    println!("\n== {name} ({w}x{h}; fixed radii {}/{} px, atmosphere lod {}) ==", radius_for(w, 7.0), radius_for(w, 15.0), atm_lod(w));
     print!("{:<12}", "region");
-    print!("{:>8}{:>8}{:>9}", "dark/atm", "mean t", "t<0.8");
-    for (s, _, _) in SETTINGS {
-        print!("{:>14}", format!("{s} x/stops"));
+    print!("{:>8}{:>8}{:>9}{:>9}{:>9}", "dark/atm", "mean t", "t<0.8", "f7 t<.8", "f15 t<.8");
+    let mut names: Vec<String> = SETTINGS.iter().map(|s| s.0.to_string()).collect();
+    names.extend(FIXED.iter().map(|s| s.0.to_string()));
+    for n in &names {
+        print!("{:>13}", format!("{n} x/st"));
     }
     println!();
-    let outs: Vec<Vec<Rgb>> = SETTINGS.iter().map(|&(_, d, e)| apply_image(&Frame { raw: pyr, before: pyr }, &Haze { dehaze: d, encrisp: e, ev: 0.0, is_raw: false })).collect();
+    let mut outs: Vec<Vec<Rgb>> = SETTINGS.iter().map(|&(_, d, e)| apply_image(&Frame { raw: pyr, before: pyr }, &Haze { dehaze: d, encrisp: e, ev: 0.0, is_raw: false })).collect();
+    let d7 = dark_map(pyr, radius_for(w, 7.0));
+    let d15 = dark_map(pyr, radius_for(w, 15.0));
+    for &(_, px, a) in &FIXED {
+        outs.push(fixed_image(pyr, if px < 10.0 { &d7 } else { &d15 }, a));
+    }
     for r in regions {
         let idx: Vec<usize> = (0..before.len()).filter(|&i| inside(r, w, i)).collect();
         let l0: Vec<f32> = idx.iter().map(|&i| luma(before[i])).collect();
         let s0 = q(&l0, 0.9) / q(&l0, 0.1).max(1e-6);
         let (d, t, low) = reads(pyr, r);
-        print!("{:<12}{:>8.3}{:>8.3}{:>9.2}", r.label, d, t, low);
+        print!("{:<12}{:>8.3}{:>8.3}{:>9.2}{:>9.2}{:>9.2}", r.label, d, t, low, fixed_low(pyr, &d7, r), fixed_low(pyr, &d15, r));
         for o in &outs {
             let l1: Vec<f32> = idx.iter().map(|&i| luma(o[i])).collect();
             let s1 = q(&l1, 0.9) / q(&l1, 0.1).max(1e-6);
             let st = (q(&l1, 0.5) / q(&l0, 0.5).max(1e-6)).log2();
-            print!("{:>14}", format!("x{:.2}/{:+.2}", s1 / s0, st));
+            print!("{:>13}", format!("x{:.2}/{:+.2}", s1 / s0, st));
         }
         println!();
     }
-    outs
+    (names, outs)
 }
 
-fn ground(x: usize, y: usize) -> Rgb {
-    let (fx, fy) = (x as f32 / W as f32, y as f32 / H as f32);
+fn ground(x: usize, y: usize, w: usize, h: usize) -> Rgb {
+    let (fx, fy) = (x as f32 / w as f32, y as f32 / h as f32);
     let t = 0.5 + 0.5 * (fx * 6.3 + fy * 2.9).sin() * (fy * 4.1 + 0.7).cos();
     let v = 0.02 * 25f32.powf(t);
     [v * 0.9, v, v * 0.8]
 }
 
-/// The ground with one channel of each 16 x 16 block pushed near zero: a clear outdoor patch has such a pixel (a shadow, a saturated colour), so
-/// its dark channel is low. The other two channels are kept, so the block is no darker than a plain one by much.
-fn dark_ground(x: usize, y: usize) -> Rgb {
-    let mut c = ground(x, y);
-    let k = ((x / 16) * 7 + (y / 16) * 13) % 3;
+/// The ground with one channel of each block (a sixth of the width, so the same scene at any size) pushed near zero: a clear outdoor patch
+/// has such a pixel (a shadow, a saturated colour), so its dark channel is low.
+fn dark_ground(x: usize, y: usize, w: usize, h: usize) -> Rgb {
+    let mut c = ground(x, y, w, h);
+    let b = (w / 6).max(1);
+    let k = ((x / b) * 7 + (y / b) * 13) % 3;
     c[k] *= 0.04;
     c
 }
@@ -109,22 +213,13 @@ fn hazy(c: Rgb, h: f32) -> Rgb {
 }
 
 fn synth() {
-    let regions = |a: &str, b: &str| vec![Region { label: a.into(), x0: 0, y0: 0, x1: W / 2, y1: H }, Region { label: b.into(), x0: W / 2, y0: 0, x1: W, y1: H }];
-    // 1. Dev-1's frame: left hazy 0.3, right the plain ground
-    let p1 = Pyramid::new(W, H, (0..W * H).map(|i| { let (x, y) = (i % W, i / W); if x < W / 2 { hazy(ground(x, y), 0.3) } else { ground(x, y) } }).collect());
-    measure("1. Dev-1's frame: hazy left (0.3), plain ground right", &p1, &regions("hazy", "clear(plain)"));
-    // 2. the clear half truly clear: one channel near zero in every 16 px block
-    let p2 = Pyramid::new(W, H, (0..W * H).map(|i| { let (x, y) = (i % W, i / W); if x < W / 2 { hazy(dark_ground(x, y), 0.3) } else { dark_ground(x, y) } }).collect());
-    measure("2. same, the clear half with a near-zero channel per block (dark channel low)", &p2, &regions("hazy", "clear(dark)"));
-    // 3. haze strengths: how t and the gain follow haze, clear half dark-ground
-    for hz in [0.15, 0.3, 0.5] {
-        let p = Pyramid::new(W, H, (0..W * H).map(|i| { let (x, y) = (i % W, i / W); if x < W / 2 { hazy(dark_ground(x, y), hz) } else { dark_ground(x, y) } }).collect());
-        measure(&format!("3. haze {hz} on the left, dark ground on both"), &p, &regions("hazy", "clear(dark)"));
-    }
-    // 4. a uniformly clear frame and a uniformly hazy one (one body each), the whole frame as one region
-    for (n, hz) in [("clear", 0.0f32), ("hazy 0.3", 0.3)] {
-        let p = Pyramid::new(W, H, (0..W * H).map(|i| { let (x, y) = (i % W, i / W); hazy(dark_ground(x, y), hz) }).collect());
-        measure(&format!("4. uniform {n} (dark ground)"), &p, &[Region { label: "frame".into(), x0: 0, y0: 0, x1: W, y1: H }]);
+    for (w, h) in [(96usize, 64usize), (192, 128), (384, 256), (1400, 933)] {
+        let regions = |a: &str, b: &str| vec![Region { label: a.into(), x0: 0, y0: 0, x1: w / 2, y1: h }, Region { label: b.into(), x0: w / 2, y0: 0, x1: w, y1: h }];
+        let frame = |f: &dyn Fn(usize, usize) -> Rgb| Pyramid::new(w, h, (0..w * h).map(|i| f(i % w, i / w)).collect());
+        let p1 = frame(&|x, y| if x < w / 2 { hazy(ground(x, y, w, h), 0.3) } else { ground(x, y, w, h) });
+        measure("Dev-1's frame: hazy left (0.3), plain ground right", &p1, &regions("hazy", "clear(plain)"));
+        let p2 = frame(&|x, y| if x < w / 2 { hazy(dark_ground(x, y, w, h), 0.3) } else { dark_ground(x, y, w, h) });
+        measure("clear half with a near-zero channel per block (dark channel low)", &p2, &regions("hazy", "clear(dark)"));
     }
 }
 
@@ -181,8 +276,8 @@ fn real(args: &[String]) {
     if regions.is_empty() {
         return;
     }
-    let outs = measure(stem, &pyr, &regions);
-    for (o, (name, _, _)) in outs.iter().zip(SETTINGS) {
+    let (names, outs) = measure(stem, &pyr, &regions);
+    for (o, name) in outs.iter().zip(names) {
         save(&format!("{outdir}/{stem}_{}.jpg", name.replace('+', "p")), o, sw, sh);
     }
 }
