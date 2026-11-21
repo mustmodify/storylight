@@ -2727,6 +2727,7 @@ impl Viewport {
     pub fn new(hwnd: isize, width: u32, height: u32) -> Result<Self> {
         let mut clock = StageClock::start();
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            // DX12: HDR output's colour space is DXGI-only in wgpu; Vulkan measured 0.65 s / 14 ms warm, kept in reserve (#969).
             backends: wgpu::Backends::DX12,
             ..Default::default()
         });
@@ -2754,6 +2755,7 @@ impl Viewport {
     pub fn new_offscreen(width: u32, height: u32, format: wgpu::TextureFormat) -> Result<Self> {
         let mut clock = StageClock::start();
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            // DX12: HDR output's colour space is DXGI-only in wgpu; Vulkan measured 0.65 s / 14 ms warm, kept in reserve (#969).
             backends: wgpu::Backends::DX12,
             ..Default::default()
         });
@@ -2765,6 +2767,7 @@ impl Viewport {
     #[cfg(test)]
     fn offscreen_with_flags(width: u32, height: u32, format: wgpu::TextureFormat, flags: wgpu::InstanceFlags) -> Result<Self> {
         let mut clock = StageClock::start();
+        // DX12: HDR output's colour space is DXGI-only in wgpu; Vulkan measured 0.65 s / 14 ms warm, kept in reserve (#969).
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, flags, ..Default::default() });
         clock.lap("instance + surface");
         Self::with_gpu(instance, None, width, height, format, true, clock)
@@ -5478,6 +5481,7 @@ mod tests {
 
     fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            // DX12: HDR output's colour space is DXGI-only in wgpu; Vulkan measured 0.65 s / 14 ms warm, kept in reserve (#969).
             backends: wgpu::Backends::DX12,
             ..Default::default()
         });
