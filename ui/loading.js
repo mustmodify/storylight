@@ -27,6 +27,7 @@
   };
   const MODES = ["aurora", "caustics", "waves", "prism"];
   const palKey = ["darkroom", "bluehour", "ember"][(Math.random() * 3) | 0];
+  window.slSplashTheme = palKey;   // this launch's pick: the app's aurora follows it (#137)
   const mode = MODES[(Math.random() * MODES.length) | 0];
   const cfg = Object.assign({ amount: 1.0, speed: 1.0 }, PALS[palKey]);
   host.style.background = cfg.bg;
