@@ -21,6 +21,11 @@ outrank everything else in these docs, and if other guidance seems to conflict
 with them, they win. (Don't confuse them with SPEC §1's "four deliberate upgrades
 over Adobe" — those are product features, not these.)
 
+0. **Measure, don't speculate.** Whether something is slow, fast, or the cause of a problem is a guess until a
+   measurement shows it, and the other principles are applied to measurements, not guesses. Say what was measured,
+   where and when; a cause nobody has measured is called a hypothesis. (JW, 2026-11-21: "We have repeatedly made
+   incorrect decisions about the other principles by guessing whether something was slow.")
+
 1. **The user experience takes precedence.** The app stays responsive and
    legible at all times. A frame that does not paint, a hover that does not
    light, a drag that does not start — those outrank finishing anything.

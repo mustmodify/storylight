@@ -27,6 +27,9 @@ So:
 - 2026-11-21 (228): the four principles are ordered goals and the basis for decisions. The sentence calling them "a
   ranking, not a list of goals" was removed. "Never a blank state" became principle 1a.
 
+- 2026-11-21 (242): principle 0, "measure, don't speculate", added at the top: "We have repeatedly made incorrect
+  decisions about the other principles by guessing whether something was slow."
+
 ## 2. Action, chore, and the kinds that fit neither (#968)
 
 - 2026-11-21 (22): "the splash is NOT a chore ... the splash screen is not a chore and is not a time to run "chores" if my
@@ -54,9 +57,13 @@ So:
   - Changes to his data keep their own place (commands). They need order, not rank.
   - Computations get one door. Each piece of work says what it is about and why it was asked for, and one function ranks
     it from what is on screen, re-ranking while it waits. The caller passes no priority number.
-- Open, 2026-11-21 (235; store question 205): when he opens a collection with nothing to show yet, is the work that fills
-  it his action or a chore? Recommendation: his action while he is looking at it.
-- Open, 2026-11-21 (239): whether to fix this in small steps or as one project. Tech Lead's recommendation is in the chat.
+- 2026-11-21 (235; store question 205), answered: "I want thumbnails to start appearing, either one at a time or in small
+  batches, within one or two seconds of opening a new collection. Even if there are things left to run. Otherwise we're
+  violating principle 1 or 1a or something." A requirement, to measure against: the first thumbnails of a newly opened
+  collection show within 1-2 s, whatever else is left to run.
+- 2026-11-21 (239): fix it as one project with one design, not small steps: "this seems like a hot mess.. Yes plan the fix,
+  once we have names; Then get feedback from Fresh and Reviewer." Names asked as 240 (changes to photo data) and 241
+  (the ranked computations).
 
 ## 4. The splash and the startup card (#966, #967)
 
