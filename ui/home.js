@@ -35,12 +35,20 @@ function homeCountsDerived() {
 /// cohesion; each type is styled differently within it.
 /// How long the last visit's tiles wait before they are drawn while this visit's are read.
 const HOME_STAND_IN_MS = 150;
+/// Welcome's order is chosen ONCE, the first time Home is asked for (that is during the splash) and kept for the whole run (#971): every
+/// return to Home asks the same seed, so the tiles, their order and their pictures are the same and already decoded. A new launch draws a new seed.
+const homeRun = { seed: 0 };
+function homeRunSeed() {
+  if (!homeRun.seed) homeRun.seed = 1 + Math.floor(Math.random() * (2 ** 52 - 1));
+  return homeRun.seed;
+}
+
 async function showHome() {
   showView("home");
   const host = $("home-body");
-  // Always refetch, so a stack or collection just created in the library shows up without a manual refresh. Each visit has its own seed (#919):
-  // Welcome's mix of recent, less recent and older shoots is drawn anew with it, and the same seed gives the same tiles.
-  const fresh = invoke("home_data", { seed: Math.floor(Math.random() * 2 ** 52) });
+  // Always refetch, so a stack or collection just created in the library shows up without a manual refresh. The seed is the run's (#971): Welcome's
+  // mix of recent, less recent and older shoots (#919) is drawn with it, and the same seed gives the same tiles, so a visit shows what the last one did.
+  const fresh = invoke("home_data", { seed: homeRunSeed() });
   let arrived = false;
   const landed = fresh.then(() => { arrived = true; }, () => { arrived = true; });
   if (!homeNow().data) host.innerHTML = '<div class="home-empty">Loading…</div>';
