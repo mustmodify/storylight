@@ -11,8 +11,8 @@
 // developState.masks is only ever REPLACED, never edited in place: the undo snapshot is a shallow copy of
 // developState, and it must keep the masks as they were.
 
-const MASK_MAX = 8; // the backend's limit (pipeline masks.rs MAX_MASKS)
-const MASK_COMPONENTS_MAX = 4; // and MAX_COMPONENTS
+const MASK_MAX = 16; // the backend's limit (pipeline masks.rs MAX_MASKS; the command registry refuses past it, #934)
+const MASK_COMPONENTS_MAX = 16; // and MAX_COMPONENTS
 
 /// The local sliders a mask carries, in the global sliders' units.
 const MASK_LOCALS = [
@@ -164,9 +164,13 @@ const MASK_WORDS = {
   invert: "Invert",
   invertTip: "select everything this does not",
   amount: "Amount",
-  full: "Limit reached: a photo has at most 8 masks.",
+  full: `Limit reached: a photo has at most ${MASK_MAX} masks.`,
   addRange: "Add a range",
   addRangeTip: "Another range (brightness, colour or a gradient), to add to, subtract from or intersect with the others",
+  addRangeFull: `Limit reached: a mask has at most ${MASK_COMPONENTS_MAX} ranges. Flatten (in the ... menu) combines them into one.`,
+  flatten: "Flatten",
+  flattenTip: "Combine this mask's ranges into one stored selection (one undo step). A colour or brightness range cannot be flattened.",
+  flattenFailed: (why) => `Not flattened: ${why}`,
   delRange: "Remove range",
   adjust: "Adjustments",
   maskPick: "Which mask this range reads",
@@ -196,7 +200,7 @@ const MASK_WORDS = {
   secAiSummary: "As the model found it. Open to refine.",
   openTip: "Open this mask's settings",
   needMask: "Needs another mask to combine: make one first",
-  tileFull: "Limit reached: a photo has at most 8 masks.",
+  tileFull: `Limit reached: a photo has at most ${MASK_MAX} masks.`,
   tileDownload: (mb) => `download ${mb} MB`,
   eyeOn: "Hide what this mask does (its selection stays, for the masks that read it)",
   eyeOff: "Show what this mask does again",
@@ -694,6 +698,7 @@ function maskMenuItems(m, i, head, host) {
     ...(head ? [] : [{ act: "where", label: i + 1 === maskOverlay ? MASK_WORDS.hideWhere : MASK_WORDS.showWhere, icon: MASK_ICONS.where, tip: MASK_WORDS.showWhereTip, run: run("where") }]),
     { act: "rename", label: MASK_WORDS.rename, icon: MASK_ICONS.rename, run: run("rename") },
     { act: "invert", label: MASK_WORDS.invertItem, icon: MASK_ICONS.invert, tip: MASK_WORDS.invertItemTip, checked: !!m.invert, run: run("invert") },
+    ...(m.components.length > 1 ? [{ act: "flatten", label: MASK_WORDS.flatten, icon: MASK_ICONS.rename, tip: MASK_WORDS.flattenTip, run: run("flatten") }] : []),
   ];
 }
 
@@ -712,6 +717,13 @@ function maskMenuAct(act, i, head, host) {
     commitUndoSnapshot(before);
     saveDevelop();
     renderMasksPanel(host);
+    return;
+  }
+  if (act === "flatten") {
+    const before = { ...developState };
+    invoke("mask_flatten", { path: currentDevelopPath, masks: masks, id: masks[i].id, aspect: baseDisplayAspect })
+      .then((next) => { replaceMasks(next, before); renderMasksPanel(host); })
+      .catch((why) => showKeyHint(MASK_WORDS.flattenFailed(String(why).replace(/^Not flattened: /, ""))));
     return;
   }
   if (act === "delete") deleteMask(i, host);
@@ -742,7 +754,7 @@ function maskHtml(m, i) {
   const selects = `${maskTreeHtml(developState.masks || [], i)}
       ${maskSkyHtml(m)}
       ${comps.map((c, ci) => componentHtml(c, ci, comps.length, i)).join("")}
-      <div class="mask-line"><button type="button" class="link" data-comp-add="${i}" title="${esc(MASK_WORDS.addRangeTip)}"${comps.length >= MASK_COMPONENTS_MAX ? " disabled" : ""}>+ ${MASK_WORDS.addRange}</button></div>
+      <div class="mask-line"><button type="button" class="link" data-comp-add="${i}" title="${esc(comps.length >= MASK_COMPONENTS_MAX ? MASK_WORDS.addRangeFull : MASK_WORDS.addRangeTip)}"${comps.length >= MASK_COMPONENTS_MAX ? " disabled" : ""}>+ ${MASK_WORDS.addRange}</button></div>
       <div class="mask-line">
         <label title="${esc(MASK_WORDS.invertTip)}"><input type="checkbox" data-mk="invert"${m.invert ? " checked" : ""}> ${MASK_WORDS.invert}</label>
       </div>`;

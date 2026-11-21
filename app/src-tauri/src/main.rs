@@ -1379,6 +1379,24 @@ impl MaskEdit {
     }
 }
 
+/// The ONE check of the mask limits (#934): a photo has at most [`storylight_pipeline::masks::MAX_MASKS`] masks and a mask at most
+/// [`storylight_pipeline::masks::MAX_COMPONENTS`] components. Over either, the edit is refused by name and nothing is stored: the render
+/// never drops the rest (it used to, silently). The command registry runs it for every way an edit gets written (the Develop screen, the
+/// MCP, the shell relay), so no caller keeps a copy of the numbers.
+pub(crate) fn mask_limit_problem(masks: &[MaskEdit]) -> Option<String> {
+    let (max_masks, max_comps) = (storylight_pipeline::masks::MAX_MASKS, storylight_pipeline::masks::MAX_COMPONENTS);
+    if masks.len() > max_masks {
+        return Some(format!("a photo has {} masks; at most {max_masks}; delete one first", masks.len()));
+    }
+    for (i, m) in masks.iter().enumerate() {
+        if m.components.len() > max_comps {
+            let label = if m.name.trim().is_empty() { format!("mask {}", i + 1) } else { format!("mask '{}'", m.name.trim()) };
+            return Some(format!("{label} has {} components; at most {max_comps}; flatten the mask to combine them (flatten: \"{}\")", m.components.len(), m.id));
+        }
+    }
+    None
+}
+
 /// What is wrong with the references between an edit's masks (#150), or None: a mask-reference component with no mask chosen, one whose
 /// target is not in the edit (a mask that was deleted while another still used it), one that names its own mask, and a cycle. The
 /// message names the masks (their names, or `mask N` when a mask has none), so a person or Claude can see which one to fix. A mask's
@@ -1441,8 +1459,9 @@ pub(crate) fn mask_reference_problem(masks: &[MaskEdit]) -> Option<String> {
 /// rasters holds the raster with id `result[i]`. At most [`storylight_pipeline::masks::MAX_RASTERS`].
 fn raster_layers(masks: &[MaskEdit]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for m in masks.iter().take(storylight_pipeline::masks::MAX_MASKS) {
-        for c in m.components.iter().take(storylight_pipeline::masks::MAX_COMPONENTS) {
+    // every mask and component: the registry refuses an edit past the limits (`mask_limit_problem`), so nothing is cut here
+    for m in masks.iter() {
+        for c in m.components.iter() {
             if c.kind == KindEdit::Raster && !c.raster.is_empty() && !out.contains(&c.raster) && out.len() < storylight_pipeline::masks::MAX_RASTERS {
                 out.push(c.raster.clone());
             }
@@ -1798,6 +1817,19 @@ async fn look_previews_stop(id: u64) -> Result<(), String> {
 async fn mask_thumb(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<serde_json::Value> {
     // a CPU pass over the stored rasters and a catalog read: off the window thread (CONTRIBUTING 6b)
     tauri::async_runtime::spawn_blocking(move || mask_thumb_blocking(masks, index, aspect)).await.ok().flatten()
+}
+
+/// Flatten (#934): mask `id` of the photo's `masks` baked into one stored raster (see `mutations::mask::flatten`). Returns the edit's masks with
+/// that one replaced; the Develop screen puts them in as ONE undo step. `aspect` is the picture's width over its height (oriented, uncropped).
+#[tauri::command]
+async fn mask_flatten(path: String, masks: Vec<serde_json::Value>, id: String, aspect: f32) -> Result<Vec<serde_json::Value>, String> {
+    // a CPU pass over the stored rasters and a catalog write: off the window thread (CONTRIBUTING 6b)
+    tauri::async_runtime::spawn_blocking(move || {
+        let cat = CATALOG.get().ok_or("the catalog is not ready")?;
+        mutations::mask::flatten(cat, &path, &masks, &id, Some(aspect))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn mask_thumb_blocking(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<serde_json::Value> {
@@ -2833,6 +2865,7 @@ fn main() {
             look_previews_start,
             look_previews_stop,
             mask_thumb,
+            mask_flatten,
             set_zoom_panes,
             list_profiles,
             photo_shot_info,

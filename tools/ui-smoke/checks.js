@@ -1815,7 +1815,7 @@
       const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
       for (let i = 0; i < MASK_MAX; i++) { toList(); host.querySelector('[data-mask-new="luminance"]').click(); }
       toList();
-      ok("a photo has at most eight, and the tiles are off at the limit", developState.masks.length === MASK_MAX && [...host.querySelectorAll(".mask-tile")].every((t) => t.disabled));
+      ok("a photo has at most sixteen, and the tiles are off at the limit", developState.masks.length === MASK_MAX && [...host.querySelectorAll(".mask-tile")].every((t) => t.disabled));
     } finally {
       // Later sections count requests from the start: leave none of ours, except the render's (the first
       // set_params is in flight and the "render" section looks for it).
@@ -2185,11 +2185,12 @@
 
       host.querySelector('[data-comp-del="1"]').click();
       ok("Remove range takes it out", developState.masks[0].components.length === 1 && host.querySelectorAll(".mask-comp").length === 1);
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < MASK_COMPONENTS_MAX + 2; i++) {
         const b = host.querySelector("[data-comp-add]");
         if (!b.disabled) b.click();
       }
-      ok("a mask has at most four ranges", developState.masks[0].components.length === MASK_COMPONENTS_MAX && host.querySelector("[data-comp-add]").disabled);
+      ok("a mask has at most sixteen ranges, and the add button is off at the cap", developState.masks[0].components.length === MASK_COMPONENTS_MAX && MASK_COMPONENTS_MAX === 16 && host.querySelector("[data-comp-add]").disabled);
+      ok("...its tooltip gives the limit and names Flatten", /at most 16/.test(host.querySelector("[data-comp-add]").title) && /Flatten/.test(host.querySelector("[data-comp-add]").title));
     } finally {
       window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
       developState.masks = savedMasks;

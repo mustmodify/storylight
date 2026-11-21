@@ -703,8 +703,8 @@ fn contrast_exponent(contrast: f32) -> f32 {
 }
 
 // ---- Masks (#147; crates/pipeline/src/masks.rs is the CPU mirror) -----------------------------
-// A mask is up to four components over an alpha, with local sliders. Each mask is one block of
-// twelve vec4s: head (amount, invert, components), three rows of local sliders, then per component
+// A mask is up to sixteen components over an alpha, with local sliders. Each mask is one block of
+// 37 vec4s (5 + 2 per component, 16 components): head (amount, invert, components), three rows of local sliders, then per component
 // (op, invert, kind: 0 luminance, 1 hue) and its four numbers: (lo, lo_feather, hi, hi_feather) for a
 // luminance range, (hue centre, width, feather, min saturation) for a hue range.
 struct MaskBlock {
@@ -712,11 +712,11 @@ struct MaskBlock {
     l1: vec4<f32>, // exposure, contrast, highlights, shadows
     l2: vec4<f32>, // whites, blacks, temp, tint
     l3: vec4<f32>, // saturation, vibrance, texture, clarity
-    comps: array<vec4<f32>, 8>,
+    comps: array<vec4<f32>, 32>,
     l4: vec4<f32>, // smooth (#907: read by the smooth field's pass, not by the per-pixel adds)
 }
 struct MaskSet {
-    blocks: array<MaskBlock, 8>,
+    blocks: array<MaskBlock, 16>,
 }
 @group(0) @binding(6) var<uniform> mask_set: MaskSet;
 // The AI masks' rasters (masks.rs `Kind::Raster`): one 1024 x 1024 layer each over the picture's own space.
@@ -747,7 +747,7 @@ var<private> G_MASK_V: f32 = 0.0;
 var<private> G_MASK_H: f32 = 0.0;
 var<private> G_MASK_S: f32 = 0.0;
 // Each mask's alpha at this pixel, in block order, as apply_masks computes it: a mask that reads another mask reads this.
-var<private> G_ALPHA: array<f32, 8>;
+var<private> G_ALPHA: array<f32, 16>;
 // Where this pixel is in the picture's own space (0..1 of the EXIF-oriented, uncropped image; the user's
 // quarter-turns are not in it, so a gradient stays on its content when the picture is turned), for the
 // gradients; the display and the histogram set it before graded_color.
@@ -809,7 +809,7 @@ fn hue_sat(c: vec3<f32>) -> vec2<f32> {
 // Mask `i`'s alpha at a pixel of luminance `v`, hue `h` (degrees) and saturation `s`.
 fn mask_alpha(i: u32, v: f32, h: f32, s: f32) -> f32 {
     var a = 0.0;
-    let n = min(u32(mask_set.blocks[i].head.z), 4u);
+    let n = min(u32(mask_set.blocks[i].head.z), 16u);
     for (var k = 0u; k < n; k = k + 1u) {
         let ca = mask_set.blocks[i].comps[2u * k];
         let cb = mask_set.blocks[i].comps[2u * k + 1u];
@@ -870,7 +870,7 @@ fn mask_alpha(i: u32, v: f32, h: f32, s: f32) -> f32 {
 // saturation): a range mask does not move when its own local sliders change the pixel.
 fn apply_masks(raw: vec3<f32>) {
     G_LOCAL = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-    let n = min(u32(params.masks.x), 8u);
+    let n = min(u32(params.masks.x), 16u);
     if (n == 0u) {
         return;
     }
@@ -911,12 +911,12 @@ fn apply_masks(raw: vec3<f32>) {
 // it reads on any photo; widths come from fwidth, so they stay a few pixels at any size.
 fn gradient_handles(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     let which = overlay_which();
-    if (which == 0u || which > min(u32(params.masks.x), 8u)) {
+    if (which == 0u || which > min(u32(params.masks.x), 16u)) {
         return c;
     }
     var k = 0u;
     var found = false;
-    for (var i = 0u; i < 4u; i = i + 1u) {
+    for (var i = 0u; i < 16u; i = i + 1u) {
         if (!found && i < u32(mask_set.blocks[which - 1u].head.z) && mask_set.blocks[which - 1u].comps[2u * i].z > 1.5 && mask_set.blocks[which - 1u].comps[2u * i].z < 3.5) {
             k = i;
             found = true;
@@ -987,7 +987,7 @@ fn inferno(t: f32) -> vec3<f32> {
 // The overlay mask's alpha at this pixel (0 when none is asked for): what the display draws red, or as a heat map.
 fn overlay_alpha() -> f32 {
     let which = overlay_which();
-    if (which == 0u || which > min(u32(params.masks.x), 8u)) {
+    if (which == 0u || which > min(u32(params.masks.x), 16u)) {
         return 0.0;
     }
     return mask_alpha(which - 1u, G_MASK_V, G_MASK_H, G_MASK_S);

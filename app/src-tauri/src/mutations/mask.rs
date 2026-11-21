@@ -49,6 +49,46 @@ pub(crate) fn masks_of(cat: &storylight_catalog::Catalog, path: &str) -> Result<
     Ok(shown.get("masks").and_then(Value::as_array).cloned().unwrap_or_default())
 }
 
+/// FLATTEN (#934): bake mask `id` of `masks` (an edit's masks as JSON) into ONE stored raster component, so a mask built of many
+/// ranges fits the limit. The raster is the mask's selection (its components in order, then its invert, no Amount) on a grid the picture's
+/// shape, [`storylight_library::ai_mask::RASTER_LONG`] on the long side; the new mask keeps its id, name, Amount, eye and sliders, and has the
+/// one raster range and no invert (the raster holds it). Returns the edit's masks with that one replaced, for the caller to write as ONE
+/// change (one undo step); the raster row stays on undo, as an AI mask's does. A mask that reads the photo's colours (a brightness or
+/// colour range, or a reference to one) is refused by name: a grid of places cannot hold what depends on the pixels.
+pub(crate) fn flatten(cat: &storylight_catalog::Catalog, path: &str, masks: &[Value], id: &str, aspect: Option<f32>) -> Result<Vec<Value>, String> {
+    let at = masks.iter().position(|m| m.get("id").and_then(Value::as_str) == Some(id)).ok_or_else(|| format!("Not flattened: the photo has no mask with the id {id:?}."))?;
+    let name = masks[at].get("name").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(|s| format!("'{}'", s.trim())).unwrap_or_else(|| format!("mask {}", at + 1));
+    let edit: crate::DevelopEdit = serde_json::from_value(json!({ "masks": masks })).map_err(|e| format!("Not flattened: the masks are not readable: {e}"))?;
+    let layers = crate::raster_layers(&edit.masks);
+    let ids: Vec<String> = edit.masks.iter().map(|m| m.id.clone()).collect();
+    let pm: Vec<_> = edit.masks.iter().map(|m| m.to_pipeline_in(&layers, &ids)).collect();
+    if storylight_pipeline::masks::reads_pixels(&pm, at) {
+        return Err(format!("Not flattened: {name} reads the photo's colours (a brightness or colour range, here or in a mask it reads), which a stored selection cannot hold. Flatten the masks made of places (radials, gradients, stored selections), or remove the colour range first."));
+    }
+    let aspect = match aspect.filter(|a| a.is_finite() && *a > 0.05) {
+        Some(a) => a,
+        None => {
+            let dir = std::path::Path::new(path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            let dims = cat.dims_under(&dir).map_err(|e| e.to_string())?;
+            let (w, h) = dims.get(&storylight_catalog::pathkey::canon(path)).copied().ok_or("Not flattened: the photo's size is not known yet.")?;
+            w as f32 / h as f32
+        }
+    };
+    let rows: Vec<Option<storylight_catalog::MaskRasterRow>> = layers.iter().map(|r| cat.mask_raster_get(r).ok().flatten()).collect();
+    let rasters: Vec<Option<(u32, u32, &[u8])>> = rows.iter().map(|r| r.as_ref().map(|r| (r.w, r.h, r.alpha.as_slice()))).collect();
+    let long = storylight_library::ai_mask::RASTER_LONG;
+    let (w, h) = if aspect >= 1.0 { (long, ((long as f32 / aspect).round() as u32).max(1)) } else { (((long as f32 * aspect).round() as u32).max(1), long) };
+    let alpha = storylight_pipeline::masks::selection_grid(&pm, at, &rasters, aspect, w, h).ok_or_else(|| format!("Not flattened: {name} could not be drawn."))?;
+    let row = cat.photo_id_of(path).map_err(|e| e.to_string())?.ok_or_else(|| format!("Not flattened: {path} is not in the catalog."))?;
+    let raster = storylight_library::ai_mask::AiRaster { w, h, alpha, source: format!("flatten of {name} {w}x{h}") };
+    let rid = raster.id();
+    cat.mask_raster_put(&rid, row, raster.w, raster.h, &raster.alpha, &raster.source).map_err(|e| e.to_string())?;
+    let mut out = masks.to_vec();
+    out[at]["components"] = json!([{ "op": "add", "invert": false, "kind": "raster", "raster": rid }]);
+    out[at]["invert"] = json!(false);
+    Ok(out)
+}
+
 /// The command: checks the request and starts the job, answering at once with its task. The model takes
 /// seconds (the decode of a 45 MP raw's preview, the labelling, the refinement; 3 to 5 s measured), and a
 /// command holds every other command behind it, so the work is a task (Tasks panel) that adds the mask when

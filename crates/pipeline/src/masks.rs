@@ -17,9 +17,9 @@
 //! GPU is held to by a test, and what `slcli` or a render without a window would use.
 
 /// Masks a photo may carry (the shader's block array is this long).
-pub const MAX_MASKS: usize = 8;
+pub const MAX_MASKS: usize = 16;
 /// Components a mask may combine.
-pub const MAX_COMPONENTS: usize = 4;
+pub const MAX_COMPONENTS: usize = 16;
 /// vec4s in one packed mask: head, three local rows, two per component, and a last row of the locals that are not per-pixel adds (Smooth, #907).
 pub const BLOCK_VEC4S: usize = 5 + 2 * MAX_COMPONENTS;
 /// The float where that last row starts in a block.
@@ -225,7 +225,7 @@ impl Mask {
     /// [`Mask::alpha`] where a mask reference reads `other(target)`.
     pub fn alpha_with(&self, p: Pixel, other: &dyn Fn(u32) -> f32) -> f32 {
         let mut a = 0.0f32;
-        for c in self.components.iter().take(MAX_COMPONENTS) {
+        for c in self.components.iter() {
             let w = c.weight(p, other);
             let w = if c.invert { 1.0 - w } else { w };
             a = match c.op {
@@ -247,7 +247,7 @@ impl Mask {
 pub fn eval_order(masks: &[Mask]) -> Vec<usize> {
     fn visit(i: usize, masks: &[Mask], n: usize, state: &mut [u8], out: &mut Vec<usize>) {
         state[i] = 1;
-        for c in masks[i].components.iter().take(MAX_COMPONENTS) {
+        for c in masks[i].components.iter() {
             if let Kind::Mask { target } = c.kind {
                 let t = target as usize;
                 if t < n && state[t] == 0 {
@@ -306,7 +306,7 @@ pub fn reads_pixels(masks: &[Mask], i: usize) -> bool {
             return false;
         }
         seen.push(i);
-        masks[i].components.iter().take(MAX_COMPONENTS).any(|c| match c.kind {
+        masks[i].components.iter().any(|c| match c.kind {
             Kind::Luminance { .. } | Kind::Hue { .. } => true,
             Kind::Mask { target } => walk(masks, target as usize, seen),
             _ => false,
@@ -333,10 +333,16 @@ pub fn thumb_size(aspect: f32) -> (u32, u32) {
 /// components in order and then its invert, WITHOUT Amount: the card shows where, not how strongly. `rasters[layer]` is `(w, h, alpha)` of the
 /// raster on that layer (a layer with none reads 0, like the shader). The CPU mirror, so it costs no GPU pass.
 pub fn selection_thumb(masks: &[Mask], i: usize, rasters: &[Option<(u32, u32, &[u8])>], aspect: f32) -> Option<(u32, u32, Vec<u8>)> {
+    let (w, h) = thumb_size(aspect);
+    selection_grid(masks, i, rasters, aspect, w, h).map(|a| (w, h, a))
+}
+
+/// [`selection_thumb`] on a `w` x `h` grid: what Flatten (#934) bakes a mask into (a stored raster is the selection at a size). `None` for a
+/// mask that reads the photo's colours, which a grid of places cannot hold.
+pub fn selection_grid(masks: &[Mask], i: usize, rasters: &[Option<(u32, u32, &[u8])>], aspect: f32, w: u32, h: u32) -> Option<Vec<u8>> {
     if i >= masks.len() || reads_pixels(masks, i) {
         return None;
     }
-    let (w, h) = thumb_size(aspect);
     let full: Vec<Mask> = masks.iter().cloned().map(|mut m| { m.amount = 1.0; m }).collect();
     let mut out = Vec::with_capacity((w * h) as usize);
     for y in 0..h {
@@ -351,7 +357,7 @@ pub fn selection_thumb(masks: &[Mask], i: usize, rasters: &[Option<(u32, u32, &[
             out.push((alphas(&full, p)[i].clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
         }
     }
-    Some((w, h, out))
+    Some(out)
 }
 
 /// The overlay's style bits (#855), packed above the block in the display's `masks.y` (256 x the bits): the heat map instead of red.
@@ -509,7 +515,7 @@ pub fn pack(masks: &[Mask]) -> Vec<f32> {
     // which blocks a LATER block reads: only those keep their alpha in the shader's array (a render with no references stores nothing)
     let mut read = vec![false; order.len()];
     for (blk, &mi) in order.iter().enumerate() {
-        for c in masks[mi].components.iter().take(MAX_COMPONENTS) {
+        for c in masks[mi].components.iter() {
             if let Kind::Mask { target } = c.kind {
                 let t = target as usize;
                 if t < pos.len() && pos[t] < blk {
@@ -521,6 +527,7 @@ pub fn pack(masks: &[Mask]) -> Vec<f32> {
     for (blk, &mi) in order.iter().enumerate() {
         let m = &masks[mi];
         let b = &mut out[blk * BLOCK_FLOATS..(blk + 1) * BLOCK_FLOATS];
+        debug_assert!(m.components.len() <= MAX_COMPONENTS, "the command registry refuses a mask past {MAX_COMPONENTS} components (#934); pack never drops one");
         let comps = &m.components[..m.components.len().min(MAX_COMPONENTS)];
         let l = &m.local;
         b[0..4].copy_from_slice(&[m.amount, m.invert as u8 as f32, comps.len() as f32, read[blk] as u8 as f32]);
@@ -983,5 +990,52 @@ mod tests {
         assert!(a[2 * w as usize + 24] > 250, "full at the top");
         assert!(a[93 * w as usize + 24] < 5, "nothing at the bottom");
         assert_eq!(thumb_size(f32::NAN), (96, 96), "a shape that is not a number falls back to square");
+    }
+
+    /// #934: a mask has 16 components and a photo 16 masks, and all of them pack and count: the 16th component changes the alpha (it
+    /// used to be the 5th that was cut), and 16 masks of 16 fill the buffer exactly.
+    #[test]
+    fn sixteen_components_all_count_and_sixteen_masks_of_sixteen_pack() {
+        let ring = |k: usize| Component { op: Op::Add, invert: false, kind: Kind::Radial { cx: 0.05 + 0.05 * k as f32, cy: 0.5, rx: 0.02, ry: 0.02, feather: 0.0 } };
+        let m = mask((0..MAX_COMPONENTS).map(ring).collect());
+        let at = |k: usize| Pixel::default().at([0.05 + 0.05 * k as f32, 0.5], 1.0);
+        for k in 0..MAX_COMPONENTS {
+            assert!(m.alpha(at(k)) > 0.99, "component {} of {MAX_COMPONENTS} selects its place", k + 1);
+        }
+        let mut without_last = m.clone();
+        without_last.components.pop();
+        assert!(without_last.alpha(at(MAX_COMPONENTS - 1)) < 0.01, "and without the 16th that place is not selected");
+        let packed = pack(&vec![m.clone(); MAX_MASKS]);
+        assert_eq!(packed.len(), MAX_MASKS * BLOCK_FLOATS);
+        assert_eq!(BLOCK_FLOATS, 148, "37 vec4s a block: 16 x 148 x 4 bytes is 9.5 KB, far under the 64 KB uniform limit");
+        for blk in 0..MAX_MASKS {
+            let b = &packed[blk * BLOCK_FLOATS..(blk + 1) * BLOCK_FLOATS];
+            assert_eq!(b[2], MAX_COMPONENTS as f32, "block {blk} says it has all sixteen");
+            let last = 16 + 8 * (MAX_COMPONENTS - 1);
+            assert_eq!(&b[last..last + 3], &[0.0, 0.0, 3.0], "its 16th component is the last ring, a radial");
+            assert_eq!(b[last + 4], 0.05 + 0.05 * (MAX_COMPONENTS - 1) as f32, "with its own centre");
+        }
+    }
+
+    /// #934 Flatten: the grid of a mask of places is its alpha at each cell (no Amount), a colour rule has none, and a raster is read.
+    #[test]
+    fn the_flatten_grid_is_the_masks_selection_and_not_for_a_colour_rule() {
+        let ring = |k: usize| Component { op: Op::Add, invert: false, kind: Kind::Radial { cx: 0.05 + 0.05 * k as f32, cy: 0.5, rx: 0.02, ry: 0.02, feather: 0.5 } };
+        let mut m = mask((0..MAX_COMPONENTS).map(ring).collect());
+        m.amount = 0.3;
+        let (w, h) = (300u32, 200u32);
+        let g = selection_grid(&[m.clone()], 0, &[], 1.5, w, h).expect("places only");
+        assert_eq!(g.len(), (w * h) as usize);
+        let mut full = m.clone();
+        full.amount = 1.0;
+        let mut worst = 0.0f32;
+        for y in 0..h {
+            for x in 0..w {
+                let p = Pixel::default().at([(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32], 1.5);
+                worst = worst.max((full.alpha(p) * 255.0 - g[(y * w + x) as usize] as f32).abs());
+            }
+        }
+        assert!(worst < 1.0, "the grid is the mask's alpha to under 1/255: {worst}");
+        assert!(selection_grid(&[mask(vec![lum(0.0, 0.0, 1.0, 0.0)])], 0, &[], 1.5, 8, 8).is_none(), "a brightness rule reads the photo");
     }
 }

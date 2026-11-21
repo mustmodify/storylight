@@ -3390,11 +3390,28 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                     )
                 }));
             }
-            let settings = args
-                .and_then(|a| a.get("settings"))
-                .and_then(Value::as_object)
-                .filter(|m| !m.is_empty())
-                .ok_or("settings is required: an object of Develop settings, e.g. {\"exposure\": 0.5}.")?;
+            // FLATTEN (#934): the one mask's components baked into one stored raster, then written as the photo's masks like any edit
+            let flat_owned: Option<serde_json::Map<String, Value>> = match text("flatten") {
+                Some(mask_id) => {
+                    let filename = text("filename").ok_or("flatten goes with filename (the one photo whose mask it is).")?;
+                    let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
+                    let path = file.to_string_lossy().into_owned();
+                    let masks = crate::mutations::mask::masks_of(&ctx.catalog, &path)?;
+                    let flat = crate::mutations::mask::flatten(&ctx.catalog, &path, &masks, mask_id, None)?;
+                    let mut m = serde_json::Map::new();
+                    m.insert("masks".into(), Value::Array(flat));
+                    Some(m)
+                }
+                None => None,
+            };
+            let settings = match &flat_owned {
+                Some(m) => m,
+                None => args
+                    .and_then(|a| a.get("settings"))
+                    .and_then(Value::as_object)
+                    .filter(|m| !m.is_empty())
+                    .ok_or("settings is required: an object of Develop settings, e.g. {\"exposure\": 0.5}.")?,
+            };
             let mode = text("mode").unwrap_or("set");
             if !matches!(mode, "set" | "add") {
                 return Err(format!("mode is \"set\" or \"add\", not \"{mode}\"."));
@@ -6165,6 +6182,51 @@ mod tests {
         let (_, e) = call(&ctx, "history_redo", json!({}));
         assert!(!e);
         assert_eq!(masks_of("c.jpg").len(), 2, "redo puts both back");
+
+        // #934: the limits are 16 masks and 16 components, REFUSED by name past them (never cut), by ONE check for the MCP and the Develop screen alike
+        let ring = |n: usize| (0..n).map(|k| json!({"op": "add", "kind": "radial", "cx": 5.0 + 5.0 * k as f64, "cy": 50.0, "rx": 3.0, "ry": 3.0})).collect::<Vec<_>>();
+        let lips = |n: usize| json!({"id": "lips", "name": "lips", "components": ring(n)});
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [lips(16)]}}));
+        assert!(!e, "sixteen components are accepted: {t}");
+        assert_eq!(masks_of("c.jpg")[0]["components"].as_array().unwrap().len(), 16, "and all sixteen are stored");
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [lips(17)]}}));
+        assert!(e && t.contains("mask 'lips' has 17 components; at most 16") && t.contains("flatten"), "the MCP refuses the 17th by name and says Flatten: {t}");
+        assert_eq!(masks_of("c.jpg")[0]["components"].as_array().unwrap().len(), 16, "nothing was stored");
+        let many: Vec<Value> = (0..17).map(|k| json!({"id": format!("m{k}"), "name": format!("m{k}"), "components": ring(1)})).collect();
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": many}}));
+        assert!(e && t.contains("17 masks; at most 16"), "and a 17th mask: {t}");
+        let p = coll.join("c.jpg").to_string_lossy().into_owned();
+        let stored = cat.develop_get(&p).unwrap().unwrap().0;
+        let after: Value = {
+            let mut a: Value = serde_json::from_str(&stored).unwrap();
+            a["masks"] = json!([lips(17)]);
+            a
+        };
+        let e = bus_request(crate::mutations::develop::TOPIC, json!({"path": p, "before": serde_json::from_str::<Value>(&stored).unwrap(), "after": after})).unwrap_err();
+        assert!(e.contains("mask 'lips' has 17 components"), "the Develop screen's write is held to the same limit: {e}");
+        assert_eq!(cat.develop_get(&p).unwrap().unwrap().0, stored, "and stores nothing");
+        // Flatten: the 16 components become one raster that selects the same places (the CPU grid, so the same alpha), one undo step
+        let steps_before = library();
+        let flat = crate::mutations::mask::flatten(&cat, &p, &masks_of("c.jpg"), "lips", Some(1.5)).unwrap();
+        assert_eq!(flat[0]["components"].as_array().unwrap().len(), 1);
+        assert_eq!(flat[0]["components"][0]["kind"], "raster");
+        let rid = flat[0]["components"][0]["raster"].as_str().unwrap().to_string();
+        let row = cat.mask_raster_get(&rid).unwrap().expect("the raster is stored");
+        assert_eq!((row.w, row.h), (1024, 683), "the picture's shape, 1024 on the long side");
+        assert!(row.alpha[(341 * 1024 + 512) as usize] > 200 && row.alpha[(341 * 1024 + 8) as usize] == 0, "selected inside a ring, nothing far from them");
+        assert!(crate::mutations::mask::flatten(&cat, &p, &masks_of("c.jpg"), "nope", Some(1.5)).unwrap_err().contains("no mask with the id"));
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "flatten": "lips"}));
+        if e {
+            assert!(t.contains("size is not known"), "the only way a flatten of places fails here: {t}");
+        } else {
+            assert_eq!(masks_of("c.jpg")[0]["components"].as_array().unwrap().len(), 1, "flattened through develop_set: {t}");
+            assert_eq!(library(), steps_before + 1, "one undoable step");
+        }
+        let colour = json!({"id": "c1", "name": "Skin", "components": [{"op": "add", "kind": "hue", "hue": 10.0, "width": 20.0, "min_sat": 10.0}]});
+        let (_, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [colour]}}));
+        assert!(!e);
+        let why = crate::mutations::mask::flatten(&cat, &p, &masks_of("c.jpg"), "c1", Some(1.5)).unwrap_err();
+        assert!(why.contains("'Skin' reads the photo's colours"), "a colour range is refused by name: {why}");
 
         // stack_reset: forget the kept stacks; the history can bring them back
         let (t, e) = call(&ctx, "stack_reset", json!({"collection_id": cid}));
