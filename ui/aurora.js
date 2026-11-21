@@ -82,13 +82,43 @@
     return [cl(rgb[0] * m[0] + rgb[1] * m[1] + rgb[2] * m[2]), cl(rgb[0] * m[3] + rgb[1] * m[4] + rgb[2] * m[5]), cl(rgb[0] * m[6] + rgb[1] * m[7] + rgb[2] * m[8])];
   }
 
-  function tick() { if (animating()) draw(performance.now()); }
+  // The cost, from JW's own sessions (#137's 5% target): every COST_EVERY timed redraws one `aurora.cost` event: the draw time's median and
+  // p95 in ms, the canvas pixels, the theme, and how many seconds the redraws were stopped since the last event, by reason (off: Plain or a
+  // screen without it; red: the health band; focus: unfocused or hidden). The GPU share cannot be seen from the page: that is a counter read.
+  const COST_EVERY = 60;
+  const costMs = [];
+  const stoppedMs = { off: 0, red: 0, focus: 0 };
+  let stoppedAt = 0, stoppedWhy = "";
+  function costSummary(list) {
+    const v = [...list].sort((a, b) => a - b);
+    const at = (p) => v[Math.min(v.length - 1, Math.round((v.length - 1) * p))];
+    return { median: at(0.5), p95: at(0.95), n: v.length };
+  }
+  function costNote(ms) {
+    costMs.push(ms);
+    if (costMs.length < COST_EVERY) return;
+    const c = costSummary(costMs); costMs.length = 0;
+    const r = (x) => Math.round(x * 100) / 100;
+    const sec = (k) => Math.round(stoppedMs[k] / 100) / 10;
+    const extra = { p95: r(c.p95), canvas_px: canvas ? canvas.width * canvas.height : 0, theme: theme(), stopped_off_s: sec("off"), stopped_red_s: sec("red"), stopped_focus_s: sec("focus"), reduced_motion: reduce };
+    stoppedMs.off = stoppedMs.red = stoppedMs.focus = 0;
+    try { if (typeof EvLog !== "undefined") EvLog.event("aurora.cost", { ms: r(c.median), n: c.n, extra }); } catch (e) {}
+  }
+  function stopReason() { return mode() !== "aurora" || !screenOk() ? "off" : healthRed ? "red" : "focus"; }
+  function tick() {
+    if (!animating()) return;
+    const t = performance.now();
+    draw(t);
+    costNote(performance.now() - t);
+  }
   function sync() {
     const on = wanted();
     document.body.classList.toggle("aurora-on", on);
     if (on) { ensureCanvas(); draw(performance.now()); }
     if (canvas) canvas.style.display = on ? "block" : "none";
     const run = animating();
+    if (!run && !reduce && !stoppedAt) { stoppedAt = performance.now(); stoppedWhy = stopReason(); }
+    else if (run && stoppedAt) { stoppedMs[stoppedWhy] += performance.now() - stoppedAt; stoppedAt = 0; }
     if (run && !timer) timer = setInterval(tick, 1000 / FPS);
     else if (!run && timer) { clearInterval(timer); timer = 0; }
   }
@@ -121,6 +151,6 @@
   const sel = document.getElementById("aurora-setting"); if (sel) sel.value = mode();
   const tsel = document.getElementById("aurora-theme"); if (tsel) tsel.value = choice();
 
-  window.slAurora = { themes: Object.keys(THEMES), setMode, setTheme, mode, theme, choice, resync: sync, state: () => ({ on: document.body.classList.contains("aurora-on"), running: !!timer, canvasPx: canvas ? canvas.width * canvas.height : 0 }) };
+  window.slAurora = { themes: Object.keys(THEMES), setMode, setTheme, mode, theme, choice, resync: sync, costNote, costSummary, costReset: () => { costMs.length = 0; }, state: () => ({ on: document.body.classList.contains("aurora-on"), running: !!timer, canvasPx: canvas ? canvas.width * canvas.height : 0 }) };
   sync();
 })();
