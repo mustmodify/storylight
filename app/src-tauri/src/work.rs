@@ -348,6 +348,35 @@ struct QualityRun {
     total: usize,
     /// What follows the pass: the raw check, for the app.
     after: Box<dyn Fn() + Send + Sync>,
+    /// The scores waiting to be sent to the window, and when the last send was (#945: a 4,097-photo pass sent 2,443 `quality/ranked` messages in
+    /// 43 s, each one a repaint in the page, and the page stopped answering).
+    outbox: Mutex<ScoreOutbox>,
+}
+
+/// The least time between two `quality/ranked` messages of one pass: the scores that arrive meanwhile go out together in the next one.
+const SCORES_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Scores gathered for the window: merged by frame name, handed out at most once per [`SCORES_EVERY`].
+#[derive(Default)]
+struct ScoreOutbox {
+    held: serde_json::Map<String, serde_json::Value>,
+    last: Option<std::time::Instant>,
+}
+
+impl ScoreOutbox {
+    /// Add `ready`; the merged scores to send now, or `None` when the last send was too recent (they wait for the next call or [`Self::flush`]).
+    fn add(&mut self, ready: serde_json::Map<String, serde_json::Value>, now: std::time::Instant) -> Option<serde_json::Map<String, serde_json::Value>> {
+        self.held.extend(ready);
+        if self.held.is_empty() || self.last.is_some_and(|t| now.duration_since(t) < SCORES_EVERY) {
+            return None;
+        }
+        self.last = Some(now);
+        Some(std::mem::take(&mut self.held))
+    }
+    /// Whatever is waiting, now (the pass is over).
+    fn flush(&mut self) -> Option<serde_json::Map<String, serde_json::Value>> {
+        (!self.held.is_empty()).then(|| std::mem::take(&mut self.held))
+    }
 }
 
 impl Run for QualityRun {
@@ -375,8 +404,14 @@ impl Run for QualityRun {
         let mut pass = lock(&self.pass);
         let ready = pass.record(&name, m.clone());
         tasks::progress(self.body.task, self.body.done_count(self.total));
-        if !ready.is_empty() {
-            (env.publish)("quality/ranked", serde_json::json!({ "collection": self.body.collection, "frames": ready }));
+        // sent at most four times a second, the scores of the meantime together (#945); `complete` sends what is left
+        let ready = match serde_json::to_value(&ready) {
+            Ok(serde_json::Value::Object(o)) => o,
+            _ => serde_json::Map::new(),
+        };
+        let send = lock(&self.outbox).add(ready, std::time::Instant::now());
+        if let Some(frames) = send {
+            (env.publish)("quality/ranked", serde_json::json!({ "collection": self.body.collection, "frames": frames }));
         }
         let over = pass.is_done();
         (true, over)
@@ -393,6 +428,9 @@ impl Run for QualityRun {
             self.body.ms()
         ));
         crate::applog::perf(&format!("sharpness {}", self.body.label), per_frame, 40.0);
+        if let Some(frames) = lock(&self.outbox).flush() {
+            (env.publish)("quality/ranked", serde_json::json!({ "collection": self.body.collection, "frames": frames }));
+        }
         (env.publish)("quality/ranked", serde_json::json!({ "collection": self.body.collection, "done": true }));
         (self.after)();
     }
@@ -410,7 +448,7 @@ pub fn start_quality(catalog: Arc<Catalog>, collection: &str, stacks: Vec<Vec<li
 /// [`start_quality`] on a given queue, with what follows the pass given too.
 fn begin_quality(queue: &WorkQueue, collection: &str, stacks: Vec<Vec<lib::StackFrame>>, after: Box<dyn Fn() + Send + Sync>) -> u64 {
     let (pass, files) = lib::QualityPass::new(collection, &stacks);
-    let run = Arc::new(QualityRun { body: Body::new("sharpness", "Sharpness", collection, &files), pass: Mutex::new(pass), total: files.len(), after });
+    let run = Arc::new(QualityRun { body: Body::new("sharpness", "Sharpness", collection, &files), pass: Mutex::new(pass), total: files.len(), after, outbox: Mutex::new(ScoreOutbox::default()) });
     launch(queue, run, &files)
 }
 
@@ -1118,7 +1156,7 @@ mod tests {
     /// measures): each stack arrives whole in one message, the lone frame alone, then
     /// `done` exactly once, last; and what follows the pass runs once.
     #[test]
-    fn a_pass_through_the_real_queue_publishes_each_stack_then_done() {
+    fn a_pass_through_the_real_queue_publishes_every_stack_then_done() {
         let dir = folder("pass", &["p1a.jpg", "p1b.jpg", "p2a.jpg", "p2b.jpg", "lone.jpg"]);
         let stack = |a: &str, b: &str| vec![(a.to_string(), Some(1)), (b.to_string(), Some(2))];
         let stacks = vec![stack("p1a.jpg", "p1b.jpg"), stack("p2a.jpg", "p2b.jpg")];
@@ -1136,13 +1174,46 @@ mod tests {
         let msgs = published.lock().unwrap().clone();
         let groups: Vec<BTreeSet<String>> =
             msgs.iter().filter_map(|m| m["frames"].as_object()).map(|o| o.keys().cloned().collect()).collect();
-        assert_eq!(groups.len(), 3, "{msgs:?}");
-        for want in [set(&["p1a.jpg", "p1b.jpg"]), set(&["p2a.jpg", "p2b.jpg"]), set(&["lone.jpg"])] {
-            assert!(groups.contains(&want), "{want:?} should arrive in one message: {groups:?}");
-        }
+        // #945: the scores go out together at most four times a second, so a quick pass is one message or a few, every frame once
+        assert!(!groups.is_empty() && groups.len() <= 3, "{msgs:?}");
+        let all: Vec<&String> = groups.iter().flatten().collect();
+        assert_eq!(all.len(), 5, "every frame is published once: {groups:?}");
+        assert_eq!(groups.iter().flatten().cloned().collect::<BTreeSet<_>>(), set(&["p1a.jpg", "p1b.jpg", "p2a.jpg", "p2b.jpg", "lone.jpg"]));
         assert_eq!(msgs.iter().filter(|m| m["done"] == true).count(), 1);
         assert_eq!(msgs.last().unwrap()["done"], true, "done comes last");
         assert_eq!((measured.load(SeqCst), after.load(SeqCst)), (5, 1));
+    }
+
+    /// #945: a 4,097-photo pass sent 2,443 `quality/ranked` messages in 43 s and the page stopped answering: the scores go out together, at most
+    /// four times a second, and what is left goes out when the pass ends.
+    #[test]
+    fn the_scores_of_a_pass_go_out_together_at_most_four_times_a_second() {
+        let one = |name: &str| {
+            let mut m = serde_json::Map::new();
+            m.insert(name.to_string(), serde_json::json!({ "score": 3.0 }));
+            m
+        };
+        let mut out = ScoreOutbox::default();
+        let t0 = std::time::Instant::now();
+        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+        let mut got = 0usize;
+        let mut sent = 0usize;
+        if let Some(m) = out.add(one("a"), ms(0)) {
+            sent += 1;
+            got += m.len();
+        }
+        assert_eq!((sent, got), (1, 1), "the first goes at once");
+        for n in 1..=60u64 {
+            if let Some(m) = out.add(one(&format!("f{n}")), ms(n * 4)) {
+                sent += 1;
+                got += m.len();
+            }
+        }
+        assert_eq!(sent, 1, "60 scores in 240 ms are no new message at all (250 ms gap)");
+        got += out.flush().map_or(0, |m| m.len());
+        assert_eq!(got, 61, "none is lost");
+        assert!(out.flush().is_none(), "flushed is empty");
+        assert_eq!(out.add(one("late"), ms(400)).map(|m| m.len()), Some(1), "after the gap the next goes");
     }
 
     /// #45 B2, review of 96984d6: a machine at red keeps chores queued, not workers

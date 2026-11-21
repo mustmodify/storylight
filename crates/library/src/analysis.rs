@@ -434,6 +434,22 @@ pub(crate) fn clip_needed_for(path: &Path, model_present: bool) -> bool {
     model_present && stored(path).map_or(true, |m| needs_clip_with(&m, model_present))
 }
 
+/// Why `path` does or does not need its embedding, in one word, for the log (#945: a launch queued every collection again and nobody could say why):
+/// "ready", "no record", "no embedding", "old embedding", "failed", "undecodable", or "no model".
+pub(crate) fn clip_state_of(path: &Path, model_present: bool) -> &'static str {
+    if !model_present {
+        return "no model";
+    }
+    let Some(m) = stored(path) else { return "no record" };
+    match &m.clip {
+        Some(e) if e.is_current() => "ready",
+        _ if m.clip_failed.as_deref() == Some(crate::describe::MODEL) => "failed",
+        Some(_) => "old embedding",
+        None if m.undecodable => "undecodable",
+        None => "no embedding",
+    }
+}
+
 fn needs_clip_with(m: &Measured, model_present: bool) -> bool {
     model_present && m.clip.as_ref().map_or(true, |e| !e.is_current()) && m.clip_failed.as_deref() != Some(crate::describe::MODEL)
 }

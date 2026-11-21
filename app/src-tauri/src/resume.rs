@@ -86,12 +86,24 @@ fn step_for(cat: &Catalog, collection: String) -> Step {
         .filter(|(_, _, stats)| stats.as_deref().is_some_and(lib::stats_json_is_current))
         .map(|(p, _, _)| p)
         .collect();
-    let skip_stats = paths
+    let skip_stats: HashSet<String> = paths
         .iter()
         .map(|p| (storylight_catalog::pathkey::from_path(p), p))
         .filter(|(key, p)| current.contains(key) && !lib::clip_embedding_needed(p))
         .map(|(key, _)| key)
         .collect();
+    // Why a collection is queued again, counted by the embedding's state (#945: each launch queued every collection and the log could not say why)
+    let mut why: std::collections::BTreeMap<&'static str, usize> = std::collections::BTreeMap::new();
+    for p in &paths {
+        *why.entry(lib::clip_embedding_state(p)).or_insert(0) += 1;
+    }
+    let stats_current = paths.iter().filter(|p| current.contains(&storylight_catalog::pathkey::from_path(p))).count();
+    crate::applog::proc(&format!(
+        "resume check: {} - {} files, {stats_current} with current stats, {} to skip; embedding: {why:?}",
+        crate::applog::base(&collection),
+        paths.len(),
+        skip_stats.len()
+    ));
     Step { collection, files, skip_stats }
 }
 
