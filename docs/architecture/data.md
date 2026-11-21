@@ -306,4 +306,4 @@ Claude acts on it, when the mark clears and it is the user's. Rotating
   backup exists, those are lost without a word, so the rotating backups are the
   only protection they have. Whether to narrow this invariant or mirror stack
   identity, position and name outside the database is JW's call (logged in
-  DECISIONS-TO-REVIEW.md).
+  the question store, question 192).

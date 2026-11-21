@@ -11,12 +11,13 @@ at a file you can open; follow them down as far as you need.
 - The headless CLI companion: @docs/slcli.md
 - Async / background work / memory model (and the Lightroom research behind it): @docs/async.md
 - Observed-but-deferred issues, with real data, for when there's appetite to revisit: @docs/concerns.md
-- What JW has ruled, in his words with dates: @docs/DECISIONS.md. What still waits on him, and what was decided while he was away: @docs/DECISIONS-TO-REVIEW.md
+- JW's major decisions, in his words with dates: @docs/DECISIONS.md. What still waits on him, and what was decided while he was away: the question store (`question_list`, CONTRIBUTING section 2)
 - The look of the UI (layout, colour, wording, icons): @STYLE.md
-- What's not done yet: the todo list in the dev store (`todo_list`; @TODO.md says how)
+- What's not done yet: the todo list in the dev store (`todo_list`, CONTRIBUTING section 2)
 - Landed plans, kept only for their reasoning — **not needed on init, skip them**: @docs/old/README.md
-- Start here if you are new: @README.md
-- How to change the code safely alongside other sessions (worktrees, merges, `chat.txt`, verifying): @CONTRIBUTING.md
+- Start here if you are new: @README.md, then @AGENTS.md (the rules every session follows, the roles)
+- How to change the code safely alongside other sessions (the build script, worktrees, landing, the dev tools): @CONTRIBUTING.md
+- How we code (tests that fail first, the window thread, commands and Ops): @PRINCIPLES.md
 - The MCP server Claude Code talks to — hosted in the running app, reached via the thin `storylight-mcp` relay (@crates/mcp-proxy): @app/src-tauri/src/mcp.rs; tool definitions in @crates/mcp-proxy/tools.json; authoring guide @docs/building-mcp-tools.md; the skills that teach a Claude to *use* it: @skills/
 
 ## The priority order
@@ -208,7 +209,7 @@ on-disk caches for thumbnails and sharpness. Develop edits persist per photo.
   work now (a real GPU blur pyramid, not faked) but are approximations of
   their reference algorithms (local-contrast ratio instead of a true Local
   Laplacian filter; Encrisp's dark-channel-prior dehaze uses a coarse/sharp
-  mip blend instead of a proper guided filter) — see @TODO.md for the
+  mip blend instead of a proper guided filter) — the todo list has the
   upgrade path; noise reduction (a compute pass over the zoomed-in window)
   and capture sharpening (an unsharp mask in the display shader) are simple
   filters matched to Lightroom's defaults on one frame; grouping uses a
