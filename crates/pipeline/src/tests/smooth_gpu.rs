@@ -31,6 +31,7 @@ fn floor_mask(strength: f32) -> masks::Mask {
         invert: false,
         amount: 1.0,
         components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Linear { x0: 0.5, y0: 0.9, x1: 0.5, y1: 0.55 } }],
+        points: Vec::new(),
         local: masks::Local { smooth: strength, ..Default::default() },
     }
 }

@@ -252,7 +252,7 @@ fn check_known(settings: &Map<String, Value>) -> Result<(), String> {
         // #150: masks that read other masks: no empty, missing, self or cyclic reference (a refused edit changes nothing)
         if let Some(v) = settings.get("masks") {
             if let Ok(e) = serde_json::from_value::<crate::DevelopEdit>(json!({ "masks": v })) {
-                if let Some(why) = crate::mask_reference_problem(&e.masks) {
+                if let Some(why) = crate::mask_limit_problem(&e.masks).or_else(|| crate::mask_reference_problem(&e.masks)) {
                     return Err(format!("Not applied: masks ({why})."));
                 }
             }
@@ -479,6 +479,10 @@ pub fn handle(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let after = edit_from(&msg.payload, "after", false)?;
     let actor = super::actor_of(&msg.payload);
     let keys = set(cat, &msg.id, path, &before, &after, actor).map_err(|e| e.to_string())?;
+    // #935: an edit Claude made repaints the photo if it is open in Develop (the screen's own saves show themselves, so they say nothing)
+    if matches!(actor, Actor::Assistant) && !keys.is_empty() {
+        publish_changed(path, &after);
+    }
     Ok(json!({ "path": path, "changed": keys }))
 }
 
@@ -573,6 +577,14 @@ pub fn set(
     after: &Map<String, Value>,
     actor: Actor,
 ) -> anyhow::Result<Vec<String>> {
+    // #934: the mask limits are checked here too, so the Develop screen (which sends the whole edit) is held to them like the MCP is
+    if let Some(v) = after.get("masks") {
+        if let Ok(e) = serde_json::from_value::<crate::DevelopEdit>(json!({ "masks": v })) {
+            if let Some(why) = crate::mask_limit_problem(&e.masks) {
+                anyhow::bail!("Not applied: masks ({why}).");
+            }
+        }
+    }
     let mut keys: Vec<String> = after.keys().filter(|k| before.get(*k) != after.get(*k)).cloned().collect();
     // The photo's lens-correction choice (#688) is its own: an edit that names none keeps the stored one (the
     // Develop screen sends the whole edit), and a photo's first edit takes the setting as its choice. The reply does
