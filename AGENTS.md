@@ -82,8 +82,8 @@ never JW's approval.
 - **Measure, don't guess.** A cause is a hypothesis until a measurement shows it. No day estimates: builder work is
   hours.
 - **Never give JW build steps.** Builds of his exe go through the Code Reviewer.
-- **Confirm results through his app** (the `storylight` MCP tools), never from a shell: our shells see a virtualized
-  AppData (CONTRIBUTING section 3).
+- **Confirm results through his app** (the `storylight` MCP tools), never from a shell: our shells see a merged,
+  part-redirected AppData, and an app launched from one can open JW's real catalog (CONTRIBUTING section 3).
 - **Questions about photos go on the Review Desk**, the artifact for judging images side by side (locked zoom,
   marks, notes, questions): https://claude.ai/artifact/QMfGCxdR7865D871GgUFJW. Read his answers from its data.
 - **When JW is away and said to work unattended**, make the call that is cheapest to reverse, record it as a question
