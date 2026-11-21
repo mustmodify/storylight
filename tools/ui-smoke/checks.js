@@ -13687,17 +13687,31 @@
       const cardBg = getComputedStyle(cardEl()).backgroundColor;
       ok("(#964) the card's background is solid: its alpha is 1, so the field behind it does not show through", /^rgb\(/.test(cardBg) || /,\s*1\)$/.test(cardBg), cardBg);
       ok("(#966) a warning notice has the amber mark", !!cardEl().querySelector(".sl-notice.warn"));
-      await wait(9400);
+      await wait(4400);
+      ok("(#966) the busy preview clears the notice at 4.8 s: 1 s later it is still showing", cardTexts().length === 1, cardTexts().join(" | "));
+      await wait(1900);
+      ok("(#966) ...and it has faded 2 s after (at 6.8 s)", cardTexts().length === 0, cardTexts().join(" | "));
+      await wait(3000);
       ok("(#966) the busy preview runs about 9 s and then ends with the normal outro", !host(), host() ? "still there" : "gone");
       // the other notices
       play("catalog-rebuilt");
       await wait(700);
       ok("(#966) the catalog-rebuilt preview says the catalog was set aside and is being rebuilt, and that the photos are not touched", cardTexts().length === 1 && /set it aside and is rebuilding it/.test(cardTexts()[0]) && /not touched/.test(cardTexts()[0]), cardTexts().join(" | "));
+      await wait(5200);
+      ok("(#966) the catalog-rebuilt preview's notice has faded 2 s after the rebuild was done (3.5 s + 2 s = 5.5 s)", cardTexts().length === 0, cardTexts().join(" | "));
       await leave();
       play("drive-offline");
       await wait(700);
-      ok("(#966) the drive-offline preview names the drive", cardTexts().length === 1 && /Drive M: isn't connected/.test(cardTexts()[0]), cardTexts().join(" | "));
+      ok("(#966) the drive-offline preview names the drive and has an OK", cardTexts().length === 1 && /Drive M: isn't connected/.test(cardTexts()[0]) && !!cardEl().querySelector(".sl-notice-ok"), cardTexts().join(" | "));
+      await wait(6200);
+      ok("(#966) it is still there when the preview's splash would have gone: it waits for his OK", !host() || cardTexts().length === 1, cardTexts().join(" | "));
       await leave();
+      const overHome = () => document.getElementById("sl-notices-home");
+      ok("(#966) after the splash it is a small card over the app, with the same OK", !!overHome() && overHome().classList.contains("on") && /Drive M: isn't connected/.test(overHome().textContent) && !!overHome().querySelector(".sl-notice-ok") && getComputedStyle(overHome()).position === "fixed", overHome() && overHome().outerHTML.slice(0, 200));
+      overHome().querySelector(".sl-notice-ok").click();
+      await wait(400);
+      ok("(#966) OK on the card over the app takes it away", !overHome().classList.contains("on") && overHome().querySelectorAll(".sl-notice").length === 0);
+      overHome().remove();
       // a startup error: today's error text and OK; OK closes the preview instead of quitting
       play("error");
       await wait(200);
@@ -13728,12 +13742,104 @@
       ok("(#966) at most three notices show: a fourth replaces the oldest info one", JSON.stringify(shown()) === JSON.stringify(["second info", "a warning", "fourth"]), shown().join(" | "));
       card.notice({ id: "c", text: "the warning, updated", level: "warn", detail: "why" });
       ok("(#966) a source updates its own notice by id, and the detail is the hover text", shown().includes("the warning, updated") && shown().length === 3 && holder.querySelector('.sl-notice[data-id="c"]').title === "why", shown().join(" | "));
-      card.clearNotice("c"); card.clearNotice("b"); card.clearNotice("d");
+      card.clearNotice("c"); card.clearNotice("b", 0); card.clearNotice("d", 0);
+      await wait(1000);
+      ok("(#966) clearing a notice leaves it showing: it fades 2 s later, not at once", shown().includes("the warning, updated"), shown().join(" | "));
+      card.notice({ id: "c", text: "the warning, again", level: "warn" });
+      await wait(1500);
+      ok("(#966) a notice its source says again while it lingers stays (the fade is cancelled)", shown().includes("the warning, again"), shown().join(" | "));
+      card.clearNotice("c");
+      await wait(2500);
+      ok("(#966) a cleared notice is gone 2 s after (the card then fades out)", shown().length === 0, shown().join(" | "));
+      card.notice({ id: "drive", text: "Drive M: isn't connected", level: "warn", ack: true });
+      card.clearNotice("drive", 0);
+      await wait(100);
+      ok("(#966) an acknowledge-notice stays when its source clears it, with an OK", shown().length === 1 && !!holder.querySelector(".sl-notice-ok"), shown().join(" | "));
+      holder.querySelector(".sl-notice-ok").click();
       await wait(400);
-      ok("(#966) with no notices left the card fades out", shown().length === 0 && !holder.classList.contains("on"), holder.className);
+      ok("(#966) OK takes it away", shown().length === 0 && !holder.classList.contains("on"), holder.className);
       holder.remove();
     } catch (e) {
       results.push({ name: "the startup notice card and the Startup menu (threw)", pass: false, detail: String((e && e.stack) || e) });
+      const h = document.getElementById("sl-loading"); if (h) h.remove();
+    }
+
+    // --- the ease to a still (#966): the frame-rate rule, and the Choppy machine / No worker previews ------------------------------------
+    try {
+      const calm = () => fieldProgram(window, false).newCalm();
+      let c = calm(), at = 1000, st = false;
+      for (let i = 0; i < 40; i++) { at += 16; st = c.push(at, 16); }
+      ok("(#966) a steady 60 fps field is not eased", !st && c.state().eases === 0);
+      c = calm(); at = 1000;
+      for (let i = 0; i < 40; i++) { at += i === 20 ? 300 : 16; st = c.push(at, i === 20 ? 300 : 16); }
+      ok("(#966) one 300 ms hitch among steady frames is not a slow machine (the median decides)", !st);
+      c = calm(); at = 1000; let n = 0;
+      while (!st && n < 40) { at += 160; st = c.push(at, 160); n++; }
+      ok("(#966) a median frame gap over 100 ms (160 ms frames) eases the field to a still, after at least 8 frames", st && n >= 8 && n <= 14 && c.state().eases === 1, `after ${n} frames`);
+      // it comes back only when the median is under 40 ms for 2 s: an idle frame is cheap, so the field measures with empty frames
+      for (let i = 0; i < 60; i++) { at += 16; st = c.push(at, 16); }   // about 1 s of fast frames
+      ok("(#966) 1 s of fast frames is not enough to resume", st);
+      for (let i = 0; i < 80; i++) { at += 16; st = c.push(at, 16); }   // about 2.3 s in all
+      ok("(#966) under 40 ms for 2 s resumes the animation", !st && c.state().resumes === 1, JSON.stringify(c.state()));
+      c = calm(); at = 1000; st = false;
+      while (!st) { at += 160; st = c.push(at, 160); }
+      for (let i = 0; i < 100; i++) { at += 60; st = c.push(at, 60); }   // a steady 60 ms: neither slow nor fast
+      ok("(#966) between 40 and 100 ms nothing changes: it stays still (no flapping)", st && c.state().resumes === 0);
+      ok("(#966) the Startup menu has a Choppy machine and a No worker item", !!document.querySelector('[data-startup="choppy"]') || (window.SLStartupPreview && window.SLStartupPreview.situations.includes("choppy") && window.SLStartupPreview.situations.includes("no-worker")), JSON.stringify(window.SLStartupPreview && window.SLStartupPreview.situations));
+      window.SLStartupPreview.play("choppy");
+      await wait(900);
+      const eased = () => (window.SLStartupPreview.state() || {}).eases;
+      ok("(#966) in the Choppy machine preview the field is still moving before the rule trips", eased() === 0, String(eased()));
+      await wait(2600);
+      ok("(#966) ...then it eases to a still, once", eased() === 1, String(eased()));
+      window.SLStartupPreview.end();
+      window.SLStartupPreview.play("normal");
+      await wait(1800);
+      ok("(#966) a normal preview's field is never eased", eased() === 0, String(eased()));
+      window.SLStartupPreview.end();
+    } catch (e) {
+      results.push({ name: "the ease to a still (threw)", pass: false, detail: String((e && e.stack) || e) });
+      const h = document.getElementById("sl-loading"); if (h) h.remove();
+    }
+
+    // --- the checklist (#967): its lines, and the Slow step preview ------------------------------------------------------------------
+    try {
+      const holder = document.createElement("div");
+      document.body.appendChild(holder);
+      const list = makeChecklist(holder);
+      list.update([
+        { id: "catalog", state: "done", ms: 62 },
+        { id: "home", state: "running", ms: 4200 },
+        { id: "pictures", state: "waiting", ms: 0 },
+        { id: "develop", state: "failed", ms: 9100 },
+      ]);
+      const row = (id) => holder.querySelector(`.sl-step[data-id="${id}"]`);
+      ok("(#967) the checklist has a line per step with its words", row("catalog").textContent.includes("Opening the catalog") && row("home").textContent.includes("Reading Home") && row("pictures").textContent.includes("Drawing Home's first pictures") && row("develop").textContent.includes("Getting Develop ready"), holder.textContent);
+      ok("(#967) each line shows its state: waiting, running, done, failed", ["waiting", "running", "done", "failed"].every((s, i) => row(["pictures", "home", "catalog", "develop"][i]).dataset.state === s));
+      ok("(#967) a running or finished step shows its time so far, a waiting one shows none", /4\.2 s/.test(row("home").textContent) && /0\.1 s|62 ms/.test(row("catalog").textContent) && /9\.1 s/.test(row("develop").textContent) && !/\d s|ms/.test(row("pictures").querySelector(".sl-step-ms").textContent));
+      ok("(#967) a line's hover text says what the step is doing and why it can be slow", /intact/.test(row("catalog").title) && row("home").title.length > 20 && row("develop").title.length > 20, row("catalog").title);
+      list.update([{ id: "catalog", state: "done", ms: 62 }]);
+      ok("(#967) a step the backend does not report (Getting Develop ready) is not listed", !row("develop"), holder.textContent);
+      holder.remove();
+      // the Slow step preview: the checklist appears at 5 s; Getting Develop ready runs to 11 s
+      const menuBtn2 = document.getElementById("tab-startup");
+      menuBtn2.click();
+      ok("(#967) the Startup menu has a Slow step item", !!document.querySelector('[data-startup="slow"]'));
+      document.querySelector('[data-startup="slow"]').click();
+      await wait(4200);
+      const sh = () => document.querySelector("#sl-loading .sl-steps");
+      ok("(#967) in the Slow step preview the checklist is not up at 4 s", !!sh() && !sh().classList.contains("on"));
+      await wait(1300);
+      ok("(#967) ...and it fades in at 5 s", sh().classList.contains("on") && sh().querySelectorAll(".sl-step").length >= 3, sh().textContent);
+      await wait(3000);
+      const dev = () => sh().querySelector('.sl-step[data-id="develop"]');
+      ok("(#967) Getting Develop ready is still running at 8.5 s", !!dev() && dev().dataset.state === "running", dev() && dev().outerHTML.slice(0, 120));
+      await wait(3600);
+      ok("(#967) ...and done by 12 s, when the preview's splash ends", !document.getElementById("sl-loading") || (dev() && dev().dataset.state === "done"), dev() && dev().dataset.state);
+      await wait(1500);
+      ok("(#967) the Slow step preview ends with the outro", !document.getElementById("sl-loading"));
+    } catch (e) {
+      results.push({ name: "the checklist (threw)", pass: false, detail: String((e && e.stack) || e) });
       const h = document.getElementById("sl-loading"); if (h) h.remove();
     }
 

@@ -269,6 +269,9 @@ pub struct Monitor {
     /// The disk we care about (where the catalog + caches live); the disk whose
     /// mount point is the longest prefix of this path is scored.
     working_path: std::path::PathBuf,
+    /// The last sample's whole-machine CPU busy percent, and this program's own share of the machine (percent), for [`Monitor::cpu_shares`].
+    last_busy: f32,
+    last_own: f32,
 }
 
 /// Bytes as GiB to one decimal: whole numbers read "0 / 15 GiB free" on a nearly full disk.
@@ -292,7 +295,14 @@ impl Monitor {
             disks: sysinfo::Disks::new_with_refreshed_list(),
             probe: gpu::default_probe(),
             working_path,
+            last_busy: 0.0,
+            last_own: 0.0,
         }
+    }
+
+    /// The last sample's whole-machine CPU busy percent and this program's own share of the machine (percent). Both 0 before a sample.
+    pub fn cpu_shares(&self) -> (f32, f32) {
+        (self.last_busy, self.last_own)
     }
 
     /// Swap in a different GPU probe (tests, or a fitted vendor probe later).
@@ -309,15 +319,26 @@ impl Monitor {
         self.sys.refresh_cpu_usage();
 
         let cpus = self.sys.cpus();
+        let n_cpus = cpus.len();
         let busy = if cpus.is_empty() {
             0.0
         } else {
-            cpus.iter().map(|c| c.cpu_usage()).sum::<f32>() / cpus.len() as f32
+            cpus.iter().map(|c| c.cpu_usage()).sum::<f32>() / n_cpus as f32
         };
+        // This program's own share of the machine, so a caller can tell the machine's load from other programs' (the splash's busy rule,
+        // #966). A process's cpu_usage is a percent of ONE core, so it is divided by the core count.
+        self.last_busy = busy.clamp(0.0, 100.0);
+        self.last_own = 0.0;
+        if let Ok(pid) = sysinfo::get_current_pid() {
+            self.sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+            if let Some(p) = self.sys.process(pid) {
+                self.last_own = (p.cpu_usage() / n_cpus.max(1) as f32).clamp(0.0, 100.0);
+            }
+        }
         let processor = Metric {
             kind: "processor",
             score: score_processor(busy),
-            detail: format!("{busy:.0}% busy across {} cores", cpus.len()),
+            detail: format!("{busy:.0}% busy across {n_cpus} cores"),
         };
 
         let total = self.sys.total_memory();
@@ -563,5 +584,16 @@ mod tests {
         let line_gib: f64 = health.memory.detail.split(" / ").next().unwrap().parse().unwrap();
         let gib = available as f64 / (1u64 << 30) as f64;
         assert!((gib - line_gib).abs() <= 0.1, "the sample's own line: {} for {gib}", health.memory.detail);
+    }
+
+    #[test]
+    fn a_sample_reports_the_machines_busy_share_and_this_programs_own() {
+        let mut m = Monitor::new(std::env::temp_dir());
+        let _ = m.sample();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let _ = m.sample();
+        let (busy, own) = m.cpu_shares();
+        assert!((0.0..=100.0).contains(&busy), "the machine's busy share is a percent ({busy})");
+        assert!((0.0..=100.0).contains(&own), "this program's share of the machine is a percent ({own})");
     }
 }

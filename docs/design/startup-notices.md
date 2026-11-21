@@ -150,3 +150,21 @@ How it works:
 
 - #969 (compile once) changes what "Getting Develop ready" costs, not this design.
 - Store question 204 (24a/24b) decides whether that step is listed.
+
+## 8. Part 2 as built (Dev-2, 2026-11-21)
+
+- `splash_progress` replaced `splash_loaded` (splash.rs: `Progress { steps, loaded, notices, others_busy }`, async, lock-free). The startup worker reports the
+  catalog step and a `catalog-rebuilt` notice, the viewport's `LoadWork` the `develop` step; the page adds "Reading Home" and "Drawing Home's first pictures".
+  `loaded` no longer holds the splash (JW, 24c, 2026-11-21: a launch waited 14.4 s on a 6.9 s viewport start while Home was ready at 5.5 s): the splash
+  ends once Home has drawn and 5 s have passed; the 14 s limit stays as the safety if Home never draws.
+- The busy rule: `crates/metrics` `Monitor::cpu_shares()` gives the machine's busy share and this program's own; the health sampler feeds the difference
+  (other programs' share) to `splash::BusyWindow`: over 70% averaged over 3 s, at least two samples.
+- JW's ruling (236): "busy" and "catalog rebuilt" fade 2 s after they finish; "drive offline" stays until he clicks OK, and then as a small card over Home
+  after the splash (`slCarryOverHome`). The Startup menu shows both (Busy machine, Catalog rebuilt, Drive offline (needs OK)).
+- The ease to a still (loading.js `makeCalm`, inside the field program so a worker has it): median frame gap over 2 s above 100 ms (8 frames at least) eases
+  the field to a still over 0.6 s; under 40 ms over 2 s resumes; in between it stays as it is. It replaces #136's second-health-sample rule. A still field
+  draws nothing and keeps timing empty frames. The launch log says "eased to a still Nx (resumed Mx)" when it happened.
+- The splash's log lines go as a `bus_request` on `ui.log.add` (`log_ui` is no longer a backend command, so none of them reached the log before). The UI
+  suite's command scrape now includes `inv(...)` calls.
+- "A chore, by the four principles" is gone from loading.js; its header says the splash is decoration on the launch's load work.
+- Not built: the Stuck step preview (waits for JW's answer to §5). The No worker preview is the page-thread drawing, which every preview uses.

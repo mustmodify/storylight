@@ -104,6 +104,7 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
     let mut last_bus = storylight_bus::BusStats::default();
     let mut last_red_notice: Option<crate::tasks::RedNotice> = None;
     let mut last_logged: Option<(SampleKey, Instant)> = None;
+    let mut others = crate::splash::BusyWindow::new();
     loop {
         // The bus's own health rides the same tick: a drop or a slow delivery
         // since the last look is logged and announced once, not every tick.
@@ -140,6 +141,12 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         crate::timing::queues(storylight_bus::timing::now(), lines);
 
         let health = mon.sample();
+        // OTHER programs' load (the machine's busy share less ours): the splash says so when it is over 70% for 3 s (#966)
+        let (busy_share, own_share) = mon.cpu_shares();
+        let others_share = (busy_share - own_share).max(0.0);
+        if crate::splash::set_others_busy(others.push(Instant::now(), others_share)) && crate::splash::is_up() {
+            crate::applog::sys(&format!("splash: other programs are using {others_share:.0}% of the machine (this program {own_share:.0}%): {}", if crate::splash::progress_now().others_busy { "busy" } else { "no longer busy" }));
+        }
         let band = health.low_score().band();
         // the event log (#818): what loaded the machine, line by line with what the user waited on (#821)
         let key = sample_key(&health);
