@@ -3252,6 +3252,32 @@
       pvCaptionPaint();
       const mag = R(pvEl.querySelector(".pv-magnify")), ibtn = R(pvEl.querySelector(".pv-info-btn"));
       ok("the (i) button sits beside the magnifier, on the photo's top right, the same size", ibtn.right <= mag.left + 0.5 && Math.abs(ibtn.top - mag.top) <= 1 && Math.abs(ibtn.width - mag.width) <= 1 && R(pvPhoto).right >= mag.right - 0.5, `${ibtn.left}-${ibtn.right} ${mag.left}-${mag.right}`);
+      // #925: the outline hugs the DISPLAYED picture: the crop's shape, swapped for an odd number of quarter turns
+      {
+        const crops = orientState().crops, bk = pathKey("E:/x/b.cr3");
+        const shape = (dims) => { setPane(1000, 800, dims); const r = R(pvPhoto); return { r, ar: r.width / r.height }; };
+        let s = shape([4000, 6000]);
+        ok("#925: a portrait photo with no edit has a portrait box", Math.abs(s.ar - 4000 / 6000) < 0.01, String(s.ar));
+        crops.set(bk, { w: 1, h: 1, turned: true });
+        s = shape([4000, 6000]);
+        ok("#925: the same photo turned 90 degrees has a LANDSCAPE box, its outline's aspect the picture's (6000x4000) within 1%", Math.abs(s.ar / (6000 / 4000) - 1) < 0.01 && s.r.width > s.r.height, String(s.ar));
+        crops.set(bk, { w: 1, h: 0.84375, turned: false });
+        s = shape([6000, 4000]);
+        ok("#925: a photo cropped to 16:9 has a 16:9 box", Math.abs(s.ar / (16 / 9) - 1) < 0.01, String(s.ar));
+        // the drawer's tile and Winnow's cell read data-ar: one read of the same helper, kept up to date when the crop is read or dropped
+        const figEl = document.querySelector('.stack-loupe figure[data-path]');
+        if (figEl) {
+          crops.set(pathKey(figEl.dataset.path), { w: 1, h: 0.84375, turned: false });
+          dimsMap[pathKey(figEl.dataset.path)] = dimsMap[pathKey(figEl.dataset.path)] || [6000, 4000];
+          orientRelay();
+          ok("#925: a frame's tile takes the crop's shape (its data-ar)", Math.abs(+figEl.dataset.ar / shownAspect(figEl.dataset.path) - 1) < 0.01 && Math.abs(+figEl.dataset.ar - (shownAspect(figEl.dataset.path))) < 0.01, figEl.dataset.ar);
+          crops.delete(pathKey(figEl.dataset.path));
+        }
+        crops.delete(bk);
+        s = shape([4000, 6000]);
+        ok("#925: the crop gone, the box returns to the original shape", Math.abs(s.ar - 4000 / 6000) < 0.01, String(s.ar));
+        ok("#925: 'n of N' shows once on the line under the photo", (pvEl.querySelector(".pv-line").textContent.match(/\d+ of \d+/g) || []).length <= 1 && !pvEl.querySelector(".pv-nofn"), pvEl.querySelector(".pv-line").textContent);
+      }
       if (was) dimsMap["e:/x/b.cr3"] = was; else delete dimsMap["e:/x/b.cr3"];
 
       // the caption (#731): text at rest, click to edit, 15 characters switch it to a textarea, Enter saves
