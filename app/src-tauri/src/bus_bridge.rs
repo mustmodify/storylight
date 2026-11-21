@@ -77,6 +77,19 @@ impl Outbox {
         self.wake.notify_one();
     }
 
+    /// Everything waiting, in order; waits up to `wait` for something to be there (an empty list when nothing came).
+    fn take_for(&self, wait: Duration) -> Vec<Message> {
+        let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+        if q.is_empty() {
+            q = self.wake.wait_timeout(q, wait).unwrap_or_else(|p| p.into_inner()).0;
+        }
+        let taken = std::mem::take(&mut *q);
+        for _ in 0..taken.len() {
+            self.line.leave();
+        }
+        taken
+    }
+
     /// Everything waiting, in order; waits for something to be there.
     fn take(&self) -> Vec<Message> {
         let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
@@ -99,7 +112,10 @@ const REPLACEABLE_PER_FOLDER: &[&str] = &["stacking/partial", "stacking/progress
 
 /// What a replaceable fact is replaced by: the same key. The topic alone, or for the per-folder ones the topic and the folder.
 fn replace_key(m: &Message) -> Option<String> {
-    if REPLACEABLE.contains(&m.topic.as_str()) {
+    if m.topic == "task/progress" {
+        // a chore's progress: the latest of each task says it all (#945)
+        Some(format!("task/progress|{}", m.payload.get("id").map(|v| v.to_string()).unwrap_or_default()))
+    } else if REPLACEABLE.contains(&m.topic.as_str()) {
         Some(m.topic.clone())
     } else if REPLACEABLE_PER_FOLDER.contains(&m.topic.as_str()) {
         Some(format!("{}|{}", m.topic, m.payload.get("path").and_then(Value::as_str).unwrap_or("")))
@@ -121,6 +137,132 @@ pub fn coalesce(batch: Vec<Message>) -> Vec<Message> {
     batch.into_iter().zip(keep).filter_map(|(m, k)| k.then_some(m)).collect()
 }
 
+// ---- the page's heartbeat (#945) ------------------------------------------------------------------------------------------------------------
+// JW's window hung for six minutes on 2026-11-15 ("the page did not answer the close in time") while the backend, fine, kept sending it thousands of
+// messages. The page says it is alive once a second (`ui.heartbeat`, answered by `bus_publish` without a bus message of its own); when it has not for
+// PAGE_STALE_MS the bridge HOLDS what it would send (the replaceable facts still replacing each other, the oldest progress and the like dropped past
+// HELD_MAX) and sends it all when the page answers again, or after HOLD_MAX_S anyway. Until the first heartbeat (a page that is still loading) nothing is held.
+const PAGE_STALE_MS: u64 = 2000;
+const HOLD_MAX_S: u64 = 60;
+const HELD_MAX: usize = 4000;
+/// The messages the window can lose without losing any fact: the next one of each says it again.
+const DROPPABLE: &[&str] = &["task/progress", "rendered/ready", "health/sample", "bus/warning", "job.throttle.waiting", "job.throttle.started"];
+static LAST_BEAT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); // ms since the process's start + 1; 0 = none yet
+fn start_instant() -> Instant {
+    static START: OnceLock<Instant> = OnceLock::new();
+    *START.get_or_init(Instant::now)
+}
+/// The page is alive (called by `bus_publish` for `ui.heartbeat`).
+pub fn page_beat() {
+    LAST_BEAT.store(start_instant().elapsed().as_millis() as u64 + 1, std::sync::atomic::Ordering::Relaxed);
+}
+/// Milliseconds since the page last said it was alive; `None` before its first heartbeat.
+fn page_silent_ms() -> Option<u64> {
+    match LAST_BEAT.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        t => Some((start_instant().elapsed().as_millis() as u64 + 1).saturating_sub(t)),
+    }
+}
+/// Pure: `batch` kept to at most `max` messages by dropping the oldest of the droppable ones first (never a reply, a done, a partial result).
+pub fn cap_held(batch: Vec<Message>, max: usize) -> Vec<Message> {
+    if batch.len() <= max {
+        return batch;
+    }
+    let mut over = batch.len() - max;
+    batch
+        .into_iter()
+        .filter(|m| {
+            if over > 0 && DROPPABLE.contains(&m.topic.as_str()) {
+                over -= 1;
+                false
+            } else {
+                true
+            }
+        })
+        .collect()
+}
+
+/// Hold `batch` while the page is silent (`silent()` is more than [`PAGE_STALE_MS`]): after each `nap` take what the outbox gathered, coalesce it and cap it,
+/// until the page answers or `max_naps` naps have passed. Returns the batch to send, the most messages it held at once and the naps taken.
+fn hold_while_silent(mut batch: Vec<Message>, outbox: &Outbox, silent: impl Fn() -> Option<u64>, nap: impl Fn(), max_naps: usize) -> (Vec<Message>, usize, usize) {
+    let mut peak = batch.len();
+    let mut naps = 0;
+    while silent().is_some_and(|s| s > PAGE_STALE_MS) && naps < max_naps {
+        nap();
+        naps += 1;
+        batch.append(&mut outbox.queue.lock().unwrap_or_else(|p| p.into_inner()));
+        batch = cap_held(coalesce(batch), HELD_MAX);
+        peak = peak.max(batch.len());
+    }
+    (batch, peak, naps)
+}
+
+/// How many messages of each topic went to the window, logged every 10 s when there were many (#945: "bridge message counts" for the next freeze).
+#[derive(Default)]
+struct TopicCounts {
+    n: std::collections::HashMap<String, usize>,
+    since: Option<Instant>,
+}
+impl TopicCounts {
+    fn note(&mut self, batch: &[Message]) {
+        let since = *self.since.get_or_insert_with(Instant::now);
+        for m in batch {
+            *self.n.entry(m.topic.clone()).or_insert(0) += 1;
+        }
+        if since.elapsed() >= Duration::from_secs(10) {
+            if let Some(line) = self.summary(since.elapsed().as_secs_f64()) {
+                crate::applog::proc(&line);
+            }
+            self.n.clear();
+            self.since = Some(Instant::now());
+        }
+    }
+    /// The log line for the counts so far (`secs` long): `None` when there were fewer than 300 messages, the busiest six topics otherwise.
+    fn summary(&self, secs: f64) -> Option<String> {
+        let total: usize = self.n.values().sum();
+        if total < 300 {
+            return None;
+        }
+        let mut v: Vec<(&String, &usize)> = self.n.iter().collect();
+        v.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        let top: Vec<String> = v.iter().take(6).map(|(t, n)| format!("{t} x{n}")).collect();
+        Some(format!("bridge sent {total} messages to the window in {secs:.0} s: {}", top.join(", ")))
+    }
+}
+
+/// The chores' traffic (a sweep's task starts, progress and ends, its drawn pictures, the health samples, the throttle's flips) goes to the page in buckets,
+/// one per CHORE_BUCKET, not message by message (JW 2026-11-21, #945: "both of those should accept messages in buckets"); a reply or anything else goes at once.
+const CHORE_BUCKET: Duration = Duration::from_millis(250);
+const CHORE_TOPICS: &[&str] = &["task/progress", "task/started", "task/done", "task/error", "rendered/ready", "health/sample", "job.throttle.waiting", "job.throttle.started"];
+
+/// The chore messages waiting for their bucket.
+#[derive(Default)]
+struct ChoreBucket {
+    held: Vec<Message>,
+    since: Option<Instant>,
+}
+
+impl ChoreBucket {
+    /// `incoming` in: what goes to the page now out: the urgent messages, and the chore bucket when it is due (`now` - the first held one >= CHORE_BUCKET).
+    fn sift(&mut self, incoming: Vec<Message>, now: Instant) -> Vec<Message> {
+        let (chore, mut out): (Vec<Message>, Vec<Message>) = incoming.into_iter().partition(|m| CHORE_TOPICS.contains(&m.topic.as_str()));
+        if !chore.is_empty() {
+            self.since.get_or_insert(now);
+            self.held.extend(chore);
+            self.held = cap_held(coalesce(std::mem::take(&mut self.held)), HELD_MAX);
+        }
+        if self.since.is_some_and(|t| now.duration_since(t) >= CHORE_BUCKET) {
+            out.append(&mut self.held);
+            self.since = None;
+        }
+        out
+    }
+    /// How long until the bucket is due; `None` when nothing is held.
+    fn due_in(&self, now: Instant) -> Option<Duration> {
+        self.since.map(|t| CHORE_BUCKET.saturating_sub(now.duration_since(t)))
+    }
+}
+
 /// The bridge thread: sends everything waiting to `send` as one batch, at most once per [`BRIDGE_MIN_GAP`]. `send` may block
 /// as long as the window is busy; only this thread waits, and what arrives meanwhile goes in the next batch.
 pub fn spawn_bridge(outbox: Arc<Outbox>, send: impl Fn(Vec<Message>) + Send + 'static) {
@@ -128,8 +270,13 @@ pub fn spawn_bridge(outbox: Arc<Outbox>, send: impl Fn(Vec<Message>) + Send + 's
         .name("storylight-bridge".into())
         .spawn(move || {
             let mut last: Option<Instant> = None;
+            let mut counts = TopicCounts::default();
+            let mut bucket = ChoreBucket::default();
             loop {
-                let first = outbox.take();
+                let first = match bucket.due_in(Instant::now()) {
+                    None => outbox.take(),
+                    Some(wait) => outbox.take_for(wait.max(Duration::from_millis(1))),
+                };
                 // a frame since the last emit, and whatever else arrives meanwhile goes with it
                 if let Some(t) = last {
                     let since = t.elapsed();
@@ -139,7 +286,19 @@ pub fn spawn_bridge(outbox: Arc<Outbox>, send: impl Fn(Vec<Message>) + Send + 's
                 }
                 let mut batch = first;
                 batch.append(&mut outbox.queue.lock().unwrap_or_else(|p| p.into_inner()));
-                send(coalesce(batch));
+                let mut batch = bucket.sift(coalesce(batch), Instant::now());
+                if batch.is_empty() {
+                    continue; // only chore traffic, still filling its bucket
+                }
+                // the page is not answering: hold, do not pile more on a window that cannot take it (#945)
+                if page_silent_ms().is_some_and(|s| s > PAGE_STALE_MS) {
+                    let t = Instant::now();
+                    let (held, peak, naps) = hold_while_silent(batch, &outbox, page_silent_ms, || std::thread::sleep(Duration::from_millis(250)), HOLD_MAX_S as usize * 4);
+                    batch = held;
+                    crate::applog::warn("bus", &format!("the page did not answer for {:.1} s: held {} messages (most waiting {peak}, {naps} waits), sent when it did", t.elapsed().as_secs_f64(), batch.len()));
+                }
+                counts.note(&batch);
+                send(batch);
                 last = Some(Instant::now());
             }
         })
@@ -199,6 +358,10 @@ pub fn publish(topic: &str, payload: Value) {
 /// `payload` is optional so `Bus.publish(topic)` with no data works from JS.
 #[tauri::command]
 pub fn bus_publish(topic: String, payload: Option<Value>) {
+    if topic == "ui.heartbeat" {
+        page_beat(); // the page's pulse (#945): no bus message of its own
+        return;
+    }
     bus().publish(Message::frontend(topic, payload.unwrap_or(Value::Null)));
 }
 
@@ -409,6 +572,89 @@ mod tests {
         let frames = t0.elapsed().as_millis() / 16 + 2;
         assert!(emits.load(Ordering::SeqCst) as u128 <= frames, "{} emits in {:?} ({frames} frames)", emits.load(Ordering::SeqCst), t0.elapsed());
         assert!(emits.load(Ordering::SeqCst) >= 2, "but not one for the whole run");
+    }
+
+    #[test]
+    fn a_held_batch_is_cut_to_its_cap_from_the_droppable_oldest_and_never_loses_a_result() {
+        let m = |t: &str, i: i64| Message::backend(t, serde_json::json!({ "i": i }));
+        let mut batch = Vec::new();
+        for i in 0..10 {
+            batch.push(m("task/progress", i));
+            batch.push(m("quality/ranked", i));
+        }
+        batch.push(m("a/done", 99));
+        let out = cap_held(batch.clone(), 15);
+        assert_eq!(out.len(), 15);
+        assert_eq!(out.iter().filter(|x| x.topic == "quality/ranked").count(), 10, "no score is dropped");
+        assert!(out.iter().any(|x| x.topic == "a/done"), "no reply is dropped");
+        let progress: Vec<i64> = out.iter().filter(|x| x.topic == "task/progress").map(|x| x.payload["i"].as_i64().unwrap()).collect();
+        assert_eq!(progress, vec![6, 7, 8, 9], "the oldest progress went first: {progress:?}");
+        assert_eq!(cap_held(batch.clone(), 100).len(), batch.len(), "under the cap nothing goes");
+        let all_kept = cap_held(batch, 3);
+        assert_eq!(all_kept.iter().filter(|x| x.topic != "task/progress").count(), 11, "only droppable ones go, even past the cap");
+    }
+
+    #[test]
+    fn the_bridge_counts_what_it_sends_per_topic_and_says_so_only_when_it_is_many() {
+        let m = |t: &str| Message::backend(t, serde_json::Value::Null);
+        let mut c = TopicCounts::default();
+        c.note(&(0..100).map(|_| m("quality/ranked")).collect::<Vec<_>>());
+        assert!(c.summary(10.0).is_none(), "a quiet ten seconds says nothing");
+        c.note(&(0..250).map(|_| m("quality/ranked")).chain((0..50).map(|_| m("task/progress"))).collect::<Vec<_>>());
+        let line = c.summary(10.0).expect("a busy ten seconds is logged");
+        assert!(line.contains("400 messages") && line.contains("quality/ranked x350, task/progress x50"), "{line}");
+    }
+
+    #[test]
+    fn chore_traffic_goes_in_buckets_and_the_rest_at_once_with_progress_latest_wins_per_task() {
+        let m = |t: &str, id: i64| Message::backend(t, serde_json::json!({ "id": id }));
+        let mut b = ChoreBucket::default();
+        let t0 = Instant::now();
+        let out = b.sift(vec![m("task/started", 1), m("task/progress", 1), m("task/progress", 1), m("task/progress", 2), m("a/done", 0)], t0);
+        assert_eq!(out.iter().map(|x| x.topic.as_str()).collect::<Vec<_>>(), vec!["a/done"], "a reply goes at once; the chores wait for their bucket");
+        assert!(b.due_in(t0).is_some_and(|d| d <= CHORE_BUCKET));
+        let out = b.sift(vec![m("task/progress", 1), m("rendered/ready", 7)], t0 + Duration::from_millis(100));
+        assert!(out.is_empty(), "still filling");
+        let out = b.sift(vec![m("task/done", 1)], t0 + Duration::from_millis(260));
+        let topics: Vec<(&str, i64)> = out.iter().map(|x| (x.topic.as_str(), x.payload["id"].as_i64().unwrap())).collect();
+        assert_eq!(out.iter().filter(|x| x.topic == "task/progress").count(), 2, "one progress per task, the latest: {topics:?}");
+        assert!(out.iter().any(|x| x.topic == "task/started") && out.iter().any(|x| x.topic == "task/done") && out.iter().any(|x| x.topic == "rendered/ready"), "{topics:?}");
+        assert!(b.due_in(t0 + Duration::from_millis(260)).is_none(), "the bucket is empty after it went");
+    }
+
+    #[test]
+    fn a_silent_page_is_held_from_and_gets_everything_once_it_answers() {
+        let outbox = Outbox::new();
+        let m = |t: &str, i: i64| Message::backend(t, serde_json::json!({ "i": i }));
+        let calls = std::cell::Cell::new(0usize);
+        // the page is silent for the first three looks, then answers
+        let silent = || {
+            calls.set(calls.get() + 1);
+            Some(if calls.get() <= 3 { 9000 } else { 100 })
+        };
+        let naps = std::cell::Cell::new(0i64);
+        let nap = || {
+            naps.set(naps.get() + 1);
+            outbox.push(m("health/sample", naps.get())); // replaceable: only the newest survives
+            outbox.push(m("quality/ranked", naps.get())); // a result: all survive
+        };
+        let (out, _peak, n) = hold_while_silent(vec![m("a/done", 0)], &outbox, silent, nap, 100);
+        assert_eq!(n, 3, "it waited exactly while the page was silent");
+        assert_eq!(out.iter().filter(|x| x.topic == "quality/ranked").count(), 3, "no result is lost");
+        assert_eq!(out.iter().filter(|x| x.topic == "health/sample").count(), 1, "the replaceable fact is the newest only");
+        assert!(out.iter().any(|x| x.topic == "a/done"));
+        // a page that never beat (still loading) is not held at all; a page silent for ever is held at most max_naps
+        let (out2, _, n2) = hold_while_silent(vec![m("a/done", 1)], &outbox, || None, || {}, 100);
+        assert_eq!((out2.len(), n2), (1, 0));
+        let (_, _, n3) = hold_while_silent(vec![m("a/done", 2)], &outbox, || Some(1_000_000), || {}, 7);
+        assert_eq!(n3, 7, "the hold has an end");
+    }
+
+    #[test]
+    fn the_pages_pulse_is_none_until_it_beats_then_counts_the_silence() {
+        // (the pulse is process-wide: this test only reads its own beat)
+        page_beat();
+        assert!(page_silent_ms().is_some_and(|s| s < 1000));
     }
 
     #[test]

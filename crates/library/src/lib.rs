@@ -16,6 +16,11 @@ pub fn clip_embedding_needed(path: &std::path::Path) -> bool {
     analysis::clip_needed_for(path, describe::model_present())
 }
 
+/// [`clip_embedding_needed`]'s reason, one word (see `analysis::clip_state_of`): for the log.
+pub fn clip_embedding_state(path: &std::path::Path) -> &'static str {
+    analysis::clip_state_of(path, describe::model_present())
+}
+
 /// The faces stored in a frame's analysis record, each as `[x1, y1, x2, y2]` fractions of
 /// the upright frame, largest first; `None` when the frame has no record or none with
 /// detections. Reads the record only: no decode, no waiting for a pass (Winnow's matching

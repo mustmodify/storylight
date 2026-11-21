@@ -656,4 +656,24 @@
 
   // Expose for console use / a future menu item.
   window.Bus.showMessages = openPanel;
+
+  // The page's pulse (#945): once a second, so the backend knows the page is answering. When it is not for 4 s the bridge holds what it would
+  // send (bus_bridge.rs) instead of piling more on a window that cannot take it. A hidden window's timer slows to once a second at worst.
+  setInterval(() => { try { window.Bus.publish("ui.heartbeat"); } catch (e) {} }, 1000);
+
+  // A task that kept the page's thread busy for over LONGTASK_MS is a `ui.longtask` event with its length (#945: the next freeze names itself). At most
+  // one a second, so a stall does not add to itself.
+  const LONGTASK_MS = 200;
+  let lastLongTask = 0;
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        if (e.duration < LONGTASK_MS || performance.now() - lastLongTask < 1000) continue;
+        lastLongTask = performance.now();
+        try { if (typeof EvLog !== "undefined") EvLog.event("ui.longtask", { ms: Math.round(e.duration), extra: { start: Math.round(e.startTime), name: e.name } }); } catch (_) {}
+      }
+    }).observe({ type: "longtask", buffered: false });
+  } catch (e) {
+    // this webview has no long-task entries: no event, no harm
+  }
 })();

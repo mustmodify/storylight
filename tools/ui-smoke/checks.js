@@ -7143,6 +7143,25 @@
       ok("...and the other stack's was not touched", card("k2").firstElementChild === first2);
       qualityPartial("E:/elsewhere", { "z.cr3": q });
       ok("scores for a collection that isn't open are not kept", !qualityScores["z.cr3"]);
+      // #945: a flood of score messages (57 a second for 43 s from a 4,097-photo pass) is painted in batches, not once each
+      {
+        const realPartial = qualityPartial, realDone = qualityDone;
+        const calls = [];
+        qualityPartial = (path, frames) => calls.push({ path, n: Object.keys(frames).length });
+        let doneCalls = 0;
+        qualityDone = () => { doneCalls++; };
+        try {
+          window.slQualityPaintNow();
+          calls.length = 0;
+          for (let i = 0; i < 300; i++) window.Bus.publish("quality/ranked", { collection: "E:/x", frames: { [`f${i}.cr3`]: q } });
+          ok("300 score messages paint nothing yet", calls.length === 0, String(calls.length));
+          window.slQualityPaintNow();
+          ok("...and one paint takes them all", calls.length === 1 && calls[0].n === 300, JSON.stringify(calls));
+          window.Bus.publish("quality/ranked", { collection: "E:/x", frames: { "late.cr3": q } });
+          window.Bus.publish("quality/ranked", { collection: "E:/x", done: true });
+          ok("done paints what waits first, then finishes", calls.length === 2 && calls[1].n === 1 && doneCalls === 1, JSON.stringify(calls) + doneCalls);
+        } finally { qualityPartial = realPartial; qualityDone = realDone; }
+      }
     } finally {
       body.innerHTML = saved.html;
       groupings = saved.groupings;
