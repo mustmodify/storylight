@@ -2,11 +2,12 @@
 
 The development process: how to build, test and land a change without tripping over the other sessions changing
 Storylight at the same time. Each rule below comes from a real mistake, and the mistake is named so you can judge when
-the rule applies. The other three docs every session reads:
+the rule applies. The other docs every session reads:
 
 - @AGENTS.md: JW's hard rules, the roles, how to talk to JW, coordination. Read it first.
-- @PRINCIPLES.md: how we code (tests that fail first, the window thread, commands and Ops).
-- @ARCHITECTURE.md: the system map; @README.md: what the product is and whose decision is whose.
+- @README.md: what the product is, the four principles at its top (they outrank every rule), and whose decision is whose.
+- @CODING.md: the engineering standards and how we code.
+- @ARCHITECTURE.md: the system map.
 
 ---
 
@@ -141,7 +142,7 @@ first build is just cold.
   build products unused for 2 days swept from the worktree it built (never green's). The seed doesn't grow: `seed` replaces it whole (4.8 GB of files on
   2026-08-30, shared by hard links with the checkout it came from, so
   little of it is extra disk while that checkout's `target\` lives).
-- **Our own tooling obeys principle 2 too.** JW is using this machine while we
+- **Our own tooling obeys principle 2 too** (README: be a good neighbour). JW is using this machine while we
   build. On 2026-08-23 a session copied the main `target/` (gigabytes) into a
   new worktree while other work was running, and JW reported the computer had
   locked up (the second time that day). Build with limited parallelism:
@@ -207,7 +208,7 @@ Code Reviewer**; nobody else commits on main, and nothing is rebased.
    too is flaky (file a todo); green there means main broke it: post it with
    `status_add` and tell the Code Reviewer, don't fix it in your branch.
 2. **Send the sha to the Code Reviewer** with **things verified and how**
-   (@PRINCIPLES.md §5). `git diff --stat main wt/<name>` lists only your files.
+   (@CODING.md §5). `git diff --stat main wt/<name>` lists only your files.
 3. **Approved: the Code Reviewer fast-forwards main to your sha.** If main
    moved meanwhile, merge main again; re-run your tests only if the merge
    touched a file your branch changed; the reviewer re-reads the merge commit
@@ -378,7 +379,7 @@ The board is not a record. Anything that must last goes in the repo or the dev s
 | A decision made while JW is away, or anything waiting on him | a question (`question_add`) |
 | A ruling JW made, in his words | @docs/DECISIONS.md |
 | Work found, planned or left on purpose, and review findings not fixed at once | a todo (`todo_add`) |
-| A rule or lesson for everyone | @AGENTS.md, this file or @PRINCIPLES.md |
+| A rule or lesson for everyone | @AGENTS.md, this file or @CODING.md |
 | A claimed schema number | `schema_claim_add` (section 4) |
 | A correction to something said earlier | the doc that said it, fixed |
 
@@ -466,7 +467,7 @@ first time it runs, and every build without that migration then **refuses to ope
 ## 5 to 6c. How we code: moved
 
 Sections 5 (run the code you changed), 6 (say exactly what is true), 6a (passes over images), 6b (the window thread) and 6c
-(commands and Ops) are now @PRINCIPLES.md, under the same numbers. A comment citing "CONTRIBUTING §6b" means §6b there.
+(commands and Ops) are now @CODING.md, under the same numbers. A comment citing "CONTRIBUTING §6b" means §6b there.
 
 ## 7. Tool and environment traps
 
