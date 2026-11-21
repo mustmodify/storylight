@@ -1469,7 +1469,7 @@
     .border-setting small { flex: 1 1 100%; color: var(--dim); margin-left: 138px; }
     .tasks-panel {
       position: fixed; top: 48px; right: 12px; z-index: calc(var(--z-popover) + 10); width: 360px;
-      max-height: 70vh; overflow-y: auto;
+      max-width: calc(100vw - 24px); max-height: min(70vh, calc(100vh - 60px)); overflow-y: auto;
       background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
       box-shadow: 0 16px 40px rgba(0,0,0,.55); padding: 8px;
     }

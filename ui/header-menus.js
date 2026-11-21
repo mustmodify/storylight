@@ -171,6 +171,36 @@ function placeHeaderCard(card) {
 }
 window.addEventListener("resize", () => document.querySelectorAll(".hcard:not([hidden])").forEach(placeHeaderCard));
 
+/// Pure: where a fixed popup of w x h goes in a window vw x vh. `x` is the left edge it would like; it opens at `yBelow` (the pointer's y, or the
+/// anchor's bottom + a gap), or above that at `yAbove` (the pointer's y, or the anchor's top - a gap) when it does not fit below. Returns
+/// { left, top, maxH } with maxH 0 for no cap: the popup stays CARD_EDGE px inside the window; when it fits on neither side it takes the
+/// bigger side, capped (and scrolling).
+function popupPlacement(w, h, x, yBelow, yAbove, vw, vh) {
+  const left = w > vw - 2 * CARD_EDGE ? CARD_EDGE : Math.max(CARD_EDGE, Math.min(vw - CARD_EDGE - w, x));
+  const below = vh - CARD_EDGE - yBelow, above = yAbove - CARD_EDGE;
+  if (h <= below) return { left, top: Math.max(CARD_EDGE, yBelow), maxH: 0 };
+  if (h <= above) return { left, top: Math.min(yAbove - h, vh - CARD_EDGE - h), maxH: 0 };
+  if (above > below) return { left, top: CARD_EDGE, maxH: Math.max(0, Math.floor(above)) };
+  return { left, top: Math.max(CARD_EDGE, yBelow), maxH: Math.max(0, Math.floor(below)) };
+}
+/// Put the fixed popup `el` (already in the page) inside the window, from the pointer ({ x, y }) or from a button ({ rect, align: "left" | "right" }:
+/// under it, right edge to right edge for "right"). The one place the context menus, the tool row's menu, the badges' menus and the health
+/// dropdown are placed (#944).
+function placePopup(el, at) {
+  const st = el.style;
+  st.maxHeight = ""; st.overflowY = ""; st.right = "auto"; st.bottom = "auto";
+  st.boxSizing = "border-box"; st.maxWidth = `${Math.max(0, innerWidth - 2 * CARD_EDGE)}px`;
+  const w = el.offsetWidth, h = el.offsetHeight;
+  let x, yBelow, yAbove;
+  if (at.rect) {
+    x = at.align === "right" ? at.rect.right - w : at.rect.left;
+    yBelow = at.rect.bottom + 4; yAbove = at.rect.top - 4;
+  } else { x = at.x; yBelow = yAbove = at.y; }
+  const p = popupPlacement(w, h, x, yBelow, yAbove, innerWidth, innerHeight);
+  st.left = `${Math.round(p.left)}px`; st.top = `${Math.round(p.top)}px`;
+  if (p.maxH) { st.maxHeight = `${p.maxH}px`; st.overflowY = "auto"; }
+}
+
 // ------------------------------------------------------------------ wiring
 
 // loose: which card the docked bar opened (its id), so a re-render of the header (a ticked box redraws it) puts the card under the docked button again

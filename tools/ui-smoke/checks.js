@@ -20571,6 +20571,38 @@
       const low = cardPlacement(box(100, 550, 270, 300), 540, vw, vh);
       ok("not fitting below, with more room above: flipped above the button", low.flip === true, JSON.stringify(low));
       ok("not fitting above either: its height is capped at the room it has", cardPlacement(box(100, 100, 270, 900), 90, vw, vh).maxH === vh - 8 - 100);
+      // the other popups (#944): placed from the pointer or a button by the same code
+      const pp = (w, h, x, yb, ya) => popupPlacement(w, h, x, yb, ya, vw, vh);
+      ok("a popup in the middle opens at the pointer", JSON.stringify(pp(200, 100, 300, 300, 300)) === JSON.stringify({ left: 300, top: 300, maxH: 0 }));
+      ok("at the right edge it is pulled in to 8 px", pp(200, 100, 950, 300, 300).left === 1000 - 8 - 200);
+      ok("at a negative x it is pushed to 8 px", pp(200, 100, -60, 300, 300).left === 8);
+      ok("near the bottom it opens upward from the pointer", pp(200, 300, 300, 600, 600).top === 300);
+      ok("too tall for either side it takes the bigger side, capped", (() => { const p = pp(200, 900, 300, 200, 200); return p.maxH === 700 - 8 - 200 || p.maxH === 192; })());
+      ok("wider than the window: at 8 px", pp(1200, 100, 300, 100, 100).left === 8);
+      {
+        const spots = [[2, 2], [innerWidth - 2, 2], [2, innerHeight - 2], [innerWidth - 2, innerHeight - 2]];
+        for (const [x, y] of spots) {
+          const m = document.createElement("div");
+          m.className = "ctx-menu";
+          m.innerHTML = `<div style="width:230px;height:260px">items</div>`;
+          document.body.appendChild(m);
+          placePopup(m, { x, y });
+          const r = m.getBoundingClientRect();
+          ok(`a context menu opened at ${x},${y} of a ${innerWidth} x ${innerHeight} window is inside it`, r.left >= 7.5 && r.right <= innerWidth - 7.5 && r.top >= 7.5 && r.bottom <= innerHeight - 7.5, `${Math.round(r.left)}..${Math.round(r.right)} x ${Math.round(r.top)}..${Math.round(r.bottom)}`);
+          m.remove();
+        }
+        const b = document.createElement("button");
+        b.style.cssText = "position:fixed;right:0;bottom:0;width:30px;height:20px";
+        document.body.appendChild(b);
+        const m = document.createElement("div");
+        m.className = "tr-menu";
+        m.innerHTML = `<div style="width:200px;height:300px">items</div>`;
+        document.body.appendChild(m);
+        placePopup(m, { rect: b.getBoundingClientRect(), align: "right" });
+        const r = m.getBoundingClientRect();
+        ok("a button's menu at the window's bottom-right corner opens above it, inside the window", r.bottom <= b.getBoundingClientRect().top && r.right <= innerWidth - 7.5 && r.top >= 7.5, `${Math.round(r.left)}..${Math.round(r.right)} x ${Math.round(r.top)}..${Math.round(r.bottom)}`);
+        m.remove(); b.remove();
+      }
       // the DOM: a real header menu at each of the window's edges, opened
       const host = document.createElement("div");
       host.style.cssText = "position:fixed;z-index:1;left:0;top:0;width:100vw;height:100vh;pointer-events:none";

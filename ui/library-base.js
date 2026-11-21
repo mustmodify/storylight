@@ -126,10 +126,8 @@ function openVerifyMenu(badge) {
       It is still the file you have, so nothing is blocked.</div>
     <button data-act="again" title="Opens the Import screen: with the card in, its event has a Copy again button that compares every file with its copy and copies a differing one again under a numbered name">Copy again&hellip;</button>
     <button data-act="dismiss">Dismiss</button>`;
-  const r = badge.getBoundingClientRect();
-  menu.style.left = `${Math.min(r.left, window.innerWidth - 340)}px`;
-  menu.style.top = `${r.bottom + 4}px`;
   document.body.appendChild(menu);
+  placePopup(menu, { rect: badge.getBoundingClientRect(), align: "left" });
   menu.querySelector('[data-act="again"]')?.addEventListener("click", (ev) => {
     ev.stopPropagation();
     menu.remove();
@@ -163,10 +161,8 @@ function openDecodeMenu(badge) {
     <button data-act="reject">Flag it as rejected</button>
     <button data-act="delete"${full ? "" : " disabled"}>Delete&hellip;</button>
     <button data-act="forget" disabled title="Not built yet">Forget <small>(coming soon)</small></button>`;
-  const r = badge.getBoundingClientRect();
-  menu.style.left = `${Math.min(r.left, window.innerWidth - 340)}px`;
-  menu.style.top = `${r.bottom + 4}px`;
   document.body.appendChild(menu);
+  placePopup(menu, { rect: badge.getBoundingClientRect(), align: "left" });
 
   menu.querySelector('[data-act="reject"]')?.addEventListener("click", (ev) => {
     ev.stopPropagation();

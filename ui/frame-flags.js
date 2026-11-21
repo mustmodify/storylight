@@ -524,9 +524,7 @@ function showGridMenu(x, y, g) {
   menu.className = "ctx-menu";
   menu.innerHTML = items.map(ctxItemHtml).join("");
   document.body.appendChild(menu);
-  const r = menu.getBoundingClientRect();
-  menu.style.left = `${Math.min(x, window.innerWidth - r.width - 8)}px`;
-  menu.style.top = `${Math.min(y, window.innerHeight - r.height - 8)}px`;
+  placePopup(menu, { x, y });
 
   menu.querySelector('[data-mact="pick"]').onclick = () => { hideFrameMenu(); applyGridFlag(1); };
   menu.querySelector('[data-mact="reject"]').onclick = () => { hideFrameMenu(); applyGridFlag(-1); };
