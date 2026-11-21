@@ -6212,6 +6212,24 @@
     }
   });
 
+  section("long hover texts wrap at about 60 characters, in one place (#957)", () => {
+    const long = "Every photo of the collection that the Filter lets through, in the order the Sort gives, including the ones of stacks that are closed";
+    const w = window.wrapTooltip(long);
+    const lines = w.split("\n");
+    ok("a long text is broken into lines of at most 60 characters", lines.length > 1 && lines.every((l) => l.length <= 60), JSON.stringify(lines.map((l) => l.length)));
+    ok("...with the same words in the same order", lines.join(" ") === long);
+    ok("a short text is left alone", window.wrapTooltip("Close the stack (Esc)") === "Close the stack (Esc)");
+    ok("line breaks the text already has stay, and a word longer than a line keeps its own", window.wrapTooltip("one\ntwo") === "one\ntwo" && window.wrapTooltip("a " + "x".repeat(70) + " b").split("\n").length === 3);
+    const b = document.createElement("button");
+    b.title = long;
+    const s = document.createElement("span");
+    b.appendChild(s);
+    document.body.appendChild(b);
+    s.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    ok("the pointer reaching an element (or what is inside it) wraps its title, once", b.title === w && (s.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })), b.title === w));
+    b.remove();
+  });
+
   section("the startup gate: the page is up at once and commands wait for the backend (#946)", () => {
     const calls = [];
     const raw = (cmd) => { calls.push(cmd); return cmd === "startup_error" ? new Promise(() => {}) : Promise.resolve(cmd + ":done"); };
