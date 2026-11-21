@@ -9484,17 +9484,50 @@
         removeLoupe(); grid();
         await leaveAndBack(one[0].path, gs);
         ok("a single photo opened from the grid: Back is the grid, not a one-photo drawer", !document.querySelector(".stack-loupe") && !!document.querySelector('.grouping[data-key="k850s"]'), `${!!document.querySelector(".stack-loupe")}`);
-        // (e): the Library tab from Develop returns to the drawer and its preview-view that were open
-        removeLoupe(); grid();
+        // (e), changed by #947 (JW 216: the Library tab is always the list of collections; it used to return Develop to the drawer and its preview-view)
+        const coll947 = openCollection || developContext.collection; // the collection these checks come back to after the tab has shown the list
+        openCollection = coll947; removeLoupe(); grid();
         expandStack(g, document.querySelector(`.grouping[data-key="k850"] .stack`));
         previewViewOpen(many[7].path, g);
         openInDevelop(many[7].path, g);
         await wait(60);
         tabs.library.onclick();
+        await wait(300);
+        const onList = () => onScreen("library") && !openCollection && !stackOpen() && !previewViewIsOpen() && !fullViewIsOpen() && !!$("add-collection");
+        ok("#947: the Library tab from Develop shows the collections list (it used to return to the drawer)", onList(), `${SL.getState().view.screen} coll=${!!openCollection} stack=${stackOpen()} preview=${previewViewIsOpen()}`);
+        // ...and Back from Develop still returns to the drawer (#850): the tab no longer does, Back keeps it
+        openCollection = coll947; removeLoupe(); grid();
+        expandStack(g, document.querySelector(`.grouping[data-key="k850"] .stack`));
+        previewViewOpen(many[7].path, g);
+        openInDevelop(many[7].path, g);
         await wait(60);
-        ok("the Library tab from Develop returns to the open drawer and its preview-view (it used to close both)", onScreen("library") && !!document.querySelector(".stack-loupe") && previewViewIsOpen(), `${onScreen("library")} ${!!document.querySelector(".stack-loupe")} ${previewViewIsOpen()}`);
+        backToGrouping(); // Develop's own way back (the ← button, Back)
+        await wait(300);
+        ok("#947: Back from Develop still returns to the open drawer and its preview-view (#850)", onScreen("library") && stackOpen() && previewViewIsOpen(), `${SL.getState().view.screen} stack=${stackOpen()} preview=${previewViewIsOpen()}`);
+        // from a drawer with a preview-view, a full-view, and an open collection
+        tabs.library.onclick();
+        await wait(300);
+        ok("#947: the Library tab from a drawer with its preview-view open shows the collections list", onList(), `${SL.getState().view.screen} coll=${!!openCollection} stack=${stackOpen()}`);
+        openCollection = coll947; removeLoupe(); grid();
+        fullViewOpen(many[2].path, g, { collection: true });
+        await wait(60);
+        tabs.library.onclick();
+        await wait(300);
+        ok("#947: the Library tab from the full-view shows the collections list", onList(), `${SL.getState().view.screen} coll=${!!openCollection} full=${fullViewIsOpen()}`);
+        openCollection = coll947; removeLoupe(); grid();
+        ok("#947 setup: a collection is open", !!openCollection);
+        tabs.library.onclick();
+        await wait(300);
+        ok("#947: the Library tab from an open collection shows the collections list", onList(), `coll=${!!openCollection}`);
+        for (const screen of ["settings", "import", "home", "analysis"]) {
+          showView(screen);
+          await wait(30);
+          tabs.library.onclick();
+          await wait(300);
+          ok(`#947: the Library tab from ${screen} shows the collections list`, onList(), `${SL.getState().view.screen} coll=${!!openCollection}`);
+        }
         // #877: Develop opened from a stack is a place; Back from it is that stack
-        removeLoupe(); grid();
+        openCollection = coll947; removeLoupe(); grid();
         noHistory();
         expandStack(g, document.querySelector(`.grouping[data-key="k850"] .stack`));
         await wait(400);
