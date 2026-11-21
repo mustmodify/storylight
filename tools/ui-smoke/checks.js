@@ -20725,6 +20725,20 @@
         const s = A.costSummary([1, 2, 3, 4, 100]);
         ok("the summary is the median and the p95 of the list", s.median === 3 && s.p95 === 100 && s.n === 5, JSON.stringify(s));
       } finally { EvLog.event = was; }
+      // a red health band stands the aurora still instead of turning it off (#948, JW 217)
+      const screenWas = SL.getState().view.screen;
+      showView("library");
+      A.setMode("aurora");
+      const before = A.state();
+      window.__SL_EMIT("health://tick", { score: 0.5, band: "red" });
+      const red = A.state();
+      ok("#948: a red health tick keeps the aurora on the body and the canvas shown, and stops the timer", before.on === red.on && red.on && red.shown && !red.running && red.red, JSON.stringify({ before, red }));
+      window.__SL_EMIT("health://tick", { score: 3.2, band: "green" });
+      const green = A.state();
+      ok("#948: a green tick runs it again (when the window has focus), still on", green.on && green.shown && !green.red && (green.running || !document.hasFocus() || document.hidden), JSON.stringify(green));
+      window.__SL_EMIT("health://tick", { score: 0.5, band: "red" });
+      window.__SL_EMIT("health://tick", { score: 3.2, band: "green" });
+      showView(screenWas);
     });
 
     // --- the body's "what is open" classes have ONE writer, applyBodyClasses, from the store (VS5) ---

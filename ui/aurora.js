@@ -13,7 +13,7 @@
   const BASE = "#1c1c1f";   // the app's own background: unchanged
   const reduce = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  let canvas = null, ctx = null, timer = 0, healthRed = false, w = 0, h = 0;
+  let canvas = null, ctx = null, timer = 0, healthRed = false, drawn = false, w = 0, h = 0;
   const t0 = performance.now();
   const motes = [];
   for (let i = 0; i < 22; i++) motes.push({ x: Math.random(), y: Math.random(), r: 0.6 + Math.random() * 1.6, p: Math.random() * 6.28, s: 0.02 + Math.random() * 0.04 });
@@ -30,8 +30,10 @@
       return true;
     } catch (e) { return false; }
   }
-  function wanted() { return mode() === "aurora" && screenOk() && !healthRed; }
-  function animating() { return wanted() && !reduce && !document.hidden && document.hasFocus(); }
+  // A red health band does not turn the aurora off (the panels would go back to opaque grey as the machine comes and goes): it stands still, the last
+  // frame stays up and the timer stops, so a busy machine pays nothing for it (#948, JW 217). Green runs it again.
+  function wanted() { return mode() === "aurora" && screenOk(); }
+  function animating() { return wanted() && !healthRed && !reduce && !document.hidden && document.hasFocus(); }
 
   function size() {
     if (!canvas) return;
@@ -114,7 +116,8 @@
   function sync() {
     const on = wanted();
     document.body.classList.toggle("aurora-on", on);
-    if (on) { ensureCanvas(); draw(performance.now()); }
+    if (on) { ensureCanvas(); if (!healthRed || !drawn) { draw(performance.now()); drawn = true; } } // a red band keeps the frame already up: no redraw (#948)
+    else drawn = false;
     if (canvas) canvas.style.display = on ? "block" : "none";
     const run = animating();
     if (!run && !reduce && !stoppedAt) { stoppedAt = performance.now(); stoppedWhy = stopReason(); }
@@ -151,6 +154,6 @@
   const sel = document.getElementById("aurora-setting"); if (sel) sel.value = mode();
   const tsel = document.getElementById("aurora-theme"); if (tsel) tsel.value = choice();
 
-  window.slAurora = { themes: Object.keys(THEMES), setMode, setTheme, mode, theme, choice, resync: sync, costNote, costSummary, costReset: () => { costMs.length = 0; }, state: () => ({ on: document.body.classList.contains("aurora-on"), running: !!timer, canvasPx: canvas ? canvas.width * canvas.height : 0 }) };
+  window.slAurora = { themes: Object.keys(THEMES), setMode, setTheme, mode, theme, choice, resync: sync, costNote, costSummary, costReset: () => { costMs.length = 0; }, state: () => ({ on: document.body.classList.contains("aurora-on"), running: !!timer, red: healthRed, shown: !!canvas && canvas.style.display === "block", canvasPx: canvas ? canvas.width * canvas.height : 0 }) };
   sync();
 })();
