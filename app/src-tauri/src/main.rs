@@ -38,6 +38,7 @@ mod lens;
 mod home_mix;
 mod library_cmds;
 mod render;
+mod splash;
 mod tag_index;
 mod flight_trace;
 mod tasks;
@@ -2705,6 +2706,8 @@ fn main() {
             });
         })
         .setup(|app| {
+            // The splash holds the launch's other work until it has gone, 20 s at most (splash.rs).
+            splash::start();
             tasks::init(app.handle().clone());
             // The message bus: install the backend→frontend bridge and the
             // diagnostic subscriber before any command can publish.
@@ -2934,6 +2937,7 @@ fn main() {
             set_viewport_cursor,
             histogram,
             startup_error,
+            splash::splash_done,
             quit_app,
             close_ready,
             build_info,

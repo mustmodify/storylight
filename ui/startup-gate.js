@@ -6,7 +6,7 @@
 (function () {
   "use strict";
   // The commands that need no catalog and no managed state: they run at once.
-  const NOW = new Set(["startup_error", "build_info", "quit_app"]);
+  const NOW = new Set(["startup_error", "build_info", "quit_app", "splash_done"]);
 
   /// A gate over `raw`, a Tauri `invoke`: { invoke, ready, settle, isOpen }. `settle(err)` is what the backend's answer calls (tests call it too).
   function makeStartupGate(raw) {

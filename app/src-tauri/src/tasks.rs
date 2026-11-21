@@ -659,6 +659,11 @@ pub fn red_notice(health: &Health) -> Option<RedNotice> {
 /// ([`red_notice`]). Runs on the caller's blocking thread (it sleeps); never
 /// call it on the async runtime.
 fn throttle_for_job(resource: Resource, class: Class, task: u64, writes_disk: bool) {
+    // No chore while the splash is up (splash.rs): it would compete with the splash's animation for the processor, the GPU
+    // and the disks (the 12-11 launch read the spinning M: drive at once). The user's own work is not held.
+    if class == Class::Chore {
+        crate::splash::wait();
+    }
     throttle_with(
         resource,
         class,

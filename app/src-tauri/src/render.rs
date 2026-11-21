@@ -308,6 +308,10 @@ async fn await_reply_within<R>(
 pub fn spawn_viewport(hwnd: isize, app: tauri::AppHandle) -> Render<Viewport> {
     use tauri::Emitter;
     spawn(move |w, h| {
+        // The device and swapchain are seconds of GPU work (4.6 s at JW's 12-11 launch): made while the splash animates, they
+        // made it jerk. Nothing needs the viewport before the splash has gone (Develop opens from the app behind it), so it waits
+        // (splash.rs); a request sent meanwhile queues as it would during any slow start.
+        crate::splash::wait();
         let t = Instant::now();
         let v = Viewport::new(hwnd, w, h)?;
         MAX_TEXTURE_SIDE.store(v.max_texture_side(), Relaxed);

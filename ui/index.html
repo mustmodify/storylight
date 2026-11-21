@@ -2167,6 +2167,23 @@
     #sl-loading { position: fixed; inset: 0; z-index: var(--z-splash); overflow: hidden; background: #080610;
       transition: opacity .78s ease; }
     #sl-loading.sl-hide { opacity: 0; pointer-events: none; }
+    /* The first paint (JW 2026-11-21: "an image to appear immediately"): a still of the light field in this launch's theme,
+       drawn by CSS before any script has run. The inline script inside #sl-loading picks the theme as the parser reaches it;
+       the canvas's first frame then covers this (until then the canvas is transparent). The colours are loading.js's PALS. */
+    #sl-loading[data-theme="darkroom"] { background:
+      radial-gradient(120% 70% at 50% -30%, rgba(201,179,255,.14), rgba(201,179,255,0) 60%),
+      radial-gradient(62% 58% at 31% 42%, rgba(255,47,110,.26), rgba(255,47,110,0) 70%),
+      radial-gradient(62% 58% at 69% 58%, rgba(59,107,255,.26), rgba(59,107,255,0) 70%), #080610; }
+    #sl-loading[data-theme="bluehour"] { background:
+      radial-gradient(120% 70% at 50% -30%, rgba(169,216,255,.14), rgba(169,216,255,0) 60%),
+      radial-gradient(62% 58% at 31% 42%, rgba(19,184,166,.26), rgba(19,184,166,0) 70%),
+      radial-gradient(62% 58% at 69% 58%, rgba(70,87,216,.26), rgba(70,87,216,0) 70%), #050c16; }
+    #sl-loading[data-theme="ember"] { background:
+      radial-gradient(120% 70% at 50% -30%, rgba(255,203,168,.14), rgba(255,203,168,0) 60%),
+      radial-gradient(62% 58% at 31% 42%, rgba(255,90,60,.26), rgba(255,90,60,0) 70%),
+      radial-gradient(62% 58% at 69% 58%, rgba(165,44,102,.26), rgba(165,44,102,0) 70%), #0f0a0d; }
+    #sl-loading[data-theme="bluehour"] .sl-mark span { color: #5fd0c4; }
+    #sl-loading[data-theme="ember"] .sl-mark span { color: #f0916b; }
     #sl-field { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
     .sl-splash { position: absolute; inset: 0; display: flex; flex-direction: column;
       align-items: center; justify-content: center; text-align: center; padding: 24px; pointer-events: none;
@@ -2203,6 +2220,8 @@
 <body>
   <!-- startup light-field; removed on first Home render (see loading.js) -->
   <div id="sl-loading" aria-hidden="true">
+    <!-- this launch's theme, picked here so the first paint is already in it (the CSS still above); loading.js reads it -->
+    <script>document.getElementById("sl-loading").dataset.theme = ["darkroom", "bluehour", "ember"][(Math.random() * 3) | 0];</script>
     <canvas id="sl-field"></canvas>
     <div class="sl-splash">
       <div class="sl-mark">story<span>light</span></div>
@@ -2210,6 +2229,8 @@
       <div class="sl-status" id="sl-status">Preparing your library</div>
     </div>
   </div>
+  <!-- the splash starts here, before the parser reaches the rest of the page and its scripts (JW 2026-11-21) -->
+  <script src="./loading.js"></script>
   <header>
     <div class="brand">story<span>light</span></div>
     <nav>
@@ -2750,7 +2771,6 @@
 
   <script src="./startup-gate.js"></script>
   <script src="./tooltip-wrap.js"></script>
-  <script src="./loading.js"></script>
   <script src="./score.js"></script>
   <script src="./sort.js"></script>
   <script src="./zoompct.js"></script>
