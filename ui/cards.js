@@ -141,10 +141,21 @@ function orientAsk() {
         const h = 1 - (c[1] || 0) - (c[3] || 0);
         if (w > 0 && h > 0) { st.crops.set(pathKey(p), { w, h, turned: (((c[4] || 0) % 2) + 2) % 2 === 1, db: true }); changed = true; }
       }
-      if (changed) orientRepaintSoon();
+      if (changed) { orientRepaintSoon(); orientRelay(); }
     })
     .catch(() => {})
     .then(() => { if (st.loading === dir) st.loading = null; });
+}
+
+/// #925: a crop or turn was read or dropped, so every box sized from a photo's shape takes the new shape: the drawer's tiles (and Winnow's cells
+/// and the preview-view's frame column, which read the same `data-ar`), and the preview-view's own photo box.
+function orientRelay() {
+  document.querySelectorAll(".stack-loupe figure[data-path]").forEach((fig) => {
+    const ar = shownAspect(fig.dataset.path || "");
+    if (ar > 0) fig.dataset.ar = ar.toFixed(4);
+  });
+  if (typeof scheduleDrawerLayout === "function") scheduleDrawerLayout();
+  if (typeof placePreviewView === "function") placePreviewView();
 }
 
 function orientRepaintSoon() {

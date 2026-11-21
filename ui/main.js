@@ -806,7 +806,7 @@ function showView(name) {
     closeHeaderMenus(); // Develop's Utilities card
     if (typeof huePick !== "undefined" && huePick) setHuePick(null); // the colour picker's cross cursor does not stay armed after Develop (#851)
   }
-  if (name !== "library" && typeof fullViewIsOpen === "function" && fullViewIsOpen()) fullViewClose(false); // the full-view sheet is the library's: it does not stay over (or under) another screen (#849)
+  if (name !== "library" && typeof fullViewIsOpen === "function" && fullViewIsOpen() && !(name === "home" && fullView && fullView.home)) fullViewClose(false); // the full-view sheet is the library's: it does not stay over (or under) another screen (#849)
   SL.dispatch({ type: "screen.set", screen: name });
   SL.flush(); // what follows measures the screen that was just shown
   publishAttention(name, wasDevelop);
