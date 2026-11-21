@@ -2722,11 +2722,11 @@ fn main() {
             }
         })
         .setup(|app| {
-            // #927: setup runs with the window already created (its webview cannot load until setup returns)
-            applog::startup("window created, setup begins");
             // The splash holds the launch's other work until it has gone, 20 s at most (splash.rs).
             splash::start();
             splash::show_by_deadline(app.handle().clone());
+            // #927: setup runs with the window already created (its webview cannot load until setup returns)
+            applog::startup("window created, setup begins");
             // Before anything can serve a thumbnail: privacy::uri_refused asks it about every thumb:// request.
             app.manage(privacy::PrivacyState::default());
             tasks::init(app.handle().clone());
