@@ -22,6 +22,11 @@
     }
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body { height: 100%; }
+    html { background: var(--bg); }
+    /* The aurora (#137, ui/aurora.js): a glow canvas behind everything; the panels turn plain see-through (no backdrop blur: it costs GPU every frame) */
+    #aurora-sky { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: -1; display: none; pointer-events: none; }
+    body.aurora-on { background: transparent; --panel: rgba(30, 30, 34, 0.56); --raised: rgba(44, 44, 50, 0.62); }
+    body.aurora-on header { background: rgba(24, 24, 27, 0.6); }
     body {
       background: var(--bg);
       color: var(--text);
@@ -1146,8 +1151,6 @@
     .preview-view[data-flag="reject"] .pv-photo { outline: var(--photo-border-w-active) solid var(--bad); outline-offset: 2px; }
     /* #914 note 2: the line under the photo (name, place in the stack, caption, flag control, Edit) */
     .preview-view .pv-line { position: absolute; display: flex; align-items: center; gap: 14px; min-width: 0; font-size: var(--pv-fs, 13px); color: var(--text); }
-    .preview-view .pv-nofn { flex: none; color: var(--dim); font-size: .85em; white-space: nowrap; }
-    .preview-view .pv-nofn:empty { display: none; }
     .preview-view .pv-l1 { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; max-width: 34%; min-width: 0; }
     .preview-view .pv-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .preview-view[data-flag="reject"] .pv-name { color: var(--bad); }
@@ -2689,6 +2692,20 @@
           <section class="settings-pane" data-section="advanced" hidden>
             <h2>Advanced</h2>
             <div class="field">
+              <label for="aurora-setting">Background</label>
+              <select id="aurora-setting">
+                <option value="aurora">Aurora</option>
+                <option value="plain">Plain</option>
+              </select>
+              <select id="aurora-theme" style="margin-left:8px" aria-label="Aurora colours">
+                <option value="splash">Same as splash</option>
+                <option value="darkroom">Darkroom</option>
+                <option value="bluehour">Blue hour</option>
+                <option value="ember">Ember</option>
+              </select>
+              <div class="dest" style="margin-top:6px">Aurora is a slow two-colour glow behind Welcome and the Library, in the colours of the start-up screen. It stands still when Storylight is not the front window and when the computer is busy. Develop and the full-view photo always keep the plain background.</div>
+            </div>
+            <div class="field">
               <div class="checkline">
                 <input type="checkbox" id="dev-mode" />
                 <label for="dev-mode" style="margin:0">Developer mode
@@ -2769,6 +2786,7 @@
   <script src="./vibes.js"></script>
   <script src="./analysis.js"></script>
   <script src="./devboard.js"></script>
+  <script src="./aurora.js"></script>
   <script type="module" src="./vendor/lit-shim.js"></script>
 </body>
 </html>

@@ -3252,6 +3252,32 @@
       pvCaptionPaint();
       const mag = R(pvEl.querySelector(".pv-magnify")), ibtn = R(pvEl.querySelector(".pv-info-btn"));
       ok("the (i) button sits beside the magnifier, on the photo's top right, the same size", ibtn.right <= mag.left + 0.5 && Math.abs(ibtn.top - mag.top) <= 1 && Math.abs(ibtn.width - mag.width) <= 1 && R(pvPhoto).right >= mag.right - 0.5, `${ibtn.left}-${ibtn.right} ${mag.left}-${mag.right}`);
+      // #925: the outline hugs the DISPLAYED picture: the crop's shape, swapped for an odd number of quarter turns
+      {
+        const crops = orientState().crops, bk = pathKey("E:/x/b.cr3");
+        const shape = (dims) => { setPane(1000, 800, dims); const r = R(pvPhoto); return { r, ar: r.width / r.height }; };
+        let s = shape([4000, 6000]);
+        ok("#925: a portrait photo with no edit has a portrait box", Math.abs(s.ar - 4000 / 6000) < 0.01, String(s.ar));
+        crops.set(bk, { w: 1, h: 1, turned: true });
+        s = shape([4000, 6000]);
+        ok("#925: the same photo turned 90 degrees has a LANDSCAPE box, its outline's aspect the picture's (6000x4000) within 1%", Math.abs(s.ar / (6000 / 4000) - 1) < 0.01 && s.r.width > s.r.height, String(s.ar));
+        crops.set(bk, { w: 1, h: 0.84375, turned: false });
+        s = shape([6000, 4000]);
+        ok("#925: a photo cropped to 16:9 has a 16:9 box", Math.abs(s.ar / (16 / 9) - 1) < 0.01, String(s.ar));
+        // the drawer's tile and Winnow's cell read data-ar: one read of the same helper, kept up to date when the crop is read or dropped
+        const figEl = document.querySelector('.stack-loupe figure[data-path]');
+        if (figEl) {
+          crops.set(pathKey(figEl.dataset.path), { w: 1, h: 0.84375, turned: false });
+          dimsMap[pathKey(figEl.dataset.path)] = dimsMap[pathKey(figEl.dataset.path)] || [6000, 4000];
+          orientRelay();
+          ok("#925: a frame's tile takes the crop's shape (its data-ar)", Math.abs(+figEl.dataset.ar / shownAspect(figEl.dataset.path) - 1) < 0.01 && Math.abs(+figEl.dataset.ar - (shownAspect(figEl.dataset.path))) < 0.01, figEl.dataset.ar);
+          crops.delete(pathKey(figEl.dataset.path));
+        }
+        crops.delete(bk);
+        s = shape([4000, 6000]);
+        ok("#925: the crop gone, the box returns to the original shape", Math.abs(s.ar - 4000 / 6000) < 0.01, String(s.ar));
+        ok("#925: 'n of N' shows once on the line under the photo", (pvEl.querySelector(".pv-line").textContent.match(/\d+ of \d+/g) || []).length <= 1 && !pvEl.querySelector(".pv-nofn"), pvEl.querySelector(".pv-line").textContent);
+      }
       if (was) dimsMap["e:/x/b.cr3"] = was; else delete dimsMap["e:/x/b.cr3"];
 
       // the caption (#731): text at rest, click to edit, 15 characters switch it to a textarea, Enter saves
@@ -11444,6 +11470,45 @@
       }
     } catch (e) {
       results.push({ name: "welcome thumbnail versions (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- Welcome draws a mix of recent, less recent and older shoots (#919) ---------------------------------
+    try {
+      const saved = { data: homeNow().data, html: $("home-body").innerHTML, wasActive: onScreen("home") };
+      try {
+        setScreen("home");
+        const mk = (n, tier) => ({ path: `E:/Photography/Mix/${tier}${n}`, name: `${tier} ${n}`, count: 5, start: "2026-01-01", end: "2026-01-02", sample: [`E:/Photography/Mix/${tier}${n}/a.jpg`, `E:/Photography/Mix/${tier}${n}/b.jpg`], stacks: [], portrait: null, locked: false, closed: false, sensitive: false, tier });
+        const colls = [mk(1, "recent"), mk(2, "less_recent"), mk(3, "recent"), mk(4, "older")];
+        const fillers = [["recent", 5], ["less_recent", 6], ["recent", 7], ["older", 8]].map(([tier, n]) => ({ path: `E:/Photography/Mix/${tier}${n}/f.jpg`, filename: "f.jpg", collection: `E:/Photography/Mix/${tier}${n}`, tier }));
+        for (const f of fillers) thumbStatus.set(f.path, "ok");
+        const data = { recent_collections: colls, random_stacks: [], recent_photos: fillers, has_any: true, unfinished_imports: 0, versions: {}, mix: { recent: 4, less_recent: 2, older: 2, collections: 12, seed: 5 } };
+        SL.dispatch({ type: "fact/home.loaded", home: data });
+        renderHome();
+        const tiers = [...document.querySelectorAll("#home-body .home-tile[data-tier]")].map((t) => t.dataset.tier);
+        ok("#919: the collection tiles carry their tier", ["recent", "less_recent", "recent", "older"].every((t, i) => document.querySelectorAll("#home-body .home-tile[data-t=coll]")[i] && document.querySelectorAll("#home-body .home-tile[data-t=coll]")[i].dataset.tier === t), tiers.join());
+        const fl = [...document.querySelectorAll("#home-body .home-tile[data-t=filler]")];
+        ok("...and the filler photos, which come in the order the mix gave them", fl.length > 0 && fl.every((t, i) => t.dataset.tier === fillers[i].tier && t.dataset.path === fillers[i].path), fl.map((t) => t.dataset.tier).join());
+        const mode = homeMixMode();
+        const n = homeMixDrawn();
+        ok("...screen_get is told the mix on screen, counted from what is drawn", n.recent + n.less_recent + n.older === tiers.length && !!mode && new RegExp(`${n.recent} from the most recent`).test(mode) && deriveScreen().mode === mode, JSON.stringify([n, mode]));
+        // a visit draws with a seed of its own
+        const seedsOf = () => window.__SL_CALLS.filter((c) => c.cmd === "home_data").map((c) => c.args.seed);
+        const before = seedsOf().length;
+        await showHome();
+        await showHome();
+        const seeds = seedsOf().slice(before);
+        ok("each visit asks for Welcome with a seed, and a new visit a new one", seeds.length === 2 && seeds.every((x) => Number.isSafeInteger(x) && x >= 0) && seeds[0] !== seeds[1], JSON.stringify(seeds));
+        // without tiers (an older answer, the stub's) the mix line says nothing
+        SL.dispatch({ type: "fact/home.loaded", home: { ...data, recent_collections: [{ ...colls[0], tier: undefined }], recent_photos: [] } });
+        renderHome();
+        ok("with no tiers on the tiles the mix line is left out", homeMixMode() === null && deriveScreen().mode === null);
+      } finally {
+        SL.dispatch({ type: "fact/home.loaded", home: saved.data });
+        $("home-body").innerHTML = saved.html;
+        if (!saved.wasActive) clearScreen("home");
+      }
+    } catch (e) {
+      results.push({ name: "welcome's mix of shoots (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the vignette's third row is Midpoint, as in Lightroom (#616) ----------------------------------------
@@ -20457,7 +20522,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
+      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "auroraBackground", "auroraTheme"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];
@@ -20482,6 +20547,32 @@
       ok("the loose-state tags may only go down (this is state still to move into the store)", looseState <= LOOSE_STATE_MAX, `${looseState} > ${LOOSE_STATE_MAX}`);
       const bad = [...keys].filter((k) => !STORAGE_KEYS.includes(k));
       ok("browser storage is written only under the per-viewer preference keys on the list", bad.length === 0, bad.join(", "));
+    });
+
+    // --- the aurora (#137): the splash's own colours over the unchanged background; off when plain ---
+    section("the aurora (#137)", () => {
+      const A = window.slAurora;
+      ok("the aurora module is loaded", !!A && Array.isArray(A.themes));
+      if (!A) return;
+      ok("the themes are the splash's three", ["darkroom", "bluehour", "ember"].every((t) => A.themes.includes(t)) && A.themes.length === 3);
+      ok("no picker: nothing reads the photos' pixels", typeof A.pick === "undefined");
+      A.setTheme("ember");
+      ok("the theme is remembered", A.theme() === "ember" && localStorage.getItem("auroraTheme") === "ember");
+      A.setTheme("nonsense");
+      ok("an unknown choice falls back to Same as splash", A.choice() === "splash");
+      window.slSplashTheme = "bluehour";
+      ok("Same as splash follows this launch's pick", A.theme() === "bluehour");
+      A.setTheme("ember");
+      ok("a fixed pick overrides the splash's", A.theme() === "ember");
+      A.setTheme("splash");
+      // setting: plain turns it off, aurora (the default) on the Welcome screen turns it on
+      A.setMode("plain");
+      ok("Background = Plain: no aurora on the body", !document.body.classList.contains("aurora-on"));
+      ok("Background = Plain: it is not running", !A.state().running);
+      A.setMode("aurora");
+      const st = A.state();
+      ok("the canvas, when drawn, is at most 60,000 pixels", st.canvasPx <= 60000, String(st.canvasPx));
+      ok("the setting is remembered under one key", localStorage.getItem("auroraBackground") === "aurora");
     });
 
     // --- the body's "what is open" classes have ONE writer, applyBodyClasses, from the store (VS5) ---
