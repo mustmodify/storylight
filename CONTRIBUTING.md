@@ -5,7 +5,7 @@ Storylight at the same time. Each rule below comes from a real mistake, and the 
 the rule applies. The other three docs every session reads:
 
 - @AGENTS.md: JW's hard rules, the roles, how to talk to JW, coordination. Read it first.
-- @docs/principles.md: how we code (tests that fail first, the window thread, commands and Ops).
+- @PRINCIPLES.md: how we code (tests that fail first, the window thread, commands and Ops).
 - @ARCHITECTURE.md: the system map; @README.md: what the product is and whose decision is whose.
 
 ---
@@ -207,7 +207,7 @@ Code Reviewer**; nobody else commits on main, and nothing is rebased.
    too is flaky (file a todo); green there means main broke it: post it with
    `status_add` and tell the Code Reviewer, don't fix it in your branch.
 2. **Send the sha to the Code Reviewer** with **things verified and how**
-   (@docs/principles.md §5). `git diff --stat main wt/<name>` lists only your files.
+   (@PRINCIPLES.md §5). `git diff --stat main wt/<name>` lists only your files.
 3. **Approved: the Code Reviewer fast-forwards main to your sha.** If main
    moved meanwhile, merge main again; re-run your tests only if the merge
    touched a file your branch changed; the reviewer re-reads the merge commit
@@ -378,7 +378,7 @@ The board is not a record. Anything that must last goes in the repo or the dev s
 | A decision made while JW is away, or anything waiting on him | a question (`question_add`) |
 | A ruling JW made, in his words | @docs/DECISIONS.md |
 | Work found, planned or left on purpose, and review findings not fixed at once | a todo (`todo_add`) |
-| A rule or lesson for everyone | @AGENTS.md, this file or @docs/principles.md |
+| A rule or lesson for everyone | @AGENTS.md, this file or @PRINCIPLES.md |
 | A claimed schema number | `schema_claim_add` (section 4) |
 | A correction to something said earlier | the doc that said it, fixed |
 
@@ -466,7 +466,7 @@ first time it runs, and every build without that migration then **refuses to ope
 ## 5 to 6c. How we code: moved
 
 Sections 5 (run the code you changed), 6 (say exactly what is true), 6a (passes over images), 6b (the window thread) and 6c
-(commands and Ops) are now @docs/principles.md, under the same numbers. A comment citing "CONTRIBUTING §6b" means §6b there.
+(commands and Ops) are now @PRINCIPLES.md, under the same numbers. A comment citing "CONTRIBUTING §6b" means §6b there.
 
 ## 7. Tool and environment traps
 
