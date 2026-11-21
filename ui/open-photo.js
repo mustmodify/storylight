@@ -417,12 +417,26 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-// The Library tab from Develop or the HDR screen goes back to the drawer (and preview-view) that was open, not to a closed grid (#850).
-tabs.library.onclick = () => {
+// The Library tab always goes to the top level, the list of collections, from every screen and from inside the Library (#947, JW 216: "When I click
+// on the library button, I want to be taken to the top level -- ie the list of collections"). This replaces #850's tab rule (from Develop or the HDR
+// screen the tab went back to the drawer); Back and Esc keep #850 and #877. The photo, the stack and the collection that were open are closed.
+tabs.library.onclick = async () => {
+  if (onScreen("hdr")) hdrClose();
+  if (typeof fullViewIsOpen === "function" && fullViewIsOpen()) fullViewClose(false);
+  if (previewViewIsOpen()) previewViewClose(true);
+  showView("library"); // leaving Develop here is the way every other route out takes, so its edit (stored as it is made) stays
+  if (stackOpen()) closeLoupeByUser();
+  // the list, as Back from a collection shows it: the same set, and a list already on screen is left as it is
+  if (openCollection || !$("add-collection")) await renderLibraryRoot();
+};
+
+// What the Library tab was before #947: from Develop or the HDR screen back to the drawer (and preview-view) that was open (#850). History's
+// Back (ui/navhistory.js) still leaves Develop this way when it is returning to a place in the Library.
+function libraryTabBackToDrawer() {
   if (onScreen("hdr")) { hdrClose(); return; }
   if (onScreen("develop") && developContext && !developContext.home && developContext.collection) { backToGrouping(); return; }
   showLibrary();
-};
+}
 
 // Back, as a browser's is (#877): first whatever is on top closes (closeOnTop), then the previous PLACE comes back (ui/navhistory.js: a stack
 // that was left for the grid is opened again), and with no place to go back to it is one level out (goOut), so it never does nothing.
