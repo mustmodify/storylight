@@ -69,6 +69,10 @@ struct Params {
     // Display only: capture sharpening. x: amount (0..1.5), yz: radius in
     // texture coordinates (u, v), w: masking (0..1).
     sharpen: vec4<f32>,
+    // The zoom badge's glyphs (#958): six-bit codes, four to a float, 63 ends the text; read when label.w is 2.
+    badge_a: vec4<f32>,
+    badge_b: vec4<f32>,
+    badge_c: vec4<f32>,
     // HSL (#79; hsl_grade.rs HslGrade::rows): Hue, Saturation and Luminance of the eight bands, -1..1, red to magenta: the first four in `_a`, the
     // last four in `_b`.
     hsl_hue_a: vec4<f32>,
