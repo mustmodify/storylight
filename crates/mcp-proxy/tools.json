@@ -1,7 +1,7 @@
 [
   {
     "name": "screen_get",
-    "description": "Report which screen the running Storylight app is currently showing: 'welcome' (Home), 'import', 'collections' (the library root list), 'collection' (one collection open), 'stack' (a stack drawer open over a collection; the answer then says which part, after the detail: 'stack (Elk Falls): drawer' (just the drawer), ': preview' (the picture beside the drawer), ': full view', ': winnow' or ': shortlist'), 'develop', 'analysis' (the measurements of the open photo), 'hdr' (the merge screen of an exposure bracket), or 'dev' (the dev-mode tab that lists todos, claims and status posts). Returns 'unknown' with the reason when the app is not running or has not reported yet.",
+    "description": "Report which screen the running Storylight app is currently showing: 'welcome' (Home), 'import', 'collections' (the library root list), 'collection' (one collection open), 'stack' (a stack drawer open over a collection; the answer then says which part, after the detail: 'stack (Elk Falls): drawer' (just the drawer), ': preview' (the picture beside the drawer), ': full view', ': winnow' or ': shortlist'), 'develop', 'analysis' (the measurements of the open photo), 'hdr' (the merge screen of an exposure bracket), or 'dev' (the dev-mode tab that lists todos, claims and status posts). Returns 'unknown' with the reason when the app is not running or has not reported yet. Under the screen it says where the user is: the open collection (name and collection_id), the open stack, the photo in front (the CURRENT photo: a per-photo tool such as develop_get, histogram_get or frame_render called with collection_id and filenames left out acts on it) and the selected photos (a count and the first names). A locked collection that is shut is named and nothing more.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -13,7 +13,25 @@
     "description": "List the collections (shoots) in the Storylight catalog with the id each is addressed by, plus what makes one usable: frame count, EXIF date range, stack count, and whether tags are ready. Catalog-only and fast. A collection that has never been opened in the app shows '-' for all of those. Start here to get a collection_id. The last column, access, says if a collection is 'locked' (shown by name only: no counts, dates or folder; every tool that touches it is refused until the user unlocks it in Storylight), 'unlocked in Storylight for N more minutes', 'archived' or 'sensitive' (the user's own marks; they change nothing for you). A collection the user has LOCKED with a password in Storylight is closed to you until they unlock it there (it stays open for a few minutes, then closes by itself): every tool that names it, to read or to write, is refused with '<name> is locked. Unlock it in Storylight to let Claude work in it.' You cannot unlock anything and no tool takes a password: tell the user and ask them to unlock it, do not retry.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "place": {
+          "type": "string",
+          "enum": ["all", "library", "overflow"],
+          "description": "Which collections: 'all' (default), 'library' (every collection that is not in a read-in-place folder: the folder imports go into, and any in no listed folder) or 'overflow' (the collections read in place from the user's other listed folders, which can be hundreds)."
+        },
+        "offset": {
+          "type": "integer",
+          "description": "Where to start in the list (default 0). The reply says how many there are in all and the offset of the next page."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "How many collections to list (default 200, at most 1000)."
+        },
+        "show_undecodable": {
+          "type": "boolean",
+          "description": "List the folders in which every file the catalog knows failed to decode too (left out by default: there is nothing in them to work on). The reply says how many it left out."
+        }
+      },
       "additionalProperties": false
     }
   },
@@ -98,7 +116,7 @@
   },
   {
     "name": "crop_get",
-    "description": "A loupe: a 100% (pixel-for-pixel) square crop of one frame, returned as an image, to check focus by eye - on eyes, a face, or whatever should be sharp. Use it when a sharpness grade is in doubt (a D/F on a shallow-depth-of-field portrait may be a sharp subject on a soft background) or before picking a winner from a stack. By default it is cut from the DEVELOPED photo at 100% (thumb-generated: the user's edits shown, drawn on the graphics card from the raw, a few seconds a frame); the reply says which kind it used. Pass kind 'thumb-embedded' for the camera's full-size embedded JPEG instead (about a second, no raw decode, in-camera sharpening, no edits), which is also the fallback if the graphics device cannot draw. Place it with x/y as fractions of the upright frame; find the spot on a sheet_get tile first. To compare focus, eyes or a face across a burst, pass `filenames` (2 to 8 frames) instead of `filename`: ONE image comes back with the same x/y region of each frame side by side at 100%, numbered in reading order like sheet_get and named under each panel, so a winner can be chosen in one look instead of one call and one image per frame (the panels default to 512 px each so eight fit one view).",
+    "description": "A loupe: a 100% (pixel-for-pixel) square crop of one frame, returned as an image, to check focus by eye - on eyes, a face, or whatever should be sharp. Use it when a sharpness grade is in doubt (a D/F on a shallow-depth-of-field portrait may be a sharp subject on a soft background) or before picking a winner from a stack. By default it is cut from the DEVELOPED photo at 100% (thumb-generated: the user's edits shown, drawn on the graphics card from the raw, a few seconds a frame); the reply says which kind it used. Pass kind 'thumb-embedded' for the camera's full-size embedded JPEG instead (about a second, no raw decode, in-camera sharpening, no edits), which is also the fallback if the graphics device cannot draw. Place it with x/y as fractions of the upright frame; find the spot on a sheet_get tile first. With NO x/y (a single `filename`) it is centred on the camera's own AF point, read from the file's maker notes (Canon CR3), else the middle of the largest face already detected, else the frame's centre, and the reply says which it used; give x/y to override. (`filenames` keeps its fixed x/y, default the centre, so the panels show the same spot.) To compare focus, eyes or a face across a burst, pass `filenames` (2 to 8 frames) instead of `filename`: ONE image comes back with the same x/y region of each frame side by side at 100%, numbered in reading order like sheet_get and named under each panel, so a winner can be chosen in one look instead of one call and one image per frame (the panels default to 512 px each so eight fit one view).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -119,11 +137,11 @@
         },
         "x": {
           "type": "number",
-          "description": "Centre of the crop, across: 0 = left edge, 1 = right edge (default 0.5)."
+          "description": "Centre of the crop, across: 0 = left edge, 1 = right edge. Default with a single filename and no x/y: the AF point, else the largest face, else 0.5; with filenames, 0.5."
         },
         "y": {
           "type": "number",
-          "description": "Centre of the crop, down: 0 = top, 1 = bottom (default 0.5)."
+          "description": "Centre of the crop, down: 0 = top, 1 = bottom. Default with a single filename and no x/y: the AF point, else the largest face, else 0.5; with filenames, 0.5."
         },
         "size": {
           "type": "integer",
@@ -146,13 +164,17 @@
   },
   {
     "name": "photo_search",
-    "description": "Find photos carrying a tag, derived from what Storylight's index passes read — camera and develop-state tags need no model; subject and object tags come from the detectors. CAMERA-FACT tags (from EXIF): 'wide'/'tall' (orientation), 'wide-angle'/'telephoto' (focal length), 'low-light' (high ISO), 'long-exposure'/'action' (shutter), 'daylight'/'night' (capture hour). DEVELOP-STATE tags (measured from the preview, i.e. how the frame looks as shot): 'underexposed'/'overexposed', 'blown-highlights'/'crushed-blacks', 'flat'/'high-contrast', 'low-key'/'high-key', 'muted'/'vivid', 'warm-cast'/'cool-cast'. SUBJECT tags (from the person and face detectors, once a frame has been measured with them): 'person' (one or more people), 'people' (two or more), 'face' (a face found), 'no-people' (the detectors ran and found nobody). EXPRESSION tags (from the face models, once a frame's faces have been read): 'smiling', 'eyes-closed'. OBJECT tags (from the same detector run as the people, once a frame has been measured with it): 'animal' plus its kind (bird, cat, dog, horse, sheep, cow, elephant, bear, zebra, giraffe), and, by their own names, bicycle, car, motorbike, aeroplane, train, truck, boat, tie, frisbee, skis, snowboard, sports-ball, kite, skateboard, surfboard, wine-glass, book. No butterfly: that needs a different model. Pass a collection_id to scope to one shoot, or omit it for the whole catalog. Read-only. Tags exist only for collections opened in the app at least once (the passes run in the background on open, and the tags are searched from the catalog's index, so a search is fast on any size of library). Locked collections that are not unlocked in Storylight are left out, and the reply says how many were not searched. CAPTION: pass `caption` (words) to find photos whose caption has every word, in any order, a word may be part of a longer one (case-insensitive; catalog only, no index pass needed). TEXT: pass `text` to search a photo's filename, caption and tags the same way; with `tag` or `caption` too, all must hold. Captions are set with photo_caption_set, and frame_list shows them in a caption column when a folder has any.",
+    "description": "Find photos carrying a tag, derived from what Storylight's index passes read — camera and develop-state tags need no model; subject and object tags come from the detectors. CAMERA-FACT tags (from EXIF): 'wide'/'tall' (orientation), 'wide-angle'/'telephoto' (focal length), 'low-light' (high ISO), 'long-exposure'/'action' (shutter), 'daylight'/'night' (capture hour). DEVELOP-STATE tags (measured from the preview, i.e. how the frame looks as shot): 'underexposed'/'overexposed', 'blown-highlights'/'crushed-blacks', 'flat'/'high-contrast', 'low-key'/'high-key', 'muted'/'vivid', 'warm-cast'/'cool-cast'. SUBJECT tags (from the person and face detectors, once a frame has been measured with them): 'person' (one or more people), 'people' (two or more), 'face' (a face found), 'no-people' (the detectors ran and found nobody). EXPRESSION tags (from the face models, once a frame's faces have been read): 'smiling', 'eyes-closed'. OBJECT tags (from the same detector run as the people, once a frame has been measured with it): 'animal' plus its kind (bird, cat, dog, horse, sheep, cow, elephant, bear, zebra, giraffe), and, by their own names, bicycle, car, motorbike, aeroplane, train, truck, boat, tie, frisbee, skis, snowboard, sports-ball, kite, skateboard, surfboard, wine-glass, book. No butterfly: that needs a different model. Pass a collection_id to scope to one shoot, or omit it for the whole catalog. Read-only. Tags exist only for collections opened in the app at least once (the passes run in the background on open, and the tags are searched from the catalog's index, so a search is fast on any size of library). Locked collections that are not unlocked in Storylight are left out, and the reply says how many were not searched. CAPTION: pass `caption` (words) to find photos whose caption has every word, in any order, a word may be part of a longer one (case-insensitive; catalog only, no index pass needed). TEXT: pass `text` to search a photo's filename, caption and tags the same way; with `tag` or `caption` too, all must hold. Captions are set with photo_caption_set, and frame_list shows them in a caption column when a folder has any. WORDS: pass `words` (any phrase: butterfly on a flower, waves at dusk) to rank photos by what they SHOW, from the stored image-text embeddings (no photo is measured again); the best photos first, each with a score. It works only where Storylight has the image-text model installed, and says so when it does not; it can be scoped by collection_id and limited by limit, and cannot be combined with tag, caption or text. Locked collections that are not unlocked are left out.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "collection_id": {
           "type": "string",
           "description": "Optional collection uuid (from collection_list) to scope the search; omit to search every collection."
+        },
+        "words": {
+          "type": "string",
+          "description": "A phrase for what the photos show (needs the image-text model installed); ranks photos by it. Use alone."
         },
         "limit": {
           "type": "integer",

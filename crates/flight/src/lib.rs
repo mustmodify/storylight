@@ -153,6 +153,112 @@ pub fn record(name: &'static str, cat: &'static str, start_us: u64, dur_us: u64)
     ring().lock().unwrap_or_else(|e| e.into_inner()).push(span, now);
 }
 
+/// A span for waiting: recorded when it took at least `min_us` (a queue that let the work straight in is not worth a bar).
+pub fn record_over(name: &'static str, cat: &'static str, start_us: u64, min_us: u64) {
+    if !enabled() {
+        return;
+    }
+    let dur = now_us().saturating_sub(start_us);
+    if dur >= min_us {
+        record(name, cat, start_us, dur);
+    }
+}
+
+/// How long one bar of a long run is: [`Chunked`] records the work in pieces of about this length, so a file-by-file copy is a few bars a
+/// second and not a bar a file.
+pub const CHUNK_US: u64 = 250_000;
+
+/// Work that goes on for a long time as many small steps (an import's files): `tick` after each step, and a span is recorded for each stretch of
+/// about [`CHUNK_US`]; `finish` (or the drop) records the last. One atomic load a step while the recorder is off.
+pub struct Chunked {
+    name: &'static str,
+    cat: &'static str,
+    start_us: u64,
+    every_us: u64,
+    live: bool,
+}
+
+impl Chunked {
+    pub fn new(name: &'static str, cat: &'static str) -> Chunked {
+        Chunked::with_every(name, cat, CHUNK_US)
+    }
+
+    pub fn with_every(name: &'static str, cat: &'static str, every_us: u64) -> Chunked {
+        let live = enabled();
+        Chunked { name, cat, start_us: if live { now_us() } else { 0 }, every_us, live }
+    }
+
+    pub fn tick(&mut self) {
+        if !self.live {
+            return;
+        }
+        let now = now_us();
+        if now.saturating_sub(self.start_us) >= self.every_us {
+            record(self.name, self.cat, self.start_us, now - self.start_us);
+            self.start_us = now;
+        }
+    }
+
+    pub fn finish(&mut self) {
+        if !self.live {
+            return;
+        }
+        let now = now_us();
+        if now > self.start_us {
+            record(self.name, self.cat, self.start_us, now - self.start_us);
+        }
+        self.live = false;
+    }
+}
+
+impl Drop for Chunked {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+/// An event with a moment and no length: a click, a photo drawn, a task starting. The timeline shows it as a callout on its moment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub name: &'static str,
+    pub at_us: u64,
+    /// How long the event says it took, when it says (an event's `ms`).
+    pub ms: Option<f64>,
+}
+
+/// The most marks kept (the window as for spans).
+pub const MARK_CAP: usize = 5_000;
+
+fn marks() -> &'static Mutex<VecDeque<Mark>> {
+    static MARKS: OnceLock<Mutex<VecDeque<Mark>>> = OnceLock::new();
+    MARKS.get_or_init(Default::default)
+}
+
+/// Record an event that happened at `at_us` ([`now_us`] time). A no-op while the recorder is off.
+pub fn mark(name: &str, at_us: u64, ms: Option<f64>) {
+    if !enabled() {
+        return;
+    }
+    let mark = Mark { name: intern(name), at_us, ms };
+    let mut m = marks().lock().unwrap_or_else(|e| e.into_inner());
+    let oldest = now_us().saturating_sub(WINDOW.as_micros() as u64);
+    while m.front().is_some_and(|x| x.at_us < oldest) {
+        m.pop_front();
+    }
+    m.push_back(mark);
+    while m.len() > MARK_CAP {
+        m.pop_front();
+    }
+}
+
+/// The recorded marks in `[from_us, to_us]`, oldest first.
+pub fn marks_between(from_us: u64, to_us: u64) -> Vec<Mark> {
+    let m = marks().lock().unwrap_or_else(|e| e.into_inner());
+    let mut v: Vec<Mark> = m.iter().filter(|x| x.at_us >= from_us && x.at_us <= to_us).cloned().collect();
+    v.sort_by_key(|x| x.at_us);
+    v
+}
+
 /// The recorded spans overlapping the last `back` before now, oldest start first.
 pub fn last(back: Duration) -> Vec<Span> {
     let now = now_us();
@@ -502,6 +608,51 @@ mod tests {
     }
 
     /// An interned name is the same string every time, and a flood of distinct names is capped.
+    #[test]
+    fn a_long_run_is_recorded_in_chunks_and_a_wait_only_when_it_was_one() {
+        let _lock = test_lock();
+        let was = enabled();
+        set_enabled(true);
+        let me = this_thread();
+        let t0 = now_us();
+        {
+            let mut run = Chunked::with_every("chunk.test", "copy", 2_000);
+            for _ in 0..6 {
+                std::thread::sleep(Duration::from_millis(1));
+                run.tick();
+            }
+        } // the drop records the last stretch
+        record_over("wait.short", "wait", now_us(), 50_000); // no time at all
+        let waited = now_us();
+        std::thread::sleep(Duration::from_millis(3));
+        record_over("wait.long", "wait", waited, 1_000);
+        let mine: Vec<Span> = between(t0, now_us()).into_iter().filter(|s| s.tid == me).collect();
+        set_enabled(was);
+        let chunks: Vec<&Span> = mine.iter().filter(|s| s.name == "chunk.test" || s.name == "other").filter(|s| s.cat == "copy").collect();
+        assert!(chunks.len() >= 2 && chunks.len() <= 4, "six 1 ms steps in 2 ms chunks are a few spans, not six and not one: {}", chunks.len());
+        assert!(chunks.windows(2).all(|w| w[0].end_us() <= w[1].start_us + 1), "the chunks follow each other");
+        assert!(!mine.iter().any(|s| s.cat == "wait" && s.dur_us < 1_000), "a wait that was not one is not recorded");
+        assert_eq!(mine.iter().filter(|s| s.cat == "wait").count(), 1, "the long wait is");
+    }
+
+    #[test]
+    fn marks_are_kept_in_order_and_only_while_the_recorder_is_on() {
+        let _lock = test_lock();
+        let was = enabled();
+        set_enabled(false);
+        mark("nothing", now_us(), None);
+        set_enabled(true);
+        let t = now_us();
+        mark("later", t + 2_000, Some(3.5));
+        mark("sooner", t + 1_000, None);
+        let got: Vec<_> = marks_between(t, t + 5_000);
+        set_enabled(was);
+        // (names are not compared: the interning test fills the intern table, after which every name is "other")
+        assert_eq!(got.iter().map(|m| m.at_us).collect::<Vec<_>>(), vec![t + 1_000, t + 2_000], "oldest first, and the one made while off is not there");
+        assert_eq!(got[1].ms, Some(3.5));
+        assert!(marks_between(t + 3_000, t + 9_000).is_empty(), "a window with none in it");
+    }
+
     #[test]
     fn interning_gives_the_same_string_and_is_capped() {
         let a = intern("test.intern.same");

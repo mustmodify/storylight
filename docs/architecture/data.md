@@ -285,8 +285,10 @@ open (finding #24, @crates/catalog/src/lib.rs). A corrupt catalog is renamed to
 `catalog.slcat.corrupt-<timestamp>` (never silently zeroed — the old ledger's
 failure mode), a fresh one is built, collections re-register by walking the
 library root from the breadcrumb, and flags/edits re-seed from sidecars as
-collections are scanned. Rotating `VACUUM INTO` backups on clean exit are the
-belt to those suspenders.
+collections are scanned. A folder the rebuild registers is marked `walked`
+(found, not chosen: #89), the same mark the library walk uses, until the user or
+Claude acts on it, when the mark clears and it is the user's. Rotating
+`VACUUM INTO` backups on clean exit are the belt to those suspenders.
 
 ## Invariants to preserve
 

@@ -146,8 +146,18 @@ there's no table or schema step.
   neutral, rounded as the slider rounds. "Edited" means any of the 8 differs
   from round(proposed × strength).
 - After an edit, dragging strength re-applies the proposal to Auto's 8
-  sliders only, as one undo step. White balance and the other sliders stay as
-  they are. `[show auto]` reveals the proposal without applying it.
+  sliders only, as one undo step. The other sliders stay as they are, and so does white balance, except Auto WB's own move
+  (below). `[show auto]` reveals the proposal without applying it.
+- **Auto WB (#739, JW 160, 2026-11-08, amends the above).** `auto` gains `wb: { shot_k, temp }` on a frame the gate took, and `proposed` gains
+  `temp` (the full-strength Temp) and `tint` (0). The gate is a raw of ISO 1600 or more whose reading (`auto::log_mean`) is -1.6 stops or darker;
+  an ungated frame's proposal holds no white balance and Auto leaves its white balance alone. On a gated frame Temp is pulled 25% of the way
+  from the as-shot light (`shot_k`, from `color::daylight_weight`: 2856 K at 0 to 6504 K at 1, mired-linear) toward 3200 K IN MIRED, Tint 0
+  (`auto::wb_temp`; the rule and its table are under 'Auto WB measure table'). It is part of Auto's one undo step and scales with the strength
+  (the share of the way is `0.25 x strength`, in mired, so the Temp at another strength is found from `shot_k`, not scaled from 0). "Edited"
+  compares Temp with `wb.temp` (the Temp Auto put at its strength) and Tint with 0. Dragging strength moves Temp and Tint only while they are
+  still what Auto put; once a hand has moved either, the strength leaves them alone. It is the card's 'White balance' box (#869) and, with
+  the import box 'Auto white balance' (#798), runs on import. `auto::VERSION` is 2 (the record's `options` now has `wb`, and its proposal
+  `shot_k`).
 - **The button is "Auto fix", under Utilities, with a Strength slider beside it (JW, 2026-10-11, #737).** In the stack
   drawer's Utilities panel the slider sits right under "Auto fix: whole stack" and "Auto fix: selected photos"
   (JW: "Actually, can't hurt. Just put it underneath or to the side of the 'auto fix' button in the 'utilities' panel").
@@ -156,7 +166,7 @@ there's no table or schema step.
   Utilities row is "Auto fix" too and uses the same value. The value is remembered on this computer.
 - Auto again overwrites the field and Reset clears it. Per-stack Auto writes
   the same proposal to every frame.
-- Copy and paste, presets and the sidecar's crs: mapping all leave it out.
+- Copy and paste, vibes and the sidecar's crs: mapping all leave it out.
 
 ## Refit on batch C (2026-10-11, #734)
 
@@ -302,6 +312,17 @@ own small move): **no fraction passes**. _T1A1081 improves (dE -0.7 / -1.4 / -2.
 Lightroom's direction; _T1A7251 gets worse (+2.7 / +5.9 / +8.8) and moves opposite to Lightroom (Lightroom warmed it by 150 K). _T1A7251 is not separable by the
 gate: its ISO (12800) and mean stops (-2.24) equal those of _T1A6246, which Lightroom cooled by 1050 K. By the todo's own condition #739 is dropped here; the
 prior itself beats as shot on the gated frames on average, which the Tech Lead may weigh against the two worse false gates.
+
+#### Built as Auto's White balance part (2026-11-08, #739)
+
+JW saw the rule (as shot | ours | Lightroom's) on his frames and said yes: "Is it magically better? No but it's good enough." It ships as shown:
+**the gate is ISO >= 1600 AND a reading <= -1.6 stops, and the pull is 25% of the way from the as-shot light to 3200 K in mired, Tint 0** (`WB_MIN_ISO`,
+`WB_MAX_STOPS`, `WB_PULL`, `WB_TARGET_K` in `crates/pipeline/src/auto.rs`; `wb_gated`, `shot_kelvin`, `wb_temp`). The stops are Auto's own reading (the mean of
+log2(Y / 0.18) over the picture, pure-black pixels left out, measured with the white balance the frame has) where the measuring example read a neutral render;
+they differ by a hair, and the gate was fitted on the same 31 frames either way. On 7295, 7251-3, 6115-4 and 3152 JW wanted MORE than 25%, Lightroom's or
+between; that is left for later tuning from his own corrections (the gap between Auto's Temp and his final one, in #864's record: `auto_runs.proposal` holds the
+Temp and `shot_k`), not a new guess now. The three wrongly gated frames (1081, 7295, 7251) are still gated: this gate is JW's eye to judge, as the
+paragraphs above say.
 
 ## Per stack and per frame
 

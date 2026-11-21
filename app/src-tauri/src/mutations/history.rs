@@ -149,6 +149,15 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
         }
         None => Vec::new(),
     };
+    // Undoing a move that MADE a collection takes the new folder away too, but only if it is empty now (#485): a file that stayed, or one that
+    // came in later, keeps it. After `finish`, which sends a cross-drive move's originals to the bin. (`remove_dir` refuses a folder with anything in it.)
+    if let (false, Some(e), Ok(Outcome::Applied { .. })) = (redo, &mover, &stepped) {
+        if e.topic == super::photo_collection::SET {
+            if let (Op::MoveFiles { to_name: Some(_), .. }, Op::MoveFiles { from: new_dir, .. }) = (&e.op, &e.inverse) {
+                let _ = std::fs::remove_dir(new_dir);
+            }
+        }
+    }
     match stepped.map_err(|e| e.to_string())? {
         Outcome::Nothing => Ok(json!({ "status": "nothing", "scope": scope })),
         Outcome::Applied { label, facts, msg_id } => {
@@ -885,6 +894,24 @@ mod tests {
         undo_img(&c, true);
         assert_eq!(stored(&c).get("contrast"), s2.get("contrast"));
         assert_eq!(stored(&c).get("profile"), Some(&Value::String("Canon EOS R5".into())));
+    }
+
+    /// #791: choosing a colour profile (the look browser's tile, or the dropdown) is ONE undo step: the gesture carries the profile in before and after, an
+    /// undo puts the old one back and a redo the new one, and the other settings are left as they are.
+    #[test]
+    fn a_colour_profile_pick_is_one_undo_step() {
+        let c = cat("develop-profile");
+        let s0 = dev(serde_json::json!({ "exposure": 0.7 }));
+        let s1 = dev(serde_json::json!({ "exposure": 0.7, "profile": "Camera Neutral" }));
+        develop::set(&c, "p1", IMG, &s0, &s1, Actor::User).unwrap();
+        assert_eq!(stored(&c).get("profile"), Some(&Value::String("Camera Neutral".into())));
+        assert!(matches!(undo_img(&c, false), Outcome::Applied { .. }), "the pick is a step");
+        let now = stored(&c);
+        assert!(now.get("profile").map_or(true, Value::is_null), "undone: the profile is the default again, not {:?}", now.get("profile"));
+        assert_eq!(now.get("exposure"), s0.get("exposure"), "the other settings are left alone");
+        assert_eq!(undo_img(&c, false), Outcome::Nothing, "and it was one step, not two");
+        assert!(matches!(undo_img(&c, true), Outcome::Applied { .. }));
+        assert_eq!(stored(&c).get("profile"), Some(&Value::String("Camera Neutral".into())), "redone");
     }
 
     #[test]

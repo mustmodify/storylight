@@ -248,7 +248,7 @@
     get: () => {
       const st = SL.getState();
       const k = st.view.library.stack;
-      return k ? SLState.stackByKey(st.view, st.data, k) : null; // the Shortlist view's synthetic stack is derived, not one of data.stacks (#839)
+      return k ? SLState.stackByKey(st.view, st.data, k) : null; // the Grid view's synthetic stack is derived, not one of data.stacks (#839)
     },
     set: (g) => {
       if (!g) {
@@ -370,7 +370,7 @@
       get: () => SL.getState().data.app[name],
       set: (value) => SL.dispatch({ type: "fact/app.set", path: [name], value }),
     });
-  for (const name of ["registryBindings", "devSettings", "devServer", "devModeOn", "buildInfo", "settingsClipboard", "presetList"]) appOpt(name);
+  for (const name of ["registryBindings", "devSettings", "devServer", "devModeOn", "buildInfo", "settingsClipboard", "vibeList"]) appOpt(name);
   const keymapProxy = () => SL.deepProxy(() => SL.getState().data.app, (path, value, del) => SL.dispatch({ type: "fact/app.set", path, value, del }), ["keymapOverrides"]);
   let keymapOverridesProxy = keymapProxy();
   Object.defineProperty(window, "keymapOverrides", {
@@ -392,9 +392,12 @@
   prefOpt("redNoticeDismissed", "redNoticeDismissed");
   prefOpt("sidecarNoticeDismissed", "sidecarNoticeDismissed");
   prefOpt("lrWarningDismissed", "lrWarningDismissed");
-  prefOpt("presetStrength", "presetStrength");
-  prefOpt("presetPooled", "presetPooled");
+  prefOpt("vibeStrength", "vibeStrength");
+  prefOpt("vibePooled", "vibePooled");
   prefOpt("autoFixStrength", "autoFixStrength");
+  prefOpt("autoParts", "autoParts");
+  prefOpt("mixerBand", "mixerBand");
+  prefOpt("gradeWheel", "gradeWheel");
   // sectionCollapsed was a Map of section index -> collapsed: the same calls over the store
   const secs = () => SL.getState().view.prefs.sectionCollapsed;
   const sectionMap = {

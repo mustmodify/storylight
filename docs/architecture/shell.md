@@ -1,7 +1,7 @@
 # Architecture: the shell (Tauri app, views, command surface)
 
 Up: @ARCHITECTURE.md · Source: @app/src-tauri/src/main.rs, UI @ui/index.html,
-@ui/main.js, @ui/library.js, @ui/develop.js
+@ui/main.js, @ui/library-base.js … @ui/home.js, @ui/develop.js
 
 The shell is a **Tauri 2** app: a Rust `main` that opens one window with a
 WebView2 UI, hosts the native GPU viewport inside it, and exposes the Rust core
@@ -27,8 +27,8 @@ no bundler, no framework**. Consequences:
   outright, and leaves other checkouts' apps alone.
 - Script order (@ui/index.html): `loading.js`, `score.js`, `sort.js`, `header-menus.js`, `bus.js`; then the store
   (`state/transforms.js`, `reconcile.js`, `restore.js`, `state.js`, `page.js`) and `nav.js`; then `main.js`, and after it
-  `library.js`, `cards.js`, `labels.js`, `scores.js`, `shortlist.js`, `winnow.js`, `fullview.js`, `previewview.js`, `renderfill.js`,
-  `marks.js`, `hdr.js`, `palette-words.js`, `palette.js`, `develop.js`, `paste.js`, `masks.js`, `presets.js`, `analysis.js`
+  `library-base.js`, `library-places.js`, `collection-scan.js`, `collection-open.js`, `stack-cards.js`, `stack-quality.js`, `stack-column.js`, `drawer-layout.js`, `frame-flags.js`, `frame-actions.js`, `open-photo.js`, `home.js` (the twelve files are what was `library.js`, split in #106 with no change in behaviour, loaded in this order), `cards.js`, `labels.js`, `scores.js`, `shortlist.js`, `winnow.js`, `fullview.js`, `previewview.js`, `renderfill.js`,
+  `marks.js`, `hdr.js`, `palette-words.js`, `palette.js`, `develop.js`, `paste.js`, `toolrow.js` (the shared tool row, #867), `libgrid.js` (the Library's Photos view, #871), `masks.js`, `vibes.js`, `analysis.js`
   and `devboard.js`. They are classic scripts that share one global scope (`$`, `esc`, `invoke`, `views`, `showView`,
   `SL`, helpers). Order matters: the store comes before `main.js` because timers and IPC replies ask it from the first
   moment.
@@ -38,9 +38,9 @@ no bundler, no framework**. Consequences:
 Eight, toggled by `showView(name)` (@ui/main.js), which shows one `.view` section
 and hides the others:
 
-- **Home** (@ui/library.js `showHome`) — a screen-filling grid of square tiles.
+- **Home** (@ui/home.js `showHome`) — a screen-filling grid of square tiles.
 - **Import** (@ui/main.js) — card detection and verified import.
-- **Library** (@ui/library.js) — collections → stacks, culling; the stack drawer, preview-view, full-view and
+- **Library** (@ui/library-base.js … @ui/open-photo.js: `stack-cards.js` the grid, `drawer-layout.js` and `stack-column.js` the stack drawer, `frame-flags.js` culling, `open-photo.js` the way into Develop) — collections → stacks, culling; the stack drawer, preview-view, full-view and
   winnow-view are levels and modes inside it, not views.
 - **Develop** (@ui/main.js + @ui/develop.js) — the native viewport + Basic panel.
 - **Analysis** (@ui/analysis.js) — per-photo measurements and tags.
@@ -118,7 +118,7 @@ runs on `spawn_blocking` and streams progress via events (`ingest://progress`); 
   drag-and-drop** — Tauri installs a native file-drop target that swallows
   `dragstart`/`drop`. Images must carry `draggable="false"` /
   `-webkit-user-drag:none` or a native image drag preempts ours (this was a real
-  bug). See @ui/library.js `wireStackDrag` / `wireFrameDrag`.
+  bug). See @ui/frame-actions.js `wireStackDrag` / `wireFrameDrag`.
 - **View state is one store**, `window.SL` (@ui/state/, design: @docs/design/view-state.md): what the screen shows
   (`view`) and the catalog data it shows (`data`) change only through named transformations, and renderers draw from
   it once per frame. The app opens on Home. Where the user was (collection, stack, level, photo) is saved as it

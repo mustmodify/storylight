@@ -478,6 +478,13 @@ fn copy_step_named<F: FnMut(ing::ImportProgress), P: FnMut(), L: FnMut(ing::Land
     pace: P,
     on_landed: L,
 ) -> anyhow::Result<ing::ImportOutcome> {
+    // the timeline's Copying lane (#817): the copy as bars a quarter second long, not one a file
+    let mut chunks = storylight_flight::Chunked::new("import.copy", "copy");
+    let mut on_progress = on_progress;
+    let on_progress = move |p: ing::ImportProgress| {
+        chunks.tick();
+        on_progress(p);
+    };
     match names {
         Some(names) => ing::import_group_landing_named(key, shots, names, dest, false, on_progress, pace, on_landed),
         None => ing::import_group_landing(key, shots, dest, false, on_progress, pace, on_landed),
@@ -703,9 +710,7 @@ pub async fn ingest_import(
     auto_color: Option<bool>,
     auto_wb: Option<bool>,
 ) -> Result<ImportReply, String> {
-    // Auto WB correction is not built yet (#749: white balance stays as shot), so the option changes nothing; it is kept here and in the
-    // basket so that #749 only has to show its box and act on it.
-    let _ = auto_wb;
+    // Auto WB correction (#739): the white balance pull on the dark, high-ISO frames, after the copy, with or without the color correction.
     let Some(running) = ImportingKey::take(&key) else {
         return Err(ALREADY_IMPORTING.into());
     };
@@ -743,8 +748,8 @@ pub async fn ingest_import(
         let event = match run_import(app, cat2, key2.clone(), name, content_hash, shots, names, dest, false, verify).await {
             Ok(done) => {
                 // Auto color correction (#794 S4): after the copy, as background work, on the photos this run copied.
-                if auto_color.unwrap_or(false) {
-                    start_auto_after_import(&label, auto_targets(&done.outcome.copied_files));
+                if auto_color.unwrap_or(false) || auto_wb.unwrap_or(false) {
+                    start_auto_after_import(&label, auto_targets(&done.outcome.copied_files), auto_color.unwrap_or(false), auto_wb.unwrap_or(false));
                 }
                 serde_json::json!({ "key": key2, "destination": dest_str, "outcome": done.outcome, "record": done.record })
             }
@@ -795,7 +800,7 @@ fn auto_targets(copied: &[ing::CopiedFile]) -> Vec<String> {
 /// the copy has ended, Auto is read for each photo and put on all of them as ONE history step ("Auto on import: <name>, N photos"), so
 /// one Undo takes it off the import and the history is not buried. A photo that already has an edit is skipped (its edit wins). It only
 /// sets the library's edit rows: the files, the originals and the copies, are never changed.
-fn start_auto_after_import(label: &str, paths: Vec<String>) {
+fn start_auto_after_import(label: &str, paths: Vec<String>, color: bool, wb: bool) {
     if paths.is_empty() {
         return;
     }
@@ -817,7 +822,7 @@ fn start_auto_after_import(label: &str, paths: Vec<String>) {
             crate::tasks::throttle_for_item(crate::tasks::Resource::GpuDecode, task, false);
             crate::tasks::progress(task, i);
         };
-        match crate::mutations::auto::apply_to_import(&name, paths, &cancel, &mut tick) {
+        match crate::mutations::auto::apply_to_import(&name, paths, color, wb, &cancel, &mut tick) {
             Ok((applied, skipped)) if skipped == 0 => Ok(format!("Auto color applied to {applied} photos")),
             Ok((applied, skipped)) => Ok(format!("Auto color applied to {applied} photos; {skipped} left as they were (edited, or not readable)")),
             Err(e) if e == "cancelled" => Err(anyhow::Error::new(storylight_pipeline::Cancelled)),
@@ -897,7 +902,9 @@ fn verify_progress_event(key: &str, destination: &str, done: usize, total: usize
 /// health throttle there).
 fn verify_job_report(job: &VerifyJob, mut announce: impl FnMut(serde_json::Value) + Send, mut each: impl FnMut(usize) + Send) -> ing::VerifyReport {
     let total = job.files.len();
+    let mut chunks = storylight_flight::Chunked::new("import.verify", "copy"); // the timeline's Copying lane (#817)
     verify_job_copies(&job.files, |i, file| {
+        chunks.tick();
         announce(verify_progress_event(&job.key, &job.destination, i, total, &file.name));
         each(i);
     })
@@ -1052,24 +1059,47 @@ fn clear_replaced_marks(cat: &storylight_catalog::Catalog, job: &VerifyJob, repo
 /// has been deleted, which would make a partial delete impossible to finish; the
 /// per-file check is the real guard. Runs as a task, because it reads every
 /// card file and its copy.
+///
+/// `partial` (#132) is for an import that is not verified as a whole, because one file failed to copy or its verify never finished: only
+/// then is an unverified record let through, and the per-file check above is what decides, so a card file with no identical copy stays. It
+/// is the caller's explicit word (a confirmation that named the count); without it an unverified import is refused as always.
 #[tauri::command]
 pub async fn ingest_delete_from_card(
     cat: tauri::State<'_, CatalogState>,
     key: String,
     shots: Vec<ing::Shot>,
+    partial: Option<bool>,
 ) -> Result<ing::CardDelete, String> {
+    card_delete_task(&cat.0, key, shots, partial.unwrap_or(false), false).await
+}
+
+/// What a delete from the card would do right now, counted and NOT done (#132): the same refusals and the same per-file check
+/// (size and blake3 against the copy), read only. The Delete-from-card confirmation names its count from this.
+#[tauri::command]
+pub async fn ingest_delete_preview(
+    cat: tauri::State<'_, CatalogState>,
+    key: String,
+    shots: Vec<ing::Shot>,
+) -> Result<ing::CardDelete, String> {
+    card_delete_task(&cat.0, key, shots, true, true).await
+}
+
+/// Whether an import record lets a delete from the card begin: a verified one always; an unverified one only for a `partial` delete.
+fn delete_gate(verified: bool, partial: bool) -> Result<(), String> {
+    if verified || partial {
+        Ok(())
+    } else {
+        Err("Import was not verified — refusing to delete the originals.".into())
+    }
+}
+
+async fn card_delete_task(cat: &storylight_catalog::Catalog, key: String, shots: Vec<ing::Shot>, partial: bool, dry_run: bool) -> Result<ing::CardDelete, String> {
     // Not while this group is still copying: the record may be about to change.
     let Some(_running) = ImportingKey::take(&key) else {
         return Err("This event is still importing, or its photos are still being checked for deletion.".into());
     };
-    let rec = cat
-        .0
-        .import_get(&key)
-        .map_err(err)?
-        .ok_or("This event has not been imported yet.")?;
-    if !rec.verified {
-        return Err("Import was not verified — refusing to delete the originals.".into());
-    }
+    let rec = cat.import_get(&key).map_err(err)?.ok_or("This event has not been imported yet.")?;
+    delete_gate(rec.verified, partial)?;
     let dest = PathBuf::from(&rec.destination);
     if !dest.is_dir() {
         return Err(format!(
@@ -1082,15 +1112,15 @@ pub async fn ingest_delete_from_card(
     // the task, off the async workers; a refusal comes back as `refused`.
     let volume_id = key.split('|').next().unwrap_or_default().to_string();
     // An import that renamed its copies is matched through its record: each card file's copy carries the name the record gave it.
-    let names: Option<Vec<String>> = cat.0.import_rename_get(&key).map_err(err)?.map(|rn| {
+    let names: Option<Vec<String>> = cat.import_rename_get(&key).map_err(err)?.map(|rn| {
         shots.iter().map(|s| rn.names.get(&ing::card_key(s)).cloned().unwrap_or_else(|| s.filename.clone())).collect()
     });
     // A refusal, or a delete that did not do what it was asked, ends the task as that and never as "done" (#487 5): the Tasks panel
     // says what happened. Progress is per card file, not 0/N for the whole run.
     let report = crate::tasks::run_job_task_noting(
         crate::tasks::Spec {
-            kind: "delete-from-card",
-            label: "Checking copies, then deleting from the card".to_string(),
+            kind: if dry_run { "check-card-delete" } else { "delete-from-card" },
+            label: if dry_run { "Checking which photos can be deleted from the card" } else { "Checking copies, then deleting from the card" }.to_string(),
             resource: crate::tasks::Resource::Io,
             class: crate::tasks::Class::Action,
             total,
@@ -1111,16 +1141,27 @@ pub async fn ingest_delete_from_card(
                     dest.display()
                 ));
             }
-            let r = ing::delete_verified_from_card_progress(&shots, names.as_deref(), &dest, &roots, |n| crate::tasks::progress(task, n));
+            let progress = |n| crate::tasks::progress(task, n);
+            let r = if dry_run {
+                ing::plan_delete_from_card_progress(&shots, names.as_deref(), &dest, &roots, progress)
+            } else {
+                ing::delete_verified_from_card_progress(&shots, names.as_deref(), &dest, &roots, progress)
+            };
             match r.refused.clone() {
                 Some(why) => refuse(why),
                 None => Ok(r),
             }
         },
-        |r| delete_note(r),
+        move |r| if dry_run { plan_note(r) } else { delete_note(r) },
     )
     .await?;
     Ok(report)
+}
+
+/// What a finished check says (the plan, nothing deleted): how many would go and how many would stay.
+fn plan_note(r: &ing::CardDelete) -> String {
+    let kept = r.missing.len() + r.unreadable.len() + r.not_on_card.len();
+    format!("{} on the card have an identical copy, {} would stay", r.deleted, kept)
 }
 
 /// What a finished delete-from-card task says, in numbers: the Tasks panel shows it instead of a bare "done".
@@ -1146,6 +1187,27 @@ pub fn ingest_reveal(path: String) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(err)
+}
+
+#[cfg(test)]
+mod delete_gate_tests {
+    use super::*;
+
+    /// #132: a verified import lets a delete from the card begin; an unverified one only for a partial delete (the caller's explicit word, after a
+    /// confirmation that named the count), and the per-file check then keeps every card file with no identical copy.
+    #[test]
+    fn an_unverified_import_is_refused_unless_the_delete_is_partial() {
+        assert!(delete_gate(true, false).is_ok());
+        assert!(delete_gate(true, true).is_ok());
+        assert!(delete_gate(false, false).unwrap_err().contains("not verified"), "refused as always");
+        assert!(delete_gate(false, true).is_ok(), "a partial delete is let through; the per-file check decides");
+    }
+
+    #[test]
+    fn a_plan_note_says_how_many_would_go_and_how_many_would_stay() {
+        let r = ing::CardDelete { deleted: 5, missing: vec!["a".into()], unreadable: vec![ing::UnreadableFile { filename: "b".into(), why: "locked".into() }], not_on_card: vec!["c".into()], ..Default::default() };
+        assert_eq!(plan_note(&r), "5 on the card have an identical copy, 3 would stay");
+    }
 }
 
 #[cfg(test)]
@@ -1955,6 +2017,27 @@ mod prepare_tests {
         let listed: Vec<String> = cat.images_of(&dest_str).unwrap().into_iter().map(|i| i.filename).collect();
         assert_eq!(listed.len(), 3, "a row for every landed file: {listed:?}");
         assert_eq!(cat.photo_flag_label(&flagged.unwrap()).unwrap().0, 1, "the flag survived the rows written after it");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #817 S6: an import's copy is Copying spans on the timeline (a bar every quarter second, not one a file).
+    #[test]
+    fn an_import_makes_copying_spans_for_the_timeline() {
+        let _lock = storylight_flight::test_lock();
+        let was = storylight_flight::enabled();
+        storylight_flight::set_enabled(true);
+        let me = storylight_flight::this_thread();
+        let t0 = storylight_flight::now_us();
+        let root = scratch("flight-copy");
+        let cat = catalog(&root);
+        let dest = root.join("library").join("Zoo");
+        prepare_import(&cat, "kf", "Zoo", "hash", &dest, false).unwrap();
+        let shots = raf_card(&root.join("card"));
+        let out = copy_step("kf", &shots, &dest, |_| {}, || {}, |_| {}).unwrap();
+        let spans: Vec<_> = storylight_flight::between(t0, storylight_flight::now_us()).into_iter().filter(|s| s.tid == me && s.cat == "copy").collect();
+        storylight_flight::set_enabled(was);
+        assert_eq!(out.copied, 3);
+        assert!(!spans.is_empty() && spans.len() <= 2, "the copy is a span or two on the Copying lane, not one a file: {spans:?}");
         std::fs::remove_dir_all(root).ok();
     }
 

@@ -67,6 +67,7 @@ const CANNED = {
   set_params: { latency_ms: 1 },
   photo_clipboard_set: { width: 2560, height: 1707 },
   ingest_delete_from_card: { deleted: 0, missing: [], failed: [], not_on_card: [], refused: null },
+  ingest_delete_preview: { deleted: 0, missing: [], failed: [], not_on_card: [], refused: null },
   // A scan of the card (the Import screen re-reads an event's record with it once
   // the background verify ends): no events. A check sets CANNED.ingest_scan to
   // script the next re-read.
@@ -121,6 +122,9 @@ const CANNED = {
   histogram: { r: new Array(256).fill(0), g: new Array(256).fill(0), b: new Array(256).fill(0), luma: new Array(256).fill(0) },
   ingest_settings: {
     library_root: "E:/Photography",
+    folders: [{ path: "E:/Photography", name: "Photography", exclude: [], sensitive: [] }], // #896: the folders Storylight looks in; library_root and overflow are derived from them
+    import_destination: "E:/Photography",
+    overflow: [],
     folder_template: "{yyyy}/{name}",
     gap_secs: 3600,
     verify_after_copy: true,
@@ -131,20 +135,33 @@ const CANNED = {
     rcd_preview_view: true,
     rcd_develop: true,
     rcd_export: true,
+    store_auto_training: true,
     show_flag_in_preview: true,
     advance_on_flag: false,
-    border_flagged: 1,
-    border_selected: 2,
-    border_active: 2,
+    border_flagged: 2,
+    border_selected: 3,
+    border_active: 3,
     select_wash: 32,
+    border_defaults_v: 2,
     allow_archiving: true,
     allow_sensitive: true,
     allow_locked: false,
     unlock_minutes: 10,
   },
   mask_overlay_coverage: { max: 1, share: 0.5 }, // #855: what the shown mask selects
+  look_previews_start: 7, // #791: a run's id; a check sends the pictures as look://preview events
+  vibe_previews_stop: null,
+  mask_thumbs: [], // #865: the GPU's drawing of the masks the CPU cannot (none until a check says)
+  mask_thumb: null, // #865: the real selection of a mask, drawn on the CPU when it needs no photo (null: keep the icon)
   develop_still: "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==", // #718: a one-pixel still
   library_collections: [],
+  library_grid: {}, // #871: {collection path: [[photo path, file name], ...]}, the Photos view; a check sets __SL_CANNED.library_grid
+  library_prints: {}, // #871: {collection path: [photo paths]}, the Prints view's piles; a check sets __SL_CANNED.library_prints
+  library_words_available: false, // #790 step 2: whether the image-text model's text side is installed; a check sets __SL_CANNED.library_words_available
+  library_words_search: [], // the photos that look like the typed words (the fake encoder: what a check says it found)
+  describe_words_get: { available: false, words: [], defaults: [] }, // the editable tag-word list
+  describe_words_set: [], // what a save answers: the list as kept
+  folder_states: [], // #884, #896: [{path, online, writable}] for each listed folder of the settings; a check sets __SL_CANNED.folder_states
   ingest_duplicates: [], // the card files already in the library (#795)
   collection_privacy_get: { archived: false, sensitive: false, locked: false, own_archived: false, own_sensitive: false, own_locked: false, archived_from: null, sensitive_from: null, lock_owner: null, unlocked_secs: null }, // #707
   library_flags: {},
@@ -157,6 +174,7 @@ const CANNED = {
   library_scores: {},
   library_shortlist: [], // #839: the canonical paths on the collection's shortlist; a check sets __SL_CANNED.library_shortlist
   library_dims: {},
+  library_crops: {}, // #880: the edits that change a photo's shape, [l, t, r, b, quarter turns] by path; a check sets __SL_CANNED.library_crops
   frames_tags: {}, // the palette's tag search; a check sets __SL_CANNED.frames_tags
   crop_hints: {}, // where the eyes, faces and heads are (#758); a check sets __SL_CANNED.crop_hints
   library_search: [], // the palette's elsewhere tier; a check sets __SL_CANNED.library_search

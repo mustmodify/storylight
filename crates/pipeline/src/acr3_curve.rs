@@ -1,13 +1,15 @@
-//! Adobe's default tone curve: what Camera Raw and Lightroom apply when a
-//! colour profile carries no tone curve of its own (Adobe Standard for the R5
-//! has none). Without it a raw renders flatter and darker than Lightroom shows
-//! the same photo (JW, 2026-08-23: "dull and darker").
+//! Adobe's older default tone curve (ACR3), kept for comparison, and the hue-keeping way of applying a tone curve to a colour.
 //!
-//! The table is `dng_tone_curve_acr3_default` from Adobe's DNG SDK
-//! (`dng_render.cpp`, Copyright 2006-2007 Adobe Systems Incorporated, used under
-//! the DNG SDK licence): 1,025 samples of output over input on [0, 1], linear
-//! light in, linear light out, interpolated linearly. Applied the SDK's way,
-//! per pixel in linear ProPhoto RGB with the hue kept ([`rgb_tone`]).
+//! The app's default look is NOT this curve: it is `base_tone::BASE_TONE`, a table fitted to what Lightroom does to the R5's raws
+//! (`base_tone.rs`). `ACR3_DEFAULT` is only what Camera Raw applied in older versions when a profile had no tone curve of its own; the
+//! examples and tests compare against it.
+//!
+//! What is live here is [`rgb_tone`]: a curve applied per pixel in linear ProPhoto RGB with the hue kept, the DNG SDK's way (the
+//! middle channel is toned and the other two follow), which `base_tone::apply` and the shader's `base_tone` use with BASE_TONE.
+//!
+//! The table is `dng_tone_curve_acr3_default` from Adobe's DNG SDK (`dng_render.cpp`, Copyright 2006-2007 Adobe Systems Incorporated,
+//! used under the DNG SDK licence): 1,025 samples of output over input on [0, 1], linear light in, linear light out, interpolated
+//! linearly.
 
 /// The curve, sampled at x = i / 1024.
 pub const ACR3_DEFAULT: [f32; 1025] = [

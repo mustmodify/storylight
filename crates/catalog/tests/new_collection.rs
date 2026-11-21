@@ -138,3 +138,133 @@ fn adopting_does_not_restamp_the_edit_time_or_leave_a_stale_cover() {
     assert_eq!(before, after, "a move is not an edit: a pending sidecar change must still win its freshness check");
     assert_eq!(cat.transaction(|tx| tx.cover_of(SRC)).unwrap(), None, "the source's cover was a moved photo");
 }
+
+// ---- #486: what writers and undo do after a move ----
+
+/// #486 (1): the background writers of a first-open scan (load_images, set_exif, set_stats, set_decode_error) must not
+/// make a photo row again at the path a move just took the file from.
+#[test]
+fn a_scan_writer_does_not_recreate_a_row_for_a_file_a_move_took_away() {
+    use storylight_catalog::{ExifRow, LoadedImage, StatsRow};
+    let (cat, _) = Catalog::open_at(&tmp("scanrace"), None).unwrap();
+    let root = std::env::temp_dir().join(format!("storylight-newcoll-race-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (src, dst) = (root.join("shoot"), root.join("moved"));
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&dst).unwrap();
+    std::fs::write(src.join("a.cr3"), b"a").unwrap();
+    std::fs::write(src.join("b.cr3"), b"b").unwrap();
+    let (s, d) = (src.to_string_lossy().replace('\\', "/"), dst.to_string_lossy().replace('\\', "/"));
+    cat.collection_add(&s, "Shoot", "registered").unwrap();
+    let old = format!("{s}/a.cr3");
+    cat.load_images(&[LoadedImage { path: old.clone(), captured_at: Some(1) }]).unwrap();
+    assert!(cat.photo_exists(&old).unwrap());
+    // the move: the file goes on disk, then the catalog re-keys the row
+    std::fs::rename(src.join("a.cr3"), dst.join("a.cr3")).unwrap();
+    cat.collection_adopt_files(&s, &d, "Moved", &files(&["a.cr3"])).unwrap();
+    assert!(!cat.photo_exists(&old).unwrap() && cat.photo_exists(&format!("{d}/a.cr3")).unwrap());
+    // the scan's writers arrive late, for the path the file was at
+    cat.load_images(&[LoadedImage { path: old.clone(), captured_at: Some(2) }]).unwrap();
+    assert!(!cat.photo_exists(&old).unwrap(), "load_images made the row again");
+    cat.set_exif_rows(&[ExifRow { path: old.clone(), model: Some("R5".into()), exif_json: Some("{}".into()), captured_at: Some(3), width: Some(1), height: Some(1) }]).unwrap();
+    assert!(!cat.photo_exists(&old).unwrap(), "set_exif made the row again");
+    cat.set_stats_rows(&[StatsRow { path: old.clone(), stats_json: "{}".into() }]).unwrap();
+    assert!(!cat.photo_exists(&old).unwrap(), "set_stats made the row again");
+    cat.set_decode_error(&old, "bad").unwrap();
+    assert!(!cat.photo_exists(&old).unwrap(), "set_decode_error made the row again");
+    // a file that is there still gets its row, and a path in a folder that is not there keeps the old behaviour
+    cat.load_images(&[LoadedImage { path: format!("{s}/b.cr3"), captured_at: Some(2) }]).unwrap();
+    assert!(cat.photo_exists(&format!("{s}/b.cr3")).unwrap(), "a file that is there gets its row");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// #486 (7): a cover undo that would point a collection at a photo of another collection is a Conflict, and a move that
+/// clears the source's cover says so (a Cover fact), so the Home tile repaints.
+#[test]
+fn a_cover_cannot_point_at_a_photo_of_another_collection_and_a_move_that_clears_one_says_so() {
+    use storylight_catalog::ops::By;
+    use storylight_catalog::{Conflict, Fact, Op};
+    let cat = seeded("cover");
+    let by = By { actor: Actor::User, seq: SeqId::next() };
+    let apply = |op: &Op| cat.transaction(|tx| op.apply_recorded(tx, &by));
+    // a cover in the collection is fine
+    apply(&Op::SetCover { collection: SRC.into(), cover: Some(format!("{SRC}/a.cr3")) }).unwrap();
+    // the undo of a later cover change whose "before" was a.cr3, after a.cr3 moved out: it names a photo of DST
+    let e = apply(&Op::SetCover { collection: SRC.into(), cover: Some(format!("{DST}/a.cr3")) }).unwrap_err();
+    assert!(e.downcast_ref::<Conflict>().is_some(), "a cover in another collection must be a Conflict, got {e:#}");
+    // a move of the cover photo clears the cover and publishes that
+    let go = Op::MoveFiles { from: SRC.into(), to: DST.into(), files: files(&["a.cr3"]), to_name: Some("Moved".into()), hide_from: false, guard: vec![] };
+    let facts = cat
+        .transaction(|tx| {
+            let (fwd, back) = go.apply_recorded(tx, &by)?;
+            fwd.facts(&back, tx)
+        })
+        .unwrap();
+    assert!(
+        facts.iter().any(|f| matches!(f, Fact::Cover { collection, cover } if collection.eq_ignore_ascii_case(SRC) && cover.is_none())),
+        "the cleared cover is announced: {facts:?}"
+    );
+    assert!(cat.transaction(|tx| tx.cover_of(SRC)).unwrap().is_none());
+}
+
+/// #486 (10), a measurement, not a check: how long a 1,000-photo move holds the writer when the library history is full (500 steps,
+/// one of them a bulk pick naming all 1,000 photos).
+#[test]
+#[ignore = "measurement"]
+fn measure_a_thousand_frame_move() {
+    let (cat, _) = Catalog::open_at(&tmp("measure1000"), None).unwrap();
+    cat.collection_add(SRC, "Shoot", "import").unwrap();
+    let names: Vec<String> = (0..1000).map(|i| format!("img_{i:04}.cr3")).collect();
+    let path = |n: &str| format!("{SRC}/{n}");
+    cat.transaction(|tx| {
+        for n in &names {
+            tx.set_flag(&path(n), 1, Actor::User, SeqId::next())?;
+        }
+        let all = |on: i32| names.iter().map(|n| format!(r#"{{"op":"set_flag","path":"{}","flag":{on}}}"#, path(n))).collect::<Vec<_>>().join(",");
+        tx.history_push(&NewHistory {
+            scope: "library".into(),
+            msg_id: "bulk".into(),
+            topic: "photo.flag.set".into(),
+            actor: "user".into(),
+            label: "Pick 1000".into(),
+            op: format!(r#"{{"op":"batch","ops":[{}]}}"#, all(1)),
+            inverse: format!(r#"{{"op":"batch","ops":[{}]}}"#, all(0)),
+            prev: "[]".into(),
+        })?;
+        for i in 0..499 {
+            let n = &names[i];
+            tx.history_push(&NewHistory {
+                scope: "library".into(),
+                msg_id: format!("m{i}"),
+                topic: "photo.flag.set".into(),
+                actor: "user".into(),
+                label: "Pick".into(),
+                op: format!(r#"{{"op":"set_flag","path":"{}","flag":1}}"#, path(n)),
+                inverse: format!(r#"{{"op":"set_flag","path":"{}","flag":0}}"#, path(n)),
+                prev: "[]".into(),
+            })?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let bytes: usize = cat.history_list("library", 1000).unwrap().len();
+    let t = std::time::Instant::now();
+    cat.collection_adopt_files(SRC, DST, "Moved", &names).unwrap();
+    eprintln!("MEASURE 1000-frame adopt: {:?} with {bytes} library steps", t.elapsed());
+}
+
+/// #486: a moved photo's sidecar is written again from the catalog at its new place: its row (and its edit) are marked dirty, and
+/// the edit stamp a move must not change stays as it was.
+#[test]
+fn a_moved_photo_is_marked_for_its_sidecar_at_the_new_place() {
+    let cat = seeded("dirty");
+    let (old, new) = (format!("{SRC}/a.cr3"), format!("{DST}/a.cr3"));
+    let (_, stamps) = cat.sidecar_state(&old).unwrap();
+    cat.sidecar_mark_clean(&old, &stamps).unwrap();
+    assert!(cat.sidecar_dirty().unwrap().is_empty(), "clean before the move");
+    let before = cat.photo_edited_at(&old).unwrap();
+    cat.collection_adopt_files(SRC, DST, "Moved", &files(&["a.cr3"])).unwrap();
+    let dirty = cat.sidecar_dirty().unwrap();
+    assert!(dirty.iter().any(|p| p.eq_ignore_ascii_case(&new)) && !dirty.iter().any(|p| p.eq_ignore_ascii_case(&old)), "{dirty:?}");
+    assert_eq!(cat.photo_edited_at(&new).unwrap(), before, "a move is not an edit");
+}

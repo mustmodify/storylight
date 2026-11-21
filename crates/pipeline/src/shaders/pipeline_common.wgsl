@@ -13,6 +13,10 @@
 // of one texel holding -1000 means there is none (a preview, a failed build).
 @group(0) @binding(5) var base_img: texture_2d<f32>;
 
+// Smooth's field (#907, smooth.wgsl / smooth.rs): a coarse plane over the whole picture, red = log2 of the broad luminance of the lit mask, green =
+// the feathered weight M (0 where no mask has Smooth; a stand-in of one zero texel means none).
+@group(0) @binding(10) var smooth_img: texture_2d<f32>;
+
 // How much brighter the pixel's local surroundings are than the pixel itself (>1 for a pixel in a
 // bright neighbourhood darker than it), set by graded_color for this invocation and read by `tone`
 // and `top_tone`: Highlights and Shadows weigh `luma(c) * G_RATIO`, the pixel's own luminance
@@ -65,6 +69,21 @@ struct Params {
     // Display only: capture sharpening. x: amount (0..1.5), yz: radius in
     // texture coordinates (u, v), w: masking (0..1).
     sharpen: vec4<f32>,
+    // HSL (#79; hsl_grade.rs HslGrade::rows): Hue, Saturation and Luminance of the eight bands, -1..1, red to magenta: the first four in `_a`, the
+    // last four in `_b`.
+    hsl_hue_a: vec4<f32>,
+    hsl_hue_b: vec4<f32>,
+    hsl_sat_a: vec4<f32>,
+    hsl_sat_b: vec4<f32>,
+    hsl_lum_a: vec4<f32>,
+    hsl_lum_b: vec4<f32>,
+    // Colour grading: each wheel as (direction a, direction b in OKLab, saturation 0..1, luminance -1..1).
+    grade_shadows: vec4<f32>,
+    grade_midtones: vec4<f32>,
+    grade_highlights: vec4<f32>,
+    grade_global: vec4<f32>,
+    // x: Blending 0..1, y: Balance -1..1, z: 1 when any HSL or grading value is set (0 skips the pass), w: unused.
+    grade_misc: vec4<f32>,
     // Lens correction (#604; lens.rs `LensCorrection::rows`; all zero = none).
     // x: distortion model (0 none, 1 poly3, 2 poly5, 3 ptlens), yzw: its k.
     lens_dist: vec4<f32>,
@@ -291,6 +310,122 @@ fn color_boost(c: vec3<f32>, sat: f32, vib: f32) -> vec3<f32> {
     return col;
 }
 
+// ---- HSL and colour grading (#79; crates/pipeline/src/hsl_grade.rs is the CPU twin and pins these constants) -----------------------------
+// Lightroom's eight-band Hue / Saturation / Luminance and its Shadows, Midtones, Highlights and Global wheels with Blending and Balance, in
+// OKLab on display-linear colour. A colour with no chroma has no hue, so HSL leaves a grey alone. The numbers marked CALIBRATE in hsl_grade.rs are
+// first estimates, to be fitted to Lightroom's own exports (#895).
+var<private> HSL_BAND_HUE: array<f32, 8> = array<f32, 8>(29.23, 52.78, 109.77, 142.5, 194.77, 264.05, 293.77, 328.36);
+const HSL_HUE_SHIFT_DEG = 25.0;
+const HSL_LUM_STOPS = 1.2;
+const HSL_GATE_LO = 0.005;
+const HSL_GATE_HI = 0.04;
+const GRADE_TINT_CHROMA = 0.1;
+const GRADE_LUM_LIFT = 0.12;
+const GRADE_EDGE_SHADOW = 0.4;
+const GRADE_EDGE_HIGHLIGHT = 0.7;
+const GRADE_BALANCE_SHIFT = 0.15;
+const GRADE_FADE_MIN = 0.04;
+const GRADE_FADE_MAX = 0.3;
+
+fn oklab_from_linear(c: vec3<f32>) -> vec3<f32> {
+    let l = pow(max(0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b, 0.0), 1.0 / 3.0);
+    let m = pow(max(0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b, 0.0), 1.0 / 3.0);
+    let s = pow(max(0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b, 0.0), 1.0 / 3.0);
+    return vec3<f32>(
+        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    );
+}
+
+fn linear_from_oklab(lab: vec3<f32>) -> vec3<f32> {
+    let l = lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z;
+    let m = lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z;
+    let s = lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z;
+    let l3 = l * l * l;
+    let m3 = m * m * m;
+    let s3 = s * s * s;
+    return vec3<f32>(
+        4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
+        -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+        -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3,
+    );
+}
+
+// A band's value from a pair of rows: bands 0..3 are in the first, 4..7 in the second.
+fn hsl_band_value(a: vec4<f32>, b: vec4<f32>, i: u32) -> f32 {
+    return select(b[i - 4u], a[i], i < 4u);
+}
+
+fn hsl_band_weights(hue_deg: f32) -> array<f32, 8> {
+    var w: array<f32, 8>;
+    for (var i = 0u; i < 8u; i = i + 1u) {
+        w[i] = 0.0;
+    }
+    for (var i = 0u; i < 8u; i = i + 1u) {
+        let c0 = HSL_BAND_HUE[i];
+        var c1 = HSL_BAND_HUE[(i + 1u) % 8u];
+        if (c1 <= c0) {
+            c1 = c1 + 360.0;
+        }
+        var h = hue_deg - 360.0 * floor(hue_deg / 360.0);
+        if (h < c0) {
+            h = h + 360.0;
+        }
+        if (h >= c0 && h < c1) {
+            let t = (h - c0) / (c1 - c0);
+            let a = 0.5 * (1.0 + cos(3.14159265 * t));
+            w[i] = w[i] + a;
+            w[(i + 1u) % 8u] = w[(i + 1u) % 8u] + (1.0 - a);
+        }
+    }
+    return w;
+}
+
+fn hsl_grade(c: vec3<f32>) -> vec3<f32> {
+    if (params.grade_misc.z < 0.5) {
+        return c;
+    }
+    var lab = oklab_from_linear(c);
+    // HSL: the bands by the colour's hue.
+    var chroma = length(lab.yz);
+    let hue0 = atan2(lab.z, lab.y);
+    let w = hsl_band_weights(degrees(hue0));
+    var dh = 0.0;
+    var ds = 0.0;
+    var dl = 0.0;
+    for (var i = 0u; i < 8u; i = i + 1u) {
+        dh = dh + w[i] * hsl_band_value(params.hsl_hue_a, params.hsl_hue_b, i);
+        ds = ds + w[i] * hsl_band_value(params.hsl_sat_a, params.hsl_sat_b, i);
+        dl = dl + w[i] * hsl_band_value(params.hsl_lum_a, params.hsl_lum_b, i);
+    }
+    let gate = smoothstep(HSL_GATE_LO, HSL_GATE_HI, chroma);
+    let hue = hue0 + radians(dh * HSL_HUE_SHIFT_DEG);
+    chroma = chroma * max(1.0 + ds, 0.0);
+    // Luminance: the colour's light times 2^stops is one factor on all three OKLab terms (they are linear in the cube root of the light).
+    let k = exp2(HSL_LUM_STOPS * dl * gate / 3.0);
+    lab = vec3<f32>(lab.x * k, chroma * cos(hue) * k, chroma * sin(hue) * k);
+    // Grading: the zones by the lightness now.
+    let fade = GRADE_FADE_MIN + (GRADE_FADE_MAX - GRADE_FADE_MIN) * clamp(params.grade_misc.x, 0.0, 1.0);
+    let shift = GRADE_BALANCE_SHIFT * clamp(params.grade_misc.y, -1.0, 1.0);
+    let e1 = GRADE_EDGE_SHADOW - shift;
+    let e2 = GRADE_EDGE_HIGHLIGHT - shift;
+    let ws = 1.0 - smoothstep(e1 - fade, e1 + fade, lab.x);
+    let wh = smoothstep(e2 - fade, e2 + fade, lab.x);
+    let wm = max(1.0 - ws - wh, 0.0);
+    let total = max(ws + wm + wh, 1e-6);
+    let weights = vec4<f32>(ws / total, wm / total, wh / total, 1.0);
+    var wheels = array<vec4<f32>, 4>(params.grade_shadows, params.grade_midtones, params.grade_highlights, params.grade_global);
+    for (var z = 0u; z < 4u; z = z + 1u) {
+        let wz = weights[z];
+        let sat = wheels[z].z;
+        lab.y = lab.y + wz * sat * GRADE_TINT_CHROMA * wheels[z].x;
+        lab.z = lab.z + wz * sat * GRADE_TINT_CHROMA * wheels[z].y;
+        lab.x = lab.x + wz * wheels[z].w * GRADE_LUM_LIFT;
+    }
+    return max(linear_from_oklab(lab), vec3<f32>(0.0));
+}
+
 // Mip levels the blur pyramid samples at. MIP_LEVELS in lib.rs is 9 (levels
 // 0..8) and textureSampleLevel clamps a read above 8 to 8. The display adds
 // `view_lod` (below) to the Texture and Clarity levels, so Clarity (5) follows
@@ -362,17 +497,18 @@ fn local_contrast_ratio(raw_luma: f32, suv: vec2<f32>, lod: f32) -> f32 {
 // scaled by its midtone weight.
 const CLARITY_GAIN = 1.0;
 
-// Texture ABOVE zero (#823). Up to the slider's +100 the gain is TEXTURE_GAIN times the amount, and TEXTURE_GAIN is the number at which +100 is
-// Lightroom's +100 (measured against its exports at the same scale, tools/lr-calibration/texture_results.txt). Storylight's +100 used to be a gain
-// of 2.0, four to nine times Lightroom's, so the slider goes on above +100 (to TEXTURE_MAX, +200) and the gain climbs from there to
-// TEXTURE_GAIN_TOP, which is that old strength: +200 draws what +100 drew before. The top is provisional until JW has seen samples.
+// Texture ABOVE zero (#823, #799). Up to the slider's +100 the gain is TEXTURE_GAIN times the amount, and TEXTURE_GAIN is the number at which +100 is
+// Lightroom's +100: measured at 1:1 against its exports (4096 and 2048 px wide, the bird and the sunrise, local contrast at sigma 1, 2 and 4) the
+// effect is 1.05 times Lightroom's on average (2026-11-08; 1.2-1.7 on the bird, 0.5-0.7 on the sunrise), so 0.30 stays. Storylight's +100 used to
+// be a gain of 2.0, four to nine times Lightroom's, so the slider goes on above +100, to TEXTURE_MAX (+500, JW 159: "100 should roughly == 100 so
+// our slider would go to 500"), and the gain climbs straight from TEXTURE_GAIN at +100 to TEXTURE_GAIN_TOP at +500, which is that old strength.
 const TEXTURE_GAIN = 0.30;
 const TEXTURE_GAIN_TOP = 2.0;
-const TEXTURE_MAX = 2.0;
+const TEXTURE_MAX = 5.0;
 
 fn texture_gain(amount: f32) -> f32 {
     let a = clamp(amount, 0.0, TEXTURE_MAX);
-    return select(TEXTURE_GAIN * a, TEXTURE_GAIN + (TEXTURE_GAIN_TOP - TEXTURE_GAIN) * (a - 1.0), a > 1.0);
+    return select(TEXTURE_GAIN * a, TEXTURE_GAIN + (TEXTURE_GAIN_TOP - TEXTURE_GAIN) * (a - 1.0) / (TEXTURE_MAX - 1.0), a > 1.0);
 }
 
 // Texture BELOW zero smooths, and it is not the same arithmetic run backwards (#799). pow(r, -amount * 2) is the blur squared over the pixel: at
@@ -577,6 +713,7 @@ struct MaskBlock {
     l2: vec4<f32>, // whites, blacks, temp, tint
     l3: vec4<f32>, // saturation, vibrance, texture, clarity
     comps: array<vec4<f32>, 8>,
+    l4: vec4<f32>, // smooth (#907: read by the smooth field's pass, not by the per-pixel adds)
 }
 struct MaskSet {
     blocks: array<MaskBlock, 8>,
@@ -602,9 +739,9 @@ fn raster_alpha(layer: i32, p: vec2<f32>) -> f32 {
 // What the masks add to the global sliders at this pixel.
 struct LocalAdj {
     ev: f32, contrast: f32, hi: f32, sh: f32, wh: f32, bl: f32,
-    temp: f32, tint: f32, sat: f32, vib: f32, tex: f32, cla: f32,
+    temp: f32, tint: f32, sat: f32, vib: f32, tex: f32, cla: f32, smooth_w: f32,
 }
-var<private> G_LOCAL: LocalAdj = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+var<private> G_LOCAL: LocalAdj = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 // What the range masks read of this pixel (see apply_masks): luminance, hue in degrees, saturation.
 var<private> G_MASK_V: f32 = 0.0;
 var<private> G_MASK_H: f32 = 0.0;
@@ -732,7 +869,7 @@ fn mask_alpha(i: u32, v: f32, h: f32, s: f32) -> f32 {
 // pixel's colour after the global white balance and Exposure, as the screen encodes it (luminance, hue,
 // saturation): a range mask does not move when its own local sliders change the pixel.
 fn apply_masks(raw: vec3<f32>) {
-    G_LOCAL = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    G_LOCAL = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     let n = min(u32(params.masks.x), 8u);
     if (n == 0u) {
         return;
@@ -763,6 +900,7 @@ fn apply_masks(raw: vec3<f32>) {
             G_LOCAL.vib = G_LOCAL.vib + a * b.l3.y;
             G_LOCAL.tex = G_LOCAL.tex + a * b.l3.z;
             G_LOCAL.cla = G_LOCAL.cla + a * b.l3.w;
+            G_LOCAL.smooth_w = G_LOCAL.smooth_w + a * b.l4.x;
         }
     }
 }
@@ -862,6 +1000,19 @@ fn overlay_alpha() -> f32 {
 // shader uses `textureSample` (screen-space-derivative auto-LOD, for free
 // antialiasing when the image is shown minified) which is fragment-stage
 // only, so it can't live in here where a compute shader also calls this.
+// Smooth (#907): the luminance of the picture's creases and broad ridges flattened where a mask asked: the pixel's luminance blurred to about 5 px
+// (grain stays) is pulled to the broad level of the lit mask by the field's weight, `c *= 2^-((small - large) * M)`: the colour and the falloff
+// stay. The blur is read off the mip chain: a level whose texel is about 3.5 sigma wide (a box of that width is a Gaussian of that sigma).
+fn smooth_flatten(c: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
+    let f = textureSampleLevel(smooth_img, samp, suv, 0.0);
+    if (f.g < 0.002) {
+        return c;
+    }
+    let sigma_px = 5.0 * f32(textureDimensions(img, 0).x) / 1440.0;
+    let small = log2(max(luma(textureSampleLevel(img, samp, suv, max(log2(3.46 * sigma_px), 0.0)).rgb), 1e-5));
+    return c * exp2(-(small - f.r) * f.g);
+}
+
 fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
     var c = raw;
     let raw_luma = luma(raw);
@@ -875,6 +1026,7 @@ fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
 
     c = white_balance(c, params.orient_wb_sat.y + G_LOCAL.temp, params.orient_wb_sat.z + G_LOCAL.tint);
     c = c * exp2(params.ev_contrast.x + G_LOCAL.ev);
+    c = smooth_flatten(c, suv);
     // The local base (#650): how bright this pixel's surroundings are, in proportion to the pixel.
     G_RATIO = 1.0;
     let base_log = textureSampleLevel(base_img, samp, suv, 0.0).r;
@@ -891,18 +1043,26 @@ fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
     c = max(c, vec3<f32>(1e-6));
     c = pivot * pow(c / pivot, vec3<f32>(k));
 
-    c = parametric_curve(
-        c,
-        params.blacks_curve.y,
-        params.blacks_curve.z,
-        params.blacks_curve.w,
-        params.curve_vig.x,
-    );
+    // The four curve rows weigh a pixel by its DISPLAYED tone. For a raw that is after the default look, so they act in `display_encode` (#489): laid
+    // on scene-linear luma, where a raw's brightest sky is 0.3 to 0.5, Curve Highlights (the band from 0.6) and Curve Lights did nothing at all.
+    if (!raw_look) {
+        c = parametric_curve(
+            c,
+            params.blacks_curve.y,
+            params.blacks_curve.z,
+            params.blacks_curve.w,
+            params.curve_vig.x,
+        );
+    }
     c = texture_clarity(c, raw_luma, suv, params.tex_clarity_dehaze.x + G_LOCAL.tex, params.tex_clarity_dehaze.y + G_LOCAL.cla);
     c = dehaze(c, raw_luma, suv, params.tex_clarity_dehaze.z);
     c = dehaze_adaptive(c, raw, suv, params.tex_clarity_dehaze.w);
     // (A raw's Saturation and Vibrance are Lightroom's measured effect after its look: `lr_colour` in display_encode, #543.)
     c = color_boost(c, select(params.orient_wb_sat.w + G_LOCAL.sat, 0.0, raw_look), select(params.vib_tone.x + G_LOCAL.vib, 0.0, raw_look));
+    // (A raw's HSL and colour grading run in `display_encode`, after its look, next to its Saturation and Vibrance.)
+    if (!raw_look) {
+        c = hsl_grade(c);
+    }
     return max(c, vec3<f32>(0.0));
 }
 
@@ -986,6 +1146,9 @@ fn display_encode(c: vec3<f32>) -> vec3<f32> {
             + lr_effect(LR_ROW_CONTRAST, params.ev_contrast.y + G_LOCAL.contrast, yb);
         col = lr_lift(col, lift);
         col = lr_colour(col, params.vib_tone.x + G_LOCAL.vib, params.orient_wb_sat.w + G_LOCAL.sat);
+        col = hsl_grade(col);
+        // The parametric curve, on the tone the pixel now has (a JPEG's runs in `graded_color`, where its tone already is the displayed one) (#489)
+        col = parametric_curve(col, params.blacks_curve.y, params.blacks_curve.z, params.blacks_curve.w, params.curve_vig.x);
     }
     return srgb_encode(col);
 }

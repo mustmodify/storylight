@@ -107,6 +107,10 @@ pub fn drain(cat: &Catalog, failures: &mut SidecarFailures, now: Instant, deadli
         return 0; // rows stay dirty, and are written if it is switched back on
     }
     let Ok(dirty) = cat.sidecar_dirty() else { return 0 };
+    // A photo in an Overflow root is read in place: its flags and edits live in the catalog only (#870, F1). Its row stays dirty, so if that is
+    // ever turned around the sidecars drain then.
+    let settings = cat.settings();
+    let dirty: Vec<String> = dirty.into_iter().filter(|p| !crate::is_overflow_in(&settings, p)).collect();
     // A photo that is no longer dirty (unflagged, forgotten) has nothing left to fail at.
     let still: std::collections::HashSet<&String> = dirty.iter().collect();
     failures.by_path.retain(|p, _| still.contains(p));
@@ -127,6 +131,11 @@ pub fn drain(cat: &Catalog, failures: &mut SidecarFailures, now: Instant, deadli
         // (an unflag on a photo that never had one).
         if state.flag == 0 && state.label.is_none() && state.params_json.is_none() && !crate::xmp::sidecar_path(&media).exists() {
             let _ = cat.sidecar_mark_clean(&path, &stamps);
+            continue;
+        }
+        // Looked at again, now that the state is read: a move can take the photo (and its sidecar) between the first look and
+        // here, and a write now would leave an orphan `.xmp` beside nothing (#486; the move also sweeps what slips past this).
+        if !media.is_file() {
             continue;
         }
         match crate::xmp::write_sidecar(&media, &state) {

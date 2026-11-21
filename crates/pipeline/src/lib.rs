@@ -9,6 +9,8 @@
 pub mod acr3_curve;
 pub mod auto;
 pub mod auto_texture;
+pub mod builtin_vibes;
+mod builtin_vibes_deltas;
 pub mod base_tone;
 pub mod lr_tone;
 pub mod color;
@@ -16,12 +18,14 @@ pub mod dcp;
 pub mod dngpack;
 pub mod hdr;
 pub mod hdr_regions;
+pub mod hsl_grade;
 pub mod lens;
 pub mod lensfun;
 pub mod look;
 pub mod masks;
 pub mod noise;
 pub mod rcd;
+pub mod smooth;
 mod cancel;
 pub mod rawread;
 
@@ -74,9 +78,9 @@ use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
 };
 
-/// The most Texture's amount can be: the slider's +200. 1 (+100) is Lightroom's +100; above it the strength climbs to what Storylight's
-/// +100 was before (#823). The shader's `TEXTURE_MAX` is the same number (a test pins it).
-pub const TEXTURE_MAX: f32 = 2.0;
+/// The most Texture's amount can be: the slider's +500 (#799, JW 159). 1 (+100) is Lightroom's +100; above it the strength climbs straight to what
+/// Storylight's +100 was before #823, at +500. The shader's `TEXTURE_MAX` is the same number (a test pins it).
+pub const TEXTURE_MAX: f32 = 5.0;
 
 /// An edit as the passes read it: the Develop sliders' values, mapped from the UI's units by `apply_edit` (the app) to the
 /// ranges the shaders use. Texture/Clarity/Dehaze are the local-contrast ops: they read the working image's GPU mip chain (built
@@ -92,7 +96,7 @@ pub struct PipelineParams {
     pub shadows: f32,     // -1..1
     pub whites: f32,      // -1..1
     pub blacks: f32,      // -1..1
-    pub texture: f32,     // -1..TEXTURE_MAX (+200 on the slider), fine-radius local contrast; 1 is Lightroom's +100
+    pub texture: f32,     // -1..TEXTURE_MAX (+500 on the slider), fine-radius local contrast; 1 is Lightroom's +100
     pub clarity: f32,     // -1..1, wide-radius, midtone-weighted local contrast
     pub dehaze: f32,      // -1..1, deepen and clean (+) / add haze (-), plus local contrast
     pub dehaze_adaptive: f32, // -1..1, "Encrisp" — per-pixel dark-channel-prior-style dehaze
@@ -115,6 +119,17 @@ pub struct PipelineParams {
     // Noise reduction (Lightroom's Luminance / Color, scaled down)
     pub noise_luminance: f32, // 0..1: edge-preserving smoothing of brightness
     pub noise_color: f32,     // 0..1: smoothing of colour, brightness kept
+    // HSL (the colour mixer, #79): Lightroom's eight bands (red, orange, yellow, green, aqua, blue, purple, magenta), each -1..1 (its -100..100 over 100)
+    pub hsl_hue: [f32; 8],
+    pub hsl_sat: [f32; 8],
+    pub hsl_lum: [f32; 8],
+    // Colour grading (#79): the wheels in the order shadows, midtones, highlights, global. Hue 0..360 (the wheel's own hue), saturation 0..1, luminance -1..1;
+    // Blending 0..1 (Lightroom's 0..100 over 100, default 0.5) and Balance -1..1.
+    pub grading_hue: [f32; 4],
+    pub grading_sat: [f32; 4],
+    pub grading_lum: [f32; 4],
+    pub grading_blending: f32,
+    pub grading_balance: f32,
     // ---- Geometry (crop / straighten / flip) ----------------------------
     // The crop is an origin+size rect in **display space** — the image after
     // EXIF orientation, so (0,0,1,1) is always the whole picture the user sees
@@ -209,6 +224,22 @@ impl PipelineParams {
     }
 }
 
+impl PipelineParams {
+    /// The HSL and colour grading panels as the shader's and the CPU twin's one value (#79).
+    pub fn hsl_grade(&self) -> hsl_grade::HslGrade {
+        hsl_grade::HslGrade {
+            hue: self.hsl_hue,
+            sat: self.hsl_sat,
+            lum: self.hsl_lum,
+            wheel_hue: self.grading_hue,
+            wheel_sat: self.grading_sat,
+            wheel_lum: self.grading_lum,
+            blending: self.grading_blending,
+            balance: self.grading_balance,
+        }
+    }
+}
+
 impl Default for PipelineParams {
     fn default() -> Self {
         Self {
@@ -239,6 +270,14 @@ impl Default for PipelineParams {
             sharpen_masking: 0.0,
             noise_luminance: 0.0,
             noise_color: 0.0,
+            hsl_hue: [0.0; 8],
+            hsl_sat: [0.0; 8],
+            hsl_lum: [0.0; 8],
+            grading_hue: [0.0; 4],
+            grading_sat: [0.0; 4],
+            grading_lum: [0.0; 4],
+            grading_blending: 0.5,
+            grading_balance: 0.0,
             crop_x: 0.0,
             crop_y: 0.0,
             crop_w: 1.0,
@@ -711,6 +750,8 @@ pub struct DecodedRaw {
     /// its own.
     base_look: bool,
     camera_model: String,
+    /// The as-shot light in Kelvin ([`auto::shot_kelvin`] of [`color::daylight_weight`]), for Auto WB (#739).
+    shot_k: f32,
     decode_ms: f32,
     profile_ms: f32,
     /// What counting the clipped photosites needs ([`DecodedRaw::clip_inputs`]):
@@ -1575,6 +1616,207 @@ fn build_base(device: &wgpu::Device, queue: &wgpu::Queue, pass: &BasePass, image
     Some(BasePlane { texture, view })
 }
 
+// ---- Smooth's field (#907) ------------------------------------------------------------------------------------
+
+/// The side of the field's square grid, in texels: the whole picture, stretched to it (`smooth::sigma_texels` works out the sigmas per axis).
+const SMOOTH_SIDE: u32 = 256;
+/// Bytes between the per-step parameter slots of [`SmoothPass`] (a dynamic uniform offset must be a multiple of 256).
+const SMOOTH_SLOT: u64 = 256;
+/// Steps of the field's build (smooth.wgsl): the input, the blurs of the first broad level and of the 8 px level, the lit test, two more blur pairs, the final.
+const SMOOTH_STEPS: u64 = 11;
+
+/// The compute passes that build Smooth's field into the viewport's plane (smooth.wgsl; smooth.rs is its CPU twin). Made the first time a mask has Smooth.
+struct SmoothPass {
+    layout: wgpu::BindGroupLayout,
+    /// input, blur, lit, final.
+    pipelines: [wgpu::ComputePipeline; 4],
+    /// rgba32float scratch planes of the grid's size: A (input), T (a blur's first half), C (first broad level), D (8 px blur), E (lit), F (broad), G (feather).
+    scratch: Vec<wgpu::TextureView>,
+    /// 1 x 1 textures for the bindings a step does not use (the layout has every entry for every step).
+    dummy_read: wgpu::TextureView,
+    dummy_write32: wgpu::TextureView,
+    dummy_write16: wgpu::TextureView,
+    uniform: wgpu::Buffer,
+}
+
+impl SmoothPass {
+    fn new(device: &wgpu::Device) -> Option<Self> {
+        let c = wgpu::ShaderStages::COMPUTE;
+        let d2 = wgpu::TextureViewDimension::D2;
+        let tex = |binding: u32, filterable: bool, dim: wgpu::TextureViewDimension| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: c,
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable }, view_dimension: dim, multisampled: false },
+            count: None,
+        };
+        let storage = |binding: u32, format| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: c,
+            ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: d2 },
+            count: None,
+        };
+        let uniform_entry = |binding: u32, dynamic: bool| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: c,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: dynamic, min_binding_size: None },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("smooth-bind"),
+            entries: &[
+                tex(0, true, d2),
+                wgpu::BindGroupLayoutEntry { binding: 1, visibility: c, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                uniform_entry(2, false),
+                tex(5, true, d2),
+                uniform_entry(6, false),
+                tex(7, true, wgpu::TextureViewDimension::D2Array),
+                tex(8, false, d2),
+                tex(20, false, d2),
+                tex(21, false, d2),
+                tex(22, false, d2),
+                storage(23, wgpu::TextureFormat::Rgba32Float),
+                storage(24, wgpu::TextureFormat::Rgba16Float),
+                uniform_entry(25, true),
+            ],
+        });
+        let source = format!("{}\n{}", include_str!("shaders/pipeline_common.wgsl"), include_str!("shaders/smooth.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("smooth"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("smooth-layout"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
+        let make = |entry: &str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pl),
+                module: &shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let pipelines = [make("smooth_input_cs"), make("smooth_blur_cs"), make("smooth_lit_cs"), make("smooth_final_cs")];
+        let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING;
+        let plane = |label: &str, side: u32, format| allocate_texture(device, label, side, side, 1, format, usage).ok().map(|t| t.create_view(&Default::default()));
+        let mut scratch = Vec::new();
+        for i in 0..7 {
+            scratch.push(plane(&format!("smooth-{i}"), SMOOTH_SIDE, wgpu::TextureFormat::Rgba32Float)?);
+        }
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("smooth-params"),
+            size: SMOOTH_SLOT * SMOOTH_STEPS,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Some(Self {
+            layout,
+            pipelines,
+            scratch,
+            dummy_read: plane("smooth-dummy-read", 1, wgpu::TextureFormat::Rgba32Float)?,
+            dummy_write32: plane("smooth-dummy-write32", 1, wgpu::TextureFormat::Rgba32Float)?,
+            dummy_write16: plane("smooth-dummy-write16", 1, wgpu::TextureFormat::Rgba16Float)?,
+            uniform,
+        })
+    }
+}
+
+/// What a Smooth build reads of the viewport.
+struct SmoothInputs<'a> {
+    image: &'a wgpu::TextureView,
+    sampler: &'a wgpu::Sampler,
+    params: &'a wgpu::Buffer,
+    base: &'a wgpu::TextureView,
+    masks: &'a wgpu::Buffer,
+    rasters: &'a wgpu::TextureView,
+    lr: &'a wgpu::TextureView,
+    /// The working image's size and mip count: a grid texel's input is read at the mip whose texel is as big.
+    width: u32,
+    height: u32,
+    mips: u32,
+}
+
+/// The plane Smooth's field is written into: the grid's side, rgba16float, red = log2 of the broad luminance, green = the feathered weight; all zero = none.
+fn smooth_plane(device: &wgpu::Device) -> Option<(wgpu::Texture, wgpu::TextureView)> {
+    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC; // (COPY_SRC: the tests read the field back)
+    let t = allocate_texture(device, "smooth-plane", SMOOTH_SIDE, SMOOTH_SIDE, 1, wgpu::TextureFormat::Rgba16Float, usage).ok()?;
+    let v = t.create_view(&Default::default());
+    Some((t, v))
+}
+
+/// One step of the field's build.
+struct SmoothStep {
+    pipeline: usize,
+    read: [Option<usize>; 3],
+    write: Option<usize>,
+    axis: u32,
+    replicate: u32,
+    sigma: (f32, f32),
+}
+
+/// Build the field of the masks held by the viewport into `plane` (submitted, not waited on): smooth.wgsl's steps, in smooth.rs's order.
+fn build_smooth(device: &wgpu::Device, queue: &wgpu::Queue, pass: &SmoothPass, plane: &wgpu::TextureView, inp: &SmoothInputs) {
+    let aspect = inp.width as f32 / inp.height.max(1) as f32;
+    let side = SMOOTH_SIDE as usize;
+    let sl = smooth::sigma_texels(smooth::SIGMA_LARGE, side, side, aspect);
+    let sf = smooth::sigma_texels(smooth::SIGMA_FEATHER, side, side, aspect);
+    let sn = smooth::sigma_texels(smooth::SIGMA_LIT, side, side, aspect);
+    let lod = (inp.width.max(inp.height) as f32 / SMOOTH_SIDE as f32).max(1.0).log2().min(inp.mips.saturating_sub(1) as f32);
+    let (a, t, c, d, e, f, g) = (0usize, 1usize, 2usize, 3usize, 4usize, 5usize, 6usize);
+    let blur = |src: usize, dst: usize, axis: u32, replicate: u32, sigma: (f32, f32)| SmoothStep { pipeline: 1, read: [Some(src), None, None], write: Some(dst), axis, replicate, sigma };
+    let steps = [
+        SmoothStep { pipeline: 0, read: [None, None, None], write: Some(a), axis: 0, replicate: 0, sigma: (0.0, 0.0) },
+        blur(a, t, 0, 0, sl),
+        blur(t, c, 1, 0, sl),
+        blur(a, t, 0, 1, sn),
+        blur(t, d, 1, 1, sn),
+        SmoothStep { pipeline: 2, read: [Some(a), Some(c), Some(d)], write: Some(e), axis: 0, replicate: 0, sigma: (0.0, 0.0) },
+        blur(e, t, 0, 0, sl),
+        blur(t, f, 1, 0, sl),
+        blur(e, t, 0, 1, sf),
+        blur(t, g, 1, 1, sf),
+        SmoothStep { pipeline: 3, read: [Some(f), Some(g), Some(a)], write: None, axis: 0, replicate: 0, sigma: (0.0, 0.0) },
+    ];
+    debug_assert_eq!(steps.len() as u64, SMOOTH_STEPS);
+    let mut words = vec![0u32; (SMOOTH_SLOT * SMOOTH_STEPS / 4) as usize];
+    for (i, s) in steps.iter().enumerate() {
+        let at = i * (SMOOTH_SLOT / 4) as usize;
+        let row: [u32; 12] = [
+            SMOOTH_SIDE, SMOOTH_SIDE, s.axis, s.replicate, s.sigma.0.to_bits(), s.sigma.1.to_bits(), lod.to_bits(),
+            smooth::LIT_DROP_EV.to_bits(), smooth::WEIGHT_MIN.to_bits(), 0, 0, 0,
+        ];
+        words[at..at + 12].copy_from_slice(&row);
+    }
+    queue.write_buffer(&pass.uniform, 0, bytemuck::cast_slice(&words));
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("smooth") });
+    for (i, s) in steps.iter().enumerate() {
+        let read = |k: usize| s.read[k].map_or(&pass.dummy_read, |ix| &pass.scratch[ix]);
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("smooth-bind"),
+            layout: &pass.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(inp.image) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(inp.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: inp.params.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(inp.base) },
+                wgpu::BindGroupEntry { binding: 6, resource: inp.masks.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(inp.rasters) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(inp.lr) },
+                wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(read(0)) },
+                wgpu::BindGroupEntry { binding: 21, resource: wgpu::BindingResource::TextureView(read(1)) },
+                wgpu::BindGroupEntry { binding: 22, resource: wgpu::BindingResource::TextureView(read(2)) },
+                wgpu::BindGroupEntry { binding: 23, resource: wgpu::BindingResource::TextureView(s.write.map_or(&pass.dummy_write32, |ix| &pass.scratch[ix])) },
+                wgpu::BindGroupEntry { binding: 24, resource: wgpu::BindingResource::TextureView(if s.write.is_none() { plane } else { &pass.dummy_write16 }) },
+                wgpu::BindGroupEntry {
+                    binding: 25,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &pass.uniform, offset: 0, size: std::num::NonZeroU64::new(48) }),
+                },
+            ],
+        });
+        let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("smooth"), timestamp_writes: None });
+        cp.set_pipeline(&pass.pipelines[s.pipeline]);
+        cp.set_bind_group(0, &bind, &[(i as u64 * SMOOTH_SLOT) as u32]);
+        cp.dispatch_workgroups(SMOOTH_SIDE.div_ceil(8), SMOOTH_SIDE.div_ceil(8), 1);
+    }
+    queue.submit([encoder.finish()]);
+}
+
 /// Compute pass that turns a non-raw image's pixels into the working image's
 /// linear light (convert.wgsl), a band of rows at a time: the sRGB curve is
 /// applied on the GPU, not by a table on the render thread. The source is an
@@ -1714,6 +1956,17 @@ impl HistogramPass {
                     },
                     count: None,
                 },
+                // Smooth's field (#907), as the display's binding 10.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -1804,8 +2057,9 @@ fn mip_count_for(w: u32, h: u32) -> u32 {
 }
 
 /// Floats in the display/histogram `Params` uniform (`pipeline_common.wgsl`):
-/// twenty vec4s (the last five are the lens correction, `lens::LensCorrection::rows`).
-const PARAMS_FLOATS: usize = 84;
+/// thirty-two vec4s (the HSL and grading rows, `hsl_grade::HslGrade::rows`, are eleven of them, after the sharpening row; the last five are the lens
+/// correction, `lens::LensCorrection::rows`).
+const PARAMS_FLOATS: usize = 84 + hsl_grade::ROW_FLOATS;
 
 /// How far past the visible area a full-resolution window reaches on each
 /// side, as a fraction of that area: room to pan before it is rebuilt.
@@ -2151,6 +2405,17 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
                 },
                 count: None,
             },
+            // Smooth's field (#907), read by graded_color: the histogram and the export see it too.
+            wgpu::BindGroupLayoutEntry {
+                binding: 10,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     });
 
@@ -2260,6 +2525,16 @@ pub struct Viewport {
     fade_tex: wgpu::Texture,
     fade_view: wgpu::TextureView,
     mask_fade_for: u32,
+    /// Smooth's field (#907): written by `update_smooth` when a mask has Smooth, all zero (no effect) otherwise. The plane stays one size, for every photo.
+    #[allow(dead_code)]
+    smooth_tex: wgpu::Texture,
+    smooth_view: wgpu::TextureView,
+    /// The compute passes that write it, made the first time they are needed (None: not yet, or the GPU refused).
+    smooth_pass: Option<SmoothPass>,
+    /// What the plane was last built for (masks, exposure, orientation, rasters, image); None: it must be built before the next draw that needs it.
+    smooth_key: Option<u64>,
+    /// The plane holds a field (some mask had Smooth when it was built), so it is cleared when none has.
+    smooth_live: bool,
     /// Lightroom's measured slider effects ([`lr_table_view`]).
     lr_view: wgpu::TextureView,
     /// What is on each raster layer, by the name the caller gave it (an empty one: nothing).
@@ -2270,6 +2545,8 @@ pub struct Viewport {
     preview_bind_group: Option<wgpu::BindGroup>,
     preview_dims: Option<(u32, u32)>,
     show_preview: bool,
+    /// The open raw's as-shot light in Kelvin (None for a picture that is not a raw): what Auto WB pulls from (#739).
+    shot_kelvin: Option<f32>,
     pub params: PipelineParams,
     /// The lens profile's correction for the open photo (#604); a property of
     /// the photo, not an edit, so it is not in `params`. The caller sets it after
@@ -2441,6 +2718,7 @@ impl Viewport {
         queue.write_buffer(&masks_buf, 0, bytemuck::cast_slice(&masks::pack(&[])));
         let (rasters_tex, rasters_view) = rasters_texture(&device);
         let (fade_tex, fade_view) = fade_texture(&device);
+        let (smooth_tex, smooth_view) = smooth_plane(&device).ok_or_else(|| anyhow!("the GPU refused Smooth's plane"))?;
         let lr_view = lr_table_view(&device, &queue);
 
         let demosaic = DemosaicPass::new(&device);
@@ -2498,12 +2776,18 @@ impl Viewport {
             rasters_view,
             fade_tex,
             fade_view,
+            smooth_tex,
+            smooth_view,
+            smooth_pass: None,
+            smooth_key: None,
+            smooth_live: false,
             mask_fade_for: 0,
             lr_view,
             raster_tags: vec![String::new(); masks::MAX_RASTERS],
             preview_bind_group: None,
             preview_dims: None,
             show_preview: false,
+            shot_kelvin: None,
             params: PipelineParams::default(),
             lens: None,
             panes: Vec::new(),
@@ -2938,6 +3222,36 @@ impl Viewport {
         Ok(cov)
     }
 
+    /// Masks `which` (counting from 1) each drawn small for its card's thumbnail (#865): the same 96 px render of the alpha alone that
+    /// [`Viewport::mask_coverage`] reads, one per mask, as `(which, w, h, alpha)` with white = selected. For the masks the CPU cannot draw
+    /// (a brightness or colour rule reads the photo's own pixels). The shown mask, its style and its fade are put back as they were.
+    pub fn mask_thumbs(&mut self, which: &[u32]) -> Result<Vec<(u32, u32, u32, Vec<u8>)>> {
+        if self.image.is_none() {
+            return Ok(Vec::new());
+        }
+        let (overlay, style) = (self.mask_overlay, self.mask_overlay_style);
+        self.mask_overlay_style = masks::OVERLAY_ALPHA_ONLY;
+        let mut out = Vec::with_capacity(which.len());
+        let mut failed = None;
+        let n_masks = self.masks.len();
+        for &i in which.iter().filter(|&&i| i >= 1 && i as usize <= n_masks) {
+            self.mask_overlay = i;
+            match self.export_fit_rgb8(96) {
+                Ok(shot) => out.push((i, shot.w, shot.h, shot.rgb.chunks_exact(3).map(|p| p[0]).collect())),
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
+        }
+        self.mask_overlay = overlay;
+        self.mask_overlay_style = style;
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(out),
+        }
+    }
+
     /// Drop the current image so the next render shows only the background.
     /// Also resets edits, since they belong to the image that just left.
     pub fn clear(&mut self) {
@@ -3013,6 +3327,7 @@ impl Viewport {
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&self.fade_view) },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&self.smooth_view) },
             ],
         })
     }
@@ -3340,9 +3655,11 @@ impl Viewport {
         };
         // Blended between the DCP's tungsten and daylight calibrations for the
         // shot's light, as the DNG spec does.
+        let daylight = color::daylight_weight(&raw);
+        let shot_k = auto::shot_kelvin(daylight);
         let chosen = name.and_then(|n| {
             let d = dcp::read(&path_for(n)?).ok()?;
-            color::ColorProfile::from_dcp_for_light(&d, color::daylight_weight(&raw))
+            color::ColorProfile::from_dcp_for_light(&d, daylight)
         });
         // The camera's matrix only because the profile couldn't be found yet:
         // the next open, once the index is ready, may well differ, so this
@@ -3393,6 +3710,7 @@ impl Viewport {
             provisional,
             base_look,
             camera_model: model,
+            shot_k,
             decode_ms,
             profile_ms,
             white,
@@ -3502,9 +3820,15 @@ impl Viewport {
     /// GPU half of a load: upload the already-decoded Bayer plane and demosaic
     /// it into the working image. Fast (~60 ms) — with the wanted list the frame
     /// the user opens has usually already been through `decode_raw`.
+    /// The open raw's as-shot light in Kelvin, or None for a picture that is not a raw (Auto WB, #739).
+    pub fn as_shot_kelvin(&self) -> Option<f32> {
+        self.shot_kelvin
+    }
+
     pub fn load_decoded(&mut self, d: &DecodedRaw) -> Result<LoadStats> {
         let (full_w, full_h, w, h, orientation) = (d.full_w, d.full_h, d.w, d.h, d.orientation);
         self.check_fits(full_w, full_h)?;
+        self.shot_kelvin = Some(d.shot_k);
         let decode_ms = d.decode_ms;
         let profile_ms = d.profile_ms;
 
@@ -3620,6 +3944,7 @@ impl Viewport {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let base_view = base.as_ref().map_or(&self.no_base, |b| &b.view);
         self.bind_group = Some(self.display_bind(&view, &view, &self.no_detail, base_view));
+        self.smooth_key = None; // a new image: the field is built again if a mask needs it
         self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("histogram-bind"),
@@ -3633,6 +3958,7 @@ impl Viewport {
                     wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&self.smooth_view) },
                 ],
             })
         });
@@ -3697,6 +4023,7 @@ impl Viewport {
     pub fn load_decoded_image(&mut self, d: &DecodedImage) -> Result<LoadStats> {
         let (w, h, orientation) = (d.w, d.h, d.orientation);
         self.check_fits(w, h)?;
+        self.shot_kelvin = None;
         let decode_ms = d.decode_ms;
         let t = Instant::now();
         let mip_levels = mip_count_for(w, h);
@@ -3727,6 +4054,7 @@ impl Viewport {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let base_view = base.as_ref().map_or(&self.no_base, |b| &b.view);
         self.bind_group = Some(self.display_bind(&view, &view, &self.no_detail, base_view));
+        self.smooth_key = None; // a new image: the field is built again if a mask needs it
         self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("histogram-bind"),
@@ -3740,6 +4068,7 @@ impl Viewport {
                     wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&self.smooth_view) },
                 ],
             })
         });
@@ -4030,6 +4359,7 @@ impl Viewport {
         for ([px, py, pw, ph], (sx, sy), u) in &draws {
             let (px, py, pw, ph, sx, sy) = (*px, *py, *pw, *ph, *sx, *sy);
             self.write_params(orient, sx, sy, previewing, img_aspect, u);
+            self.update_smooth();
 
             let mut encoder = self
                 .device
@@ -4135,6 +4465,48 @@ impl Viewport {
         self.raster_tags.get(layer).map_or("", |s| s.as_str())
     }
 
+    /// Bring Smooth's field up to date (#907): built into the plane when a mask has Smooth and something it depends on changed (the masks, their rasters, the
+    /// exposure, the orientation, the image), and cleared once when the last Smooth is turned off. Call after `write_params` (it reads the params and
+    /// the masks as uploaded). Cheap when nothing changed, free when no mask has Smooth.
+    fn update_smooth(&mut self) {
+        let active = self.masks.iter().any(|m| m.local.smooth > 0.0);
+        if !active && !self.smooth_live {
+            return;
+        }
+        let Some(img) = &self.image else { return };
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for f in masks::pack(&self.masks) {
+            f.to_bits().hash(&mut h);
+        }
+        (self.params.exposure_ev.to_bits(), self.params.rotate_quarters, img.width, img.height, img.orientation).hash(&mut h);
+        self.raster_tags.hash(&mut h);
+        let key = h.finish();
+        if self.smooth_key == Some(key) {
+            return;
+        }
+        if self.smooth_pass.is_none() {
+            self.smooth_pass = SmoothPass::new(&self.device);
+        }
+        let Some(pass) = &self.smooth_pass else { return };
+        let base = img.base.as_ref().map_or(&self.no_base, |b| &b.view);
+        let inp = SmoothInputs {
+            image: &img.view,
+            sampler: &self.sampler,
+            params: &self.params_buf,
+            base,
+            masks: &self.masks_buf,
+            rasters: &self.rasters_view,
+            lr: &self.lr_view,
+            width: img.width,
+            height: img.height,
+            mips: img.texture.mip_level_count(),
+        };
+        build_smooth(&self.device, &self.queue, pass, &self.smooth_view, &inp);
+        self.smooth_key = Some(key);
+        self.smooth_live = active;
+    }
+
     fn write_params(&self, orient: f32, sx: f32, sy: f32, preview: bool, aspect: f32, u: &PaneUniform) {
         let (view, outline, label, band, detail) = (u.view, u.outline, u.label, u.band, u.detail);
         let p = &self.params;
@@ -4172,7 +4544,7 @@ impl Viewport {
                     | ((self.image.as_ref().is_some_and(|i| i.base_look) as i32) << 5),
             )
         };
-        let data: [f32; PARAMS_FLOATS - lens::LENS_FLOATS - 4] = [
+        let data: [f32; PARAMS_FLOATS - lens::LENS_FLOATS - 4 - hsl_grade::ROW_FLOATS] = [
             // ev_contrast
             p.exposure_ev, p.contrast, sx, sy,
             // orient_wb_sat
@@ -4207,7 +4579,8 @@ impl Viewport {
         ];
         // The lens rows go after the array: the preview is the camera's own
         // finished JPEG, which a profile must not touch.
-        let mut data = [data.as_slice(), &lens::LensCorrection::rows(if preview { None } else { self.lens.as_ref() })].concat();
+        // HSL and colour grading (#79): eleven rows after the sharpening one, before the lens rows.
+        let mut data = [data.as_slice(), &p.hsl_grade().rows(), &lens::LensCorrection::rows(if preview { None } else { self.lens.as_ref() })].concat();
         data.resize(PARAMS_FLOATS - 4, 0.0);
         // masks: how many, and the one drawn as an overlay (the camera's own preview has neither)
         let mask_count = if preview { 0 } else { self.masks.len().min(masks::MAX_MASKS) };
@@ -4235,6 +4608,17 @@ impl Viewport {
     /// render-hot-path frame during a drag). Fails while the histogram shader is
     /// still compiling after the viewport was created (a few seconds at most): ask again.
     pub fn histogram(&mut self) -> Result<HistogramData> {
+        // The params and Smooth's field first (the field is built with the viewport's own `&mut`): the histogram reads both as they are uploaded here.
+        let prepared = self.image.as_ref().map(|img| {
+            let orient = compose_quarter_turns(img.orientation, self.params.rotate_quarters);
+            let (w, h) = (img.width as f32, img.height as f32);
+            let (dw, dh) = if matches!(orient, 5 | 6 | 7 | 8) { (h, w) } else { (w, h) };
+            (orient as f32, dw / dh.max(1e-6))
+        });
+        if let Some((orient, aspect)) = prepared {
+            self.write_params(orient, 1.0, 1.0, false, aspect, &PaneUniform::WHOLE);
+            self.update_smooth();
+        }
         let Some(hp) = &self.histogram else {
             return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
         };
@@ -4254,7 +4638,6 @@ impl Viewport {
         let orient = compose_quarter_turns(img.orientation, self.params.rotate_quarters);
         let rotated = matches!(orient, 5 | 6 | 7 | 8);
         let (dw, dh) = if rotated { (h as f32, w as f32) } else { (w as f32, h as f32) };
-        self.write_params(orient as f32, 1.0, 1.0, false, dw / dh.max(1e-6), &PaneUniform::WHOLE);
         self.queue.write_buffer(&hp.buckets_buf, 0, &[0u8; 1024 * 4]);
 
         let Some(bg) = &self.histogram_bind_group else {
@@ -4680,6 +5063,7 @@ mod tests {
     mod non_raw_open;
     mod raw_reads;
     mod slider_strips;
+    mod smooth_gpu;
     mod texture;
 
     // --- highlight reconstruction (the magenta-sky fix) ---------------------
@@ -5066,6 +5450,7 @@ mod tests {
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&no_rasters.1) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&no_lr) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&no_fade) },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&no_base) },
             ],
         });
 
@@ -5094,7 +5479,9 @@ mod tests {
             });
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &bind, &[]);
-            pass.draw(0..3, 0..1);
+            for _ in 0..TEST_DRAWS.with(|d| d.get()) {
+                pass.draw(0..3, 0..1);
+            }
         }
         encoder.copy_texture_to_buffer(
             target.as_image_copy(),
@@ -5626,6 +6013,118 @@ mod tests {
 "));
     }
 
+    thread_local! {
+        /// How many times the test renderer draws the picture into its target (the last draw is what is read); more than one only to time a pass.
+        static TEST_DRAWS: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
+    }
+
+    /// The uniform rows of [`hsl_grade::HslGrade`] as overrides of the test Params: they start at float 60, after the sharpening row.
+    fn hsl_overrides(g: &hsl_grade::HslGrade) -> Vec<(usize, f32)> {
+        g.rows().iter().enumerate().map(|(i, v)| (60 + i, *v)).collect()
+    }
+
+    /// #79: the shader's HSL and colour grading is `HslGrade::apply`, for several panels and colours (display-linear, not a raw so nothing else
+    /// moves them), and a panel with every value zero leaves the picture exactly as it was.
+    #[test]
+    fn the_gpu_hsl_and_grading_match_the_cpu_twin() {
+        let Some((device, queue)) = gpu_device() else {
+            crate::tests::no_gpu("DX12 adapter");
+            return;
+        };
+        let rgb: Vec<[f32; 3]> = vec![
+            [0.2, 0.05, 0.03], [0.5, 0.3, 0.1], [0.4, 0.4, 0.05], [0.1, 0.5, 0.1], [0.05, 0.4, 0.4], [0.05, 0.1, 0.6], [0.3, 0.05, 0.5], [0.5, 0.1, 0.4],
+            [0.3, 0.3, 0.3], [0.04, 0.04, 0.04], [0.8, 0.75, 0.7], [0.18, 0.2, 0.17],
+        ];
+        let n = rgb.len() as u32;
+        let mut panels: Vec<(&str, hsl_grade::HslGrade)> = Vec::new();
+        let mut g = hsl_grade::HslGrade::default();
+        g.hue = [0.6, -0.4, 0.5, -0.7, 0.3, 0.8, -0.5, 0.4];
+        panels.push(("hue", g));
+        let mut g = hsl_grade::HslGrade::default();
+        g.sat = [0.3, -0.5, 0.4, -0.8, 0.2, -0.3, 0.5, -0.2];
+        panels.push(("saturation", g));
+        let mut g = hsl_grade::HslGrade::default();
+        g.lum = [0.4, -0.3, 0.5, -0.6, 0.2, -0.8, 0.3, -0.4];
+        panels.push(("luminance", g));
+        let mut g = hsl_grade::HslGrade::default();
+        g.wheel_hue = [210.0, 40.0, 330.0, 120.0];
+        g.wheel_sat = [0.6, 0.4, 0.5, 0.2];
+        g.wheel_lum = [-0.3, 0.2, 0.3, -0.1];
+        g.blending = 0.7;
+        g.balance = -0.3;
+        panels.push(("wheels", g));
+        let mut g = hsl_grade::HslGrade::default();
+        g.hue[3] = 0.5;
+        g.sat[5] = -0.4;
+        g.lum[0] = 0.3;
+        g.wheel_hue = [20.0, 0.0, 200.0, 300.0];
+        g.wheel_sat = [0.0, 0.0, 0.4, 0.3];
+        g.balance = 0.5;
+        g.blending = 0.2;
+        panels.push(("both", g));
+        let mut wrong = Vec::new();
+        let off = render_rgb_with(&device, &queue, &rgb, n, 1, [0.0; 4], 0, &[]);
+        let zero = render_rgb_with(&device, &queue, &rgb, n, 1, [0.0; 4], 0, &hsl_overrides(&hsl_grade::HslGrade::default()));
+        for i in 0..rgb.len() {
+            if off[i] != zero[i] {
+                wrong.push(format!("an untouched panel moved pixel {i}: {:?} to {:?}", off[i], zero[i]));
+            }
+        }
+        for (name, g) in &panels {
+            assert!(g.active(), "{name}");
+            let got = render_rgb_with(&device, &queue, &rgb, n, 1, [0.0; 4], 0, &hsl_overrides(g));
+            for (i, c) in rgb.iter().enumerate() {
+                let want = g.apply(*c);
+                for k in 0..3 {
+                    let (a, b) = (got[i][k].clamp(0.0, 1.0), want[k].clamp(0.0, 1.0));
+                    if (a - b).abs() > 0.01 + 0.02 * b {
+                        wrong.push(format!("{name}, pixel {i} {c:?} channel {k}: gpu {a:.4}, cpu {b:.4}"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "the GPU's HSL and grading against the CPU twin:\n{}", wrong.join("\n"));
+    }
+
+    /// #79 cost: the HSL and grading pass, measured as the wall time of a display render of a fit-view sized picture with a full panel against none
+    /// (printed; the budget is 1 ms a frame and the whole render's setup is in both). Run with --nocapture to read it.
+    #[test]
+    #[ignore = "a measurement: run alone, `--ignored --test-threads 1 --nocapture`; beside other GPU tests its numbers mean nothing"]
+    fn the_hsl_and_grading_pass_costs_little() {
+        let Some((device, queue)) = gpu_device() else {
+            crate::tests::no_gpu("DX12 adapter");
+            return;
+        };
+        let (w, h) = (1920u32, 1280u32);
+        let rgb: Vec<[f32; 3]> = (0..w * h).map(|i| [0.1 + 0.5 * ((i % w) as f32 / w as f32), 0.2 + 0.3 * ((i / w) as f32 / h as f32), 0.15]).collect();
+        let mut g = hsl_grade::HslGrade::default();
+        g.hue = [0.3; 8];
+        g.sat = [0.2; 8];
+        g.lum = [0.1; 8];
+        g.wheel_sat = [0.3; 4];
+        g.wheel_hue = [10.0, 60.0, 200.0, 300.0];
+        let on = hsl_overrides(&g);
+        // One draw's GPU time: the render with 1 draw against the same render with 41, over 40 (the setup and the readback cancel).
+        let one_draw = |over: &[(usize, f32)]| {
+            let run = |draws: u32| {
+                TEST_DRAWS.with(|d| d.set(draws));
+                let _ = render_rgb_with(&device, &queue, &rgb, w, h, [0.0; 4], 0, over);
+                let t = std::time::Instant::now();
+                let mut best = f64::MAX;
+                for _ in 0..3 {
+                    let _ = render_rgb_with(&device, &queue, &rgb, w, h, [0.0; 4], 0, over);
+                }
+                best = best.min(t.elapsed().as_secs_f64() * 1000.0 / 3.0);
+                best
+            };
+            let (few, many) = (run(1), run(41));
+            TEST_DRAWS.with(|d| d.set(1));
+            (many - few) / 40.0
+        };
+        let (a, b) = (one_draw(&[]), one_draw(&on));
+        eprintln!("HSL cost: a draw takes {a:.3} ms without, {b:.3} ms with a full panel ({:+.3} ms) at {w}x{h}", b - a);
+    }
+
     /// A raw's Vibrance and Saturation are Lightroom's measured change of HSV saturation (`lr_tone`, #543),
     /// applied after the default look: over coloured pixels of several saturations the shader moves the displayed
     /// saturation by what the table says at the saturation the pixel has without the slider, within 0.03; a
@@ -5788,7 +6287,7 @@ mod tests {
     }
 
     /// Texture's top is strong at fit view and never cuts an edge to black (JW,
-    /// 2026-08-30: Texture should be "much stronger"; since #823 that strength is the slider's +200, and +100 is Lightroom's). A picture of
+    /// 2026-08-30: Texture should be "much stronger"; since #823 that strength is the slider's top, +500, and +100 is Lightroom's). A picture of
     /// fine detail (thin dark lines on grey, a 2 px fine texture) is drawn 1:1 with its whole
     /// mip chain, Texture at 0 and at its top: the top must change the picture by clearly
     /// more than the old strength did, thin dark lines must come out darker but
@@ -6089,7 +6588,7 @@ mod tests {
             assert!((g - c).abs() < 1.0 / 255.0, "x={x}: gpu {g} cpu {c}");
             assert!((plain[i] - x.min(1.0)).abs() < 0.002, "x={x}: no look, round trip {}", plain[i]);
         }
-        // The point of it: a stop above white still has room.
+        // The point of it: above white (1.5 is about 0.6 stop over, 2.5 about 1.3) there is still room: below 1.0 and rising.
         assert!(toned[values.len() - 2] < 1.0 && toned[values.len() - 3] < toned[values.len() - 2]);
 
         // Colour too: the hue-keeping middle channel and the ProPhoto round
@@ -7312,6 +7811,33 @@ mod tests {
         assert_eq!(hidden.mask_coverage().expect("coverage"), MaskCoverage::default(), "no shown mask: 0");
     }
 
+    /// #865: the thumbnails of rule masks, drawn from the photo's own pixels at 96 px: white where the rule selects, black elsewhere; the
+    /// shown mask and its style stay as they were; an index that is no mask is left out.
+    #[test]
+    fn rule_masks_are_drawn_small_for_their_thumbnails() {
+        let bands = |x: u32, _| [[40u8, 100, 160, 220][(x / 32) as usize]; 3];
+        let Some(mut vp) = rgb_viewport(128, 16, bands) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        vp.masks = vec![lum_mask(0.5, 0.0, 1.0, 0.0, 0.0), lum_mask(0.0, 0.0, 0.3, 0.0, 0.0)];
+        vp.mask_overlay = 2;
+        vp.mask_overlay_style = masks::OVERLAY_HEAT;
+        let t = vp.mask_thumbs(&[1, 2, 3, 0]).expect("thumbnails");
+        assert_eq!(t.iter().map(|x| x.0).collect::<Vec<_>>(), vec![1, 2], "the two masks, not the indexes that are none");
+        let (_, w, h, a) = &t[0];
+        assert_eq!(a.len(), (*w * *h) as usize);
+        let at = |x: f32| a[((h / 2) * w + (x * *w as f32) as u32) as usize];
+        assert!(at(0.75) > 240 && at(0.25) < 15, "the right half is selected: {} and {}", at(0.75), at(0.25));
+        let (_, w2, h2, b) = &t[1];
+        let at2 = |x: f32| b[((h2 / 2) * w2 + (x * *w2 as f32) as u32) as usize];
+        assert!(at2(0.1) > 240 && at2(0.75) < 15, "the darkest band is selected by the other: {} and {}", at2(0.1), at2(0.75));
+        assert_eq!((vp.mask_overlay, vp.mask_overlay_style), (2, masks::OVERLAY_HEAT), "the shown mask and its style are put back");
+        let mut none = rgb_viewport(128, 16, bands).expect("viewport");
+        none.masks = vec![lum_mask(0.5, 0.0, 1.0, 0.0, 0.0)];
+        assert_eq!(none.mask_thumbs(&[1]).expect("thumbnails").len(), 1, "a mask can be drawn with none shown");
+    }
+
     fn mask_ref(target: u32, invert: bool, exposure: f32) -> masks::Mask {
         masks::Mask {
             invert: false,
@@ -7659,8 +8185,8 @@ mod tests {
         assert!(worst <= 3, "raster mask differs from the CPU mirror by {worst} levels");
     }
 
-    /// #749 slice 3: Auto Texture is a raster mask carrying a Texture local of the slider's top (+200), the raster being amount / 200. That is only the
-    /// amount the plan says if a mask of alpha `a` with a local Texture of +200 renders the same as the global slider at 200 `a`, so the picture is textured
+    /// #749 slice 3: Auto Texture is a raster mask carrying a Texture local of the slider's top (+500), the raster being amount / 500. That is only the
+    /// amount the plan says if a mask of alpha `a` with a local Texture of +500 renders the same as the global slider at 500 `a`, so the picture is textured
     /// (a flat one would pass for nothing) and the two are compared pixel by pixel. If this ever fails, fix the raster's mapping, not the shader.
     #[test]
     fn a_texture_mask_of_alpha_a_renders_as_the_global_slider_at_200_a() {
@@ -7694,7 +8220,7 @@ mod tests {
             let moved = plain.rgb.iter().zip(&want.rgb).filter(|(a, b)| (**a as i32 - **b as i32).abs() > 2).count();
             eprintln!("alpha {byte}/255: mask against the slider at {:.3}: worst {worst} levels, {off} bytes differ, the slider moved {moved} bytes", crate::TEXTURE_MAX * a);
             assert!(moved > 100, "the picture must be textured enough for Texture to show: {moved} bytes moved");
-            assert!(worst <= 2, "alpha {byte}: a mask of alpha a with Texture +200 must render as the slider at 200 a (worst {worst} levels)");
+            assert!(worst <= 2, "alpha {byte}: a mask of alpha a with Texture +500 must render as the slider at 500 a (worst {worst} levels)");
         }
     }
 
@@ -7964,6 +8490,71 @@ mod tests {
         synthetic_raw_wh(full, full)
     }
 
+    /// A raw whose value rises evenly from left (dark) to right (`peak`, of 4000): a bright-sky frame when `peak` is 1800 (scene-linear 0.45, which the
+    /// default look puts near 0.81 display-linear).
+    fn gradient_raw(full: u32, peak: u16) -> DecodedRaw {
+        let mut r = synthetic_raw_wh(full, full);
+        r.base_look = true; // a camera-matrix raw: it gets the default look (`gets_base_look`)
+        r.bayer = (0..full * full).map(|i| (100.0 + (peak as f32 - 100.0) * ((i % full) as f32 / full as f32)) as u16).collect();
+        r
+    }
+
+    /// The mean display luma (levels of 255) of the columns `from..to` (fractions of the width) of an export.
+    fn band_level(img: &ExportImage, from: f32, to: f32) -> f32 {
+        let (x0, x1) = ((from * img.w as f32) as u32, (to * img.w as f32) as u32);
+        let mut sum = 0.0f32;
+        let mut n = 0.0f32;
+        for y in 0..img.h {
+            for x in x0..x1 {
+                let i = ((y * img.w + x) * 3) as usize;
+                sum += 0.2126 * img.rgb[i] as f32 + 0.7152 * img.rgb[i + 1] as f32 + 0.0722 * img.rgb[i + 2] as f32;
+                n += 1.0;
+            }
+        }
+        sum / n
+    }
+
+    /// #489: Curve Highlights and Curve Lights did NOTHING on a raw (dE 0.00 on three real R5 frames, measured 2026-11-08): their bands were laid on
+    /// scene-linear luma, where a raw's brightest sky is 0.3 to 0.5, so no pixel reached the highlights band (0.6 and up) and the lights band
+    /// (0.35 to 0.9) sat on the sky. The default look then maps that range to 0.6 to 0.9. The curve now acts on what the default look made of the
+    /// pixel, the same as for a JPEG, so the rows move the picture where the words say.
+    #[test]
+    fn the_curve_highlights_and_lights_rows_move_a_raw_after_its_default_look() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        vp.load_decoded(&gradient_raw(512, 1800)).expect("load");
+        let render = |vp: &mut Viewport, hi: f32, lights: f32, darks: f32, shadows: f32| {
+            vp.params = PipelineParams::default();
+            vp.params.curve_highlights = hi;
+            vp.params.curve_lights = lights;
+            vp.params.curve_darks = darks;
+            vp.params.curve_shadows = shadows;
+            vp.export_fit_rgb8(256).expect("render")
+        };
+        let base = render(&mut vp, 0.0, 0.0, 0.0, 0.0);
+        let (sky, mid, dark) = ((0.85, 1.0), (0.45, 0.65), (0.05, 0.25));
+        assert!(band_level(&base, sky.0, sky.1) > 205.0, "the default look is on: the bright end is {}", band_level(&base, sky.0, sky.1));
+        let hi_up = render(&mut vp, 1.0, 0.0, 0.0, 0.0);
+        let hi_down = render(&mut vp, -1.0, 0.0, 0.0, 0.0);
+        let d = |a: &ExportImage, b: &ExportImage, band: (f32, f32)| band_level(a, band.0, band.1) - band_level(b, band.0, band.1);
+        assert!(d(&hi_up, &base, sky) >= 5.0, "Curve Highlights +100 lifts the bright end by {} levels", d(&hi_up, &base, sky));
+        assert!(d(&base, &hi_down, sky) >= 5.0, "Curve Highlights -100 darkens the bright end by {} levels", d(&base, &hi_down, sky));
+        assert!(d(&hi_up, &base, dark).abs() < 1.5, "and leaves the dark end alone ({} levels)", d(&hi_up, &base, dark));
+        let li_up = render(&mut vp, 0.0, 1.0, 0.0, 0.0);
+        let li_down = render(&mut vp, 0.0, -1.0, 0.0, 0.0);
+        assert!(d(&li_up, &base, mid) >= 5.0, "Curve Lights +100 lifts the middle by {} levels", d(&li_up, &base, mid));
+        assert!(d(&base, &li_down, mid) >= 5.0, "Curve Lights -100 darkens the middle by {} levels", d(&base, &li_down, mid));
+        assert!(d(&li_up, &base, dark).abs() < 1.5, "and leaves the dark end alone ({} levels)", d(&li_up, &base, dark));
+        // the two rows that already worked keep working
+        let dk_up = render(&mut vp, 0.0, 0.0, 1.0, 0.0);
+        let sh_up = render(&mut vp, 0.0, 0.0, 0.0, 1.0);
+        let moved = |a: &ExportImage| (0..10).map(|k| (band_level(a, k as f32 / 10.0, (k + 1) as f32 / 10.0) - band_level(&base, k as f32 / 10.0, (k + 1) as f32 / 10.0)).abs()).fold(0.0f32, f32::max);
+        assert!(moved(&dk_up) >= 5.0, "Curve Darks +100 still moves the picture ({} levels at most)", moved(&dk_up));
+        assert!(moved(&sh_up) >= 5.0, "Curve Shadows +100 still moves the picture ({} levels at most)", moved(&sh_up));
+    }
+
     /// [`synthetic_raw`] with sides of its own.
     fn synthetic_raw_wh(full_w: u32, full_h: u32) -> DecodedRaw {
         let (half_w, half_h) = (full_w / 2, full_h / 2);
@@ -7983,6 +8574,7 @@ mod tests {
             provisional: false,
             base_look: false,
             camera_model: String::new(),
+            shot_k: 6504.0,
             decode_ms: 0.0,
             profile_ms: 0.0,
             white: [4000; 3],

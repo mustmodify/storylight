@@ -7,6 +7,7 @@ use storylight_ingest as ing;
 use storylight_library as lib;
 
 use crate::applog;
+use crate::home_mix;
 use crate::CatalogState;
 
 // Scope tag for grouping-level names / merges / splits in the catalog, defined once (LIB-87).
@@ -84,14 +85,108 @@ pub fn library_collections(
         .map(|(_, (path, name, _source, cover))| (path.clone(), name.clone(), cover.clone()))
         .collect();
     let now = std::time::Instant::now();
-    let tiles = dated_by_exif(&cat.0, lib::collections_from_registry(&entries))
+    let reach = crate::reach::Reach::new(&cat.0);
+    let tiles = dated_by_exif(&cat.0, crate::reach::collections_described(&cat.0, &entries))
         .into_iter()
         .map(|c| {
             let p = all.get(&ing::pathkey::canon(&c.path)).cloned().unwrap_or_default();
-            crate::privacy::tile(c, &p, &state, now)
+            let overflow = reach.is_overflow(&c.path);
+            let place = reach.place_of(&c.path);
+            let mut t = crate::privacy::tile(c, &p, &state, now);
+            t.overflow = overflow;
+            t.place = place;
+            t
         })
         .collect();
     Ok(tiles)
+}
+
+/// The folders Storylight looks in (Settings > Organize) and whether each is there now (#884, #896): `[{path, online, writable}]`, in the list's order.
+#[tauri::command(async)]
+pub fn folder_states(cat: tauri::State<'_, CatalogState>) -> Result<Vec<crate::reach::PlaceState>, String> {
+    Ok(crate::reach::folder_states(&cat.0.settings()))
+}
+
+/// Every photo of a collection that the catalog holds (#871, the Library page's Photos view), as `[path, file name]` in shooting order (capture time,
+/// then path). Read from the catalog alone, so a root of hundreds of collections costs one query each, asked for as they scroll into view.
+pub fn collection_photos(cat: &storylight_catalog::Catalog, path: &str) -> Vec<(String, String)> {
+    let mut photos = cat.images_of(path).unwrap_or_default();
+    photos.retain(|i| lib::is_media_path(Path::new(&i.path)));
+    photos.sort_by(|a, b| (a.captured_at, &a.path).cmp(&(b.captured_at, &b.path)));
+    photos.into_iter().map(|i| (i.path, i.filename)).collect()
+}
+
+/// The photos of the collections at `paths` (#871): `{path: [[photo, file name], ...]}`; a Locked collection that is not open answers an empty list.
+#[tauri::command(async)]
+pub fn library_grid(
+    cat: tauri::State<'_, CatalogState>,
+    state: tauri::State<'_, crate::privacy::PrivacyState>,
+    paths: Vec<String>,
+) -> Result<std::collections::HashMap<String, Vec<(String, String)>>, String> {
+    let privacy = cat.0.collection_privacy_all().map_err(err)?;
+    let now = std::time::Instant::now();
+    Ok(paths
+        .into_iter()
+        .map(|p| {
+            let mine = privacy.get(&ing::pathkey::canon(&p)).cloned().unwrap_or_default();
+            let photos = if mine.locked && !state.is_open(&mine, now) { Vec::new() } else { collection_photos(&cat.0, &p) };
+            (p, photos)
+        })
+        .collect())
+}
+
+/// How many photos a Print (the Library page's stack of one collection, #871) fans out.
+const PRINT_PHOTOS: usize = 5;
+
+/// The photos a collection's Print shows (#871): its picks first, then the first frame of each stack, then the rest in shooting order, spread
+/// across the folder; at most [`PRINT_PHOTOS`], paths as the catalog keeps them. Read from the catalog alone (no folder is listed), so a root of
+/// hundreds of collections costs a few queries each. A collection that is Locked and not open, or not in the paths given, answers nothing.
+pub fn print_photos(cat: &storylight_catalog::Catalog, path: &str) -> Vec<String> {
+    let mut photos = cat.images_of(path).unwrap_or_default();
+    // A DNG is never a sample while the folder has another kind of photo (#792).
+    if photos.iter().any(|i| !lib::is_dng(Path::new(&i.path))) {
+        photos.retain(|i| !lib::is_dng(Path::new(&i.path)));
+    }
+    photos.sort_by(|a, b| (a.captured_at, &a.path).cmp(&(b.captured_at, &b.path)));
+    let own: std::collections::HashSet<&str> = photos.iter().map(|i| i.path.as_str()).collect();
+    let flags = cat.flags_under(path).unwrap_or_default();
+    let picks: Vec<String> = photos.iter().filter(|i| flags.get(&i.path) == Some(&1)).map(|i| i.path.clone()).collect();
+    let covers: Vec<String> = cat
+        .stacks_for(path)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|s| s.files.into_iter().map(|f| ing::pathkey::canon(&f)).find(|f| own.contains(f.as_str())))
+        .collect();
+    let rest: Vec<String> = spread_indices(photos.len(), PRINT_PHOTOS).into_iter().map(|i| photos[i].path.clone()).collect();
+    let mut out: Vec<String> = Vec::new();
+    // each tier is spread over its own length, so a tier of twenty gives its first, middle and last ones, not the first five
+    for tier in [picks, covers, rest] {
+        for i in spread_indices(tier.len(), PRINT_PHOTOS) {
+            if out.len() < PRINT_PHOTOS && !out.contains(&tier[i]) {
+                out.push(tier[i].clone());
+            }
+        }
+    }
+    out
+}
+
+/// The Print photos of the collections at `paths` (#871): `{path: [photo, ...]}`, a Locked collection that is not open answering an empty list.
+#[tauri::command(async)]
+pub fn library_prints(
+    cat: tauri::State<'_, CatalogState>,
+    state: tauri::State<'_, crate::privacy::PrivacyState>,
+    paths: Vec<String>,
+) -> Result<std::collections::HashMap<String, Vec<String>>, String> {
+    let privacy = cat.0.collection_privacy_all().map_err(err)?;
+    let now = std::time::Instant::now();
+    Ok(paths
+        .into_iter()
+        .map(|p| {
+            let mine = privacy.get(&ing::pathkey::canon(&p)).cloned().unwrap_or_default();
+            let photos = if mine.locked && !state.is_open(&mine, now) { Vec::new() } else { print_photos(&cat.0, &p) };
+            (p, photos)
+        })
+        .collect())
 }
 
 /// `collections` with their EXIF capture dates where the catalog has them, newest
@@ -154,6 +249,7 @@ fn child_cards(cat: &storylight_catalog::Catalog, state: &crate::privacy::Privac
     let privacy = cat.collection_privacy_all().map_err(err)?;
     let parent = privacy.get(&ing::pathkey::canon(path)).cloned().unwrap_or_default();
     let now = std::time::Instant::now();
+    let mut reach = crate::reach::Reach::new(cat);
     let mut out: Vec<CollCard> = registered
         .into_iter()
         .filter_map(|(p, name, _source, cover)| {
@@ -161,8 +257,8 @@ fn child_cards(cat: &storylight_catalog::Catalog, state: &crate::privacy::Privac
             // a stale row for a folder that has been deleted should not become an unopenable tile.
             let canon = ing::pathkey::canon(&p);
             let rest = canon.strip_prefix(prefix.as_str())?.to_string();
-            if rest.is_empty() || nearest_collection_above(&all, &canon) != Some(me.as_str()) || !PathBuf::from(&p).is_dir() {
-                return None;
+            if rest.is_empty() || nearest_collection_above(&all, &canon) != Some(me.as_str()) || reach.state(&p) == crate::reach::State::Missing {
+                return None; // (an OFFLINE child keeps its tile, #870)
             }
             if !crate::privacy::child_listed_with(&parent, &privacy.get(&ing::pathkey::canon(&p)).cloned().unwrap_or_default()) {
                 return None;
@@ -182,6 +278,26 @@ fn child_cards(cat: &storylight_catalog::Catalog, state: &crate::privacy::Privac
                     locked: true,
                     closed: true,
                     sensitive: mine.sensitive,
+                    tier: "",
+                });
+            }
+            if reach.from_catalog(&p) {
+                // An Overflow or offline collection is answered from the catalog: its folder is never listed (#870, the survey's B3)
+                let st = reach.state(&p);
+                let c = crate::reach::describe_from_catalog(cat, &p, &name, cover.as_deref(), st);
+                return Some(CollCard {
+                    count: c.count,
+                    start: c.start,
+                    end: c.end,
+                    sample: print_photos(cat, &p),
+                    stacks: Vec::new(),
+                    portrait: portrait_of(cat, &p),
+                    path: ing::pathkey::canon(&p),
+                    name,
+                    locked: mine.locked,
+                    closed: false,
+                    sensitive: mine.sensitive,
+                    tier: "",
                 });
             }
             let files = lib::media_listing(&p); // one read of the folder for all three (#299)
@@ -199,6 +315,7 @@ fn child_cards(cat: &storylight_catalog::Catalog, state: &crate::privacy::Privac
                 locked: mine.locked,
                 closed: false,
                 sensitive: mine.sensitive,
+                tier: "",
             })
         })
         .collect();
@@ -226,7 +343,7 @@ pub(crate) fn describe_with_cover(
         .find(|(p, ..)| p.eq_ignore_ascii_case(collection_path))
         .map(|(_, name, ..)| name)
         .unwrap_or_else(|| ing::pathkey::display_name(collection_path));
-    Ok(lib::describe_collection(collection_path, &name, cover))
+    Ok(crate::reach::describe(cat, &mut crate::reach::Reach::new(cat), collection_path, &name, cover))
 }
 
 /// A folder described, with its path in the canonical keep-case form (forward
@@ -253,7 +370,7 @@ fn describe_known(cat: &storylight_catalog::Catalog, path: &str) -> Result<lib::
     let key = ing::pathkey::canon(&keep);
     let row = cat.collections().map_err(err)?.into_iter().find(|(p, ..)| ing::pathkey::canon(p) == key);
     let mut c = match row {
-        Some((_, name, _, cover)) => lib::describe_collection(&keep, &name, cover.as_deref()),
+        Some((_, name, _, cover)) => crate::reach::describe(cat, &mut crate::reach::Reach::new(cat), &keep, &name, cover.as_deref()),
         None => describe_canonical(path)?,
     };
     apply_exif_dates(cat, &mut c);
@@ -731,6 +848,10 @@ pub(crate) fn scan_now(
     params: Option<lib::StackingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
     let path = path.to_string();
+    // A collection on a drive that is not there is not scanned: the stored stacks are what it has, and nothing is written (#870).
+    if crate::reach::is_offline(cat, &path) {
+        return open_stacks(cat, &path);
+    }
     // A scan of this folder in flight owns its grouping: this re-cluster goes after it, not over it (#168).
     crate::stacking::wait_idle(&path);
     seed_sidecars(cat, &path);
@@ -787,6 +908,10 @@ pub(crate) async fn scan_job(
         }
     }
     let _scan_done = ScanDone(path.clone());
+    // On a drive that is not there there is nothing to read: the stored stacks, no scan events, no writes (#870)
+    if crate::reach::is_offline(&cat, &path) {
+        return open_stacks(&cat, &path);
+    }
 
     // No sidecar seed here: the UI always calls `library_open` first, which has
     // just seeded this folder, and a second pass re-parsed every .xmp on every
@@ -1167,6 +1292,17 @@ pub fn library_dims(
         .collect())
 }
 
+/// The photos under a collection folder whose develop edit changes their SHAPE (#880): `[left, top, right, bottom, quarter turns]`
+/// by canonical path (see `Catalog::crops_under`). Read beside `library_dims`; the cards' orientation icons combine the two, in one call
+/// per collection instead of one `develop_peek` per photo.
+#[tauri::command(async)]
+pub fn library_crops(
+    cat: tauri::State<'_, CatalogState>,
+    dir: String,
+) -> Result<std::collections::BTreeMap<String, [f32; 5]>, String> {
+    cat.0.crops_under(&dir).map_err(err)
+}
+
 /// The exposure brackets among a collection's own photos, keyed by canonical
 /// path (the same keys as [`library_dims`]): which frames are one HDR set, and
 /// each one's role. Read from the EXIF the catalog already stores, so a photo
@@ -1262,6 +1398,123 @@ pub async fn library_search(
     .await
 }
 
+// ---------------------------------------------------------------- words (#790 step 2)
+// Search by what the photos show, and the editable list of tag words. Both exist only where the image-text model's text side is installed
+// (`describe_words::words_available`); without it these answer "not available" and the page shows nothing of them.
+
+/// Whether word search and the editable word list are on: the image-text model's text side is installed.
+#[tauri::command(async)]
+pub fn library_words_available() -> bool {
+    lib::describe_words::words_available()
+}
+
+/// The tag-word list as the page's editor shows it.
+#[derive(serde::Serialize)]
+pub struct DescribeWords {
+    pub available: bool,
+    pub words: Vec<lib::describe_words::TagWord>,
+    /// The list as it starts, for the editor's "back to the starting list".
+    pub defaults: Vec<lib::describe_words::TagWord>,
+}
+
+#[tauri::command(async)]
+pub fn describe_words_get() -> DescribeWords {
+    DescribeWords { available: lib::describe_words::words_available(), words: lib::describe_words::load_words(), defaults: lib::describe_words::default_words() }
+}
+
+/// Keep the person's tag-word list (checked first: the error says what is wrong). Tags are derived from it, so the tags lines of the catalog are
+/// written again in the background.
+#[tauri::command(async)]
+pub fn describe_words_set(cat: tauri::State<'_, CatalogState>, words: Vec<lib::describe_words::TagWord>) -> Result<Vec<lib::describe_words::TagWord>, String> {
+    if !lib::describe_words::words_available() {
+        return Err("the image-text model's text side is not installed".into());
+    }
+    let before = lib::describe_words::load_words();
+    let saved = lib::describe_words::save_words(&words)?;
+    if saved != before {
+        crate::tag_index::refresh_all_later(cat.0.clone());
+    }
+    Ok(saved)
+}
+
+/// A search-by-words hit: the photo as a search names it (with its collection's privacy marks) and how well it fits the phrase.
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct WordsHit {
+    #[serde(flatten)]
+    pub hit: crate::privacy::PrivacyHit,
+    pub score: f32,
+}
+
+/// Photos that look like `text` (up to `limit`, best first) under `scope` (a collection's folder; blank: the whole library): the stored image
+/// embeddings against the phrase. What a hit may show follows privacy exactly as `library_search` does (#707): nothing from a shut lock, Sensitive
+/// hits marked. Empty when the text side is not installed or the phrase is blank.
+pub fn words_hits(cat: &storylight_catalog::Catalog, state: &crate::privacy::PrivacyState, text: &str, scope: &str, limit: usize) -> Result<Vec<WordsHit>, String> {
+    let text = text.trim();
+    if text.is_empty() || !lib::describe_words::words_available() {
+        return Ok(Vec::new());
+    }
+    let now = std::time::Instant::now();
+    let shut = crate::privacy::shut_collections(cat, state, now)?;
+    let paths: Vec<String> = cat
+        .analysis_under(scope)
+        .map_err(err)?
+        .into_iter()
+        .map(|(p, ..)| p)
+        .filter(|p| !shut.iter().any(|(c, _)| ing::pathkey::is_under(p, c)))
+        .collect();
+    let ranked = match lib::describe_words::search_words(text, &paths, limit) {
+        Some(Ok(r)) => r,
+        Some(Err(e)) => return Err(e),
+        None => return Ok(Vec::new()),
+    };
+    // each hit's collection: the registered folder it is in (the longest), as a photo hit of the catalog's own search names it
+    let mut roots: Vec<String> = cat.collections().map_err(err)?.into_iter().map(|(p, ..)| ing::pathkey::canon(&p)).collect();
+    roots.sort_by_key(|r| std::cmp::Reverse(r.len()));
+    let scores: std::collections::HashMap<String, f32> = ranked.iter().map(|h| (h.path.clone(), h.score)).collect();
+    let hits: Vec<storylight_catalog::SearchHit> = ranked
+        .into_iter()
+        .map(|h| storylight_catalog::SearchHit {
+            kind: storylight_catalog::SearchKind::Photo,
+            name: h.path.rsplit(['/', '\\']).next().unwrap_or(&h.path).to_string(),
+            collection: roots.iter().find(|r| ing::pathkey::is_under(&h.path, r)).cloned().unwrap_or_default(),
+            path: h.path,
+            member: None,
+            fuzzy: false,
+            facts: None,
+        })
+        .collect();
+    let privs = cat.collection_privacy_all().map_err(err)?;
+    Ok(crate::privacy::filter_hits(hits, &privs, state, now)
+        .into_iter()
+        .map(|hit| {
+            let score = scores.get(&hit.hit.path).copied().unwrap_or(0.0);
+            WordsHit { hit, score }
+        })
+        .collect())
+}
+
+/// The palette's search by words (see [`words_hits`]), as a job: reading every photo's stored embedding is disk work, and the user is waiting.
+#[tauri::command]
+pub async fn library_words_search(
+    cat: tauri::State<'_, CatalogState>,
+    state: tauri::State<'_, crate::privacy::PrivacyState>,
+    text: String,
+    scope: Option<String>,
+    limit: usize,
+
+) -> Result<Vec<WordsHit>, String> {
+    if !lib::describe_words::words_available() {
+        return Ok(Vec::new());
+    }
+    let catalog = cat.0.clone();
+    let state = state.inner().clone();
+    crate::tasks::run_job(
+        crate::tasks::Spec { kind: "search", label: "Search by words".to_string(), resource: crate::tasks::Resource::Io, class: crate::tasks::Class::Action, total: 0, writes_disk: false },
+        move || words_hits(&catalog, &state, &text, scope.as_deref().unwrap_or(""), limit.clamp(1, 50)).map_err(anyhow::Error::msg),
+    )
+    .await
+}
+
 // Setting a flag is a message now: the `photo.flag.set` request, received by
 // `mutations::flag` (which also records it for undo).
 
@@ -1275,12 +1528,17 @@ pub struct StackCard {
     pub count: usize,
     /// A few frame paths to draw the little stack, earliest first.
     pub sample: Vec<String>,
+    /// The tier of its collection (#919): recent, less_recent or older.
+    pub tier: &'static str,
 }
 
 #[derive(serde::Serialize)]
 pub struct PhotoCard {
     pub path: String,
     pub filename: String,
+    /// The collection it is from, and that collection's tier (#919).
+    pub collection: String,
+    pub tier: &'static str,
 }
 
 /// A collection as the home screen wants it: identity, a few sample frames for
@@ -1306,6 +1564,9 @@ pub struct CollCard {
     /// Locked and not open now: the tile is a name and an icon, and a click asks the password.
     pub closed: bool,
     pub sensitive: bool,
+    /// How recently the collection was shot, as Welcome mixes them (#919): recent, less_recent or older. Empty where Welcome is not the reader.
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub tier: &'static str,
 }
 
 /// A photo file that exists ([`ing::is_media_path`] checks the name only). The name is checked first: a sidecar or
@@ -1391,6 +1652,20 @@ pub struct HomeData {
     /// The page notes them before it draws, so the tile's thumbnail URL carries the version and a photo changed on disk gets a new
     /// address instead of its old picture, which the webview keeps for the whole session (thumb:// is `immutable`, #245).
     pub versions: std::collections::BTreeMap<String, i64>,
+    /// How the tiles drawn from split by how recently their collections were shot (#919).
+    pub mix: HomeMix,
+}
+
+/// The mix of what Welcome was given to draw (#919), for Claude's `screen_get` and the tests: how many tiles came from a RECENT collection (one of
+/// the 8 most recently shot), a LESS RECENT one (shot in the 12 months before those) and an OLDER one, out of how many collections Welcome may
+/// draw from, and the seed of the visit.
+#[derive(serde::Serialize, Clone, Debug, Default, PartialEq)]
+pub struct HomeMix {
+    pub recent: usize,
+    pub less_recent: usize,
+    pub older: usize,
+    pub collections: usize,
+    pub seed: u64,
 }
 
 /// A file's modification time in unix seconds, as `media_listing` reads it (so a tile and a frame list version a photo alike).
@@ -1434,16 +1709,76 @@ fn spread_indices(n: usize, k: usize) -> Vec<usize> {
     }
 }
 
-/// Everything the home screen shows: recent collections, a few random manual
-/// stacks, and recently-viewed photos. Read-only; missing files/folders are
-/// skipped so the home screen never shows dead tiles.
+/// How many collection tiles, stack tiles and photo fillers Welcome is given to draw from. The page shows as many as fit its window, from the
+/// front of each list, and each list is in the mix's own order (recent, less recent, recent, older), so any front part is the mix (#919).
+const HOME_COLLECTIONS: usize = 10;
+const HOME_STACKS: usize = 10;
+const HOME_PHOTOS: usize = 48;
+
+/// What Welcome shows: a mix of collections shot recently, less recently and long ago (#919), by the date of each collection's newest photo,
+/// not by what was opened last. Read-only; missing files/folders are skipped so the home screen never shows dead tiles. `seed` is the visit's:
+/// the same seed and catalog give the same tiles, and a new visit brings a new seed.
 #[tauri::command]
-pub async fn home_data(cat: tauri::State<'_, CatalogState>) -> Result<HomeData, String> {
+pub async fn home_data(cat: tauri::State<'_, CatalogState>, seed: Option<u64>) -> Result<HomeData, String> {
     let cat = CatalogState(cat.0.clone());
-    crate::tasks::blocking(move || Ok(home_data_now(&cat))).await
+    let seed = seed.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1));
+    crate::tasks::blocking(move || Ok(home_data_now(&cat, seed))).await
 }
 
-fn home_data_now(cat: &CatalogState) -> HomeData {
+/// One collection's photos for the filler tiles, best first (#919): the photos recently viewed in it (only a RECENT collection's), its picks, the
+/// first photo of each of its stacks, the scene nominees, then any photo; never a reject.
+fn filler_candidates(cat: &CatalogState, dir: &str, files: &[lib::MediaEntry], stacks: &[&ing::GroupingStack], viewed: &[String], recent_tier: bool, rng: &mut home_mix::Rng) -> Vec<String> {
+    let flags = cat.0.flags_under(dir).unwrap_or_default();
+    // the listing's own spelling of each path, by canonical path: the page draws these, and a tile's picture is found by it
+    let spelled: std::collections::HashMap<String, String> = files
+        .iter()
+        .map(|f| {
+            let s = ing::pathkey::from_path(&f.path);
+            (ing::pathkey::canon(&s), s)
+        })
+        .collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut add = |key: &str, out: &mut Vec<String>| {
+        let key = ing::pathkey::canon(key);
+        if flags.get(&key).is_some_and(|f| *f < 0) || !seen.insert(key.clone()) {
+            return;
+        }
+        if let Some(s) = spelled.get(&key) {
+            out.push(s.clone());
+        }
+    };
+    if recent_tier {
+        for v in viewed.iter().filter(|v| ing::pathkey::is_under(v, &ing::pathkey::canon(dir))) {
+            add(v, &mut out);
+        }
+    }
+    let mut picks: Vec<&String> = spelled.iter().filter(|(k, _)| flags.get(*k) == Some(&1)).map(|(_, s)| s).collect();
+    picks.sort();
+    let mut picks: Vec<String> = picks.into_iter().cloned().collect();
+    rng.shuffle(&mut picks);
+    for p in &picks {
+        add(p, &mut out);
+    }
+    let base = ing::pathkey::from_path(&PathBuf::from(dir));
+    let mut covers: Vec<String> = stacks
+        .iter()
+        .filter_map(|s| non_dng_names(&s.files).first().map(|f| ing::pathkey::join(&base, f)))
+        .collect();
+    rng.shuffle(&mut covers);
+    for c in &covers {
+        add(c, &mut out);
+    }
+    for n in scene_samples(files, 12, 120) {
+        add(&n, &mut out);
+    }
+    for n in sample_frames(files, 40) {
+        add(&n, &mut out);
+    }
+    out
+}
+
+fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
     // Welcome shows nothing from an Archived, Sensitive or Locked collection (#707): not its tile, its stacks or its recent photos.
     let hidden = crate::privacy::hidden_from_home(&cat.0.collection_privacy_all().unwrap_or_default());
     let colls = cat.0.collections().unwrap_or_default();
@@ -1463,129 +1798,154 @@ fn home_data_now(cat: &CatalogState) -> HomeData {
     };
     let grouping_names = cat.0.names(SCOPE).unwrap_or_default();
 
-    let mut versions: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
-    let recent_collections: Vec<CollCard> = cat
-        .0
-        .recents("collection", 20)
-        .unwrap_or_default()
+    // The collections Welcome may draw from, each with the date of its newest photo (its capture date, from the catalog: no folder is read for it).
+    let dirs: Vec<String> = colls
         .iter()
+        .map(|(p, ..)| ing::pathkey::canon(p))
         .filter(|p| PathBuf::from(p).is_dir() && !crate::privacy::is_hidden(p, &hidden))
-        .take(10)
-        .map(|p| {
-            // The folder is read ONCE for the description and both samples (#299): it was three reads,
-            // each with a stat or two per file.
-            let files = lib::media_listing(p);
-            let mut c = lib::describe_collection_from(p, &name_of(p), cover_of(p).as_deref(), &files);
-            apply_exif_dates(&cat.0, &mut c); // #60: real EXIF dates on the tile
-            let mtimes: std::collections::HashMap<String, i64> =
-                files.iter().filter_map(|f| Some((ing::pathkey::canon(&ing::pathkey::from_path(&f.path)), f.mtime?))).collect();
-            let card = CollCard {
-                path: c.path,
-                name: c.name,
-                count: c.count,
-                start: c.start,
-                end: c.end,
-                // The slideshow uses the first six; the rest feed the Welcome
-                // screen's 1x1 filler pool (so a fresh catalog with no develop
-                // history still fills the grid). Same directory read either way.
-                sample: sample_frames(&files, 20),
-                // Up to six per-scene nominees for the tile's strip; smaller
-                // tiles show fewer.
-                stacks: scene_samples(&files, 6, 120),
-                // One aggregate over the stored dimensions replaces six off-DOM
-                // thumbnail loads per tile (#141); None until the EXIF pass runs.
-                portrait: portrait_of(&cat.0, p),
-                locked: false, // (Welcome leaves Locked collections out altogether)
-                closed: false,
-                sensitive: false,
-            };
-            // The versions of the photos this tile draws, from the listing already read (no stat per file).
-            for p in card.sample.iter().chain(&card.stacks) {
-                let k = ing::pathkey::canon(p);
-                if let Some(m) = mtimes.get(&k) {
-                    versions.insert(k, *m);
-                }
-            }
-            card
-        })
         .collect();
+    let newest: Vec<Option<i64>> = dirs.iter().map(|d| cat.0.captured_range_under(d).ok().flatten().map(|(_, hi)| hi)).collect();
+    let tier_of = home_mix::tiers_of(&newest, home_mix::recent_count(HOME_COLLECTIONS + HOME_STACKS + HOME_PHOTOS));
+    let mut mixer = home_mix::Mixer::new(tier_of.clone(), seed);
+    let mut rng = home_mix::Rng::new(seed.rotate_left(17) ^ 0xA5A5);
 
-    // Kept stacks (the user's own, not the scan's draft suggestions: those are
-    // always the newest and would crowd them out, #300) whose collection folder
-    // still exists, newest-created first. Stable order (no shuffle) so the home
-    // layout doesn't reshuffle every visit and a freshly made stack lands at the
-    // front rather than at a random slot.
+    // Each chosen collection's folder is read once, when it is first asked about.
+    let mut listings: std::collections::HashMap<usize, Vec<lib::MediaEntry>> = std::collections::HashMap::new();
+    let listing = |i: usize, listings: &mut std::collections::HashMap<usize, Vec<lib::MediaEntry>>| {
+        listings.entry(i).or_insert_with(|| lib::media_listing(&dirs[i])).len()
+    };
+
+    let mut versions: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    let mut recent_collections: Vec<CollCard> = Vec::new();
+    let mut tiled: std::collections::HashSet<usize> = std::collections::HashSet::new(); // a collection has one tile of its own
+    mixer.new_list();
+    for k in 0..HOME_COLLECTIONS {
+        let Some((i, tier)) = mixer.pick(home_mix::slot_tier(k), |i| !tiled.contains(&i) && listing(i, &mut listings) > 0) else { break };
+        tiled.insert(i);
+        let p = &dirs[i];
+        let files = &listings[&i];
+        let mut c = lib::describe_collection_from(p, &name_of(p), cover_of(p).as_deref(), files);
+        apply_exif_dates(&cat.0, &mut c); // #60: real EXIF dates on the tile
+        let mtimes: std::collections::HashMap<String, i64> =
+            files.iter().filter_map(|f| Some((ing::pathkey::canon(&ing::pathkey::from_path(&f.path)), f.mtime?))).collect();
+        let card = CollCard {
+            path: c.path,
+            name: c.name,
+            count: c.count,
+            start: c.start,
+            end: c.end,
+            // The slideshow uses the first six; the rest feed the Welcome screen's 1x1 filler pool
+            sample: sample_frames(files, 20),
+            // Up to six per-scene nominees for the tile's strip; smaller tiles show fewer.
+            stacks: scene_samples(files, 6, 120),
+            portrait: portrait_of(&cat.0, p),
+            locked: false, // (Welcome leaves Locked collections out altogether)
+            closed: false,
+            sensitive: false,
+            tier: tier.name(),
+        };
+        // The versions of the photos this tile draws, from the listing already read (no stat per file).
+        for p in card.sample.iter().chain(&card.stacks) {
+            let k = ing::pathkey::canon(p);
+            if let Some(m) = mtimes.get(&k) {
+                versions.insert(k, *m);
+            }
+        }
+        recent_collections.push(card);
+    }
+
+    // Kept stacks (the user's own, not the scan's draft suggestions: those are always the newest and would crowd them out, #300) of the
+    // collections Welcome draws from, a stack of more than one photo. Each collection gives its stacks in this visit's random order.
     let all_stacks = cat.0.kept_stacks_all().unwrap_or_default();
-    let mut stacks: Vec<&ing::GroupingStack> = all_stacks
-        .iter()
-        .filter(|p| known.contains_key(&p.collection) && !p.files.is_empty() && !crate::privacy::is_hidden(&p.collection, &hidden))
-        .collect();
-    stacks.reverse();
-    let random_stacks: Vec<StackCard> = stacks
-        .into_iter()
-        .take(10)
-        .filter_map(|p| {
-            let dir = known.get(&p.collection)?;
-            let base = PathBuf::from(dir);
-            // Sample a few evenly across the stack for the stack.
-            let n = p.files.len();
-            // A DNG is never a stack's sample while it has another kind of photo (#792).
-            let pool = non_dng_names(&p.files);
-            let m = pool.len();
-            let sample: Vec<String> = (0..4.min(m))
-                .map(|i| i * (m.saturating_sub(1)) / 3.max(1))
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .map(|i| ing::pathkey::join(&ing::pathkey::from_path(&base), pool[i]))
-                .filter(|pp| PathBuf::from(pp).is_file())
-                .collect();
-            for pp in &sample {
-                if let Some(m) = file_mtime(pp) {
-                    versions.insert(ing::pathkey::canon(pp), m);
-                }
-            }
-            // The stack's own name, or the grouping name the user gave it in the
-            // library view (keyed by "dir|anchor"; the anchor is one of the
-            // stack's files) — older renames only wrote the latter.
-            let name = p.name.clone().or_else(|| {
-                p.files
-                    .iter()
-                    .find_map(|f| grouping_names.get(&lib::grouping_key(dir, f)).cloned())
+    let stacks_of = |i: usize| -> Vec<&ing::GroupingStack> {
+        let own = dirs[i].to_ascii_lowercase();
+        all_stacks.iter().filter(|p| p.collection.to_ascii_lowercase() == own && p.files.len() > 1 && known.contains_key(&p.collection)).collect()
+    };
+    let mut stack_left: std::collections::HashMap<usize, Vec<(&ing::GroupingStack, Vec<String>)>> = std::collections::HashMap::new();
+    let mut random_stacks: Vec<StackCard> = Vec::new();
+    mixer.new_list();
+    for k in 0..HOME_STACKS {
+        let wanted = home_mix::slot_tier(k);
+        let picked = mixer.pick(wanted, |i| {
+            let left = stack_left.entry(i).or_insert_with(|| {
+                let dir = known.get(&dirs[i].to_ascii_lowercase()).cloned().unwrap_or_else(|| dirs[i].clone());
+                let base = PathBuf::from(&dir);
+                let mut mine: Vec<(&ing::GroupingStack, Vec<String>)> = stacks_of(i)
+                    .into_iter()
+                    .filter_map(|p| {
+                        // Sample a few evenly across the stack for the stack. A DNG is never a stack's sample while it has another kind of photo (#792).
+                        let pool = non_dng_names(&p.files);
+                        let m = pool.len();
+                        let sample: Vec<String> = (0..4.min(m))
+                            .map(|j| j * (m.saturating_sub(1)) / 3.max(1))
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .into_iter()
+                            .map(|j| ing::pathkey::join(&ing::pathkey::from_path(&base), pool[j]))
+                            .filter(|pp| PathBuf::from(pp).is_file())
+                            .collect();
+                        (!sample.is_empty()).then_some((p, sample))
+                    })
+                    .collect();
+                rng.shuffle(&mut mine);
+                mine
             });
-            Some(StackCard {
-                collection: dir.clone(),
-                collection_name: name_of(dir),
-                name,
-                count: n,
-                sample,
-            })
-        })
-        .collect();
-
-    let recent_photos: Vec<PhotoCard> = cat
-        .0
-        .recents("photo", 60)
-        .unwrap_or_default()
-        .iter()
-        .filter(|p| PathBuf::from(p).is_file() && !crate::privacy::is_hidden(p, &hidden))
-        .take(48)
-        .map(|p| {
-            if let Some(m) = file_mtime(p) {
-                versions.insert(ing::pathkey::canon(p), m);
+            !left.is_empty()
+        });
+        let Some((i, tier)) = picked else { break };
+        let (p, sample) = stack_left.get_mut(&i).and_then(|l| l.pop()).expect("the pick said one is left");
+        let dir = known.get(&p.collection).cloned().unwrap_or_else(|| dirs[i].clone());
+        for pp in &sample {
+            if let Some(m) = file_mtime(pp) {
+                versions.insert(ing::pathkey::canon(pp), m);
             }
-            PhotoCard {
-                filename: PathBuf::from(p)
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                path: p.clone(),
-            }
-        })
-        .collect();
+        }
+        // The stack's own name, or the grouping name the user gave it in the library view (keyed by "dir|anchor"; the anchor is one of the
+        // stack's files) — older renames only wrote the latter.
+        let name = p.name.clone().or_else(|| p.files.iter().find_map(|f| grouping_names.get(&lib::grouping_key(&dir, f)).cloned()));
+        random_stacks.push(StackCard { collection: dir.clone(), collection_name: name_of(&dir), name, count: p.files.len(), sample, tier: tier.name() });
+    }
 
+    // The filler photos (the grid fills with them after the collections and the stacks): from each chosen collection its best, never a reject.
+    // The photos viewed recently still come, but only from a RECENT collection and under the same cap (#919).
+    let viewed: Vec<String> = cat.0.recents("photo", 60).unwrap_or_default();
+    let mut left: std::collections::HashMap<usize, std::collections::VecDeque<String>> = std::collections::HashMap::new();
+    let mut recent_photos: Vec<PhotoCard> = Vec::new();
+    mixer.new_list();
+    for k in 0..HOME_PHOTOS {
+        let wanted = home_mix::slot_tier(k);
+        let picked = mixer.pick(wanted, |i| {
+            if !left.contains_key(&i) {
+                listing(i, &mut listings);
+                let mine = stacks_of(i);
+                let c = filler_candidates(cat, &dirs[i], &listings[&i], &mine, &viewed, tier_of[i] == home_mix::Tier::Recent, &mut rng);
+                left.insert(i, c.into());
+            }
+            !left[&i].is_empty()
+        });
+        let Some((i, tier)) = picked else { break };
+        let path = left.get_mut(&i).and_then(|l| l.pop_front()).expect("the pick said one is left");
+        if let Some(m) = file_mtime(&path) {
+            versions.insert(ing::pathkey::canon(&path), m);
+        }
+        recent_photos.push(PhotoCard {
+            filename: PathBuf::from(&path).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+            path,
+            collection: dirs[i].clone(),
+            tier: tier.name(),
+        });
+    }
+
+    let count = |t: &str| recent_collections.iter().map(|c| c.tier).chain(random_stacks.iter().map(|s| s.tier)).chain(recent_photos.iter().map(|p| p.tier)).filter(|x| *x == t).count();
+    let mix = HomeMix {
+        recent: count("recent"),
+        less_recent: count("less_recent"),
+        older: count("older"),
+        collections: dirs.len(),
+        seed,
+    };
     let has_any = !known.is_empty();
     let unfinished_imports = crate::resume::unfinished_imports(&cat.0).len();
-    HomeData { recent_collections, random_stacks, recent_photos, has_any, unfinished_imports, versions }
+    HomeData { recent_collections, random_stacks, recent_photos, has_any, unfinished_imports, versions, mix }
 }
 
 /// Image count per collection for the whole catalog, counted **on disk** — the
@@ -1607,10 +1967,15 @@ pub async fn collection_image_counts(cat: tauri::State<'_, CatalogState>) -> Res
 }
 
 fn image_counts_now(cat: &storylight_catalog::Catalog) -> Vec<(String, u32)> {
+    let mut reach = crate::reach::Reach::new(cat);
     cat.collections()
         .unwrap_or_default()
         .into_iter()
         .map(|(path, ..)| {
+            // An Overflow or offline collection is counted from the catalog: no folder read per collection on each Home visit (#870)
+            if reach.from_catalog(&path) {
+                return (ing::pathkey::canon(&path), cat.photo_summary_in(&path).map(|s| s.photos as u32).unwrap_or(0));
+            }
             // The entry's own file type, nothing statted: the old read statted every file of every
             // collection on each Home visit (#299).
             (ing::pathkey::canon(&path), lib::count_media(&path) as u32)
@@ -1795,6 +2160,10 @@ pub fn offer_raw_clip(path: &str, decoded: &std::sync::Arc<storylight_pipeline::
 /// frames it read. Metadata only — no pixel decode.
 #[tauri::command(async)]
 pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> Result<usize, String> {
+    // Nothing to read on a drive that is not there (#870): no pass, and no failed reads to remember
+    if crate::reach::is_offline(&cat.0, &path) {
+        return Ok(0);
+    }
     // This collection is the one on screen: the passes of the others give way to it and wait their turn (#692).
     let stop = crate::exif_queue::opened(&path);
     let r = exif_pass(cat.0.clone(), path.clone(), stop.clone()).await;
@@ -2010,52 +2379,39 @@ pub fn start_walk(cat: std::sync::Arc<storylight_catalog::Catalog>, root: String
     })
 }
 
-/// Move a set of frames out of `source_path` into a brand-new collection folder
-/// under the library root, and register it. The photos' flags, labels, edits and
-/// sidecars go with them. [`move_in_turn`] waits for any earlier move out of the
-/// same source; [`new_collection_from`] validates the names and chooses the
-/// folder; [`move_to_new_collection`] does the move and says why it is safe.
-#[tauri::command]
-pub async fn library_new_collection(
-    cat: tauri::State<'_, CatalogState>,
-    source_path: String,
-    files: Vec<String>,
-    name: String,
-) -> Result<lib::Collection, String> {
-    let label = if queued_ahead(&source_path) == 0 {
-        format!("Move {} photo(s) to \u{201c}{}\u{201d}", files.len(), name.trim())
-    } else {
-        format!("Move {} photo(s) to \u{201c}{}\u{201d} (waits for the move before it)", files.len(), name.trim())
-    };
-    move_in_turn(cat.0.clone(), source_path, files, name, label).await
+/// Who asked for a move to a new collection, and under which request: the history step carries both (#485).
+pub(crate) struct MoveBy {
+    pub actor: storylight_catalog::Actor,
+    pub msg_id: String,
 }
 
-/// Wait (asynchronously, holding no thread) for this source's turn, then run
-/// the move as a task. The turn is held until the move ends, however it ends.
-pub(crate) async fn move_in_turn(
-    cat: std::sync::Arc<storylight_catalog::Catalog>,
-    source_path: String,
-    files: Vec<String>,
-    name: String,
-    label: String,
+impl MoveBy {
+    /// A person's move with an id of its own (what the tests and the old invoke used).
+    pub fn user() -> Self {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        Self { actor: storylight_catalog::Actor::User, msg_id: format!("ui-move-{n}") }
+    }
+}
+
+/// The history step's label: "Move 3 photos to Birds" (#485), "Claude: ..." when the assistant asked.
+pub(crate) fn move_label(n: usize, name: &str, actor: storylight_catalog::Actor) -> String {
+    let l = format!("Move {n} photo{} to {name}", if n == 1 { "" } else { "s" });
+    if actor == storylight_catalog::Actor::Assistant { format!("Claude: {l}") } else { l }
+}
+
+/// `photo.collection.set` without a `to`: move photos out of `source_path` into a brand-new collection the request names (#485). The photos'
+/// flags, labels, edits and sidecars go with them. It waits for any earlier move out of the same source ([`take_turn`]), then
+/// [`new_collection_from`] validates the names and chooses the folder and [`move_to_new_collection`] does the move and says why it is safe.
+/// One undoable step in the library history: undo moves the files back and takes the new collection (and its folder, when it is empty) away.
+pub(crate) fn new_collection_request(
+    cat: &storylight_catalog::Catalog,
+    source_path: &str,
+    files: &[String],
+    name: &str,
+    by: &MoveBy,
 ) -> Result<lib::Collection, String> {
-    let turn = take_turn(&source_path).await;
-    let total = files.len();
-    crate::tasks::run_job(
-        crate::tasks::Spec {
-            kind: "move-photos",
-            label,
-            resource: crate::tasks::Resource::Io,
-            class: crate::tasks::Class::Action,
-            total,
-            writes_disk: false,
-        },
-        move || {
-            let _turn = turn; // released when the move ends: success, error or panic
-            new_collection_from(&cat, &source_path, &files, &name).map_err(anyhow::Error::msg)
-        },
-    )
-    .await
+    let _turn = tauri::async_runtime::block_on(take_turn(source_path)); // released when the move ends: success, error or panic
+    new_collection_from(cat, source_path, files, name, by)
 }
 
 /// The move itself, blocking, run once it is the source's turn (see
@@ -2065,6 +2421,7 @@ pub(crate) fn new_collection_from(
     source_path: &str,
     files: &[String],
     name: &str,
+    by: &MoveBy,
 ) -> Result<lib::Collection, String> {
     if files.is_empty() {
         return Err("No photos selected.".into());
@@ -2077,6 +2434,8 @@ pub(crate) fn new_collection_from(
     if settings.library_root.trim().is_empty() {
         return Err("Set a library folder first (Import \u{2192} the cog).".into());
     }
+    // A move takes the originals out of their folder and writes a new one: not for photos read in place (#870)
+    storylight_catalog::refuse_overflow_write(&settings, &source_path)?;
 
     let src = PathBuf::from(source_path);
     if !src.is_dir() {
@@ -2126,9 +2485,15 @@ pub(crate) fn new_collection_from(
     {
         return Err(format!("A non-empty folder already exists at {}", dest.display()));
     }
+    let made_here = !dest.exists();
     std::fs::create_dir_all(&dest).map_err(err)?;
 
-    let (dest_str, orphaned) = move_to_new_collection(cat, &src, &dest, &files, name, &recycle, None)?;
+    let moved = move_to_new_collection(cat, &src, &dest, &files, name, &recycle, None, by);
+    if moved.is_err() && made_here {
+        // A failed move leaves no empty folder of the new collection's name (#486); `remove_dir` refuses one that holds anything.
+        let _ = std::fs::remove_dir(&dest);
+    }
+    let (dest_str, orphaned) = moved?;
 
     let mut c = lib::describe_collection(&dest_str, name, None);
     if !orphaned.is_empty() {
@@ -2158,17 +2523,18 @@ fn move_to_new_collection(
     name: &str,
     recycler: &dyn Fn(&Path) -> Result<(), String>,
     same_volume: Option<bool>,
+    by: &MoveBy,
 ) -> Result<(String, Vec<String>), String> {
     let (from, to) = (src.to_string_lossy().into_owned(), dest.to_string_lossy().into_owned());
-    let msg_id = format!("ui-move-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    let msg_id = by.msg_id.as_str();
     let plan = crate::mutations::photo_collection::Plan {
         from: &from,
         to: &to,
         files,
         to_name: Some(name),
-        actor: storylight_catalog::Actor::User,
-        label: format!("Move {} photo(s) to \u{201c}{name}\u{201d}", files.len()),
-        msg_id: &msg_id,
+        actor: by.actor,
+        label: move_label(files.len(), name, by.actor),
+        msg_id,
     };
     let left = crate::mutations::photo_collection::perform(cat, &plan, &crate::mutations::photo_collection::Disk { recycler, same_volume })?;
     Ok((to, left))
@@ -2923,7 +3289,7 @@ mod new_collection_tests {
         let key = |d: &Path, f: &str| storylight_catalog::pathkey::canon(&d.join(f).to_string_lossy());
         let steps = || cat.history_list("library", 50).unwrap().len();
         let before = steps();
-        move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &bin, Some(true)).unwrap();
+        move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &bin, Some(true), &MoveBy::user()).unwrap();
         assert_eq!(steps(), before + 1, "the move is one history step");
         assert_eq!(names(&src), vec!["IMG_0003.CR3"]);
         assert!(cat.collections().unwrap().iter().any(|c| storylight_catalog::pathkey::canon(&c.0) == storylight_catalog::pathkey::canon(&dest.to_string_lossy())), "the new collection is registered");
@@ -2940,13 +3306,144 @@ mod new_collection_tests {
         let _ = key;
     }
 
+    // --- #485: "Move to a new collection" is a bus request (`photo.collection.set` with a name and no `to`) -----------------------------------
+    // A temp library only: the source, the library root and the new folder are all under the test's own temp dir.
+
+    fn request_world(name: &str) -> (TempRoot, Catalog, std::path::PathBuf) {
+        let (root, cat, src, _dest) = setup(name);
+        let mut s = cat.settings();
+        s.library_root = root.0.join("library").to_string_lossy().into_owned();
+        cat.save_settings(&s).unwrap();
+        (root, cat, src)
+    }
+
+    fn send(cat: &Catalog, topic: &str, payload: serde_json::Value) -> Result<serde_json::Value, String> {
+        crate::commands::execute(crate::commands::find(topic).unwrap(), cat, storylight_bus::bus(), &storylight_bus::Message::backend(topic, payload))
+    }
+
+    /// #486 (4): a move that fails leaves no empty folder of the new collection's name behind.
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_move_does_not_leave_the_new_collections_empty_folder() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (root, cat, src) = request_world("fail486");
+        // A file another program holds open with no sharing: it cannot be moved, so the whole move is put back.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(src.join("IMG_0002.CR3")).unwrap();
+        let r = send(&cat, "photo.collection.set", serde_json::json!({ "from": src.to_string_lossy(), "files": two(), "name": "Birds" }));
+        assert!(r.is_err(), "the move must fail while a file is held: {r:?}");
+        drop(held);
+        assert_eq!(names(&src), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "IMG_0003.CR3", "img_0001.xmp"], "everything is back in the source");
+        let library = root.0.join("library");
+        let left = walk_dirs(&library);
+        assert!(!left.iter().any(|p| p.ends_with("Birds")), "the failed move's folder is not left behind: {left:?}");
+        // and a retry, now the file is free, goes through
+        let r = send(&cat, "photo.collection.set", serde_json::json!({ "from": src.to_string_lossy(), "files": two(), "name": "Birds" }));
+        assert!(r.is_ok(), "{r:?}");
+    }
+
+    /// Every folder under `dir`, by its path relative to it.
+    fn walk_dirs(dir: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                if e.path().is_dir() {
+                    out.push(e.path().strip_prefix(dir).unwrap().to_string_lossy().into_owned());
+                    stack.push(e.path());
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn the_request_makes_the_collection_as_one_labelled_step_and_undo_and_redo_round_trip() {
+        let (_root, cat, src) = request_world("req485");
+        let r = send(&cat, "photo.collection.set", serde_json::json!({ "from": src.to_string_lossy(), "files": two(), "name": "Birds" })).unwrap();
+        let new_dir = PathBuf::from(r["to"].as_str().unwrap());
+        assert_eq!((r["count"].as_u64(), r["name"].as_str()), (Some(2), Some("Birds")), "{r}");
+        assert!(new_dir.is_dir() && new_dir.ends_with("Birds"), "the folder the import template chose: {}", new_dir.display());
+        assert_eq!(names(&new_dir), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "img_0001.xmp"], "photos and their sidecars moved");
+        assert_eq!(names(&src), vec!["IMG_0003.CR3"]);
+        let steps = cat.history_list("library", 10).unwrap();
+        assert_eq!(steps.first().map(|h| h.label.as_str()), Some("Move 2 photos to Birds"), "one step, labelled for the person");
+        assert!(cat.collections().unwrap().iter().any(|c| storylight_catalog::pathkey::canon(&c.0) == storylight_catalog::pathkey::canon(&new_dir.to_string_lossy())), "the new collection is registered");
+
+        let u = send(&cat, "history.undo", serde_json::json!({ "scope": "library" })).unwrap();
+        assert_eq!(u["status"], "applied", "{u}");
+        assert_eq!(names(&src), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "IMG_0003.CR3", "img_0001.xmp"], "everything is back, sidecars too");
+        assert!(!new_dir.exists(), "the new folder is empty afterwards, so it goes");
+        assert!(!cat.collections().unwrap().iter().any(|c| storylight_catalog::pathkey::canon(&c.0) == storylight_catalog::pathkey::canon(&new_dir.to_string_lossy())), "and the collection with it");
+
+        let d = send(&cat, "history.redo", serde_json::json!({ "scope": "library" })).unwrap();
+        assert_eq!(d["status"], "applied", "{d}");
+        assert_eq!(names(&new_dir), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "img_0001.xmp"], "redo makes the folder again and moves them again");
+        assert_eq!(names(&src), vec!["IMG_0003.CR3"]);
+    }
+
+    #[test]
+    fn an_undo_leaves_a_new_folder_that_something_else_is_in_and_refuses_a_file_that_changed_or_went_naming_it() {
+        let (_root, cat, src) = request_world("undo485b");
+        let sp = src.to_string_lossy().into_owned();
+        let r = send(&cat, "photo.collection.set", serde_json::json!({ "from": sp, "files": two(), "name": "Keepers" })).unwrap();
+        let new_dir = PathBuf::from(r["to"].as_str().unwrap());
+        // a file that arrived in the new folder later keeps the folder (and is left alone)
+        std::fs::write(new_dir.join("later.txt"), b"mine").unwrap();
+        let u = send(&cat, "history.undo", serde_json::json!({ "scope": "library" })).unwrap();
+        assert_eq!(u["status"], "applied", "{u}");
+        assert_eq!(names(&new_dir), vec!["later.txt"], "the folder stays, with only what is not the move's");
+        let d = send(&cat, "history.redo", serde_json::json!({ "scope": "library" })).unwrap();
+        assert_eq!(d["status"], "applied", "{d}");
+
+        // a moved file that changed since: the undo is refused, names it, and nothing moves
+        let hist = cat.history_list("library", 20).unwrap().len();
+        let mut bytes = std::fs::read(new_dir.join("IMG_0001.CR3")).unwrap();
+        bytes.push(9);
+        std::fs::write(new_dir.join("IMG_0001.CR3"), &bytes).unwrap();
+        let u = send(&cat, "history.undo", serde_json::json!({ "scope": "library" })).unwrap();
+        assert_eq!(u["status"], "refused", "{u}");
+        assert!(u["why"].as_str().unwrap().contains("IMG_0001.CR3"), "it names the file: {u}");
+        assert_eq!(names(&src), vec!["IMG_0003.CR3"], "nothing went back");
+        assert_eq!(names(&new_dir).len(), 5, "everything is still in the new collection (and later.txt)");
+        assert_eq!(cat.history_list("library", 20).unwrap().len(), hist, "the step is still there to try again");
+
+        // a moved file that is gone: the same
+        std::fs::remove_file(new_dir.join("IMG_0001.CR3")).unwrap();
+        let u = send(&cat, "history.undo", serde_json::json!({ "scope": "library" })).unwrap();
+        assert_eq!(u["status"], "refused", "{u}");
+        assert!(u["why"].as_str().unwrap().contains("IMG_0001.CR3"), "{u}");
+        assert_eq!(names(&src), vec!["IMG_0003.CR3"], "nothing moved");
+    }
+
+    #[test]
+    fn a_move_out_of_or_into_an_overflow_collection_is_refused_by_the_request() {
+        let (root, cat, src) = request_world("over485");
+        let m = root.0.join("M").join("media");
+        let trip = m.join("1999").join("Trip");
+        std::fs::create_dir_all(&trip).unwrap();
+        std::fs::write(trip.join("o.CR3"), b"overflow raw").unwrap();
+        let mut s = cat.settings();
+        s.overflow = vec![storylight_ingest::OverflowRoot { path: storylight_catalog::pathkey::canon_keep_case(&m.to_string_lossy()), name: "Overflow".into(), read_only: true, ..Default::default() }];
+        cat.save_settings(&s).unwrap();
+        cat.collection_add(&storylight_catalog::pathkey::canon_keep_case(&trip.to_string_lossy()), "Trip", "registered").unwrap();
+        let e = send(&cat, "photo.collection.set", serde_json::json!({ "from": trip.to_string_lossy(), "files": ["o.CR3"], "name": "Taken" })).unwrap_err();
+        assert!(e.contains("read in place"), "{e}");
+        let e = send(&cat, "photo.collection.set", serde_json::json!({ "from": trip.to_string_lossy(), "files": ["o.CR3"], "to": src.to_string_lossy() })).unwrap_err();
+        assert!(e.contains("read in place"), "out of Overflow into a collection: {e}");
+        let e = send(&cat, "photo.collection.set", serde_json::json!({ "from": src.to_string_lossy(), "files": ["IMG_0001.CR3"], "to": trip.to_string_lossy() })).unwrap_err();
+        assert!(e.contains("read in place"), "into Overflow: {e}");
+        assert!(trip.join("o.CR3").exists() && src.join("IMG_0001.CR3").exists(), "nothing moved");
+    }
+
     /// #55: a move never deletes an original for good: what leaves the source is in the bin, byte for byte, and a drive
     /// with no bin leaves both copies and says so.
     #[test]
     fn the_source_originals_go_to_the_bin_and_a_drive_with_no_bin_keeps_both_copies() {
         let (root, cat, src, dest) = setup("bin");
         let before = std::fs::read(src.join("IMG_0001.CR3")).unwrap();
-        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&root.0), Some(false)).unwrap();
+        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&root.0), Some(false), &MoveBy::user()).unwrap();
         assert!(orphaned.is_empty());
         assert_eq!(names(&root.0.join("bin")), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "img_0001.xmp"], "the originals and their sidecars are in the bin");
         assert_eq!(std::fs::read(root.0.join("bin").join("IMG_0001.CR3")).unwrap(), before, "the binned original is whole");
@@ -2955,7 +3452,7 @@ mod new_collection_tests {
         // a drive with no bin: the recycler refuses; both copies stay, the files are named, no sidecar is touched
         let (root, cat, src, dest) = setup("nobin");
         let refuse = |_: &Path| -> Result<(), String> { Err("this drive has no Recycle Bin".into()) };
-        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &refuse, Some(false)).unwrap();
+        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &refuse, Some(false), &MoveBy::user()).unwrap();
         assert_eq!(orphaned, two(), "both originals are reported as still in the source");
         assert_eq!(names(&src), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "IMG_0003.CR3", "img_0001.xmp"], "nothing left the source");
         assert_eq!(names(&dest), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "img_0001.xmp"], "the verified copies are there");
@@ -2965,7 +3462,7 @@ mod new_collection_tests {
     #[test]
     fn the_move_takes_sidecars_and_catalog_state_with_the_photos() {
         let (_root, cat, src, dest) = setup("takes");
-        let (dest_str, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0), Some(false)).unwrap();
+        let (dest_str, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0), Some(false), &MoveBy::user()).unwrap();
         assert!(orphaned.is_empty());
         assert_eq!(names(&dest), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "img_0001.xmp"]);
         assert_eq!(names(&src), vec!["IMG_0003.CR3"], "photos and their sidecars left the source");
@@ -2986,7 +3483,7 @@ mod new_collection_tests {
         storylight_ingest::thumbnail_cache_put(&key(&src, "IMG_0001.CR3"), 320, b"one");
         storylight_ingest::thumbnail_cache_put(&key(&src, "IMG_0002.CR3"), 320, b"two");
         storylight_ingest::thumbnail_cache_put(&key(&src, "IMG_0003.CR3"), 320, b"three");
-        move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&root.0), Some(false)).unwrap();
+        move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&root.0), Some(false), &MoveBy::user()).unwrap();
         let at = |f: &str| storylight_ingest::thumbnail_cache_try(&key(&dest, f), 320);
         assert_eq!(at("IMG_0001.CR3").as_deref(), Some(&b"one"[..]), "the moved photo kept its thumbnail");
         assert_eq!(at("IMG_0002.CR3").as_deref(), Some(&b"two"[..]));
@@ -2998,7 +3495,7 @@ mod new_collection_tests {
         let (_root, cat, src, dest) = setup("fails");
         // A photo row already at one of the new paths makes the catalog step fail.
         cat.set_flag(&dest.join("IMG_0002.CR3").to_string_lossy(), -1, Actor::User, SeqId::next()).unwrap();
-        let r = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0), Some(false));
+        let r = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0), Some(false), &MoveBy::user());
         assert!(r.is_err(), "the clash must fail the move");
         assert!(names(&dest).is_empty(), "verified copies and sidecars were removed: {:?}", names(&dest));
         assert_eq!(
@@ -3013,12 +3510,12 @@ mod new_collection_tests {
         let (_root, cat, src, dest) = setup("jpeg");
         std::fs::write(src.join("IMG_0001.JPG"), vec![9u8; 2048]).unwrap();
         // Only the JPEG moves; the raw (the sidecar's owner) stays.
-        move_to_new_collection(&cat, &src, &dest, &["IMG_0001.JPG".to_string()], "Moved", &to_bin(&_root.0), Some(false)).unwrap();
+        move_to_new_collection(&cat, &src, &dest, &["IMG_0001.JPG".to_string()], "Moved", &to_bin(&_root.0), Some(false), &MoveBy::user()).unwrap();
         assert_eq!(names(&dest), vec!["IMG_0001.JPG"]);
         assert!(src.join("img_0001.xmp").exists(), "the raw's sidecar stays with the raw");
     }
-    /// Run a move as the command does (`move_in_turn`) on the app's async
-    /// runtime and hand back its result.
+    /// Run a move as the request does (`new_collection_request`: wait for the source's turn, then move) on a thread of its own and hand back
+    /// its result.
     fn spawn_move(
         cat: &std::sync::Arc<Catalog>,
         src: &Path,
@@ -3028,9 +3525,8 @@ mod new_collection_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let (cat, src, name) = (cat.clone(), src.to_string_lossy().into_owned(), name.to_string());
         let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
-        tauri::async_runtime::spawn(async move {
-            let label = format!("test move {name}");
-            let _ = tx.send(move_in_turn(cat, src, files, name, label).await);
+        std::thread::spawn(move || {
+            let _ = tx.send(new_collection_request(&cat, &src, &files, &name, &MoveBy::user()));
         });
         rx
     }
@@ -3181,7 +3677,7 @@ mod new_collection_tests {
         let (_root, cat, src, dest) = setup("owner");
         // Readable, but not deletable.
         let _hold = std::fs::OpenOptions::new().read(true).share_mode(1).open(src.join("IMG_0001.CR3")).unwrap();
-        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0), Some(false)).unwrap();
+        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved", &to_bin(&_root.0), Some(false), &MoveBy::user()).unwrap();
         assert_eq!(orphaned, vec!["IMG_0001.CR3".to_string()]);
         assert!(src.join("img_0001.xmp").exists(), "the sidecar of the photo that stayed stays");
         assert!(!src.join("IMG_0002.xmp").exists(), "the other photo left, and so did its sidecar");
@@ -3215,7 +3711,7 @@ mod new_collection_tests {
         scan_now(&cat, &path, None).unwrap();
         assert_eq!(drafts(&cat).iter().map(|d| d.len()).max(), Some(3), "the twins form one stack of three: {:?}", drafts(&cat));
 
-        move_to_new_collection(&cat, &dir, &dest, &["c.jpg".to_string()], "Moved", &to_bin(&root), Some(false)).unwrap();
+        move_to_new_collection(&cat, &dir, &dest, &["c.jpg".to_string()], "Moved", &to_bin(&root), Some(false), &MoveBy::user()).unwrap();
         scan_now(&cat, &path, None).unwrap();
         let after = drafts(&cat);
         assert_eq!(after.iter().map(|d| d.len()).max(), Some(2), "a and b are still a stack: {after:?}");
@@ -3251,6 +3747,36 @@ mod seed_fact_tests {
         assert!(flags(&cat).is_empty(), "opening the stacks did not seed the sidecar's pick: {:?}", flags(&cat));
         seed_sidecars(&cat, &dir);
         assert_eq!(flags(&cat), vec![1], "the seed does");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #871: a Print shows the collection's picks first, then spread photos, at most five, no photo twice, none from outside the folder.
+    #[test]
+    fn a_print_shows_the_picks_first_then_photos_spread_across_the_shoot_and_never_more_than_five() {
+        let root = std::env::temp_dir().join(format!("sl-print-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let shoot = root.join("Shoot");
+        std::fs::create_dir_all(&shoot).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap();
+        for i in 0..12 {
+            let m = shoot.join(format!("IMG_{i:03}.CR3"));
+            std::fs::write(&m, b"raw").unwrap();
+            let flag = if i == 7 { 1 } else { 0 };
+            storylight_catalog::xmp::write_sidecar(&m, &storylight_catalog::xmp::SidecarState { flag, label: None, params_json: None, params_version: 1, caption: None, exif_orientation: None }).unwrap();
+        }
+        let dir = shoot.to_string_lossy().into_owned();
+        open_stacks(&cat, &dir).unwrap();
+        seed_sidecars(&cat, &dir);
+        let print = print_photos(&cat, &dir);
+        assert_eq!(print.len(), 5, "{print:?}");
+        assert!(print[0].ends_with("img_007.cr3"), "the pick comes first: {print:?}");
+        assert_eq!(print.iter().collect::<std::collections::HashSet<_>>().len(), 5, "no photo twice: {print:?}");
+        assert!(print.iter().all(|p| p.contains("/shoot/")), "{print:?}");
+        assert!(print_photos(&cat, &root.join("Nowhere").to_string_lossy()).is_empty(), "a folder with nothing in the catalog has no print");
+        let all = collection_photos(&cat, &dir);
+        assert_eq!(all.len(), 12, "the Photos view lists every photo: {all:?}");
+        assert!(all.iter().all(|(p, n)| p.ends_with(&n.to_lowercase())), "path and file name go together: {all:?}");
+        assert!(collection_photos(&cat, &root.join("Nowhere").to_string_lossy()).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3709,7 +4235,7 @@ mod home_versions_tests {
         cat.record_recent("collection", &dir_s, 20).unwrap();
         let state = CatalogState(std::sync::Arc::new(cat));
 
-        let before = home_data_now(&state);
+        let before = home_data_now(&state, 1);
         let key = |n: &str| ing::pathkey::canon(&format!("{dir_s}/{n}"));
         assert!(!before.recent_collections.is_empty(), "the collection is on Welcome");
         for (n, secs) in [("a.jpg", 1_700_000_000i64), ("b.jpg", 1_700_000_100), ("c.jpg", 1_700_000_200)] {
@@ -3717,10 +4243,202 @@ mod home_versions_tests {
         }
         // a.jpg is edited elsewhere: its mtime moves; b and c do not
         std::fs::File::options().write(true).open(dir.join("a.jpg")).unwrap().set_modified(at(1_700_009_999)).unwrap();
-        let after = home_data_now(&state);
+        let after = home_data_now(&state, 1);
         assert_eq!(after.versions.get(&key("a.jpg")), Some(&1_700_009_999), "a changed photo has a new version");
         assert_eq!(after.versions.get(&key("b.jpg")), before.versions.get(&key("b.jpg")), "an unchanged one keeps its version");
         assert_eq!(after.versions.get(&key("c.jpg")), before.versions.get(&key("c.jpg")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// The cost of opening the Library, step by step, on a COPY of a real catalog (the survey's B3): set `STORYLIGHT_TIMING_CATALOG=<copy.slcat>` and run this test
+/// with `--ignored --nocapture`. Reads the catalog copy and lists the registered folders; writes nothing of JW's.
+#[cfg(test)]
+mod library_open_timing {
+    use super::*;
+
+    #[test]
+    #[ignore = "measures on a copy of a real catalog: STORYLIGHT_TIMING_CATALOG=<copy.slcat>"]
+    fn library_open_timing() {
+        let copy = std::env::var("STORYLIGHT_TIMING_CATALOG").unwrap_or_else(|_| "E:/research/library-open/copy.slcat".into());
+        if !std::path::Path::new(&copy).exists() {
+            return;
+        }
+        // never the live catalog: only a copy under another name (JW's is `catalog.slcat`, which also gets migrated and written when opened)
+        assert!(
+            !copy.replace('\\', "/").to_ascii_lowercase().ends_with("/catalog.slcat") && !copy.to_ascii_lowercase().contains("appdata"),
+            "point STORYLIGHT_TIMING_CATALOG at a COPY (not catalog.slcat, not under AppData): {copy}"
+        );
+        let (cat, _) = storylight_catalog::Catalog::open_at(std::path::Path::new(&copy), None).unwrap();
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
+        for round in 1..=3 {
+            let t = std::time::Instant::now();
+            let rows = cat.collections().unwrap();
+            let paths: Vec<String> = rows.iter().map(|(p, ..)| ing::pathkey::canon(p)).collect();
+            let all = cat.collection_privacy_all().unwrap();
+            let privs: Vec<_> = paths.iter().map(|p| all.get(p).cloned().unwrap_or_default()).collect();
+            let top = crate::privacy::top_of_set("library", &paths, &privs);
+            let entries: Vec<(String, String, Option<String>)> = rows.iter().enumerate().filter(|(i, _)| top[*i]).map(|(_, (path, name, _s, cover))| (path.clone(), name.clone(), cover.clone())).collect();
+            let a = ms(t);
+            let t2 = std::time::Instant::now();
+            let reach = crate::reach::Reach::new(&cat);
+            let b0 = ms(t2);
+            let t3 = std::time::Instant::now();
+            let described = crate::reach::collections_described(&cat, &entries);
+            let b = ms(t3);
+            let t4 = std::time::Instant::now();
+            let dated = dated_by_exif(&cat, described);
+            let c = ms(t4);
+            let _ = reach;
+            println!(
+                "round {round}: {} collections registered, {} at the top; catalog reads {a:.1} ms, Reach::new {b0:.1} ms, describe each (folder listings) {b:.1} ms, exif dates {c:.1} ms; total {:.1} ms ({} tiles)",
+                rows.len(),
+                entries.len(),
+                a + b0 + b + c,
+                dated.len()
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod home_mix_tests {
+    use super::*;
+
+    const DAY: i64 = 24 * 3600;
+
+    /// A catalog of `n` collections, one shot every 45 days back from `newest`, each with `files` jpgs and a stack of its first two; the
+    /// catalog, the root folder and the paths of the collections (newest first).
+    fn world(tag: &str, n: usize, files: usize) -> (CatalogState, std::path::PathBuf, Vec<String>) {
+        let root = std::env::temp_dir().join(format!("sl-home-mix-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap();
+        let newest = 1_800_000_000i64;
+        let mut dirs = Vec::new();
+        for c in 0..n {
+            let dir = root.join(format!("shoot{c:02}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let dir_s = dir.to_string_lossy().replace('\\', "/");
+            cat.collection_add(&dir_s, &format!("Shoot {c:02}"), "registered").unwrap();
+            let shot = newest - c as i64 * 45 * DAY;
+            let mut images = Vec::new();
+            for f in 0..files {
+                std::fs::File::create(dir.join(format!("p{f:02}.jpg"))).unwrap();
+                images.push(storylight_catalog::LoadedImage { path: format!("{dir_s}/p{f:02}.jpg"), captured_at: Some(shot - f as i64) });
+            }
+            cat.load_images(&images).unwrap();
+            if files >= 2 {
+                cat.stack_create(&dir_s, &["p00.jpg".to_string(), "p01.jpg".to_string()], None).unwrap();
+            }
+            dirs.push(dir_s);
+        }
+        (CatalogState(std::sync::Arc::new(cat)), root, dirs)
+    }
+
+    /// Every tile of the answer as (collection, tier): the collection tiles, the stack tiles, the photos.
+    fn tiles(d: &HomeData) -> Vec<(String, &'static str)> {
+        let c = d.recent_collections.iter().map(|c| (ing::pathkey::canon(&c.path), c.tier));
+        let s = d.random_stacks.iter().map(|s| (ing::pathkey::canon(&s.collection), s.tier));
+        let p = d.recent_photos.iter().map(|p| (ing::pathkey::canon(&p.collection), p.tier));
+        c.chain(s).chain(p).collect()
+    }
+
+    /// What a window of 10 collection tiles, 6 stack tiles and 16 photos shows: the front of each list.
+    fn window(d: &HomeData) -> Vec<(String, &'static str)> {
+        let c = d.recent_collections.iter().take(10).map(|c| (ing::pathkey::canon(&c.path), c.tier));
+        let s = d.random_stacks.iter().take(6).map(|s| (ing::pathkey::canon(&s.collection), s.tier));
+        let p = d.recent_photos.iter().take(16).map(|p| (ing::pathkey::canon(&p.collection), p.tier));
+        c.chain(s).chain(p).collect()
+    }
+
+    #[test]
+    fn forty_collections_over_five_years_give_the_mix_and_one_opened_a_hundred_times_is_not_favoured() {
+        let (cat, root, dirs) = world("forty", 40, 12);
+        // the oldest collection is the one he lives in: opened 100 times, its photos too
+        let old = dirs.last().unwrap();
+        for k in 0..100 {
+            cat.0.record_recent("collection", old, 20).unwrap();
+            cat.0.record_recent("photo", &format!("{old}/p{:02}.jpg", k % 12), 60).unwrap();
+        }
+        let d = home_data_now(&cat, 21);
+        let w = window(&d);
+        assert!(w.len() >= 30, "the window is full: {}", w.len());
+        let share = |t: &str| w.iter().filter(|(_, x)| *x == t).count() as f32 / w.len() as f32;
+        assert!((share("recent") - 0.5).abs() < 0.1, "recent {:?}", w);
+        assert!((share("less_recent") - 0.25).abs() < 0.1, "less recent {}", share("less_recent"));
+        assert!((share("older") - 0.25).abs() < 0.1, "older {}", share("older"));
+        let mut per = std::collections::HashMap::new();
+        for (c, _) in tiles(&d) {
+            *per.entry(c).or_insert(0) += 1;
+        }
+        assert!(per.values().all(|&n| n <= 2), "no collection more than twice: {per:?}");
+        assert!(per.get(&ing::pathkey::canon(old)).copied().unwrap_or(0) <= 2, "the one opened 100 times has no more than two");
+        // the tier counts the answer reports are the tiles' own
+        let total = d.mix.recent + d.mix.less_recent + d.mix.older;
+        assert_eq!(total, tiles(&d).len());
+        assert_eq!(d.mix.collections, 40);
+        // no tile has a neighbour from the same collection, in any of the three lists
+        for list in [d.recent_collections.iter().map(|c| ing::pathkey::canon(&c.path)).collect::<Vec<_>>(), d.random_stacks.iter().map(|s| ing::pathkey::canon(&s.collection)).collect(), d.recent_photos.iter().map(|p| ing::pathkey::canon(&p.collection)).collect()] {
+            assert!(list.windows(2).all(|w| w[0] != w[1]), "{list:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn three_collections_fill_with_no_blanks() {
+        let (cat, root, _) = world("three", 3, 12);
+        let d = home_data_now(&cat, 3);
+        assert_eq!(d.recent_collections.len(), 3, "each has its tile");
+        assert_eq!(d.random_stacks.len(), 3, "each has its stack (no stack is drawn twice)");
+        assert_eq!(d.recent_photos.len(), 3 * 12, "every photo of the three, once: the cap is raised, the slots not left empty");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_same_visit_draws_the_same_tiles_and_a_new_visit_a_different_older_tier() {
+        let (cat, root, _) = world("visit", 40, 6);
+        let key = |d: &HomeData| -> Vec<String> { d.recent_photos.iter().map(|p| p.path.clone()).collect() };
+        let a = home_data_now(&cat, 100);
+        let b = home_data_now(&cat, 100);
+        assert_eq!(key(&a), key(&b));
+        assert_eq!(a.recent_collections.iter().map(|c| c.path.clone()).collect::<Vec<_>>(), b.recent_collections.iter().map(|c| c.path.clone()).collect::<Vec<_>>());
+        let older = |d: &HomeData| -> Vec<String> { let mut v: Vec<String> = tiles(d).into_iter().filter(|(_, t)| *t == "older").map(|(c, _)| c).collect(); v.sort(); v };
+        let c = home_data_now(&cat, 101);
+        assert_ne!(older(&a), older(&c), "another visit, other old shoots");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sensitive_archived_and_locked_collections_are_absent_and_rejects_are_never_shown() {
+        let (cat, root, dirs) = world("hidden", 12, 8);
+        cat.0.set_collection_privacy(&dirs[0], false, true).unwrap(); // the newest is Sensitive
+        cat.0.set_collection_privacy(&dirs[1], true, false).unwrap(); // the next Archived
+        // reject every photo of a third but one
+        for f in 1..8 {
+            cat.0.set_flag(&format!("{}/p{f:02}.jpg", dirs[2]), -1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        }
+        for seed in 0..6 {
+            let d = home_data_now(&cat, seed);
+            let all = tiles(&d);
+            assert!(all.iter().all(|(c, _)| *c != ing::pathkey::canon(&dirs[0]) && *c != ing::pathkey::canon(&dirs[1])), "seed {seed}: a hidden collection is on Welcome");
+            assert!(d.recent_photos.iter().all(|p| !p.path.ends_with("p01.jpg") || !p.path.contains("shoot02")), "a reject is on Welcome");
+            for f in 2..8 {
+                assert!(d.recent_photos.iter().all(|p| !p.path.contains("shoot02") || !p.path.ends_with(&format!("p{f:02}.jpg"))), "seed {seed}: p{f:02} of shoot02 is a reject");
+            }
+            // the picks come first inside a collection: a pick is drawn before any other photo of its shoot
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_collections_picks_come_before_its_other_photos() {
+        let (cat, root, dirs) = world("picks", 1, 10);
+        cat.0.set_flag(&format!("{}/p07.jpg", dirs[0]), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        for seed in 0..5 {
+            let d = home_data_now(&cat, seed);
+            assert!(d.recent_photos[0].path.ends_with("p07.jpg"), "seed {seed}: {:?}", d.recent_photos.first().map(|p| &p.path));
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

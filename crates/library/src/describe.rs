@@ -24,8 +24,10 @@ use storylight_vision::provider::{OpenOptions, Want};
 /// What the embedding was made with: another id is a record to embed again.
 pub const MODEL: &str = "clip-b32-int8";
 
-/// The words that make tags, in a stable order, with the margin each one is read at.
-pub const CUTS: [(&str, f32); 4] = [("waterfall", 2.0), ("river", 2.0), ("sunset", 1.5), ("clouds", 1.5)];
+/// The words that make tags, in a stable order, with the margin each one is read at. The last four are the scene words of #120, each cut where about
+/// 16 of 20 or better are right by eye on 461 frames (E:\research\120): outdoor 1.3 (160 of the top 160 right), backlit 1.8 (21 of 23), studio 2.0
+/// (37 of 39), indoor 1.3 (7 of 7, thin: few frames reach it). Macro, silhouette and golden hour had no honest cut; night is the camera-fact tag.
+pub const CUTS: [(&str, f32); 8] = [("waterfall", 2.0), ("river", 2.0), ("sunset", 1.5), ("clouds", 1.5), ("outdoor", 1.3), ("indoor", 1.3), ("backlit", 1.8), ("studio", 2.0)];
 
 /// One photo's embedding, as stored in its analysis record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -69,11 +71,34 @@ pub fn model_present() -> bool {
     }
     #[cfg(not(test))]
     {
-        crate::subjects::models_dir_for(clip::IMAGE_FILE).is_ok()
+        !MODELS_HIDDEN.load(std::sync::atomic::Ordering::Relaxed) && crate::subjects::models_dir_for(clip::IMAGE_FILE).is_ok()
     }
 }
 
-static SESSION: Mutex<Option<Clip>> = Mutex::new(None);
+/// Set by the tests of another crate (the app's) that need the image-text model to be absent whatever this machine's models folder
+/// holds: this crate's own `cfg(test)` switch does not exist in a library built for them. Nothing in the program sets it.
+static MODELS_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[doc(hidden)]
+pub fn hide_models_for_tests(hidden: bool) {
+    MODELS_HIDDEN.store(hidden, std::sync::atomic::Ordering::Relaxed);
+}
+
+static SESSION: Mutex<Option<(usize, Clip)>> = Mutex::new(None);
+
+/// Whether Storylight's window is the one in front. While it is, the embedding runs on ONE inference thread (it pegged the processor
+/// at its default of a thread per core, JW's log 2026-11-15: cpu score 0.0 for four minutes); with the window behind or minimised it may
+/// use the whole machine. The app sets it from the window's focus events.
+static IN_FOREGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_in_foreground(front: bool) {
+    IN_FOREGROUND.store(front, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The inference threads the embedding uses now: 1 with the window in front, else 0 (the runtime's default, a thread per core).
+pub fn embed_threads() -> usize {
+    if IN_FOREGROUND.load(std::sync::atomic::Ordering::Relaxed) { 1 } else { 0 }
+}
 
 /// The embedding of a decoded preview: `rgb` is the full-size stored preview of the frame at `canon`. It is brought to the
 /// shared analysis size, turned upright by the file's orientation, and run through the model on the CPU (14 ms on the GPU,
@@ -84,13 +109,16 @@ pub fn embed_of_decoded(canon: &str, rgb: &RgbImage) -> Result<Embedding, String
     let small = crate::analysis_small(rgb).into_owned();
     let picture = crate::subjects::upright(small, o);
     let mut slot = SESSION.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.is_none() {
-        let c = std::panic::catch_unwind(|| Clip::open(&dir.join(clip::IMAGE_FILE), Want::Cpu, OpenOptions::default()))
+    let threads = embed_threads();
+    if slot.as_ref().map_or(true, |(t, _)| *t != threads) {
+        // opened again when the thread count changes (the window went to the back, or came to the front)
+        let opts = OpenOptions { intra_threads: threads, ..OpenOptions::default() };
+        let c = std::panic::catch_unwind(|| Clip::open(&dir.join(clip::IMAGE_FILE), Want::Cpu, opts))
             .map_err(|_| "opening the image model panicked".to_string())?
             .map_err(|e| format!("opening {}: {e}", clip::IMAGE_FILE))?;
-        *slot = Some(c);
+        *slot = Some((threads, c));
     }
-    let model = slot.as_mut().expect("just opened");
+    let model = &mut slot.as_mut().expect("just opened").1;
     let v = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| model.embed(&picture)))
         .map_err(|_| "the image model panicked".to_string())?
         .map_err(|e| format!("running the image model: {e}"))?;

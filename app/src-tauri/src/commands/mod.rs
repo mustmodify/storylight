@@ -21,8 +21,8 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
-use crate::mutations::{auto, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, preset, score, shortlist, stack, sync, tag};
-use crate::mutations::{collection, collection_privacy, label_name, photo_collection, photo_delete, photo_export, photo_remove};
+use crate::mutations::{auto, backdrop, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
+use crate::mutations::{collection, collection_privacy, label_name, overflow, photo_collection, photo_delete, photo_export, photo_remove, timeline};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -242,6 +242,13 @@ const HUE_GET_AGENT: Agent = Agent {
 
 const MASK_ADD_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"group":{"type":"string","enum":["sky","plants","person","water","building","ground","subject"],"description":"What to select."},"name":{"type":"string","description":"What to call the mask (default: the group)."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["path","group"]}"#;
 
+const BACKDROP_SMOOTH_PARAMS: &str = r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos."},"strength":{"type":"number","minimum":0,"maximum":100,"description":"Smooth's slider on the mask, 0 to 100 (default 60)."},"keep_shadows":{"type":"boolean","description":"Cast shadows are always left alone; only true (the default) is accepted."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths"]}"#;
+
+const BACKDROP_SMOOTH_AGENT: Agent = Agent {
+    about: "Smooth the backdrop of one or several photos (a studio's paper, wall or floor behind a subject): adds a mask named \"Smooth backdrop\" to each photo and puts Smooth on it, so the broad creases and ridges of the backdrop are flattened while its grain, colour, the fall of the light and its cast shadows stay. The mask is the wall and floor the region model sees, less the subject and a margin around it (the creases right under and beside the subject are left alone). Needs the subject model (models_list). Run as a task (a few seconds a photo; the reply is the task's id, it shows in the Tasks panel and says the share of each frame it smoothed and what the mask is made of by class (wall 61%, floor 30%, bed 9%: a room shot shows a lot of bed and table) when it ends); all the photos are changed as ONE undoable step in the library history (history_undo, no scope). The mask stays an ordinary, editable mask: change its Smooth, Amount or Invert (develop_set `masks`, or the Masks card), or delete it. A second run replaces the mask the first made. A photo with no wall or floor in it is left alone and named in the task's last line.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos."},"strength":{"type":"number","minimum":0,"maximum":100,"description":"Smooth's slider on the mask, 0 to 100 (default 60)."},"keep_shadows":{"type":"boolean","description":"Cast shadows are always left alone; only true (the default) is accepted."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
+};
+
 const MASK_SKY_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"mask":{"type":"string","description":"The id of the Sky mask in the photo's edit."},"mode":{"type":"string","enum":["clear","whole"],"description":"clear: the sky with the clouds weaker; whole: everything above the land, clouds and haze at full strength."},"precise":{"type":"boolean","description":"true: closed-form matting edges (slow the first time, a stored swap after); false: the ordinary ones."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["path","mask"]}"#;
 
 const MASK_ADD_AGENT: Agent = Agent {
@@ -249,17 +256,17 @@ const MASK_ADD_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo."},"group":{"type":"string","enum":["sky","plants","person","water","building","ground","subject"],"description":"What to select."},"name":{"type":"string","description":"What to call the mask (default: the group)."}},"required":["collection_id","filename","group"],"additionalProperties":false}"#,
 };
 
-const PRESET_SAVE_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"What to call the preset (an existing name is replaced)."},"from":{"type":"string","description":"A photo whose Develop settings to save."},"settings":{"type":"object","description":"Or the values themselves (what the sliders show)."},"look_from":{"type":"string","description":"With settings: the photo whose look (measured on its developed picture) the preset matches when it carries Light or Colour. Default none: the values are copied."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"Which groups to keep. Default light, colour, detail, effects."},"actor":{"type":"string"}},"required":["name"]}"#;
-const PRESET_APPLY_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The preset."},"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths: one change, one undo step in the library history."},"strength":{"type":"number","description":"0 to 100, default 100: how much of a matched look to apply."},"dry_run":{"type":"boolean","description":"Solve and report, write nothing."},"pooled":{"type":"boolean","description":"A matched look: give every photo the same values (the median of their solves)."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["name","paths"]}"#;
-const PRESET_NAME_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The preset."}},"required":["name"]}"#;
+const VIBE_SAVE_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"What to call the vibe (an existing name is replaced)."},"from":{"type":"string","description":"A photo whose Develop settings to save."},"settings":{"type":"object","description":"Or the values themselves (what the sliders show)."},"look_from":{"type":"string","description":"With settings: the photo whose look (measured on its developed picture) the vibe matches when it carries Light or Colour. Default none: the values are copied."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"Which groups to keep. Default light, colour, detail, effects."},"actor":{"type":"string"}},"required":["name"]}"#;
+const VIBE_APPLY_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The vibe."},"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths: one change, one undo step in the library history."},"strength":{"type":"number","description":"0 to 100, default 100: how much of a matched look to apply."},"dry_run":{"type":"boolean","description":"Solve and report, write nothing."},"pooled":{"type":"boolean","description":"A matched look: give every photo the same values (the median of their solves)."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["name","paths"]}"#;
+const VIBE_NAME_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The vibe."}},"required":["name"]}"#;
 
-const PRESET_SAVE_AGENT: Agent = Agent {
-    about: "Save a photo's Develop settings as a named preset, by group: light (Exposure ... the curve), colour (white balance, vibrance, saturation, profile), detail (sharpening, noise reduction), effects (Texture, Clarity, Dehaze, Encrisp, vignette) and geometry (crop, straighten, turns, flips; only when named). `filename` is the photo whose values are kept as they are now; `groups` defaults to the first four. An existing name is replaced. The user's presets are listed in Develop and by develop_preset_list; apply one with develop_preset_run. A preset that carries Light or Colour also stores the photo's look (colour cast, brightness spread, colour strength), so applying it brings each photo to that look instead of copying slider positions. This saves a look, it changes no photo.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo whose settings to save."},"name":{"type":"string","description":"What to call the preset."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"Which groups to keep (default light, colour, detail, effects)."}},"required":["collection_id","filename","name"],"additionalProperties":false}"#,
+const VIBE_SAVE_AGENT: Agent = Agent {
+    about: "Save a photo's Develop settings as a named vibe, by group: light (Exposure ... the curve), colour (white balance, vibrance, saturation, profile), detail (sharpening, noise reduction), effects (Texture, Clarity, Dehaze, Encrisp, vignette) and geometry (crop, straighten, turns, flips; only when named). `filename` is the photo whose values are kept as they are now; `groups` defaults to the first four. An existing name is replaced. The user's vibes are listed in Develop and by develop_vibe_list; apply one with develop_vibe_run. A vibe that carries Light or Colour also stores the photo's look (colour cast, brightness spread, colour strength), so applying it brings each photo to that look instead of copying slider positions. This saves a look, it changes no photo.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo whose settings to save."},"name":{"type":"string","description":"What to call the vibe."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"Which groups to keep (default light, colour, detail, effects)."}},"required":["collection_id","filename","name"],"additionalProperties":false}"#,
 };
-const PRESET_APPLY_AGENT: Agent = Agent {
-    about: "Apply a saved preset (see develop_preset_list) to photos of one collection: the preset's values replace each photo's own for the groups it was saved with, as ONE undoable step in the library history (history_undo, no scope), exactly as the user's Apply in Develop does. A preset that carries a look decides per photo from its neutral colour cast: a photo in the source's light has its Light and Colour sliders solved to what the source's edit changed (about a second a photo), a photo in other light gets the saved values; a photo whose result would come out flat (a good deal narrower in tone than the source) is left unchanged and named (`how`: skipped); the answer says which (`how`: matched or copied), with the values, the residual of a matched one and a line like \"matched 18, copied the values on 6 (different light)\"; `dry_run` answers without writing and `strength` (0-100) blends. A photo that is missing refuses the whole call. Changes the user's edits - use it only when they asked.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to apply it to."},"name":{"type":"string","description":"The preset's name from develop_preset_list."},"strength":{"type":"number","description":"0 to 100, default 100: how much of a matched look to apply."},"dry_run":{"type":"boolean","description":"Solve and report the values per photo, write nothing."},"pooled":{"type":"boolean","description":"Give every photo the same values (the median of the individual solves), for a burst or stack that must not flicker."}},"required":["collection_id","filenames","name"],"additionalProperties":false}"#,
+const VIBE_APPLY_AGENT: Agent = Agent {
+    about: "Apply a saved vibe (see develop_vibe_list) to photos of one collection: the vibe's values replace each photo's own for the groups it was saved with, as ONE undoable step in the library history (history_undo, no scope), exactly as the user's Apply in Develop does. A vibe that carries a look decides per photo from its neutral colour cast: a photo in the source's light has its Light and Colour sliders solved to what the source's edit changed (about a second a photo), a photo in other light gets the saved values; a photo whose result would come out flat (a good deal narrower in tone than the source) is left unchanged and named (`how`: skipped); the answer says which (`how`: matched or copied), with the values, the residual of a matched one and a line like \"matched 18, copied the values on 6 (different light)\"; `dry_run` answers without writing and `strength` (0-100) blends. A photo that is missing refuses the whole call. Changes the user's edits - use it only when they asked.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to apply it to."},"name":{"type":"string","description":"The vibe's name from develop_vibe_list."},"strength":{"type":"number","description":"0 to 100, default 100: how much of a matched look to apply."},"dry_run":{"type":"boolean","description":"Solve and report the values per photo, write nothing."},"pooled":{"type":"boolean","description":"Give every photo the same values (the median of the individual solves), for a burst or stack that must not flicker."}},"required":["collection_id","filenames","name"],"additionalProperties":false}"#,
 };
 const LOOK_MATCH_PARAMS: &str = r#"{"type":"object","properties":{"from":{"type":"string","description":"The photo whose look to match (its developed picture, as its stored edit shows it)."},"paths":{"type":"array","items":{"type":"string"},"description":"The photos to change: one change, one undo step in the library history."},"strength":{"type":"number","description":"0 to 100, default 100: how much of the solved look to apply."},"dry_run":{"type":"boolean","description":"Solve and report, write nothing."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["from","paths"]}"#;
 const LOOK_MATCH_AGENT: Agent = Agent {
@@ -270,12 +277,12 @@ const AUTO_AGENT: Agent = Agent {
     about: "Auto: set photos' Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance and Saturation to what Lightroom's Auto would give them (a fixed recipe, plus an Exposure that follows how bright the photo is after its lens correction and white balance). White balance is never touched (set it with develop_wb_eyedropper_run or develop_set). Each photo also keeps what Auto proposed (develop_get shows `auto`, and `auto_edited` once a slider has been moved by hand), so the user can change the strength later. Values replace the photo's own for those eight sliders, as ONE undoable step in the library history (history_undo, no scope); more than three photos run as a task. `pooled` gives every photo the values of the middle photo, for a stack or burst that must not flicker. `dry_run` (at most three photos) reports the values per photo and writes nothing. Changes the user's edits - use it only when they asked.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to run Auto on."},"pooled":{"type":"boolean","description":"Give every photo the same values (the middle photo's), for a stack or burst."},"dry_run":{"type":"boolean","description":"Report the values per photo, write nothing."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
 };
-const PRESET_REMOVE_AGENT: Agent = Agent {
-    about: "Delete a saved Develop preset by name (see develop_preset_list). Only the saved look goes: no photo and no edit is touched, and photos it was applied to keep what it put on them.",
-    params: r#"{"type":"object","properties":{"name":{"type":"string","description":"The preset's name from develop_preset_list."}},"required":["name"],"additionalProperties":false}"#,
+const VIBE_REMOVE_AGENT: Agent = Agent {
+    about: "Delete a saved Develop vibe by name (see develop_vibe_list). Only the saved look goes: no photo and no edit is touched, and photos it was applied to keep what it put on them.",
+    params: r#"{"type":"object","properties":{"name":{"type":"string","description":"The vibe's name from develop_vibe_list."}},"required":["name"],"additionalProperties":false}"#,
 };
-const PRESET_LIST_AGENT: Agent = Agent {
-    about: "The user's saved Develop presets: each one's name, the groups it carries and its settings.",
+const VIBE_LIST_AGENT: Agent = Agent {
+    about: "The user's saved Develop vibes: each one's name, the groups it carries and its settings.",
     params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
 };
 
@@ -320,8 +327,8 @@ const RESET_AGENT: Agent = Agent {
 };
 
 const DEVELOP_AGENT: Agent = Agent {
-    about: "Set Develop settings on one photo or several, e.g. {\"exposure\": 0.5, \"contrast\": 10}: the settings you give are merged into each photo's current edit and everything else stays. Unknown settings are refused by name, and a refused call changes nothing. To COPY AND PASTE settings pass `copy_from` (a photo) instead of `settings`, with `filenames` (the photos to paste onto) and optionally `groups` (light, colour, detail, effects, geometry; the first four by default): the photo's values of those groups replace each target's own, as ONE undoable step. MASKS (local adjustments, #147) are the `masks` setting: a list of at most 8, each {id (short unique text: what another mask's reference names), name, invert, amount (0-100, default 100), enabled (true unless you say false: a mask with enabled false applies none of its local sliders but is still selected, so a mask that reads it and the red overlay still see it; the user's eye on the Masks list), components: [{op: add|subtract|intersect, invert, kind: \"luminance\" with lo, lo_feather, hi, hi_feather (percent of the brightness range, as the screen shows it after the global Exposure), or kind: \"hue\" with hue (degrees: 0 red, 60 yellow, 120 green, 210 sky blue, 300 magenta), width and feather (degrees either side of it: full, then easing off), min_sat (percent: colours less saturated than this are left out), or kind: \"linear\" with x0, y0, x1, y1 (percent of the picture, in its own oriented space: full at the start, nothing at the end), or kind: \"radial\" with cx, cy (centre, percent), rx, ry (radii, percent of the picture's height) and radial_feather (percent), or kind: \"raster\" with raster (the id of a stored AI selection; make one with develop_mask_add, do not invent ids), or kind: \"mask\" with mask (the id of ANOTHER mask in the same list: the range is that mask's selection as the user sees it, after its own invert and amount, then this range's invert and op; its local sliders are not carried; a missing mask, the mask itself or a cycle is refused by name, and so is removing a mask another still uses)}], local: {exposure (EV), contrast, highlights, shadows, whites, blacks, temp, tint, saturation, vibrance, texture, clarity (-100..100)}}; the local sliders are added to the global ones, weighted by how much each pixel is selected. `masks` replaces the photo's whole list, so read it with develop_get first to change one; it is its own copy-and-paste group (`masks`, off unless named). Pass `filename` for one photo (one undoable step in that photo's own Develop history: history_undo with collection_id + filename), or `filenames` for several (the same settings on each, ONE undoable step in the library history: history_undo with no scope; a photo that is missing refuses the whole call). `mode`: \"set\" (default) puts the values on each photo; \"add\" adds each number to the photo's own value, kept inside the slider's range, for 'brighten each by 0.3 EV' (sliders only; read the current values with develop_get). The photo's file is not touched; the edit is the catalog's, and goes to the Lightroom sidecar like any other. If a photo is open in Develop, reopen it to see the change. Changes the user's edit - use it only when they asked. LENS CORRECTION (#604): the setting `lens_correction` (true or false) is the photo's own choice of whether its lens profile corrects distortion, dark corners and colour fringes (develop_get shows the effective value and the profile); null makes it follow the user's default again. It is in the geometry group.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"One photo within the collection (or use filenames)."},"filenames":{"type":"array","items":{"type":"string"},"description":"Several photos within the collection: the same settings on each, as one undoable step (or use filename)."},"settings":{"type":"object","description":"Develop settings by name (the list is filled in when tools are listed)."},"copy_from":{"type":"string","description":"COPY AND PASTE: a photo whose settings go onto `filenames` (instead of settings). Which settings: `groups`."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"With copy_from: the setting groups to carry. Default light, colour, detail, effects; geometry (the crop, straighten, turns, flips) only when named."},"mode":{"type":"string","enum":["set","add"],"description":"\"set\" (default): put these values on each photo. \"add\": add these numbers to each photo's own values, clamped to each slider's range."}},"required":["collection_id"],"additionalProperties":false}"#,
+    about: "Set Develop settings on one photo or several, e.g. {\"exposure\": 0.5, \"contrast\": 10}: the settings you give are merged into each photo's current edit and everything else stays. Unknown settings are refused by name, and a refused call changes nothing. To COPY AND PASTE settings pass `copy_from` (a photo) instead of `settings`, with `filenames` (the photos to paste onto) and optionally `groups` (light, colour, hsl, grading, detail, effects, geometry, masks; all but geometry and masks by default; hsl is the colour mixer's 24 sliders and grading the colour grading's 14): the photo's values of those groups replace each target's own, as ONE undoable step. MASKS (local adjustments, #147) are the `masks` setting: a list of at most 8, each {id (short unique text: what another mask's reference names), name, invert, amount (0-100, default 100), enabled (true unless you say false: a mask with enabled false applies none of its local sliders but is still selected, so a mask that reads it and the red overlay still see it; the user's eye on the Masks list), components: [{op: add|subtract|intersect, invert, kind: \"luminance\" with lo, lo_feather, hi, hi_feather (percent of the brightness range, as the screen shows it after the global Exposure), or kind: \"hue\" with hue (degrees: 0 red, 60 yellow, 120 green, 210 sky blue, 300 magenta), width and feather (degrees either side of it: full, then easing off), min_sat (percent: colours less saturated than this are left out), or kind: \"linear\" with x0, y0, x1, y1 (percent of the picture, in its own oriented space: full at the start, nothing at the end), or kind: \"radial\" with cx, cy (centre, percent), rx, ry (radii, percent of the picture's height) and radial_feather (percent), or kind: \"raster\" with raster (the id of a stored AI selection; make one with develop_mask_add, do not invent ids), or kind: \"mask\" with mask (the id of ANOTHER mask in the same list: the range is that mask's selection as the user sees it, after its own invert and amount, then this range's invert and op; its local sliders are not carried; a missing mask, the mask itself or a cycle is refused by name, and so is removing a mask another still uses)}], local: {exposure (EV), contrast, highlights, shadows, whites, blacks, temp, tint, saturation, vibrance, texture, clarity (-100..100)}}; the local sliders are added to the global ones, weighted by how much each pixel is selected. `masks` replaces the photo's whole list, so read it with develop_get first to change one; it is its own copy-and-paste group (`masks`, off unless named). Pass `filename` for one photo (one undoable step in that photo's own Develop history: history_undo with collection_id + filename), or `filenames` for several (the same settings on each, ONE undoable step in the library history: history_undo with no scope; a photo that is missing refuses the whole call). `mode`: \"set\" (default) puts the values on each photo; \"add\" adds each number to the photo's own value, kept inside the slider's range, for 'brighten each by 0.3 EV' (sliders only; read the current values with develop_get). The photo's file is not touched; the edit is the catalog's, and goes to the Lightroom sidecar like any other. If a photo is open in Develop, reopen it to see the change. Changes the user's edit - use it only when they asked. A mask's `group`, `precise`, `sky_mode` and `rasters` fields are READ-ONLY for you: develop_mask_add makes them (the model's selection and the Precise edges and sky choices the user makes in the Masks panel), so keep each as develop_get shows it when you send the list back, and never invent or change them. LENS CORRECTION (#604): the setting `lens_correction` (true or false) is the photo's own choice of whether its lens profile corrects distortion, dark corners and colour fringes (develop_get shows the effective value and the profile); null makes it follow the user's default again. It is in the geometry group.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"One photo within the collection (or use filenames)."},"filenames":{"type":"array","items":{"type":"string"},"description":"Several photos within the collection: the same settings on each, as one undoable step (or use filename)."},"settings":{"type":"object","description":"Develop settings by name (the list is filled in when tools are listed)."},"copy_from":{"type":"string","description":"COPY AND PASTE: a photo whose settings go onto `filenames` (instead of settings). Which settings: `groups`."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","hsl","grading","detail","effects","geometry","masks"]},"description":"With copy_from: the setting groups to carry. Default light, colour, hsl, grading, detail, effects; geometry (the crop, straighten, turns, flips) and masks only when named."},"mode":{"type":"string","enum":["set","add"],"description":"\"set\" (default): put these values on each photo. \"add\": add these numbers to each photo's own values, clamped to each slider's range."}},"required":["collection_id"],"additionalProperties":false}"#,
 };
 
 const WB_EYEDROPPER_AGENT: Agent = Agent {
@@ -467,7 +474,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         label: "Move photos to a collection",
         menu: &[],
         bindings: &[],
-        params: r#"{"type":"object","properties":{"from":{"type":"string","description":"The collection folder the photos are in."},"to":{"type":"string","description":"The collection folder to move them to (a folder that is not a collection yet is registered, as `name`)."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames."},"name":{"type":"string"},"actor":{"type":"string"}},"required":["from","to","files"]}"#,
+        params: r#"{"type":"object","properties":{"from":{"type":"string","description":"The collection folder the photos are in."},"to":{"type":"string","description":"The collection folder to move them to (a folder that is not a collection yet is registered, as `name`). Leave it out, with a `name`, to move them into a NEW collection in the folder the import template chooses."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames."},"name":{"type":"string"},"actor":{"type":"string"}},"required":["from","files"]}"#,
         enabled: always,
         run: |c| photo_collection::run(c),
         mcp: Some(PHOTO_COLLECTION_AGENT),
@@ -643,10 +650,40 @@ pub static COMMANDS: &[CommandSpec] = &[
         label: "Auto fix",
         menu: &[],
         bindings: &[],
-        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos."},"pooled":{"type":"boolean","description":"Give every photo the same values (a stack): the middle photo's."},"strength":{"type":"number","description":"0 to 100: the percent of Auto's proposal to put on the sliders (100 when left out). The whole proposal is kept, so it can be raised later."},"dry_run":{"type":"boolean","description":"Report the values per photo, write nothing."},"actor":{"type":"string"}},"required":["paths"]}"#,
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos."},"pooled":{"type":"boolean","description":"Give every photo the same values (a stack): the middle photo's."},"strength":{"type":"number","description":"0 to 100: the percent of Auto's proposal to put on the sliders (100 when left out). The whole proposal is kept, so it can be raised later."},"dry_run":{"type":"boolean","description":"Report the values per photo, write nothing."},"parts":{"type":"object","description":"Which parts of Auto to run: { exposure, tone, colour } of booleans, each on when left out. Tone is Contrast, Highlights, Shadows, Whites and Blacks; Colour is Vibrance and Saturation. A part that is off leaves its sliders exactly as they are. `texture` is its own switch.","properties":{"exposure":{"type":"boolean"},"tone":{"type":"boolean"},"colour":{"type":"boolean"}}},"texture":{"type":"boolean","description":"Also put an Auto Texture mask on each photo (default off)."},"source":{"type":"string","description":"Where Auto was asked from, for the record: button, drawer, utilities or tool (the default is button, or tool when Claude asks)."},"actor":{"type":"string"}},"required":["paths"]}"#,
         enabled: always,
         run: auto::run,
         mcp: Some(AUTO_AGENT),
+    },
+    CommandSpec {
+        id: "auto.runs.list",
+        label: "Stored Auto runs",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"limit":{"type":"integer","description":"How many of the newest runs to list (default 50, at most 1000; 0 gives the count alone)."},"path":{"type":"string","description":"Only this photo's runs."}}}"#,
+        enabled: always,
+        run: auto::runs_list,
+        mcp: None,
+    },
+    CommandSpec {
+        id: "flight.timeline.get",
+        label: "Live timeline data",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"seconds":{"type":"number","description":"How far back to read (default 30, at most 120)."},"after_us":{"type":"integer","description":"Only what ended or happened after this moment of the recorder's clock (the last answer's now_us)."}}}"#,
+        enabled: always,
+        run: timeline::get,
+        mcp: None,
+    },
+    CommandSpec {
+        id: "auto.runs.remove",
+        label: "Delete stored Auto runs",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        run: auto::runs_remove,
+        mcp: None,
     },
     CommandSpec {
         id: "develop.auto.strength.set",
@@ -699,6 +736,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: Some(MASK_ADD_AGENT),
     },
     CommandSpec {
+        id: "develop.backdrop.smooth.run",
+        label: "Smooth backdrop",
+        menu: &[],
+        bindings: &[],
+        params: BACKDROP_SMOOTH_PARAMS,
+        enabled: always,
+        run: backdrop::run,
+        mcp: Some(BACKDROP_SMOOTH_AGENT),
+    },
+    CommandSpec {
         id: "develop.mask.sky.set",
         label: "Sky mask choices",
         menu: &[],
@@ -709,24 +756,24 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: None,
     },
     CommandSpec {
-        id: "develop.preset.set",
-        label: "Save preset",
+        id: "develop.vibe.set",
+        label: "Copy vibe",
         menu: &[],
         bindings: &[],
-        params: PRESET_SAVE_PARAMS,
+        params: VIBE_SAVE_PARAMS,
         enabled: always,
-        run: preset::save,
-        mcp: Some(PRESET_SAVE_AGENT),
+        run: vibe::save,
+        mcp: Some(VIBE_SAVE_AGENT),
     },
     CommandSpec {
-        id: "develop.preset.run",
-        label: "Apply preset",
+        id: "develop.vibe.run",
+        label: "Apply vibe",
         menu: &[],
         bindings: &[],
-        params: PRESET_APPLY_PARAMS,
+        params: VIBE_APPLY_PARAMS,
         enabled: always,
-        run: preset::apply,
-        mcp: Some(PRESET_APPLY_AGENT),
+        run: vibe::apply,
+        mcp: Some(VIBE_APPLY_AGENT),
     },
     CommandSpec {
         id: "develop.look.run",
@@ -739,24 +786,24 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: Some(LOOK_MATCH_AGENT),
     },
     CommandSpec {
-        id: "develop.preset.list",
-        label: "List presets",
+        id: "develop.vibe.list",
+        label: "List vibes",
         menu: &[],
         bindings: &[],
         params: r#"{"type":"object","properties":{}}"#,
         enabled: always,
-        run: preset::list,
-        mcp: Some(PRESET_LIST_AGENT),
+        run: vibe::list,
+        mcp: Some(VIBE_LIST_AGENT),
     },
     CommandSpec {
-        id: "develop.preset.remove",
-        label: "Delete preset",
+        id: "develop.vibe.remove",
+        label: "Delete vibe",
         menu: &[],
         bindings: &[],
-        params: PRESET_NAME_PARAMS,
+        params: VIBE_NAME_PARAMS,
         enabled: always,
-        run: preset::delete,
-        mcp: Some(PRESET_REMOVE_AGENT),
+        run: vibe::delete,
+        mcp: Some(VIBE_REMOVE_AGENT),
     },
     CommandSpec {
         id: "settings.open",
@@ -873,6 +920,17 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: sync::enabled,
         run: sync::run,
         mcp: Some(SYNC_AGENT),
+    },
+    // Reads the Overflow places (#870 slice 2). Started only by this request: never at launch, never by a settings save. No MCP tool: no agent starts it.
+    CommandSpec {
+        id: "library.overflow.run",
+        label: "Read a folder",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"One listed folder to read (a read-in-place one); none: every one."}}}"#,
+        enabled: overflow::enabled,
+        run: overflow::run,
+        mcp: None,
     },
     CommandSpec {
         id: "hdr.merge.run",
@@ -1094,6 +1152,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     hdr::init(cat.clone());
     photo_export::init(cat.clone());
     sync::init(cat.clone());
+    overflow::init(cat.clone());
     crate::exif_queue::init(cat.clone());
     crate::exif_queue::seed_from_catalog(); // #724: collections nobody opens still get their camera info
     crate::tag_index::init(cat.clone());

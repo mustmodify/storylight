@@ -20,7 +20,7 @@
 //     starts with it, so name the topic whole and check `msg.topic` when only
 //     that one is wanted.
 //
-// Loaded before main.js/library.js/develop.js so they can use `window.Bus`.
+// Loaded before main.js/the Library's files/develop.js so they can use `window.Bus`.
 (() => {
   const { invoke } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;

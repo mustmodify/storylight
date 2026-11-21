@@ -129,6 +129,132 @@ fn current_screen(screen: &uistate::Shared) -> String {
     }
 }
 
+/// Where the user is, as the app reports it (#906): the open collection, the open stack, the photo in front and the selected photos, resolved against
+/// the catalog. A collection that is Locked and shut is its name and nothing else.
+struct OpenPlace {
+    /// (uuid, name, shut)
+    collection: Option<(String, String, bool)>,
+    stack: Option<String>,
+    /// The photo in front: its file name.
+    photo: Option<String>,
+    /// The selected photos' file names, at most the UI's cap, and how many are selected in all.
+    selection: Vec<String>,
+    selected: usize,
+}
+
+fn open_place(ctx: &McpCtx) -> Option<OpenPlace> {
+    let raw = ctx.screen.lock().ok().and_then(|s| s.clone())?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    let place = v.get("place").filter(|p| p.is_object())?;
+    let text = |k: &str| place.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
+    let rows = ctx.catalog.collections_with_ids().ok()?;
+    let photo_path = text("photo");
+    // The photo's own folder is the collection it is in (Develop can be on a photo of a collection that is not the one the library has open); the
+    // open collection's uuid is for when no photo says.
+    let by_photo = photo_path.as_deref().and_then(|p| rows.iter().filter(|(_, dir, _)| pathkey::is_under(p, dir)).max_by_key(|(_, dir, _)| dir.len()));
+    let by_uuid = text("collection").and_then(|u| rows.iter().find(|(id, ..)| *id == u));
+    let found = by_photo.or(by_uuid);
+    let shut_paths = crate::privacy::shut_collections(&ctx.catalog, &ctx.privacy, std::time::Instant::now()).unwrap_or_default();
+    let shut = |path: &str| shut_paths.iter().any(|(p, _)| pathkey::canon(p) == pathkey::canon(path));
+    let names = |key: &str| -> Vec<String> {
+        place.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(|p| pathkey::file_name(p).to_string()).collect()).unwrap_or_default()
+    };
+    let collection = found.map(|(id, path, name)| (id.clone(), name.clone(), shut(path)));
+    let closed = collection.as_ref().is_some_and(|c| c.2);
+    Some(OpenPlace {
+        stack: if closed { None } else { text("stack") },
+        photo: if closed { None } else { photo_path.as_deref().map(|p| pathkey::file_name(p).to_string()) },
+        selection: if closed { Vec::new() } else { names("selection") },
+        selected: if closed { 0 } else { place.get("selected").and_then(Value::as_u64).unwrap_or(0) as usize },
+        collection,
+    })
+}
+
+/// The lines `screen_get` adds under the screen: where the user is. Nothing when the app has not said.
+fn place_lines(ctx: &McpCtx) -> String {
+    let Some(p) = open_place(ctx) else { return String::new() };
+    let mut out = String::new();
+    match &p.collection {
+        Some((_, name, true)) => out.push_str(&format!("\nOpen collection: {name} - locked, so its photos are not named. {}", crate::privacy::locked_message(name))),
+        Some((id, name, false)) => out.push_str(&format!("\nOpen collection: {name} (collection_id {id})")),
+        None => {}
+    }
+    if let Some(s) = &p.stack {
+        out.push_str(&format!("\nOpen stack: {s}"));
+    }
+    if let Some(f) = &p.photo {
+        out.push_str(&format!("\nPhoto in front: {f} - the current photo: leave collection_id and filenames out of a per-photo tool call (develop_get, histogram_get, frame_render, photo_flag_set and the like) to act on it"));
+    }
+    if p.selected > 0 {
+        let shown = p.selection.join(", ");
+        let more = if p.selected > p.selection.len() { format!(" and {} more", p.selected - p.selection.len()) } else { String::new() };
+        out.push_str(&format!("\nSelected: {} photo(s): {shown}{more}", p.selected));
+    }
+    out
+}
+
+/// The tools that act on photos named by `collection_id` and `filename`(s) (both required or the photo is), and whether each takes one `filename` rather
+/// than a list: from the tools' own schemas, so a new tool of that shape is covered without being listed here.
+fn per_photo_tools() -> &'static Vec<(String, bool)> {
+    static TOOLS: std::sync::OnceLock<Vec<(String, bool)>> = std::sync::OnceLock::new();
+    TOOLS.get_or_init(|| {
+        let mut out = Vec::new();
+        for t in raw_tools().as_array().into_iter().flatten() {
+            let Some(name) = t["name"].as_str() else { continue };
+            let props = &t["inputSchema"]["properties"];
+            // history_* take a collection and a filename only to narrow the library's history to one photo (leaving them out means the library), and
+            // stack_set's filenames are a new stack's frames.
+            if name.starts_with("history_") || name == "stack_set" || props.get("collection_id").is_none() {
+                continue;
+            }
+            if props.get("filename").is_some() {
+                out.push((name.to_string(), true));
+            } else if props.get("filenames").is_some() {
+                out.push((name.to_string(), false));
+            }
+        }
+        out
+    })
+}
+
+/// #906: a per-photo tool called with no `collection_id` and no filenames acts on the photo open in the app. `None`: not such a call. `Some(Err)`: it
+/// is, and nothing is open (or the collection is locked). `Some(Ok((message, note)))`: the call with the ids filled in, and the sentence that
+/// names the photo it used, for the front of the reply.
+fn fill_current_photo(msg: &Value, ctx: &McpCtx) -> Option<Result<(Value, String), String>> {
+    let params = msg.get("params")?;
+    let name = params.get("name")?.as_str()?;
+    let single = per_photo_tools().iter().find(|(n, _)| n == name)?.1;
+    let args = params.get("arguments").and_then(Value::as_object);
+    let given = |k: &str| args.is_some_and(|a| a.get(k).is_some_and(|v| !v.is_null()));
+    if ["collection_id", "filename", "filenames", "stack_id", "paths", "path", "from_filename"].iter().any(|k| given(k)) {
+        return None;
+    }
+    let nothing = "No photo is open; give collection_id and filenames.".to_string();
+    let Some(p) = open_place(ctx) else { return Some(Err(nothing)) };
+    let Some((id, collection, shut)) = p.collection.clone() else { return Some(Err(nothing)) };
+    if shut {
+        return Some(Err(crate::privacy::locked_message(&collection)));
+    }
+    let files: Vec<String> = match (&p.photo, single) {
+        (Some(f), _) => vec![f.clone()],
+        (None, false) if !p.selection.is_empty() => p.selection.clone(),
+        _ => return Some(Err(nothing)),
+    };
+    let mut filled = msg.clone();
+    if !filled.pointer("/params/arguments").is_some_and(Value::is_object) {
+        filled["params"]["arguments"] = json!({});
+    }
+    let obj = filled.pointer_mut("/params/arguments")?.as_object_mut()?;
+    obj.insert("collection_id".into(), json!(id));
+    if single {
+        obj.insert("filename".into(), json!(files[0]));
+    } else {
+        obj.insert("filenames".into(), json!(files));
+    }
+    let used = if files.len() == 1 { files[0].clone() } else { format!("{} selected photos ({})", files.len(), files.join(", ")) };
+    Some(Ok((filled, format!("No ids given, so this used the photo open in Storylight: {used} in {collection} (collection_id {id})."))))
+}
+
 /// The tool definitions (name, description, input schema) are data, kept in
 /// `crates/mcp-proxy/tools.json` — the one copy. The relay compiles in the same
 /// file as its while-the-app-is-down fallback, so the two cannot drift. Adding a
@@ -145,6 +271,25 @@ fn tools() -> Value {
 /// them: they are the standalone server `storylight-dev-mcp` (crates/devtools),
 /// which works while this app is closed.
 fn listed_tools() -> Value {
+    let mut all = raw_tools();
+    // #906: a per-photo tool acts on the photo open in the app when it is given no ids, so its ids are not required (a client checks the call against
+    // this schema), and its description says so.
+    for t in all.as_array_mut().into_iter().flatten() {
+        let Some(name) = t["name"].as_str().map(String::from) else { continue };
+        if !per_photo_tools().iter().any(|(n, _)| *n == name) {
+            continue;
+        }
+        if let Some(req) = t["inputSchema"]["required"].as_array_mut() {
+            req.retain(|r| !matches!(r.as_str(), Some("collection_id" | "filename" | "filenames")));
+        }
+        let was = t["description"].as_str().unwrap_or("").to_string();
+        t["description"] = json!(format!("{was} Omit collection_id and filename(s) to act on the photo open in the app (screen_get names it); the reply says which photo it used."));
+    }
+    all
+}
+
+/// The tools before the per-photo adjustments of [`listed_tools`].
+fn raw_tools() -> Value {
     let mut all = tools();
     let list = all.as_array_mut().expect("tools.json is an array");
     for c in crate::commands::COMMANDS {
@@ -569,30 +714,57 @@ fn sheet_flags(cat: &Catalog, paths: &[String]) -> Vec<i8> {
     paths.iter().map(|p| flag_in(&flags, p)).collect()
 }
 
-fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState) -> Result<Value, String> {
+/// What `collection_list` shows (#90): `place` is "all", "library" (every collection that is not in an Overflow place) or "overflow"; the list is
+/// paged by `offset` and `limit`; a folder in which every catalogued file failed to decode holds nothing to show and is left out unless
+/// `show_undecodable`. A Locked collection that is shut is by name only, so it is never judged by what is inside it.
+fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState, place: &str, offset: usize, limit: usize, show_undecodable: bool) -> Result<Value, String> {
+    if !matches!(place, "all" | "library" | "overflow") {
+        return Err(format!("place is 'all', 'library' or 'overflow', not '{place}'."));
+    }
     let rows = cat.collections_with_ids().map_err(|e| e.to_string())?;
     if rows.is_empty() {
         return Ok(text_reply("The catalog has no collections yet.".into()));
     }
+    let settings = cat.settings();
+    let privacy = cat.collection_privacy_all().map_err(|e| e.to_string())?;
+    let now = std::time::Instant::now();
+    // The ones this list is about, in the catalog's order; the page is cut from them.
+    let mut kept = Vec::new();
+    let mut hidden = 0usize;
+    for (uuid, path, name) in rows {
+        if place != "all" && storylight_catalog::is_overflow_in(&settings, &path) != (place == "overflow") {
+            continue;
+        }
+        let p = privacy.get(&pathkey::canon(&path)).cloned().unwrap_or_default();
+        let shut = p.locked && !state.is_open(&p, now);
+        let summary = if shut { None } else { Some(cat.photo_summary_in(&path).map_err(|e| e.to_string())?) };
+        if !show_undecodable && summary.as_ref().is_some_and(|s| s.photos > 0 && s.undecodable == s.photos) {
+            hidden += 1;
+            continue;
+        }
+        kept.push((uuid, path, name, p, shut, summary));
+    }
+    let total = kept.len();
+    if total == 0 {
+        let mut said = format!("No collections{} to list.", if place == "all" { String::new() } else { format!(" in place '{place}'") });
+        if hidden > 0 {
+            said.push_str(&format!(" {hidden} folder(s) holding only files that could not be decoded are hidden (show_undecodable lists them)."));
+        }
+        return Ok(text_reply(said));
+    }
     let mut out = String::from(
         "collection_id | name | frames | dates | stacks | tags | path | access\n",
     );
-    let mut unopened = 0;
-    let privacy = cat.collection_privacy_all().map_err(|e| e.to_string())?;
-    let now = std::time::Instant::now();
-    for (uuid, path, name) in rows {
-        let p = privacy.get(&pathkey::canon(&path)).cloned().unwrap_or_default();
-        let access = crate::privacy::access_words(&p, state, now);
+    let unopened = kept.iter().filter(|k| k.5.as_ref().is_some_and(|s| s.photos == 0)).count();
+    let page: Vec<_> = kept.iter().skip(offset).take(limit).collect();
+    for (uuid, path, name, p, shut, summary) in &page {
+        let access = crate::privacy::access_words(p, state, now);
         // A Locked collection that is not unlocked in Storylight is its name and nothing else: no counts, dates, tags or folder (#707 item 8c)
-        if p.locked && !state.is_open(&p, now) {
+        let Some(s) = summary.as_ref().filter(|_| !shut) else {
             out.push_str(&format!("{uuid} | {name} | - | - | - | - | - | {access}\n"));
             continue;
-        }
-        let s = cat.photo_summary_in(&path).map_err(|e| e.to_string())?;
-        let (stacks, singles) = cat.stack_counts(&uuid).map_err(|e| e.to_string())?;
-        if s.photos == 0 {
-            unopened += 1;
-        }
+        };
+        let (stacks, singles) = cat.stack_counts(uuid).map_err(|e| e.to_string())?;
         out.push_str(&format!(
             "{uuid} | {name} | {} | {} | {} | {} | {}\n",
             if s.photos == 0 { "-".to_string() } else { s.photos.to_string() },
@@ -607,7 +779,7 @@ fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState) -> Resul
                 (n, i) if i >= n => "yes".to_string(),
                 (n, i) => format!("{i}/{n}"),
             },
-            format!("{} | {access}", pathkey::display(&path))
+            format!("{} | {access}", pathkey::display(path))
         ));
     }
     out.push_str(
@@ -621,6 +793,22 @@ fn collection_list(cat: &Catalog, state: &crate::privacy::PrivacyState) -> Resul
     );
     if unopened > 0 {
         out.push_str(&format!("{unopened} collection(s) have not been opened yet.\n"));
+    }
+    // The window, and how to move it: the whole list can be hundreds of collections (Overflow's).
+    let first = if page.is_empty() { 0 } else { offset + 1 };
+    let last = offset + page.len();
+    out.push_str(&format!(
+        "showing {first}-{last} of {total} collections{}.",
+        if place == "all" { String::new() } else { format!(" in place '{place}'") }
+    ));
+    if page.is_empty() {
+        out.push_str(&format!(" The offset {offset} is past the end."));
+    } else if last < total {
+        out.push_str(&format!(" The next page is offset={last} (limit={limit})."));
+    }
+    out.push('\n');
+    if hidden > 0 {
+        out.push_str(&format!("{hidden} folder(s) holding only files that could not be decoded are not listed (show_undecodable: true lists them).\n"));
     }
     Ok(text_reply(out))
 }
@@ -852,6 +1040,37 @@ fn photo_search_unlocked(ctx: &McpCtx, collection_id: Option<&str>, tag: Option<
         }
     }
     Ok(reply)
+}
+
+/// `photo_search` with `words` (#790 step 2): the photos that best fit a phrase, from their stored image-text embeddings. Says so, and does nothing
+/// else, where the text side of the model is not installed. A Locked collection that is not unlocked is left out (the ranking never reads it).
+fn photo_search_words(ctx: &McpCtx, collection_id: Option<&str>, words: &str, limit: usize) -> Result<Value, String> {
+    if !storylight_library::describe_words::words_available() {
+        return Ok(text_reply(
+            "Searching by what the photos show needs Storylight's image-text model (its text side), which is not installed here. Use tag, caption or text instead.".into(),
+        ));
+    }
+    let scope = match collection_id {
+        Some(id) => collection_dir(&ctx.catalog, id)?,
+        None => String::new(),
+    };
+    let hits = crate::library_cmds::words_hits(&ctx.catalog, &ctx.privacy, words, &scope, limit)?;
+    let where_ = collection_id.map(|_| pathkey::display(&scope)).unwrap_or_else(|| "the catalog".into());
+    if hits.is_empty() {
+        return Ok(text_reply(format!(
+            "No photo in {where_} fits '{}' yet. Only photos Storylight has already read with the image-text model are searched (open a collection once so its analysis pass runs).",
+            words.trim()
+        )));
+    }
+    let mut out = format!("{} photo(s) in {where_} that best fit '{}', best first.
+
+score | photo
+", hits.len(), words.trim());
+    for h in &hits {
+        out.push_str(&format!("{:.1} | {}
+", h.score, pathkey::display(&h.hit.hit.path)));
+    }
+    Ok(text_reply(out))
 }
 
 fn photo_search(
@@ -1743,13 +1962,42 @@ fn crop_source_note(kind: crate::rendered::ThumbKind, why: &Option<String>) -> S
     }
 }
 
+/// Where a loupe with no x/y is centred (#162): the camera's AF point from the maker notes (Canon CR3), else the middle of the
+/// largest face already detected, else the frame's centre. The `String` says which one it was, for the reply.
+fn default_loupe_centre(src: &std::path::Path) -> ((f32, f32), String) {
+    let af = storylight_ingest::afpoint::af_point(src);
+    // The stored detections are only read when there is no AF point to use.
+    let faces = if af.is_some() { Vec::new() } else { storylight_library::crop_hints(&src.to_string_lossy()).map(|h| h.faces).unwrap_or_default() };
+    loupe_centre_from(af, &faces)
+}
+
+/// [`default_loupe_centre`]'s choice, from what was found: the AF point, else the first (largest) face box, else the middle.
+fn loupe_centre_from(af: Option<(f32, f32)>, faces: &[[f32; 4]]) -> ((f32, f32), String) {
+    if let Some((x, y)) = af {
+        return ((x, y), format!("the camera's AF point (the point it focused on, from the maker notes) at x {x:.2}, y {y:.2}"));
+    }
+    if let Some(f) = faces.first() {
+        let (x, y) = ((f[0] + f[2]) / 2.0, (f[1] + f[3]) / 2.0);
+        return ((x, y), format!("the largest face found in the frame, at x {x:.2}, y {y:.2} (this file has no AF point to read)"));
+    }
+    ((0.5, 0.5), "the middle of the frame (no AF point in this file, and no face found in it)".to_string())
+}
+
 /// The loupe (#162): a 100% crop of one frame, so focus can be checked by eye
-/// rather than taken from a sharpness grade.
-fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, x: f32, y: f32, size: u32, want: crate::rendered::ThumbKind) -> Result<Value, String> {
+/// rather than taken from a sharpness grade. With no `x`/`y` it is centred on the AF point, else the largest face, else the
+/// middle ([`default_loupe_centre`]), and the reply says which.
+fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>, Option<f32>), size: u32, want: crate::rendered::ThumbKind) -> Result<Value, String> {
     use base64::Engine;
     let dir = collection_dir(cat, collection_id)?;
     let Some(src) = frame_file(&dir, filename) else {
         return Err(format!("{filename} is not in this collection (see frame_list)."));
+    };
+    let ((x, y), centred) = match at {
+        (None, None) => {
+            let (xy, how) = default_loupe_centre(&src);
+            (xy, format!("Centred on {how}."))
+        }
+        (x, y) => ((x.unwrap_or(0.5), y.unwrap_or(0.5)), "Centred where you asked (x/y).".to_string()),
     };
     let (crop, (w, h), (left, top), kind, why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want)?;
     let side = crop.width();
@@ -1759,7 +2007,7 @@ fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, x: f32, y: f32, 
         .map_err(|e| e.to_string())?;
     let key = format!(
         "{filename} - a {side}x{side} px crop at 100% from the {w}x{h} frame, top-left at ({left}, {top}) \
-         = {:.0}%-{:.0}% across, {:.0}%-{:.0}% down. {} Move with x/y (0-1).\n",
+         = {:.0}%-{:.0}% across, {:.0}%-{:.0}% down. {centred} {} Move with x/y (0-1).\n",
         left as f32 / w as f32 * 100.0,
         (left + side) as f32 / w as f32 * 100.0,
         top as f32 / h as f32 * 100.0,
@@ -1886,9 +2134,14 @@ pub(crate) fn refuse_library_dir(cat: &Catalog, out: &std::path::Path) -> Result
     // Where the folder really is: a junction or symlink under a harmless name can point into the library (#625).
     let real_here = real_path(out);
     let mut homes: Vec<String> = cat.collections_with_ids().unwrap_or_default().into_iter().map(|(_, p, _)| p).collect();
-    let root = cat.settings().library_root;
-    if !root.trim().is_empty() {
-        homes.push(root);
+    let settings = cat.settings();
+    if !settings.library_root.trim().is_empty() {
+        homes.push(settings.library_root.clone());
+    }
+    for o in settings.library_more.iter().chain(settings.overflow.iter()) {
+        if !o.path.trim().is_empty() {
+            homes.push(o.path.clone()); // every other listed folder, read in place or not, is no place to render into either (#870, #896)
+        }
     }
     for home in homes {
         let real_home = real_path(std::path::Path::new(&home));
@@ -2915,35 +3168,59 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 "Started making the {group} mask of {file} (task {task}, shown in the Tasks panel; a few seconds). The model runs once and its selection is stored with the edit; when it finishes the mask is added to the photo's masks as ONE undoable step in the library history (history_undo, no scope). Check develop_get for the new mask (it adjusts nothing yet: set its local sliders with develop_set `masks`). If the photo is open in Develop it updates by itself."
             )))
         }
-        "develop.preset.remove" => {
-            let name = text("name").ok_or("name is required: the preset to delete (see develop_preset_list).")?;
-            let reply = bus_request(crate::mutations::preset::REMOVE, json!({ "name": name }))?;
-            let gone = reply.get("deleted").and_then(Value::as_str).unwrap_or(name);
-            Ok(text_reply(format!("Deleted the preset \"{gone}\". No photo or edit was touched.")))
-        }
-        "develop.preset.list" => {
-            let reply = bus_request(crate::mutations::preset::LIST, json!({}))?;
-            let presets = reply.get("presets").and_then(Value::as_array).cloned().unwrap_or_default();
-            if presets.is_empty() {
-                return Ok(text_reply("No presets are saved yet. develop_preset_set keeps a photo's settings under a name.".to_string()));
-            }
-            serde_json::to_string_pretty(&presets).map(text_reply).map_err(|e| e.to_string())
-        }
-        "develop.preset.set" => {
+        "develop.backdrop.smooth.run" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
-            let name = text("name").ok_or("name is required: what to call the preset.")?;
+            let names = strings("filenames");
+            if names.is_empty() {
+                return Err("filenames is a list of photos in the collection (see frame_list).".into());
+            }
+            let missing: Vec<&str> = names.iter().filter(|n| frame_file(&dir, n).is_none()).map(String::as_str).collect();
+            if !missing.is_empty() {
+                return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
+            }
+            let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
+            let mut payload = json!({ "paths": paths, "actor": Actor::Assistant });
+            for key in ["strength", "keep_shadows"] {
+                if let Some(v) = args.and_then(|a| a.get(key)) {
+                    payload[key] = v.clone();
+                }
+            }
+            let reply = bus_request(crate::mutations::backdrop::RUN, payload)?;
+            let task = reply.get("task").and_then(Value::as_u64).unwrap_or(0);
+            let strength = reply.get("strength").and_then(Value::as_f64).unwrap_or(crate::mutations::backdrop::DEFAULT_STRENGTH);
+            Ok(text_reply(format!(
+                "Started \"{}\" on {} photo(s) (task {task}, shown in the Tasks panel, cancellable; a few seconds a photo). Each photo gets an ordinary mask of its wall and floor, less the subject and a margin around it, with Smooth at {strength:.0}; its cast shadows, grain and colour stay. When it ends the task's last line says the share of each frame it smoothed and what the mask is made of by class (a room shot shows a lot of bed and table), and every photo is changed as ONE undoable step in the library history (history_undo, no scope). Nothing is changed until then. The mask stays editable: develop_get lists it, develop_set `masks` changes its Smooth, Amount or Invert, the Masks card shows it. If a photo is open in Develop it updates by itself.",
+                crate::mutations::backdrop::MASK_NAME,
+                names.len()
+            )))
+        }
+        "develop.vibe.remove" => {
+            let name = text("name").ok_or("name is required: the vibe to delete (see develop_vibe_list).")?;
+            let reply = bus_request(crate::mutations::vibe::REMOVE, json!({ "name": name }))?;
+            let gone = reply.get("deleted").and_then(Value::as_str).unwrap_or(name);
+            Ok(text_reply(format!("Deleted the vibe \"{gone}\". No photo or edit was touched.")))
+        }
+        "develop.vibe.list" => {
+            let reply = bus_request(crate::mutations::vibe::LIST, json!({}))?;
+            let vibes = reply.get("vibes").and_then(Value::as_array).cloned().unwrap_or_default();
+            // the built-ins first (built_in: true, with their group and a line), then the user's own
+            serde_json::to_string_pretty(&vibes).map(text_reply).map_err(|e| e.to_string())
+        }
+        "develop.vibe.set" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let name = text("name").ok_or("name is required: what to call the vibe.")?;
             let file = text("filename").ok_or("filename is required: the photo whose settings to save.")?;
             let source = frame_file(&dir, file).ok_or_else(|| format!("Not found in this collection: {file}. Use frame_list."))?;
             let reply = bus_request(
-                crate::mutations::preset::SET,
+                crate::mutations::vibe::SET,
                 json!({ "name": name, "from": source.to_string_lossy(), "groups": strings("groups"), "actor": Actor::Assistant }),
             )?;
             let groups: Vec<String> = reply.get("groups").and_then(Value::as_array).map(|a| a.iter().filter_map(|g| g.as_str().map(str::to_string)).collect()).unwrap_or_default();
             Ok(text_reply(format!(
-                "Saved the preset \"{name}\" from {file}: {} settings of {}{}. Apply it with develop_preset_run.",
+                "Saved the vibe \"{name}\" from {file}: {} settings of {}{}. Apply it with develop_vibe_run.",
                 reply.get("settings").and_then(Value::as_u64).unwrap_or(0),
                 groups.join(", "),
-                if reply.get("replaced").and_then(Value::as_bool).unwrap_or(false) { " (it replaced a preset of that name)" } else { "" }
+                if reply.get("replaced").and_then(Value::as_bool).unwrap_or(false) { " (it replaced a vibe of that name)" } else { "" }
             ) + &match (reply.get("matches_look").and_then(Value::as_bool), reply.get("look_error").and_then(Value::as_str)) {
                 (Some(true), _) => " It matches the photo's look when applied, not its slider positions.".to_string(),
                 (_, Some(why)) => format!(" The photo's look could not be measured ({why}), so it copies the values."),
@@ -2985,9 +3262,9 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             Ok(text_reply(format!("{head}
 {body}")))
         }
-        "develop.preset.run" => {
+        "develop.vibe.run" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
-            let name = text("name").ok_or("name is required: the preset (see develop_preset_list).")?;
+            let name = text("name").ok_or("name is required: the vibe (see develop_vibe_list).")?;
             let names = strings("filenames");
             if names.is_empty() {
                 return Err("filenames is a list of photos in the collection (see frame_list).".into());
@@ -3008,30 +3285,30 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             if dry_run {
                 payload["dry_run"] = json!(true);
             }
-            let reply = bus_request(crate::mutations::preset::RUN, payload)?;
+            let reply = bus_request(crate::mutations::vibe::RUN, payload)?;
             let changed = reply.get("changed").and_then(Value::as_u64).unwrap_or(0);
             if let Some(task) = reply.get("task").and_then(Value::as_u64) {
                 return Ok(text_reply(format!(
-                    "Started applying the preset \"{name}\" to {} photos, matching its look (task {task}, shown in the Tasks panel, cancellable; about two seconds a photo). When it finishes it is ONE undoable step in the library history (history_undo, no scope) and the task's end says how many could not fully match. Nothing is changed until then.",
+                    "Started applying the vibe \"{name}\" to {} photos, matching its look (task {task}, shown in the Tasks panel, cancellable; about two seconds a photo). When it finishes it is ONE undoable step in the library history (history_undo, no scope) and the task's end says how many could not fully match. Nothing is changed until then.",
                     reply.get("photos").and_then(Value::as_u64).unwrap_or(names.len() as u64)
                 )));
             }
-            // A preset that matches a look (#685) answers per photo: the values it solved and how close it got.
+            // A vibe that matches a look (#685) answers per photo: the values it solved and how close it got.
             if let Some(results) = reply.get("results").and_then(Value::as_array) {
                 let line = reply.get("line").and_then(Value::as_str).unwrap_or("");
                 let head = if dry_run {
-                    format!("Dry run of the preset \"{name}\" (it carries a look; nothing was written): {} photo(s): {line}.", results.len())
+                    format!("Dry run of the vibe \"{name}\" (it carries a look; nothing was written): {} photo(s): {line}.", results.len())
                 } else {
-                    format!("Applied the preset \"{name}\" to {changed} of {} photo(s): {line}. ONE undoable step in the library history (history_undo, no scope).", names.len())
+                    format!("Applied the vibe \"{name}\" to {changed} of {} photo(s): {line}. ONE undoable step in the library history (history_undo, no scope).", names.len())
                 };
                 let body = serde_json::to_string_pretty(results).map_err(|e| e.to_string())?;
                 return Ok(text_reply(format!("{head} Per photo: how it was treated (`how`: matched = it was in the source's light, so Light and Colour were solved to what the source's edit changed; copied = other light, so the saved values were put on it, scaled by the strength; skipped = the result would come out flat (its tonal range a good deal narrower than the source's: `tonal_range_vs_source` under 0.85), so nothing was put on it), the cast gap between its neutral look and the source's that decided it (`cast_gap`), the settings put on it, and for a matched one the residual (mean colour difference from the look; under 5 is a match):\n{body}")));
             }
             Ok(text_reply(if changed == 0 {
-                format!("Nothing changed: {} photo(s) already had the preset \"{name}\"'s settings.", names.len())
+                format!("Nothing changed: {} photo(s) already had the vibe \"{name}\"'s settings.", names.len())
             } else {
                 format!(
-                    "Applied the preset \"{name}\" to {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop, reopen it to see the change.",
+                    "Applied the vibe \"{name}\" to {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop, reopen it to see the change.",
                     names.len()
                 )
             }))
@@ -3258,6 +3535,19 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
         }
         "tools/list" => ok(json!({ "tools": listed_tools() })),
         "tools/call" => {
+            // A per-photo tool given no ids acts on the photo open in the app (#906): the call is made again with them filled in, the reply led by a
+            // sentence naming the photo; with nothing open it is refused in one sentence.
+            match fill_current_photo(msg, ctx) {
+                Some(Err(m)) => return ok(json!({ "content": [{ "type": "text", "text": m }], "isError": true })),
+                Some(Ok((filled, note))) => {
+                    let mut reply = respond(&filled, ctx)?;
+                    if let Some(content) = reply.pointer_mut("/result/content").and_then(Value::as_array_mut) {
+                        content.insert(0, json!({ "type": "text", "text": note }));
+                    }
+                    return Some(reply);
+                }
+                None => {}
+            }
             let params = msg.get("params");
             let name = params.and_then(|p| p.get("name")).and_then(|n| n.as_str());
             let args = params.and_then(|p| p.get("arguments"));
@@ -3302,13 +3592,21 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
             let result = match name {
                 Some("screen_get") => {
                     let mut said = current_screen(&ctx.screen);
+                    said.push_str(&place_lines(ctx));
                     // A damaged-and-rebuilt catalog the user has not dismissed (#87): said here too, so Claude can tell them.
                     if let Some(note) = ctx.catalog.damage_note().ok().flatten() {
                         said.push_str(&format!("\n\nNote for the user (not yet dismissed): {}", note.text()));
                     }
                     Ok(text_reply(said))
                 }
-                Some("collection_list") => collection_list(&ctx.catalog, &ctx.privacy),
+                Some("collection_list") => collection_list(
+                    &ctx.catalog,
+                    &ctx.privacy,
+                    text("place").unwrap_or("all"),
+                    int("offset").unwrap_or(0).max(0) as usize,
+                    int("limit").unwrap_or(200).clamp(1, 1000) as usize,
+                    args.and_then(|a| a.get("show_undecodable")).and_then(Value::as_bool).unwrap_or(false),
+                ),
                 Some("sheet_list") => match text("collection_id") {
                     Some(id) => sheet_list(&ctx.catalog, id),
                     None => Err("collection_id is required (see collection_list).".into()),
@@ -3350,6 +3648,9 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                             int("offset").unwrap_or(0).max(0) as usize,
                         )
                     })
+                }
+                Some("photo_search") if text("words").is_some() && text("tag").is_none() && text("caption").is_none() && text("text").is_none() => {
+                    photo_search_words(&ctx, text("collection_id"), text("words").unwrap_or_default(), int("limit").unwrap_or(50).clamp(1, 500) as usize)
                 }
                 Some("photo_search") => match (text("tag"), text("caption"), text("text")) {
                     (tag, caption, words) if tag.is_some() || caption.is_some() || words.is_some() => photo_search_unlocked(
@@ -3435,9 +3736,8 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 Some("crop_get") => match text("collection_id") {
                     None => Err("collection_id is required (see collection_list).".into()),
                     Some(id) => {
-                        let frac = |k: &str| {
-                            args.and_then(|a| a.get(k)).and_then(|v| v.as_f64()).unwrap_or(0.5).clamp(0.0, 1.0) as f32
-                        };
+                        let given = |k: &str| args.and_then(|a| a.get(k)).and_then(|v| v.as_f64()).map(|v| v.clamp(0.0, 1.0) as f32);
+                        let frac = |k: &str| given(k).unwrap_or(0.5);
                         let kind = match parse_crop_kind(text("kind")) {
                             Ok(k) => k,
                             Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
@@ -3462,8 +3762,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                     &ctx.catalog,
                                     id,
                                     name,
-                                    frac("x"),
-                                    frac("y"),
+                                    (given("x"), given("y")),
                                     int("size").unwrap_or(1024).clamp(64, 1600) as u32,
                                     kind,
                                 ),
@@ -4156,6 +4455,23 @@ mod tests {
 
     /// #529: photo_search finds photos by caption text (catalog only), alone or with a tag; frame_list
     /// shows a caption column once a frame has one.
+    /// #790 step 2: `photo_search` with `words` says so and does nothing else where the image-text model's text side is not installed (always, in a
+    /// test: the model is off unless a test turns it on), and with it combined with another search it is the ordinary search as before.
+    #[test]
+    fn photo_search_by_words_says_so_where_the_model_is_not_installed() {
+        storylight_library::describe::hide_models_for_tests(true); // whatever this machine's models folder holds (#915: JW's install broke it)
+        let dir = std::env::temp_dir().join(format!("sl-mcp-words-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None).unwrap();
+        let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default(), privacy: Default::default() };
+        let (t, e) = call(&ctx, "photo_search", json!({"words": "butterfly on a flower"}));
+        assert!(!e && t.contains("not installed") && t.contains("tag, caption or text"), "{t}");
+        let (t, e) = call(&ctx, "photo_search", json!({"words": "a waterfall", "caption": "x"}));
+        assert!(!t.contains("not installed"), "with another search the words are not used: {t} {e}");
+        assert!(crate::library_cmds::words_hits(&ctx.catalog, &ctx.privacy, "a waterfall", "", 10).unwrap().is_empty(), "no model: no hits, no error");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn captions_are_searchable_and_listed() {
         let root = std::env::temp_dir().join(format!("sl-mcp-captions-{}", std::process::id()));
@@ -4184,6 +4500,79 @@ mod tests {
         assert!(t.starts_with("0 photo(s)"), "{t}");
         let (t, e) = call(&ctx, "photo_search", json!({}));
         assert!(e && t.contains("tag, caption or text is required"), "{t}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #90: collection_list is paged, can be limited to the Library or to the Overflow places, and leaves out a folder in which every catalogued
+    /// file failed to decode (it says how many), so the Overflow's hundreds of collections can be walked a page at a time. A collection that has
+    /// never been opened has no photos, so it is not "only undecodable" and stays.
+    #[test]
+    fn collection_list_pages_filters_by_place_and_hides_folders_of_undecodable_files() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-list90-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        let mut settings = cat.settings();
+        settings.library_root = root.join("lib").to_string_lossy().into_owned();
+        settings.overflow = vec![storylight_ingest::OverflowRoot { path: root.join("ov").to_string_lossy().into_owned(), name: "Overflow".into(), exclude: vec![], sensitive: vec![], read_only: true }];
+        cat.save_settings(&settings).unwrap();
+        // (folder, name, what is in it): a photo, files that all failed to decode, or nothing the catalog has seen
+        for (place, name, kind) in [("lib", "A", "photo"), ("lib", "B", "photo"), ("lib", "Bad", "undecodable"), ("lib", "Empty", "nothing"), ("ov", "C", "photo"), ("ov", "D", "photo"), ("ov", "BadO", "undecodable")] {
+            let dir = root.join(place).join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            cat.collection_add(&pathkey::canon_keep_case(&dir.to_string_lossy()), name, "registered").unwrap();
+            if kind == "nothing" {
+                continue;
+            }
+            std::fs::write(dir.join("a.png"), b"x").unwrap();
+            let p = pathkey::canon(&dir.join("a.png").to_string_lossy());
+            if kind == "photo" {
+                cat.set_flag(&p, 0, Actor::User, SeqId::next()).unwrap();
+            } else {
+                cat.set_decode_error(&p, "not an image").unwrap();
+            }
+        }
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let names = |t: &str| -> Vec<String> {
+            let mut v: Vec<String> = t.lines().filter(|l| l.contains(" | ") && !l.starts_with("collection_id")).filter_map(|l| l.split(" | ").nth(1)).map(str::to_string).collect();
+            v.sort();
+            v
+        };
+        let list = |args: Value| {
+            let (t, e) = call(&ctx, "collection_list", args);
+            assert!(!e, "{t}");
+            t
+        };
+
+        // by default: everything with something to show, and the two folders of undecodable files counted, not listed
+        let t = list(json!({}));
+        assert_eq!(names(&t), ["A", "B", "C", "D", "Empty"], "{t}");
+        assert!(t.contains("showing 1-5 of 5 collections.") && t.contains("2 folder(s) holding only files that could not be decoded are not listed"), "{t}");
+        assert!(!t.contains("next page"), "everything fits one page: {t}");
+        // the places
+        let t = list(json!({"place": "library"}));
+        assert_eq!(names(&t), ["A", "B", "Empty"], "{t}");
+        assert!(t.contains("of 3 collections in place 'library'") && t.contains("1 folder(s) holding only"), "{t}");
+        let t = list(json!({"place": "overflow"}));
+        assert_eq!(names(&t), ["C", "D"], "{t}");
+        // asking for them lists them too
+        let t = list(json!({"show_undecodable": true}));
+        assert_eq!(names(&t), ["A", "B", "Bad", "BadO", "C", "D", "Empty"], "{t}");
+        assert!(!t.contains("not listed"), "{t}");
+        // paging: the window, the total and the next offset; the pages together are the whole list, in order, once each
+        let p1 = list(json!({"limit": 2}));
+        assert!(p1.contains("showing 1-2 of 5 collections. The next page is offset=2 (limit=2)."), "{p1}");
+        let p2 = list(json!({"limit": 2, "offset": 2}));
+        assert!(p2.contains("showing 3-4 of 5 collections. The next page is offset=4"), "{p2}");
+        let p3 = list(json!({"limit": 2, "offset": 4}));
+        assert!(p3.contains("showing 5-5 of 5 collections.") && !p3.contains("next page"), "{p3}");
+        let mut all: Vec<String> = [&p1, &p2, &p3].iter().flat_map(|t| names(t)).collect();
+        all.sort();
+        assert_eq!(all, ["A", "B", "C", "D", "Empty"], "each collection appears on exactly one page");
+        let t = list(json!({"offset": 9}));
+        assert!(t.contains("offset 9 is past the end") && names(&t).is_empty(), "{t}");
+        let (t, e) = call(&ctx, "collection_list", json!({"place": "elsewhere"}));
+        assert!(e && t.contains("'all', 'library' or 'overflow'"), "{t}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -4293,11 +4682,12 @@ mod tests {
         assert!(t.contains("| Claude") || t.contains("flag") || t.contains("Pick") || t.lines().count() > 3, "...and the step elsewhere is listed as usual: {t}");
         assert_eq!(cat.history_list("library", 10).unwrap().iter().filter(|h| !h.undone).count(), 2, "the refused undo changed nothing");
         ctx.privacy.unlock(&secret_path, 10, Instant::now());
-        let (t, _) = call(&ctx, "history_undo", json!({}));
-        assert_ne!(t, sentence, "unlocked: the lock no longer refuses it (a bare test context has no receiver to do the undo itself): {t}");
+        // Asked of the rule itself, not sent on the bus (#813): the bus is process-global, and this context has no receivers, so an undo sent
+        // here would be served by whichever other test's catalog has its receivers up, and undo THAT test's step.
+        assert_eq!(history_step_refusal(&ctx, Some("history_undo"), None), None, "unlocked: the lock no longer refuses the undo");
         ctx.privacy.relock(&secret_path);
-        let (t, e) = call(&ctx, "history_redo", json!({}));
-        assert!(!e || t != sentence, "a redo with nothing undone is not a lock matter: {t}");
+        assert_ne!(history_step_refusal(&ctx, Some("history_undo"), None).as_deref(), None, "locked again: refused again");
+        assert_eq!(history_step_refusal(&ctx, Some("history_redo"), None), None, "a redo with nothing undone is not a lock matter");
 
         // no tool takes a password, and none sets or removes the lock
         let tools = listed_tools();
@@ -4305,6 +4695,18 @@ mod tests {
         assert!(!text.contains("\"password\""), "no tool has a password argument");
         assert!(!text.contains("collection_lock") && !text.contains("collection_unlock") && !text.contains("collection.privacy"), "nothing sets or removes Locked, Archived or Sensitive");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #861 (the LOW clause): develop_set's description tells Claude that a mask's group, precise, sky_mode and rasters fields are read-only for it: it keeps
+    /// them as develop_get shows them and never invents or changes them (develop_mask_add makes them).
+    #[test]
+    fn develop_sets_description_says_a_masks_group_precise_and_rasters_are_read_only_for_claude() {
+        let tools = listed_tools();
+        let d = tools.as_array().unwrap().iter().find(|t| t["name"] == "develop_set").expect("develop_set is offered")["description"].as_str().unwrap().to_string();
+        for field in ["`group`", "`precise`", "`sky_mode`", "`rasters`"] {
+            assert!(d.contains(field), "{field} is named in develop_set's description");
+        }
+        assert!(d.contains("READ-ONLY for you") && d.contains("develop_mask_add"), "and said to be read-only, made by develop_mask_add");
     }
 
     /// What frame_render may write, and where: never into a collection or the
@@ -4951,6 +5353,7 @@ mod tests {
     #[test]
     fn crop_get_across_frames_returns_one_image_of_the_same_region_of_each() {
         use base64::Engine;
+        let _own = crate::export::engine_test_lock(); // one engine taker at a time (#609, #888)
         let root = std::env::temp_dir().join(format!("sl-mcp-crops-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let coll = root.join("Shoot");
@@ -5042,6 +5445,69 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// #162: with no x/y the loupe is centred on the camera's AF point (a CR3's maker notes), else the largest face, else the
+    /// middle; and the reply says which one it used.
+    #[test]
+    fn the_loupe_with_no_xy_centres_on_the_af_point_else_the_largest_face_else_the_middle() {
+        use storylight_ingest::afpoint::fixture::{af_info, cr3};
+        let root = std::env::temp_dir().join(format!("sl-mcp-loupe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // The AF point: point 0 of a 9 x 9 grid is up and left of the middle; the frame is shot upright, then on its side.
+        let upright = root.join("with_af.CR3");
+        std::fs::write(&upright, cr3(1, Some(af_info(9, 9, &[0], &[])))).unwrap();
+        let ((x, y), how) = default_loupe_centre(&upright);
+        assert!((x - (0.5 - 816.0 / 8192.0)).abs() < 0.01 && (y - (0.5 - 800.0 / 5464.0)).abs() < 0.01, "{x} {y}");
+        assert!(how.contains("AF point"), "{how}");
+        let on_its_side = root.join("with_af_turned.CR3");
+        std::fs::write(&on_its_side, cr3(6, Some(af_info(9, 9, &[0], &[])))).unwrap();
+        let ((tx, ty), _) = default_loupe_centre(&on_its_side);
+        assert!((tx - (1.0 - y)).abs() < 0.01 && (ty - x).abs() < 0.01, "a frame turned a quarter turns its AF point: {tx} {ty}");
+        // No AF record in the file: the file has no point, so the faces decide; without any, the middle.
+        let bare = root.join("no_af.CR3");
+        std::fs::write(&bare, cr3(1, None)).unwrap();
+        assert_eq!(default_loupe_centre(&bare), ((0.5, 0.5), loupe_centre_from(None, &[]).1), "no AF point, nothing stored for it: the middle");
+        let faces = [[0.2, 0.1, 0.4, 0.3], [0.6, 0.6, 0.7, 0.7]];
+        let ((fx, fy), how) = loupe_centre_from(None, &faces);
+        assert!((fx - 0.3).abs() < 1e-6 && (fy - 0.2).abs() < 1e-6 && how.contains("largest face"), "the first (largest) face: {fx} {fy} {how}");
+        let ((ax, ay), how) = loupe_centre_from(Some((0.8, 0.4)), &faces);
+        assert!((ax, ay) == (0.8, 0.4) && how.contains("AF point"), "the AF point wins over a face: {how}");
+        let (_, how) = loupe_centre_from(None, &[]);
+        assert!(how.contains("middle of the frame"), "{how}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #162: the reply of `crop_get` says what the crop is centred on; x/y given means "where you asked".
+    #[test]
+    fn crop_get_says_what_it_centred_on() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-loupe-reply-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        image::RgbImage::from_pixel(256, 192, image::Rgb([60, 60, 60])).save(coll.join("plain.png")).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let ask = |extra: Value| -> String {
+            let mut args = json!({"collection_id": cid, "filename": "plain.png", "size": 64, "kind": "thumb-embedded"});
+            for (k, v) in extra.as_object().unwrap() {
+                args[k] = v.clone();
+            }
+            let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":args}});
+            let r = respond(&msg, &ctx).unwrap()["result"].clone();
+            assert_ne!(r["isError"], json!(true), "{r}");
+            r["content"][0]["text"].as_str().unwrap().to_string()
+        };
+        let none = ask(json!({}));
+        assert!(none.contains("Centred on the middle of the frame"), "a PNG has no AF point and nothing found: {none}");
+        let asked = ask(json!({"x": 0.25, "y": 0.75}));
+        assert!(asked.contains("Centred where you asked"), "{asked}");
+        let one = ask(json!({"x": 0.9}));
+        assert!(one.contains("Centred where you asked"), "one of x/y given is still the caller's choice: {one}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// #648: the tool refuses what it cannot place before it asks the bus for anything.
     #[test]
     fn develop_wb_eyedropper_run_checks_its_arguments() {
@@ -5117,6 +5583,75 @@ mod tests {
         assert!(!t.contains("was damaged"), "dismissed: said no more: {t}");
         drop(ctx);
         drop(cat);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #906: screen_get names where the user is (the collection with its id, the stack, the photo in front, the selection), a per-photo tool given
+    /// no ids acts on the photo in front and says which, with nothing open it refuses in one sentence, and its ids are not required by its schema.
+    #[test]
+    fn the_current_photo_is_named_by_screen_get_and_used_by_the_per_photo_tools() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-current-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        let cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        for n in ["a.png", "b.png"] {
+            image::RgbImage::from_fn(200, 150, |x, _| image::Rgb([(x % 250) as u8, 90, 90])).save(coll.join(n)).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let report = |v: Value| *ctx.screen.lock().unwrap() = Some(v.to_string());
+
+        // Nothing reported, or no photo open: the tool refuses in the one sentence, and screen_get names no photo.
+        let (t, e) = call(&ctx, "develop_get", json!({}));
+        assert!(e && t == "No photo is open; give collection_id and filenames.", "{t}");
+        report(json!({"screen": "collection", "detail": "Shoot", "mode": null, "place": {"collection": cid, "stack": null, "photo": null, "selection": [], "selected": 0}}));
+        let (t, _) = call(&ctx, "screen_get", json!({}));
+        assert!(t.contains("Open collection: Shoot") && t.contains(&cid) && !t.contains("Photo in front"), "{t}");
+        let (t, e) = call(&ctx, "frame_metrics_get", json!({}));
+        assert!(e && t == "No photo is open; give collection_id and filenames.", "{t}");
+
+        // A photo in Develop: its own folder says the collection, and screen_get names the photo.
+        let a = pathkey::canon_keep_case(&coll.join("a.png").to_string_lossy());
+        let b = pathkey::canon_keep_case(&coll.join("b.png").to_string_lossy());
+        report(json!({"screen": "develop", "detail": null, "mode": null, "place": {"collection": null, "stack": null, "photo": a, "selection": [], "selected": 0}}));
+        let (t, _) = call(&ctx, "screen_get", json!({}));
+        assert!(t.starts_with("develop") && t.contains("Open collection: Shoot") && t.contains(&cid) && t.contains("Photo in front: a.png"), "{t}");
+        let (t, e) = call(&ctx, "frame_metrics_get", json!({}));
+        assert!(!e && t.contains("a.png") && t.contains("Shoot") && t.contains(&cid), "the note names the photo it used: {t}");
+        let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"frame_metrics_get","arguments":{}}});
+        let r = respond(&msg, &ctx).unwrap();
+        let all: String = r["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("a.png") && !all.contains("b.png"), "only the photo in front was measured: {all}");
+
+        // Ids given are used as given: the open photo is not mixed in.
+        let (t, e) = call(&ctx, "frame_metrics_get", json!({"collection_id": cid, "filenames": ["b.png"]}));
+        assert!(!e && t.contains("b.png") && !t.contains("No ids given"), "{t}");
+
+        // A stack's selection, in the library: screen_get lists it (with a count past the cap), and a tool that takes a list uses it when no photo is in front.
+        report(json!({"screen": "stack", "detail": "Shoot", "mode": "drawer", "place": {"collection": cid, "stack": "Morning", "photo": null, "selection": [a, b], "selected": 3}}));
+        let (t, _) = call(&ctx, "screen_get", json!({}));
+        assert!(t.contains("Open stack: Morning") && t.contains("Selected: 3 photo(s): a.png, b.png and 1 more"), "{t}");
+        let (t, e) = call(&ctx, "frame_metrics_get", json!({}));
+        assert!(!e && t.contains("2 selected photos") && t.contains("a.png") && t.contains("b.png"), "{t}");
+
+        // The schemas: the ids are not required of a per-photo tool, which says what leaving them out means; the history tools, where leaving them
+        // out means the library, are untouched.
+        let listed = listed_tools();
+        let tool = |n: &str| listed.as_array().unwrap().iter().find(|t| t["name"] == n).unwrap_or_else(|| panic!("{n} is not listed")).clone();
+        for n in ["develop_get", "histogram_get", "frame_metrics_get", "frame_render", "photo_flag_set"] {
+            let t = tool(n);
+            let req = t["inputSchema"]["required"].as_array().cloned().unwrap_or_default();
+            assert!(!req.iter().any(|r| r == "collection_id" || r == "filenames" || r == "filename"), "{n}: {req:?}");
+            assert!(t["description"].as_str().unwrap().contains("Omit collection_id and filename(s) to act on the photo open in the app"), "{n}");
+        }
+        assert!(!tool("history_list")["description"].as_str().unwrap().contains("Omit collection_id"));
+        assert!(!tool("stack_set")["description"].as_str().unwrap().contains("Omit collection_id"));
+        assert!(tool("screen_get")["description"].as_str().unwrap().contains("the CURRENT photo"));
+        drop(ctx);
+        cache.assert_cached_only_here();
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -5202,7 +5737,7 @@ mod tests {
             assert!(t.starts_with("0 photo(s)"), "{tag} isn't in the report, so search mustn't find it: {t}");
         }
         let (t, _) = call(ctx, "frame_analysis_get", json!({"collection_id": cid, "filenames": ["a.png"]}));
-        assert!(t.contains("Detected: person, people") && t.contains("Problems: underexposed") && t.contains("Look: flat"), "{t}");
+        assert!(t.contains("Detected: person 90% \u{d7}2, people 90% \u{d7}2") && t.contains("Problems: underexposed") && t.contains("Look: flat"), "{t}");
     }
 
     /// TODO #55b: create -> merge + rename -> dissolve through the MCP tools,
@@ -5213,11 +5748,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let coll = root.join("shoot");
         std::fs::create_dir_all(&coll).unwrap();
+        // #887: these stack edits make the process-wide stacking receiver (registered below, kept for the life of the process) scan this
+        // collection in the background, and each scan job writes its signature records into whatever local_data_dir() names when IT writes. With
+        // no redirect that was the real folder, or another test's redirected one (the records of these four one-byte files share one content key,
+        // so that test then found the name in both). So this holds a redirect of its own, and `_settled` (declared after it, so dropped before it)
+        // waits for those scans to end before it lets go.
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
         for f in ["a.jpg", "b.jpg", "c.jpg", "d.jpg"] {
             std::fs::write(coll.join(f), b"x").unwrap();
         }
         let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
         let coll_path = pathkey::canon_keep_case(&coll.to_string_lossy());
+        struct Settled(String);
+        impl Drop for Settled {
+            fn drop(&mut self) {
+                storylight_bus::bus().wait_idle(std::time::Duration::from_secs(10)); // every request this test sent has been handled
+                crate::stacking::wait_idle(&self.0); // and the grouping it started has ended
+            }
+        }
+        let _settled = Settled(coll_path.clone());
         cat.collection_add(&coll_path, "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         crate::commands::init(cat.clone());
@@ -5466,26 +6015,26 @@ mod tests {
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "copy_from": "b.jpg", "filenames": ["c.jpg"], "mode": "add"}));
         assert!(e && t.contains("set"), "add makes no sense for a paste: {t}");
 
-        // presets (#649): a photo's look saved by group, applied to photos as one change
-        let (t, e) = call(&ctx, "develop_preset_list", json!({}));
-        assert!(!e && t.contains("No presets"), "none yet: {t}");
-        let (t, e) = call(&ctx, "develop_preset_run", json!({"collection_id": cid, "filenames": ["c.jpg"], "name": "Warm"}));
-        assert!(e && t.contains("Warm") && t.contains("none are saved"), "applying a preset that is not there says so: {t}");
-        let (t, e) = call(&ctx, "develop_preset_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "Warm", "groups": ["colour"]}));
+        // vibes (#649): a photo's look saved by group, applied to photos as one change
+        let (t, e) = call(&ctx, "develop_vibe_list", json!({}));
+        assert!(!e && t.contains("True to life") && t.contains("\"built_in\": true") && !t.contains("\"name\": \"Warm\""), "the built-ins are there and none of the user's yet: {t}");
+        let (t, e) = call(&ctx, "develop_vibe_run", json!({"collection_id": cid, "filenames": ["c.jpg"], "name": "Warm"}));
+        assert!(e && t.contains("Warm") && t.contains("The vibes are") && t.contains("Matte"), "applying a vibe that is not there says so and names the ones there are: {t}");
+        let (t, e) = call(&ctx, "develop_vibe_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "Warm", "groups": ["colour"]}));
         assert!(!e && t.contains("Warm") && t.contains("colour"), "save failed: {t}");
-        let (t, e) = call(&ctx, "develop_preset_set", json!({"collection_id": cid, "filename": "nope.jpg", "name": "X"}));
+        let (t, e) = call(&ctx, "develop_vibe_set", json!({"collection_id": cid, "filename": "nope.jpg", "name": "X"}));
         assert!(e && t.contains("nope.jpg"), "a photo that is not there is named: {t}");
-        let (t, e) = call(&ctx, "develop_preset_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "Y", "groups": ["sparkle"]}));
+        let (t, e) = call(&ctx, "develop_vibe_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "Y", "groups": ["sparkle"]}));
         assert!(e && t.contains("sparkle"), "an unknown group is named: {t}");
-        let (t, e) = call(&ctx, "develop_preset_list", json!({}));
+        let (t, e) = call(&ctx, "develop_vibe_list", json!({}));
         assert!(!e && t.contains("Warm") && t.contains("\"temp\": 15"), "the list has the look and its values: {t}");
         let before: Vec<(f64, f64)> = ["a.jpg", "c.jpg", "d.jpg"].iter().map(|f| (value(f, "exposure"), value(f, "temp"))).collect();
         let steps_before = library();
-        let (t, e) = call(&ctx, "develop_preset_run", json!({"collection_id": cid, "filenames": ["a.jpg", "c.jpg", "d.jpg"], "name": "warm"}));
+        let (t, e) = call(&ctx, "develop_vibe_run", json!({"collection_id": cid, "filenames": ["a.jpg", "c.jpg", "d.jpg"], "name": "warm"}));
         assert!(!e, "apply failed: {t}");
         for (i, f) in ["a.jpg", "c.jpg", "d.jpg"].iter().enumerate() {
-            assert_eq!(value(f, "temp"), 15.0, "{f} has the preset's temp");
-            assert_eq!(value(f, "exposure"), before[i].0, "{f}'s Light is not in the preset, so it is untouched");
+            assert_eq!(value(f, "temp"), 15.0, "{f} has the vibe's temp");
+            assert_eq!(value(f, "exposure"), before[i].0, "{f}'s Light is not in the vibe, so it is untouched");
         }
         assert_eq!(library(), steps_before + 1, "three photos, one step in the history");
         let (_, e) = call(&ctx, "history_undo", json!({}));
@@ -5493,18 +6042,22 @@ mod tests {
         for (i, f) in ["a.jpg", "c.jpg", "d.jpg"].iter().enumerate() {
             assert_eq!(value(f, "temp"), before[i].1, "one undo takes {f} back");
         }
-        let (t, e) = call(&ctx, "develop_preset_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "WARM", "groups": ["light"]}));
+        let (t, e) = call(&ctx, "develop_vibe_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "WARM", "groups": ["light"]}));
         assert!(!e && t.contains("replaced"), "the same name, whatever its case, replaces: {t}");
-        let (t, _) = call(&ctx, "develop_preset_list", json!({}));
-        assert_eq!(t.matches("\"name\"").count(), 1, "still one preset: {t}");
-        let (t, e) = call(&ctx, "develop_preset_run", json!({"collection_id": cid, "filenames": ["c.jpg", "nope.jpg"], "name": "Warm"}));
+        let (t, _) = call(&ctx, "develop_vibe_list", json!({}));
+        assert_eq!(t.matches("\"name\": \"WARM\"").count() + t.matches("\"name\": \"Warm\"").count(), 1, "still one of the user's vibes: {t}");
+        let (t2, e2) = call(&ctx, "develop_vibe_set", json!({"collection_id": cid, "filename": "b.jpg", "name": "matte"}));
+        assert!(e2 && t2.contains("built-in"), "a built-in's name is not taken by a saved one: {t2}");
+        let (t2, e2) = call(&ctx, "develop_vibe_remove", json!({"name": "Matte"}));
+        assert!(e2 && t2.contains("cannot be deleted"), "a built-in is not deleted: {t2}");
+        let (t, e) = call(&ctx, "develop_vibe_run", json!({"collection_id": cid, "filenames": ["c.jpg", "nope.jpg"], "name": "Warm"}));
         assert!(e && t.contains("nope.jpg"), "a missing photo refuses the whole apply: {t}");
-        let (t, e) = call(&ctx, "develop_preset_remove", json!({"name": "warm"}));
+        let (t, e) = call(&ctx, "develop_vibe_remove", json!({"name": "warm"}));
         assert!(!e && t.contains("Deleted"), "remove failed: {t}");
-        let (t, _) = call(&ctx, "develop_preset_list", json!({}));
-        assert!(t.contains("No presets"), "the look is gone: {t}");
-        assert_eq!(value("c.jpg", "exposure"), before[1].0, "photos are untouched by deleting a preset");
-        let (t, e) = call(&ctx, "develop_preset_remove", json!({"name": "warm"}));
+        let (t, _) = call(&ctx, "develop_vibe_list", json!({}));
+        assert!(!t.contains("\"WARM\"") && !t.contains("\"Warm\"") && t.contains("Matte"), "the look is gone, the built-ins stay: {t}");
+        assert_eq!(value("c.jpg", "exposure"), before[1].0, "photos are untouched by deleting a vibe");
+        let (t, e) = call(&ctx, "develop_vibe_remove", json!({"name": "warm"}));
         assert!(e && t.contains("warm"), "deleting what is not there says so: {t}");
 
         // look like another photo (#685): refusals name what is wrong and change nothing
@@ -5648,6 +6201,9 @@ mod tests {
         assert_eq!(flag(&pa), -1, "Claude redoes its own step: {t}");
 
         drop(ctx);
+        // the scans its edits started have ended and written under this test's own redirect, and none of it is in the real folder
+        drop(_settled);
+        _cache.assert_cached_only_here();
         let _ = std::fs::remove_dir_all(&root);
     }
 }

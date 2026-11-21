@@ -18,21 +18,18 @@ try {
 
 /// How long a first click waits for a second before preview-view opens. Opening turns the drawer into the frame
 /// column, and a double click's second half must land where the first one did.
-const PV_DOUBLE_CLICK_MS = 260;
 
 const previewViewIsOpen = () => !!previewView;
 // loose: the path the preview-view pane is showing right now (its picture), so a cursor that moves can tell the pane to follow
 let pvShown = null;
 const previewViewStackId = (g) => g.uuid || g.key;
 
-// The picture pane (#731). JW, 2026-10-11: "we have ALL THIS SPACE on the sides... could we put the info on the
-// left/right and shift it down at certain widths?" The info sits beside the photo when the room left beside it (the photo
-// at the pane's full height) holds the column and its gap, and under the photo when not.
-const PV_INFO_W = 220; // the info column's width beside the photo, and the least width of the block under it
-const PV_GAP = 16; // between the photo and the info column
-const PV_MARGIN = 16; // from the pane's edges to the photo
-const PV_UNDER_H = 112; // the block under the photo: three lines (name, caption, flag control) and their gaps
-const PV_UNDER_GAP = 12; // between the photo and the block under it
+// The picture pane (#914 note 2, JW 2026-11-15: "I think I would like the image to be as large as possible"). The photo takes the pane's width and the
+// height left by ONE compact line under it (the name, its place in the stack, the caption, the flag control, Edit); the details (Taken, Shutter, ...) are in a
+// drawer over the photo's right edge, opened by the (i) button beside the magnifier.
+const PV_MARGIN = 12; // from the pane's edges to the photo
+const PV_BAR_H = 44; // the line under the photo
+const PV_BAR_GAP = 8; // between the photo and the line
 /// JW: "Probably should expand to a text area if the text goes above like 15 characters."
 const PV_CAPTION_LONG = 15;
 
@@ -43,18 +40,36 @@ function previewViewEl() {
   el.id = "preview-view";
   el.className = "preview-view";
   el.innerHTML =
-    `<div class="pv-photo"><img class="pv-thumb" alt="" draggable="false"><img class="pv-pic" alt="" draggable="false">${photoNumberHtml("")}</div>` +
-    `<div class="pv-info">` +
+    `<div class="pv-photo"><img class="pv-thumb" alt="" draggable="false"><img class="pv-pic" alt="" draggable="false">${photoNumberHtml("")}<div class="pv-details" hidden></div></div>` +
+    `<div class="pv-line">` +
     `<div class="pv-l1"><span class="pv-name"></span><span class="pv-trophy" title="Best of this stack">🏆</span></div>` +
     `<div class="pv-cap"></div>` +
-    `<div class="pv-details"></div>` +
     `<div class="pv-flagctl"><button class="pv-flagbtn" type="button" aria-haspopup="menu" aria-expanded="false"><span class="pv-flagword">Unflagged</span><span class="pv-chev">▾</span></button>` +
     `<span class="pv-shortlisted" hidden><span class="shortlist-mark" aria-hidden="true"></span>Shortlisted</span>` +
     `<div class="pv-flagmenu" role="menu" hidden></div></div>` +
-    `</div>` +
-    `<button class="pv-edit" type="button" title="Open in Develop (Enter, E)">Edit</button>`;
+    `<button class="pv-edit" type="button" title="Open in Develop (Enter, E)">Edit</button>` +
+    `</div>`;
+  // the magnifier on the photo's top-right corner opens full-view, as a double click on the photo does (#881); the (i) beside it opens the details drawer (#914)
+  el.querySelector(".pv-photo").insertAdjacentHTML("beforeend", `<button class="pv-magnify mask-ibtn" type="button" title="Full view (double-click the photo)">${maskIcon('<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>')}</button>`);
+  el.querySelector(".pv-photo").insertAdjacentHTML("beforeend", `<button class="pv-info-btn mask-ibtn" type="button" title="Info" aria-pressed="false">${maskIcon('<circle cx="12" cy="12" r="9"/><path d="M12 8h.01"/><path d="M11 12h1v4h1"/>')}</button>`);
   document.getElementById("view-library").appendChild(el);
   el.querySelector(".pv-edit").addEventListener("click", () => previewViewEdit());
+  // right-click the photo: Copy file path (#916)
+  el.querySelector(".pv-photo").addEventListener("contextmenu", (ev) => {
+    if (!previewView) return;
+    ev.preventDefault();
+    showPathMenu(ev.clientX, ev.clientY, { paths: [previewView.path], offline: !!(openCollection && openCollection.offline) });
+  });
+  el.querySelector(".pv-info-btn").addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    pvInfoModeSet(pvInfoShown() ? "off" : "on");
+  });
+  el.querySelector(".pv-info-btn").addEventListener("dblclick", (ev) => ev.stopPropagation());
+  el.querySelector(".pv-magnify").addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (previewView) fullViewOpen(previewView.path, previewView.g, { fromPreview: true });
+  });
+  el.querySelector(".pv-magnify").addEventListener("dblclick", (ev) => ev.stopPropagation());
   // A double click on the picture opens it in full-view; full-view's Back returns here (#743).
   el.querySelector(".pv-photo").addEventListener("dblclick", (ev) => {
     ev.preventDefault();
@@ -97,6 +112,9 @@ let pvThumbAspect = 0; // the shown photo's shape from its thumbnail, only when 
 
 /// The shown photo's width / height from the catalog's dimensions, or from the drawer's frame; 0 when neither knows.
 function pvKnownAspect(path) {
+  orientAsk(); // the crops and turns of this collection, read once (cards.js); a change places the box again
+  const shown = shownAspect(path); // #925: the DISPLAYED shape: the crop's, swapped for an odd number of quarter turns
+  if (shown > 0) return shown;
   const d = dimsMap[pathKey(path)];
   if (d && d[0] > 0 && d[1] > 0) return d[0] / d[1];
   const fig = document.querySelector(`.stack-loupe figure[data-path="${CSS.escape(path)}"]`);
@@ -104,51 +122,31 @@ function pvKnownAspect(path) {
   return ar > 0 ? ar : 0;
 }
 
-/// Where the photo and the info go in a pane of `W` x `H` for a photo of shape `ar`: { layout, photo, info } with
-/// rects { x, y, w, h } in the pane's own pixels. Pure, so the tests read the same numbers.
-function pvGeometry(W, H, ar, extraH = 0) {
-  const ph = Math.max(40, H - 2 * PV_MARGIN);
-  const pw = Math.floor(ph * ar);
-  if (W - 2 * PV_MARGIN - pw >= PV_INFO_W + PV_GAP) {
-    const x = Math.floor((W - (pw + PV_GAP + PV_INFO_W)) / 2);
-    return { layout: "beside", photo: { x, y: PV_MARGIN, w: pw, h: ph }, info: { x: x + pw + PV_GAP, y: PV_MARGIN, w: PV_INFO_W, h: ph } };
-  }
-  const availW = Math.max(PV_INFO_W, W - 2 * PV_MARGIN);
-  const underH = PV_UNDER_H + Math.min(Math.max(0, extraH), Math.floor(H * 0.3)); // the details' rows (#845) take room from the photo, never more than 30% of the pane
-  const availH = Math.max(40, H - 2 * PV_MARGIN - underH - PV_UNDER_GAP);
+/// Where the photo and the line under it go in a pane of `W` x `H` for a photo of shape `ar`: { photo, bar } with rects { x, y, w, h } in the pane's own pixels.
+/// The photo is as large as the pane leaves it (its own shape kept, nothing cropped), centred above the line; the line spans the pane. Pure, so the tests read
+/// the same numbers.
+function pvGeometry(W, H, ar) {
+  const availW = Math.max(40, W - 2 * PV_MARGIN);
+  const availH = Math.max(40, H - 2 * PV_MARGIN - PV_BAR_H - PV_BAR_GAP);
   const w = Math.max(40, Math.min(availW, Math.floor(availH * ar)));
-  const h = Math.max(40, Math.floor(w / ar));
-  const infoW = Math.min(Math.max(w, PV_INFO_W), availW);
-  const top = Math.max(PV_MARGIN, Math.floor((H - (h + PV_UNDER_GAP + underH)) / 2));
+  const h = Math.max(40, Math.min(availH, Math.floor(w / ar)));
+  const top = PV_MARGIN + Math.floor((availH - h) / 2);
   return {
-    layout: "under",
     photo: { x: Math.floor((W - w) / 2), y: top, w, h },
-    info: { x: Math.floor((W - infoW) / 2), y: top + h + PV_UNDER_GAP, w: infoW, h: underH },
+    bar: { x: PV_MARGIN, y: H - PV_MARGIN - PV_BAR_H, w: availW, h: PV_BAR_H },
   };
 }
 
 const pvPx = (n) => `${Math.round(n)}px`;
-function pvPlaceInside(el, again = true, bonus = 0) {
+function pvPlaceInside(el) {
   if (!previewView) return;
   const W = el.clientWidth, H = el.clientHeight;
   if (!W || !H) return;
   const ar = pvKnownAspect(previewView.path) || pvThumbAspect || 1.5;
-  // The rows' height depends on how many columns the block under the photo has, which depends on the photo's width, which depends on the room the
-  // rows take: settle it in a few passes (bounded; each pass is one pure calculation) (#845)
-  let g = pvGeometry(W, H, ar, pvDetailsWantH(el, W) + bonus);
-  for (let i = 0; i < 3 && g.layout === "under"; i++) {
-    const next = pvGeometry(W, H, ar, pvDetailsWantH(el, g.info.w + 2 * PV_MARGIN) + bonus);
-    const same = next.info.h === g.info.h && next.info.w === g.info.w;
-    g = next;
-    if (same) break;
-  }
-  el.dataset.layout = g.layout;
+  const g = pvGeometry(W, H, ar);
   const put = (n, r) => Object.assign(n.style, { left: pvPx(r.x), top: pvPx(r.y), width: pvPx(r.w), height: pvPx(r.h) });
   put(el.querySelector(".pv-photo"), g.photo);
-  put(el.querySelector(".pv-info"), g.info);
-  const short = pvDetailsFit(el);
-  // under the photo with every row painted the block was too short by `short` px (fonts and gaps differ from the estimate): give the block exactly that and place once more (once: no loop)
-  if (again && g.layout === "under" && short > 0) pvPlaceInside(el, false, short + 2);
+  put(el.querySelector(".pv-line"), g.bar);
 }
 
 // ---- the caption: reads as text, click to edit (#731) -----------------------------------------------------------
@@ -293,7 +291,7 @@ function pvDetailsFontPx(w) {
 }
 /// Sets the details' type size (--pv-fs on the info block, so the name follows too) from the window; again on every resize.
 function pvDetailsScale() {
-  const info = document.querySelector("#preview-view .pv-info");
+  const info = document.querySelector("#preview-view .pv-line");
   if (!info) return;
   const px = `${pvDetailsFontPx(window.innerWidth)}px`;
   info.style.setProperty("--pv-fs", px);
@@ -331,62 +329,42 @@ function pvDetailRows(rows, f, path) {
   ];
   return all.filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== "");
 }
-/// What drops first when the room is short: the least used rows go before the ones read at every photo (#845).
-const PV_ROW_DROP = ["Camera", "Lens", "Focal length", "Taken", "File type", "File size", "ISO", "Aperture", "Shutter"];
-/// The details' mode (JW's /info): "off" never, "on" always (over the photo, in a dark pill, when there is no room), anything else
-/// ("auto") when the room holds them. Remembered across runs.
-const pvInfoMode = () => { try { const v = localStorage.getItem("storylight.pvInfo"); return v === "on" || v === "off" ? v : "auto"; } catch (e) { return "auto"; } };
-const pvInfoModeSet = (v) => { try { if (v === "auto") localStorage.removeItem("storylight.pvInfo"); else localStorage.setItem("storylight.pvInfo", v); } catch (e) {} if (previewView) pvDetailsShow(previewView.path); };
-/// Are the details on screen now? (/info flips this.)
-const pvInfoShown = () => { const el = document.getElementById("preview-view"); return !!el && !!previewView && !!el.dataset.details && el.dataset.details !== "off" && el.dataset.details !== "hidden"; };
-/// How tall the under layout should make the rows' block: the lines they come to at the window's type size, across up to three columns.
-function pvDetailsWantH(el, W) {
-  const n = (el._pvRows || []).length;
-  if (!n || pvInfoMode() === "off") return 0;
-  const fs = pvDetailsFontPx(window.innerWidth);
-  const cols = Math.max(1, Math.min(3, Math.floor((W - 2 * PV_MARGIN) / (15 * fs))));
-  const row = el.querySelector(".pv-details .pv-drow"); // a row as the page really draws it (fonts differ), else the estimate
-  const rowH = (row && row.offsetHeight) || fs * 1.45;
-  return Math.ceil(n / cols) * (rowH + 2) + 10;
+/// Is the details drawer open (the (i) button, JW's /info)? Remembered across photos and runs, as a per-viewer choice: "on" is open, anything else closed.
+const pvInfoMode = () => { try { return localStorage.getItem("storylight.pvInfo") === "on" ? "on" : "off"; } catch (e) { return "off"; } };
+const pvInfoModeSet = (v) => {
+  try { if (v === "on") localStorage.setItem("storylight.pvInfo", "on"); else localStorage.removeItem("storylight.pvInfo"); } catch (e) {}
+  pvDrawerPaint();
+};
+/// Is the drawer open now?
+const pvInfoShown = () => !!previewView && pvInfoMode() === "on";
+/// The drawer and the (i) button say whether it is open. The rows stay in the drawer either way, so the details can be read when it is shut.
+function pvDrawerPaint() {
+  const el = document.getElementById("preview-view");
+  if (!el) return;
+  const open = pvInfoShown();
+  el.dataset.info = open ? "open" : "closed";
+  const box = el.querySelector(".pv-details");
+  if (box) box.hidden = !el._pvRows || !el._pvRows.length;
+  const btn = el.querySelector(".pv-info-btn");
+  if (btn) { btn.setAttribute("aria-pressed", String(open)); btn.classList.toggle("on", open); }
 }
-/// Shows the rows the info block's room holds, dropping the least used first (bounded: one row per pass); when none fits the details
-/// are hidden, or, when /info forced them on, shown over the photo on a dark pill.
+/// Paint the rows into the drawer: all of them, no room to drop them for.
 function pvDetailsFit(el) {
   const box = el.querySelector(".pv-details");
-  const info = el.querySelector(".pv-info");
-  const photo = el.querySelector(".pv-photo");
-  if (!box || !info) return;
+  if (!box) return;
   const all = el._pvRows || [];
-  const mode = pvInfoMode();
-  const paint = (rows) => {
-    box.innerHTML = rows.map(([k, v]) => `<div class="pv-drow"><span class="pv-dk">${esc(k)}</span><span class="pv-dv">${esc(v)}</span></div>`).join("");
-  };
-  if (box.parentElement !== info) info.insertBefore(box, info.querySelector(".pv-flagctl"));
-  box.classList.remove("over");
-  if (mode === "off" || !all.length) { paint([]); box.hidden = true; el.dataset.details = mode === "off" ? "off" : "hidden"; return 0; }
-  box.hidden = false;
-  let rows = all.slice();
-  paint(rows);
-  const over = () => info.scrollHeight > info.clientHeight + 1;
-  const short = Math.max(0, info.scrollHeight - info.clientHeight); // how far the block is too short for every row
-  while (rows.length && over()) {
-    const k = PV_ROW_DROP.find((d) => rows.some((r) => r[0] === d)) || rows[rows.length - 1][0];
-    rows = rows.filter((r) => r[0] !== k);
-    paint(rows);
-  }
-  if (rows.length) { el.dataset.details = rows.length === all.length ? "all" : "some"; return short; }
-  if (mode === "on") {
-    paint(all);
-    photo.appendChild(box);
-    box.classList.add("over");
-    el.dataset.details = "over";
-  } else {
-    paint([]);
-    box.hidden = true;
-    el.dataset.details = "hidden";
-  }
-  return short;
+  box.innerHTML = all.map(([k, v]) => `<div class="pv-drow"><span class="pv-dk">${esc(k)}</span><span class="pv-dv">${esc(v)}</span></div>`).join("");
+  pvDrawerPaint();
 }
+// Esc shuts the drawer (before anything else takes it: it is the topmost thing on the photo)
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !pvInfoShown() || e.defaultPrevented) return;
+  const t = e.target;
+  if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return; // Esc in the caption field ends the edit, not the drawer
+  e.preventDefault();
+  e.stopPropagation();
+  pvInfoModeSet("off");
+}, true);
 // loose: a cache of backend answers, rebuilt when asked: not view or data
 const pvShotCache = new Map(); // path key -> rows of photo_shot_info
 // loose: a timer or a request token: bookkeeping for one async job, not state
@@ -397,8 +375,8 @@ function pvDetailsShow(path) {
   const paint = (rows) => {
     const f = frameOf(path);
     pvDetailsScale(); // follows the window (#845)
-    el._pvRows = pvDetailRows(rows, f, path); // all the rows with a value; pvDetailsFit shows as many as the room holds
-    pvPlaceInside(el); // the under layout makes room for them
+    el._pvRows = pvDetailRows(rows, f, path); // all the rows with a value, in the drawer
+    pvDetailsFit(el);
   };
   const hit = pvShotCache.get(pathKey(path));
   paint(hit || []);
@@ -645,32 +623,9 @@ function previewViewFollow() {
   if (f && f.path !== pvShown) previewViewShow(f.path);
 }
 
-/// A plain click on a frame. Opening it moves the drawer, so a first click waits out a possible
-/// second (a double click opens full-view and must not have moved anything); once it is open,
-/// clicking another frame shows it at once.
-// loose: a timer or a request token: bookkeeping for one async job, not state
-let pvOpenTimer = null;
-function previewViewClick(path, g) {
-  clearTimeout(pvOpenTimer);
-  if (previewView) {
-    previewViewShow(path);
-    return;
-  }
-  pvOpenTimer = setTimeout(() => {
-    pvOpenTimer = null;
-    previewViewOpen(path, g);
-  }, PV_DOUBLE_CLICK_MS);
-}
-/// A double click is on its way to full-view: the pending open is not wanted.
-function previewViewCancelOpen() {
-  clearTimeout(pvOpenTimer);
-  pvOpenTimer = null;
-}
-
 /// Back to level 2: the frame column is the drawer again, the frames slide back out to its grid. `quiet` when the drawer
 /// itself is going (nothing to lay out).
 function previewViewClose(quiet) {
-  previewViewCancelOpen();
   if (!previewView) return;
   const loupe = quiet ? null : document.querySelector(".stack-loupe:not(.leaving)");
   const first = loupe ? frameRects(loupe) : null;

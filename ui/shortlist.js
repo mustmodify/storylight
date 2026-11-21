@@ -26,7 +26,7 @@ function loadShortlist(dir, here) {
       const map = {};
       for (const p of Array.isArray(list) ? list : []) map[p] = true;
       SL.dispatch({ type: "fact/shortlists.loaded", shortlist: map, replace: !!here });
-      if (here) shortlistReadFor(dir); // a collection left in the Shortlist view opens in it now, if the stacks are in too
+      if (here) shortlistReadFor(dir); // a collection left in the Grid view opens in it now, if the stacks are in too
     })
     .catch(() => {});
 }
@@ -60,6 +60,12 @@ function shortlistSet(paths, on, what = "shortlist set") {
 }
 
 /// The right-click item for these photos, by the same rule as S.
+/// The grid menu's row for several single photos counts them: "Add 3 photos to shortlist" (one photo: the plain label, #873).
+function gridShortlistMenuLabel(paths) {
+  const label = shortlistMenuLabel(paths);
+  return paths.length > 1 ? label.replace(" to shortlist", ` ${paths.length} photos to shortlist`).replace(" from shortlist", ` ${paths.length} photos from shortlist`) : label;
+}
+
 function shortlistMenuLabel(paths) {
   return shortlistToggled(paths) ? "Add to shortlist" : "Remove from shortlist";
 }
@@ -99,26 +105,30 @@ window.addEventListener("keydown", (e) => {
   shortlistSet([currentDevelopPath], shortlistToggled([currentDevelopPath]), "shortlist set in Develop");
 });
 
-// ------------------------------------------------------------------ the Shortlist view (slice 2)
-// The collection can be shown as Stacks (today's grid) or as the Shortlist: the stack drawer opened wide on a SYNTHETIC stack that holds the shortlisted
-// photos' own frame objects, in the collection's Sort order, flat and with no stack tiles. It is a view of the drawer, not a second grid: flags, labels,
-// scores, the selection, the preview (a double click) with the shortlist as its rail, next and previous all work as they do in a stack. The synthetic
-// stack is DERIVED from the store (SLState.shortlistStack) and is never put among data.stacks or into data.stackOf, so nothing that reads those (reconcile,
-// merges, restore) can see it; what a stack does that makes no sense for it (rename, Dissolve, Auto fix of "the stack", Winnow, Ctrl+Left/Right to the
-// next stack, dragging photos to another stack, "New stack from these") is absent or inert while it is open. `view.library.view` says which view the
-// collection is in ("shortlist" exactly while the synthetic stack is open).
+// ------------------------------------------------------------------ the Grid and Bento views (#839 slice 2, reshaped by #900)
+// The collection can be shown as Stacks (the stack cards), as a Grid or as a Bento: the stack drawer opened wide on a SYNTHETIC stack that holds EVERY
+// photo's own frame object, in the collection's Sort order, flat and with no stack tiles. The Filter narrows what the drawer shows (a Shortlisted box
+// among its letters); no view filters by itself: the shortlist is a Filter, not a view (#900). A Grid lays the photos out as even cells, a Bento as tiles of
+// different sizes (drawer-layout.js, bentoPlan). It is a view of the drawer, not a second grid: flags, labels, scores, the selection, the preview (a
+// double click) with the photos as its rail, next and previous all work as they do in a stack. The synthetic stack is DERIVED from the store
+// (SLState.gridStack) and is never put among data.stacks or into data.stackOf, so nothing that reads those (reconcile, merges, restore) can see it; what a
+// stack does that makes no sense for it (rename, Dissolve, Auto fix of "the stack", Winnow, Ctrl+Left/Right to the next stack, dragging photos to
+// another stack, "New stack from these") is absent or inert while it is open. `view.library.view` says which view the collection is in ("grid" or
+// "bento" exactly while the synthetic stack is open).
 
-const SHORTLIST_KEY = SLState.SHORTLIST_KEY;
-/// Is the Shortlist view the open one?
-const shortlistViewOpen = () => SL.getState().view.library.stack === SHORTLIST_KEY;
-const isShortlistStack = (g) => !!g && g.key === SHORTLIST_KEY;
+const GRID_KEY = SLState.GRID_KEY;
+/// Is the Grid or Bento view the open one?
+const gridViewOpen = () => SL.getState().view.library.stack === GRID_KEY;
+const isGridStack = (g) => !!g && g.key === GRID_KEY;
+/// Which of the two ("grid" or "bento"); "stacks" while neither is open.
+const collectionViewNow = () => (gridViewOpen() ? (SL.getState().view.library.view === "bento" ? "bento" : "grid") : "stacks");
 
-// The choice is remembered per collection, in the browser's storage (a per-viewer convenience, like the drawer's size): path key -> "shortlist".
+// The choice is remembered per collection, in the browser's storage (a per-viewer convenience, like the drawer's size): path key -> "grid" | "bento".
 const COLLECTION_VIEW_STORE = "collectionView";
 function rememberedCollectionView(path) {
   try {
-    const m = JSON.parse(localStorage.getItem(COLLECTION_VIEW_STORE) || "{}");
-    return m[pathKey(path)] === "shortlist" ? "shortlist" : "stacks";
+    const v = JSON.parse(localStorage.getItem(COLLECTION_VIEW_STORE) || "{}")[pathKey(path)];
+    return v === "grid" || v === "bento" ? v : "stacks"; // (a stored "shortlist" from before #900 is Stacks again)
   } catch (e) {
     return "stacks";
   }
@@ -127,81 +137,93 @@ function rememberCollectionView(path, view) {
   try {
     let m = {};
     try { m = JSON.parse(localStorage.getItem(COLLECTION_VIEW_STORE) || "{}") || {}; } catch (e) { m = {}; }
-    if (view === "shortlist") m[pathKey(path)] = "shortlist";
+    if (view === "grid" || view === "bento") m[pathKey(path)] = view;
     else delete m[pathKey(path)];
     localStorage.setItem(COLLECTION_VIEW_STORE, JSON.stringify(m));
   } catch (e) {}
 }
 
-// loose: the collection whose remembered view is waiting for its shortlist and stacks to arrive: { key, loaded }, or null
-let shortlistViewPending = null;
-/// A collection was entered: if it was left in the Shortlist view, that view is opened once the shortlist and the stacks are in (see tryRememberedView).
+// loose: the collection whose remembered view is waiting for its stacks to arrive: { key, view }, or null
+let gridViewPending = null;
+/// A collection was entered: if it was left in the Grid or the Bento, that view is opened once the stacks are in (see tryRememberedView).
 function armRememberedView(c) {
-  shortlistViewPending = rememberedCollectionView(c.path) === "shortlist" ? { key: pathKey(c.path), loaded: false } : null;
+  const view = rememberedCollectionView(c.path);
+  gridViewPending = view === "stacks" ? null : { key: pathKey(c.path), view };
 }
-/// The shortlist of the collection at `dir` has been read.
-function shortlistReadFor(dir) {
-  if (shortlistViewPending && openCollection && pathKey(dir) === shortlistViewPending.key) {
-    shortlistViewPending.loaded = true;
-    tryRememberedView();
-  }
-}
-/// Open the Shortlist view if the collection was left in it and there is something on the shortlist; a collection with an empty shortlist stays on Stacks.
+/// The shortlist of the collection at `dir` has been read (nothing waits for it any more: the views no longer depend on it).
+function shortlistReadFor(dir) {}
+/// Open the remembered view when the collection's stacks are in.
 function tryRememberedView() {
-  const p = shortlistViewPending;
-  if (!p || !p.loaded || !openCollection || pathKey(openCollection.path) !== p.key) return;
+  const p = gridViewPending;
+  if (!p || !openCollection || pathKey(openCollection.path) !== p.key) return;
   if (!onScreen("library") || openGrouping || !groupings.length) return; // the stacks are not in yet (or the user has opened one)
-  shortlistViewPending = null;
-  if (shortlistCount() > 0) openShortlistView();
+  gridViewPending = null;
+  openGridView(p.view);
 }
 SL.render((next, prev) => {
-  if (!shortlistViewPending || (next.data.open === prev.data.open && next.data.photos === prev.data.photos)) return;
+  if (!gridViewPending || (next.data.open === prev.data.open && next.data.photos === prev.data.photos)) return;
   tryRememberedView();
 });
 
-/// Open the Shortlist view: the drawer on the synthetic stack, wide, with no stack column.
-function openShortlistView() {
-  if (!openCollection || shortlistViewOpen()) return;
+/// Open the Grid or the Bento view: the drawer on the synthetic stack, wide, with no stack column.
+function openGridView(view = "grid") {
+  if (!openCollection || gridViewOpen()) return;
   const st = SL.getState();
-  const g = SLState.shortlistStack(st.view, st.data);
+  const g = SLState.gridStack(st.view, st.data);
   if (!g.frames.length) {
-    showKeyHint("Nothing is on the shortlist yet (S puts a photo on it)");
+    showKeyHint("There are no photos to show yet");
     paintCollectionViewCard();
     return;
   }
-  rememberCollectionView(openCollection.path, "shortlist");
+  rememberCollectionView(openCollection.path, view);
   expandStack(g, null);
+  if (view === "bento") {
+    SL.dispatch({ type: "library.view.set", view: "bento" }); // the stack is open (as a grid): the view says how it is laid out
+    applyBodyClasses();
+    renameGridTitle();
+    scheduleDrawerLayout();
+  }
 }
 
-/// The user leaves the Shortlist view (Esc, the close button, the collection link, or Stacks in the View card): back to the stacks, remembered.
-function leaveShortlistView() {
+/// The user leaves the Grid or Bento view (Esc, the close button, the collection link, or Stacks in the View card): back to the stacks, remembered.
+function leaveGridView() {
   if (openCollection) rememberCollectionView(openCollection.path, "stacks");
   closeLoupe();
 }
-/// closeLoupe for a close the user asked for: the Shortlist view's close is a choice of Stacks (remembered); a stack's is as it was.
+/// closeLoupe for a close the user asked for: the Grid view's close is a choice of Stacks (remembered); a stack's is as it was.
 function closeLoupeByUser() {
-  if (shortlistViewOpen()) leaveShortlistView();
+  if (gridViewOpen()) leaveGridView();
   else closeLoupe();
 }
 
-/// The View card's choice, from the collection header or from the Shortlist view's own header.
+/// The View card's choice, from the collection header or from the Grid view's own header.
 function setCollectionView(view) {
-  if (view === "shortlist") return openShortlistView();
-  if (shortlistViewOpen()) return leaveShortlistView();
+  if (view === "grid" || view === "bento") {
+    if (!gridViewOpen()) return openGridView(view);
+    if (openCollection) rememberCollectionView(openCollection.path, view);
+    SL.dispatch({ type: "library.view.set", view });
+    applyBodyClasses();
+    renameGridTitle();
+    scheduleDrawerLayout();
+    return paintCollectionViewCard();
+  }
+  if (gridViewOpen()) return leaveGridView();
   if (openCollection) rememberCollectionView(openCollection.path, "stacks");
   paintCollectionViewCard();
 }
 
-/// The View cards say which view is on and how many photos are on the shortlist (Shortlist is disabled with none).
+/// The drawer's title says which view it is (Grid or Bento).
+function renameGridTitle() {
+  const h = document.querySelector(".stack-loupe .loupe-title");
+  if (h && gridViewOpen()) h.textContent = COLLECTION_VIEWS.find((v) => v.id === collectionViewNow()).label;
+}
+
+/// The View cards say which view is on.
 function paintCollectionViewCard() {
-  const n = openCollection ? shortlistCount() : 0;
-  const view = shortlistViewOpen() ? "shortlist" : "stacks";
+  const view = collectionViewNow();
   document.querySelectorAll("[data-view-collection]").forEach((r) => {
-    const sl = r.dataset.viewCollection === "shortlist";
     r.checked = r.dataset.viewCollection === view;
-    if (sl) r.disabled = n === 0 && view !== "shortlist";
   });
-  document.querySelectorAll('[data-count="view-shortlist"]').forEach((el) => (el.textContent = n ? String(n) : "0 on the shortlist"));
 }
 document.addEventListener("change", (e) => {
   const r = e.target && e.target.closest && e.target.closest("[data-view-collection]");
@@ -213,17 +235,17 @@ SL.render((next, prev) => {
   if (next.view.library.view !== prev.view.library.view || next.view.library.collection !== prev.view.library.collection) paintCollectionViewCard();
 });
 
-/// The Shortlist view follows the store: a photo put on the shortlist appears in it, one taken off leaves it (the cursor and the selection move on to a
-/// neighbour, the preview with them), and when the last one goes the view goes back to the stacks. The drawer's order is settled afresh only when the
-/// SET of photos changed, so a flag does not move a photo under the user's hand.
-function syncShortlistDrawer() {
-  if (!shortlistViewOpen() || !onScreen("library")) return;
+/// The Grid and Bento views follow the store: a photo that arrives in the collection appears in them, one that leaves (or that the Filter now hides) goes (the
+/// cursor and the selection move on to a neighbour, the preview with them), and when the last one goes the view goes back to the stacks. The drawer's order
+/// is settled afresh only when the SET of photos changed, so a flag does not move a photo under the user's hand.
+function syncGridDrawer() {
+  if (!gridViewOpen() || !onScreen("library")) return;
   const loupe = document.querySelector(".stack-loupe:not(.leaving)");
   const g = openLoupeG;
   if (!loupe || !g) return;
   if (!g.frames.length) {
     if (fullViewIsOpen()) fullViewClose(false);
-    leaveShortlistView();
+    leaveGridView();
     return;
   }
   const have = SL.getState().view.library.drawerOrder; // the photos as the drawer was last settled, the one that left included
@@ -244,6 +266,6 @@ function syncShortlistDrawer() {
   applyFlagFilter();
 }
 SL.render((next, prev) => {
-  if (next.view.library.stack !== SHORTLIST_KEY) return;
-  if (next.data.open !== prev.data.open) syncShortlistDrawer(); // a scan or a regroup landed under the open view
+  if (next.view.library.stack !== GRID_KEY) return;
+  if (next.data.open !== prev.data.open) syncGridDrawer(); // a scan or a regroup landed under the open view
 });

@@ -1,5 +1,5 @@
 // The grid's stack card as a lit template (view-state step VS5). `groupingCardT(g)` draws the same markup as `groupingCardHtml(g)` in
-// library.js (a test holds the two to each other), from the same helpers; what differs is who owns the nodes afterwards: lit does, and it
+// stack-cards.js (a test holds the two to each other), from the same helpers; what differs is who owns the nodes afterwards: lit does, and it
 // updates only the bindings whose values changed (a count, a bar segment, a class), so one flag on one stack is a few attribute and text
 // updates on that card's own element and nothing else is touched.
 //
@@ -89,6 +89,126 @@ function stackHdrBadgeT(g) {
   return b ? html`<span class=${"bracket-badge tile-hdr" + b.cls} title=${b.title}>${b.text}</span>` : nothing;
 }
 
+// ------------------------------------------------------------------------------------------------ the orientation icons (#875)
+
+/// How a photo's shape reads: "portrait", "landscape" or "square" (within 5% of 1:1), from its width / height; null when it is not known.
+function orientationOf(ar) {
+  if (!(ar > 0) || !isFinite(ar)) return null;
+  return Math.abs(ar - 1) <= 0.05 ? "square" : ar < 1 ? "portrait" : "landscape";
+}
+
+/// The crops the cards have read, and the reading of them. Function-held: a cache of backend answers, not view or data.
+function orientState() {
+  return (orientState.v ||= { crops: new Map(), loadedFor: null, loading: null, epoch: 0, timer: 0, dropTimer: 0 });
+}
+
+/// What bumps whenever a crop was read or dropped: a card's drawing depends on it (see memoCardT).
+const orientEpoch = () => orientState().epoch;
+
+/// The shape of the photo as it is shown: the cropped one (the edit's crop and quarter turns) when the photo has an edit with a crop,
+/// otherwise the catalog's display-oriented dimensions; 0 when the dimensions are not known yet.
+function shownAspect(path) {
+  const d = dimsMap[pathKey(path)];
+  if (!d || !(d[0] > 0) || !(d[1] > 0)) return 0;
+  let [w, h] = d;
+  const c = orientState().crops.get(pathKey(path));
+  if (c) {
+    if (c.turned) [w, h] = [h, w];
+    w *= c.w;
+    h *= c.h;
+  }
+  return w > 0 && h > 0 ? w / h : 0;
+}
+
+/// Read the crops of the open collection, once: ONE catalog read (`library_crops`: the edits that change a shape, #880) instead of one
+/// `develop_peek` per photo. Called as the cards are drawn; it does nothing while the collection's crops are read or being read. One redraw of
+/// the grid's cards when what was read changes a shape.
+function orientAsk() {
+  const st = orientState();
+  if (!openCollection) return;
+  const dir = openCollection.path;
+  if (st.loadedFor === dir || st.loading === dir) return;
+  st.loading = dir;
+  Promise.resolve()
+    .then(() => invoke("library_crops", { dir }))
+    .then((m) => {
+      if (!openCollection || openCollection.path !== dir) return;
+      st.loadedFor = dir;
+      let changed = false;
+      for (const [k, v] of st.crops) if (v.db) { st.crops.delete(k); changed = true; } // what the backend said before; a later read says it afresh
+      for (const [p, c] of Object.entries(m || {})) {
+        const w = 1 - (c[0] || 0) - (c[2] || 0);
+        const h = 1 - (c[1] || 0) - (c[3] || 0);
+        if (w > 0 && h > 0) { st.crops.set(pathKey(p), { w, h, turned: (((c[4] || 0) % 2) + 2) % 2 === 1, db: true }); changed = true; }
+      }
+      if (changed) { orientRepaintSoon(); orientRelay(); }
+    })
+    .catch(() => {})
+    .then(() => { if (st.loading === dir) st.loading = null; });
+}
+
+/// #925: a crop or turn was read or dropped, so every box sized from a photo's shape takes the new shape: the drawer's tiles (and Winnow's cells
+/// and the preview-view's frame column, which read the same `data-ar`), and the preview-view's own photo box.
+function orientRelay() {
+  document.querySelectorAll(".stack-loupe figure[data-path]").forEach((fig) => {
+    const ar = shownAspect(fig.dataset.path || "");
+    if (ar > 0) fig.dataset.ar = ar.toFixed(4);
+  });
+  if (typeof scheduleDrawerLayout === "function") scheduleDrawerLayout();
+  if (typeof placePreviewView === "function") placePreviewView();
+}
+
+function orientRepaintSoon() {
+  const st = orientState();
+  clearTimeout(st.timer);
+  st.timer = setTimeout(() => {
+    st.changed = false;
+    st.epoch++;
+    const grid = document.querySelector("#library-body .groupings");
+    if (!grid || !openCollection || scanActive) return;
+    renderGridCards(grid, visibleStacks(groupings, flagFilter));
+  }, 120);
+}
+
+/// A photo's edit changed: the collection's crops are read again, once the edits have been quiet for half a second (a slider drag says
+/// `develop.changed` all the time, and the read is the whole collection's).
+function orientDrop() {
+  const st = orientState();
+  clearTimeout(st.dropTimer);
+  st.dropTimer = setTimeout(() => { st.loadedFor = null; orientAsk(); }, 500);
+}
+if (window.Bus) {
+  window.Bus.on("develop.saved", (p) => p && p.path && orientDrop());
+  window.Bus.on("develop.changed", (p) => p && p.path && orientDrop());
+}
+
+/// The orientations a stack's photos have, in the order portrait, landscape, square; none for a photo whose shape is not known.
+function stackOrientations(g) {
+  const frames = g.frames || [];
+  orientAsk();
+  const seen = new Set(frames.map((f) => orientationOf(shownAspect(f.path))));
+  return ["portrait", "landscape", "square"].filter((o) => seen.has(o));
+}
+
+const ORIENT_WORDS = { portrait: "Portrait", landscape: "Landscape", square: "Square" };
+/// Each icon's rectangle in a 14 x 14 box: 2:3 standing, 3:2 lying, 1:1.
+const ORIENT_RECTS = { portrait: [3.5, 1.75, 7, 10.5], landscape: [1.75, 3.5, 10.5, 7], square: [2.5, 2.5, 9, 9] };
+
+/// The icons after a card's title: markup (the string renderer).
+function orientIconsHtml(g) {
+  const os = stackOrientations(g);
+  if (!os.length) return "";
+  return `<span class="ori-icons">${os.map((o) => { const [x, y, w, h] = ORIENT_RECTS[o]; return `<svg class="ori ori-${o}" viewBox="0 0 14 14" aria-label="${ORIENT_WORDS[o]}"><title>${ORIENT_WORDS[o]}</title><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="1"></rect></svg>`; }).join("")}</span>`;
+}
+
+/// The same icons as a template (the lit renderer).
+function orientIconsT(g) {
+  const { html, nothing } = cardLit();
+  const os = stackOrientations(g);
+  if (!os.length) return nothing;
+  return html`<span class="ori-icons">${os.map((o) => { const [x, y, w, h] = ORIENT_RECTS[o]; return html`<svg class=${`ori ori-${o}`} viewBox="0 0 14 14" aria-label=${ORIENT_WORDS[o]}><title>${ORIENT_WORDS[o]}</title><rect x=${x} y=${y} width=${w} height=${h} rx="1"></rect></svg>`; })}</span>`;
+}
+
 /// The inside of a card: the stack of sheets with its badges, the flag bar, the caption.
 function groupingInnerT(g) {
   const { html, nothing } = cardLit();
@@ -113,7 +233,7 @@ function groupingInnerT(g) {
       </div>
       ${isStack ? html`<div class="flag-bar">${stackBarT(c)}</div>` : nothing}
       <div class="grouping-cap">
-        <span data-act="rename">${label}</span>
+        <div class="grouping-title"><span data-act="rename">${label}</span>${orientIconsT(g)}</div>
         <small>${stackMetaT(g, c, tr, isStack)}</small>
       </div>`;
 }

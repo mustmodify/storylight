@@ -9,9 +9,8 @@
 //! records **only the settings that gesture changed**. Undo puts back just
 //! those. The check is photo-wide: an undo applies only while the photo's last
 //! recorded change is that step (history.rs `step`), so a newer step blocks an
-//! older one until it is undone or dropped. The colour profile (saved without an
-//! undo step) is not recorded, so it never blocks an undo, and an undo never
-//! puts it back.
+//! older one until it is undone or dropped. Choosing a colour profile is a gesture like any other (#791): the UI sends it with the profile in
+//! "before" and "after", so it is one step, and an undo puts the old profile back (Develop then decodes with it, on the `develop.changed` fact).
 //!
 //! Request payload: `{ "path", "before": {edit}, "after": {edit}, "actor"? }`.
 //! Every change, including an undo or redo, publishes [`CHANGED`]
@@ -81,6 +80,7 @@ pub fn as_shown(params: &str, is_raw: bool) -> (Map<String, Value>, Map<String, 
         m.insert("sharpen_amount".into(), json!(crate::sharpen_amount_for(&edit, is_raw)));
         m.insert("sharpen_radius".into(), json!(edit.sharpen_radius.unwrap_or(1.0)));
         m.insert("noise_color".into(), json!(crate::noise_color_for(&edit, is_raw)));
+        m.insert("grading_blending".into(), json!(edit.grading_blending.unwrap_or(50.0)));
         m
     };
     let shown = shown_of(&stored);
@@ -115,6 +115,25 @@ fn in_effect(mut e: crate::DevelopEdit, is_raw: bool) -> Value {
     }
     if e.vignette_amount == 0.0 {
         (e.vignette_midpoint, e.vignette_feather, e.vignette_roundness) = (0.0, 0.0, 0.0);
+    }
+    // A wheel with no Saturation tints nothing, so its Hue is not a setting; with no wheel active, Blending and Balance have nothing to shape (#79).
+    for (hue, sat, lum) in [
+        (&mut e.grading_shadows_hue, e.grading_shadows_sat, e.grading_shadows_lum),
+        (&mut e.grading_midtones_hue, e.grading_midtones_sat, e.grading_midtones_lum),
+        (&mut e.grading_highlights_hue, e.grading_highlights_sat, e.grading_highlights_lum),
+        (&mut e.grading_global_hue, e.grading_global_sat, e.grading_global_lum),
+    ] {
+        let _ = lum;
+        if sat == 0.0 {
+            *hue = 0.0;
+        }
+    }
+    let wheels_off = [e.grading_shadows_sat, e.grading_midtones_sat, e.grading_highlights_sat, e.grading_global_sat, e.grading_shadows_lum, e.grading_midtones_lum, e.grading_highlights_lum, e.grading_global_lum]
+        .iter()
+        .all(|v| *v == 0.0);
+    if wheels_off {
+        e.grading_blending = None;
+        e.grading_balance = 0.0;
     }
     // Auto's proposal (#71) changes no pixel; only the sliders it set do.
     e.auto = None;
@@ -154,6 +173,8 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
 pub const GROUPS: &[(&str, &str, &[&str])] = &[
     ("light", "Light", &["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "curve_highlights", "curve_lights", "curve_darks", "curve_shadows"]),
     ("colour", "Color", &["temp", "tint", "vibrance", "saturation", "profile"]),
+    ("hsl", "Color mixer", &["hsl_hue_red", "hsl_hue_orange", "hsl_hue_yellow", "hsl_hue_green", "hsl_hue_aqua", "hsl_hue_blue", "hsl_hue_purple", "hsl_hue_magenta", "hsl_sat_red", "hsl_sat_orange", "hsl_sat_yellow", "hsl_sat_green", "hsl_sat_aqua", "hsl_sat_blue", "hsl_sat_purple", "hsl_sat_magenta", "hsl_lum_red", "hsl_lum_orange", "hsl_lum_yellow", "hsl_lum_green", "hsl_lum_aqua", "hsl_lum_blue", "hsl_lum_purple", "hsl_lum_magenta"]),
+    ("grading", "Color grading", &["grading_shadows_hue", "grading_shadows_sat", "grading_shadows_lum", "grading_midtones_hue", "grading_midtones_sat", "grading_midtones_lum", "grading_highlights_hue", "grading_highlights_sat", "grading_highlights_lum", "grading_global_hue", "grading_global_sat", "grading_global_lum", "grading_blending", "grading_balance"]),
     ("detail", "Detail", &["sharpen_amount", "sharpen_radius", "sharpen_masking", "noise_luminance", "noise_color"]),
     ("effects", "Effects", &["texture", "clarity", "dehaze", "encrisp", "vignette_amount", "vignette_midpoint", "vignette_feather", "vignette_roundness"]),
     ("geometry", "Geometry", &["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v", "lens_correction"]),
@@ -161,7 +182,7 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
 ];
 
 /// The groups a paste carries when none are named.
-pub const DEFAULT_GROUPS: &[&str] = &["light", "colour", "detail", "effects"];
+pub const DEFAULT_GROUPS: &[&str] = &["light", "colour", "hsl", "grading", "detail", "effects"];
 
 /// The settings of the named groups (the default groups when none are named); an unknown group is named in the error.
 pub fn group_keys(groups: &[String]) -> Result<Vec<&'static str>, String> {
@@ -186,8 +207,14 @@ pub fn range_of(key: &str) -> Option<(f64, f64)> {
         "sharpen_radius" => (0.5, 3.0),
         "sharpen_masking" | "noise_luminance" | "noise_color" | "vignette_midpoint" | "vignette_feather" => (0.0, 100.0),
         "straighten" => (-45.0, 45.0),
-        // Texture goes to +200: +100 is Lightroom's +100, and 100 to 200 reaches the strength Storylight's +100 had before (#823).
-        "texture" => (-100.0, 200.0),
+        // The colour mixer and colour grading carry Lightroom's own numbers (#79): a wheel's hue is an angle.
+        k if k.starts_with("hsl_") => (-100.0, 100.0),
+        k if k.starts_with("grading_") && k.ends_with("_hue") => (0.0, 360.0),
+        k if k.starts_with("grading_") && k.ends_with("_sat") => (0.0, 100.0),
+        "grading_blending" => (0.0, 100.0),
+        k if k.starts_with("grading_") => (-100.0, 100.0), // the wheels' luminance and the balance
+        // Texture goes to +500: +100 is Lightroom's +100, and 100 to 500 climbs to the strength Storylight's +100 had before (#823, #799).
+        "texture" => (-100.0, 500.0),
         "contrast" | "temp" | "tint" | "highlights" | "shadows" | "whites" | "blacks" | "clarity" | "dehaze"
         | "encrisp" | "vibrance" | "saturation" | "curve_highlights" | "curve_lights" | "curve_darks" | "curve_shadows"
         | "vignette_amount" | "vignette_roundness" => (-100.0, 100.0),
@@ -244,12 +271,13 @@ fn current_number(stored: &Value, key: &str, is_raw: bool) -> f64 {
         "sharpen_amount" => crate::sharpen_amount_for(&edit, is_raw) as f64,
         "noise_color" => crate::noise_color_for(&edit, is_raw) as f64,
         "sharpen_radius" => edit.sharpen_radius.unwrap_or(1.0) as f64,
+        "grading_blending" => edit.grading_blending.unwrap_or(50.0) as f64,
         _ => normalize(stored).get(key).and_then(Value::as_f64).unwrap_or(0.0),
     }
 }
 
-/// Several photos, one change. `preset` (a name, set by `develop.preset.run`) only labels the history entry.
-/// `per_photo` (`{ path: { key: value } }`, set by a preset that matches a look, #685) puts values on single photos
+/// Several photos, one change. `vibe` (a name, set by `develop.vibe.run`) only labels the history entry.
+/// `per_photo` (`{ path: { key: value } }`, set by a vibe that matches a look, #685) puts values on single photos
 /// over the shared `settings`; with it, `settings` may be empty.
 pub fn many(payload: &Value) -> Result<Run, String> {
     let auto_flag = payload.get("auto").and_then(Value::as_bool).unwrap_or(false);
@@ -331,7 +359,7 @@ pub fn many(payload: &Value) -> Result<Run, String> {
         Vec::new()
     };
     let from_reply = from.clone();
-    let preset = payload.get("preset").and_then(Value::as_str).map(str::to_string);
+    let vibe = payload.get("vibe").and_then(Value::as_str).map(str::to_string);
     let auto = payload.get("auto").and_then(Value::as_bool).unwrap_or(false);
     Ok(Run::Ops(Change {
         build: Box::new(move |tx| {
@@ -391,8 +419,8 @@ pub fn many(payload: &Value) -> Result<Run, String> {
                 label_auto_import(import_name.as_deref().unwrap_or(""), d.facts.len())
             } else if auto {
                 label_auto(d.facts.len(), actor)
-            } else if let Some(name) = &preset {
-                label_preset(name, d.facts.len(), actor)
+            } else if let Some(name) = &vibe {
+                label_vibe(name, d.facts.len(), actor)
             } else if group_labels.is_empty() {
                 label_many(&label_names, d.facts.len(), actor)
             } else {
@@ -418,9 +446,9 @@ fn label_auto(n: usize, actor: Actor) -> String {
     }
 }
 
-/// "Preset Moody on 8 photos".
-fn label_preset(name: &str, n: usize, actor: Actor) -> String {
-    let what = format!("Preset {name} on {n} photo{}", if n == 1 { "" } else { "s" });
+/// "Vibe Moody on 8 photos".
+fn label_vibe(name: &str, n: usize, actor: Actor) -> String {
+    let what = format!("Vibe {name} on {n} photo{}", if n == 1 { "" } else { "s" });
     match actor {
         Actor::Assistant => format!("Claude: {what}"),
         _ => what,
@@ -649,7 +677,7 @@ mod tests {
         let all: Vec<String> = normalize(&Value::Null).keys().cloned().collect();
         for key in &all {
             if key == "auto" {
-                continue; // Auto's proposal (#71) is no setting: a copy, a paste and a preset leave it out
+                continue; // Auto's proposal (#71) is no setting: a copy, a paste and a vibe leave it out
             }
             let n = GROUPS.iter().filter(|(_, _, keys)| keys.contains(&key.as_str())).count();
             assert_eq!(n, 1, "{key} is in {n} groups");
@@ -785,5 +813,111 @@ mod tests {
         let kept = normalize(&serde_json::from_str(old).unwrap());
         assert!(!kept.contains_key("grain_amount") && !kept.contains_key("grain_size"), "normalize keeps the grain keys: {kept:?}");
         assert_eq!(kept.get("exposure"), Some(&json!(0.5)));
+    }
+}
+
+/// #79 slice 2: the colour mixer's 24 keys and colour grading's 14 are Develop settings like any other: known by name, in a group, ranged, shown with
+/// their defaults, and an edit only when they change the picture. Names and ranges are Lightroom's own units.
+#[cfg(test)]
+mod colour_mixer_tests {
+    use super::*;
+
+    const BANDS: [&str; 8] = ["red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta"];
+
+    fn hsl_keys() -> Vec<String> {
+        ["hue", "sat", "lum"].iter().flat_map(|k| BANDS.iter().map(move |b| format!("hsl_{k}_{b}"))).collect()
+    }
+
+    fn grading_keys() -> Vec<String> {
+        let mut v: Vec<String> = ["shadows", "midtones", "highlights", "global"].iter().flat_map(|r| ["hue", "sat", "lum"].iter().map(move |k| format!("grading_{r}_{k}"))).collect();
+        v.extend(["grading_blending".to_string(), "grading_balance".to_string()]);
+        v
+    }
+
+    #[test]
+    fn the_thirty_eight_keys_are_develop_settings_with_lightroom_ranges() {
+        let known = normalize(&Value::Null);
+        let (hsl, grading) = (hsl_keys(), grading_keys());
+        assert_eq!((hsl.len(), grading.len()), (24, 14));
+        for k in hsl.iter().chain(&grading) {
+            assert!(known.contains_key(k), "{k} is not a Develop setting");
+            assert!(range_of(k).is_some(), "{k} has no range");
+        }
+        assert_eq!(range_of("hsl_hue_red"), Some((-100.0, 100.0)));
+        assert_eq!(range_of("hsl_lum_magenta"), Some((-100.0, 100.0)));
+        assert_eq!(range_of("grading_shadows_hue"), Some((0.0, 360.0)));
+        assert_eq!(range_of("grading_global_sat"), Some((0.0, 100.0)));
+        assert_eq!(range_of("grading_midtones_lum"), Some((-100.0, 100.0)));
+        assert_eq!(range_of("grading_blending"), Some((0.0, 100.0)));
+        assert_eq!(range_of("grading_balance"), Some((-100.0, 100.0)));
+    }
+
+    #[test]
+    fn every_setting_is_in_exactly_one_group_and_the_new_groups_are_pasted_by_default() {
+        let mut seen: std::collections::BTreeMap<&str, usize> = Default::default();
+        for (_, _, keys) in GROUPS {
+            for k in *keys {
+                *seen.entry(k).or_default() += 1;
+            }
+        }
+        for k in hsl_keys().iter().chain(&grading_keys()) {
+            assert_eq!(seen.get(k.as_str()), Some(&1), "{k} must be in exactly one group");
+        }
+        let hsl = group_keys(&["hsl".to_string()]).unwrap();
+        let grading = group_keys(&["grading".to_string()]).unwrap();
+        assert_eq!((hsl.len(), grading.len()), (24, 14));
+        let default = group_keys(&[]).unwrap();
+        assert!(default.contains(&"hsl_sat_green") && default.contains(&"grading_balance"), "a paste with no group named carries them");
+        assert!(!default.contains(&"crop_left"), "and still not the crop");
+    }
+
+    #[test]
+    fn they_are_shown_with_their_defaults_and_blending_defaults_to_fifty() {
+        let (shown, changed) = as_shown("{}", true);
+        for k in hsl_keys() {
+            assert_eq!(shown.get(&k), Some(&json!(0.0)), "{k}");
+        }
+        assert_eq!(shown.get("grading_blending"), Some(&json!(50.0)), "Lightroom's default");
+        assert_eq!(shown.get("grading_balance"), Some(&json!(0.0)));
+        assert!(changed.is_empty(), "an untouched photo changes nothing: {changed:?}");
+        let (shown, changed) = as_shown(r#"{"hsl_sat_green": -29, "grading_shadows_hue": 200, "grading_shadows_sat": 15}"#, true);
+        assert_eq!(shown.get("hsl_sat_green"), Some(&json!(-29.0)));
+        assert!(changed.contains_key("hsl_sat_green") && changed.contains_key("grading_shadows_sat"), "{changed:?}");
+    }
+
+    #[test]
+    fn a_wheel_that_tints_nothing_and_blending_with_no_wheel_are_not_edits() {
+        let edited = |json: &str| is_edited(json, true);
+        assert!(!edited(r#"{"hsl_hue_red": 0}"#));
+        assert!(edited(r#"{"hsl_lum_blue": -35}"#));
+        assert!(!edited(r#"{"grading_blending": 80, "grading_balance": 40}"#), "blending and balance shape nothing while no wheel is on");
+        assert!(!edited(r#"{"grading_midtones_hue": 120}"#), "a hue with no saturation and no luminance tints nothing");
+        assert!(edited(r#"{"grading_midtones_hue": 120, "grading_midtones_sat": 10}"#));
+        assert!(edited(r#"{"grading_highlights_lum": 20}"#), "a luminance lift is an edit");
+        assert!(edited(r#"{"grading_global_sat": 5, "grading_blending": 80}"#), "and then blending counts");
+    }
+
+    #[test]
+    fn they_are_accepted_by_name_and_wrong_types_refused() {
+        let ok: Map<String, Value> = serde_json::from_value(json!({"hsl_sat_orange": -18.0, "hsl_hue_red": 22, "grading_blending": 60, "grading_global_hue": 351})).unwrap();
+        assert!(check_settings(&ok).is_ok());
+        let bad: Map<String, Value> = serde_json::from_value(json!({"hsl_sat_orange": "a lot"})).unwrap();
+        assert!(check_settings(&bad).unwrap_err().contains("hsl_sat_orange (wrong type"), "{:?}", check_settings(&bad));
+        let unknown: Map<String, Value> = serde_json::from_value(json!({"hsl_sat_cyan": 1})).unwrap();
+        assert!(check_settings(&unknown).unwrap_err().contains("hsl_sat_cyan (not a Develop setting)"));
+        // the numbers a stored edit holds survive a round trip through the catalog form
+        let stored = normalize(&json!({"hsl_sat_green": -29, "grading_shadows_sat": 15, "grading_blending": 70}));
+        assert_eq!(stored.get("hsl_sat_green"), Some(&json!(-29.0)));
+        assert_eq!(stored.get("grading_blending"), Some(&json!(70.0)));
+    }
+
+    #[test]
+    fn an_old_edit_without_them_reads_as_the_defaults() {
+        let old = normalize(&serde_json::from_str::<Value>(r#"{"exposure": 0.5, "saturation": 10}"#).unwrap());
+        assert_eq!(old.get("hsl_hue_red"), Some(&json!(0.0)));
+        assert_eq!(old.get("grading_shadows_sat"), Some(&json!(0.0)));
+        assert_eq!(old.get("exposure"), Some(&json!(0.5)));
+        assert_eq!(current_number(&json!({}), "grading_blending", true), 50.0);
+        assert_eq!(current_number(&json!({"grading_blending": 20}), "grading_blending", true), 20.0);
     }
 }

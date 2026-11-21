@@ -135,9 +135,10 @@ function basketStepBodyHtml(id, gs, title) {
              <div id="basket-rename-preview" class="basket-note" role="status"></div>`
           : ""
       }
-      <!-- Auto WB correction (data-basket-auto-wb, state autoWb) is not offered until Auto WB exists (#749): a box that changes nothing would mislead -->
       <label class="basket-opt"><input type="checkbox" data-basket-auto-color ${b.autoColor ? "checked" : ""}> Auto color correction</label>
       <div class="basket-note">Lightroom-like Light and Colour sliders on the photos, after the copy, as one undoable step for the import; a photo you have already edited keeps its edit. The files are never changed.</div>
+      <label class="basket-opt"><input type="checkbox" data-basket-auto-wb ${b.autoWb ? "checked" : ""}> Auto white balance</label>
+      <div class="basket-note">On dark, high-ISO photos (the stage, indoors) the light is pulled a quarter of the way toward 3200 K; every other photo keeps its white balance. The same undoable step.</div>
       <label class="basket-field" for="basket-target">Folder</label>
       <div class="basket-target-row">
         <input id="basket-target" class="event-title-input" value="${esc(b.target)}" placeholder="" aria-label="The folder the import goes to" spellcheck="false">
@@ -145,11 +146,11 @@ function basketStepBodyHtml(id, gs, title) {
       </div>`;
   }
   const count = gs.reduce((n, g) => n + importShots(g).length, 0); // (#795: the duplicates are not in it)
-  const into = b.target.trim() || (settings.library_root ? settings.library_root.replace(/[\\/]+$/, "") : "your library folder");
+  const into = b.target.trim() || (importBase() ? importBase().replace(/[\\/]+$/, "") : "your import folder");
   return `<div class="basket-summary">${count} ${count === 1 ? "photo" : "photos"} from ${gs.length} ${gs.length === 1 ? "event" : "events"}
       into one collection, <strong>${esc(title)}</strong>, in ${esc(into)}.${
     b.renameOn && b.renameText.trim() ? ` The files are renamed ${esc(b.renameText.trim())}-1, ${esc(b.renameText.trim())}-2 … in the order they were shot.` : ""
-  }${b.autoColor ? " Auto color is put on the photos afterwards, as one undoable step." : ""}${
+  }${b.autoColor || b.autoWb ? ` ${[b.autoColor && "Auto color", b.autoWb && "Auto white balance"].filter(Boolean).join(" and ")} ${b.autoColor && b.autoWb ? "are" : "is"} put on the photos afterwards, as one undoable step.` : ""}${
     b.deleteAfter ? " The card's originals are deleted afterwards, once every copy is verified." : ""
   }</div>
     ${
@@ -341,8 +342,8 @@ async function basketRename(value) {
 async function importBasket() {
   const gs = basketGroups();
   if (!gs.length) return;
-  if (!settings.library_root.trim()) {
-    alert("Choose a library folder first (Settings, Import).");
+  if (!importBase()) {
+    alert("Choose where imports go first (Settings, Import).");
     return openSettings("import");
   }
   if (!basketNamed(gs)) {

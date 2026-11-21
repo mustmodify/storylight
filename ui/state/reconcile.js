@@ -32,9 +32,9 @@
     // flags.)
     if (prev && prev.stacks === data.stacks && prev.order === data.order && !filterMoved) return view;
     const lib0 = view.library;
-    // The Shortlist view's synthetic stack (#839) is derived from the photos, never one of data.stacks: there is nothing here to follow or to
+    // The Grid view's synthetic stack (#839) is derived from the photos, never one of data.stacks: there is nothing here to follow or to
     // lose (the screen moves the cursor when a photo leaves it).
-    if (lib0.stack === S.SHORTLIST_KEY) return view;
+    if (lib0.stack === S.GRID_KEY) return view;
     if (!lib0.stack && !lib0.photo && !lib0.selection.stacks.length && !lib0.selection.photos.length) return view;
 
     const stackOf = data.stackOf;

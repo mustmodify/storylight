@@ -429,6 +429,11 @@ fn needs_clip(m: &Measured) -> bool {
     needs_clip_with(m, crate::describe::model_present())
 }
 
+/// Whether the frame at `path` needs its embedding made, from its stored record (no decode): see [`crate::clip_embedding_needed`].
+pub(crate) fn clip_needed_for(path: &Path, model_present: bool) -> bool {
+    model_present && stored(path).map_or(true, |m| needs_clip_with(&m, model_present))
+}
+
 fn needs_clip_with(m: &Measured, model_present: bool) -> bool {
     model_present && m.clip.as_ref().map_or(true, |e| !e.is_current()) && m.clip_failed.as_deref() != Some(crate::describe::MODEL)
 }
@@ -626,7 +631,7 @@ pub(crate) mod tests {
 
     /// The folder every test in this binary caches into, held for the whole run
     /// (so no test here can take a redirect of its own).
-    fn cache() -> &'static storylight_ingest::localdata::LocalDataRedirect {
+    pub(crate) fn cache() -> &'static storylight_ingest::localdata::LocalDataRedirect {
         static CACHE: std::sync::OnceLock<storylight_ingest::localdata::LocalDataRedirect> = std::sync::OnceLock::new();
         CACHE.get_or_init(|| storylight_ingest::localdata::redirect_local_data(root().join("cache")))
     }
@@ -1050,6 +1055,51 @@ pub(crate) mod tests {
         let back: Measured = serde_json::from_slice(&serde_json::to_vec(&done).unwrap()).unwrap();
         assert_eq!(back.clip, Some(emb));
         assert!(crate::tags::FrameTags::default().with_described(back.clip.as_ref()).look.contains(&"waterfall".to_string()));
+    }
+
+    /// The backfill after the Words model is installed does the embedding and nothing else for a photo whose analysis is current: the
+    /// subjects and the scene shares are not run again (JW's log 2026-11-15: a model install must not re-measure a photo). Of the three
+    /// models a pass may run, exactly one is wanted.
+    #[test]
+    fn a_photo_current_except_its_embedding_wants_exactly_one_model() {
+        let id = "models-x";
+        let word = storylight_vision::clip_words::VECTORS[0];
+        let current_but_clip = Measured {
+            subjects_failed: Some(id.into()), // (done as far as a pass goes: not retried)
+            scene: Some(crate::scene::SceneShares::of_classes(&vec![0.0f32; 150])),
+            ..Measured::default()
+        };
+        let wanted = |m: &Measured| [needs_subjects(m, id), m.scene.as_ref().map_or(true, |s| !s.is_current()), needs_clip_with(m, true)];
+        assert_eq!(wanted(&current_but_clip), [false, false, true], "subjects, scene, embedding: only the embedding");
+        let with_clip = Measured { clip: Some(crate::describe::Embedding { model: crate::describe::MODEL.into(), v: storylight_vision::clip::quantize(&word) }), ..current_but_clip };
+        assert_eq!(wanted(&with_clip), [false, false, false], "nothing at all once the embedding is there");
+    }
+
+    /// #790, the backfill after the Words model is installed: only a frame whose stored record has no current embedding is queued; one with
+    /// its embedding, or whose embedding failed on this model, is not; nothing is while the model's file is absent.
+    #[test]
+    fn the_backfill_queues_only_frames_without_an_embedding() {
+        let plain = frame("clip_backfill_plain");
+        let done = frame("clip_backfill_done");
+        let failed = frame("clip_backfill_failed");
+        let other = frame("clip_backfill_other");
+        let word = storylight_vision::clip_words::VECTORS[0];
+        let emb = |model: &str| crate::describe::Embedding { model: model.into(), v: storylight_vision::clip::quantize(&word) };
+        let store = |p: &Path, m: Measured| {
+            let (mtime, len) = stamp(p).unwrap();
+            fs::create_dir_all(cache_dir()).unwrap();
+            storylight_ingest::write_atomic(&record_file(p, mtime, len), &encode(&m).unwrap()).unwrap();
+        };
+        store(&plain, Measured::default());
+        store(&done, Measured { clip: Some(emb(crate::describe::MODEL)), ..Measured::default() });
+        store(&failed, Measured { clip_failed: Some(crate::describe::MODEL.into()), ..Measured::default() });
+        store(&other, Measured { clip: Some(emb("older")), ..Measured::default() });
+        assert!(clip_needed_for(&plain, true), "analysed, no embedding yet");
+        assert!(!clip_needed_for(&done, true), "has its embedding");
+        assert!(!clip_needed_for(&failed, true), "failed on this model: not retried");
+        assert!(clip_needed_for(&other, true), "another model's embedding");
+        assert!(!clip_needed_for(&plain, false), "no model file, nothing queued");
+        assert!(clip_needed_for(&frame("clip_backfill_never_analysed"), true), "no record at all: its analysis pass measures it");
     }
 
     /// #789: a record from before the scene shares reads, has none, and so gives no scene tag (not "no sky"); a stored one round-trips.

@@ -77,6 +77,9 @@ pub fn mtime_of(p: &Path) -> Option<i64> {
 /// the same assumption the rest of the app makes about mtime, which keeps
 /// the two comparable. A photo imported across a timezone change will be off
 /// by the offset; that is a known limit of the format, not of this code.
+///
+/// `OffsetTimeOriginal` is deliberately NOT applied (#891, measured on JW's 13,656 photos): his R5 writes a fixed -05:00 all year, ignoring daylight saving
+/// (6,097 summer photos say -05:00 while the machine and his phone are at -04:00), so obeying it would split a shoot shared with the phone by an hour.
 pub fn capture_time(p: &Path) -> Option<i64> {
     if is_raw_path(p) {
         capture_time_rawler(p).or_else(|| capture_time_exif(p))

@@ -799,14 +799,14 @@ function showView(name) {
   // kept for the neighbours rather than holding them while browsing. Coming back
   // says the Develop position again.
   const wasDevelop = onScreen("develop");
-  // The Copy settings and Presets cards belong to Develop (#681).
+  // The Copy settings and Vibes cards belong to Develop (#681).
   if (name !== "develop") {
     closeCopyCard();
-    closePresetCard();
+    closeVibeCard();
     closeHeaderMenus(); // Develop's Utilities card
     if (typeof huePick !== "undefined" && huePick) setHuePick(null); // the colour picker's cross cursor does not stay armed after Develop (#851)
   }
-  if (name !== "library" && typeof fullViewIsOpen === "function" && fullViewIsOpen()) fullViewClose(false); // the full-view sheet is the library's: it does not stay over (or under) another screen (#849)
+  if (name !== "library" && typeof fullViewIsOpen === "function" && fullViewIsOpen() && !(name === "home" && fullView && fullView.home)) fullViewClose(false); // the full-view sheet is the library's: it does not stay over (or under) another screen (#849)
   SL.dispatch({ type: "screen.set", screen: name });
   SL.flush(); // what follows measures the screen that was just shown
   publishAttention(name, wasDevelop);
@@ -873,7 +873,7 @@ let lastScreen = null;
 function stackMode(s = {
   full: typeof fullView !== "undefined" && !!fullView,
   winnow: typeof winnowState !== "undefined" && !!winnowState.on,
-  shortlist: typeof shortlistViewOpen === "function" && shortlistViewOpen(),
+  shortlist: typeof gridViewOpen === "function" && gridViewOpen(),
   preview: typeof previewViewIsOpen === "function" && previewViewIsOpen(),
 }) {
   if (s.full) return "full view";
@@ -883,26 +883,49 @@ function stackMode(s = {
   return "drawer";
 }
 
+/// Where the user is, beside the screen word (#906): the open collection's uuid, the open stack (its name), the photo in front (a path: in Develop and
+/// Analysis the one open, in full view the one shown, in a stack the preview's or the cursor's) and the selected photos (paths, at most SELECTION_CAP).
+/// The app turns the paths into names and the uuid into the collection's name for `screen_get`, and `develop_get` and the other per-photo tools use
+/// the photo when they are given no ids. A key left out (null) means nothing there.
+const SELECTION_CAP = 50;
+function derivePlace(view = SL.getState().view) {
+  const lib = view.library;
+  const develop = view.screen === "develop" || view.screen === "analysis";
+  const inLibrary = view.screen === "library";
+  const full = inLibrary && lib.full && Array.isArray(lib.full.paths) ? lib.full.paths[lib.full.index] : null;
+  const photo = develop ? view.develop.photo : inLibrary ? full || lib.photo : null;
+  const sel = inLibrary && lib.selection && Array.isArray(lib.selection.photos) ? lib.selection.photos.map((p) => String(p)) : [];
+  const g = inLibrary && lib.stack && typeof displayedStack === "function" ? displayedStack() : null;
+  return {
+    collection: inLibrary ? lib.collection || null : null,
+    stack: g ? g.name || g.title || null : null,
+    photo: photo ? String(photo) : null,
+    selection: sel.slice(0, SELECTION_CAP),
+    selected: sel.length,
+  };
+}
+
 function deriveScreen() {
   const view = SL.getState().view.screen;
   if (!view) return null;
-  if (view !== "library") return { screen: view === "home" ? "welcome" : view, detail: null, mode: null };
+  const place = derivePlace();
+  if (view !== "library") return { screen: view === "home" ? "welcome" : view, detail: null, mode: view === "home" && typeof homeMixMode === "function" ? homeMixMode() : null, place };
   const coll = openCollection;
   const grouping = openGrouping;
   // the screen word first and unchanged; what part of it comes after (screen_get: 'stack (Elk Falls): preview')
-  if (grouping) return { screen: "stack", detail: coll ? coll.name : null, mode: stackMode() };
-  if (coll) return { screen: "collection", detail: coll.name, mode: null };
-  return { screen: "collections", detail: null, mode: null };
+  if (grouping) return { screen: "stack", detail: coll ? coll.name : null, mode: stackMode(), place };
+  if (coll) return { screen: "collection", detail: coll.name, mode: null, place };
+  return { screen: "collections", detail: null, mode: null, place };
 }
 
 /// One tick: report the screen if it changed since the last report that WENT THROUGH. A report that failed is asked again on the next tick (#851).
 function screenReportTick() {
   const now = deriveScreen();
   if (!now) return;
-  const key = JSON.stringify([now.screen, now.detail, now.mode]);
+  const key = JSON.stringify([now.screen, now.detail, now.mode, now.place]);
   if (key === lastScreen) return;
   lastScreen = key;
-  invoke("ui_screen_report", { screen: now.screen, detail: now.detail, mode: now.mode }).catch(() => {
+  invoke("ui_screen_report", { screen: now.screen, detail: now.detail, mode: now.mode, place: now.place }).catch(() => {
     if (lastScreen === key) lastScreen = null;
   });
 }
@@ -1207,8 +1230,9 @@ function groupHtml(g) {
     // missing or wrong and checks every file; nothing is duplicated.
     actions = `
       <div class="import-unfinished" style="flex-basis:100%;color:var(--bad)">This import didn't finish. Some photos may be missing or incomplete in the folder.</div>
-      <button class="btn primary" data-act="finish">Finish import</button>
+      <button class="btn primary" data-act="finish" title="Copies again what is missing or wrong and checks every file against the card (verify again); nothing is duplicated.">Finish import</button>
       <button class="btn" data-act="open">Open collection</button>
+      <button class="btn danger" data-act="delete-copied" title="Counts the photos on the card that have an identical copy in the folder, asks, and deletes only those. The rest stay on the card.">Delete the copied photos from card</button>
       ${more}
       <span class="dest">${esc(imported.destination)}</span>`;
   } else if (imported) {
@@ -1369,6 +1393,8 @@ Has this collection moved? Choose its new folder to relink it.`,
 
   const del = act("delete");
   if (del) del.onclick = () => confirmDelete(g);
+  const delCopied = act("delete-copied");
+  if (delCopied) delCopied.onclick = () => confirmDelete(g);
 
   // Show where an un-imported group would land.
   // Shift-click inside the expanded grid splits the event at that frame.
@@ -1570,8 +1596,8 @@ async function runImport(g, root, extraCopy, finishInto = null, opts = {}) {
     dest = await open({ directory: true, title: "Choose a folder for the extra copy" });
     if (!dest) return;
   } else if (!finishInto) {
-    if (!settings.library_root.trim()) {
-      alert("Choose a library folder first (Settings, Import).");
+    if (!importBase()) {
+      alert("Choose where imports go first (Settings, Import).");
       return openSettings("import");
     }
     if (!g.name) {
@@ -1772,10 +1798,8 @@ function showDone(g, root, outcome, wasCopy) {
 }
 
 async function confirmDelete(g) {
-  if (!g.imported?.verified) {
-    alert("Storylight only deletes originals after a verified import.");
-    return;
-  }
+  if (!g.imported) return;
+  if (!g.imported.verified) return confirmDeleteCopied(g); // not verified as a whole (#132): only the photos that have an identical copy
   if (deletingFromCard.has(g.key)) return; // the check takes a while; a second click must not start another
   const ok = await askUser(
     `Delete from the card the photos that have an identical copy at:\n${g.imported.destination}\n\n` +
@@ -1789,6 +1813,57 @@ async function confirmDelete(g) {
   deletingFromCard.add(g.key);
   try {
     const r = await invoke("ingest_delete_from_card", { key: g.key, shots: g.shots });
+    alert(deleteSummary(r));
+    await loadDevices();
+  } catch (e) {
+    alert(`Not deleted: ${e}`);
+  } finally {
+    deletingFromCard.delete(g.key);
+  }
+}
+
+/// An import that is not verified as a whole (a file failed to copy, or its verify never finished) leaves the whole group refused (#132). The way
+/// forward is the per-file check the delete always makes: count the photos on the card that have an identical copy in the folder (nothing is
+/// deleted by the count), name that number and the ones that would stay, and delete only those after a yes. A photo with no identical copy
+/// is never deleted, whatever the record says.
+async function confirmDeleteCopied(g) {
+  if (deletingFromCard.has(g.key)) return;
+  deletingFromCard.add(g.key);
+  try {
+    const dest = g.imported.destination;
+    let plan;
+    try {
+      plan = await invoke("ingest_delete_preview", { key: g.key, shots: g.shots });
+    } catch (e) {
+      alert(`Nothing was deleted: ${e}`);
+      return;
+    }
+    const list = (names) => names.slice(0, 5).join(", ") + (names.length > 5 ? `, and ${names.length - 5} more` : "");
+    const stay = [...plan.missing, ...(plan.unreadable || []).map((u) => u.filename)];
+    if (!plan.deleted) {
+      alert(`No photo on this card has an identical copy in ${dest}, so nothing can be deleted.${stay.length ? ` ${plural(stay.length, "photo")} stay on the card: ${list(stay)}.` : ""}`);
+      return;
+    }
+    const ok = await askUser(
+      `This import is not verified as a whole.
+
+` +
+        `${plural(plan.deleted, "photo")} on the card ${plan.deleted === 1 ? "has" : "have"} an identical copy in:
+${dest}
+
+` +
+        (stay.length ? `${plural(stay.length, "other photo")} ${stay.length === 1 ? "has" : "have"} no identical copy and will stay on the card: ${list(stay)}.
+
+` : "") +
+        `Delete those ${plan.deleted} from the card? Each is compared with its copy once more as it goes, and one that does not match stays.` +
+        skippedDeleteWarning(cardSkipped) +
+        `
+
+Cards have no Recycle Bin — this cannot be undone.`,
+      { title: "Delete the copied photos from the card", okLabel: `Delete ${plan.deleted} from card`, cancelLabel: "Keep them" }
+    );
+    if (!ok) return;
+    const r = await invoke("ingest_delete_from_card", { key: g.key, shots: g.shots, partial: true });
     alert(deleteSummary(r));
     await loadDevices();
   } catch (e) {
@@ -1830,7 +1905,7 @@ async function loadSettings() {
 // Settings > Culling and the palette's `/border` set four numbers: the border of a flagged, a selected and the active photo (1-4 px)
 // and the wash over a selected one (0-60 %). They drive #772's CSS variables on <html>, so the drawer, the frame column and Winnow
 // change at once; the photo's inset in its tile follows the widest border (index.html), so nothing moves.
-const BORDER_FIELDS = { border_flagged: ["border-flagged", 1], border_selected: ["border-selected", 2], border_active: ["border-active", 2], select_wash: ["select-wash", 32] };
+const BORDER_FIELDS = { border_flagged: ["border-flagged", 2], border_selected: ["border-selected", 3], border_active: ["border-active", 3], select_wash: ["select-wash", 32] }; // 2 / 3 / 3: #914
 const borderValue = (key) => {
   const [, dflt] = BORDER_FIELDS[key];
   const n = Number(settings && settings[key]);
@@ -1896,15 +1971,116 @@ function showSettingsSection(name) {
 }
 paintSettingsSection();
 
+/// How many runs of Auto are kept (#864), under the 'Store data to train Auto' setting; the button deletes them all, after asking.
+async function paintAutoRuns() {
+  const out = $("auto-runs-count"), btn = $("auto-runs-delete");
+  if (!out || !btn) return;
+  let n = 0;
+  try {
+    const r = await Bus.request("auto.runs.list", { limit: 0 });
+    n = (r && Number(r.count)) || 0;
+  } catch (e) {
+    out.textContent = "";
+    btn.disabled = true;
+    return;
+  }
+  out.textContent = n ? `${n} Auto run${n === 1 ? "" : "s"} stored` : "No Auto runs stored";
+  btn.disabled = n === 0;
+  btn.dataset.count = String(n);
+}
+$("auto-runs-delete").onclick = async () => {
+  const n = Number($("auto-runs-delete").dataset.count) || 0;
+  if (!n) return;
+  if (!(await askUser(`Delete ${n} stored Auto run${n === 1 ? "" : "s"}? This can't be undone.`, { okLabel: "Delete", cancelLabel: "Keep" }))) return;
+  try {
+    await Bus.request("auto.runs.remove", {});
+  } catch (e) {
+    slog(`Auto runs not deleted: ${e}`, "warn");
+  }
+  paintAutoRuns();
+};
+
+// ------------------------------------------------------------------ Settings > Organize > Words for photos (#790 step 2)
+// The editable list of the image-text model's tag words, one a line: `word | cut | other phrasing; another`. It is on the page only where the model's text
+// side is installed (`describe_words_get` says); otherwise the section stays hidden and nothing is asked again.
+
+/// The editor's text for a list: `word | cut | phrase; phrase` (a word with no cut leaves it empty).
+function describeWordsText(words) {
+  return (words || []).map((w) => `${w.word} | ${w.cut == null ? "" : w.cut} | ${(w.phrases || []).join("; ")}`.replace(/ \| $/, " |")).join("\n");
+}
+
+/// The list in the editor's text: `{ words }`, or `{ error }` saying which line is wrong. A blank line is skipped.
+function describeWordsParse(text) {
+  const words = [];
+  const lines = String(text).split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].trim()) continue;
+    const parts = lines[i].split("|").map((x) => x.trim());
+    if (parts.length > 3) return { error: `line ${i + 1}: use word | cut | other phrasing; another` };
+    let cut = null;
+    if (parts[1]) {
+      cut = Number(parts[1]);
+      if (!Number.isFinite(cut)) return { error: `line ${i + 1}: the cut must be a number, or left empty` };
+    }
+    words.push({ word: parts[0], cut, phrases: (parts[2] || "").split(";").map((x) => x.trim()).filter(Boolean) });
+  }
+  return { words };
+}
+
+async function paintDescribeWords() {
+  const section = $("describe-words-section");
+  if (!section) return;
+  let r = null;
+  try {
+    r = await invoke("describe_words_get");
+  } catch (e) {
+    r = null;
+  }
+  section.hidden = !(r && r.available);
+  if (!r || !r.available) return;
+  $("describe-words").dataset.defaults = JSON.stringify(r.defaults || []); // what "Back to the starting list" puts back
+  $("describe-words").value = describeWordsText(r.words);
+  $("describe-words-note").textContent = "";
+}
+
+async function saveDescribeWords() {
+  const err = document.querySelector('.field-error[data-error="describe_words"]');
+  const note = $("describe-words-note");
+  err.hidden = true;
+  note.textContent = "";
+  const p = describeWordsParse($("describe-words").value);
+  if (p.error) {
+    err.textContent = p.error;
+    err.hidden = false;
+    return;
+  }
+  try {
+    const saved = await invoke("describe_words_set", { words: p.words });
+    $("describe-words").value = describeWordsText(saved);
+    note.textContent = "Saved. The tags are being written again.";
+  } catch (e) {
+    err.textContent = String((e && e.message) || e);
+    err.hidden = false;
+  }
+}
+
+$("describe-words-save").onclick = saveDescribeWords;
+$("describe-words-reset").onclick = () => {
+  $("describe-words").value = describeWordsText(JSON.parse($("describe-words").dataset.defaults || "[]"));
+  $("describe-words-note").textContent = "The starting list is in the box: Save the words to keep it.";
+};
+
 /// Fill every field from the settings in force.
 function fillSettingsForm() {
-  $("lib-root").value = settings.library_root;
+  $("lib-root").value = importBase();
   $("tmpl").value = settings.folder_template;
   $("gap").value = settings.gap_secs;
   syncGapPreset();
   $("verify").checked = settings.verify_after_copy;
   $("xmp-sidecars").checked = settings.store_lightroom_sidecars !== false;
   $("hdr-confirm-undo").checked = settings.hdr_confirm_undo !== false;
+  $("store-auto-training").checked = settings.store_auto_training !== false;
+  paintAutoRuns();
   $("show-flag-in-preview").checked = settings.show_flag_in_preview !== false;
   $("advance-on-flag").checked = settings.advance_on_flag === true;
   $("allow-archiving").checked = settings.allow_archiving !== false;
@@ -1921,6 +2097,8 @@ function fillSettingsForm() {
   $("rcd-export").checked = settings.rcd_export !== false;
   document.querySelectorAll(".field-error").forEach((e) => (e.hidden = true));
   updateTmplPreview();
+  paintFolders();
+  paintDescribeWords();
 }
 
 /// Settings > Organize > Removed from Storylight (#859): the photos removed with Remove, grouped by collection, each with Bring back.
@@ -2163,7 +2341,7 @@ $("gap").oninput = syncGapPreset;
 $("tmpl").oninput = updateTmplPreview;
 $("lib-root").oninput = updateTmplPreview;
 $("browse-root").onclick = async () => {
-  const d = await open({ directory: true, title: "Choose your library folder" });
+  const d = await open({ directory: true, title: "Choose the folder imports go into (inside one of your listed folders)", defaultPath: $("lib-root").value || (settings.folders && settings.folders[0] ? settings.folders[0].path : undefined) });
   if (d) {
     $("lib-root").value = d;
     updateTmplPreview();
@@ -2188,15 +2366,245 @@ $("browse-lensfun").onclick = async () => {
 $("copy-lensfun-url").onclick = async () => {
   try { await navigator.clipboard.writeText($("lensfun-url").textContent.trim()); } catch (e) { slog(`lensfun link not copied: ${e}`, "warn"); }
 };
+// ------------------------------------------------------------------ Settings > Organize > Folders (#896; was Settings > Overflow, #884)
+// The folders Storylight looks in for photos (JW: "a list of all folders where it looks for images"): a folder each, the Online or Offline word (asked of
+// the backend, which looks at the drive), add and remove, and a Read now for each (the folder imports go into is read by Synchronize; the others by the
+// `library.overflow.run` request: progress, Cancel, one report line). The folders a folder skips and the ones it marks Sensitive are shown as they are and
+// not edited here. Each change saves as every setting does, so a refusal is said under the list and a folder on a drive that is not there saves.
+
+// What `folder_states` last said, [{path, online, writable}] in the saved order, and the running read's task id, are kept on the page's own elements (no
+// state of their own to keep honest): the words of the rows read the first, the buttons the second.
+function folderStatesGet() {
+  try {
+    return JSON.parse($("folder-list").dataset.states || "[]");
+  } catch (e) {
+    return [];
+  }
+}
+function folderTaskGet() {
+  const v = $("folder-list").dataset.task;
+  return v ? Number(v) : null;
+}
+function folderTaskSet(id) {
+  if (id === null) delete $("folder-list").dataset.task;
+  else $("folder-list").dataset.task = String(id);
+}
+
+/// The last part of a path, as the Library names a place (the folder's own name).
+const folderLeaf = (p) => String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+/// Is `path` the folder `root` or inside it (whatever the slashes and the case)?
+function pathInside(path, root) {
+  const norm = (x) => String(x || "").trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const [p, r] = [norm(path), norm(root)];
+  return r !== "" && (p === r || p.startsWith(r + "/"));
+}
+/// The settings with what the backend derives from the folder list (`Settings::normalized`): the library root (the writable folder that holds the import
+/// destination), the other writable folders, the Read-only ones (`overflow`) and the import destination, so the screen's copy of what it just saved reads as
+/// the backend's.
+function withDerivedFolders(s) {
+  const folders = (s.folders || []).filter((f) => (f.path || "").trim() !== "").map((f) => ({ ...f, path: f.path.trim(), name: (f.name || "").trim() || folderLeaf(f.path), read_only: !!f.read_only }));
+  const writable = folders.filter((f) => !f.read_only);
+  let dest = (s.import_destination || "").trim();
+  const holder = writable.find((f) => pathInside(dest, f.path)) || writable[0] || null;
+  if (!holder) dest = "";
+  else if (!pathInside(dest, holder.path)) dest = holder.path;
+  return { ...s, folders, import_destination: dest, library_root: holder ? holder.path : "", library_more: writable.filter((f) => f !== holder), overflow: folders.filter((f) => f.read_only) };
+}
+/// Where an import goes by default: the import destination, else the old library root (a screen not yet filled).
+const importBase = () => ((settings && (settings.import_destination || settings.library_root)) || "").trim();
+
+function folderRowHtml(f, i) {
+  const list = (a) => (a && a.length ? a.map((p) => esc(p)).join("; ") : "none");
+  return (
+    `<div class="ov-place" data-ov="${i}">` +
+    `<div class="ov-top"><b class="ov-name">${esc(f.name || folderLeaf(f.path) || "New folder")}</b><span class="ov-state"></span><span class="ov-role"></span>` +
+    `<button type="button" class="btn ov-read">Read now</button><button type="button" class="btn ov-remove">Remove</button></div>` +
+    `<div class="row"><input type="text" class="ov-path" value="${esc(f.path || "")}" placeholder="M:\\media" aria-label="Folder"><button type="button" class="btn ov-browse">Browse&hellip;</button></div>` +
+    `<label class="ov-ro" title="Storylight writes nothing in a Read-only folder: no sidecars, no moves, no HDR output, and imports cannot go into it."><input type="checkbox" class="ov-readonly"${f.read_only ? " checked" : ""}> Read-only</label>` +
+    `<div class="ov-list">Skipped: ${list(f.exclude)}</div><div class="ov-list">Sensitive: ${list(f.sensitive)}</div></div>`
+  );
+}
+
+/// The folders the form shows, as settings: a row with no path yet (just added) is not saved until it has one. With none listed and an import folder
+/// typed, that folder is the first one listed (the old "library folder": typing it was adding it).
+function foldersFromForm() {
+  const host = $("folder-list");
+  const saved = settings.folders || [];
+  let list;
+  if (!host || host.dataset.painted !== "1") list = saved; // not drawn yet: the saved ones travel as they were
+  else {
+    list = [...host.querySelectorAll(".ov-place")]
+      .map((r) => {
+        const old = saved[Number(r.dataset.ov)] || null; // a row added now has no saved self (index -1)
+        const path = r.querySelector(".ov-path").value.trim();
+        return { path, name: old && old.path === path ? old.name || "" : "", exclude: old ? old.exclude || [] : [], sensitive: old ? old.sensitive || [] : [], read_only: r.querySelector(".ov-readonly").checked };
+      })
+      .filter((f) => f.path !== "");
+  }
+  const dest = ($("lib-root") && $("lib-root").value.trim()) || "";
+  if (!list.length && dest) list = [{ path: dest, name: "", exclude: [], sensitive: [], read_only: false }];
+  return list;
+}
+
+/// Draw each saved folder, then ask which are there.
+function paintFolders() {
+  const host = $("folder-list");
+  if (!host) return;
+  const list = settings.folders || [];
+  host.innerHTML = list.length ? list.map(folderRowHtml).join("") : `<p class="hint" id="folder-none">No folder yet. Add one, like E:\\Photography.</p>`;
+  host.dataset.painted = "1";
+  host.querySelectorAll(".ov-place").forEach(wireFolderRow);
+  paintFolderButtons();
+  refreshFolderStates();
+}
+
+async function refreshFolderStates() {
+  try {
+    $("folder-list").dataset.states = JSON.stringify((await invoke("folder_states")) || []);
+  } catch (e) {
+    $("folder-list").dataset.states = "[]";
+  }
+  paintFolderStates();
+}
+
+/// The Online / Offline word of each row (of the folder as saved; a row not saved yet says so), and which one imports go into.
+function paintFolderStates() {
+  document.querySelectorAll("#folder-list .ov-place").forEach((r) => {
+    const el = r.querySelector(".ov-state");
+    const st = folderStatesGet()[Number(r.dataset.ov)];
+    const here = r.querySelector(".ov-path").value.trim();
+    const known = st && here !== "" && st.path.trim() === here;
+    el.textContent = known ? (st.online ? "Online" : "Offline") : "Not saved yet";
+    el.classList.toggle("online", !!known && st.online);
+    el.classList.toggle("offline", !!known && !st.online);
+    r.querySelector(".ov-role").textContent = known && st.writable ? "imports go here" : "";
+    // the folder imports go into stays writable until another import folder is chosen (the backend refuses a Read-only import folder too)
+    const ro = r.querySelector(".ov-readonly");
+    ro.disabled = !!known && st.writable;
+    ro.title = ro.disabled ? "Imports go into this folder. Choose another import folder under Settings > Import first." : "";
+  });
+}
+
+function wireFolderRow(row) {
+  const changed = async () => {
+    const before = JSON.stringify(foldersFromForm().map((f) => f.path));
+    await saveSettings();
+    // saved as typed: draw again from the saved folders (rows are numbered by them); a refusal leaves what was typed where it is
+    if (JSON.stringify((settings.folders || []).map((f) => f.path)) === before && ![...document.querySelectorAll("#folder-list .ov-path")].some((i) => i.value.trim() === "")) paintFolders();
+    else paintFolderStates();
+    paintFolderButtons();
+  };
+  row.querySelector(".ov-path").addEventListener("change", changed);
+  row.querySelector(".ov-readonly").addEventListener("change", changed);
+  row.querySelector(".ov-browse").onclick = async () => {
+    const p = row.querySelector(".ov-path");
+    const d = await open({ directory: true, title: "Choose a folder Storylight looks in", defaultPath: p.value || undefined });
+    if (d) {
+      p.value = d;
+      p.dispatchEvent(new Event("change"));
+    }
+  };
+  row.querySelector(".ov-remove").onclick = async () => {
+    const saved = Number(row.dataset.ov) >= 0;
+    const path = row.querySelector(".ov-path").value.trim();
+    if (saved && pathInside(importBase(), path)) {
+      // the folder imports go into: it stays until another import folder is chosen (the backend refuses it too)
+      const at = document.querySelector('.field-error[data-error="folders"]');
+      at.textContent = "Imports go into this folder. Choose another import folder under Settings > Import first.";
+      at.hidden = false;
+      return;
+    }
+    if (saved && !(await askUser(`Remove the folder “${folderLeaf(path) || path}”? Its collections stay in Storylight; the photos are not touched.`, { okLabel: "Remove", cancelLabel: "Keep" }))) return;
+    row.remove();
+    if (saved) await changed();
+    else if (!document.querySelector("#folder-list .ov-place")) paintFolders();
+  };
+  row.querySelector(".ov-read").onclick = () => readFolder(row.querySelector(".ov-path").value.trim(), Number(row.dataset.ov));
+}
+
+$("folder-add").onclick = () => {
+  const host = $("folder-list");
+  const none = $("folder-none");
+  if (none) none.remove();
+  host.dataset.painted = "1";
+  host.insertAdjacentHTML("beforeend", folderRowHtml({ name: "", path: "", exclude: [], sensitive: [], read_only: false }, -1));
+  const row = host.lastElementChild;
+  wireFolderRow(row);
+  paintFolderStates();
+  paintFolderButtons();
+  row.querySelector(".ov-path").focus();
+};
+
+/// Each row's Read now button's face: its word, the progress while a read runs (on the row that runs it, Cancel); off for a folder not saved yet and
+/// for every other row while one runs.
+function paintFolderButtons() {
+  const host = $("folder-list");
+  if (!host) return;
+  const running = folderTaskGet();
+  const t = running === null ? null : (typeof tasksList !== "undefined" ? tasksList : []).find((x) => x.id === running);
+  host.querySelectorAll(".ov-place").forEach((r) => {
+    const b = r.querySelector(".ov-read");
+    const saved = Number(r.dataset.ov) >= 0 && r.querySelector(".ov-path").value.trim() !== "";
+    const mine = running !== null && String(r.dataset.reading) === "1";
+    if (running === null) {
+      b.textContent = "Read now";
+      b.disabled = !saved;
+      b.title = "Walk this folder and add the collections found. Nothing is copied or written to it.";
+    } else if (mine) {
+      b.disabled = false;
+      b.textContent = t && t.done ? `Cancel · ${t.done} folder${t.done === 1 ? "" : "s"} read` : "Cancel · reading folders…";
+      b.title = "Stop reading. What it has added stays; read it again to finish.";
+    } else {
+      b.disabled = true;
+      b.textContent = "Read now";
+    }
+  });
+}
+
+/// Read one folder: the one imports go into is Synchronize's (`library.sync.run`), a read-in-place one `library.overflow.run` with its path.
+async function readFolder(path, index) {
+  if (folderTaskGet() !== null) {
+    cancelTask(folderTaskGet());
+    return;
+  }
+  const st = folderStatesGet()[index];
+  try {
+    const r = st && st.writable ? await Bus.request("library.sync.run", {}) : await Bus.request("library.overflow.run", { path });
+    folderTaskSet(r.task);
+    document.querySelectorAll("#folder-list .ov-place").forEach((x) => (x.dataset.reading = Number(x.dataset.ov) === index ? "1" : ""));
+    $("folder-report").textContent = "";
+    paintFolderButtons();
+  } catch (e) {
+    showKeyHint(`Couldn't read the folder: ${String(e).replace(/^Error: /, "")}`);
+  }
+}
+
+Bus.on("task/", (payload, msg) => {
+  if (folderTaskGet() === null || !payload || payload.id !== folderTaskGet()) return;
+  if (msg.topic === "task/progress") return void paintFolderButtons();
+  if (msg.topic !== "task/done" && msg.topic !== "task/error") return;
+  folderTaskSet(null);
+  document.querySelectorAll("#folder-list .ov-place").forEach((x) => (x.dataset.reading = ""));
+  const text = payload.detail === "cancelled" ? "Stopped. What was read stays; read again to finish." : String(payload.detail || "");
+  $("folder-report").textContent = text;
+  slog(`folder read: ${text}`);
+  paintFolderButtons();
+  refreshFolderStates();
+  if (typeof openCollection !== "undefined" && !openCollection && onScreen("library")) renderLibraryRoot(); // the new collections show
+});
+
 /// The settings as the form has them now.
 function settingsFromForm() {
   return {
-    library_root: $("lib-root").value,
+    // the folder list and where imports go (#896): the library root and the read-in-place places are derived from them by the backend
+    folders: foldersFromForm(),
+    import_destination: $("lib-root").value.trim(),
     folder_template: $("tmpl").value,
     gap_secs: Number($("gap").value),
     verify_after_copy: $("verify").checked,
     store_lightroom_sidecars: $("xmp-sidecars").checked,
     hdr_confirm_undo: $("hdr-confirm-undo").checked,
+    store_auto_training: $("store-auto-training").checked,
     show_flag_in_preview: $("show-flag-in-preview").checked,
     advance_on_flag: $("advance-on-flag").checked,
     allow_archiving: $("allow-archiving").checked,
@@ -2245,14 +2653,14 @@ function saveSettings() {
       showSettingsProblem(e);
       return;
     }
-    SL.dispatch({ type: "fact/settings.loaded", settings: next });
+    SL.dispatch({ type: "fact/settings.loaded", settings: withDerivedFolders(next) });
     applyBorderSettings();
     if (settings.gap_secs !== prevGap) await scan();
     else render();
   });
   return settingsSaving;
 }
-for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "show-flag-in-preview", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash", "allow-archiving", "allow-sensitive", "allow-locked", "unlock-minutes"]) {
+for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "store-auto-training", "show-flag-in-preview", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash", "allow-archiving", "allow-sensitive", "allow-locked", "unlock-minutes"]) {
   $(id).addEventListener("change", saveSettings);
 }
 async function saveDevSettings() {
@@ -2588,7 +2996,7 @@ window.addEventListener("pointerdown", (e) => {
 });
 
 /// ONE rule for Esc (#847): whatever consumes an Esc says so, so no screen also goes back on the same key. A floating thing that is open
-/// (a header card, the health dropdown, the Tasks panel, the Copy settings or Presets card) takes the Esc FIRST, here, in the capture
+/// (a header card, the health dropdown, the Tasks panel, the Copy settings or Vibes card) takes the Esc FIRST, here, in the capture
 /// phase, and stops it for every other handler; the screen's own back handlers (Develop, HDR, the drawer, preview-view, Winnow) never
 /// see that key. True when one closed. goBack asks it too, so the mouse's Back button closes the overlay before it leaves the screen.
 function closeTopOverlay() {
@@ -2598,7 +3006,7 @@ function closeTopOverlay() {
   const tp = $("tasks-panel");
   if (tp && !tp.hidden) { closeTasksPanel(); return true; }
   if (document.getElementById("copy-card")) { closeCopyCard(); return true; }
-  if (document.getElementById("preset-card")) { closePresetCard(); return true; }
+  if (document.getElementById("vibe-card")) { closeVibeCard(); return true; }
   return false;
 }
 window.addEventListener("keydown", (e) => {

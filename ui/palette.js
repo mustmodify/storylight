@@ -50,6 +50,9 @@ const palette = {
   // A word that is no command asks the library after this pause (#695): it is a question, not a wait to be sure.
   searchImplicitAfterMs: paletteSetting("searchImplicitAfterMs", 250),
   else: { q: null, hits: [], timer: 0, seq: 0 },
+  // The photos that look like the typed words (#790 step 2): asked for with the library search, only where the image-text model's text side is
+  // installed (`avail`: null until asked once, then true or false); nothing of it shows or runs otherwise.
+  words: { q: null, hits: [], avail: null },
   // Welcome's own list (#831): every collection of the library, fetched when the palette opens there, led with on an empty line.
   welcome: { tiles: null },
 };
@@ -135,7 +138,7 @@ function paletteWelcomeRows() {
 // ------------------------------------------------------------------ reading the line
 
 function paletteParse(text) {
-  const t = String(text).replace(/^\s*\/?\s*/, "");
+  const t = String(text).replace(/^\s*\/?\s*/, "").replace(/^copy\s+path\b/i, "copypath"); // "copy path" is one word (#916)
   const m = /^(\S*)(\s+)?([\s\S]*)$/.exec(t);
   return { cmdTok: m[1], spaced: !!m[2], rest: m[3] || "" };
 }
@@ -180,14 +183,14 @@ function paletteCompute(text) {
     if (cands.length > PALETTE_ROWS && !palette.expanded.has("commands")) cmdRows.push({ kind: "more", id: "commands", label: `+${cands.length - PALETTE_ROWS} more` });
     if (q) {
       const here = paletteMatchPhotos(q, paletteTargets(true), paletteTagsOf);
-      const wide = paletteElseRows(q, { divider: false, hereCount: here.length });
+      const wide = paletteElseRows(q, { divider: false, hereCount: here.length, exclude: here });
       const rows = [...wide, ...palettePhotoRows(here), ...cmdRows];
       const at = rows[palette.sel];
       const first = cands[0];
       const plan = at && at.kind === "else"
-        ? { run: () => paletteGoElsewhere(at.hit, q), what: "search", word: "search" }
+        ? { run: () => paletteElseRun(at.hit, q), what: "search", word: "search" }
         : at && at.kind === "photo"
-        ? { run: () => paletteGoTo(at.frame.path), what: "search", word: "search" }
+        ? { run: () => paletteOpenPhoto(at.frame.path), what: "search", word: "search" }
         : at && at.kind === "command"
         ? paletteStageB(at.entry, "", p).plan
         : first && !wide.length
@@ -232,28 +235,91 @@ function paletteSelectionRow() {
   return { kind: "selection", label: bits.length ? `the selection: ${bits.join(" and ")}` : "the selection: nothing selected" };
 }
 
+/// Where a photo is, for its row (#929), the first that applies: "this image" (shown now in full-view or the stack's preview-view), "in this stack"
+/// (a stack is open and holds it), "in this collection"; "" for a photo of another collection (its row names that one).
+function palettePlace(path, collection) {
+  const k = pathKey(path);
+  const shown = fullViewIsOpen() && fullView && fullView.frames[fullView.index] ? fullView.frames[fullView.index].path : previewViewIsOpen() && previewView ? previewView.path : null;
+  if (shown && pathKey(shown) === k) return "this image";
+  const open = paletteOpenStack();
+  if (open && open.frames.some((f) => pathKey(f.path) === k)) return "in this stack";
+  if (openCollection && (collection === undefined || pathKey(collection) === pathKey(openCollection.path)) && groupings.some((g) => g.frames.some((f) => pathKey(f.path) === k))) return "in this collection";
+  return "";
+}
+
+/// Enter or a click on a photo of this collection: "this image" closes the palette and stays; any other goes to it.
+function paletteOpenPhoto(path) {
+  if (palettePlace(path) === "this image") return true;
+  return paletteGoTo(path);
+}
+
+/// What Enter does on an "elsewhere" row: a photo that is in the open collection goes to it where it is; any other opens its collection.
+function paletteElseRun(hit, q) {
+  if (hit.kind === "photo" && hit.path && palettePlace(hit.path, hit.collection)) return paletteOpenPhoto(hit.path);
+  return paletteGoElsewhere(hit, q);
+}
+
 function palettePhotoRows(frames, max = PALETTE_ROWS) {
   const open = palette.expanded.has("photos");
-  const rows = frames.slice(0, open ? frames.length : max).map((f) => ({ kind: "photo", frame: f, label: f.filename }));
+  const rows = frames.slice(0, open ? frames.length : max).map((f) => ({ kind: "photo", frame: f, label: `${f.filename} · ${palettePlace(f.path) || "in this collection"}` }));
   if (frames.length > max && !open) rows.push({ kind: "more", id: "photos", label: `+${frames.length - max} more` });
   return rows;
 }
 
 /// The "elsewhere" rows for `q`, once its hits have arrived: a divider, then the hits grouped
 /// by collection (at most 3 each, then "+N more"), 8 rows in all. Nothing until the pause is over.
-function paletteElseRows(q, { divider = true, hereCount = 1 } = {}) {
+function paletteElseRows(q, opts) {
+  return [...paletteElseRowsBase(q, opts), ...paletteWordRows(q)];
+}
+
+/// The rows of the photos that look like `q` (#790 step 2): their own divider, then up to six photos, best first. Nothing when the model is not
+/// installed, the answer is not for this text, or it found none; a photo in a Sensitive collection is left out (it has its banner above).
+function paletteWordRows(q) {
+  const w = palette.words;
+  if (!w.avail || !q || w.q !== q) return [];
+  const plain = w.hits.filter((h) => !h.sensitive && !h.locked);
+  if (!plain.length) return [];
+  const where = (h) => String(h.collection).split(/[\\/]/).filter(Boolean).pop() || h.collection;
+  return [{ kind: "divider", label: `photos that look like “${q}”` }, ...plain.slice(0, 6).map((h) => ({ kind: "else", hit: h, label: `${h.name} · ${where(h)}` }))];
+}
+
+/// Ask for the photos that look like `q` once the library search is asked (`seq` is that search's number: an answer for an older one is dropped).
+function paletteWordsAsk(q, seq) {
+  const go = () =>
+    invoke("library_words_search", { text: q, scope: null, limit: 12 })
+      .then((hits) => {
+        if (!palette.open || palette.else.seq !== seq) return;
+        palette.words = { ...palette.words, q, hits: Array.isArray(hits) ? hits : [] };
+        paletteDraw();
+      })
+      .catch(() => {});
+  if (palette.words.avail === null) {
+    invoke("library_words_available")
+      .then((on) => {
+        palette.words.avail = !!on;
+        if (on) go();
+      })
+      .catch(() => {
+        palette.words.avail = false;
+      });
+  } else if (palette.words.avail) go();
+}
+
+function paletteElseRowsBase(q, { divider = true, hereCount = 1, exclude = [] } = {}) {
+  const listed = new Set(exclude.map((f) => pathKey(f.path))); // a photo already a row above is not a second row here (#929)
+  const elseHits = palette.else.hits.filter((h) => !(h.kind === "photo" && h.path && listed.has(pathKey(h.path))));
   // Still waiting for the library: say so, instead of letting a quiet list read as "nothing found" (#696).
   if (palette.else.q !== q) return q && !hereCount ? [{ kind: "note", label: `Nothing in this collection; searching the rest of your library\u2026`, spin: true }] : [];
   const rows = divider ? [{ kind: "divider", label: "elsewhere in the library" }] : [];
-  if (!palette.else.hits.length) return [...rows, { kind: "note", label: hereCount ? "nothing elsewhere" : `Nothing in your library matches "${q}"` }];
-  if (!palette.else.hits.some((h) => !h.sensitive)) return [...rows, ...sensitiveResultRows(palette.else.hits.filter((h) => h.sensitive), palette.expanded.has("sensitive-results"))];
+  if (!elseHits.length) return [...rows, { kind: "note", label: hereCount ? "nothing elsewhere" : `Nothing in your library matches "${q}"` }];
+  if (!elseHits.some((h) => !h.sensitive)) return [...rows, ...sensitiveResultRows(elseHits.filter((h) => h.sensitive), palette.expanded.has("sensitive-results"))];
   // A collection hit that carries its facts is a tile on the command grid (#754), before the rows of stacks and photos.
   const isTile = (h) => h.kind === "collection" && !!h.facts;
   const groups = new Map();
   // collections first, then stacks, then photos
   const order = { collection: 0, stack: 1, photo: 2 };
   // exact hits before loose (typo) ones, then collections, stacks, photos
-  const split = splitSensitiveHits(palette.else.hits); // hits in Sensitive collections wait behind "Other Results" (#707)
+  const split = splitSensitiveHits(elseHits); // hits in Sensitive collections wait behind "Other Results" (#707)
   const hits = split.plain.slice().sort((a, b) => (a.fuzzy ? 1 : 0) - (b.fuzzy ? 1 : 0) || (order[a.kind] ?? 3) - (order[b.kind] ?? 3));
   for (const h of hits) {
     if (isTile(h)) continue;
@@ -262,7 +328,7 @@ function paletteElseRows(q, { divider = true, hereCount = 1 } = {}) {
   }
   const where = (h) => String(h.collection).split(/[\\/]/).filter(Boolean).pop() || h.collection;
   const tiles = hits.filter(isTile).slice(0, PALETTE_TILES).map((h) => ({ kind: "else", tile: true, hit: h, label: h.name }));
-  const plain = (h) => (h.kind === "photo" ? `${h.name} · ${where(h)}` : h.kind === "stack" ? `${h.name} (stack · ${where(h)})` : `${h.name} (collection)`);
+  const plain = (h) => (h.kind === "photo" ? `${h.name} · ${(h.path && palettePlace(h.path, h.collection)) || where(h)}` : h.kind === "stack" ? `${h.name} (stack · ${where(h)})` : `${h.name} (collection)`);
   const label = (h) => (h.fuzzy ? "~ " : "") + plain(h); // a loose match says so
   const shown = [];
   for (const hits of groups.values()) {
@@ -291,6 +357,18 @@ function paletteTileHtml(hit) {
   const l = paletteTileLines(hit);
   const cover = hit.facts && hit.facts.cover ? `<img class="pt-img" alt="" src="${esc(thumbSrc(hit.facts.cover))}">` : `<span class="pt-img"></span>`;
   return `${cover}<span class="pt-text"><span class="pt-title">${esc(l.title)}</span>${l.date ? `<span class="pt-date">${esc(l.date)}</span>` : ""}<span class="pt-counts">${esc(l.counts)}</span><span class="pt-both">${esc(l.both)}</span></span>`;
+}
+
+/// The picture of a search hit from another collection (#868), the same size and place as a photo in view's: a photo hit is its own file, a stack
+/// hit its first frame (`collection` + `member`). A collection hit has its tile; a hit in a Sensitive collection never gets one (its rows are
+/// text, #707). The box is the empty one when the thumbnail is not there (an offline drive, not made yet): `alt` is empty, so no broken-image mark.
+function paletteHitThumb(hit) {
+  if (!hit || hit.sensitive || hit.locked) return "";
+  let path = "";
+  if (hit.kind === "photo") path = hit.path;
+  else if (hit.kind === "stack" && hit.member) path = `${String(hit.collection).replace(/[\\/]+$/, "")}/${hit.member}`;
+  if (!path) return "";
+  return `<img class="palette-thumb" alt="" src="${esc(thumbSrc(path))}">`;
 }
 
 /// The tags of a photo in view, lower case; none until the lookup has answered.
@@ -331,6 +409,7 @@ function paletteWatch() {
   if (palette.else.q === q || (palette.else.pending === q && q)) return;
   clearTimeout(palette.else.timer);
   palette.else = { q: null, hits: [], timer: 0, seq: palette.else.seq + 1, pending: q };
+  palette.words = { ...palette.words, q: null, hits: [] };
   if (!q || !palette.open) return;
   const seq = palette.else.seq;
   palette.else.timer = setTimeout(() => {
@@ -341,6 +420,7 @@ function paletteWatch() {
         paletteDraw();
       })
       .catch(() => {});
+    paletteWordsAsk(q, seq);
   }, wait);
 }
 
@@ -356,16 +436,16 @@ function paletteStageB(entry, rest, p, spaced = false) {
     const rows = q ? palettePhotoRows(hits) : [{ kind: "note", label: "type part of a filename or a tag" }];
     const marks = hits.map((f) => f.path);
     // Nothing here: wait for the library before saying so (#696), and once its results show, the line is gone.
-    const wide = q ? paletteElseRows(q, { hereCount: hits.length }) : [];
+    const wide = q ? paletteElseRows(q, { hereCount: hits.length, exclude: hits }) : [];
     rows.push(...wide);
     const at = rows[palette.sel];
     const plan = at && at.kind === "else"
-      ? { run: () => paletteGoElsewhere(at.hit, q), what: "search", word }
+      ? { run: () => paletteElseRun(at.hit, q), what: "search", word }
       : !q
       ? need("type part of a filename")
       : !hits.length
       ? need(`no photo here matches "${q}"`)
-      : { run: () => paletteGoTo((at && at.frame ? at.frame : hits[0]).path), what: "search", word };
+      : { run: () => paletteOpenPhoto((at && at.frame ? at.frame : hits[0]).path), what: "search", word };
     return { p, rows, plan, entry, stage: "target", marks };
   }
   if (entry.view === "back") {
@@ -414,6 +494,31 @@ function paletteStageB(entry, rest, p, spaced = false) {
       marks: [],
     };
   }
+  if (entry.view === "gantt") {
+    const extra = rest.trim();
+    const on = SL.getState().view.gantt.open;
+    return {
+      p,
+      rows: [{ kind: "note", label: on ? "close the live timeline" : "dock the live timeline at the bottom: the last 30 seconds of what Storylight is doing" }],
+      plan: extra ? need("gantt takes nothing after it") : { run: () => SL.dispatch({ type: "gantt.open.set", on: !on }), what: on ? "close the timeline" : "open the timeline", word },
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
+  if (entry.view === "copyPath") {
+    // /copy path (#916): the selection's file paths, else the current photo's, one per line
+    const extra = rest.trim();
+    const paths = copyPathTargets();
+    return {
+      p,
+      rows: [{ kind: "note", label: paths.length ? `copy ${paths.length === 1 ? "the file path" : `${paths.length} file paths`} to the clipboard` : "select a photo first" }],
+      plan: extra ? need("copy path takes nothing after it") : !paths.length ? need("select a photo first") : { run: () => copyPathsToClipboard(paths), what: paths.length === 1 ? "copy the file path" : `copy ${paths.length} file paths`, word },
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
   if (entry.view === "numbers") {
     const extra = rest.trim();
     const on = SL.getState().view.library.numbers;
@@ -433,7 +538,7 @@ function paletteStageB(entry, rest, p, spaced = false) {
     const next = shown || now === "on" ? "off" : "on";
     return {
       p,
-      rows: [{ kind: "note", label: next === "off" ? "hide the details in preview-view (kept for next time)" : "show the details in preview-view, over the photo when there is no room (kept for next time)" }],
+      rows: [{ kind: "note", label: next === "off" ? "shut the info drawer in preview-view (kept for next time)" : "open the info drawer over the photo in preview-view (kept for next time)" }],
       plan: extra ? need("info takes nothing after it") : { run: () => pvInfoModeSet(next), what: next === "off" ? "hide details" : "show details", word },
       entry,
       stage: "target",
@@ -509,6 +614,8 @@ function paletteStageB(entry, rest, p, spaced = false) {
 
   // /rescore 1.24 scores what the selection or the focused photo is; /rescore . 1.24 says so with the dot (#710).
   if (entry.command === "photo.score.set" && rest.trim().split(/\s+/).filter(Boolean).length === 1) rest = ". " + rest.trim();
+  // /smooth backdrop <photo | .> [strength] is the same word as /backdrop <photo | .> [strength] (#908)
+  if (entry.command === "develop.backdrop.smooth.run" && p && String(p.cmdTok || "").toLowerCase() === "smooth") rest = rest.replace(/^\s*backdrop\b\s*/i, "");
   const { targetTok, value } = paletteSplit(rest);
   if (!targetTok) {
     const hint = entry.command === "photo.score.set" ? `${word} what? ${word} 1.24 scores the selection 0 to 4.3, ${word} auto clears it` : entry.takes === "stack" ? `${word} what? "." names the open or selected stack` : `${word} what? Name a photo, or "." for the selection`;
@@ -549,8 +656,8 @@ function paletteStageB(entry, rest, p, spaced = false) {
         plan = { topic: "photo.flag.set", payload: { paths, flag }, what: `${verb} ${paths.length} photo${paths.length === 1 ? "" : "s"}`, word };
       }
     }
-  } else if (entry.command === "develop.preset.run") {
-    // /preset <photo | .> <name>: a saved look (#649) on that photo or the selection, as one step.
+  } else if (entry.command === "develop.backdrop.smooth.run") {
+    // /backdrop <photo | .> [0-100]: the Smooth backdrop mask (#908) on that photo or the selection, Smooth at the number (60 when none), as one step.
     let paths;
     if (dot) {
       paths = paletteSelectedPaths();
@@ -558,13 +665,27 @@ function paletteStageB(entry, rest, p, spaced = false) {
     } else if (one.error) plan = need(one.error);
     else paths = [one.frame.path];
     if (!plan) {
-      const names = presetList.map((p) => p.name);
-      const hit = value ? presetList.find((p) => p.name.toLowerCase() === value.toLowerCase()) : null;
+      const given = String(value || "").trim();
+      const strength = given === "" ? null : Number(given);
+      if (given !== "" && !(Number.isFinite(strength) && strength >= 0 && strength <= 100)) plan = need(`${word} takes a photo or ".", then optionally Smooth's strength, 0 to 100`);
+      else plan = { topic: "develop.backdrop.smooth.run", payload: { paths, ...(strength === null ? {} : { strength }), actor: "user" }, what: `${SMOOTH_BACKDROP_LABEL} on ${paths.length} photo${paths.length === 1 ? "" : "s"}`, word };
+    }
+  } else if (entry.command === "develop.vibe.run") {
+    // /vibe <photo | .> <name>: a saved look (#649) on that photo or the selection, as one step.
+    let paths;
+    if (dot) {
+      paths = paletteSelectedPaths();
+      if (!paths.length) plan = need("nothing is selected");
+    } else if (one.error) plan = need(one.error);
+    else paths = [one.frame.path];
+    if (!plan) {
+      const names = vibeList.map((p) => p.name);
+      const hit = value ? vibeList.find((p) => p.name.toLowerCase() === value.toLowerCase()) : null;
       if (!value) {
-        plan = need(`${word} what? ${names.length ? names.join(", ") : "no presets are saved yet (Develop > Presets)"}`);
+        plan = need(`${word} what? ${names.length ? names.join(", ") : "no vibes are saved yet (Develop > Vibes)"}`);
         rows.push(...names.map((n) => ({ kind: "note", label: `${word} ${dot ? "." : targetTok} ${n}` })));
-      } else if (!hit) plan = need(`no preset called "${value}"${names.length ? `: ${names.join(", ")}` : ""}`);
-      else plan = { topic: "develop.preset.run", payload: { name: hit.name, paths, actor: "user" }, what: `Apply the preset ${hit.name} to ${paths.length} photo${paths.length === 1 ? "" : "s"}`, word };
+      } else if (!hit) plan = need(`no vibe called "${value}"${names.length ? `: ${names.join(", ")}` : ""}`);
+      else plan = { topic: "develop.vibe.run", payload: { name: hit.name, paths, actor: "user" }, what: `Apply the vibe ${hit.name} to ${paths.length} photo${paths.length === 1 ? "" : "s"}`, word };
     }
   } else if (entry.command === "photo.score.set") {
     // /rescore <n>, /rescore <photo | .> <n>, /rescore auto: score by hand (#710), one undo step. A value outside 0 to 4.3, or
@@ -738,7 +859,7 @@ function paletteDraw() {
     .map((r, i) => {
       const cls = `palette-row ${r.kind}${r.tile ? " tile" : ""}${r.spin ? " spin" : ""}${i === palette.sel && (r.kind === "command" || r.kind === "photo" || r.kind === "else" || r.kind === "more") ? " sel" : ""}`;
       if (r.tile) return `<div class="${cls}" data-i="${i}" title="${esc(r.hit.name)}">${paletteTileHtml(r.hit)}</div>`;
-      const thumb = r.kind === "photo" ? `<img class="palette-thumb" alt="" src="${esc(thumbSrc(r.frame.path))}">` : "";
+      const thumb = r.kind === "photo" ? `<img class="palette-thumb" alt="" src="${esc(thumbSrc(r.frame.path))}">` : r.kind === "else" ? paletteHitThumb(r.hit) : "";
       const hint = r.hint ? `<span class="palette-hint">${esc(r.hint)}</span>` : "";
       return `<div class="${cls}" data-i="${i}">${thumb}<span class="palette-label">${esc(r.label)}</span>${hint}</div>`;
     })
@@ -923,6 +1044,7 @@ function paletteClose() {
   palette.open = false;
   clearTimeout(palette.else.timer);
   palette.else = { q: null, hits: [], timer: 0, seq: palette.else.seq + 1 };
+  palette.words = { ...palette.words, q: null, hits: [] };
   $("palette").hidden = true;
   paletteSyncCutout();
   markTarget([]);
@@ -1068,7 +1190,8 @@ $("palette-list").addEventListener("click", (e) => {
   if (!r || (r.kind !== "command" && r.kind !== "photo" && r.kind !== "else")) return;
   palette.sel = i;
   if (r.kind === "else") return paletteEnter(false);
-  if (palette.view.entry && palette.view.entry.view === "search" && r.kind === "photo") return paletteEnter(false);
+  // a photo in a plain search (no command typed) and in /search goes to it; with a command typed it fills the line (#929: that click did nothing)
+  if (r.kind === "photo" && ((palette.view.entry && palette.view.entry.view === "search") || !(palette.view.p && palette.view.p.spaced))) return paletteEnter(false);
   paletteAccept();
   $("palette-input").focus();
 });

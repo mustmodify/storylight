@@ -1,7 +1,7 @@
 # Architecture: library (collections, groupings, quality)
 
 Up: @ARCHITECTURE.md · Source: @crates/library/src/lib.rs, commands
-@app/src-tauri/src/library_cmds.rs, UI @ui/library.js · Intent: @docs/SPEC.md §5, §L-5.9b
+@app/src-tauri/src/library_cmds.rs, UI @ui/library-base.js … @ui/home.js (the Library's files, #106) · Intent: @docs/SPEC.md §5, §L-5.9b
 
 The `library` crate turns a folder of photos into a browsable, cullable
 collection. It never moves, deletes or edits originals except two explicit,
@@ -40,7 +40,7 @@ Tuned against the real concert (@crates/library/examples/grouping_sweep.rs, a
 sweep of the centroid reach with the old neighbour reach): threshold 12 → 229
 groupings, 22 → 78 (the default until #580), 30 → 11. The UI exposes the
 centroid reach as a "Similarity: tight … very loose" slider that starts at the
-default (`stackingParams` in `ui/library.js`; a test checks it equals
+default (`stackingParams` in `ui/collection-scan.js`; a test checks it equals
 `StackingParams::default()`). `examples/stack_stats.rs` measures the stacks of
 real folders (size histogram, share at the cap, each picture's distance to its
 stack's centroid and neighbour) and draws before/after contact sheets; at the

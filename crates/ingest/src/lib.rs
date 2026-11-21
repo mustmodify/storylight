@@ -3,6 +3,7 @@
 //! Design rule: **Storylight never writes to a source card.** All state (group
 //! names, import history) lives app-side, keyed by volume + group anchor.
 
+pub mod afpoint;
 pub mod capture;
 pub mod contentkey;
 pub mod copycheck;
@@ -1610,9 +1611,12 @@ where
             // The leftover of an aborted earlier copy of this very photo.
             Slot::Stub => {
                 // Held open or read-only: say so, rather than copy again
-                // into a slot that will refuse the result.
-                if let Err(e) = fs::remove_file(&dest) {
-                    break Err(format!("{}: cannot clear the aborted copy ({e})", dest.display()));
+                // into a slot that will refuse the result. Taken aside, looked at again, and only then deleted (#484 12): another import
+                // may have published a complete photo at this name since the look, and a plain delete would take it.
+                match clear_stub(&dest, src, shot.size, &mut src_hash) {
+                    Ok(StubCleared::Gone) => {}
+                    Ok(StubCleared::Replaced) => continue, // it was a photo after all, and is back: read the slot again
+                    Err(e) => break Err(e),
                 }
             }
             Slot::Free => {}
@@ -1667,6 +1671,40 @@ where
         }
     };
     FileResult { outcome, warning, landed_at }
+}
+
+/// What became of a name that held an aborted copy (a stub).
+#[derive(Debug, PartialEq, Eq)]
+enum StubCleared {
+    /// The stub is gone (deleted, or already gone): the name is free.
+    Gone,
+    /// What was taken aside turned out NOT to be a stub (another import published a photo there after the look): it has been put back.
+    Replaced,
+}
+
+/// Clear an aborted copy at `dest` without a check-then-delete race (#484 12): `slot_status` saw a stub, but between that look and a delete
+/// another import may have published a complete photo at the name. So the file is renamed to a unique name first (one atomic step, taking whatever is
+/// at `dest` at that instant), looked at again there, and only a file that is still a stub is deleted. Anything else is put back, never deleted;
+/// if its name was taken again meanwhile it stays under the quarantine name (`<name>.held-<pid>-<n>`, not a media extension) and is reported as
+/// replaced, so nothing complete is ever lost.
+fn clear_stub(dest: &Path, src: &Path, size: u64, src_hash: &mut Option<blake3::Hash>) -> std::result::Result<StubCleared, String> {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut held = dest.as_os_str().to_owned();
+    held.push(format!(".held-{}-{}", std::process::id(), COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let held = PathBuf::from(held);
+    match fs::rename(dest, &held) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(StubCleared::Gone), // someone else cleared it
+        Err(e) => return Err(format!("{}: cannot clear the aborted copy ({e})", dest.display())),
+    }
+    match slot_status(src, size, src_hash, &held) {
+        Slot::Stub => fs::remove_file(&held).map(|()| StubCleared::Gone).map_err(|e| format!("{}: cannot clear the aborted copy ({e})", held.display())),
+        _ => {
+            // a photo (ours, or another's) was published at this name in the gap: back where it was; never deleted
+            let _ = publish_no_replace(&held, dest);
+            Ok(StubCleared::Replaced)
+        }
+    }
 }
 
 /// The import itself: `names`, when given, are the destination names (one per shot); else each file keeps its own.
@@ -2258,6 +2296,12 @@ fn publish_no_replace(tmp: &Path, dest: &Path) -> std::io::Result<()> {
 #[cfg(windows)]
 fn extended_wide(p: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
+    // The extended form switches Windows' own path normalisation off, so a "." or ".." in it is taken literally and the call fails
+    // (#484 15, a hand-typed library root such as `E:\Photography\..\Photography`): they are resolved here, in the text, as Windows does.
+    let text = p.as_os_str().to_string_lossy();
+    let literal = text.starts_with(r"\\?\") || text.starts_with(r"\\.\");
+    let normal;
+    let p = if literal || p.is_relative() { p } else { normal = lexically_normal(p); normal.as_path() };
     let mut w: Vec<u16> = p.as_os_str().encode_wide().map(|c| if c == b'/' as u16 { b'\\' as u16 } else { c }).collect();
     let starts = |w: &[u16], s: &str| w.len() >= s.len() && w.iter().zip(s.encode_utf16()).all(|(a, b)| *a == b);
     if starts(&w, r"\\?\") || starts(&w, r"\\.\") {
@@ -2273,6 +2317,24 @@ fn extended_wide(p: &Path) -> Vec<u16> {
     }
     w.push(0);
     w
+}
+
+/// `p` with its "." segments dropped and each ".." taking the segment before it off, by the text alone (what Windows does before it
+/// reaches the file system). A ".." at the root stays at the root.
+#[cfg(windows)]
+fn lexically_normal(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 #[cfg(not(windows))]
@@ -2339,7 +2401,7 @@ pub struct UnreadableFile {
 /// What a delete from the card did.
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct CardDelete {
-    /// Card files removed.
+    /// Card files removed (for a plan, [`plan_delete_from_card_progress`]: the ones a delete would remove, and none were).
     pub deleted: usize,
     /// Filenames kept because no identical copy was found in the destination: the copy is absent or holds other bytes.
     pub missing: Vec<String>,
@@ -2547,6 +2609,30 @@ pub fn delete_verified_from_card_progress(
     names: Option<&[String]>,
     dest_dir: &Path,
     card_roots: &[PathBuf],
+    on_file: impl FnMut(usize),
+) -> CardDelete {
+    card_delete_pass(shots, names, dest_dir, card_roots, false, on_file)
+}
+
+/// The same check as [`delete_verified_from_card_progress`] and NO delete (#132): `deleted` counts the card files a delete would remove
+/// right now (each has an identical copy, by size and blake3), and `missing`, `unreadable`, `not_on_card` and `refused` are what it
+/// would keep or refuse. The card is only read. It lets a confirmation name the count before anything irreversible is asked for.
+pub fn plan_delete_from_card_progress(
+    shots: &[Shot],
+    names: Option<&[String]>,
+    dest_dir: &Path,
+    card_roots: &[PathBuf],
+    on_file: impl FnMut(usize),
+) -> CardDelete {
+    card_delete_pass(shots, names, dest_dir, card_roots, true, on_file)
+}
+
+fn card_delete_pass(
+    shots: &[Shot],
+    names: Option<&[String]>,
+    dest_dir: &Path,
+    card_roots: &[PathBuf],
+    dry_run: bool,
     mut on_file: impl FnMut(usize),
 ) -> CardDelete {
     use std::collections::HashSet;
@@ -2617,6 +2703,8 @@ pub fn delete_verified_from_card_progress(
                 Some(why) => out.unreadable.push(UnreadableFile { filename: s.filename.clone(), why }),
                 None => out.missing.push(s.filename.clone()),
             }
+        } else if dry_run {
+            out.deleted += 1; // a plan: this one WOULD go; nothing is marked for deletion, and the handle closes with it kept
         } else if match held.take() {
             // the handle that was hashed deletes: its close removes the file, and only if the delete was marked
             Some(f) => mark_delete(&f, src).is_ok() && { drop(f); !src.exists() },
@@ -2733,6 +2821,11 @@ pub struct Settings {
     /// dialog's own "Don't show this again" turns this off; Settings turns it back on.
     #[serde(default = "yes")]
     pub hdr_confirm_undo: bool,
+    /// Keep a record of each run of Auto (what it measured and proposed, the parts it ran with), here in the catalog and nowhere else, so Auto can
+    /// be tuned to the user's own edits later (#864; JW: "a setting, default on, for 'store data to train auto moving forward'"). Off stops new
+    /// records; what is stored stays until the user deletes it.
+    #[serde(default = "yes")]
+    pub store_auto_training: bool,
     /// A soft green or red glow around the big photo in full-view and the preview-view for a
     /// pick or a reject (#614; JW: "something you can disable in config"). Not shown in Develop.
     #[serde(default = "yes")]
@@ -2777,6 +2870,11 @@ pub struct Settings {
     /// The gold wash over a selected photo, as a percent (0..=60, default 32; 0 turns it off).
     #[serde(default = "select_wash")]
     pub select_wash: u8,
+    /// Which defaults of the border widths this blob has been through (#914): 0 = before the widths became 2, 3 and 3 (a pick's green was too thin on a
+    /// warm, light photo). Reading a blob below 2 moves a saved width that still equals its OLD default (1, 2, 2) to the new one, ONCE: any other saved
+    /// width is JW's own choice and stays, and once the marker is 2 a deliberate `/border flagged 1` is not undone at the next start.
+    #[serde(default)]
+    pub border_defaults_v: u8,
     /// Collection privacy (Settings > Organize > Privacy, #707): which of the three features exist. A collection's Utilities card has a
     /// checkbox only for a feature that is on here. Archiving and Sensitive default on, Locked off (it has a warning to read first).
     /// Switching a feature off does not clear the flags already set on collections; it only takes the checkbox away.
@@ -2790,17 +2888,62 @@ pub struct Settings {
     /// app's memory only: a restart locks everything again.
     #[serde(default = "unlock_minutes")]
     pub unlock_minutes: u32,
+    /// Places Storylight READS IN PLACE beside the library (#870, "Overflow": where JW keeps what does not fit on the SSD): never imported into,
+    /// copied, moved or written to, apart from Delete's holding folder. Empty by default. An entry may name a drive that is not plugged in.
+    #[serde(default)]
+    pub overflow: Vec<OverflowRoot>,
+    /// The folders Storylight looks in for photos, as the Settings screen lists them (#896, JW: "a list of all folders where it looks for images"), each
+    /// with its own Read-only flag. The program reads them as `library_root` (the writable folder that holds the import destination), `library_more` (the other
+    /// writable ones) and `overflow` (the Read-only ones, read in place: #870); [`Settings::normalized`] keeps the list and those fields in step on every read and
+    /// save (so code that edits the fields keeps working). The screen sends the list, with `import_destination`, through [`Settings::from_folder_list`].
+    #[serde(default)]
+    pub folders: Option<Vec<OverflowRoot>>,
+    /// Where an import goes by default (#896): a folder inside `library_root`, e.g. `E:/Photography/Imports`; the folder template applies below it.
+    /// Empty (or outside `library_root`): `library_root` itself.
+    #[serde(default)]
+    pub import_destination: String,
+    /// The excluded and Sensitive folders of the folder imports go into (#896): kept so that choosing another folder for imports does not lose what was set
+    /// on it (the others keep theirs in `overflow`). Shown, and carried by the list; Synchronize does not apply them yet.
+    #[serde(default)]
+    pub library_exclude: Vec<String>,
+    #[serde(default)]
+    pub library_sensitive: Vec<String>,
+    /// The other folders that are not Read-only (#896): Storylight writes there like in `library_root` (sidecars, moves, HDR output), but imports go
+    /// into `library_root`'s. `overflow` is the Read-only ones, read in place (#870).
+    #[serde(default)]
+    pub library_more: Vec<OverflowRoot>,
+}
+
+/// One read-in-place place (#870): `{ path: "M:\media", name: "Overflow", exclude: ["M:\media\2026"], sensitive: ["M:\media\Nudes Etc"] }`.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct OverflowRoot {
+    /// The folder, e.g. `M:\media`.
+    pub path: String,
+    /// What the Library calls it.
+    pub name: String,
+    /// Folders below it the walk does not enter (JW: the 2026 leftovers). A year folder the library also has is skipped as well, when the walk runs.
+    pub exclude: Vec<String>,
+    /// Folders below it whose collections are registered SENSITIVE (#707) as the walk finds them, themselves and everything under them, so they
+    /// never show on Home, in search or in Print until the user changes it.
+    pub sensitive: Vec<String>,
+    /// Storylight writes nothing in this folder (#896, JW's Read-only box): no sidecars, no moves or HDR output, nothing at all but Delete's holding folder,
+    /// and imports cannot go into it. Off unless set, for a folder that comes from an Overflow place too.
+    pub read_only: bool,
 }
 
 fn unlock_minutes() -> u32 {
     10
 }
 
+// #914 (JW 2026-11-15): a pick's green was too thin on a warm, light photo, so a flag is 2 px, and a selected or active photo 3 px (heavier than a flag)
+/// The border-width defaults now in force (see [`Settings::border_defaults_v`]).
+pub const BORDER_DEFAULTS_V: u8 = 2;
 fn border_flagged() -> u8 {
-    1
+    2
 }
 fn border_selected() -> u8 {
-    2
+    3
 }
 fn select_wash() -> u8 {
     32
@@ -2821,6 +2964,7 @@ impl Default for Settings {
             verify_after_copy: true,
             store_lightroom_sidecars: true,
             hdr_confirm_undo: true,
+            store_auto_training: true,
             show_flag_in_preview: true,
             advance_on_flag: false,
             export_folder: String::new(),
@@ -2833,11 +2977,127 @@ impl Default for Settings {
             border_selected: border_selected(),
             border_active: border_selected(),
             select_wash: select_wash(),
+            border_defaults_v: BORDER_DEFAULTS_V,
             allow_archiving: true,
             allow_sensitive: true,
             allow_locked: false,
             unlock_minutes: unlock_minutes(),
+            overflow: Vec::new(),
+            folders: None,
+            import_destination: String::new(),
+            library_exclude: Vec::new(),
+            library_sensitive: Vec::new(),
+            library_more: Vec::new(),
         }
+    }
+}
+
+impl Settings {
+    /// The listed folders split the way the rest of the program reads them (#896): `library_root` (the writable folder that holds the import destination),
+    /// its excludes and Sensitive folders, `library_more` (every other writable folder), `overflow` (the read-only ones, read in place: #870) and the
+    /// import destination, made to sit inside `library_root` (the root itself when empty or elsewhere). The same `list` always gives the same split.
+    fn split_folders(list: &[OverflowRoot], dest: &str) -> (String, Vec<String>, Vec<String>, Vec<OverflowRoot>, Vec<OverflowRoot>, String) {
+        let inside = |p: &str, root: &str| {
+            let (d, r) = (pathkey::canon(p), pathkey::canon(root));
+            !r.is_empty() && (d == r || pathkey::is_under(p, root))
+        };
+        let writable: Vec<&OverflowRoot> = list.iter().filter(|f| !f.read_only).collect();
+        let holder = writable.iter().position(|f| inside(dest, &f.path)).or(if writable.is_empty() { None } else { Some(0) });
+        let Some(h) = holder else { return (String::new(), vec![], vec![], vec![], list.to_vec(), String::new()) };
+        let lib = writable[h];
+        let dest = if inside(dest, &lib.path) { dest.trim().to_string() } else { lib.path.clone() };
+        let more = writable.iter().enumerate().filter(|(i, _)| *i != h).map(|(_, f)| (*f).clone()).collect();
+        let ro = list.iter().filter(|f| f.read_only).cloned().collect();
+        (lib.path.clone(), lib.exclude.clone(), lib.sensitive.clone(), more, ro, dest)
+    }
+
+    /// The settings with the folder list filled in (#896): the list is the folders Storylight looks in, each with a name, its excludes and Sensitive folders
+    /// and a Read-only flag (off unless set: Storylight writes sidecars, moves and the rest there). The program still reads `library_root`, `library_more`
+    /// and `overflow`; they are DERIVED from the list, and when code has edited them so they no longer match it (a rebuild putting back what the breadcrumbs
+    /// hold, a tool) the list is rebuilt from them instead. A list from before it existed is built from `library_root` and `overflow`, once, every folder
+    /// coming over with Read-only OFF (JW). Pure and idempotent. A folder on a drive that is not plugged in is as good as any other.
+    pub fn normalized(mut self) -> Settings {
+        // the border widths, once (#914): a saved width that is still the old default moves to the new one
+        if self.border_defaults_v < BORDER_DEFAULTS_V {
+            if self.border_flagged == 1 {
+                self.border_flagged = border_flagged();
+            }
+            if self.border_selected == 2 {
+                self.border_selected = border_selected();
+            }
+            if self.border_active == 2 {
+                self.border_active = border_selected();
+            }
+            self.border_defaults_v = BORDER_DEFAULTS_V;
+        }
+        let leaf = |p: &str| pathkey::display_name(p);
+        let named = |f: &OverflowRoot| {
+            let n = f.name.trim();
+            // the old default name "Overflow" was a word for the place, not a name of the folder: the folder's own name is the place's name now
+            let n = if n.is_empty() || n == "Overflow" { leaf(f.path.trim()) } else { n.to_string() };
+            OverflowRoot { path: f.path.trim().to_string(), name: n, exclude: f.exclude.clone(), sensitive: f.sensitive.clone(), read_only: f.read_only }
+        };
+        let list: Vec<OverflowRoot> = match self.folders.take() {
+            Some(l) if !l.is_empty() => {
+                let l: Vec<OverflowRoot> = l.iter().filter(|f| !f.path.trim().is_empty()).map(&named).collect();
+                // the program's own fields agree with the list: it is the truth; they do not: someone edited them, and they are
+                let (lr, ex, se, more, ro, _) = Settings::split_folders(&l, &self.import_destination);
+                let same = |a: &[OverflowRoot], b: &[OverflowRoot]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| pathkey::canon(&x.path) == pathkey::canon(&y.path));
+                let agrees = pathkey::canon(&lr) == pathkey::canon(&self.library_root) && same(&more, &self.library_more) && same(&ro, &self.overflow) && ex == self.library_exclude && se == self.library_sensitive;
+                if agrees { l } else { Settings::from_fields(&self, &named) }
+            }
+            _ => Settings::from_fields(&self, &named),
+        };
+        let (lr, ex, se, more, ro, dest) = Settings::split_folders(&list, &self.import_destination);
+        self.library_root = lr;
+        self.library_exclude = ex;
+        self.library_sensitive = se;
+        self.library_more = more;
+        self.overflow = ro;
+        self.import_destination = dest;
+        self.folders = if list.is_empty() { None } else { Some(list) };
+        self
+    }
+
+    /// The list the program's own fields spell: the library root, the other writable folders, then the read-only ones (the old Overflow places).
+    fn from_fields(&self, named: &dyn Fn(&OverflowRoot) -> OverflowRoot) -> Vec<OverflowRoot> {
+        let mut list = Vec::new();
+        if !self.library_root.trim().is_empty() {
+            list.push(named(&OverflowRoot { path: self.library_root.clone(), exclude: self.library_exclude.clone(), sensitive: self.library_sensitive.clone(), ..OverflowRoot::default() }));
+        }
+        for o in self.library_more.iter().chain(self.overflow.iter()) {
+            if !o.path.trim().is_empty() {
+                list.push(named(o));
+            }
+        }
+        list
+    }
+
+    /// The settings the Settings screen sent: its `folders` list (in its order, each with its Read-only flag) and `import_destination`, made into the
+    /// program's fields by [`Settings::normalized`]. A list that is empty empties them all. Without a list (an older screen, a tool) it is just `normalized`.
+    pub fn from_folder_list(mut self) -> Settings {
+        let Some(mut list) = self.folders.take() else { return self.normalized() };
+        list.retain(|f| !f.path.trim().is_empty());
+        if list.is_empty() {
+            self.library_root = String::new();
+            self.library_exclude = vec![];
+            self.library_sensitive = vec![];
+            self.library_more = vec![];
+            self.overflow = vec![];
+            self.import_destination = String::new();
+            self.folders = None;
+            return self.normalized();
+        }
+        // the fields are set from the list so that they agree with it: it is the truth
+        let (lr, ex, se, more, ro, dest) = Settings::split_folders(&list, &self.import_destination);
+        self.library_root = lr;
+        self.library_exclude = ex;
+        self.library_sensitive = se;
+        self.library_more = more;
+        self.overflow = ro;
+        self.import_destination = dest;
+        self.folders = Some(list);
+        self.normalized()
     }
 }
 
@@ -2861,7 +3121,9 @@ pub fn destination_for(settings: &Settings, name: &str, start: &str) -> PathBuf 
         .replace("{mm}", &m)
         .replace("{dd}", &d)
         .replace("{date}", &format!("{y}-{m}-{d}"));
-    let mut p = PathBuf::from(&settings.library_root);
+    // an import goes under the import destination (#896): a folder inside a listed folder; before the list, under the library root
+    let base = if settings.import_destination.trim().is_empty() { &settings.library_root } else { &settings.import_destination };
+    let mut p = PathBuf::from(base);
     for part in rel.split(['/', '\\']).filter(|s| !s.is_empty()) {
         p.push(part);
     }
@@ -3204,6 +3466,49 @@ mod thumb_size_tests {
 mod settings_tests {
     use super::*;
 
+    /// #864: 'Store data to train Auto' is on unless the user turned it off (JW: default on), and a blob from before reads as on.
+    /// #870 (the survey's B8): a thumbnail of a photo on a drive that is not there is a READ failure, never "undecodable": the app records an
+    /// undecodable photo for good (a warning on its tile) and an unplugged M: must not mark 58,000 of them. Every kind of file, a missing folder and a
+    /// missing drive letter alike.
+    #[test]
+    fn a_thumbnail_of_a_photo_on_a_drive_that_is_not_there_is_a_read_failure_not_a_decode_failure() {
+        let gone = std::env::temp_dir().join(format!("sl-no-such-drive-{}", std::process::id())).join("media");
+        let mut paths: Vec<String> = ["cr3", "cr2", "nef", "arw", "dng", "jpg", "jpeg", "png", "tif"]
+            .iter()
+            .map(|e| gone.join(format!("a.{e}")).to_string_lossy().into_owned())
+            .collect();
+        // a drive letter with nothing on it (Windows): the last letter nobody has
+        if let Some(l) = ('D'..='Z').rev().find(|l| !std::path::Path::new(&format!("{l}:\\")).exists()) {
+            for e in ["cr3", "dng", "jpg"] {
+                paths.push(format!("{l}:/media/1999/a.{e}"));
+            }
+        }
+        for p in &paths {
+            let e = thumbnail_jpeg(p, 320).expect_err(p);
+            assert!(is_read_failure(&e), "{p}: a file that cannot be read is not undecodable: {e:#}");
+        }
+    }
+
+    #[test]
+    fn settings_without_overflow_read_none_and_a_saved_overflow_comes_back_whole() {
+        let old: Settings = serde_json::from_str(r#"{"library_root":"E:/p","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
+        assert!(old.overflow.is_empty(), "an older blob has no Overflow place");
+        let mut s = Settings::default();
+        s.overflow = vec![OverflowRoot { path: "M:/media".into(), name: "Overflow".into(), exclude: vec!["M:/media/2026".into()], sensitive: vec!["M:/media/Nudes Etc".into()], read_only: true }];
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.overflow, s.overflow);
+    }
+
+    #[test]
+    fn storing_data_to_train_auto_is_on_by_default_and_an_older_blob_reads_as_on() {
+        assert!(Settings::default().store_auto_training);
+        let old: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
+        assert!(old.store_auto_training, "a blob from before reads as on");
+        let off = Settings { store_auto_training: false, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert!(!back.store_auto_training, "off is kept");
+    }
+
     #[test]
     fn the_three_rcd_settings_are_on_by_default_and_an_older_blob_reads_as_on() {
         let d = Settings::default();
@@ -3222,7 +3527,20 @@ mod settings_tests {
         let old: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
         assert!(old.show_flag_in_preview, "a settings blob from before the setting reads as on");
         assert!(!old.advance_on_flag, "...and a blob from before the advance setting reads as off");
-        assert_eq!((old.border_flagged, old.border_selected, old.border_active, old.select_wash), (1, 2, 2, 32), "...and one from before the border settings has the default widths and wash (#773)");
+        assert_eq!((old.border_flagged, old.border_selected, old.border_active, old.select_wash), (2, 3, 3, 32), "...and one from before the border settings has the default widths and wash (#773)");
+        // #914: the saved border widths that are still the OLD defaults move to the new ones, once; a width JW chose stays; the marker makes it once
+        let saved = |json: &str| serde_json::from_str::<Settings>(json).unwrap().normalized();
+        let m = saved(r#"{"border_flagged":1,"border_selected":2,"border_active":2}"#);
+        assert_eq!((m.border_flagged, m.border_selected, m.border_active, m.border_defaults_v), (2, 3, 3, 2), "a saved 1/2/2 becomes 2/3/3");
+        let m = saved(r#"{"border_flagged":4,"border_selected":1,"border_active":2}"#);
+        assert_eq!((m.border_flagged, m.border_selected, m.border_active), (4, 1, 3), "a saved 4 stays 4 and a 1 on the selected width stays; only the widths equal to their old defaults move");
+        let m = saved(r#"{"border_flagged":1,"border_selected":2,"border_active":2,"border_defaults_v":2}"#);
+        assert_eq!((m.border_flagged, m.border_selected, m.border_active), (1, 2, 2), "once the marker is set, a saved 1 stays 1");
+        let again = m.clone().normalized();
+        assert_eq!((again.border_flagged, again.border_defaults_v), (1, 2), "and a second read changes nothing");
+        assert_eq!(Settings::default().border_defaults_v, BORDER_DEFAULTS_V, "a fresh settings blob has been through it");
+        let blank = saved(r#"{}"#);
+        assert_eq!((blank.border_flagged, blank.border_selected, blank.border_active), (2, 3, 3), "a blob with no widths gets the new defaults");
         let off = Settings { show_flag_in_preview: false, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
         assert!(!back.show_flag_in_preview, "off is kept");
@@ -3657,6 +3975,112 @@ mod same_name_tests {
             fs::remove_dir_all(&src).ok();
             fs::remove_dir_all(&dest).ok();
         }
+    }
+
+    /// #484 (12): a stub is cleared by taking it aside, looking again and only then deleting, so a complete photo another import published at the
+    /// name between the look and the delete is never deleted. Temp folders only. The race itself is the third and fourth case: what is at the name
+    /// when it is taken aside is not a stub any more.
+    #[test]
+    fn a_stub_is_cleared_but_a_photo_that_took_its_name_is_never_deleted() {
+        let src = scratch("clear-src");
+        let dest = scratch("clear-dest");
+        let full = sample::file("cr3", b"the card's photo");
+        let incoming = shot(&src, "IMG_0001.CR3", b"the card's photo");
+        let name = dest.join("IMG_0001.CR3");
+        let mut hash = None;
+        // a real stub: gone, and nothing is left behind under any name
+        fs::write(&name, &full[..full.len() / 2]).unwrap();
+        assert_eq!(clear_stub(&name, Path::new(&incoming.path), incoming.size, &mut hash), Ok(StubCleared::Gone));
+        assert!(names(&dest).is_empty(), "a stub leaves nothing behind: {:?}", names(&dest));
+        // the name is already free (someone else cleared it): free
+        assert_eq!(clear_stub(&name, Path::new(&incoming.path), incoming.size, &mut hash), Ok(StubCleared::Gone));
+        // the same photo, complete, got there in the gap: it is put back, byte for byte
+        fs::write(&name, &full).unwrap();
+        assert_eq!(clear_stub(&name, Path::new(&incoming.path), incoming.size, &mut hash), Ok(StubCleared::Replaced));
+        assert_eq!(fs::read(&name).unwrap(), full, "the complete photo was not deleted");
+        assert_eq!(names(&dest), vec!["IMG_0001.CR3"], "and nothing is left under another name: {:?}", names(&dest));
+        // another photo of the same name and size: put back too
+        let other = vec![7u8; full.len()];
+        fs::write(&name, &other).unwrap();
+        assert_eq!(clear_stub(&name, Path::new(&incoming.path), incoming.size, &mut hash), Ok(StubCleared::Replaced));
+        assert_eq!(fs::read(&name).unwrap(), other, "another photo is not deleted either");
+        assert_eq!(names(&dest), vec!["IMG_0001.CR3"]);
+        fs::remove_dir_all(&src).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// #484 (16): a destination that keeps changing under an import (here: another import's aborted stub appears at the name again each time it is
+    /// cleared) ends that photo's copy after `MAX_RACES_PER_SLOT` lost races with a message, never loops, never leaves a wrong file at the name or a
+    /// staged file behind, and the other photo of the import still lands.
+    #[test]
+    fn a_destination_that_keeps_changing_ends_the_copy_after_the_race_cap() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let src = scratch("race-src");
+        let dest = scratch("race-dest");
+        let a = shot(&src, "IMG_0001.CR3", &sample::file("cr3", &[1u8; 4096]));
+        let b = shot(&src, "IMG_0002.CR3", &sample::file("cr3", &[2u8; 4096]));
+        let staged = AtomicUsize::new(0);
+        let stage = |from: &Path, to: &Path| {
+            let r = copy_to_temp(from, to)?;
+            if to.file_name().is_some_and(|n| n == "IMG_0001.CR3") {
+                staged.fetch_add(1, Ordering::SeqCst);
+                fs::write(to, b"").unwrap(); // the other import's stub, back at the name before this copy is published
+            }
+            Ok(r)
+        };
+        let out = import_group_via("k", &[a, b], &dest, false, |_| {}, || {}, |_| {}, stage).unwrap();
+        assert_eq!(out.failures.len(), 1, "{:?}", out.failures);
+        assert!(out.failures[0].contains("keeps changing"), "{:?}", out.failures);
+        assert_eq!(staged.load(Ordering::SeqCst), MAX_RACES_PER_SLOT as usize + 1, "tried once and again up to the cap, then stopped");
+        assert_eq!(out.copied, 1, "the other photo landed");
+        assert!(dest.join("IMG_0002.CR3").is_file());
+        assert_eq!(fs::metadata(dest.join("IMG_0001.CR3")).map(|m| m.len()).unwrap_or(0), 0, "no half-written photo at the contested name");
+        let left: Vec<String> = names(&dest).into_iter().filter(|n| n.contains(".tmp") || n.contains(".held")).collect();
+        assert!(left.is_empty(), "no staged or quarantined file is left behind: {left:?}");
+        fs::remove_dir_all(&src).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// #484 (14), pinned: the same bytes in two card folders of ONE first import are two photos with one name, so they get two slots and are written
+    /// twice (planning does not hash every source to find twins; each is hashed as it is copied). Nothing is lost, and a re-run finds both there and
+    /// writes nothing.
+    #[test]
+    fn identical_bytes_in_two_card_folders_land_twice_and_a_rerun_writes_nothing() {
+        let src = scratch("twin-src");
+        let dest = scratch("twin-dest");
+        let a = shot(&src, "100CANON/IMG_0001.CR3", b"the same bytes");
+        let b = shot(&src, "101CANON/IMG_0001.CR3", b"the same bytes");
+        let out = import_group("k", &[a.clone(), b.clone()], &dest, true, |_| {}, || {}).unwrap();
+        assert_eq!((out.copied, out.skipped), (2, 0));
+        assert!(out.verified, "{:?}", out.failures);
+        assert_eq!(names(&dest), vec!["IMG_0001-2.CR3", "IMG_0001.CR3"]);
+        let again = import_group("k", &[a, b], &dest, true, |_| {}, || {}).unwrap();
+        assert_eq!((again.copied, again.skipped), (0, 2), "found by content, nothing new written");
+        assert_eq!(names(&dest), vec!["IMG_0001-2.CR3", "IMG_0001.CR3"], "no third file");
+        fs::remove_dir_all(&src).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// #484 (15): the extended-length form that the publish uses turns Windows' path normalisation off, so a destination typed with "." or ".."
+    /// segments used to fail at the publish. They are resolved in the text first. The same folder, spelled with and without them, takes the photo.
+    #[cfg(windows)]
+    #[test]
+    fn a_destination_with_dot_segments_is_published_to() {
+        let src = scratch("dots-src");
+        let base = scratch("dots-dest");
+        let a = shot(&src, "IMG_0001.CR3", b"a photo");
+        let spelled = base.join("lib").join(".").join("x").join("..").join("2026");
+        let out = import_group("k", &[a.clone()], &spelled, true, |_| {}, || {}).unwrap();
+        assert_eq!(out.copied, 1, "{:?}", out.failures);
+        assert!(out.failures.is_empty(), "{:?}", out.failures);
+        assert!(base.join("lib").join("2026").join("IMG_0001.CR3").is_file(), "it landed in the folder the text names");
+        let wide = |p: &Path| String::from_utf16_lossy(&extended_wide(p)[..]).trim_end_matches('\0').to_string();
+        assert_eq!(wide(Path::new(r"C:\a\.\b\..\c\x.cr3")), r"\\?\C:\a\c\x.cr3");
+        assert_eq!(wide(Path::new(r"C:\..\x.cr3")), r"\\?\C:\x.cr3", "a .. at the root stays at the root");
+        assert_eq!(wide(Path::new(r"\\?\C:\a\..\b")), r"\\?\C:\a\..\b", "an extended path is taken literally");
+        assert_eq!(wide(Path::new(r"\\srv\share\a\..\b")), r"\\?\UNC\srv\share\b");
+        fs::remove_dir_all(&src).ok();
+        fs::remove_dir_all(&base).ok();
     }
 
     /// A RAW+JPEG pair takes one suffix for both files, so Y's JPEG
@@ -4335,6 +4759,38 @@ mod card_delete_tests {
         assert_eq!(r.missing, vec!["IMG_0003.CR3".to_string()]);
         assert!(!Path::new(&a.path).exists() && !Path::new(&b.path).exists(), "copied photos left the card");
         assert!(Path::new(&c.path).exists(), "the photo with no copy stays on the card");
+        fs::remove_dir_all(&card).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// #132: the plan says, before anything is deleted, how many card files have an identical copy (`deleted` counts what a delete WOULD
+    /// remove) and which would stay; it removes nothing; and the delete that follows does exactly what the plan said. Temp folders only.
+    #[test]
+    fn a_plan_counts_what_a_delete_would_remove_and_removes_nothing() {
+        let card = scratch("card-plan");
+        let dest = scratch("dest-plan");
+        let a = shot(&card, "IMG_0001.CR3", b"first photo");
+        let b = shot(&card, "IMG_0002.CR3", b"second photo");
+        let c = shot(&card, "IMG_0003.CR3", b"third photo");
+        let d = shot(&card, "IMG_0004.CR3", b"fourth photo");
+        fs::write(dest.join("IMG_0001.CR3"), b"first photo").unwrap();
+        fs::write(dest.join("IMG_0002.CR3"), b"second photo, but cut short").unwrap(); // a copy that differs
+        // IMG_0003 never copied
+        fs::write(dest.join("IMG_0004-2.CR3"), b"fourth photo").unwrap(); // a numbered copy
+        let shots = [a.clone(), b.clone(), c.clone(), d.clone()];
+        let plan = plan_delete_from_card_progress(&shots, None, &dest, &[card.clone()], |_| {});
+        assert_eq!(plan.deleted, 2, "{plan:?}");
+        assert_eq!(plan.missing, vec!["IMG_0002.CR3".to_string(), "IMG_0003.CR3".to_string()], "{plan:?}");
+        assert!(shots.iter().all(|s| Path::new(&s.path).exists()), "a plan removes nothing from the card");
+        let real = delete_verified_from_card(&shots, &dest, &[card.clone()]);
+        assert_eq!((real.deleted, &real.missing), (plan.deleted, &plan.missing), "the delete does what the plan said");
+        assert!(!Path::new(&a.path).exists() && !Path::new(&d.path).exists());
+        assert!(Path::new(&b.path).exists() && Path::new(&c.path).exists(), "a card file whose copy differs or is absent is never deleted");
+        // a destination inside the card is refused by the plan too, so the user is never offered a delete that would be refused
+        let inside = card.join("copies");
+        fs::create_dir_all(&inside).unwrap();
+        let refused = plan_delete_from_card_progress(&shots, None, &inside, &[card.clone()], |_| {});
+        assert!(refused.refused.is_some() && refused.deleted == 0, "{refused:?}");
         fs::remove_dir_all(&card).ok();
         fs::remove_dir_all(&dest).ok();
     }
@@ -5538,5 +5994,73 @@ mod copy_overlap_tests {
             let i: usize = ok[4..8].parse().unwrap();
             assert_eq!(fs::read(dest.join(ok)).unwrap(), fs::read(&shots[i].path).unwrap(), "{ok} is whole");
         }
+    }
+
+    /// #896: the list is filled in on every read; a settings blob from before it comes over whole, every folder with Read-only OFF (JW: "Storylight can write
+    /// to M"), the old default name "Overflow" giving way to the folder's own name; a place that is marked read-only stays read in place.
+    #[test]
+    fn a_blob_from_before_the_folder_list_comes_over_with_every_folder_writable_and_named_by_its_folder() {
+        let old: Settings = serde_json::from_str(
+            r#"{"library_root":"E:/Photography","folder_template":"{yyyy}/{name}","gap_secs":3600,"verify_after_copy":true,
+                "overflow":[{"path":"M:/media","name":"Overflow","exclude":["M:/media/2026"],"sensitive":["M:/media/Nudes Etc"]}]}"#,
+        )
+        .unwrap();
+        assert!(old.folders.is_none(), "an older blob has no list");
+        let n = old.clone().normalized();
+        let list = n.folders.clone().unwrap();
+        assert_eq!(list.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["E:/Photography", "M:/media"], "the library root first, then each Overflow place");
+        assert_eq!(list.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Photography", "media"], "each named by its folder, the word Overflow gone");
+        assert!(list.iter().all(|f| !f.read_only), "the folder that was an Overflow place comes over with Read-only OFF");
+        assert_eq!((list[1].exclude.clone(), list[1].sensitive.clone()), (old.overflow[0].exclude.clone(), old.overflow[0].sensitive.clone()), "its excludes and Sensitive folders come along");
+        assert_eq!(n.import_destination, "E:/Photography", "imports keep going where they went");
+        assert_eq!((n.library_root.as_str(), n.library_more.iter().map(|o| o.path.as_str()).collect::<Vec<_>>(), n.overflow.len()), ("E:/Photography", vec!["M:/media"], 0), "M is a writable folder, no longer read in place");
+        assert_eq!(n.clone().normalized().folders, n.folders, "normalizing again changes nothing");
+        // a folder marked Read-only is a read-in-place one
+        let ro = Settings { library_root: "E:/Photography".into(), overflow: vec![OverflowRoot { path: "M:/media".into(), read_only: true, ..OverflowRoot::default() }], ..Settings::default() }.normalized();
+        assert_eq!((ro.overflow.len(), ro.library_more.len(), ro.folders.unwrap()[1].read_only), (1, 0, true), "Read-only is what puts a folder in `overflow`");
+        // a name the user gave a place is kept
+        let named: Settings = serde_json::from_str(r#"{"overflow":[{"path":"M:/media","name":"Archive"}]}"#).unwrap();
+        assert_eq!(named.normalized().folders.unwrap().iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Archive"]);
+        // code that edits the program's fields (a rebuild putting back what the breadcrumbs hold) is not undone by the list
+        let mut edited = Settings { library_root: "E:/Photography".into(), ..Settings::default() }.normalized();
+        edited.library_root = "E:/Lib".into();
+        edited.overflow = vec![OverflowRoot { path: "M:/media".into(), read_only: true, ..OverflowRoot::default() }];
+        let e = edited.normalized();
+        assert_eq!((e.library_root.as_str(), e.overflow.len(), e.import_destination.as_str()), ("E:/Lib", 1, "E:/Lib"), "a field edited in code stands");
+        assert_eq!(e.folders.unwrap().len(), 2);
+        let none = Settings::default().normalized();
+        assert!(none.folders.is_none() && none.library_root.is_empty() && none.overflow.is_empty() && none.import_destination.is_empty(), "nothing set up: nothing invented");
+    }
+
+    /// #896: the screen's list: the first writable folder that holds the import destination is the library root, the other writable ones are `library_more`,
+    /// the read-only ones `overflow`; a read-only folder cannot hold the import destination; an emptied list empties it all.
+    #[test]
+    fn the_screens_list_makes_the_library_root_the_other_writable_folders_and_the_read_only_ones() {
+        let f = |p: &str, ro: bool| OverflowRoot { path: p.into(), read_only: ro, ..OverflowRoot::default() };
+        let s = Settings { folders: Some(vec![f("E:/Photography", false), f("M:/media", false), f("N:/old", true)]), import_destination: "M:/media/Imports".into(), ..Settings::default() }.from_folder_list();
+        assert_eq!(s.library_root, "M:/media", "the destination is inside M, so M is where imports land");
+        assert_eq!(s.library_more.iter().map(|o| o.path.as_str()).collect::<Vec<_>>(), ["E:/Photography"], "E is writable too");
+        assert_eq!(s.overflow.iter().map(|o| o.path.as_str()).collect::<Vec<_>>(), ["N:/old"], "and N is read in place");
+        assert_eq!(s.import_destination, "M:/media/Imports");
+        assert_eq!(s.folders.unwrap().iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["E:/Photography", "M:/media", "N:/old"], "the list keeps the screen's order");
+        let first = Settings { folders: Some(vec![f("E:/Photography", false), f("M:/media", false)]), ..Settings::default() }.from_folder_list();
+        assert_eq!((first.library_root.as_str(), first.import_destination.as_str()), ("E:/Photography", "E:/Photography"), "no destination: the first writable folder");
+        // a read-only folder cannot hold imports: the destination falls back to the first writable folder
+        let ro = Settings { folders: Some(vec![f("E:/Photography", false), f("M:/media", true)]), import_destination: "M:/media/x".into(), ..Settings::default() }.from_folder_list();
+        assert_eq!((ro.library_root.as_str(), ro.import_destination.as_str()), ("E:/Photography", "E:/Photography"));
+        let all_ro = Settings { folders: Some(vec![f("M:/media", true)]), ..Settings::default() }.from_folder_list();
+        assert!(all_ro.library_root.is_empty() && all_ro.overflow.len() == 1 && all_ro.import_destination.is_empty(), "every folder read-only: nowhere to import");
+        let emptied = Settings { folders: Some(vec![]), library_root: "E:/Photography".into(), overflow: vec![f("M:/media", true)], import_destination: "E:/Photography/New".into(), ..Settings::default() }.from_folder_list();
+        assert!(emptied.library_root.is_empty() && emptied.overflow.is_empty() && emptied.library_more.is_empty() && emptied.import_destination.is_empty() && emptied.folders.is_none(), "an emptied list empties it all");
+        // an import lands under the import destination, with the template below it
+        let d = destination_for(&Settings { folders: Some(vec![f("E:/Photography", false)]), import_destination: "E:/Photography/New".into(), folder_template: "{yyyy}/{name}".into(), ..Settings::default() }.from_folder_list(), "Trip", "2026-07-04 10:00:00");
+        assert_eq!(d, PathBuf::from("E:/Photography/New").join("2026").join("Trip"));
+        // the excludes of the folder that holds imports are kept with it, and go back with it
+        let rules = OverflowRoot { path: "M:/media".into(), exclude: vec!["M:/media/2026".into()], sensitive: vec!["M:/media/Nudes Etc".into()], ..OverflowRoot::default() };
+        let m = Settings { folders: Some(vec![f("E:/Photography", false), rules.clone()]), import_destination: "M:/media".into(), ..Settings::default() }.from_folder_list();
+        assert_eq!((m.library_exclude.clone(), m.library_sensitive.clone()), (rules.exclude.clone(), rules.sensitive.clone()));
+        assert_eq!(m.folders.unwrap()[1].exclude, rules.exclude, "still on its entry in the list");
+        // without a list it is the plain normalizing
+        assert_eq!(Settings { library_root: "E:/P".into(), ..Settings::default() }.from_folder_list().import_destination, "E:/P");
     }
 }

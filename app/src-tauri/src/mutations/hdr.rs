@@ -137,6 +137,8 @@ pub fn refuse_blended(files: &[PathBuf]) -> Result<(), String> {
 
 pub fn run(ctx: &crate::commands::Ctx) -> Result<Run, String> {
     let req = parse(&ctx.msg.payload)?;
+    // the merged DNG is written beside the Base: not into a folder that is read in place (#870)
+    storylight_catalog::refuse_overflow_write(&ctx.cat.settings(), &req.collection)?;
     refuse_blended(&req.files)?;
     let tags = crate::library_cmds::brackets_of(ctx.cat, &req.collection).map_err(|e| e.to_string())?;
     check(&req, &tags)?;

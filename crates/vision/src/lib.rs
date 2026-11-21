@@ -29,13 +29,17 @@
 
 pub mod ade20k;
 pub mod clip;
+pub mod clip_text;
 pub mod clip_words;
 pub mod facemesh;
 pub mod geom;
 pub mod matting;
 pub mod models;
+pub mod onnx_rewrite;
 pub mod provider;
 pub mod refine;
+pub mod remove;
+pub mod removals;
 pub mod rtdetr;
 pub mod segment;
 pub mod tile;

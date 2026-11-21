@@ -89,29 +89,29 @@ for (const c of reconcileCases) {
     return s;
   };
   const names = (g) => g.frames.map((f) => f.filename).join("");
-  record("shortlistStack: the shortlisted photos of every stack, flat, in the collection's Sort order (shoot time)", () => {
+  record("gridStack: EVERY photo of every stack, shortlisted or not, flat, in the collection's Sort order (shoot time)", () => {
     const s = mkState({ "e:/x/a.cr3": { shortlisted: true }, "e:/x/c.cr3": { shortlisted: true }, "e:/x/d.cr3": { shortlisted: true } });
-    const g = S.shortlistStack(s.view, s.data);
-    eq([g.key, g.name, names(g)], [S.SHORTLIST_KEY, "Shortlist", "d.cr3c.cr3a.cr3"]);
+    const g = S.gridStack(s.view, s.data);
+    eq([g.key, g.name, names(g)], [S.GRID_KEY, "Grid", "d.cr3b.cr3c.cr3a.cr3"]);
   });
-  record("shortlistStack: the frames are the real frame objects, and a Flag sort puts picks first", () => {
+  record("gridStack: the frames are the real frame objects, and a Flag sort puts picks first", () => {
     const s = mkState({ "e:/x/a.cr3": { shortlisted: true, flag: 1 }, "e:/x/c.cr3": { shortlisted: true }, "e:/x/d.cr3": { shortlisted: true, flag: -1 } }, "flag");
-    const g = S.shortlistStack(s.view, s.data);
+    const g = S.gridStack(s.view, s.data);
     is(g.frames[0] === s.data.open[0].frames[0], "a is the same object as the stack's frame");
-    eq(names(g), "a.cr3c.cr3d.cr3");
+    eq(names(g), "a.cr3b.cr3c.cr3d.cr3");
   });
-  record("shortlistStack: the same object while the photos on it are the same (a flag elsewhere does not make a new one)", () => {
+  record("gridStack: the same object while the photos on it are the same (a flag elsewhere does not make a new one)", () => {
     const s = mkState({ "e:/x/a.cr3": { shortlisted: true } });
-    const g1 = S.shortlistStack(s.view, s.data);
+    const g1 = S.gridStack(s.view, s.data);
     const d2 = Object.assign({}, s.data, { photos: Object.assign({}, s.data.photos, { "e:/x/b.cr3": { flag: 1 } }) });
-    is(S.shortlistStack(s.view, d2) === g1, "unchanged");
-    const d3 = Object.assign({}, s.data, { photos: Object.assign({}, s.data.photos, { "e:/x/b.cr3": { shortlisted: true } }) });
-    is(S.shortlistStack(s.view, d3) !== g1 && names(S.shortlistStack(s.view, d3)) === "b.cr3a.cr3", "another photo on it is another stack");
+    is(S.gridStack(s.view, d2) === g1, "unchanged");
+    const d3 = Object.assign({}, s.data, { open: [...s.data.open, { key: "k3", frames: [fr("e", "10:04")] }] });
+    is(S.gridStack(s.view, d3) !== g1 && names(S.gridStack(s.view, d3)) === "d.cr3b.cr3c.cr3a.cr3e.cr3", "another photo in the collection is another stack");
   });
   record("stackByKey: a real stack by its key, the Shortlist's by its key, nothing for no key; data.stacks never holds the synthetic one", () => {
     const s = mkState({ "e:/x/a.cr3": { shortlisted: true } });
-    is(S.stackByKey(s.view, s.data, "k1") === s.data.stacks.k1 && S.stackByKey(s.view, s.data, S.SHORTLIST_KEY).synthetic === true && S.stackByKey(s.view, s.data, null) === null);
-    is(!(S.SHORTLIST_KEY in s.data.stacks));
+    is(S.stackByKey(s.view, s.data, "k1") === s.data.stacks.k1 && S.stackByKey(s.view, s.data, S.GRID_KEY).synthetic === true && S.stackByKey(s.view, s.data, null) === null);
+    is(!(S.GRID_KEY in s.data.stacks));
   });
 }
 
@@ -261,7 +261,7 @@ record("the dev action log gets the type, the time and the frame of every dispat
     Object.assign(v.library, patch);
     return v;
   };
-  record("restore: the Shortlist view's synthetic stack is not saved: a restore lands on the grid (#839)", () => eq(R.identity(view({ stack: S.SHORTLIST_KEY, view: "shortlist", level: 3, photo: "E:/c/b.cr3" }), "E:/c"), { v: 1, path: "E:/c" }));
+  record("restore: the Shortlist view's synthetic stack is not saved: a restore lands on the grid (#839)", () => eq(R.identity(view({ stack: S.GRID_KEY, view: "grid", level: 3, photo: "E:/c/b.cr3" }), "E:/c"), { v: 1, path: "E:/c" }));
   record("restore: the root saves nothing but the version", () => eq(R.identity(view({}), null), { v: 1 }));
   record("restore: a collection at the grid saves its path only", () => eq(R.identity(view({ collection: "u" }), "E:/c"), { v: 1, path: "E:/c" }));
   record("restore: an open stack saves the stack, level and photo", () => eq(R.identity(view({ stack: "s1", level: 3, photo: "E:/c/b.cr3" }), "E:/c"), { v: 1, path: "E:/c", stack: "s1", level: 3, photo: "E:/c/b.cr3" }));
@@ -318,6 +318,92 @@ record("the dev action log gets the type, the time and the frame of every dispat
     eq(R.plan({ path: "E:/c", stack: "s2" }, data), { stack: "s2", level: 2, photo: "E:/c/d.cr3", winnow: null });
     eq(R.plan({ path: "E:/c", stack: "s1", level: 3, photo: "E:/c/zz.cr3" }, data), { stack: "s1", level: 2, photo: "E:/c/a.cr3", winnow: null });
     eq(R.plan({ path: "E:/c", stack: "gone", level: 3, photo: "E:/c/zz.cr3" }, data), { stack: null, level: 1, photo: null, winnow: null });
+  });
+}
+
+// ---- the Library's history of locations (ui/state/history.js, #877) ---------------------------------------------------------------------
+{
+  require("../../ui/state/history.js");
+  const H = S.history || require("../../ui/state/history.js").history;
+  const root = { screen: "library", set: "library", coll: null, stack: null, level: 1, photo: null, view: "stacks" };
+  const grid = { ...root, coll: "E:/a" };
+  const stackA = { ...grid, stack: "s1", level: 2 };
+  const prev1 = { ...grid, stack: "s1", level: 3, photo: "E:/a/1.cr3" };
+  const prev2 = { ...prev1, photo: "E:/a/2.cr3" };
+  const build = (...locs) => locs.reduce((h, l) => H.push(h, l), H.empty());
+  const cur = (h) => H.current(h);
+  record("history: an empty history has nowhere to go", () => { const h = H.empty(); is(H.back(h) === null && H.forward(h) === null && !H.canBack(h)); });
+  record("history: pushes make a list and the cursor is on the last", () => { const h = build(root, grid, stackA); eq(h.entries.length, 3); eq(h.cursor, 2); });
+  record("history: the same location twice is one entry, whatever its scroll", () => { const h = H.push(build(root, grid), { ...grid, scroll: 40 }); eq(h.entries.length, 2); });
+  record("history: JW's case: stack, then the grid, then Back is the stack", () => {
+    const h = build(root, grid, stackA, grid);
+    const b = H.back(h);
+    eq(b.loc, stackA);
+    eq(b.h.cursor, 2);
+  });
+  record("history: Back twice and Forward once", () => {
+    let h = build(root, grid, stackA, grid);
+    h = H.back(h).h;
+    h = H.back(h).h;
+    eq(cur(h), grid);
+    h = H.forward(h).h;
+    eq(cur(h), stackA);
+  });
+  record("history: a navigation after Back drops what was ahead", () => {
+    let h = build(root, grid, stackA);
+    h = H.back(h).h;
+    h = H.push(h, { ...grid, coll: "E:/b" });
+    eq(h.entries.length, 3);
+    is(H.forward(h) === null);
+    eq(cur(h).coll, "E:/b");
+  });
+  record("history: Back at the first entry and Forward at the last are null", () => {
+    const h = build(root, grid);
+    is(H.forward(h) === null);
+    is(H.back(H.back(h).h) === null);
+  });
+  record("history: a location that is gone is skipped, going back and going forward", () => {
+    const h = build(root, grid, stackA, { ...grid, coll: "E:/b" });
+    const gone = (l) => l.coll !== "E:/a" || l.stack !== "s1";
+    eq(H.back(h, gone).loc, grid);
+    const at0 = { ...h, cursor: 1 };
+    eq(H.forward(at0, (l) => l.coll === "E:/b").loc.coll, "E:/b");
+    is(H.back(h, () => false) === null);
+  });
+  record("history: stepping through photos in a preview replaces the entry (it is one place)", () => {
+    const h = build(root, grid, stackA, prev1, prev2);
+    eq(h.entries.length, 4);
+    eq(cur(h).photo, "E:/a/2.cr3");
+    eq(H.back(h).loc, stackA);
+  });
+  record("history: opening the preview from the drawer, and closing it, are places", () => {
+    const h = build(grid, stackA, prev1, stackA);
+    eq(h.entries.length, 4);
+  });
+  record("history: the scroll of an entry is kept and is what Back finds", () => {
+    let h = build(root, grid);
+    h = H.setScroll(h, 120);
+    h = H.push(h, stackA);
+    const b = H.back(h);
+    eq(b.loc.scroll, 120);
+    eq(b.loc.coll, "E:/a");
+  });
+  record("history: another screen is a location of its own, and Back from it is the one before", () => {
+    const h = build(stackA, { screen: "settings" });
+    eq(H.back(h).loc, stackA);
+  });
+  record("history: develop on a photo is a place per photo, apart from the stack's", () => {
+    const d = { screen: "develop", coll: "E:/a", stack: "s1", photo: "E:/a/1.cr3" };
+    const h = build(stackA, d, { ...d, photo: "E:/a/2.cr3" });
+    eq(h.entries.length, 3);
+  });
+  record("history: it never changes what it is given, and it is bounded", () => {
+    const h = deepFreeze(build(root, grid));
+    H.push(h, stackA); H.back(h); H.setScroll(h, 3);
+    let big = H.empty();
+    for (let i = 0; i < H.MAX + 30; i++) big = H.push(big, { ...grid, coll: "E:/c" + i });
+    eq(big.entries.length, H.MAX);
+    eq(big.cursor, H.MAX - 1);
   });
 }
 

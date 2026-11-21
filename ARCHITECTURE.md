@@ -28,7 +28,10 @@ user's actions**, then **the chores**. Stated and reasoned in
 background. The subtlety: what *triggered* a piece of work does not set its
 rank — opening a collection starts the grouping scan, and the scan is still a
 chore, while merging two stacks is an action. A chore never makes the app
-unusable, and an action is never implemented by waiting on one.
+unusable, and an action is never implemented by waiting on one. Being a good
+neighbour does not hold an action back either: **a heavy action gives up its
+speed, not its turn** (the health gate never holds an action; a heavy one is
+paced).
 
 ## The one big idea
 
@@ -168,7 +171,7 @@ on-disk caches for thumbnails and sharpness. Develop edits persist per photo.
    (P/X/U), rubber-band-select (drag over empty space; shift adds; ctrl
    toggles one), name (which keeps a draft), merge, split, and carve stacks; a
    "Check sharpness" pass scores each frame 0–4 (0 worst, 4 best). Key bindings are a lookup
-   table (`KEYMAP` in `ui/library.js`), overridable and persisted to the
+   table (`KEYMAP` in `ui/library-base.js`), overridable and persisted to the
    catalog, not hard-coded.
 3. **Develop** (@docs/architecture/pipeline.md): opening a frame decodes the
    raw, demosaics it in a WGSL compute pass, builds a mip-chain blur pyramid

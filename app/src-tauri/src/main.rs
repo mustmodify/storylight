@@ -24,6 +24,7 @@ mod fill;
 mod stacking;
 mod pause;
 mod privacy;
+mod reach;
 mod resume;
 mod exif_queue;
 mod ingest_cmds;
@@ -33,11 +34,13 @@ mod event_read;
 mod page_events;
 mod rollup;
 mod lens;
+mod home_mix;
 mod library_cmds;
 mod render;
 mod tag_index;
 mod flight_trace;
 mod tasks;
+mod thumb_stats;
 mod timing;
 mod ui_writes;
 mod work;
@@ -255,6 +258,7 @@ static VIEWPORT_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock
 
 const WM_XBUTTONUP: u32 = 0x020C;
 const XBUTTON1: u16 = 1;
+const XBUTTON2: u16 = 2;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
@@ -387,15 +391,23 @@ extern "system" fn viewport_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     )
 }
 
+/// The event the frontend hears for a side button pressed over the photo: Back and Forward, as a browser has them (#877); none for any other.
+fn viewport_side_button_event(xbutton: u16) -> Option<&'static str> {
+    match xbutton {
+        XBUTTON1 => Some("viewport://mouse-back"),
+        XBUTTON2 => Some("viewport://mouse-forward"),
+        _ => None,
+    }
+}
+
 fn viewport_wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_XBUTTONUP => {
             let xbutton = ((wp.0 >> 16) & 0xFFFF) as u16;
-            if xbutton == XBUTTON1 {
-                if let Some(app) = VIEWPORT_APP.get() {
-                    use tauri::Emitter;
-                    let _ = app.emit("viewport://mouse-back", ());
-                }
+            // the side buttons: Back (XBUTTON1) and Forward (XBUTTON2, #877)
+            if let (Some(topic), Some(app)) = (viewport_side_button_event(xbutton), VIEWPORT_APP.get()) {
+                use tauri::Emitter;
+                let _ = app.emit(topic, ());
             }
         }
         // Capture on press and release on lift, or a drag that leaves the
@@ -626,7 +638,7 @@ fn open_gen_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// What an overtaken `open_image` rejects with. The UI ignores exactly this
-/// (`OPEN_SUPERSEDED` in ui/library.js): the newer open owns the screen, even
+/// (`OPEN_SUPERSEDED` in ui/open-photo.js): the newer open owns the screen, even
 /// when it is the same photo (A, B, A, or a profile switch mid-open).
 const SUPERSEDED: &str = "superseded";
 
@@ -1022,6 +1034,48 @@ pub(crate) struct DevelopEdit {
     vignette_midpoint: f32,
     vignette_feather: f32,
     vignette_roundness: f32,
+    // ---- Colour mixer (HSL, #79): Lightroom's own units, -100..100, 0 = off. Hue shifts, Saturation and Luminance scale, per colour band.
+    hsl_hue_red: f32,
+    hsl_hue_orange: f32,
+    hsl_hue_yellow: f32,
+    hsl_hue_green: f32,
+    hsl_hue_aqua: f32,
+    hsl_hue_blue: f32,
+    hsl_hue_purple: f32,
+    hsl_hue_magenta: f32,
+    hsl_sat_red: f32,
+    hsl_sat_orange: f32,
+    hsl_sat_yellow: f32,
+    hsl_sat_green: f32,
+    hsl_sat_aqua: f32,
+    hsl_sat_blue: f32,
+    hsl_sat_purple: f32,
+    hsl_sat_magenta: f32,
+    hsl_lum_red: f32,
+    hsl_lum_orange: f32,
+    hsl_lum_yellow: f32,
+    hsl_lum_green: f32,
+    hsl_lum_aqua: f32,
+    hsl_lum_blue: f32,
+    hsl_lum_purple: f32,
+    hsl_lum_magenta: f32,
+    // ---- Colour grading (#79), Lightroom's units: a wheel is a Hue (0..360), a Saturation (0..100) and a Luminance (-100..100); 0 = off.
+    grading_shadows_hue: f32,
+    grading_shadows_sat: f32,
+    grading_shadows_lum: f32,
+    grading_midtones_hue: f32,
+    grading_midtones_sat: f32,
+    grading_midtones_lum: f32,
+    grading_highlights_hue: f32,
+    grading_highlights_sat: f32,
+    grading_highlights_lum: f32,
+    grading_global_hue: f32,
+    grading_global_sat: f32,
+    grading_global_lum: f32,
+    /// 0..100: how much the shadow, midtone and highlight ranges overlap. `None` (every edit stored before) means Lightroom's default, 50.
+    grading_blending: Option<f32>,
+    /// -100..100: moves the boundary between the ranges toward the shadows or the highlights.
+    grading_balance: f32,
     // ---- Sharpening (Lightroom's units) ---------------------------------
     /// 0..150. `None` — every edit stored before sharpening existed — means
     /// the default for the file: 40 for a raw, as Lightroom applies, and 0 for
@@ -1078,7 +1132,7 @@ pub(crate) struct DevelopEdit {
     /// What Auto (#71) proposed for this photo and the strength it was applied at: the full-strength values of its
     /// eight sliders, so the strength can be changed later and the screen can say "edited" once any of them was moved by
     /// hand. Written by Auto in the same change as the sliders, carried back unchanged by every save of the edit,
-    /// cleared by Reset. Not a slider: `apply_edit` ignores it, a copy, a paste and a preset leave it out, and the
+    /// cleared by Reset. Not a slider: `apply_edit` ignores it, a copy, a paste and a vibe leave it out, and the
     /// sidecar has no key for it.
     auto: Option<AutoEdit>,
 }
@@ -1091,11 +1145,22 @@ pub(crate) struct DevelopEdit {
 pub(crate) struct AutoEdit {
     pub proposed: std::collections::BTreeMap<String, f64>,
     pub strength: f64,
+    /// Auto WB (#739), on a frame the gate took and only then: the as-shot light and the Temp put at `strength` (the pull is scaled in mired, not
+    /// like the other sliders, so the Temp at another strength is found from `shot_k`, and "edited" compares the Temp with `temp`).
+    pub wb: Option<AutoWb>,
+}
+
+/// What Auto WB did to a frame: the as-shot light (K) it pulled from and the Temp (Develop's units) it put.
+#[derive(serde::Deserialize, serde::Serialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub(crate) struct AutoWb {
+    pub shot_k: f64,
+    pub temp: f64,
 }
 
 impl Default for AutoEdit {
     fn default() -> Self {
-        AutoEdit { proposed: std::collections::BTreeMap::new(), strength: 100.0 }
+        AutoEdit { proposed: std::collections::BTreeMap::new(), strength: 100.0, wb: None }
     }
 }
 
@@ -1242,6 +1307,8 @@ pub(crate) struct LocalEdit {
     vibrance: f32,
     texture: f32,
     clarity: f32,
+    /// Smooth (#907): 0..100, how much of the mask's creases and broad ridges is flattened.
+    smooth: f32,
 }
 
 impl MaskEdit {
@@ -1300,6 +1367,7 @@ impl MaskEdit {
                 vibrance: n(l.vibrance),
                 texture: (l.texture / 100.0).clamp(-1.0, storylight_pipeline::TEXTURE_MAX),
                 clarity: n(l.clarity),
+                smooth: (l.smooth / 100.0).clamp(0.0, 1.0),
             },
         };
         // a mask with its eye shut adds nothing: its sliders are zero in the render (zero is exactly "nothing", the tests of #147), while
@@ -1437,6 +1505,20 @@ fn noise_color_for(edit: &DevelopEdit, is_raw: bool) -> f32 {
     per_file(edit.noise_color, DEFAULT_RAW_COLOR_NR, is_raw).clamp(0.0, 100.0)
 }
 
+/// The colour mixer and the colour grading of an edit onto the pipeline params (#79): Lightroom's values over 100, the wheels' hue in degrees; the
+/// bands in Lightroom's order (red, orange, yellow, green, aqua, blue, purple, magenta), the wheels as shadows, midtones, highlights, global.
+fn apply_colour_edit(p: &mut storylight_pipeline::PipelineParams, edit: &DevelopEdit) {
+    let n = |x: f32| x / 100.0;
+    p.hsl_hue = [edit.hsl_hue_red, edit.hsl_hue_orange, edit.hsl_hue_yellow, edit.hsl_hue_green, edit.hsl_hue_aqua, edit.hsl_hue_blue, edit.hsl_hue_purple, edit.hsl_hue_magenta].map(n);
+    p.hsl_sat = [edit.hsl_sat_red, edit.hsl_sat_orange, edit.hsl_sat_yellow, edit.hsl_sat_green, edit.hsl_sat_aqua, edit.hsl_sat_blue, edit.hsl_sat_purple, edit.hsl_sat_magenta].map(n);
+    p.hsl_lum = [edit.hsl_lum_red, edit.hsl_lum_orange, edit.hsl_lum_yellow, edit.hsl_lum_green, edit.hsl_lum_aqua, edit.hsl_lum_blue, edit.hsl_lum_purple, edit.hsl_lum_magenta].map(n);
+    p.grading_hue = [edit.grading_shadows_hue, edit.grading_midtones_hue, edit.grading_highlights_hue, edit.grading_global_hue];
+    p.grading_sat = [edit.grading_shadows_sat, edit.grading_midtones_sat, edit.grading_highlights_sat, edit.grading_global_sat].map(n);
+    p.grading_lum = [edit.grading_shadows_lum, edit.grading_midtones_lum, edit.grading_highlights_lum, edit.grading_global_lum].map(n);
+    p.grading_blending = edit.grading_blending.unwrap_or(50.0).clamp(0.0, 100.0) / 100.0;
+    p.grading_balance = n(edit.grading_balance);
+}
+
 /// Map a UI-unit edit onto the viewport's pipeline params. Shared by the
 /// per-slider `set_params` and the stored-edit path in `open_image`.
 fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
@@ -1468,6 +1550,7 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
     v.params.sharpen_masking = edit.sharpen_masking.clamp(0.0, 100.0) / 100.0;
     v.params.noise_luminance = edit.noise_luminance.clamp(0.0, 100.0) / 100.0;
     v.params.noise_color = noise_color_for(edit, v.is_raw()) / 100.0;
+    apply_colour_edit(&mut v.params, edit);
     // Insets -> origin+size, clamped so a nonsense pair (left+right >= 1) can
     // never produce a zero or negative extent the shader would divide by.
     let l = edit.crop_left.clamp(0.0, 0.9);
@@ -1604,6 +1687,134 @@ async fn mask_overlay_coverage(state: tauri::State<'_, AppState>) -> Result<serd
     Ok(serde_json::json!({ "max": max, "share": share }))
 }
 
+/// The thumbnails of the masks the CPU cannot draw (a brightness or colour rule reads the photo's own pixels), drawn on the GPU at 96 px from
+/// the photo as it is open in Develop (#865): `[{ index, w, h, alpha }]`, `index` counting from 0 as `mask_thumb`'s does, `alpha` the grey
+/// bytes in base64 (white = selected). An error (no photo is open yet) leaves the kind's icon where it is; the UI asks again with the next edit.
+#[tauri::command]
+async fn mask_thumbs(state: tauri::State<'_, AppState>, indices: Vec<usize>) -> Result<serde_json::Value, String> {
+    use base64::Engine;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let which: Vec<u32> = indices.iter().take(storylight_pipeline::masks::MAX_MASKS).map(|&i| i as u32 + 1).collect();
+    state.render.send(render::Msg::MaskThumbs { which, reply: tx });
+    let thumbs = render::await_reply("mask thumbnails", rx).await?;
+    Ok(serde_json::Value::Array(
+        thumbs
+            .into_iter()
+            .map(|(i, w, h, alpha)| serde_json::json!({ "index": i - 1, "w": w, "h": h, "alpha": base64::engine::general_purpose::STANDARD.encode(alpha) }))
+            .collect(),
+    ))
+}
+
+/// The runs of [`look_previews_start`] that can still be stopped: id -> its cancel flag.
+static LOOK_PREVIEWS: std::sync::Mutex<Vec<(u64, storylight_pipeline::CancelFlag)>> = std::sync::Mutex::new(Vec::new());
+
+/// One tile the look browser asks for (#791): `key` is what the card puts the picture under; `kind` is `builtin` and `vibe` (a vibe by `name`), `auto`
+/// (at `share` percent of its proposal) or `profile` (a camera profile by `name`).
+#[derive(serde::Deserialize)]
+struct TileReq {
+    key: String,
+    kind: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    share: Option<f64>,
+    /// An Auto tile: the parts of Auto that are on, and whether Auto Texture is.
+    #[serde(default)]
+    parts: Option<serde_json::Value>,
+    #[serde(default)]
+    texture: bool,
+}
+
+/// The tiles as the engine draws them; one that cannot be made (a vibe that is gone, an unknown kind) is left out, and its card stays without a picture.
+fn tiles_of(cat: &storylight_catalog::Catalog, reqs: &[TileReq]) -> Vec<export::Tile> {
+    reqs.iter()
+        .filter_map(|r| {
+            let look = match r.kind.as_str() {
+                "builtin" => {
+                    let built = storylight_pipeline::builtin_vibes::find(&r.name)?;
+                    let (neutral, developed) = built.looks();
+                    export::TileLook::Solve(neutral, developed, mutations::vibe::colour_values(&mutations::vibe::Vibe::from_builtin(built)))
+                }
+                "vibe" => mutations::vibe::find(cat, &r.name)?.tile_look(),
+                "auto" => export::TileLook::Auto { share: r.share.unwrap_or(100.0), parts: r.parts.clone().unwrap_or_else(|| serde_json::json!({})), texture: r.texture },
+                "profile" => export::TileLook::Profile(r.name.clone()),
+                _ => return None,
+            };
+            Some(export::Tile { key: r.key.clone(), look })
+        })
+        .collect()
+}
+
+/// The look browser's pictures of a photo, made lazily for the Vibes card (#791, from #828 1b): one run per card, one picture per tile, each sent as the
+/// event `look://preview` `{ id, key, src }` (`src` a data URL, 256 px) as soon as it is made, the instant ones first (Auto, a vibe's values), then
+/// the solved ones (built-ins, vibes with a look), then each profile (a decode apiece). The run is stopped by [`look_previews_stop`] (the card closed,
+/// the photo changed) between two pictures. Returns the run's id.
+#[tauri::command]
+async fn look_previews_start(app: tauri::AppHandle, path: String, tiles: Vec<TileReq>) -> Result<u64, String> {
+    use base64::Engine;
+    use tauri::Emitter;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let cancel = storylight_pipeline::CancelFlag::default();
+    LOOK_PREVIEWS.lock().map_err(|e| e.to_string())?.push((id, cancel.clone()));
+    // the pictures are GPU work: off the window thread, like every command that renders
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(cat) = CATALOG.get() {
+            let items = tiles_of(cat, &tiles);
+            let result = export::look_previews(cat, &path, &cancel, &items, &mut |key, jpeg| {
+                let src = format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg));
+                let _ = app.emit("look://preview", serde_json::json!({ "id": id, "key": key, "src": src }));
+            });
+            if let Err(f) = result {
+                if !matches!(f, export::Failure::Cancelled) {
+                    applog::warn("look", &format!("the look previews could not be made: {}", f.message()));
+                }
+            }
+            let _ = app.emit("look://preview-done", serde_json::json!({ "id": id }));
+        }
+        if let Ok(mut v) = LOOK_PREVIEWS.lock() {
+            v.retain(|(i, _)| *i != id);
+        }
+    });
+    Ok(id)
+}
+
+/// Stop a run of [`look_previews_start`] (the card was closed or the photo changed). Nothing if it has ended.
+#[tauri::command]
+async fn look_previews_stop(id: u64) -> Result<(), String> {
+    if let Ok(v) = LOOK_PREVIEWS.lock() {
+        if let Some((_, c)) = v.iter().find(|(i, _)| *i == id) {
+            c.set();
+        }
+    }
+    Ok(())
+}
+
+/// What mask `index` of `masks` really selects, drawn small for its card's thumbnail (#865): `{ w, h, alpha }`, `alpha` the w x h grey bytes
+/// in base64 (white = selected, no Amount). Drawn on the CPU from the stored raster or the gradient, so it costs no GPU pass; `null` for a
+/// mask that reads the photo's colours (a brightness or colour rule, or a reference to one), which keeps the kind's icon until the coverage
+/// pass's readback draws it. `aspect` is the picture's width over its height. The UI keeps what comes back by the mask's settings.
+#[tauri::command]
+async fn mask_thumb(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<serde_json::Value> {
+    // a CPU pass over the stored rasters and a catalog read: off the window thread (CONTRIBUTING 6b)
+    tauri::async_runtime::spawn_blocking(move || mask_thumb_blocking(masks, index, aspect)).await.ok().flatten()
+}
+
+fn mask_thumb_blocking(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<serde_json::Value> {
+    use base64::Engine;
+    let max = storylight_pipeline::masks::MAX_MASKS;
+    let layers = raster_layers(&masks);
+    let ids: Vec<String> = masks.iter().take(max).map(|m| m.id.clone()).collect();
+    let pm: Vec<_> = masks.iter().take(max).map(|m| m.to_pipeline_in(&layers, &ids)).collect();
+    if index >= pm.len() || storylight_pipeline::masks::reads_pixels(&pm, index) {
+        return None;
+    }
+    let rows: Vec<Option<storylight_catalog::MaskRasterRow>> = layers.iter().map(|id| CATALOG.get().and_then(|c| c.mask_raster_get(id).ok().flatten())).collect();
+    let rasters: Vec<Option<(u32, u32, &[u8])>> = rows.iter().map(|r| r.as_ref().map(|r| (r.w, r.h, r.alpha.as_slice()))).collect();
+    let (w, h, alpha) = storylight_pipeline::masks::selection_thumb(&pm, index, &rasters, aspect)?;
+    Some(serde_json::json!({ "w": w, "h": h, "alpha": base64::engine::general_purpose::STANDARD.encode(alpha) }))
+}
+
 /// Every command the app can run: id, label, key bindings, request schema (the
 /// UI seeds its keymap from this; see commands/mod.rs).
 #[tauri::command]
@@ -1705,8 +1916,9 @@ fn probe_lightroom() -> bool {
 /// (app/src-tauri/src/mcp.rs). Nothing is written to disk, so there is no stale
 /// last-known-screen to mislead a reader after the app closes.
 #[tauri::command]
-fn ui_screen_report(state: tauri::State<'_, UiScreen>, screen: String, detail: Option<String>, mode: Option<String>) {
-    let body = serde_json::json!({ "screen": screen, "detail": detail, "mode": mode }).to_string();
+fn ui_screen_report(state: tauri::State<'_, UiScreen>, screen: String, detail: Option<String>, mode: Option<String>, place: Option<serde_json::Value>) {
+    // `place` (#906): where the user is, as the UI knows it: { collection: uuid, stack: name, photo: path, selection: [paths], selected: n }.
+    let body = serde_json::json!({ "screen": screen, "detail": detail, "mode": mode, "place": place }).to_string();
     if let Ok(mut slot) = state.0.lock() {
         *slot = Some(body);
     }
@@ -1876,7 +2088,7 @@ fn claude_code_setup() -> Result<String, String> {
 }
 
 /// Persisted key-binding overrides, as a JSON object of {action: [keys]} —
-/// only entries that differ from `KEYMAP`'s built-in defaults (ui/library.js
+/// only entries that differ from `KEYMAP`'s built-in defaults (ui/library-base.js
 /// merges this over them at startup). `None` when nothing has been rebound.
 #[tauri::command(async)]
 fn keymap_get(cat: tauri::State<'_, CatalogState>) -> Result<Option<String>, String> {
@@ -2210,6 +2422,7 @@ async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
 }
 
 async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
+    let t0 = std::time::Instant::now(); // the answer is timed from here, by how it was made (thumb_stats, #872)
     let Ok(url) = tauri::Url::parse(uri) else {
         return thumb_not_found();
     };
@@ -2232,6 +2445,7 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     if let Some(cat) = CATALOG.get() {
         let (c, p) = (cat.clone(), path.clone());
         if let Ok(Some(bytes)) = tauri::async_runtime::spawn_blocking(move || rendered::thumb(&c, &p, px)).await {
+            thumb_stats::note(thumb_stats::How::Rendered, t0);
             return thumb_ok(bytes);
         }
     }
@@ -2241,6 +2455,7 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     if let Ok(Some(bytes)) =
         tauri::async_runtime::spawn_blocking(move || storylight_ingest::thumbnail_cache_try(&p, px)).await
     {
+        thumb_stats::note(thumb_stats::How::Cache, t0);
         return thumb_ok(bytes);
     }
 
@@ -2255,6 +2470,7 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     .await
     .unwrap_or(false);
     if known_bad {
+        thumb_stats::note(thumb_stats::How::None, t0);
         return thumb_not_found();
     }
 
@@ -2271,8 +2487,12 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     // The permit is for the decode; the bookkeeping below does not hold it (SHL-14).
     drop(permit);
     match made {
-        Ok((Ok(bytes), _)) => thumb_ok(bytes),
+        Ok((Ok(bytes), _)) => {
+            thumb_stats::note(thumb_stats::How::Decode, t0);
+            thumb_ok(bytes)
+        }
         Ok((Err(e), before)) => {
+            thumb_stats::note(thumb_stats::How::None, t0);
             // A failure that comes from what is in the file is deterministic: the same file will
             // fail the same way. Record it so the UI can explain itself and so we stop paying for
             // the decode on every re-render. A failure to read the file at all (a lock, an offline
@@ -2609,6 +2829,10 @@ fn main() {
             set_mask_overlay,
             set_mask_overlay_style,
             mask_overlay_coverage,
+            mask_thumbs,
+            look_previews_start,
+            look_previews_stop,
+            mask_thumb,
             set_zoom_panes,
             list_profiles,
             photo_shot_info,
@@ -2660,8 +2884,16 @@ fn main() {
             ingest_cmds::ingest_destination,
             ingest_cmds::ingest_import,
             ingest_cmds::ingest_delete_from_card,
+            ingest_cmds::ingest_delete_preview,
             ingest_cmds::ingest_reveal,
             library_cmds::library_collections,
+            library_cmds::library_prints,
+            library_cmds::folder_states,
+            library_cmds::library_words_available,
+            library_cmds::describe_words_get,
+            library_cmds::describe_words_set,
+            library_cmds::library_words_search,
+            library_cmds::library_grid,
             privacy::collection_privacy_get,
             privacy::collection_lock_set,
             privacy::collection_unlock,
@@ -2681,6 +2913,7 @@ fn main() {
             library_cmds::library_scores,
             library_cmds::library_shortlist,
             library_cmds::library_dims,
+            library_cmds::library_crops,
             fill::rendered_fill_start,
             fill::rendered_have,
             fill::rendered_refresh,
@@ -2702,7 +2935,6 @@ fn main() {
             library_cmds::library_new_stack,
             library_cmds::library_dissolve_stack,
             library_cmds::library_add_collection,
-            library_cmds::library_new_collection,
             export::photo_export_run,
         ])
         .build(tauri::generate_context!())
@@ -2712,6 +2944,10 @@ fn main() {
             // and let the page ask "Haven't finished moving photos. Quit
             // anyway?" (JW, 2026-08-30). The page answers by calling quit_app,
             // which exits without another close request. Nothing here waits.
+            // The embedding of every photo (a background chore) runs on one thread while the window is in front.
+            if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Focused(front), .. } = &event {
+                storylight_library::describe::set_in_foreground(*front);
+            }
             if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } = &event {
                 let moves = library_cmds::moves_in_progress();
                 let now = std::time::Instant::now();
@@ -2779,6 +3015,20 @@ fn main() {
                 exit_work(app);
             }
         });
+}
+
+#[cfg(test)]
+mod viewport_side_button_tests {
+    use super::*;
+
+    /// #877: the two side buttons over the native photo window reach the page as Back and Forward; no other button does.
+    #[test]
+    fn the_side_buttons_over_the_photo_are_back_and_forward() {
+        assert_eq!(viewport_side_button_event(XBUTTON1), Some("viewport://mouse-back"));
+        assert_eq!(viewport_side_button_event(XBUTTON2), Some("viewport://mouse-forward"));
+        assert_eq!(viewport_side_button_event(0), None);
+        assert_eq!(viewport_side_button_event(3), None);
+    }
 }
 
 #[cfg(test)]
@@ -2930,7 +3180,7 @@ mod mask_tests {
             "masks": [{
                 "id": "a", "name": "Sky", "invert": true, "amount": 80,
                 "components": [{ "op": "subtract", "invert": true, "kind": "luminance", "lo": 25, "lo_feather": 5, "hi": 75, "hi_feather": 10 }],
-                "local": { "exposure": -0.7, "highlights": -40, "clarity": 20 }
+                "local": { "exposure": -0.7, "highlights": -40, "clarity": 20, "smooth": 60 }
             }]
         }))
         .unwrap();
@@ -2941,6 +3191,9 @@ mod mask_tests {
         let Kind::Luminance { lo, lo_feather, hi, hi_feather } = m.components[0].kind else { panic!("a luminance range") };
         assert_eq!((lo, lo_feather, hi, hi_feather), (0.25, 0.05, 0.75, 0.1), "percent become fractions");
         assert_eq!((m.local.exposure, m.local.highlights, m.local.clarity, m.local.contrast), (-0.7, -0.4, 0.2, 0.0), "the local sliders are the global ones' units");
+        assert!((m.local.smooth - 0.6).abs() < 1e-6, "Smooth (#907) is 0..100 over 100");
+        let past: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{ "local": { "smooth": 250 } }, { "local": { "smooth": -5 } }] })).unwrap();
+        assert_eq!((past.masks[0].to_pipeline().local.smooth, past.masks[1].to_pipeline().local.smooth), (1.0, 0.0), "Smooth stays in 0..1");
         // a hue range: degrees stay degrees, the saturation floor is a fraction
         let sky: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{ "components": [{ "kind": "hue", "hue": 725, "width": 40, "feather": 500, "min_sat": 20 }] }] })).unwrap();
         let Kind::Hue { center, width, feather, min_sat } = sky.masks[0].to_pipeline().components[0].kind else { panic!("a hue range") };
@@ -3010,6 +3263,24 @@ mod mask_tests {
 
         // and a pixel that a missing layer reads is nothing
         assert_eq!(b.alpha(storylight_pipeline::masks::Pixel::default()), 0.0);
+    }
+
+    /// #865: the thumbnail command draws a gradient mask on the CPU at the picture's shape, answers null for a brightness rule (which reads
+    /// the photo), and null for an index that is not there.
+    #[test]
+    fn the_mask_thumbnail_is_drawn_for_a_gradient_and_left_to_the_gpu_for_a_colour_rule() {
+        use base64::Engine;
+        let edit: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [
+            { "id": "m-grad", "components": [{ "kind": "linear", "x0": 50, "y0": 10, "x1": 50, "y1": 90 }] },
+            { "id": "m-lum", "components": [{ "kind": "luminance", "lo": 50 }] }
+        ] })).unwrap();
+        let t = mask_thumb_blocking(edit.masks.clone(), 0, 1.5).expect("a gradient is drawn");
+        assert_eq!((t["w"].as_u64(), t["h"].as_u64()), (Some(96), Some(64)));
+        let alpha = base64::engine::general_purpose::STANDARD.decode(t["alpha"].as_str().unwrap()).unwrap();
+        assert_eq!(alpha.len(), 96 * 64);
+        assert!(alpha[2 * 96 + 48] > 250 && alpha[61 * 96 + 48] < 5, "full at the top, nothing at the bottom");
+        assert!(mask_thumb_blocking(edit.masks.clone(), 1, 1.5).is_none(), "a brightness rule is read back from the GPU instead");
+        assert!(mask_thumb_blocking(edit.masks, 5, 1.5).is_none(), "no such mask");
     }
 
     /// #150: a reference stores the target's id; its place is worked out from the ids each time, so a rename or a reorder of the
@@ -3164,6 +3435,34 @@ mod exit_work_tests {
 
 #[cfg(test)]
 mod tests {
+    /// #79: the colour mixer and colour grading keys reach the pipeline params in Lightroom's order and units, and an edit with none of them is neutral.
+    #[test]
+    fn colour_edit_maps_onto_the_pipeline_params() {
+        let mut p = storylight_pipeline::PipelineParams::default();
+        super::apply_colour_edit(&mut p, &DevelopEdit::default());
+        assert_eq!(p.hsl_hue, [0.0; 8]);
+        assert_eq!(p.hsl_sat, [0.0; 8]);
+        assert_eq!(p.hsl_lum, [0.0; 8]);
+        assert_eq!(p.grading_sat, [0.0; 4]);
+        assert_eq!(p.grading_blending, 0.5, "an edit stored before the keys means Lightroom's Blending 50");
+        assert_eq!(p.grading_balance, 0.0);
+        let e = DevelopEdit {
+            hsl_hue_red: 100.0, hsl_hue_magenta: -50.0, hsl_sat_orange: 20.0, hsl_sat_purple: -100.0, hsl_lum_yellow: 10.0, hsl_lum_aqua: -30.0,
+            grading_shadows_hue: 240.0, grading_midtones_sat: 40.0, grading_highlights_lum: -20.0, grading_global_hue: 30.0,
+            grading_blending: Some(80.0), grading_balance: -60.0,
+            ..DevelopEdit::default()
+        };
+        super::apply_colour_edit(&mut p, &e);
+        assert_eq!(p.hsl_hue, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.5]);
+        assert_eq!(p.hsl_sat, [0.0, 0.2, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0]);
+        assert_eq!(p.hsl_lum, [0.0, 0.0, 0.1, 0.0, -0.3, 0.0, 0.0, 0.0]);
+        assert_eq!(p.grading_hue, [240.0, 0.0, 0.0, 30.0], "the wheel hue stays in degrees, in the order shadows, midtones, highlights, global");
+        assert_eq!(p.grading_sat, [0.0, 0.4, 0.0, 0.0]);
+        assert_eq!(p.grading_lum, [0.0, 0.0, -0.2, 0.0]);
+        assert_eq!(p.grading_blending, 0.8);
+        assert_eq!(p.grading_balance, -0.6);
+    }
+
     /// #261: a failed decode is recorded as undecodable only when the file itself is at fault.
     #[test]
     fn a_decode_failure_is_recorded_only_when_the_file_is_at_fault() {

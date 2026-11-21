@@ -21,7 +21,7 @@
         set: "library", // the collection-set-view the library root lists: library | archived | sensitive (#707)
         level: 1, // 1 grid, 2 stack column + drawer, 3 + preview
         stack: null, // the open stack's key
-        view: "stacks", // "stacks" (the collection as stacks) or "shortlist" (#839: the drawer on the synthetic Shortlist stack); kept in step with `stack` by lib() below
+        view: "stacks", // "stacks" (the collection as stacks), "grid" or "bento" (#900: the drawer on the synthetic Grid stack, every photo the Filter lets through, laid out as a grid or a bento); kept in step with `stack` by lib() below
         photo: null, // the cursor (focusFile today); the previewed photo at level 3
         selection: { stacks: [], photos: [], anchor: null, stackAnchor: null }, // anchor: the photo a range starts from; stackAnchor: the card a range of cards starts from
         size: "m",
@@ -35,6 +35,7 @@
         numbers: false, // a big faded number over each photo: its place in the stack's order (the palette word /numbers)
         justified: false, // the drawer's photos in justified rows instead of one size of cell (a switch for trying it)
         scroll: { grid: 0, column: 0, frames: 0 },
+        columnScroll: {}, // the stack column's last scroll position in each collection (its path key -> pixels), for the session: kept when the column closes and when another stack opens (#879)
       },
       // Develop's screen options: the group of sliders showing, the group held back from the picture (before/after), the crop tool and its guide and
       // aspect, the white-balance eyedropper, and the zoom: the centres of the nested zoom windows, {cx, cy} in frame space, level 0 being the whole frame.
@@ -51,6 +52,7 @@
         // profile it rendered with, the photo's lens profile (a name, or null) and whether the correction is on
         model: "", shown: { profile: null, lensProfile: null, lensOn: false } },
       palette: { open: false, query: "", sel: 0, expanded: [] },
+      gantt: { open: false }, // the live timeline docked at the bottom (#817, the palette word /gantt)
       // The HDR merge screen's session (ui/hdr.js): the bracket, its sources, the tab and layout, the merge and its preview, the Eligibility tab's state.
       // `running` is the merge that is running, { bracket, task, by, title, done, total } or null, written by the task facts matched by task id (#848). It is one tree, changed by hdr.set at a path; the old object `hdrState` is a deep proxy over it (ui/state/page.js).
       hdr: { bracketId: null, sources: [], shown: null, tab: "auto", layout: "left", watching: false, view: "photo", camera: null, elig: null, running: null,
@@ -62,10 +64,10 @@
       import: { device: null, expanded: [], selected: [], anyway: [], basket: { keys: [], name: "", edited: false, open: ["contents", "options", "confirm"], deleteAfter: false, target: "", renameOn: false, renameText: "", autoWb: false, autoColor: false, stay: false } },
       settings: { section: "import" },
       // Per-viewer options that are not a screen's own state: which notices the user dismissed (the red notice's reason, the count of unwritable
-      // sidecars, whether the Lightroom warning), which Develop sections are collapsed (section index -> bool), and the controls of the Presets
+      // sidecars, whether the Lightroom warning), which Develop sections are collapsed (section index -> bool), and the controls of the Vibes
       // menu and of Auto fix (strength in percent; pooled = one set of values for a whole stack)
       titleParts: [], // the window title's parts, outermost last: what the callers of setWindowTitle said is where the user is
-      prefs: { redNoticeDismissed: null, sidecarNoticeDismissed: 0, lrWarningDismissed: false, sectionCollapsed: {}, presetStrength: 100, presetPooled: false, autoFixStrength: 100 }, // the Settings tab: the section showing (remembered in browser storage, read into the store at start)
+      prefs: { redNoticeDismissed: null, sidecarNoticeDismissed: 0, lrWarningDismissed: false, sectionCollapsed: {}, mixerBand: "red", gradeWheel: "shadows", vibeStrength: 100, vibePooled: false, autoFixStrength: 100, autoParts: { exposure: true, tone: true, colour: true, wb: true, texture: true } }, // the Settings tab: the section showing (remembered in browser storage, read into the store at start)
     },
     data: {
       collections: {}, // uuid -> collection
@@ -79,8 +81,8 @@
       photos: {}, // path -> { flag, label, score, ... }; a photo with no entry has no flag
       pending: {}, // request id -> { paths, before: { path: flag } }: optimistic changes not yet confirmed
       // The app's own facts and settings that are not a collection's: the key overrides the user set, the registry's key bindings, the developer settings
-      // and server status, whether developer mode is on, the build's version info, the copied Develop settings (the clipboard) and the presets list
-      app: { keymapOverrides: {}, registryBindings: [], devSettings: null, devServer: null, devModeOn: false, buildInfo: null, settingsClipboard: null, presetList: [] },
+      // and server status, whether developer mode is on, the build's version info, the copied Develop settings (the clipboard) and the vibes list
+      app: { keymapOverrides: {}, registryBindings: [], devSettings: null, devServer: null, devModeOn: false, buildInfo: null, settingsClipboard: null, vibeList: [] },
       // The library. ONE copy of each collection: byPath holds the objects ({ name, path, count, cover, ... }) by path key, `order` is the listing as a
       // list of keys, and `open` is the key of the open collection (it may be a collection the listing does not hold, opened from Home before the
       // listing loaded: it is kept in byPath all the same). Also its sub-collections, the grouping parameters in force (the Stack menu's slider), and
@@ -132,18 +134,18 @@
   /// The paths of a stack's photos, whichever shape it has (a grouping has `frames`, a plain stack `photos`).
   S.stackPhotos = (s) => s.photos || (s.frames || []).map((f) => f.path);
 
-  // The Shortlist view (#839) is the stack drawer opened on a SYNTHETIC stack, which has this key. It is DERIVED (S.shortlistStack below), never put
+  // The Grid view (#839) is the stack drawer opened on a SYNTHETIC stack, which has this key. It is DERIVED (S.gridStack below), never put
   // among data.stacks and never in data.stackOf: those are the real stacks and the photo-to-stack index that reconcile and merges read.
-  S.SHORTLIST_KEY = "(shortlist)";
-  /// The shortlisted photos' frame objects (the real ones, from the open collection's stacks), in the collection's sort order: each photo sorts as a
-  /// stack of one, the way the grid sorts singles. `root.sortStacks` is ui/sort.js (absent in Node: the stored order then).
-  S.shortlistFrames = (data, sortKey) => {
+  S.GRID_KEY = "(grid)";
+  /// Every photo's frame object (the real ones, from the open collection's stacks), in the collection's sort order: each photo sorts as a
+  /// stack of one, the way the grid sorts singles. The Filter narrows what the drawer shows of them, nothing here does (#900). `root.sortStacks` is ui/sort.js (absent in Node: the stored order then).
+  S.gridFrames = (data, sortKey) => {
     const out = [];
     const seen = new Set();
     for (const s of data.open || []) {
       for (const f of s.frames || []) {
         const k = keyOf(f.path);
-        if (seen.has(k) || !(data.photos[k] || {}).shortlisted) continue;
+        if (seen.has(k)) continue;
         seen.add(k);
         out.push(f);
       }
@@ -154,25 +156,26 @@
   };
   // loose: a memo of the derived stack, so reading it costs nothing until the photos, the collection's stacks or the sort change
   let slMemo = { open: null, photos: null, sort: null, stack: null };
-  /// The synthetic stack the Shortlist view shows: { key, name, frames }, derived from the store. The same object while its frames are the same.
-  S.shortlistStack = (view, data) => {
+  /// The synthetic stack the Grid and Bento views show: { key, name, frames }, derived from the store. The same object while its frames are the same.
+  S.gridStack = (view, data) => {
     const sort = view.library.sort.collection;
     if (slMemo.open === data.open && slMemo.photos === data.photos && slMemo.sort === sort && slMemo.stack) return slMemo.stack;
-    const frames = S.shortlistFrames(data, sort);
+    const frames = S.gridFrames(data, sort);
     const prev = slMemo.stack;
     const stack = prev && prev.frames.length === frames.length && prev.frames.every((f, i) => f === frames[i])
       ? prev
-      : { key: S.SHORTLIST_KEY, name: "Shortlist", synthetic: true, is_stack: false, count: frames.length, frames };
+      : { key: S.GRID_KEY, name: "Grid", synthetic: true, is_stack: false, count: frames.length, frames };
     slMemo = { open: data.open, photos: data.photos, sort, stack };
     return stack;
   };
-  /// The stack under a key: the real one from data.stacks, or the derived Shortlist stack.
-  S.stackByKey = (view, data, key) => (key === S.SHORTLIST_KEY ? S.shortlistStack(view, data) : key ? data.stacks[key] || null : null);
+  /// The stack under a key: the real one from data.stacks, or the derived Grid stack.
+  S.stackByKey = (view, data, key) => (key === S.GRID_KEY ? S.gridStack(view, data) : key ? data.stacks[key] || null : null);
 
   const lib = (view, patch) => {
-    // view.library.view follows the open stack: "shortlist" exactly while the synthetic stack is the open one
+    // view.library.view follows the open stack: "grid" or "bento" exactly while the synthetic stack is the open one
     if ("stack" in patch && !("view" in patch)) {
-      const want = patch.stack === S.SHORTLIST_KEY ? "shortlist" : "stacks";
+      const was = view.library.view;
+      const want = patch.stack === S.GRID_KEY ? (was === "bento" ? "bento" : "grid") : "stacks";
       if (view.library.view !== want) patch = Object.assign({}, patch, { view: want });
     }
     const library = with_(view.library, patch);
@@ -214,12 +217,15 @@
     return same(lib(v, { stack: key || null, level }), d);
   });
   def("library.stack.close", (v, d) => same(lib(v, { stack: null, level: 1 }), d));
-  /// The collection's view (#839): "shortlist" opens the synthetic Shortlist stack at level 2 (the cursor and the selection start empty), "stacks"
-  /// closes it (the grid; with a real stack open it changes nothing but the name).
+  /// The collection's view (#839, #900): "grid" and "bento" open the synthetic Grid stack at level 2 (the cursor and the selection start empty; with it
+  /// already open they only change how it is laid out), "stacks" closes it (the stack cards; with a real stack open it changes nothing but the name).
   def("library.view.set", (v, d, { view }) => {
-    if (view !== "stacks" && view !== "shortlist") throw new Error(`${view} is not a collection view`);
-    if (view === "shortlist") return same(lib(v, { stack: S.SHORTLIST_KEY, level: 2, photo: null }), d);
-    return same(v.library.stack === S.SHORTLIST_KEY ? lib(v, { stack: null, level: 1, photo: null }) : lib(v, { view: "stacks" }), d);
+    if (view !== "stacks" && view !== "grid" && view !== "bento") throw new Error(`${view} is not a collection view`);
+    if (view === "grid" || view === "bento") {
+      if (v.library.stack === S.GRID_KEY) return same(lib(v, { view }), d);
+      return same(lib(lib(v, { view }), { stack: S.GRID_KEY, level: 2, photo: null }), d);
+    }
+    return same(v.library.stack === S.GRID_KEY ? lib(v, { stack: null, level: 1, photo: null }) : lib(v, { view: "stacks" }), d);
   });
   def("library.level.set", (v, d, { level }) => {
     if (![1, 2, 3].includes(level)) throw new Error(`level ${level} is not 1, 2 or 3`);
@@ -242,6 +248,11 @@
     });
     return same(lib(v, { selection: next }), d);
   });
+  def("library.columnScroll.set", (v, d, { path, top }) => {
+    const k = String(path || "").toLowerCase();
+    const t = Math.max(0, Math.round(Number(top) || 0));
+    return same(v.library.columnScroll[k] === t || !k ? v : lib(v, { columnScroll: Object.assign({}, v.library.columnScroll, { [k]: t }) }), d);
+  });
   def("library.size.set", (v, d, { size }) => same(lib(v, { size }), d));
   def("library.flagFilter.set", (v, d, { filter }) => same(lib(v, { flagFilter: filter }), d));
   def("library.collectionSet.set", (v, d, { set }) => same(lib(v, { set: set === "archived" || set === "sensitive" ? set : "library" }), d));
@@ -262,6 +273,9 @@
   def("full.open", (v, d, { stack, paths, index, level, cx, cy, fromPreview }) => same(lib(v, { full: { stack, paths, index, level: level || 0, cx: cx ?? 0.5, cy: cy ?? 0.5, fromPreview: !!fromPreview } }), d));
   def("full.patch", (v, d, { patch }) => (v.library.full ? same(lib(v, { full: with_(v.library.full, patch) }), d) : same(v, d)));
   def("full.close", (v, d) => same(v.library.full === null ? v : lib(v, { full: null }), d));
+
+  // --- view: the live timeline (#817) ---
+  def("gantt.open.set", (v, d, { on }) => same(with_(v, { gantt: with_(v.gantt, { open: !!on }) }), d));
 
   // --- view: the palette ---
   def("palette.open", (v, d) => same(with_(v, { palette: with_(v.palette, { open: true, query: "", sel: 0, expanded: [] }) }), d));
@@ -290,7 +304,7 @@
   /// One stack put among the open collection's stacks (replacing the one with its key): for a stack that was built outside the scan (a test's, a lone
   /// photo's). A stack without a key is given "(open stack)". The open collection's order and list are not touched.
   def("fact/stack.put", (v, d, { stack }) => {
-    if (stack.key === S.SHORTLIST_KEY) return same(v, d); // the Shortlist view's synthetic stack is derived, never one of the stacks (#839)
+    if (stack.key === S.GRID_KEY) return same(v, d); // the Grid view's synthetic stack is derived, never one of the stacks (#839)
     const key = stack.key || "(open stack)";
     const g = stack.key ? stack : Object.assign({}, stack, { key });
     const stackOf = Object.assign({}, d.stackOf);

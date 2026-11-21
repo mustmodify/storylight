@@ -5,6 +5,9 @@
   <title>Storylight</title>
   <style>
     :root {
+      /* The global overlay tiers (STYLE.md "Z-index"): pick a tier by ROLE and use its variable, never a bigger number. Inside a tier a
+         calc() offset keeps an order that already existed (the tasks panel over the palette, the full view over the drawer). */
+      --z-sticky: 100; --z-drawer: 200; --z-popover: 300; --z-menu: 400; --z-drag: 500; --z-modal: 600; --z-splash: 9000;
       --bg: #1c1c1f;
       --panel: #242428;
       --raised: #2b2b30;
@@ -15,9 +18,15 @@
       --good: #6fae7a;
       --bad: #cd5a55;
       --line: #333338;
+      --mask: #39c3d4; --mask-dark: #11343a; --mask-tint: #152a30; /* the open mask's scope (#853) */
     }
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body { height: 100%; }
+    html { background: var(--bg); }
+    /* The aurora (#137, ui/aurora.js): a glow canvas behind everything; the panels turn plain see-through (no backdrop blur: it costs GPU every frame) */
+    #aurora-sky { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: -1; display: none; pointer-events: none; }
+    body.aurora-on { background: transparent; --panel: rgba(30, 30, 34, 0.56); --raised: rgba(44, 44, 50, 0.62); }
+    body.aurora-on header { background: rgba(24, 24, 27, 0.6); }
     body {
       background: var(--bg);
       color: var(--text);
@@ -107,7 +116,7 @@
     }
     /* Click-open breakdown of the component scores (no nav — just the numbers). */
     #health-dropdown {
-      position: fixed; z-index: 50; min-width: 250px;
+      position: fixed; z-index: var(--z-popover); min-width: 250px;
       background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
       box-shadow: 0 10px 30px rgba(0,0,0,.5); padding: 7px; font-size: 13px;
     }
@@ -261,6 +270,7 @@
     .an-chip-x { display: none; margin-left: 5px; cursor: pointer; opacity: .7; }
     .an-chip:hover .an-chip-x { display: inline; }
     .an-chip-x:hover { opacity: 1; }
+    .an-chip-note { margin-left: 5px; font-size: 0.85em; opacity: 0.72; font-variant-numeric: tabular-nums; }
     .an-chip-pencil { margin-right: 4px; font-size: .9em; opacity: .8; }
     .an-chip-removed { opacity: .45; text-decoration: line-through; cursor: pointer; }
     .an-chip-x::before { content: "\00d7"; }
@@ -447,7 +457,12 @@
     }
     .keymap-key:hover { border-color: var(--dim); }
     .keymap-key.capturing { border-color: var(--accent); color: var(--accent); }
-    .keymap-alt { color: var(--faint); font-size: 11.5px; }
+    .keymap-keys { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .keymap-chip { display: inline-flex; align-items: center; gap: 2px; }
+    .keymap-x { background: none; border: 0; color: var(--faint); cursor: pointer; font-size: 14px; line-height: 1; padding: 0 3px; }
+    .keymap-x:hover { color: var(--text); }
+    .keymap-add { font-size: 11.5px; }
+    .keymap-add.capturing { color: var(--accent); }
     /* Reorderable list (Settings → Develop → Technical card order). */
     .order-list { display: flex; flex-direction: column; gap: 2px; }
     .order-row { display: flex; align-items: center; gap: 8px; padding: 1px 0; }
@@ -510,6 +525,22 @@
     .group-actions { display: flex; gap: 4px; margin-top: -8px; }
     .group-actions > .hmenu:last-child { margin-left: auto; } /* Utilities alone at the right end of the row (#804) */
     .group-actions[hidden] { display: none; }
+    /* the Auto split button: Auto runs it with the saved options, the arrow opens the card of what it changes (#864) */
+    .dev-autobar { position: relative; margin-top: -8px; }
+    .dev-autobar[hidden] { display: none; }
+    .auto-split { display: flex; }
+    .auto-split .hbtn { border-radius: 5px; }
+    .auto-split .auto-go { border-top-right-radius: 0; border-bottom-right-radius: 0; flex: 1; justify-content: center; }
+    .auto-split .hmenu { display: flex; position: static; } /* the card sits under the whole bar, not under the arrow */
+    .auto-split .auto-caret { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 6px 9px; }
+    .auto-split .hbtn:disabled { opacity: .45; cursor: default; }
+    .auto-split .hbtn:disabled:hover { border-color: var(--line); }
+    .dev-autobar .hcard { left: 0; right: 0; min-width: 0; }
+    .auto-part { align-items: flex-start; }
+    .auto-part small { display: block; color: var(--dim); font-size: 11px; line-height: 1.3; }
+    .auto-card-strength { display: block; padding: 6px 8px 2px; color: var(--dim); }
+    .auto-card-strength span { display: flex; justify-content: space-between; margin-bottom: 4px; }
+    .auto-card-strength output { color: var(--text); font-variant-numeric: tabular-nums; }
     /* Secondary button: an outline, no fill. Neither `.btn` nor `.geo-btn` is
        one (both sit on `--raised`), and it is named generically for other
        secondary buttons. These act ON the group above them, so they must not
@@ -819,6 +850,21 @@
       background: #131315; display: block; border: 1px solid var(--line);
     }
     .coll-card.missing img { opacity: .3; }
+    /* Prints (#871): a collection drawn as a fanned stack of its photos, the stack tile's own sheets, in place of one cover */
+    .coll-card .stack.print { cursor: pointer; touch-action: auto; aspect-ratio: 4 / 3; padding: 6px 10px; box-sizing: border-box; }
+    .coll-card .stack.print .sheet { inset: 6px 14%; }
+    .coll-card.locked .stack.print { opacity: .5; }
+    /* The Grid view (#871, ui/libgrid.js): headers and tiles placed by the script inside one block as tall as all of them */
+    .lg-wrap { position: relative; }
+    .lg-head, .lg-tile { position: absolute; box-sizing: border-box; }
+    .lg-head { cursor: pointer; overflow: hidden; }
+    .lg-head h3 { font-size: 14.5px; font-weight: 600; margin: 4px 0 0; line-height: 1.3; }
+    .lg-head small { color: var(--dim); font-variant-numeric: tabular-nums; }
+    .lg-head.shut { opacity: .6; }
+    .lg-tile { cursor: pointer; border-radius: 4px; overflow: hidden; background: #131315; }
+    .lg-tile img { width: 100%; height: 100%; object-fit: cover; display: block; border: 0; }
+    .lg-tile:hover { outline: var(--photo-border-w-selected, 2px) solid var(--accent); outline-offset: -2px; }
+    .coll-card .stack.print .sheet img { aspect-ratio: auto; border: 0; border-radius: 0; }
     .coll-card h3 { font-size: 14.5px; font-weight: 600; margin-top: 9px; line-height: 1.3; }
     .coll-card small { color: var(--dim); font-variant-numeric: tabular-nums; }
 
@@ -835,6 +881,9 @@
     .collection-head h2 {
       font-size: 30px; font-weight: 500; letter-spacing: -.01em; line-height: 1.15;
     }
+    .collection-head h2.renamable { cursor: text; width: fit-content; max-width: 100%; }
+    .collection-head h2.renamable:hover { text-decoration: underline dotted var(--dim); text-underline-offset: 6px; }
+    .collection-head h2 .collection-title-input { font-size: 30px; font-weight: 500; width: 100%; margin-left: 0; }
 
     /* a grouping drawn as a stack of prints */
     /* Spread apart, and a fifth column when there is room (#608). The columns are 235px at
@@ -892,7 +941,7 @@
     .tile-spin { position: absolute; left: 8px; top: 8px; z-index: 60; width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; box-shadow: 0 0 0 2px rgba(0,0,0,.45); animation: palette-spin .8s linear infinite; pointer-events: none; }
     .stack.standin::after { content: ""; position: absolute; right: 8px; bottom: 8px; z-index: 50; width: 9px; height: 9px; border-radius: 50%; background: #e0a43a; box-shadow: 0 0 0 2px rgba(0,0,0,.55); pointer-events: none; }
     .drag-ghost {
-      position: fixed; z-index: 999; pointer-events: none; opacity: .9;
+      position: fixed; z-index: var(--z-drag); pointer-events: none; opacity: .9;
       filter: drop-shadow(0 10px 22px rgba(0,0,0,.65)); transform: scale(.9) rotate(-2deg);
     }
     .stack.dragging { opacity: .35; cursor: grabbing; }
@@ -940,7 +989,7 @@
     /* The command palette (ui/palette.js) hovers over the page (#683): fixed under the header, or at the
        bottom edge, on the popover tier (STYLE.md), so the page under it does not move. Over
        Develop's native photo window a hole is cut in that window (cutout.rs). */
-    .palette { position: fixed; left: 0; right: 0; top: 44px; z-index: 300; box-shadow: 0 6px 18px rgba(0,0,0,.4); background: var(--panel); border-bottom: 1px solid var(--line); padding: 6px 12px; }
+    .palette { position: fixed; left: 0; right: 0; top: 44px; z-index: var(--z-popover); box-shadow: 0 6px 18px rgba(0,0,0,.4); background: var(--panel); border-bottom: 1px solid var(--line); padding: 6px 12px; }
     .palette.bottom { top: auto; bottom: 0; box-shadow: 0 -6px 18px rgba(0,0,0,.4); }
     .palette[hidden] { display: none; }
     .palette-line { display: flex; align-items: center; gap: 6px; }
@@ -995,19 +1044,17 @@
     body.winnow-view #library-body, body.winnow-view .stack-loupe .loupe-head { display: none !important; }
     body.winnow-view .palette:not(.bottom) { top: 0; } /* the command palette stays usable in Winnow, at the top of the window (#846) */
     body.winnow-view .stack-loupe, body.winnow-view.preview-view-open .stack-loupe {
-      position: fixed; inset: 0; width: auto; border: 0; border-radius: 0; box-shadow: none; background: #08070b; z-index: 200; transition: none;
+      position: fixed; inset: 0; width: auto; border: 0; border-radius: 0; box-shadow: none; background: #08070b; z-index: var(--z-drawer); transition: none;
     }
-    body.winnow-view .stack-loupe .loupe-scroll { padding: 8px; scrollbar-gutter: auto; overflow: hidden; }
-    .stack-loupe .frame-grid.winnow {
-      display: grid; grid-template-columns: repeat(var(--winnow-cols, 2), var(--winnow-cell-w, 1fr));
-      grid-auto-rows: var(--winnow-cell-h, 240px); gap: 8px; padding: 0;
-      justify-content: center; align-content: center; justify-items: center; align-items: center;
-    }
+    /* the header (the counts line and the controls) has a band of its own above the photos (#914 note 4: it ran over the first photo); the pages' layout is worked out
+       from the room under it, since it reads the scroll area less its padding */
+    :root { --wv-band: 40px; }
+    body.winnow-view .stack-loupe .loupe-scroll { padding: var(--wv-band) 8px 8px; scrollbar-gutter: auto; overflow: hidden; }
+    /* The Survey layout (#904): equal cells; JS sizes the container to its columns and each figure to its photo, with margins that make up its cell */
+    .stack-loupe .frame-grid.winnow { display: flex; flex-wrap: wrap; justify-content: center; align-content: center; gap: 8px; padding: 0; }
     .stack-loupe .frame-grid.winnow figure { min-width: 0; min-height: 0; position: relative; overflow: hidden; }
     .stack-loupe .frame-grid.winnow figure.winnow-off { display: none; }
-    /* Mixed orientations (#594): rows that share a height, JS sets each figure's size. */
-    .stack-loupe .frame-grid.winnow.winnow-rows { display: flex; flex-wrap: wrap; justify-content: center; align-content: center; gap: 8px; }
-    .stack-loupe .frame-grid.winnow.winnow-rows figure { flex: 0 0 auto; }
+    .stack-loupe .frame-grid.winnow figure { flex: 0 0 auto; }
     .stack-loupe .frame-grid.winnow figure .winnow-zoom { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 2; background: #000; }
     .stack-loupe .frame-grid.winnow figure .winnow-note { position: absolute; left: 6px; bottom: 6px; z-index: 3; background: rgba(0,0,0,.7); color: #ffd47a; font-size: 11px; padding: 2px 7px; border-radius: 5px; pointer-events: none; }
     /* Bare photos (the default): the figure IS the photo; the name and the trophy show faintly over it on hover, the badges not at all,
@@ -1021,24 +1068,26 @@
     .stack-loupe.wv-bare .frame-grid.winnow figure.selected::before, .stack-loupe.wv-bare .frame-grid.winnow figure.focus::before,
     .stack-loupe.wv-bare .frame-grid.winnow figure.pick::before, .stack-loupe.wv-bare .frame-grid.winnow figure.reject::before { left: 0; top: 0; right: 0; bottom: 0; }
     .stack-loupe.wv-bare .frame-grid.winnow figure.selected::before { background-position: 0 0; background-size: 100% 100%; background-origin: padding-box; }
+    /* #914 note 3: a pick or a reject has a 1px dark ring just inside its border, so the green and the red read on a light photo as well as a dark one */
+    .stack-loupe .frame-grid.winnow figure.pick::before, .stack-loupe .frame-grid.winnow figure.reject::before { box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .7); }
     /* The overlays take no room: the counts at the top left, the controls at the top right and the page arrows at the bottom
        right, the last two fading out when the pointer has been still (.wv-idle). */
-    .wv-counts { position: fixed; left: 14px; top: 10px; z-index: 210; font-size: 12px; color: rgba(255,255,255,.62); pointer-events: none;
+    .wv-counts { position: fixed; left: 14px; top: 10px; max-width: calc(100vw - 340px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; z-index: calc(var(--z-drawer) + 10); font-size: 12px; color: rgba(255,255,255,.62); pointer-events: none;
       text-shadow: 0 1px 3px rgba(0,0,0,.95), 0 0 12px rgba(0,0,0,.85); }
     .wv-counts .pick { color: var(--good); font-weight: 400; }
     .wv-counts .rej { color: var(--bad); font-weight: 400; }
-    .wv-top { position: fixed; right: 14px; top: 10px; z-index: 210; display: flex; align-items: center; gap: 8px; transition: opacity .3s; }
+    .wv-top { position: fixed; right: 14px; top: 10px; z-index: calc(var(--z-drawer) + 10); display: flex; align-items: center; gap: 8px; transition: opacity .3s; }
     .wv-top .winnow-pass { color: var(--dim); font-size: 12px; text-shadow: 0 1px 3px rgba(0,0,0,.95); }
     .wv-top button, .winnow-nav button { background: rgba(10,9,14,.72); border: 1px solid var(--line, #444); color: var(--text); border-radius: 6px; padding: 2px 9px; cursor: pointer; font-size: 12px; }
     .wv-top button:disabled, .winnow-nav button:disabled { opacity: .4; cursor: default; }
     .wv-top button.on { background: var(--accent); color: #111; }
     .winnow-nav { display: inline-flex; align-items: center; gap: 8px; margin: 0; }
     body.winnow-view .winnow-nav .winnow-page { display: none; } /* the counts line says the page */
-    body.winnow-view .stack-loupe .loupe-foot { position: fixed; right: 14px; bottom: 12px; z-index: 210; padding: 0; border: 0; background: none; transition: opacity .3s; }
+    body.winnow-view .stack-loupe .loupe-foot { position: fixed; right: 14px; bottom: 12px; z-index: calc(var(--z-drawer) + 10); padding: 0; border: 0; background: none; transition: opacity .3s; }
     .stack-loupe.wv-idle .wv-top, .stack-loupe.wv-idle .loupe-foot { opacity: 0; pointer-events: none; }
     .winnow-btn.on { background: var(--accent); color: #111; }
     /* Full-view (#605): the whole window, a sheet over the drawer tier (STYLE.md: 200). */
-    .fullview { position: fixed; inset: 0; z-index: 200; background: #050408; display: flex; align-items: center; justify-content: center; }
+    .fullview { position: fixed; inset: 0; z-index: calc(var(--z-drawer) + 5); background: #050408; display: flex; align-items: center; justify-content: center; }
     .fullview[hidden] { display: none; }
     /* The flag glow (#614): around the picture itself, not the window. A drop-shadow follows the
        drawn pixels, so the letterbox is left alone and the photo's own pixels are untouched.
@@ -1080,9 +1129,19 @@
        Just under the drawer's own layer. Grey behind every photo (#670). The photo and the info are placed by pvGeometry:
        the info beside the photo when there is room, under it when not (#731). No glow here: the halo of #614 stays in
        full-view only. */
-    .preview-view { position: fixed; z-index: 39; background: #3a3a3e; }
+    .preview-view { position: fixed; z-index: calc(var(--z-drawer) - 10); background: #3a3a3e; }
     .preview-view[hidden] { display: none; }
-    .preview-view .pv-photo { position: absolute; }
+    .preview-view .pv-photo { position: absolute; overflow: hidden; }
+    /* #881: the full-view magnifier in the photo's top-right corner (#867's icon button, a 24 px outline glass, teal on hover); the head button's » replaces its ✕ while preview-view is open */
+    .preview-view .pv-magnify { position: absolute; top: 8px; right: 8px; width: 36px; height: 36px; background: rgba(0, 0, 0, .35); color: #e8e8e8; z-index: 3; }
+    .preview-view .pv-magnify:hover { background: rgba(0, 0, 0, .55); }
+    .preview-view .pv-magnify .mask-ico { width: 24px; height: 24px; }
+    .stack-loupe [data-act="back"] .hb-exp { display: none; }
+    .stack-loupe [data-act="back"] .mask-ico { width: 16px; height: 16px; vertical-align: -3px; }
+    .stack-loupe .hb-closestack { display: none; } /* in the plain drawer the single button is already the ✕ (#899) */
+    body.preview-view-open .stack-loupe .hb-closestack { display: inline-block; }
+    body.preview-view-open .stack-loupe [data-act="back"] .hb-x { display: none; }
+    body.preview-view-open .stack-loupe [data-act="back"] .hb-exp { display: inline; }
     .preview-view img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; }
     .preview-view .pv-pic { opacity: 0; }
     .preview-view .pv-pic.shown { opacity: 1; }
@@ -1090,53 +1149,64 @@
        pick, red for a reject, none when unflagged (the trophy has no colour of its own, #782). */
     .preview-view[data-flag="pick"] .pv-photo { outline: var(--photo-border-w-active) solid var(--good); outline-offset: 2px; }
     .preview-view[data-flag="reject"] .pv-photo { outline: var(--photo-border-w-active) solid var(--bad); outline-offset: 2px; }
-    .preview-view .pv-info { position: absolute; display: flex; flex-direction: column; gap: 8px; min-width: 0; font-size: 13px; color: var(--text); }
-    .preview-view .pv-l1 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    /* #914 note 2: the line under the photo (name, place in the stack, caption, flag control, Edit) */
+    .preview-view .pv-line { position: absolute; display: flex; align-items: center; gap: 14px; min-width: 0; font-size: var(--pv-fs, 13px); color: var(--text); }
+    .preview-view .pv-l1 { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; max-width: 34%; min-width: 0; }
     .preview-view .pv-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .preview-view[data-flag="reject"] .pv-name { color: var(--bad); }
     .preview-view .pv-trophy { display: none; flex: 0 0 auto; font-size: 14px; line-height: 1; }
     .preview-view[data-trophy="1"] .pv-trophy { display: inline-block; }
     /* The caption reads as text, not a box (#731): a faint dotted underline and a text cursor. Click edits it in place. */
-    .preview-view .pv-cap { min-height: 32px; box-sizing: border-box; padding: 6px 0; line-height: 20px; cursor: text; overflow-wrap: anywhere; text-decoration: underline dotted rgba(255,255,255,.28); text-underline-offset: 3px; outline: none; }
+    .preview-view .pv-cap { flex: 1 1 0; min-width: 0; min-height: 32px; box-sizing: border-box; padding: 6px 0; line-height: 20px; cursor: text; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-decoration: underline dotted rgba(255,255,255,.28); text-underline-offset: 3px; outline: none; }
     .preview-view .pv-cap.dim { color: var(--dim); }
     .preview-view .pv-cap:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
-    .preview-view .pv-cap.editing { padding: 0; text-decoration: none; }
+    .preview-view .pv-cap.editing { padding: 0; text-decoration: none; position: relative; overflow: visible; }
+    .preview-view .pv-cap.editing .pv-cap-edit { position: absolute; left: 0; right: 0; bottom: -6px; z-index: 7; } /* the editor grows up over the photo's foot */
     .preview-view .pv-cap-edit { display: block; width: 100%; box-sizing: border-box; padding: 6px 8px; font: inherit; line-height: 18px; color: var(--text); background: rgba(0,0,0,.25); border: 1px solid var(--line, #3a3a40); border-radius: 4px; resize: none; overflow: hidden; }
     .preview-view .pv-cap-edit:focus { outline: 1px solid var(--accent, #d9a441); }
-    .preview-view[data-layout="under"] .pv-cap:not(.editing) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     /* The details are labelled rows (#845): label dim, value in the text colour, the type size set from the window (--pv-fs, previewview.js). Beside the
        photo they are one column; under it they use the width, as many columns of rows as fit. */
-    .preview-view .pv-details { display: grid; grid-template-columns: repeat(auto-fill, minmax(15em, 1fr)); gap: 2px 1.6em; font-size: var(--pv-fs, 13px); }
-    .preview-view .pv-details[hidden] { display: none; }
-    .preview-view .pv-details.over { position: absolute; left: 10px; bottom: 10px; z-index: 6; grid-template-columns: auto; padding: 8px 12px; border-radius: 8px; background: rgba(10,9,14,.78); }
+    /* the details drawer (#914 note 2): over the photo's right edge, below the two buttons; its rows stay in the page when it is shut */
+    .preview-view .pv-details { position: absolute; top: 52px; right: 0; width: min(320px, 85%); max-height: calc(100% - 60px); overflow: auto; z-index: 4; box-sizing: border-box; padding: 10px 14px; border-radius: 8px 0 0 8px; background: rgba(10,9,14,.88); font-size: var(--pv-fs, 13px);
+      transform: translateX(100%); visibility: hidden; transition: transform .18s ease-out, visibility 0s linear .18s; }
+    .preview-view[data-info="open"] .pv-details { transform: translateX(0); visibility: visible; transition: transform .18s ease-out, visibility 0s; }
+    @media (prefers-reduced-motion: reduce) { .preview-view .pv-details { transition: none; } }
+    .preview-view .pv-info-btn { position: absolute; top: 8px; right: 52px; width: 36px; height: 36px; background: rgba(0, 0, 0, .35); color: #e8e8e8; z-index: 5; }
+    .preview-view .pv-info-btn:hover { background: rgba(0, 0, 0, .55); }
+    .preview-view .pv-info-btn.on { color: var(--mask); background: rgba(57, 195, 212, .22); }
+    .preview-view .pv-info-btn .mask-ico { width: 24px; height: 24px; }
     .preview-view .pv-drow { display: flex; gap: .6em; min-width: 0; }
     .preview-view .pv-dk { flex: 0 0 6.2em; color: var(--dim); }
     .preview-view .pv-dv { min-width: 0; color: var(--text); overflow-wrap: anywhere; }
     .preview-view .pv-name { font-size: calc(var(--pv-fs, 13px) * 1.25); font-weight: 600; }
     /* One flag control (#731): a word, not an icon; its keys show only when the menu is open. */
-    .preview-view .pv-flagctl { position: relative; align-self: flex-start; }
+    .preview-view .pv-flagctl { position: relative; flex: none; }
     .preview-view .pv-flagbtn { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px; font: inherit; color: var(--dim); background: transparent; border: 1px solid var(--line, #3a3a40); border-radius: 6px; cursor: pointer; }
     .preview-view[data-flag="pick"] .pv-flagbtn { color: var(--good); }
     .preview-view[data-flag="reject"] .pv-flagbtn { color: var(--bad); }
     .preview-view .pv-flagbtn:hover { background: rgba(255,255,255,.06); }
-    .preview-view .pv-flagmenu { position: absolute; left: 0; top: 100%; margin-top: 4px; z-index: 5; min-width: 150px; padding: 4px; background: var(--panel, #222); border: 1px solid var(--line, #3a3a40); border-radius: 6px; box-shadow: 0 6px 18px rgba(0,0,0,.5); }
+    .preview-view .pv-flagmenu { position: absolute; left: 0; bottom: 100%; margin-bottom: 4px; z-index: 5; min-width: 150px; padding: 4px; background: var(--panel, #222); border: 1px solid var(--line, #3a3a40); border-radius: 6px; box-shadow: 0 6px 18px rgba(0,0,0,.5); }
     .preview-view .pv-flagmenu[hidden] { display: none; }
-    .preview-view[data-layout="under"] .pv-flagmenu { top: auto; bottom: 100%; margin: 0 0 4px; }
     .preview-view .pv-flagmenu button { display: flex; justify-content: space-between; align-items: center; gap: 16px; width: 100%; padding: 5px 8px; font: inherit; color: var(--text); background: transparent; border: 0; border-radius: 4px; cursor: pointer; }
     .preview-view .pv-flagmenu button:hover, .preview-view .pv-flagmenu button.current { background: rgba(255,255,255,.1); }
     .preview-view .pv-flagmenu kbd { font: inherit; color: var(--dim); }
-    .preview-view .pv-edit { position: absolute; right: 22px; bottom: 22px; padding: 10px 22px; border-radius: 999px; border: 0; background: var(--accent); color: #111; font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.5); }
+    .preview-view .pv-edit { flex: none; padding: 7px 20px; border-radius: 999px; border: 0; background: var(--accent); color: #111; font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.5); }
     .preview-view .pv-edit:hover { filter: brightness(1.1); }
-    .key-hint { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 60; background: var(--panel, #222); color: var(--text); border: 1px solid var(--line, #444); border-radius: 8px; padding: 8px 14px; font-size: 13px; pointer-events: none; }
+    .key-hint { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: var(--z-popover); background: var(--panel, #222); color: var(--text); border: 1px solid var(--line, #444); border-radius: 8px; padding: 8px 14px; font-size: 13px; pointer-events: none; }
     .grouping-cap small .hd { color: var(--dim); font-style: italic; }
     /* A faded card (#771, JW 2026-10-11: "when a stack is faded, the red / green x for 'all picked' or 'all rejected' should not be
        faded"): the fade is on the card's PARTS, not the card, because a child cannot be more opaque than its parent. One variable,
-       --card-fade, set by the two things that fade a card (an all-rejected stack, and the other stacks while one is open, below), is
+       --card-fade, set by the two things that dim a card (an all-rejected stack, and the other stacks while one is open, below), is
        what every part reads, so the two cannot drift apart. The all-picked check and all-rejected cross are the parts left out.
+       #874 (JW 2026-11-08): it DARKENS (filter: brightness) instead of fading (opacity): faded, the prints of a stack showed through one
+       another like a multiple exposure. The variable keeps its name and its numbers.
        The arriving, landing and dragging opacity animations stay on the whole card: they are not "faded". */
     .grouping { --card-fade: 1; }
     .grouping.all-rejected { --card-fade: .4; }
-    .grouping > .stack > :not(.count.done):not(.count.rejected), .grouping > .flag-bar, .grouping > .grouping-cap { opacity: var(--card-fade); transition: opacity .32s ease; }
+    .grouping > .stack > :not(.count.done):not(.count.rejected), .grouping > .flag-bar, .grouping > .grouping-cap { transition: filter .32s ease; }
+    /* only a dimmed card gets a filter: brightness(1) on every part of every card would make each one its own layer for nothing */
+    .grouping.all-rejected > .stack > :not(.count.done):not(.count.rejected), .grouping.all-rejected > .flag-bar, .grouping.all-rejected > .grouping-cap,
+    body.loupe-open .grouping:not(.open-stack) > .stack > :not(.count.done):not(.count.rejected), body.loupe-open .grouping:not(.open-stack) > .flag-bar, body.loupe-open .grouping:not(.open-stack) > .grouping-cap { filter: brightness(var(--card-fade)); }
     .flag-toggle { cursor: pointer; margin-left: 8px; padding: 5px 10px; font-size: 12px; color: var(--dim);
       background: transparent; border: 1px solid rgba(255,255,255,.14); border-radius: 6px; }
     .flag-toggle:hover { background: rgba(255,255,255,.08); color: var(--text); }
@@ -1150,6 +1220,13 @@
     .grouping-name.named { font-weight: 600; }
     .grouping-name.unnamed { color: var(--dim); }
     .grouping-cap small { display: block; color: var(--faint); font-variant-numeric: tabular-nums; }
+    /* The title's line (#875): the name keeps the left and ellipsises before the icons; the icons are top-aligned and sit at the right edge. */
+    .grouping-title { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
+    .grouping-title > [data-act="rename"] { flex: 1 1 auto; min-width: 0; }
+    .grouping-title .grouping-name { display: block; max-width: 100%; box-sizing: border-box; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .grouping-title .grouping-name-input { flex: 1 1 auto; width: auto; min-width: 0; }
+    .ori-icons { flex: none; display: flex; gap: 3px; margin-left: auto; padding-top: 3px; color: var(--faint); }
+    .ori-icons .ori { display: block; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.1; }
     .grouping-name-input {
       font: 14px "Segoe UI", system-ui, sans-serif; width: 100%;
       background: var(--raised); color: var(--text);
@@ -1194,17 +1271,17 @@
     .frame-hint { color: var(--dim); margin-top: 8px; font-size: 12px; }
     .sel-count { font-variant-numeric: tabular-nums; }
     .frame-ghost {
-      position: fixed; z-index: 999; pointer-events: none;
+      position: fixed; z-index: var(--z-drag); pointer-events: none;
       background: var(--accent); color: #1a1408; font-weight: 700; font-size: 12px;
       padding: 4px 9px; border-radius: 14px; box-shadow: 0 4px 12px rgba(0,0,0,.5);
     }
     /* click-drag lasso: the stacks grid and the drawer's frame grid */
     .rubber-band {
-      position: fixed; z-index: 950; pointer-events: none;
+      position: fixed; z-index: var(--z-drag); pointer-events: none;
       border: 1px solid var(--accent); background: rgba(217,164,65,.12); border-radius: 2px;
     }
     .ctx-menu {
-      position: fixed; z-index: 1000; background: var(--panel);
+      position: fixed; z-index: var(--z-menu); background: var(--panel);
       border: 1px solid var(--line); border-radius: 8px; padding: 5px;
       box-shadow: 0 12px 30px rgba(0,0,0,.55); min-width: 210px;
       display: flex; flex-direction: column; gap: 1px;
@@ -1219,12 +1296,31 @@
     .removed-list .rm-row { display: flex; align-items: center; gap: 10px; padding: 3px 0; font-size: 13px; }
     .removed-list .rm-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .removed-list .rm-when, .removed-list .rm-gone { color: var(--dim); font-size: 12px; }
+    /* Settings > Organize > Folders (#884, #896): one box for each folder, its Online or Offline word at the top right */
+    .ov-place { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; }
+    .ov-place .ov-top { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+    .ov-place .ov-top input[type=text] { flex: 1; min-width: 0; }
+    .ov-place .ov-state { font-size: 12px; color: var(--dim); white-space: nowrap; }
+    .ov-place .ov-state.online { color: #6bbf7a; }
+    .ov-place .ov-state.offline { color: #e0a96b; }
+    .ov-place .ov-role { font-size: 12px; color: var(--faint); white-space: nowrap; flex: 1; }
+    .ov-place .ov-name { flex: 0 1 auto; }
+    .ov-place .row { display: flex; gap: 8px; margin-bottom: 8px; }
+    .ov-place .row input[type=text] { flex: 1; min-width: 0; }
+    .ov-place .ov-ro { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
+    .ov-place .ov-list { color: var(--dim); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
+    .ov-actions { display: flex; align-items: center; gap: 10px; margin: 10px 0 6px; flex-wrap: wrap; }
+    #folder-report { color: var(--dim); font-size: 12px; }
+    /* the Library's two places (#884) and the Offline word */
+    .place-switch { display: flex; gap: 6px; margin: 4px 0 12px; }
+    .place-switch .btn[aria-pressed="true"] { background: var(--raised); color: var(--accent); }
+    .offline-word { color: #e0a96b; }
     .ctx-head { padding: 3px 10px 1px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
     .ctx-menu button.ctx-sub { padding-left: 22px; }
     .ctx-menu button:disabled { opacity: .45; cursor: default; }
     .ctx-menu button:disabled:hover { background: none; }
     /* The removal dialog (#859, ui/removal.js): a card over a dimmed window; the thumbnails say which photos */
-    .rm-overlay { position: fixed; inset: 0; z-index: 900; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.55); }
+    .rm-overlay { position: fixed; inset: 0; z-index: var(--z-modal); display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.55); }
     .rm-card { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; box-shadow: 0 12px 40px rgba(0,0,0,.5); }
     .rm-card h2 { margin: 0 0 8px; font-size: 17px; }
     .rm-card p { margin: 0 0 12px; color: var(--dim); line-height: 1.45; }
@@ -1256,7 +1352,7 @@
     .hbtn:hover, .hbtn[aria-expanded="true"] { border-color: var(--dim); }
     .hbtn[aria-expanded="true"] { background: var(--panel, var(--raised)); color: var(--accent); }
     .hicon { flex: none; display: block; }
-    .hcard { position: absolute; z-index: 40; top: calc(100% + 6px); left: 0; min-width: 270px; padding: 8px;
+    .hcard { position: absolute; z-index: var(--z-popover); top: calc(100% + 6px); left: 0; min-width: 270px; padding: 8px;
       background: var(--raised); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.45);
       display: flex; flex-direction: column; gap: 4px; }
     .hcard[hidden] { display: none; }
@@ -1282,7 +1378,7 @@
        forth. `top` is set in JS from the view's own top edge, since the
        Lightroom banner above it may or may not be there. */
     .coll-compact {
-      position: fixed; left: 0; right: 0; z-index: 30;
+      position: fixed; left: 0; right: 0; z-index: var(--z-sticky);
       display: flex; align-items: center; gap: 18px;
       padding: 7px 26px;
       background: rgba(28, 28, 31, .93); backdrop-filter: blur(8px);
@@ -1306,7 +1402,7 @@
     /* Import's action bar once two or more events are selected (updateMergeBar in main.js);
        z-index 40 is the drawer tier's number (STYLE.md). */
     #merge-bar {
-      position: fixed; left: 50%; transform: translateX(-50%); bottom: 22px; z-index: 40;
+      position: fixed; left: 50%; transform: translateX(-50%); bottom: 22px; z-index: var(--z-drawer);
       background: var(--raised); border: 1px solid var(--accent); border-radius: 8px;
       padding: 10px 14px; display: flex; gap: 10px; align-items: center;
     }
@@ -1322,7 +1418,7 @@
        per-ghost (see renderCollectionLive in library.js), so a burst of
        several flying at once doesn't all move identically. */
     .fly-ghost {
-      position: fixed; z-index: 900; pointer-events: none;
+      position: fixed; z-index: var(--z-drag); pointer-events: none;
       border-radius: 6px; background-color: #202024; background-size: cover; background-position: center;
       border: 1px solid #3a3a40; box-shadow: 0 6px 18px rgba(0,0,0,.5); opacity: .95;
     }
@@ -1372,7 +1468,7 @@
     .border-setting .unit { color: var(--dim); }
     .border-setting small { flex: 1 1 100%; color: var(--dim); margin-left: 138px; }
     .tasks-panel {
-      position: fixed; top: 48px; right: 12px; z-index: 600; width: 360px;
+      position: fixed; top: 48px; right: 12px; z-index: calc(var(--z-popover) + 10); width: 360px;
       max-height: 70vh; overflow-y: auto;
       background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
       box-shadow: 0 16px 40px rgba(0,0,0,.55); padding: 8px;
@@ -1439,7 +1535,7 @@
     /* The drawer (#705): everything right of the stack column, full height under the crumbs; at level 3 (preview-view
        open) it narrows to the frame column, one shrunk card wide. */
     .stack-loupe {
-      position: fixed; left: var(--sc-w, 0px); right: 0; top: var(--sc-top, 0px); bottom: 0; z-index: 40;
+      position: fixed; left: var(--sc-w, 0px); right: 0; top: var(--sc-top, 0px); bottom: 0; z-index: var(--z-drawer);
       display: flex; flex-direction: column; background: var(--panel);
       border-left: 1px solid var(--line); border-radius: 14px 0 0 0;
       box-shadow: -16px 0 40px rgba(0,0,0,.45);
@@ -1457,8 +1553,8 @@
     body.stack-col #library-body .collection-head, body.stack-col #library-body .child-colls, body.stack-col #library-body .scan-strip { display: none; }
     /* The Shortlist view (#839): the drawer is the page. The stack cards are not shown, and the drawer starts at the left edge (at level 3 it is the frame column
        there, the picture to its right). */
-    body.stack-col.shortlist-view #library-body { display: none; }
-    body.shortlist-view .stack-loupe { left: 0; }
+    body.stack-col.grid-view #library-body { display: none; }
+    body.grid-view .stack-loupe { left: 0; }
     body.stack-col .groupings { --stack-gap-x: var(--sc-gap-x); grid-template-columns: repeat(var(--sc-n), var(--sc-card)); gap: var(--sc-gap-y) var(--sc-gap-x); }
     body.stack-col .grouping .flag-bar, body.stack-col .grouping-cap small { display: none; }
     body.stack-col .grouping-cap { margin-top: 6px; }
@@ -1588,27 +1684,56 @@
     .hdr-src-rows { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
     .hdr-src-row { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
     .hdr-src-row.off b { color: var(--dim); }
-    .hdr-marquee { position: fixed; z-index: 50; border: 1px solid #fff; background: rgba(120, 170, 255, 0.18); pointer-events: none; }
+    .hdr-marquee { position: fixed; z-index: var(--z-drag); border: 1px solid #fff; background: rgba(120, 170, 255, 0.18); pointer-events: none; }
     .hdr-cond { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; margin: 6px 0; }
     .hdr-cond select { font: inherit; max-width: 10em; }
     .hdr-crop { margin: 6px 0; }
     .hdr-crop img { width: 100%; height: auto; display: block; border-radius: 3px; }
     .hdr-crop figcaption { font-size: 11px; color: var(--dim); margin-top: 2px; }
-    .copy-card { position: fixed; left: 50%; top: 22%; transform: translateX(-50%); z-index: 60; background: var(--raised); border: 1px solid var(--accent); border-radius: 8px; padding: 14px 18px; display: flex; flex-direction: column; gap: 6px; min-width: 240px; }
+    .copy-card { position: fixed; left: 50%; top: 22%; transform: translateX(-50%); z-index: var(--z-popover); background: var(--raised); border: 1px solid var(--accent); border-radius: 8px; padding: 14px 18px; display: flex; flex-direction: column; gap: 6px; min-width: 240px; }
     .copy-card h3 { margin: 0; font-size: 14px; }
     .mask-bar { display: flex; gap: 8px; padding: 6px 0; }
     /* The Masks tab (#853): the list of masks, the 3-across tiles that make one, and one mask's settings behind a Back bar */
     .mask-section-head { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); margin: 10px 0 6px; }
     .mask-tiles-sub { font-size: 12px; color: var(--dim); margin: 6px 0 4px; }
-    .mask-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border: 1px solid var(--line, #444); border-radius: 6px; margin-bottom: 4px; cursor: pointer; }
+    /* a mask's card: the list's row and the open mask's header are the same thing (#853) */
+    .mask-card-bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: var(--raised); border: 1px solid var(--line, #444); border-radius: 8px; }
+    .mask-row { margin-bottom: 6px; cursor: pointer; transition: border-color .15s; }
     .mask-row:hover { border-color: var(--dim); }
     .mask-row.off .mask-row-name { text-decoration: line-through; color: var(--dim); } /* the eye is shut (#853): the mask does nothing */
-    .mask-row.off > .mask-ico { opacity: .5; }
-    .mask-eye { display: inline-flex; padding: 2px; }
-    .mask-eye.off { color: var(--dim); }
-    .mask-row .mask-ico { flex: none; color: var(--dim); }
-    .mask-row-name { flex: 1; min-width: 0; background: transparent; color: var(--text); border: 1px solid transparent; border-radius: 4px; padding: 2px 4px; font-size: 13px; }
-    .mask-row-name:hover, .mask-row-name:focus { border-color: var(--line, #444); }
+    .mask-row.off .mask-thumb { opacity: .5; }
+    .mask-thumb { flex: none; display: flex; align-items: center; justify-content: center; width: 48px; height: 34px; border-radius: 4px; background: #000; color: var(--dim); }
+    .mask-thumb canvas { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: 3px; }
+    .mask-card-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .mask-card-name { min-width: 0; width: 100%; background: transparent; color: var(--text); border: 1px solid transparent; border-radius: 4px; padding: 0 4px; font: inherit; font-weight: 600; font-size: 13px; }
+    .mask-card-name:hover, .mask-card-name:focus { border-color: var(--line, #444); }
+    .mask-card-kind { padding: 0 4px; font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mask-ibtn { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--dim); cursor: pointer; }
+    .mask-ibtn:hover { background: rgba(255, 255, 255, .07); color: var(--mask); }
+    .mask-ibtn.off { opacity: .6; }
+    .mask-where.on { color: var(--mask); background: rgba(57, 195, 212, .16); } /* Show where is pressed: the overlay is pinned on (JW 150 B) */
+    .mask-row.shown { border-color: var(--mask); }
+    /* the tool row (ui/toolrow.js, #867): an icon that does not fit its place goes into the dots' menu; the menu is fixed on the page so the panel's scroll never clips it */
+    .tr-row [hidden] { display: none !important; }
+    .tr-menu { position: fixed; z-index: var(--z-menu); min-width: 178px; padding: 4px; background: var(--raised); border: 1px solid var(--line, #444); border-radius: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, .5); display: flex; flex-direction: column; }
+    .tr-menu-rule { width: 100%; height: 1px; margin: 4px 0; border: 0; background: var(--line, #444); }
+    .tr-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+    .tr-menu-item .mask-ico { width: 16px; height: 16px; flex: none; color: var(--dim); }
+    .tr-menu-item > span { flex: 1; }
+    .tr-menu-item > i { font-style: normal; color: var(--mask); }
+    .tr-menu-item:hover, .tr-menu-item:focus-visible { background: rgba(57, 195, 212, .14); color: var(--mask); outline: none; }
+    .tr-menu-item:hover .mask-ico, .tr-menu-item:focus-visible .mask-ico { color: var(--mask); }
+    .tr-menu-item.danger:hover, .tr-menu-item.danger:focus-visible { background: rgba(220, 70, 70, .16); color: #ff7a7a; }
+    .tr-menu-item.danger:hover .mask-ico, .tr-menu-item.danger:focus-visible .mask-ico { color: #ff7a7a; }
+    .mask-ibtn .mask-ico { width: 18px; height: 18px; }
+    .mask-card-ctl { flex: none; display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
+    .mask-drill .mask-card-bar { flex-wrap: wrap; row-gap: 2px; } /* the open mask's panel is narrow: the controls drop to a line of their own when the name needs the room */
+    .mask-drill .mask-card-text { flex: 1 1 48px; } /* four icons now (the eye, Show where, the dots, the X): they and the name stay on one line down to a 300 px panel */
+    .mask-drill .mask-thumb { width: 36px; }
+    .mask-drill .mask-ibtn { width: 26px; }
+    .mask-drill .mask-card-ctl { gap: 0; }
+    .mask-drill .mask-line { flex-wrap: wrap; gap: 6px 12px; }
+    .mask-drill select { max-width: 100%; }
     .mask-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
     .mask-tile { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 4px 8px; border: 1px solid var(--line, #444); border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
     .mask-tile:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
@@ -1630,34 +1755,94 @@
     .mask-precise-note { flex: 1 1 100%; font-size: 11px; color: var(--dim); }
     .mask-nomatch { margin: 2px 0 6px; padding: 5px 8px; border-radius: 6px; background: rgba(255, 255, 255, .06); color: var(--text); font-size: 12px; }
     .mask-row-note { flex: none; font-size: 10px; color: var(--dim); }
-    .mask-drill-head { display: flex; align-items: center; gap: 10px; padding: 6px 0 8px; }
-    .mask-backbtn { background: transparent; border: 1px solid var(--line, #444); color: var(--text); border-radius: 6px; padding: 3px 8px; font: inherit; font-size: 12px; cursor: pointer; }
-    .mask-drill-name { display: flex; align-items: center; gap: 6px; font-weight: 600; min-width: 0; }
-    .mask-drill-name .mask-ico { color: var(--accent); }
-    .mask-head { display: flex; gap: 8px; align-items: center; }
-    .mask-head .mask-name { flex: 1; min-width: 0; background: transparent; color: var(--text); border: 1px solid transparent; border-radius: 4px; padding: 2px 4px; font-size: 13px; }
-    .mask-head .mask-name:hover, .mask-head .mask-name:focus { border-color: var(--line, #444); }
-    .mask-head .mask-show.on { color: var(--accent); font-weight: 600; }
+    /* the open mask: one frame, closed on all four sides, the same width all round, inside the panel's own box (JW 210) */
+    .mask-drill { background: var(--mask-tint); border: 4px solid var(--mask); border-radius: 6px; padding: 10px; width: 100%; }
+    .mask-drill .mask-card-bar { background: var(--mask-dark); border-color: #2a4a52; }
+    .mask-drill .mask-card-kind { color: #9fdbe3; }
+    .mask-drill .mask-ibtn:hover { background: rgba(57, 195, 212, .12); }
+    .mask-scope { margin: 10px 0 4px; padding: 7px 10px; border-radius: 6px; background: var(--mask-dark); color: #bfeef4; font-size: 12px; }
+    .mask-sec { margin-top: 10px; background: #1b3137; border: 1px solid #2a4a52; border-radius: 10px; }
+    .mask-sec-head { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; cursor: pointer; color: #9fdbe3; }
+    .mask-sec-head b { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+    .mask-sec-head i { font-style: normal; transition: transform .2s; }
+    .mask-sec.folded .mask-sec-head i { transform: rotate(-90deg); }
+    .mask-sec-sum { padding: 0 12px 10px; color: #cfeff3; font-size: 12px; }
+    .mask-sec:not(.folded) .mask-sec-sum { display: none; }
+    .mask-sec-body { padding: 0 12px 12px; }
+    .mask-sec.folded .mask-sec-body { display: none; }
+    .mask-drill input[type=range] { accent-color: var(--mask); margin: 0; width: 100%; } /* the track runs from the label's left edge to the value's right edge */
+    .mask-amount { padding: 8px 10px 12px; margin: 0 0 14px; border: 1px solid #2a4a52; border-radius: 8px; background: rgba(57, 195, 212, .07); } /* Amount is a block of its own, set apart from the sliders it scales (JW 210, #903) */
+    .mask-amount-cap { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: #7fb9c2; margin-bottom: 4px; }
+    .mask-adjust-cap { margin-bottom: 6px; }
+    .mask-amount input[type=range] { height: 6px; }
+    .mask-drill .link { color: var(--mask); }
+    .mask-drill .control label { color: #cfeff3; }
+    /* while one mask's settings are open the histogram and the tabs are out of the way: the drill-in is the whole panel (#853) */
+    #view-develop > aside.mask-scoped > :not(#develop-controls):not(.mask-incoming):not(.mask-outgoing) { display: none; }
+    #view-develop > aside.mask-motion { position: relative; }
+    .mask-incoming, .mask-outgoing { position: absolute; left: 14px; right: 14px; z-index: 5; }
+    .mask-outgoing { right: auto; }
+    .mask-ghost { position: fixed; z-index: var(--z-drag); pointer-events: none; margin: 0; overflow: hidden; }
     .mask-line { display: flex; gap: 12px; align-items: center; padding: 3px 0; font-size: 12px; }
     .mask-tree { font-size: 12px; padding: 2px 0 6px; color: var(--faint); }
     .mask-tree-head, .mask-tree-used { font-size: 11.5px; }
     .mask-tree-line.gone { color: var(--bad, #c55); }
     .mask-comp { border-top: 1px solid var(--line, #333); margin-top: 6px; padding-top: 4px; }
+    input[type="range"][data-ramp="hue"]::-webkit-slider-runnable-track { background: linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); border-radius: 3px; }
+    /* Develop > Color: the colour mixer's chips and the grading's wheel tabs (#79) */
+    .pick-chips { display: flex; gap: 6px; margin: 2px 0 12px; }
+    .pick-chip { flex: 1; height: 26px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); cursor: pointer; display: flex; align-items: center; justify-content: center; position: relative; padding: 0; }
+    .pick-chip .swatch { width: 14px; height: 14px; border-radius: 50%; }
+    .pick-chip.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .pick-chip.set::after, .pick-tab.set::after { content: ""; position: absolute; top: 3px; right: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+    .pick-tabs { display: flex; gap: 4px; margin: 2px 0 12px; }
+    .pick-tab { flex: 1; font: inherit; font-size: 12px; padding: 4px 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--dim); cursor: pointer; position: relative; }
+    .pick-tab.on { color: var(--text); border-color: var(--accent); }
     input[type="range"][data-ck="hue"]::-webkit-slider-runnable-track { background: linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); border-radius: 3px; }
-    .preset-card { min-width: 300px; }
-    .preset-card .preset-row { display: flex; gap: 8px; align-items: center; }
-    .preset-card .preset-name { flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .preset-card input[type="text"] { background: var(--panel, #1b1b1f); color: var(--text); border: 1px solid var(--line, #444); border-radius: 6px; padding: 5px 8px; font-size: 13px; }
+    /* The live timeline (#817): /gantt docks it at the bottom; the lanes' labels on the left, one canvas for the bars, the events and their callouts. */
+    :root { --gantt-grey: #cccccc; }
+    .gantt { position: fixed; left: 0; right: 0; bottom: 0; z-index: var(--z-drawer); background: var(--panel); border-top: 1px solid var(--line); box-shadow: 0 -6px 18px rgba(0,0,0,.35); font-size: 12px; }
+    .gantt[hidden] { display: none; }
+    .gantt-head { display: flex; align-items: center; gap: 14px; padding: 4px 12px; color: var(--dim); }
+    .gantt-head b { color: var(--text); }
+    .gantt-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 4px 0 12px; vertical-align: -1px; }
+    .gantt-note { color: var(--bad); }
+    .gantt-close { margin-left: auto; background: transparent; border: 0; color: var(--dim); cursor: pointer; font-size: 14px; }
+    .gantt-body { display: flex; padding: 0 12px 4px; }
+    .gantt-lanes { width: 96px; flex: none; color: var(--dim); }
+    .gantt-lanes > div { line-height: 18px; white-space: nowrap; }
+    .gantt-events-label { margin-top: 8px; }
+    #gantt-canvas { flex: 1; min-width: 0; display: block; }
+    .gantt-key { padding: 0 12px 6px 108px; color: var(--dim); min-height: 0; }
+    .vibe-card { min-width: 300px; }
+    /* The list: the built-in vibes first (#828), grouped by what they are for, each with its line; then the user's own. */
+    .vibe-card .vibe-list { max-height: 60vh; overflow-y: auto; }
+    .vibe-card .vibe-head { margin: 10px 0 4px; font-size: 12px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
+    .vibe-card .vibe-group { margin: 8px 0 2px; font-size: 12px; color: var(--faint); }
+    .vibe-card .vibe-about { display: block; font-size: 11px; color: var(--faint); white-space: normal; }
+    .vibe-card .vibe-builtin .vibe-name { white-space: normal; }
+    .vibe-card .vibe-prev { flex: none; width: 56px; height: 38px; border-radius: 4px; background: var(--raised); overflow: hidden; margin-right: 8px; }
+    .vibe-card .vibe-prev img { display: block; width: 100%; height: 100%; object-fit: cover; }
+    .vibe-card .vibe-row { display: flex; gap: 8px; align-items: center; }
+    /* The look browser (#791): the looks as a grid of small renders of the open photo; a click on one applies it. */
+    .vibe-card .vibe-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+    .vibe-card .vibe-tile { flex-direction: column; align-items: stretch; gap: 4px; padding: 4px; border-radius: 6px; background: var(--raised); }
+    .vibe-card .vibe-tile .vibe-prev { width: 100%; height: auto; aspect-ratio: 3 / 2; margin: 0; cursor: pointer; }
+    .vibe-card .vibe-tile .vibe-name { cursor: pointer; }
+    .vibe-card .vibe-tile .vibe-name { white-space: normal; }
+    .vibe-card .vibe-current { outline: 1px solid var(--accent); }
+    .vibe-card .vibe-name { flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .vibe-card input[type="text"] { background: var(--panel, #1b1b1f); color: var(--text); border: 1px solid var(--line, #444); border-radius: 6px; padding: 5px 8px; font-size: 13px; }
     .copy-card p { margin: 0 0 4px; font-size: 12px; color: var(--dim); }
     .copy-card label { font-size: 13px; display: flex; gap: 8px; align-items: center; }
     .copy-actions { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
-    .paste-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 70px; z-index: 50; background: var(--raised); border: 1px solid var(--accent); border-radius: 8px; padding: 8px 14px; display: flex; gap: 12px; align-items: center; font-size: 12px; }
+    .paste-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 70px; z-index: var(--z-popover); background: var(--raised); border: 1px solid var(--accent); border-radius: 8px; padding: 8px 14px; display: flex; gap: 12px; align-items: center; font-size: 12px; }
     /* Develop's actions row (#681): the Utilities menu and Before / After, side by side under the nav. */
     .hrow-act { width: 100%; border: 0; background: none; font: inherit; text-align: left; }
     .hrow-act:disabled { opacity: .45; cursor: default; }
     .hrow-act:disabled:hover { background: none; }
     .group-actions .hbtn, .group-actions .btn-secondary { display: inline-flex; align-items: center; gap: 7px; }
-    .group-actions .hcard { min-width: 240px; z-index: 40; }
+    .group-actions .hcard { min-width: 240px; z-index: var(--z-popover); }
     .home-unfinished { color: var(--bad); font-weight: 600; }
     .hdr-bias-row { display: flex; align-items: center; gap: 8px; }
     .hdr-bias-row input[type=range] { flex: 1; min-width: 0; }
@@ -1691,7 +1876,10 @@
     .hgroup-title { padding: 4px 8px 2px; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
     .hsep { margin: 6px 4px; border-top: 1px solid var(--line); }
     .loupe-rename { margin-left: -8px; color: var(--dim); }
-    .stack-loupe.entering, .stack-loupe.leaving { opacity: 0; transform: translateX(100%); }
+    .stack-loupe.leaving { opacity: 0; transform: translateX(100%); }
+    /* a fresh open fades in where it is: its photos fly out of the clicked card (flyFramesFrom, #886), and a drawer sliding in from the right made them read as coming from the right */
+    .stack-loupe.entering { opacity: 0; }
+    .entry-ghost { position: fixed; z-index: var(--z-drag); pointer-events: none; border-radius: 4px; background-color: #202024; background-size: cover; background-position: center; box-shadow: 0 4px 14px rgba(0,0,0,.45); will-change: transform; }
     /* Rows, top to bottom (STYLE.md "Screen layout", #672): name [size] [close], metadata, actions | utilities.
        The close button ends at the header's right edge, the same edge as the flag legend and the S/M/L picker (JW,
        2026-10-11, #736). --chrome-inset is how far the right-most photo ends from the drawer's edge
@@ -1821,7 +2009,7 @@
     .preview-view .pv-shortlisted[hidden] { display: none; }
     .fullview .fv-sl { color: var(--accent); }
     .stack-loupe .frame-grid figure.focus { --photo-border: var(--accent); }
-    :root { --photo-border-w-flagged: 1px; --photo-border-w-selected: 2px; --photo-border-w-active: 2px; --select-wash: .32;
+    :root { --photo-border-w-flagged: 2px; --photo-border-w-selected: 3px; --photo-border-w-active: 3px; --select-wash: .32;
       /* the photo's inset in its tile: the 2px gap plus the widest border, so nothing moves when a flag, a selection or the focus changes (#719);
          the widths are Settings > Culling and the palette's /border (#773), set on <html> by applyBorderSettings (main.js) */
       --photo-inset: calc(2px + max(var(--photo-border-w-flagged), var(--photo-border-w-selected), var(--photo-border-w-active))); }
@@ -1842,6 +2030,24 @@
       background: linear-gradient(rgb(217 164 65 / var(--select-wash)), rgb(217 164 65 / var(--select-wash))) no-repeat;
       background-origin: border-box; background-position: calc(2px + var(--bw)) calc(2px + var(--bw));
       background-size: calc(100% - 2 * (2px + var(--bw))) calc(100% - 2 * (2px + var(--bw)));
+    }
+
+    /* The Bento shows the PHOTO ONLY (#923, JW: "It should look more like the Welcome screen"): each photo covers its whole tile with rounded
+       corners (Welcome's .home-tile .art radius), a tight gutter (drawer-layout.js), and nothing at rest: no line under it (name, trophy, flag),
+       no badges, no label edge, no pick or reject outline. The focused tile has a thin outline (so the keyboard works) and a selected one the
+       same; a hover shows the name faintly. Grid and Stacks are not touched. */
+    body.bento-view .stack-loupe { --tile-line: 0px; --photo-inset: 0px; }
+    body.bento-view .stack-loupe .frame-grid figure { background: none; border-radius: 10px; overflow: hidden; }
+    body.bento-view .stack-loupe .frame-grid figure > img:not(.winnow-zoom) { width: 100%; height: 100%; margin: 0; border-radius: 10px; object-fit: cover; }
+    body.bento-view .stack-loupe .frame-grid figure .flag-badge, body.bento-view .stack-loupe .frame-grid figure .q-badge,
+    body.bento-view .stack-loupe .frame-grid figure .badge-row, body.bento-view .stack-loupe .frame-grid figure .shortlist-mark,
+    body.bento-view .stack-loupe .frame-grid figure .tl-mark, body.bento-view .stack-loupe .frame-grid figure[data-label]::after { display: none !important; }
+    body.bento-view .stack-loupe .frame-grid figure .tile-line { left: 0; right: 0; bottom: 0; height: 22px; padding: 0 8px; background: linear-gradient(transparent, rgba(0,0,0,.6)); color: #fff; opacity: 0; transition: opacity .15s; pointer-events: none; }
+    body.bento-view .stack-loupe .frame-grid figure:hover .tile-line { opacity: .9; }
+    body.bento-view .stack-loupe .frame-grid figure.reject .tl-name { color: #fff; }
+    body.bento-view .stack-loupe .frame-grid figure:not(.focus):not(.selected)::before { display: none; }
+    body.bento-view .stack-loupe .frame-grid figure.focus::before, body.bento-view .stack-loupe .frame-grid figure.selected::before {
+      left: 0; top: 0; right: 0; bottom: 0; border: 2px solid var(--accent); border-radius: 10px; --bw: 2px;
     }
 
     /* settings */
@@ -1906,7 +2112,7 @@
     /* The nominee snips are only 58x44 — a full-size badge would swamp them. */
     .snip .decode-warn { right: 1px; bottom: 1px; width: 15px; height: 15px;
       line-height: 13px; font-size: 10px; border-radius: 3px; }
-    .decode-menu { position: fixed; z-index: 400; min-width: 220px; padding: 6px;
+    .decode-menu { position: fixed; z-index: var(--z-menu); min-width: 220px; padding: 6px;
       background: var(--panel, #1c1c1c); border: 1px solid var(--line); border-radius: 8px;
       box-shadow: 0 8px 24px rgba(0,0,0,.5); display: flex; flex-direction: column; gap: 4px; }
     .decode-menu .decode-why { color: var(--dim); font-size: 12px; padding: 4px 6px 6px; }
@@ -1942,7 +2148,7 @@
        A chore, by the four principles: shown while the app loads and for at
        least SLLoading's MIN_MS, removed on the first Home render
        (SLLoading.finish), and reduced-motion aware. */
-    #sl-loading { position: fixed; inset: 0; z-index: 9000; overflow: hidden; background: #080610;
+    #sl-loading { position: fixed; inset: 0; z-index: var(--z-splash); overflow: hidden; background: #080610;
       transition: opacity .78s ease; }
     #sl-loading.sl-hide { opacity: 0; pointer-events: none; }
     #sl-field { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
@@ -2084,6 +2290,8 @@
       <nav id="dev-tabs" class="dev-tabs" role="tablist"></nav>
       <!-- Reset / Before, acting on whichever group the nav is showing. -->
       <div id="group-actions" class="group-actions" hidden></div>
+      <!-- the Auto button and its card (#864): above the first slider group, on every tab that has sliders -->
+      <div id="dev-autobar" class="dev-autobar" hidden></div>
       <section id="info-card" class="dev-section info-card" hidden></section>
       <!-- Technical card: how the shot was taken (aperture, shutter, ISO, lens…),
            on the Info tab under the Info card. See renderTechCard. -->
@@ -2212,11 +2420,13 @@
             <h2>Import</h2>
             <p class="hint">Where imported events are filed, and how they are grouped.</p>
             <div class="field">
-              <label for="lib-root">Library folder</label>
+              <label for="lib-root">Import into</label>
               <div class="row">
                 <input type="text" id="lib-root" placeholder="E:\Photography" />
                 <button class="btn" id="browse-root">Browse&hellip;</button>
               </div>
+              <div class="dest">A folder inside one of the folders Storylight looks in (Settings &rsaquo; Organize &rsaquo; Folders). The pattern below says what goes under it.</div>
+              <p class="field-error" data-error="import_destination" hidden></p>
               <p class="field-error" data-error="library_root" hidden></p>
             </div>
             <div class="field">
@@ -2253,6 +2463,15 @@
 
           <section class="settings-pane" data-section="organize" hidden>
             <h2>Organize</h2>
+            <h3 id="folders-heading">Folders</h3>
+            <p class="hint">The folders Storylight looks in for photos. Imports go into one of them (the one that holds the folder chosen under Settings &rsaquo; Import); the others are read where they are: nothing is copied, moved or written next to them. Their collections show in the Library, a place for each folder, and stay (named, counted, with their covers) when a drive is unplugged. Reading walks a folder and adds the collections it finds; it runs when you press Read now, never by itself, and Cancel keeps what it has added. The folders it skips and the folders it marks Sensitive are set in the settings file for now.</p>
+            <div id="folder-list"></div>
+            <p class="field-error" data-error="folders" hidden></p>
+            <div class="ov-actions">
+              <button type="button" class="btn" id="folder-add">+ Add a folder</button>
+              <span id="folder-report"></span>
+            </div>
+            <h3>Showing</h3>
             <p class="hint">How the library is shown.</p>
             <div class="checkline">
               <input type="checkbox" id="show-flag-in-preview" />
@@ -2285,6 +2504,17 @@
               <input type="number" id="unlock-minutes" min="1" max="240" step="1" /> <span class="unit">minutes</span>
               <small>How long a Locked collection stays open after its password is entered. Quitting Storylight locks everything again. 1-240.</small></div>
             <p class="field-error" data-error="unlock_minutes" hidden></p>
+            <div id="describe-words-section" hidden>
+              <h3 id="describe-words-heading">Words for photos</h3>
+              <p class="hint">What the image-text model looks for in a photo. One word a line: <code>word | cut | other phrasing; another</code>. A word with a cut becomes a tag on every photo whose score reaches it (a higher cut is stricter); a word with none is kept for the search. Names are lower case with hyphens. Saving writes the tags again in the background.</p>
+              <textarea id="describe-words" rows="10" spellcheck="false" style="width:100%;box-sizing:border-box;font-family:Consolas,monospace;font-size:12px"></textarea>
+              <div class="ov-actions">
+                <button type="button" class="btn" id="describe-words-save">Save the words</button>
+                <button type="button" class="btn" id="describe-words-reset">Back to the starting list</button>
+                <span id="describe-words-note" class="hint"></span>
+              </div>
+              <p class="field-error" data-error="describe_words" hidden></p>
+            </div>
             <h3 id="removed-heading">Removed from Storylight</h3>
             <p class="hint">Photos you removed from Storylight with Remove. Their files are still on disk. Bring back adds a photo to its collection again, and its .xmp sidecar, when it has one, brings back the pick, label, caption and Lightroom-compatible edit it holds. (Photos you deleted from disk are not here: they are in the Windows Recycle Bin.)</p>
             <div id="removed-list" class="removed-list"></div>
@@ -2340,6 +2570,18 @@
                 <small>Undoing a merge sends the merged file to the Recycle Bin, so Storylight asks
                   first. The question's own &ldquo;Don&rsquo;t show this again&rdquo; turns this off; switch it back on here.</small>
               </label>
+            </div>
+            <div class="checkline">
+              <input type="checkbox" id="store-auto-training" />
+              <label for="store-auto-training" style="margin:0">Store data to train Auto
+                <small>Each time Auto runs, Storylight keeps what Auto measured and proposed for the photo. It stays on this computer; nothing is sent anywhere.
+                  Later, Auto can be tuned to the way you edit, from the difference between its proposal and what you ended with.
+                  Turning this off stops new records; what is already stored stays until you delete it.</small>
+              </label>
+            </div>
+            <div class="row" style="margin:0 0 12px 24px">
+              <span class="dest" id="auto-runs-count" style="flex:1;align-self:center"></span>
+              <button type="button" class="btn" id="auto-runs-delete" disabled>Delete stored runs</button>
             </div>
             <div class="field">
               <label>Technical card order</label>
@@ -2450,6 +2692,20 @@
           <section class="settings-pane" data-section="advanced" hidden>
             <h2>Advanced</h2>
             <div class="field">
+              <label for="aurora-setting">Background</label>
+              <select id="aurora-setting">
+                <option value="aurora">Aurora</option>
+                <option value="plain">Plain</option>
+              </select>
+              <select id="aurora-theme" style="margin-left:8px" aria-label="Aurora colours">
+                <option value="splash">Same as splash</option>
+                <option value="darkroom">Darkroom</option>
+                <option value="bluehour">Blue hour</option>
+                <option value="ember">Ember</option>
+              </select>
+              <div class="dest" style="margin-top:6px">Aurora is a slow two-colour glow behind Welcome and the Library, in the colours of the start-up screen. It stands still when Storylight is not the front window and when the computer is busy. Develop and the full-view photo always keep the plain background.</div>
+            </div>
+            <div class="field">
               <div class="checkline">
                 <input type="checkbox" id="dev-mode" />
                 <label for="dev-mode" style="margin:0">Developer mode
@@ -2487,11 +2743,24 @@
   <script src="./state/transforms.js"></script>
   <script src="./state/reconcile.js"></script>
   <script src="./state/restore.js"></script>
+  <script src="./state/history.js"></script>
   <script src="./state/state.js"></script>
   <script src="./state/page.js"></script>
   <script src="./nav.js"></script>
   <script src="./main.js"></script>
-  <script src="./library.js"></script>
+  <script src="./library-base.js"></script>
+  <script src="./library-places.js"></script>
+  <script src="./collection-scan.js"></script>
+  <script src="./collection-open.js"></script>
+  <script src="./stack-cards.js"></script>
+  <script src="./stack-quality.js"></script>
+  <script src="./stack-column.js"></script>
+  <script src="./drawer-layout.js"></script>
+  <script src="./frame-flags.js"></script>
+  <script src="./frame-actions.js"></script>
+  <script src="./open-photo.js"></script>
+  <script src="./home.js"></script>
+  <script src="./navhistory.js"></script>
   <script src="./privacy.js"></script>
   <script src="./import_basket.js"></script>
   <script src="./import_dups.js"></script>
@@ -2506,14 +2775,18 @@
   <script src="./renderfill.js"></script>
   <script src="./marks.js"></script>
   <script src="./hdr.js"></script>
+  <script src="./gantt.js"></script>
   <script src="./palette-words.js"></script>
   <script src="./palette.js"></script>
   <script src="./develop.js"></script>
   <script src="./paste.js"></script>
+  <script src="./toolrow.js"></script>
+  <script src="./libgrid.js"></script>
   <script src="./masks.js"></script>
-  <script src="./presets.js"></script>
+  <script src="./vibes.js"></script>
   <script src="./analysis.js"></script>
   <script src="./devboard.js"></script>
+  <script src="./aurora.js"></script>
   <script type="module" src="./vendor/lit-shim.js"></script>
 </body>
 </html>

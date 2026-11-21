@@ -66,7 +66,7 @@ say `grouping` for compatibility.)
 
 `ui/index.html` holds all four views (Home, Import, Library, Develop);
 `main.js` owns Import + Develop plus shared helpers and the header (Tasks
-button, the System-Health pill, logging), and `library.js` owns Library + Home
+button, the System-Health pill, logging), and the Library's files (see below, #106: what was `library.js`) own Library + Home
 and is loaded second so it can use main.js's helpers.
 
 The System-Health pill opens a dropdown of the component scores. Its last line
@@ -76,11 +76,11 @@ was dirty) and build time. `build.rs` stamps them into the exe and the
 build, which share an exe name, can be told apart. A `wt/*` branch shows in the
 accent colour. The line wraps inside the dropdown's fixed width.
 
-### Home (`library.js`, `home_data` in `library_cmds.rs`)
+### Home (`home.js`, `home_data` in `library_cmds.rs`)
 
 The landing screen (the app always opens on Home; the first Library visit of a
 session reopens the last collection you had open, `restoreLocationOnce` in
-`library.js`, and only the selection is lost; a collection that is gone lands at
+`home.js`, and only the selection is lost; a collection that is gone lands at
 the Library root): a **packed, gap-filling grid** (packery-style, done natively
 with CSS grid dense-flow — no library). In priority order — an Import tile,
 recent **collections** (a crossfading slideshow cover with a strip of **square**
@@ -122,7 +122,7 @@ every visit (cached layout paints instantly first); the count histogram is
 fetched alongside and the tiles re-size to their real bins when it lands. Resize
 is **debounced** — the `1fr` columns stretch fluidly during a drag, so the grid
 is only rebuilt once the drag pauses. The `TILE_TIERS` table and
-`HOME_UNIT_TARGET` at the top of the "home sizing" block in `library.js` are the
+`HOME_UNIT_TARGET` at the top of the "home sizing" block in `home.js` are the
 tuning knobs.
 
 ### Import (`crates/ingest`, `app/src-tauri/src/ingest_cmds.rs`)
@@ -194,6 +194,10 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
   drive unplugged, the folder renamed) nothing was read: `checked` is 0 and the
   record stays unverified. With the setting off the record stays unverified
   when files were freshly copied, and Delete from card is not offered.
+  An import that is not verified as a whole (a file failed to copy, or its verify never finished) can still delete from the card
+  the photos that have an identical copy (#132): the button counts them first (`ingest_delete_preview`, read only), the confirmation names
+  the count and the photos that stay, and the delete is sent as `partial`; the per-file check decides, so a card file with no identical
+  copy is never deleted. Unfinished events offer it as *Delete the copied photos from card* beside *Finish import*.
   `import_group(verify: true)` runs the same verification before it returns
   (tests, `rawler_check`); the app passes `false` and starts the chore.
 - **A primary import returns at once and the Library opens its collection
@@ -264,6 +268,12 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
 
 ### Library (`crates/library`, `app/src-tauri/src/library_cmds.rs`)
 
+The Library page's **View** button (#871) shows the collections as Covers (one cover each, the default), Prints (each collection as a fanned stack of up to five of its photos, from `library_prints`: its picks, then each stack's first frame, then photos spread across the shoot; read from the catalog alone) or Photos (every photo under a header per collection: a disabled row until it is built). The choice is kept per collection set in the webview's storage (`sl.libraryView.<set>`).
+
+**Folders in the page (#896, was Overflow, #884).** Settings > Organize > Folders is ONE list of the folders Storylight looks in (JW: "a list of all folders where it looks for images"): each with its folder name, its path, an Online or Offline word (`folder_states`, one `is_dir` per folder), "imports go here" on the one that holds the import folder, **Read now**, Remove and "+ Add a folder"; the folders a folder skips and the ones it marks Sensitive are shown and not edited there. Settings > Import has **Import into**: the default import folder, a folder inside one of the listed ones (the folder pattern applies below it). The settings keep `library_root` (the listed folder that holds the import folder: imports go there, the app writes sidecars there) and `overflow` (every other listed folder, read in place, #870) as before: the list is a view of them (`Settings::normalized`), so nothing was migrated, and the screen's list (`folders` + `import_destination`) is turned into them by `Settings::from_folder_list` in the settings write; a caller that still sends `library_root` edits those two directly. A refusal (two folders overlapping, an import folder outside the listed ones: `import_destination:`) is said under the field; a folder on a drive that is not there saves. The folder imports go into cannot be removed while the import folder is inside it. **Read now** on a read-in-place folder sends `library.overflow.run` with its `path` (on the import folder's row it is Synchronize, `library.sync.run`): while it runs the row's button is Cancel with the folders read so far, and the task's report is one line beside the list. On the Library page a collection whose drive is not there says **Offline** (tile, Photos header and the collection's own header; a collection whose folder is gone from a drive that is there still says "Not found on disk"). With more than one folder listed a button for each folder, named by the folder (Photography, media), splits the list on the tile's `place` (the listed folder that holds it; one in none shows with the import folder's), in every collection set; the choice is kept per set (`sl.libraryPlace.<set>`, the folder). A Sensitive collection of a read-in-place folder is blurred like any Sensitive one.
+
+**Words for photos (#790 step 2).** Where the image-text model's TEXT side is installed (`clip_b32_text_int8.onnx` and `clip_b32_tokenizer.json` beside the image model; `describe_words::words_available`), two things switch on, and only there: (1) an editable list of tag words (Settings > Organize > Words for photos; a file `describe-words.json` in the local data folder, edited as `word | cut | other phrasing; another`): each word is encoded by the text tower and a photo gets the tag when its margin over the neutral prompt reaches the word's cut, a word with no cut being kept for the search only; saving writes the tags again in the background. The default list is the baked table's eight words with the cuts of the 16-of-20 eye check, so the default tags are the shipped ones. (2) Search by words: the palette's search shows, under "photos that look like ...", the photos whose stored image embeddings are closest to the typed phrase (`library_words_search`; Sensitive and shut Locked collections left out), and Claude's `photo_search` takes `words` (any phrase). The text side is a CLIP BPE tokenizer read from `tokenizer.json` (`crates/vision/src/clip_text.rs`, ids equal the Python tokenizers' on 53 phrases) and the text tower on the CPU (2.5 ms a phrase); no photo is decoded or measured again. Without the files nothing of this shows, runs or logs, and the baked words make the tags as before.
+
 Lists collections from the catalog, then clusters one into **draft stacks**.
 
 Opening a collection never blocks: the scan runs on the isolated index pool and
@@ -278,7 +288,7 @@ the end of the grid as loose singles (no tile already on screen moves; each fade
 in 200 ms after the one before it, 50 ms apart, `--arrive-fade`/`--arrive-step`
 in `index.html`), a drawer or Develop ignores the fact, grouping waits for the
 first 10 photos and then runs at most once per 2 s (`ARRIVE_FIRST_PASS_AT`,
-`ARRIVE_REGROUP_EVERY_MS` in `ui/library.js`) and once more when the import ends, a generation token so a departed
+`ARRIVE_REGROUP_EVERY_MS` in `ui/collection-scan.js`) and once more when the import ends, a generation token so a departed
 collection's late events can't repaint the current view, and a registered entry
 in the Tasks button. Full design: [async.md](async.md).
 
@@ -357,7 +367,7 @@ at. Level 1 is the collection. Opening a stack (level 2) shrinks every stack
 card to half its width and half its height into the **stack column** down the
 far left (two cards wide when that column is at most 22% of the Library view's
 width, else one; it scrolls on its own and keeps the open stack in view) and the
-drawer slides in from the right to fill the rest, full height under the crumbs;
+drawer fades in to fill the rest, full height under the crumbs, its photos flying out of the clicked card to their tiles (#886);
 its photos are at least 1.5 x a shrunk card tall at every size, or the drawer
 scrolls. Opening a photo (level 3, a single click on a frame) turns the drawer
 into the **frame column**: one column of frames, each a shrunk card wide, right
@@ -380,9 +390,9 @@ XMP. Rubber-band drag-select (empty-space drag; shift adds; ctrl toggles one)
 works here (individual frames) and on the collection grid (whole stacks, the
 same selection the merge bar and drag-to-merge use) — wired once via
 `document`-level delegation since both grids get replaced wholesale on every
-render. Bindings live in a `KEYMAP` table in `library.js`, persisted to the
+render. Bindings live in a `KEYMAP` table in `library-base.js`, persisted to the
 catalog (`keymap_get` and the `keymap.set` request) and rebound in Settings > Keyboard
-(#110). Every key the app reacts to goes through `keyAction`: pick, reject, clear, the
+(#110). An action holds a list of keys (#248): each key is a chip to press (replace) or cross out (never the last), and "Add another key" adds one; a key another action owns, or the action already has, is refused. Every key the app reacts to goes through `keyAction`: pick, reject, clear, the
 next/prev/back keys in the drawer, Develop and Analysis, copy and paste settings, the crop
 tool and the eyedropper (#258); the drawer's legend is built from the table. Esc / Back / the crumb / the mouse's side button return to
 the collection (the last one needs a native `WM_XBUTTONUP` forward from
@@ -418,7 +428,9 @@ smaller than `long_edge` is written at its own size and named in the reply,
 which also names the frames it wrote that have a stored Develop edit (any
 slider, crop, straighten, flip or rotation off its default) as not applied;
 with an optional `min_score` check). `sheet_get` shows a stack, chosen
-frames, or a stride sample of a whole collection, capped and paged at 30 tiles. `photo_flag_set` is the first **write** — set/clear a
+frames, or a stride sample of a whole collection, capped and paged at 30 tiles. `collection_list` is paged too (`offset`, `limit`, default 200; the reply
+gives the total and the next offset), can be limited to the folder imports go into or to the other, read-in-place folders (`place`: `all`, `library`, `overflow`), and leaves out a
+folder in which every file the catalog knows failed to decode (counted in the reply; `show_undecodable` lists them) (#90). `photo_flag_set` is the first **write** — set/clear a
 frame's pick/reject flag by sending the same `photo.flag.set` request the culling UI
 sends, so it is recorded in the library history and undoable — and it carries an `Actor`/`SeqId` origin (attribution + an origin id that is only carried: it never chains writes or groups undo;
 @docs/design/task-system.md §5). `stack_set` (make, change, rename or dissolve a stack)
@@ -482,9 +494,11 @@ Windows Recycle Bin, and the folder is cleared with `remove_dir` only, so Storyl
 
 **Auto Texture (#749).** Auto (`develop.auto.run`) also decides how much Texture each place of a photo wants and puts it on the photo as a mask named "Auto Texture" in the same one history change as the eight sliders
 (`mutations/auto_texture.rs`, the pure rule in `crates/pipeline/src/auto_texture.rs`, the plan and its numbers in docs/design/auto-texture.md). The amount per place is where x veto x cap: the in-focus plane (sharp cells; the ADE20K region when sharpness covers
-most of the frame and nothing was detected: grass, plants, trees, rock and mountain on, building, wall, sky, road and water off), a frame-wide noise model read per tile (`1 - smoothstep(5.5, 7.0, sigma)` on the app's own render), and the halo cap (renders at +100/+150/+200). It is a stored raster
-(the amount over 200, in the catalog's `mask_rasters` like an AI mask) with a Texture local of +200 on an ordinary raster mask (id `auto-texture`), so the Masks list, the eye, the heat map and undo work on it; the global Texture slider is untouched.
-A second Auto run replaces it, Auto's Strength sets its Amount, a photo with 8 masks is skipped (its reply says so), and it is off unless a request says `texture: true` (it lands dark until JW has looked at the app's renders). The depth match is not in (a new model waits for JW); the thresholds are provisional until JW looks at the app's renders.
+most of the frame and nothing was detected: grass, plants, trees, rock and mountain on, building, wall, sky, road and water off), a frame-wide noise model read per tile (`1 - smoothstep(9, 13, sigma)` on the app's own render: blatant sensor noise only; a busy picture is not detected), and the halo cap (renders at +100/+150/+200). It is a stored raster
+(the amount over 500, in the catalog's `mask_rasters` like an AI mask) with a Texture local of +500 on an ordinary raster mask (id `auto-texture`), so the Masks list, the eye, the heat map and undo work on it; the global Texture slider is untouched.
+A second Auto run replaces it, Auto's Strength sets its Amount, a photo with 8 masks is skipped (its reply says so), and it is on unless a request says `texture: false` (2883; Auto on import never runs it). With a subject (the largest person or animal and any face) the Texture is full inside its box and the weight halved outside; the where-weight's floor is 0.5. The depth match is not in (a new model waits for JW); the thresholds are provisional until JW looks at the app's renders.
+
+**The record of Auto's runs (#864).** While Settings > Develop > 'Store data to train Auto' is on (the default), every real run of Auto (the Auto fix buttons, the Utilities menu, Claude's `develop_auto_run`, Auto on import; a dry run writes nothing) keeps one row per photo in the catalog's `auto_runs` (schema v35, `mutations/auto.rs` `run_rows`): the photo's key (the one the develop settings use, so it follows a moved folder), the time, `auto::VERSION` (bumped with Auto's constants; a test fails until it is), the `source`, the parts it ran with (`options`: sliders, texture, pooled), the strength, the proposal at full strength, the photo's own reading and what Auto Texture decided (its numbers, or `skipped` and why). Rows are written after the change commits and are not in the history: an undo of Auto leaves its row, because that undo is part of the signal; what the user ends with is not copied, the photo's own edit is read at training time. A failure to write a row never fails Auto. Off stops new rows and keeps the old ones until Settings' 'Delete stored runs' (it asks "Delete N stored Auto runs? This can't be undone."). `auto.runs.list { limit?, path? }` (read only) and `auto.runs.remove` are the two topics. Local only; nothing is sent anywhere. **The Auto button and card (#869, #864 slice 2).** Develop has an Auto split button above the first slider group on every tab with sliders (not Info or Masks): a click runs Auto on the open photo, the arrow opens the card (`#card-develop-auto`, `ui/develop.js` `renderAutoBar`): a box each for Exposure, Tone (Contrast, Highlights, Shadows, Whites, Blacks), Colour (Vibrance, Saturation) and Texture (the Auto Texture mask), and the Strength of the next run. The boxes are ONE saved choice (`view.prefs.autoParts`, browser storage key `autoParts`, `ui/vibes.js`) read by every way into Auto: this button, the stack drawer's Auto fix and the Utilities rows. A part that is off leaves its sliders or its mask exactly as they are (`develop.auto.run` takes `parts: { exposure, tone, colour }`, each on when left out, and `texture`); the proposal kept with the photo and the record hold only what ran, and `auto_runs.options` is what the run had on, as it was. Still one history step. With every box off the button is off ("Nothing chosen in Auto") and the request is refused. Texture starts off in the card (`AUTO_PARTS_DEFAULT`) until the #749 re-rule's default flips. There is no method choice: an ML Auto, if one is ever built, goes at the top of the card.
 
 ### Develop (`crates/pipeline`, `ui/develop.js`)
 
@@ -749,8 +763,9 @@ clipped shadows (% of frame, luma 251+ and 4 or less: tags `blown-highlights`
 and `crushed-blacks` at 5%) and mean brightness (of 255: `underexposed` below
 60, `overexposed` above 195) all show the exposure grade they are judged
 together for; brightness spread (95th minus 5th percentile, of 255) shows the
-contrast grade; brightness deviation (standard deviation, ungraded: `flat`
-below 40, `high-contrast` above 75) is the other contrast measure; bright and
+contrast grade, and tags `flat` below 123 and `high-contrast` above 226 (#193:
+one contrast number); brightness deviation (standard deviation, ungraded, tags
+nothing) is the other contrast measure; bright and
 dark area (`high-key`, `low-key` above 60%); colourfulness (Hasler-Susstrunk
 index) the colour grade, now shown in Colour. Colour shows the rest of the same measurement
 (saturation, mean red, green and blue, the cast). Each value is shown once: the
@@ -884,7 +899,7 @@ show. The raw numbers come from two places:
   slower in total on this machine, see DECISIONS 2026-08-30) and waits before
   each while a grouping scan or any other analysis chore runs
   (`wait_for_other_work`). After each round it publishes
-  `quality/stale`, and library.js re-reads the open collection's scores.
+  `quality/stale`, and `drawer-layout.js` re-reads the open collection's scores.
 - **Develop**: every raw `decode_raw` produces (an open or a wanted-list decode) is
   offered to `library_cmds::offer_raw_clip`, which counts it on its own
   below-normal thread and stores it as `measured` (tens of ms against the
@@ -987,5 +1002,10 @@ of here — this list is what's built but incomplete or approximate.
   `photo_search`. Two limits: the develop-state tags read the camera JPEG
   preview, so they describe how a frame looks *as shot* (coarse for absolute raw
   latitude), their thresholds are first-pass, and the **scene tags** (`landscape`,
-  `silhouette`, …) aren't built. (`person`, `people`, `face` and `no-people`
+  `silhouette`, …) are partly built: `outdoor`, `indoor`, `backlit` and `studio` come from the CLIP image model
+  (word cuts in `describe.rs`, measured on 461 frames; only on photos whose analysis record holds the image embedding, so
+  nothing changes until the model is installed). `indoor` has low reach (cut 1.3: 7 of about 25 indoor frames, none wrong); `macro`,
+  `silhouette`, `golden-hour` and `night` were not reliable enough to ship. Changing the words bumps `TAG_RULES` (now 2), so the
+  next start rewrites every tags line once, in the background: a lowest-class chore that waits for JW's work between collections
+  (about 0.5-6 ms of reading per photo, so a few minutes for ~35,000 photos; estimated, not timed end to end). (`person`, `people`, `face` and `no-people`
   come from the subject passes, see People and faces.)

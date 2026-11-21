@@ -22,6 +22,8 @@ pub mod backup;
 mod search;
 pub mod privacy;
 mod sync;
+mod roots;
+pub use roots::{is_overflow_in, refuse_overflow_write, root_of_in, roots_in, validate_folders, library_walk_rules, walk_rules_for, RootKind, RootRef, WalkRules};
 
 /// The setting "Apply lens corrections to new photos" (#688), true when it was never saved.
 fn lens_default(conn: &Connection) -> bool {
@@ -690,6 +692,15 @@ impl CatalogTx<'_> {
     /// Move the rows of `files` (bare filenames) from collection `from` to collection `to`, with everything the catalog
     /// keys by their path (#55). Both must be registered; a photo row already at a new path is a conflict. The files on disk
     /// are the caller's.
+    /// The user has acted on these collections (#89): a collection the library walk or a rebuild registered by itself
+    /// (`walked` = 1) is theirs from now on, so the mark goes. Paths are collection folders, any spelling.
+    pub fn collections_acted_on(&self, paths: &[String]) -> Result<()> {
+        for p in paths {
+            self.tx.execute("UPDATE collections SET walked=0 WHERE walked=1 AND path=?1 COLLATE NOCASE", [pathkey::canon_keep_case(p)])?;
+        }
+        Ok(())
+    }
+
     pub fn move_photos(&self, from: &str, to: &str, files: &[String]) -> Result<()> {
         let (from, to) = (pathkey::canon_keep_case(from), pathkey::canon_keep_case(to));
         let dest_id: i64 = self
@@ -1320,6 +1331,16 @@ impl CatalogTx<'_> {
     /// EXIF pass has stored one in `exif` (see [`exif_captured_at`]), that wins
     /// (TODO #165(a): the scan used to write its mtime guess over it on every open,
     /// undoing #60).
+    /// A path a move took a photo from, whose file is not back (#486). The writers of a scan, which upsert rows, leave such a
+    /// path alone, so a move that runs during a first-open scan keeps its rows moved. Asked inside the writer's transaction, and
+    /// the move's catalog step comes after its disk step, so a row a writer makes before it is re-keyed by the move, and one it
+    /// would make after is for a file that is gone. The path is remembered for a while (the scan's own time), not for good, and
+    /// a file that is there again is not "gone".
+    fn gone_from_its_folder(key: &str) -> bool {
+        let moved = MOVED_AWAY.lock().unwrap_or_else(|e| e.into_inner());
+        moved.contains_key(key) && !Path::new(key).exists()
+    }
+
     pub fn load_image(&self, path: &str, captured_at: Option<i64>) -> Result<()> {
         self.load_image_cached(path, captured_at, &mut std::collections::HashMap::new())
     }
@@ -1334,6 +1355,9 @@ impl CatalogTx<'_> {
         folders: &mut std::collections::HashMap<String, Option<i64>>,
     ) -> Result<()> {
         let key = pathkey::canon(path);
+        if Self::gone_from_its_folder(&key) {
+            return Ok(()); // a move took the file while this scan was reading it: no row at the old path (#486)
+        }
         let filename = Path::new(&key)
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -1371,6 +1395,9 @@ impl CatalogTx<'_> {
         height: Option<u32>,
     ) -> Result<()> {
         let key = pathkey::canon(path);
+        if Self::gone_from_its_folder(&key) {
+            return Ok(()); // a move took the file while this scan was reading it: no row at the old path (#486)
+        }
         let filename = Path::new(&key)
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -1394,6 +1421,9 @@ impl CatalogTx<'_> {
     /// Creates the photo row if new; updates only `stats` (non-content).
     pub fn set_stats(&self, path: &str, stats_json: &str) -> Result<()> {
         let key = pathkey::canon(path);
+        if Self::gone_from_its_folder(&key) {
+            return Ok(()); // a move took the file while this scan was reading it: no row at the old path (#486)
+        }
         let filename = Path::new(&key)
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -1408,6 +1438,11 @@ impl CatalogTx<'_> {
         Ok(())
     }
 }
+
+/// Photos a move took from these paths, and when ([`CatalogTx::gone_from_its_folder`]). Process-wide: the move and the scan that
+/// races it are in one process, and the entries go after [`MOVED_AWAY_FOR`].
+static MOVED_AWAY: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> = std::sync::LazyLock::new(Default::default);
+const MOVED_AWAY_FOR: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// The `meta` key the damage note is kept under ([`Catalog::damage_note`]).
 const DAMAGE_KEY: &str = "catalog_damage_note";
@@ -1591,6 +1626,22 @@ pub fn set_develop_validator(check: fn(&str) -> bool) {
 
 fn develop_row_readable(s: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(s).is_ok() && DEVELOP_VALIDATOR.get().map_or(true, |check| check(s))
+}
+
+/// One run of Auto on one photo, as the record keeps it (#864, schema v35): what Auto measured (`reading`), proposed (`proposal`, the eight
+/// values at full strength, JSON), how it was asked (`source`: button, drawer, utilities, import or tool; `options`, `strength`) and what Auto
+/// Texture decided (`texture`, JSON, none when it did not run).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoRun {
+    pub path: String,
+    pub at: i64,
+    pub auto_version: i64,
+    pub source: String,
+    pub options: String,
+    pub strength: f64,
+    pub proposal: String,
+    pub reading: f64,
+    pub texture: Option<String>,
 }
 
 fn now_ms() -> i64 {
@@ -2121,13 +2172,39 @@ impl Catalog {
             }
         };
         let Some(json) = stored else { return ing::Settings::default() };
-        serde_json::from_str(&json).unwrap_or_else(|e| {
-            eprintln!("settings: the stored settings do not parse ({e}); using the defaults");
-            ing::Settings::default()
-        })
+        // `normalized`: the folder list and the fields the program reads are kept in step (#896)
+        Self::parse_settings(&json).normalized()
+    }
+
+    /// The stored blob as settings. One that does not parse whole is read field by field (a field of the wrong type, say a folder list written by another
+    /// build, costs only that field), so the library root, the Overflow places and every other setting that can be read survive (#896: this runs on the
+    /// real settings at the first launch of a build that adds the folder list); only a blob that is not a JSON object reads as the defaults.
+    fn parse_settings(json: &str) -> ing::Settings {
+        let first = match serde_json::from_str::<ing::Settings>(json) {
+            Ok(s) => return s,
+            Err(e) => e,
+        };
+        let Ok(serde_json::Value::Object(all)) = serde_json::from_str::<serde_json::Value>(json) else {
+            eprintln!("settings: the stored settings do not parse ({first}); using the defaults");
+            return ing::Settings::default();
+        };
+        let mut good = serde_json::Map::new();
+        let mut bad: Vec<&str> = Vec::new();
+        for (k, v) in &all {
+            let one = serde_json::Value::Object(std::iter::once((k.clone(), v.clone())).collect());
+            if serde_json::from_value::<ing::Settings>(one).is_ok() {
+                good.insert(k.clone(), v.clone());
+            } else {
+                bad.push(k);
+            }
+        }
+        eprintln!("settings: the stored settings do not parse whole ({first}); kept every field that reads, defaulted: {}", bad.join(", "));
+        serde_json::from_value(serde_json::Value::Object(good)).unwrap_or_default()
     }
 
     pub fn save_settings(&self, s: &ing::Settings) -> Result<()> {
+        // what is stored is the list AND what is derived from it (the library root, the Overflow places), so a program or a rebuild that reads only those still works
+        let s = &s.clone().normalized();
         let json = serde_json::to_string(s)?;
         self.writer().execute(
             "INSERT INTO settings(key,value) VALUES('app',?1)
@@ -2143,6 +2220,18 @@ impl Catalog {
                 let (tmp, to) = (dir.join("library-root.txt.tmp"), dir.join("library-root.txt"));
                 if let Err(e) = std::fs::write(&tmp, &s.library_root).and_then(|_| std::fs::rename(&tmp, &to)) {
                     eprintln!("settings: could not write the library-root breadcrumb {}: {e}", to.display());
+                }
+            }
+        }
+        // The Overflow places have a breadcrumb of their own (#870), a JSON list beside the library's: the old file's one line stays as it was.
+        if let Some(dir) = self.db_path.parent() {
+            let to = dir.join("overflow-roots.json");
+            if s.overflow.is_empty() {
+                let _ = std::fs::remove_file(&to);
+            } else if let Ok(json) = serde_json::to_string(&s.overflow) {
+                let tmp = dir.join("overflow-roots.json.tmp");
+                if let Err(e) = std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, &to)) {
+                    eprintln!("settings: could not write the overflow breadcrumb {}: {e}", to.display());
                 }
             }
         }
@@ -2247,7 +2336,7 @@ impl Catalog {
         // Re-root every path-keyed row. `substr` past the old prefix keeps the
         // rest of the path (subfolders and filename) intact.
         for (table, column) in
-            [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("tag_edits", "path"), ("score_edits", "path"), ("shortlist", "path")]
+            [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("tag_edits", "path"), ("score_edits", "path"), ("shortlist", "path"), ("auto_runs", "path")]
         {
             tx.execute(
                 &format!(
@@ -2320,7 +2409,7 @@ impl Catalog {
                 params![old_prefix.as_str(), new_prefix.as_str()],
             )?;
         }
-        for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("last_change", "path"), ("tag_edits", "path"), ("score_edits", "path"), ("shortlist", "path")] {
+        for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path"), ("last_change", "path"), ("tag_edits", "path"), ("score_edits", "path"), ("shortlist", "path"), ("auto_runs", "path")] {
             tx.execute(
                 &format!(
                     "UPDATE OR IGNORE {table} SET {column} = ?2 || substr({column}, length(?1) + 1)
@@ -2418,6 +2507,9 @@ impl Catalog {
         // UI handed them, and every stored path is canonical (see pathkey).
         let path = &pathkey::canon(path);
         let key = pathkey::canon(path);
+        if CatalogTx::gone_from_its_folder(&key) {
+            return Ok(()); // a move took the file: no row at the old path (#486)
+        }
         let filename = std::path::Path::new(path)
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
@@ -2729,6 +2821,35 @@ impl Catalog {
             }
         };
         Ok(rows.into_iter().map(|(p, w, h)| (pathkey::canon(&p), (w, h))).collect())
+    }
+
+    /// The shape-changing part of the stored develop edits of the photos under `dir` (#875), keyed by canonical path, as
+    /// `[crop_left, crop_top, crop_right, crop_bottom, quarter_turns]`: the four insets are fractions of the upright photo,
+    /// the turns are 0..3 on top of the camera's orientation. Only photos whose edit changes the SHAPE are listed (a crop
+    /// of more than half a percent on a side, or an odd number of quarter turns); the caller combines it with
+    /// [`Self::dims_under`] to get the shape the photo shows.
+    pub fn crops_under(&self, dir: &str) -> Result<BTreeMap<String, [f32; 5]>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let (lo, hi) = match prefix_upper(&prefix) {
+            Some(upper) if !dir.trim().is_empty() => (prefix.as_str().to_string(), upper),
+            _ => (String::new(), String::from("\u{10ffff}")),
+        };
+        let mut st = conn.prepare("SELECT path, params FROM develop_edits WHERE path >= ?1 AND path < ?2")?;
+        let rows = st
+            .query_map([lo.as_str(), hi.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out = BTreeMap::new();
+        for (p, json) in rows {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) else { continue };
+            let f = |k: &str| v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0).clamp(0.0, 0.9) as f32;
+            let turns = v.get("rotate_quarters").and_then(|x| x.as_i64()).unwrap_or(0).rem_euclid(4) as f32;
+            let c = [f("crop_left"), f("crop_top"), f("crop_right"), f("crop_bottom"), turns];
+            if c[..4].iter().any(|x| *x > 0.005) || (turns as i32) % 2 == 1 {
+                out.insert(pathkey::canon(&p), c);
+            }
+        }
+        Ok(out)
     }
 
     /// Is a collection mostly portrait? `(portrait, landscape)` counts from the
@@ -3303,15 +3424,32 @@ impl Catalog {
             return Ok(PhotoSummary::default());
         };
         // `instr(..., '/') = 0` on the remainder keeps only direct children.
-        let (photos, indexed, lo, hi): (i64, i64, Option<i64>, Option<i64>) =
+        let (photos, indexed, lo, hi, bad): (i64, i64, Option<i64>, Option<i64>, i64) =
             self.reader().query_row(
-                "SELECT COUNT(*), COUNT(exif), MIN(captured_at), MAX(captured_at) FROM photos \
+                "SELECT COUNT(*), COUNT(exif), MIN(captured_at), MAX(captured_at), \
+                        COALESCE(SUM(decode_error IS NOT NULL AND decode_error != ''), 0) FROM photos \
                  WHERE path >= ?1 AND path < ?2 AND instr(substr(path, ?3), '/') = 0",
                 // substr counts characters, not bytes.
                 params![prefix.as_str(), &upper, prefix.as_str().chars().count() as i64 + 1],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )?;
-        Ok(PhotoSummary { photos: photos as usize, indexed: indexed as usize, captured: lo.zip(hi) })
+        Ok(PhotoSummary { photos: photos as usize, indexed: indexed as usize, captured: lo.zip(hi), undecodable: bad as usize })
+    }
+
+    /// The earliest photo directly in `dir` by capture time (else by path): a collection's cover when none is pinned, read from the catalog alone (#870:
+    /// an offline collection's tile).
+    pub fn first_photo_in(&self, dir: &str) -> Result<Option<String>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let Some(upper) = prefix_upper(&prefix) else { return Ok(None) };
+        Ok(self
+            .reader()
+            .query_row(
+                "SELECT path FROM photos WHERE path >= ?1 AND path < ?2 AND instr(substr(path, ?3), '/') = 0 \
+                 ORDER BY captured_at IS NULL, captured_at, path LIMIT 1",
+                params![prefix.as_str(), &upper, prefix.as_str().chars().count() as i64 + 1],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?)
     }
 
     /// Stacks (stacks of two or more frames) and single-frame stacks in a
@@ -3724,6 +3862,14 @@ impl Catalog {
         for f in files {
             let old = pathkey::canon(&pathkey::join(&source_path, f));
             let new = pathkey::canon(&pathkey::join(&dest_path, f));
+            {
+                // The old path is where a scan writer must not make a row again; a photo coming back (an undo) is no longer away.
+                let mut moved = MOVED_AWAY.lock().unwrap_or_else(|e| e.into_inner());
+                let now = std::time::Instant::now();
+                moved.retain(|_, at| now.duration_since(*at) < MOVED_AWAY_FOR);
+                moved.remove(&new);
+                moved.insert(old.clone(), now);
+            }
             let photo: Option<(i64, Option<f64>)> = tx
                 .query_row("SELECT id, edited_at FROM photos WHERE path=?1", [&old], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?;
@@ -3740,12 +3886,16 @@ impl Catalog {
                 if let Some(edited_at) = edited_at {
                     tx.execute("UPDATE photos SET edited_at=?2 WHERE id=?1", params![id, edited_at])?;
                 }
+                // The sidecar is written again at the new place from what the catalog holds (the photo's own sidecar went
+                // with it, or stayed with a photo that owns it too): marked dirty, with no copies made (#486).
+                tx.execute("UPDATE photos SET xmp_dirty=1 WHERE id=?1", [id])?;
                 tx.execute("DELETE FROM entries WHERE child_kind='photo' AND child_id=?1", [id])?;
             }
-            tx.execute("UPDATE develop_edits SET path=?2 WHERE path=?1", params![old, new])?;
+            tx.execute("UPDATE develop_edits SET path=?2, xmp_dirty=1 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE OR IGNORE tag_edits SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE OR IGNORE score_edits SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE OR IGNORE shortlist SET path=?2 WHERE path=?1", params![old, new])?;
+            tx.execute("UPDATE auto_runs SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE recents SET path=?2 WHERE kind='photo' AND path=?1", params![old, new])?;
             // Undo bookkeeping follows the photo: the conflict check, the library
             // history entries that name its path, and its Develop history scope.
@@ -4018,6 +4168,48 @@ impl Catalog {
             params![kind, cap as i64],
         )?;
         Ok(())
+    }
+
+    // ------------------------------------------------------------ Auto's record (#864)
+
+    /// Keep one row per photo of one run of Auto (see schema v35). Not part of any change in the history: an undo of Auto does not take it away.
+    pub fn auto_runs_add(&self, rows: &[AutoRun]) -> Result<()> {
+        let mut conn = self.writer();
+        let tx = conn.transaction()?; // deferred: it only inserts, it reads nothing first (#634)
+        for r in rows {
+            tx.execute(
+                "INSERT INTO auto_runs(path, at, auto_version, source, options, strength, proposal, reading, texture) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![pathkey::canon(&r.path), r.at, r.auto_version, r.source, r.options, r.strength, r.proposal, r.reading, r.texture],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// How many runs are kept.
+    pub fn auto_runs_count(&self) -> Result<i64> {
+        Ok(self.reader().query_row("SELECT count(*) FROM auto_runs", [], |r| r.get(0))?)
+    }
+
+    /// The newest `limit` runs, newest first; `path` limits them to one photo's.
+    pub fn auto_runs_list(&self, path: Option<&str>, limit: usize) -> Result<Vec<AutoRun>> {
+        let conn = self.reader();
+        let mut st = conn.prepare(
+            "SELECT path, at, auto_version, source, options, strength, proposal, reading, texture FROM auto_runs
+             WHERE (?1 IS NULL OR path = ?1) ORDER BY at DESC, id DESC LIMIT ?2",
+        )?;
+        let key = path.map(pathkey::canon);
+        let rows = st
+            .query_map(params![key, limit as i64], |r| {
+                Ok(AutoRun { path: r.get(0)?, at: r.get(1)?, auto_version: r.get(2)?, source: r.get(3)?, options: r.get(4)?, strength: r.get(5)?, proposal: r.get(6)?, reading: r.get(7)?, texture: r.get(8)? })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Delete every kept run (the Settings button, after its confirmation). Returns how many went.
+    pub fn auto_runs_delete_all(&self) -> Result<usize> {
+        Ok(self.writer().execute("DELETE FROM auto_runs", [])?)
     }
 
     // ---------------------------------------------------------------- labels
@@ -4625,10 +4817,12 @@ impl Catalog {
         // Only the folders below the library root count: the scan skips an excluded folder it finds below the root,
         // and a root that itself sits under `_Archive` or `.photos` is the user's choice, not junk (#301). With no
         // root set, the whole path is tested as before.
-        let root = pathkey::canon(&self.settings().library_root);
+        // (#870: below the root a folder is in, which may be an Overflow place)
+        let settings = self.settings();
         let mut removed = Vec::new();
         for (id, path, name) in rows {
             let canon = pathkey::canon(&path);
+            let root = roots::root_of_in(&settings, &path).map(|r| pathkey::canon(&r.path)).unwrap_or_default();
             let below = Self::below_root(&canon, &root);
             let excluded = Path::new(below)
                 .components()
@@ -4669,6 +4863,14 @@ impl Catalog {
     /// (from the breadcrumb file) after a corruption rebuild.
     fn rebuild_collections_from_breadcrumb(&self) {
         let Some(dir) = self.db_path.parent() else { return };
+        // The Overflow places come back into the settings too, but are NOT walked: reading a drive is the user's to start (#870).
+        if let Some(list) = std::fs::read_to_string(dir.join("overflow-roots.json")).ok().and_then(|j| serde_json::from_str::<Vec<ing::OverflowRoot>>(&j).ok()) {
+            let mut s = self.settings();
+            if s.overflow.is_empty() && !list.is_empty() {
+                s.overflow = list;
+                let _ = self.save_settings(&s);
+            }
+        }
         let Ok(root) = std::fs::read_to_string(dir.join("library-root.txt")) else { return };
         let root = root.trim().to_string();
         if root.is_empty() {
@@ -4680,7 +4882,9 @@ impl Catalog {
             s.library_root = root.clone();
             let _ = self.save_settings(&s);
         }
-        let _ = self.walk_register(Path::new(&root), false, false, &|| false);
+        // Marked walked (#89): the rebuild found these folders, the user did not choose them, and nothing after it tells them apart
+        // otherwise. The mark clears the first time the user acts on a collection ([`ops::Op::apply_recorded`]).
+        let _ = self.walk_register(Path::new(&root), true, false, &|| false);
     }
 
     /// Directories the scan must not turn into collections.
@@ -4710,8 +4914,14 @@ impl Catalog {
     /// registers `root` too when it holds photos directly. Only the listing of folders is read: no sidecar, no
     /// thumbnail. `cancelled` is asked before each folder; what was registered by then stays.
     pub fn walk_register(&self, root: &Path, mark_walked: bool, include_root: bool, cancelled: &dyn Fn() -> bool) -> Result<Vec<String>> {
+        self.walk_register_with(root, mark_walked, include_root, cancelled, &WalkRules::default())
+    }
+
+    /// [`Self::walk_register`] with an Overflow root's rules (#870): the folders in `rules.exclude` are not entered, and a collection found in or
+    /// under a `rules.sensitive` folder is registered SENSITIVE in the same statement that creates it, so there is no moment it could show.
+    pub fn walk_register_with(&self, root: &Path, mark_walked: bool, include_root: bool, cancelled: &dyn Fn() -> bool, rules: &WalkRules) -> Result<Vec<String>> {
         let mut added = Vec::new();
-        self.walk_dir(root, 0, mark_walked, include_root, cancelled, &mut added)?;
+        self.walk_dir(root, 0, mark_walked, include_root, cancelled, rules, &mut added)?;
         Ok(added)
     }
 
@@ -4724,7 +4934,7 @@ impl Catalog {
         Ok(rows)
     }
 
-    fn walk_dir(&self, dir: &Path, depth: usize, mark_walked: bool, include_root: bool, cancelled: &dyn Fn() -> bool, added: &mut Vec<String>) -> Result<()> {
+    fn walk_dir(&self, dir: &Path, depth: usize, mark_walked: bool, include_root: bool, cancelled: &dyn Fn() -> bool, rules: &WalkRules, added: &mut Vec<String>) -> Result<()> {
         if depth > WALK_MAX_DEPTH || cancelled() {
             return Ok(());
         }
@@ -4736,7 +4946,7 @@ impl Catalog {
             if kind.is_dir() {
                 // (a symlink or junction is not a directory here, so the walk cannot loop)
                 // Excluded at the parent, so the walk never descends into one: a scratch directory's children are scratch too.
-                if e.file_name().to_str().is_some_and(Self::is_excluded_dir) {
+                if e.file_name().to_str().is_some_and(Self::is_excluded_dir) || rules.excludes(&e.path()) {
                     continue;
                 }
                 subdirs.push(e.path());
@@ -4749,15 +4959,23 @@ impl Catalog {
             let known: i64 = self.reader().query_row("SELECT count(*) FROM collections WHERE path=?1", [&canon], |r| r.get(0))?;
             if known == 0 {
                 let name = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                self.collection_add(&canon, &name, "registered")?;
-                if mark_walked {
-                    self.writer().execute("UPDATE collections SET walked=1 WHERE path=?1", [&canon])?;
+                if rules.is_sensitive(&canon) {
+                    // one statement: the row is born Sensitive (#707), walked or not, so it is never visible in between
+                    self.writer().execute(
+                        "INSERT INTO collections(path,name,source,sensitive,walked) VALUES(?1,?2,'registered',1,?3) ON CONFLICT(path) DO NOTHING",
+                        params![&canon, &name, mark_walked as i64],
+                    )?;
+                } else {
+                    self.collection_add(&canon, &name, "registered")?;
+                    if mark_walked {
+                        self.writer().execute("UPDATE collections SET walked=1 WHERE path=?1", [&canon])?;
+                    }
                 }
                 added.push(canon);
             }
         }
         for s in subdirs {
-            self.walk_dir(&s, depth + 1, mark_walked, include_root, cancelled, added)?;
+            self.walk_dir(&s, depth + 1, mark_walked, include_root, cancelled, rules, added)?;
         }
         Ok(())
     }
@@ -4771,6 +4989,9 @@ pub struct PhotoSummary {
     pub indexed: usize,
     /// Earliest and latest EXIF capture time, unix seconds.
     pub captured: Option<(i64, i64)>,
+    /// Photos with a stored decode error (a file the decoder could not read): a folder where this equals `photos` holds nothing that can be
+    /// shown (#90).
+    pub undecodable: usize,
 }
 
 // ------------------------------------------------------- the entries tree (v14)

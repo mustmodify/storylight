@@ -15,6 +15,7 @@
 
 pub mod auto;
 pub mod auto_texture;
+pub mod backdrop;
 pub mod caption;
 pub mod label;
 pub mod label_name;
@@ -23,6 +24,7 @@ pub mod develop;
 pub mod flag;
 pub mod hdr;
 pub mod sync;
+pub mod overflow;
 pub mod hdr_mosaic;
 pub mod hdr_orient;
 pub mod hdr_region;
@@ -36,13 +38,14 @@ pub mod photo_collection;
 pub mod photo_delete;
 pub mod photo_remove;
 pub mod photo_export;
-pub mod preset;
+pub mod vibe;
 pub mod stack;
 pub mod collection;
 pub mod collection_privacy;
 pub mod score;
 pub mod shortlist;
 pub mod tag;
+pub mod timeline;
 
 use serde_json::Value;
 use storylight_catalog::{Actor, Catalog};

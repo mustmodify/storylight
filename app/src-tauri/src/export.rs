@@ -128,6 +128,8 @@ fn keep_window_engine(key: String, vp: Viewport) {
 /// a panic, and never a fall back to Develop's device.
 fn take_engine() -> Result<Viewport, String> {
     #[cfg(test)]
+    assert_engine_lock_held();
+    #[cfg(test)]
     trace("take_engine");
     if let Some(p) = ENGINE.lock().unwrap_or_else(|e| e.into_inner()).take() {
         if p.vp.lost().is_none() {
@@ -197,10 +199,70 @@ fn park(mut vp: Viewport) {
 /// Every test that takes or parks the process-wide engine (an export, or `gpu_or_skip`, or a
 /// render through them) holds this for its whole run, so they run one at a time: another test's
 /// export empties `ENGINE` while it runs, and `engine_parked()` would read that (#609).
+///
+/// It is STRUCTURAL (#889): `take_engine` (test builds) refuses, with a panic naming the test, a test thread that does not hold it, so a new
+/// GPU test cannot forget it (#609's five forgetters were found by hand, #888). It is re-entrant: a thread that holds it and asks again (a helper
+/// of a test that already holds it) is let through, and only the outermost guard locks and unlocks.
 #[cfg(test)]
-pub(crate) fn engine_test_lock() -> std::sync::MutexGuard<'static, ()> {
-    static ENGINE_TEST: Mutex<()> = Mutex::new(());
-    ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner())
+pub(crate) fn engine_test_lock() -> EngineTestGuard {
+    let depth = LOCK_DEPTH.with(|d| d.get());
+    let guard = if depth == 0 {
+        let g = ENGINE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        LOCK_HELD.store(true, SeqCst);
+        Some(g)
+    } else {
+        None
+    };
+    LOCK_DEPTH.with(|d| d.set(depth + 1));
+    EngineTestGuard { _lock: guard }
+}
+
+#[cfg(test)]
+static ENGINE_TEST: Mutex<()> = Mutex::new(());
+/// Some test holds [`ENGINE_TEST`] now (a helper thread of that test takes the engine under it).
+#[cfg(test)]
+static LOCK_HELD: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    /// How many [`engine_test_lock`] guards this thread holds.
+    static LOCK_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The hold [`engine_test_lock`] gives; the outermost one releases the lock when it drops.
+#[cfg(test)]
+pub(crate) struct EngineTestGuard {
+    _lock: Option<std::sync::MutexGuard<'static, ()>>,
+}
+
+#[cfg(test)]
+impl Drop for EngineTestGuard {
+    fn drop(&mut self) {
+        let depth = LOCK_DEPTH.with(|d| {
+            d.set(d.get() - 1);
+            d.get()
+        });
+        if depth == 0 {
+            LOCK_HELD.store(false, SeqCst); // before `_lock` drops (a field drops after this)
+        }
+    }
+}
+
+/// `take_engine`'s check in test builds (#889): a test thread (its name is the test's path, with a `::`) must hold [`engine_test_lock`] itself;
+/// any other thread (a pool or job thread a test started) is let through while some test holds it, and refused when none does.
+#[cfg(test)]
+fn assert_engine_lock_held() {
+    let me = std::thread::current();
+    let name = me.name().unwrap_or("(unnamed)");
+    let is_test = name.contains("::");
+    let ok = if is_test { LOCK_DEPTH.with(|d| d.get()) > 0 } else { LOCK_HELD.load(SeqCst) };
+    if !ok {
+        panic!(
+            "the GPU engine is taken by {} `{name}` without engine_test_lock (#609, #889): the process-wide engine is shared, so take `let _own = crate::export::engine_test_lock();` at the top of the test (or of the test that starts this thread)
+{}",
+            if is_test { "the test" } else { "a thread of no test, or of a test that does not hold the lock:" },
+            std::backtrace::Backtrace::force_capture()
+        );
+    }
 }
 
 /// Whether the parked viewport exists (for the tests).
@@ -637,7 +699,7 @@ pub fn measure_look(cat: &Catalog, src: &str, cancel: &CancelFlag, edit_override
 }
 
 /// The Light and Colour sliders that make `src` measure like `targets`, as an absolute look (what `develop_look_run`
-/// uses: look like another picture; a preset does not, see [`solve_for_preset`]): its stored edit with the matched groups
+/// uses: look like another picture; a vibe does not, see [`solve_for_vibe`]): its stored edit with the matched groups
 /// reset, solved on the small render (`look::solve`). One decode and one upload for all the renders.
 pub fn solve_look(cat: &Catalog, src: &str, cancel: &CancelFlag, targets: &storylight_pipeline::look::LookTargets) -> Result<storylight_pipeline::look::Solved, Failure> {
     with_photo(cat, src, cancel, None, &mut |vp| {
@@ -652,7 +714,7 @@ pub fn solve_look(cat: &Catalog, src: &str, cancel: &CancelFlag, targets: &story
 }
 
 /// A photo's NEUTRAL look: its stored edit with the sliders a look decides (Light and Colour) at zero, so the white
-/// balance is as shot and nothing of the edit's tone is in it. What a preset keeps of its source beside the developed
+/// balance is as shot and nothing of the edit's tone is in it. What a vibe keeps of its source beside the developed
 /// look, and what applying it measures on each target to decide how to treat it (#685).
 pub fn measure_neutral_look(cat: &Catalog, src: &str, cancel: &CancelFlag) -> Result<storylight_pipeline::look::LookTargets, Failure> {
     let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
@@ -660,16 +722,16 @@ pub fn measure_neutral_look(cat: &Catalog, src: &str, cancel: &CancelFlag) -> Re
     measure_look(cat, src, cancel, Some(flat))
 }
 
-/// How one photo was treated when a preset with a look was applied (#685, the Tech Lead's ruling).
+/// How one photo was treated when a vibe with a look was applied (#685, the Tech Lead's ruling).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum How {
     /// In the source's light: Light and Colour were solved to reach what the source's edit changed.
     Matched,
-    /// In other light: the preset's saved values are copied (scaled by the strength).
+    /// In other light: the vibe's saved values are copied (scaled by the strength).
     Copied,
 }
 
-/// What [`solve_for_preset`] decided for a photo.
+/// What [`solve_for_vibe`] decided for a photo.
 #[derive(Clone, Copy, Debug)]
 pub struct Treatment {
     pub how: How,
@@ -689,7 +751,7 @@ impl Treatment {
     }
 }
 
-/// `p` with the Light and Colour sliders a preset's saved values name (Develop's units: stops, and -100..100 sliders).
+/// `p` with the Light and Colour sliders a vibe's saved values name (Develop's units: stops, and -100..100 sliders).
 fn with_saved_values(mut p: storylight_pipeline::PipelineParams, values: &serde_json::Map<String, serde_json::Value>) -> storylight_pipeline::PipelineParams {
     let get = |k: &str| values.get(k).and_then(serde_json::Value::as_f64).map(|v| v as f32);
     if let Some(v) = get("exposure") {
@@ -703,16 +765,18 @@ fn with_saved_values(mut p: storylight_pipeline::PipelineParams, values: &serde_
     p
 }
 
-/// Decide how to treat `src` for a preset made from a photo whose neutral and developed looks are given, and solve it
+/// Decide how to treat `src` for a vibe made from a photo whose neutral and developed looks are given, and solve it
 /// when it is in the source's light. Only what exists now decides: the cast gap of the two NEUTRAL renders, never an
-/// edit. One decode and one upload for the neutral render and every solve render.
-pub fn solve_for_preset(
+/// edit. One decode and one upload for the neutral render and every solve render. `always_relative` skips the light test: the photo is always solved
+/// (a built-in vibe's looks are a change, so the test, which compares a source photo's light with the target's, has nothing to compare).
+pub fn solve_for_vibe(
     cat: &Catalog,
     src: &str,
     cancel: &CancelFlag,
     source_neutral: &storylight_pipeline::look::LookTargets,
     source_developed: &storylight_pipeline::look::LookTargets,
     saved: &serde_json::Map<String, serde_json::Value>,
+    always_relative: bool,
 ) -> Result<Treatment, Failure> {
     use storylight_pipeline::look;
     with_photo(cat, src, cancel, None, &mut |vp| {
@@ -728,7 +792,8 @@ pub fn solve_for_preset(
         let neutral = look::measure(&rgb, w, h, None);
         let gap = look::cast_gap(&neutral, source_neutral);
         // The result, as it would be put on the photo at full strength: is it as wide in tone as the source?
-        let (how, solved, result) = if gap >= look::SAME_LIGHT_CAST_GAP {
+        // A built-in vibe (#828) is a change, not a photo's picture: it is carried over whatever light the photo was shot in.
+        let (how, solved, result) = if gap >= look::SAME_LIGHT_CAST_GAP && !always_relative {
             (How::Copied, None, with_saved_values(flat, saved))
         } else {
             let target = look::relative_targets(&neutral, source_neutral, source_developed);
@@ -741,14 +806,178 @@ pub fn solve_for_preset(
     })
 }
 
+/// What one tile of the look browser shows the photo under (#791).
+pub enum TileLook {
+    /// A look solved to the photo: a built-in vibe, or a vibe saved with its look (the sliders that make this photo measure like it).
+    /// (the vibe's colour mixer and grading values, put on as they are after the solve: they are creative intent, not matched, #828 slice 2)
+    Solve(storylight_pipeline::look::LookTargets, storylight_pipeline::look::LookTargets, serde_json::Map<String, serde_json::Value>),
+    /// Sliders put on the photo's own edit: a vibe that copies values, or Auto at a share of its proposal (the same rule the click applies).
+    Values(serde_json::Map<String, serde_json::Value>),
+    /// Auto at this percent of its proposal as the click applies it: its sliders from the photo's own reading (the `parts` of the request that are on, and White
+    /// balance on a frame the gate takes) and, with `texture`, the Auto Texture mask (made last: it takes the region model and several renders).
+    Auto { share: f64, parts: serde_json::Value, texture: bool },
+    /// A camera profile: a different decode of the raw (the heavy tile, a few hundred ms).
+    Profile(String),
+}
+
+/// One tile: the key the card puts the picture under, and its look.
+pub struct Tile {
+    pub key: String,
+    pub look: TileLook,
+}
+
+fn jpeg_of(rgb: &[u8], w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 82).encode(rgb, w, h, image::ExtendedColorType::Rgb8).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(jpeg)
+}
+
+fn render_params(vp: &mut storylight_pipeline::Viewport, p: &storylight_pipeline::PipelineParams) -> anyhow::Result<(Vec<u8>, u32, u32)> {
+    vp.params = *p;
+    let img = vp.export_fit_rgb8(LOOK_EDGE)?;
+    Ok((img.rgb, img.w, img.h))
+}
+
+/// The look browser's pictures of a photo (#791, from #828 1b's built-in previews): each tile's look put on the photo as Develop shows it, rendered at
+/// [`LOOK_EDGE`] and as a JPEG. `on_one` gets each (key, JPEG) as it is made, so the card fills in as it goes; `cancel` ends the run between two tiles.
+/// Measured on three R5 frames (examples/look_browser_cost): a slider tile is 1 to 3 ms, a solved tile 200 to 300 ms (~140 renders), a profile
+/// tile 370 to 470 ms (a decode, a load and a render). So the tiles go in that order: the instant ones, the solved ones, then the profiles last (a
+/// profile replaces the decode, and the engine is reloaded for nothing after it). One decode, one upload and one neutral render for all but the profiles.
+pub fn look_previews(cat: &Catalog, src: &str, cancel: &CancelFlag, tiles: &[Tile], on_one: &mut dyn FnMut(&str, Vec<u8>)) -> Result<(), Failure> {
+    use storylight_pipeline::look;
+    let edit = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+    let raw_photo = crate::decodes_as_raw(Path::new(src));
+    // Auto's sliders for each Auto tile, read before the engine is taken (the reading takes it)
+    let mut auto_values: std::collections::HashMap<usize, serde_json::Map<String, serde_json::Value>> = std::collections::HashMap::new();
+    let autos: Vec<(usize, f64)> = tiles.iter().enumerate().filter_map(|(i, t)| if let TileLook::Auto { share, .. } = &t.look { Some((i, *share)) } else { None }).collect();
+    if let Some((first, _)) = autos.first() {
+        if let TileLook::Auto { parts, .. } = &tiles[*first].look {
+            let shares: Vec<f64> = autos.iter().map(|(_, s)| *s).collect();
+            match crate::mutations::auto::tile_values(cat, src, &shares, &serde_json::json!({ "parts": parts }), cancel) {
+                Ok(list) => auto_values.extend(autos.iter().map(|(i, _)| *i).zip(list)),
+                Err(e) if e == "cancelled" => return Err(Failure::Cancelled),
+                Err(e) => crate::applog::warn("look", &format!("{src}: Auto's tiles could not be read: {e}")),
+            }
+        }
+    }
+    let stopped = |c: &CancelFlag| if c.is_set() { Err(anyhow::Error::new(Cancelled)) } else { Ok(()) };
+    // the edit with some sliders set: the stored one is the base, as a click would leave every other slider
+    let with_values = |values: &serde_json::Map<String, serde_json::Value>| -> anyhow::Result<crate::DevelopEdit> {
+        let mut v = serde_json::to_value(&edit)?;
+        if let serde_json::Value::Object(o) = &mut v {
+            for (k, x) in values {
+                o.insert(k.clone(), x.clone());
+            }
+        }
+        Ok(serde_json::from_value(v)?)
+    };
+    with_photo(cat, src, cancel, None, &mut |vp| {
+        let mut flat = vp.params;
+        look::reset_matched(&mut flat);
+        // the neutral picture: what solves are relative to
+        let neutral_look = if tiles.iter().any(|t| matches!(t.look, TileLook::Solve(..))) {
+            let (rgb, w, h) = render_params(vp, &flat)?;
+            Some(look::measure(&rgb, w, h, None))
+        } else {
+            None
+        };
+        // 1. the instant tiles: sliders on the stored edit (Auto at a share, a vibe that copies values)
+        for (i, t) in tiles.iter().enumerate() {
+            stopped(cancel)?;
+            let values = match &t.look {
+                TileLook::Values(m) => Some(m.clone()),
+                TileLook::Auto { .. } => auto_values.get(&i).cloned(),
+                _ => None,
+            };
+            if let Some(values) = values {
+                let e = with_values(&values)?;
+                crate::apply_edit(vp, &e);
+                let img = vp.export_fit_rgb8(LOOK_EDGE)?;
+                on_one(&t.key, jpeg_of(&img.rgb, img.w, img.h)?);
+            }
+        }
+        // 2. the solved tiles, from the stored edit's own sliders
+        crate::apply_edit(vp, &edit);
+        let start = vp.params;
+        if let Some(neutral) = &neutral_look {
+            for t in tiles {
+                let TileLook::Solve(source_neutral, source_developed, colour) = &t.look else { continue };
+                stopped(cancel)?;
+                let target = look::relative_targets(neutral, source_neutral, source_developed);
+                let solved = look::solve(&mut |p: &storylight_pipeline::PipelineParams| render_params(vp, p), &start, &target, None)?;
+                // the tone and colour solved first, then the colour mixer and grading numbers on top
+                let mut params = solved.params;
+                if !colour.is_empty() {
+                    crate::apply_colour_edit(&mut params, &with_values(colour)?);
+                }
+                let (rgb, w, h) = render_params(vp, &params)?;
+                on_one(&t.key, jpeg_of(&rgb, w, h)?);
+            }
+        }
+        Ok(())
+    })?;
+    // 3. the profile tiles: each a decode of its own, last
+    if raw_photo {
+        let mut vp = take_engine().map_err(Failure::Failed)?;
+        vp.demosaic_method = storylight_pipeline::DemosaicMethod::Mhc;
+        let done = (|| -> anyhow::Result<()> {
+            for t in tiles {
+                let TileLook::Profile(name) = &t.look else { continue };
+                stopped(cancel)?;
+                let decoded = crate::decode_guarded(src, Some(name), cancel, true)?;
+                let Decoded::Raw(d) = &decoded else { continue };
+                vp.load_decoded(d)?;
+                vp.set_lens_profile(crate::lens::profile_for_choice(cat, src, edit.lens_correction));
+                let mut e = edit.clone();
+                e.profile = Some(name.clone());
+                crate::apply_edit(&mut vp, &e);
+                let img = vp.export_fit_rgb8(LOOK_EDGE)?;
+                on_one(&t.key, jpeg_of(&img.rgb, img.w, img.h)?);
+            }
+            Ok(())
+        })();
+        park(vp);
+        done.map_err(|e| match e.downcast_ref::<Cancelled>() {
+            Some(_) => Failure::Cancelled,
+            None => failed(format!("{e:#}")),
+        })?;
+    }
+    // 4. Auto's tiles again with their Auto Texture mask, last: the picture the click makes (the first one, without the mask, stands until this one lands)
+    for (i, t) in tiles.iter().enumerate() {
+        let TileLook::Auto { share, texture: true, .. } = &t.look else { continue };
+        let Some(values) = auto_values.get(&i) else { continue };
+        if cancel.is_set() {
+            return Err(Failure::Cancelled);
+        }
+        // a photo Auto Texture leaves out (no region model, no stored size, nothing to treat) keeps the tile it has
+        let Ok(treated) = crate::mutations::auto_texture::treat(cat, src, values, *share, cancel, true) else { continue };
+        let mut m = values.clone();
+        m.insert("masks".into(), serde_json::Value::Array(treated.masks));
+        with_photo(cat, src, cancel, None, &mut |vp| {
+            let e = with_values(&m)?;
+            crate::apply_edit(vp, &e);
+            let img = vp.export_fit_rgb8(LOOK_EDGE)?;
+            on_one(&t.key, jpeg_of(&img.rgb, img.w, img.h)?);
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 /// What Auto reads off a photo (#71): `auto::log_mean` of its developed picture at [`LOOK_EDGE`], with the lens
 /// correction and the white balance it has (ORDER: Auto comes after both) and the sliders Auto sets at zero.
 pub fn auto_reading(cat: &Catalog, src: &str, cancel: &CancelFlag) -> Result<f32, Failure> {
+    auto_reading_wb(cat, src, cancel).map(|(stat, _)| stat)
+}
+
+/// [`auto_reading`] and, from the same render, the raw's as-shot light in Kelvin (None for a picture that is not a raw): what Auto WB gates and pulls from (#739).
+pub fn auto_reading_wb(cat: &Catalog, src: &str, cancel: &CancelFlag) -> Result<(f32, Option<f32>), Failure> {
     let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
     let flat = crate::DevelopEdit { exposure: 0.0, contrast: 0.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0, vibrance: 0.0, saturation: 0.0, ..stored };
     with_photo(cat, src, cancel, Some(flat), &mut |vp| {
         let img = vp.export_fit_rgb8(LOOK_EDGE)?;
-        storylight_pipeline::auto::log_mean(&img.rgb).ok_or_else(|| anyhow::anyhow!("the picture has no pixels to read"))
+        let stat = storylight_pipeline::auto::log_mean(&img.rgb).ok_or_else(|| anyhow::anyhow!("the picture has no pixels to read"))?;
+        Ok((stat, vp.as_shot_kelvin()))
     })
 }
 
@@ -766,7 +995,7 @@ impl Luma {
     }
 }
 
-/// The renders Auto Texture reads (#749): the picture at the working size for the noise model, and at the fit size at Texture 0, +100, +150 and +200
+/// The renders Auto Texture reads (#749): the picture at the working size for the noise model, and at the fit size at Texture 0, +100, +300 and +500
 /// (the halo cap), the first of those also as the colour picture the region model reads. Milliseconds of each are kept so the cost is on the record.
 pub struct TextureShots {
     pub big: Luma,
@@ -801,7 +1030,7 @@ pub fn auto_texture_shots(cat: &Catalog, src: &str, edit: crate::DevelopEdit, ca
         let t = Instant::now();
         let mut fit = Vec::new();
         let mut fit_rgb = None;
-        for texture in [0.0f32, 1.0, 1.5, 2.0] {
+        for texture in [0.0f32, 1.0, 3.0, 5.0] {
             vp.params.texture = texture;
             let img = vp.export_fit_rgb8(TEXTURE_FIT)?;
             if fit_rgb.is_none() {
@@ -1010,6 +1239,33 @@ mod tests {
         !gpu_or_skip("the export test")
     }
 
+    /// #889: the engine lock is structural. A test thread that takes the engine without holding `engine_test_lock` is refused with a panic that
+    /// names it; a holder is let through, asking again (re-entrant) does not deadlock, and a helper thread of no test is let through while a test
+    /// holds the lock. (`assert_engine_lock_held` is `take_engine`'s check; it needs no GPU.)
+    #[test]
+    fn the_engine_test_lock_is_structural_and_re_entrant() {
+        let refused = |name: &str| {
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(|| std::panic::catch_unwind(assert_engine_lock_held).err().map(|e| e.downcast_ref::<String>().cloned().unwrap_or_default()))
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+        let why = refused("some::test_that_forgot").expect("a test thread without the lock is refused");
+        assert!(why.contains("some::test_that_forgot") && why.contains("engine_test_lock"), "the panic names the test: {why}");
+        let own = engine_test_lock();
+        assert_engine_lock_held(); // the holder
+        let again = engine_test_lock(); // re-entrant: no deadlock
+        assert_engine_lock_held();
+        drop(again);
+        assert_engine_lock_held(); // the outer hold is still there
+        assert!(refused("another::test").is_some(), "the lock is this thread's own: another test thread still needs its own");
+        let helper = std::thread::Builder::new().name("a-pool-thread".into()).spawn(|| std::panic::catch_unwind(assert_engine_lock_held).is_ok()).unwrap().join().unwrap();
+        assert!(helper, "a thread of no test is let through while a test holds the lock");
+        drop(own);
+    }
+
     /// The whole path on a JPEG source: the stored edit's crop sets the size, the flag is in the
     /// file, the engine is kept for the next export, and a second export never replaces the first.
     #[test]
@@ -1086,5 +1342,57 @@ mod tests {
         let r = export_photo(&f.cat, "C:/nope/none.jpg", &f.dest, JPEG_QUALITY, &CancelFlag::default(), &mut no_progress());
         assert!(matches!(r, Err(Failure::Failed(_))), "{r:?}");
         let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// #791 (from #828 1b): each tile's picture of a photo comes as a small JPEG, one per tile, as it is made, instant ones first, and the pictures look
+    /// like what the words say (Low key darker than Bright and open, Auto 100 moves the picture more than Auto 50 does); a stop ends the run.
+    #[test]
+    fn the_look_previews_are_small_jpegs_that_look_like_their_words() {
+        let _own = engine_test_lock(); // one engine taker at a time (#609, #888)
+        if !gpu_or_skip("the look previews") {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("sl-vprev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut img = image::RgbImage::new(160, 120);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            let g = 30.0 + 160.0 * x as f32 / 159.0;
+            *px = image::Rgb(if y < 60 { [g as u8; 3] } else { [(g * 0.9) as u8, (g * 0.75) as u8, (g * 0.6) as u8] });
+        }
+        let file = root.join("a.jpg");
+        img.save(&file).unwrap();
+        let cat = Catalog::open_at(&root.join("t.slcat"), None).unwrap().0;
+        let solve = |k: &str, n: &str| {
+            let (a, b) = storylight_pipeline::builtin_vibes::find(n).unwrap().looks();
+            Tile { key: k.to_string(), look: TileLook::Solve(a, b, serde_json::Map::new()) }
+        };
+        // given in the order a card draws them; the instant tiles come out first
+        let items = vec![solve("low", "Low key"), solve("bright", "Bright and open"), Tile { key: "a100".into(), look: TileLook::Auto { share: 100.0, parts: serde_json::json!({}), texture: false } }, Tile { key: "a0".into(), look: TileLook::Auto { share: 0.0, parts: serde_json::json!({}), texture: false } }];
+        let mut got: Vec<(String, Vec<u8>)> = Vec::new();
+        look_previews(&cat, &file.to_string_lossy(), &CancelFlag::default(), &items, &mut |n, j| got.push((n.to_string(), j))).unwrap_or_else(|f| panic!("{}", f.message()));
+        let keys: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(keys, ["a100", "a0", "low", "bright"], "one picture each, the instant ones first");
+        let pic = |k: &str| &got.iter().find(|(n, _)| n == k).unwrap().1;
+        let mean = |j: &[u8]| {
+            let d = image::load_from_memory(j).expect("a JPEG").to_luma8();
+            assert!(d.width().max(d.height()) <= 256, "a small picture: {}x{}", d.width(), d.height());
+            d.pixels().map(|p| p.0[0] as f32).sum::<f32>() / (d.width() * d.height()) as f32
+        };
+        assert!(mean(pic("low")) + 15.0 < mean(pic("bright")), "Low key is darker than Bright and open: {} against {}", mean(pic("low")), mean(pic("bright")));
+        assert!(pic("a100") != pic("a0"), "Auto at 100 is not the photo as it is");
+        // the Auto tiles are what the click puts on the photo: its sliders at the share, no proposal in them, parts left out left alone (#892)
+        let both = crate::mutations::auto::tile_values(&cat, &file.to_string_lossy(), &[100.0, 50.0], &serde_json::json!({ "parts": { "exposure": true, "tone": false, "colour": true, "wb": false } }), &CancelFlag::default()).unwrap();
+        assert!(!both[0].contains_key("auto") && !both[0].contains_key("contrast") && !both[0].contains_key("temp"), "only the parts that are on: {:?}", both[0].keys().collect::<Vec<_>>());
+        for (k, v) in &both[0] {
+            assert_eq!(both[1][k].as_f64().unwrap(), crate::mutations::auto::applied(k, v.as_f64().unwrap(), 50.0), "{k} at 50 percent is the rule the click uses");
+        }
+        // a flag set at the start stops the run before its first picture
+        let stop = CancelFlag::default();
+        stop.set();
+        let mut none = 0;
+        let r = look_previews(&cat, &file.to_string_lossy(), &stop, &items, &mut |_, _| none += 1);
+        assert!(r.is_err() && none == 0, "a stopped run makes nothing: {r:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

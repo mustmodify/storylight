@@ -6,7 +6,7 @@ only after JW's by-eye pass on the same 20 frames rendered **by the app**, not b
 
 ## 1. What it does, in JW's words
 
-Texture (the slider, 0..+200, TEXTURE_MAX) helps a frame where there is a sharp, fine-detail subject (fur, feathers, rock, grass) and hurts where it
+Texture (the slider, 0..+500, TEXTURE_MAX; +200 until #799) helps a frame where there is a sharp, fine-detail subject (fur, feathers, rock, grass) and hurts where it
 would amplify noise, sit on a soft or blurry area, or sharpen something he does not want sharpened (a building, a smooth gradient). Auto Texture
 sets an **amount per place**, not one number per photo, and leaves the global Texture slider alone. His labels (20 frames have an answer):
 yes on Biltmore 8425/8465/8265/8266, Pisgah 1038, the Bird, Bridal Veil rock 7966/8038, the Church **grass** (not the building), Fall Foliage 1222;
@@ -42,7 +42,7 @@ Not pooled for a stack: each frame has its own map (a burst can differ by frame;
 
 ## 4. How the amount reaches the pipeline: a raster-kind mask with a Texture local
 
-**Decision: an ordinary mask with one `raster` component, carrying `local.texture = +TEXTURE_MAX`, the raster being amount/200** (alpha 0.75 is Texture +150). Not a new "texture-amount" raster type and not a texture-specific pass:
+**Decision: an ordinary mask with one `raster` component, carrying `local.texture = +TEXTURE_MAX`, the raster being amount/500** (alpha 0.6 is Texture +300; 200 and 150 before #799, section 6f). Not a new "texture-amount" raster type and not a texture-specific pass:
 
 - It is exactly what the AI masks already are (`mutations/mask.rs`, `ai_mask.rs`, the catalog's `mask_rasters`, schema v18): stored once, re-rendering never runs a model, one undo step, redo works, the eye (#853 1b) turns it off,
   the heat map (#855, JW's "use this in the app", made for exactly this question of where Auto went) shows it, the Masks list names it "Auto Texture", Amount and Invert work, the Claude tools see it as any mask.
@@ -95,7 +95,7 @@ The golden test is the research's table of frame sigmas: 12 of the 14 non-mood v
 
 `develop.auto.run` makes Auto Texture part of the same ONE history change: after the sliders are decided, each photo is rendered as it will look with them (`export::auto_texture_shots`: one decode, the whole upright picture, Texture 0, the
 photo's other masks on and its own old Auto Texture mask off; a 4096 px render for the noise, and four 1700 px renders at Texture 0/100/150/200 for the sharp cells, the regions and the halo cap), the rule runs
-(`mutations/auto_texture.rs`), the raster (1024 px long side, amount / 200) is stored like an AI mask's, and the photo's `masks` setting goes into the same `develop.set` as its sliders (`per_photo`, over the shared ones for a stack).
+(`mutations/auto_texture.rs`), the raster (1024 px long side, amount / 500 since #799) is stored like an AI mask's, and the photo's `masks` setting goes into the same `develop.set` as its sliders (`per_photo`, over the shared ones for a stack).
 With `texture: true` it is part of the run, which is then always a task (progress counts a reading and a texture step per photo). It is OFF unless asked for (`texture` defaults to false, 2807: it lands dark until JW has looked at the app's renders; Auto on import never runs it). A photo with 8 masks and no Auto Texture of its own is
 skipped and the reply says so (`results[].texture.skipped`, also in the dry run, which stores nothing); so is a photo whose render or region model fails, which keeps its sliders. `develop.auto.strength.set` moves the mask's Amount with the sliders.
 
@@ -114,6 +114,21 @@ Fitted on the app's own render of the 14 labelled frames, per tile in the window
 The Tech Lead's target (yes frames keep a veto of 0.9 or more, those three at 0.2 or less) is met by many pairs; **5.5 / 7.0** was ruled: yes frames all 1.00, Fall 1250 0.00, Pisgah 1188 0.00, Woods 0.04. DuPond 8815 stays the known miss (veto 1.0; at 4.0/6.0 it would be 0.62). The golden test now carries the app's sigmas.
 The region's edge was a staircase (the labels are an 18 px grid at the fit size), so region mode feathers the where-weight by 10 px. `texture` defaults to false. The page of the app's own pictures for JW is made by the ignored test `the_apps_own_pictures_for_the_pass`
 (Auto's sliders from its own reading, with and without the mask, the raster put on the engine by hand) and `E:esearch<9pp-pass	exture-app-pass.html`.
+
+## 6e. The re-rule (Tech Lead 2883, JW 2813 'lean toward sharpening more' and 2816 'noise' = clutter)
+
+JW's 'noisy' frames were busy pictures, not noisy sensors, which the frame-wide noise model cannot tell apart, so the rule leans toward Texture and keeps only the blatant case:
+(1) the **sensor-noise veto edges are 9 / 13** (VETO_LO/VETO_HI; Fall Foliage 1250 at 16 and Roadside 8363 at 12 are stopped or nearly, the yes frames at 1.8 to 4.1 are untouched);
+(2) with a **subject box** (the largest person or animal RT-DETR found at 0.5 or more, and every face; ignoring specks) the Texture is **full inside it**, the box's edge feathered over 5% of its own width and height (`subject_mask`, `apply_subject`), and the where-weight is **halved outside it**;
+(3) the **where floor is 0.5** (`0.5 + 0.5 x sharpness`, was `0.3 + 0.7 x`); (4) **no depth model**, the weight stays 1; (5) the golden test is re-based: every yes frame keeps Texture, Fall 1250 is off, the Bridal Veil rock and the Church grass are on and its building and sky are 0 (region mode, no box);
+(6) **`texture` defaults to TRUE** in `develop.auto.run` (not on import). **Clutter cases this rule does not detect, recorded in #749:** DuPond 8815 (app sigma 4.8), Woods 5350 (7.3) and Pisgah 1188 (8.9): their veto is 1.0 now.
+Turning it on by default is a look change: it lands, then JW checks it by eye in the next build. The per-frame means before and after for the 25 app-pass frames: the 'before' is in `E:esearch<9pp-passefore_means.txt`; the 'after' needs the app's renders (GPU), so it waits until Storylight is closed.
+
+## 6f. The Texture slider goes to +500 (#799, JW 159): Auto Texture's units
+
+The slider's top is +500 (`TEXTURE_MAX` 5.0 in Rust and the shader): +100 is Lightroom's (measured 2026-11-08 at 1:1, the effect 1.05 times Lightroom's on average, so the gain 0.30 did not move) and the gain then climbs straight to 2.0 at +500, the strength Storylight's +100 had before #823.
+Auto Texture keeps its ABSOLUTE strength: its old 100/150/200 were the gains 0.30, 1.15 and 2.0, which are now +100, +300 and +500, so `FIT_MAX` is 300, the halo cap is read from renders at `CAP_LEVELS` (100, 300, 500; `export::auto_texture_shots` renders Texture 1, 3 and 5), the mask's Texture local is the slider's top (+500) and the raster is the amount over 500
+(`SLIDER_MAX`; a byte is 2 points). No stored mask is migrated (pre-release): an Auto Texture mask made before this reads 2.5 times too weak until Auto is run again.
 
 ## 7. Not decided
 

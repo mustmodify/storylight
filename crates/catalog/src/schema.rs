@@ -24,7 +24,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 34;
+pub const CURRENT_VERSION: i64 = 35;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -135,6 +135,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         32 => v32_shortlist(tx),
         33 => v33_monotonic_edited_at(tx),
         34 => v34_excluded(tx),
+        35 => v35_auto_runs(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -1213,6 +1214,31 @@ fn v34_excluded(tx: &Transaction) -> Result<()> {
          CREATE TRIGGER develop_edits_not_excluded BEFORE INSERT ON develop_edits
            WHEN EXISTS (SELECT 1 FROM excluded WHERE path = NEW.path)
            BEGIN SELECT RAISE(IGNORE); END;",
+    )?;
+    Ok(())
+}
+
+/// v35 — the record of Auto's runs (#864): `auto_runs`, one row per photo per run of Auto, written when the setting 'Store data to train Auto'
+/// is on. What Auto proposed and measured is kept here so that, later, Auto can be tuned to the user's taste from the gap between its proposal and
+/// the photo's own edit (read at that time: what the user ends with is not copied). Keyed by path like `develop_edits` (the same canonical key, so
+/// it follows a moved photo), never updated, outside the library history on purpose (an undo of Auto is itself the signal, so it must not take
+/// the row away). `options` and `texture` are JSON text: the parts Auto ran with, and what Auto Texture decided (or why it skipped);
+/// `reading` is the one number Auto measured, `proposal` the eight values at full strength.
+fn v35_auto_runs(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE auto_runs (
+             id           INTEGER PRIMARY KEY,
+             path         TEXT NOT NULL COLLATE NOCASE,
+             at           INTEGER NOT NULL,
+             auto_version INTEGER NOT NULL,
+             source       TEXT NOT NULL,
+             options      TEXT NOT NULL,
+             strength     REAL NOT NULL,
+             proposal     TEXT NOT NULL,
+             reading      REAL NOT NULL,
+             texture      TEXT
+         );
+         CREATE INDEX auto_runs_path ON auto_runs(path, at);",
     )?;
     Ok(())
 }

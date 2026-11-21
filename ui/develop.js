@@ -44,6 +44,11 @@ const DEV_TAB_KEY = "sl.develop.tab";
 const RAW_SHARPEN_DEFAULT = 40;
 const RAW_COLOR_NR_DEFAULT = 25;
 
+/// The colour mixer's eight bands and the grading's four wheels: the key part, the name, a swatch colour.
+const HSL_BANDS = [["red", "Red", "#e5484d"], ["orange", "Orange", "#f08c3a"], ["yellow", "Yellow", "#e8c93c"], ["green", "Green", "#4caf50"], ["aqua", "Aqua", "#3cc4c4"], ["blue", "Blue", "#4a7bd8"], ["purple", "Purple", "#8e5ad8"], ["magenta", "Magenta", "#d85aa8"]];
+const GRADE_WHEELS = [["shadows", "Shadows"], ["midtones", "Midtones"], ["highlights", "Highlights"], ["global", "Global"]];
+// (mixerBand, the colour whose sliders show, and gradeWheel, the wheel whose sliders show, are view.prefs.mixerBand and .gradeWheel)
+
 /// Every develop control. `k` is the key sent to the backend; `min/max/def`
 /// are UI units; `fmt` renders the readout. Labels favour plain language over
 /// Lightroom's jargon (JW: "I never understood Detail"), with the Lightroom
@@ -65,8 +70,68 @@ const DEVELOP_SECTIONS = [
     tab: "color",
     title: "Colour strength",
     rows: [
-      { k: "vibrance", label: "Vibrance", tip: "boosts muted colours, spares skin", min: -100, max: 100, def: 0 },
+      { k: "vibrance", label: "Vibrance", tip: "boosts the muted colours more than the strong ones", min: -100, max: 100, def: 0 },
       { k: "saturation", label: "Saturation", tip: "all colours equally", min: -100, max: 100, def: 0 },
+    ],
+  },
+  {
+    // The colour mixer (#79): eight colour chips, then Hue, Saturation and Luminance for the chosen colour. The 24 rows are all
+    // real rows (state, undo, reset, save); only the chosen colour's three are drawn (`shown`). Lightroom's units, -100..100.
+    tab: "color",
+    title: "Color mixer",
+    collapsed: true,
+    extras: "mixer",
+    shown: (r) => r.band === mixerBand,
+    rows: [
+      { k: "hsl_hue_red", band: "red", label: "Hue", tip: "shifts every red toward its neighbour", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_sat_red", band: "red", label: "Saturation", tip: "how strong the red is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_lum_red", band: "red", label: "Luminance", tip: "how light the red is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_hue_orange", band: "orange", label: "Hue", tip: "shifts every orange toward its neighbour", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_sat_orange", band: "orange", label: "Saturation", tip: "how strong the orange is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_lum_orange", band: "orange", label: "Luminance", tip: "how light the orange is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_hue_yellow", band: "yellow", label: "Hue", tip: "shifts every yellow toward its neighbour", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_sat_yellow", band: "yellow", label: "Saturation", tip: "how strong the yellow is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_lum_yellow", band: "yellow", label: "Luminance", tip: "how light the yellow is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_hue_green", band: "green", label: "Hue", tip: "shifts every green toward its neighbour", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_sat_green", band: "green", label: "Saturation", tip: "how strong the green is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_lum_green", band: "green", label: "Luminance", tip: "how light the green is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_hue_aqua", band: "aqua", label: "Hue", tip: "shifts every aqua toward its neighbour", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_sat_aqua", band: "aqua", label: "Saturation", tip: "how strong the aqua is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_lum_aqua", band: "aqua", label: "Luminance", tip: "how light the aqua is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_hue_blue", band: "blue", label: "Hue", tip: "shifts every blue toward its neighbour", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_sat_blue", band: "blue", label: "Saturation", tip: "how strong the blue is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_lum_blue", band: "blue", label: "Luminance", tip: "how light the blue is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_hue_purple", band: "purple", label: "Hue", tip: "shifts every purple toward its neighbour", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_sat_purple", band: "purple", label: "Saturation", tip: "how strong the purple is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_lum_purple", band: "purple", label: "Luminance", tip: "how light the purple is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_hue_magenta", band: "magenta", label: "Hue", tip: "shifts every magenta toward its neighbour", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_sat_magenta", band: "magenta", label: "Saturation", tip: "how strong the magenta is", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "hsl_lum_magenta", band: "magenta", label: "Luminance", tip: "how light the magenta is", min: -100, max: 100, def: 0, curve: 1 },
+    ],
+  },
+  {
+    // Colour grading (#79): a tint for the shadows, the midtones, the highlights, or the whole picture (Global); Blending and Balance shape
+    // the ranges. Hue 0..360 on a rainbow track, Saturation 0..100, Luminance -100..100.
+    tab: "color",
+    title: "Color grading",
+    collapsed: true,
+    extras: "grading",
+    shown: (r) => !r.wheel || r.wheel === gradeWheel,
+    rows: [
+      { k: "grading_shadows_hue", wheel: "shadows", label: "Hue", tip: "the colour of the shadows tint", min: 0, max: 360, def: 0, curve: 1, ramp: "hue", fmt: (v) => `${Math.round(v)}\u00b0` },
+      { k: "grading_shadows_sat", wheel: "shadows", label: "Saturation", tip: "how strong the shadows tint is", min: 0, max: 100, def: 0, curve: 1 },
+      { k: "grading_shadows_lum", wheel: "shadows", label: "Luminance", tip: "lighten or darken the shadows", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "grading_midtones_hue", wheel: "midtones", label: "Hue", tip: "the colour of the midtones tint", min: 0, max: 360, def: 0, curve: 1, ramp: "hue", fmt: (v) => `${Math.round(v)}\u00b0` },
+      { k: "grading_midtones_sat", wheel: "midtones", label: "Saturation", tip: "how strong the midtones tint is", min: 0, max: 100, def: 0, curve: 1 },
+      { k: "grading_midtones_lum", wheel: "midtones", label: "Luminance", tip: "lighten or darken the midtones", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "grading_highlights_hue", wheel: "highlights", label: "Hue", tip: "the colour of the highlights tint", min: 0, max: 360, def: 0, curve: 1, ramp: "hue", fmt: (v) => `${Math.round(v)}\u00b0` },
+      { k: "grading_highlights_sat", wheel: "highlights", label: "Saturation", tip: "how strong the highlights tint is", min: 0, max: 100, def: 0, curve: 1 },
+      { k: "grading_highlights_lum", wheel: "highlights", label: "Luminance", tip: "lighten or darken the highlights", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "grading_global_hue", wheel: "global", label: "Hue", tip: "the colour of the global tint", min: 0, max: 360, def: 0, curve: 1, ramp: "hue", fmt: (v) => `${Math.round(v)}\u00b0` },
+      { k: "grading_global_sat", wheel: "global", label: "Saturation", tip: "how strong the global tint is", min: 0, max: 100, def: 0, curve: 1 },
+      { k: "grading_global_lum", wheel: "global", label: "Luminance", tip: "lighten or darken the global", min: -100, max: 100, def: 0, curve: 1 },
+      { k: "grading_blending", label: "Blending", tip: "how much the shadows, midtones and highlights overlap", min: 0, max: 100, def: 50, curve: 1 },
+      { k: "grading_balance", label: "Balance", tip: "moves the line between shadows and highlights", min: -100, max: 100, def: 0, curve: 1 },
     ],
   },
   {
@@ -86,7 +151,7 @@ const DEVELOP_SECTIONS = [
     tab: "detail",
     title: "Presence",
     rows: [
-      { k: "texture", label: "Texture", tip: "fine detail, edge-level punch; +100 is as strong as Lightroom's +100, above it goes further", min: -100, max: 200, def: 0 },
+      { k: "texture", label: "Texture", tip: "fine detail, edge-level punch; +100 is as strong as Lightroom's +100, above it goes further (to +500)", min: -100, max: 500, def: 0 },
       { k: "clarity", label: "Clarity", tip: "midtone punch", min: -100, max: 100, def: 0 },
       { k: "dehaze", label: "Dehaze", tip: "cut through (or add) haze — one setting for the whole photo", min: -100, max: 100, def: 0 },
       { k: "encrisp", label: "Encrisp", tip: "adaptive dehaze — reads haze density patch by patch instead of applying one setting everywhere", min: -100, max: 100, def: 0 },
@@ -196,10 +261,10 @@ developState.masks = [];
 // The remembered colour profile (#124). Deliberately NOT in
 // DEVELOP_EXTRA_DEFAULTS: everything in there is reset by `applyDevelop` and
 // the group Reset, and a profile should survive both — it says which picture
-// the sliders are acting on, not what they are set to. For the same reason
-// undo leaves it alone (applyDevelop never touches this key), which is right:
-// changing a profile re-decodes the file, so an undo that silently reverted it
-// would leave the dropdown disagreeing with what is on screen.
+// the sliders are acting on, not what they are set to. Choosing one is one undo
+// step (#791, JW's look browser): applyDevelop never touches this key, so the
+// undo's `develop.changed` is read by its own handler, which re-decodes with the
+// profile the step put back, so the dropdown and the screen agree.
 developState.profile = null;
 // The photo's own lens-correction choice (#688): null follows the setting "Apply lens corrections to new photos".
 // Like the profile it is not in DEVELOP_EXTRA_DEFAULTS: the Shape group's Reset leaves it alone.
@@ -331,9 +396,14 @@ function renderProfilePicker() {
   $("profile-select").onchange = (e) => setProfile(e.target.value);
 }
 
-async function setProfile(name) {
-  if (!currentDevelopPath || name === currentProfile) return;
+/// Switch the open photo's colour profile to `name` (null: the default). A user's pick is one undo step; `fromHistory` is an undo or redo putting one back,
+/// which records nothing.
+/// `setProfile.seq` is the last switch asked for: a decode that is not the last is dropped when it lands, so the last one asked wins. Function-held: a request token.
+async function setProfile(name, fromHistory = false) {
+  if (!currentDevelopPath || (name !== null && name === currentProfile && !fromHistory)) return;
   const path = currentDevelopPath;
+  const seq = (setProfile.seq = (setProfile.seq || 0) + 1);
+  const before = fromHistory ? null : { ...developState };
   const sel = $("profile-select");
   if (sel) sel.disabled = true;
   try {
@@ -341,7 +411,7 @@ async function setProfile(name) {
     // is re-applied, so the sliders keep their positions across the change —
     // only the picture underneath them moves.
     const res = await invoke("open_image", { path, profile: name });
-    if (path !== currentDevelopPath) return; // user moved on mid-decode
+    if (path !== currentDevelopPath || seq !== setProfile.seq) return; // user moved on mid-decode, or asked for another profile since
     noteProfile(res);
     developPictureReady = true; // a first open that failed leaves it false; this one drew
     applyOpenedEdit(res); // this reply carries the whole stored edit
@@ -359,6 +429,7 @@ async function setProfile(name) {
     // whole bug. The next open reads it back before decoding.
     developState.profile = name;
     saveDevelop();
+    if (before) commitUndoSnapshot(before); // one step: develop.set records the profile as the key that changed
     slog(`colour profile: ${name}`);
     // This open may have overtaken the photo's first one, which then skipped
     // its histogram and the neighbours' edit reads; do them here.
@@ -559,7 +630,9 @@ function resetGeometry() {
 
 /// Auto's strength (#71): the sliders Auto sets, and the proposal it kept for them.
 const AUTO_SLIDERS = ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "vibrance", "saturation"];
-const touchesAuto = (rows) => rows.some((r) => AUTO_SLIDERS.includes(r.k));
+/// Auto WB's two sliders (#739): on a frame the gate took, Temp and Tint belong to Auto too, scaled in mired (so not by `autoApplied`).
+const AUTO_WB_SLIDERS = ["temp", "tint"];
+const touchesAuto = (rows) => rows.some((r) => AUTO_SLIDERS.includes(r.k) || AUTO_WB_SLIDERS.includes(r.k));
 
 /// One of Auto's sliders from its proposal at `strength` percent: scaled from neutral and rounded as the slider rounds
 /// (Exposure to the hundredth, the rest whole, halves away from zero like Rust). `mutations::auto::applied` is its twin;
@@ -574,7 +647,9 @@ function autoApplied(key, proposed, strength) {
 function autoEdited() {
   const a = developState.auto;
   if (!a || !a.proposed) return false;
-  return Object.entries(a.proposed).some(([k, p]) => autoApplied(k, Number(developState[k]) || 0, 100) !== autoApplied(k, p, a.strength));
+  const sliders = Object.entries(a.proposed).filter(([k]) => !AUTO_WB_SLIDERS.includes(k)).some(([k, p]) => autoApplied(k, Number(developState[k]) || 0, 100) !== autoApplied(k, p, a.strength));
+  // White balance is compared with the Temp Auto put at its strength (`auto.wb.temp`), and Tint with the 0 it put
+  return sliders || (!!a.wb && (Math.abs((Number(developState.temp) || 0) - a.wb.temp) > 0.5 || Math.abs(Number(developState.tint) || 0) > 0.5));
 }
 
 function autoExtrasHtml() {
@@ -614,8 +689,8 @@ function toggleAutoShown() {
     box.hidden = true;
     return;
   }
-  const label = { exposure: "Exposure", contrast: "Contrast", highlights: "Highlights", shadows: "Shadows", whites: "Whites", blacks: "Blacks", vibrance: "Vibrance", saturation: "Saturation" };
-  box.textContent = "Auto proposed: " + AUTO_SLIDERS.filter((k) => k in a.proposed).map((k) => `${label[k]} ${autoApplied(k, a.proposed[k], 100)}`).join(", ");
+  const label = { exposure: "Exposure", contrast: "Contrast", highlights: "Highlights", shadows: "Shadows", whites: "Whites", blacks: "Blacks", vibrance: "Vibrance", saturation: "Saturation", temp: "Warmth" };
+  box.textContent = "Auto proposed: " + [...AUTO_SLIDERS, "temp"].filter((k) => k in a.proposed).map((k) => `${label[k]} ${k === "temp" ? Math.round(a.proposed[k]) : autoApplied(k, a.proposed[k], 100)}`).join(", ");
   box.hidden = false;
 }
 
@@ -1264,7 +1339,7 @@ function sendZoomPanes() {
 }
 
 /// One zoom level out — the mouse's Back button while zoomed (goBack in
-/// library.js asks here first). False when there was nothing to zoom out of,
+/// open-photo.js asks here first). False when there was nothing to zoom out of,
 /// so Back carries on to its usual job.
 function zoomOutOne() {
   if (!zoomCentres.length || cropToolOn) return false;
@@ -1541,7 +1616,7 @@ function renderInfoCard(ctx) {
     try { localStorage.setItem(INFO_CARD_KEY, now ? "1" : "0"); } catch (_) {}
   };
   // The two crumbs kept their jobs, they just moved. `backToCollection` and
-  // `backToGrouping` live in library.js, which loads before this file.
+  // `backToGrouping` live in open-photo.js, which loads before this file.
   const exportBtn = el.querySelector("#info-export");
   if (exportBtn) exportBtn.onclick = () => exportPhotos(frame.path ? [frame.path] : []);
   const exportFolderBtn = el.querySelector("#info-export-folder");
@@ -1874,6 +1949,9 @@ function resetGroup() {
 /// drag tick — hence toggling a class on six nodes rather than re-rendering
 /// the nav.
 function updateTabDots() {
+  // the colour mixer's chips and the grading's wheel tabs carry a dot while their values are set (#79)
+  document.querySelectorAll("[data-mixer-band]").forEach((c) => c.classList.toggle("set", ["hue", "sat", "lum"].some((p) => !!developState[`hsl_${p}_${c.dataset.mixerBand}`])));
+  document.querySelectorAll("[data-grade-wheel]").forEach((c) => c.classList.toggle("set", ["hue", "sat", "lum"].some((p) => !!developState[`grading_${c.dataset.gradeWheel}_${p}`])));
   const nav = $("dev-tabs");
   if (!nav) return;
   nav.querySelectorAll("[data-tab]").forEach((b) => {
@@ -1902,7 +1980,7 @@ function renderDevelopTabs() {
 }
 
 /// The row under the nav, acting on whichever group is shown (#681): a Utilities menu (Reset, Copy settings, Paste
-/// settings, Save as preset, Apply preset) and the Before / After button. Per STYLE.md's screen layout this is the
+/// settings, Copy vibe, Apply vibe) and the Before / After button. Per STYLE.md's screen layout this is the
 /// actions row. The menu's card is an overlay over Develop, so while it is open the photo's native window is held
 /// out of the way (`develop-utilities`), like the Tasks panel.
 ///
@@ -1918,13 +1996,13 @@ function renderGroupActions() {
   const host = $("group-actions");
   if (!host) return;
   host.hidden = false;
-  // Info has nothing to hold back, so no Before / After there; the menu stays (Copy settings and the presets work from it).
+  // Info has nothing to hold back, so no Before / After there; the menu stays (Copy settings and the vibes work from it).
   // Before / After on the left, Utilities alone at the right end of the row (#804, STYLE.md).
   host.innerHTML = (developTab === "info" ? "" : bypassButtonHtml()) + headerMenuHtml("develop-utilities", "Utilities", "utilities", developUtilitiesCardHtml());
   wireHeaderMenus(host);
   const menu = host.querySelector(".hmenu");
   const card = menu.querySelector(".hcard");
-  // The rows read the clipboard and the presets as they are now, each time the menu opens.
+  // The rows read the clipboard and the vibes as they are now, each time the menu opens.
   menu.querySelector(".hbtn").addEventListener("click", () => {
     card.innerHTML = developUtilitiesCardHtml();
     wireDevelopUtilities(card);
@@ -1932,6 +2010,76 @@ function renderGroupActions() {
   wireDevelopUtilities(card);
   new MutationObserver(() => suspendViewportForOverlay(!card.hidden, "develop-utilities", card)).observe(card, { attributes: true, attributeFilter: ["hidden"] });
   if ($("group-bypass")) $("group-bypass").onclick = toggleBypass;
+  renderAutoBar();
+}
+
+/// The Auto button and its card (#864), above the first slider group on every tab that has sliders (not Info, and not Masks, which has its own scope). A click
+/// on Auto runs it on this photo with the saved options (`autoParts`, the same ones the stack drawer's Auto fix and the Utilities rows read); the arrow opens the
+/// card: a box for Exposure, Tone, Colour and Texture, and the Strength of the run. An option that is off leaves its sliders or its mask exactly as they are; with
+/// every box off the button is off, and says so.
+const AUTO_PART_ROWS = [
+  ["exposure", "Exposure", "How bright the photo is"],
+  ["tone", "Tone", "Contrast, Highlights, Shadows, Whites, Blacks"],
+  ["colour", "Colour", "Vibrance, Saturation"],
+  ["wb", "White balance", "Dark, high-ISO photos only: the light pulled a quarter of the way toward 3200 K"],
+  ["texture", "Texture", "A mask that adds Texture where the photo wants it"],
+];
+
+function autoBarHtml() {
+  const rows = AUTO_PART_ROWS.map(([k, name, note]) => `<label class="hrow auto-part"><input type="checkbox" data-auto-part="${k}"> <span>${esc(name)}<small>${esc(note)}</small></span></label>`).join("");
+  return `<div class="auto-split">
+      <button type="button" class="hbtn auto-go" id="dev-auto-go">${HEADER_ICONS.wand}<span>Auto</span></button>
+      <div class="hmenu" data-menu="develop-auto">
+        <button type="button" class="hbtn auto-caret" id="menu-develop-auto" aria-haspopup="true" aria-expanded="false" title="What Auto changes">${HEADER_ICONS.caret || "\u25be"}</button>
+        <div class="hcard" id="card-develop-auto" role="group" aria-label="What Auto changes" hidden>
+          ${rows}
+          <div class="hsep"></div>
+          <label class="auto-card-strength" title="${esc(AUTO_WORDS.strengthTitle)}"><span>${esc(AUTO_WORDS.strength)}<output id="dev-auto-card-out"></output></span><input type="range" id="dev-auto-card-strength" min="0" max="100" step="1" value="100"></label>
+        </div>
+      </div>
+    </div>`;
+}
+
+/// Draw the bar for the tab showing (or hide it), and wire it. The boxes and the button are brought up to date by [`paintAutoBar`] (which does not rebuild:
+/// the card stays open while a box is ticked).
+function renderAutoBar() {
+  const host = $("dev-autobar");
+  if (!host) return;
+  const show = developTab !== "info" && developTab !== "masks";
+  host.hidden = !show;
+  if (!show) {
+    host.innerHTML = "";
+    return;
+  }
+  host.innerHTML = autoBarHtml();
+  wireHeaderMenus(host);
+  $("dev-auto-go").onclick = () => {
+    closeHeaderMenus();
+    autoTone("button");
+  };
+  host.querySelectorAll("[data-auto-part]").forEach((box) => {
+    box.onchange = () => setAutoParts({ [box.dataset.autoPart]: box.checked });
+  });
+  const slider = $("dev-auto-card-strength");
+  slider.oninput = () => {
+    setAutoFixStrength(Number(slider.value));
+    $("dev-auto-card-out").textContent = `${autoFixStrength}%`;
+  };
+  paintAutoBar();
+}
+
+/// Bring the Auto bar up to date with the saved options: the boxes, the Strength, and the button (off, with its reason, when nothing is chosen).
+function paintAutoBar() {
+  const host = $("dev-autobar");
+  if (!host || host.hidden || !$("dev-auto-go")) return;
+  host.querySelectorAll("[data-auto-part]").forEach((box) => (box.checked = !!autoParts[box.dataset.autoPart]));
+  const go = $("dev-auto-go");
+  const any = autoPartsAny();
+  go.disabled = !any;
+  go.title = any ? "Run Auto on this photo with the parts ticked in its card (the arrow)" : AUTO_WORDS.nothing;
+  const slider = $("dev-auto-card-strength");
+  if (slider && document.activeElement !== slider) slider.value = String(autoFixStrength);
+  $("dev-auto-card-out").textContent = `${autoFixStrength}%`;
 }
 
 /// The Before / After button: an eye while the group shows, a struck-through eye while it is held back.
@@ -1941,7 +2089,7 @@ function bypassButtonHtml() {
 }
 
 /// The Utilities card's rows. Reset names the group it resets, and is off on Info; Paste is off until something is
-/// copied; Apply preset is off with no presets saved.
+/// copied; Apply vibe is off with no vibes saved.
 function developUtilitiesCardHtml() {
   const tab = DEVELOP_TABS.find((t) => t.id === developTab) || DEVELOP_TABS[0];
   const key = (name) => {
@@ -1954,14 +2102,14 @@ function developUtilitiesCardHtml() {
   const row = (id, icon, label, { off = false, title = "", kbd = "" } = {}) =>
     `<button type="button" class="hrow hrow-act" id="${id}"${off ? " disabled" : ""} title="${esc(title)}">${HEADER_ICONS[icon]}<span>${esc(label)}</span>${kbd ? `<kbd>${esc(kbd)}</kbd>` : ""}</button>`;
   const copied = typeof settingsClipboard !== "undefined" && !!settingsClipboard;
-  const anyPreset = typeof presetList !== "undefined" && presetList.length > 0;
+  const anyVibe = typeof vibeList !== "undefined" && vibeList.length > 0;
   return (
     row("util-auto", "wand", "Auto fix", { title: "Set Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance and Saturation the way Lightroom's Auto would (white balance stays)" }) +
     row("util-reset", "restore", `Reset ${tab.label}`, { off: developTab === "info", title: `Put every control in ${tab.label} back to its default` }) +
     row("settings-copy", "copy", "Copy settings", { title: PASTE_WORDS.copyButtonTitle, kbd: key("copySettings") }) +
     row("settings-paste", "clipboard", "Paste settings", { off: !copied, title: copied ? PASTE_WORDS.pasteTitle : "Copy settings first", kbd: key("pasteSettings") }) +
-    row("util-save-preset", "bookmarkPlus", "Save as preset\u2026", { title: "Keep this photo's settings under a name" }) +
-    row("util-apply-preset", "bookmark", "Apply preset\u2026", { off: !anyPreset, title: anyPreset ? "Apply a saved preset to this photo" : "No presets saved yet" })
+    row("util-save-vibe", "bookmarkPlus", "Copy vibe\u2026", { title: "Keep this photo's settings under a name" }) +
+    row("util-apply-vibe", "bookmark", "Apply vibe\u2026", { off: !anyVibe, title: anyVibe ? "Apply a saved vibe to this photo" : "No vibes saved yet" })
   );
 }
 
@@ -1978,14 +2126,46 @@ function wireDevelopUtilities(card) {
   on("util-reset", resetGroup);
   on("settings-copy", () => openCopyCard());
   on("settings-paste", () => pasteSettings(currentDevelopPath ? [currentDevelopPath] : []));
-  on("util-save-preset", () => openPresetCard("save"));
-  on("util-apply-preset", () => openPresetCard("apply"));
+  on("util-save-vibe", () => openVibeCard("save"));
+  on("util-apply-vibe", () => openVibeCard("apply"));
 }
 
 /// Sections the user has opened or closed, by index into DEVELOP_SECTIONS. The
 /// panel is rebuilt on every group switch, so the choice lives here rather than
 /// on the DOM; a section never toggled falls back to its own default.
 // (sectionCollapsed, section index -> collapsed, is view.prefs.sectionCollapsed)
+
+/// The colour mixer's chips: one per colour, a dot on the ones that are set; the chosen one's three sliders are drawn below (#79).
+function mixerExtrasHtml() {
+  return `<div class="pick-chips" role="tablist" aria-label="Colour">${HSL_BANDS.map(([band, name, rgb]) => {
+    const set = ["hue", "sat", "lum"].some((p) => developState[`hsl_${p}_${band}`] != null && developState[`hsl_${p}_${band}`] !== 0);
+    return `<button type="button" role="tab" class="pick-chip${band === mixerBand ? " on" : ""}${set ? " set" : ""}" data-mixer-band="${band}" aria-selected="${band === mixerBand}" title="${name}${set ? " (changed)" : ""}"><span class="swatch" style="background:${rgb}"></span></button>`;
+  }).join("")}</div>`;
+}
+
+/// The colour grading's wheel chooser: Shadows, Midtones, Highlights, Global, a dot on the ones that are set (#79).
+function gradingExtrasHtml() {
+  return `<div class="pick-tabs" role="tablist" aria-label="Wheel">${GRADE_WHEELS.map(([wheel, name]) => {
+    const set = ["hue", "sat", "lum"].some((p) => developState[`grading_${wheel}_${p}`]);
+    return `<button type="button" role="tab" class="pick-tab${wheel === gradeWheel ? " on" : ""}${set ? " set" : ""}" data-grade-wheel="${wheel}" aria-selected="${wheel === gradeWheel}">${name}</button>`;
+  }).join("")}</div>`;
+}
+
+/// Choosing a colour or a wheel only changes which sliders show: no edit, no undo step.
+function wireColourPickers(host) {
+  host.querySelectorAll("[data-mixer-band]").forEach((b) =>
+    b.addEventListener("click", () => {
+      mixerBand = b.dataset.mixerBand;
+      buildDevelopPanel();
+    })
+  );
+  host.querySelectorAll("[data-grade-wheel]").forEach((b) =>
+    b.addEventListener("click", () => {
+      gradeWheel = b.dataset.gradeWheel;
+      buildDevelopPanel();
+    })
+  );
+}
 
 function buildDevelopPanel() {
   const host = $("develop-controls");
@@ -2001,6 +2181,7 @@ function buildDevelopPanel() {
   if (card) card.hidden = developTab !== "info" || !card.innerHTML;
   const tech = $("tech-card");
   if (tech) tech.hidden = developTab !== "info" || !tech.innerHTML;
+  if (developTab !== "masks" && typeof maskScopeOff === "function") maskScopeOff(); // one mask's settings hid the histogram and the tabs (#853)
   if (developTab === "info") {
     host.innerHTML = "";
     return;
@@ -2016,6 +2197,7 @@ function buildDevelopPanel() {
     .filter(([s]) => s.tab === developTab)
     .map(([s, si]) => {
     const rows = s.rows
+      .filter((r) => !s.shown || s.shown(r))
       .map((r) => {
         const fmt = r.fmt || ((v) => `${v > 0 && r.min < 0 ? "+" : ""}${Math.round(v)}`);
         // The photo's value, not the default: the panel is rebuilt on every group
@@ -2027,7 +2209,7 @@ function buildDevelopPanel() {
               <span>${esc(r.label)}</span>
               <output data-out="${r.k}">${fmt(cur)}</output>
             </label>
-            <input type="range" data-slider="${r.k}"
+            <input type="range" data-slider="${r.k}"${r.ramp ? ` data-ramp="${r.ramp}"` : ""}
                    min="0" max="1" step="0.0002" value="${valueToPos(r, cur)}">
           </div>`;
       })
@@ -2044,6 +2226,8 @@ function buildDevelopPanel() {
           ${s.extras === "geometry" ? geometryExtrasHtml() : ""}
           ${s.extras === "wb" ? wbExtrasHtml() : ""}
           ${s.extras === "auto" ? autoExtrasHtml() : ""}
+          ${s.extras === "mixer" ? mixerExtrasHtml() : ""}
+          ${s.extras === "grading" ? gradingExtrasHtml() : ""}
           ${rows}
         </div>
       </section>`;
@@ -2086,6 +2270,7 @@ function buildDevelopPanel() {
   wireGeometry(host);
   wireWbEyedropper(host);
   wireAuto(host);
+  wireColourPickers(host);
 
   host.querySelectorAll("[data-toggle]").forEach((h) => {
     h.addEventListener("click", (e) => {
@@ -2495,6 +2680,12 @@ if (window.Bus) window.Bus.on("develop.changed", (p) => {
     return;
   }
   applyDevelop(p.edit);
+  // an undo or redo of a colour pick (#791): the picture has to be decoded with the profile the step put back
+  const want = p.edit.profile ?? null;
+  if (want !== (developState.profile ?? null)) {
+    setProfile(want, true);
+    return;
+  }
   pushDevelop();
 });
 
@@ -2684,4 +2875,4 @@ try {
   /* private window / blocked storage — the default stands */
 }
 // buildDevelopPanel() is called from startMain() (ui/main.js), once every script has run: it draws the Utilities card, which asks paste.js and
-// presets.js for words and values that are defined after this file.
+// vibes.js for words and values that are defined after this file.

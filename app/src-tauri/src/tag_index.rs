@@ -73,6 +73,31 @@ fn refresh_collection_later(cat: Arc<Catalog>, collection: String) {
     });
 }
 
+/// Write every line again in the background (the tag words were edited, #790): one chore over the collections that have measured photos.
+pub fn refresh_all_later(cat: Arc<Catalog>) {
+    let todo = cat.collection_paths_with_facts().unwrap_or_default();
+    if todo.is_empty() {
+        return;
+    }
+    let spec = crate::tasks::Spec {
+        kind: "tags",
+        label: "Indexing tags for search".into(),
+        resource: crate::tasks::Resource::Io,
+        class: crate::tasks::Class::Chore,
+        total: todo.len(),
+        writes_disk: true,
+    };
+    crate::tasks::spawn_job_task(spec, move |task| {
+        let mut changed = 0;
+        for (i, dir) in todo.iter().enumerate() {
+            crate::tasks::throttle_for_item(crate::tasks::Resource::Io, task, true); // a chore: waits while JW's own work is using the disk
+            changed += refresh_under(&cat, dir);
+            crate::tasks::progress(task, i + 1);
+        }
+        Ok(format!("{changed} photos"))
+    });
+}
+
 /// Follow the events that change tags, and fill in the lines of collections that have none (startup).
 pub fn init(cat: Arc<Catalog>) {
     let for_ranked = cat.clone();
@@ -114,6 +139,7 @@ pub fn init(cat: Arc<Catalog>) {
     crate::tasks::spawn_job_task(spec, move |task| {
         let mut changed = 0;
         for (i, dir) in todo.iter().enumerate() {
+            crate::tasks::throttle_for_item(crate::tasks::Resource::Io, task, true); // a chore: waits while JW's own work is using the disk
             changed += refresh_under(&cat, dir);
             crate::tasks::progress(task, i + 1);
         }
