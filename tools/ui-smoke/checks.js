@@ -20560,6 +20560,41 @@
       ok("browser storage is written only under the per-viewer preference keys on the list", bad.length === 0, bad.join(", "));
     });
 
+    // --- header cards stay inside the window (#944) ---
+    section("header cards stay inside the window (#944)", () => {
+      const vw = 1000, vh = 700;
+      const box = (l, t, w, h) => ({ left: l, right: l + w, top: t, bottom: t + h, width: w, height: h });
+      ok("a card inside the window is left alone", JSON.stringify(cardPlacement(box(100, 50, 270, 200), 40, vw, vh)) === JSON.stringify({ dx: 0, flip: false, maxH: 0 }));
+      ok("hanging off the left edge: slid right to 8 px", cardPlacement(box(-120, 50, 270, 200), 40, vw, vh).dx === 128);
+      ok("hanging off the right edge: slid left to 8 px", cardPlacement(box(900, 50, 270, 200), 40, vw, vh).dx === 1000 - 8 - 1170);
+      ok("wider than the window: pinned at the left edge (its width is capped at the window's)", cardPlacement(box(-50, 50, 1200, 200), 40, vw, vh).dx === 58);
+      const low = cardPlacement(box(100, 550, 270, 300), 540, vw, vh);
+      ok("not fitting below, with more room above: flipped above the button", low.flip === true, JSON.stringify(low));
+      ok("not fitting above either: its height is capped at the room it has", cardPlacement(box(100, 100, 270, 900), 90, vw, vh).maxH === vh - 8 - 100);
+      // the DOM: a real header menu at each of the window's edges, opened
+      const host = document.createElement("div");
+      host.style.cssText = "position:fixed;z-index:1;left:0;top:0;width:100vw;height:100vh;pointer-events:none";
+      document.body.appendChild(host);
+      try {
+        const spots = { "left edge": "left:0;top:20px", "right edge": "right:0;top:20px", "bottom left": "left:0;bottom:4px", "bottom right": "right:0;bottom:4px" };
+        for (const [where, css] of Object.entries(spots)) {
+          for (const cls of ["", "loupe-head"]) {
+            const wrap = document.createElement("div");
+            wrap.className = cls;
+            wrap.style.cssText = `position:absolute;${css};pointer-events:auto`;
+            wrap.innerHTML = headerMenuHtml("t944", "Sort", "view", `<div style="height:${where.startsWith("bottom") ? 400 : 120}px;width:300px">rows</div>`);
+            host.appendChild(wrap);
+            const card = wrap.querySelector(".hcard");
+            card.hidden = false;
+            placeHeaderCard(card);
+            const r = card.getBoundingClientRect();
+            ok(`a header card at the ${where}${cls ? " in a drawer head" : ""} is inside the window, ${innerWidth} x ${innerHeight}`, r.left >= 7.5 && r.right <= innerWidth - 7.5 && r.top >= -0.5 && r.bottom <= innerHeight - 7.5, `${Math.round(r.left)}..${Math.round(r.right)} x ${Math.round(r.top)}..${Math.round(r.bottom)}`);
+            wrap.remove();
+          }
+        }
+      } finally { host.remove(); }
+    });
+
     // --- the aurora (#137): the splash's own colours over the unchanged background; off when plain ---
     section("the aurora (#137)", () => {
       const A = window.slAurora;
