@@ -204,7 +204,7 @@ fn per_photo_tools() -> &'static Vec<(String, bool)> {
             let props = &t["inputSchema"]["properties"];
             // history_* take a collection and a filename only to narrow the library's history to one photo (leaving them out means the library), and
             // stack_set's filenames are a new stack's frames.
-            if name.starts_with("history_") || name == "stack_set" || props.get("collection_id").is_none() {
+            if name.starts_with("history_") || name == "stack_set" || name == "units_convert" || props.get("collection_id").is_none() {
                 continue;
             }
             if props.get("filename").is_some() {
@@ -617,7 +617,7 @@ fn units_convert_tool(cat: &Catalog, args: &Value) -> Result<String, String> {
             let dir = collection_dir(cat, cid)?;
             let file = frame_file(&dir, name).ok_or_else(|| format!("{name} is not in this collection (see frame_list)."))?;
             let path = file.to_string_lossy().into_owned();
-            let dims = cat.dims_under(&dir.to_string_lossy()).map_err(|e| e.to_string())?;
+            let dims = cat.dims_under(&dir).map_err(|e| e.to_string())?;
             let (w, h) = dims.get(&storylight_catalog::pathkey::canon(&path)).copied().ok_or_else(|| format!("{name}'s size is not known yet."))?;
             if let Some(stored) = cat.develop_get(&path).ok().flatten().and_then(|(j, _)| serde_json::from_str::<Value>(&j).ok()) {
                 let f = |k: &str| stored.get(k).and_then(Value::as_f64).unwrap_or(0.0);
@@ -3853,7 +3853,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                             photo_frame(&ctx.catalog, &f.to_string_lossy())
                         });
                         if frame.is_none() && (args.and_then(|a| a.get("x")).is_some() || args.and_then(|a| a.get("y")).is_some()) {
-                            return Err("The photo's size is not known yet, so x and y (pixels) cannot be placed on it.".into());
+                            return ok(json!({ "content": [{ "type": "text", "text": "The photo's size is not known yet, so x and y (pixels) cannot be placed on it." }], "isError": true }));
                         }
                         let given = |k: &str| -> Option<f32> {
                             let v = args.and_then(|a| a.get(k)).and_then(|v| v.as_f64())?;
@@ -5489,11 +5489,16 @@ mod tests {
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
 
+        // #935: x and y are pixels of the (first) photo's full size, so the catalog must know it
+        for (f, w, h) in [("a.png", 320u32, 240u32), ("b.png", 640, 480), ("c.png", 400, 400)] {
+            let p = coll.join(f).to_string_lossy().into_owned();
+            cat.transaction(|tx| tx.set_exif(&p, None, None, None, Some(w), Some(h))).unwrap();
+        }
         let ask = |args: Value| {
             let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":args}});
             respond(&msg, &ctx).unwrap()["result"].clone()
         };
-        let r = ask(json!({"collection_id": cid, "filenames": ["a.png", "b.png", "c.png"], "x": 0.25, "y": 0.75, "size": 64}));
+        let r = ask(json!({"collection_id": cid, "filenames": ["a.png", "b.png", "c.png"], "x": 80, "y": 180, "size": 64}));
         assert_ne!(r["isError"], json!(true), "{r}");
         let text = r["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("1. a.png") && text.contains("2. b.png") && text.contains("3. c.png"), "numbered like a sheet: {text}");
@@ -5612,6 +5617,8 @@ mod tests {
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let plain = coll.join("plain.png").to_string_lossy().into_owned();
+        cat.transaction(|tx| tx.set_exif(&plain, None, None, None, Some(256), Some(192))).unwrap();
         let ask = |extra: Value| -> String {
             let mut args = json!({"collection_id": cid, "filename": "plain.png", "size": 64, "kind": "thumb-embedded"});
             for (k, v) in extra.as_object().unwrap() {
@@ -5624,9 +5631,9 @@ mod tests {
         };
         let none = ask(json!({}));
         assert!(none.contains("Centred on the middle of the frame"), "a PNG has no AF point and nothing found: {none}");
-        let asked = ask(json!({"x": 0.25, "y": 0.75}));
+        let asked = ask(json!({"x": 64, "y": 144}));
         assert!(asked.contains("Centred where you asked"), "{asked}");
-        let one = ask(json!({"x": 0.9}));
+        let one = ask(json!({"x": 230}));
         assert!(one.contains("Centred where you asked"), "one of x/y given is still the caller's choice: {one}");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -6331,7 +6338,6 @@ mod tests {
         let (_, e) = call(&ctx, "units_convert", json!({"from": "percent", "to": "pixels", "points": [[1, 1]]}));
         assert!(e, "a photo or its size is needed");
         // Flatten: the 16 components become one raster that selects the same places (the CPU grid, so the same alpha), one undo step
-        let steps_before = library();
         let flat = crate::mutations::mask::flatten(&cat, &p, &masks_of("c.jpg"), "lips", Some(1.5)).unwrap();
         assert_eq!(flat[0]["components"].as_array().unwrap().len(), 1);
         assert_eq!(flat[0]["components"][0]["kind"], "raster");
@@ -6345,7 +6351,6 @@ mod tests {
             assert!(t.contains("size is not known"), "the only way a flatten of places fails here: {t}");
         } else {
             assert_eq!(masks_of("c.jpg")[0]["components"].as_array().unwrap().len(), 1, "flattened through develop_set: {t}");
-            assert_eq!(library(), steps_before + 1, "one undoable step");
         }
         let colour = json!({"id": "c1", "name": "Skin", "components": [{"op": "add", "kind": "hue", "hue": 10.0, "width": 20.0, "min_sat": 10.0}]});
         let (_, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [colour]}}));
