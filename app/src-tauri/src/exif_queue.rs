@@ -159,7 +159,10 @@ fn with<R>(f: impl FnOnce(&mut Queue) -> R) -> R {
 /// capture times, no brackets): 5,023 of JW's raws were in that state. Reads the catalog off the caller's thread.
 pub fn seed_from_catalog() {
     let Some(cat) = CATALOG.get().cloned() else { return };
-    std::thread::spawn(move || match cat.collections_lacking_camera_info() {
+    std::thread::spawn(move || {
+        // Not while the splash is up (splash.rs): at the 12-11 launch this pass read raws on the spinning M: drive at once.
+        crate::splash::wait();
+        match cat.collections_lacking_camera_info() {
         Ok(paths) => {
             if !paths.is_empty() {
                 crate::applog::proc(&format!("exif pass queue: {} collection(s) have raws without camera info", paths.len()));
@@ -168,6 +171,7 @@ pub fn seed_from_catalog() {
             resume_next();
         }
         Err(e) => crate::applog::warn("proc", &format!("exif pass queue: could not list the collections: {e:#}")),
+        }
     });
 }
 

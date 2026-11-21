@@ -48,6 +48,16 @@ static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 fn runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| {
         let queue = WorkQueue::new();
+        // No chores while the splash is up (splash.rs): the user's own lanes only, until it has gone. A thread of its own
+        // waits for that, so the limit lifts whenever it happens, before this queue exists or after.
+        if crate::splash::is_up() {
+            queue.set_limit("splash", Lane::Open);
+            let q = queue.clone();
+            let _ = std::thread::Builder::new().name("splash-lift".into()).spawn(move || {
+                crate::splash::wait();
+                q.set_limit("splash", Lane::Background);
+            });
+        }
         let workers = Workers::start(&queue, lib::work::default_workers(), run);
         apply_band(&queue, tasks::band_for(tasks::Resource::IndexCpu), tasks::disk_full());
         let q = queue.clone();

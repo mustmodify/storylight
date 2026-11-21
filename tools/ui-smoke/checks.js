@@ -5678,6 +5678,32 @@
     }
   });
 
+  // --- the splash appears at once (JW 2026-11-21: "I want an image to appear immediately") --------------------------------
+  section("the splash's first paint and its start", () => {
+    const host = document.getElementById("sl-loading");
+    const themes = ["darkroom", "bluehour", "ember"];
+    if (!host) {
+      skip("the splash's first paint is a still of the field in this launch's theme", "the splash was already removed");
+    } else {
+      const bg = getComputedStyle(host).backgroundImage;
+      ok("the splash's first paint is a still of the field in this launch's theme, from CSS before any script (data-theme + gradients)", themes.includes(host.dataset.theme) && /radial-gradient/.test(bg), `${host.dataset.theme} ${bg.slice(0, 60)}`);
+      ok("...and the theme the app's aurora follows is that one (#137)", window.slSplashTheme === host.dataset.theme, `${window.slSplashTheme} vs ${host.dataset.theme}`);
+    }
+    const shown = window.__SL_CALLS.findIndex((c) => c.cmd === "splash_shown");
+    const cmds = window.__SL_CALLS.map((c) => c.cmd);
+    const later = ["home_data", "log_ui", "build_info"].map((c) => cmds.indexOf(c)).filter((i) => i >= 0);
+    ok("the page shows the hidden window as soon as the still is in place: splash_shown comes before Home's data and loading.js's calls", shown >= 0 && later.every((i) => shown < i), `at ${shown} of ${cmds.slice(0, 6).join(",")}`);
+    const first = document.querySelector("script[data-from]");
+    ok("loading.js is the page's first script file, right after the splash's markup: the field starts before the rest of the page is read", !!first && first.getAttribute("data-from") === "loading.js", first && first.getAttribute("data-from"));
+    const calls = [];
+    const gate = window.makeStartupGate((cmd) => { calls.push(cmd); return cmd === "startup_error" ? new Promise(() => {}) : Promise.resolve(null); });
+    gate.invoke("splash_done");
+    gate.invoke("splash_shown");
+    gate.invoke("home_data");
+    ok("splash_done and splash_shown pass the startup gate at once (they need no catalog); home_data still waits", calls.includes("splash_done") && calls.includes("splash_shown") && !calls.includes("home_data"), calls.join(","));
+    ok("loading.js tells the backend when the splash has gone (splash_done), and logs how it ran", typeof window.SLLoading.stats === "function" && /invoke\("splash_done"\)|inv\("splash_done"\)/.test(String([...document.querySelectorAll("script[data-from]")].find((sc) => sc.getAttribute("data-from") === "loading.js").textContent)));
+  });
+
   // --- #843: the splash wordmark keeps its own class; the shortlist's bookmark has another ----------------------------------
   section("the splash wordmark is not the bookmark", () => {
     const host = document.createElement("div");
@@ -7850,15 +7876,8 @@
   }
   render();
 
-  // --- the splash stops animating on a busy machine (#136), which needs real frames ------------
-  // The only asynchronous check here, because the thing being asserted IS
-  // time: that the animation loop stops. `loading.js` keeps its state inside
-  // an IIFE, so this watches the observable consequence instead — the frame
-  // counter the stub installs — which is also the thing that actually matters.
-  //
-  // One page load can only test one branch: the check decides on the SECOND
-  // sample (the first is the launch spike) and never re-judges. This takes the
-  // branch worth proving, since the healthy one is just "nothing changes".
+  // --- the splash's live checks (#136 the stand-down, JW 2026-11-21 the worker) run on the boot page (tools/ui-smoke/boot.js), where
+  // the splash is still up when they run: here the suite's own work outlasts it.
   (async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     // The open path waits up to WRITE_SETTLE_MS for a save; several fixtures never
@@ -7866,45 +7885,6 @@
     // at the end.
     const settleWas = WRITE_SETTLE_MS;
     WRITE_SETTLE_MS = 250;
-    try {
-      if (!document.getElementById("sl-loading")) {
-        ok("splash stops on a busy machine: splash still up to test", false, "the splash was already removed");
-      } else {
-        const before = window.__SL_RAF;
-        await wait(120);
-        const animating = window.__SL_RAF - before;
-        if (animating === 0 || !realFrames) {
-          // requestAnimationFrame does not fire in a background tab, so zero
-          // frames means "cannot observe", not "broken". Asserting either way
-          // here would make this check depend on whether the window happened to
-          // be in front — which is exactly how a suite earns being ignored.
-          skip(
-            "splash stops on a busy machine",
-            "no frames drawn at all — the page is probably not visible (rAF is paused in a background tab). Bring it to the front and reload."
-          );
-        } else {
-          ok("the splash animates by default", true);
-
-          // The first sample is the launch spike: below the floor, yet ignored.
-          window.__SL_EMIT("health://tick", { score: 0.9, band: "orange" });
-          // The deciding sample is logged, so what was decided is observable
-          // even when no frames fire (headless).
-          const decided = () => window.__SL_CALLS.filter((c) => c.cmd === "log_ui" && /^splash: health/.test(c.args.msg)).length;
-          ok("the first health sample is not judged", decided() === 0);
-
-          // A second sample below the 1.5 floor: the machine is genuinely tight.
-          window.__SL_EMIT("health://tick", { score: 0.9, band: "orange" });
-          await wait(60);                 // let the in-flight frame finish
-          const mid = window.__SL_RAF;
-          await wait(160);
-          const after = window.__SL_RAF - mid;
-          ok("a second health sample below 1.5 stops the animation", after === 0 && decided() === 1, `${after} frames still drawn after it stopped; ${decided()} decisions logged`);
-          ok("...and the splash is still on screen, not removed", !!document.getElementById("sl-loading"));
-        }
-      }
-    } catch (e) {
-      results.push({ name: "splash stops on a busy machine (threw)", pass: false, detail: String((e && e.stack) || e) });
-    }
 
     // --- Export... (#84) ------------------------------------------------------
     try {
@@ -18010,8 +17990,7 @@
     }
 
     // --- the red-for-15-minutes banner (tasks::red_notice via health://tick) --
-    // Here, after the splash check, because loading.js judges only the SECOND
-    // health tick and these ticks must not be it. Checked by what is drawn.
+    // loading.js judges the SECOND health tick; by now the splash has gone, so these ticks are not judged. Checked by what is drawn.
     try {
       const el = document.getElementById("red-notice");
       const shown = () => getComputedStyle(el).display !== "none";

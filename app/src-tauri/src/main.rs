@@ -38,6 +38,7 @@ mod lens;
 mod home_mix;
 mod library_cmds;
 mod render;
+mod splash;
 mod tag_index;
 mod flight_trace;
 mod tasks;
@@ -2550,6 +2551,10 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     let permit = tasks::acquire(tasks::Resource::GpuDecode).await;
     let record = path.clone();
     let made = tauri::async_runtime::spawn_blocking(move || {
+        // While the splash is up, Home's first thumbnails (~146 misses of 0.4-2.5 s each at JW's 12-11 launch: Home's tiles
+        // come from a new seed each visit, #919) decode below normal priority, so the splash's animation gets the processor
+        // first (JW 2026-11-21: "If we have to slow down loading so that the animation isn't jerky, do that").
+        let _low = splash::LowWhileSplash::new();
         let before = file_stamp(&path);
         (storylight_ingest::thumbnail_cached(&path, px), before)
     })
@@ -2671,6 +2676,11 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             applog::sys("second-instance launch deflected; focusing existing window");
             if let Some(w) = app.get_webview_window("main") {
+                // Still hidden for the splash (splash.rs): leave it to the splash, which shows it within 2.5 s; showing it now
+                // would show the black window the hiding avoids.
+                if !w.is_visible().unwrap_or(true) {
+                    return;
+                }
                 let _ = w.unminimize();
                 let _ = w.show();
                 let _ = w.set_focus();
@@ -2705,6 +2715,11 @@ fn main() {
             });
         })
         .setup(|app| {
+            // The splash holds the launch's other work until it has gone, 20 s at most (splash.rs).
+            splash::start();
+            splash::show_by_deadline(app.handle().clone());
+            // Before anything can serve a thumbnail: privacy::uri_refused asks it about every thumb:// request.
+            app.manage(privacy::PrivacyState::default());
             tasks::init(app.handle().clone());
             // The message bus: install the backend→frontend bridge and the
             // diagnostic subscriber before any command can publish.
@@ -2837,8 +2852,9 @@ fn main() {
                 // server's tool calls included (MSG-24).
                 commands::init(catalog.clone());
                 ui_writes::init(catalog.clone());
-                // Before the MCP server below takes a clone of it (#707): managed after it, every launch panicked.
-                app.manage(privacy::PrivacyState::default());
+                // PrivacyState is managed in setup, before this worker starts (it needs no catalog): thumb:// asks it about every
+                // request, and here, after CATALOG is set, a request could have found it missing and panicked (Fresh Perspective
+                // review, 2026-11-21). The MCP server below takes a clone of it (#707).
                 // The backend's events in the event log name a collection by id, and know a shut one (#818): after the state exists.
                 page_events::init(catalog.clone(), app.state::<privacy::PrivacyState>().inner().clone());
                 // The event log's keeper: rolls finished days up, compresses them, expires the old (#819); a low-priority thread, after a pause.
@@ -2934,6 +2950,9 @@ fn main() {
             set_viewport_cursor,
             histogram,
             startup_error,
+            splash::splash_done,
+            splash::splash_shown,
+            splash::splash_loaded,
             quit_app,
             close_ready,
             build_info,
