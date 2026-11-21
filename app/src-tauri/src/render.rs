@@ -308,13 +308,25 @@ async fn await_reply_within<R>(
 pub fn spawn_viewport(hwnd: isize, app: tauri::AppHandle) -> Render<Viewport> {
     use tauri::Emitter;
     spawn(move |w, h| {
+        // The device, swapchain and passes are seconds of work (4.6 s at JW's 12-11 launch, much of it shader compiling). It is
+        // load work, so it runs during the splash ("the entire point of the splash screen is to do any work needed to load so that
+        // the app will be ready to go when the splash screen is over", JW 2026-11-21), below normal priority so the splash's
+        // animation is drawn first, and the splash stays up until it is done (splash.rs `loaded`, 14 s at most).
+        let low = crate::splash::LowWhileSplash::new();
+        let work = crate::splash::LoadWork::new();
+        // #969: one perf line per start-up stage as it ends (the histogram's compile ends later, on its own thread), then the whole as one line
+        storylight_pipeline::set_init_stage_hook(|s| applog::perf(&format!("viewport init · {}", s.name), s.ms, 0.0));
         let t = Instant::now();
-        let v = Viewport::new(hwnd, w, h)?;
+        let made = Viewport::new(hwnd, w, h);
+        drop(low);
+        work.done(made.is_ok());
+        let v = made?;
         MAX_TEXTURE_SIDE.store(v.max_texture_side(), Relaxed);
         applog::sys(&format!("GPU adapter: {}", v.adapter_info));
         if v.is_software {
             applog::warn("perf", "GPU is a software/CPU adapter — the develop pipeline will be slow");
         }
+        applog::sys(&storylight_pipeline::init_report(&v.init_stages));
         applog::perf("viewport init (wgpu device + swapchain)", t.elapsed().as_secs_f64() * 1000.0, 800.0);
         Ok(v)
     }, move |x, y, w, h| place_window(hwnd, x, y, w, h), move || {

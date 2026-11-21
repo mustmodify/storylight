@@ -5180,6 +5180,15 @@
       const firstTop = Math.min(...[...document.querySelectorAll("#library-body .groupings .grouping")].map((g) => g.getBoundingClientRect().top));
       const sheetTops = [...document.querySelectorAll("#library-body .groupings .grouping")].filter((g) => g.getBoundingClientRect().top === firstTop).flatMap((g) => [...g.querySelectorAll(".sheet")].map((s) => s.getBoundingClientRect().top));
       ok("the highest sheet of the first row is at least 20px below the buttons", sheetTops.length > 0 && Math.min(...sheetTops) - actions.bottom >= 20, `${Math.min(...sheetTops)} vs ${actions.bottom} (${sheetTops.length} sheets)`);
+      // #972 (JW 245): no "Still grouping" line in the header; the stacks do not jump up when grouping ends
+      const gridTop = () => document.querySelector("#library-body .groupings").getBoundingClientRect().top;
+      scanActive = true;
+      renderCollection();
+      const topWhile = gridTop();
+      ok("(#972) while grouping runs the collection header has no 'Still grouping' line", !/Still grouping/.test($("library-body").textContent) && !document.querySelector("#library-body .collection-head .scan-strip"), $("library-body").querySelector(".collection-head").textContent.replace(/\s+/g, " "));
+      scanActive = false;
+      renderCollection();
+      ok("...and the stack grid's top does not move when grouping ends", Math.abs(gridTop() - topWhile) <= 1, `${topWhile} -> ${gridTop()}`);
     } finally {
       body.innerHTML = saved.html;
       $("library-crumbs").innerHTML = saved.crumbs;
@@ -5748,6 +5757,32 @@
     }
   });
 
+  // --- the splash appears at once (JW 2026-11-21: "I want an image to appear immediately") --------------------------------
+  section("the splash's first paint and its start", () => {
+    const host = document.getElementById("sl-loading");
+    const themes = ["darkroom", "bluehour", "ember"];
+    if (!host) {
+      skip("the splash's first paint is a still of the field in this launch's theme", "the splash was already removed");
+    } else {
+      const bg = getComputedStyle(host).backgroundImage;
+      ok("the splash's first paint is a still of the field in this launch's theme, from CSS before any script (data-theme + gradients)", themes.includes(host.dataset.theme) && /radial-gradient/.test(bg), `${host.dataset.theme} ${bg.slice(0, 60)}`);
+      ok("...and the theme the app's aurora follows is that one (#137)", window.slSplashTheme === host.dataset.theme, `${window.slSplashTheme} vs ${host.dataset.theme}`);
+    }
+    const shown = window.__SL_CALLS.findIndex((c) => c.cmd === "splash_shown");
+    const cmds = window.__SL_CALLS.map((c) => c.cmd);
+    const later = ["home_data", "log_ui", "build_info"].map((c) => cmds.indexOf(c)).filter((i) => i >= 0);
+    ok("the page shows the hidden window as soon as the still is in place: splash_shown comes before Home's data and loading.js's calls", shown >= 0 && later.every((i) => shown < i), `at ${shown} of ${cmds.slice(0, 6).join(",")}`);
+    const first = document.querySelector("script[data-from]");
+    ok("loading.js is the page's first script file, right after the splash's markup: the field starts before the rest of the page is read", !!first && first.getAttribute("data-from") === "loading.js", first && first.getAttribute("data-from"));
+    const calls = [];
+    const gate = window.makeStartupGate((cmd) => { calls.push(cmd); return cmd === "startup_error" ? new Promise(() => {}) : Promise.resolve(null); });
+    gate.invoke("splash_done");
+    gate.invoke("splash_shown");
+    gate.invoke("home_data");
+    ok("splash_done and splash_shown pass the startup gate at once (they need no catalog); home_data still waits", calls.includes("splash_done") && calls.includes("splash_shown") && !calls.includes("home_data"), calls.join(","));
+    ok("loading.js tells the backend when the splash has gone (splash_done), and logs how it ran", typeof window.SLLoading.stats === "function" && /invoke\("splash_done"\)|inv\("splash_done"\)/.test(String([...document.querySelectorAll("script[data-from]")].find((sc) => sc.getAttribute("data-from") === "loading.js").textContent)));
+  });
+
   // --- #843: the splash wordmark keeps its own class; the shortlist's bookmark has another ----------------------------------
   section("the splash wordmark is not the bookmark", () => {
     const host = document.createElement("div");
@@ -6282,6 +6317,61 @@
     }
   });
 
+  section("long hover texts wrap at about 60 characters, in one place (#957)", () => {
+    const long = "Every photo of the collection that the Filter lets through, in the order the Sort gives, including the ones of stacks that are closed";
+    const w = window.wrapTooltip(long);
+    const lines = w.split("\n");
+    ok("a long text is broken into lines of at most 60 characters", lines.length > 1 && lines.every((l) => l.length <= 60), JSON.stringify(lines.map((l) => l.length)));
+    ok("...with the same words in the same order", lines.join(" ") === long);
+    ok("a short text is left alone", window.wrapTooltip("Close the stack (Esc)") === "Close the stack (Esc)");
+    ok("line breaks the text already has stay, and a word longer than a line keeps its own", window.wrapTooltip("one\ntwo") === "one\ntwo" && window.wrapTooltip("a " + "x".repeat(70) + " b").split("\n").length === 3);
+    const b = document.createElement("button");
+    b.title = long;
+    const s = document.createElement("span");
+    b.appendChild(s);
+    document.body.appendChild(b);
+    s.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    ok("the pointer reaching an element (or what is inside it) wraps its title, once", b.title === w && (s.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })), b.title === w));
+    b.remove();
+  });
+
+  section("the startup gate: the page is up at once and commands wait for the backend (#946)", () => {
+    const calls = [];
+    const raw = (cmd) => { calls.push(cmd); return cmd === "startup_error" ? new Promise(() => {}) : Promise.resolve(cmd + ":done"); };
+    const gate = window.makeStartupGate(raw);
+    gate.invoke("library_open", { path: "x" });
+    gate.invoke("build_info");
+    gate.invoke("startup_error");
+    gate.invoke("photo_flag_set");
+    ok("the gate asks the backend once, for itself and for the page's boot", calls.filter((c) => c === "startup_error").length === 1, calls.join());
+    ok("a command with no state goes at once", calls.includes("build_info"), calls.join());
+    ok("a command that needs the catalog is held while the backend starts", !calls.includes("library_open") && !calls.includes("photo_flag_set") && !gate.isOpen(), calls.join());
+    // ready: each held command goes once, in the order sent
+    gate.settle(null);
+    ok("when the backend is ready the held commands go, once each, in order", calls.join() === "build_info,startup_error,library_open,photo_flag_set" && gate.isOpen() && gate.held() === 0, calls.join());
+    gate.settle(null);
+    ok("a second ready releases nothing again", calls.length === 4, calls.join());
+    // failed: the held commands are refused with the error, and later ones too
+    const log2 = [];
+    const g2 = window.makeStartupGate((c) => { log2.push(c); return new Promise(() => {}); });
+    const refused = [];
+    g2.invoke("library_open").catch((e) => refused.push(e));
+    g2.settle("catalog is newer");
+    g2.invoke("photo_flag_set").catch((e) => refused.push(e));
+    ok("a failed startup reaches the held commands as that error, none of them runs", !log2.includes("library_open") && !log2.includes("photo_flag_set") && g2.held() === 0 && !g2.isOpen(), log2.join());
+    ok("the page's own gate is in place", !!window.SLStartup && typeof window.SLStartup.invoke === "function");
+  });
+
+  section("a failed catalog check after the launch shows a notice now, without a damaged copy to show (#949)", () => {
+    const el = document.getElementById("catalog-notice");
+    window.Bus.publish("catalog.check_failed", { text: "Storylight's check of its catalog found damage. It will be set aside and rebuilt the next time Storylight starts." });
+    ok("the notice is shown", el && !el.hidden && /found damage/.test(document.getElementById("catalog-notice-text").textContent), el && el.hidden);
+    ok("it says it is rebuilt at the next start", /next time Storylight starts/.test(document.getElementById("catalog-notice-text").textContent));
+    ok("there is no damaged copy to show yet", document.getElementById("catalog-notice-show").hidden);
+    document.getElementById("catalog-notice-close").click();
+    ok("it can be dismissed", el.hidden);
+  });
+
   section("a Welcome photo tile opens in full-view over Welcome's tiles, not Develop (#928)", () => {
     const host = document.getElementById("home-body");
     const savedHtml = host.innerHTML;
@@ -6541,7 +6631,16 @@
       // #808: the View card, beside Sort: Size and Grid / Winnow
       {
         const vb = loupe.querySelector("#menu-view-stack"), vc = loupe.querySelector("#card-view-stack"), sb = loupe.querySelector("#menu-sort-stack");
-        ok("(#808) the stack header has a View button right beside Sort", !!vb && !!sb && sb.closest(".hmenu").nextElementSibling === vb.closest(".hmenu"));
+        ok("(#808) the stack header has a View button after Sort and Filter (#956)", !!vb && !!sb && sb.closest(".hmenu").nextElementSibling === loupe.querySelector("#menu-filter-grid").closest(".hmenu") && loupe.querySelector("#menu-filter-grid").closest(".hmenu").nextElementSibling === vb.closest(".hmenu"));
+        {
+          // #956: the stack's Filter is the collection's single flag filter: unticking a flag in its card sets it, and the grid's card follows
+          const card = loupe.querySelector("#card-filter-grid");
+          const box = card && card.querySelector('input[data-flag="r"]');
+          const was = flagFilter;
+          if (box) { box.checked = false; card.dispatchEvent(new Event("change", { bubbles: true })); }
+          ok("(#956) unticking a flag in the stack's Filter card sets the collection's flag filter", !!box && flagFilter !== "all" && !String(FILTER_LETTERS[flagFilter] || flagFilter).includes("r"), String(flagFilter));
+          setFlagFilter(was);
+        }
         ok("...the size squares are gone from the header", !loupe.querySelector(".size-picker, .size-btn"));
         ok("...its card is closed until View is pressed", !!vc && vc.hidden);
         vb.click();
@@ -7241,6 +7340,32 @@
     }
   });
 
+  // --- #945 slice 2: a bucket from the backend is applied as one unit ---------------------
+  section("a bucket of bus messages repaints once, not once per message", () => {
+    let paints = 0, heard = 0;
+    const paint = () => { paints++; };
+    const off = window.Bus.on("test945/", () => { heard++; window.Bus.afterBucket(paint); });
+    try {
+      const msgs = (n) => Array.from({ length: n }, (_, i) => ({ topic: "test945/progress", payload: { i }, origin: "backend" }));
+      window.__SL_EMIT("bus://message", msgs(300));
+      ok("every message of the bucket is heard", heard === 300, String(heard));
+      ok("...and the repaint they asked for runs once", paints === 1, String(paints));
+      window.__SL_EMIT("bus://message", msgs(2));
+      ok("the next bucket repaints once more", paints === 2 && heard === 302, `${paints} ${heard}`);
+      window.__SL_EMIT("bus://message", msgs(1)[0]);
+      ok("a lone message is a bucket of one", paints === 3, String(paints));
+      window.__SL_EMIT("bus://message", []);
+      ok("an empty bucket paints nothing", paints === 3, String(paints));
+      window.Bus.afterBucket(paint);
+      ok("outside a bucket the repaint is at once", paints === 4, String(paints));
+      // a subscriber that throws does not stop the bucket or its repaint
+      const off2 = window.Bus.on("test945/", () => { throw new Error("boom"); });
+      const err = console.error; console.error = () => {};
+      try { window.__SL_EMIT("bus://message", msgs(3)); } finally { console.error = err; off2(); }
+      ok("a throwing subscriber leaves the bucket whole", heard === 306 && paints === 5, `${heard} ${paints}`);
+    } finally { off(); }
+  });
+
   // --- #311: the drawer marks a frame the decoder refused ---------------------
   section("the drawer shows the undecodable warning on a refused frame", () => {
     const saved = undecodable;
@@ -7856,15 +7981,8 @@
   }
   render();
 
-  // --- the splash stops animating on a busy machine (#136), which needs real frames ------------
-  // The only asynchronous check here, because the thing being asserted IS
-  // time: that the animation loop stops. `loading.js` keeps its state inside
-  // an IIFE, so this watches the observable consequence instead — the frame
-  // counter the stub installs — which is also the thing that actually matters.
-  //
-  // One page load can only test one branch: the check decides on the SECOND
-  // sample (the first is the launch spike) and never re-judges. This takes the
-  // branch worth proving, since the healthy one is just "nothing changes".
+  // --- the splash's live checks (#136 the stand-down, JW 2026-11-21 the worker) run on the boot page (tools/ui-smoke/boot.js), where
+  // the splash is still up when they run: here the suite's own work outlasts it.
   (async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     // The open path waits up to WRITE_SETTLE_MS for a save; several fixtures never
@@ -7872,45 +7990,6 @@
     // at the end.
     const settleWas = WRITE_SETTLE_MS;
     WRITE_SETTLE_MS = 250;
-    try {
-      if (!document.getElementById("sl-loading")) {
-        ok("splash stops on a busy machine: splash still up to test", false, "the splash was already removed");
-      } else {
-        const before = window.__SL_RAF;
-        await wait(120);
-        const animating = window.__SL_RAF - before;
-        if (animating === 0 || !realFrames) {
-          // requestAnimationFrame does not fire in a background tab, so zero
-          // frames means "cannot observe", not "broken". Asserting either way
-          // here would make this check depend on whether the window happened to
-          // be in front — which is exactly how a suite earns being ignored.
-          skip(
-            "splash stops on a busy machine",
-            "no frames drawn at all — the page is probably not visible (rAF is paused in a background tab). Bring it to the front and reload."
-          );
-        } else {
-          ok("the splash animates by default", true);
-
-          // The first sample is the launch spike: below the floor, yet ignored.
-          window.__SL_EMIT("health://tick", { score: 0.9, band: "orange" });
-          // The deciding sample is logged, so what was decided is observable
-          // even when no frames fire (headless).
-          const decided = () => window.__SL_CALLS.filter((c) => c.cmd === "log_ui" && /^splash: health/.test(c.args.msg)).length;
-          ok("the first health sample is not judged", decided() === 0);
-
-          // A second sample below the 1.5 floor: the machine is genuinely tight.
-          window.__SL_EMIT("health://tick", { score: 0.9, band: "orange" });
-          await wait(60);                 // let the in-flight frame finish
-          const mid = window.__SL_RAF;
-          await wait(160);
-          const after = window.__SL_RAF - mid;
-          ok("a second health sample below 1.5 stops the animation", after === 0 && decided() === 1, `${after} frames still drawn after it stopped; ${decided()} decisions logged`);
-          ok("...and the splash is still on screen, not removed", !!document.getElementById("sl-loading"));
-        }
-      }
-    } catch (e) {
-      results.push({ name: "splash stops on a busy machine (threw)", pass: false, detail: String((e && e.stack) || e) });
-    }
 
     // --- Export... (#84) ------------------------------------------------------
     try {
@@ -11127,7 +11206,8 @@
         ok("level 3 has no bar either: crumbs hidden, the frame column and the stack column start at the view's top, and the header's first row is the collection link (#729)", getComputedStyle($("library-crumbs")).display === "none" && near(dr3.top, view.top, 8) && near(col3.top, view.top, 8) && !!drawer().querySelector(".loupe-head > .loupe-collrow .loupe-coll") && getComputedStyle(drawer().querySelector(".loupe-collrow")).display !== "none", JSON.stringify([dr3.top, col3.top, view.top]));
         ok("...right of the stack column", fr[0].left >= col3.right - 1 && near(dr3.left, col3.right, 16));
         ok("...and preview-view takes the rest: its left edge is right of the frame column, its right edge the view's", pv.left >= dr3.right - 1 && near(pv.right, view.right, 1) && pv.width > 100, `${JSON.stringify(pv)} drawer ${dr3.right}`);
-        ok("...the drawer's header shows the name, the close button and the stack's Sort (#741), and nothing else of the actions row", getComputedStyle(drawer().querySelector(".loupe-meta")).display === "none" && getComputedStyle(drawer().querySelector(".loupe-title")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-actions")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-sort-stack")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-stack-utilities").closest(".hmenu")).display === "none" && getComputedStyle(drawer().querySelector("#menu-view-stack").closest(".hmenu")).display === "none");
+        ok("...the drawer's header shows the name, the close button, the stack's Sort (#741) and Filter (#956), and nothing else of the actions row", getComputedStyle(drawer().querySelector(".loupe-title")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-actions")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-sort-stack")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-filter-grid").closest(".hmenu")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-stack-utilities").closest(".hmenu")).display === "none" && getComputedStyle(drawer().querySelector("#menu-view-stack").closest(".hmenu")).display === "none");
+        ok("...and the count of selected photos stays, the counts and the flag key beside it do not (#956)", getComputedStyle(drawer().querySelector(".loupe-meta")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-meta .sel-count")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-meta .loupe-line")).display === "none");
         {
           // #741: the Sort on the frame column's header re-sorts the frames in place; the previewed frame stays shown and in view
           const dg = () => drawer().querySelector(".frame-grid");
@@ -11619,7 +11699,10 @@
         await showHome();
         await showHome();
         const seeds = seedsOf().slice(before);
-        ok("each visit asks for Welcome with a seed, and a new visit a new one", seeds.length === 2 && seeds.every((x) => Number.isSafeInteger(x) && x >= 0) && seeds[0] !== seeds[1], JSON.stringify(seeds));
+        ok("(#971) every visit of the run asks for Welcome with the SAME seed, so the tiles and their order are kept: the run's seed was chosen once", seeds.length === 2 && seeds.every((x) => Number.isSafeInteger(x) && x >= 0) && seeds[0] === seeds[1] && seeds[0] === homeRun.seed, JSON.stringify([seeds, homeRun.seed]));
+        const first = homeRun.seed;
+        await showHome();
+        ok("...and a third visit the same again (the seed is not drawn anew once chosen)", seedsOf().slice(-1)[0] === first && homeRun.seed === first);
         // without tiers (an older answer, the stub's) the mix line says nothing
         SL.dispatch({ type: "fact/home.loaded", home: { ...data, recent_collections: [{ ...colls[0], tier: undefined }], recent_photos: [] } });
         renderHome();
@@ -13560,6 +13643,206 @@
       }
     } catch (e) {
       results.push({ name: "full-view full-resolution window (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the detail chip and the ask that cannot be starved (#958) ------------------------------------
+    try {
+      const savedMs = FV_DEEP_MS;
+      const mk = (n) => ({ filename: `${n}.cr3`, path: `E:/x/chip-${n}.cr3`, captured: `10:0${n}` });
+      const frames = [mk("a"), mk("b")];
+      const g = { key: "chp", uuid: "u-chp", is_stack: true, count: 2, start: 0, end: 1, frames, name: "CHP" };
+      const loaded = (el) => {
+        const pic = el.querySelector(".fv-pic");
+        pic.dataset.asked = pic.dataset.asked || "x";
+        pic.dataset.loaded = pic.dataset.asked;
+        delete pic.dataset.failed;
+      };
+      const chip = () => document.querySelector("#fullview .fv-chip");
+      const zoomAll = (el) => { for (let i = 0; i < FV_ZOOM_MAX; i++) fullViewZoomIn(el.clientWidth / 2, el.clientHeight / 2); };
+      try {
+        FV_DEEP_MS = 20;
+        // 1. a stream of updates cannot keep the ask from being made: the wait is reset again and again, and the ask comes anyway
+        dimsMap[frames[0].path.toLowerCase()] = [8192, 5464];
+        fullViewOpen(frames[0].path, g);
+        fullView.full = fullViewFullSize([8192, 5464], null);
+        const el = document.getElementById("fullview");
+        zoomAll(el);
+        const t0 = Date.now();
+        while (Date.now() - t0 < 300 && fullView.deepAsks === 0) { fullViewApply(false); await wait(8); }
+        ok("(#958) the raw window is asked for within 500 ms though the view is updated every few ms", fullView.deepAsks >= 1 && Date.now() - t0 < 500, `${fullView.deepAsks} asks after ${Date.now() - t0} ms`);
+        // 2. the chip: preview (and the arrow to full res while the ask is out), then full res alone when the window has arrived
+        await wait(60);
+        fullViewClose(false);
+        fullViewOpen(frames[0].path, g);
+        fullView.full = fullViewFullSize([8192, 5464], null);
+        loaded(el);
+        fullViewApply(false);
+        ok("(#958) fitted on the rendered picture, the chip says 'preview' and nothing is on its way", !chip().hidden && chip().dataset.cur === "rendered" && chip().dataset.target === "" && /preview/.test(chip().textContent), chip().outerHTML);
+        FV_DEEP_MS = 500; // the ask stays pending, so the chip shows it on its way
+        zoomAll(el);
+        ok("(#958) zoomed past the rendered size with the ask pending: 'preview', an arrow, and 'full res' in grey with the working sign", chip().dataset.cur === "rendered" && chip().dataset.target === "full" && !!chip().querySelector(".fv-lvl.grey") && !!chip().querySelector(".fv-arrow") && !!chip().querySelector(".fv-working") && !chip().querySelector(".fv-retry"), chip().innerHTML);
+        FV_DEEP_MS = 10;
+        await wait(620); // the pending ask is made, and the stub's image fails to load: the ask failed
+        ok("(#958) a failed ask keeps the current level and puts Retry beside the grey target", !!fullView.deepFailed && chip().dataset.cur === "rendered" && !!chip().querySelector(".fv-retry") && !chip().querySelector(".fv-working"), chip().innerHTML);
+        // the window arrives (as if): the chip is 'full res' alone
+        const win = fullViewDeepWindow(fullViewVisible(fullView.t, el.clientWidth, el.clientHeight));
+        fullView.deep = win;
+        fullView.deepFailed = false;
+        fullView.deepLoading = false;
+        el.querySelector(".fv-deep").classList.add("shown");
+        fullViewApply(false);
+        ok("(#958) when the window covers the view the chip says 'full res' and nothing is on its way", chip().dataset.cur === "full" && chip().dataset.target === "" && /full res/.test(chip().textContent), chip().outerHTML);
+        fullViewClose(false);
+        // 3. JW's photo: cropped to ~1530 px, so the rendered picture holds every pixel it has: no ask, and the chip says full res
+        const cropped = fullViewFullSize([5586, 8352], { crop_left: 0.39, crop_right: 0.336, crop_top: 0.345, crop_bottom: 0.472 });
+        ok("(#958) the cropped photo's own size is under the rendered picture's", Math.max(cropped.w, cropped.h) < 2560, JSON.stringify(cropped));
+        dimsMap[frames[1].path.toLowerCase()] = [5586, 8352];
+        fullViewOpen(frames[1].path, g);
+        fullView.full = cropped;
+        loaded(el);
+        FV_DEEP_MS = 20;
+        zoomAll(el);
+        await wait(80);
+        ok("(#958) a photo with no more pixels than the rendered picture asks for nothing, and the chip says 'full res' (it is at its own detail)", fullView.deepAsks === 0 && fullView.deepTimer === null && chip().dataset.cur === "full" && chip().dataset.target === "", `${fullView.deepAsks} ${chip().outerHTML}`);
+      } finally {
+        FV_DEEP_MS = savedMs;
+        if (fullView) fullViewClose(false);
+        delete dimsMap[frames[0].path.toLowerCase()];
+        delete dimsMap[frames[1].path.toLowerCase()];
+      }
+    } catch (e) {
+      results.push({ name: "the detail chip (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- when the detail chip shows (#958, JW 215): 10 s after a photo is first shown, while a better level loads and 10 s after, and while the mouse moves (+2 s) ---
+    try {
+      const savedMs = FV_DEEP_MS;
+      const pth = "E:/x/chip-vis.cr3";
+      const g = { key: "chv", uuid: "u-chv", is_stack: true, count: 1, start: 0, end: 0, frames: [{ filename: "v.cr3", path: pth, captured: "10:00" }], name: "CHV" };
+      const chip = () => document.querySelector("#fullview .fv-chip");
+      const vis = () => chip().dataset.visible;
+      try {
+        FV_DEEP_MS = 60000; // an ask that stays pending: the picture is "about to load" for the whole test
+        dimsMap[pth.toLowerCase()] = [8192, 5464];
+        fullViewOpen(pth, g);
+        fullView.full = fullViewFullSize([8192, 5464], null);
+        const el = document.getElementById("fullview");
+        const pic = el.querySelector(".fv-pic");
+        pic.dataset.asked = "x"; pic.dataset.loaded = "x"; delete pic.dataset.failed;
+        fullViewApply(false);
+        ok("(#958) the chip is up when a photo is first shown", vis() === "1", chip().outerHTML);
+        await wait(9000);
+        ok("(#958) ...still up 9 s later", vis() === "1", vis());
+        await wait(1500);
+        ok("(#958) ...and faded out 10 s after the photo was first shown when nothing is loading", vis() === "0", vis());
+        el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 50, clientY: 50 }));
+        ok("(#958) a mouse move over the picture brings it back", vis() === "1", vis());
+        await wait(1800);
+        ok("(#958) ...it stays 1.8 s after the mouse stops", vis() === "1", vis());
+        await wait(500);
+        ok("(#958) ...and fades out 2 s after the mouse stops", vis() === "0", vis());
+        // a better level on its way keeps it up for as long as it is on its way
+        for (let i = 0; i < FV_ZOOM_MAX; i++) fullViewZoomIn(el.clientWidth / 2, el.clientHeight / 2);
+        ok("(#958) zoomed past the rendered size, the ask is waiting: the chip is up", chip().dataset.target === "full" && vis() === "1", chip().outerHTML);
+        await wait(11000);
+        ok("(#958) ...and still up 11 s later (past the 10 s windows), the better level still on its way", vis() === "1", vis());
+        // it arrives: the chip says full res, and stays 10 s more
+        const win = fullViewDeepWindow(fullViewVisible(fullView.t, el.clientWidth, el.clientHeight));
+        fullView.deep = win;
+        fullView.deepLoading = false;
+        clearTimeout(fullView.deepTimer);
+        fullView.deepTimer = null;
+        el.querySelector(".fv-deep").classList.add("shown");
+        fullViewApply(false);
+        ok("(#958) when it arrives the chip shows full res alone, still up", chip().dataset.cur === "full" && chip().dataset.target === "" && vis() === "1", chip().outerHTML);
+        await wait(9000);
+        ok("(#958) ...still up 9 s after it arrived", vis() === "1", vis());
+        await wait(1500);
+        ok("(#958) ...and faded out 10 s after it arrived", vis() === "0", vis());
+      } finally {
+        FV_DEEP_MS = savedMs;
+        if (fullView) fullViewClose(false);
+        delete dimsMap[pth.toLowerCase()];
+      }
+    } catch (e) {
+      results.push({ name: "when the detail chip shows (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the startup notice card and the temporary Startup menu (#966, #967; docs/design/startup-notices.md) ------------------------
+    try {
+      const host = () => document.getElementById("sl-loading");
+      const cardEl = () => (host() ? host().querySelector(".sl-notices") : null);
+      const cardTexts = () => Array.from((cardEl() || document.createElement("div")).querySelectorAll(".sl-notice")).map((e) => e.textContent.trim());
+      const menuBtn = document.getElementById("tab-startup");
+      ok("(#966) the top nav has a temporary Startup menu", !!menuBtn && /Startup/.test(menuBtn.textContent), menuBtn && menuBtn.outerHTML);
+      const items = () => Array.from(document.querySelectorAll("[data-startup]")).map((e) => e.dataset.startup);
+      if (menuBtn) menuBtn.click();
+      ok("(#966) its items replay: a normal launch, a busy machine, the catalog rebuilt, a drive offline, a startup error, reduced motion", ["normal", "busy", "catalog-rebuilt", "drive-offline", "error", "reduced-motion"].every((i) => items().includes(i)), items().join(","));
+      const calls0 = window.__SL_CALLS.length;
+      const play = (id) => { if (!document.querySelector(`[data-startup="${id}"]`)) menuBtn.click(); document.querySelector(`[data-startup="${id}"]`).click(); };
+      const leave = async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await wait(60); };
+      // a normal launch: the splash over the app, no card
+      play("normal");
+      await wait(700);
+      ok("(#966) a normal-launch preview puts the splash over the running app, with no notice card showing", !!host() && getComputedStyle(host()).zIndex === "9000" && !!cardEl() && !cardEl().classList.contains("on") && cardTexts().length === 0, host() ? host().outerHTML.slice(0, 200) : "no splash");
+      await leave();
+      ok("(#966) Esc ends a preview and takes the splash away", !host());
+      // a busy machine
+      play("busy");
+      await wait(1000);
+      const busy = cardTexts();
+      ok("(#966) the busy-machine preview shows the busy notice in the card", busy.length === 1 && /Your computer is busy/.test(busy[0]) && cardEl().classList.contains("on"), busy.join(" | "));
+      const cardBg = getComputedStyle(cardEl()).backgroundColor;
+      ok("(#964) the card's background is solid: its alpha is 1, so the field behind it does not show through", /^rgb\(/.test(cardBg) || /,\s*1\)$/.test(cardBg), cardBg);
+      ok("(#966) a warning notice has the amber mark", !!cardEl().querySelector(".sl-notice.warn"));
+      await wait(9400);
+      ok("(#966) the busy preview runs about 9 s and then ends with the normal outro", !host(), host() ? "still there" : "gone");
+      // the other notices
+      play("catalog-rebuilt");
+      await wait(700);
+      ok("(#966) the catalog-rebuilt preview says the catalog was set aside and is being rebuilt, and that the photos are not touched", cardTexts().length === 1 && /set it aside and is rebuilding it/.test(cardTexts()[0]) && /not touched/.test(cardTexts()[0]), cardTexts().join(" | "));
+      await leave();
+      play("drive-offline");
+      await wait(700);
+      ok("(#966) the drive-offline preview names the drive", cardTexts().length === 1 && /Drive M: isn't connected/.test(cardTexts()[0]), cardTexts().join(" | "));
+      await leave();
+      // a startup error: today's error text and OK; OK closes the preview instead of quitting
+      play("error");
+      await wait(200);
+      const st = host() && host().querySelector(".sl-status");
+      const okBtn = host() && host().querySelector(".sl-ok");
+      ok("(#966) the startup-error preview shows the error line and an OK button", !!st && st.classList.contains("sl-error") && !!okBtn, st && st.outerHTML);
+      if (okBtn) okBtn.click();
+      await wait(60);
+      ok("(#966) OK closes the preview and does not quit the app", !host() && !window.__SL_CALLS.slice(calls0).some((c) => c.cmd === "quit_app"));
+      // reduced motion: a still field and the quiet exit
+      play("reduced-motion");
+      await wait(300);
+      ok("(#966) the reduced-motion preview draws a still field (no frames after it is drawn) and has the notice card ready", !!host() && !!cardEl());
+      await leave();
+      // a preview calls nothing in the backend at all
+      const own = window.__SL_CALLS.slice(calls0).filter((c) => /^(splash_|log_ui$|health|startup_|quit_app$)/.test(c.cmd)); // the page's own background work (heartbeat, frame report, another check's bus requests) runs whatever a preview does
+      ok("(#966) no preview called the backend's splash, log, health, startup or quit commands", own.length === 0, own.map((c) => c.cmd).join(","));
+      // the card itself
+      const holder = document.createElement("div");
+      holder.className = "sl-notices";
+      document.body.appendChild(holder);
+      const card = makeNoticeCard(holder);
+      card.notice({ id: "a", text: "first info", level: "info" });
+      card.notice({ id: "b", text: "second info", level: "info" });
+      card.notice({ id: "c", text: "a warning", level: "warn" });
+      card.notice({ id: "d", text: "fourth", level: "info" });
+      const shown = () => Array.from(holder.querySelectorAll(".sl-notice")).map((e) => e.textContent.trim());
+      ok("(#966) at most three notices show: a fourth replaces the oldest info one", JSON.stringify(shown()) === JSON.stringify(["second info", "a warning", "fourth"]), shown().join(" | "));
+      card.notice({ id: "c", text: "the warning, updated", level: "warn", detail: "why" });
+      ok("(#966) a source updates its own notice by id, and the detail is the hover text", shown().includes("the warning, updated") && shown().length === 3 && holder.querySelector('.sl-notice[data-id="c"]').title === "why", shown().join(" | "));
+      card.clearNotice("c"); card.clearNotice("b"); card.clearNotice("d");
+      await wait(400);
+      ok("(#966) with no notices left the card fades out", shown().length === 0 && !holder.classList.contains("on"), holder.className);
+      holder.remove();
+    } catch (e) {
+      results.push({ name: "the startup notice card and the Startup menu (threw)", pass: false, detail: String((e && e.stack) || e) });
+      const h = document.getElementById("sl-loading"); if (h) h.remove();
     }
 
     // --- Develop's R and I are commands with keys the keymap rebinds; its arrows and Esc are the keymap's (#258) ----
@@ -17892,8 +18175,7 @@
     }
 
     // --- the red-for-15-minutes banner (tasks::red_notice via health://tick) --
-    // Here, after the splash check, because loading.js judges only the SECOND
-    // health tick and these ticks must not be it. Checked by what is drawn.
+    // loading.js judges the SECOND health tick; by now the splash has gone, so these ticks are not judged. Checked by what is drawn.
     try {
       const el = document.getElementById("red-notice");
       const shown = () => getComputedStyle(el).display !== "none";

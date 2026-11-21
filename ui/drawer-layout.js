@@ -932,6 +932,7 @@ function expandStack(g0, stackEl, keep) {
         ${headerMenuHtml("filter-grid", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter, flagCounts()))}
         ${headerMenuHtml("view-stack", "View", "view", collectionViewCardHtml({ view: SL.getState().view.library.view === "bento" ? "bento" : "grid", name: "view-collection-drawer" }) + '<div class="hsep"></div>' + viewCardHtml({ size: loupeSize, modes: false }))}`
           : `${headerMenuHtml("sort-stack", "Sort", "sort", sortCardHtml("stack", sortKeys.stack))}
+        ${headerMenuHtml("filter-grid", "Filter", "filter", filterCardHtml(FILTER_LETTERS[flagFilter] || flagFilter, flagCounts()))}
         ${headerMenuHtml("view-stack", "View", "view", viewCardHtml({ size: loupeSize, winnow: winnowState.on }))}
         <span style="flex:1"></span>
         ${headerMenuHtml("stack-utilities", "Utilities", "utilities", stackUtilitiesCardHtml(g))}`}
@@ -966,13 +967,14 @@ function expandStack(g0, stackEl, keep) {
   loupe.querySelector('[data-act="close-stack"]').onclick = () => closeLoupeByUser(); // #899: the X left of the » closes the stack outright, from preview-view too
   loupe.querySelector('[data-act="back"]').onclick = () => (previewViewIsOpen() ? previewViewClose() : closeLoupeByUser());
   wireHeaderMenus(loupe);
+  // the Filter is the collection's single flag filter, in a stack's header as in the Grid view's (#956): a Filter that hides photos says so in the header
+  loupe.querySelector("#card-filter-grid").onchange = () => {
+    const letters = [...loupe.querySelector("#card-filter-grid").querySelectorAll("input:checked")].map((i) => i.dataset.flag).join("");
+    setFlagFilter(filterForLetters(letters));
+  };
   if (synth) {
-    // the Grid view's Sort is the collection's, and so is its Filter (a Filter that hides photos says so in the header)
+    // the Grid view's Sort is the collection's
     loupe.querySelector("#card-sort-grid").onchange = (e) => e.target.dataset.sort && setSortKey("collection", e.target.dataset.sort);
-    loupe.querySelector("#card-filter-grid").onchange = () => {
-      const letters = [...loupe.querySelector("#card-filter-grid").querySelectorAll("input:checked")].map((i) => i.dataset.flag).join("");
-      setFlagFilter(filterForLetters(letters));
-    };
   } else {
     loupe.querySelector("#card-sort-stack").onchange = (e) => e.target.dataset.sort && setSortKey("stack", e.target.dataset.sort);
   }

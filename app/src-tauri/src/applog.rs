@@ -495,6 +495,15 @@ pub fn error(cat: &str, msg: &str) {
     write("ERROR", cat, msg);
 }
 
+/// A startup milestone (#927, JW 2026-11-15: "the splash took several seconds to appear"): one line saying how many ms after the process
+/// began (`main` stamps "process starts" first, which anchors the clock) it happened, and the same as an event, so a slow launch explains
+/// itself and joins up with the splash's own "first frame N ms after the page began" line.
+pub fn startup(label: &str) {
+    let ms = mono_ms();
+    write("INFO", "perf", &format!("startup · {label} — {ms:.0} ms since start"));
+    event(&Event::new("startup.stamp").ms(ms).extra(serde_json::json!({ "what": label })));
+}
+
 /// A UI line forwarded from the frontend; the level arrives as a string.
 pub fn ui_line(level: &str, msg: &str) {
     match level {

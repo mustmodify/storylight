@@ -1112,6 +1112,21 @@
     /* #832: on a dark rounded pill, so it reads over light, busy detail too; the whole pill fades in and out as before. */
     .fullview .fv-pct { position: absolute; left: 28px; bottom: 22px; font-size: 48px; font-weight: 600; line-height: 1; color: #fff; background: rgba(0,0,0,.55); padding: 4px 12px; border-radius: 10px; opacity: 0; transition: opacity .25s; pointer-events: none; }
     .fullview .fv-pct.on { opacity: .9; }
+    /* the detail chip (#958): the level of detail on screen, and the one on its way in grey; it replaces the Rendering pill in full-view */
+    .fullview .fv-chip { position: absolute; left: 28px; bottom: 92px; z-index: 5; display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; line-height: 1; color: #fff; background: rgba(0,0,0,.55); padding: 7px 12px; border-radius: 999px; transition: opacity .5s; }
+    .fullview .fv-chip[data-visible="0"] { opacity: 0; pointer-events: none; }
+    .fullview .fv-chip[hidden] { display: none; }
+    .fullview .fv-chip .fv-lvl { display: inline-flex; align-items: center; gap: 6px; }
+    .fullview .fv-chip .fv-lvl.grey { color: rgba(255,255,255,.45); }
+    .fullview .fv-chip .fv-eye { width: 22px; height: 15px; }
+    .fullview .fv-chip .fv-arrow { font-size: 10px; opacity: .85; animation: fv-chip-pulse 1s ease-in-out infinite; }
+    .fullview .fv-chip .fv-arrow.failed { animation: none; color: #ff8a80; }
+    .fullview .fv-chip .fv-working { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(255,255,255,.3); border-top-color: #fff; animation: fv-chip-spin .8s linear infinite; }
+    .fullview .fv-chip .fv-retry { font: inherit; color: #fff; background: rgba(255,255,255,.18); border: 0; border-radius: 999px; padding: 4px 10px; cursor: pointer; }
+    @keyframes fv-chip-pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+    @keyframes fv-chip-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .fullview .fv-chip .fv-arrow, .fullview .fv-chip .fv-working { animation: none; } }
+    .fullview .render-pill { display: none; }
     /* "Rendering…" (#837): the dark pill of the zoom badge, bottom right (the zoom % is bottom left, the name top left); it takes no clicks */
     .render-pill { position: absolute; right: 28px; bottom: 76px; z-index: 5; font-size: 14px; font-weight: 600; line-height: 1; color: #fff; background: rgba(0,0,0,.55); padding: 6px 12px; border-radius: 999px; opacity: 0; transition: opacity .2s; pointer-events: none; }
     .render-pill.on { opacity: .9; }
@@ -1567,10 +1582,11 @@
     /* Level 3: the frames are a column exactly as wide as the stack column, with its padding and gaps (#728); horizontals fill it, verticals go two across; only the stack's name and its close button stay. */
     body.preview-view-open .stack-loupe { right: auto; width: var(--fc-w, var(--sc-w)); } /* --fc-w: more frame columns when the picture leaves room (#745) */
     body.preview-view-open .stack-loupe .frame-grid { gap: var(--sc-gap-y) var(--sc-gap-x); padding: 0; }
-    body.preview-view-open .stack-loupe .loupe-meta,
     body.preview-view-open .stack-loupe .loupe-foot, body.preview-view-open .stack-loupe .loupe-rename { display: none; }
-    /* the frame column keeps the stack's Sort (#741): the actions row shows its first button only, not Utilities or S/M/L */
-    body.preview-view-open .stack-loupe .loupe-actions > :not(:first-child) { display: none; }
+    /* the frame column keeps the stack's "N selected" (#956) and not the counts and the flag key beside it */
+    body.preview-view-open .stack-loupe .loupe-meta .loupe-line { display: none; }
+    /* the frame column keeps the stack's Sort (#741) and Filter (#956): the actions row shows its first two buttons only, not View, Utilities or S/M/L */
+    body.preview-view-open .stack-loupe .loupe-actions > :nth-child(n+3) { display: none; }
     body.preview-view-open .stack-loupe .loupe-head > .loupe-row { padding: 0 var(--sc-pad); }
     body.preview-view-open .stack-loupe .loupe-scroll { padding: 10px var(--sc-pad); scrollbar-gutter: stable; } /* the column keeps its width whether or not it scrolls (#722) */
     /* The labels on a frame's tile (the HDR badge and the DNG label), centred at its
@@ -2151,6 +2167,23 @@
     #sl-loading { position: fixed; inset: 0; z-index: var(--z-splash); overflow: hidden; background: #080610;
       transition: opacity .78s ease; }
     #sl-loading.sl-hide { opacity: 0; pointer-events: none; }
+    /* The first paint (JW 2026-11-21: "an image to appear immediately"): a still of the light field in this launch's theme,
+       drawn by CSS before any script has run. The inline script inside #sl-loading picks the theme as the parser reaches it;
+       the canvas's first frame then covers this (until then the canvas is transparent). The colours are loading.js's PALS. */
+    #sl-loading[data-theme="darkroom"] { background:
+      radial-gradient(120% 70% at 50% -30%, rgba(201,179,255,.14), rgba(201,179,255,0) 60%),
+      radial-gradient(62% 58% at 31% 42%, rgba(255,47,110,.26), rgba(255,47,110,0) 70%),
+      radial-gradient(62% 58% at 69% 58%, rgba(59,107,255,.26), rgba(59,107,255,0) 70%), #080610; }
+    #sl-loading[data-theme="bluehour"] { background:
+      radial-gradient(120% 70% at 50% -30%, rgba(169,216,255,.14), rgba(169,216,255,0) 60%),
+      radial-gradient(62% 58% at 31% 42%, rgba(19,184,166,.26), rgba(19,184,166,0) 70%),
+      radial-gradient(62% 58% at 69% 58%, rgba(70,87,216,.26), rgba(70,87,216,0) 70%), #050c16; }
+    #sl-loading[data-theme="ember"] { background:
+      radial-gradient(120% 70% at 50% -30%, rgba(255,203,168,.14), rgba(255,203,168,0) 60%),
+      radial-gradient(62% 58% at 31% 42%, rgba(255,90,60,.26), rgba(255,90,60,0) 70%),
+      radial-gradient(62% 58% at 69% 58%, rgba(165,44,102,.26), rgba(165,44,102,0) 70%), #0f0a0d; }
+    #sl-loading[data-theme="bluehour"] .sl-mark span { color: #5fd0c4; }
+    #sl-loading[data-theme="ember"] .sl-mark span { color: #f0916b; }
     #sl-field { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
     .sl-splash { position: absolute; inset: 0; display: flex; flex-direction: column;
       align-items: center; justify-content: center; text-align: center; padding: 24px; pointer-events: none;
@@ -2182,18 +2215,44 @@
       border-radius: 6px; padding: 7px 24px;
     }
     .sl-ok:hover { background: rgba(255,255,255,.24); }
+    /* The startup notice card (#966): below the wordmark, out of the flow (so a notice appearing moves nothing), solid (#964: the
+       field must not show through), fading in and out over 300 ms. A notice is a row with a mark: amber for a warning. */
+    .sl-notices { position: absolute; left: 50%; bottom: 11vh; transform: translateX(-50%); width: min(520px, 88vw); box-sizing: border-box;
+      background: #1b1827; border: 1px solid #3a3550; border-radius: 10px; padding: 6px 4px; text-align: left; pointer-events: auto;
+      opacity: 0; visibility: hidden; transition: opacity .3s ease, visibility 0s linear .3s; }
+    .sl-notices.on { opacity: 1; visibility: visible; transition: opacity .3s ease, visibility 0s; }
+    .sl-notice { position: relative; font: 400 13.5px/1.5 "DM Sans", system-ui, sans-serif; color: rgba(255,255,255,.92); padding: 6px 14px 6px 32px; }
+    .sl-notice + .sl-notice { border-top: 1px solid #2f2b42; }
+    .sl-notice::before { content: ""; position: absolute; left: 13px; top: 13px; width: 8px; height: 8px; border-radius: 50%; background: #8fa0c8; }
+    .sl-notice.warn::before { background: #f2b24a; box-shadow: 0 0 8px #f2b24a; }
+    @media (prefers-reduced-motion: reduce) { .sl-notices, .sl-notices.on { transition: none; } }
+    /* The temporary Startup menu (#966, #967): replays the splash over the running app, one situation each. Removed once JW says the notices are right. */
+    #startup-menu { position: fixed; top: 44px; z-index: var(--z-menu); background: var(--raised); border: 1px solid var(--border, #444); border-radius: 8px; padding: 4px; display: flex; flex-direction: column; min-width: 190px; box-shadow: 0 8px 24px rgba(0,0,0,.45); }
+    #startup-menu button { text-align: left; background: none; border: 0; color: var(--text); font: inherit; padding: 6px 10px; border-radius: 5px; cursor: pointer; }
+    #startup-menu button:hover { background: rgba(255,255,255,.1); }
   </style>
 </head>
 <body>
   <!-- startup light-field; removed on first Home render (see loading.js) -->
   <div id="sl-loading" aria-hidden="true">
+    <!-- this launch's theme, picked here so the first paint is already in it (the CSS still above); loading.js reads it -->
+    <script>
+      document.getElementById("sl-loading").dataset.theme = ["darkroom", "bluehour", "ember"][(Math.random() * 3) | 0];
+      // The window opens hidden (tauri.conf.json) and is shown from here, once the still above is in the page and its style applied
+      // (the stylesheet blocks this script), so the first thing on screen is the picture, never a black window (JW 2026-11-21). Not
+      // from a frame callback: a hidden page gets no frames. splash.rs shows the window anyway at 2.5 s if this never arrives.
+      try { const c = window.__TAURI__ && window.__TAURI__.core; if (c) c.invoke("splash_shown").catch(() => {}); } catch (_) {}
+    </script>
     <canvas id="sl-field"></canvas>
     <div class="sl-splash">
       <div class="sl-mark">story<span>light</span></div>
       <div class="sl-sub">Elevating Photography</div>
       <div class="sl-status" id="sl-status">Preparing your library</div>
+      <div class="sl-notices" id="sl-notices"></div>
     </div>
   </div>
+  <!-- the splash starts here, before the parser reaches the rest of the page and its scripts (JW 2026-11-21) -->
+  <script src="./loading.js"></script>
   <header>
     <div class="brand">story<span>light</span></div>
     <nav>
@@ -2204,6 +2263,7 @@
       <button id="tab-analysis">Analysis</button>
       <button id="tab-settings">Settings</button>
       <button id="tab-dev" hidden>&lt;dev&gt;</button>
+      <button id="tab-startup" title="Temporary: replays the startup splash with each situation, so the notices can be judged without relaunching">Startup</button>
     </nav>
     <!-- An empty hook: renderDevelopNav clears it; nothing about the open photo
          belongs in the top nav (branding, sections, status). -->
@@ -2732,7 +2792,8 @@
     </div>
   </section>
 
-  <script src="./loading.js"></script>
+  <script src="./startup-gate.js"></script>
+  <script src="./tooltip-wrap.js"></script>
   <script src="./score.js"></script>
   <script src="./sort.js"></script>
   <script src="./zoompct.js"></script>
@@ -2787,6 +2848,7 @@
   <script src="./analysis.js"></script>
   <script src="./devboard.js"></script>
   <script src="./aurora.js"></script>
+  <script src="./startup-preview.js"></script>
   <script type="module" src="./vendor/lit-shim.js"></script>
 </body>
 </html>
