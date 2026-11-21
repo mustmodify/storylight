@@ -1,0 +1,390 @@
+# Work scheduling: what decides who goes first, and a simpler structure
+
+**Status:** draft for the Tech Lead, 2026-11-21, from the fresh-eyes review session. Code read at main `93a194c1`;
+nothing was built or run. Three helper agents made the site lists; I checked the lines the argument rests on
+myself (named in §9) and the rest is second-hand. Log figures are from JW's own logs of 11-15, 11-21 and 12-11 as a
+shell sees them. Names of new terms here are proposals: naming is JW's.
+
+Builds on, and does not replace: `docs/async.md`, `docs/design/task-system.md` (§7 and decisions 7, 15, 25),
+`docs/design/per-photo-scheduling.md`.
+
+---
+
+## 1. The short answer
+
+JW asked three things.
+
+**"Is this kind of thing ALWAYS async and slower, when it might be needed to draw a screen?"** Yes, in most of the
+code, and his logs show the cost. A job's class (action or chore) is written into the job when it is coded, by its
+kind. The one place that ranks by the situation is the per-photo work queue, and even there the health gate lets
+only two of five lanes through. Two measured cases from his own days are in §2: a collection he had just opened
+whose stacks took 22 s for 13 photos because its grouping was held as a chore, and thumbnails he was standing still
+in front of that took 26 s.
+
+**"Should there be one or two names and places for any transform, data change, action or chore, called like
+`call_transformation(name, params, priority)`?"** Two, and both already exist in part:
+
+- **A command** is a change someone asks for (flag, rename, develop keys). One registry, one lane, in order, with
+  undo (`commands/mod.rs`, CODING §6c). It needs order, not priority. It is done; leave it alone.
+- **Work** is a computation (decode, fingerprint, measure, render, read camera data). This is what today starts in
+  six different ways (§3) and is the thing to consolidate.
+
+So one door for work: yes. A `priority` argument: no. The caller says **what the work is about** (this photo, this
+stack, this collection, nothing) and **why it was asked for** (someone awaits the answer; it fills a place on a
+screen; it gets the next step ready; upkeep). One function turns that, plus what is on screen right now, into a
+place in line, and moves the work up or down while it waits. A number passed by the caller would be wrong the
+moment he scrolls, and every caller thinks its own work matters.
+
+**"Am I overthinking?"** No on the diagnosis: it is measured. The design he is reaching for is the one the best
+part of the code already has (the work queue: an opened stack scored in 3.8 s against 10.6 s in file order,
+`docs/async.md`). Only one of six mechanisms works that way. He would be overthinking only if this became one
+universal call for everything, changes and the GPU thread included.
+
+The Tech Lead's first take holds against the code on all three points (one door and one name; priority derived and
+re-ranked, not passed; data changes are a separate axis). Two notes on it are in §5.
+
+---
+
+## 2. What it costs today, from JW's logs
+
+**Case A, 2026-11-21 10:22:37.** He opens a 13-photo collection that has no stored stacks. The machine is at red
+(processor score 0.0, other programs busy). The collection's camera-data pass starts and is paused in the same
+millisecond (`health.pause.start kind=exif`, 24.4 s). Its grouping scan (`class=chore kind=stacking`) is paused at
+18:52:10 for 12.6 s. Stacks first show after **10.9 s**; "collection ready" after **22.3 s**; the scan reports 1,706
+ms a frame against a 40 ms budget. Nothing else on that screen could be done meanwhile: the scan is the screen.
+
+**Case B, 2026-11-21 12:05:01.** He opens a 67-photo collection. Its scan is paused at red from 13:16:23 for 16.5 s.
+At 13:16:37 he opens a different collection. The first one's stacks are confirmed at 13:16:40, 19.0 s after he
+asked and three seconds after he left.
+
+**Case C, 2026-11-21 09:42 to 10:39.** Thumbnails as the page measured them: a window of 51 tiles with a median wait
+of 22.6 s and a worst of 27.9 s while scrolling, then at 10:39:10, **standing still**, 59 tiles with the slowest
+tenth at 26.3 s. Over the day: 20,279 tiles served, of which 2,031 (10%) were in windows whose slowest tenth took
+over a second. The backend's own lines: 1,054 decoded thumbnails over 1 s and 825 over 3 s. Thumbnail misses queue
+first-come-first-served for four permits that are shared with background tile rendering (§3, D); a tile he scrolled
+past is served before the one he is looking at, and a request cannot be moved up or dropped.
+
+**How often the gate is shut.** Red samples: 13% of 11-15 (2,243 of 17,219), 18% of 11-21, 44% of the short 12-11
+log. Paused that day, by kind: stats 331 times (1,756 s, mostly collections he was not looking at, which is the
+gate working as meant), grouping 27 times (178 s), sharpness 12 (62 s), camera data 4 (98 s).
+
+**What the logs cannot say.** A pause line does not record whether the paused work was for something on screen.
+Cases A and B are established by reading the lines around them. Two other slow openings (11.6 s and 8.0 s) happened
+at green and have another cause. Step 0 of §6 adds the missing line.
+
+---
+
+## 3. What exists: six ways work is ordered
+
+All six answer the same question, who goes first and who waits, separately.
+
+| | Mechanism | Where | Decides by | Re-ranks while waiting | Health gate |
+|---|---|---|---|---|---|
+| A | Task class | `tasks.rs` `Class::Action` / `Chore` in each `Spec`; `throttle_for_job`, `throttle_for_item` (always Chore) | the job's kind, fixed in code | no | chore: waits at red with no limit, 200 ms trickle at orange; action: never held, `pace()` for import |
+| B | Work queue lanes | `crates/library/src/work.rs`, app `work.rs` `rank` | what is on screen (`attention/set`): Action, Open, Visible, Collection, Background | yes (`reprioritise`) | at red only Action and Open run (`work.rs:80-84`); above Open trickles at orange (`:902`) |
+| C | Develop decode list | `decodes.rs` `wanted_order`, `around` | distance from the current photo; far entries below normal | yes, with cancel | worker count 1 to 3 from the processor score |
+| D | Decode permit | `tasks::acquire(GpuDecode)`, 4 permits: thumbnail misses, `rendered://`, the render fill | arrival order | no | none |
+| E | Render fill | `fill.rs`, one thread | `work::render_rank` (shares B's rank), urgent after an edit | yes | its own: holds on the processor band at red, and while Develop is up |
+| F | OS thread priority and fixed sleeps | about 45 thread starts outside tests | whoever wrote the thread: lowest, below normal, background mode, or nothing; sleeps of 20 s, 45 s, 90 s | no | mostly none |
+
+Also separate: the camera-data queue's own order (`exif_queue.rs`: the open collection first, others paused), the
+Winnow preview decodes' own four permits (`previews.rs:30`), and the render thread, which is its own good small
+scheduler for the GPU viewport (one batch, the last `Params` wins, a histogram waits for an empty queue).
+
+B, C and E listen to the same `attention/set` message through three separate subscriptions (`work.rs:64`,
+`decodes.rs:859`, the fill through `FOCUS`).
+
+Pools, each sized about half the machine from the same formula (`cores/2 - 1`; 5 on JW's 12 logical cores):
+`sl-work` (lowest priority), `sl-index` (below normal), `sl-decode` (lowest), `sl-chore` (lowest plus background
+mode; no app caller found), plus one `sl-raw-check`, four `sl-decode-N` for Develop, four model threads per face
+session, and rayon's global pool at one thread per core for demosaic, HDR and matting, which nothing can pace or
+pause once started. Nothing limits their sum.
+
+---
+
+## 4. Inventory
+
+Class column, by the definitions proposed to JW: **act** (asked for and waited on), **ready** (the likely next step
+will need it), **show** (not in the proposed list: fills a place on a screen; nobody clicked for it, but it is
+being looked at), **pres** (presentation), **chore**, **svc** (a service that lives as long as the app and
+schedules or carries work; `task-system.md` §2), **load** (launch). Where the code's label differs from what the
+work is, the cell says so.
+
+### 4.1 Launch
+
+| Where | Work | Started as | Held or ordered by | Competes for | Class |
+|---|---|---|---|---|---|
+| `main.rs:2757` | startup worker: catalog open, services | named thread | nothing; the page's gate waits on it | system disk, CPU | load |
+| `render.rs:308`, `:352` | GPU viewport build, then the render thread | named thread | below normal while the splash is up | GPU, CPU (shader compile) | ready at launch, then act |
+| `pipeline/lib.rs:1977` | histogram shader compile | named thread per viewport | nothing; normal priority | CPU | ready |
+| `pipeline/dcp.rs:648` | camera-profile index | named thread | below normal | disk, CPU | ready (`list_profiles` waits on it) |
+| `main.rs:2891` | lens database warm-up | named thread | below normal; not held by the splash | disk, CPU | ready |
+| `main.rs:2672`, `launch_sweeps.rs:62` | three cache sweeps | task, Chore, Io, on a lowest-priority background thread | splash, health | system disk | chore (cleanup) |
+| `main.rs:2812` | catalog whole-file check | named thread | fixed 20 s sleep, below normal; no splash or health gate | system disk | chore |
+| `main.rs:2825` | catalog backup if a day old | unnamed thread | fixed 45 s sleep only | system disk | chore |
+| `main.rs:2885` | traces prune | named thread | nothing | system disk | chore (cleanup) |
+| `resume.rs:224` | re-queue recent collections' fill and stats | named thread | fixed 20 s sleep, then below normal; its plan reads the catalog and folders before any gate | catalog, photo disk | chore |
+| `exif_queue.rs:162` | list collections lacking camera data, resume that pass | unnamed thread | splash only; no health gate before the pass | catalog, photo disk (M:) | chore |
+| `commands/mod.rs:1158`, `tag_index.rs:90` | tag index at launch | task, Chore, Io | splash, health | catalog | chore |
+| `splash.rs:103`, `:122`, `work.rs:56` | splash timers and lift | three named threads | sleep | nothing | pres |
+
+### 4.2 Services, for the life of the app
+
+| Where | Work | Priority | Class |
+|---|---|---|---|
+| `bus/lib.rs:463` | message dispatch, one thread, callbacks one at a time | normal | svc |
+| `bus/lib.rs:589`, `commands/mod.rs:1160`, `:1171`, `ui_writes.rs:60`, `stacking.rs:197` | request lanes: one thread per lane; every command but `stack.reset` shares one | normal | svc carrying act |
+| `health.rs:56` | health sample every 1.5 s; drives every gate | normal | svc |
+| `bus_bridge.rs:220` | backend messages to the page, at most one emit per 16 ms | normal | svc |
+| `applog.rs:82`, `timing.rs:423`, `:448` | log writer, timing collector, timing purge | normal | svc |
+| `catalog/lib.rs:1762` | WAL checkpoint | normal | svc |
+| `catalog/writer.rs:176` | sidecar writer (2 s debounce, 30 s backstop); writes next to the photos | normal, unnamed | svc doing chore work on the photo disk |
+| `pause.rs:67` | pause-lease watchdog, 1 s loop | normal | svc |
+| `photo_delete.rs:291` | held-file purger, now and every 60 s | normal, no gate | chore (cleanup) |
+| `rollup.rs:321` | event-log rollup, 90 s after launch then every 6 h | below normal | chore (cleanup) |
+| `mcp.rs:3921`, `:4043` | MCP pipe; one thread per connection and per tool call; heavy tools one at a time | normal; registered as Action, no health gate | act for an assistant (§7, item 8) |
+| `tasks.rs:98` | trailing `tasks://changed` emit | normal | svc |
+| `export.rs:106`, `:180` | idle reapers for parked GPU engines | normal | svc |
+
+### 4.3 Per-photo and per-collection work
+
+| Where | Work | Started as | Held or ordered by | Competes for | Code says | It is |
+|---|---|---|---|---|---|---|
+| `library_cmds.rs:920-1098`, `work.rs:944` | grouping scan: one fingerprint job per file | work queue, base lane Collection | lanes; held at red unless the photo is in the open stack | CPU, photo disk | chore | **show** when it is the open collection with no stacks (cases A, B); chore otherwise |
+| `library_cmds.rs:1009` | scan ticker: progress every 80 ms, partial stacks every 1.2 s | unnamed thread | pause message | CPU | - | show |
+| `library_cmds.rs:2162-2240` | camera-data pass | task, Chore, IndexCpu, on `sl-index` | health once at start; own queue order | photo disk | chore | **show** for the open collection (dates, stack order); chore otherwise |
+| `library_cmds.rs:2008`, `work.rs:355` | quality (sharpness, faces) | work queue, lane from `rank` | lanes; Visible held at red, trickled at orange | CPU, photo disk | chore | show for stacks on screen (covers, trophies); chore otherwise |
+| `library_cmds.rs:2269`, `work.rs:492` | image stats, embeddings | work queue | same | CPU, photo disk, catalog writes | chore | chore (the queue is right here) |
+| `ingest_cmds.rs:583`, `work.rs:623` | post-import analysis | work queue, Background | lanes | CPU, disk | chore | chore |
+| `library_cmds.rs:2042`, `work.rs:865` | raw check for blown highlights | task Chore plus one queue job per raw | health, lanes | CPU, photo disk | chore | chore; act when the Analysis view asks (the queue has an Action lane for that) |
+| `library_cmds.rs:2129` | clip count from planes Develop decoded | named thread, below normal | channel of one; drops when full | CPU, memory | - | chore |
+| `main.rs:2551` | thumbnail miss: decode the embedded preview | 4 shared permits, tokio blocking | arrival order; no health gate | photo disk, CPU | - | **show** (case C); chore when the tile has left the screen, which the code cannot tell |
+| `main.rs:2434`, `:2457` | `rendered://` picture | same 4 permits | arrival order | GPU, CPU, photo disk | - | show |
+| `fill.rs:148` | render fill: Storylight's own picture for each tile | one thread, below normal | its own hold; rank shared with the queue; same 4 permits | GPU, CPU, cache disk | chore | show for tiles on screen; chore otherwise (its rank knows; its gate is its own) |
+| `main.rs:2411` | `preview://` crop | tokio blocking | nothing | photo disk, CPU | - | show |
+| `previews.rs:220` | Winnow page decodes | async tasks, own 4 permits | page moved on; memory budget | photo disk, CPU, memory | - | show and ready |
+| `decodes.rs:719`, `main.rs:799` | Develop decode of the photo, and decode-ahead of neighbours | own pool of 4 | list rank, cancel, below normal for far entries, memory budget | CPU, photo disk, memory | - | act for the current photo; ready for neighbours. The model of doing "ready" well. |
+| `cache_keys.rs:31` | content keys | task, Chore, Io, per-file gate, 4 ms a file | health | photo disk | chore | chore |
+| `tag_index.rs:70`, `:115` | tag lines after a pass or a tag change | unnamed threads | **nothing** | catalog writer | - | chore with no gate |
+| `library_cmds.rs:2368` | folder walk for new collections | task, Chore, Io | health once | photo disks | chore | chore; show if he is watching the list fill |
+| `mutations/sync.rs:121`, `overflow.rs:151` | Synchronize folders; read Overflow folders | task, Chore, Io | health | photo disks | chore | he pressed a button and a task shows: closer to act |
+| `mutations/hdr.rs:196-200` | HDR preview picture | task, **Chore**, IndexCpu | splash, health | CPU, photo disk | chore | **show**: the HDR screen opens on it |
+| `mutations/hdr.rs:158`, `:472`, `:689`, `hdr_mosaic.rs:91`, `auto.rs:433`, `backdrop.rs:101`, `look_match.rs:129`, `mask.rs:86`, `:209`, `vibe.rs:636`, `models.rs:104`, `export.rs:1163`, `mutations/mod.rs:92` | merges, masks, auto, vibes, look match, export, model download, stack reset | task, Action | nothing; no permit for the GPU ones | GPU or CPU | action | act |
+| `main.rs:1763`, `clipboard.rs:136` | look previews; copy to clipboard | tokio blocking | nothing; GPU with no permit | GPU | - | show; act |
+| `ingest_cmds.rs:585-659`, `ingest/lib.rs:1761` | import copy | task, Action; 1 to 3 copy threads by the destination's seek penalty | `pace()` | card, photo disk | action | act (as JW ruled) |
+| `ingest_cmds.rs:920-958` | verify the copies | task, Chore, Io, lowest priority, per-file gate | health | photo disk | chore | chore, unless he is waiting to clear the card (§7, item 1) |
+| `ingest_cmds.rs:803-835` | Auto colour over imported photos | task, Chore, GpuDecode, per-item gate | health | GPU, CPU | chore | chore |
+| `main.rs` 553, 565, 610, 776, 904, 1596, 1802; `library_cmds.rs` 840, 1725, 1966, 2288, 2313, 3214; `ingest_cmds.rs` 48, 165, 203, 224, 245; `fill.rs` 246, 261 | command bodies the page awaits: catalog and file reads, Home's data, folder counts, card scan | `tasks::blocking` or tokio blocking | nothing | catalog, photo disk | - | act |
+| `library_cmds.rs:1321`, `:1382`, `:1511`, `ingest_cmds.rs:1120`, `timing.rs:494-550` | brackets, search, words search, card delete check, dev panel | task, Action | nothing | catalog, disk | action | act |
+| 56 `#[tauri::command(async)]` plain functions (21 in `main.rs`, 27 in `library_cmds.rs`, 8 in `ingest_cmds.rs`) | some do real reads (`library_open`, `library_seed_sidecars`, `winnow_points`, `crop_hints`) | on the async workers | nothing | catalog, photo disk | - | act |
+| `library/describe.rs:99` | image embedding | the embedding pass | one thread with the window in front, **a thread per core with it behind** | CPU | chore | chore (§7, item 5) |
+| `library/subjects.rs:781`, `ai_mask.rs:433`, `:503` | face and person models (CPU, 4 threads, lowest); region mask model (GPU by default); subject mask (CPU) | lent sessions | an action goes ahead of waiting chores (`subjects.rs:827`) | CPU; GPU for the region model | - | by caller |
+| `pipeline` rcd, hdr, hdr_regions, auto_texture, dngpack; `vision/matting.rs`; `ingest/lib.rs:428` | parallel loops inside a decode, merge, mask or card scan | rayon global pool | nothing can pace or pause them | every core | - | by caller |
+
+Counts: about 45 thread starts outside tests (about 35 in the app, about 10 in the crates), about 37 `tasks`
+job call sites in 13 files, 4 sites on the shared decode permit, 5 work-queue pass kinds, 3 attention subscribers.
+
+---
+
+## 5. Where the kind decides instead of the situation
+
+Eight places where work the code treats as a chore, or does not rank at all, fills something he is looking at:
+
+1. The grouping scan of the open collection when it has nothing to show yet. Held at red. Measured: cases A and B.
+2. The camera-data pass of the open collection. Held at red once at its start. Measured pauses of 24 s and 37 s.
+3. Quality for the stacks on screen (lane Visible). Held at red, 200 ms a job at orange. Sharpness paused 62 s on 11-15.
+4. Thumbnail misses for tiles on screen. Not held, but not ranked either: arrival order, four permits shared with the fill. Measured: case C.
+5. The `rendered://` picture and the render fill for tiles on screen. The fill's rank knows the screen; its gate is its own and reads the processor band although its work is on the GPU.
+6. The HDR preview. A Chore in its `Spec`; the HDR screen opens on it.
+7. Synchronize folders, read Overflow folders, the folder walk. He pressed a button; they wait at red as chores.
+8. Verifying an import's copies, when he is waiting to clear the card.
+
+And the reverse, four places where work nobody is waiting on has no gate at all: the tag-line threads, the
+camera-data seed's first reads, the backup at 45 s and the catalog check at 20 s (fixed sleeps, whatever the
+machine is doing), and the image embedding, which takes every core when his window goes behind another program.
+
+The pattern in both lists is the same: the answer was written down once, per kind of work, and the situation
+cannot change it.
+
+Two notes on the Tech Lead's take:
+
+- "The WorkQueue's lanes already do this for per-photo work": true for the order, not for the gates. The gate at
+  red is drawn at lane Open, so "on screen" (Visible) and "the open collection" are held like any chore. Moving
+  that line is the cheapest fix in this document (§6, step 1).
+- "Data changes are a separate axis": confirmed, and it has one weak point of its own. Every command but
+  `stack.reset` shares one thread, so a long one holds the rest (`commands/mod.rs:1143-1148`), and
+  `new_collection_request` appears to wait for a turn inside that lane (`library_cmds.rs:2413`, not traced to the
+  end).
+
+---
+
+## 6. Proposal
+
+### 6.1 The structure, in plain words
+
+Keep two doors. **Commands** for changes, as now. **Work** for computations, where every piece of work declares
+two things and never a priority:
+
+- **About**: a photo, a stack, a collection, or nothing.
+- **Why**: one of four.
+  - *reply*: someone asked and awaits the answer (an action);
+  - *show*: it fills a place on a screen (a tile's picture, a stack's cover, a collection's stacks);
+  - *ready*: the likely next step will need it (the next photo's decode, Develop's set-up);
+  - *keep*: upkeep nobody is waiting for (indexing, sweeps, backups).
+
+One function, in one file, turns that into a **place in line**, from what is on screen now:
+
+| Place in line | Who is in it | JW's order |
+|---|---|---|
+| 1. Now | *reply*; and *show* for the photo in front | current image |
+| 2. On screen | *show* whose subject is visible: the open stack, visible tiles, the open collection when it has nothing to show yet | current stack |
+| 3. Next | *ready* for what is adjacent | |
+| 4. This collection | *show* and *keep* for the rest of the open collection | collection |
+| 5. Elsewhere | other collections | other collections |
+| 6. Upkeep | *keep* with no subject: sweeps, prunes, backups, rollups | cleanup |
+
+It is today's `Lane` with two additions (Next, Upkeep) and one change of meaning: a place in line follows from why
+the work is wanted and whether its subject is on screen, never from its kind. The same scan is in place 2 for the
+collection in front of him and place 5 for one he left; the queue already moves it when he navigates.
+
+**The gates read the place in line, not the kind:**
+
+| Situation | Places 1 and 2 | Place 3 | Places 4 to 6 |
+|---|---|---|---|
+| Splash up | run, at lowered priority (load work) | run, at lowered priority, not waited for | wait |
+| Machine fine | run | run | run |
+| Orange | run | trickle | trickle |
+| Red (other programs busy) | run, **paced**: one at a time with a pause, "its speed, not its turn" | wait | wait |
+| Disk nearly full | run if they write nothing | wait | wait |
+
+Presentation (the splash's animation, Home's aurora) is not work and is not in the line; it follows JW's 12-11 rule
+(time gives first, then the animation below a further threshold).
+
+**One scheduler or two?** One ranking, several queues. The queues stay per resource because the resources have
+different sizes: about five workers for processor-and-disk work, one render thread for the viewport, one writer for
+the catalog, and a spinning disk that wants one reader. That is `task-system.md` decision 7 and I found nothing
+against it. What is single is the function that says who is first, and the table of gates.
+
+- **Processor and disk:** the work queue, as built. It gains the misses of D (thumbnails) through a ranked permit
+  (below), the camera-data pass (`Want.exif` already exists in the library and nothing sets it), and the fill's
+  gate.
+- **Picture permits:** `tasks::acquire` takes the place in line and serves the best waiter first, and a waiter whose
+  tile has left the screen moves back or is dropped. A permit, not a job, because thumbnail requests are too
+  frequent for the registry (`per-photo-scheduling.md` §3.8 decided that and it still holds). The permit is named
+  `GpuDecode` but a thumbnail miss is a preview decode on the processor and the photo disk; split it into a decode
+  permit and a small GPU permit for the fill, `rendered://`, export, clipboard, look previews and the region mask
+  model, which today reach the GPU with no coordination at all.
+- **GPU viewport:** the render thread stays as it is. It is already a correct small scheduler.
+- **Develop decodes:** keep the pool (it has cancellation and a memory budget the queue lacks); take its order from
+  the same function.
+- **Everything else that starts a thread:** one helper and one table. Each service or timer is a row: its name, why
+  it exists, its OS priority, whether it waits for the splash, whether it stops at red. The 20 s, 45 s and 90 s
+  sleeps become "after the splash, when the machine is not red".
+
+### 6.2 Steps, each landing alone
+
+| Step | What | Sites | Reversible by | What JW would notice |
+|---|---|---|---|---|
+| 0 | Measure only: when work is held or queued while its subject is on screen, log one line (kind, place, reason, ms). Log a thumbnail's wait apart from its decode, and whether its tile was still on screen when served. | 3 or 4 | deleting the lines | nothing; his next days count cases A, B and C |
+| 1 | Move the gate's line: at red the queue serves through "On screen", paced, and the open collection's scan and camera data rank "On screen" while it has no stacks to show. | `work.rs` `apply_band`, `rank`, the orange skip; `exif_pass`'s gate | one constant | a collection opened on a busy machine fills in seconds, slowly, not after the red spell |
+| 2 | One rank function for the queue, the fill and the Develop decode list; one attention subscription. | 3 subscribers | per mechanism | nothing by itself; it makes 3 and 4 small |
+| 3 | Ranked permit for thumbnails, `rendered://` and the fill; split decode from GPU. | 4 permit sites, `previews.rs` | the old semaphore behind a switch | tiles in front of him come first; case C |
+| 4 | `Spec` declares why and about; class is derived. `throttle_for_item` takes the place in line. HDR preview, Synchronize, Overflow, verify get their real reasons. | about 37 call sites in 13 files, mostly one line each | per call site | HDR preview no longer waits at red |
+| 5 | The thread table and helper; fixed sleeps become conditions; the tag-line threads and the embedding's thread count come under the gates. | about 45 thread starts | per thread | his other programs stay quick when Storylight is behind them |
+
+Steps 0 and 1 are small and I would do them first; 1 is the whole of cases A and B. Steps 2 to 5 are the
+consolidation, and by the rule already written for the scheduler work (#45, #46: it waits until measurements show
+the need) step 0's numbers should decide how far to go.
+
+### 6.3 What is gained
+
+- One place to read, and to change, who goes first. Today a rule like "nothing but load work during the splash"
+  needed edits in five files and a source-text test to pin them.
+- The situations JW names (current image, stack, collection, others, cleanup) become the code's own words.
+- A new kind of work cannot be born as "always a chore": it has to say why it is wanted.
+- The Tasks panel can say why something waits ("behind what is on screen", "machine busy") from one source.
+
+### 6.4 What it costs and what could go wrong
+
+- **More work at red.** Step 1 runs on-screen work on a machine other programs are loading. That is principle 1
+  over principle 2, paced as principle 3 says, but it is a real change to "no chores at red, ever" (JW 2026-08-23)
+  and needs his word (§8). Pacing is one job at a time with a pause; the cost is bounded and measurable.
+- **Migration risk** is in steps 3 and 4. Step 3 changes the hottest path in the app (every tile). A ranked permit
+  that is wrong starves tiles where arrival order never does; it needs its own bench and the old path kept behind a
+  switch for one build. Step 4 touches 37 sites; the mistakes there are misdeclared reasons, which is the present
+  disease in a new place, so each site's reason should be reviewed by someone who did not write it.
+- **Tests that grep source text** (the splash's, the startup's) will break on every step. Replace them with
+  behaviour tests on the rank function and the gate table, which are pure and easy to test.
+- **Inversion.** A low-place job holding a photo's claim while a Now job wants the same photo. The queue merges
+  wants per photo and has a note on this (#270); the ranked permit needs the same care.
+- **What a scheduler cannot do.** Once a decode or merge is inside a rayon loop on the global pool it takes every
+  core until it ends. Order of starting is all this controls; pacing inside those loops is separate work.
+- **Too many workers.** The pools sum to more threads than cores. One ranking does not fix that; a single budget of
+  running work per resource would, and belongs with step 5.
+- **The spinning disk.** Nothing knows that five workers are reading M: at once (import does: one copy thread on a
+  disk with a seek penalty). "Which drive" as part of the resource is a natural later step and I would not do it
+  before step 0 shows disk waits.
+- **Upkeep starved for ever** on a machine that is always busy. Today's 15-minute banner covers chores; it should
+  cover place 6 too.
+
+---
+
+## 7. Conflicts with JW's words
+
+1. **Import and the chore gate** ("If I ask for an import, it's user-initiated. Better do it slowly but not as a
+   chore", DECISIONS 2026-08-23). Mostly not a conflict, and a correction to what I first reported: the copy is an
+   Action paced by `pace()` (`ingest_cmds.rs:585-659`). The two chore gates are the follow-ups: Auto colour over the
+   imported photos (`:822`) and the verify of the copies (`:943`). Verify is the open one: if he waits for it before
+   clearing the card, it is his action.
+2. **"The splash is NOT a chore"** (12-11). `ui/loading.js` lines 4 and 429 still say it is, on main; so does todo
+   #136's text. The stand-down they justify is question 203.
+3. **"The splash is not a time to run chores"** (12-11). Not held by the splash: the lens warm-up, the profile
+   index, the traces prune, the purger's first pass, the health sampler. The catalog check (20 s) and the backup
+   (45 s) are on fixed sleeps that happen to outlast a normal splash but not a 14 s one by much. `resume` likewise
+   (20 s).
+4. **"A heavy action gives up its speed, not its turn"** (principle 3). Cases A and B: work for the screen in front
+   of him lost its turn for 12 to 24 s. Whether opening a collection makes its scan "his action" is the question
+   under JW's hypothesis; `docs/async.md` says no ("the scan is a by-product"), dated 2026-08-09.
+5. **"Storylight does not use up the machine"** (principle 2). The image embedding uses one thread with his window
+   in front and a thread per core with it behind (`describe.rs:99`), which is when he is using another program.
+   The health gate may then stop it at red; it should not get there. The pools' sum (§3) is the same point.
+6. **"No chores at red, ever"** (2026-08-23) against **1a, never a blank state**, and against step 1 here. A visible
+   loading state satisfies 1a's letter in cases A and B. Twenty seconds of it for 13 photos is the cost.
+7. **JW's chore order** (current image, current stack, collection, other collections, cleanup). The work queue has
+   the first four. The camera-data queue, the fill, the decode list and the permit each have their own order;
+   cleanup has no place in any of them.
+8. **Assistants.** An MCP tool call is registered as an Action with no health gate (`mcp.rs:4030`). AGENTS §2 asks
+   sessions not to work through his app while he is using it; the code ranks an assistant's call with his own.
+   Whether an assistant's request is "reply" or one place lower is his call.
+
+---
+
+## 8. Questions this raises for JW
+
+For the Tech Lead to ask, one at a time, in this order.
+
+1. When he opens a collection that has nothing to show yet, is the work that fills it his action (it runs even on
+   a busy machine, slowly) or still a chore (it waits)? Recommendation: his action while he is looking at it. This
+   is step 1 and it revises "no chores at red" for work on screen only.
+2. Do the two new words (*show* and *ready*, or better names) join action and chore? Recommendation: yes; six of the
+   eight cases in §5 are *show*.
+3. Is an assistant's request as urgent as his own? Recommendation: one place behind.
+4. Is the verify after an import something he waits on? Recommendation: ask him how he uses it.
+
+---
+
+## 9. What was and was not checked
+
+Read by me: `splash.rs`, `render.rs` (start and replies), `tasks.rs` (class, throttle, permits, entry points),
+app `work.rs:48-84` and `:960-968`, `library/work.rs` `set_limit` and `take_first`, the thumbnail path in
+`main.rs`, `mutations/hdr.rs:184-203`, `ingest_cmds.rs:815-824`, `describe.rs:88-101`, `commands/mod.rs` head, the
+startup worker, and the log lines quoted in §2.
+
+Taken from the helpers' reports and not re-read: most rows of §4.2 and §4.3, the pool sizes and priorities in the
+library crate, `decodes.rs`, `fill.rs`, `exif_queue.rs`, `resume.rs`, the bus lanes. Items they marked as inferred:
+that `chore_pool` has no app caller; that `new_collection_request` blocks on the commands lane; that rayon's global
+pool is never lowered.
+
+Not done: no build, no run, no measurement of my own. Whether `rendered::render` in the fill uses the export
+engine's GPU device or the viewport's was not traced. The 56 plain `command(async)` functions were listed, not
+read. `crates/mcp-proxy` was left out. Logs before 11-15 were not read.
