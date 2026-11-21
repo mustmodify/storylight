@@ -3364,11 +3364,11 @@ mod mask_tests {
     /// #147: more masks than the shader holds are left out, not an error.
     #[test]
     fn masks_beyond_the_limit_are_left_out_when_the_edit_is_applied() {
-        let many: Vec<serde_json::Value> = (0..12).map(|i| serde_json::json!({ "id": i.to_string() })).collect();
+        let many: Vec<serde_json::Value> = (0..20).map(|i| serde_json::json!({ "id": i.to_string() })).collect();
         let edit: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": many })).unwrap();
-        assert_eq!(edit.masks.len(), 12);
+        assert_eq!(edit.masks.len(), 20);
         let taken = edit.masks.iter().take(storylight_pipeline::masks::MAX_MASKS).count();
-        assert_eq!(taken, 8);
+        assert_eq!(taken, 16);
     }
 }
 
