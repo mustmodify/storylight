@@ -5444,12 +5444,17 @@ mod tests {
             return;
         };
         let names: Vec<&str> = vp.init_stages.iter().map(|s| s.name.as_str()).collect();
-        let want = ["instance + surface", "adapter", "device", "surface configure", "display pipeline", "buffers and textures", "demosaic pass", "denoise pass", "mip pass", "convert pass", "histogram pass", "base pass"];
+        let want = ["instance + surface", "adapter", "device", "surface configure", "display pipeline", "buffers and textures", "demosaic pass", "denoise pass", "mip pass", "convert pass", "base pass"];
         let mut at = 0;
         for w in want {
             let i = names[at..].iter().position(|n| n.starts_with(w)).unwrap_or_else(|| panic!("no stage {w:?} (in order) in {names:?}"));
             at += i + 1;
         }
+        // an offscreen viewport (an export's) never builds a histogram pass (`new_offscreen` passes with_histogram = false), so it has no such
+        // stage; the old per-lap log recorded a 0 ms "histogram pass" for it that was not a pass at all. A viewport that has one logs it:
+        assert!(!names.iter().any(|n| n.starts_with("histogram")), "no histogram stage on an offscreen viewport: {names:?}");
+        let with_hist = Viewport::offscreen_with_flags(64, 64, wgpu::TextureFormat::Rgba8Unorm, wgpu::InstanceFlags::debugging()).expect("a second viewport");
+        assert!(with_hist.init_stages.iter().any(|s| s.name.starts_with("histogram pass")), "a viewport that builds the histogram pass logs it");
         assert!(init_report(&vp.init_stages, vp.init_total_ms).contains("display pipeline"), "the report names the display pipeline");
         assert!(vp.init_stages.iter().all(|s| s.ms.is_finite() && s.ms >= 0.0));
         let sum: f64 = vp.init_stages.iter().map(|s| s.ms).sum();
