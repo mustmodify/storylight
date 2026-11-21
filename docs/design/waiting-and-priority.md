@@ -90,3 +90,22 @@ So:
   - The hard part is knowing, for each screen, what it needs in order to draw. That comes from work declaring what it is
     about (§3).
   - Expect the 5 s, the threshold and the list to change. Record each change here, with the launch or log that prompted it.
+
+## 6. Messages that come and go must not move the page (#972)
+
+- 2026-11-21 (245): opening a collection drew the title, a "Still grouping … / 48" line, and the stacks. A third of a
+  second later the line was removed, and everything below it jumped up about 25 px (his 10:58 launch video). JW: "I
+  perceived that stacks drew and then shifted." On the fix: "Two options: have it slide away. I wouldn't have minded the
+  stacks sliding up. The jump just felt weird. or don't show that "still grouping" until you need the card we discussed."
+  Tech Lead's call: drop the line. Quick grouping says nothing, and grouping past 5 s goes on the card in §5.
+- 2026-11-21, the general note: "messages that need to be shown and then disappear ... we don't like it when that causes
+  the UI to jump. We can look at toast or a status bar."
+  - The requirement: a message that appears and later goes must never move what is already on screen. That includes a
+    progress line, a hint, a count or an error that clears.
+  - Allowed: it shows somewhere with its own room, so nothing else moves. Where something must leave the page, the rest
+    slides, never jumps.
+  - Open, for the Tech Lead to propose with mock-ups: where such messages live, a toast, a status bar, or the waiting
+    card (§5) for anything about waiting. Then audit the app for inline lines that come and go, and move them.
+- 2026-11-21, the other side of it: motion that shows two things are the same is welcome. Opening a stack flies its card
+  from the grid into the drawer. JW: "As long as they fly smoothly, it's a GREAT experience. Having the representation of
+  the stacks fly really adds UI clarity...'these are the same thing.'"
