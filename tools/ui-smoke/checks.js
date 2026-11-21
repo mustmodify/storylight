@@ -20520,7 +20520,12 @@
       A.setTheme("ember");
       ok("the theme is remembered", A.theme() === "ember" && localStorage.getItem("auroraTheme") === "ember");
       A.setTheme("nonsense");
-      ok("an unknown theme falls back to Darkroom", A.theme() === "darkroom");
+      ok("an unknown choice falls back to Same as splash", A.choice() === "splash");
+      window.slSplashTheme = "bluehour";
+      ok("Same as splash follows this launch's pick", A.theme() === "bluehour");
+      A.setTheme("ember");
+      ok("a fixed pick overrides the splash's", A.theme() === "ember");
+      A.setTheme("splash");
       // setting: plain turns it off, aurora (the default) on the Welcome screen turns it on
       A.setMode("plain");
       ok("Background = Plain: no aurora on the body", !document.body.classList.contains("aurora-on"));

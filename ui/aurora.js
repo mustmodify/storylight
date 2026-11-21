@@ -19,7 +19,9 @@
   for (let i = 0; i < 22; i++) motes.push({ x: Math.random(), y: Math.random(), r: 0.6 + Math.random() * 1.6, p: Math.random() * 6.28, s: 0.02 + Math.random() * 0.04 });
 
   function mode() { try { return localStorage.getItem("auroraBackground") === "plain" ? "plain" : "aurora"; } catch (e) { return "aurora"; } }
-  function theme() { try { const t = localStorage.getItem("auroraTheme"); return THEMES[t] ? t : "darkroom"; } catch (e) { return "darkroom"; } }
+  // the choice: "splash" (default: this launch's splash pick), or one fixed theme for the app only
+  function choice() { try { const t = localStorage.getItem("auroraTheme"); return THEMES[t] ? t : "splash"; } catch (e) { return "splash"; } }
+  function theme() { const c = choice(); return c !== "splash" ? c : (THEMES[window.slSplashTheme] ? window.slSplashTheme : "darkroom"); }
   function screenOk() {
     try {
       const st = SL.getState(), scr = st.view.screen;
@@ -110,15 +112,15 @@
 
   // Settings: Background = Aurora | Plain, and with Aurora its theme
   function setMode(v) { try { localStorage.setItem("auroraBackground", v === "plain" ? "plain" : "aurora"); } catch (e) {} sync(); }
-  function setTheme(v) { try { localStorage.setItem("auroraTheme", THEMES[v] ? v : "darkroom"); } catch (e) {} sync(); }
+  function setTheme(v) { try { localStorage.setItem("auroraTheme", THEMES[v] ? v : "splash"); } catch (e) {} sync(); }
   document.addEventListener("change", (e) => {
     const id = e.target && e.target.id;
     if (id === "aurora-setting") setMode(e.target.value);
     else if (id === "aurora-theme") setTheme(e.target.value);
   });
   const sel = document.getElementById("aurora-setting"); if (sel) sel.value = mode();
-  const tsel = document.getElementById("aurora-theme"); if (tsel) tsel.value = theme();
+  const tsel = document.getElementById("aurora-theme"); if (tsel) tsel.value = choice();
 
-  window.slAurora = { themes: Object.keys(THEMES), setMode, setTheme, mode, theme, resync: sync, state: () => ({ on: document.body.classList.contains("aurora-on"), running: !!timer, canvasPx: canvas ? canvas.width * canvas.height : 0 }) };
+  window.slAurora = { themes: Object.keys(THEMES), setMode, setTheme, mode, theme, choice, resync: sync, state: () => ({ on: document.body.classList.contains("aurora-on"), running: !!timer, canvasPx: canvas ? canvas.width * canvas.height : 0 }) };
   sync();
 })();
