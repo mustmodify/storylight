@@ -2159,12 +2159,78 @@ fn tasks_list() -> Vec<tasks::TaskInfo> {
     tasks::list()
 }
 
+/// The notice a failed catalog check leaves for the page (#949), until the app ends: the page asks for it with `catalog_damage_get` and is told
+/// by the bus topic `catalog.check_failed` when it arrives later.
+static CHECK_FAILED_NOTICE: Mutex<Option<String>> = Mutex::new(None);
+
+/// How long after the catalog opens the check waits, so the Library has painted and the first screen's own work is done.
+const CATALOG_CHECK_DELAY: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The whole-file `quick_check`, on a low-priority thread of its own after the launch (#949: it was 7.4 s of the open on a 319 MB catalog).
+fn spawn_catalog_check(db: std::path::PathBuf) {
+    let _ = std::thread::Builder::new().name("catalog-check".into()).spawn(move || {
+        std::thread::sleep(CATALOG_CHECK_DELAY);
+        storylight_library::lower_current_thread_priority();
+        check_catalog(&db);
+    });
+}
+
+/// Run the check and act on the verdict: logged either way; a bad one leaves the marker the next open acts on (the live catalog cannot be
+/// set aside while it is open), and puts a notice on the page now. Returns the notice, if any.
+fn check_catalog(db: &std::path::Path) -> Option<String> {
+    let t = std::time::Instant::now();
+    let verdict = storylight_catalog::Catalog::background_check(db);
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    match verdict {
+        Ok(None) => {
+            applog::sys(&format!("catalog quick_check {ms:.0} ms: ok"));
+            None
+        }
+        Ok(Some(why)) => {
+            applog::warn("sys", &format!("catalog quick_check {ms:.0} ms: {why}"));
+            if let Err(e) = storylight_catalog::Catalog::record_failed_check(db, &why) {
+                applog::warn("sys", &format!("could not leave the marker for the next start: {e}"));
+            }
+            let text = "Storylight's check of its catalog found damage. The catalog will be set aside and rebuilt the next time Storylight starts, from your photos and their sidecars; the damaged copy is kept. Close and open Storylight to do it now.".to_string();
+            *CHECK_FAILED_NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.clone());
+            bus_bridge::publish("catalog.check_failed", serde_json::json!({ "text": text }));
+            Some(text)
+        }
+        Err(e) => {
+            // could not be checked (locked, a disk error): not a verdict of damage, so nothing is marked
+            applog::warn("sys", &format!("catalog quick_check {ms:.0} ms: could not run: {e:#}"));
+            None
+        }
+    }
+}
+
 /// The fatal startup error, if any — the UI polls this on load and, when set,
 /// shows a dialog over the intro screen instead of running its normal init
 /// (which would fail, since the catalog never came up). `None` on a clean start.
+///
+/// It answers when the startup worker has finished (#946): the page is up while the catalog opens, and this is the page's cue that the rest of the
+/// backend is ready. Async, so the wait is not on the window's thread.
 #[tauri::command]
-fn startup_error() -> Option<String> {
+async fn startup_error() -> Option<String> {
+    let _ = tauri::async_runtime::spawn_blocking(startup_wait).await;
     STARTUP_ERROR.get().cloned()
+}
+
+/// Whether the startup worker (setup's catalog open and everything after it) has finished, and the signal for it.
+static STARTUP_DONE: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+
+/// Called by the startup worker when it ends, well or not: lets `startup_error` answer.
+fn startup_done() {
+    *STARTUP_DONE.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    STARTUP_DONE.1.notify_all();
+}
+
+/// Block until [`startup_done`] (on a blocking thread, never the window's).
+fn startup_wait() {
+    let mut done = STARTUP_DONE.0.lock().unwrap_or_else(|e| e.into_inner());
+    while !*done {
+        done = STARTUP_DONE.1.wait(done).unwrap_or_else(|e| e.into_inner());
+    }
 }
 
 /// How long after a held close a second close request goes through.
@@ -2272,7 +2338,10 @@ fn log_events(cat: tauri::State<'_, CatalogState>, privacy: tauri::State<'_, pri
 /// asks once at start and shows it on every screen until it is dismissed.
 #[tauri::command(async)]
 fn catalog_damage_get(cat: tauri::State<'_, CatalogState>) -> Option<serde_json::Value> {
-    cat.0.damage_note().ok().flatten().map(|n| serde_json::json!({ "text": n.text(), "path": n.aside, "at": n.at }))
+    cat.0.damage_note().ok().flatten().map(|n| serde_json::json!({ "text": n.text(), "path": n.aside, "at": n.at })).or_else(|| {
+        // a check after this launch found damage (#949): nothing is set aside yet, so no copy to show
+        CHECK_FAILED_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).clone().map(|text| serde_json::json!({ "text": text, "path": null, "pending": true }))
+    })
 }
 
 /// Dismiss the damage note for good. The damaged copy is never touched.
@@ -2654,7 +2723,15 @@ fn main() {
             // open then vanished. Instead we record it and still return Ok: the
             // window opens on the intro screen and the UI shows a dialog (it polls
             // `startup_error`), with an OK button that quits.
-            let startup: Result<(), Box<dyn std::error::Error>> = (|| {
+            //
+            // It runs on a worker thread (#946): setup returns at once, the window thread goes on to make the webview, and the splash (the
+            // page's own HTML) is on screen while the catalog opens and the services start. Run inside setup, the 7 s catalog open kept
+            // the window thread from pumping its messages, so the page could not even be made until it was done. The page holds every
+            // command that needs the catalog until `startup_error` answers (ui/startup-gate.js); a panic is reported the same way, so the
+            // splash never waits for ever. Nothing before this line opens the catalog or touches a file of the library.
+            let app = app.handle().clone();
+            std::thread::Builder::new().name("startup".into()).spawn(move || {
+            let startup: Result<(), Box<dyn std::error::Error>> = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), Box<dyn std::error::Error>> {
                 // Dev hook: force the fatal-startup path so the error dialog can be
                 // exercised without an actual bad catalog. Set SL_SIMULATE_STARTUP_ERROR.
                 if std::env::var("SL_SIMULATE_STARTUP_ERROR").is_ok() {
@@ -2682,6 +2759,10 @@ fn main() {
                         applog::warn("sys", &format!("grouping key re-key: {line}"));
                     }
                 }
+                // where the open's time went, step by step (#946)
+                for (name, ms) in storylight_catalog::Catalog::take_open_steps() {
+                    applog::perf(&format!("catalog open: {name}"), ms, 200.0);
+                }
                 applog::sys("catalog open");
                 applog::perf("catalog open", t.elapsed().as_secs_f64() * 1000.0, 500.0);
                 // Retire collections today's scan rules would never have created —
@@ -2701,6 +2782,8 @@ fn main() {
                 }
                 let catalog = std::sync::Arc::new(catalog);
                 let _ = CATALOG.set(catalog.clone());
+                // The whole-file integrity check no longer holds the open back (#949): it runs here, once the launch has settled, at low priority.
+                spawn_catalog_check(storylight_catalog::catalog_path());
                 // The caches key on a file's content (#50); the catalog remembers each file's key beside its stamp.
                 {
                     let (cat, peeker) = (catalog.clone(), catalog.clone());
@@ -2795,18 +2878,28 @@ fn main() {
                 storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
                 render::note_settings(&catalog.settings());
                 app.manage(CatalogState(catalog));
+                // A child window belongs to the thread that makes it and needs that thread's message loop: the window's own thread makes
+                // it, and this one waits for the answer.
                 let window = app.get_webview_window("main").expect("main window");
-                let parent = HWND(window.hwnd()?.0);
-                let child = create_viewport_child(parent)?;
-                cutout::init(child.0 as isize);
-                app.manage(AppState { render: render::spawn_viewport(child.0 as isize, app.handle().clone()) });
+                let parent = window.hwnd()?.0 as isize;
+                let (tx, rx) = std::sync::mpsc::channel();
+                app.run_on_main_thread(move || {
+                    let made = create_viewport_child(HWND(parent as *mut std::ffi::c_void)).map(|h| h.0 as isize).map_err(|e| e.to_string());
+                    let _ = tx.send(made);
+                })?;
+                let child = rx.recv().map_err(|e| e.to_string())??;
+                cutout::init(child);
+                app.manage(AppState { render: render::spawn_viewport(child, app.clone()) });
                 app.manage(decodes::init(decode_job));
                 Ok(())
-            })();
+            }))
+            .unwrap_or_else(|_| Err("Storylight's startup failed (a panic; see the log).".into()));
             if let Err(e) = startup {
                 applog::sys(&format!("FATAL startup: {e}"));
                 let _ = STARTUP_ERROR.set(e.to_string());
             }
+            startup_done();
+            })?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -3406,6 +3499,53 @@ fn exit_work(app: &tauri::AppHandle) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod catalog_check_tests {
+    /// #949: a bad verdict from the check after the launch leaves the marker the next open acts on, and puts the notice where the page reads it.
+    #[test]
+    fn a_bad_background_verdict_shows_the_notice_and_leaves_the_marker() {
+        let d = std::env::temp_dir().join(format!("storylight-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let db = d.join("catalog.slcat");
+        std::fs::write(&db, b"this is not a database, it is a long enough run of bytes for sqlite to call it a file that is not a database at all").unwrap();
+        let text = super::check_catalog(&db).expect("a damaged catalog gives a notice");
+        assert!(text.contains("found damage") && text.contains("set aside and rebuilt the next time Storylight starts"), "{text}");
+        assert_eq!(super::CHECK_FAILED_NOTICE.lock().unwrap().as_deref(), Some(text.as_str()), "the page reads it from here");
+        assert!(d.join("catalog.slcat.check-failed").exists(), "the marker for the next open");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #949: the open itself no longer runs the whole-file check.
+    #[test]
+    fn open_at_does_not_run_the_whole_file_check() {
+        let src = include_str!("../../../crates/catalog/src/lib.rs");
+        let open_at = src.split("pub fn open_at(").nth(1).unwrap().split("pub fn damage_note(").next().unwrap();
+        assert!(!open_at.contains("quick_check"), "open_at must not run quick_check; the check runs after the launch (background_check)");
+    }
+}
+
+#[cfg(test)]
+mod startup_order_tests {
+    /// #946: the splash is the page's own HTML, and the page cannot be made while setup holds the window's thread. Setup therefore does no
+    /// catalog work itself: everything from the catalog open on runs on the "startup" worker, and `startup_error` (the page's cue) waits
+    /// for it. (6253a244 passed every test and still crashed at launch, so this pins the ORDER of the source, not only its parts.)
+    #[test]
+    fn setup_starts_the_worker_before_any_catalog_work_and_the_page_waits_for_it() {
+        let src = include_str!("main.rs").split_whitespace().collect::<Vec<_>>().join(" ");
+        let (_, setup) = src.split_once(".setup(|app| {").expect("the setup closure");
+        let setup = setup.split(".invoke_handler(").next().unwrap();
+        let (before, worker) = setup.split_once("std::thread::Builder::new().name(\"startup\".into()).spawn(").expect("setup starts the startup worker");
+        for heavy in ["open_default(", "commands::init(", "ui_writes::init(", "CatalogState(", "Catalog::open", "resume::spawn_after_startup", "create_viewport_child(", "mcp::serve_pipe"] {
+            assert!(!before.contains(heavy), "{heavy} runs in setup before the worker: the splash would wait for it");
+            assert!(worker.contains(heavy), "{heavy} runs on the startup worker");
+        }
+        assert!(worker.contains("startup_done();"), "the worker says when it is done, however it ended");
+        assert!(src.contains("async fn startup_error()") && src.contains("spawn_blocking(startup_wait)"), "the page's cue waits for the worker, off the window's thread");
+        assert!(worker.contains("app.run_on_main_thread("), "the viewport's child window is made by the window's own thread");
+    }
 }
 
 #[cfg(test)]

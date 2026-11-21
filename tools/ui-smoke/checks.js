@@ -6212,6 +6212,61 @@
     }
   });
 
+  section("long hover texts wrap at about 60 characters, in one place (#957)", () => {
+    const long = "Every photo of the collection that the Filter lets through, in the order the Sort gives, including the ones of stacks that are closed";
+    const w = window.wrapTooltip(long);
+    const lines = w.split("\n");
+    ok("a long text is broken into lines of at most 60 characters", lines.length > 1 && lines.every((l) => l.length <= 60), JSON.stringify(lines.map((l) => l.length)));
+    ok("...with the same words in the same order", lines.join(" ") === long);
+    ok("a short text is left alone", window.wrapTooltip("Close the stack (Esc)") === "Close the stack (Esc)");
+    ok("line breaks the text already has stay, and a word longer than a line keeps its own", window.wrapTooltip("one\ntwo") === "one\ntwo" && window.wrapTooltip("a " + "x".repeat(70) + " b").split("\n").length === 3);
+    const b = document.createElement("button");
+    b.title = long;
+    const s = document.createElement("span");
+    b.appendChild(s);
+    document.body.appendChild(b);
+    s.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    ok("the pointer reaching an element (or what is inside it) wraps its title, once", b.title === w && (s.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })), b.title === w));
+    b.remove();
+  });
+
+  section("the startup gate: the page is up at once and commands wait for the backend (#946)", () => {
+    const calls = [];
+    const raw = (cmd) => { calls.push(cmd); return cmd === "startup_error" ? new Promise(() => {}) : Promise.resolve(cmd + ":done"); };
+    const gate = window.makeStartupGate(raw);
+    gate.invoke("library_open", { path: "x" });
+    gate.invoke("build_info");
+    gate.invoke("startup_error");
+    gate.invoke("photo_flag_set");
+    ok("the gate asks the backend once, for itself and for the page's boot", calls.filter((c) => c === "startup_error").length === 1, calls.join());
+    ok("a command with no state goes at once", calls.includes("build_info"), calls.join());
+    ok("a command that needs the catalog is held while the backend starts", !calls.includes("library_open") && !calls.includes("photo_flag_set") && !gate.isOpen(), calls.join());
+    // ready: each held command goes once, in the order sent
+    gate.settle(null);
+    ok("when the backend is ready the held commands go, once each, in order", calls.join() === "build_info,startup_error,library_open,photo_flag_set" && gate.isOpen() && gate.held() === 0, calls.join());
+    gate.settle(null);
+    ok("a second ready releases nothing again", calls.length === 4, calls.join());
+    // failed: the held commands are refused with the error, and later ones too
+    const log2 = [];
+    const g2 = window.makeStartupGate((c) => { log2.push(c); return new Promise(() => {}); });
+    const refused = [];
+    g2.invoke("library_open").catch((e) => refused.push(e));
+    g2.settle("catalog is newer");
+    g2.invoke("photo_flag_set").catch((e) => refused.push(e));
+    ok("a failed startup reaches the held commands as that error, none of them runs", !log2.includes("library_open") && !log2.includes("photo_flag_set") && g2.held() === 0 && !g2.isOpen(), log2.join());
+    ok("the page's own gate is in place", !!window.SLStartup && typeof window.SLStartup.invoke === "function");
+  });
+
+  section("a failed catalog check after the launch shows a notice now, without a damaged copy to show (#949)", () => {
+    const el = document.getElementById("catalog-notice");
+    window.Bus.publish("catalog.check_failed", { text: "Storylight's check of its catalog found damage. It will be set aside and rebuilt the next time Storylight starts." });
+    ok("the notice is shown", el && !el.hidden && /found damage/.test(document.getElementById("catalog-notice-text").textContent), el && el.hidden);
+    ok("it says it is rebuilt at the next start", /next time Storylight starts/.test(document.getElementById("catalog-notice-text").textContent));
+    ok("there is no damaged copy to show yet", document.getElementById("catalog-notice-show").hidden);
+    document.getElementById("catalog-notice-close").click();
+    ok("it can be dismissed", el.hidden);
+  });
+
   section("a Welcome photo tile opens in full-view over Welcome's tiles, not Develop (#928)", () => {
     const host = document.getElementById("home-body");
     const savedHtml = host.innerHTML;
@@ -6471,7 +6526,16 @@
       // #808: the View card, beside Sort: Size and Grid / Winnow
       {
         const vb = loupe.querySelector("#menu-view-stack"), vc = loupe.querySelector("#card-view-stack"), sb = loupe.querySelector("#menu-sort-stack");
-        ok("(#808) the stack header has a View button right beside Sort", !!vb && !!sb && sb.closest(".hmenu").nextElementSibling === vb.closest(".hmenu"));
+        ok("(#808) the stack header has a View button after Sort and Filter (#956)", !!vb && !!sb && sb.closest(".hmenu").nextElementSibling === loupe.querySelector("#menu-filter-grid").closest(".hmenu") && loupe.querySelector("#menu-filter-grid").closest(".hmenu").nextElementSibling === vb.closest(".hmenu"));
+        {
+          // #956: the stack's Filter is the collection's single flag filter: unticking a flag in its card sets it, and the grid's card follows
+          const card = loupe.querySelector("#card-filter-grid");
+          const box = card && card.querySelector('input[data-flag="r"]');
+          const was = flagFilter;
+          if (box) { box.checked = false; card.dispatchEvent(new Event("change", { bubbles: true })); }
+          ok("(#956) unticking a flag in the stack's Filter card sets the collection's flag filter", !!box && flagFilter !== "all" && !String(FILTER_LETTERS[flagFilter] || flagFilter).includes("r"), String(flagFilter));
+          setFlagFilter(was);
+        }
         ok("...the size squares are gone from the header", !loupe.querySelector(".size-picker, .size-btn"));
         ok("...its card is closed until View is pressed", !!vc && vc.hidden);
         vb.click();
@@ -11057,7 +11121,8 @@
         ok("level 3 has no bar either: crumbs hidden, the frame column and the stack column start at the view's top, and the header's first row is the collection link (#729)", getComputedStyle($("library-crumbs")).display === "none" && near(dr3.top, view.top, 8) && near(col3.top, view.top, 8) && !!drawer().querySelector(".loupe-head > .loupe-collrow .loupe-coll") && getComputedStyle(drawer().querySelector(".loupe-collrow")).display !== "none", JSON.stringify([dr3.top, col3.top, view.top]));
         ok("...right of the stack column", fr[0].left >= col3.right - 1 && near(dr3.left, col3.right, 16));
         ok("...and preview-view takes the rest: its left edge is right of the frame column, its right edge the view's", pv.left >= dr3.right - 1 && near(pv.right, view.right, 1) && pv.width > 100, `${JSON.stringify(pv)} drawer ${dr3.right}`);
-        ok("...the drawer's header shows the name, the close button and the stack's Sort (#741), and nothing else of the actions row", getComputedStyle(drawer().querySelector(".loupe-meta")).display === "none" && getComputedStyle(drawer().querySelector(".loupe-title")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-actions")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-sort-stack")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-stack-utilities").closest(".hmenu")).display === "none" && getComputedStyle(drawer().querySelector("#menu-view-stack").closest(".hmenu")).display === "none");
+        ok("...the drawer's header shows the name, the close button, the stack's Sort (#741) and Filter (#956), and nothing else of the actions row", getComputedStyle(drawer().querySelector(".loupe-title")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-actions")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-sort-stack")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-filter-grid").closest(".hmenu")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-stack-utilities").closest(".hmenu")).display === "none" && getComputedStyle(drawer().querySelector("#menu-view-stack").closest(".hmenu")).display === "none");
+        ok("...and the count of selected photos stays, the counts and the flag key beside it do not (#956)", getComputedStyle(drawer().querySelector(".loupe-meta")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-meta .sel-count")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-meta .loupe-line")).display === "none");
         {
           // #741: the Sort on the frame column's header re-sorts the frames in place; the previewed frame stays shown and in view
           const dg = () => drawer().querySelector(".frame-grid");
