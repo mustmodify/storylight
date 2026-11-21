@@ -20483,7 +20483,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
+      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "auroraBackground", "auroraTheme"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];
@@ -20508,6 +20508,27 @@
       ok("the loose-state tags may only go down (this is state still to move into the store)", looseState <= LOOSE_STATE_MAX, `${looseState} > ${LOOSE_STATE_MAX}`);
       const bad = [...keys].filter((k) => !STORAGE_KEYS.includes(k));
       ok("browser storage is written only under the per-viewer preference keys on the list", bad.length === 0, bad.join(", "));
+    });
+
+    // --- the aurora (#137): the splash's own colours over the unchanged background; off when plain ---
+    section("the aurora (#137)", () => {
+      const A = window.slAurora;
+      ok("the aurora module is loaded", !!A && Array.isArray(A.themes));
+      if (!A) return;
+      ok("the themes are the splash's three", ["darkroom", "bluehour", "ember"].every((t) => A.themes.includes(t)) && A.themes.length === 3);
+      ok("no picker: nothing reads the photos' pixels", typeof A.pick === "undefined");
+      A.setTheme("ember");
+      ok("the theme is remembered", A.theme() === "ember" && localStorage.getItem("auroraTheme") === "ember");
+      A.setTheme("nonsense");
+      ok("an unknown theme falls back to Darkroom", A.theme() === "darkroom");
+      // setting: plain turns it off, aurora (the default) on the Welcome screen turns it on
+      A.setMode("plain");
+      ok("Background = Plain: no aurora on the body", !document.body.classList.contains("aurora-on"));
+      ok("Background = Plain: it is not running", !A.state().running);
+      A.setMode("aurora");
+      const st = A.state();
+      ok("the canvas, when drawn, is at most 60,000 pixels", st.canvasPx <= 60000, String(st.canvasPx));
+      ok("the setting is remembered under one key", localStorage.getItem("auroraBackground") === "aurora");
     });
 
     // --- the body's "what is open" classes have ONE writer, applyBodyClasses, from the store (VS5) ---
