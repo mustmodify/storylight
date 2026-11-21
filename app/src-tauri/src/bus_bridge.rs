@@ -77,6 +77,19 @@ impl Outbox {
         self.wake.notify_one();
     }
 
+    /// Everything waiting, in order; waits up to `wait` for something to be there (an empty list when nothing came).
+    fn take_for(&self, wait: Duration) -> Vec<Message> {
+        let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+        if q.is_empty() {
+            q = self.wake.wait_timeout(q, wait).unwrap_or_else(|p| p.into_inner()).0;
+        }
+        let taken = std::mem::take(&mut *q);
+        for _ in 0..taken.len() {
+            self.line.leave();
+        }
+        taken
+    }
+
     /// Everything waiting, in order; waits for something to be there.
     fn take(&self) -> Vec<Message> {
         let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
@@ -99,7 +112,10 @@ const REPLACEABLE_PER_FOLDER: &[&str] = &["stacking/partial", "stacking/progress
 
 /// What a replaceable fact is replaced by: the same key. The topic alone, or for the per-folder ones the topic and the folder.
 fn replace_key(m: &Message) -> Option<String> {
-    if REPLACEABLE.contains(&m.topic.as_str()) {
+    if m.topic == "task/progress" {
+        // a chore's progress: the latest of each task says it all (#945)
+        Some(format!("task/progress|{}", m.payload.get("id").map(|v| v.to_string()).unwrap_or_default()))
+    } else if REPLACEABLE.contains(&m.topic.as_str()) {
         Some(m.topic.clone())
     } else if REPLACEABLE_PER_FOLDER.contains(&m.topic.as_str()) {
         Some(format!("{}|{}", m.topic, m.payload.get("path").and_then(Value::as_str).unwrap_or("")))
@@ -126,7 +142,7 @@ pub fn coalesce(batch: Vec<Message>) -> Vec<Message> {
 // messages. The page says it is alive once a second (`ui.heartbeat`, answered by `bus_publish` without a bus message of its own); when it has not for
 // PAGE_STALE_MS the bridge HOLDS what it would send (the replaceable facts still replacing each other, the oldest progress and the like dropped past
 // HELD_MAX) and sends it all when the page answers again, or after HOLD_MAX_S anyway. Until the first heartbeat (a page that is still loading) nothing is held.
-const PAGE_STALE_MS: u64 = 4000;
+const PAGE_STALE_MS: u64 = 2000;
 const HOLD_MAX_S: u64 = 60;
 const HELD_MAX: usize = 4000;
 /// The messages the window can lose without losing any fact: the next one of each says it again.
@@ -214,6 +230,39 @@ impl TopicCounts {
     }
 }
 
+/// The chores' traffic (a sweep's task starts, progress and ends, its drawn pictures, the health samples, the throttle's flips) goes to the page in buckets,
+/// one per CHORE_BUCKET, not message by message (JW 2026-11-21, #945: "both of those should accept messages in buckets"); a reply or anything else goes at once.
+const CHORE_BUCKET: Duration = Duration::from_millis(250);
+const CHORE_TOPICS: &[&str] = &["task/progress", "task/started", "task/done", "task/error", "rendered/ready", "health/sample", "job.throttle.waiting", "job.throttle.started"];
+
+/// The chore messages waiting for their bucket.
+#[derive(Default)]
+struct ChoreBucket {
+    held: Vec<Message>,
+    since: Option<Instant>,
+}
+
+impl ChoreBucket {
+    /// `incoming` in: what goes to the page now out: the urgent messages, and the chore bucket when it is due (`now` - the first held one >= CHORE_BUCKET).
+    fn sift(&mut self, incoming: Vec<Message>, now: Instant) -> Vec<Message> {
+        let (chore, mut out): (Vec<Message>, Vec<Message>) = incoming.into_iter().partition(|m| CHORE_TOPICS.contains(&m.topic.as_str()));
+        if !chore.is_empty() {
+            self.since.get_or_insert(now);
+            self.held.extend(chore);
+            self.held = cap_held(coalesce(std::mem::take(&mut self.held)), HELD_MAX);
+        }
+        if self.since.is_some_and(|t| now.duration_since(t) >= CHORE_BUCKET) {
+            out.append(&mut self.held);
+            self.since = None;
+        }
+        out
+    }
+    /// How long until the bucket is due; `None` when nothing is held.
+    fn due_in(&self, now: Instant) -> Option<Duration> {
+        self.since.map(|t| CHORE_BUCKET.saturating_sub(now.duration_since(t)))
+    }
+}
+
 /// The bridge thread: sends everything waiting to `send` as one batch, at most once per [`BRIDGE_MIN_GAP`]. `send` may block
 /// as long as the window is busy; only this thread waits, and what arrives meanwhile goes in the next batch.
 pub fn spawn_bridge(outbox: Arc<Outbox>, send: impl Fn(Vec<Message>) + Send + 'static) {
@@ -222,8 +271,12 @@ pub fn spawn_bridge(outbox: Arc<Outbox>, send: impl Fn(Vec<Message>) + Send + 's
         .spawn(move || {
             let mut last: Option<Instant> = None;
             let mut counts = TopicCounts::default();
+            let mut bucket = ChoreBucket::default();
             loop {
-                let first = outbox.take();
+                let first = match bucket.due_in(Instant::now()) {
+                    None => outbox.take(),
+                    Some(wait) => outbox.take_for(wait.max(Duration::from_millis(1))),
+                };
                 // a frame since the last emit, and whatever else arrives meanwhile goes with it
                 if let Some(t) = last {
                     let since = t.elapsed();
@@ -233,7 +286,10 @@ pub fn spawn_bridge(outbox: Arc<Outbox>, send: impl Fn(Vec<Message>) + Send + 's
                 }
                 let mut batch = first;
                 batch.append(&mut outbox.queue.lock().unwrap_or_else(|p| p.into_inner()));
-                let mut batch = coalesce(batch);
+                let mut batch = bucket.sift(coalesce(batch), Instant::now());
+                if batch.is_empty() {
+                    continue; // only chore traffic, still filling its bucket
+                }
                 // the page is not answering: hold, do not pile more on a window that cannot take it (#945)
                 if page_silent_ms().is_some_and(|s| s > PAGE_STALE_MS) {
                     let t = Instant::now();
@@ -547,6 +603,23 @@ mod tests {
         c.note(&(0..250).map(|_| m("quality/ranked")).chain((0..50).map(|_| m("task/progress"))).collect::<Vec<_>>());
         let line = c.summary(10.0).expect("a busy ten seconds is logged");
         assert!(line.contains("400 messages") && line.contains("quality/ranked x350, task/progress x50"), "{line}");
+    }
+
+    #[test]
+    fn chore_traffic_goes_in_buckets_and_the_rest_at_once_with_progress_latest_wins_per_task() {
+        let m = |t: &str, id: i64| Message::backend(t, serde_json::json!({ "id": id }));
+        let mut b = ChoreBucket::default();
+        let t0 = Instant::now();
+        let out = b.sift(vec![m("task/started", 1), m("task/progress", 1), m("task/progress", 1), m("task/progress", 2), m("a/done", 0)], t0);
+        assert_eq!(out.iter().map(|x| x.topic.as_str()).collect::<Vec<_>>(), vec!["a/done"], "a reply goes at once; the chores wait for their bucket");
+        assert!(b.due_in(t0).is_some_and(|d| d <= CHORE_BUCKET));
+        let out = b.sift(vec![m("task/progress", 1), m("rendered/ready", 7)], t0 + Duration::from_millis(100));
+        assert!(out.is_empty(), "still filling");
+        let out = b.sift(vec![m("task/done", 1)], t0 + Duration::from_millis(260));
+        let topics: Vec<(&str, i64)> = out.iter().map(|x| (x.topic.as_str(), x.payload["id"].as_i64().unwrap())).collect();
+        assert_eq!(out.iter().filter(|x| x.topic == "task/progress").count(), 2, "one progress per task, the latest: {topics:?}");
+        assert!(out.iter().any(|x| x.topic == "task/started") && out.iter().any(|x| x.topic == "task/done") && out.iter().any(|x| x.topic == "rendered/ready"), "{topics:?}");
+        assert!(b.due_in(t0 + Duration::from_millis(260)).is_none(), "the bucket is empty after it went");
     }
 
     #[test]

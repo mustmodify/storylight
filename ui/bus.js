@@ -166,10 +166,31 @@
   // The one listener for the whole bus: every backend-origin message arrives
   // here as a `bus://message` event and is dispatched to JS subscribers.
   // The backend sends what is waiting as one array a frame at most (#761), in the order published; a lone message object is understood too.
+  // A bucket (#945) is applied as ONE unit: its messages go to their subscribers in order, and whatever a subscriber asked for with
+  // `Bus.afterBucket(fn)` (a repaint, a layout) runs once after the last of them, not once per message.
+  let inBucket = false;
+  const afterBucket = new Set();
+  function runBucket(messages) {
+    inBucket = true;
+    try {
+      for (const m of messages) dispatch(m);
+    } finally {
+      inBucket = false;
+      const todo = [...afterBucket];
+      afterBucket.clear();
+      for (const fn of todo) {
+        try {
+          fn();
+        } catch (e) {
+          console.error("Bus afterBucket threw:", e);
+        }
+      }
+    }
+  }
   listen("bus://message", (ev) => {
     const p = ev.payload;
-    if (Array.isArray(p)) for (const m of p) dispatch(m);
-    else dispatch(p);
+    if (Array.isArray(p)) runBucket(p);
+    else runBucket([p]);
   });
 
   window.Bus = {
@@ -182,6 +203,13 @@
         const i = subs.indexOf(rec);
         if (i >= 0) subs.splice(i, 1);
       };
+    },
+
+    /// Run `fn` once after the bucket being delivered now has reached all its subscribers (the same `fn` asked for by many messages runs once);
+    /// outside a bucket, at once. For the repaint a message wants: ask for it here and a bucket of 300 messages paints once.
+    afterBucket(fn) {
+      if (inBucket) afterBucket.add(fn);
+      else fn();
     },
 
     /// Publish a message onto the bus. It reaches Rust subscribers (over the
@@ -660,4 +688,20 @@
   // The page's pulse (#945): once a second, so the backend knows the page is answering. When it is not for 4 s the bridge holds what it would
   // send (bus_bridge.rs) instead of piling more on a window that cannot take it. A hidden window's timer slows to once a second at worst.
   setInterval(() => { try { window.Bus.publish("ui.heartbeat"); } catch (e) {} }, 1000);
+
+  // A task that kept the page's thread busy for over LONGTASK_MS is a `ui.longtask` event with its length (#945: the next freeze names itself). At most
+  // one a second, so a stall does not add to itself.
+  const LONGTASK_MS = 200;
+  let lastLongTask = 0;
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        if (e.duration < LONGTASK_MS || performance.now() - lastLongTask < 1000) continue;
+        lastLongTask = performance.now();
+        try { if (typeof EvLog !== "undefined") EvLog.event("ui.longtask", { ms: Math.round(e.duration), extra: { start: Math.round(e.startTime), name: e.name } }); } catch (_) {}
+      }
+    }).observe({ type: "longtask", buffered: false });
+  } catch (e) {
+    // this webview has no long-task entries: no event, no harm
+  }
 })();
