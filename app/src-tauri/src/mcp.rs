@@ -1802,6 +1802,21 @@ fn measure_box(w: u32, h: u32, rgb: &[u8], b: [f32; 4]) -> Option<storylight_lib
 /// The most boxes of a kind `histogram_get` measures in one photo (the largest faces; people in the order found).
 const REGION_MAX_BOXES: usize = 4;
 
+/// The places of one detected box in a `histogram_get` region reply (#935). `whole` is the box on the full-size photo, `on` the same box on the
+/// developed (cropped) picture, the one that was measured.
+/// - `box`: per-edge proportions of the full-size photo, 6 decimals: the unit every tool takes, so an agent that copies it into another tool
+///   (a crop_box, a mask's place) gets the right place by default.
+/// - `box_pixels`: the same in pixels of the full-size photo.
+/// - `box_in_crop`: proportions of the DEVELOPED (cropped) picture, for reading the histogram's place only; it is never passed back to a tool.
+fn box_fields(whole: [f32; 4], on: [f32; 4], frame: Option<crate::units::Frame>) -> Value {
+    let photo = whole.map(|v| (v as f64 * 1e6).round() / 1e6);
+    let px = frame.map(|f| {
+        let (a, z) = (crate::units::fractions_to_spot(f, photo[0], photo[1]), crate::units::fractions_to_spot(f, photo[2], photo[3]));
+        [a[0], a[1], z[0], z[1]].map(|v| (v * 1e3).round() / 1e3)
+    });
+    json!({ "box": photo, "box_pixels": px, "box_in_crop": on.map(|v| (v as f64 * 1e6).round() / 1e6) })
+}
+
 /// What `histogram_get`'s `region` says about one developed photo: the numbers inside each face or person box,
 /// or why there are none (no detections, or an edit whose rotation or flip the boxes are not mapped through).
 fn region_report(kind: &str, src: &std::path::Path, edit: &crate::DevelopEdit, w: u32, h: u32, rgb: &[u8], frame: Option<crate::units::Frame>) -> Value {
@@ -1820,15 +1835,12 @@ fn region_report(kind: &str, src: &std::path::Path, edit: &crate::DevelopEdit, w
         .iter()
         .take(REGION_MAX_BOXES)
         .filter_map(|b| box_on_picture(*b, crop).map(|on| (*b, on)))
-        // `box` is of the developed picture (what was measured); `box_photo` is the same face as per-edge proportions of the full-size photo
-        // (6 decimals; the unit every tool takes, #935) and `box_pixels` the same in pixels of it
         .filter_map(|(whole, b)| {
-            let photo = whole.map(|v| (v as f64 * 1e6).round() / 1e6);
-            let px = frame.map(|f| {
-                let (a, z) = (crate::units::fractions_to_spot(f, whole[0] as f64, whole[1] as f64), crate::units::fractions_to_spot(f, whole[2] as f64, whole[3] as f64));
-                [a[0], a[1], z[0], z[1]]
-            });
-            measure_box(w, h, rgb, b).map(|hist| json!({ "box": b, "box_photo": photo, "box_pixels": px, "histogram": hist }))
+            measure_box(w, h, rgb, b).map(|hist| {
+                let mut fields = box_fields(whole, b, frame);
+                fields["histogram"] = json!(hist);
+                fields
+            })
         })
         .collect();
     if measured.is_empty() {
@@ -5496,6 +5508,42 @@ mod tests {
         assert!(same(box_on_picture([0.5, 0.1, 0.9, 0.3], [0.0, 0.0, 0.3, 0.0]).unwrap(), [0.5 / 0.7, 0.1, 1.0, 0.3]));
         assert!(box_on_picture([0.0, 0.0, 0.1, 0.1], [0.2, 0.2, 0.0, 0.0]).is_none(), "cropped away");
         assert!(box_on_picture([0.3, 0.3, 0.7, 0.7], [0.6, 0.0, 0.5, 0.0]).is_none(), "a crop with no area has no box");
+    }
+
+    /// #935: a region's `box` is in the unit every tool takes (per-edge proportions of the full-size photo), so an agent that copies it into
+    /// another tool gets the right place; the developed picture's box is `box_in_crop`, and the old `box_photo` is gone.
+    #[test]
+    fn a_region_box_is_the_unit_every_tool_takes() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-regionbox-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        image::RgbImage::new(8, 8).save(coll.join("a.png")).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let p = coll.join("a.png").to_string_lossy().into_owned();
+        cat.transaction(|tx| tx.set_exif(&p, None, None, None, Some(6000), Some(4000))).unwrap();
+        let frame = photo_frame(&cat, &p);
+        // a face at x 0.2..0.4, y 0.25..0.5 of the photo; the crop keeps x 0.1..0.9, so on the developed picture it is x 0.125..0.375
+        let whole = [0.2f32, 0.25, 0.4, 0.5];
+        let on = box_on_picture(whole, [0.1, 0.0, 0.1, 0.0]).unwrap();
+        let fields = box_fields(whole, on, frame);
+        assert!(fields.get("box_photo").is_none(), "no old name is kept: {fields}");
+        let b: Vec<f64> = fields["box"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert_eq!(b, vec![0.2f32 as f64, 0.25, 0.4f32 as f64, 0.5].iter().map(|v| (v * 1e6).round() / 1e6).collect::<Vec<_>>(), "box is of the full-size photo, 6 decimals: {fields}");
+        let in_crop: Vec<f64> = fields["box_in_crop"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert!((in_crop[0] - 0.125).abs() < 1e-5 && (in_crop[2] - 0.375).abs() < 1e-5, "box_in_crop is of the developed picture: {fields}");
+        assert_eq!(fields["box_pixels"], json!([1200.0, 1000.0, 2400.0, 2000.0]), "{fields}");
+        // and `box` goes straight into a tool that takes a box, landing on the same face
+        let mut settings = serde_json::Map::new();
+        settings.insert("crop_box".into(), fields["box"].clone());
+        assert!(masks_from_interface(&cat, &p, &mut settings).is_ok(), "box is accepted as a crop_box as it is: {settings:?}");
+        let inset = |k: &str| settings[k].as_f64().unwrap();
+        assert!(
+            (inset("crop_left") - 0.2).abs() < 1e-3 && (inset("crop_top") - 0.25).abs() < 1e-3 && (inset("crop_right") - 0.6).abs() < 1e-3 && (inset("crop_bottom") - 0.5).abs() < 1e-3,
+            "the crop lands on the face (insets from each edge): {settings:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// #646: a region is measured inside its box only.
