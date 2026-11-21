@@ -2719,6 +2719,23 @@ pub fn init_report(stages: &[InitStage], total_ms: f64) -> String {
     format!("viewport init: {} / total {:.0} ms (wall, the passes run side by side)", parts.join(" / "), total_ms)
 }
 
+/// PROBE BRANCH ONLY (#969): the instance every viewport is made on; STORYLIGHT_PROBE_BACKEND=vulkan picks Vulkan, STORYLIGHT_PROBE_DXC=1 loads
+/// Microsoft's DXC from the Windows SDK (never copied). Unset: what main does today.
+fn probe_instance() -> wgpu::Instance {
+    let vulkan = std::env::var("STORYLIGHT_PROBE_BACKEND").map(|v| v.eq_ignore_ascii_case("vulkan")).unwrap_or(false);
+    let sdk = r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64";
+    let compiler = if std::env::var("STORYLIGHT_PROBE_DXC").is_ok() {
+        wgpu::Dx12Compiler::DynamicDxc { dxc_path: format!(r"{sdk}\dxcompiler.dll"), dxil_path: format!(r"{sdk}\dxil.dll"), max_shader_model: wgpu::DxcShaderModel::V6_7 }
+    } else {
+        wgpu::Dx12Compiler::Fxc
+    };
+    wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: if vulkan { wgpu::Backends::VULKAN } else { wgpu::Backends::DX12 },
+        backend_options: wgpu::BackendOptions { dx12: wgpu::Dx12BackendOptions { shader_compiler: compiler }, ..Default::default() },
+        ..Default::default()
+    })
+}
+
 impl Viewport {
     /// Create a viewport rendering to a native Win32 window.
     ///
@@ -2726,10 +2743,7 @@ impl Viewport {
     /// `hwnd` must be a valid window handle that outlives this Viewport.
     pub fn new(hwnd: isize, width: u32, height: u32) -> Result<Self> {
         let mut clock = StageClock::start();
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::DX12,
-            ..Default::default()
-        });
+        let instance = probe_instance();
 
         let raw_window = RawWindowHandle::Win32(Win32WindowHandle::new(
             NonZeroIsize::new(hwnd).ok_or_else(|| anyhow!("null hwnd"))?,
@@ -2753,10 +2767,7 @@ impl Viewport {
     /// shows at the same pane. Fails, never panics, when the GPU cannot give a device.
     pub fn new_offscreen(width: u32, height: u32, format: wgpu::TextureFormat) -> Result<Self> {
         let mut clock = StageClock::start();
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::DX12,
-            ..Default::default()
-        });
+        let instance = probe_instance();
         clock.lap("instance + surface");
         Self::with_gpu(instance, None, width, height, format, false, clock)
     }
