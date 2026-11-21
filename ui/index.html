@@ -1112,6 +1112,21 @@
     /* #832: on a dark rounded pill, so it reads over light, busy detail too; the whole pill fades in and out as before. */
     .fullview .fv-pct { position: absolute; left: 28px; bottom: 22px; font-size: 48px; font-weight: 600; line-height: 1; color: #fff; background: rgba(0,0,0,.55); padding: 4px 12px; border-radius: 10px; opacity: 0; transition: opacity .25s; pointer-events: none; }
     .fullview .fv-pct.on { opacity: .9; }
+    /* the detail chip (#958): the level of detail on screen, and the one on its way in grey; it replaces the Rendering pill in full-view */
+    .fullview .fv-chip { position: absolute; left: 28px; bottom: 92px; z-index: 5; display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; line-height: 1; color: #fff; background: rgba(0,0,0,.55); padding: 7px 12px; border-radius: 999px; transition: opacity .5s; }
+    .fullview .fv-chip[data-visible="0"] { opacity: 0; pointer-events: none; }
+    .fullview .fv-chip[hidden] { display: none; }
+    .fullview .fv-chip .fv-lvl { display: inline-flex; align-items: center; gap: 6px; }
+    .fullview .fv-chip .fv-lvl.grey { color: rgba(255,255,255,.45); }
+    .fullview .fv-chip .fv-eye { width: 22px; height: 15px; }
+    .fullview .fv-chip .fv-arrow { font-size: 10px; opacity: .85; animation: fv-chip-pulse 1s ease-in-out infinite; }
+    .fullview .fv-chip .fv-arrow.failed { animation: none; color: #ff8a80; }
+    .fullview .fv-chip .fv-working { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(255,255,255,.3); border-top-color: #fff; animation: fv-chip-spin .8s linear infinite; }
+    .fullview .fv-chip .fv-retry { font: inherit; color: #fff; background: rgba(255,255,255,.18); border: 0; border-radius: 999px; padding: 4px 10px; cursor: pointer; }
+    @keyframes fv-chip-pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+    @keyframes fv-chip-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .fullview .fv-chip .fv-arrow, .fullview .fv-chip .fv-working { animation: none; } }
+    .fullview .render-pill { display: none; }
     /* "Rendering…" (#837): the dark pill of the zoom badge, bottom right (the zoom % is bottom left, the name top left); it takes no clicks */
     .render-pill { position: absolute; right: 28px; bottom: 76px; z-index: 5; font-size: 14px; font-weight: 600; line-height: 1; color: #fff; background: rgba(0,0,0,.55); padding: 6px 12px; border-radius: 999px; opacity: 0; transition: opacity .2s; pointer-events: none; }
     .render-pill.on { opacity: .9; }
