@@ -6,6 +6,10 @@
 //! * a UI request that took more than [`SLOW_MS`] says so in the log, naming the tasks that were running ([`Request`]'s drop), so the next
 //!   wait is found by reading the log, not by guessing.
 //!
+//! Why a moment after the screen moves and not only while a request is out (the reading of JW's log, 11-15): the page's own requests for its
+//! tiles are sent from an IntersectionObserver callback, which runs when the page draws a frame; with a render hogging the GPU the page
+//! draws late, so the requests are not even out yet when the render looks for them. The render must give the screen room BEFORE the requests.
+//!
 //! The health band does not come into it: an MCP call is an action, never held for health, and the UI is never held either.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -14,7 +18,7 @@ use std::time::{Duration, Instant};
 /// A UI request that took longer than this is logged with the tasks that were running.
 pub const SLOW_MS: u64 = 100;
 /// The screen counts as being waited on this long after it moved or asked.
-const QUIET_AFTER_MS: u64 = 400;
+const QUIET_AFTER_MS: u64 = 1000;
 /// A background call stands aside for the UI at most this long between two frames, so a screen that keeps asking cannot stall it for good.
 const MAX_YIELD_MS: u64 = 2000;
 

@@ -180,7 +180,7 @@ pub fn init(app: tauri::AppHandle) {
         };
         applog::proc(&format!("bus {from} · {}", m.topic));
         // the screen moved (#931): a background render stands aside for a moment
-        if m.origin == Origin::Frontend && matches!(m.topic.as_str(), "ui.location.set" | "attention/set") {
+        if m.origin == Origin::Frontend && !matches!(m.topic.as_str(), "ui.log.add" | "health/sample") {
             crate::foreground::touch();
         }
     });
