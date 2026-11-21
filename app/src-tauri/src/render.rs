@@ -315,6 +315,7 @@ pub fn spawn_viewport(hwnd: isize, app: tauri::AppHandle) -> Render<Viewport> {
         let low = crate::splash::LowWhileSplash::new();
         let work = crate::splash::LoadWork::new();
         // #969: one perf line per start-up stage as it ends (the histogram's compile ends later, on its own thread), then the whole as one line
+        storylight_pipeline::set_init_worker_hook(|| Box::new(crate::splash::LowWhileSplash::new())); // each pass's thread, below normal while the splash is up
         storylight_pipeline::set_init_stage_hook(|s| applog::perf(&format!("viewport init · {}", s.name), s.ms, 0.0));
         let t = Instant::now();
         let made = Viewport::new(hwnd, w, h);
@@ -326,7 +327,7 @@ pub fn spawn_viewport(hwnd: isize, app: tauri::AppHandle) -> Render<Viewport> {
         if v.is_software {
             applog::warn("perf", "GPU is a software/CPU adapter — the develop pipeline will be slow");
         }
-        applog::sys(&storylight_pipeline::init_report(&v.init_stages));
+        applog::sys(&storylight_pipeline::init_report(&v.init_stages, v.init_total_ms));
         applog::perf("viewport init (wgpu device + swapchain)", t.elapsed().as_secs_f64() * 1000.0, 800.0);
         Ok(v)
     }, move |x, y, w, h| place_window(hwnd, x, y, w, h), move || {
