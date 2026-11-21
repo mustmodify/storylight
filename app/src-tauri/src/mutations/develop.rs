@@ -479,6 +479,10 @@ pub fn handle(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let after = edit_from(&msg.payload, "after", false)?;
     let actor = super::actor_of(&msg.payload);
     let keys = set(cat, &msg.id, path, &before, &after, actor).map_err(|e| e.to_string())?;
+    // #935: an edit Claude made repaints the photo if it is open in Develop (the screen's own saves show themselves, so they say nothing)
+    if matches!(actor, Actor::Assistant) && !keys.is_empty() {
+        publish_changed(path, &after);
+    }
     Ok(json!({ "path": path, "changed": keys }))
 }
 

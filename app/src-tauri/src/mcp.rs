@@ -2883,7 +2883,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             )?;
             let num = |k: &str| reply.get(k).and_then(Value::as_f64).unwrap_or(0.0);
             Ok(text_reply(format!(
-                "White balance set from the spot at ({x:.2}, {y:.2}) of {filename}: Temp {:+.1} (was {:+.1}), Tint {:+.1} (was {:+.1}). ONE undoable step in that photo's own Develop history (history_undo with collection_id + filename). If the photo is open in Develop, reopen it to see the change.",
+                "White balance set from the spot at ({x:.2}, {y:.2}) of {filename}: Temp {:+.1} (was {:+.1}), Tint {:+.1} (was {:+.1}). ONE undoable step in that photo's own Develop history (history_undo with collection_id + filename). If the photo is open in Develop it repaints by itself.",
                 num("temp"),
                 num("was_temp"),
                 num("tint"),
@@ -3330,7 +3330,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let head = if dry_run {
                 format!("Dry run of Auto (nothing was written), {} photo(s). Per photo: the reading (mean log2 of luminance over mid-grey) and the settings it would put:", names.len())
             } else {
-                format!("Ran Auto on {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop, reopen it to see the change. Per photo: the reading and the settings put:", names.len())
+                format!("Ran Auto on {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop it repaints by itself. Per photo: the reading and the settings put:", names.len())
             };
             Ok(text_reply(format!("{head}
 {body}")))
@@ -3381,7 +3381,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 format!("Nothing changed: {} photo(s) already had the vibe \"{name}\"'s settings.", names.len())
             } else {
                 format!(
-                    "Applied the vibe \"{name}\" to {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop, reopen it to see the change.",
+                    "Applied the vibe \"{name}\" to {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop it repaints by itself.",
                     names.len()
                 )
             }))
@@ -3420,7 +3420,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let head = if dry_run {
                 format!("Dry run of matching the look of {from_name} (nothing was written), {} photo(s): {line}.", results.len())
             } else {
-                format!("Matched the look of {from_name} on {} photo(s): {line}. ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop, reopen it to see the change.", results.len())
+                format!("Matched the look of {from_name} on {} photo(s): {line}. ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop it repaints by itself.", results.len())
             };
             Ok(text_reply(format!("{head} Per photo: the Light and Colour settings put on it and the residual (mean colour difference from the look; under 5 is a match):\n{body}")))
         }
@@ -3457,7 +3457,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                     format!("Nothing changed: {} photo(s) already had {from}'s {} settings.", names.len(), chosen.join(", "))
                 } else {
                     format!(
-                        "Pasted {from}'s {} settings on {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). The groups' settings replace each photo's own. If a photo is open in Develop, reopen it to see the change.",
+                        "Pasted {from}'s {} settings on {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). The groups' settings replace each photo's own. If a photo is open in Develop it repaints by itself.",
                         chosen.join(", "),
                         names.len()
                     )
@@ -3535,7 +3535,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                     format!("Nothing changed: {} photo(s) already had those settings.", names.len())
                 } else {
                     format!(
-                        "{} {} on {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop, reopen it to see the change.
+                        "{} {} on {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop it repaints by itself.
 Before -> after:
 {lines}",
                         if mode == "add" { "Added to" } else { "Set" },
@@ -3588,7 +3588,7 @@ Before -> after:
             let changed = reply.get("changed").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
             let line = before_after(filename, &shown_before, &shown_settings(&ctx.catalog, &path, settings)).unwrap_or_default();
             Ok(text_reply(format!(
-                "Set {changed} on {filename}. One undoable step in that photo's Develop history (history_undo with collection_id + filename). If the photo is open in Develop, reopen it to see the change.
+                "Set {changed} on {filename}. One undoable step in that photo's Develop history (history_undo with collection_id + filename). If the photo is open in Develop it repaints by itself.
 Before -> after:
 {line}"
             )))
@@ -6304,6 +6304,14 @@ mod tests {
         let lips = |n: usize| json!({"id": "lips", "name": "lips", "components": ring(n)});
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [lips(16)]}}));
         assert!(!e, "sixteen components are accepted: {t}");
+        // #935: an edit Claude makes on one photo says so (develop.changed), so the photo repaints if it is open in Develop; the reply no longer says "reopen it"
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_in = seen.clone();
+        let _watch = storylight_bus::bus().subscribe(storylight_bus::Filter::exact("develop.changed"), move |m| seen_in.lock().unwrap().push(m.payload["path"].as_str().unwrap_or("").to_string()));
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"exposure": 0.31}}));
+        assert!(!e && !t.contains("reopen"), "the reply no longer sends the user to reopen the photo: {t}");
+        storylight_bus::bus().wait_idle(std::time::Duration::from_secs(5));
+        assert!(seen.lock().unwrap().iter().any(|p| pathkey::canon(p) == pathkey::canon(&p_dims)), "the open photo is told: {:?}", seen.lock().unwrap());
         assert_eq!(masks_of("c.jpg")[0]["components"].as_array().unwrap().len(), 16, "and all sixteen are stored");
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [lips(17)]}}));
         assert!(e && t.contains("mask 'lips' has 17 components; at most 16") && t.contains("flatten"), "the MCP refuses the 17th by name and says Flatten: {t}");
