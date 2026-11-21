@@ -48,6 +48,7 @@ pub mod describe_words;
 pub mod expression;
 pub mod face_rating;
 pub mod ai_mask;
+pub mod face_parts;
 pub mod scene;
 mod blown;
 pub use blown::{blown_probe, BlownArea};
