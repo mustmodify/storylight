@@ -5479,6 +5479,58 @@ mod tests {
         }
     }
 
+    /// #969 pixel equality (a probe, branch only): the same real raw frames, with a strong edit, through a viewport on FXC and one on DXC from the
+    /// SDK. Prints the largest per-channel difference, how many bytes differ, and each path's time to draw the fit picture.
+    /// STORYLIGHT_PROBE_FRAMES = raw paths separated by ';'. Nothing is written to disk: only numbers.
+    #[test]
+    #[ignore = "a probe: needs the GPU, the SDK's DXC and STORYLIGHT_PROBE_FRAMES"]
+    fn probe_fxc_against_dxc_pixels() {
+        let frames = std::env::var("STORYLIGHT_PROBE_FRAMES").expect("set STORYLIGHT_PROBE_FRAMES");
+        let sdk = r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64";
+        let flags = wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL;
+        let inst = |dxc: bool| {
+            let compiler = if dxc {
+                wgpu::Dx12Compiler::DynamicDxc { dxc_path: format!(r"{sdk}\dxcompiler.dll"), dxil_path: format!(r"{sdk}\dxil.dll"), max_shader_model: wgpu::DxcShaderModel::V6_7 }
+            } else {
+                wgpu::Dx12Compiler::Fxc
+            };
+            wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, flags, backend_options: wgpu::BackendOptions { dx12: wgpu::Dx12BackendOptions { shader_compiler: compiler }, ..Default::default() } })
+        };
+        let fmt = wgpu::TextureFormat::Rgba8Unorm;
+        let (Ok(mut fxc), Ok(mut dxc)) = (Viewport::offscreen_on(inst(false), 256, 256, fmt), Viewport::offscreen_on(inst(true), 256, 256, fmt)) else {
+            no_gpu("DX12 adapter");
+            return;
+        };
+        let edit = |p: &mut PipelineParams| {
+            p.exposure_ev = 0.6; p.contrast = 0.3; p.highlights = -0.5; p.shadows = 0.5; p.whites = 0.2; p.blacks = -0.2;
+            p.texture = 0.5; p.clarity = 0.4; p.dehaze = 0.3; p.vibrance = 0.3; p.saturation = 0.1; p.temp = 0.1;
+            p.sharpen_amount = 0.6; p.noise_luminance = 0.3; p.vignette_amount = -0.3; p.hsl_sat[2] = 0.4; p.hsl_hue[5] = 0.2;
+        };
+        for path in frames.split(';').filter(|p| !p.is_empty()) {
+            let mut shots = Vec::new();
+            for (name, vp) in [("FXC", &mut fxc), ("DXC", &mut dxc)] {
+                vp.load_image(Path::new(path)).expect("load the frame");
+                edit(&mut vp.params);
+                let first = vp.export_fit_rgb8(1600).expect("draw");
+                let t = std::time::Instant::now();
+                for _ in 0..5 { vp.export_fit_rgb8(1600).expect("draw"); }
+                let ms = t.elapsed().as_secs_f64() * 1000.0 / 5.0;
+                eprintln!("PROBE frame {} {name}: fit picture {}x{} in {ms:.1} ms each (mean of 5, warm)", Path::new(path).file_name().unwrap().to_string_lossy(), first.w, first.h);
+                shots.push(first);
+            }
+            let (a, b) = (&shots[0], &shots[1]);
+            assert_eq!((a.w, a.h), (b.w, b.h));
+            let (mut max, mut differ, mut over1) = (0u8, 0usize, 0usize);
+            for (x, y) in a.rgb.iter().zip(&b.rgb) {
+                let d = x.abs_diff(*y);
+                if d > 0 { differ += 1; }
+                if d > 1 { over1 += 1; }
+                max = max.max(d);
+            }
+            eprintln!("PROBE frame {}: max per-channel difference {max}/255, {differ} of {} bytes differ, {over1} by more than 1", Path::new(path).file_name().unwrap().to_string_lossy(), a.rgb.len());
+        }
+    }
+
     /// #969: a real viewport (needs a GPU) records every stage of its start-up, the passes one by one, and the histogram's compile reports
     /// itself from its own thread when it ends.
     #[test]
