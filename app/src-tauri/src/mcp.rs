@@ -1646,6 +1646,25 @@ fn masks_to_interface(cat: &Catalog, path: &str, settings: &mut serde_json::Map<
 /// The `masks` of a request, the interface's full-size pixels -> the stored form, for the photo at `path`. Refused by name when the photo's
 /// size is not known (a mask in pixels cannot be placed without it).
 fn masks_from_interface(cat: &Catalog, path: &str, settings: &mut serde_json::Map<String, Value>) -> Result<(), String> {
+    // #935: crop_box [x1, y1, x2, y2] (pixels of the full-size photo, upright, top-left) is the crop in the same unit as everything else;
+    // the edit stores insets (0..1 of the turned frame), so it is converted here for this photo
+    if let Some(b) = settings.remove("crop_box") {
+        let v: Vec<f64> = b.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+        if v.len() != 4 || !(v[0] < v[2] && v[1] < v[3]) {
+            return Err("crop_box is [x1, y1, x2, y2] in pixels of the full-size photo with x1 < x2 and y1 < y2.".into());
+        }
+        let frame = photo_frame(cat, path).ok_or_else(|| format!("Not applied: the size of {path} is not known yet, so crop_box (pixels) cannot be placed on it."))?;
+        let quarters = crate::stored_edit(cat, path).ok().flatten().map(|e| e.rotate_quarters).unwrap_or(0);
+        if quarters.rem_euclid(4) != 0 {
+            return Err(format!("Not applied: {path} is turned by the user's quarter-turns, which crop_box does not map through yet; set crop_left, crop_top, crop_right and crop_bottom (insets, 0 to 1 of the turned frame), or turn it back first."));
+        }
+        if v[0] < 0.0 || v[1] < 0.0 || v[2] > frame.w || v[3] > frame.h {
+            return Err(format!("crop_box lies outside the photo ({} x {} pixels).", frame.w, frame.h));
+        }
+        for (k, val) in [("crop_left", v[0] / frame.w), ("crop_top", v[1] / frame.h), ("crop_right", 1.0 - v[2] / frame.w), ("crop_bottom", 1.0 - v[3] / frame.h)] {
+            settings.insert(k.into(), json!(val));
+        }
+    }
     if let Some(Value::Array(masks)) = settings.get_mut("masks") {
         let has_places = masks.iter().any(|m| m["components"].as_array().is_some_and(|c| c.iter().any(|c| matches!(c["kind"].as_str(), Some("radial" | "linear")))));
         if has_places {
@@ -1864,6 +1883,24 @@ fn frame_analysis_get(cat: &Catalog, collection_id: &str, filenames: &[String]) 
         let stored = crate::library_cmds::stored_facts(cat, &path_str);
         let report = storylight_library::presenter::photo_report(&path_str, stored);
         out.push_str(&format!("{name}\n{}\n", report.to_text()));
+        // #935: the boxes and landmarks above are percent of the frame; here they are in the one unit every tool takes, PIXELS of the full-size photo
+        if let (Some(o), Some(f)) = (&report.overlay, photo_frame(cat, &path_str)) {
+            let px = |x: f32, y: f32| format!("({:.0}, {:.0})", x as f64 * f.w, y as f64 * f.h);
+            let mut lines = Vec::new();
+            for b in o.persons.iter().chain(o.faces.iter()) {
+                let mut l = format!("  {}: top-left {}, bottom-right {}", b.label, px(b.x1, b.y1), px(b.x2, b.y2));
+                if !b.landmarks.is_empty() {
+                    l.push_str(&format!("; landmarks (eyes, nose, mouth corners) {}", b.landmarks.iter().map(|p| px(p[0], p[1])).collect::<Vec<_>>().join(" ")));
+                }
+                lines.push(l);
+            }
+            for b in &o.objects {
+                lines.push(format!("  {}: top-left {}, bottom-right {}", b.label, px(b.x1, b.y1), px(b.x2, b.y2)));
+            }
+            if !lines.is_empty() {
+                out.push_str(&format!("In pixels of the full-size photo, {} x {} (x right, y down; the unit crop_get, develop_set and units_convert take):\n{}\n\n", f.w, f.h, lines.join("\n")));
+            }
+        }
     }
     out.push_str(
         "Grades are 0 (worst) to 4 (best); '-' means nothing grades that value or it could not be measured. Pixel measures are on the camera's embedded preview, not the raw. Blown area counts toward frame_metrics_get' acceptability (as the issue 'blown') and the rank's exposure once a frame has been measured for it.\n",
@@ -3515,10 +3552,14 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 // #935: masks arrive in full-size pixels, and each photo has its own size: the converted masks go to each photo by itself
                 let mut shared = settings.clone();
                 let mut per_photo = serde_json::Map::new();
-                if flat_owned.is_none() && shared.contains_key("masks") {
+                if flat_owned.is_none() && (shared.contains_key("masks") || shared.contains_key("crop_box")) {
                     for p in &paths {
                         let mut own = serde_json::Map::new();
-                        own.insert("masks".into(), shared["masks"].clone());
+                        for k in ["masks", "crop_box"] {
+                            if let Some(v) = shared.get(k) {
+                                own.insert(k.into(), v.clone());
+                            }
+                        }
                         masks_from_interface(&ctx.catalog, p, &mut own)?;
                         per_photo.insert(p.clone(), Value::Object(own));
                     }
@@ -6355,6 +6396,15 @@ mod tests {
         assert!(!e2, "develop_get takes filename too, like develop_set: {t2}");
         assert_eq!(serde_json::from_str::<Value>(&t2).unwrap()["photos"][0]["filename"], "c.jpg");
         let got: Value = serde_json::from_str(&t).unwrap();
+        // #935: the crop in pixels of the full-size photo (c.jpg is 6000 x 4000)
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"crop_box": [600, 400, 5400, 3600]}}));
+        assert!(!e, "crop_box is accepted: {t}");
+        let (t, _) = call(&ctx, "develop_get", json!({"collection_id": cid, "filename": "c.jpg"}));
+        let g: Value = serde_json::from_str(&t).unwrap();
+        let s = &g["photos"][0]["settings"];
+        assert!((s["crop_left"].as_f64().unwrap() - 0.1).abs() < 1e-6 && (s["crop_bottom"].as_f64().unwrap() - 0.1).abs() < 1e-6, "{s}");
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"crop_box": [600, 400, 7000, 3600]}}));
+        assert!(e && t.contains("outside the photo"), "{t}");
         let g0 = &got["photos"][0]["settings"]["masks"][0]["components"][0];
         assert_eq!((g0["cx"].as_f64(), g0["cy"].as_f64(), g0["rx"].as_f64(), g0["ry"].as_f64()), (Some(300.0), Some(2000.0), Some(120.0), Some(120.0)), "develop_get speaks pixels: {g0}");
         // units_convert: percent <-> pixels for this photo, and a returned image's pixels
