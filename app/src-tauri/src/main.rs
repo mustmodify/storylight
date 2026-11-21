@@ -2841,11 +2841,13 @@ fn main() {
                 // The catalog opens (and, first run after the update, migrates the
                 // JSON ledger) before any command can run.
                 let t = std::time::Instant::now();
+                splash::step_start("catalog"); // the splash's checklist lists it (#967)
                 applog::startup("catalog open begins");
                 let (catalog, recovery) = storylight_catalog::Catalog::open_default()?;
                 applog::startup("catalog open ends");
                 if let Some(note) = recovery {
                     applog::warn("sys", &note);
+                    splash::notice("catalog-rebuilt", None); // set aside at this open: the splash says so (#966)
                 }
                 // Names that lost out when two spellings of one stack's key were
                 // merged (the original rows are in the catalog's meta table under
@@ -2994,11 +2996,13 @@ fn main() {
                 Ok(())
             }))
             .unwrap_or_else(|_| Err("Storylight's startup failed (a panic; see the log).".into()));
+            let startup_ok = startup.is_ok();
             if let Err(e) = startup {
                 applog::sys(&format!("FATAL startup: {e}"));
                 let _ = STARTUP_ERROR.set(e.to_string());
             }
             applog::startup("startup worker done (catalog and services ready)");
+            splash::step_end("catalog", startup_ok);
             startup_done();
             })?;
             applog::startup("setup returns (the webview loads now)");
@@ -3039,7 +3043,7 @@ fn main() {
             startup_error,
             splash::splash_done,
             splash::splash_shown,
-            splash::splash_loaded,
+            splash::splash_progress,
             quit_app,
             close_ready,
             build_info,
