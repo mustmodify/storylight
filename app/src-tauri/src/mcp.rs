@@ -1636,11 +1636,27 @@ fn agent_spot(x: f64, y: f64) -> Result<(f64, f64), String> {
     Ok((x, y))
 }
 
+/// Which picture the proportions are of, for a reply (#935): always the whole UNCROPPED, upright photo, whatever crop the user or an agent has set;
+/// when a crop is set the reply says so and where it is, so nobody reads the numbers as of the cropped view (units_convert's `cropped` system maps them).
+fn frame_note(cat: &Catalog, path: &str) -> String {
+    let crop = crate::stored_edit(cat, path).ok().flatten().filter(|e| e.crop_left != 0.0 || e.crop_top != 0.0 || e.crop_right != 0.0 || e.crop_bottom != 0.0);
+    match crop {
+        Some(e) => format!(
+            "uncropped photo; a crop is set (it keeps x {:.6} to {:.6}, y {:.6} to {:.6} of it), and these numbers stay of the whole uncropped photo, not of the crop",
+            e.crop_left,
+            1.0 - e.crop_right,
+            e.crop_top,
+            1.0 - e.crop_bottom
+        ),
+        None => "uncropped photo (no crop is set)".to_string(),
+    }
+}
+
 /// Where a place is, in both units, for a reply: "(0.500000, 0.250000) = (3000.00, 1000.00) px of the 6000 x 4000 frame". Proportions with 6
 /// decimals (pixel-exact work needs 6 or more); the pixels only when the photo's size is known.
 fn place_text(cat: &Catalog, path: &str, x: f64, y: f64) -> String {
     match photo_frame(cat, path) {
-        Some(f) => format!("({x:.6}, {y:.6}) = ({:.2}, {:.2}) px of the {} x {} frame", x * f.w, y * f.h, f.w, f.h),
+        Some(f) => format!("({x:.6}, {y:.6}) = ({:.2}, {:.2}) px of the {} x {} {}", x * f.w, y * f.h, f.w, f.h, frame_note(cat, path)),
         None => format!("({x:.6}, {y:.6})"),
     }
 }
@@ -1686,7 +1702,7 @@ fn shape_echo(cat: &Catalog, path: &str) -> String {
     if lines.is_empty() {
         return String::new();
     }
-    format!("\nWhere the shapes landed, as per-edge proportions (x of the width, y of the height) and pixels of the {} x {} frame:\n{}", frame.w, frame.h, lines.join("\n"))
+    format!("\nWhere the shapes landed, as per-edge proportions (x of the width, y of the height) and pixels of the {} x {} {}:\n{}", frame.w, frame.h, frame_note(cat, path), lines.join("\n"))
 }
 
 /// The `masks` of a settings map, stored form -> the agent's per-edge proportions (#935).
@@ -6542,6 +6558,16 @@ mod tests {
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": shapes}}));
         assert!(!e, "a polygon and a turned radial are accepted: {t}");
         assert!(t.contains("Where the shapes landed") && t.contains("6000 x 4000") && t.contains("rx 0.250000 (1500.00 px)") && t.contains("ry 0.125000 (500.00 px)") && t.contains("polygon, 3 corners"), "every shape edit echoes where it landed, in both units: {t}");
+        // the crop (0.1 to 0.9 on each edge) was set above: the reply says the numbers stay of the UNCROPPED photo, and where the crop is
+        assert!(t.contains("uncropped photo; a crop is set") && t.contains("x 0.100000 to 0.900000") && t.contains("not of the crop"), "with a crop set the reply says which picture the proportions are of: {t}");
+        let (t0, e0) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"crop_left": 0.0, "crop_top": 0.0, "crop_right": 0.0, "crop_bottom": 0.0}}));
+        assert!(!e0, "{t0}");
+        let flat_shape = json!([{"id": "sh2", "name": "Ring", "components": [{"op": "add", "kind": "radial", "cx": 0.5, "cy": 0.5, "rx": 0.1, "ry": 0.15}]}]);
+        let (t1, e1) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": flat_shape}}));
+        assert!(!e1 && t1.contains("uncropped photo (no crop is set)"), "and with no crop it says so: {t1}");
+        // put the shapes of the next checks back
+        let (_, e2) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": shapes}}));
+        assert!(!e2);
         let (t, _) = call(&ctx, "develop_get", json!({"collection_id": cid, "filename": "c.jpg"}));
         let g: Value = serde_json::from_str(&t).unwrap();
         let comps = g["photos"][0]["settings"]["masks"][0]["components"].clone();
