@@ -7611,11 +7611,13 @@ mod tests {
             invert: false,
             amount: 0.8,
             components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Luminance { lo: 0.3, lo_feather: 0.1, hi: 0.9, hi_feather: 0.1 } }],
+            points: Vec::new(),
             local: masks::Local { exposure: 0.4, highlights: -0.3, saturation: 0.2, ..Default::default() },
         }, masks::Mask {
             invert: false,
             amount: 0.7,
-            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Radial { cx: 0.4, cy: 0.5, rx: 0.35, ry: 0.3, feather: 0.5 } }],
+            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Radial { cx: 0.4, cy: 0.5, rx: 0.35, ry: 0.3, feather: 0.5, angle: 0.0 } }],
+            points: Vec::new(),
             local: masks::Local { exposure: -0.3, contrast: 0.2, ..Default::default() },
         }];
         // A crop on whole photosites (256 and 128 of 2048), so a pixel of the frame is a
@@ -7812,6 +7814,7 @@ mod tests {
             invert: false,
             amount: 1.0,
             components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Luminance { lo, lo_feather: lof, hi, hi_feather: hif } }],
+            points: Vec::new(),
             local: masks::Local { exposure, ..Default::default() },
         }
     }
@@ -8150,6 +8153,7 @@ mod tests {
             invert: false,
             amount: 1.0,
             components: vec![masks::Component { op: masks::Op::Add, invert, kind: masks::Kind::Mask { target } }],
+            points: Vec::new(),
             local: masks::Local { exposure, ..Default::default() },
         }
     }
@@ -8291,6 +8295,7 @@ mod tests {
             invert: false,
             amount: 1.0,
             components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Hue { center, width, feather, min_sat } }],
+            points: Vec::new(),
             local: masks::Local { exposure, ..Default::default() },
         }
     }
@@ -8402,6 +8407,7 @@ mod tests {
             invert: false,
             amount: 1.0,
             components: vec![masks::Component { op: masks::Op::Add, invert: false, kind }],
+            points: Vec::new(),
             local: masks::Local { exposure, ..Default::default() },
         }
     }
@@ -8421,7 +8427,7 @@ mod tests {
         let aspect = w as f32 / h as f32;
         for (what, kind) in [
             ("linear", masks::Kind::Linear { x0: 0.2, y0: 0.1, x1: 0.8, y1: 0.7 }),
-            ("radial", masks::Kind::Radial { cx: 0.45, cy: 0.5, rx: 0.4, ry: 0.25, feather: 0.6 }),
+            ("radial", masks::Kind::Radial { cx: 0.45, cy: 0.5, rx: 0.4, ry: 0.25, feather: 0.6, angle: 0.0 }),
         ] {
             let m = gradient_mask(kind, 1.0);
             let m2 = m.clone();
@@ -8447,6 +8453,45 @@ mod tests {
         }
     }
 
+    /// #936: a turned radial and a polygon (a 100-point one among them) on the GPU are the CPU mirror's, pixel for pixel, on a picture
+    /// that is not square. Needs a graphics device; the render cost is measured at closure.
+    #[test]
+    fn the_gpu_turned_radial_and_polygon_match_the_cpu_mirror() {
+        let (w, h) = (128u32, 64u32);
+        let aspect = w as f32 / h as f32;
+        let star: Vec<[f32; 2]> = (0..100).map(|i| {
+            let t = i as f32 / 100.0 * std::f32::consts::TAU;
+            let r = if i % 2 == 0 { 0.4 } else { 0.22 };
+            [0.5 + r * t.cos() / aspect, 0.5 + r * t.sin()]
+        }).collect();
+        let cases: Vec<(&str, Vec<masks::Component>, Vec<[f32; 2]>)> = vec![
+            ("turned radial", vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Radial { cx: 0.45, cy: 0.5, rx: 0.4, ry: 0.15, feather: 0.6, angle: 33.0 } }], vec![]),
+            ("triangle", vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Polygon { start: 0, count: 3, feather: 0.2 } }], vec![[0.1, 0.9], [0.5, 0.1], [0.9, 0.8]]),
+            ("100-point star", vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Polygon { start: 0, count: 100, feather: 0.1 } }], star),
+        ];
+        for (what, components, points) in cases {
+            let m = masks::Mask { invert: false, amount: 1.0, components, points, local: masks::Local { exposure: 1.0, ..Default::default() } };
+            let m2 = m.clone();
+            let Some(img) = develop_with(w, h, |_, _| 100, move |vp| vp.masks = vec![m2]) else {
+                crate::tests::no_gpu("GPU adapter");
+                return;
+            };
+            let (mut worst, mut partial) = (0, 0);
+            for y in (0..h).step_by(2) {
+                for x in (0..w).step_by(2) {
+                    let a = m.alpha(masks::Pixel::default().at([(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32], aspect));
+                    if a > 0.05 && a < 0.95 {
+                        partial += 1;
+                    }
+                    let got = img.rgb[((y * w + x) * 3) as usize] as i32;
+                    worst = worst.max((got - lit_byte(100, a, 1.0)).abs());
+                }
+            }
+            eprintln!("{what}, GPU against the CPU mirror: worst {worst} levels over {partial} eased samples");
+            assert!(worst <= 2, "{what} differs from the CPU mirror by {worst} levels");
+        }
+    }
+
     /// #151: a stored raster is a mask: the GPU's bilinear read of a layer is the CPU mirror's, and a
     /// mask built on it lights the picture where the raster says.
     #[test]
@@ -8461,6 +8506,7 @@ mod tests {
             invert: false,
             amount: 1.0,
             components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Raster { layer: 2 } }],
+            points: Vec::new(),
             local: masks::Local { exposure: 1.0, ..Default::default() },
         };
         let (m2, a2) = (m.clone(), alpha.clone());
@@ -8510,6 +8556,7 @@ mod tests {
                 invert: false,
                 amount: 1.0,
                 components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Raster { layer: 0 } }],
+                points: Vec::new(),
                 local: masks::Local { texture: crate::TEXTURE_MAX, ..Default::default() },
             };
             let got = develop_with(w, h, grey, move |vp| {

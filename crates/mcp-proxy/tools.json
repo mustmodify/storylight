@@ -16,7 +16,11 @@
       "properties": {
         "place": {
           "type": "string",
-          "enum": ["all", "library", "overflow"],
+          "enum": [
+            "all",
+            "library",
+            "overflow"
+          ],
           "description": "Which collections: 'all' (default), 'library' (every collection that is not in a read-in-place folder: the folder imports go into, and any in no listed folder) or 'overflow' (the collections read in place from the user's other listed folders, which can be hundreds)."
         },
         "offset": {
@@ -116,7 +120,7 @@
   },
   {
     "name": "crop_get",
-    "description": "A loupe: a 100% (pixel-for-pixel) square crop of one frame, returned as an image, to check focus by eye - on eyes, a face, or whatever should be sharp. Use it when a sharpness grade is in doubt (a D/F on a shallow-depth-of-field portrait may be a sharp subject on a soft background) or before picking a winner from a stack. By default it is cut from the DEVELOPED photo at 100% (thumb-generated: the user's edits shown, drawn on the graphics card from the raw, a few seconds a frame); the reply says which kind it used. Pass kind 'thumb-embedded' for the camera's full-size embedded JPEG instead (about a second, no raw decode, in-camera sharpening, no edits), which is also the fallback if the graphics device cannot draw. Place it with x/y as fractions of the upright frame; find the spot on a sheet_get tile first. With NO x/y (a single `filename`) it is centred on the camera's own AF point, read from the file's maker notes (Canon CR3), else the middle of the largest face already detected, else the frame's centre, and the reply says which it used; give x/y to override. (`filenames` keeps its fixed x/y, default the centre, so the panels show the same spot.) To compare focus, eyes or a face across a burst, pass `filenames` (2 to 8 frames) instead of `filename`: ONE image comes back with the same x/y region of each frame side by side at 100%, numbered in reading order like sheet_get and named under each panel, so a winner can be chosen in one look instead of one call and one image per frame (the panels default to 512 px each so eight fit one view).",
+    "description": "A loupe: a 100% (pixel-for-pixel) square crop of one frame, returned as an image, to check focus by eye - on eyes, a face, or whatever should be sharp. Use it when a sharpness grade is in doubt (a D/F on a shallow-depth-of-field portrait may be a sharp subject on a soft background) or before picking a winner from a stack. By default it is cut from the DEVELOPED photo at 100% (thumb-generated: the user's edits shown, drawn on the graphics card from the raw, a few seconds a frame); the reply says which kind it used. Pass kind 'thumb-embedded' for the camera's full-size embedded JPEG instead (about a second, no raw decode, in-camera sharpening, no edits), which is also the fallback if the graphics device cannot draw. Place it with x/y as PER-EDGE PROPORTIONS of the full-size photo (x of its width, y of its height, 0 to 1, from the top-left of the upright, uncropped photo; 6 or more decimals for pixel-exact work); the reply gives the crop's box in the same proportions and in pixels, at scale 1. Use units_convert for a spot written in pixels or percent. With NO x/y (a single `filename`) it is centred on the camera's own AF point, read from the file's maker notes (Canon CR3), else the middle of the largest face already detected, else the frame's centre, and the reply says which it used; give x/y to override. (`filenames` keeps its fixed x/y, default the centre, so the panels show the same spot: x/y are pixels of the FIRST frame, and the same relative spot is cut from the others.) To compare focus, eyes or a face across a burst, pass `filenames` (2 to 8 frames) instead of `filename`: ONE image comes back with the same x/y region of each frame side by side at 100%, numbered in reading order like sheet_get and named under each panel, so a winner can be chosen in one look instead of one call and one image per frame (the panels default to 512 px each so eight fit one view).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -137,11 +141,11 @@
         },
         "x": {
           "type": "number",
-          "description": "Centre of the crop, across: 0 = left edge, 1 = right edge. Default with a single filename and no x/y: the AF point, else the largest face, else 0.5; with filenames, 0.5."
+          "description": "Centre of the crop, across: a proportion of the photo's width, 0 to 1 (upright, uncropped photo, from the left; units_convert brings in fractions or percent). Default with a single filename and no x/y: the AF point, else the largest face, else the middle; with filenames, the middle."
         },
         "y": {
           "type": "number",
-          "description": "Centre of the crop, down: 0 = top, 1 = bottom. Default with a single filename and no x/y: the AF point, else the largest face, else 0.5; with filenames, 0.5."
+          "description": "Centre of the crop, down, in the same pixels. Default as for x."
         },
         "size": {
           "type": "integer",
@@ -154,6 +158,18 @@
             "thumb-embedded"
           ],
           "description": "Which picture to cut from: thumb-generated (default; the developed photo, edits shown) or thumb-embedded (the camera's own JPEG, no edits, faster)."
+        },
+        "mask": {
+          "type": "string",
+          "description": "A mask's id from develop_get (one frame, the developed kind): the crop is drawn with that mask shown red where it selects, as Develop's overlay does. Needs filename, not filenames."
+        },
+        "overlay": {
+          "type": "string",
+          "enum": [
+            "red",
+            "alpha"
+          ],
+          "description": "With mask: 'red' (default) over the photo, or 'alpha' the mask's own grey values alone (white = fully selected)."
         }
       },
       "required": [
@@ -301,18 +317,21 @@
           "items": {
             "type": "string"
           }
+        },
+        "filename": {
+          "type": "string",
+          "description": "One photo's filename within the collection; the same as a filenames list of one."
         }
       },
       "required": [
-        "collection_id",
-        "filenames"
+        "collection_id"
       ],
       "additionalProperties": false
     }
   },
   {
     "name": "frame_analysis_get",
-    "description": "Everything Storylight measures or derives about one or more named frames, grouped the way the app's Analysis view shows it: Tags (every search tag the frame has, one line per kind - camera facts, develop state, people and faces - with '-' for a kind it has none of; exactly the tags photo_search finds it by), Light (the rank's exposure score; blown out - first which measure the frame is judged on: 'raw (measured on this frame's sensor data)', 'raw, inferred from <frame> (not measured on this frame)' or 'camera preview' (possibly noting the raw is likely clipped too, inferred from <frame>) - then blown pixels and the largest connected blown region on that measure, the raw's per-channel clipping (R, G1, G2, B, any channel) when this frame's raw was counted, the preview's own blown numbers ungraded when the raw is used, and the preview's near-white band), Tone (the one brightness, contrast and colour measurement, on the 320 px thumbnail, that the rank's exposure, contrast and colour grades and the develop-state tags all read: clipped highlights and shadows, mean brightness, brightness spread and deviation, bright and dark area, colourfulness, each beside the grade it feeds and naming the tag that reads it), Detail (sharpness), Colour (saturation, mean red/green/blue, cast, from the same measurement), People and faces (whether the detectors are available, how many people and faces they found), Person and Face (only when one was detected: each person's confidence, box and blown area inside the box; each face's confidence, size, brightness, brightness against the rest of the frame, light spread, left vs right and top vs bottom in stops, sharpness, the sharpness the rank uses for the judged face, eyes closed 0-1 with the eye readings, and landmarks; people are '-' when the person model isn't installed), Shot (camera, lens, ISO, shutter, aperture, size), In your library (flag, colour label, decode error) and a Quality summary (rank, acceptability, issues). One line per value: name, value with unit, and a 0-4 grade or '-' where nothing grades it. Pixel measures are from the camera's embedded preview, except the blown area, which uses the raw's sensor data when it has been counted: blown there means every colour channel clipped. Only frames whose preview is flagged as blown get their raw checked (a background chore, worst frame of each stack and exposure first, its result carried to similar siblings as an inference that names its source frame); any frame opened in Develop gets its raw counted too. Blown area counts toward frame_metrics_get' acceptability (as the issue 'blown') and the rank's exposure, and so do the main person's and face's light (issues 'subject-blown', 'face-dark', 'face-bright', 'face-darker-than-background', 'face-uneven-light'; 'face-soft' and 'eyes-closed' count toward acceptability; the judged face's sharpness replaces the frame's in the rank and 'eyes-closed' caps it). Use it to see WHY a frame scores as it does, or to check for blown highlights that the 5% blown-highlights tag misses. Decodes a frame once if its measurements are not yet stored (cached after).",
+    "description": "Everything Storylight measures or derives about one or more named frames, grouped the way the app's Analysis view shows it: Tags (every search tag the frame has, one line per kind - camera facts, develop state, people and faces - with '-' for a kind it has none of; exactly the tags photo_search finds it by), Light (the rank's exposure score; blown out - first which measure the frame is judged on: 'raw (measured on this frame's sensor data)', 'raw, inferred from <frame> (not measured on this frame)' or 'camera preview' (possibly noting the raw is likely clipped too, inferred from <frame>) - then blown pixels and the largest connected blown region on that measure, the raw's per-channel clipping (R, G1, G2, B, any channel) when this frame's raw was counted, the preview's own blown numbers ungraded when the raw is used, and the preview's near-white band), Tone (the one brightness, contrast and colour measurement, on the 320 px thumbnail, that the rank's exposure, contrast and colour grades and the develop-state tags all read: clipped highlights and shadows, mean brightness, brightness spread and deviation, bright and dark area, colourfulness, each beside the grade it feeds and naming the tag that reads it), Detail (sharpness), Colour (saturation, mean red/green/blue, cast, from the same measurement), People and faces (whether the detectors are available, how many people and faces they found), Person and Face (only when one was detected: each person's confidence, box and blown area inside the box; each face's confidence, size, brightness, brightness against the rest of the frame, light spread, left vs right and top vs bottom in stops, sharpness, the sharpness the rank uses for the judged face, eyes closed 0-1 with the eye readings, and landmarks; people are '-' when the person model isn't installed), Shot (camera, lens, ISO, shutter, aperture, size), In your library (flag, colour label, decode error) and a Quality summary (rank, acceptability, issues). One line per value: name, value with unit, and a 0-4 grade or '-' where nothing grades it. Pixel measures are from the camera's embedded preview, except the blown area, which uses the raw's sensor data when it has been counted: blown there means every colour channel clipped. Only frames whose preview is flagged as blown get their raw checked (a background chore, worst frame of each stack and exposure first, its result carried to similar siblings as an inference that names its source frame); any frame opened in Develop gets its raw counted too. Blown area counts toward frame_metrics_get' acceptability (as the issue 'blown') and the rank's exposure, and so do the main person's and face's light (issues 'subject-blown', 'face-dark', 'face-bright', 'face-darker-than-background', 'face-uneven-light'; 'face-soft' and 'eyes-closed' count toward acceptability; the judged face's sharpness replaces the frame's in the rank and 'eyes-closed' caps it). Use it to see WHY a frame scores as it does, or to check for blown highlights that the 5% blown-highlights tag misses. Decodes a frame once if its measurements are not yet stored (cached after). Boxes and face landmarks (eyes, nose, mouth corners) are also listed as per-edge proportions of the full-size photo (6 decimals; x of the width, y of the height, 0 to 1), with their pixels beside them: the unit crop_get, develop_set masks and units_convert take.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -486,6 +505,101 @@
       },
       "required": [
         "id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "units_convert",
+    "description": "Convert places on a photo between unit systems. EVERY tool speaks ONE unit: PER-EDGE PROPORTIONS of the full-size photo, upright (orientation applied), uncropped, from the top-left: x is a fraction of the width and y of the height (0 to 1), and a size along x is a fraction of the width, along y of the height. So on a photo that is not square a circle has rx != ry in this unit; units_convert shows both. Give 6 or more decimals for pixel-exact work. Use this to bring in a place written another way, and to read one back. Convert points ([[x, y]]), sizes ([[w, h]], or an ellipse's two radii) and/or rects ([[x, y, w, h]]). Systems: pixels (full-size pixels of the upright, uncropped photo; pixel i covers [i, i+1), its centre is i+0.5), fractions (the per-edge proportions every tool speaks, 0-1, as Lightroom and XMP write them), percent (0-100), image (pixels of an image a tool returned: give box and scale), cropped (0-1 across and down the view Develop shows after the crop and turns). Name the photo (collection_id + filename) so its size, crop and turns are known, or give width and height. Straighten and flips are not supported by 'cropped'.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string",
+          "enum": [
+            "pixels",
+            "fractions",
+            "percent",
+            "image",
+            "cropped"
+          ]
+        },
+        "to": {
+          "type": "string",
+          "enum": [
+            "pixels",
+            "fractions",
+            "percent",
+            "image",
+            "cropped"
+          ]
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "description": "[[x, y], ...] in the from system."
+        },
+        "sizes": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "description": "[[w, h], ...] in the from system."
+        },
+        "rects": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "description": "[[x, y, w, h], ...] in the from system."
+        },
+        "collection_id": {
+          "type": "string",
+          "description": "The collection's id from collection_list (a uuid)."
+        },
+        "filename": {
+          "type": "string",
+          "description": "The photo (its full size, crop and turns are read)."
+        },
+        "width": {
+          "type": "number",
+          "description": "The photo's full-size width in pixels, when no photo is named."
+        },
+        "height": {
+          "type": "number",
+          "description": "The photo's full-size height in pixels, when no photo is named."
+        },
+        "box": {
+          "description": "For image: the returned image's top-left in full-size pixels, {left, top} or [left, top], as the tool reported it."
+        },
+        "scale": {
+          "type": "number",
+          "description": "For image: image pixels per full-size pixel, as the tool reported it (default 1)."
+        },
+        "crop": {
+          "type": "object",
+          "description": "For cropped without a photo: insets {left, top, right, bottom}, 0 to 1."
+        },
+        "quarters": {
+          "type": "integer",
+          "description": "For cropped without a photo: clockwise quarter-turns."
+        }
+      },
+      "required": [
+        "from",
+        "to"
       ],
       "additionalProperties": false
     }

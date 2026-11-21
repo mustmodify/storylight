@@ -1717,7 +1717,7 @@
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
       ok("Masks is a group of Develop, with a dot only when the photo has masks", DEVELOP_TABS.some((t) => t.id === "masks") && !tabDirty("masks"));
-      ok("with none, the tab says so and offers the tiles (#853)", /No masks/.test(host.textContent) && !!host.querySelector('[data-mask-new="luminance"]') && host.querySelectorAll(".mask-tile").length === 13);
+      ok("with none, the tab says so and offers the tiles (#853)", /No masks/.test(host.textContent) && !!host.querySelector('[data-mask-new="luminance"]') && host.querySelectorAll(".mask-tile").length === 14);
 
       host.querySelector('[data-mask-new="luminance"]').click(); settleMasks();
       ok("The Brightness tile makes a brightness-range mask and opens it in the photo's edit: the highlights, with a soft edge, nothing adjusted yet",
@@ -1815,7 +1815,7 @@
       const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
       for (let i = 0; i < MASK_MAX; i++) { toList(); host.querySelector('[data-mask-new="luminance"]').click(); }
       toList();
-      ok("a photo has at most eight, and the tiles are off at the limit", developState.masks.length === MASK_MAX && [...host.querySelectorAll(".mask-tile")].every((t) => t.disabled));
+      ok("a photo has at most sixteen, and the tiles are off at the limit", developState.masks.length === MASK_MAX && [...host.querySelectorAll(".mask-tile")].every((t) => t.disabled));
     } finally {
       // Later sections count requests from the start: leave none of ours, except the render's (the first
       // set_params is in flight and the "render" section looks for it).
@@ -1840,7 +1840,7 @@
       const host = document.getElementById("develop-controls");
       const tile = (id) => host.querySelector(`.mask-tile[data-tile="${id}"]`);
       const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
-      ok("thirteen tiles, three across: eight AI (the seven groups, then Smooth backdrop #908), five by hand (the order is the spec's)", host.querySelectorAll(".mask-tile").length === 13 && [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.selectorText === ".mask-tiles" && /repeat\(3,/.test(r.style.gridTemplateColumns)); } catch (e) { return false; } }) && ["sky", "subject", "person", "plants", "water", "building", "ground", "backdrop", "luminance", "hue", "linear", "radial", "mask"].every((id, i) => host.querySelectorAll(".mask-tile")[i].dataset.tile === id));
+      ok("fourteen tiles, three across: eight AI (the seven groups, then Smooth backdrop #908), six by hand (the order is the spec's)", host.querySelectorAll(".mask-tile").length === 14 && [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.selectorText === ".mask-tiles" && /repeat\(3,/.test(r.style.gridTemplateColumns)); } catch (e) { return false; } }) && ["sky", "subject", "person", "plants", "water", "building", "ground", "backdrop", "luminance", "hue", "linear", "radial", "polygon", "mask"].every((id, i) => host.querySelectorAll(".mask-tile")[i].dataset.tile === id));
       ok("every tile has an icon and a word", [...host.querySelectorAll(".mask-tile")].every((t) => !!t.querySelector("svg.mask-ico") && t.querySelector(".mask-tile-word").textContent.trim().length > 0));
       ok("the list is above the tiles (one constant says which)", MASKS_LIST_FIRST === (host.querySelector(".mask-list").compareDocumentPosition(host.querySelector(".mask-tiles-wrap")) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
       ok("Combine masks is off while the photo has no mask", tile("mask").disabled);
@@ -2185,11 +2185,12 @@
 
       host.querySelector('[data-comp-del="1"]').click();
       ok("Remove range takes it out", developState.masks[0].components.length === 1 && host.querySelectorAll(".mask-comp").length === 1);
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < MASK_COMPONENTS_MAX + 2; i++) {
         const b = host.querySelector("[data-comp-add]");
         if (!b.disabled) b.click();
       }
-      ok("a mask has at most four ranges", developState.masks[0].components.length === MASK_COMPONENTS_MAX && host.querySelector("[data-comp-add]").disabled);
+      ok("a mask has at most sixteen ranges, and the add button is off at the cap", developState.masks[0].components.length === MASK_COMPONENTS_MAX && MASK_COMPONENTS_MAX === 16 && host.querySelector("[data-comp-add]").disabled);
+      ok("...its tooltip gives the limit and names Flatten", /at most 16/.test(host.querySelector("[data-comp-add]").title) && /Flatten/.test(host.querySelector("[data-comp-add]").title));
     } finally {
       window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
       developState.masks = savedMasks;
@@ -2457,6 +2458,75 @@
       developState.flip_h = saved.flip_h;
       [developState.crop_left, developState.crop_top, developState.crop_right, developState.crop_bottom] = saved.crop;
       developState.straighten = saved.straighten;
+      toggleScreen("develop", wasActive);
+      baseDisplayAspect = wasAspect;
+      setDevelopTab(wasTab);
+    }
+  });
+
+  // --- #936: a radial turns, a polygon is drawn by clicking, its points drag ------------------------------------------------
+  section("radial angle and polygon shapes", () => {
+    const mark = window.__SL_CALLS.length;
+    const wasTab = developTab;
+    const saved = { masks: developState.masks };
+    const dev = views.develop, wasActive = onScreen("develop"), wasAspect = baseDisplayAspect;
+    const e = (kind, x, y, buttons = 0) => ({ kind, x, y, w: 1000, h: 500, buttons });
+    try {
+      setScreen("develop");
+      baseDisplayAspect = 2;
+      // a radial at the middle, rx 20 (of the height), ry 10, turned 90 degrees: its rx handle is now below the centre
+      developState.masks = [{ ...newLuminanceMask(1), components: [{ ...newComponent("radial"), cx: 50, cy: 50, rx: 20, ry: 10, angle: 90 }] }];
+      maskOverlay = 1;
+      const hs = maskHandles(developState.masks[0].components[0]);
+      const rx = hs.find((h) => h.id === "rx").uv, ry = hs.find((h) => h.id === "ry").uv;
+      ok("a radial turned 90 degrees clockwise has its rx handle straight below the centre", Math.abs(rx.x - 0.5) < 1e-9 && Math.abs(rx.y - 0.7) < 1e-9, JSON.stringify(rx));
+      ok("...and its ry handle to the left of it", Math.abs(ry.x - (0.5 - 0.1 / 2)) < 1e-9 && Math.abs(ry.y - 0.5) < 1e-9, JSON.stringify(ry));
+      const zero = maskHandles({ ...developState.masks[0].components[0], angle: 0 });
+      ok("an angle of 0 puts the handles where they always were", Math.abs(zero.find((h) => h.id === "rx").uv.x - (0.5 + 0.2 / 2)) < 1e-9 && Math.abs(zero.find((h) => h.id === "ry").uv.y - 0.6) < 1e-9);
+      // dragging the rotate handle to the right of the centre turns it to 90
+      const centre = maskUvToClient({ x: 0.5, y: 0.5 }, e("down", 0, 0));
+      maskMoveHandle({ mi: 0, ci: 0, id: "rot" }, maskClientToUv({ x: centre.x + 100, y: centre.y }, e("down", 0, 0)));
+      ok("dragging the rotate handle right of the centre sets the angle to 90", Math.abs(developState.masks[0].components[0].angle - 90) < 0.11, String(developState.masks[0].components[0].angle));
+      const host = document.getElementById("develop-controls");
+      setDevelopTab("masks");
+      renderMasksPanel.drill = 0; renderMasksPanel(host);
+      ok("the radial has an Angle slider", !!host.querySelector('[data-ck="angle"]') || /Angle/.test(host.textContent));
+
+      // a polygon: the tile makes a mask, drawing starts; each press adds a point; a double-click closes it
+      developState.masks = [];
+      renderMasksPanel.drill = -1; renderMasksPanel(host);
+      host.querySelector('[data-mask-new="polygon"]').click();
+      ok("the Polygon tile makes a mask with a polygon and starts drawing", developState.masks.length === 1 && developState.masks[0].components[0].kind === "polygon" && !!renderMasksPanel.poly && developState.masks[0].components[0].points.length === 0);
+      for (const [x, y] of [[250, 100], [750, 100], [750, 400], [250, 400]]) onPolyPointer(e("down", x, y));
+      const pts = developState.masks[0].components[0].points;
+      ok("each press adds a point, in percent of the picture", pts.length === 4 && Math.abs(pts[0][0] - 25) < 1e-6 && Math.abs(pts[0][1] - 20) < 1e-6 && Math.abs(pts[2][0] - 75) < 1e-6 && Math.abs(pts[2][1] - 80) < 1e-6, JSON.stringify(pts));
+      onPolyPointer(e("dblclick", 250, 400));
+      ok("a double-click closes the shape and ends drawing", renderMasksPanel.poly === null && developState.masks[0].components[0].points.length === 4);
+      ok("a drawn polygon has handles to drag", maskHandlesActive() && maskHandles(developState.masks[0].components[0]).length === 4);
+      onMaskPointer(e("down", 252, 102));
+      ok("a press near a point grabs it", !!maskDrag && maskDrag.id === "p0");
+      onMaskPointer(e("move", 300, 150));
+      onMaskPointer(e("up", 300, 150));
+      const moved = developState.masks[0].components[0].points[0];
+      ok("dragging moves that point", Math.abs(moved[0] - 30) < 1e-6 && Math.abs(moved[1] - 30) < 1e-6, JSON.stringify(moved));
+      onMaskPointer(e("down", 750, 100, 4)); // Shift+click on a point
+      ok("Shift+click removes a point", developState.masks[0].components[0].points.length === 3 && maskDrag === null);
+      onMaskPointer(e("down", 750, 400, 4));
+      ok("...but never below three", developState.masks[0].components[0].points.length === 3);
+      // drawing with fewer than three points keeps the shape it had
+      polyStart(0, 0);
+      onPolyPointer(e("down", 100, 100));
+      polyEnd(true);
+      ok("closing with one point keeps the shape it had", renderMasksPanel.poly === null && developState.masks[0].components[0].points.length === 3);
+      polyStart(0, 0);
+      polyEnd(false);
+      ok("Escape keeps the shape it had", renderMasksPanel.poly === null && developState.masks[0].components[0].points.length === 3);
+    } finally {
+      window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
+      renderMasksPanel.poly = null;
+      maskDrag = null;
+      maskOverlay = 0;
+      developState.masks = saved.masks;
       toggleScreen("develop", wasActive);
       baseDisplayAspect = wasAspect;
       setDevelopTab(wasTab);
