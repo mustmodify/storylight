@@ -106,6 +106,12 @@ So, whenever you add or change a chore that touches image files:
 
 ## 6b. Never do synchronous work on the window's thread
 
+**JW, 2026-11-21: "Anything blocking the UI requires explicit permission"**: his own yes, for that case, before it
+lands. "The UI" is two threads: the window's (below) and the page's, which runs ui/*.js. Anything that keeps the page
+from painting or answering a click counts too: a long synchronous loop in a handler, a layout per message, or background
+work sending the page more messages than it can draw (the freeze of 2026-11-15, #945). Background work reaches the page
+coalesced, a few messages a second at most.
+
 JW has asked for this for weeks, and sessions kept adding synchronous
 commands anyway, because a plain `#[tauri::command] fn` is the easy default
 and nothing flags it. In Tauri v2 that plain command runs **on the window's
