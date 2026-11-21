@@ -39,6 +39,7 @@ pub mod onnx_rewrite;
 pub mod provider;
 pub mod refine;
 pub mod remove;
+pub mod removals;
 pub mod rtdetr;
 pub mod segment;
 pub mod tile;
