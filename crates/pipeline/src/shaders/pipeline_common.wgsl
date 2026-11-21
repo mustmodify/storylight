@@ -1003,7 +1003,7 @@ fn gradient_handles(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     } else if (ca.z > 5.5) {
         // a polygon (#936): its edges and a dot at each point
         let n = u32(cb.y + 0.5);
-        var pj = poly_point(u32(cb.x + 0.5) + n - 1u);
+        var pj = poly_point(u32(cb.x + 0.5) + max(n, 1u) - 1u);
         for (var i = 0u; i < n; i = i + 1u) {
             let pi = poly_point(u32(cb.x + 0.5) + i);
             let a = vec2<f32>(pj.x * aspect, pj.y) / px;
