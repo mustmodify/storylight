@@ -236,6 +236,30 @@ pub fn spawn_after_startup(cat: Arc<Catalog>) {
 mod tests {
     use super::*;
 
+    /// #953 probe (by hand; counts only, no names): on a COPY of JW's catalog (PROBE_CATALOG) and one collection folder (PROBE_DIR), how many rows
+    /// the resume check's lookup returns and how many of them it takes for current. The resume check logged "0 with current stats" for every collection
+    /// at every launch while the catalog holds current stats (v 2) for 78,891 of 78,943 photos.
+    #[test]
+    #[ignore = "a probe: set PROBE_CATALOG (a copy of the catalog file) and PROBE_DIR"]
+    fn probe_resume_check_reads_the_catalogs_current_stats() {
+        let db = std::env::var("PROBE_CATALOG").expect("PROBE_CATALOG");
+        let dir = std::env::var("PROBE_DIR").expect("PROBE_DIR");
+        let (cat, _) = Catalog::open_copy(std::path::Path::new(&db)).expect("open the copy");
+        let rows = cat.analysis_under(&dir);
+        eprintln!("PROBE analysis_under: {:?}", rows.as_ref().map(|r| r.len()).map_err(|e| format!("{e:#}")));
+        let rows = rows.unwrap_or_default();
+        let with_stats = rows.iter().filter(|(_, _, s)| s.is_some()).count();
+        let current = rows.iter().filter(|(_, _, s)| s.as_deref().is_some_and(lib::stats_json_is_current)).count();
+        eprintln!("PROBE rows {} with stats {with_stats} current {current}", rows.len());
+        if let Some((p, _, Some(s))) = rows.first() {
+            eprintln!("PROBE first row key {p:?}; stats parses: {:?}", serde_json::from_str::<lib::ImageStats>(s).map(|x| x.v).map_err(|e| e.to_string()));
+        }
+        let paths = lib::media_files_under(&dir, &HashSet::new());
+        let keys: Vec<String> = paths.iter().map(|p| storylight_catalog::pathkey::from_path(p)).collect();
+        let in_rows = keys.iter().filter(|k| rows.iter().any(|(p, _, _)| p == *k)).count();
+        eprintln!("PROBE files on disk {} of which found among the rows by their key {in_rows}; first file key {:?}", paths.len(), keys.first());
+    }
+
     fn cat(tag: &str) -> (Catalog, PathBuf) {
         let root = std::env::temp_dir().join(format!("storylight-resume-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

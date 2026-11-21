@@ -623,7 +623,25 @@ pub(crate) mod tests {
         for p in crate::media_files_under(&dir, &std::collections::HashSet::new()) {
             *counts.entry(clip_state_of(&p, true)).or_insert(0) += 1;
         }
-        if let Some(p) = crate::media_files_under(&dir, &std::collections::HashSet::new()).into_iter().next() {
+        // where each of the first frames' records would be, and whether they are there (#953: which file name is looked at, and what is in it)
+        for p in crate::media_files_under(&dir, &std::collections::HashSet::new()).into_iter().take(6) {
+            let Some((mtime, len)) = stamp(&p) else {
+                eprintln!("PROBE {}: NO STAMP (cannot read the file's size and time)", p.display());
+                continue;
+            };
+            let stamped = stamped_record_file(&p, mtime, len);
+            let old = old_record_file(&p, mtime, len);
+            let content = storylight_ingest::contentkey::resolve(&p);
+            let file = record_file(&p, mtime, len);
+            let raw = fs::read(&file).ok();
+            let parsed = raw.as_ref().map(|b| serde_json::from_slice::<Measured>(b).map(|m| (m.v, m.clip.is_some(), m.clip_failed.clone(), m.sharp.is_some(), m.stats.is_some())).map_err(|e| e.to_string()));
+            eprintln!(
+                "PROBE {}: stamp {mtime}/{len}; stamped record exists={} old-key exists={}; content key {:?}; record file {} exists={} bytes={:?}; parsed={:?}",
+                p.display(), stamped.exists(), old.exists(), content.as_deref().map(|c| &c[..12.min(c.len())]), file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), file.exists(), raw.as_ref().map(|b| b.len()), parsed
+            );
+        }
+        if false {
+            let p = std::path::PathBuf::new();
             let t = std::time::Instant::now();
             let m = measure(&p, Want { sharp: true, stats: true, blown: true, subjects: true, ..Default::default() });
             eprintln!("PROBE measure of {}: {:?} undecodable={} sharp={} stats={} subjects={} clip={} failed={:?}; then {}", p.display(), t.elapsed(), m.undecodable, m.sharp.is_some(), m.stats.is_some(), m.subjects.is_some(), m.clip.is_some(), m.clip_failed, clip_state_of(&p, true));
