@@ -314,7 +314,8 @@ function paletteElseRowsBase(q, { divider = true, hereCount = 1, exclude = [] } 
   if (!elseHits.length) return [...rows, { kind: "note", label: hereCount ? "nothing elsewhere" : `Nothing in your library matches "${q}"` }];
   if (!elseHits.some((h) => !h.sensitive)) return [...rows, ...sensitiveResultRows(elseHits.filter((h) => h.sensitive), palette.expanded.has("sensitive-results"))];
   // A collection hit that carries its facts is a tile on the command grid (#754), before the rows of stacks and photos.
-  const isTile = (h) => h.kind === "collection" && !!h.facts;
+  // A stack and a photo hit are tiles too (#943); one in a Sensitive collection never reaches here (it is text, #707).
+  const isTile = (h) => !!h.facts && !h.sensitive && !h.locked;
   const groups = new Map();
   // collections first, then stacks, then photos
   const order = { collection: 0, stack: 1, photo: 2 };
@@ -327,7 +328,10 @@ function paletteElseRowsBase(q, { divider = true, hereCount = 1, exclude = [] } 
     groups.get(h.collection).push(h);
   }
   const where = (h) => String(h.collection).split(/[\\/]/).filter(Boolean).pop() || h.collection;
-  const tiles = hits.filter(isTile).slice(0, PALETTE_TILES).map((h) => ({ kind: "else", tile: true, hit: h, label: h.name }));
+  const tileHits = hits.filter(isTile);
+  const tilesOpen = palette.expanded.has("else-tiles");
+  const tiles = tileHits.slice(0, tilesOpen ? tileHits.length : PALETTE_TILES).map((h) => ({ kind: "else", tile: true, hit: h, label: h.name }));
+  if (tileHits.length > PALETTE_TILES && !tilesOpen) tiles.push({ kind: "more", id: "else-tiles", label: `+${tileHits.length - PALETTE_TILES} more results` });
   const plain = (h) => (h.kind === "photo" ? `${h.name} · ${(h.path && palettePlace(h.path, h.collection)) || where(h)}` : h.kind === "stack" ? `${h.name} (stack · ${where(h)})` : `${h.name} (collection)`);
   const label = (h) => (h.fuzzy ? "~ " : "") + plain(h); // a loose match says so
   const shown = [];
@@ -349,7 +353,11 @@ const paletteCount = (n, word) => `${Number(n).toLocaleString("en-US")} ${word}$
 function paletteTileLines(hit) {
   const f = hit.facts || {};
   const date = f.first_at ? new Date(f.first_at * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "";
-  const counts = f.photos ? `${paletteCount(f.photos, "photo")} \u00b7 ${paletteCount(f.stacks || 0, "stack")}` : "not opened yet";
+  let counts = f.photos ? `${paletteCount(f.photos, "photo")} \u00b7 ${paletteCount(f.stacks || 0, "stack")}` : "not opened yet";
+  // #943: a stack's tile says "stack · N photos"; a photo's says where it is (the words of its row: this image, in this stack, in this collection,
+  // else its collection's name)
+  if (hit.kind === "stack") counts = `stack · ${paletteCount(f.photos || 0, "photo")}`;
+  if (hit.kind === "photo") counts = (hit.path && palettePlace(hit.path, hit.collection)) || String(hit.collection).split(/[\\/]/).filter(Boolean).pop() || hit.collection;
   return { title: hit.name, date, counts, both: [date, counts].filter(Boolean).join(" \u00b7 ") };
 }
 

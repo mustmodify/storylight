@@ -17911,6 +17911,32 @@
         await wait(PALETTE_FOCUS_WAIT_MS + 300);
         ok("elsewhere (#942): a photo hit in a collection with no stacks yet ends on the photo in full-view, and the stack request is dropped", fullViewIsOpen() && fullView.frames.length === 1 && fullView.frames[0].path === "E:/other/zoo/BH1A1043.CR3" && !pendingFocus.has("E:/other/zoo"), JSON.stringify({ open: fullViewIsOpen(), pending: pendingFocus.has("E:/other/zoo") }));
         if (fullViewIsOpen()) fullViewClose(false);
+        // #943: a stack and a photo hit are tiles the size of a collection's, with their picture, name, where they are and date; a hit in a
+        // Sensitive collection stays a row
+        const at = Date.UTC(2026, 9, 5, 12) / 1000;
+        const tile = (kind, name, collection, member, facts, more) => ({ kind, name, path: kind === "photo" ? collection + "/" + name : collection, collection, member: member || null, facts, ...(more || {}) });
+        window.__SL_CANNED.library_search = [
+          tile("collection", "Zoo trip", "E:/other/zoo", null, { cover: "E:/other/zoo/a.CR3", first_at: at, photos: 40, stacks: 9 }),
+          tile("stack", "golden hour", "E:/other/pisgah", "_T1A0001.CR3", { cover: "E:/other/pisgah/_T1A0001.CR3", first_at: at, photos: 3, stacks: 0 }),
+          tile("photo", "_T1A7777.CR3", "E:/other/zoo", null, { cover: "E:/other/zoo/_T1A7777.CR3", first_at: at, photos: 1, stacks: 0 }),
+          tile("photo", "_T1A8888.CR3", "E:/other/priv", null, { cover: "E:/other/priv/_T1A8888.CR3", first_at: at, photos: 1, stacks: 0 }, { sensitive: true }),
+        ];
+        r.open("search 7777");
+        await wait(250);
+        const tiles = [...document.querySelectorAll("#palette-list .palette-row.tile")];
+        const sizeOf = (n) => { const b = n.getBoundingClientRect(); return Math.round(b.width) + "x" + Math.round(b.height); };
+        ok("elsewhere (#943): the collection, the stack and the photo are three tiles", tiles.length === 3, tiles.map((n) => n.textContent).join(" / "));
+        ok("elsewhere (#943): ...in that order, all one size", tiles.length === 3 && /Zoo trip/.test(tiles[0].textContent) && /golden hour/.test(tiles[1].textContent) && /_T1A7777/.test(tiles[2].textContent) && new Set(tiles.map(sizeOf)).size === 1, tiles.map(sizeOf).join(" "));
+        ok("elsewhere (#943): a stack's tile says stack and its count, with its first frame's picture and date ", tiles.length === 3 && /stack · 3 photos/.test(tiles[1].textContent) && /Oct 5, 2026/.test(tiles[1].textContent) && !!tiles[1].querySelector("img.pt-img[src*='_t1a0001' i]"), tiles[1] && tiles[1].textContent);
+        ok("elsewhere (#943): a photo's tile has its picture, its file name, where it is and its date", tiles.length === 3 && !!tiles[2].querySelector("img.pt-img[src*='_t1a7777' i]") && /_T1A7777\.CR3/.test(tiles[2].textContent) && /zoo/.test(tiles[2].textContent) && /Oct 5, 2026/.test(tiles[2].textContent), tiles[2] && tiles[2].textContent);
+        ok("elsewhere (#943): a hit in a Sensitive collection is not a tile", !tiles.some((n) => /_T1A8888/.test(n.textContent)));
+        palette.sel = r.rows().findIndex((n) => n.classList.contains("tile") && /golden hour/.test(n.textContent));
+        paletteDraw();
+        entered.length = 0;
+        window.enterCollection = async (c, focus) => { entered.push([c.path, focus]); };
+        r.key("Enter");
+        await wait(50);
+        ok("elsewhere (#943): Enter on a stack tile opens that stack", entered.length === 1 && entered[0][1] === "_T1A0001.CR3", JSON.stringify(entered));
       } finally {
         window.enterCollection = realEnter;
         palette.searchWideAfterMs = realWait;
