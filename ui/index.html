@@ -2221,7 +2221,13 @@
   <!-- startup light-field; removed on first Home render (see loading.js) -->
   <div id="sl-loading" aria-hidden="true">
     <!-- this launch's theme, picked here so the first paint is already in it (the CSS still above); loading.js reads it -->
-    <script>document.getElementById("sl-loading").dataset.theme = ["darkroom", "bluehour", "ember"][(Math.random() * 3) | 0];</script>
+    <script>
+      document.getElementById("sl-loading").dataset.theme = ["darkroom", "bluehour", "ember"][(Math.random() * 3) | 0];
+      // The window opens hidden (tauri.conf.json) and is shown from here, once the still above is in the page and its style applied
+      // (the stylesheet blocks this script), so the first thing on screen is the picture, never a black window (JW 2026-11-21). Not
+      // from a frame callback: a hidden page gets no frames. splash.rs shows the window anyway at 2.5 s if this never arrives.
+      try { const c = window.__TAURI__ && window.__TAURI__.core; if (c) c.invoke("splash_shown").catch(() => {}); } catch (_) {}
+    </script>
     <canvas id="sl-field"></canvas>
     <div class="sl-splash">
       <div class="sl-mark">story<span>light</span></div>

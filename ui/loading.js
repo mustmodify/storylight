@@ -1,4 +1,6 @@
 // ---------------------------------------------------------------------------
+// This is the page's first script file, ahead of startup-gate.js: read window.__TAURI__.core.invoke at each call,
+// never keep it from load, or the startup gate (installed after this file) is bypassed.
 // loading.js — the startup light-field. A chore, by the four principles, so it
 // only runs while the app is loading and yields to reduced-motion. On the first
 // Home render the app calls SLLoading.finish(), which plays a short resolve and
@@ -179,17 +181,21 @@ function fieldProgram(scope, inWorker) {
   function drawMode() { if (mode === "aurora") drawAurora(); else if (mode === "caustics") drawCaustics(); else if (mode === "waves") drawWaves(); else drawPrism(); }
 
 
-  function drawMode() { if (mode === "aurora") drawAurora(); else if (mode === "caustics") drawCaustics(); else if (mode === "waves") drawWaves(); else drawPrism(); }
 
   // ---- loop, and how well it ran ----------------------------------------
   // A worker's requestAnimationFrame follows the display like the page's; setTimeout is the fallback where it has none.
   const nextFrame = (f) => (typeof scope.requestAnimationFrame === "function" ? scope.requestAnimationFrame(f) : scope.setTimeout(() => f(performance.now()), 16));
   const stopFrame = (h) => (typeof scope.cancelAnimationFrame === "function" ? scope.cancelAnimationFrame(h) : scope.clearTimeout(h));
   let raf = 0, frames = 0, firstAt = 0, prevAt = 0;
-  const gaps = [];
+  const gaps = [], hitches = [];                        // hitches: [when, gap ms] of each gap over 50 ms, the first 40
   function frame(now) {
     const at = performance.timeOrigin + now;           // the same clock in a worker and on the page
-    if (!firstAt) firstAt = at; else if (gaps.length < 4000) gaps.push(at - prevAt);
+    if (!firstAt) firstAt = at;
+    else {
+      const gap = at - prevAt;
+      if (gaps.length < 4000) gaps.push(gap);
+      if (gap > 50 && hitches.length < 40) hitches.push([prevAt, gap]);
+    }
     prevAt = at; frames++;
     const dt = Math.min(0.05, (now - last) / 1000); last = now; const k = 1 - Math.pow(0.0015, dt);
     env.motion += (env.target.motion - env.motion) * k; env.presence += (env.target.presence - env.presence) * k;
@@ -202,7 +208,7 @@ function fieldProgram(scope, inWorker) {
   }
   function stats() {
     const s = gaps.slice().sort((a, b) => a - b), q = (p) => (s.length ? s[Math.min(s.length - 1, Math.floor(p * s.length))] : 0);
-    return { frames, firstAt, lastAt: prevAt, median: q(0.5), p95: q(0.95), worst: s.length ? s[s.length - 1] : 0, over50: s.filter((g) => g > 50).length };
+    return { frames, firstAt, lastAt: prevAt, median: q(0.5), p95: q(0.95), worst: s.length ? s[s.length - 1] : 0, over50: s.filter((g) => g > 50).length, hitches: hitches.slice() };
   }
 
   const api = {
@@ -325,12 +331,19 @@ function fieldProgram(scope, inWorker) {
     } catch (_) {}
   }
   /// How the splash ran, in the log, so JW's own launches measure it: when its first frame came (after the page began),
-  /// how many frames it drew, and its frame gaps (a smooth 60 Hz is ~16.7 ms; a gap over 50 ms is a visible hitch).
+  /// how many frames it drew, and its frame gaps (a smooth 60 Hz is ~16.7 ms; a gap over 50 ms is a visible hitch). Each hitch
+  /// is listed with its time of day on the log's own clock, so it lines up with what the backend was doing then.
+  function hitchList(hs) {
+    if (!hs || !hs.length) return "";
+    const two = (n) => String(n).padStart(2, "0");
+    const clock = (ms) => { const d = new Date(ms); return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, "0")}`; };
+    return ", at " + hs.map(([at, g]) => `${clock(at)} (${Math.round(g)} ms)`).join(", ");
+  }
   function logHowItRan() {
     return stats().then((s) => {
       if (!s || !s.frames) { log(`splash: drawn ${where()}; no animated frames (${reduce ? "reduced motion" : isAnimating ? "none came" : "stood down"})`); return; }
       const first = Math.round(s.firstAt - performance.timeOrigin), secs = ((s.lastAt - s.firstAt) / 1000).toFixed(1), r = (v) => v.toFixed(1);
-      log(`splash: drawn ${where()}; first frame ${first} ms after the page began; ${s.frames} frames in ${secs} s; frame gap median ${r(s.median)} ms, 95th ${r(s.p95)} ms, worst ${r(s.worst)} ms; ${s.over50} gap(s) over 50 ms`);
+      log(`splash: drawn ${where()}; first frame ${first} ms after the page began; ${s.frames} frames in ${secs} s; frame gap median ${r(s.median)} ms, 95th ${r(s.p95)} ms, worst ${r(s.worst)} ms; ${s.over50} gap(s) over 50 ms${hitchList(s.hitches)}`);
     }).catch(() => {});
   }
   function backendMayGoOn() {
@@ -428,10 +441,22 @@ function fieldProgram(scope, inWorker) {
     setTimeout(cleanup, 320 + 780);
   }
 
+  // Home has drawn. The splash goes once the load work is done too (JW 2026-11-21: "the entire point of the splash screen is
+  // to do any work needed to load so that the app will be ready to go when the splash screen is over"): the backend says so
+  // (`splash_loaded`: the GPU viewport is ready). Asked from MIN_MS on, every 200 ms, until MAX_MS; a backend that can't
+  // answer counts as done.
   function finish() {
     if (finishing) return; finishing = true;
     const wait = Math.max(0, MIN_MS - (performance.now() - started));
-    setTimeout(playOut, wait);
+    setTimeout(whenLoaded, wait);
+  }
+  function whenLoaded() {
+    const end = (why) => { log(`splash: ends ${((performance.now() - started) / 1000).toFixed(1)} s after it began: ${why}`); playOut(); };
+    if (performance.now() - started >= MAX_MS) { end(`its ${MAX_MS / 1000} s limit, before the load work was done`); return; }
+    let inv = null;
+    try { inv = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke; } catch (_) {}
+    if (!inv) { end("no backend to ask"); return; }
+    Promise.resolve(inv("splash_loaded")).then((done) => (done === false ? setTimeout(whenLoaded, 200) : end("Home has drawn and the load work is done")), () => end("the backend couldn't say whether the load work was done"));
   }
 
   // Fatal startup: hold the intro up (no outro), replace the status line with the

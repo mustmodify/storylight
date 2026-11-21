@@ -179,8 +179,9 @@ if (unloaded.length) {
   process.exit(1);
 }
 
-// The stub and the scraped lists have to exist before the first UI script runs
-// (loading.js reaches for window.__TAURI__ immediately).
+// The stub and the scraped lists have to exist before the first UI script runs: the splash's inline script (it shows the hidden
+// window) and loading.js reach for window.__TAURI__ at once. In the app Tauri injects it before the page; here it goes just ahead of
+// the splash's markup, the first place the page runs a script.
 const preamble =
   `<script>\n${stub}\n` +
   // the baseline measures the app's own scheduling: a draw on the next frame, not at the end of the dispatch
@@ -189,7 +190,10 @@ const preamble =
   `window.__SL_INVOKED = ${JSON.stringify(invoked)};\n` +
   `window.__SL_RECEIVERS = ${JSON.stringify(receivers)};\n` +
   `window.__SL_REQUESTED = ${JSON.stringify(requested)};\n</script>\n`;
-inlined = inlined.replace("<script data-from=", `${preamble}<script data-from=`);
+const splashAt = inlined.indexOf('<div id="sl-loading"');
+inlined = splashAt >= 0 && splashAt < inlined.indexOf("<script data-from=")
+  ? inlined.slice(0, splashAt) + preamble + inlined.slice(splashAt)
+  : inlined.replace("<script data-from=", `${preamble}<script data-from=`);
 
 // Checks run last, once every script has defined its globals.
 // They run when the page has loaded, as the app's own start does (startMain in main.js, registered first, runs before them): not in the

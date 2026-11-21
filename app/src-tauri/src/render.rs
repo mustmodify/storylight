@@ -308,12 +308,17 @@ async fn await_reply_within<R>(
 pub fn spawn_viewport(hwnd: isize, app: tauri::AppHandle) -> Render<Viewport> {
     use tauri::Emitter;
     spawn(move |w, h| {
-        // The device and swapchain are seconds of GPU work (4.6 s at JW's 12-11 launch): made while the splash animates, they
-        // made it jerk. Nothing needs the viewport before the splash has gone (Develop opens from the app behind it), so it waits
-        // (splash.rs); a request sent meanwhile queues as it would during any slow start.
-        crate::splash::wait();
+        // The device, swapchain and passes are seconds of work (4.6 s at JW's 12-11 launch, much of it shader compiling). It is
+        // load work, so it runs during the splash ("the entire point of the splash screen is to do any work needed to load so that
+        // the app will be ready to go when the splash screen is over", JW 2026-11-21), below normal priority so the splash's
+        // animation is drawn first, and the splash stays up until it is done (splash.rs `loaded`, 14 s at most).
+        let low = crate::splash::LowWhileSplash::new();
+        let work = crate::splash::LoadWork::new();
         let t = Instant::now();
-        let v = Viewport::new(hwnd, w, h)?;
+        let made = Viewport::new(hwnd, w, h);
+        drop(low);
+        work.done(made.is_ok());
+        let v = made?;
         MAX_TEXTURE_SIDE.store(v.max_texture_side(), Relaxed);
         applog::sys(&format!("GPU adapter: {}", v.adapter_info));
         if v.is_software {

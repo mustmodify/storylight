@@ -5689,13 +5689,18 @@
       ok("the splash's first paint is a still of the field in this launch's theme, from CSS before any script (data-theme + gradients)", themes.includes(host.dataset.theme) && /radial-gradient/.test(bg), `${host.dataset.theme} ${bg.slice(0, 60)}`);
       ok("...and the theme the app's aurora follows is that one (#137)", window.slSplashTheme === host.dataset.theme, `${window.slSplashTheme} vs ${host.dataset.theme}`);
     }
+    const shown = window.__SL_CALLS.findIndex((c) => c.cmd === "splash_shown");
+    const cmds = window.__SL_CALLS.map((c) => c.cmd);
+    const later = ["home_data", "log_ui", "build_info"].map((c) => cmds.indexOf(c)).filter((i) => i >= 0);
+    ok("the page shows the hidden window as soon as the still is in place: splash_shown comes before Home's data and loading.js's calls", shown >= 0 && later.every((i) => shown < i), `at ${shown} of ${cmds.slice(0, 6).join(",")}`);
     const first = document.querySelector("script[data-from]");
     ok("loading.js is the page's first script file, right after the splash's markup: the field starts before the rest of the page is read", !!first && first.getAttribute("data-from") === "loading.js", first && first.getAttribute("data-from"));
     const calls = [];
     const gate = window.makeStartupGate((cmd) => { calls.push(cmd); return cmd === "startup_error" ? new Promise(() => {}) : Promise.resolve(null); });
     gate.invoke("splash_done");
+    gate.invoke("splash_shown");
     gate.invoke("home_data");
-    ok("splash_done passes the startup gate at once (it needs no catalog); home_data still waits", calls.includes("splash_done") && !calls.includes("home_data"), calls.join(","));
+    ok("splash_done and splash_shown pass the startup gate at once (they need no catalog); home_data still waits", calls.includes("splash_done") && calls.includes("splash_shown") && !calls.includes("home_data"), calls.join(","));
     ok("loading.js tells the backend when the splash has gone (splash_done), and logs how it ran", typeof window.SLLoading.stats === "function" && /invoke\("splash_done"\)|inv\("splash_done"\)/.test(String([...document.querySelectorAll("script[data-from]")].find((sc) => sc.getAttribute("data-from") === "loading.js").textContent)));
   });
 
