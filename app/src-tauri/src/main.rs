@@ -2619,6 +2619,7 @@ fn should_record_decode_error(
 const PROCESS_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn main() {
+    applog::startup("process starts"); // #927: the clock's zero
     configure_allocator();
     // One Storylight owns the catalog from its start to the end of its exit flush and backup: the single-instance
     // plugin's own mutex is let go as the exit begins, so a quick relaunch used to start a second copy on the same
@@ -2714,10 +2715,18 @@ fn main() {
                 responder.respond(if privacy::uri_refused(&app, &uri) { thumb_refused() } else { thumb_response(&uri).await });
             });
         })
+        // #927: the webview has loaded index.html (the splash's own line follows: its first frame, after the page began)
+        .on_page_load(|_webview, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                applog::startup("webview loaded index.html");
+            }
+        })
         .setup(|app| {
             // The splash holds the launch's other work until it has gone, 20 s at most (splash.rs).
             splash::start();
             splash::show_by_deadline(app.handle().clone());
+            // #927: setup runs with the window already created (its webview cannot load until setup returns)
+            applog::startup("window created, setup begins");
             // Before anything can serve a thumbnail: privacy::uri_refused asks it about every thumb:// request.
             app.manage(privacy::PrivacyState::default());
             tasks::init(app.handle().clone());
@@ -2759,7 +2768,9 @@ fn main() {
                 // The catalog opens (and, first run after the update, migrates the
                 // JSON ledger) before any command can run.
                 let t = std::time::Instant::now();
+                applog::startup("catalog open begins");
                 let (catalog, recovery) = storylight_catalog::Catalog::open_default()?;
+                applog::startup("catalog open ends");
                 if let Some(note) = recovery {
                     applog::warn("sys", &note);
                 }
@@ -2914,8 +2925,10 @@ fn main() {
                 applog::sys(&format!("FATAL startup: {e}"));
                 let _ = STARTUP_ERROR.set(e.to_string());
             }
+            applog::startup("startup worker done (catalog and services ready)");
             startup_done();
             })?;
+            applog::startup("setup returns (the webview loads now)");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -3564,6 +3577,20 @@ mod startup_order_tests {
         assert!(worker.contains("startup_done();"), "the worker says when it is done, however it ended");
         assert!(src.contains("async fn startup_error()") && src.contains("spawn_blocking(startup_wait)"), "the page's cue waits for the worker, off the window's thread");
         assert!(worker.contains("app.run_on_main_thread("), "the viewport's child window is made by the window's own thread");
+    }
+
+    /// #927: the launch's milestones are logged in the order they happen, so a slow launch names its slow step, and none of them is on the
+    /// worker's heavy path before its own step (the stamps are single log lines: they cost nothing the splash waits for).
+    #[test]
+    fn the_launch_logs_its_milestones_in_order() {
+        let src = include_str!("main.rs").split_whitespace().collect::<Vec<_>>().join(" ");
+        let at = |what: &str| src.find(&format!("applog::startup(\"{what}")).unwrap_or_else(|| panic!("no stamp: {what}"));
+        let order = ["process starts", "window created, setup begins", "catalog open begins", "catalog open ends", "startup worker done", "setup returns", "webview loaded"];
+        let spots: Vec<usize> = order.iter().map(|w| at(w)).collect();
+        // the page-load hook is registered before setup in the builder chain, so only the worker's stamps are ordered against each other
+        for pair in [(0, 1), (1, 2), (2, 3), (3, 4)] {
+            assert!(spots[pair.0] < spots[pair.1], "{} comes before {}", order[pair.0], order[pair.1]);
+        }
     }
 }
 
