@@ -9,7 +9,7 @@ rather than repeating them.
 ## 1. JW names things
 
 JW, 2026-09-06: "I want to be most involved in naming things ... Names
-matter." (CONTRIBUTING §1, "Builder and Code Reviewer".)
+matter." (AGENTS.md, "Roles".)
 
 **Internal names don't wait** (item 155, JW 2026-09-13: "yes but I do want to
 be involved in naming new, large concepts and would like a chance to review

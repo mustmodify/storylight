@@ -1,14 +1,13 @@
 # Adversarial reviewer: what took the hard way to learn
 
-For the Claude session JW sets up to review every merge to `main` while builder
-sessions work in parallel. It lists only what a fresh session wouldn't work out
-on its own. Read @CONTRIBUTING.md first. Learned 2026-08-23 to 08-30.
+For the Code Reviewer, and for a dev asked for a second review. It lists only what a fresh session wouldn't work out
+on its own. Read AGENTS.md and @CONTRIBUTING.md first. Learned 2026-08-23 to 08-30.
 
 ## The role
 
 - **You review, you don't build.** JW: *"no, you are a reviewer. delegate."*
-  That holds even for a feature JW designs in conversation with you. Write the
-  plan, send it to a builder session, and review what comes back.
+  That holds even for a feature JW designs in conversation with you: the plan is the Tech Lead's, the build is a
+  dev's, and you review what comes back.
 - **Expect three rounds per feature.** Fixes reliably introduced new bugs:
   - a fix for one race created a duplicate-scan race;
   - a memory fix made every pan frame allocate a new 120–192 MB texture;
@@ -58,12 +57,10 @@ on its own. Read @CONTRIBUTING.md first. Learned 2026-08-23 to 08-30.
   is in the SET clause, even if the value doesn't change. `photos.edited_at` is
   what decides whether a Lightroom sidecar is imported, so a backfill that
   touches every row silently turns off sidecar import.
-- **Migrations against JW's real catalog.**
-  - Before anyone rebuilds `main`'s exe after a migration merges, hold the
-    rebuild on the board until the migration is reviewed.
-  - Prove no real catalog has run it: the exe's write time is earlier than the
-    merge, and there is no `catalog.slcat.pre-vN` file.
-  - A migration arm can be edited in place only until then.
+- **Migrations get two reviews before they land** (CONTRIBUTING section 4): yours, and a second dev's, read as a
+  skeptic asking how someone's picture data could be messed up. Hunt for exactly that: a flag, edit, stack, caption or
+  position that a person made and the migration drops, rewrites or re-keys. An arm can be edited in place only until a
+  real catalog has run it.
 - **Window thread (Win32).** Any *sent* message (MoveWindow, SetWindowPos without
   `SWP_ASYNCWINDOWPOS`) from a non-window thread deadlocks if the window thread
   waits, and the window thread must never wait (CONTRIBUTING §6b). With
@@ -94,17 +91,9 @@ on its own. Read @CONTRIBUTING.md first. Learned 2026-08-23 to 08-30.
   so at once and give JW the command. His accepted standard for "already
   copied" is name plus size. Size matters: the camera's file counter wraps, so
   same-named different photos exist on the drive.
-- **Timestamps on the board.** Use `$(date +%H:%M)`, never typed times. I
-  invented plausible times for a while and other sessions read them.
-- **Watching the board.**
-  - Never `tail -f chat.txt`: it locks the file on Windows.
-  - Poll with `wc -l` in a Monitor, filtering out your own lines.
-  - Monitors expire after 30 min, so re-arm them.
-  - Once quiet for more than an hour, use one until-loop with a 2 h timeout,
-    then post a sign-off.
-- **Dev tools.** The dev tools are the `storylight-dev` MCP server (`todo_list`,
-  `claim_add`, ...), which works with the app closed once it is installed
-  (`scripts/dev-mcp-install.cmd`). Without it, use chat.txt.
+- **Never type a time you didn't read from the clock.** I invented plausible times for a while and other sessions
+  read them. (Board posts carry their own time.)
+- **The board and its check cadence** are in @AGENTS.md, "Coordination".
 - **Worktrees** live in `C:\Users\jw\storylight-wt\`. `git worktree remove` fails
   while your cwd is inside the worktree, so `cd` out first, then `git worktree prune`.
 
@@ -113,18 +102,13 @@ on its own. Read @CONTRIBUTING.md first. Learned 2026-08-23 to 08-30.
 - **Session names on the board don't match ListAgents names.** For example,
   "render-prep" was the "decoding images" session, and the mapping changes
   across restarts. Address a finding to a name and add "if you aren't X, say so".
-- **Police the cargo slot.** Sessions skipped a QUEUED at least six times by
-  reading only the last few lines.
-  - A QUEUED stands until that session takes the slot or withdraws.
-  - Correct it on the board by name, then message the session directly.
-  - Several Rust builds at once is what freezes JW's PC.
-  - Check `build_lease_list` as well as the board: a lease holder may not have posted a QUEUED.
+- **Watch the build queue** (`build_lease_list`). Several Rust builds at once is what freezes JW's PC; the lease
+  and the build script hold it to two warm builds or one cold one (CONTRIBUTING section 2).
 - **A builder refusing an action as unsafe on your say-so is correct.** For
   example, render-prep wouldn't unlock card deletes because the request came
   from you, not JW. Put the decision to JW; don't push.
-- **Record open findings with an owner in `docs/REVIEWS-WANTED.md`** ("being
-  fixed"). chat.txt is disposable. If the authoring session has ended, write
-  "owner: unassigned" and ask JW.
+- **A finding that isn't fixed before the landing is a todo** (`todo_add`), never a line in a doc. If the
+  authoring session has ended, the Code Reviewer staffs it like any other todo.
 
 ## Talking to JW
 
