@@ -1567,10 +1567,11 @@
     /* Level 3: the frames are a column exactly as wide as the stack column, with its padding and gaps (#728); horizontals fill it, verticals go two across; only the stack's name and its close button stay. */
     body.preview-view-open .stack-loupe { right: auto; width: var(--fc-w, var(--sc-w)); } /* --fc-w: more frame columns when the picture leaves room (#745) */
     body.preview-view-open .stack-loupe .frame-grid { gap: var(--sc-gap-y) var(--sc-gap-x); padding: 0; }
-    body.preview-view-open .stack-loupe .loupe-meta,
     body.preview-view-open .stack-loupe .loupe-foot, body.preview-view-open .stack-loupe .loupe-rename { display: none; }
-    /* the frame column keeps the stack's Sort (#741): the actions row shows its first button only, not Utilities or S/M/L */
-    body.preview-view-open .stack-loupe .loupe-actions > :not(:first-child) { display: none; }
+    /* the frame column keeps the stack's "N selected" (#956) and not the counts and the flag key beside it */
+    body.preview-view-open .stack-loupe .loupe-meta .loupe-line { display: none; }
+    /* the frame column keeps the stack's Sort (#741) and Filter (#956): the actions row shows its first two buttons only, not View, Utilities or S/M/L */
+    body.preview-view-open .stack-loupe .loupe-actions > :nth-child(n+3) { display: none; }
     body.preview-view-open .stack-loupe .loupe-head > .loupe-row { padding: 0 var(--sc-pad); }
     body.preview-view-open .stack-loupe .loupe-scroll { padding: 10px var(--sc-pad); scrollbar-gutter: stable; } /* the column keeps its width whether or not it scrolls (#722) */
     /* The labels on a frame's tile (the HDR badge and the DNG label), centred at its

@@ -6508,7 +6508,16 @@
       // #808: the View card, beside Sort: Size and Grid / Winnow
       {
         const vb = loupe.querySelector("#menu-view-stack"), vc = loupe.querySelector("#card-view-stack"), sb = loupe.querySelector("#menu-sort-stack");
-        ok("(#808) the stack header has a View button right beside Sort", !!vb && !!sb && sb.closest(".hmenu").nextElementSibling === vb.closest(".hmenu"));
+        ok("(#808) the stack header has a View button after Sort and Filter (#956)", !!vb && !!sb && sb.closest(".hmenu").nextElementSibling === loupe.querySelector("#menu-filter-grid").closest(".hmenu") && loupe.querySelector("#menu-filter-grid").closest(".hmenu").nextElementSibling === vb.closest(".hmenu"));
+        {
+          // #956: the stack's Filter is the collection's single flag filter: unticking a flag in its card sets it, and the grid's card follows
+          const card = loupe.querySelector("#card-filter-grid");
+          const box = card && card.querySelector('input[data-flag="r"]');
+          const was = flagFilter;
+          if (box) { box.checked = false; card.dispatchEvent(new Event("change", { bubbles: true })); }
+          ok("(#956) unticking a flag in the stack's Filter card sets the collection's flag filter", !!box && flagFilter !== "all" && !String(FILTER_LETTERS[flagFilter] || flagFilter).includes("r"), String(flagFilter));
+          setFlagFilter(was);
+        }
         ok("...the size squares are gone from the header", !loupe.querySelector(".size-picker, .size-btn"));
         ok("...its card is closed until View is pressed", !!vc && vc.hidden);
         vb.click();
@@ -11075,7 +11084,8 @@
         ok("level 3 has no bar either: crumbs hidden, the frame column and the stack column start at the view's top, and the header's first row is the collection link (#729)", getComputedStyle($("library-crumbs")).display === "none" && near(dr3.top, view.top, 8) && near(col3.top, view.top, 8) && !!drawer().querySelector(".loupe-head > .loupe-collrow .loupe-coll") && getComputedStyle(drawer().querySelector(".loupe-collrow")).display !== "none", JSON.stringify([dr3.top, col3.top, view.top]));
         ok("...right of the stack column", fr[0].left >= col3.right - 1 && near(dr3.left, col3.right, 16));
         ok("...and preview-view takes the rest: its left edge is right of the frame column, its right edge the view's", pv.left >= dr3.right - 1 && near(pv.right, view.right, 1) && pv.width > 100, `${JSON.stringify(pv)} drawer ${dr3.right}`);
-        ok("...the drawer's header shows the name, the close button and the stack's Sort (#741), and nothing else of the actions row", getComputedStyle(drawer().querySelector(".loupe-meta")).display === "none" && getComputedStyle(drawer().querySelector(".loupe-title")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-actions")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-sort-stack")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-stack-utilities").closest(".hmenu")).display === "none" && getComputedStyle(drawer().querySelector("#menu-view-stack").closest(".hmenu")).display === "none");
+        ok("...the drawer's header shows the name, the close button, the stack's Sort (#741) and Filter (#956), and nothing else of the actions row", getComputedStyle(drawer().querySelector(".loupe-title")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-actions")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-sort-stack")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-filter-grid").closest(".hmenu")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-stack-utilities").closest(".hmenu")).display === "none" && getComputedStyle(drawer().querySelector("#menu-view-stack").closest(".hmenu")).display === "none");
+        ok("...and the count of selected photos stays, the counts and the flag key beside it do not (#956)", getComputedStyle(drawer().querySelector(".loupe-meta")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-meta .sel-count")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-meta .loupe-line")).display === "none");
         {
           // #741: the Sort on the frame column's header re-sorts the frames in place; the previewed frame stays shown and in view
           const dg = () => drawer().querySelector(".frame-grid");
