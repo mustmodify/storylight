@@ -2190,7 +2190,7 @@ fn check_catalog(db: &std::path::Path) -> Option<String> {
             if let Err(e) = storylight_catalog::Catalog::record_failed_check(db, &why) {
                 applog::warn("sys", &format!("could not leave the marker for the next start: {e}"));
             }
-            let text = "Storylight's check of its catalog found damage. The catalog will be set aside and rebuilt from your photos and their sidecars the next time Storylight starts; the damaged copy is kept. Close and open Storylight to do it now.".to_string();
+            let text = "Storylight's check of its catalog found damage. The catalog will be set aside and rebuilt the next time Storylight starts, from your photos and their sidecars; the damaged copy is kept. Close and open Storylight to do it now.".to_string();
             *CHECK_FAILED_NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.clone());
             bus_bridge::publish("catalog.check_failed", serde_json::json!({ "text": text }));
             Some(text)
