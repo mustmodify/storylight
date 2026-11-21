@@ -450,8 +450,7 @@ sharpening that was fitted to the gate is off). See docs/architecture/pipeline.m
 
 **Developer mode** (Settings > Advanced, off by default; 2026-08-29) shows the
 `<dev>` tab, the app's read-only view of the dev store that the Claude sessions
-building Storylight share: the repo's todo list (which replaced TODO.md, ids
-kept), claims on todos, status updates, the build lease and schema-number
+building Storylight share: the repo's todo list, claims on todos, status updates, the build lease and schema-number
 claims. The dev tools themselves are **not served by the app**: they are the
 standalone program `storylight-dev-mcp` (`crates/devtools`), registered in
 `.mcp.json` as `storylight-dev`, so they work while the app is closed
@@ -961,7 +960,7 @@ by `collection path | first filename`.
 
 ## Known gaps
 
-Forward-looking work (not started, or only partly) lives in @TODO.md instead
+Forward-looking work (not started, or only partly) lives in the todo list (`todo_list`) instead
 of here — this list is what's built but incomplete or approximate.
 
 - **The catalog is new and lightly travelled.** The corruption rebuild, and LR sidecar interop all work in tests and on this
