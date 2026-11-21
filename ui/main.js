@@ -1,6 +1,21 @@
 // Storylight UI shell: the window chrome, the health pill and the Tasks panel, screen navigation,
 // the Import screen and the Settings dialog. Library, Develop and Analysis have their own files.
-const { invoke } = window.__TAURI__.core;
+const { invoke: tauriInvoke } = window.__TAURI__.core;
+/// Every command the page sends, timed (#931): one that takes longer than INVOKE_SLOW_MS says so in the log with the tasks running at the
+/// time, so a wait behind a background task (a Claude render, a scan) is named the first time it happens, not guessed at.
+const INVOKE_SLOW_MS = 100;
+function invoke(cmd, args, options) {
+  const t0 = performance.now();
+  const r = tauriInvoke(cmd, args, options);
+  const note = () => {
+    const ms = performance.now() - t0;
+    if (ms <= INVOKE_SLOW_MS || typeof EvLog === "undefined") return;
+    const running = (typeof tasksList !== "undefined" ? tasksList : []).filter((t) => t.state === "running" && !t.waiting).map((t) => `${t.kind} #${t.id}`).slice(0, 6);
+    try { EvLog.event("ui.invoke.slow", { ms: Math.round(ms), extra: { cmd, running: running.join(", ") || "nothing" } }); } catch (_) {}
+  };
+  if (r && typeof r.then === "function") r.then(note, note);
+  return r;
+}
 const { open } = window.__TAURI__.dialog;
 const { listen } = window.__TAURI__.event;
 
