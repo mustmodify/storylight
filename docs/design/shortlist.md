@@ -5,7 +5,7 @@ Status 2026-11-01: slices 1-2 landed, slice 4 built (palette, right-click, Claud
 disrupt the 'stack' idea." Then: a collection has a **shortlist**; a **View** button shows **Stacks** or **Shortlist**; the
 shortlist "does not show stacks. It shows just the images"; double-click goes to the tiles on the left and the preview tile. The key
 is **S** (board 2461: "let's stop using it to create stacks"). v1 is one shortlist per collection: no names, no catalog-wide list,
-no target count, no export (each its own todo when JW asks; noted in docs/DECISIONS-TO-REVIEW.md).
+no target count, no export (each its own todo when JW asks; kept in a todo).
 
 Read from main `81e0376e` (a survey by file and function; line numbers move, function names are stable).
 
@@ -120,7 +120,7 @@ drag, right-click and the palette; a saved override that mapped S to stack is dr
    ui-smoke.
 2. **The Shortlist view.** The synthetic-stack spike, then the View button and the per-collection memory, the empty state.
 3. **Preview rail and walking, the flag filter** in Shortlist view (header says when something is hidden), full view.
-4. Right-click items, the palette word, the Claude tool, polish; docs (DECISIONS-TO-REVIEW).
+4. Right-click items, the palette word, the Claude tool, polish; docs.
 
 ## 8. Tests
 

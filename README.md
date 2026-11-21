@@ -75,8 +75,8 @@ a recommendation, and would have become fact.
 **When JW is away, decide and log it.** "Recommend, don't rule" is for when he is
 in the conversation. When he is not, JW's own instruction (2026-08-23: "Make
 decisions and list them so I can review later. Better to make a decision and
-then rework later.") is to make the call, log it in @docs/DECISIONS-TO-REVIEW.md
-(who decided, what, why, how to reverse it) and carry on, preferring the choice
+then rework later.") is to make the call, record it as a question in the question store (`question_add`:
+who decided, what, why, how to reverse it) and carry on, preferring the choice
 that is cheap to reverse. Do not stall for an answer he cannot give. The things
 the two tests above catch are still logged rather than quietly settled.
 
@@ -336,7 +336,7 @@ Be honest with yourself about these; they're where the dragons are.
   of one R5 frame at ISO 800 — on that frame, within about 6% on edge
   crispness, grain and colour speckle. Simple filters, not an AI denoise (#80).
   Crop/straighten/flip are built; masks and HDR merge are specced, not built.
-  See @TODO.md.
+  See the todo list (`todo_list`).
 - **Grouping uses a hand-rolled image descriptor**, not the CLIP embedding the
   spec envisions; its cross-time merge only reaches ~8 minutes.
 - **UI state is mostly in memory**: the app opens on Home, and only the last
@@ -406,7 +406,7 @@ you change anything:
   @docs/design/landing-flow.md.
 - **Coordinate through the dev tools** (todos, claims, status, build leases,
   schema claims; the `storylight-dev` MCP server, which works with the app closed):
-  CONTRIBUTING section 2 and @TODO.md.
+  CONTRIBUTING section 2.
 - **The running app is often not your build; don't kill JW's app**: CONTRIBUTING
   section 3.
 - **Schema migrations are not isolated by a worktree**: CONTRIBUTING section 4.
