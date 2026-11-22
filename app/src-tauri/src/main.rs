@@ -9,6 +9,7 @@ mod bus_bridge;
 mod cache_keys;
 mod coalesce;
 mod clipboard;
+mod deep_denoise;
 mod develop_input;
 mod commands;
 mod cutout;
