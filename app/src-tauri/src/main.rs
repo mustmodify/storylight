@@ -9,6 +9,8 @@ mod bus_bridge;
 mod cache_keys;
 mod coalesce;
 mod clipboard;
+mod deep_denoise;
+mod develop_input;
 mod commands;
 mod cutout;
 mod decodes;
@@ -16,18 +18,22 @@ mod devtools;
 mod export;
 mod health;
 mod mcp;
+mod mcp_calls;
 mod mcp_pipe;
-mod mutations;
+mod ranked_gate;
 mod units;
 mod previews;
 mod process_lock;
 mod rendered;
 mod fill;
+mod fills_job;
 mod stacking;
 mod pause;
 mod privacy;
 mod reach;
 mod resume;
+mod frame_spans;
+mod sched_wait;
 mod exif_queue;
 mod ingest_cmds;
 mod landing;
@@ -258,6 +264,11 @@ const EXIT_DRAIN_BUDGET: std::time::Duration = std::time::Duration::from_secs(3)
 /// on every message since `viewport_wndproc` is a raw WNDPROC with no capturable
 /// state of its own.
 static VIEWPORT_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
+/// The app's handle, once the window is up (the jobs that talk to the render thread read it).
+pub(crate) fn viewport_app() -> Option<&'static tauri::AppHandle> {
+    VIEWPORT_APP.get()
+}
 
 const WM_XBUTTONUP: u32 = 0x020C;
 const XBUTTON1: u16 = 1;
@@ -573,6 +584,8 @@ async fn list_profiles(model: String) -> Result<Vec<String>, String> {
 #[derive(Serialize)]
 struct RenderResult {
     latency_ms: f32,
+    /// The command's own time, from its start to this answer: the page subtracts it from its round trip to find the webview's share (#920).
+    handler_ms: f32,
 }
 
 /// Where the viewport sits, in CSS pixels; a zero size hides it. Sent to the
@@ -690,7 +703,7 @@ fn winnow_release() {
 /// cannot be judged.
 #[tauri::command(async)]
 fn wb_sample(cat: tauri::State<'_, CatalogState>, path: String, x: f32, y: f32) -> Result<serde_json::Value, String> {
-    let (temp, tint) = mutations::develop::wb_eyedropper(&cat.0, &path, x, y)?;
+    let (temp, tint) = commands::develop::wb_eyedropper(&cat.0, &path, x, y)?;
     Ok(serde_json::json!({ "temp": temp, "tint": tint }))
 }
 
@@ -931,6 +944,8 @@ async fn open_image(
         let _ = OPEN_GEN.compare_exchange(my_gen, my_gen + 1, SeqCst, SeqCst);
     }
     let render::Loaded { stats, queue_ms, gpu_ms, blank_ms } = loaded?;
+    // Remove (#913): the stored list of spots is filled now that the picture is there
+    fills_job::opened(&path, edit.as_ref().map_or(&[][..], |e| &e.removals[..]));
     if from_store {
         applog::proc(&format!("open_image {} — store hit", applog::base(&path)));
     }
@@ -1132,6 +1147,11 @@ pub(crate) struct DevelopEdit {
     /// the edit like every other setting (a JSON field with a default, so no schema change), and
     /// reach the pipeline through `apply_edit`.
     masks: Vec<MaskEdit>,
+    /// Remove (#913): the photo's spots, an ordered list of circles and brush strokes in fractions of the picture
+    /// (`storylight_vision::removals::Spot`'s JSON, kept to six decimals; `commands::remove`). A JSON field with a default, so
+    /// no schema change and an older edit or sidecar, which has no key, reads as no spots. The pipeline does not read it yet (the
+    /// fills are the next slice); a copy, a paste and a vibe leave it out (the spots belong to this photo's pixels).
+    removals: Vec<serde_json::Value>,
     /// What Auto (#71) proposed for this photo and the strength it was applied at: the full-strength values of its
     /// eight sliders, so the strength can be changed later and the screen can say "edited" once any of them was moved by
     /// hand. Written by Auto in the same change as the sliders, carried back unchanged by every save of the edit,
@@ -1142,7 +1162,7 @@ pub(crate) struct DevelopEdit {
 
 /// Auto's proposal for one photo (#71). `proposed` is `{ setting: value }` in Develop's units at full strength;
 /// `strength` is the percent (0..100) the sliders were last set at: each slider is the proposal scaled from neutral (0),
-/// rounded as the slider rounds (`mutations::auto::applied`).
+/// rounded as the slider rounds (`commands::auto::applied`).
 #[derive(serde::Deserialize, serde::Serialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub(crate) struct AutoEdit {
@@ -1641,11 +1661,24 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
 /// drawn, with how long the render thread spent on it; the UI keeps one in
 /// flight and sends the latest when it returns (`pushDevelop`).
 #[tauri::command]
-async fn set_params(app: tauri::AppHandle, edit: DevelopEdit) -> Result<RenderResult, String> {
+async fn set_params(app: tauri::AppHandle, edit: DevelopEdit, slider: Option<String>, spans: Option<frame_spans::PageSpans>) -> Result<RenderResult, String> {
+    develop_input::note(); // #933: a deep-denoise tile starts no sooner than 500 ms after this
+    let started = std::time::Instant::now();
+    // #920: the page's account of the frame before (its slider-to-call time and round trip), counted with this frame's own stages
+    if let Some(p) = spans.filter(|p| p.input_ms.is_finite() && p.rt_ms.is_finite() && p.handler_ms.is_finite()) {
+        frame_spans::spans().record_page(&p);
+    }
     let (tx, rx) = tokio::sync::oneshot::channel();
-    app.state::<AppState>().render.send(render::Msg::Params { edit, reply: tx });
+    let sent = std::time::Instant::now();
+    let slider = slider.filter(|s| !s.is_empty() && s.len() <= 32).unwrap_or_else(|| "other".into());
+    fills_job::sync_open(&edit.removals);
+    app.state::<AppState>().render.send(render::Msg::Params { edit, reply: tx, sent, slider });
+    let pre_ms = sent.saturating_duration_since(started).as_secs_f32() * 1000.0;
     let latency_ms = render::await_reply("set_params", rx).await?;
-    Ok(RenderResult { latency_ms })
+    let wake_ms = frame_spans::since_reply_ms();
+    let handler_ms = started.elapsed().as_secs_f32() * 1000.0;
+    frame_spans::spans().record_command(pre_ms, wake_ms, handler_ms);
+    Ok(RenderResult { latency_ms, handler_ms })
 }
 
 /// Turn the open photo's lens correction on or off (#688): the viewport corrects with the photo's lens profile or
@@ -1682,6 +1715,7 @@ fn set_window_title(window: tauri::Window, title: String) {
 /// Sent to the render thread and forgotten.
 #[tauri::command]
 fn set_crop_tool(state: tauri::State<'_, AppState>, active: bool, guide: Option<u32>) {
+    develop_input::note();
     state.render.send(render::Msg::CropTool { active, guide });
 }
 
@@ -1710,6 +1744,7 @@ struct PaneArg {
 /// only draws what it is handed. Sent to the render thread and forgotten.
 #[tauri::command]
 fn set_zoom_panes(state: tauri::State<'_, AppState>, panes: Vec<PaneArg>) {
+    develop_input::note();
     let panes = panes
         .into_iter()
         .map(|p| storylight_pipeline::Pane {
@@ -1795,9 +1830,9 @@ fn tiles_of(cat: &storylight_catalog::Catalog, reqs: &[TileReq]) -> Vec<export::
                 "builtin" => {
                     let built = storylight_pipeline::builtin_vibes::find(&r.name)?;
                     let (neutral, developed) = built.looks();
-                    export::TileLook::Solve(neutral, developed, mutations::vibe::colour_values(&mutations::vibe::Vibe::from_builtin(built)))
+                    export::TileLook::Solve(neutral, developed, commands::vibe::colour_values(&commands::vibe::Vibe::from_builtin(built)))
                 }
-                "vibe" => mutations::vibe::find(cat, &r.name)?.tile_look(),
+                "vibe" => commands::vibe::find(cat, &r.name)?.tile_look(),
                 "auto" => export::TileLook::Auto { share: r.share.unwrap_or(100.0), parts: r.parts.clone().unwrap_or_else(|| serde_json::json!({})), texture: r.texture },
                 "profile" => export::TileLook::Profile(r.name.clone()),
                 _ => return None,
@@ -1862,14 +1897,14 @@ async fn mask_thumb(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<s
     tauri::async_runtime::spawn_blocking(move || mask_thumb_blocking(masks, index, aspect)).await.ok().flatten()
 }
 
-/// Flatten (#934): mask `id` of the photo's `masks` baked into one stored raster (see `mutations::mask::flatten`). Returns the edit's masks with
+/// Flatten (#934): mask `id` of the photo's `masks` baked into one stored raster (see `commands::mask::flatten`). Returns the edit's masks with
 /// that one replaced; the Develop screen puts them in as ONE undo step. `aspect` is the picture's width over its height (oriented, uncropped).
 #[tauri::command]
 async fn mask_flatten(path: String, masks: Vec<serde_json::Value>, id: String, aspect: f32) -> Result<Vec<serde_json::Value>, String> {
     // a CPU pass over the stored rasters and a catalog write: off the window thread (CONTRIBUTING 6b)
     tauri::async_runtime::spawn_blocking(move || {
         let cat = CATALOG.get().ok_or("the catalog is not ready")?;
-        mutations::mask::flatten(cat, &path, &masks, &id, Some(aspect))
+        commands::mask::flatten(cat, &path, &masks, &id, Some(aspect))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1891,7 +1926,7 @@ fn mask_thumb_blocking(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Optio
 }
 
 /// Every command the app can run: id, label, key bindings, request schema (the
-/// UI seeds its keymap from this; see commands/mod.rs).
+/// UI seeds its keymap from this; see commands/list.rs).
 #[tauri::command]
 async fn command_list() -> serde_json::Value {
     commands::list()
@@ -2504,7 +2539,7 @@ async fn rendered_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     if let Some(win) = win {
         // A window at 1:1 (zoomed past the rendered picture, #636): drawn, never kept.
         let Some(win) = win else { return thumb_not_found() };
-        let permit = tasks::acquire(tasks::Resource::GpuDecode).await;
+        let permit = tasks::acquire_as(tasks::Resource::GpuDecode, "rendered", Some(&path)).await;
         let c = cat.clone();
         let made = tauri::async_runtime::spawn_blocking(move || rendered::render_window(&c, &path, win)).await;
         drop(permit);
@@ -2527,7 +2562,7 @@ async fn rendered_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     if let Ok(Some(bytes)) = tauri::async_runtime::spawn_blocking(move || rendered::cached(&c, &p, px)).await {
         return thumb_ok(bytes);
     }
-    let permit = tasks::acquire(tasks::Resource::GpuDecode).await;
+    let permit = tasks::acquire_as(tasks::Resource::GpuDecode, "rendered", Some(&path)).await;
     let c = cat.clone();
     let made = tauri::async_runtime::spawn_blocking(move || rendered::render(&c, &path, px)).await;
     drop(permit);
@@ -2621,7 +2656,7 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     // Miss: generate under the GpuDecode admission cap. thumbnail_cached
     // re-checks the cache first, so requests racing on the same tile mostly
     // collapse to one decode.
-    let permit = tasks::acquire(tasks::Resource::GpuDecode).await;
+    let permit = tasks::acquire_as(tasks::Resource::GpuDecode, "thumb", Some(&path)).await;
     let record = path.clone();
     let made = tauri::async_runtime::spawn_blocking(move || {
         // While the splash is up, Home's first thumbnails (~146 misses of 0.4-2.5 s each at JW's 12-11 launch: Home's tiles
@@ -2972,9 +3007,9 @@ fn main() {
                 storylight_ingest::multiexp::mark(catalog.multi_exposure_paths().unwrap_or_default());
                 pause::spawn_watchdog(library_cmds::resume_background); // a pause not renewed or released lapses (#255)
                 // a Reset to drafts the last run did not finish gives its kept stacks back (#257)
-                mutations::stack::recover_resets(&catalog);
+                commands::stack::recover_resets(&catalog);
                 // photos deleted from disk wait in a hidden holding folder; the due ones go to the Recycle Bin, now and every minute (#859)
-                mutations::photo_delete::spawn_purger(catalog.clone());
+                commands::photo_delete::spawn_purger(catalog.clone());
                 resume::spawn_after_startup(catalog.clone()); // the recent collections' queued work comes back (#551)
                 // an edit the app cannot read is kept, not overwritten, by the next write (#267)
                 storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
@@ -3649,7 +3684,7 @@ fn exit_work(app: &tauri::AppHandle) {
         if let Some(cat) = app.try_state::<CatalogState>() {
             storylight_catalog::writer::drain_shared(&cat.0, Some(EXIT_DRAIN_BUDGET), &AppDrainSink);
             // what was deleted from disk and is still held goes to the Recycle Bin now (#859)
-            mutations::photo_delete::purge_all(&cat.0);
+            commands::photo_delete::purge_all(&cat.0);
             match cat.0.backup(storylight_catalog::backup::Why::Exit) {
                 Ok(file) => applog::sys(&format!("catalog backup taken on exit: {}", file.display())),
                 Err(e) => applog::warn("sys", &format!("catalog backup failed: {e}")),
@@ -4215,18 +4250,18 @@ mod tests {
         let edit = serde_json::to_value(DevelopEdit::default()).expect("DevelopEdit serialises");
         let mut fields: Vec<String> = edit.as_object().expect("an object").keys().cloned().collect();
         fields.sort();
-        let ranges: serde_json::Map<String, serde_json::Value> = crate::mutations::develop::normalize(&serde_json::Value::Null)
+        let ranges: serde_json::Map<String, serde_json::Value> = crate::commands::develop::normalize(&serde_json::Value::Null)
             .keys()
-            .filter_map(|k| crate::mutations::develop::range_of(k).map(|(lo, hi)| (k.clone(), json!([lo, hi]))))
+            .filter_map(|k| crate::commands::develop::range_of(k).map(|(lo, hi)| (k.clone(), json!([lo, hi]))))
             .collect();
         let bindings: Vec<serde_json::Value> = crate::commands::COMMANDS
             .iter()
             .flat_map(|c| c.bindings.iter())
             .map(|b| json!({ "action": b.action, "label": b.label, "keys": b.keys }))
             .collect();
-        let groups: Vec<serde_json::Value> = crate::mutations::develop::GROUPS
+        let groups: Vec<serde_json::Value> = crate::commands::develop::GROUPS
             .iter()
-            .map(|(id, name, keys)| json!({ "id": id, "name": name, "on": crate::mutations::develop::DEFAULT_GROUPS.contains(id), "keys": keys }))
+            .map(|(id, name, keys)| json!({ "id": id, "name": name, "on": crate::commands::develop::DEFAULT_GROUPS.contains(id), "keys": keys }))
             .collect();
         let crs: Vec<&str> = storylight_catalog::xmp::CRS_MAPPED.iter().chain(storylight_catalog::xmp::CRS_IMPORT_ONLY).map(|(k, _)| *k).collect();
         let grouping = storylight_library::StackingParams::default();

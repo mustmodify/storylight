@@ -255,7 +255,7 @@ posted. If you add something that draws, add a message, not a lock.
 ## 6c. Commands and Ops
 
 Every change a person or an agent can ask for is a **command**: one row of
-`COMMANDS` in `app/src-tauri/src/commands/mod.rs` (id, label, key bindings,
+`COMMANDS` in `app/src-tauri/src/commands/list.rs` (id, label, key bindings,
 JSON-Schema params, `enabled`, `run`, and an optional agent face). Every undoable
 change to the catalog's data is an **Op** (`crates/catalog/src/ops.rs`): plain
 data whose `apply` returns the Op that reverses it. Design:

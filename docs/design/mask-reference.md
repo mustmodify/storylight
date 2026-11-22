@@ -46,7 +46,7 @@ The shader gets no recursion and no re-evaluation:
 
 ## 3. Cycles, stored and new (ruling 2)
 
-- **At the edit:** `develop.set`'s `check_settings` (`mutations/develop.rs`) already validates the `masks` setting by parsing it. It now also
+- **At the edit:** `develop.set`'s `check_settings` (`commands/develop.rs`) already validates the `masks` setting by parsing it. It now also
   checks the graph: every `mask` component names an id that is in the same edit (and is not its own mask), and the references form no cycle (a depth-first
   search). A violation is a refusal, with a message naming the masks: "Not changed: 'Bright sky' would use itself (Bright sky -> Sky -> Bright sky)". The edit is not applied; no history step.
   This covers every way in: the panel, `develop_set` from the chat, a paste.

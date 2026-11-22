@@ -2251,6 +2251,10 @@ function buildDevelopPanel() {
       developState[k] = v;
       const fmt = row.fmt || ((x) => `${x > 0 && row.min < 0 ? "+" : ""}${Math.round(x)}`);
       host.querySelector(`[data-out="${k}"]`).textContent = fmt(v);
+      if (!devSpan.at) {
+        devSpan.at = performance.now(); // #920: when, and which control, the next frame is for
+        devSpan.key = k;
+      }
       pushDevelop();
     });
     // Persist on release only — input fires per drag pixel, change once.
@@ -2736,7 +2740,10 @@ function resetDevelop() {
 let devRendering = false;
 // loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let devPending = false;
+// The frame spans (#920): when and which control first moved since the last frame was sent, and the last frame's own times, which go with the next set_params.
+const devSpan = { at: 0, key: "", prev: null };
 async function pushDevelop() {
+  const enteredAt = performance.now();
   // Every way a value can move — a drag, an aspect preset, a quarter-turn, a
   // reset, an undo — ends up here, so the crop readout, the crop diagram and
   // the nav dots all refresh from one place rather than from each call site.
@@ -2755,12 +2762,20 @@ async function pushDevelop() {
   devRendering = true;
   try {
     const t0 = performance.now();
+    // the frame spans (#920): from the control moving to this call, and the last frame's numbers with it
+    const inputAt = devSpan.at || enteredAt;
+    const slider = devSpan.key;
+    devSpan.at = 0;
+    devSpan.key = "";
+    const spans = devSpan.prev;
+    devSpan.prev = null;
     // effectiveEdit(), not developState: a group being held back renders at its
     // defaults while the sliders keep showing what they are set to.
-    const res = await invoke("set_params", { edit: effectiveEdit() });
-    statsEl.textContent = `Render: ${res.latency_ms.toFixed(1)} ms core\nRound-trip: ${(
-      performance.now() - t0
-    ).toFixed(1)} ms`;
+    const res = await invoke("set_params", { edit: effectiveEdit(), slider, spans });
+    const roundTrip = performance.now() - t0;
+    const handlerMs = Number(res.handler_ms);
+    if (Number.isFinite(handlerMs)) devSpan.prev = { input_ms: t0 - inputAt, rt_ms: roundTrip, handler_ms: handlerMs };
+    statsEl.textContent = `Render: ${res.latency_ms.toFixed(1)} ms core\nRound-trip: ${roundTrip.toFixed(1)} ms`;
   } catch (e) {
     if (!String(e).includes("viewport not ready")) statsEl.textContent = `Render failed: ${e}`;
   } finally {

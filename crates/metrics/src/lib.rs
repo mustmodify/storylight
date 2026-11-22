@@ -44,6 +44,7 @@ use serde::Serialize;
 
 pub mod gpu;
 pub mod load;
+pub mod place;
 pub use gpu::{GpuProbe, GpuReading};
 
 /// A health **score**: a *decimal* on 0.0 (worst / F / red) .. 4.0 (best / A /
@@ -352,6 +353,11 @@ impl Monitor {
     /// The last sample's whole-machine CPU busy percent and this program's own share of the machine (percent). Both 0 before a sample.
     pub fn cpu_shares(&self) -> (f32, f32) {
         (self.last_busy, self.last_own)
+    }
+
+    /// [`Monitor::read_load`] with each disk's numbers beside it (#980), from one collection.
+    pub fn read_load_by_disk(&mut self) -> (load::LoadReading, Vec<load::DiskLoad>) {
+        self.load.read_by_disk()
     }
 
     /// How busy the disk and the GPU are right now (#975): readings only, never scored and never part of [`Health`]. A counter that

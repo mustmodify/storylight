@@ -207,7 +207,9 @@ fn per_photo_tools() -> &'static Vec<(String, bool)> {
             if name.starts_with("history_") || name == "stack_set" || name == "units_convert" || props.get("collection_id").is_none() {
                 continue;
             }
-            if props.get("filename").is_some() {
+            // these take one photo or a list alike (#935), so a selection serves them when no photo is in front; the others that have a filename are single-photo
+            let takes_a_list = ["histogram_get", "frame_metrics_get", "frame_analysis_get", "frame_render"].contains(&name);
+            if props.get("filename").is_some() && !takes_a_list {
                 out.push((name.to_string(), true));
             } else if props.get("filenames").is_some() {
                 out.push((name.to_string(), false));
@@ -303,7 +305,7 @@ fn raw_tools() -> Value {
     }
     // develop_set's setting names are DevelopEdit's own fields, so the list
     // cannot drift from the struct.
-    let names: Vec<String> = crate::mutations::develop::normalize(&Value::Null).keys().cloned().collect();
+    let names: Vec<String> = crate::commands::develop::normalize(&Value::Null).keys().cloned().collect();
     if let Some(tool) = all.as_array_mut().and_then(|l| l.iter_mut().find(|t| t["name"] == "develop_set")) {
         tool["inputSchema"]["properties"]["settings"]["description"] =
             json!(format!("Develop settings by name, in the units Develop shows. One or more of: {}.", names.join(", ")));
@@ -386,12 +388,12 @@ fn history_scope(
             let Some(p) = frame_file(&dir, f) else {
                 return Err(format!("{f} is not in this collection. Use frame_list."));
             };
-            Ok(crate::mutations::develop::scope(&p.to_string_lossy()))
+            Ok(crate::commands::develop::scope(&p.to_string_lossy()))
         }
         (None, Some(_)) | (Some(_), None) => {
             Err("To address one photo's Develop history pass both collection_id and filename.".into())
         }
-        (None, None) => Ok(scope.unwrap_or(crate::mutations::history::LIBRARY).to_string()),
+        (None, None) => Ok(scope.unwrap_or(crate::commands::history::LIBRARY).to_string()),
     }
 }
 
@@ -429,7 +431,7 @@ fn name_stack(cat: &Catalog, dir: &str, uuid: &str, name: &str) -> Result<(), St
         .map(|g| g.key.clone())
         .ok_or_else(|| format!("Stack {uuid} was not found in its collection after the edit."))?;
     bus_request(
-        crate::mutations::name::TOPIC,
+        crate::commands::name::TOPIC,
         json!({ "key": key, "name": name, "actor": Actor::Assistant }),
     )?;
     Ok(())
@@ -464,7 +466,7 @@ fn create_stack(cat: &Catalog, collection_id: &str, filenames: &[String], name: 
     let dir = collection_dir(cat, collection_id)?;
     check_members(&dir, filenames)?;
     let reply = bus_request(
-        crate::mutations::stack::TOPIC,
+        crate::commands::stack::TOPIC,
         json!({ "path": dir, "uuid": Value::Null, "images": filenames, "actor": Actor::Assistant }),
     )?;
     let uuid = reply.get("uuid").and_then(Value::as_str).ok_or("the stack request returned no stack id")?.to_string();
@@ -528,7 +530,7 @@ fn update_stack(
         }
         check_members(&dir, &set)?;
         bus_request(
-            crate::mutations::stack::TOPIC,
+            crate::commands::stack::TOPIC,
             json!({ "path": dir, "uuid": stack_id, "images": set, "actor": Actor::Assistant }),
         )?;
         summary.push(format!("now {} frame(s) (was {})", set.len(), stack.files.len()));
@@ -552,7 +554,7 @@ fn delete_stack(cat: &Catalog, stack_id: &str) -> Result<Value, String> {
     };
     let dir = stack_dir(&stack)?;
     bus_request(
-        crate::mutations::stack::TOPIC,
+        crate::commands::stack::TOPIC,
         json!({ "path": dir, "uuid": stack_id, "images": Value::Null, "actor": Actor::Assistant }),
     )?;
     Ok(text_reply(format!(
@@ -564,7 +566,7 @@ fn delete_stack(cat: &Catalog, stack_id: &str) -> Result<Value, String> {
 
 /// Undo or redo one step, by sending the same request Ctrl+Z / Ctrl+Shift+Z do.
 fn history_step(scope: &str, redo: bool, step: Option<i64>) -> Result<Value, String> {
-    let topic = if redo { crate::mutations::history::REDO } else { crate::mutations::history::UNDO };
+    let topic = if redo { crate::commands::history::REDO } else { crate::commands::history::UNDO };
     // Without a step id the assistant reverses only its own step; naming the id of the step on top is the
     // deliberate way to reverse anyone's (#379).
     let mut payload = json!({ "scope": scope, "actor": Actor::Assistant });
@@ -1613,7 +1615,7 @@ fn histogram_get(cat: &Catalog, collection_id: &str, filenames: &[String], edite
 /// The values of the given settings on a photo as Develop shows them now (a raw's capture sharpening included).
 fn shown_settings(cat: &Catalog, path: &str, settings: &serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
     let params = cat.develop_get(path).ok().flatten().map(|(j, _)| j).unwrap_or_default();
-    let (shown, _) = crate::mutations::develop::as_shown(&params, storylight_ingest::is_raw_path(std::path::Path::new(path)));
+    let (shown, _) = crate::commands::develop::as_shown(&params, storylight_ingest::is_raw_path(std::path::Path::new(path)));
     let mut out: serde_json::Map<String, Value> = settings.keys().filter_map(|k| shown.get(k).map(|v| (k.clone(), v.clone()))).collect();
     masks_to_interface(cat, path, &mut out);
     out
@@ -1849,6 +1851,31 @@ fn region_report(kind: &str, src: &std::path::Path, edit: &crate::DevelopEdit, w
     json!({ "kind": kind, "found": boxes.len(), "boxes": measured })
 }
 
+/// The photos a call names, one way everywhere (#935): `filename` (one photo) or `filenames` (several), not both; empty when neither is given.
+fn photo_names(args: Option<&Value>) -> Result<Vec<String>, String> {
+    let list = args.and_then(|a| a.get("filenames")).and_then(Value::as_array).map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>());
+    let one = args.and_then(|a| a.get("filename")).and_then(Value::as_str).filter(|s| !s.is_empty());
+    match (one, list) {
+        (Some(_), Some(_)) => Err("Pass filename (one photo) or filenames (several), not both.".into()),
+        (Some(n), None) => Ok(vec![n.to_string()]),
+        (None, list) => Ok(list.unwrap_or_default()),
+    }
+}
+
+/// The hue-by-saturation histogram of the pixels a mask selects, as text: the non-empty hue rows, then four saturation columns.
+fn hue_histogram_text(what: &str, bins: &[[u32; 4]; 12], used: u32, selected: u32) -> String {
+    let names = ["red", "orange", "yellow", "yellow-green", "green", "spring green", "cyan", "azure", "blue", "violet", "magenta", "rose"];
+    let mut out = format!(
+        "Colours in {what}, as a hue range mask reads them (the photo's own White Balance and Exposure on; {used} of the {selected} pixels the mask selects counted, blown and black ones left out). Rows are hue bins of 30 degrees centred on 0, 30, 60 ...; columns are saturation 0-25%, 25-50%, 50-75%, 75-100%.\n"
+    );
+    for (i, row) in bins.iter().enumerate() {
+        if row.iter().sum::<u32>() > 0 {
+            out.push_str(&format!("{:>3} deg {:<13} {:>7} {:>7} {:>7} {:>7}\n", i * 30, names[i], row[0], row[1], row[2], row[3]));
+        }
+    }
+    out
+}
+
 /// `develop_get`: each named photo's stored Develop edit as Develop shows it, JSON, in the
 /// order asked. A name that is not in the collection refuses the whole call.
 fn develop_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Result<Value, String> {
@@ -1866,13 +1893,13 @@ fn develop_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Resu
         .map(|(name, p)| {
             let path = p.to_string_lossy().into_owned();
             let params = cat.develop_get(&path).ok().flatten().map(|(j, _)| j).unwrap_or_default();
-            let (mut settings, changed) = crate::mutations::develop::as_shown(&params, storylight_ingest::is_raw_path(&p));
+            let (mut settings, changed) = crate::commands::develop::as_shown(&params, storylight_ingest::is_raw_path(&p));
             // The lens correction as the photo shows it (#688): its own choice, else the setting; and the profile its lens has.
             let own = settings.get("lens_correction").and_then(Value::as_bool);
             settings.insert("lens_correction".into(), json!(crate::lens::wanted(cat, own)));
             masks_to_interface(cat, &path, &mut settings);
             // What Auto proposed (#71): shown with whether a slider has been moved since ("edited").
-            let auto_edited = serde_json::from_str::<crate::DevelopEdit>(&params).ok().filter(|e| e.auto.is_some()).map(|e| crate::mutations::auto::is_edited(&e));
+            let auto_edited = serde_json::from_str::<crate::DevelopEdit>(&params).ok().filter(|e| e.auto.is_some()).map(|e| crate::commands::auto::is_edited(&e));
             let mut photo = json!({ "filename": name, "edited": !changed.is_empty(), "settings": settings, "changed": changed });
             if let Some(edited) = auto_edited {
                 photo["auto_edited"] = json!(edited);
@@ -2429,6 +2456,8 @@ struct RenderRequest<'a> {
     verbose: bool,
     /// A dry run (#646): these Develop settings on top of each frame's stored edit; nothing is stored.
     settings: Option<serde_json::Map<String, Value>>,
+    /// Draw this mask (its id, and whether as its grey alpha alone) over the one frame, as Develop's overlay does (#935).
+    mask: Option<(String, bool)>,
 }
 
 /// One JPEG `frame_render` wrote.
@@ -2699,6 +2728,12 @@ static RENDER_DEVELOPS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 fn frame_render(cat: &Catalog, collection_id: &str, req: RenderRequest) -> Result<Value, String> {
     let (dir, collection_name) = collection_row(cat, collection_id)?;
     let names = select_render_frames(cat, &dir, &req.filenames, req.flag, &req.exclude)?;
+    // a mask the photo lacks is refused before anything is drawn or written (#935)
+    if let Some((id, _)) = &req.mask {
+        let [name] = names.as_slice() else { return Err("mask goes with ONE photo: give filename, not a flag or a list.".into()) };
+        let src = frame_file(&dir, name).ok_or_else(|| format!("{name} is not in this collection."))?;
+        crate::export::mask_slot(cat, &pathkey::canon(&src.to_string_lossy()), id).map_err(|f| f.message())?;
+    }
     // The minimum-score check (TODO #156): score every requested frame first, so the
     // reply can show the whole spread and name exactly what was held back —
     // a soft frame once reached an album because nothing checked.
@@ -2760,9 +2795,10 @@ fn frame_render(cat: &Catalog, collection_id: &str, req: RenderRequest) -> Resul
         if cancel.is_set() {
             return Err(CANCELLED.into());
         }
-        let developed = match &req.settings {
-            Some(settings) => crate::export::develop_photo_settings(cat, &src_str, Some(big), &cancel, &mut |_, _| true, settings),
-            None => crate::export::develop_photo(cat, &src_str, Some(big), &cancel, &mut |_, _| true),
+        let developed = match (&req.mask, &req.settings) {
+            (Some((id, alpha)), settings) => crate::export::develop_photo_masked(cat, &src_str, Some(big), &cancel, settings.as_ref(), (id, *alpha)),
+            (None, Some(settings)) => crate::export::develop_photo_settings(cat, &src_str, Some(big), &cancel, &mut |_, _| true, settings),
+            (None, None) => crate::export::develop_photo(cat, &src_str, Some(big), &cancel, &mut |_, _| true),
         };
         let developed = match developed {
             Ok(d) => d,
@@ -2854,7 +2890,7 @@ fn out_dir_given(out_dir: Option<&str>) -> bool {
 /// Set or clear the pick/reject flag on frames (the P/X/U cull) from an
 /// assistant. It does not write the catalog itself: it sends the same `photo.flag.set`
 /// request the culling UI sends and waits for the flag receiver's reply
-/// (`mutations::flag`), which applies it, records it in the library history as
+/// (`commands::flag`), which applies it, records it in the library history as
 /// an assistant change ("Claude: Pick 3 frames"), and publishes `photo.flag.changed`
 /// so a running app repaints.
 fn update_frame(
@@ -2889,8 +2925,8 @@ fn update_frame(
     // `photo.flag.changed` fact a running app repaints from.
     let reply = storylight_bus::bus().call(
         storylight_bus::Message::backend(
-            crate::mutations::flag::TOPIC,
-            json!({ "paths": paths, "flag": crate::mutations::flag::word_of_flag(flag), "actor": Actor::Assistant, "seq": seq.to_string() }),
+            crate::commands::flag::TOPIC,
+            json!({ "paths": paths, "flag": crate::commands::flag::word_of_flag(flag), "actor": Actor::Assistant, "seq": seq.to_string() }),
         ),
         std::time::Duration::from_secs(30),
     )?;
@@ -3007,7 +3043,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 }
             }
             bus_request(
-                crate::mutations::order::TOPIC,
+                crate::commands::order::TOPIC,
                 json!({ "path": dir, "order": order, "actor": Actor::Assistant }),
             )?;
             Ok(text_reply(format!(
@@ -3051,7 +3087,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
             let label = args.and_then(|a| a.get("label")).cloned().ok_or("label is required: red, yellow, green, blue or purple, or null to clear it.")?;
             let reply = bus_request(
-                crate::mutations::label::TOPIC,
+                crate::commands::label::TOPIC,
                 json!({ "paths": paths, "label": label, "actor": Actor::Assistant }),
             )?;
             let n = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
@@ -3079,7 +3115,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
             let caption = args.and_then(|a| a.get("caption")).cloned().ok_or("caption is required: the text, or null to clear it.")?;
             let reply = bus_request(
-                crate::mutations::caption::TOPIC,
+                crate::commands::caption::TOPIC,
                 json!({ "paths": paths, "caption": caption, "actor": Actor::Assistant }),
             )?;
             let n = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
@@ -3115,7 +3151,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             if dry_run {
                 payload["dry_run"] = json!(true);
             }
-            let reply = bus_request(crate::mutations::tag::TOPIC, payload)?;
+            let reply = bus_request(crate::commands::tag::TOPIC, payload)?;
             let n = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
             let lines: Vec<String> = reply
                 .get("changes")
@@ -3149,7 +3185,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             if let Some(n) = text("name") {
                 payload["name"] = json!(n);
             }
-            let reply = bus_request(crate::mutations::collection::ADD, payload)?;
+            let reply = bus_request(crate::commands::collection::ADD, payload)?;
             let n = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
             Ok(text_reply(if n == 0 {
                 format!("Nothing changed: {} is already a collection.", pathkey::display(path))
@@ -3160,13 +3196,13 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
         "collection.name.set" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let name = text("name").ok_or("name is required.")?;
-            let reply = bus_request(crate::mutations::collection::RENAME, json!({ "path": dir, "name": name, "actor": Actor::Assistant }))?;
+            let reply = bus_request(crate::commands::collection::RENAME, json!({ "path": dir, "name": name, "actor": Actor::Assistant }))?;
             let n = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
             Ok(text_reply(if n == 0 { "Nothing changed: it already has that name.".to_string() } else { format!("Renamed the collection to {name}. ONE undoable step in the library history (history_undo, no scope).") }))
         }
         "collection.remove" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
-            bus_request(crate::mutations::collection::REMOVE, json!({ "path": dir, "actor": Actor::Assistant }))?;
+            bus_request(crate::commands::collection::REMOVE, json!({ "path": dir, "actor": Actor::Assistant }))?;
             Ok(text_reply(format!(
                 "Removed {} from the library. Nothing was deleted: its photos, flags and edits are still stored and no file was touched. ONE undoable step in the library history (history_undo brings it back).",
                 pathkey::display(&dir)
@@ -3230,7 +3266,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             if let Some(d) = text("out_dir") {
                 payload["out_dir"] = json!(d);
             }
-            let reply = bus_request(crate::mutations::photo_export::TOPIC, payload)?;
+            let reply = bus_request(crate::commands::photo_export::TOPIC, payload)?;
             let task = reply.get("task").and_then(Value::as_u64).unwrap_or(0);
             Ok(text_reply(format!(
                 "Exporting {} photo(s) as task {task} (task_cancel stops it). The JPEGs are written as the task goes, to new names only. When the files are written they are ONE undoable step in the library history (history_undo sends them to the Recycle Bin).",
@@ -3244,7 +3280,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             if names.is_empty() {
                 return Err("filenames is required: the photos to move (see frame_list).".into());
             }
-            let reply = bus_request(crate::mutations::photo_collection::SET, json!({ "from": from, "to": to, "files": names, "actor": Actor::Assistant }))?;
+            let reply = bus_request(crate::commands::photo_collection::SET, json!({ "from": from, "to": to, "files": names, "actor": Actor::Assistant }))?;
             let left: Vec<String> = reply.get("left_in_source").and_then(Value::as_array).map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default();
             let mut t = format!("Moved {} photo(s) from {} to {}. ONE undoable step in the library history (history_undo moves the files back).", names.len(), pathkey::display(&from), pathkey::display(&to));
             if !left.is_empty() {
@@ -3271,7 +3307,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             if dry_run {
                 payload["dry_run"] = json!(true);
             }
-            let reply = bus_request(crate::mutations::score::TOPIC, payload)?;
+            let reply = bus_request(crate::commands::score::TOPIC, payload)?;
             let n = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
             let score = args.and_then(|a| a.get("score")).and_then(Value::as_f64);
             let said = score.map_or("Cleared the hand score of".to_string(), |s| format!("Scored {s} on"));
@@ -3295,7 +3331,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 return Err(format!("Not applied: not found in this collection: {}. Use frame_list.", missing.join(", ")));
             }
             let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
-            let reply = bus_request(crate::mutations::shortlist::TOPIC, json!({ "paths": paths, "on": on, "actor": Actor::Assistant }))?;
+            let reply = bus_request(crate::commands::shortlist::TOPIC, json!({ "paths": paths, "on": on, "actor": Actor::Assistant }))?;
             let n = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
             Ok(text_reply(if n == 0 {
                 format!("Nothing changed: {} photo(s) were already {} the shortlist.", names.len(), if on { "on" } else { "off" })
@@ -3314,7 +3350,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 }
             };
             bus_request(
-                crate::mutations::cover::TOPIC,
+                crate::commands::cover::TOPIC,
                 json!({
                     "collection": dir,
                     "cover": file.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -3329,7 +3365,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
         "stack.reset" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             bus_request(
-                crate::mutations::stack::RESET,
+                crate::commands::stack::RESET,
                 json!({ "path": dir, "actor": Actor::Assistant }),
             )?;
             Ok(text_reply(
@@ -3344,12 +3380,12 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             )))
         }
         "models.list" => {
-            let reply = bus_request(crate::mutations::models::LIST, json!({}))?;
+            let reply = bus_request(crate::commands::models::LIST, json!({}))?;
             serde_json::to_string_pretty(&reply).map(text_reply).map_err(|e| e.to_string())
         }
         "models.download.run" => {
             let id = text("id").ok_or("id is required: the model to download (see models_list).")?;
-            let reply = bus_request(crate::mutations::models::DOWNLOAD, json!({ "id": id }))?;
+            let reply = bus_request(crate::commands::models::DOWNLOAD, json!({ "id": id }))?;
             if reply.get("already").and_then(Value::as_bool).unwrap_or(false) {
                 return Ok(text_reply(format!("The {id} model is already installed. Nothing to download.")));
             }
@@ -3365,13 +3401,27 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let filename = text("filename").or(if one.len() == 1 { Some(one[0].as_str()) } else { None }).ok_or("filename is required (one photo; a filenames list of one is fine).")?;
             let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
             let coord = |k: &str| args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: a per-edge proportion, 0 to 1 (x of the photo's width, y of its height, from the top-left)."));
+            // #935: with mask (a mask id of the photo) the answer is the histogram of the colours that mask selects; no spot is needed, and a box narrows it
+            if let Some(mask) = text("mask") {
+                let boxed = ["x", "y", "x2", "y2"].iter().any(|k| args.and_then(|a| a.get(k)).is_some());
+                let rect = if boxed {
+                    let (a, b) = agent_spot(coord("x")?, coord("y")?)?;
+                    let (c, d) = agent_spot(coord("x2")?, coord("y2")?)?;
+                    [a as f32, b as f32, c as f32, d as f32]
+                } else {
+                    [0.0, 0.0, 1.0, 1.0]
+                };
+                let (bins, used, of) = crate::export::develop_hue_histogram(&ctx.catalog, &file.to_string_lossy(), rect, Some(mask), &call_cancel()).map_err(|f| f.message())?;
+                let what = format!("the mask '{mask}' of {filename}{}", if boxed { ", inside the box given" } else { "" });
+                return Ok(text_reply(hue_histogram_text(&what, &bins, used, of)));
+            }
             let (fx, fy) = agent_spot(coord("x")?, coord("y")?)?;
             let at = place_text(&ctx.catalog, &file.to_string_lossy(), fx, fy);
             // #935: with x2 and y2 the answer is the colours in the box (x, y)-(x2, y2): a hue by saturation histogram
             if args.and_then(|a| a.get("x2")).is_some() || args.and_then(|a| a.get("y2")).is_some() {
                 let (fx2, fy2) = agent_spot(coord("x2")?, coord("y2")?)?;
                 let at2 = place_text(&ctx.catalog, &file.to_string_lossy(), fx2, fy2);
-                let (bins, used, of) = crate::export::develop_hue_histogram(&ctx.catalog, &file.to_string_lossy(), [fx as f32, fy as f32, fx2 as f32, fy2 as f32], &call_cancel()).map_err(|f| f.message())?;
+                let (bins, used, of) = crate::export::develop_hue_histogram(&ctx.catalog, &file.to_string_lossy(), [fx as f32, fy as f32, fx2 as f32, fy2 as f32], None, &call_cancel()).map_err(|f| f.message())?;
                 let names = ["red", "orange", "yellow", "yellow-green", "green", "spring green", "cyan", "azure", "blue", "violet", "magenta", "rose"];
                 let mut out = format!("Colours in the box {at} to {at2} of {filename}, as a hue range mask reads them (the photo's own White Balance and Exposure on; {used} of {of} pixels counted, blown and black ones left out). Rows are hue bins of 30 degrees centred on 0, 30, 60 ...; columns are saturation 0-25%, 25-50%, 50-75%, 75-100%.
 ");
@@ -3398,12 +3448,29 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let group = text("group").ok_or("group is required: sky, plants, person, water, building, ground or subject.")?;
             let source = frame_file(&dir, file).ok_or_else(|| format!("Not found in this collection: {file}. Use frame_list."))?;
             let reply = bus_request(
-                crate::mutations::mask::ADD,
+                crate::commands::mask::ADD,
                 json!({ "path": source.to_string_lossy(), "group": group, "name": text("name"), "actor": Actor::Assistant }),
             )?;
             let task = reply.get("task").and_then(Value::as_u64).unwrap_or(0);
             Ok(text_reply(format!(
                 "Started making the {group} mask of {file} (task {task}, shown in the Tasks panel; a few seconds). The model runs once and its selection is stored with the edit; when it finishes the mask is added to the photo's masks as ONE undoable step in the library history (history_undo, no scope). Check develop_get for the new mask (it adjusts nothing yet: set its local sliders with develop_set `masks`). If the photo is open in Develop it updates by itself."
+            )))
+        }
+        "develop.remove.run" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let file = text("filename").ok_or("filename is required: the photo to remove spots from (see frame_list).")?;
+            let source = frame_file(&dir, file).ok_or_else(|| format!("Not found in this collection: {file}. Use frame_list."))?;
+            // said now, not by a job that fails later: a spot stored with no model to fill it would sit unfilled
+            crate::fills_job::availability_for(args.and_then(|a| a.get("spots")), &storylight_library::subjects::model_dirs())?;
+            let spots = args.and_then(|a| a.get("spots")).cloned().ok_or("spots is required: a list of circles and brush strokes (an empty list with mode set takes them all away).")?;
+            let mut payload = json!({ "path": source.to_string_lossy(), "spots": spots, "actor": Actor::Assistant });
+            if let Some(m) = text("mode") {
+                payload["mode"] = json!(m);
+            }
+            let reply = bus_request(crate::commands::remove::RUN, payload)?;
+            let total = reply.get("spots").and_then(Value::as_u64).unwrap_or(0);
+            Ok(text_reply(format!(
+                "Stored the spots on {file}: {total} in its list now. The fill is made and drawn when the photo is open in the app (a few seconds, the first time the model starts a little longer); history_undo takes this call off as one step."
             )))
         }
         "develop.backdrop.smooth.run" => {
@@ -3423,23 +3490,23 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                     payload[key] = v.clone();
                 }
             }
-            let reply = bus_request(crate::mutations::backdrop::RUN, payload)?;
+            let reply = bus_request(crate::commands::backdrop::RUN, payload)?;
             let task = reply.get("task").and_then(Value::as_u64).unwrap_or(0);
-            let strength = reply.get("strength").and_then(Value::as_f64).unwrap_or(crate::mutations::backdrop::DEFAULT_STRENGTH);
+            let strength = reply.get("strength").and_then(Value::as_f64).unwrap_or(crate::commands::backdrop::DEFAULT_STRENGTH);
             Ok(text_reply(format!(
                 "Started \"{}\" on {} photo(s) (task {task}, shown in the Tasks panel, cancellable; a few seconds a photo). Each photo gets an ordinary mask of its wall and floor, less the subject and a margin around it, with Smooth at {strength:.0}; its cast shadows, grain and colour stay. When it ends the task's last line says the share of each frame it smoothed and what the mask is made of by class (a room shot shows a lot of bed and table), and every photo is changed as ONE undoable step in the library history (history_undo, no scope). Nothing is changed until then. The mask stays editable: develop_get lists it, develop_set `masks` changes its Smooth, Amount or Invert, the Masks card shows it. If a photo is open in Develop it updates by itself.",
-                crate::mutations::backdrop::MASK_NAME,
+                crate::commands::backdrop::MASK_NAME,
                 names.len()
             )))
         }
         "develop.vibe.remove" => {
             let name = text("name").ok_or("name is required: the vibe to delete (see develop_vibe_list).")?;
-            let reply = bus_request(crate::mutations::vibe::REMOVE, json!({ "name": name }))?;
+            let reply = bus_request(crate::commands::vibe::REMOVE, json!({ "name": name }))?;
             let gone = reply.get("deleted").and_then(Value::as_str).unwrap_or(name);
             Ok(text_reply(format!("Deleted the vibe \"{gone}\". No photo or edit was touched.")))
         }
         "develop.vibe.list" => {
-            let reply = bus_request(crate::mutations::vibe::LIST, json!({}))?;
+            let reply = bus_request(crate::commands::vibe::LIST, json!({}))?;
             let vibes = reply.get("vibes").and_then(Value::as_array).cloned().unwrap_or_default();
             // the built-ins first (built_in: true, with their group and a line), then the user's own
             serde_json::to_string_pretty(&vibes).map(text_reply).map_err(|e| e.to_string())
@@ -3450,7 +3517,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let file = text("filename").ok_or("filename is required: the photo whose settings to save.")?;
             let source = frame_file(&dir, file).ok_or_else(|| format!("Not found in this collection: {file}. Use frame_list."))?;
             let reply = bus_request(
-                crate::mutations::vibe::SET,
+                crate::commands::vibe::SET,
                 json!({ "name": name, "from": source.to_string_lossy(), "groups": strings("groups"), "actor": Actor::Assistant }),
             )?;
             let groups: Vec<String> = reply.get("groups").and_then(Value::as_array).map(|a| a.iter().filter_map(|g| g.as_str().map(str::to_string)).collect()).unwrap_or_default();
@@ -3484,7 +3551,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             if dry_run {
                 payload["dry_run"] = json!(true);
             }
-            let reply = bus_request(crate::mutations::auto::RUN, payload)?;
+            let reply = bus_request(crate::commands::auto::RUN, payload)?;
             if let Some(task) = reply.get("task").and_then(Value::as_u64) {
                 return Ok(text_reply(format!(
                     "Started Auto on {} photos (task {task}, shown in the Tasks panel, cancellable). When it finishes it is ONE undoable step in the library history (history_undo, no scope). Nothing is changed until then.",
@@ -3523,7 +3590,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             if dry_run {
                 payload["dry_run"] = json!(true);
             }
-            let reply = bus_request(crate::mutations::vibe::RUN, payload)?;
+            let reply = bus_request(crate::commands::vibe::RUN, payload)?;
             let changed = reply.get("changed").and_then(Value::as_u64).unwrap_or(0);
             if let Some(task) = reply.get("task").and_then(Value::as_u64) {
                 return Ok(text_reply(format!(
@@ -3572,7 +3639,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             if dry_run {
                 payload["dry_run"] = json!(true);
             }
-            let reply = bus_request(crate::mutations::look_match::RUN, payload)?;
+            let reply = bus_request(crate::commands::look_match::RUN, payload)?;
             if let Some(task) = reply.get("task").and_then(Value::as_u64) {
                 return Ok(text_reply(format!(
                     "Started matching {} photos to the look of {from_name} (task {task}, shown in the Tasks panel, cancellable; about two seconds a photo). When it finishes it is ONE undoable step in the library history (history_undo, no scope) and the task's end says how many could not fully match. Nothing is changed until then.",
@@ -3609,13 +3676,13 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 let groups = strings("groups");
                 let mode = text("mode").unwrap_or("set");
                 let reply = bus_request(
-                    crate::mutations::develop::TOPIC,
+                    crate::commands::develop::TOPIC,
                     json!({ "paths": paths, "from": source.to_string_lossy(), "groups": groups, "mode": mode, "actor": Actor::Assistant }),
                 )?;
                 let changed = reply.get("changed").and_then(Value::as_u64).unwrap_or(0);
-                let chosen: Vec<&str> = crate::mutations::develop::GROUPS
+                let chosen: Vec<&str> = crate::commands::develop::GROUPS
                     .iter()
-                    .filter(|(n, ..)| if groups.is_empty() { crate::mutations::develop::DEFAULT_GROUPS.contains(n) } else { groups.iter().any(|g| g.eq_ignore_ascii_case(n)) })
+                    .filter(|(n, ..)| if groups.is_empty() { crate::commands::develop::DEFAULT_GROUPS.contains(n) } else { groups.iter().any(|g| g.eq_ignore_ascii_case(n)) })
                     .map(|(_, l, _)| *l)
                     .collect();
                 return Ok(text_reply(if changed == 0 {
@@ -3634,8 +3701,8 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                     let filename = text("filename").ok_or("flatten goes with filename (the one photo whose mask it is).")?;
                     let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
                     let path = file.to_string_lossy().into_owned();
-                    let masks = crate::mutations::mask::masks_of(&ctx.catalog, &path)?;
-                    let flat = crate::mutations::mask::flatten(&ctx.catalog, &path, &masks, mask_id, None)?;
+                    let masks = crate::commands::mask::masks_of(&ctx.catalog, &path)?;
+                    let flat = crate::commands::mask::flatten(&ctx.catalog, &path, &masks, mask_id, None)?;
                     let mut m = serde_json::Map::new();
                     m.insert("masks".into(), Value::Array(flat));
                     Some(m)
@@ -3689,7 +3756,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 if !per_photo.is_empty() {
                     payload["per_photo"] = Value::Object(per_photo);
                 }
-                let reply = bus_request(crate::mutations::develop::TOPIC, payload)?;
+                let reply = bus_request(crate::commands::develop::TOPIC, payload)?;
                 let changed = reply.get("changed").and_then(Value::as_u64).unwrap_or(0);
                 let keys: Vec<&str> = settings.keys().map(String::as_str).collect();
                 let lines: String = names
@@ -3735,7 +3802,7 @@ Before -> after:
                 masks_from_interface(&ctx.catalog, &path, &mut converted)?;
             }
             let settings = &converted;
-            crate::mutations::develop::check_settings(settings)?;
+            crate::commands::develop::check_settings(settings)?;
             let stored: Value = ctx
                 .catalog
                 .develop_get(&path)
@@ -3743,7 +3810,7 @@ Before -> after:
                 .flatten()
                 .and_then(|(j, _)| serde_json::from_str(&j).ok())
                 .unwrap_or(Value::Null);
-            let before = crate::mutations::develop::normalize(&stored);
+            let before = crate::commands::develop::normalize(&stored);
             let mut merged = match &stored {
                 Value::Object(m) => m.clone(),
                 _ => serde_json::Map::new(),
@@ -3751,13 +3818,13 @@ Before -> after:
             for (k, v) in settings {
                 merged.insert(k.clone(), v.clone());
             }
-            let after = crate::mutations::develop::normalize(&Value::Object(merged));
+            let after = crate::commands::develop::normalize(&Value::Object(merged));
             if before == after {
                 return Ok(text_reply(format!("{filename} already has those settings; nothing changed.")));
             }
             let shown_before = shown_settings(&ctx.catalog, &path, settings);
             let reply = bus_request(
-                crate::mutations::develop::TOPIC,
+                crate::commands::develop::TOPIC,
                 json!({ "path": path, "before": before, "after": after, "actor": Actor::Assistant }),
             )?;
             let changed = reply.get("changed").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
@@ -3956,9 +4023,12 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 },
                 Some("frame_metrics_get") => match text("collection_id") {
                     Some(id) => {
-                        let names = strings("filenames");
+                        let names = match photo_names(args) {
+                            Ok(n) => n,
+                            Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                        };
                         if names.is_empty() {
-                            Err("filenames is required (one or more frame filenames).".into())
+                            Err("filename (one frame) or filenames (several) is required.".into())
                         } else {
                             with_wait_note(|| frame_metrics_get(&ctx.catalog, id, &names))
                         }
@@ -3974,10 +4044,11 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         Some(other) => Err(format!("region is \"frame\" (default), \"face\" or \"person\", not \"{other}\".")),
                     }
                     .and_then(|region| {
+                        let names = photo_names(args)?;
                         histogram_get(
                             &ctx.catalog,
                             id,
-                            &strings("filenames"),
+                            &names,
                             args.and_then(|a| a.get("edited")).and_then(Value::as_bool).unwrap_or(true),
                             int("long_edge").unwrap_or(1024).clamp(256, 4096) as u32,
                             region,
@@ -3988,19 +4059,22 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 Some("develop_get") => match text("collection_id") {
                     Some(id) => {
                         // #935: filename (one photo) or filenames, like develop_set
-                        let mut names = strings("filenames");
-                        if names.is_empty() {
-                            names = text("filename").map(|n| vec![n.to_string()]).unwrap_or_default();
-                        }
+                        let names = match photo_names(args) {
+                            Ok(n) => n,
+                            Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                        };
                         develop_get(&ctx.catalog, id, &names)
                     }
                     None => Err("collection_id is required (see collection_list).".into()),
                 },
                 Some("frame_analysis_get") => match text("collection_id") {
                     Some(id) => {
-                        let names = strings("filenames");
+                        let names = match photo_names(args) {
+                            Ok(n) => n,
+                            Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                        };
                         if names.is_empty() {
-                            Err("filenames is required (one or more frame filenames).".into())
+                            Err("filename (one frame) or filenames (several) is required.".into())
                         } else {
                             with_wait_note(|| frame_analysis_get(&ctx.catalog, id, &names))
                         }
@@ -4089,8 +4163,20 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                             .unwrap_or_default();
                         let settings: Result<Option<serde_json::Map<String, Value>>, String> = match args.and_then(|a| a.get("settings")) {
                             None | Some(Value::Null) => Ok(None),
-                            Some(Value::Object(m)) if !m.is_empty() => crate::mutations::develop::check_settings(m).map(|()| Some(m.clone())),
+                            Some(Value::Object(m)) if !m.is_empty() => crate::commands::develop::check_settings(m).map(|()| Some(m.clone())),
                             Some(_) => Err("settings is an object of Develop settings, e.g. {\"exposure\": 0.5} (the keys develop_set takes).".to_string()),
+                        };
+                        // #935: mask = one photo's mask id, drawn over it (red, or overlay "alpha"), as crop_get does
+                        let mask: Result<Option<(String, bool)>, String> = match text("mask") {
+                            None => Ok(None),
+                            Some(m) => {
+                                let named = photo_names(args).map(|n| n.len()).unwrap_or(0);
+                                if named != 1 {
+                                    Err("mask goes with ONE photo: give filename (or one name in filenames), not a flag or a list.".to_string())
+                                } else {
+                                    Ok(Some((m.to_string(), text("overlay") == Some("alpha"))))
+                                }
+                            }
                         };
                         let dry = settings.as_ref().ok().and_then(|s| s.as_ref()).map(|m| m.keys().cloned().collect::<Vec<_>>().join(", "));
                         let several = !listed.is_empty();
@@ -4105,7 +4191,10 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                     &ctx.catalog,
                                     id,
                                     RenderRequest {
-                                        filenames: strings("filenames"),
+                                        filenames: match photo_names(args) {
+                                            Ok(n) => n,
+                                            Err(e) => return Err(e),
+                                        },
                                         flag,
                                         exclude: strings("exclude"),
                                         edges,
@@ -4119,6 +4208,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                             .map(|v| v.clamp(0.0, 4.0) as f32),
                                         verbose: args.and_then(|a| a.get("verbose")).and_then(Value::as_bool).unwrap_or(false),
                                         settings: settings?,
+                                        mask: mask?,
                                     },
                                 )
                             })
@@ -4275,6 +4365,7 @@ fn serve_lines(reader: impl std::io::BufRead, writer: impl Write + Send + 'stati
 fn serve_lines_watched(reader: impl std::io::BufRead, writer: impl Write + Send + 'static, ctx: &McpCtx, idle: &Arc<crate::mcp_pipe::Idle>) {
     use std::sync::{Arc, Mutex};
     let writer = Arc::new(Mutex::new(writer));
+    let conn = crate::mcp_calls::new_conn(); // #985: this connection's calls are the assistant's outstanding ones, until they end or it closes
     let running: Arc<Mutex<std::collections::HashMap<String, storylight_pipeline::CancelFlag>>> = Default::default();
     let mut warned_no_id = false;
     for line in crate::mcp_pipe::capped_lines(reader, crate::mcp_pipe::MAX_LINE) {
@@ -4341,6 +4432,7 @@ fn serve_lines_watched(reader: impl std::io::BufRead, writer: impl Write + Send 
                     task
                 });
                 let (writer, running, ctx, idle_call) = (writer.clone(), running.clone(), ctx.clone(), idle.clone());
+                let outstanding = crate::mcp_calls::begin(conn);
                 idle.call_started();
                 let spawned = std::thread::Builder::new().name("mcp-call".into()).spawn(move || {
                     let reply = respond_cancellable(&msg, &ctx, &flag, task.as_ref().map(|t| t.id()));
@@ -4360,6 +4452,7 @@ fn serve_lines_watched(reader: impl std::io::BufRead, writer: impl Write + Send 
                         let _ = w.write_all(line.as_bytes()).and_then(|_| w.flush());
                     }
                     idle_call.call_ended();
+                    drop(outstanding);
                 });
                 if let Err(e) = spawned {
                     idle.call_ended();
@@ -4379,6 +4472,7 @@ fn serve_lines_watched(reader: impl std::io::BufRead, writer: impl Write + Send 
     for flag in running.lock().unwrap_or_else(|p| p.into_inner()).values() {
         flag.set(); // the client is gone: nobody wants what is still running
     }
+    crate::mcp_calls::end_conn(conn);
 }
 
 /// Non-Windows stub: a Unix port swaps the named pipe for a socket here.
@@ -4498,6 +4592,108 @@ mod tests {
         assert_eq!(said(json!({"screen": "stack", "detail": "Elk Falls"})), "stack (Elk Falls)", "no mode key at all");
         assert_eq!(said(json!({"screen": "develop", "detail": null, "mode": null})), "develop");
         assert_eq!(said(json!({"screen": "stack", "detail": null, "mode": "preview"})), "stack: preview");
+    }
+
+    /// #935: every tool that names photos takes `filename` (one) or `filenames` (several), the same way, and refuses both.
+    #[test]
+    fn photo_names_take_filename_or_filenames_not_both() {
+        assert_eq!(photo_names(Some(&json!({"filename": "a.cr3"}))).unwrap(), vec!["a.cr3"]);
+        assert_eq!(photo_names(Some(&json!({"filenames": ["a.cr3", "b.cr3"]}))).unwrap(), vec!["a.cr3", "b.cr3"]);
+        assert!(photo_names(Some(&json!({}))).unwrap().is_empty());
+        assert!(photo_names(None).unwrap().is_empty());
+        let both = photo_names(Some(&json!({"filename": "a.cr3", "filenames": ["b.cr3"]}))).unwrap_err();
+        assert!(both.contains("filename") && both.contains("filenames") && both.contains("not both"), "{both}");
+    }
+
+    /// #935: the tool list says it too: each of these tools lists both arguments, and none makes `filenames` required.
+    #[test]
+    fn the_photo_naming_tools_list_filename_and_filenames() {
+        let all = listed_tools();
+        for name in ["histogram_get", "frame_metrics_get", "frame_analysis_get", "frame_render", "develop_get", "crop_get"] {
+            let t = all.as_array().unwrap().iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("{name} is not listed"));
+            let props = t["inputSchema"]["properties"].as_object().unwrap();
+            assert!(props.contains_key("filename") && props.contains_key("filenames"), "{name} takes filename and filenames");
+            let required = t["inputSchema"]["required"].as_array().cloned().unwrap_or_default();
+            assert!(!required.iter().any(|r| r == "filenames"), "{name} does not require filenames");
+        }
+    }
+
+    /// #935: develop_hue_get with a mask id: the hue-by-saturation histogram of the colours the mask selects (a box narrows it further); a mask the
+    /// photo lacks is refused.
+    #[test]
+    fn develop_hue_get_reads_the_colours_inside_a_mask() {
+        let _own = crate::export::engine_test_lock();
+        let root = std::env::temp_dir().join(format!("sl-mcp-huemask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        // left half red, right half green
+        image::RgbImage::from_fn(640, 480, |x, _| if x < 320 { image::Rgb([200, 40, 40]) } else { image::Rgb([40, 200, 40]) }).save(coll.join("a.png")).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, _, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let p_a = pathkey::canon(&coll.join("a.png").to_string_lossy());
+        cat.transaction(|tx| tx.set_exif(&p_a, None, None, None, Some(640), Some(480))).unwrap();
+        // a circle on the red half only (stored form: percent, both radii of the height)
+        cat.develop_set(&p_a, r#"{"masks":[{"id":"left","name":"Left","components":[{"op":"add","kind":"radial","cx":25.0,"cy":50.0,"rx":30.0,"ry":30.0}]}]}"#).unwrap();
+        let (all, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "x": 0.0, "y": 0.0, "x2": 1.0, "y2": 1.0}));
+        assert!(!e && all.contains("red") && all.contains("green"), "the whole photo has both: {all}");
+        let (t, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "mask": "left"}));
+        assert!(!e, "a mask id needs no spot: {t}");
+        assert!(t.contains("red") && !t.contains("green") && t.contains("mask"), "only the red half is inside the mask: {t}");
+        let (t, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "mask": "ghost"}));
+        assert!(e && t.contains("no mask 'ghost'"), "{t}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #935: frame_render draws a mask over the photo like Develop's overlay (red where it selects), for ONE photo; a mask the photo lacks, or
+    /// a mask with several photos, is refused before anything is drawn; the plain render is untouched.
+    #[test]
+    fn frame_render_draws_a_mask_overlay_when_asked() {
+        let _own = crate::export::engine_test_lock();
+        let root = std::env::temp_dir().join(format!("sl-mcp-maskrender-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        for f in ["a.png", "b.png"] {
+            image::RgbImage::from_fn(640, 480, |_, _| image::Rgb([110, 120, 130])).save(coll.join(f)).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, _, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let p_a = pathkey::canon(&coll.join("a.png").to_string_lossy());
+        cat.transaction(|tx| tx.set_exif(&p_a, None, None, None, Some(640), Some(480))).unwrap();
+        // stored form: percent across / down, both radii of the height (a 192 px circle in the middle of 640 x 480)
+        cat.develop_set(&p_a, r#"{"masks":[{"id":"m1","name":"Middle","components":[{"op":"add","kind":"radial","cx":50.0,"cy":50.0,"rx":40.0,"ry":40.0}]}]}"#).unwrap();
+        let render = |out: &str, extra: Value| {
+            let mut args = json!({"collection_id": cid, "filename": "a.png", "long_edge": 480, "out_dir": root.join(out).to_string_lossy()});
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            call(&ctx, "frame_render", args)
+        };
+        let (t, e) = render("plain", json!({}));
+        assert!(!e, "{t}");
+        let (t, e) = render("red", json!({"mask": "m1"}));
+        assert!(!e, "{t}");
+        let px = |out: &str, x: u32, y: u32| image::open(root.join(out).join("a.jpg")).unwrap().to_rgb8().get_pixel(x, y).0;
+        let (plain, red) = (px("plain", 240, 180), px("red", 240, 180));
+        assert!(red[0] as i32 - plain[0] as i32 > 25 && red[2] as i32 <= plain[2] as i32 + 5, "inside the mask the picture is red-tinted: {plain:?} -> {red:?}");
+        assert_eq!(px("plain", 5, 5), px("red", 5, 5), "outside the mask it is untouched");
+        let (t, e) = render("alpha", json!({"mask": "m1", "overlay": "alpha"}));
+        assert!(!e, "{t}");
+        let (inside, outside) = (px("alpha", 240, 180), px("alpha", 5, 5));
+        assert!(inside[0] > 200 && outside[0] < 40, "alpha: white where the mask selects, black elsewhere: {inside:?} {outside:?}");
+        // the engine is parked after a masked render: the NEXT plain render must not still show the mask
+        let (t, e) = render("after", json!({}));
+        assert!(!e, "{t}");
+        assert_eq!((px("after", 240, 180), px("after", 5, 5)), (plain, px("plain", 5, 5)), "a plain render after an overlay one is the plain render again");
+        let (t, e) = render("nope", json!({"mask": "ghost"}));
+        assert!(e && t.contains("no mask 'ghost'"), "{t}");
+        let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": ["a.png", "b.png"], "mask": "m1", "out_dir": root.join("two").to_string_lossy()}));
+        assert!(e && t.contains("ONE photo"), "a mask goes with ONE photo: {t}");
+        assert!(!root.join("nope").join("a.jpg").exists(), "a refused call writes nothing");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Every tool in tools.json reaches a `tools/call` arm: called with no
@@ -5409,7 +5605,7 @@ mod tests {
             let img = image::open(root.join(out).join(f)).unwrap().to_rgb8();
             img.pixels().map(|p| p.0.iter().map(|c| *c as f64).sum::<f64>() / 3.0).sum::<f64>() / (img.width() * img.height()) as f64
         };
-        let library = || cat.history_list(crate::mutations::history::LIBRARY, 500).unwrap().len();
+        let library = || cat.history_list(crate::commands::history::LIBRARY, 500).unwrap().len();
         let steps = library();
         let (t, e) = run("dry-plain", json!({"filenames": ["a.png"], "long_edge": 256}));
         assert!(!e, "{t}");
@@ -6297,7 +6493,7 @@ mod tests {
             let j = cat.develop_get(&p).unwrap().map(|(j, _)| j).unwrap_or_default();
             serde_json::from_str::<Value>(&j).ok().and_then(|v| v.get(key).and_then(Value::as_f64)).unwrap_or(0.0)
         };
-        let library = || cat.history_list(crate::mutations::history::LIBRARY, 500).unwrap().len();
+        let library = || cat.history_list(crate::commands::history::LIBRARY, 500).unwrap().len();
         let steps_before = library();
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["b.jpg", "c.jpg"], "settings": {"exposure": 0.3, "temp": 5}}));
         assert!(!e, "develop_set on two photos failed: {t}");
@@ -6432,7 +6628,7 @@ mod tests {
         assert!(g["photos"][1].get("auto_edited").is_none() && g["photos"][1]["settings"].get("auto").is_none(), "a photo with no proposal shows none: {g}");
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "a.jpg", "settings": {"auto": {"proposed": {"exposure": 1}, "strength": 100}}}));
         assert!(e && t.contains("auto"), "the proposal is not set by hand: {t}");
-        let reply = bus_request(crate::mutations::auto::STRENGTH, json!({"paths": [path_of("a.jpg")], "strength": 50.0, "actor": Actor::Assistant})).unwrap();
+        let reply = bus_request(crate::commands::auto::STRENGTH, json!({"paths": [path_of("a.jpg")], "strength": 50.0, "actor": Actor::Assistant})).unwrap();
         assert_eq!(reply["changed"], 1, "{reply}");
         let eight = || ((value("a.jpg", "exposure") * 100.0).round() / 100.0, value("a.jpg", "contrast"), value("a.jpg", "highlights"), value("a.jpg", "shadows"), value("a.jpg", "vibrance"));
         assert_eq!(eight(), (0.4, 20.0, -10.0, 5.0, 15.0), "half the proposal");
@@ -6452,8 +6648,8 @@ mod tests {
         assert!(!e);
         let (g, _) = got(json!(["a.jpg"]));
         assert_eq!(g["photos"][0]["auto_edited"], true, "one slider moved by hand: {g}");
-        assert!(bus_request(crate::mutations::auto::STRENGTH, json!({"paths": [path_of("a.jpg"), path_of("c.jpg")], "strength": 50.0})).unwrap_err().contains("c.jpg"), "a photo with no proposal refuses the whole call and is named");
-        assert!(bus_request(crate::mutations::auto::STRENGTH, json!({"paths": [path_of("a.jpg")], "strength": 120.0})).is_err(), "strength is 0 to 100");
+        assert!(bus_request(crate::commands::auto::STRENGTH, json!({"paths": [path_of("a.jpg"), path_of("c.jpg")], "strength": 50.0})).unwrap_err().contains("c.jpg"), "a photo with no proposal refuses the whole call and is named");
+        assert!(bus_request(crate::commands::auto::STRENGTH, json!({"paths": [path_of("a.jpg")], "strength": 120.0})).is_err(), "strength is 0 to 100");
         // a paste leaves the proposal out
         let (_, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "copy_from": "a.jpg", "filenames": ["c.jpg"]}));
         assert!(!e);
@@ -6547,7 +6743,7 @@ mod tests {
             a["masks"] = json!([lips(17)]);
             a
         };
-        let e = bus_request(crate::mutations::develop::TOPIC, json!({"path": p, "before": serde_json::from_str::<Value>(&stored).unwrap(), "after": after})).unwrap_err();
+        let e = bus_request(crate::commands::develop::TOPIC, json!({"path": p, "before": serde_json::from_str::<Value>(&stored).unwrap(), "after": after})).unwrap_err();
         assert!(e.contains("mask 'lips' has 17 components"), "the Develop screen's write is held to the same limit: {e}");
         assert_eq!(cat.develop_get(&p).unwrap().unwrap().0, stored, "and stores nothing");
         // #935: the stored form is percent (across / down; both radii of the height), the interface's pixels come back as they went in
@@ -6579,14 +6775,14 @@ mod tests {
         let (_, e) = call(&ctx, "units_convert", json!({"from": "percent", "to": "pixels", "points": [[1, 1]]}));
         assert!(e, "a photo or its size is needed");
         // Flatten: the 16 components become one raster that selects the same places (the CPU grid, so the same alpha), one undo step
-        let flat = crate::mutations::mask::flatten(&cat, &p, &masks_of("c.jpg"), "lips", Some(1.5)).unwrap();
+        let flat = crate::commands::mask::flatten(&cat, &p, &masks_of("c.jpg"), "lips", Some(1.5)).unwrap();
         assert_eq!(flat[0]["components"].as_array().unwrap().len(), 1);
         assert_eq!(flat[0]["components"][0]["kind"], "raster");
         let rid = flat[0]["components"][0]["raster"].as_str().unwrap().to_string();
         let row = cat.mask_raster_get(&rid).unwrap().expect("the raster is stored");
         assert_eq!((row.w, row.h), (1024, 683), "the picture's shape, 1024 on the long side");
         assert!(row.alpha[(341 * 1024 + 512) as usize] > 200 && row.alpha[(341 * 1024 + 8) as usize] == 0, "selected inside a ring, nothing far from them");
-        assert!(crate::mutations::mask::flatten(&cat, &p, &masks_of("c.jpg"), "nope", Some(1.5)).unwrap_err().contains("no mask with the id"));
+        assert!(crate::commands::mask::flatten(&cat, &p, &masks_of("c.jpg"), "nope", Some(1.5)).unwrap_err().contains("no mask with the id"));
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "flatten": "lips"}));
         if e {
             assert!(t.contains("size is not known"), "the only way a flatten of places fails here: {t}");
@@ -6596,7 +6792,7 @@ mod tests {
         let colour = json!({"id": "c1", "name": "Skin", "components": [{"op": "add", "kind": "hue", "hue": 10.0, "width": 20.0, "min_sat": 10.0}]});
         let (_, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [colour]}}));
         assert!(!e);
-        let why = crate::mutations::mask::flatten(&cat, &p, &masks_of("c.jpg"), "c1", Some(1.5)).unwrap_err();
+        let why = crate::commands::mask::flatten(&cat, &p, &masks_of("c.jpg"), "c1", Some(1.5)).unwrap_err();
         assert!(why.contains("'Skin' reads the photo's colours"), "a colour range is refused by name: {why}");
         // #936: a polygon and a turned radial (per-edge proportions) round-trip, and the reply says where each landed in both units; fewer than 3 points and more than 256 are refused by name
         let shapes = json!([{"id": "sh", "name": "Shapes", "components": [

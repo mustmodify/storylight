@@ -246,10 +246,14 @@
         },
         "filenames": {
           "type": "array",
-          "description": "Photo filenames within the collection (e.g. '_T1A7392.CR3'), 1 to 16.",
+          "description": "Photo filenames within the collection (e.g. '_T1A7392.CR3'), 1 to 16. Or give filename for one photo.",
           "items": {
             "type": "string"
           }
+        },
+        "filename": {
+          "type": "string",
+          "description": "One photo's filename within the collection; the same as a filenames list of one. Pass filename or filenames, not both."
         },
         "edited": {
           "type": "boolean",
@@ -270,8 +274,7 @@
         }
       },
       "required": [
-        "collection_id",
-        "filenames"
+        "collection_id"
       ],
       "additionalProperties": false
     }
@@ -288,15 +291,18 @@
         },
         "filenames": {
           "type": "array",
-          "description": "Frame filenames within the collection (e.g. '_T1A7392.CR3').",
+          "description": "Frame filenames within the collection (e.g. '_T1A7392.CR3'). Or give filename for one photo.",
           "items": {
             "type": "string"
           }
+        },
+        "filename": {
+          "type": "string",
+          "description": "One photo's filename within the collection; the same as a filenames list of one. Pass filename or filenames, not both."
         }
       },
       "required": [
-        "collection_id",
-        "filenames"
+        "collection_id"
       ],
       "additionalProperties": false
     }
@@ -341,15 +347,18 @@
         },
         "filenames": {
           "type": "array",
-          "description": "Frame filenames within the collection (e.g. '_T1A7392.CR3').",
+          "description": "Frame filenames within the collection (e.g. '_T1A7392.CR3'). Or give filename for one photo.",
           "items": {
             "type": "string"
           }
+        },
+        "filename": {
+          "type": "string",
+          "description": "One photo's filename within the collection; the same as a filenames list of one. Pass filename or filenames, not both."
         }
       },
       "required": [
-        "collection_id",
-        "filenames"
+        "collection_id"
       ],
       "additionalProperties": false
     }
@@ -400,6 +409,10 @@
             "type": "string"
           }
         },
+        "filename": {
+          "type": "string",
+          "description": "One photo's filename within the collection; the same as a filenames list of one. Pass filename or filenames, not both."
+        },
         "flag": {
           "type": "string",
           "description": "Render every frame with this flag - 'pick', 'reject' or 'unflagged' - instead of typing the filenames (not together with filenames)."
@@ -445,6 +458,18 @@
         "settings": {
           "type": "object",
           "description": "A dry run: Develop settings (the same keys as develop_set) put on top of each frame's stored edit for this render only. Nothing is saved."
+        },
+        "mask": {
+          "type": "string",
+          "description": "A mask's id from develop_get (ONE photo: filename): the render is drawn with that mask shown red where it selects, as Develop's overlay does. A mask the photo lacks is refused."
+        },
+        "overlay": {
+          "type": "string",
+          "enum": [
+            "red",
+            "alpha"
+          ],
+          "description": "With mask: 'red' (default) over the photo, or 'alpha' the mask's own grey values alone (white = fully selected)."
         }
       },
       "required": [

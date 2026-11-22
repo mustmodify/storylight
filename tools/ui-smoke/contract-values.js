@@ -86,6 +86,7 @@ const NOT_IN_CRS = {
   clarity: "no Lightroom unit match measured",
   dehaze: "no Lightroom unit match measured",
   encrisp: "ours alone",
+  removals: "Lightroom cannot redo our fill, so the spots are not written as RetouchAreas (#913, docs/design/remove.md)",
   curve_highlights: "the parametric curve is not mapped",
   curve_lights: "the parametric curve is not mapped",
   curve_darks: "the parametric curve is not mapped",
@@ -108,6 +109,7 @@ const NOT_ON_PAGE = {
   profile: "set by the profile picker through its own command, not a slider",
   lens_correction: "set by the lens-correction toggle through its own command",
   masks: "edited by the mask panel (mask commands), not a slider row",
+  removals: "the spots are placed on the photo and edited by the Remove tool (#913, slice 3c); until then develop.remove.run puts them on",
 };
 
 /// The number after `label` in `line` (`min: -100`), if there is one.

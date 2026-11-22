@@ -17,6 +17,8 @@
 //! - [`refine`]: the colour guided filter, which moves a low-resolution
 //!   mask's edges onto the full-resolution photo's edges.
 //! - [`tile`]: overlapping tiles and seam-free stitching.
+//! - [`denoise`]: a fixed-size denoiser run over a whole image in raised-cosine-blended tiles (#933); [`scunet`]: the model
+//!   (DirectML) and the wrapper that feeds it gamma-encoded, white-balanced values.
 //!
 //! Models are not in git. `crates/vision/MODELS.md` lists each one's source
 //! URL, size, sha256 and licence, and `crates/vision/fetch-models.ps1`
@@ -31,6 +33,7 @@ pub mod ade20k;
 pub mod clip;
 pub mod clip_text;
 pub mod clip_words;
+pub mod denoise;
 pub mod facemesh;
 pub mod geom;
 pub mod matting;
@@ -41,6 +44,7 @@ pub mod refine;
 pub mod remove;
 pub mod removals;
 pub mod rtdetr;
+pub mod scunet;
 pub mod segment;
 pub mod tile;
 pub mod yolo;

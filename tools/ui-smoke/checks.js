@@ -245,7 +245,7 @@
       developState.contrast = 40;
       paintAuto();
       ok("putting the slider back is not edited any more", document.getElementById("dev-auto-note").textContent === "");
-      // the same rounding as the backend (mutations::auto::applied tests the same numbers)
+      // the same rounding as the backend (commands::auto::applied tests the same numbers)
       ok("autoApplied rounds as the slider does: Exposure to the hundredth, the rest whole, halves away from zero",
         autoApplied("exposure", 0.8, 50) === 0.4 && autoApplied("exposure", 0.37, 33) === 0.12 && autoApplied("contrast", 41, 50) === 21 && autoApplied("highlights", -41, 50) === -21 && Object.is(autoApplied("blacks", -1, 10), 0));
       // release the slider: one request, the percent, for this photo
@@ -2744,6 +2744,10 @@
       clearTimeout(renderRefreshTimers.get(renderTickKey("E:/x/rf-a.cr3")));
       renderRefreshTimers.delete(renderTickKey("E:/x/rf-a.cr3"));
       ok("an edit puts a spinner on that photo's tile, and on no other", spin("a") && !spin("b") && !spin("c"));
+      const waitingPaths = (window.__slWaiting ||= () => { const c = window.__SL_CALLS.filter((x) => x.cmd === "bus_publish" && x.args.topic === "attention/waiting"); return c.length ? c[c.length - 1].args.payload.paths : null; });
+      ok("(#985) a tile's spinner is a visible wait: the page reports its photo, and only it", JSON.stringify(waitingPaths()) === JSON.stringify(["E:/x/rf-a.cr3"]), JSON.stringify(waitingPaths()));
+      { const n = window.__SL_CALLS.filter((x) => x.cmd === "bus_publish" && x.args.topic === "attention/waiting").length; paintStale(); paintStale();
+        ok("...and says nothing again while nothing changes", window.__SL_CALLS.filter((x) => x.cmd === "bus_publish" && x.args.topic === "attention/waiting").length === n); }
       onRenderedReady(["E:/x/rf-a.cr3"]);
       clearTimeout(renderReadyTimer);
       flushRenderReady();
@@ -2753,6 +2757,7 @@
       clearTimeout(renderReadyTimer);
       flushRenderReady();
       ok("rendered/ready after the ask clears the spinner and repaints the tile", !spin("a") && !renderStale.has(renderTickKey("E:/x/rf-a.cr3")));
+      ok("(#985) ...and the report drops the photo when its picture is there", JSON.stringify(waitingPaths()) === "[]", JSON.stringify(waitingPaths()));
 
       // A stale tile borrows the larger picture preview-view already shows, and drops it when the render lands (#699).
       const savedPv = { level: SL.getState().view.library.level, photo: SL.getState().view.library.photo };
@@ -3630,6 +3635,27 @@
     const vis = batch.filter((e) => e.ev === "photo.visible");
     ok("photo.visible says where and which picture, and when after the click", vis.length === 2 && vis[0].extra.where === "fullview" && vis[0].extra.src === "thumb" && vis[1].extra.src === "rendered" && vis[0].photo === "a.cr3" && vis[0].ms >= 0);
     ok("every event has the moment it happened", batch.every((e) => Number.isFinite(e.at) && Math.abs(e.at - Date.now()) < 5000));
+    // #959: a photo asked for later in the same view counts from its own ask, not from the click that opened the view
+    {
+      mark = calls.length;
+      EvLog.current.t0 -= 16000; // the view opened 16 s ago
+      EvLog.ask("preview", { photo: "first.cr3" }); // the photo the view opened on: from the click
+      EvLog.visible("preview", { photo: "first.cr3", extra: { src: "rendered" } });
+      EvLog.ask("preview", { photo: "next.cr3" }); // an arrow
+      EvLog.visible("preview", { photo: "next.cr3", extra: { src: "thumb" } });
+      EvLog.visible("preview", { photo: "never-asked.cr3", extra: { src: "thumb" } }); // no ask: from the click, as before
+      EvLog.ask("preview", { photo: "first.cr3" }); // back to the first one
+      const again = EvLog.visible("preview", { photo: "first.cr3", extra: { src: "rendered" } });
+      EvLog.current.t0 += 16000;
+      EvLog.flush();
+      const v = sent(mark).filter((e) => e.ev === "photo.visible");
+      const ms = (n) => (v.find((e) => e.photo === n) || {}).ms;
+      ok("the photo the view opened on counts from the click", ms("first.cr3") >= 16000, String(ms("first.cr3")));
+      ok("a photo arrowed to counts from its own ask, not from the view's open", ms("next.cr3") >= 0 && ms("next.cr3") < 1000, String(ms("next.cr3")));
+      ok("a photo nobody asked for counts from the click, as before", ms("never-asked.cr3") >= 16000, String(ms("never-asked.cr3")));
+      ok("a photo asked for again is reported again, and every one keeps the view's click id", again === true && v.length === 4 && v.every((e) => e.id === id), JSON.stringify(v.map((e) => e.id)));
+      ok("the run counts the photos asked for in the view", v.find((e) => e.photo === "next.cr3").extra.run === 2);
+    }
     // events with no live click carry no id, and since/visible say nothing
     const before = EvLog.queued;
     ok("with no click since() and visible() write nothing for a new place", EvLog.event("tick", {}) === undefined && EvLog.queued === before + 1);
@@ -4279,7 +4305,7 @@
       openLoupeG = { frames: set };
       const callsBefore = (window.__SL_CALLS || []).length;
       // Opening may log the view change, move the window title, park the Develop viewport and say no collection is on screen, nothing else.
-      const strayCalls = () => (window.__SL_CALLS || []).slice(callsBefore).filter((c) => !(/viewport|title|library_exif_idle/i.test(c.cmd) || (c.cmd === "bus_request" && c.args && (c.args.topic === "ui.log.add" || c.args.topic === "hdr.preview.run")))).map((c) => c.cmd);
+      const strayCalls = () => (window.__SL_CALLS || []).slice(callsBefore).filter((c) => !(/viewport|title|library_exif_idle/i.test(c.cmd) || (c.cmd === "bus_request" && c.args && (c.args.topic === "ui.log.add" || c.args.topic === "hdr.preview.run")) || (c.cmd === "bus_publish" && c.args && c.args.topic === "attention/waiting"))).map((c) => c.cmd);
       ok("hdrOpen opens a bracket that is in the open stack", hdrOpen("m1.CR3") === true && onScreen("hdr"));
       const cards = [...document.querySelectorAll("#hdr-sources .hdr-source")];
       ok("the sources column has the three raws, named -2 EV / 0 / +2 EV, the Base marked",
@@ -4920,7 +4946,7 @@
 
   // --- bus requests have receivers -----------------------------------------
   // The messaging counterpart of the check above: every request topic the UI
-  // sends must have its one receiver registered in mutations/mod.rs.
+  // sends must have its one receiver registered in commands/list.rs.
   section("requests", () => {
     const receivers = window.__SL_RECEIVERS || [];
     const requested = window.__SL_REQUESTED || [];
@@ -5766,7 +5792,6 @@
     } else {
       const bg = getComputedStyle(host).backgroundImage;
       ok("the splash's first paint is a still of the field in this launch's theme, from CSS before any script (data-theme + gradients)", themes.includes(host.dataset.theme) && /radial-gradient/.test(bg), `${host.dataset.theme} ${bg.slice(0, 60)}`);
-      ok("...and the theme the app's aurora follows is that one (#137)", window.slSplashTheme === host.dataset.theme, `${window.slSplashTheme} vs ${host.dataset.theme}`);
     }
     const shown = window.__SL_CALLS.findIndex((c) => c.cmd === "splash_shown");
     const cmds = window.__SL_CALLS.map((c) => c.cmd);
@@ -9458,6 +9483,8 @@
           const asked = requests("hdr.preview.run").filter((x) => x.collection === "C:/p");
           ok("opening the screen asks for the preview merge of the bracket", asked.length === 1 && asked[0].bracket === "m1.CR3" && asked[0].base === "C:/p/m1.CR3" && asked[0].files.length === 3, JSON.stringify(asked));
           ok("while it is made the Base stays on show with a 'Preparing the merge' line", hdrState.preview.status === "running" && /Preparing the merge/.test($("hdr-panel").textContent) && $("hdr-main").querySelector("img").alt === "m1.CR3", $("hdr-panel").textContent);
+          const waitingPaths = (window.__slWaiting ||= () => { const c = window.__SL_CALLS.filter((x) => x.cmd === "bus_publish" && x.args.topic === "attention/waiting"); return c.length ? c[c.length - 1].args.payload.paths : null; });
+          ok("(#985) 'Preparing the merge' is a visible wait: the page reports the bracket's photos", ["C:/p/m1.CR3", "C:/p/m2.CR3", "C:/p/m3.CR3"].every((p) => (waitingPaths() || []).includes(p)), JSON.stringify(waitingPaths()));
           fact("task/done", { id: 99, label: "x", detail: "C:/lib/other.jpg" });
           ok("another task's end is not the preview's", hdrState.preview.status === "running");
           fact("task/done", { id: 31, label: "HDR preview m1.CR3", detail: "C:/lib/hdr-recipes/preview-1.jpg" });
@@ -9465,6 +9492,7 @@
           ok("when it lands the preview takes the main area, with a card of its own and a note that it is lower resolution",
             hdrState.preview.status === "done" && /preview-1\.jpg/.test(decodeURIComponent($("hdr-main").querySelector("img").src)) && !!document.querySelector('#hdr-sources .hdr-source[data-path="preview"]') && /lower resolution/.test($("hdr-panel").textContent),
             $("hdr-panel").textContent);
+          ok("(#985) the preview landing ends the wait: the bracket's photos are not reported any more", ["C:/p/m1.CR3", "C:/p/m2.CR3", "C:/p/m3.CR3"].every((p) => !(waitingPaths() || []).includes(p)), JSON.stringify(waitingPaths()));
           document.querySelector('#hdr-sources .hdr-source:not(.result)').click();
           ok("a source card still shows that exposure", $("hdr-main").querySelector("img").alt === "m2.CR3" || $("hdr-main").querySelector("img").alt === "m1.CR3");
           // Merge HDR stops a preview still being made
@@ -10248,6 +10276,7 @@
         hdrClose();
         await wait(20);
         ok("closing the screen cancels the preview task", requests("task.cancel").some((x) => x.task === 63) && hdrState.preview.status !== "running", JSON.stringify(requests("task.cancel")));
+        { const files = requests("hdr.preview.run").slice(-1)[0].files; ok("(#985) ...and closing the screen ends the wait: none of the bracket's photos is reported any more", files.length > 0 && files.every((p) => !(window.__slWaiting() || []).includes(p)), JSON.stringify(window.__slWaiting())); }
         fact("task/done", { id: 63, label: "HDR preview", detail: "C:/lib/late-preview.jpg" });
         await wait(20);
         ok("...and a late answer for the closed screen is dropped: nothing shown, no image kept", hdrState.preview.status !== "done" && !hdrState.preview.image && hdrState.shown !== HDR_PREVIEW_KEY, JSON.stringify(hdrState.preview));
@@ -11890,6 +11919,40 @@
       } finally {
         $("health-dropdown").hidden = ddHiddenWas;
         lastHealthTick = tickWas;
+      }
+
+      // #960: the last freeze (the backend keeps it ten minutes) is in the pill's hover text and the Tasks panel, in plain words, and the pill keeps its size.
+      const tickWas960 = lastHealthTick, tasksWas960 = tasksList, panelHiddenWas960 = $("tasks-panel").hidden;
+      try {
+        const sub = (p) => ({ score: { points: p }, detail: "ok" });
+        const base = { score: 3.2, health: { processor: sub(3.2), memory: sub(3.4), disk_free: sub(3.9), vram_pressure: sub(3.5) } };
+        updateHealthPill(base);
+        const sizeBefore = $("health-pill").getBoundingClientRect().width;
+        updateHealthPill({ ...base, lastFreeze: { ms: 3200, endedMs: Date.now() } });
+        ok("#960: after a freeze the pill's hover text says how long and when, in plain words", /The screen froze for 3\.2 s at /.test($("health-label").title) && !/page/i.test($("health-label").title), $("health-label").title);
+        ok("#960: ...and the pill is the same size (no line in or beside it)", $("health-pill").getBoundingClientRect().width === sizeBefore);
+        tasksList = [{ id: 9601, label: "A", state: "running", done: 1, total: 4, started_ms: Date.now() - 2000 }, { id: 9602, label: "B", state: "done", done: 1, total: 1, started_ms: Date.now() - 9000, finished_ms: Date.now() - 5000 }];
+        updateHealthPill(base);
+        $("tasks-panel").hidden = false; // laid out, so the rows' places can be measured
+        renderTasksPanel();
+        const tops = () => [...document.querySelectorAll("#tasks-panel .task-row")].slice(0, 2).map((r) => Math.round(r.getBoundingClientRect().top - $("tasks-panel").getBoundingClientRect().top));
+        const topsBefore = tops();
+        const panelHeightBefore = $("tasks-panel").getBoundingClientRect().height;
+        updateHealthPill({ ...base, lastFreeze: { ms: 3200, endedMs: Date.now() } });
+        renderTasksPanel();
+        const rowsNow = [...document.querySelectorAll("#tasks-panel .task-row")];
+        ok("#960: ...and the Tasks panel lists it, at the bottom", /The screen froze for 3\.2 s/.test(rowsNow[rowsNow.length - 1].textContent) && rowsNow.length === 3, $("tasks-panel").textContent);
+        ok("#960: ...adding the row leaves the rows already in the panel where they were", JSON.stringify(tops()) === JSON.stringify(topsBefore), JSON.stringify([topsBefore, tops()]));
+        updateHealthPill(base);
+        renderTasksPanel();
+        ok("#960: ...and removing it does too", JSON.stringify(tops()) === JSON.stringify(topsBefore) && document.querySelectorAll("#tasks-panel .task-row").length === 2, JSON.stringify([topsBefore, tops(), panelHeightBefore]));
+        updateHealthPill(base);
+        ok("#960: with no freeze (kept ten minutes by the backend) the hover text has no such line", !/froze/.test($("health-label").title));
+      } finally {
+        lastHealthTick = tickWas960;
+        tasksList = tasksWas960;
+        renderTasksPanel();
+        $("tasks-panel").hidden = panelHiddenWas960;
       }
 
       // SHL-32: a refused save leaves the settings as they were and says so; a saved one takes them.
@@ -13683,6 +13746,7 @@
         ok("(#958) zoomed past the rendered size with the ask pending: 'preview', an arrow, and 'full res' in grey with the working sign", chip().dataset.cur === "rendered" && chip().dataset.target === "full" && !!chip().querySelector(".fv-lvl.grey") && !!chip().querySelector(".fv-arrow") && !!chip().querySelector(".fv-working") && !chip().querySelector(".fv-retry"), chip().innerHTML);
         FV_DEEP_MS = 10;
         await wait(620); // the pending ask is made, and the stub's image fails to load: the ask failed
+        for (let t0 = Date.now(); !fullView.deepFailed && Date.now() - t0 < 15000; ) await wait(25); // on a busy machine it comes later (#978)
         ok("(#958) a failed ask keeps the current level and puts Retry beside the grey target", !!fullView.deepFailed && chip().dataset.cur === "rendered" && !!chip().querySelector(".fv-retry") && !chip().querySelector(".fv-working"), chip().innerHTML);
         // the window arrives (as if): the chip is 'full res' alone
         const win = fullViewDeepWindow(fullViewVisible(fullView.t, el.clientWidth, el.clientHeight));
@@ -17142,14 +17206,16 @@
       const first = "http://thumb.localhost/?path=e%3A%2Fx%2F_t1a7666-sl-hdr.dng&px=320&v=1";
       img.src = first;
       box.appendChild(img);
-      await new Promise((r) => setTimeout(r, THUMB_RETRY_MS + 400));
+      // each wait is for the event it is waiting for (a busy machine stretches every timer, #978), not for a fixed time
+      const until = async (cond) => { const t0 = Date.now(); while (!cond() && Date.now() - t0 < 15000) await new Promise((r) => setTimeout(r, 25)); };
       const said = () => window.__SL_CALLS.slice(mark).map((c) => JSON.stringify(c.args)).filter((m) => /tile picture/.test(m));
+      await until(() => img.dataset.thumbRetry === "1" && said().some((m) => /asking again/.test(m)));
       ok("a tile picture that fails to load is asked for again under a fresh address after a moment",
         img.dataset.thumbRetry === "1" && img.getAttribute("src") === first + "&t=1", `${img.dataset.thumbRetry} ${img.getAttribute("src")}`);
       ok("...and the log names the file, its size and the wait", said().some((m) => /failed to load: _t1a7666-sl-hdr\.dng @320px; asking again/.test(m)), said().join(" | "));
-      await new Promise((r) => setTimeout(r, THUMB_RETRY_MS + 400));
+      await until(() => img.dataset.thumbRetry === "2");
       ok("a second failure asks once more, with its own address (the old one is replaced, not piled up)", img.dataset.thumbRetry === "2" && img.getAttribute("src") === first + "&t=2", img.getAttribute("src"));
-      await new Promise((r) => setTimeout(r, 300));
+      await until(() => said().some((m) => /failed to load after 2 more ask/.test(m)));
       ok("after the last ask a failure is logged as an error and stops there", said().some((m) => /failed to load after 2 more ask\(s\)/.test(m)) && img.dataset.thumbRetry === "2", said().join(" | "));
       // a tile that moved on by itself is left alone
       const img2 = document.createElement("img");
@@ -19124,9 +19190,12 @@
         ok("...still none at 60 ms", !on());
         await wait(150);
         ok("...the pill 'Rendering…' after 150 ms", on() && /Rendering/.test(root.querySelector(".render-pill").textContent), root.innerHTML);
+        const waitingPaths = (window.__slWaiting ||= () => { const c = window.__SL_CALLS.filter((x) => x.cmd === "bus_publish" && x.args.topic === "attention/waiting"); return c.length ? c[c.length - 1].args.payload.paths : null; });
+        ok("(#985) the pill is a visible wait: the page reports its photo", (waitingPaths() || []).includes(Q), JSON.stringify(waitingPaths()));
         pic.dataset.loaded = "A";
         sync();
         ok("...and it goes the moment the picture has loaded", !on());
+        ok("(#985) ...and the report drops it", !(waitingPaths() || []).includes(Q), JSON.stringify(waitingPaths()));
         pic.dataset.asked = "B";
         delete pic.dataset.loaded;
         sync();
@@ -21087,7 +21156,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "auroraBackground", "auroraTheme"];
+      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];
@@ -21179,66 +21248,6 @@
           }
         }
       } finally { host.remove(); }
-    });
-
-    // --- the aurora (#137): the splash's own colours over the unchanged background; off when plain ---
-    section("the aurora (#137)", () => {
-      const A = window.slAurora;
-      ok("the aurora module is loaded", !!A && Array.isArray(A.themes));
-      if (!A) return;
-      ok("the themes are the splash's three", ["darkroom", "bluehour", "ember"].every((t) => A.themes.includes(t)) && A.themes.length === 3);
-      ok("no picker: nothing reads the photos' pixels", typeof A.pick === "undefined");
-      A.setTheme("ember");
-      ok("the theme is remembered", A.theme() === "ember" && localStorage.getItem("auroraTheme") === "ember");
-      A.setTheme("nonsense");
-      ok("an unknown choice falls back to Same as splash", A.choice() === "splash");
-      window.slSplashTheme = "bluehour";
-      ok("Same as splash follows this launch's pick", A.theme() === "bluehour");
-      A.setTheme("ember");
-      ok("a fixed pick overrides the splash's", A.theme() === "ember");
-      A.setTheme("splash");
-      // setting: plain turns it off, aurora (the default) on the Welcome screen turns it on
-      A.setMode("plain");
-      ok("Background = Plain: no aurora on the body", !document.body.classList.contains("aurora-on"));
-      ok("Background = Plain: it is not running", !A.state().running);
-      A.setMode("aurora");
-      const st = A.state();
-      ok("the canvas, when drawn, is at most 60,000 pixels", st.canvasPx <= 60000, String(st.canvasPx));
-      ok("the setting is remembered under one key", localStorage.getItem("auroraBackground") === "aurora");
-      // the cost probe (#137): one aurora.cost event per 60 timed redraws, with the median and p95 of the draw ms and the canvas
-      const sent = [];
-      const was = EvLog.event;
-      EvLog.event = (ev, f) => { sent.push({ ev, f }); };
-      try {
-        A.costReset();
-        for (let i = 0; i < 59; i++) A.costNote(1 + (i % 10) * 0.1);
-        ok("no cost event before 60 redraws", sent.length === 0, String(sent.length));
-        A.costNote(5);
-        ok("the 60th redraw sends one aurora.cost", sent.length === 1 && sent[0].ev === "aurora.cost", JSON.stringify(sent[0]));
-        const f = sent[0] && sent[0].f;
-        ok("...with the median ms, n, p95, canvas pixels, theme, the stopped seconds by reason and reduced motion", !!f && f.n === 60 && typeof f.ms === "number" && f.ms > 0.9 && f.ms < 2 && f.extra.p95 >= f.ms && "canvas_px" in f.extra && typeof f.extra.theme === "string" && ["stopped_off_s", "stopped_red_s", "stopped_focus_s", "reduced_motion"].every((k) => k in f.extra), JSON.stringify(f));
-        const s = A.costSummary([1, 2, 3, 4, 100]);
-        ok("the summary is the median and the p95 of the list", s.median === 3 && s.p95 === 100 && s.n === 5, JSON.stringify(s));
-      } finally { EvLog.event = was; }
-      // a red health band stands the aurora still instead of turning it off (#948, JW 217)
-      const screenWas = SL.getState().view.screen;
-      showView("library");
-      A.setMode("aurora");
-      const before = A.state();
-      window.__SL_EMIT("health://tick", { score: 0.5, band: "red" });
-      const red = A.state();
-      ok("#948: a red health tick keeps the aurora on the body and the canvas shown, and stops the timer", before.on === red.on && red.on && red.shown && !red.running && red.red, JSON.stringify({ before, red }));
-      window.__SL_EMIT("health://tick", { score: 3.2, band: "green" });
-      const green = A.state();
-      ok("#948: a green tick runs it again (when the window has focus), still on", green.on && green.shown && !green.red && (green.running || !document.hasFocus() || document.hidden), JSON.stringify(green));
-      // #962: the aurora follows the band the backend SHOWS (strained, after three samples in a row), not the raw score of one tick
-      window.__SL_EMIT("health://tick", { score: 0.5, band: "green", strained: false });
-      ok("#962: a raw red score on a tick the backend does not show as strained does not stand it still", !A.state().red, JSON.stringify(A.state()));
-      window.__SL_EMIT("health://tick", { score: 3.2, band: "red", strained: true });
-      ok("#962: a strained tick stands it still whatever the raw score says", A.state().red, JSON.stringify(A.state()));
-      window.__SL_EMIT("health://tick", { score: 0.5, band: "red" });
-      window.__SL_EMIT("health://tick", { score: 3.2, band: "green" });
-      showView(screenWas);
     });
 
     // --- the body's "what is open" classes have ONE writer, applyBodyClasses, from the store (VS5) ---

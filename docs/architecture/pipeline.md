@@ -515,6 +515,8 @@ sharpening, noise reduction and vignette (`histogram` in lib.rs,
   JSON in `develop_edits.params` and mirrored to the sidecar as
   `storylight:Params` (@docs/architecture/data.md). Nothing in it depends on the
   preview's pixels.
+  Remove's spots (`removals`, #913) ride in it but are never written as Lightroom RetouchAreas: Lightroom cannot redo our fill
+  (@docs/design/remove.md).
 - The numbers alone do not fix the picture. Replaying them also needs the Adobe
   `.dcp` profile the edit names or, when it names none, Adobe Standard if that
   machine has it installed (a missing one falls back to the camera's matrix); the

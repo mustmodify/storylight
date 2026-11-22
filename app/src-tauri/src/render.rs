@@ -79,7 +79,8 @@ pub trait Target {
     /// What an open decoded the photo to, off this thread.
     type Decoded: Send + 'static;
     fn resize(&mut self, w: u32, h: u32);
-    fn render(&mut self) -> anyhow::Result<()>;
+    /// Draw a frame; answers how its time split (#920).
+    fn render(&mut self) -> anyhow::Result<crate::frame_spans::DrawSplit>;
     fn clear(&mut self);
     fn showing_preview(&self) -> bool;
     fn load_preview(&mut self, rgba: &[u8], w: u32, h: u32);
@@ -106,6 +107,14 @@ pub trait Target {
     fn tile(&mut self, long_edge: u32) -> anyhow::Result<TilePixels>;
     /// Why the target can no longer draw (a lost GPU device), if it can't.
     fn lost(&self) -> Option<String>;
+    /// Remove (#913): write these fills into the working image, replacing the last list (an empty list takes them all back). Cheap: a
+    /// few copies and blends and the mips again, never a wait on the GPU. Answers how many were drawn.
+    fn set_fills(&mut self, key: u64, patches: Vec<storylight_pipeline::fills::FillPatch>) -> usize;
+    /// Remove (#913): the working image's size, orientation and photosites per pixel, for the job that plans the fills.
+    fn working_frame(&self) -> Option<(u32, u32, u32, f32)>;
+    /// Remove (#913): a part of the working image as developed, before any fill, read without waiting on this thread: `done` is called
+    /// from another thread. An error when there is no picture or the rectangle misses it (`done` is dropped uncalled).
+    fn crop_unedited(&mut self, rect: [u32; 4], done: Box<dyn FnOnce(anyhow::Result<(u32, u32, Vec<f32>)>) + Send>) -> Result<(), String>;
 }
 
 impl Target for Viewport {
@@ -115,9 +124,9 @@ impl Target for Viewport {
     fn resize(&mut self, w: u32, h: u32) {
         Viewport::resize(self, w, h)
     }
-    fn render(&mut self) -> anyhow::Result<()> {
+    fn render(&mut self) -> anyhow::Result<crate::frame_spans::DrawSplit> {
         self.demosaic_method = if DEVELOP_RCD.load(Relaxed) { storylight_pipeline::DemosaicMethod::Rcd } else { storylight_pipeline::DemosaicMethod::Mhc };
-        Viewport::render(self).map(|_| ())
+        Viewport::render(self).map(|s| crate::frame_spans::DrawSplit::from_stats(&s))
     }
     fn clear(&mut self) {
         Viewport::clear(self)
@@ -179,6 +188,15 @@ impl Target for Viewport {
     fn lost(&self) -> Option<String> {
         Viewport::lost(self)
     }
+    fn set_fills(&mut self, key: u64, patches: Vec<storylight_pipeline::fills::FillPatch>) -> usize {
+        Viewport::set_fills(self, key, patches)
+    }
+    fn working_frame(&self) -> Option<(u32, u32, u32, f32)> {
+        Viewport::working_frame(self)
+    }
+    fn crop_unedited(&mut self, rect: [u32; 4], done: Box<dyn FnOnce(anyhow::Result<(u32, u32, Vec<f32>)>) + Send>) -> Result<(), String> {
+        Viewport::crop_unedited(self, rect, done).ok_or_else(|| "no picture there to read".to_string())
+    }
 }
 
 /// A small picture of the photo on screen, 8-bit RGB (#699).
@@ -233,8 +251,9 @@ pub enum Msg<T: Target> {
         sent: Instant,
         reply: Reply<Loaded<T::Stats>>,
     },
-    /// A slider edit; answered with the render's milliseconds.
-    Params { edit: DevelopEdit, reply: Reply<f32> },
+    /// A slider edit; answered with the render's milliseconds. `sent` is when the command handed it over (the queue wait is read from
+    /// it) and `slider` the control that moved, for the slow-frame line (#920).
+    Params { edit: DevelopEdit, reply: Reply<f32>, sent: Instant, slider: String },
     CropTool { active: bool, guide: Option<u32> },
     /// The photo's lens correction on or off (#688): the profile to correct with, or none.
     Lens { lens: Option<LensProfile> },
@@ -250,6 +269,14 @@ pub enum Msg<T: Target> {
     Histogram(Reply<T::Hist>),
     /// A tile-size picture of the photo on screen as it is after every edit sent before this (#699).
     Tile { long_edge: u32, reply: Reply<TilePixels> },
+    /// Remove (#913): the finished fills of the photo's spots, written into the working image where this message falls in the batch;
+    /// answered with how many were drawn. `key` names the list, so the same list again does nothing.
+    Fills { key: u64, patches: Vec<storylight_pipeline::fills::FillPatch>, reply: Reply<usize> },
+    /// Remove (#913): a rectangle `[x, y, w, h]` of the working image's stored frame as developed, before any fill, for the model: the
+    /// answer (linear rgb floats) comes from the crop worker, so this thread only records the copies.
+    Crop { rect: [u32; 4], reply: Reply<(u32, u32, Vec<f32>)> },
+    /// Remove (#913): the working image's `(width, height, orientation, photosites per pixel)`, for planning the fills.
+    Frame(Reply<(u32, u32, u32, f32)>),
     Quit,
 }
 
@@ -673,6 +700,9 @@ fn apply_batch<T, P>(
     let mut coverages: Vec<Reply<(f32, f32)>> = Vec::new();
     let mut mask_thumbs: Vec<(Vec<u32>, Reply<Vec<MaskThumb>>)> = Vec::new();
     let start = Instant::now();
+    // the oldest edit of the batch has waited longest; the last one's slider names the frame (#920)
+    let mut oldest_sent: Option<Instant> = None;
+    let mut slider = String::new();
     let mut blanked = false;
     for (i, msg) in batch.into_iter().enumerate() {
         match msg {
@@ -754,16 +784,42 @@ fn apply_batch<T, P>(
                     }
                 }
             }
-            Msg::Params { edit, reply } => {
+            Msg::Params { edit, reply, sent, slider: name } => {
                 let Some(t) = target.as_mut() else {
                     let _ = reply.send(Err("viewport not ready".into()));
                     continue;
                 };
                 p.params.push(reply);
+                oldest_sent = Some(oldest_sent.map_or(sent, |o| o.min(sent)));
                 if Some(i) == last_params {
+                    slider = name;
                     t.apply(&edit);
                     p.dirty = true;
                 }
+            }
+            Msg::Fills { key, patches, reply } => {
+                let _ = reply.send(match target.as_mut() {
+                    Some(t) => {
+                        let n = t.set_fills(key, patches);
+                        p.dirty = true;
+                        Ok(n)
+                    }
+                    None => Err("viewport not ready".to_string()),
+                });
+            }
+            Msg::Crop { rect, reply } => match target.as_mut() {
+                Some(t) => {
+                    // the answer is made on the crop worker; a refusal drops the closure and with it the reply, which the asker reads as no picture
+                    let _ = t.crop_unedited(rect, Box::new(move |r| {
+                        let _ = reply.send(r.map_err(|e| e.to_string()));
+                    }));
+                }
+                None => {
+                    let _ = reply.send(Err("viewport not ready".into()));
+                }
+            },
+            Msg::Frame(reply) => {
+                let _ = reply.send(target.as_ref().and_then(|t| t.working_frame()).ok_or_else(|| "no picture is open".to_string()));
             }
             Msg::Lens { lens } => {
                 if let Some(t) = target.as_mut() {
@@ -820,8 +876,10 @@ fn apply_batch<T, P>(
             });
         }
     };
+    let draw_start = Instant::now();
+    let mut draw = crate::frame_spans::DrawSplit::default();
     let rendered: Result<(), String> = match (p.dirty, target.as_mut()) {
-        (true, Some(t)) => t.render().map_err(|e| e.to_string()),
+        (true, Some(t)) => t.render().map(|d| draw = d).map_err(|e| e.to_string()),
         _ => Ok(()),
     };
     if let Err(e) = &rendered {
@@ -836,9 +894,23 @@ fn apply_batch<T, P>(
     let ms = start.elapsed().as_secs_f32() * 1000.0;
     // the event log (#818): a slow render after an edit is an event (a fast one is the norm and would be sixty lines a second while a
     // slider moves); each photo load that drew is an event, below
-    if rendered.is_ok() && !p.params.is_empty() && ms >= SLOW_RENDER_MS {
-        crate::page_events::event(crate::applog::Event::new("render.slow").ms(f64::from(ms)).n(p.params.len() as u64));
+    // #920: every edit's frame is counted by stage (Instant reads and relaxed atomics, nothing allocated here); one at or over
+    // SLOW_MS also gets this line, with its split and the slider's name
+    if rendered.is_ok() && !p.params.is_empty() {
+        let frame = crate::frame_spans::ThreadFrame {
+            queue_ms: oldest_sent.map_or(0.0, |o| start.saturating_duration_since(o).as_secs_f32() * 1000.0),
+            apply_ms: draw_start.saturating_duration_since(start).as_secs_f32() * 1000.0,
+            draw,
+            total_ms: ms,
+        };
+        crate::frame_spans::spans().record_thread(&frame);
+        if ms >= crate::frame_spans::SLOW_MS {
+            crate::page_events::event(
+                crate::applog::Event::new("render.slow").ms(f64::from(ms)).n(p.params.len() as u64).extra(crate::frame_spans::slow_extra(&frame, &slider)),
+            );
+        }
     }
+    crate::frame_spans::stamp_reply();
     for r in p.params {
         let _ = r.send(rendered.clone().map(|_| ms));
     }
@@ -870,9 +942,6 @@ fn apply_batch<T, P>(
         });
     }
 }
-
-/// A render after an edit that takes this long is written to the event log (#818); quicker ones are the norm.
-const SLOW_RENDER_MS: f32 = 40.0;
 
 #[cfg(test)]
 mod tests {
@@ -906,10 +975,10 @@ mod tests {
         fn resize(&mut self, w: u32, h: u32) {
             self.log.push(format!("resize {w}x{h}"));
         }
-        fn render(&mut self) -> anyhow::Result<()> {
+        fn render(&mut self) -> anyhow::Result<crate::frame_spans::DrawSplit> {
             std::thread::sleep(Duration::from_millis(self.render_ms));
             self.log.push("render");
-            Ok(())
+            Ok(Default::default())
         }
         fn clear(&mut self) {
             self.log.push("clear");
@@ -954,6 +1023,18 @@ mod tests {
         }
         fn open_reset(&mut self) {
             self.log.push("open_reset");
+        }
+        fn set_fills(&mut self, key: u64, patches: Vec<storylight_pipeline::fills::FillPatch>) -> usize {
+            self.log.push(format!("set_fills {key} {}", patches.len()));
+            patches.len()
+        }
+        fn working_frame(&self) -> Option<(u32, u32, u32, f32)> {
+            Some((40, 30, 6, 2.0))
+        }
+        fn crop_unedited(&mut self, rect: [u32; 4], done: Box<dyn FnOnce(anyhow::Result<(u32, u32, Vec<f32>)>) + Send>) -> Result<(), String> {
+            self.log.push(format!("crop {rect:?}"));
+            done(Ok((rect[2], rect[3], vec![0.5; (rect[2] * rect[3] * 3) as usize])));
+            Ok(())
         }
         fn panes(&mut self, panes: Vec<Pane>) {
             self.log.push(format!("panes {}", panes.len()));
@@ -1036,7 +1117,7 @@ mod tests {
 
     fn params(r: &Render<Fake>, exposure: f32) -> oneshot::Receiver<Result<f32, String>> {
         let (tx, rx) = oneshot::channel();
-        r.send(Msg::Params { edit: edit(exposure), reply: tx });
+        r.send(Msg::Params { edit: edit(exposure), reply: tx, sent: Instant::now(), slider: "exposure".into() });
         rx
     }
 
@@ -1052,6 +1133,32 @@ mod tests {
 
     fn wait<R>(rx: oneshot::Receiver<R>) -> R {
         rx.blocking_recv().expect("a reply")
+    }
+
+    /// #913 3b-2a: the fills, the crop and the frame are served in order with the edits, each answered; the crop's answer arrives
+    /// through the target's callback (the real target answers from its crop worker, not this thread), and a fill list draws a frame.
+    #[test]
+    fn fills_crops_and_the_frame_are_served_in_order_with_the_edits() {
+        let (r, log) = start(0);
+        rect(&r, 800.0, 600.0);
+        assert!(wait(params(&r, 1.0)).is_ok());
+        log.take();
+        let (tx, rx) = oneshot::channel();
+        r.send(Msg::Frame(tx));
+        assert_eq!(wait(rx), Ok((40, 30, 6, 2.0)));
+        let (tx, rx) = oneshot::channel();
+        r.send(Msg::Crop { rect: [2, 3, 4, 5], reply: tx });
+        let (w, h, rgb) = wait(rx).expect("a crop");
+        assert_eq!((w, h, rgb.len()), (4, 5, 4 * 5 * 3));
+        let (tx, rx) = oneshot::channel();
+        let patch = storylight_pipeline::fills::FillPatch { rect: [0.1, 0.1, 0.2, 0.2], w: 2, h: 2, rgb: vec![0.5; 12], alpha: vec![1.0; 4], seed: 1 };
+        r.send(Msg::Fills { key: 77, patches: vec![patch], reply: tx });
+        assert_eq!(wait(rx), Ok(1));
+        assert!(wait(params(&r, 2.0)).is_ok());
+        let l = log.take();
+        let at = |what: &str| l.iter().position(|e| e.starts_with(what)).unwrap_or_else(|| panic!("{what} is not in {l:?}"));
+        assert!(at("crop [2, 3, 4, 5]") < at("set_fills 77 1") && at("set_fills 77 1") < at("apply"), "in the order sent: {l:?}");
+        assert!(l.iter().any(|e| e == "render"), "a fill list draws a frame: {l:?}");
     }
 
     /// The target is made as the thread starts, before anything is sent;

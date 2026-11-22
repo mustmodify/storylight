@@ -10,7 +10,7 @@ is choosing a new one.
 > warmth etc?" ... "Yeah saving where the sliders go isn't good enough. Even if
 > LR does it that way."
 
-Today a vibe (#649, `mutations/vibe.rs`) stores slider values and pastes them.
+Today a vibe (#649, `commands/vibe.rs`) stores slider values and pastes them.
 The same Temp on a photo shot under shade and one shot at sunset gives two
 different colours. JW wants the result to match: the vibe remembers what the
 source photo **looks like** after its edit. Applying it works out, for each photo,

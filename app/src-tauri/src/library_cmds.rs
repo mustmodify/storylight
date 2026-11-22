@@ -11,7 +11,7 @@ use crate::home_mix;
 use crate::CatalogState;
 
 // Scope tag for grouping-level names / merges / splits in the catalog, defined once (LIB-87).
-use crate::mutations::name::SCOPE;
+use crate::commands::name::SCOPE;
 
 /// The bus topic that pauses/resumes a collection's background scan. Carries
 /// `{ path, paused }`. A running scan subscribes to it (see
@@ -325,7 +325,7 @@ fn child_cards(cat: &storylight_catalog::Catalog, state: &crate::privacy::Privac
 }
 
 // Pinning a collection's cover is a message now: the `stack.cover.set` request,
-// received by `mutations::cover` (which records it for undo and replies with
+// received by `commands::cover` (which records it for undo and replies with
 // `describe_with_cover`).
 
 /// A collection re-described with `cover` pinned, so a caller can repaint.
@@ -489,7 +489,7 @@ pub(crate) fn seed_sidecars(cat: &storylight_catalog::Catalog, dir: &str) {
         }
         // The flags a sidecar changed are flag changes like any other: one fact for the whole
         // seed, so the screens already showing those photos repaint. A Lightroom pick is the user's.
-        crate::mutations::flag::publish_changed(&seeded.flag_changes, &seeded.by, storylight_catalog::Actor::User);
+        crate::commands::flag::publish_changed(&seeded.flag_changes, &seeded.by, storylight_catalog::Actor::User);
     }
 }
 
@@ -825,7 +825,7 @@ pub fn library_seed_sidecars(cat: tauri::State<'_, CatalogState>, path: String) 
 }
 
 // A stack-membership edit is a message now: the `stack.set` request, received
-// by `mutations::stack` (which records it for undo and replies with the new
+// by `commands::stack` (which records it for undo and replies with the new
 // stack-state — still a cheap `read_stacks`, no clustering; the #43 fix).
 
 /// Read one collection and cluster it into groupings, applying any stored
@@ -1226,7 +1226,7 @@ fn count_media(dir: &str) -> usize {
 }
 
 // Naming a grouping is a message now: the `stack.name.set` request, received by
-// `mutations::name` (which writes the names row and the stack's own name, and
+// `commands::name` (which writes the names row and the stack's own name, and
 // records both for undo).
 
 // ---------------------------------------------------------------- pick/reject flags
@@ -1516,7 +1516,7 @@ pub async fn library_words_search(
 }
 
 // Setting a flag is a message now: the `photo.flag.set` request, received by
-// `mutations::flag` (which also records it for undo).
+// `commands::flag` (which also records it for undo).
 
 // ---------------------------------------------------------------- home screen
 
@@ -2190,6 +2190,7 @@ pub async fn exif_pass(catalog: std::sync::Arc<storylight_catalog::Catalog>, pat
         move |task| {
             // Decide by the stored dimensions (v12), not exif: images indexed before
             // v12 have exif but no width, so this re-reads them once to backfill.
+            crate::tasks::set_subject(task, &dir); // for the health pause's "on screen" (#976)
             let skip = catalog.paths_with_dims(&dir).unwrap_or_default();
             // Count and progress only: this pass shares the index pool with
             // grouping, so it takes no per-frame throttle (see `lib::FrameHooks`).
@@ -2510,7 +2511,7 @@ pub(crate) fn new_collection_from(
 }
 
 /// The steps of "New collection from N photos" once the destination is chosen and the names are validated: the same move
-/// as `photo.collection.set` (mutations/photo_collection.rs), which it is, so it is one undoable step in the library history.
+/// as `photo.collection.set` (commands/photo_collection.rs), which it is, so it is one undoable step in the library history.
 /// It relocates a user's originals, so the worst case is a duplicate, never a loss: each file is copied and verified by hash
 /// (or, on one volume, linked into place) before the catalog changes, the catalog changes before the source goes, and the
 /// source then goes to the Recycle Bin (`recycler`, the shell's in the app), never for good (#55).
@@ -2527,7 +2528,7 @@ fn move_to_new_collection(
 ) -> Result<(String, Vec<String>), String> {
     let (from, to) = (src.to_string_lossy().into_owned(), dest.to_string_lossy().into_owned());
     let msg_id = by.msg_id.as_str();
-    let plan = crate::mutations::photo_collection::Plan {
+    let plan = crate::commands::photo_collection::Plan {
         from: &from,
         to: &to,
         files,
@@ -2536,7 +2537,7 @@ fn move_to_new_collection(
         label: move_label(files.len(), name, by.actor),
         msg_id,
     };
-    let left = crate::mutations::photo_collection::perform(cat, &plan, &crate::mutations::photo_collection::Disk { recycler, same_volume })?;
+    let left = crate::commands::photo_collection::perform(cat, &plan, &crate::commands::photo_collection::Disk { recycler, same_volume })?;
     Ok((to, left))
 }
 
@@ -2633,7 +2634,7 @@ pub fn queued_moves() -> usize {
 }
 
 // "Reset to drafts" is a message now: the `stack.reset` request, received by
-// `mutations::stack::handle_reset`, which records every stack first so one undo
+// `commands::stack::handle_reset`, which records every stack first so one undo
 // brings the kept stacks back.
 
 /// Files the decoder has refused, as lowercased absolute paths -> reason.
@@ -3294,10 +3295,10 @@ mod new_collection_tests {
         assert_eq!(names(&src), vec!["IMG_0003.CR3"]);
         assert!(cat.collections().unwrap().iter().any(|c| storylight_catalog::pathkey::canon(&c.0) == storylight_catalog::pathkey::canon(&dest.to_string_lossy())), "the new collection is registered");
 
-        let disk = crate::mutations::photo_collection::Disk { recycler: &bin, same_volume: Some(true) };
+        let disk = crate::commands::photo_collection::Disk { recycler: &bin, same_volume: Some(true) };
         let e = cat.transaction(|tx| tx.history_undo_next("library")).unwrap().unwrap();
-        let m = crate::mutations::photo_collection::step_disk(&e, false, &disk).unwrap();
-        crate::mutations::history::step(&cat, "library", false, Actor::User).unwrap();
+        let m = crate::commands::photo_collection::step_disk(&e, false, &disk).unwrap();
+        crate::commands::history::step(&cat, "library", false, Actor::User).unwrap();
         assert!(m.finish(&disk).is_empty());
         assert_eq!(names(&src), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "IMG_0003.CR3", "img_0001.xmp"], "photos and sidecars are back");
         assert!(names(&dest).is_empty(), "nothing is left in the new folder");
