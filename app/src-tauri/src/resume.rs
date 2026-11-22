@@ -94,7 +94,7 @@ fn step_for(cat: &Catalog, collection: String) -> Step {
     for p in &paths {
         *why.entry(lib::clip_embedding_state(p)).or_insert(0) += 1;
     }
-    let stats_current = paths.iter().filter(|p| current.contains(&storylight_catalog::pathkey::from_path(p))).count();
+    let stats_current = stats_current_count(files.iter().cloned(), &current);
     crate::applog::proc(&format!(
         "resume check: {} - {} files, {stats_current} with current stats, {} to skip{}; embedding: {why:?}",
         crate::applog::base(&collection),
@@ -137,10 +137,16 @@ fn tried_mark(path: &std::path::Path, collection: &str, files: usize) {
     }
 }
 
+/// How many of `files` have current stats.
+fn stats_current_count(files: impl Iterator<Item = String>, current: &HashSet<String>) -> usize {
+    files.filter(|f| current.contains(&storylight_catalog::pathkey::canon(f))).count()
+}
+
 /// The frames the stats pass leaves alone: those with current stats and, unless this collection's embedding was `tried` already, with their embedding too.
 /// `frames` is each frame's key and whether it still needs its embedding. Pure, so the launch / backfill / launch sequence is a test.
 fn frames_to_skip(frames: impl Iterator<Item = (String, bool)>, current: &HashSet<String>, tried: bool) -> HashSet<String> {
-    frames.filter(|(key, needs_clip)| current.contains(key) && (tried || !needs_clip)).map(|(key, _)| key).collect()
+    // `current` holds the catalog's keys (lower case): a frame is looked up by its key form and returned as it was given (the spelling on disk)
+    frames.filter(|(file, needs_clip)| current.contains(&storylight_catalog::pathkey::canon(file)) && (tried || !needs_clip)).map(|(file, _)| file).collect()
 }
 
 /// The catalog, for the backfill that starts when the Words model has just been downloaded.
@@ -344,5 +350,19 @@ mod tests {
         let done = Step { skip_stats: all, ..steps[0].clone() };
         assert!(!done.has_stats_work());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #953: the catalog keys its photos in lower case, the plan lists the files as they are spelled on disk (upper case and spaces in a real
+    /// collection's path). The check compared the two forms, so no frame ever had "current stats": at every launch every frame of every collection was
+    /// queued again (1,068 collection checks in a day's log, "0 with current stats" for each, while the catalog held current stats for 78,891 of 78,943
+    /// photos; a copy of the catalog showed 162 of 162 current and 0 of 162 found by their on-disk spelling).
+    #[test]
+    fn a_frame_with_current_stats_is_skipped_whatever_the_case_of_its_folder() {
+        let current: HashSet<String> = ["e:/photography/2026/juniper picnic 91, 2026/_t1a5811.cr3", "e:/photography/2026/juniper picnic 91, 2026/_t1a5812.cr3"].iter().map(|s| s.to_string()).collect();
+        let on_disk = |n: u32| format!("E:/Photography/2026/Juniper Picnic 91, 2026/_T1A{n}.CR3");
+        let frames = || [(on_disk(5811), false), (on_disk(5812), false), (on_disk(5813), false)].into_iter();
+        let skipped = frames_to_skip(frames(), &current, false);
+        assert_eq!(skipped, [on_disk(5811), on_disk(5812)].into_iter().collect::<HashSet<_>>(), "the two with current stats are skipped, as spelled on disk; the third is not");
+        assert_eq!(stats_current_count(frames().map(|(f, _)| f), &current), 2);
     }
 }
