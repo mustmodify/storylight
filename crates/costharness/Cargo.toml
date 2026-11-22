@@ -13,6 +13,7 @@ serde_json = "1"
 chrono = "0.4"
 image = "0.25"
 storylight-metrics = { path = "../metrics" }
+storylight-catalog = { path = "../catalog" }
 storylight-ingest = { path = "../ingest" }
 storylight-library = { path = "../library" }
 storylight-pipeline = { path = "../pipeline" }

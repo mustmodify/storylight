@@ -79,9 +79,11 @@ Each is a call into the crate that does the work in the app, over photos read fr
 | embed | one photo's image embedding on the CPU (`describe::embed_of_decoded`); needs the models: set `STORYLIGHT_MODELS` to the folder that holds them (read only) or the kind is skipped |
 | develop-decode | one raw decoded as Develop opens it (`Viewport::decode_raw`); needs a raw among the photos |
 
-The catalog kinds, the GPU render fill, and the per-disk readings come in the later slices of #980.
+The catalog kinds write to a throwaway catalog the harness makes in its scratch folder (never the real one; 2,000 synthetic rows), one transaction per item as a click in the app is, on the one writer the catalog has: `flag-write`, `score-write`, `label-write`, `caption-write`. Beside every step a **catalog read probe** (`catprobe.rs`) reads the catalog through the read pool every 5 ms and records how long each read took (`catalog_p50_ms`, `catalog_p99_ms`, `catalog_max_ms` in results.csv): what the page feels of the catalog while the work writes.
+
+The GPU render fill and the per-disk readings come in slice 4.
 
 ## Status
 
-Slices 1 and 2 of #980: the core, and the file-only kinds above. The catalog kinds, the GPU kinds and per-disk readings are slices 3 and 4; the
+Slices 1 to 3 of #980: the core, the file-only kinds and the catalog kinds with the catalog probe. The GPU kinds and per-disk readings are slice 4; the
 real run and its write-up are slice 5.

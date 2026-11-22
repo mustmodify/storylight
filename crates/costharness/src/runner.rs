@@ -1,5 +1,6 @@
 //! One step of the plan: run a kind's items on its workers while the probes watch, and turn what they saw into rows (#980).
 
+use crate::catprobe::CatalogProbe;
 use crate::plan::Step;
 use crate::probe::{FrameProbe, FRAME_PERIOD, FRAME_WORK};
 use crate::report::Row;
@@ -23,12 +24,14 @@ pub trait Kind: Sync {
 }
 
 /// What a step needs besides the kind.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct StepConfig {
     pub items: usize,
     /// How long a baseline (probe-only) run lasts.
     pub baseline: Duration,
     pub working_path: std::path::PathBuf,
+    /// The throwaway catalog, when this run has one: the catalog read probe runs against it beside the frame probe.
+    pub catalog: Option<std::sync::Arc<storylight_catalog::Catalog>>,
 }
 
 /// Run `step` (a kind's, or the baseline when `kind` is None) and return its rows: the item times, the probe's frame times and the
@@ -36,6 +39,7 @@ pub struct StepConfig {
 pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<Row> {
     let sampler = Sampler::start(cfg.working_path.clone(), Duration::from_millis(250));
     let probe = FrameProbe::start(FRAME_PERIOD, FRAME_WORK);
+    let cat_probe = cfg.catalog.clone().map(|c| CatalogProbe::start(c, Duration::from_millis(5)));
     let began = Instant::now();
     let (item_ms, errors) = match kind {
         Some(k) => run_items(k, step.slice, cfg.items),
@@ -46,6 +50,7 @@ pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<R
     };
     let wall = began.elapsed().as_secs_f64();
     let frames = probe.stop();
+    let cat_reads = cat_probe.map(|p| p.stop());
     let resources = sampler.stop();
 
     let mut rows = Vec::new();
@@ -68,6 +73,14 @@ pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<R
         put("frame_p90_ms", s.p90);
         put("frame_p99_ms", s.p99);
         put("frame_max_ms", s.max);
+    }
+    if let Some(reads) = &cat_reads {
+        put("catalog_n", reads.len() as f64);
+        if let Some(s) = summarize(reads) {
+            put("catalog_p50_ms", s.p50);
+            put("catalog_p99_ms", s.p99);
+            put("catalog_max_ms", s.max);
+        }
     }
     for (m, v) in summary_rows(&resources) {
         put(m, v);
@@ -135,8 +148,27 @@ mod tests {
     use super::*;
     use crate::plan::{Condition, BASELINE};
 
+    #[test]
+    fn a_step_with_a_catalog_adds_the_catalog_read_rows() {
+        let dir = std::env::temp_dir().join(format!("sl-costharness-runner-cat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = cfg(10);
+        c.catalog = Some(std::sync::Arc::new(storylight_catalog::Catalog::open_at(&dir.join("t.slcat"), None).unwrap().0));
+        c.baseline = Duration::from_millis(400);
+        let step = Step { kind: BASELINE.into(), cond: Condition::Idle, run: 0, slice: 0 };
+        let rows = run_step(None, &step, &c);
+        let get = |m: &str| rows.iter().find(|r| r.metric == m).map(|r| r.value);
+        assert!(get("catalog_n").unwrap_or(0.0) >= 10.0, "{:?}", get("catalog_n"));
+        assert!(get("catalog_p99_ms").is_some() && get("catalog_max_ms").is_some());
+        let none = run_step(None, &step, &cfg(10));
+        assert!(none.iter().all(|r| !r.metric.starts_with("catalog")), "no catalog, no catalog rows");
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn cfg(items: usize) -> StepConfig {
-        StepConfig { items, baseline: Duration::from_millis(300), working_path: std::env::temp_dir() }
+        StepConfig { items, baseline: Duration::from_millis(300), working_path: std::env::temp_dir(), catalog: None }
     }
 
     fn get(rows: &[Row], m: &str) -> Option<f64> {
