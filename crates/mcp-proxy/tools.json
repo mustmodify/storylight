@@ -458,6 +458,18 @@
         "settings": {
           "type": "object",
           "description": "A dry run: Develop settings (the same keys as develop_set) put on top of each frame's stored edit for this render only. Nothing is saved."
+        },
+        "mask": {
+          "type": "string",
+          "description": "A mask's id from develop_get (ONE photo: filename): the render is drawn with that mask shown red where it selects, as Develop's overlay does. A mask the photo lacks is refused."
+        },
+        "overlay": {
+          "type": "string",
+          "enum": [
+            "red",
+            "alpha"
+          ],
+          "description": "With mask: 'red' (default) over the photo, or 'alpha' the mask's own grey values alone (white = fully selected)."
         }
       },
       "required": [

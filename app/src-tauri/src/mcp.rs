@@ -2442,6 +2442,8 @@ struct RenderRequest<'a> {
     verbose: bool,
     /// A dry run (#646): these Develop settings on top of each frame's stored edit; nothing is stored.
     settings: Option<serde_json::Map<String, Value>>,
+    /// Draw this mask (its id, and whether as its grey alpha alone) over the one frame, as Develop's overlay does (#935).
+    mask: Option<(String, bool)>,
 }
 
 /// One JPEG `frame_render` wrote.
@@ -2712,6 +2714,12 @@ static RENDER_DEVELOPS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 fn frame_render(cat: &Catalog, collection_id: &str, req: RenderRequest) -> Result<Value, String> {
     let (dir, collection_name) = collection_row(cat, collection_id)?;
     let names = select_render_frames(cat, &dir, &req.filenames, req.flag, &req.exclude)?;
+    // a mask the photo lacks is refused before anything is drawn or written (#935)
+    if let Some((id, _)) = &req.mask {
+        let [name] = names.as_slice() else { return Err("mask goes with ONE photo: give filename, not a flag or a list.".into()) };
+        let src = frame_file(&dir, name).ok_or_else(|| format!("{name} is not in this collection."))?;
+        crate::export::mask_slot(cat, &pathkey::canon(&src.to_string_lossy()), id).map_err(|f| f.message())?;
+    }
     // The minimum-score check (TODO #156): score every requested frame first, so the
     // reply can show the whole spread and name exactly what was held back —
     // a soft frame once reached an album because nothing checked.
@@ -2773,9 +2781,10 @@ fn frame_render(cat: &Catalog, collection_id: &str, req: RenderRequest) -> Resul
         if cancel.is_set() {
             return Err(CANCELLED.into());
         }
-        let developed = match &req.settings {
-            Some(settings) => crate::export::develop_photo_settings(cat, &src_str, Some(big), &cancel, &mut |_, _| true, settings),
-            None => crate::export::develop_photo(cat, &src_str, Some(big), &cancel, &mut |_, _| true),
+        let developed = match (&req.mask, &req.settings) {
+            (Some((id, alpha)), settings) => crate::export::develop_photo_masked(cat, &src_str, Some(big), &cancel, settings.as_ref(), (id, *alpha)),
+            (None, Some(settings)) => crate::export::develop_photo_settings(cat, &src_str, Some(big), &cancel, &mut |_, _| true, settings),
+            (None, None) => crate::export::develop_photo(cat, &src_str, Some(big), &cancel, &mut |_, _| true),
         };
         let developed = match developed {
             Ok(d) => d,
@@ -4112,6 +4121,18 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                             Some(Value::Object(m)) if !m.is_empty() => crate::mutations::develop::check_settings(m).map(|()| Some(m.clone())),
                             Some(_) => Err("settings is an object of Develop settings, e.g. {\"exposure\": 0.5} (the keys develop_set takes).".to_string()),
                         };
+                        // #935: mask = one photo's mask id, drawn over it (red, or overlay "alpha"), as crop_get does
+                        let mask: Result<Option<(String, bool)>, String> = match text("mask") {
+                            None => Ok(None),
+                            Some(m) => {
+                                let named = photo_names(args).map(|n| n.len()).unwrap_or(0);
+                                if named != 1 {
+                                    Err("mask goes with ONE photo: give filename (or one name in filenames), not a flag or a list.".to_string())
+                                } else {
+                                    Ok(Some((m.to_string(), text("overlay") == Some("alpha"))))
+                                }
+                            }
+                        };
                         let dry = settings.as_ref().ok().and_then(|s| s.as_ref()).map(|m| m.keys().cloned().collect::<Vec<_>>().join(", "));
                         let several = !listed.is_empty();
                         let mut edges = if several { listed } else { vec![int("long_edge").unwrap_or(2048).clamp(256, 8192) as u32] };
@@ -4142,6 +4163,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                             .map(|v| v.clamp(0.0, 4.0) as f32),
                                         verbose: args.and_then(|a| a.get("verbose")).and_then(Value::as_bool).unwrap_or(false),
                                         settings: settings?,
+                                        mask: mask?,
                                     },
                                 )
                             })
@@ -4545,6 +4567,51 @@ mod tests {
             let required = t["inputSchema"]["required"].as_array().cloned().unwrap_or_default();
             assert!(!required.iter().any(|r| r == "filenames"), "{name} does not require filenames");
         }
+    }
+
+    /// #935: frame_render draws a mask over the photo like Develop's overlay (red where it selects), for ONE photo; a mask the photo lacks, or
+    /// a mask with several photos, is refused before anything is drawn; the plain render is untouched.
+    #[test]
+    fn frame_render_draws_a_mask_overlay_when_asked() {
+        let _own = crate::export::engine_test_lock();
+        let root = std::env::temp_dir().join(format!("sl-mcp-maskrender-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        for f in ["a.png", "b.png"] {
+            image::RgbImage::from_fn(640, 480, |_, _| image::Rgb([110, 120, 130])).save(coll.join(f)).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, _, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let p_a = pathkey::canon(&coll.join("a.png").to_string_lossy());
+        cat.transaction(|tx| tx.set_exif(&p_a, None, None, None, Some(640), Some(480))).unwrap();
+        // stored form: percent across / down, both radii of the height (a 192 px circle in the middle of 640 x 480)
+        cat.develop_set(&p_a, r#"{"masks":[{"id":"m1","name":"Middle","components":[{"op":"add","kind":"radial","cx":50.0,"cy":50.0,"rx":40.0,"ry":40.0}]}]}"#).unwrap();
+        let render = |out: &str, extra: Value| {
+            let mut args = json!({"collection_id": cid, "filename": "a.png", "long_edge": 480, "out_dir": root.join(out).to_string_lossy()});
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            call(&ctx, "frame_render", args)
+        };
+        let (t, e) = render("plain", json!({}));
+        assert!(!e, "{t}");
+        let (t, e) = render("red", json!({"mask": "m1"}));
+        assert!(!e, "{t}");
+        let px = |out: &str, x: u32, y: u32| image::open(root.join(out).join("a.jpg")).unwrap().to_rgb8().get_pixel(x, y).0;
+        let (plain, red) = (px("plain", 240, 180), px("red", 240, 180));
+        assert!(red[0] as i32 - plain[0] as i32 > 25 && red[2] as i32 <= plain[2] as i32 + 5, "inside the mask the picture is red-tinted: {plain:?} -> {red:?}");
+        assert_eq!(px("plain", 5, 5), px("red", 5, 5), "outside the mask it is untouched");
+        let (t, e) = render("alpha", json!({"mask": "m1", "overlay": "alpha"}));
+        assert!(!e, "{t}");
+        let (inside, outside) = (px("alpha", 240, 180), px("alpha", 5, 5));
+        assert!(inside[0] > 200 && outside[0] < 40, "alpha: white where the mask selects, black elsewhere: {inside:?} {outside:?}");
+        let (t, e) = render("nope", json!({"mask": "ghost"}));
+        assert!(e && t.contains("no mask 'ghost'"), "{t}");
+        let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": ["a.png", "b.png"], "mask": "m1", "out_dir": root.join("two").to_string_lossy()}));
+        assert!(e && t.contains("ONE photo"), "a mask goes with ONE photo: {t}");
+        assert!(!root.join("nope").join("a.jpg").exists(), "a refused call writes nothing");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Every tool in tools.json reaches a `tools/call` arm: called with no
