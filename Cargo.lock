@@ -5273,9 +5273,11 @@ name = "storylight-costharness"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "serde",
  "serde_json",
  "storylight-metrics",
+ "windows 0.61.3",
 ]
 
 [[package]]

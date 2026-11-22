@@ -53,6 +53,46 @@ pub fn classes(rows: &[Row], resource: &str, metric: &str, t: Thresholds) -> Vec
         .collect()
 }
 
+/// The results as markdown, one section per kind: each condition's median over its runs of the item time and speed, the probe's p99, its
+/// move from the baseline's and the class it earns. The numbers and the classes are the harness's; the Tech Lead decides what they mean.
+pub fn tables_md(rows: &[Row], classes: &[ClassRow]) -> String {
+    use crate::stats::median;
+    let mut kinds: Vec<&str> = Vec::new();
+    for r in rows.iter().filter(|r| r.kind != BASELINE) {
+        if !kinds.contains(&r.kind.as_str()) {
+            kinds.push(&r.kind);
+        }
+    }
+    let med = |kind: &str, cond: Condition, metric: &str| -> Option<f64> {
+        let v: Vec<f64> = rows.iter().filter(|r| r.kind == kind && r.cond == cond && r.metric == metric).map(|r| r.value).collect();
+        median(&v)
+    };
+    let cell = |v: Option<f64>| v.map_or("-".to_string(), |v| format!("{v:.1}"));
+    let mut s = String::from("# Cost harness results\n\nMedians over each kind's runs. \"move\" is the probe's p99 with the kind running less the probe-only baseline's, in the same condition.\n");
+    for kind in kinds {
+        s.push_str(&format!("\n## {kind}\n\n| condition | runs | item p50 ms | item p99 ms | items/s | probe p99 ms | move ms | class |\n|---|---|---|---|---|---|---|---|\n"));
+        for cond in [Condition::Idle, Condition::Build] {
+            let runs = rows.iter().filter(|r| r.kind == kind && r.cond == cond && r.metric == "frame_p99_ms").count();
+            if runs == 0 {
+                continue;
+            }
+            let class = classes.iter().find(|c| c.kind == kind && c.cond == cond);
+            s.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
+                cond.name(),
+                runs,
+                cell(med(kind, cond, "item_p50_ms")),
+                cell(med(kind, cond, "item_p99_ms")),
+                cell(med(kind, cond, "items_per_s")),
+                cell(med(kind, cond, "frame_p99_ms")),
+                cell(class.map(|c| c.delta_ms)),
+                class.map_or("-", |c| c.class.name()),
+            ));
+        }
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,6 +136,27 @@ mod tests {
         assert_eq!(get("free", Condition::Idle).resource, "cpu");
         assert!(c.iter().all(|r| r.kind != BASELINE), "the baseline is not classed");
         assert_eq!(c.len(), 4);
+    }
+
+    #[test]
+    fn the_markdown_has_a_section_per_kind_and_a_line_per_condition_with_its_class() {
+        let mut rows = Vec::new();
+        for run in 0..3 {
+            for (cond, base) in [(Condition::Idle, 2.0), (Condition::Build, 6.0)] {
+                rows.push(row(BASELINE, cond, run, "frame_p99_ms", base));
+                rows.push(row("thumb", cond, run, "frame_p99_ms", base + 5.0));
+                rows.push(row("thumb", cond, run, "item_p50_ms", 12.0));
+                rows.push(row("thumb", cond, run, "item_p99_ms", 30.0));
+                rows.push(row("thumb", cond, run, "items_per_s", 80.0));
+            }
+        }
+        let c = classes(&rows, "cpu", "frame_p99_ms", THRESHOLDS);
+        let md = tables_md(&rows, &c);
+        assert!(md.contains("## thumb"), "{md}");
+        assert!(md.contains("| idle |") && md.contains("| build |"), "{md}");
+        assert!(md.contains("LIGHT"), "{md}");
+        assert!(md.contains("12.0") && md.contains("80.0"), "{md}");
+        assert!(!md.contains("## (baseline)"));
     }
 
     #[test]

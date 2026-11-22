@@ -2,8 +2,14 @@
 //! FREE / LIGHT / HEAVY class each kind earns. A headless tool: it never launches the app and never opens AppData, the catalog or the
 //! settings (see [`guard`]). How to run it, and when to re-run it: docs/cost-harness.md.
 
+pub mod buildload;
 pub mod class;
+pub mod cli;
 pub mod guard;
+pub mod harness;
 pub mod plan;
+pub mod probe;
 pub mod report;
+pub mod runner;
+pub mod sampler;
 pub mod stats;

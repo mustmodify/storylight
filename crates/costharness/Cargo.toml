@@ -10,7 +10,12 @@ license = "GPL-3.0-or-later"
 anyhow = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+chrono = "0.4"
 storylight-metrics = { path = "../metrics" }
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.61"
+features = ["Win32_Media"]
 
 [[bin]]
 name = "cost_harness"

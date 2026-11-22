@@ -1,0 +1,70 @@
+# The cost harness (#980)
+
+How much does a thousand of a kind of background work slow the machine, with and without a build running? And so which kind is
+FREE, LIGHT or HEAVY? A permanent tool: JW wants to re-measure whenever something big changes (JW 211, 2026-11-21).
+
+It is a headless program (`crates/costharness`, binary `cost_harness`). It never launches Storylight and never opens AppData, the
+catalog or the settings. Its results go to `E:\research\980\<date>`, never into the repo.
+
+## Run it
+
+```
+scripts\build.ps1 run --release -p storylight-costharness -- --photos <a folder of photos> --build-cmd "<the build>" --out E:\research\980
+```
+
+Hold a **cold build lease** first (build.ps1 expects its caller to hold one): the run loads the whole machine for an hour or more and
+nothing else should run beside it. `--quick` is a smoke run (2 runs of 100 items) for after a change; `--selftest` runs the harness on
+its own fake kind, no photos. `--help` lists every option and `--list` the kinds.
+
+`--build-cmd` is the load for the "during a build" condition: a command the harness loops in PowerShell while those steps run, for
+example the build script rebuilding a scratch worktree (`scripts\build.ps1 test --no-run --workspace` after touching a crate everything
+depends on). It starts it once per run, waits 15 s for it to get going, and stops it (that process and its children, nothing else) when the
+idle steps resume or the run ends. Without `--build-cmd` only the idle condition is measured.
+
+## What it does
+
+For each kind it runs `--items` (1,000) items, `--runs` (5) times idle and 5 times during a build, on the kind's usual number of
+workers. Each run reads its own slice of the photos (nobody reads another run's page cache) and the runs rotate which kind goes
+first. Between them are probe-only **baseline** runs, so the probes' own cost is in the baseline and subtracted.
+
+Beside the items it measures, at the same time:
+
+- **the frame stand-in** (`probe.rs`): a thread that does 2 ms of fixed work every 16.7 ms like a render thread; its time per tick
+  (lateness plus work) is what JW feels. Its p50/p90/p99 are in the table.
+- **the resources** (`sampler.rs`, the #975 counters in `storylight-metrics`): machine CPU and this process's share, free memory, the
+  busiest disk's busy time and queue, and the GPU's busy time.
+- the item's own time (p50/p90/p99/max), its throughput and failures.
+
+## The classes
+
+A kind's class is how far the probe's p99 moves with it running, less the baseline's in the same condition, each the median over
+the runs: under 2 ms is **FREE** (runs at red), under 10 ms **LIGHT** (runs paced at red), more is **HEAVY** (waits at red unless on
+screen). **The Tech Lead owns these numbers**: they are the one table `THRESHOLDS` in `crates/costharness/src/class.rs`, and
+`run.json` records the ones a run used. The harness proposes; the gates and the Tech Lead decide
+(`docs/design/work-scheduling.md` section 11).
+
+## What it writes
+
+In `<out>\<yyyy-mm-dd-hhmm>\`: `results.csv` (kind, condition, run, metric, value; a step's rows are appended as it ends, so an
+interrupted run keeps them), `tables.md` (one table per kind: each condition's medians and class), `run.json` (the settings and the
+classes).
+
+## It stays off JW's data
+
+- Before anything runs it refuses (exit 2) if the output folder or its scratch folder is, is under, or holds the real
+  `Storylight` folders in AppData (the real catalog lives in one). Paths are resolved first, including links.
+- It points `APPDATA` and `LOCALAPPDATA` at its own scratch folder for the whole process, so code that asks the environment lands there.
+- Photos are only read. Nothing is written beside them.
+- Caches and any catalog a kind needs are throwaway ones in the scratch folder.
+
+## Adding a kind, and when to re-run
+
+A kind is a type that implements `Kind` (`runner.rs`): its name, how many workers it runs with in the app, and `run_item(i)`, which does
+item `i` of the whole photo list. Register it in `main.rs`. Re-run (full, not `--quick`) when a kind's code changes a lot, when worker
+counts or priorities change, when a new kind of background work is added, after a big change to the build or the machine, and before
+the Tech Lead changes a gate's thresholds.
+
+## Status
+
+Slice 1 of #980: the core (percentiles, classes, run plan, guard, probe, sampler, build load, report) and the fake kind. The kinds
+come in slices 2 to 4 (file-only kinds; catalog kinds; GPU kinds and per-disk readings); the real run and its write-up are slice 5.
