@@ -167,9 +167,9 @@ work is, the cell says so.
 | `cache_keys.rs:31` | content keys | task, Chore, Io, per-file gate, 4 ms a file | health | photo disk | chore | chore |
 | `tag_index.rs:70`, `:115` | tag lines after a pass or a tag change | unnamed threads | **nothing** | catalog writer | - | chore with no gate |
 | `library_cmds.rs:2368` | folder walk for new collections | task, Chore, Io | health once | photo disks | chore | chore; show if he is watching the list fill |
-| `mutations/sync.rs:121`, `overflow.rs:151` | Synchronize folders; read Overflow folders | task, Chore, Io | health | photo disks | chore | he pressed a button and a task shows: closer to act |
-| `mutations/hdr.rs:196-200` | HDR preview picture | task, **Chore**, IndexCpu | splash, health | CPU, photo disk | chore | **show**: the HDR screen opens on it |
-| `mutations/hdr.rs:158`, `:472`, `:689`, `hdr_mosaic.rs:91`, `auto.rs:433`, `backdrop.rs:101`, `look_match.rs:129`, `mask.rs:86`, `:209`, `vibe.rs:636`, `models.rs:104`, `export.rs:1163`, `mutations/mod.rs:92` | merges, masks, auto, vibes, look match, export, model download, stack reset | task, Action | nothing; no permit for the GPU ones | GPU or CPU | action | act |
+| `commands/sync.rs:121`, `overflow.rs:151` | Synchronize folders; read Overflow folders | task, Chore, Io | health | photo disks | chore | he pressed a button and a task shows: closer to act |
+| `commands/hdr.rs:196-200` | HDR preview picture | task, **Chore**, IndexCpu | splash, health | CPU, photo disk | chore | **show**: the HDR screen opens on it |
+| `commands/hdr.rs:158`, `:472`, `:689`, `hdr_mosaic.rs:91`, `auto.rs:433`, `backdrop.rs:101`, `look_match.rs:129`, `mask.rs:86`, `:209`, `vibe.rs:636`, `models.rs:104`, `export.rs:1163`, `commands/mod.rs:92` | merges, masks, auto, vibes, look match, export, model download, stack reset | task, Action | nothing; no permit for the GPU ones | GPU or CPU | action | act |
 | `main.rs:1763`, `clipboard.rs:136` | look previews; copy to clipboard | tokio blocking | nothing; GPU with no permit | GPU | - | show; act |
 | `ingest_cmds.rs:585-659`, `ingest/lib.rs:1761` | import copy | task, Action; 1 to 3 copy threads by the destination's seek penalty | `pace()` | card, photo disk | action | act (as JW ruled) |
 | `ingest_cmds.rs:920-958` | verify the copies | task, Chore, Io, lowest priority, per-file gate | health | photo disk | chore | chore, unless he is waiting to clear the card (§7, item 1) |
@@ -377,7 +377,7 @@ For the Tech Lead to ask, one at a time, in this order.
 
 Read by me: `splash.rs`, `render.rs` (start and replies), `tasks.rs` (class, throttle, permits, entry points),
 app `work.rs:48-84` and `:960-968`, `library/work.rs` `set_limit` and `take_first`, the thumbnail path in
-`main.rs`, `mutations/hdr.rs:184-203`, `ingest_cmds.rs:815-824`, `describe.rs:88-101`, `commands/mod.rs` head, the
+`main.rs`, `commands/hdr.rs:184-203`, `ingest_cmds.rs:815-824`, `describe.rs:88-101`, `commands/mod.rs` head, the
 startup worker, and the log lines quoted in §2.
 
 Taken from the helpers' reports and not re-read: most rows of §4.2 and §4.3, the pool sizes and priorities in the

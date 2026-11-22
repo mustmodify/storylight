@@ -393,7 +393,7 @@ impl Actor {
     }
 }
 
-/// A correlation id for a chain of related mutations/tasks — a **v4 GUID**, the
+/// A correlation id for a chain of related commands/tasks — a **v4 GUID**, the
 /// same id shape the catalog already uses for collections and stacks. **In-memory
 /// only** (design §5 — a sequence can't be trusted across a restart, so it is
 /// never persisted); the fan-out/completion and cancellation layers (§5/§6) key

@@ -272,7 +272,7 @@ The kinds multiply; the machinery must not. Three contracts share **two** pieces
 of reusable machinery (JW: "near-one" each — likely one lifecycle, possibly two
 fan-out shapes):
 
-- **Mutations are plain functions** in a `mutations/` folder that know nothing
+- **Mutations are plain functions** in a `commands/` folder that know nothing
   about scheduling.
 - **One lifecycle wrapper** wraps *any* unit regardless of kind: dedup,
   health-gating, cancellation, pause, progress, cleanup-on-Drop.
@@ -721,7 +721,7 @@ unified behind `tasks::run_job` — `docs/async.md`).
 > **Announcements are not the conversion.** Publishing a completion after a
 > still-direct call was counted as converting an action on 2026-08-16, and found to
 > be an overclaim on 2026-08-23 (@docs/design/messaging.md "Why this exists"). What
-> IS converted, to requests with one receiver in `app/src-tauri/src/mutations/`:
+> IS converted, to requests with one receiver in `app/src-tauri/src/commands/`:
 > flags, stack edits, names, order, cover, Reset to drafts, Develop edits and more
 > (the list of topics is in messaging.md). What is NOT: grouping by message (#168),
 > import, recycling a file, and the live save of a Develop edit. Do not copy the

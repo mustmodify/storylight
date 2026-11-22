@@ -6,7 +6,7 @@
 //! as blocking calls that await a return value. A publisher emits a message; any
 //! number of subscribers — Rust code *and* the JS UI — react to it. Nobody
 //! awaits anybody. User actions are request receivers in
-//! `app/src-tauri/src/mutations/` (topics listed in `docs/design/messaging.md`);
+//! `app/src-tauri/src/commands/` (topics listed in `docs/design/messaging.md`);
 //! the health gate (§7) is built on top of it.
 //!
 //! ## What it is, precisely

@@ -112,11 +112,11 @@ don't collapse them (@docs/design/best-of-stack.md).
 **Writes.** A tool that changes the user's library is a different kind of
 thing from a read: it never writes the catalog itself. It sends a bus request
 with `bus_request(TOPIC, payload)` (mcp.rs) to the command's receiver in
-@app/src-tauri/src/mutations/, with `"actor": "assistant"` in the payload (and a
+@app/src-tauri/src/commands/, with `"actor": "assistant"` in the payload (and a
 `seq` where steps chain, as `photo_flag_set` does), so the change gets its
 history entry, its facts and the XMP drain like the user's own. Each call is its own history step
 (`SeqId::or_new` is carried and echoed; it does not group undo). A new kind of write needs a new
-receiver in `mutations/` and a row in the command registry; read
+receiver in `commands/` and a row in the command registry; read
 @docs/design/messaging.md and @docs/design/commands-and-ops.md first. Copy
 `photo_flag_set`.
 
