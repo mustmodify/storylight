@@ -72,11 +72,17 @@ struct SampleKey {
     disk: Option<i32>,
     gpu: Option<i32>,
     mem_free_dgb: i64,
+    /// The load readings (#975) to coarse steps, so they are written when they change meaningfully, not every sample: busy in tens of
+    /// percent, the queue in halves of a request.
+    disk_busy: Option<i32>,
+    disk_queue: Option<i32>,
+    gpu_busy: Option<i32>,
 }
 
-fn sample_key(h: &Health) -> SampleKey {
+fn sample_key(h: &Health, load: storylight_metrics::load::LoadReading) -> SampleKey {
     let tenth = |m: &storylight_metrics::Metric| m.score.points().map(|p| (p * 10.0).round() as i32);
-    SampleKey { cpu: tenth(&h.processor), mem: tenth(&h.memory), disk: tenth(&h.storage), gpu: tenth(&h.gpu), mem_free_dgb: (h.available_memory as f64 / 1e8).round() as i64 }
+    SampleKey { cpu: tenth(&h.processor), mem: tenth(&h.memory), disk: tenth(&h.disk_free), gpu: tenth(&h.vram_pressure), mem_free_dgb: (h.available_memory as f64 / 1e8).round() as i64,
+        disk_busy: load.disk_busy.map(|v| (v / 10.0).round() as i32), disk_queue: load.disk_queue.map(|v| (v * 2.0).round() as i32), gpu_busy: load.gpu_busy.map(|v| (v / 10.0).round() as i32) }
 }
 
 /// Whether to write this sample: the first, any that differs from the last written at the tenth, and one after the heartbeat of quiet.
@@ -90,7 +96,9 @@ fn should_log(last: Option<(SampleKey, Instant)>, now: SampleKey, at: Instant) -
 /// The sample as the event log's fields (#818): scores are 0-4 (higher is healthier), `disk` is the working drive's.
 fn sample_event(k: SampleKey, band: Band) -> serde_json::Value {
     let score = |v: Option<i32>| v.map(|t| serde_json::json!(f64::from(t) / 10.0)).unwrap_or(serde_json::Value::Null);
-    serde_json::json!({ "cpu": score(k.cpu), "mem": score(k.mem), "disk": score(k.disk), "gpu": score(k.gpu), "mem_free_gb": k.mem_free_dgb as f64 / 10.0, "band": band })
+    serde_json::json!({ "cpu": score(k.cpu), "mem": score(k.mem), "disk_free": score(k.disk), "vram_pressure": score(k.gpu), "mem_free_gb": k.mem_free_dgb as f64 / 10.0, "band": band,
+        // the load readings (#975): percent to the nearest ten, the queue to the nearest half request; null when not readable
+        "disk_busy": k.disk_busy.map(|v| v * 10), "disk_queue": k.disk_queue.map(|v| f64::from(v) / 2.0), "gpu_busy": k.gpu_busy.map(|v| v * 10) })
 }
 
 fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
@@ -141,6 +149,7 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         crate::timing::queues(storylight_bus::timing::now(), lines);
 
         let health = mon.sample();
+        let load = mon.read_load(); // #975: this thread only; a counter that fails reads None
         // OTHER programs' load (the machine's busy share less ours): the splash says so when it is over 70% for 3 s (#966)
         let (busy_share, own_share) = mon.cpu_shares();
         let others_share = (busy_share - own_share).max(0.0);
@@ -149,7 +158,7 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         }
         let band = health.low_score().band();
         // the event log (#818): what loaded the machine, line by line with what the user waited on (#821)
-        let key = sample_key(&health);
+        let key = sample_key(&health, load);
         if should_log(last_logged, key, Instant::now()) {
             crate::applog::event(&crate::applog::Event::new("health.sample").extra(sample_event(key, band)));
             last_logged = Some((key, Instant::now()));
@@ -223,9 +232,13 @@ mod event_log_tests {
     use super::*;
     use storylight_metrics::{Metric, Score};
 
+    fn sample_key_idle(h: &Health) -> SampleKey {
+        sample_key(h, storylight_metrics::load::LoadReading::default())
+    }
+
     fn health(cpu: f32, mem: f32, free_bytes: u64) -> Health {
         let m = |kind, p: f32| Metric { kind, score: Score::from_points(p), detail: String::new() };
-        Health { processor: m("processor", cpu), memory: m("memory", mem), storage: m("storage", 4.0), gpu: m("gpu", 4.0), available_memory: free_bytes }
+        Health { processor: m("processor", cpu), memory: m("memory", mem), disk_free: m("disk_free", 4.0), vram_pressure: m("vram_pressure", 4.0), available_memory: free_bytes }
     }
 
     /// #818/#821: a sample is written when it is the first, when any reading moved by a tenth, and after the heartbeat of quiet; not
@@ -233,11 +246,11 @@ mod event_log_tests {
     #[test]
     fn a_sample_is_written_when_it_changes_and_on_the_heartbeat_not_otherwise() {
         let t0 = Instant::now();
-        let a = sample_key(&health(3.00, 4.0, 8_000_000_000));
+        let a = sample_key_idle(&health(3.00, 4.0, 8_000_000_000));
         assert!(should_log(None, a, t0), "the first is written");
-        assert!(!should_log(Some((a, t0)), sample_key(&health(3.02, 4.0, 8_010_000_000)), t0 + Duration::from_secs(2)), "within a tenth: not written");
-        assert!(should_log(Some((a, t0)), sample_key(&health(2.80, 4.0, 8_000_000_000)), t0 + Duration::from_secs(2)), "the processor moved two tenths");
-        assert!(should_log(Some((a, t0)), sample_key(&health(3.0, 4.0, 7_000_000_000)), t0 + Duration::from_secs(2)), "free memory moved by a GB");
+        assert!(!should_log(Some((a, t0)), sample_key_idle(&health(3.02, 4.0, 8_010_000_000)), t0 + Duration::from_secs(2)), "within a tenth: not written");
+        assert!(should_log(Some((a, t0)), sample_key_idle(&health(2.80, 4.0, 8_000_000_000)), t0 + Duration::from_secs(2)), "the processor moved two tenths");
+        assert!(should_log(Some((a, t0)), sample_key_idle(&health(3.0, 4.0, 7_000_000_000)), t0 + Duration::from_secs(2)), "free memory moved by a GB");
         assert!(should_log(Some((a, t0)), a, t0 + HEALTH_HEARTBEAT), "ten quiet seconds: the heartbeat");
         assert!(!should_log(Some((a, t0)), a, t0 + HEALTH_HEARTBEAT - Duration::from_millis(1)));
     }
@@ -246,10 +259,28 @@ mod event_log_tests {
     #[test]
     fn the_sample_event_has_the_four_scores_the_free_memory_and_the_band() {
         let mut h = health(1.5, 3.2, 6_400_000_000);
-        h.gpu.score = Score::Unknown;
-        let v = sample_event(sample_key(&h), h.low_score().band());
-        assert_eq!((v["cpu"].as_f64(), v["mem"].as_f64(), v["disk"].as_f64(), v["mem_free_gb"].as_f64()), (Some(1.5), Some(3.2), Some(4.0), Some(6.4)), "{v}");
-        assert!(v["gpu"].is_null(), "{v}");
+        h.vram_pressure.score = Score::Unknown;
+        let v = sample_event(sample_key_idle(&h), h.low_score().band());
+        assert_eq!((v["cpu"].as_f64(), v["mem"].as_f64(), v["disk_free"].as_f64(), v["mem_free_gb"].as_f64()), (Some(1.5), Some(3.2), Some(4.0), Some(6.4)), "{v}");
+        assert!(v["vram_pressure"].is_null(), "{v}");
         assert!(v.get("band").is_some());
+    }
+
+    /// #975: the load readings ride the sample event under `disk_busy`, `disk_queue` and `gpu_busy`; a reading that is None is null; and a
+    /// disk that turns busy is written at once, while jitter inside a step is not.
+    #[test]
+    fn the_sample_event_carries_the_load_readings_and_a_busy_disk_is_written_at_once() {
+        use storylight_metrics::load::LoadReading;
+        let h = health(3.0, 4.0, 8_000_000_000);
+        let idle = sample_key(&h, LoadReading { disk_busy: Some(2.0), disk_queue: Some(0.1), gpu_busy: Some(3.0) });
+        let v = sample_event(idle, h.low_score().band());
+        assert_eq!((v["disk_busy"].as_i64(), v["gpu_busy"].as_i64()), (Some(0), Some(0)), "{v}");
+        assert!(sample_event(sample_key_idle(&h), h.low_score().band())["disk_busy"].is_null(), "unreadable is null");
+        let t0 = Instant::now();
+        let jitter = sample_key(&h, LoadReading { disk_busy: Some(4.0), disk_queue: Some(0.2), gpu_busy: Some(2.0) });
+        assert!(!should_log(Some((idle, t0)), jitter, t0 + Duration::from_secs(2)), "a few percent is not written");
+        let busy = sample_key(&h, LoadReading { disk_busy: Some(95.0), disk_queue: Some(3.0), gpu_busy: Some(3.0) });
+        assert!(should_log(Some((idle, t0)), busy, t0 + Duration::from_secs(2)), "a busy disk is");
+        assert_eq!(sample_event(busy, h.low_score().band())["disk_queue"].as_f64(), Some(3.0));
     }
 }

@@ -441,9 +441,9 @@ impl ScoreFor for Health {
     fn score_for(&self, resource: Resource) -> Score {
         let own = match resource {
             Resource::IndexCpu => self.processor.score,
-            Resource::GpuDecode => self.gpu.score,
+            Resource::GpuDecode => self.vram_pressure.score,
             // A catalog write and plain I/O are bounded by the disk, not the CPU/GPU.
-            Resource::CatalogWrite | Resource::Io => self.storage.score,
+            Resource::CatalogWrite | Resource::Io => self.disk_free.score,
         };
         storylight_metrics::worst([own, self.memory.score])
     }
@@ -587,9 +587,9 @@ impl RedClock {
         }
         // Hysteresis: a score hovering at the red line would otherwise flip the
         // banner on and off with every sample.
-        self.disk_full = match health.storage.score.points() {
+        self.disk_full = match health.disk_free.score.points() {
             None => false,
-            Some(_) if health.storage.score.band() == Band::Red => true,
+            Some(_) if health.disk_free.score.band() == Band::Red => true,
             Some(p) => self.disk_full && p < DISK_FULL_CLEARS_AT,
         };
     }
@@ -1234,8 +1234,8 @@ mod throttle_tests {
         Health {
             processor: metric("processor", cpu),
             memory: metric("memory", mem),
-            storage: metric("storage", 4.0),
-            gpu: metric("gpu", 4.0),
+            disk_free: metric("disk_free", 4.0),
+            vram_pressure: metric("vram_pressure", 4.0),
             available_memory: 0,
         }
     }
@@ -1357,7 +1357,7 @@ mod throttle_tests {
         // fix a full disk, so there is no 15-minute delay for this one.
         let t0 = Instant::now();
         let mut full = health(4.0, 4.0);
-        full.storage = metric("storage", 0.0); // nearly full -> red
+        full.disk_free = metric("disk_free", 0.0); // nearly full -> red
         let mut clock = RedClock::default();
         clock.observe(&full, t0);
         let mut io = [0; 4];
@@ -1412,7 +1412,7 @@ mod throttle_tests {
         // ...which is what makes the banner say "disk"
         let mut clock = RedClock::default();
         let mut sample = health(4.0, 4.0);
-        sample.storage = metric("storage", 0.2);
+        sample.disk_free = metric("disk_free", 0.2);
         clock.observe(&sample, Instant::now());
         let mut counted = [0; 4];
         counted[slot(Resource::CatalogWrite)] = waiters();
@@ -1479,12 +1479,12 @@ mod throttle_tests {
         let mut clock = RedClock::default();
         for points in [4.0f32, 2.5, 1.5, 0.9] {
             let mut h = health(4.0, 4.0);
-            h.storage = metric("storage", points);
+            h.disk_free = metric("disk_free", points);
             clock.observe(&h, t0);
             assert!(!clock.disk_full, "storage at {points} is not a full disk");
         }
         let mut h = health(4.0, 4.0);
-        h.storage = metric("storage", 0.2);
+        h.disk_free = metric("disk_free", 0.2);
         clock.observe(&h, t0);
         assert!(clock.disk_full, "a red storage score is");
     }
@@ -1496,7 +1496,7 @@ mod throttle_tests {
         io[slot(Resource::Io)] = 1;
         let disk = |points: f32| {
             let mut h = health(4.0, 4.0);
-            h.storage = metric("storage", points);
+            h.disk_free = metric("disk_free", points);
             h
         };
         let mut clock = RedClock::default();
