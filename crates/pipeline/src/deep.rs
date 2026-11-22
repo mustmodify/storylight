@@ -12,9 +12,11 @@ pub const BAND_ROWS: u32 = 256;
 
 /// Where the denoised texels come from. Both calls answer at once and never read a disk: `None` is "not ready, ask again next frame".
 pub trait DeepSource: Send + Sync {
-    /// The window `rect` (`[x, y, w, h]` photosites of the 2w x 2h frame) as Rgba16Float texels, row by row, `w * h * 4` values.
+    /// The window `rect` (`[x, y, w, h]` photosites of the 2w x 2h frame) as normalised CAMERA RGB (what the model returns: black-subtracted,
+    /// white = 1, no white balance, no profile; signed) in half-float bits, RGBA row by row, `w * h * 4` values, alpha ignored. The viewport
+    /// develops each band with the photo's current profile as it uploads it (`develop_cs`), so a profile change needs no new source.
     fn window(&self, rect: [u32; 4]) -> Option<Arc<Vec<u16>>>;
-    /// The working image: `(width, height, texels)`, Rgba16Float, `width * height * 4` values.
+    /// The working image, camera RGB as above: `(width, height, texels)`, `width * height * 4` values (the 2 x 2 mean of the full-size frame).
     fn base(&self) -> Option<(u32, u32, Arc<Vec<u16>>)>;
 }
 
@@ -61,6 +63,24 @@ impl BandUpload {
         );
         self.next += rows;
         self.next >= self.h
+    }
+
+    /// Hand the next band to `write(first row, rows, texels)` (`rows * w * 4` values) instead of copying it into `texture` here: the caller
+    /// develops it into `texture` (#933 X). True when the last band has been handed over.
+    pub fn step_with(&mut self, write: impl FnOnce(u32, u32, &[u16])) -> bool {
+        if self.next >= self.h {
+            return true;
+        }
+        let rows = BAND_ROWS.min(self.h - self.next);
+        let row_texels = self.w as usize * 4;
+        let from = self.next as usize * row_texels;
+        write(self.next, rows, &self.data[from..from + rows as usize * row_texels]);
+        self.next += rows;
+        self.next >= self.h
+    }
+
+    pub fn width(&self) -> u32 {
+        self.w
     }
 
     pub fn is_done(&self) -> bool {
