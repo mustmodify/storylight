@@ -556,12 +556,12 @@ switches per row either (JW 215): the behaviours below are derived from these fa
 
   **Every gate in one table.** The band is not the only gate. These stay, and move into the same table so one place
   answers "may this run now": the splash limit (work.rs:54, "the splash is not a time to run chores"); the nearly-full-disk
-  hold (#382); JW's own pause of a collection; the graphics-card hold while Develop has input (the fill's hold today, and
-  Trained denoise's strips: no strip within 500 ms of Develop input, one check serving both); and the health band.
+  hold (#382); JW's own pause of a collection; the graphics-card hold while Develop has input (one function,
+  `develop_input::wait_for_quiet`; Trained denoise's strips use it: no strip within 500 ms of Develop input); and the health band.
 
   **Trained denoise (#933) is a kind like any other**, not a new gate: subject = the photo, recomputable, heavy on the
   graphics card. Its "none at red unless the photo is in front" is just places 1 and 2 at red. Until A3, #933 calls
-  the fill's hold check and work.rs's Open lane directly; A3 moves both into this table (Tech Lead, 12-11, after the
+  `wait_for_quiet` and work.rs's Open lane (via `render_rank`) directly; A3 moves both into this table (Tech Lead, 12-11, after the
   fresh-eyes review).
 
   **Per resource.** Today's band is in effect a processor band (§10: the graphics-card and disk scores never moved;

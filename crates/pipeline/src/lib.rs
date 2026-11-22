@@ -787,6 +787,11 @@ fn gets_base_look(prof: &color::ColorProfile) -> bool {
 }
 
 impl DecodedRaw {
+    /// The sensor frame the deep-denoise cache holds, in photosites: the extent `demosaic_window` and `demosaic_strip` address (2w x 2h).
+    pub fn frame_extent(&self) -> (u32, u32) {
+        (self.w * 2, self.h * 2)
+    }
+
     /// Not one to cache: a later decode, once the profile index is ready, may
     /// use a different profile.
     pub fn is_provisional(&self) -> bool {

@@ -153,6 +153,16 @@ fn take_engine() -> Result<Viewport, String> {
     }
 }
 
+/// The deep-denoise task's engine (#933): the parked one or a new one, exactly as an export takes it. Give it back with [`park_engine`].
+pub(crate) fn engine_for_task() -> Result<Viewport, String> {
+    take_engine()
+}
+
+/// Give the task's engine back: it is parked with no photo in it (a few MB), as after an export.
+pub(crate) fn park_engine(vp: Viewport) {
+    park(vp)
+}
+
 /// The demosaic a 100% window or a full-size export uses when its setting is `on` (#711).
 fn demosaic_for(on: bool) -> storylight_pipeline::DemosaicMethod {
     if on {
