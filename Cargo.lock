@@ -5342,9 +5342,11 @@ dependencies = [
 name = "storylight-metrics"
 version = "0.1.0"
 dependencies = [
+ "pollster",
  "serde",
  "storylight-grade",
  "sysinfo",
+ "wgpu",
  "windows 0.61.3",
 ]
 

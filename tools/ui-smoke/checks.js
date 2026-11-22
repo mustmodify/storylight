@@ -11881,7 +11881,7 @@
       const tickWas = lastHealthTick, ddHiddenWas = $("health-dropdown").hidden;
       try {
         const sub = (p) => ({ score: { points: p }, detail: "ok" });
-        updateHealthPill({ score: 3.2, health: { processor: sub(3.2), memory: sub(3.4), storage: sub(3.9), gpu: sub(3.5) } });
+        updateHealthPill({ score: 3.2, health: { processor: sub(3.2), memory: sub(3.4), disk_free: sub(3.9), vram_pressure: sub(3.5) } });
         $("health-dropdown").hidden = false;
         updateHealthPill({ score: null, health: null });
         const rows = [...document.querySelectorAll("#health-dropdown .hd-score")].map((e) => e.textContent);
