@@ -604,7 +604,7 @@ mod tests {
     }
 
     /// The frame-wide noise sigmas (8-bit luma) in the window JW judged, in the APP's own render of JW's labelled frames (the ignored test of
-    /// `mutations/auto_texture.rs`, 2026-11-07), and what he said. `wanted` is whether Texture belongs there. DuPond 8815 is the KNOWN MISS (JW's noisy
+    /// `commands/auto_texture.rs`, 2026-11-07), and what he said. `wanted` is whether Texture belongs there. DuPond 8815 is the KNOWN MISS (JW's noisy
     /// square is local; the frame reads 4.84), and Woods is JW's "?".
     const GOLDEN: [(&str, f32, Option<bool>); 14] = [
         ("bilt_8425", 1.76, Some(true)),

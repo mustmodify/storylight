@@ -276,7 +276,7 @@ touches it; skip it unless you're building an album.
   transport behind JW's "everything is a message" model
   (@docs/design/task-system.md §3). User actions (flags, stack edits, names,
   cover, order, Reset to drafts, Develop edits and more) are request receivers
-  in @app/src-tauri/src/mutations/ (the list of request topics is
+  in @app/src-tauri/src/commands/ (the list of request topics is
   @docs/design/messaging.md), and the health gate that paces background work is
   built. @docs/async.md "The message bus".
 - **Culling basics**: click a stack to open a **drawer** (a bottom sheet — the

@@ -75,7 +75,7 @@ Verified by reintroducing that call: the run goes red with
 The same pair of lists exists for **bus requests** (changes to the user's data
 are request messages, each with one receiver — docs/design/messaging.md):
 `build.js` resolves every `bus().receive(module::CONST` in
-`app/src-tauri/src/mutations/mod.rs` to its topic string, scrapes every quoted
+`app/src-tauri/src/commands/list.rs` to its topic string, scrapes every quoted
 topic in the first argument of `Bus.request(` across `ui/*.js`, and a check
 asserts every sent topic has a receiver. Verified by misspelling one: red with
 `no receiver: stack/resett`.

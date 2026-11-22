@@ -109,7 +109,7 @@ pub fn init(cat: Arc<Catalog>) {
         }
     });
     let for_edit = cat.clone();
-    let edited = storylight_bus::bus().subscribe(Filter::exact(crate::mutations::tag::CHANGED), move |m| {
+    let edited = storylight_bus::bus().subscribe(Filter::exact(crate::commands::tag::CHANGED), move |m| {
         if let Some(p) = m.payload.get("path").and_then(|v| v.as_str()) {
             let (cat, p) = (for_edit.clone(), p.to_string());
             std::thread::spawn(move || refresh_photo(&cat, &p));
