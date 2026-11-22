@@ -35,6 +35,24 @@ pub fn folder(data: &Path) -> PathBuf {
     data.join(FOLDER)
 }
 
+/// The version of the denoise model the results are made with (its weights and the way they are fed). A result made by another version is a
+/// different key, so a new model misses and is made again. Raise it with any change to the model file, the input rule or the tiler.
+pub const MODEL_VERSION: &str = "scunet-color-real-psnr-fp16-mm3d-v1";
+
+/// THE cache key of a photo's result: the source file's canonical path, its modified time (seconds and nanoseconds since the epoch) and size,
+/// and the model version. One function, so that no caller spells it another way. 32 hex characters, which [`DeepCache`] accepts as a key.
+/// An edited or replaced raw, or a new model, makes another key; the old file is left for eviction.
+pub fn cache_key(path: &str, mtime: SystemTime, size: u64, model_version: &str) -> String {
+    let t = mtime.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    let mut h = blake3::Hasher::new();
+    // each part length-prefixed, so no two different parts can run together into the same bytes
+    for part in [crate::pathkey::canon(path).as_bytes(), &t.as_secs().to_le_bytes(), &t.subsec_nanos().to_le_bytes(), &size.to_le_bytes(), model_version.as_bytes()] {
+        h.update(&(part.len() as u64).to_le_bytes());
+        h.update(part);
+    }
+    h.finalize().to_hex()[..32].to_string()
+}
+
 /// 32-bit float to 16-bit, rounding to nearest even; beyond the f16 range it stops at the largest finite value, not infinity.
 pub fn f32_to_f16(v: f32) -> u16 {
     let b = v.to_bits();
@@ -577,6 +595,22 @@ mod tests {
         assert!(d.join("sub").join("deep.sdn").exists());
         assert_eq!(c.sweep_leftovers(), 0);
         let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_key_follows_path_time_size_and_model_and_nothing_else() {
+        let t = SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_789);
+        let k = cache_key("E:/Shoots/A/IMG_1.CR3", t, 40_000_000, MODEL_VERSION);
+        assert_eq!(k.len(), 32);
+        assert!(DeepCache::check_key(&k).is_ok(), "the cache accepts its own keys");
+        assert_eq!(k, cache_key("E:/Shoots/A/IMG_1.CR3", t, 40_000_000, MODEL_VERSION), "stable");
+        assert_eq!(k, cache_key("e:\\shoots\\a\\img_1.cr3", t, 40_000_000, MODEL_VERSION), "one key however the path is spelled");
+        assert_ne!(k, cache_key("E:/Shoots/A/IMG_2.CR3", t, 40_000_000, MODEL_VERSION), "another file");
+        assert_ne!(k, cache_key("E:/Shoots/A/IMG_1.CR3", t + Duration::from_nanos(100), 40_000_000, MODEL_VERSION), "edited 100 ns later (Windows file times tick in 100 ns)");
+        assert_ne!(k, cache_key("E:/Shoots/A/IMG_1.CR3", t, 40_000_001, MODEL_VERSION), "another size");
+        assert_ne!(k, cache_key("E:/Shoots/A/IMG_1.CR3", t, 40_000_000, "scunet-v2"), "a new model misses");
+        // parts cannot run together: moving a byte between the path and the model version changes the key
+        assert_ne!(cache_key("ab", t, 1, "c"), cache_key("a", t, 1, "bc"));
     }
 
     #[test]
