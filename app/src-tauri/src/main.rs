@@ -9,6 +9,7 @@ mod bus_bridge;
 mod cache_keys;
 mod coalesce;
 mod clipboard;
+mod develop_input;
 mod commands;
 mod cutout;
 mod decodes;
@@ -1659,6 +1660,7 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
 /// flight and sends the latest when it returns (`pushDevelop`).
 #[tauri::command]
 async fn set_params(app: tauri::AppHandle, edit: DevelopEdit, slider: Option<String>, spans: Option<frame_spans::PageSpans>) -> Result<RenderResult, String> {
+    develop_input::note(); // #933: a deep-denoise tile starts no sooner than 500 ms after this
     let started = std::time::Instant::now();
     // #920: the page's account of the frame before (its slider-to-call time and round trip), counted with this frame's own stages
     if let Some(p) = spans.filter(|p| p.input_ms.is_finite() && p.rt_ms.is_finite() && p.handler_ms.is_finite()) {
@@ -1711,6 +1713,7 @@ fn set_window_title(window: tauri::Window, title: String) {
 /// Sent to the render thread and forgotten.
 #[tauri::command]
 fn set_crop_tool(state: tauri::State<'_, AppState>, active: bool, guide: Option<u32>) {
+    develop_input::note();
     state.render.send(render::Msg::CropTool { active, guide });
 }
 
@@ -1739,6 +1742,7 @@ struct PaneArg {
 /// only draws what it is handed. Sent to the render thread and forgotten.
 #[tauri::command]
 fn set_zoom_panes(state: tauri::State<'_, AppState>, panes: Vec<PaneArg>) {
+    develop_input::note();
     let panes = panes
         .into_iter()
         .map(|p| storylight_pipeline::Pane {
