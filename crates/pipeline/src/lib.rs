@@ -3879,6 +3879,55 @@ impl Viewport {
         Some(texture)
     }
 
+    /// #933 S4a: demosaic `rect` (photosites of the 2w x 2h frame: x, y, w, h) with the SAME shader and method Develop's 100% window uses, read it back
+    /// as linear RGB f32 (w * h * 3, the shader's own output: black-subtracted, scaled, no exposure) and free the texture at once. For the deep-denoise
+    /// task, which feeds the model strip by strip on its own engine so no whole-frame demosaic is ever held. BLOCKS the calling thread until the
+    /// GPU is done: never the render thread; the task takes its GPU permit around this call. None if the GPU cannot allocate the strip, or no raw is loaded.
+    pub fn demosaic_strip(&self, rect: [u32; 4]) -> Option<Vec<f32>> {
+        let img = self.image.as_ref()?;
+        let (bayer, uniform) = img.sensor.clone()?;
+        let extent = [img.width * 2, img.height * 2];
+        if rect[2] == 0 || rect[3] == 0 || rect[0] + rect[2] > extent[0] || rect[1] + rect[3] > extent[1] {
+            return None;
+        }
+        let texture = self.demosaic_window(&bayer, uniform, rect, self.demosaic_method)?;
+        let (w, h) = (rect[2], rect[3]);
+        let padded = (w * 8).next_multiple_of(256);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("deep-strip-readback"),
+            size: padded as u64 * h as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("deep-strip-readback") });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) } },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        if self.device.poll(wgpu::PollType::Wait).is_err() || !matches!(rx.recv(), Ok(Ok(()))) {
+            return None;
+        }
+        let data = slice.get_mapped_range();
+        let mut out = Vec::with_capacity(w as usize * h as usize * 3);
+        for y in 0..h as usize {
+            let line = &data[y * padded as usize..y * padded as usize + w as usize * 8];
+            let texels: &[half::f16] = bytemuck::cast_slice(line);
+            for p in texels.chunks_exact(4) {
+                out.extend([p[0].to_f32(), p[1].to_f32(), p[2].to_f32()]);
+            }
+        }
+        drop(data);
+        buffer.unmap();
+        Some(out)
+    }
+
     /// Decode a raw file, upload the Bayer plane, and demosaic it on the GPU
     /// into the working image texture. Returns per-stage timings.
     /// Load with the default profile: the camera's Adobe Standard (with the default
@@ -9448,6 +9497,63 @@ mod tests {
             out.extend(line.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
         }
         out
+    }
+
+    /// #933 S4a: a strip read back by `demosaic_strip` is what Develop's own window demosaic makes of the same photosites. The strip is demosaiced on its
+    /// own (its edges clamp), the window is a bigger rect cropped; away from the strip's edges they must agree within 1 code (8-bit sRGB), here on the
+    /// synthetic raw; STORYLIGHT_STRIP_RAW names a real raw on E: for the same check (ignored test below).
+    fn strip_vs_window_max_code_diff(vp: &mut Viewport, strip: [u32; 4], window: [u32; 4], margin: u32) -> (f32, usize) {
+        let s = vp.demosaic_strip(strip).expect("strip");
+        let img = vp.image.as_ref().expect("loaded");
+        let (bayer, uniform) = img.sensor.clone().expect("sensor");
+        let tex = vp.demosaic_window(&bayer, uniform, window, vp.demosaic_method).expect("window");
+        let w = read_rgba16(vp, &tex);
+        let code = |v: f32| {
+            let l = v.clamp(0.0, 1.0);
+            255.0 * if l <= 0.003_130_8 { 12.92 * l } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 }
+        };
+        let (mut worst, mut n) = (0.0f32, 0usize);
+        for y in margin..strip[3] - margin {
+            for x in margin..strip[2] - margin {
+                let si = ((y * strip[2] + x) * 3) as usize;
+                let (wx, wy) = (strip[0] + x - window[0], strip[1] + y - window[1]);
+                let wi = ((wy * window[2] + wx) * 4) as usize;
+                for c in 0..3 {
+                    let d = (code(s[si + c]) - code(half::f16::from_bits(w[wi + c]).to_f32())).abs();
+                    worst = worst.max(d);
+                }
+                n += 1;
+            }
+        }
+        (worst, n)
+    }
+
+    #[test]
+    fn a_demosaiced_strip_matches_the_window_demosaic_of_the_same_photosites() {
+        let Some(mut vp) = test_viewport(256, 256) else {
+            crate::tests::no_gpu("GPU strip");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(512)).expect("load");
+        let (worst, n) = strip_vs_window_max_code_diff(&mut vp, [64, 100, 300, 140], [0, 0, 512, 512], 8);
+        assert!(n > 30_000, "compared {n}");
+        assert!(worst <= 1.0, "a strip differs from the window by {worst} codes");
+        assert!(vp.demosaic_strip([0, 0, 0, 10]).is_none() && vp.demosaic_strip([500, 0, 20, 10]).is_none(), "an empty or outside rect is None");
+    }
+
+    /// A real raw: STORYLIGHT_STRIP_RAW (a copy on E:, read only). Prints and checks the worst difference in codes.
+    #[test]
+    #[ignore = "GPU, a real raw named by STORYLIGHT_STRIP_RAW"]
+    fn a_demosaiced_strip_of_a_real_raw_matches_the_window_demosaic() {
+        let Some(mut vp) = test_viewport(256, 256) else { return };
+        let path = std::env::var("STORYLIGHT_STRIP_RAW").expect("STORYLIGHT_STRIP_RAW");
+        vp.load_image(std::path::Path::new(&path)).expect("load");
+        let img = vp.image.as_ref().expect("loaded");
+        let (fw, fh) = (img.width * 2, img.height * 2);
+        let (sx, sy, sw, sh) = (fw / 4, fh / 3, 1024.min(fw / 2), 640.min(fh / 3));
+        let (worst, n) = strip_vs_window_max_code_diff(&mut vp, [sx, sy, sw, sh], [sx.saturating_sub(64), sy.saturating_sub(64), sw + 128, sh + 128], 16);
+        eprintln!("strip {sw}x{sh} of {fw}x{fh}: {n} texels compared, worst difference {worst:.3} codes");
+        assert!(worst <= 1.0);
     }
 
     /// A source with the same texels for any window of a size, and no working image.
