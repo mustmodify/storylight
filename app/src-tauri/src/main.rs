@@ -18,6 +18,7 @@ mod devtools;
 mod export;
 mod health;
 mod mcp;
+mod mcp_calls;
 mod mcp_pipe;
 mod units;
 mod previews;

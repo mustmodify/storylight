@@ -164,6 +164,62 @@ pub fn rollup_lines_of(span: Duration, only: Option<&str>) -> Vec<serde_json::Va
     out
 }
 
+// ---------------------------------------------------------------- work redone (#985, §11.5)
+
+/// Note that a pass of `kind` ran for `photo` (a path, in any spelling: it is canonicalised as it is hashed) and say whether this process ran
+/// that kind for that photo before, which means its first result was stored and this one is the same work again (a photo edited since is
+/// counted too: the report says "repeat", not "waste"). Counted per kind for `redone_lines_of`. Lock-free and allocation-free: a bit per
+/// (kind, photo) hash in a fixed 2 MiB table, so a repeat can be over-counted by the table's fill (0.3% at 50,000 distinct photo passes),
+/// never under-counted.
+pub fn note_run(kind: &str, photo: &str) -> bool {
+    let k = kind_index(kind);
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut feed = |b: u8| {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    };
+    kind.bytes().for_each(&mut feed);
+    feed(0xff);
+    let mut buf = [0u8; 4];
+    for c in photo.chars() {
+        let c = if c == '\\' { '/' } else { c.to_ascii_lowercase() };
+        c.encode_utf8(&mut buf).bytes().for_each(&mut feed);
+    }
+    h ^= h >> 29;
+    h = h.wrapping_mul(0xbf58476d1ce4e5b9);
+    h ^= h >> 32;
+    let bit = (h as usize) & (SEEN_BITS - 1);
+    let mask = 1u64 << (bit & 63);
+    let before = SEEN[bit >> 6].fetch_or(mask, Relaxed);
+    RUNS[k].fetch_add(1, Relaxed);
+    let again = before & mask != 0;
+    if again {
+        REPEATS[k].fetch_add(1, Relaxed);
+    }
+    again
+}
+
+/// One bit per (kind, photo) hash: 2^24 bits = 2 MiB of zero pages, touched only as photos run.
+const SEEN_BITS: usize = 1 << 24;
+static SEEN: [AtomicU64; SEEN_BITS / 64] = [const { AtomicU64::new(0) }; SEEN_BITS / 64];
+static RUNS: [AtomicU32; KINDS.len()] = [const { AtomicU32::new(0) }; KINDS.len()];
+static REPEATS: [AtomicU32; KINDS.len()] = [const { AtomicU32::new(0) }; KINDS.len()];
+
+/// The `sched.redone` lines for the span since the last flush: per kind that ran anything, the passes run and how many were repeats.
+pub fn redone_lines_of(span: Duration, only: Option<&str>) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    for (k, kind) in KINDS.iter().enumerate() {
+        if only.is_some_and(|o| o != *kind) {
+            continue;
+        }
+        let (runs, repeats) = (RUNS[k].swap(0, Relaxed), REPEATS[k].swap(0, Relaxed));
+        if runs > 0 {
+            out.push(serde_json::json!({ "kind": kind, "span_ms": span.as_millis() as u64, "runs": runs, "repeats": repeats }));
+        }
+    }
+    out
+}
+
 /// Write the roll-up if a second has passed since the last (called from the health monitor's tick, which comes about every 1.5 s).
 pub fn flush_if_due() {
     static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
@@ -179,6 +235,9 @@ pub fn flush_if_due() {
     };
     for line in rollup_lines(span) {
         crate::applog::event(&crate::applog::Event::new("sched.wait.rollup").extra(line));
+    }
+    for line in redone_lines_of(span, None) {
+        crate::applog::event(&crate::applog::Event::new("sched.redone").extra(line));
     }
 }
 
@@ -267,6 +326,28 @@ mod tests {
         let off = lines.iter().find(|l| l["on_screen"] == false).unwrap();
         assert_eq!(on["by_place"], serde_json::json!([0, 0, 2, 0, 0, 0, 0, 0]));
         assert_eq!(off["by_place"], serde_json::json!([1, 0, 0, 0, 0, 0, 1, 0]));
+    }
+
+    /// #985: a pass of a kind for a photo that ran before in this process is a repeat; the photo's spelling does not matter, the kind does.
+    #[test]
+    fn a_second_run_of_the_same_kind_and_photo_is_redone() {
+        assert!(!note_run("thumb", "C:\\redone-test\\a\\1.cr3"), "the first time");
+        assert!(note_run("thumb", "c:/redone-test/a/1.cr3"), "the same photo in another spelling");
+        assert!(!note_run("rendered", "c:/redone-test/a/1.cr3"), "another kind of pass is its own work");
+        assert!(!note_run("thumb", "c:/redone-test/a/2.cr3"), "another photo");
+    }
+
+    /// The counts per kind: passes run and repeats; read once, then zeroed.
+    #[test]
+    fn the_redone_lines_count_runs_and_repeats_per_kind() {
+        let kind = "rawcheck"; // a kind no other test notes
+        for p in ["c:/redone-test/b/1.cr3", "c:/redone-test/b/1.cr3", "c:/redone-test/b/2.cr3", "C:\\redone-test\\b\\1.CR3"] {
+            note_run(kind, p);
+        }
+        let lines = redone_lines_of(Duration::from_secs(2), Some(kind));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!((lines[0]["kind"].as_str(), lines[0]["runs"].as_u64(), lines[0]["repeats"].as_u64(), lines[0]["span_ms"].as_u64()), (Some(kind), Some(4), Some(2), Some(2000)));
+        assert!(redone_lines_of(Duration::from_secs(1), Some(kind)).is_empty(), "read once: zeroed");
     }
 
     #[test]
