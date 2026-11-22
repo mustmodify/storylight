@@ -681,8 +681,14 @@ fn union_rect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [x0, y0, x1 - x0, y1 - y0]
 }
 
+/// What a frame cost on this thread, split where the time can go (#920): the whole call, and of it the wait for the window's next
+/// texture (the previous frame's GPU work, with a frame latency of 1), the queue submits, and the present. Encoding is the rest.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct RenderStats {
     pub cpu_encode_ms: f32,
+    pub acquire_ms: f32,
+    pub submit_ms: f32,
+    pub present_ms: f32,
 }
 
 /// Timing splits from `load_image`, for the shell's perf log lines.
@@ -4450,6 +4456,7 @@ impl Viewport {
             img_aspect * (c.w / c.h.max(1e-6))
         };
 
+        let acquire_start = Instant::now();
         let frame = match &self.surface {
             Some(surface) => Some(match surface.get_current_texture() {
                 Ok(f) => f,
@@ -4460,6 +4467,8 @@ impl Viewport {
             }),
             None => None,
         };
+        let acquire_ms = acquire_start.elapsed().as_secs_f32() * 1000.0;
+        let mut submit_ms = 0.0_f32;
         let view = match (&frame, &self.offscreen) {
             (Some(f), _) => f.texture.create_view(&Default::default()),
             (None, Some(t)) => t.create_view(&Default::default()),
@@ -4612,14 +4621,18 @@ impl Viewport {
                     pass.draw(0..3, 0..1);
                 }
             }
+            let submit_start = Instant::now();
             self.queue.submit([encoder.finish()]);
+            submit_ms += submit_start.elapsed().as_secs_f32() * 1000.0;
             cleared = true;
         }
+        let present_start = Instant::now();
         if let Some(frame) = frame {
             frame.present();
         }
+        let present_ms = present_start.elapsed().as_secs_f32() * 1000.0;
 
-        Ok(RenderStats { cpu_encode_ms: start.elapsed().as_secs_f32() * 1000.0 })
+        Ok(RenderStats { cpu_encode_ms: start.elapsed().as_secs_f32() * 1000.0, acquire_ms, submit_ms, present_ms })
     }
 
     /// Set the lens correction for the open photo (#604), from the profile its
