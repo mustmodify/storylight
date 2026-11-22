@@ -295,7 +295,9 @@ mod tests {
     fn read(bytes: &[u8]) -> Option<(f32, f32)> {
         let dir = std::env::temp_dir().join(format!("sl-afpoint-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join(format!("f{}.CR3", bytes.len() + bytes.iter().map(|b| *b as usize).sum::<usize>()));
+        // one name per call: two tests whose fixtures have the same length and byte sum used to share a file, and one deleted it under the other
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let p = dir.join(format!("f{}.CR3", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::write(&p, bytes).unwrap();
         let r = af_point(&p);
         let _ = std::fs::remove_file(&p);
