@@ -469,7 +469,7 @@ orange in 10%, yellow in 16%, green or teal in 55%.
 
 ---
 
-## 11. The plan, as one project (Tech Lead with the Fresh Perspective Agent, 2026-11-21; FOR VETTING)
+## 11. The plan, as one project (Tech Lead with the Fresh Perspective Agent, 2026-11-21; OK from the Code Reviewer; the Fresh Perspective Agent's review 3568/3571 folded in)
 
 **Where this differs from §6, this section wins.** §6.1's two doors and its four *why*s (reply, show, ready, keep)
 are dropped; the names asked for them (240, 241, 208's second word) are no longer needed.
@@ -498,6 +498,10 @@ JW's direction, 12-11, verbatim:
 **Work names its subject; the screen and the assistant door say who is waiting right now; the scheduler works out the
 rest.**
 
+A word on words (JW 12-11: "I'm not 100% sure I know what you mean by "being wanted""): this section does not use
+"wanted". It says **how soon someone needs it**. Work never says it is on screen or how soon it is needed; the scheduler
+compares its subject with the screen at every moment.
+
 ### 11.2 The facts, by who supplies them
 
 Nothing else may affect a piece of work's place in line.
@@ -507,25 +511,31 @@ Nothing else may affect a piece of work's place in line.
 | What it reads and what it writes | the kind's row in the command table | written once per kind |
 | Its result is a decision (yours, an agent's) or recomputable (a thumbnail, a score) | the kind's row | once per kind |
 | It can be undone, or not (an export, a download, files written out cannot) | the kind's row | once per kind |
-| Its subject: a photo, stack or collection key, or nothing | the call | per call |
-| Who asked (JW, an assistant, the app itself) | already on every bus message | per call |
-| What JW is looking at, and **which requests he is visibly waiting on** (a spinner, a progress row he is looking at, the HDR screen open on its preview) | the page's attention report, extended | live |
+| Its subject, at **every level it has**: the photo, its stack, its collection (or nothing). JW 12-11: "I think a piece of work can have image, stack, collection, etc and those three things will really help to grab what's on the screen." The place function matches at whichever level the screen names | the call | per call |
+| What JW is looking at, and **which requests he is visibly waiting on** | the page's attention report, extended | live |
 | Which assistant calls are outstanding (dropped at the 30 s timeout or a closed connection) | the MCP server | live |
 | How heavy the kind is, per resource (processor, graphics card, each disk): FREE, LIGHT or HEAVY | **measured** by the cost harness (#980), not stated by the author | per kind, re-measured |
+
+**A visible wait** is a hole on the screen where that result goes: a spinner in place of content, the HDR screen open on
+its preview. The Tasks panel and the health pill never create one (otherwise opening Tasks would put every background
+task first). A ui-smoke check makes each screen with such a hole report it.
+
+"Who asked" is **not** an input: the bus's origin says only page or back end (bus/lib.rs:208), and thumbnails and the
+142 page functions carry none. Place 4 comes from the MCP server's outstanding calls instead.
 
 One row per **kind** of callable thing, never a record per call: thumbnails are one row, not 20,000 a day. Not seven
 switches per row either (JW 215): the behaviours below are derived from these facts.
 
 ### 11.3 The behaviours, derived
 
-- **Place in line.** One function, in one file, pure: subject and who asked, against the live attention report and the
-  assistant's outstanding calls, give a place:
+- **Place in line.** One function, in one file, pure: the subject's levels, against the live attention report and
+  the assistant's outstanding calls, give a place:
 
   | Place | Who is in it |
   |---|---|
   | 1. Now | the photo in front; any request JW is visibly waiting on, whatever its subject (Synchronize pressed on Home is about collections elsewhere, and it is first) |
   | 2. On screen | subjects visible: the open stack, tiles in view, the open collection while it has nothing to show yet |
-  | 3. Next | what the likely next step needs, worked out from what is open (the next photo's decode, Develop's set-up) |
+  | 3. Next | what the likely next step needs, worked out from what is open (the next photo's decode, Develop's set-up). **Bounded:** the decode list's plus-and-minus N and its memory budget, so "next" never grows into the whole collection |
   | 4. An assistant's waiting call | an outstanding MCP call, wherever its subject is. JW 212: "yes. Results should be reflected on the screen." Whatever an assistant's call changes that is on screen repaints there, as his own changes do |
   | 5. This collection | the rest of the open collection |
   | 6. Elsewhere | other collections, import follow-ups |
@@ -543,6 +553,16 @@ switches per row either (JW 215): the behaviours below are derived from these fa
   things occasionally." The Tech Lead writes the determination, with the harness numbers behind it, into this section
   once #980 reports; until then, today's behaviour. Places 3 to 7: FREE runs at red, LIGHT runs paced at red, HEAVY waits at red
   (JW's point 7). The thresholds come from the harness numbers, not from a guess.
+
+  **Every gate in one table.** The band is not the only gate. These stay, and move into the same table so one place
+  answers "may this run now": the splash limit (work.rs:54, "the splash is not a time to run chores"); the nearly-full-disk
+  hold (#382); JW's own pause of a collection; the fill's hold while Develop is up; and the health band.
+
+  **Per resource.** Today's band is in effect a processor band (§10: the graphics-card and disk scores never moved;
+  #975's disk_busy and gpu_busy are readings only). A kind that is HEAVY on resource R waits when R is strained. Until
+  graphics-card and disk bands exist, only processor-heavy kinds are gated correctly, and the plan says so wherever it
+  matters: graphics work in place 5 at green could run while JW drags a slider. The fill's hold while Develop is up
+  covers that case until a graphics band exists.
 - **Tie-break by resource fit (JW 12-11, optional).** JW: "As a tie breaker, the scheduler may also consider "this
   command is heavy in disk, disk is in good health" downgrading memory-heavy earlier requests if memory is not in good
   health. Optional." Within one place, and only there, work whose heavy resource (from the harness's per-resource
@@ -551,12 +571,18 @@ switches per row either (JW 215): the behaviours below are derived from these fa
   part of the pure function in A1. It starts from what each task already declares today (`tasks::Spec.resource`: one of
   IndexCpu, GpuDecode, CatalogWrite, Io, written by hand, about 114 sites; commands declare none). The harness's measured
   per-resource classes replace those declarations kind by kind as they land, and add memory, which no declaration names.
+  **A cap:** work passed over this way runs anyway after a bounded wait (a number set from the harness), or a steady
+  stream of healthy-resource work would starve it.
 - **Workers.** For places 1 and 2, the worker count follows the machine: more when green, fewer when red (JW's point 5).
   It also follows the disk: a spinning disk can get slower with more readers, so its count comes from the harness, not
-  the core count (JW's point 9: thumbnails first).
+  the core count (JW's point 9: thumbnails first). **Under one budget:** "more when green" sits under one budget of running
+  work per resource across every pool (sl-work, sl-index, the four decode threads, rayon's global pool, the model threads),
+  or Storylight turns the machine red by itself. The budget is set from Storylight's own processor share (A2).
 - **Order** is kept only among writes that touch the same thing (subject and field). The command runner keeps its
   ordered lane as built. A write that ends long computing checks, inside its transaction, that what it read has not
-  changed, and skips and says so if it has (the #977 rule, made general).
+  changed (the #977 rule, made general). For a recomputable result it is simply redone. For a decision made by long
+  computing (Auto, vibes, look match), what JW sees when his photo is skipped is product behaviour and his call: held
+  (JW: "Let's not worry about auto for now").
 - **May be dropped or redone:** only recomputable results. A decision never.
 - **History:** only for decisions that can be undone. History implies one all-or-nothing transaction; the reverse does
   not hold.
@@ -569,7 +595,9 @@ switches per row either (JW 215): the behaviours below are derived from these fa
 
 - **On-screen work runs at red, paced.** JW 235: "I want thumbnails to start appearing, either one at a time or in small
   batches, within one or two seconds of opening a new collection. Even if there are things left to run." It changes his
-  2026-08-23 rule for places 1 and 2 only, so it goes back to him in plain words (211).
+  2026-08-23 rule ("no chores at red") in two ways: places 1 and 2 run at red (JW 235; how, decided from measurement
+  per JW 211), and FREE and LIGHT kinds in places 3 to 7 run at red, LIGHT paced (JW's point 7). HEAVY kinds in places
+  3 to 7 still wait at red.
 - **Decoration is not work.** The splash's field and Home's aurora are not in the line.
 - **Step 0's verdict per kind (§10)** still holds and maps onto the places: exif and sharpness for what is open are
   place 2; stats for elsewhere is place 6; the sweeps are place 7.
@@ -577,8 +605,9 @@ switches per row either (JW 215): the behaviours below are derived from these fa
 
 ### 11.5 How it will be judged (principle 0)
 
-Each phase lands behind its switch (11.6); its old path is removed only if these hold on two of JW's own launches, read
-from his logs as §10 was. Before numbers: §2, §10 and #976's line.
+Each phase lands behind its switch (11.6); its old path is removed only if these hold on two of JW's own launches **that
+each include a spell at red** (or the red targets go untested), read from his logs as §10 was. Before numbers: §2, §10,
+#976's line, and A2's shadow log (the computed place beside today's lane).
 
 | What | Before | Target |
 |---|---|---|
@@ -588,6 +617,15 @@ from his logs as §10 was. Before numbers: §2, §10 and #976's line.
 | Work for a collection he left (case B) | runs on after he leaves | drops to place 6 within a second |
 | A request he is visibly waiting on | ranked by its subject | place 1 within one attention report |
 | His other programs while Storylight works at red | no measure | Storylight's own processor share, added to the health sample, stays under the bound the harness sets |
+| Work redone whose result was already stored (JW 12-11: "I keep seeing previews and such re-re-computed so I figured we were throwing them away") | not logged (3 to 9% of thumbnails served needed a fresh decode; full previews are decoded again on every visit, about 400 ms) | logged per kind (A2); each kind's repeat rate reported, and the high ones become their own todos. Not doing it again beats ranking it well |
+
+Guards, which must not get worse:
+
+| What | Today | Bound |
+|---|---|---|
+| Develop's frame time and count of frames over 40 ms (#920's line) | p99 about 20 ms with decodes running | no worse |
+| A command, from asking to answer | 94% under 20 ms | no worse |
+| How long places 5 to 7 can be passed over | the 15-minute starvation banner | kept, and it covers them |
 
 ### 11.6 Phases: designed once, landed in slices (risks flagged)
 
@@ -596,14 +634,14 @@ Each slice lands alone. Staffing and order within what the dependencies allow ar
 | Slice | Contents | Needs | Risk, and its guard |
 |---|---|---|---|
 | 0a | Rename `mutations/` to `commands/`; the table to `commands/list.rs` (#979). | nothing | **Many call sites** (121 references in 11 files): one mechanical sha, timed around open branches. |
-| 0b | The cost harness: FREE, LIGHT or HEAVY per kind and resource (#980). | nothing | **Must never launch the app**: it runs in the test process; a build through the build script, under a lease, is the load. |
+| 0b | The cost harness: FREE, LIGHT or HEAVY per kind and resource (#980). Kept and re-runnable (JW 211). | nothing | **Must never launch the app**: it runs in the test process with local data redirected as the tests do; never opens JW's catalog; reads sample photos from outside the repo, read-only, never from a sensitive collection. A build through the build script, under a lease, loads the processor and the system disk; **the M: disk and the graphics card need their own loads**. |
 | 0c | The inventory of every callable thing (#982 step 1). | nothing | Low: a list. |
 | A1 | The place function and gate table in one file, pure, with behaviour tests, including inheritance (11.3). Nothing wired. | nothing | Low. |
-| A2 | Its inputs, **logged only**: the attention report's visible waits, the MCP server's outstanding calls, Storylight's own processor share in the health sample. | nothing | Low: no behaviour changes. |
+| A2 | **Shadow.** Its inputs, logged only: the attention report's visible waits, the MCP server's outstanding calls, Storylight's own processor share in the health sample. A1's place is computed and logged beside today's lane on every `sched.wait` line (new place, old lane, on screen or not), so every disagreement shows before anything moves. Work redone whose result was already stored is logged per kind. | A1 | Low: no behaviour changes. |
 | A3 | The work queue (stack scoring), the camera-data pass and the fill read the rank, with inheritance for the queue. Behind the switch. | A1, A2. **Gates:** until #980's classes exist, a kind with no class keeps today's gate, so A3 changes order, not what runs at red; the new gates switch on per kind as classes land. **Place 4** per JW's 212 (yes). **Places 1 and 2 at red**: today's behaviour until the Tech Lead's determination from #980's numbers (JW 211). | **The work queue: more work at red.** Guard: pacing, the processor bound, the switch. Plan to the Code Reviewer first. |
 | B | Ranked permits: thumbnails, `rendered://`, render tiles and Develop's decode list ask the one function, with inheritance for the permits; the decode and graphics permits split; a tile that left the screen moves back or is dropped. | A1 | **The hottest path in the app**; a wrong rank starves tiles. Guard: a fast-scroll and stand-still bench against today's arrival order; the switch. |
-| C | Facts in the table (11.2); callable things outside it (142 Tauri functions, 9 bus receivers, 18 hand-written MCP tools) move in by group: queries, then Tauri handlers, then MCP tools generated from rows. A task's class comes from the facts and the harness, not from a hand-written field. | 0a, 0c. **Not A or B**: C runs in parallel with them. | **Many call sites**; a wrong fact puts a decision where it can be dropped. Guard: one sha per group with full app bin and ui-smoke counts; each group's facts reviewed by a named second dev. |
-| D | Health- and disk-scaled worker counts for places 1 and 2, thumbnails first (#46 folded in); the thread table; the fixed 20 s, 45 s and 90 s sleeps become conditions. | B, 0b | Many small edits. Guard: one row per thread, reviewed as a table. |
+| C | Facts in the table (11.2); callable things outside it (131 Tauri handlers, 12 bus topics, 18 hand-written MCP tools; docs/design/callables-inventory-982.md) get rows and their files move into `commands/`, by group: queries, then Tauri handlers, then MCP tools generated from rows. **How the page functions are called does not change** (they stay direct calls, not the bus) unless a measurement asks for it. A task's class comes from the facts and the harness, not from a hand-written field. | 0a, 0c. **Not A or B**: C runs in parallel with them. | **Many call sites**; a wrong fact puts a decision where it can be dropped. Guard: one sha per group with full app bin and ui-smoke counts; each group's facts reviewed by a named second dev. |
+| D | Health- and disk-scaled worker counts for places 1 and 2, thumbnails first (#46 folded in), under one budget per resource across all pools; the thread table; the fixed 20 s, 45 s and 90 s sleeps become conditions. | B, 0b, A2 (Storylight's own share) | Many small edits. Guard: one row per thread, reviewed as a table. |
 | (E, optional) | Group background result writes. | 0b shows a cost | Low. |
 
 **The switch.** One runtime setting per risky slice (A3, B), read at start, not shown in the UI, defaulting to the new
