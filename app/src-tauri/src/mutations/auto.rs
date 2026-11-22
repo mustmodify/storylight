@@ -220,7 +220,7 @@ fn texture_all(
     let mut reports = std::collections::HashMap::new();
     for (i, (path, _)) in readings.iter().enumerate() {
         let sliders = sliders_for(readings, pooled, strength, parts, shots, path);
-        match super::auto_texture::treat(cat, path, &sliders, strength, cancel, store) {
+        match crate::mutations::auto_texture::treat(cat, path, &sliders, strength, cancel, store) {
             Ok(t) => {
                 masks.push((path.clone(), t.masks));
                 reports.insert(path.clone(), t.report);
@@ -573,7 +573,7 @@ pub fn strength(c: &Ctx) -> Result<Run, String> {
         }
         values.insert("auto".into(), kept);
         // Auto Texture's mask moves with the sliders: its Amount is the strength
-        if let Some(masks) = super::mask::masks_of(c.cat, path).ok().and_then(|m| super::auto_texture::with_strength(&m, pct)) {
+        if let Some(masks) = super::mask::masks_of(c.cat, path).ok().and_then(|m| crate::mutations::auto_texture::with_strength(&m, pct)) {
             values.insert("masks".into(), Value::Array(masks));
         }
         per.insert(path.clone(), Value::Object(values));
@@ -597,6 +597,61 @@ mod tests {
             v[k] = x;
         }
         serde_json::from_value(v).unwrap()
+    }
+
+    /// #977: Auto run as a task reads the photos, plans its payload and (with Auto Texture) renders, which takes a while, and only then writes the whole
+    /// plan. The edit the user makes to one of its photos in between is what these tests ask about: the plan is made, the user's edit is stored, then
+    /// the run's payload is applied by the same `develop.set` command the task calls (`auto.rs` `run`). A catalog stands for the app; no GPU: the
+    /// Auto Texture mask list is the one the render would have returned at the start of the run (the photo's masks then, ours added).
+    fn auto_run_with_a_mid_run_edit(user_edit: Value) -> (Value, Value) {
+        let dir = std::env::temp_dir().join(format!("sl-auto977-{}-{}", std::process::id(), std::thread::current().name().unwrap_or("t").len()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cat = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None).unwrap().0;
+        let paths: Vec<String> = ["a", "b", "c"].iter().map(|n| format!("c:/shoot/{n}.jpg")).collect();
+        cat.photo_add(&paths.iter().map(|p| (p.clone(), 1)).collect::<Vec<_>>()).unwrap();
+        // the run starts: the readings, the plan and (Auto Texture) the masks each photo will have, all from the photos as they are now
+        let readings: Vec<(String, f32)> = paths.iter().zip([-1.0f32, 0.2, 0.9]).map(|(p, s)| (p.clone(), s)).collect();
+        let (mut payload, _) = plan(&paths, &readings, false, 100.0, &Parts::ALL, &Shots::new(), None, None);
+        let texture: Vec<(String, Vec<Value>)> =
+            paths.iter().map(|p| (p.clone(), crate::mutations::auto_texture::merge_masks(&[], crate::mutations::auto_texture::mask_value("raster", 100.0)).unwrap())).collect();
+        add_masks(&mut payload, &texture);
+        // meanwhile the user edits the first photo in Develop: what Develop stores
+        cat.develop_set(&paths[0], &user_edit.to_string()).unwrap();
+        // the run ends: its payload is applied
+        let msg = storylight_bus::Message::backend("develop.set", payload);
+        crate::commands::execute(crate::commands::find("develop.set").unwrap(), &cat, storylight_bus::bus(), &msg).unwrap();
+        let stored = |p: &str| serde_json::from_str::<Value>(&cat.develop_get(p).unwrap().unwrap().0).unwrap();
+        let out = (stored(&paths[0]), stored(&paths[1]));
+        let _ = std::fs::remove_dir_all(&dir);
+        out
+    }
+
+    /// #977 (a key Auto sets): the user moves Exposure on a photo while Auto runs. What is stored afterwards?
+    #[test]
+    #[ignore = "#977: red, the run overwrites the edit; ignored until the Tech Lead rules"]
+    fn a_slider_the_user_sets_while_auto_runs_is_the_users() {
+        let (mine, other) = auto_run_with_a_mid_run_edit(json!({ "exposure": 0.7 }));
+        assert_eq!(other["exposure"].as_f64().map(|v| v != 0.0), Some(true), "Auto did its work on the photos nobody touched: {other}");
+        assert_eq!(mine["exposure"].as_f64(), Some(0.7), "the user's Exposure, set while Auto ran, is what is stored: {mine}");
+    }
+
+    /// #977 (a key Auto does not set): a slider outside Auto's eight is untouched by the run.
+    #[test]
+    fn a_slider_auto_does_not_set_keeps_the_users_value_when_the_run_lands() {
+        let (mine, _) = auto_run_with_a_mid_run_edit(json!({ "clarity": 35 }));
+        assert_eq!(mine["clarity"].as_f64(), Some(35.0), "Clarity is not one of Auto's sliders: {mine}");
+    }
+
+    /// #977 (the masks): the user adds a mask while Auto Texture renders; the run's list of masks was made at its start.
+    #[test]
+    #[ignore = "#977: red, the run overwrites the edit; ignored until the Tech Lead rules"]
+    fn a_mask_the_user_adds_while_auto_runs_is_still_there_afterwards() {
+        let mask = json!({ "id": "mine", "name": "Mine", "components": [{ "op": "add", "kind": "radial", "cx": 50.0, "cy": 50.0, "rx": 20.0, "ry": 20.0 }] });
+        let (mine, _) = auto_run_with_a_mid_run_edit(json!({ "masks": [mask] }));
+        let ids: Vec<&str> = mine["masks"].as_array().map(|a| a.iter().filter_map(|m| m["id"].as_str()).collect()).unwrap_or_default();
+        assert!(ids.contains(&"mine"), "the user's mask is kept: {ids:?}");
+        assert!(ids.contains(&"auto-texture"), "and Auto Texture's mask is added: {ids:?}");
     }
 
     /// #794 S4: a photo that already has an edit keeps it; Auto on import goes only on the ones without.
