@@ -263,7 +263,7 @@ struct DiskStore {
 
 impl DiskStore {
     fn new() -> Self {
-        DiskStore { dir: storylight_ingest::localdata::local_data_dir().join(CACHE_FOLDER) }
+        DiskStore { dir: storylight_ingest::deepcache::folder(&storylight_ingest::localdata::local_data_dir()).join(CACHE_FOLDER) }
     }
 
     fn file(&self, key: &[u8; 32]) -> std::path::PathBuf {
@@ -288,7 +288,7 @@ impl FillStore for DiskStore {
     }
 }
 
-/// The folder's name, its files' ending, and how much the folder may hold.
+/// The folder's name (a subfolder of the deep-denoise cache folder, #933), its files' ending, and how much the folder may hold.
 const CACHE_FOLDER: &str = "fills";
 const CACHE_EXT: &str = ".fill";
 const CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
@@ -545,5 +545,31 @@ mod tests {
         std::fs::write(store.file(&key), b"SLF1 torn").unwrap();
         assert!(store.get(&key).is_none(), "a torn file is a miss");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #933's cache and this one share a parent folder and each sweeps with a guard: neither ever takes the other's files.
+    #[test]
+    fn the_deep_denoise_cache_and_the_fills_sweep_never_touch_each_others_files() {
+        let data = std::env::temp_dir().join(format!("sl-fills-both-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let parent = storylight_ingest::deepcache::folder(&data);
+        let fills = parent.join(CACHE_FOLDER);
+        std::fs::create_dir_all(&fills).unwrap();
+        let fill = format!("{:064x}{CACHE_EXT}", 5);
+        std::fs::write(fills.join(&fill), vec![1u8; 1000]).unwrap();
+        std::fs::write(parent.join("aa-bb.sdn"), vec![2u8; 1000]).unwrap();
+        std::fs::write(parent.join(&fill), vec![3u8; 1000]).unwrap(); // a fill-named file in the deep cache's own folder is not ours either
+        // the deep-denoise cache, over its cap, and cleared: the fills subfolder and its file stay
+        let deep = storylight_ingest::deepcache::DeepCache::new(parent.clone(), 1);
+        deep.evict(&[]);
+        deep.clear(&[]);
+        assert!(fills.join(&fill).exists(), "the deep cache never takes a fill");
+        assert!(parent.join(&fill).exists(), "nor a file that is not <key>.sdn");
+        assert!(!parent.join("aa-bb.sdn").exists(), "it did take its own file");
+        // the fills sweep, over its cap: the deep cache's files stay
+        std::fs::write(parent.join("cc-dd.sdn"), vec![2u8; 1000]).unwrap();
+        assert_eq!(sweep(&fills, 1), (1, 1000));
+        assert!(parent.join("cc-dd.sdn").exists(), "the fills sweep never takes a deep-denoise file");
+        let _ = std::fs::remove_dir_all(&data);
     }
 }
