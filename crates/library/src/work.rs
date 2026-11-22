@@ -109,12 +109,10 @@ pub struct WaitInfo {
     pub served_meanwhile: u64,
 }
 
-/// A lane limit's history: its lane, since when, and until when (None while it holds). Kept after it ends so a job that waited
-/// through it can say so.
+/// A lane limit's history: its lane and until when (None while it holds). Kept after it ends so a job that waited through it can say so.
 #[derive(Clone, Copy, Debug)]
 struct LimitSpan {
     lane: Lane,
-    since: Instant,
     until: Option<Instant>,
 }
 
@@ -217,7 +215,7 @@ impl WorkQueue {
         } else {
             let was = s.limits.insert(reason, worst);
             if was != Some(worst) {
-                s.limit_log.insert(reason, LimitSpan { lane: worst, since: now, until: None });
+                s.limit_log.insert(reason, LimitSpan { lane: worst, until: None });
             }
         }
         drop(s);

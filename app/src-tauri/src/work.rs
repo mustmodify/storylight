@@ -2024,4 +2024,37 @@ mod tests {
         workers.stop();
         set_focus(&json!({ "screen": "home" }));
     }
+
+    /// #976: whether a photo is on screen is the open stack, the Develop photo or a visible stack, looked up by a key built in a reused
+    /// buffer (so the lookup allocates nothing after a thread's first): the same answer for any spelling of the path.
+    #[test]
+    fn a_photo_is_on_screen_when_it_is_open_or_visible_whatever_the_spelling() {
+        let _g = FOCUS_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        set_focus(&json!({ "screen": "library", "collection": "C:/Shoot", "open": ["C:/Shoot/1.CR3"], "visible": ["C:/Shoot/2.CR3"] }));
+        assert_eq!(photo_on_screen("c:\\shoot\\1.cr3"), Some(true), "open, in another spelling");
+        assert_eq!(photo_on_screen("C:/Shoot/2.CR3"), Some(true), "visible");
+        assert_eq!(photo_on_screen("C:/Shoot/9.CR3"), Some(false), "neither");
+        assert_eq!(collection_on_screen("c:\\shoot\\"), Some(true));
+        assert_eq!(collection_on_screen("C:/Other"), Some(false));
+        let mut buf = String::new();
+        canon_into(&mut buf, "C:\\A\\B.CR3");
+        assert_eq!(buf, canon("C:\\A\\B.CR3"), "the buffer's key is the canonical key");
+        set_focus(&json!({ "screen": "home" }));
+    }
+
+    /// #976: what held a job, in the log's words: red, another lane limit by its name, a collection hold, the orange trickle, the jobs
+    /// served first, or nothing.
+    #[test]
+    fn a_waits_reason_is_named_in_the_logs_words() {
+        let info = |limit, held, served| lib::work::WaitInfo { waited: Duration::from_millis(5), lane_at_push: Lane::Collection, lane_at_pop: Lane::Collection, limit, collection_held: held, served_meanwhile: served };
+        let out = |ms| StepOutcome { kind: "stats", throttled: Duration::from_millis(ms) };
+        assert_eq!(wait_reason(&info(Some("health"), false, 0), &out(0)), "health:red");
+        assert_eq!(wait_reason(&info(Some("splash"), false, 0), &out(0)), "splash");
+        assert_eq!(wait_reason(&info(None, true, 0), &out(0)), "collection-hold");
+        assert_eq!(wait_reason(&info(None, false, 0), &out(200)), "health:orange");
+        assert_eq!(wait_reason(&info(None, false, 7), &out(0)), "queue-behind:7");
+        assert_eq!(wait_reason(&info(None, false, 0), &out(0)), "none");
+        assert!(lane_on_screen(Lane::Action) && lane_on_screen(Lane::Open) && lane_on_screen(Lane::Visible));
+        assert!(!lane_on_screen(Lane::Collection) && !lane_on_screen(Lane::Background));
+    }
 }
