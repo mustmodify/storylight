@@ -29,11 +29,14 @@ export function* lines(path) {
  *  collection, Background what the user left or no collection). Anything else is a disagreement the new order would change. */
 export const LANE_AGREES = {
   Action: ["now"],
-  Open: ["now", "on screen"],
+  Open: ["now", "on screen", "next"], // the next photo of the open stack, or after the Develop one, sits in Open today
   Visible: ["on screen"],
-  Collection: ["this collection", "next", "assistant call"],
+  Collection: ["this collection", "next"],
   Background: ["elsewhere", "upkeep"],
 };
+/** Place 4 has no equivalent today (an assistant's work lands in whatever lane its subject gets), so it is a change by design (JW 212): counted
+ *  in its own column, neither an agreement nor a disagreement. */
+export const BY_DESIGN = "assistant call";
 export const PLACE_NAMES = ["now", "on screen", "next", "assistant call", "this collection", "elsewhere", "upkeep"];
 
 const blank = () => ({ runs: 0, repeats: 0, pairs: new Map(), byPlace: Array(8).fill(0), waits: 0, over100: 0, onScreenOver100: 0, left: 0, p50: [], p90: [], max: 0, sum: 0, lined: 0, legacyPauses: 0, legacyMs: 0, perSecond: new Map() });
@@ -110,18 +113,19 @@ function placeTables(kinds) {
   const rows = [];
   for (const [name, s] of [...kinds].sort()) {
     if (!s.pairs.size) continue;
-    let n = 0, bad = 0;
+    let n = 0, bad = 0, design = 0;
     const off = [];
     for (const [pair, c] of s.pairs) {
       n += c;
       const [lane, place] = pair.split("→");
+      if (place === BY_DESIGN) { design += c; continue; }
       if (!(LANE_AGREES[lane] || []).includes(place)) { bad += c; off.push([pair, c]); }
     }
     const fmt = (m) => m.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([p, c]) => `${p} ${c}`).join(", ");
-    rows.push(`${name} | ${n} | ${bad} | ${fmt(off) || "none"}`);
+    rows.push(`${name} | ${n} | ${bad} | ${design} | ${fmt(off) || "none"}`);
     rows.push(`  all pairs: ${fmt([...s.pairs])}`);
   }
-  if (rows.length) out.push("", "kind | own lines with a computed place | disagree with today's lane | the disagreeing pairs (lane→place)", ...rows);
+  if (rows.length) out.push("", "kind | own lines with a computed place | disagree with today's lane | assistant call (new by design) | the disagreeing pairs (lane→place)", ...rows);
   const places = [];
   for (const [name, s] of [...kinds].sort()) if (s.byPlace.some((n) => n)) places.push(`${name} | ${s.byPlace.join(" | ")}`);
   if (places.length) out.push("", `kind | not known | ${PLACE_NAMES.join(" | ")}  (every wait, by the place computed for it)`, ...places);
@@ -139,7 +143,7 @@ function selftest() {
   for (let i = 0; i < 12; i++) ev.push({ ev: "sched.wait", kind: "sharpness", t: "2026-12-11T10:00:01.500Z" });
   // #985: today's lane beside the computed place (own lines), and the computed place of every wait (the roll-up)
   const own = (kind, place, pn) => ({ ev: "sched.wait", kind, place, place_new_name: pn, t: "2026-12-11T10:00:09.000Z" });
-  ev.push(own("stacking", "Collection", "this collection"), own("stacking", "Collection", "this collection"), own("stacking", "Collection", "elsewhere"), own("stacking", "Background", "upkeep"), own("stacking", "Open", "on screen"), own("stacking", "Visible", "now"));
+  ev.push(own("stacking", "Collection", "this collection"), own("stacking", "Collection", "this collection"), own("stacking", "Collection", "elsewhere"), own("stacking", "Background", "upkeep"), own("stacking", "Open", "on screen"), own("stacking", "Visible", "now"), own("stacking", "Open", "next"), own("stacking", "Collection", "assistant call"));
   ev.push({ ev: "sched.wait", kind: "stacking", place: "Collection", place_new_name: null, t: "2026-12-11T10:00:09.000Z" }); // the page had not reported
   ev.push({ ev: "sched.wait.rollup", kind: "fill", on_screen: false, count: 9, over_100ms: 0, left_screen: 0, p50_ms: 5, p90_ms: 9, max_ms: 9, sum_ms: 40, by_place: [1, 0, 2, 0, 0, 3, 2, 1] });
   ev.push({ ev: "sched.wait.rollup", kind: "fill", on_screen: true, count: 2, over_100ms: 0, left_screen: 0, p50_ms: 5, p90_ms: 9, max_ms: 9, sum_ms: 10, by_place: [0, 0, 2, 0, 0, 0, 0, 0] });
@@ -148,7 +152,7 @@ function selftest() {
   const must = [
     "thumb | 100 | 9 | 9.0%",
     "rendered | 10 | 10 | 100.0%",
-    "stacking | 6 | 2 | Collection→elsewhere 1, Visible→now 1",
+    "stacking | 8 | 2 | 1 | Collection→elsewhere 1, Visible→now 1",
     "fill | 1 | 0 | 4 | 0 | 0 | 3 | 2 | 1",
     "Collection→this collection 2","thumb | 100 | 17 | 12 | 3 |", "WARNING: sharpness", "exif | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.0 | 0 | health.pause pairs: 1, 2.0 s"];
   for (const m of must) if (!text.includes(m)) { console.error(`selftest failed: missing "${m}" in\n${text}`); process.exit(1); }
