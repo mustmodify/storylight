@@ -73,10 +73,13 @@ impl Queue {
     }
 }
 
-/// What the health says to a running photo: Red (or a full disk) pauses, Orange spaces, anything else goes on.
-pub fn pressure_of(band: Band, disk_full: bool) -> Pressure {
-    if disk_full || band == Band::Red {
+/// What the health says to a running photo: Red (or a full disk) pauses, Orange spaces, anything else goes on. The photo the person is on
+/// (`in_front`: work.rs's Open lane) is not paused by Red alone: it goes on at Orange's pace (Tech Lead, 2026-11-21); a full disk stops it too.
+pub fn pressure_of(band: Band, disk_full: bool, in_front: bool) -> Pressure {
+    if disk_full || (band == Band::Red && !in_front) {
         Pressure::Red
+    } else if band == Band::Red {
+        Pressure::Orange
     } else if band == Band::Orange {
         Pressure::Orange
     } else {
@@ -153,6 +156,8 @@ fn ensure_worker() {
 /// The real world behind [`Env`].
 struct LiveEnv {
     cancel: CancelFlag,
+    /// The photo being worked, if any (a new photo's start has none).
+    photo: Option<String>,
 }
 
 impl Env for LiveEnv {
@@ -163,7 +168,8 @@ impl Env for LiveEnv {
         develop_input::wait_for_quiet(&|| self.stop())
     }
     fn pressure(&self) -> Pressure {
-        pressure_of(tasks::band_for(tasks::Resource::GpuDecode), tasks::disk_full())
+        let in_front = self.photo.as_deref().is_some_and(|p| work::render_rank(p, "", 0).0 == Lane::Open);
+        pressure_of(tasks::band_for(tasks::Resource::GpuDecode), tasks::disk_full(), in_front)
     }
     fn trickle(&self) {
         tasks::trickle_for_item(tasks::Resource::GpuDecode);
@@ -286,7 +292,7 @@ pub fn run_one(res: &RefCell<Real>, path: &Path, model: PathBuf, cancel: &Cancel
     let raw = Viewport::decode_raw(path, None, cancel, false)?;
     let (w, h) = raw.frame_extent();
     res.borrow_mut().begin(path, raw, model, cancel.clone());
-    let env = LiveEnv { cancel: cancel.clone() };
+    let env = LiveEnv { cancel: cancel.clone(), photo: Some(path.to_string_lossy().into_owned()) };
     let out = run_photo(cache(), &key, w, h, res, &env, progress);
     res.borrow_mut().end_photo();
     out
@@ -307,7 +313,7 @@ fn worker() {
                     continue;
                 }
                 // a NEW photo starts only when the machine is clear
-                if !may_start(&LiveEnv { cancel: CancelFlag::default() }) {
+                if !may_start(&LiveEnv { cancel: CancelFlag::default(), photo: None }) {
                     s = WAKE.wait_timeout(s, Duration::from_millis(1500)).unwrap_or_else(|e| e.into_inner()).0;
                     continue;
                 }
@@ -328,7 +334,7 @@ fn worker() {
         };
         let active = tasks::Active::start(&tasks::Spec {
             kind: "deep-denoise",
-            label: format!("Denoise {}", crate::applog::base(&job.photo)),
+            label: "Trained denoise".to_string(),
             resource: tasks::Resource::GpuDecode,
             class: tasks::Class::Chore,
             total: 0,
@@ -497,11 +503,15 @@ mod tests {
 
     #[test]
     fn health_maps_to_what_a_running_photo_does() {
-        assert_eq!(pressure_of(Band::Green, false), Pressure::Clear);
-        assert_eq!(pressure_of(Band::Yellow, false), Pressure::Clear);
-        assert_eq!(pressure_of(Band::Unknown, false), Pressure::Clear);
-        assert_eq!(pressure_of(Band::Orange, false), Pressure::Orange);
-        assert_eq!(pressure_of(Band::Red, false), Pressure::Red);
-        assert_eq!(pressure_of(Band::Green, true), Pressure::Red, "a full disk pauses like Red");
+        for front in [false, true] {
+            assert_eq!(pressure_of(Band::Green, false, front), Pressure::Clear);
+            assert_eq!(pressure_of(Band::Yellow, false, front), Pressure::Clear);
+            assert_eq!(pressure_of(Band::Unknown, false, front), Pressure::Clear);
+            assert_eq!(pressure_of(Band::Orange, false, front), Pressure::Orange);
+            assert_eq!(pressure_of(Band::Green, true, front), Pressure::Red, "a full disk pauses like Red");
+            assert_eq!(pressure_of(Band::Red, true, front), Pressure::Red, "and stops the photo in front too");
+        }
+        assert_eq!(pressure_of(Band::Red, false, false), Pressure::Red);
+        assert_eq!(pressure_of(Band::Red, false, true), Pressure::Orange, "the photo in front goes on at Orange's pace");
     }
 }
