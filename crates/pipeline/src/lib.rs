@@ -15,6 +15,7 @@ pub mod base_tone;
 pub mod lr_tone;
 pub mod color;
 pub mod dcp;
+pub mod deep;
 pub mod dngpack;
 pub mod fills;
 pub mod hdr;
@@ -2461,6 +2462,25 @@ struct Detail {
     rect: [u32; 4],
     /// How it was demosaiced: a change of the method builds it again.
     method: DemosaicMethod,
+    /// The deep-denoised texels of this window (#933): not asked for yet or not ready, or being written into a new texture a band a frame.
+    deep: DeepWindow,
+}
+
+/// Where the working image's deep-denoised texels stand.
+enum DeepBase {
+    Off,
+    Waiting,
+    Uploading(deep::BandUpload),
+}
+
+/// Where a window's deep-denoised texels stand.
+enum DeepWindow {
+    /// No source, or the window is already the denoised one: nothing to do.
+    Off,
+    /// The source did not have them yet: ask again next frame.
+    Waiting,
+    /// Being written into a second texture; the first stays on screen until the last band.
+    Uploading(deep::BandUpload),
 }
 
 impl Detail {
@@ -2718,6 +2738,9 @@ pub struct Viewport {
     /// Remove's fills (#913): the blend pass (made with the first fill) and what is written into the working image now.
     fill_pass: Option<FillPass>,
     fills: Option<AppliedFills>,
+    /// Where the deep-denoised frame comes from (#933 S2), if this photo has one, and how far the working image has taken it.
+    deep: Option<std::sync::Arc<dyn deep::DeepSource>>,
+    deep_base: DeepBase,
     /// What the plane was last built for (masks, exposure, orientation, rasters, image); None: it must be built before the next draw that needs it.
     smooth_key: Option<u64>,
     /// The plane holds a field (some mask had Smooth when it was built), so it is cleared when none has.
@@ -3107,6 +3130,8 @@ impl Viewport {
             smooth_pass: None,
             fill_pass: None,
             fills: None,
+            deep: None,
+            deep_base: DeepBase::Off,
             smooth_key: None,
             smooth_live: false,
             mask_fade_for: 0,
@@ -3792,7 +3817,8 @@ impl Viewport {
             };
             self.fills_into_window(&texture, rect);
             let view = texture.create_view(&Default::default());
-            self.detail = Some(Detail { texture, view, denoised: None, denoise_refused: false, rect, method });
+            let deep = if self.deep.is_some() { DeepWindow::Waiting } else { DeepWindow::Off };
+            self.detail = Some(Detail { texture, view, denoised: None, denoise_refused: false, rect, method, deep });
             self.denoise_window(noise);
             self.rebind();
             rect
@@ -4275,6 +4301,8 @@ impl Viewport {
         self.bind_group = Some(self.display_bind(&view, &view, &self.no_detail, base_view));
         self.smooth_key = None; // a new image: the field is built again if a mask needs it
         self.fills = None; // the fills belonged to the photo before: the new one gets its own (set_fills)
+        self.deep = None; // and so did the deep-denoised frame
+        self.deep_base = DeepBase::Off;
         self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("histogram-bind"),
@@ -4386,6 +4414,8 @@ impl Viewport {
         self.bind_group = Some(self.display_bind(&view, &view, &self.no_detail, base_view));
         self.smooth_key = None; // a new image: the field is built again if a mask needs it
         self.fills = None; // the fills belonged to the photo before: the new one gets its own (set_fills)
+        self.deep = None; // and so did the deep-denoised frame
+        self.deep_base = DeepBase::Off;
         self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("histogram-bind"),
@@ -4614,6 +4644,7 @@ impl Viewport {
         // Noise reduction for everything shown outside a full-resolution
         // window (a no-op unless a noise slider moved or a photo opened).
         if !previewing {
+            self.step_deep();
             self.ensure_denoised();
         }
         let geometry = FrameGeometry::new(&self.params, img_aspect, orient as u32, self.lens);
@@ -4940,6 +4971,112 @@ impl Viewport {
         self.drop_detail();
         self.rebind();
         n
+    }
+
+    /// Give the viewport the deep-denoised frame of the open photo (or take it away with `None`): the working image and each 100% window then take
+    /// their texels from it as the source has them ready, a band a frame ([`Viewport::step_deep`]). Taking it away does not put the demosaic back:
+    /// the caller loads the photo again, which is the one way back (#933: switching Deep denoise off is a reload).
+    pub fn set_deep_source(&mut self, source: Option<std::sync::Arc<dyn deep::DeepSource>>) {
+        self.deep_base = if source.is_some() { DeepBase::Waiting } else { DeepBase::Off };
+        if let Some(d) = self.detail.as_mut() {
+            d.deep = if source.is_some() { DeepWindow::Waiting } else { DeepWindow::Off };
+        }
+        self.deep = source;
+    }
+
+    /// Whether the working image and the window show the deep-denoised frame yet (false while a band upload is under way or the source is not ready).
+    pub fn deep_settled(&self) -> bool {
+        matches!(self.deep_base, DeepBase::Off) && self.detail.as_ref().map_or(true, |d| matches!(d.deep, DeepWindow::Off))
+    }
+
+    /// One frame's share of the deep-denoised uploads: at most one band into each texture being filled, and the swap of a texture whose last
+    /// band is in. Never waits, never reads a file.
+    fn step_deep(&mut self) {
+        let Some(src) = self.deep.clone() else { return };
+        // the 100% window first: its swap puts the deep texels BEFORE the fills (they draw over the denoised picture, not under it)
+        let rect = self.detail.as_ref().map(|d| d.rect);
+        if let (Some(rect), Some(state)) = (rect, self.detail.as_mut().map(|d| std::mem::replace(&mut d.deep, DeepWindow::Off))) {
+            let next = match state {
+                DeepWindow::Waiting => match src.window(rect) {
+                    Some(data) => match allocate_window(&self.device, rect[2], rect[3]).and_then(|t| deep::BandUpload::new(t, data, rect[2], rect[3])) {
+                        Some(up) => DeepWindow::Uploading(up),
+                        None => DeepWindow::Off, // the GPU refused the second texture: the window stays as demosaiced
+                    },
+                    None => DeepWindow::Waiting,
+                },
+                DeepWindow::Uploading(mut up) => {
+                    if up.step(&self.queue) {
+                        self.swap_deep_window(up.texture, rect);
+                        DeepWindow::Off
+                    } else {
+                        DeepWindow::Uploading(up)
+                    }
+                }
+                DeepWindow::Off => DeepWindow::Off,
+            };
+            if let Some(d) = self.detail.as_mut() {
+                if d.rect == rect {
+                    d.deep = next;
+                }
+            }
+        }
+        let state = std::mem::replace(&mut self.deep_base, DeepBase::Off);
+        self.deep_base = match state {
+            DeepBase::Waiting => match (src.base(), self.image.as_ref()) {
+                (Some((w, h, data)), Some(img)) if w == img.width && h == img.height => {
+                    let up = allocate_image(&self.device, w, h, img.texture.mip_level_count()).and_then(|t| deep::BandUpload::new(t, data, w, h));
+                    up.map_or(DeepBase::Off, DeepBase::Uploading)
+                }
+                (Some(_), _) => DeepBase::Off, // not this photo's size: ignore it
+                (None, _) => DeepBase::Waiting,
+            },
+            DeepBase::Uploading(mut up) => {
+                if up.step(&self.queue) {
+                    self.swap_deep_base(up.texture);
+                    DeepBase::Off
+                } else {
+                    DeepBase::Uploading(up)
+                }
+            }
+            DeepBase::Off => DeepBase::Off,
+        };
+    }
+
+    /// The window's second texture is complete: the fills go onto it, it replaces the demosaiced one on screen, and the noise pass runs over it again.
+    fn swap_deep_window(&mut self, texture: wgpu::Texture, rect: [u32; 4]) {
+        self.fills_into_window(&texture, rect);
+        let Some(d) = self.detail.as_mut() else { return };
+        d.view = texture.create_view(&Default::default());
+        d.texture = texture;
+        if let Some(n) = d.denoised.as_mut() {
+            n.noise = [-1.0, -1.0]; // not the sliders' value: the next frame's denoise_window runs the pass over the new texels
+        }
+        self.rebind();
+    }
+
+    /// The working image's second texture is complete (mip 0 written): its pyramid is built, it replaces the demosaic, and everything made from the old
+    /// one is made again. The fills' saved originals are the OLD texels: they are drawn again over the new ones, so taking a fill back gives the
+    /// denoised picture.
+    fn swap_deep_base(&mut self, texture: wgpu::Texture) {
+        let Some(img) = self.image.as_mut() else { return };
+        let (w, h) = (img.width, img.height);
+        let levels = texture.mip_level_count();
+        build_mips(&self.device, &self.mipgen, &texture, w, h, levels, &self.queue);
+        img.view = texture.create_view(&Default::default());
+        img.texture = texture;
+        if self.edge_aware {
+            img.base = build_base(&self.device, &self.queue, &self.base_pass, &img.texture, w, h);
+        }
+        if let Some(d) = img.denoised.as_mut() {
+            d.noise = [-1.0, -1.0];
+        }
+        self.smooth_key = None;
+        let redo = self.fills.take().map(|f| (f.key, f.patches));
+        if let Some((key, patches)) = redo {
+            // set_fills puts back the saved originals of the list it replaces; there is none now, so they are not drawn onto the new texture
+            self.set_fills(key, patches);
+        }
+        self.rebind();
     }
 
     /// Draw the fills into a freshly demosaiced 100 % window: `texture` covers `rect` (photosites: x, y, w, h) of the 2w x 2h frame.
@@ -9284,6 +9421,99 @@ mod tests {
         }
     }
 
+    /// Read mip 0 of an Rgba16Float texture back as raw f16 bits, `w * h * 4` of them.
+    fn read_rgba16(vp: &Viewport, texture: &wgpu::Texture) -> Vec<u16> {
+        let (w, h) = (texture.width(), texture.height());
+        let row = (w * 8).next_multiple_of(256);
+        let buf = vp.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test-deep-readback"),
+            size: row as u64 * h as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = vp.device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        vp.queue.submit([enc.finish()]);
+        let slice = buf.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
+        vp.device.poll(wgpu::PollType::Wait).expect("poll");
+        let data = slice.get_mapped_range();
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h as usize {
+            let line = &data[y * row as usize..y * row as usize + w as usize * 8];
+            out.extend(line.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
+        }
+        out
+    }
+
+    /// A source with the same texels for any window of a size, and no working image.
+    struct FixedWindow(std::sync::Mutex<Option<Vec<u16>>>);
+    impl crate::deep::DeepSource for FixedWindow {
+        fn window(&self, rect: [u32; 4]) -> Option<std::sync::Arc<Vec<u16>>> {
+            let d = self.0.lock().unwrap().clone()?;
+            (d.len() == rect[2] as usize * rect[3] as usize * 4).then(|| std::sync::Arc::new(d))
+        }
+        fn base(&self) -> Option<(u32, u32, std::sync::Arc<Vec<u16>>)> {
+            None
+        }
+    }
+
+    /// #933 S2a: the 100% window takes its texels from the source in bands, shows the demosaic until the last band is in, then the source's
+    /// texels, and a source that hands over the demosaic itself changes nothing (the window is the same to the bit).
+    #[test]
+    fn the_window_takes_the_deep_texels_in_bands_and_the_demosaic_itself_changes_nothing() {
+        let Some(mut vp) = test_viewport(256, 256) else {
+            crate::tests::no_gpu("GPU window");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(2048)).expect("load"); // working image 1024 x 1024, extent 2048
+        vp.panes = vec![Pane { rect: [0.0, 0.0, 1.0, 1.0], window: [0.45, 0.45, 0.1, 0.1], outline: None, label: None, label_px: 0.0, badge: None, badge_px: 0.0 }];
+        drawn(&mut vp);
+        let (rect, before) = {
+            let d = vp.detail.as_ref().expect("zoomed in: a window");
+            (d.rect, read_rgba16(&vp, &d.texture))
+        };
+        assert!(rect[3] > crate::deep::BAND_ROWS, "the window is more than one band tall ({} rows) so the upload is banded", rect[3]);
+        // the source hands over the demosaic itself
+        let src = std::sync::Arc::new(FixedWindow(std::sync::Mutex::new(None)));
+        vp.set_deep_source(Some(src.clone()));
+        drawn(&mut vp);
+        assert!(!vp.deep_settled(), "the source is not ready: the window waits");
+        *src.0.lock().unwrap() = Some(before.clone());
+        let first = vp.detail.as_ref().unwrap().texture.clone();
+        let mut frames = 0;
+        while !matches!(vp.detail.as_ref().unwrap().deep, DeepWindow::Off) {
+            drawn(&mut vp);
+            frames += 1;
+            assert!(frames < 100, "the upload ends");
+            if let DeepWindow::Uploading(up) = &vp.detail.as_ref().unwrap().deep {
+                assert!(!up.is_done() || frames > 1);
+                assert!(vp.detail.as_ref().unwrap().texture == first, "until the last band is in, the demosaic is what is on screen");
+            }
+        }
+        assert!(frames as u32 >= rect[3].div_ceil(crate::deep::BAND_ROWS), "one band a frame: {frames} frames for {} rows", rect[3]);
+        assert!(vp.detail.as_ref().unwrap().texture != first, "the second texture replaced the first");
+        assert_eq!(read_rgba16(&vp, &vp.detail.as_ref().unwrap().texture), before, "the demosaic itself in: the window is unchanged, to the bit");
+        // other texels in: the window shows them
+        let mut changed = before.clone();
+        for t in changed.chunks_exact_mut(4) {
+            t[0] = 0x3c00; // red 1.0
+        }
+        *src.0.lock().unwrap() = Some(changed.clone());
+        vp.set_deep_source(Some(src.clone()));
+        for _ in 0..100 {
+            drawn(&mut vp);
+            if matches!(vp.detail.as_ref().unwrap().deep, DeepWindow::Off) {
+                break;
+            }
+        }
+        assert_eq!(read_rgba16(&vp, &vp.detail.as_ref().unwrap().texture), changed, "the source's texels are in the window");
+    }
+
     /// The noise-reduction wiring in a real Viewport (review of 0fbd733 #6):
     /// the working image's copy appears with noise reduction on; zoomed in, the
     /// full-resolution window gets one too; a slider change re-runs both into
@@ -9647,6 +9877,38 @@ mod tests {
                 eprintln!("denoise {name} {amounts:?} on {w}x{h}: {:.1} ms per rebuild", t.elapsed().as_secs_f32() * 1000.0 / 5.0);
             }
         }
+        }
+    }
+
+    /// #933 S2 (Tech Lead's check): how much the DEFAULT Color noise reduction (25) changes a picture that is already deep-denoised, in 8-bit display
+    /// codes (white-balanced, sRGB encoded), and what it changes in the noisy original for reference. Two raw f32 files, 512 x 512 x 3 sensor values
+    /// (E:\research\933\color_check_data.py makes them from a tile of a high-ISO raw): STORYLIGHT_CC_NOISY and STORYLIGHT_CC_DEEP. The noise table is
+    /// measured on the noisy tile, as the app measures it from the as-shot pixels. A measurement, not a check.
+    #[test]
+    #[ignore = "GPU measurement on a raw's tile"]
+    fn what_default_color_nr_does_to_a_deep_denoised_tile() {
+        let Some(vp) = Viewport::new_offscreen(64, 64, wgpu::TextureFormat::Rgba8Unorm).ok() else { return };
+        let read = |name: &str| -> Vec<[f32; 3]> {
+            let b = std::fs::read(std::env::var(name).unwrap_or_else(|_| panic!("{name}"))).unwrap();
+            let f: Vec<f32> = b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+            f.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect()
+        };
+        let (noisy, deep) = (read("STORYLIGHT_CC_NOISY"), read("STORYLIGHT_CC_DEEP"));
+        let wb = [1343.0f32 / 1024.0, 1.0, 2796.0 / 1024.0];
+        let luma: Vec<f32> = noisy.iter().map(|p| 0.2126 * p[0] * wb[0] + 0.7152 * p[1] * wb[1] + 0.0722 * p[2] * wb[2]).collect();
+        let table = noise::measure(&luma, 512, 512, 1.0);
+        let code = |v: f32, c: usize| {
+            let l = (v * wb[c]).clamp(0.0, 1.0);
+            255.0 * if l <= 0.003_130_8 { 12.92 * l } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 }
+        };
+        for (name, img) in [("deep-denoised tile", &deep), ("noisy tile (the app today)", &noisy)] {
+            for color in [0.25f32, 0.0] {
+                let out = run_denoise_shaped(&vp.device, &vp.queue, img, 512, 512, DenoisePass::shape([0.0, color]), &table, 1.0);
+                let mut d: Vec<f32> = (0..img.len()).flat_map(|i| (0..3).map(move |c| (i, c))).map(|(i, c)| (code(out[i][c], c) - code(img[i][c], c)).abs()).collect();
+                d.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                let mean = d.iter().sum::<f32>() / d.len() as f32;
+                eprintln!("{name}, Color {:>3}: change vs input in codes: mean {mean:.2}, p50 {:.2}, p99 {:.2}, max {:.2}", (color * 100.0) as u32, d[d.len() / 2], d[d.len() * 99 / 100], d[d.len() - 1]);
+            }
         }
     }
 
@@ -11046,6 +11308,65 @@ mod fills_tests {
         assert!(px(&two, 24, 24)[0] < px(&before, 24, 24)[0], "the later, dark patch is over the white one: {:?}", px(&two, 24, 24));
         assert_eq!(vp.set_fills(3, Vec::new()), 0);
         assert_eq!(develop(&mut vp, 64, 64).rgb, before.rgb, "an empty list puts every pixel back exactly");
+    }
+
+    /// A source whose working image is `w` x `h` texels all of one linear grey, as f16 bits, and no window.
+    struct FlatBase(u32, u32, u16);
+    impl crate::deep::DeepSource for FlatBase {
+        fn window(&self, _: [u32; 4]) -> Option<std::sync::Arc<Vec<u16>>> {
+            None
+        }
+        fn base(&self) -> Option<(u32, u32, std::sync::Arc<Vec<u16>>)> {
+            let n = (self.0 * self.1) as usize;
+            Some((self.0, self.1, std::sync::Arc::new((0..n).flat_map(|_| [self.2, self.2, self.2, 0x3c00]).collect())))
+        }
+    }
+
+    fn settle(vp: &mut Viewport) {
+        for _ in 0..50 {
+            vp.step_deep();
+            if vp.deep_settled() {
+                return;
+            }
+        }
+        panic!("the deep upload did not finish");
+    }
+
+    /// #933 S2b: the working image is replaced by the source's (mip pyramid included), and what is made from it (the export here) follows.
+    #[test]
+    fn the_working_image_is_replaced_by_the_deep_one() {
+        let Some(mut vp) = grey_viewport(64, 64, 1, 60) else { return crate::tests::no_gpu("GPU adapter") };
+        let before = develop(&mut vp, 64, 64);
+        // linear 0.5 as f16 is 0x3800: sRGB code 188
+        vp.set_deep_source(Some(std::sync::Arc::new(FlatBase(64, 64, 0x3800))));
+        assert!(!vp.deep_settled());
+        settle(&mut vp);
+        let after = develop(&mut vp, 64, 64);
+        assert!(px(&before, 10, 10)[0] < 70, "it was grey 60: {:?}", px(&before, 10, 10));
+        let g = px(&after, 10, 10)[0];
+        assert!((g as i32 - 188).abs() <= 2, "now linear 0.5, sRGB 188: {g}");
+        // a source of another size is ignored
+        vp.set_deep_source(Some(std::sync::Arc::new(FlatBase(32, 32, 0x3c00))));
+        settle(&mut vp);
+        assert_eq!(develop(&mut vp, 64, 64).rgb, after.rgb, "a wrong-sized working image changes nothing");
+    }
+
+    /// #933 S2b, the Code Reviewer's condition: a fill is applied, the deep image swapped in, and the fill taken back gives the DENOISED pixels,
+    /// not the ones from before; the fill itself is still on the picture meanwhile.
+    #[test]
+    fn a_fill_taken_back_after_the_deep_swap_gives_the_denoised_pixels() {
+        let Some(mut vp) = grey_viewport(64, 64, 1, 60) else { return crate::tests::no_gpu("GPU adapter") };
+        assert_eq!(vp.set_fills(1, vec![white_patch([0.25, 0.25, 0.5, 0.5], 1)]), 1);
+        vp.set_deep_source(Some(std::sync::Arc::new(FlatBase(64, 64, 0x3800))));
+        settle(&mut vp);
+        let with = develop(&mut vp, 64, 64);
+        assert!(px(&with, 24, 24)[0] > 215, "the fill is still on the picture: {:?}", px(&with, 24, 24));
+        assert!((px(&with, 5, 5)[0] as i32 - 188).abs() <= 2, "outside it, the deep picture: {:?}", px(&with, 5, 5));
+        assert_eq!(vp.set_fills(2, Vec::new()), 0);
+        let back = develop(&mut vp, 64, 64);
+        for (x, y) in [(24, 24), (5, 5), (40, 40)] {
+            assert!((px(&back, x, y)[0] as i32 - 188).abs() <= 2, "({x},{y}) taken back is the denoised grey, not 60: {:?}", px(&back, x, y));
+        }
     }
 
     /// The fill is before tone: an Exposure change after it lights the fill as it lights the picture.
