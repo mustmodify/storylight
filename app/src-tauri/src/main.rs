@@ -28,6 +28,7 @@ mod pause;
 mod privacy;
 mod reach;
 mod resume;
+mod sched_wait;
 mod exif_queue;
 mod ingest_cmds;
 mod landing;
@@ -1132,6 +1133,11 @@ pub(crate) struct DevelopEdit {
     /// the edit like every other setting (a JSON field with a default, so no schema change), and
     /// reach the pipeline through `apply_edit`.
     masks: Vec<MaskEdit>,
+    /// Remove (#913): the photo's spots, an ordered list of circles and brush strokes in fractions of the picture
+    /// (`storylight_vision::removals::Spot`'s JSON, kept to six decimals; `mutations::remove`). A JSON field with a default, so
+    /// no schema change and an older edit or sidecar, which has no key, reads as no spots. The pipeline does not read it yet (the
+    /// fills are the next slice); a copy, a paste and a vibe leave it out (the spots belong to this photo's pixels).
+    removals: Vec<serde_json::Value>,
     /// What Auto (#71) proposed for this photo and the strength it was applied at: the full-strength values of its
     /// eight sliders, so the strength can be changed later and the screen can say "edited" once any of them was moved by
     /// hand. Written by Auto in the same change as the sliders, carried back unchanged by every save of the edit,
@@ -2504,7 +2510,7 @@ async fn rendered_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     if let Some(win) = win {
         // A window at 1:1 (zoomed past the rendered picture, #636): drawn, never kept.
         let Some(win) = win else { return thumb_not_found() };
-        let permit = tasks::acquire(tasks::Resource::GpuDecode).await;
+        let permit = tasks::acquire_as(tasks::Resource::GpuDecode, "rendered", Some(&path)).await;
         let c = cat.clone();
         let made = tauri::async_runtime::spawn_blocking(move || rendered::render_window(&c, &path, win)).await;
         drop(permit);
@@ -2527,7 +2533,7 @@ async fn rendered_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     if let Ok(Some(bytes)) = tauri::async_runtime::spawn_blocking(move || rendered::cached(&c, &p, px)).await {
         return thumb_ok(bytes);
     }
-    let permit = tasks::acquire(tasks::Resource::GpuDecode).await;
+    let permit = tasks::acquire_as(tasks::Resource::GpuDecode, "rendered", Some(&path)).await;
     let c = cat.clone();
     let made = tauri::async_runtime::spawn_blocking(move || rendered::render(&c, &path, px)).await;
     drop(permit);
@@ -2621,7 +2627,7 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     // Miss: generate under the GpuDecode admission cap. thumbnail_cached
     // re-checks the cache first, so requests racing on the same tile mostly
     // collapse to one decode.
-    let permit = tasks::acquire(tasks::Resource::GpuDecode).await;
+    let permit = tasks::acquire_as(tasks::Resource::GpuDecode, "thumb", Some(&path)).await;
     let record = path.clone();
     let made = tauri::async_runtime::spawn_blocking(move || {
         // While the splash is up, Home's first thumbnails (~146 misses of 0.4-2.5 s each at JW's 12-11 launch: Home's tiles
@@ -3188,6 +3194,12 @@ fn main() {
                         if moves > 0 {
                             applog::warn("sys", &format!("window closed on a second request with {moves} move(s) unfinished"));
                         }
+                        // The exit work (the sidecar drain, the backup) runs on its own thread, not on this one (#965): the close is held
+                        // while the window goes out of sight, and the thread asks for the exit when the work is done.
+                        if !EXIT_WORK_DONE.load(std::sync::atomic::Ordering::SeqCst) {
+                            api.prevent_close();
+                            begin_exit(app);
+                        }
                     }
                 }
             }
@@ -3214,8 +3226,16 @@ fn main() {
             // Flush pending sidecars and take the catalog backup on a clean exit. The work starts at
             // `ExitRequested`, not `Exit`: the single-instance plugin releases its lock when it sees `Exit`, and a
             // second copy started in the gap between the lock and the backup would open the same catalog (#88, SHL-4).
-            // `Exit` still calls it, for an exit that never asked.
-            if matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
+            // It runs on its own thread (#965): this closure is the window's event loop, which must never be held by it. An exit asked for
+            // before the work is done is held (prevent_exit); the thread asks again when the work is over, and that one goes through.
+            if let tauri::RunEvent::ExitRequested { api, .. } = &event {
+                if !EXIT_WORK_DONE.load(std::sync::atomic::Ordering::SeqCst) {
+                    api.prevent_exit();
+                    begin_exit(app);
+                }
+            }
+            // `Exit` with the work never asked for (nothing asked for the exit first): it still runs, here, once; it is the last thing.
+            if let tauri::RunEvent::Exit = event {
                 exit_work(app);
             }
         });
@@ -3589,6 +3609,44 @@ fn run_once(flag: &std::sync::atomic::AtomicBool, work: impl FnOnce()) -> bool {
     true
 }
 
+/// Set when the exit work has finished: the exit that follows it goes through; one asked for before it is held (#965).
+static EXIT_WORK_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set when the "exit" thread has been started, so asking again starts nothing.
+static EXIT_THREAD_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Run `work` and then `then` on a thread of their own, named "exit", once (#965): the thread that asks (the window's event loop) never runs the
+/// exit work, so the window stays responsive while it runs. `done` is set between the two, so the exit `then` asks for is let through. If the
+/// thread cannot be made the pair runs on the caller's, so the exit is never lost. Returns whether this call started it.
+fn run_on_exit_thread(started: &std::sync::atomic::AtomicBool, done: &'static std::sync::atomic::AtomicBool, work: impl FnOnce() + Send + 'static, then: impl FnOnce() + Send + 'static) -> bool {
+    type Pair = Option<(Box<dyn FnOnce() + Send>, Box<dyn FnOnce() + Send>)>;
+    fn run_pair(cell: &std::sync::Mutex<Pair>, done: &std::sync::atomic::AtomicBool) {
+        if let Some((work, then)) = cell.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            work();
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            then();
+        }
+    }
+    run_once(started, || {
+        let cell: std::sync::Arc<std::sync::Mutex<Pair>> = std::sync::Arc::new(std::sync::Mutex::new(Some((Box::new(work), Box::new(then)))));
+        let for_thread = cell.clone();
+        if std::thread::Builder::new().name("exit".into()).spawn(move || run_pair(&for_thread, done)).is_err() {
+            applog::warn("sys", "the exit thread could not be made; the exit work runs on the asking thread");
+            run_pair(&cell, done);
+        }
+    })
+}
+
+/// Start the exit: the windows go out of sight at once (what the person sees is the app closing, as before), and the exit work runs on its own
+/// thread, which then asks for the exit again, now let through (#965).
+fn begin_exit(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    for w in app.webview_windows().values() {
+        let _ = w.hide();
+    }
+    let (work_app, exit_app) = (app.clone(), app.clone());
+    run_on_exit_thread(&EXIT_THREAD_STARTED, &EXIT_WORK_DONE, move || exit_work(&work_app), move || exit_app.exit(0));
+}
+
 /// The work of a clean exit: the edits still queued on the bus lanes, the sidecar drain, the catalog backup, then the
 /// checkpoint. The drain and backup must include the lanes' edits, and nothing after the lanes may commit one.
 fn exit_work(app: &tauri::AppHandle) {
@@ -3686,6 +3744,37 @@ mod exit_work_tests {
         assert_eq!(ran, 1);
     }
 
+    /// #965: the exit work runs on a thread of its own, named "exit", never on the thread that asked (the window's event loop); the exit
+    /// that follows it is asked for from that thread, after the work is marked done; and asking twice starts nothing.
+    #[test]
+    fn the_exit_work_runs_on_its_own_thread_and_then_asks_for_the_exit() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        use std::sync::{mpsc, Arc, Mutex};
+        static STARTED: AtomicBool = AtomicBool::new(false);
+        static DONE: AtomicBool = AtomicBool::new(false);
+        let log: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (tx, rx) = mpsc::channel::<()>();
+        let me = std::thread::current().id();
+        let (l1, l2) = (log.clone(), log.clone());
+        let started = run_on_exit_thread(
+            &STARTED,
+            &DONE,
+            move || {
+                let t = std::thread::current();
+                l1.lock().unwrap().push(format!("work on {:?} same_as_caller={}", t.name(), t.id() == me));
+            },
+            move || {
+                l2.lock().unwrap().push(format!("then, done={}", DONE.load(SeqCst)));
+                tx.send(()).unwrap();
+            },
+        );
+        assert!(started, "the first ask starts it");
+        rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the exit is asked for when the work is over");
+        let seen = log.lock().unwrap().clone();
+        assert_eq!(seen, vec!["work on Some(\"exit\") same_as_caller=false".to_string(), "then, done=true".to_string()], "{seen:?}");
+        assert!(!run_on_exit_thread(&STARTED, &DONE, || panic!("second work"), || panic!("second exit")), "asking again starts nothing");
+    }
+
     /// #88 (SHL-4): the single-instance plugin releases its lock on `Exit`, so the work has to begin before that: the
     /// event loop's closure asks for it on `ExitRequested`.
     #[test]
@@ -3693,7 +3782,16 @@ mod exit_work_tests {
         // whitespace-normalised, so line endings and indentation do not matter
         let src = include_str!("main.rs").split_whitespace().collect::<Vec<_>>().join(" ");
         let handler = src.split("fn exit_work(").next().unwrap();
-        assert!(handler.contains("tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) { exit_work(app);"), "the closure starts the exit work at ExitRequested");
+        assert!(
+            handler.contains("tauri::RunEvent::ExitRequested { api, .. } = &event { if !EXIT_WORK_DONE.load(std::sync::atomic::Ordering::SeqCst) { api.prevent_exit(); begin_exit(app); } }"),
+            "the closure starts the exit work at ExitRequested, held, on the exit thread"
+        );
+        assert_eq!(handler.matches("exit_work(app);").count(), 1, "the only inline call is the last-resort one at Exit, never at ExitRequested");
+        assert!(handler.contains("if let tauri::RunEvent::Exit = event { exit_work(app); }"), "that one call is at Exit");
+        assert!(
+            handler.contains("move || exit_work(&work_app), move || exit_app.exit(0)"),
+            "the exit thread runs the work, then asks for the exit again"
+        );
         assert!(!handler.contains("catalog.backup(") && !handler.contains("cat.0.backup("), "no second copy of the backup outside exit_work");
     }
 }

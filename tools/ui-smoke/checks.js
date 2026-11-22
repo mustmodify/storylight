@@ -3630,6 +3630,27 @@
     const vis = batch.filter((e) => e.ev === "photo.visible");
     ok("photo.visible says where and which picture, and when after the click", vis.length === 2 && vis[0].extra.where === "fullview" && vis[0].extra.src === "thumb" && vis[1].extra.src === "rendered" && vis[0].photo === "a.cr3" && vis[0].ms >= 0);
     ok("every event has the moment it happened", batch.every((e) => Number.isFinite(e.at) && Math.abs(e.at - Date.now()) < 5000));
+    // #959: a photo asked for later in the same view counts from its own ask, not from the click that opened the view
+    {
+      mark = calls.length;
+      EvLog.current.t0 -= 16000; // the view opened 16 s ago
+      EvLog.ask("preview", { photo: "first.cr3" }); // the photo the view opened on: from the click
+      EvLog.visible("preview", { photo: "first.cr3", extra: { src: "rendered" } });
+      EvLog.ask("preview", { photo: "next.cr3" }); // an arrow
+      EvLog.visible("preview", { photo: "next.cr3", extra: { src: "thumb" } });
+      EvLog.visible("preview", { photo: "never-asked.cr3", extra: { src: "thumb" } }); // no ask: from the click, as before
+      EvLog.ask("preview", { photo: "first.cr3" }); // back to the first one
+      const again = EvLog.visible("preview", { photo: "first.cr3", extra: { src: "rendered" } });
+      EvLog.current.t0 += 16000;
+      EvLog.flush();
+      const v = sent(mark).filter((e) => e.ev === "photo.visible");
+      const ms = (n) => (v.find((e) => e.photo === n) || {}).ms;
+      ok("the photo the view opened on counts from the click", ms("first.cr3") >= 16000, String(ms("first.cr3")));
+      ok("a photo arrowed to counts from its own ask, not from the view's open", ms("next.cr3") >= 0 && ms("next.cr3") < 1000, String(ms("next.cr3")));
+      ok("a photo nobody asked for counts from the click, as before", ms("never-asked.cr3") >= 16000, String(ms("never-asked.cr3")));
+      ok("a photo asked for again is reported again, and every one keeps the view's click id", again === true && v.length === 4 && v.every((e) => e.id === id), JSON.stringify(v.map((e) => e.id)));
+      ok("the run counts the photos asked for in the view", v.find((e) => e.photo === "next.cr3").extra.run === 2);
+    }
     // events with no live click carry no id, and since/visible say nothing
     const before = EvLog.queued;
     ok("with no click since() and visible() write nothing for a new place", EvLog.event("tick", {}) === undefined && EvLog.queued === before + 1);
@@ -11881,7 +11902,7 @@
       const tickWas = lastHealthTick, ddHiddenWas = $("health-dropdown").hidden;
       try {
         const sub = (p) => ({ score: { points: p }, detail: "ok" });
-        updateHealthPill({ score: 3.2, health: { processor: sub(3.2), memory: sub(3.4), storage: sub(3.9), gpu: sub(3.5) } });
+        updateHealthPill({ score: 3.2, health: { processor: sub(3.2), memory: sub(3.4), disk_free: sub(3.9), vram_pressure: sub(3.5) } });
         $("health-dropdown").hidden = false;
         updateHealthPill({ score: null, health: null });
         const rows = [...document.querySelectorAll("#health-dropdown .hd-score")].map((e) => e.textContent);
@@ -11890,6 +11911,40 @@
       } finally {
         $("health-dropdown").hidden = ddHiddenWas;
         lastHealthTick = tickWas;
+      }
+
+      // #960: the last freeze (the backend keeps it ten minutes) is in the pill's hover text and the Tasks panel, in plain words, and the pill keeps its size.
+      const tickWas960 = lastHealthTick, tasksWas960 = tasksList, panelHiddenWas960 = $("tasks-panel").hidden;
+      try {
+        const sub = (p) => ({ score: { points: p }, detail: "ok" });
+        const base = { score: 3.2, health: { processor: sub(3.2), memory: sub(3.4), disk_free: sub(3.9), vram_pressure: sub(3.5) } };
+        updateHealthPill(base);
+        const sizeBefore = $("health-pill").getBoundingClientRect().width;
+        updateHealthPill({ ...base, lastFreeze: { ms: 3200, endedMs: Date.now() } });
+        ok("#960: after a freeze the pill's hover text says how long and when, in plain words", /The screen froze for 3\.2 s at /.test($("health-label").title) && !/page/i.test($("health-label").title), $("health-label").title);
+        ok("#960: ...and the pill is the same size (no line in or beside it)", $("health-pill").getBoundingClientRect().width === sizeBefore);
+        tasksList = [{ id: 9601, label: "A", state: "running", done: 1, total: 4, started_ms: Date.now() - 2000 }, { id: 9602, label: "B", state: "done", done: 1, total: 1, started_ms: Date.now() - 9000, finished_ms: Date.now() - 5000 }];
+        updateHealthPill(base);
+        $("tasks-panel").hidden = false; // laid out, so the rows' places can be measured
+        renderTasksPanel();
+        const tops = () => [...document.querySelectorAll("#tasks-panel .task-row")].slice(0, 2).map((r) => Math.round(r.getBoundingClientRect().top - $("tasks-panel").getBoundingClientRect().top));
+        const topsBefore = tops();
+        const panelHeightBefore = $("tasks-panel").getBoundingClientRect().height;
+        updateHealthPill({ ...base, lastFreeze: { ms: 3200, endedMs: Date.now() } });
+        renderTasksPanel();
+        const rowsNow = [...document.querySelectorAll("#tasks-panel .task-row")];
+        ok("#960: ...and the Tasks panel lists it, at the bottom", /The screen froze for 3\.2 s/.test(rowsNow[rowsNow.length - 1].textContent) && rowsNow.length === 3, $("tasks-panel").textContent);
+        ok("#960: ...adding the row leaves the rows already in the panel where they were", JSON.stringify(tops()) === JSON.stringify(topsBefore), JSON.stringify([topsBefore, tops()]));
+        updateHealthPill(base);
+        renderTasksPanel();
+        ok("#960: ...and removing it does too", JSON.stringify(tops()) === JSON.stringify(topsBefore) && document.querySelectorAll("#tasks-panel .task-row").length === 2, JSON.stringify([topsBefore, tops(), panelHeightBefore]));
+        updateHealthPill(base);
+        ok("#960: with no freeze (kept ten minutes by the backend) the hover text has no such line", !/froze/.test($("health-label").title));
+      } finally {
+        lastHealthTick = tickWas960;
+        tasksList = tasksWas960;
+        renderTasksPanel();
+        $("tasks-panel").hidden = panelHiddenWas960;
       }
 
       // SHL-32: a refused save leaves the settings as they were and says so; a saved one takes them.
@@ -21231,6 +21286,11 @@
       window.__SL_EMIT("health://tick", { score: 3.2, band: "green" });
       const green = A.state();
       ok("#948: a green tick runs it again (when the window has focus), still on", green.on && green.shown && !green.red && (green.running || !document.hasFocus() || document.hidden), JSON.stringify(green));
+      // #962: the aurora follows the band the backend SHOWS (strained, after three samples in a row), not the raw score of one tick
+      window.__SL_EMIT("health://tick", { score: 0.5, band: "green", strained: false });
+      ok("#962: a raw red score on a tick the backend does not show as strained does not stand it still", !A.state().red, JSON.stringify(A.state()));
+      window.__SL_EMIT("health://tick", { score: 3.2, band: "red", strained: true });
+      ok("#962: a strained tick stands it still whatever the raw score says", A.state().red, JSON.stringify(A.state()));
       window.__SL_EMIT("health://tick", { score: 0.5, band: "red" });
       window.__SL_EMIT("health://tick", { score: 3.2, band: "green" });
       showView(screenWas);

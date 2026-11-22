@@ -207,7 +207,9 @@ fn per_photo_tools() -> &'static Vec<(String, bool)> {
             if name.starts_with("history_") || name == "stack_set" || name == "units_convert" || props.get("collection_id").is_none() {
                 continue;
             }
-            if props.get("filename").is_some() {
+            // these take one photo or a list alike (#935), so a selection serves them when no photo is in front; the others that have a filename are single-photo
+            let takes_a_list = ["histogram_get", "frame_metrics_get", "frame_analysis_get", "frame_render"].contains(&name);
+            if props.get("filename").is_some() && !takes_a_list {
                 out.push((name.to_string(), true));
             } else if props.get("filenames").is_some() {
                 out.push((name.to_string(), false));
@@ -1849,6 +1851,31 @@ fn region_report(kind: &str, src: &std::path::Path, edit: &crate::DevelopEdit, w
     json!({ "kind": kind, "found": boxes.len(), "boxes": measured })
 }
 
+/// The photos a call names, one way everywhere (#935): `filename` (one photo) or `filenames` (several), not both; empty when neither is given.
+fn photo_names(args: Option<&Value>) -> Result<Vec<String>, String> {
+    let list = args.and_then(|a| a.get("filenames")).and_then(Value::as_array).map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>());
+    let one = args.and_then(|a| a.get("filename")).and_then(Value::as_str).filter(|s| !s.is_empty());
+    match (one, list) {
+        (Some(_), Some(_)) => Err("Pass filename (one photo) or filenames (several), not both.".into()),
+        (Some(n), None) => Ok(vec![n.to_string()]),
+        (None, list) => Ok(list.unwrap_or_default()),
+    }
+}
+
+/// The hue-by-saturation histogram of the pixels a mask selects, as text: the non-empty hue rows, then four saturation columns.
+fn hue_histogram_text(what: &str, bins: &[[u32; 4]; 12], used: u32, selected: u32) -> String {
+    let names = ["red", "orange", "yellow", "yellow-green", "green", "spring green", "cyan", "azure", "blue", "violet", "magenta", "rose"];
+    let mut out = format!(
+        "Colours in {what}, as a hue range mask reads them (the photo's own White Balance and Exposure on; {used} of the {selected} pixels the mask selects counted, blown and black ones left out). Rows are hue bins of 30 degrees centred on 0, 30, 60 ...; columns are saturation 0-25%, 25-50%, 50-75%, 75-100%.\n"
+    );
+    for (i, row) in bins.iter().enumerate() {
+        if row.iter().sum::<u32>() > 0 {
+            out.push_str(&format!("{:>3} deg {:<13} {:>7} {:>7} {:>7} {:>7}\n", i * 30, names[i], row[0], row[1], row[2], row[3]));
+        }
+    }
+    out
+}
+
 /// `develop_get`: each named photo's stored Develop edit as Develop shows it, JSON, in the
 /// order asked. A name that is not in the collection refuses the whole call.
 fn develop_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Result<Value, String> {
@@ -2429,6 +2456,8 @@ struct RenderRequest<'a> {
     verbose: bool,
     /// A dry run (#646): these Develop settings on top of each frame's stored edit; nothing is stored.
     settings: Option<serde_json::Map<String, Value>>,
+    /// Draw this mask (its id, and whether as its grey alpha alone) over the one frame, as Develop's overlay does (#935).
+    mask: Option<(String, bool)>,
 }
 
 /// One JPEG `frame_render` wrote.
@@ -2699,6 +2728,12 @@ static RENDER_DEVELOPS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 fn frame_render(cat: &Catalog, collection_id: &str, req: RenderRequest) -> Result<Value, String> {
     let (dir, collection_name) = collection_row(cat, collection_id)?;
     let names = select_render_frames(cat, &dir, &req.filenames, req.flag, &req.exclude)?;
+    // a mask the photo lacks is refused before anything is drawn or written (#935)
+    if let Some((id, _)) = &req.mask {
+        let [name] = names.as_slice() else { return Err("mask goes with ONE photo: give filename, not a flag or a list.".into()) };
+        let src = frame_file(&dir, name).ok_or_else(|| format!("{name} is not in this collection."))?;
+        crate::export::mask_slot(cat, &pathkey::canon(&src.to_string_lossy()), id).map_err(|f| f.message())?;
+    }
     // The minimum-score check (TODO #156): score every requested frame first, so the
     // reply can show the whole spread and name exactly what was held back —
     // a soft frame once reached an album because nothing checked.
@@ -2760,9 +2795,10 @@ fn frame_render(cat: &Catalog, collection_id: &str, req: RenderRequest) -> Resul
         if cancel.is_set() {
             return Err(CANCELLED.into());
         }
-        let developed = match &req.settings {
-            Some(settings) => crate::export::develop_photo_settings(cat, &src_str, Some(big), &cancel, &mut |_, _| true, settings),
-            None => crate::export::develop_photo(cat, &src_str, Some(big), &cancel, &mut |_, _| true),
+        let developed = match (&req.mask, &req.settings) {
+            (Some((id, alpha)), settings) => crate::export::develop_photo_masked(cat, &src_str, Some(big), &cancel, settings.as_ref(), (id, *alpha)),
+            (None, Some(settings)) => crate::export::develop_photo_settings(cat, &src_str, Some(big), &cancel, &mut |_, _| true, settings),
+            (None, None) => crate::export::develop_photo(cat, &src_str, Some(big), &cancel, &mut |_, _| true),
         };
         let developed = match developed {
             Ok(d) => d,
@@ -3365,13 +3401,27 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let filename = text("filename").or(if one.len() == 1 { Some(one[0].as_str()) } else { None }).ok_or("filename is required (one photo; a filenames list of one is fine).")?;
             let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
             let coord = |k: &str| args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: a per-edge proportion, 0 to 1 (x of the photo's width, y of its height, from the top-left)."));
+            // #935: with mask (a mask id of the photo) the answer is the histogram of the colours that mask selects; no spot is needed, and a box narrows it
+            if let Some(mask) = text("mask") {
+                let boxed = ["x", "y", "x2", "y2"].iter().any(|k| args.and_then(|a| a.get(k)).is_some());
+                let rect = if boxed {
+                    let (a, b) = agent_spot(coord("x")?, coord("y")?)?;
+                    let (c, d) = agent_spot(coord("x2")?, coord("y2")?)?;
+                    [a as f32, b as f32, c as f32, d as f32]
+                } else {
+                    [0.0, 0.0, 1.0, 1.0]
+                };
+                let (bins, used, of) = crate::export::develop_hue_histogram(&ctx.catalog, &file.to_string_lossy(), rect, Some(mask), &call_cancel()).map_err(|f| f.message())?;
+                let what = format!("the mask '{mask}' of {filename}{}", if boxed { ", inside the box given" } else { "" });
+                return Ok(text_reply(hue_histogram_text(&what, &bins, used, of)));
+            }
             let (fx, fy) = agent_spot(coord("x")?, coord("y")?)?;
             let at = place_text(&ctx.catalog, &file.to_string_lossy(), fx, fy);
             // #935: with x2 and y2 the answer is the colours in the box (x, y)-(x2, y2): a hue by saturation histogram
             if args.and_then(|a| a.get("x2")).is_some() || args.and_then(|a| a.get("y2")).is_some() {
                 let (fx2, fy2) = agent_spot(coord("x2")?, coord("y2")?)?;
                 let at2 = place_text(&ctx.catalog, &file.to_string_lossy(), fx2, fy2);
-                let (bins, used, of) = crate::export::develop_hue_histogram(&ctx.catalog, &file.to_string_lossy(), [fx as f32, fy as f32, fx2 as f32, fy2 as f32], &call_cancel()).map_err(|f| f.message())?;
+                let (bins, used, of) = crate::export::develop_hue_histogram(&ctx.catalog, &file.to_string_lossy(), [fx as f32, fy as f32, fx2 as f32, fy2 as f32], None, &call_cancel()).map_err(|f| f.message())?;
                 let names = ["red", "orange", "yellow", "yellow-green", "green", "spring green", "cyan", "azure", "blue", "violet", "magenta", "rose"];
                 let mut out = format!("Colours in the box {at} to {at2} of {filename}, as a hue range mask reads them (the photo's own White Balance and Exposure on; {used} of {of} pixels counted, blown and black ones left out). Rows are hue bins of 30 degrees centred on 0, 30, 60 ...; columns are saturation 0-25%, 25-50%, 50-75%, 75-100%.
 ");
@@ -3956,9 +4006,12 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 },
                 Some("frame_metrics_get") => match text("collection_id") {
                     Some(id) => {
-                        let names = strings("filenames");
+                        let names = match photo_names(args) {
+                            Ok(n) => n,
+                            Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                        };
                         if names.is_empty() {
-                            Err("filenames is required (one or more frame filenames).".into())
+                            Err("filename (one frame) or filenames (several) is required.".into())
                         } else {
                             with_wait_note(|| frame_metrics_get(&ctx.catalog, id, &names))
                         }
@@ -3974,10 +4027,11 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         Some(other) => Err(format!("region is \"frame\" (default), \"face\" or \"person\", not \"{other}\".")),
                     }
                     .and_then(|region| {
+                        let names = photo_names(args)?;
                         histogram_get(
                             &ctx.catalog,
                             id,
-                            &strings("filenames"),
+                            &names,
                             args.and_then(|a| a.get("edited")).and_then(Value::as_bool).unwrap_or(true),
                             int("long_edge").unwrap_or(1024).clamp(256, 4096) as u32,
                             region,
@@ -3988,19 +4042,22 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 Some("develop_get") => match text("collection_id") {
                     Some(id) => {
                         // #935: filename (one photo) or filenames, like develop_set
-                        let mut names = strings("filenames");
-                        if names.is_empty() {
-                            names = text("filename").map(|n| vec![n.to_string()]).unwrap_or_default();
-                        }
+                        let names = match photo_names(args) {
+                            Ok(n) => n,
+                            Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                        };
                         develop_get(&ctx.catalog, id, &names)
                     }
                     None => Err("collection_id is required (see collection_list).".into()),
                 },
                 Some("frame_analysis_get") => match text("collection_id") {
                     Some(id) => {
-                        let names = strings("filenames");
+                        let names = match photo_names(args) {
+                            Ok(n) => n,
+                            Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                        };
                         if names.is_empty() {
-                            Err("filenames is required (one or more frame filenames).".into())
+                            Err("filename (one frame) or filenames (several) is required.".into())
                         } else {
                             with_wait_note(|| frame_analysis_get(&ctx.catalog, id, &names))
                         }
@@ -4092,6 +4149,18 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                             Some(Value::Object(m)) if !m.is_empty() => crate::mutations::develop::check_settings(m).map(|()| Some(m.clone())),
                             Some(_) => Err("settings is an object of Develop settings, e.g. {\"exposure\": 0.5} (the keys develop_set takes).".to_string()),
                         };
+                        // #935: mask = one photo's mask id, drawn over it (red, or overlay "alpha"), as crop_get does
+                        let mask: Result<Option<(String, bool)>, String> = match text("mask") {
+                            None => Ok(None),
+                            Some(m) => {
+                                let named = photo_names(args).map(|n| n.len()).unwrap_or(0);
+                                if named != 1 {
+                                    Err("mask goes with ONE photo: give filename (or one name in filenames), not a flag or a list.".to_string())
+                                } else {
+                                    Ok(Some((m.to_string(), text("overlay") == Some("alpha"))))
+                                }
+                            }
+                        };
                         let dry = settings.as_ref().ok().and_then(|s| s.as_ref()).map(|m| m.keys().cloned().collect::<Vec<_>>().join(", "));
                         let several = !listed.is_empty();
                         let mut edges = if several { listed } else { vec![int("long_edge").unwrap_or(2048).clamp(256, 8192) as u32] };
@@ -4105,7 +4174,10 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                     &ctx.catalog,
                                     id,
                                     RenderRequest {
-                                        filenames: strings("filenames"),
+                                        filenames: match photo_names(args) {
+                                            Ok(n) => n,
+                                            Err(e) => return Err(e),
+                                        },
                                         flag,
                                         exclude: strings("exclude"),
                                         edges,
@@ -4119,6 +4191,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                             .map(|v| v.clamp(0.0, 4.0) as f32),
                                         verbose: args.and_then(|a| a.get("verbose")).and_then(Value::as_bool).unwrap_or(false),
                                         settings: settings?,
+                                        mask: mask?,
                                     },
                                 )
                             })
@@ -4498,6 +4571,108 @@ mod tests {
         assert_eq!(said(json!({"screen": "stack", "detail": "Elk Falls"})), "stack (Elk Falls)", "no mode key at all");
         assert_eq!(said(json!({"screen": "develop", "detail": null, "mode": null})), "develop");
         assert_eq!(said(json!({"screen": "stack", "detail": null, "mode": "preview"})), "stack: preview");
+    }
+
+    /// #935: every tool that names photos takes `filename` (one) or `filenames` (several), the same way, and refuses both.
+    #[test]
+    fn photo_names_take_filename_or_filenames_not_both() {
+        assert_eq!(photo_names(Some(&json!({"filename": "a.cr3"}))).unwrap(), vec!["a.cr3"]);
+        assert_eq!(photo_names(Some(&json!({"filenames": ["a.cr3", "b.cr3"]}))).unwrap(), vec!["a.cr3", "b.cr3"]);
+        assert!(photo_names(Some(&json!({}))).unwrap().is_empty());
+        assert!(photo_names(None).unwrap().is_empty());
+        let both = photo_names(Some(&json!({"filename": "a.cr3", "filenames": ["b.cr3"]}))).unwrap_err();
+        assert!(both.contains("filename") && both.contains("filenames") && both.contains("not both"), "{both}");
+    }
+
+    /// #935: the tool list says it too: each of these tools lists both arguments, and none makes `filenames` required.
+    #[test]
+    fn the_photo_naming_tools_list_filename_and_filenames() {
+        let all = listed_tools();
+        for name in ["histogram_get", "frame_metrics_get", "frame_analysis_get", "frame_render", "develop_get", "crop_get"] {
+            let t = all.as_array().unwrap().iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("{name} is not listed"));
+            let props = t["inputSchema"]["properties"].as_object().unwrap();
+            assert!(props.contains_key("filename") && props.contains_key("filenames"), "{name} takes filename and filenames");
+            let required = t["inputSchema"]["required"].as_array().cloned().unwrap_or_default();
+            assert!(!required.iter().any(|r| r == "filenames"), "{name} does not require filenames");
+        }
+    }
+
+    /// #935: develop_hue_get with a mask id: the hue-by-saturation histogram of the colours the mask selects (a box narrows it further); a mask the
+    /// photo lacks is refused.
+    #[test]
+    fn develop_hue_get_reads_the_colours_inside_a_mask() {
+        let _own = crate::export::engine_test_lock();
+        let root = std::env::temp_dir().join(format!("sl-mcp-huemask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        // left half red, right half green
+        image::RgbImage::from_fn(640, 480, |x, _| if x < 320 { image::Rgb([200, 40, 40]) } else { image::Rgb([40, 200, 40]) }).save(coll.join("a.png")).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, _, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let p_a = pathkey::canon(&coll.join("a.png").to_string_lossy());
+        cat.transaction(|tx| tx.set_exif(&p_a, None, None, None, Some(640), Some(480))).unwrap();
+        // a circle on the red half only (stored form: percent, both radii of the height)
+        cat.develop_set(&p_a, r#"{"masks":[{"id":"left","name":"Left","components":[{"op":"add","kind":"radial","cx":25.0,"cy":50.0,"rx":30.0,"ry":30.0}]}]}"#).unwrap();
+        let (all, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "x": 0.0, "y": 0.0, "x2": 1.0, "y2": 1.0}));
+        assert!(!e && all.contains("red") && all.contains("green"), "the whole photo has both: {all}");
+        let (t, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "mask": "left"}));
+        assert!(!e, "a mask id needs no spot: {t}");
+        assert!(t.contains("red") && !t.contains("green") && t.contains("mask"), "only the red half is inside the mask: {t}");
+        let (t, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "mask": "ghost"}));
+        assert!(e && t.contains("no mask 'ghost'"), "{t}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #935: frame_render draws a mask over the photo like Develop's overlay (red where it selects), for ONE photo; a mask the photo lacks, or
+    /// a mask with several photos, is refused before anything is drawn; the plain render is untouched.
+    #[test]
+    fn frame_render_draws_a_mask_overlay_when_asked() {
+        let _own = crate::export::engine_test_lock();
+        let root = std::env::temp_dir().join(format!("sl-mcp-maskrender-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        for f in ["a.png", "b.png"] {
+            image::RgbImage::from_fn(640, 480, |_, _| image::Rgb([110, 120, 130])).save(coll.join(f)).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, _, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let p_a = pathkey::canon(&coll.join("a.png").to_string_lossy());
+        cat.transaction(|tx| tx.set_exif(&p_a, None, None, None, Some(640), Some(480))).unwrap();
+        // stored form: percent across / down, both radii of the height (a 192 px circle in the middle of 640 x 480)
+        cat.develop_set(&p_a, r#"{"masks":[{"id":"m1","name":"Middle","components":[{"op":"add","kind":"radial","cx":50.0,"cy":50.0,"rx":40.0,"ry":40.0}]}]}"#).unwrap();
+        let render = |out: &str, extra: Value| {
+            let mut args = json!({"collection_id": cid, "filename": "a.png", "long_edge": 480, "out_dir": root.join(out).to_string_lossy()});
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            call(&ctx, "frame_render", args)
+        };
+        let (t, e) = render("plain", json!({}));
+        assert!(!e, "{t}");
+        let (t, e) = render("red", json!({"mask": "m1"}));
+        assert!(!e, "{t}");
+        let px = |out: &str, x: u32, y: u32| image::open(root.join(out).join("a.jpg")).unwrap().to_rgb8().get_pixel(x, y).0;
+        let (plain, red) = (px("plain", 240, 180), px("red", 240, 180));
+        assert!(red[0] as i32 - plain[0] as i32 > 25 && red[2] as i32 <= plain[2] as i32 + 5, "inside the mask the picture is red-tinted: {plain:?} -> {red:?}");
+        assert_eq!(px("plain", 5, 5), px("red", 5, 5), "outside the mask it is untouched");
+        let (t, e) = render("alpha", json!({"mask": "m1", "overlay": "alpha"}));
+        assert!(!e, "{t}");
+        let (inside, outside) = (px("alpha", 240, 180), px("alpha", 5, 5));
+        assert!(inside[0] > 200 && outside[0] < 40, "alpha: white where the mask selects, black elsewhere: {inside:?} {outside:?}");
+        // the engine is parked after a masked render: the NEXT plain render must not still show the mask
+        let (t, e) = render("after", json!({}));
+        assert!(!e, "{t}");
+        assert_eq!((px("after", 240, 180), px("after", 5, 5)), (plain, px("plain", 5, 5)), "a plain render after an overlay one is the plain render again");
+        let (t, e) = render("nope", json!({"mask": "ghost"}));
+        assert!(e && t.contains("no mask 'ghost'"), "{t}");
+        let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": ["a.png", "b.png"], "mask": "m1", "out_dir": root.join("two").to_string_lossy()}));
+        assert!(e && t.contains("ONE photo"), "a mask goes with ONE photo: {t}");
+        assert!(!root.join("nope").join("a.jpg").exists(), "a refused call writes nothing");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Every tool in tools.json reaches a `tools/call` arm: called with no

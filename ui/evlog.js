@@ -17,6 +17,8 @@ const EvLog = (() => {
   let seq = 0;
   let current = null; // the latest click: { id, t0 (performance.now), at (unix ms) }
   const seen = new Set(); // "click id|where|photo": a photo is visible once per click and place
+  const asked = new Map(); // where -> the photo last asked for there: { photo, id (the view's click), t (performance.now), n, run }
+  let askSeq = 0;
 
   const unixAt = (perfMs) => Date.now() - (performance.now() - perfMs);
   const clean = (o) => {
@@ -84,18 +86,36 @@ const EvLog = (() => {
     return since(ev, f);
   }
 
-  /// A photo's picture is on screen: how long after the click, once per click, place and photo. `where` is "fullview", "preview" or
-  /// "develop"; `src` says which picture it was (the thumbnail, the rendered one, the sharp one).
+  /// A photo is asked for in `where` ("fullview", "preview"): a view opening on it, an arrow, a click on another frame (#959). Its
+  /// `visible` figure counts from here, not from the click that opened the view, so a photo arrowed to after a long look at the one
+  /// before is not reported as slow. The photo the view opened on counts from the click itself (its figure is the click-to-picture time);
+  /// every later one from its own ask. The events keep the view's click id. `f.at` is a performance.now time (a test's clock).
+  function ask(where, f = {}) {
+    const c = live();
+    const prev = asked.get(where);
+    const first = !!c && (!prev || prev.id !== c.id);
+    const id = first ? c.id : prev ? prev.id : c ? c.id : undefined;
+    const t = f.at !== undefined ? f.at : first ? c.t0 : performance.now();
+    asked.set(where, { photo: f.photo || f.path || "", id, t, n: ++askSeq, run: first ? 1 : prev ? prev.run + 1 : 1 });
+  }
+
+  /// A photo's picture is on screen: how long after it was asked for (see [`ask`]; else after the click), once per ask, place and photo.
+  /// `where` is "fullview", "preview" or "develop"; `src` says which picture it was (the thumbnail, the rendered one, the sharp one).
   function visible(where, f = {}) {
     const c = live();
-    if (!c) return false;
-    const key = `${c.id}|${where}|${f.photo || f.path || ""}|${(f.extra && f.extra.src) || ""}`;
+    const photo = f.photo || f.path || "";
+    const a = asked.get(where);
+    const mine = a && a.photo === photo ? a : null;
+    if (!c && !mine) return false;
+    const key = `${mine ? mine.id : c.id}|${where}|${photo}|${(f.extra && f.extra.src) || ""}|${mine ? mine.n : 0}`;
     if (seen.has(key)) return false;
     seen.add(key);
     if (seen.size > 500) seen.delete(seen.values().next().value);
-    event("photo.visible", { ...f, ms: performance.now() - c.t0, extra: { ...(f.extra || {}), where } });
+    const extra = { ...(f.extra || {}), where };
+    if (mine) extra.run = mine.run;
+    event("photo.visible", { ...f, id: mine ? mine.id : undefined, ms: performance.now() - (mine ? mine.t : c.t0), extra });
     return true;
   }
 
-  return { click, event, since, sinceOnce, visible, flush, get queued() { return queue.length; }, get current() { return live(); } };
+  return { click, event, since, sinceOnce, ask, visible, flush, get queued() { return queue.length; }, get current() { return live(); } };
 })();

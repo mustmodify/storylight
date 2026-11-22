@@ -184,7 +184,7 @@ fn worker(cat: Arc<Catalog>) {
             }
         };
         // Behind the thumbnail decodes and the like for the GPU, and the health trickle at orange.
-        let permit = tauri::async_runtime::block_on(tasks::acquire(tasks::Resource::GpuDecode));
+        let permit = tauri::async_runtime::block_on(tasks::acquire_as(tasks::Resource::GpuDecode, "fill", Some(&item.photo)));
         if !item.urgent {
             tasks::trickle_for_item(tasks::Resource::GpuDecode);
         }

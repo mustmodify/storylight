@@ -19,6 +19,13 @@ use sha2::{Digest, Sha256};
 
 use crate::remove::{fill, Filled, Filler, SpotMask, Window};
 
+/// The most spots one photo holds: a person's dust and blemishes fit, and the list is cached and filled in order.
+pub const MAX_SPOTS: usize = 64;
+/// The largest radius (or brush size) of a spot, a fraction of the long edge: the fill window is 512 px, a bigger hole is not a spot.
+pub const MAX_RADIUS: f32 = 0.5;
+/// The most points one brush stroke keeps.
+pub const MAX_BRUSH_POINTS: usize = 512;
+
 /// What a spot is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shape {
@@ -68,6 +75,39 @@ impl Spot {
             Shape::Circle { cx, cy, r } => json!({ "kind": "circle", "cx": cx, "cy": cy, "r": r, "feather": self.feather }),
             Shape::Brush { points, size } => json!({ "kind": "brush", "points": points.iter().map(|(x, y)| json!([x, y])).collect::<Vec<_>>(), "size": size, "feather": self.feather }),
         }
+    }
+
+    /// The spot as it is stored: checked and rounded. Positions are fractions of the picture's own edges (x of the width, y of the height, 0 to 1,
+    /// a stroke may run off by nothing), the radius and the stroke size fractions of the long edge (above 0, at most [`MAX_RADIUS`]), all kept to six
+    /// decimals so a stored spot is the same on every read and in the cache key. An error says what is wrong in words.
+    pub fn normalised(&self) -> Result<Spot> {
+        let r6 = |x: f32| ((x as f64 * 1e6).round() / 1e6) as f32;
+        let pos = |name: &str, x: f32| -> Result<f32> {
+            if !x.is_finite() || !(0.0..=1.0).contains(&x) {
+                bail!("{name} is a fraction of the picture, 0 to 1, not {x}");
+            }
+            Ok(r6(x))
+        };
+        let size = |name: &str, x: f32| -> Result<f32> {
+            if !x.is_finite() || x <= 0.0 || x > MAX_RADIUS {
+                bail!("{name} is a fraction of the long edge, above 0 and at most {MAX_RADIUS}, not {x}");
+            }
+            Ok(r6(x))
+        };
+        let shape = match &self.shape {
+            Shape::Circle { cx, cy, r } => Shape::Circle { cx: pos("cx", *cx)?, cy: pos("cy", *cy)?, r: size("r", *r)? },
+            Shape::Brush { points, size: sz } => {
+                if points.is_empty() || points.len() > MAX_BRUSH_POINTS {
+                    bail!("a brush stroke has 1 to {MAX_BRUSH_POINTS} points, not {}", points.len());
+                }
+                let pts = points.iter().map(|(x, y)| Ok((pos("a point's x", *x)?, pos("a point's y", *y)?))).collect::<Result<Vec<_>>>()?;
+                Shape::Brush { points: pts, size: size("size", *sz)? }
+            }
+        };
+        if !self.feather.is_finite() {
+            bail!("feather is 0 to 100");
+        }
+        Ok(Spot { shape, feather: r6(self.feather.clamp(0.0, 100.0)) })
     }
 
     /// The spot's own bytes, for a cache key.
@@ -257,6 +297,25 @@ mod tests {
 
     fn circle(cx: f32, cy: f32, r: f32) -> Spot {
         Spot { shape: Shape::Circle { cx, cy, r }, feather: 20.0 }
+    }
+
+    #[test]
+    fn a_stored_spot_is_checked_and_kept_to_six_decimals() {
+        let s = Spot::from_json(&json!({"kind":"circle","cx":0.123456789,"cy":0.5,"r":0.0123456789,"feather":33.3333333})).unwrap().normalised().unwrap();
+        assert_eq!(s.shape, Shape::Circle { cx: 0.123457, cy: 0.5, r: 0.012346 });
+        assert_eq!(s.normalised().unwrap(), s, "normalising twice changes nothing");
+        assert_eq!(Spot::from_json(&s.to_json()).unwrap().normalised().unwrap(), s, "a JSON round trip changes nothing");
+        for bad in [json!({"kind":"circle","cx":1.2,"cy":0.5,"r":0.01}), json!({"kind":"circle","cx":0.5,"cy":-0.1,"r":0.01}),
+            json!({"kind":"circle","cx":0.5,"cy":0.5,"r":0.0}), json!({"kind":"circle","cx":0.5,"cy":0.5,"r":0.6}),
+            json!({"kind":"brush","points":[],"size":0.01}), json!({"kind":"brush","points":[[0.5,2.0]],"size":0.01}),
+            json!({"kind":"brush","points":[[0.5,0.5]],"size":0.0})] {
+            let spot = Spot::from_json(&bad);
+            assert!(spot.is_err() || spot.unwrap().normalised().is_err(), "{bad} is refused");
+        }
+        let too_many: Vec<(f32, f32)> = (0..=MAX_BRUSH_POINTS).map(|i| (0.5, i as f32 / 1000.0)).collect();
+        assert!(Spot { shape: Shape::Brush { points: too_many, size: 0.01 }, feather: 20.0 }.normalised().is_err());
+        assert_eq!(circle(0.5, 0.5, 0.01).normalised().unwrap().feather, 20.0);
+        assert_eq!(Spot { shape: Shape::Circle { cx: 0.5, cy: 0.5, r: 0.01 }, feather: 250.0 }.normalised().unwrap().feather, 100.0, "a feather is held to 0..100");
     }
 
     fn src(p: &RgbImage) -> impl FnMut(Window) -> Result<RgbImage> + '_ {
