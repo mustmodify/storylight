@@ -59,6 +59,49 @@ pub fn init(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         .expect("spawn storylight-health monitor");
 }
 
+/// Below this score (of the processor, memory or GPU) the aurora stands still: the splash's gate (#136), the aurora's `HEALTH_FLOOR` in ui/aurora.js.
+const AURORA_FLOOR: f32 = 1.5;
+
+/// How many samples in a row a new value must hold before what is SHOWN changes (#962): about 4.5 s at one sample every 1.5 s. The band was
+/// changing about every third sample (4,351 changes in 12,780 samples on 2026-11-15), so the header chip flipped colour and the aurora flickered
+/// between still and moving. The raw value still goes to the event log (health.sample) and to the throttle, which must not wait.
+const SHOW_AFTER: u32 = 3;
+
+/// A value that changes only after the new one has held for [`SHOW_AFTER`] samples in a row. The first sample is shown at once.
+struct Debounce<T: Copy + PartialEq> {
+    shown: Option<T>,
+    pending: Option<(T, u32)>,
+}
+
+impl<T: Copy + PartialEq> Debounce<T> {
+    fn new() -> Self {
+        Debounce { shown: None, pending: None }
+    }
+    /// Feed one raw sample; returns the value to show and whether that is a change from what was shown before.
+    fn feed(&mut self, raw: T) -> (T, bool) {
+        let Some(shown) = self.shown else {
+            self.shown = Some(raw);
+            return (raw, true);
+        };
+        if raw == shown {
+            self.pending = None;
+            return (shown, false);
+        }
+        let run = match self.pending {
+            Some((p, n)) if p == raw => n + 1,
+            _ => 1,
+        };
+        if run >= SHOW_AFTER {
+            self.shown = Some(raw);
+            self.pending = None;
+            (raw, true)
+        } else {
+            self.pending = Some((raw, run));
+            (shown, false)
+        }
+    }
+}
+
 /// The longest the event log goes without a health sample while nothing changes (#818, #821): the machine's state is always known to
 /// within this, and a quiet machine costs one line in this many seconds, not one every sample.
 const HEALTH_HEARTBEAT: Duration = Duration::from_secs(10);
@@ -109,6 +152,8 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
     std::thread::sleep(SAMPLE_EVERY);
 
     let mut last_band: Option<Band> = None;
+    let mut shown_band = Debounce::<Band>::new();
+    let mut shown_strained = Debounce::<bool>::new();
     let mut last_bus = storylight_bus::BusStats::default();
     let mut last_red_notice: Option<crate::tasks::RedNotice> = None;
     let mut last_logged: Option<(SampleKey, Instant)> = None;
@@ -156,11 +201,20 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         if crate::splash::set_others_busy(others.push(Instant::now(), others_share)) && crate::splash::is_up() {
             crate::applog::sys(&format!("splash: other programs are using {others_share:.0}% of the machine (this program {own_share:.0}%): {}", if crate::splash::progress_now().others_busy { "busy" } else { "no longer busy" }));
         }
-        let band = health.low_score().band();
+        let raw_band = health.low_score().band();
+        // what the header chip, the bus and the aurora are told changes only after three samples in a row (#962); the raw band stays in the log
+        // below and goes to the throttle at once (a chore must not run on after the machine has really gone red)
+        let (band, _) = shown_band.feed(raw_band);
+        if raw_band == Band::Red && band != Band::Red {
+            crate::applog::sys("health: a red sample (shown band stays until it holds for three)");
+        }
+        // the aurora stands still when the processor, memory or GPU is below its floor (the splash's #136 gate), judged here so it follows the same rule
+        let raw_strained = [&health.processor, &health.memory, &health.vram_pressure].iter().filter_map(|m| m.score.points()).fold(f32::INFINITY, f32::min) < AURORA_FLOOR;
+        let (strained, _) = shown_strained.feed(raw_strained);
         // the event log (#818): what loaded the machine, line by line with what the user waited on (#821)
         let key = sample_key(&health, load);
         if should_log(last_logged, key, Instant::now()) {
-            crate::applog::event(&crate::applog::Event::new("health.sample").extra(sample_event(key, band)));
+            crate::applog::event(&crate::applog::Event::new("health.sample").extra(sample_event(key, raw_band)));
             last_logged = Some((key, Instant::now()));
         }
         if let Ok(mut cell) = latest_cell().lock() {
@@ -201,6 +255,8 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
             serde_json::json!({
                 "score": health.low_score().points(),
                 "band": band,
+                // the aurora's still/moving state, held three samples like the band (#962)
+                "strained": strained,
                 "health": serde_json::to_value(&health).unwrap_or(serde_json::Value::Null),
                 "redNotice": red_notice.is_some(),
                 "redReason": red_notice.map(|r| r.as_str()),
@@ -253,6 +309,36 @@ mod event_log_tests {
         assert!(should_log(Some((a, t0)), sample_key_idle(&health(3.0, 4.0, 7_000_000_000)), t0 + Duration::from_secs(2)), "free memory moved by a GB");
         assert!(should_log(Some((a, t0)), a, t0 + HEALTH_HEARTBEAT), "ten quiet seconds: the heartbeat");
         assert!(!should_log(Some((a, t0)), a, t0 + HEALTH_HEARTBEAT - Duration::from_millis(1)));
+    }
+
+    /// #962: the shown band changes only after the new band has held for three samples in a row.
+    #[test]
+    fn an_alternating_stream_shows_nothing_new_and_three_in_a_row_show_one_change() {
+        let mut d = Debounce::new();
+        assert_eq!(d.feed(Band::Green), (Band::Green, true), "the first sample is shown at once");
+        let mut changes = 0;
+        for i in 0..40 {
+            let (shown, changed) = d.feed(if i % 2 == 0 { Band::Orange } else { Band::Green });
+            assert_eq!(shown, Band::Green, "an alternating stream never changes what is shown");
+            changes += changed as u32;
+        }
+        assert_eq!(changes, 0, "and publishes nothing");
+        assert_eq!(d.feed(Band::Orange), (Band::Green, false));
+        assert_eq!(d.feed(Band::Orange), (Band::Green, false));
+        assert_eq!(d.feed(Band::Orange), (Band::Orange, true), "the third orange in a row is the one change");
+        assert_eq!(d.feed(Band::Orange), (Band::Orange, false), "and then it is quiet");
+    }
+
+    /// #962: going toward red takes three samples too; a single red sample (and a red that is interrupted) shows nothing.
+    #[test]
+    fn a_single_red_sample_does_not_turn_the_shown_band_red() {
+        let mut d = Debounce::new();
+        d.feed(Band::Green);
+        assert_eq!(d.feed(Band::Red), (Band::Green, false));
+        assert_eq!(d.feed(Band::Green), (Band::Green, false), "the run is broken: it starts again");
+        assert_eq!(d.feed(Band::Red), (Band::Green, false));
+        assert_eq!(d.feed(Band::Red), (Band::Green, false));
+        assert_eq!(d.feed(Band::Red), (Band::Red, true));
     }
 
     /// The event's fields: the four scores (0-4), the free memory in GB and the band; a subsystem that could not be read is null.
