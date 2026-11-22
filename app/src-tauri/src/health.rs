@@ -172,6 +172,15 @@ impl<T: Copy + PartialEq> Debounce<T> {
 /// within this, and a quiet machine costs one line in this many seconds, not one every sample.
 const HEALTH_HEARTBEAT: Duration = Duration::from_secs(10);
 
+/// A value a sample carries without it counting as a change: two samples differing only in it are equal.
+#[derive(Clone, Copy, Debug, Default)]
+struct NotKeyed(i32);
+impl PartialEq for NotKeyed {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// What the event log keeps of one health sample: each subsystem's score (0-4, the processor's a ramp of its busy share) to a tenth,
 /// the free memory to a tenth of a GB. `None` for a subsystem the monitor could not read.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -188,9 +197,9 @@ struct SampleKey {
     gpu_busy: Option<i32>,
     /// A stall of the page going on now, whole seconds (#960); None when the page answers.
     page_stalled_s: Option<i32>,
-    /// This program's own share of the machine's processor (#985), in tens of percent: so a sample is written when the program's own load
-    /// changes meaningfully, and the log can tell Storylight's load from the other programs'.
-    own_cpu: i32,
+    /// This program's own share of the machine's processor (#985), in tens of percent, so the log can tell Storylight's load from the other
+    /// programs'. Written with every line but NOT part of the key: it swings with every decode, and a line for each swing would be log volume.
+    own_cpu: NotKeyed,
     /// The assistant's calls outstanding now (#985, §11.2 place 4), at most 99: the shadow step's input for the place of work an assistant waits on.
     mcp_calls: i32,
 }
@@ -199,7 +208,7 @@ fn sample_key(h: &Health, load: storylight_metrics::load::LoadReading, page_sile
     let tenth = |m: &storylight_metrics::Metric| m.score.points().map(|p| (p * 10.0).round() as i32);
     SampleKey { cpu: tenth(&h.processor), mem: tenth(&h.memory), disk: tenth(&h.disk_free), gpu: tenth(&h.vram_pressure), mem_free_dgb: (h.available_memory as f64 / 1e8).round() as i64,
         disk_busy: load.disk_busy.map(|v| (v / 10.0).round() as i32), disk_queue: load.disk_queue.map(|v| (v * 2.0).round() as i32), gpu_busy: load.gpu_busy.map(|v| (v / 10.0).round() as i32),
-        page_stalled_s: stalled_secs(page_silent_ms).map(|v| v as i32), own_cpu: (own_cpu_share / 10.0).round() as i32, mcp_calls: 0 }
+        page_stalled_s: stalled_secs(page_silent_ms).map(|v| v as i32), own_cpu: NotKeyed((own_cpu_share / 10.0).round() as i32), mcp_calls: 0 }
 }
 
 /// Whether to write this sample: the first, any that differs from the last written at the tenth, and one after the heartbeat of quiet.
@@ -219,7 +228,7 @@ fn sample_event(k: SampleKey, band: Band) -> serde_json::Value {
         // a stall of the page going on now, in seconds (#960); null when the page answers. Not part of the band: a stalled page is no reason to pause chores.
         "page_stalled_s": k.page_stalled_s,
         // this program's own share of the machine's processor, percent to the nearest ten (#985)
-        "own_cpu": k.own_cpu * 10,
+        "own_cpu": k.own_cpu.0 * 10,
         // the assistant's calls outstanding now, none counted past 30 s (#985)
         "mcp_calls": k.mcp_calls })
 }
@@ -381,7 +390,7 @@ mod event_log_tests {
         sample_key(h, storylight_metrics::load::LoadReading::default(), None, 0.0)
     }
 
-    /// #985: the sample carries this program's own share of the processor, to the nearest ten percent, and a change of ten is worth a line.
+    /// #985: the sample carries this program's own share of the processor, to the nearest ten percent, and does not by itself write a line.
     #[test]
     fn the_sample_carries_this_programs_own_processor_share() {
         let h = health(3.0, 4.0, 8_000_000_000);
@@ -391,7 +400,8 @@ mod event_log_tests {
         assert_eq!(sample_event(sample_key(&h, load, None, 0.0), h.low_score().band())["own_cpu"], 0);
         let t0 = Instant::now();
         assert!(!should_log(Some((mine, t0)), sample_key(&h, load, None, 38.5), t0 + Duration::from_secs(2)), "within the same ten: not written");
-        assert!(should_log(Some((mine, t0)), sample_key(&h, load, None, 55.0), t0 + Duration::from_secs(2)), "ten percent more of the machine is a change");
+        assert!(!should_log(Some((mine, t0)), sample_key(&h, load, None, 95.0), t0 + Duration::from_secs(2)), "our own share alone never writes a line (log volume): it rides on the lines written anyway");
+        assert_eq!(sample_event(sample_key(&h, load, None, 95.0), h.low_score().band())["own_cpu"], 100);
     }
 
     /// #985: the sample carries the assistant's outstanding calls, and one more or fewer is worth a line.

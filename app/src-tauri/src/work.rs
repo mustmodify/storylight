@@ -1391,6 +1391,7 @@ mod tests {
     /// the count plus the place). Runs only when BENCH_OUT names a file to write the nanoseconds per call to (the numbers go in the sha message);
     /// the loop is 100,000 records, and nothing is asserted about the time (a loaded machine would flake).
     #[test]
+    #[ignore = "bench: run with BENCH_OUT set; disturbs shared log state"]
     fn shadow_place_cost_per_record() {
         let Ok(out) = std::env::var("BENCH_OUT") else { return };
         let _own = lock(&FOCUS_TEST);
