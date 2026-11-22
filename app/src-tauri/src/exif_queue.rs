@@ -186,7 +186,7 @@ pub fn seed_from_catalog() {
         let waiting_since = Instant::now();
         crate::splash::wait();
         let waited_ms = waiting_since.elapsed().as_secs_f64() * 1000.0;
-        crate::sched_wait::record(&crate::sched_wait::Wait { kind: "exif", subject_kind: "none", subject: "", place: "none", reason: "splash", on_screen_start: None, on_screen_end: None, waited_ms, ran_ms: None }); // #976
+        crate::sched_wait::record(&crate::sched_wait::Wait { kind: "exif", subject_kind: "none", subject: "", collection: "", place: "none", reason: "splash", on_screen_start: None, on_screen_end: None, waited_ms, ran_ms: None }); // #976
         match cat.collections_lacking_camera_info() {
         Ok(paths) => {
             if !paths.is_empty() {
@@ -232,6 +232,7 @@ fn resume_next() {
             kind: "exif",
             subject_kind: "collection",
             subject: &key(&path),
+            collection: "",
             place: "none",
             reason: "paused-behind-open",
             on_screen_start: Some(false),
