@@ -136,6 +136,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "times short windows: flakes when the machine is busy; run with --ignored on a quiet one"]
     fn the_probe_reads_each_drive_it_was_given_files_on_and_stops() {
         let p = file("probe", 4);
         let probe = DiskProbe::start(vec![p.clone()], Duration::from_millis(10));

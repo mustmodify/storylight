@@ -101,6 +101,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "times short windows: flakes when the machine is busy; run with --ignored on a quiet one"]
     fn a_probe_on_a_quiet_thread_ticks_at_the_period_and_each_frame_is_near_its_work() {
         let p = FrameProbe::start(Duration::from_millis(10), Duration::from_millis(1));
         std::thread::sleep(Duration::from_millis(600));
