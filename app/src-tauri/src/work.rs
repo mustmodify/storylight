@@ -1399,7 +1399,9 @@ mod tests {
         let (q, env) = (WorkQueue::new(), Arc::new(stub_env(&published, &measured)));
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         let a = after.clone();
         begin_quality(&q, &dir, stacks, Box::new(move || { a.fetch_add(1, SeqCst); }));
@@ -1460,7 +1462,9 @@ mod tests {
         assert!(apply_band(&q, Band::Red, false), "red is red");
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         begin_quality(&q, &dir, Vec::new(), Box::new(|| {}));
         // The user opens a stack: its frame is promoted.
@@ -1497,7 +1501,9 @@ mod tests {
         begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(|_| {}), 200, Duration::from_secs(3600), Duration::ZERO, Duration::ZERO);
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         std::thread::sleep(Duration::from_millis(100)); // the backlog is going
         let asked = Instant::now();
@@ -1519,7 +1525,9 @@ mod tests {
         assert!(apply_band(&q, Band::Green, true), "a full disk holds the chores though the processor is green");
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         begin_quality(&q, &dir, Vec::new(), Box::new(|| {}));
         q.reprioritise(|j| if j.photo.ends_with("open.jpg") { (Lane::Open, 0) } else { (Lane::Collection, j.order) });
@@ -1568,7 +1576,9 @@ mod tests {
         assert_eq!(q.len(), 3, "one job a photo, not one a pass");
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         let left = || registry().iter().filter(|r| canon(r.collection()) == canon(&dir)).count() == 0;
         eventually("both passes to finish", || published.lock().unwrap().iter().any(|m| m["done"] == true) && left());
@@ -1653,7 +1663,9 @@ mod tests {
         assert_eq!(base_lane(&dir), Lane::Background);
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         eventually("the analysis to be measured", || measured.load(SeqCst) == 2);
         eventually("the run to leave the registry", || registry().iter().all(|r| canon(r.collection()) != canon(&dir)));
@@ -1669,7 +1681,9 @@ mod tests {
         let (q, env) = (WorkQueue::new(), Arc::new(stub_env(&published, &measured)));
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         let in_registry = || registry().iter().any(|r| canon(r.collection()) == canon(&dir));
         let path = |n: &str| Path::new(&dir).join(n).to_string_lossy().into_owned();
@@ -1700,7 +1714,9 @@ mod tests {
         assert_eq!(q.len(), 3, "the landed one and the two the listing found");
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         eventually("all three to be measured", || measured.load(SeqCst) == 3);
         eventually("the pass to end", || registry().iter().all(|r| canon(r.collection()) != canon(&dir)));
@@ -1770,7 +1786,9 @@ mod tests {
         assert!(apply_band(&q, Band::Red, false));
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         let driver = {
             let (q, dir) = (q.clone(), dir.clone());
@@ -1811,7 +1829,9 @@ mod tests {
         begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(move |rows| b.lock().unwrap().push(rows.len())), 200, Duration::from_secs(3600), Duration::ZERO, Duration::ZERO);
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         eventually("the pass to end and store its rows", || batches.lock().unwrap().iter().sum::<usize>() == 450 && q.pending() == 0);
         workers.stop();
@@ -1832,7 +1852,9 @@ mod tests {
         begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(move |rows| b.lock().unwrap().push(rows.len())), 1000, Duration::ZERO, Duration::ZERO, Duration::ZERO);
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         eventually("the rows", || batches.lock().unwrap().iter().sum::<usize>() == 3 && q.pending() == 0);
         workers.stop();
@@ -1868,7 +1890,9 @@ mod tests {
         );
         let workers = Workers::start(&q, 4, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         eventually("six batches", || starts.lock().unwrap().len() == 6);
         workers.stop();
@@ -1917,7 +1941,9 @@ mod tests {
         let rx = begin_scan(&q, &dir, &files, buf.clone(), progress.clone(), 9_000_001);
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         rx.blocking_recv().expect("the scan says it is done");
         workers.stop();
@@ -2012,7 +2038,9 @@ mod tests {
         let rx = begin_scan(&q, &dir, &files, buf.clone(), Arc::new(AtomicUsize::new(0)), 9_000_003);
         let workers = Workers::start(&q, 3, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         eventually("four fingerprints", || buf.len() >= 4);
         std::thread::sleep(Duration::from_millis(300)); // the test thread stalls, as it does on a loaded machine
