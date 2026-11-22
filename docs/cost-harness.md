@@ -59,6 +59,16 @@ classes).
 - Photos are only read. Nothing is written beside them.
 - Caches and any catalog a kind needs are throwaway ones in the scratch folder.
 
+## How many thumbnails at once (#983 D0)
+
+`--kinds thumb-scale` runs the thumbnail item on 1, 2, 4, 6, 8 and 12 workers (`thumb-w1` ... `thumb-w12`, also nameable one by one; they
+are not in the default kinds). Run it with `--priority normal` (the app's thumbnails decode at normal priority) and once per drive the
+photos are on: point `--photos` at a folder on each drive, one run each, and read each result with the drive's per-disk rows beside it.
+Every kind's rows also carry `first_48_s`: seconds until the 48th item finished (JW's "first thumbnails within one or two seconds" is about a
+screenful). What to read: where `items_per_s` stops rising with workers (the disk or the processor is the limit there), how `first_48_s`
+moves, and how far `frame_p99_ms` and the processor share move at each count, idle and during a build. What it does not measure: cache misses
+on photos already seen (that is the app's cache, not the harness's; the 2 GB cap question waits for a counter in the app).
+
 ## Adding a kind, and when to re-run
 
 A kind is a type that implements `Kind` (`runner.rs`): its name, how many workers it runs with in the app, and `run_item(i)`, which does

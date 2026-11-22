@@ -46,6 +46,16 @@ pub struct StepConfig {
     pub gpu_raw: Option<std::path::PathBuf>,
 }
 
+/// How many finished items the "time to the first N" rows count: JW's "first thumbnails within one or two seconds" is about a screenful.
+pub const FIRST_N: usize = 48;
+
+/// When the `n`th item finished, in seconds from the step's start (items finish out of order across workers); None when fewer finished.
+pub fn time_to_nth(finish_s: &[f64], n: usize) -> Option<f64> {
+    let mut v: Vec<f64> = finish_s.to_vec();
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    v.get(n.checked_sub(1)?).copied()
+}
+
 /// Run `step` (a kind's, or the baseline when `kind` is None) and return its rows: the item times, the probe's frame times and the
 /// resource readings, all taken at the same time.
 pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<Row> {
@@ -61,11 +71,11 @@ pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<R
         }
     });
     let began = Instant::now();
-    let (item_ms, errors) = match kind {
+    let (item_ms, errors, finish_s) = match kind {
         Some(k) => run_items(k, step.slice, k.max_items().map_or(cfg.items, |m| cfg.items.min(m)), cfg.low_priority),
         None => {
             std::thread::sleep(cfg.baseline);
-            (Vec::new(), 0)
+            (Vec::new(), 0, Vec::new())
         }
     };
     let wall = began.elapsed().as_secs_f64();
@@ -82,6 +92,9 @@ pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<R
         put("errors", errors as f64);
         put("wall_s", wall);
         put("items_per_s", item_ms.len() as f64 / wall.max(1e-9));
+        if let Some(t) = time_to_nth(&finish_s, FIRST_N) {
+            put(&format!("first_{FIRST_N}_s"), t);
+        }
         if let Some(s) = summarize(&item_ms) {
             put("item_p50_ms", s.p50);
             put("item_p90_ms", s.p90);
@@ -127,7 +140,9 @@ pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<R
 }
 
 /// Run `items` items of `slice` on the kind's workers; the items' own times, and how many failed.
-fn run_items(kind: &dyn Kind, slice: usize, items: usize, low_priority: bool) -> (Vec<f64>, usize) {
+fn run_items(kind: &dyn Kind, slice: usize, items: usize, low_priority: bool) -> (Vec<f64>, usize, Vec<f64>) {
+    let began = Instant::now();
+    let finished = Mutex::new(Vec::with_capacity(items));
     let next = AtomicUsize::new(0);
     let errors = AtomicUsize::new(0);
     let times = Mutex::new(Vec::with_capacity(items));
@@ -146,6 +161,7 @@ fn run_items(kind: &dyn Kind, slice: usize, items: usize, low_priority: bool) ->
                     let t = Instant::now();
                     let r = kind.run_item(slice * items + i);
                     mine.push(t.elapsed().as_secs_f64() * 1000.0);
+                    finished.lock().unwrap().push(began.elapsed().as_secs_f64());
                     if let Err(e) = r {
                         if errors.fetch_add(1, Relaxed) == 0 {
                             eprintln!("{}: first failure (item {}): {e:#}", kind.name(), slice * items + i);
@@ -156,7 +172,7 @@ fn run_items(kind: &dyn Kind, slice: usize, items: usize, low_priority: bool) ->
             });
         }
     });
-    (times.into_inner().unwrap(), errors.into_inner())
+    (times.into_inner().unwrap(), errors.into_inner(), finished.into_inner().unwrap())
 }
 
 /// A kind that spins for a set time per item: for the harness's own tests and `--selftest`.
@@ -297,6 +313,25 @@ mod tests {
         let step = Step { kind: "capped".into(), cond: Condition::Idle, run: 0, slice: 0 };
         assert_eq!(get(&run_step(Some(&Capped), &step, &cfg(60)), "items"), Some(7.0));
         assert_eq!(get(&run_step(Some(&Capped), &step, &cfg(5)), "items"), Some(5.0), "a smaller ask is kept");
+    }
+
+    #[test]
+    fn the_time_to_the_nth_item_is_the_nth_finish_whatever_order_they_were_reported_in() {
+        assert_eq!(time_to_nth(&[0.5, 0.1, 0.3], 1), Some(0.1));
+        assert_eq!(time_to_nth(&[0.5, 0.1, 0.3], 3), Some(0.5));
+        assert_eq!(time_to_nth(&[0.5, 0.1, 0.3], 4), None, "fewer than n finished");
+        assert_eq!(time_to_nth(&[], 1), None);
+        assert_eq!(time_to_nth(&[1.0], 0), None, "there is no zeroth");
+    }
+
+    #[test]
+    fn a_step_reports_the_time_to_the_first_48_only_when_that_many_finished() {
+        let k = FakeKind { spin: Duration::from_micros(200), fail_every: 0 };
+        let step = Step { kind: "fake".into(), cond: Condition::Idle, run: 0, slice: 0 };
+        let rows = run_step(Some(&k), &step, &cfg(60));
+        let (first, wall) = (get(&rows, "first_48_s"), get(&rows, "wall_s").unwrap());
+        assert!(first.is_some_and(|f| f > 0.0 && f <= wall), "first 48 at {first:?} of {wall}");
+        assert!(get(&run_step(Some(&k), &step, &cfg(30)), "first_48_s").is_none(), "30 items never reach 48");
     }
 
     #[test]
