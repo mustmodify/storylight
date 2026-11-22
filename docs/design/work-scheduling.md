@@ -526,7 +526,7 @@ switches per row either (JW 215): the behaviours below are derived from these fa
   | 1. Now | the photo in front; any request JW is visibly waiting on, whatever its subject (Synchronize pressed on Home is about collections elsewhere, and it is first) |
   | 2. On screen | subjects visible: the open stack, tiles in view, the open collection while it has nothing to show yet |
   | 3. Next | what the likely next step needs, worked out from what is open (the next photo's decode, Develop's set-up) |
-  | 4. An assistant's waiting call | an outstanding MCP call, wherever its subject is (**JW's 212**; recommendation) |
+  | 4. An assistant's waiting call | an outstanding MCP call, wherever its subject is. JW 212: "yes. Results should be reflected on the screen." Whatever an assistant's call changes that is on screen repaints there, as his own changes do |
   | 5. This collection | the rest of the open collection |
   | 6. Elsewhere | other collections, import follow-ups |
   | 7. Upkeep | no subject: sweeps, indexing, cleanup (cleanup lowest inside it) |
@@ -538,7 +538,10 @@ switches per row either (JW 215): the behaviours below are derived from these fa
   render, Auto waiting on a decode. The queue already does this for one photo's merged wants; it becomes the rule, so a
   low-ranked job never holds up a first-ranked one.
 - **Gates.** Place, the kind's measured class and the health band decide run, paced or wait. Places 1 and 2 run in every
-  band, paced at red when HEAVY (JW 235). Places 3 to 7: FREE runs at red, LIGHT runs paced at red, HEAVY waits at red
+  band (JW 235); how they behave at red is decided from measurement, per JW 211: "you need to measure the effects and
+  make a determination on that basis. Write up your notes and keep the testing harness since we'll need to re-measure
+  things occasionally." The Tech Lead writes the determination, with the harness numbers behind it, into this section
+  once #980 reports; until then, today's behaviour. Places 3 to 7: FREE runs at red, LIGHT runs paced at red, HEAVY waits at red
   (JW's point 7). The thresholds come from the harness numbers, not from a guess.
 - **Tie-break by resource fit (JW 12-11, optional).** JW: "As a tie breaker, the scheduler may also consider "this
   command is heavy in disk, disk is in good health" downgrading memory-heavy earlier requests if memory is not in good
@@ -597,7 +600,7 @@ Each slice lands alone. Staffing and order within what the dependencies allow ar
 | 0c | The inventory of every callable thing (#982 step 1). | nothing | Low: a list. |
 | A1 | The place function and gate table in one file, pure, with behaviour tests, including inheritance (11.3). Nothing wired. | nothing | Low. |
 | A2 | Its inputs, **logged only**: the attention report's visible waits, the MCP server's outstanding calls, Storylight's own processor share in the health sample. | nothing | Low: no behaviour changes. |
-| A3 | The work queue (stack scoring), the camera-data pass and the fill read the rank, with inheritance for the queue. Behind the switch. | A1, A2. **Gates:** until #980's classes exist, a kind with no class keeps today's gate, so A3 changes order, not what runs at red; the new gates switch on per kind as classes land. **Place 4** follows JW's 212; until he answers, an assistant's call ranks by its subject, as today. **Places 1 and 2 at red** follow JW's 211, as today until he confirms. | **The work queue: more work at red.** Guard: pacing, the processor bound, the switch. Plan to the Code Reviewer first. |
+| A3 | The work queue (stack scoring), the camera-data pass and the fill read the rank, with inheritance for the queue. Behind the switch. | A1, A2. **Gates:** until #980's classes exist, a kind with no class keeps today's gate, so A3 changes order, not what runs at red; the new gates switch on per kind as classes land. **Place 4** per JW's 212 (yes). **Places 1 and 2 at red**: today's behaviour until the Tech Lead's determination from #980's numbers (JW 211). | **The work queue: more work at red.** Guard: pacing, the processor bound, the switch. Plan to the Code Reviewer first. |
 | B | Ranked permits: thumbnails, `rendered://`, render tiles and Develop's decode list ask the one function, with inheritance for the permits; the decode and graphics permits split; a tile that left the screen moves back or is dropped. | A1 | **The hottest path in the app**; a wrong rank starves tiles. Guard: a fast-scroll and stand-still bench against today's arrival order; the switch. |
 | C | Facts in the table (11.2); callable things outside it (142 Tauri functions, 9 bus receivers, 18 hand-written MCP tools) move in by group: queries, then Tauri handlers, then MCP tools generated from rows. A task's class comes from the facts and the harness, not from a hand-written field. | 0a, 0c. **Not A or B**: C runs in parallel with them. | **Many call sites**; a wrong fact puts a decision where it can be dropped. Guard: one sha per group with full app bin and ui-smoke counts; each group's facts reviewed by a named second dev. |
 | D | Health- and disk-scaled worker counts for places 1 and 2, thumbnails first (#46 folded in); the thread table; the fixed 20 s, 45 s and 90 s sleeps become conditions. | B, 0b | Many small edits. Guard: one row per thread, reviewed as a table. |
@@ -617,10 +620,7 @@ own todo, held until JW says so (12-11: "Let's not worry about auto for now").
 
 ### 11.8 Still for JW, one at a time
 
-1. **212:** an assistant's waiting call ranks behind everything on his screen and behind getting the next step ready,
-   and ahead of all work nobody is waiting on. Recommendation: yes.
-2. **211:** on-screen work at red, in plain words: "When you're looking at something, the app works on it even when
-   other programs are busy: slowly, one piece at a time. Everything else still waits." Read as yes from 235; asked to
-   confirm because it changes his 2026-08-23 rule.
-3. **261:** thumbnails beside his photos as hidden files, or kept in the app's cache folder. Recommendation: the cache.
-4. **Place names**, only if the Tasks panel shows them ("waiting: on screen"); until then they are code names.
+Answered 12-11: **212** yes (place 4, results shown on screen); **211** decided by measurement, the harness kept for
+re-measuring; **261** (store 219) the Tech Lead's call: thumbnails stay in the app's cache folder.
+
+1. **Place names**, only if the Tasks panel shows them ("waiting: on screen"); until then they are code names.
