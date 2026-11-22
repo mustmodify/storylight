@@ -441,9 +441,21 @@ impl Drop for Active {
 /// tiles from saturating disk and CPU; cache hits acquire nothing.
 static GPU_DECODE_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
+/// A decode permit, from whichever gate this launch uses (#987): the plain semaphore, or the ranked gate when
+/// `STORYLIGHT_RANKED_PERMITS=1`. Held for the decode and dropped; nothing reads inside it.
+#[allow(dead_code)]
+pub enum Admission {
+    Plain(tokio::sync::SemaphorePermit<'static>),
+    Ranked(crate::ranked_gate::RankedPermit),
+}
+
+/// The same four permits as [`GPU_DECODE_SEM`], handed to the best-placed waiter instead of the first (#987). Used instead of it, never
+/// beside it, so there are never more than four.
+static GPU_RANKED: crate::ranked_gate::RankedGate = crate::ranked_gate::RankedGate::new(4, crate::work::permit_rank, storylight_metrics::place::PASS_OVER_CAP);
+
 /// Acquire an admission permit for `resource`, held for as long as the returned
 /// guard lives. Uncapped resources return `None` immediately (nothing to hold).
-pub async fn acquire(resource: Resource) -> Option<tokio::sync::SemaphorePermit<'static>> {
+pub async fn acquire(resource: Resource) -> Option<Admission> {
     acquire_as(resource, "other", None).await
 }
 
@@ -451,7 +463,7 @@ pub async fn acquire(resource: Resource) -> Option<tokio::sync::SemaphorePermit<
 /// its photo, so the roll-up can say whether the tile was on screen when it asked and when it was served. The wait is counted apart
 /// from the decode that follows. Cost per wait: two on-screen lookups (no allocation after a thread's first), two clock reads and
 /// four atomic adds.
-pub async fn acquire_as(resource: Resource, kind: &'static str, photo: Option<&str>) -> Option<tokio::sync::SemaphorePermit<'static>> {
+pub async fn acquire_as(resource: Resource, kind: &'static str, photo: Option<&str>) -> Option<Admission> {
     match resource {
         Resource::GpuDecode => {
             let queued = storylight_flight::now_us();
@@ -460,7 +472,11 @@ pub async fn acquire_as(resource: Resource, kind: &'static str, photo: Option<&s
             if let Some(p) = photo {
                 crate::sched_wait::note_run(kind, p); // #985: a cold decode of this kind for this photo, and was it done before
             }
-            let permit = GPU_DECODE_SEM.acquire().await.ok();
+            let permit = if crate::ranked_gate::ranked_on() {
+                Some(Admission::Ranked(GPU_RANKED.acquire(photo).await))
+            } else {
+                GPU_DECODE_SEM.acquire().await.ok().map(Admission::Plain)
+            };
             storylight_flight::record_over("queue.gpu-decode", "wait", queued, QUEUE_SPAN_MIN_US); // the timeline's Waiting lane (#817)
             let waited_ms = began.elapsed().as_secs_f64() * 1000.0;
             let on_screen_end = photo.and_then(crate::work::photo_on_screen);
