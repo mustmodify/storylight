@@ -2251,9 +2251,9 @@ function buildDevelopPanel() {
       developState[k] = v;
       const fmt = row.fmt || ((x) => `${x > 0 && row.min < 0 ? "+" : ""}${Math.round(x)}`);
       host.querySelector(`[data-out="${k}"]`).textContent = fmt(v);
-      if (!devFrameAt) {
-        devFrameAt = performance.now(); // #920: when, and which control, the next frame is for
-        devFrameKey = k;
+      if (!devSpan.at) {
+        devSpan.at = performance.now(); // #920: when, and which control, the next frame is for
+        devSpan.key = k;
       }
       pushDevelop();
     });
@@ -2740,12 +2740,8 @@ function resetDevelop() {
 let devRendering = false;
 // loose: a counter or flag that guards one sequence in this file: bookkeeping, not state
 let devPending = false;
-// loose: when the control that is moving first moved since the last frame was sent, and which: bookkeeping for the frame spans (#920)
-let devFrameAt = 0;
-// loose: see devFrameAt
-let devFrameKey = "";
-// loose: the last frame's own times, sent with the next set_params so the backend counts them (#920)
-let devPrevSpans = null;
+// The frame spans (#920): when and which control first moved since the last frame was sent, and the last frame's own times, which go with the next set_params.
+const devSpan = { at: 0, key: "", prev: null };
 async function pushDevelop() {
   const enteredAt = performance.now();
   // Every way a value can move — a drag, an aspect preset, a quarter-turn, a
@@ -2767,18 +2763,18 @@ async function pushDevelop() {
   try {
     const t0 = performance.now();
     // the frame spans (#920): from the control moving to this call, and the last frame's numbers with it
-    const inputAt = devFrameAt || enteredAt;
-    const slider = devFrameKey;
-    devFrameAt = 0;
-    devFrameKey = "";
-    const spans = devPrevSpans;
-    devPrevSpans = null;
+    const inputAt = devSpan.at || enteredAt;
+    const slider = devSpan.key;
+    devSpan.at = 0;
+    devSpan.key = "";
+    const spans = devSpan.prev;
+    devSpan.prev = null;
     // effectiveEdit(), not developState: a group being held back renders at its
     // defaults while the sliders keep showing what they are set to.
     const res = await invoke("set_params", { edit: effectiveEdit(), slider, spans });
     const roundTrip = performance.now() - t0;
     const handlerMs = Number(res.handler_ms);
-    if (Number.isFinite(handlerMs)) devPrevSpans = { input_ms: t0 - inputAt, rt_ms: roundTrip, handler_ms: handlerMs };
+    if (Number.isFinite(handlerMs)) devSpan.prev = { input_ms: t0 - inputAt, rt_ms: roundTrip, handler_ms: handlerMs };
     statsEl.textContent = `Render: ${res.latency_ms.toFixed(1)} ms core\nRound-trip: ${roundTrip.toFixed(1)} ms`;
   } catch (e) {
     if (!String(e).includes("viewport not ready")) statsEl.textContent = `Render failed: ${e}`;
