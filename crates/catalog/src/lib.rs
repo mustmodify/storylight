@@ -2033,7 +2033,7 @@ impl Catalog {
         for suffix in ["-wal", "-shm"] {
             let from = beside(db_path, suffix);
             if from.exists() {
-                let to = beside(aside, suffix);
+                let to = Self::free_name(&beside(aside, suffix));
                 if let Err(e) = std::fs::rename(&from, &to) {
                     let restored = Self::move_back(&moved);
                     return Err((anyhow::Error::new(e).context(format!("move {}", from.display())), restored));
@@ -2041,11 +2041,28 @@ impl Catalog {
                 moved.push((from, to));
             }
         }
-        if let Err(e) = std::fs::rename(db_path, aside) {
+        let aside = Self::free_name(aside);
+        if let Err(e) = std::fs::rename(db_path, &aside) {
             let restored = Self::move_back(&moved); // the catalog could not be moved: put its log back, so nothing has changed
             return Err((anyhow::Error::new(e).context(format!("move {} to {}", db_path.display(), aside.display())), restored));
         }
         Ok(())
+    }
+
+    /// `path` if nothing is there, else `path.2`, `path.3`, ...: a set-aside never replaces what is already under a name (on Windows a rename
+    /// replaces its target, and a redo may find the first try's log under the very name it wants; #965).
+    fn free_name(path: &Path) -> PathBuf {
+        if !path.exists() {
+            return path.to_path_buf();
+        }
+        (2..)
+            .map(|n| {
+                let mut s = path.as_os_str().to_owned();
+                s.push(format!(".{n}"));
+                PathBuf::from(s)
+            })
+            .find(|p| !p.exists())
+            .expect("an unused name")
     }
 
     /// Put files moved by [`Self::set_aside`] back where they were (best effort: a failure leaves them where they are, and nothing is deleted).
@@ -5498,6 +5515,31 @@ mod open_copy_tests {
 mod tests {
     use super::{pathkey, prefix_upper};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// #965: the set-aside never REPLACES a file that is already under a name it wants (on Windows a rename replaces its target): a redo finds the
+    /// first try's log under the aside name, and a log made since beside the catalog; the first stays byte for byte and the new one goes to a free name.
+    #[test]
+    fn the_set_aside_never_replaces_a_file_already_under_the_aside_name() {
+        let d = std::env::temp_dir().join(format!("sl-set-aside-no-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (db, aside) = (d.join("c.slcat"), d.join("c.slcat.corrupt-1"));
+        std::fs::write(&db, b"the catalog").unwrap();
+        std::fs::write(d.join("c.slcat-wal"), b"a log made since").unwrap();
+        std::fs::write(d.join("c.slcat.corrupt-1-wal"), b"the first try's log").unwrap();
+        std::fs::write(&aside, b"an earlier catalog").unwrap();
+        super::Catalog::set_aside(&db, &aside).map_err(|e| e.0).unwrap();
+        let read = |n: &str| std::fs::read(d.join(n)).ok();
+        assert_eq!(read("c.slcat.corrupt-1-wal").as_deref(), Some(&b"the first try's log"[..]), "the first try's log is untouched");
+        assert_eq!(read("c.slcat.corrupt-1").as_deref(), Some(&b"an earlier catalog"[..]), "and so is a catalog already under the name");
+        let mut moved: Vec<Vec<u8>> = std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("c.slcat.corrupt-1")).map(|e| std::fs::read(e.path()).unwrap()).collect();
+        moved.sort();
+        for want in [&b"the catalog"[..], &b"a log made since"[..], &b"the first try's log"[..], &b"an earlier catalog"[..]] {
+            assert!(moved.iter().any(|m| m == want), "{:?} survives under some set-aside name", String::from_utf8_lossy(want));
+        }
+        assert!(!db.exists() && !d.join("c.slcat-wal").exists(), "both moved off the live names");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     static LOCK_HELD_AT_READ: AtomicUsize = AtomicUsize::new(0);
     static LOCK_FREE_AT_READ: AtomicUsize = AtomicUsize::new(0);
