@@ -84,7 +84,7 @@ pub fn choose(env: &dyn Env) -> Choice {
     let t0 = std::time::Instant::now();
     let mut c = choose_inner(env);
     c.check_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    c.note = format!("{} (checked in {:.1} ms)", c.note, c.check_ms);
+    c.note = format!("{} ({}; checked in {:.1} ms)", c.note, flags_note(c.dxc.is_some()), c.check_ms);
     c
 }
 
@@ -261,10 +261,31 @@ pub fn dx12_compiler() -> wgpu::Dx12Compiler {
     }
 }
 
-/// The instance flags every viewport uses: the build's usual validation, but never `DEBUG`, which makes both compilers emit
-/// unoptimised shaders (`-Od`, `SKIP_OPTIMIZATION`): that alone made a draw about 5x slower in JW's builds (#969).
+/// The instance flags for the compiler chosen. With DXC: the build's usual validation but never `DEBUG`, which makes the compiler emit
+/// unoptimised shaders (`-Od`): that alone made a draw about 5x slower in JW's builds (#969). With FXC: exactly what it was before (the
+/// default, so a debug build keeps `SKIP_OPTIMIZATION`), because FXC optimising the display pipeline costs 8.5 to 12 s at every launch
+/// against 2.6 s unoptimised: the fallback must not be slower than before.
+pub fn flags_for(dxc: bool) -> wgpu::InstanceFlags {
+    if dxc {
+        wgpu::InstanceFlags::default().difference(wgpu::InstanceFlags::DEBUG)
+    } else {
+        wgpu::InstanceFlags::default()
+    }
+}
+
+/// The flags every viewport uses: [`flags_for`] the compiler [`choice`] made.
 pub fn instance_flags() -> wgpu::InstanceFlags {
-    wgpu::InstanceFlags::default().difference(wgpu::InstanceFlags::DEBUG)
+    flags_for(choice().dxc.is_some())
+}
+
+/// What the shaders are compiled as, for the log line: optimised when the flags carry no `DEBUG` (DXC), else the FXC fallback's own
+/// unoptimised setting where the build has it (a release build has no `DEBUG` either way, so FXC there is optimised as it always was).
+fn flags_note(dxc: bool) -> &'static str {
+    match (dxc, flags_for(dxc).contains(wgpu::InstanceFlags::DEBUG)) {
+        (true, _) => "optimised",
+        (false, true) => "unoptimised: FXC fallback",
+        (false, false) => "FXC, this build's default flags",
+    }
 }
 
 /// The instance for a DX12 viewport: DX12 only (HDR's colour space is DXGI-only in wgpu), our compiler choice, our flags.
@@ -383,11 +404,25 @@ mod tests {
         assert!(none.dxc.is_none() && none.note.contains("FXC") && none.note.contains("no Windows SDK") && none.note.contains(" ms)"), "{}", none.note);
     }
 
-    /// Shader flags never follow DEBUG (#969): the build's validation stays.
+    /// The flags follow the compiler (#969): with DXC no DEBUG (optimised), with the FXC fallback exactly today's flags (so the fallback
+    /// is not slower than before), and validation is the same either way.
     #[test]
-    fn the_instance_flags_never_include_debug() {
-        assert!(!instance_flags().contains(wgpu::InstanceFlags::DEBUG));
-        assert_eq!(instance_flags() | wgpu::InstanceFlags::DEBUG, wgpu::InstanceFlags::default() | wgpu::InstanceFlags::DEBUG, "nothing else is dropped");
+    fn the_instance_flags_follow_the_chosen_compiler() {
+        let default = wgpu::InstanceFlags::default();
+        assert!(!flags_for(true).contains(wgpu::InstanceFlags::DEBUG), "DXC: never DEBUG");
+        assert_eq!(flags_for(true) | wgpu::InstanceFlags::DEBUG, default | wgpu::InstanceFlags::DEBUG, "DXC: nothing else is dropped");
+        assert_eq!(flags_for(false), default, "FXC: exactly today's flags");
+        assert_eq!(flags_for(true) & !wgpu::InstanceFlags::DEBUG, flags_for(false) & !wgpu::InstanceFlags::DEBUG, "validation is the same");
+    }
+
+    /// The line names the flags: DXC says optimised; FXC says what this build's default gives it.
+    #[test]
+    fn the_note_names_the_flags() {
+        let mut hashes = HashMap::new();
+        pair(&mut hashes, "sdk", false);
+        assert!(choose(&stub(None, &["sdk"], hashes)).note.contains("(optimised; checked in "));
+        let fxc = choose(&stub(None, &[], HashMap::new())).note;
+        assert!(fxc.contains("FXC fallback") || fxc.contains("FXC, this build's default flags"), "{fxc}");
     }
 
     /// On JW's machine (the SDK is installed): the real choice verifies the SDK's pair. Informational where there is no SDK.
