@@ -5717,22 +5717,39 @@ mod tests {
         assert!(clock.stages.iter().all(|s| s.ms >= 0.0));
     }
 
-    /// #969: the passes of a start-up are built side by side: three stages of 100 ms each take about 100 ms of wall time, each still
-    /// named with its own cost (what the stage log shows).
+    /// #969: the passes of a start-up are built side by side: three stages are all in flight at the same moment, each still named with
+    /// its own cost (what the stage log shows). #978: that is asked of the stages themselves (each waits until the other two are in),
+    /// not of the wall clock, which a busy machine stretches past any limit.
     #[test]
     fn staged_workers_run_side_by_side_and_each_names_its_cost() {
-        let t = std::time::Instant::now();
+        let inside = std::sync::atomic::AtomicUsize::new(0);
+        let peak = std::sync::atomic::AtomicUsize::new(0);
         let stages: Vec<InitStage> = std::thread::scope(|scope| {
             let hs: Vec<_> = ["a", "b", "c"]
                 .into_iter()
-                .map(|n| scope.spawn(move || staged_worker(n, || std::thread::sleep(std::time::Duration::from_millis(150))).1))
+                .map(|n| {
+                    let (inside, peak) = (&inside, &peak);
+                    scope.spawn(move || {
+                        staged_worker(n, || {
+                            use std::sync::atomic::Ordering::SeqCst;
+                            peak.fetch_max(inside.fetch_add(1, SeqCst) + 1, SeqCst);
+                            // stay until the other two are in too (side by side), or give up after 10 s (one after the other)
+                            let t0 = std::time::Instant::now();
+                            while inside.load(SeqCst) < 3 && t0.elapsed() < std::time::Duration::from_secs(10) {
+                                std::thread::sleep(std::time::Duration::from_millis(1));
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(150));
+                            inside.fetch_sub(1, SeqCst);
+                        })
+                        .1
+                    })
+                })
                 .collect();
             hs.into_iter().map(join_scoped).collect()
         });
-        let wall = t.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(stages.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
         assert!(stages.iter().all(|s| s.ms >= 140.0), "each stage names its own cost: {stages:?}");
-        assert!(wall < 400.0, "three 150 ms stages side by side took {wall:.0} ms, not the 450 ms of one after the other");
+        assert_eq!(peak.load(std::sync::atomic::Ordering::SeqCst), 3, "the three stages were not all in flight at once: they ran one after the other");
     }
 
     /// #969 probe, run by hand (`-- --ignored --nocapture`) with Storylight CLOSED: what the instance's debug flags cost a viewport's
