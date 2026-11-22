@@ -258,6 +258,7 @@
     "noise_color",
     "noise_luminance",
     "profile",
+    "removals",
     "rotate_quarters",
     "saturation",
     "shadows",

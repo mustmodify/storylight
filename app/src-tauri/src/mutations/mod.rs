@@ -16,6 +16,7 @@
 pub mod auto;
 pub mod auto_texture;
 pub mod backdrop;
+pub mod remove;
 pub mod caption;
 pub mod label;
 pub mod label_name;
