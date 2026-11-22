@@ -369,4 +369,26 @@ mod tests {
         assert!(!done.has_stats_work());
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// #953: the catalog keys its photos in lower case, the plan lists the files as they are spelled on disk (upper case and spaces in a real
+    /// collection's path). The check compared the two forms, so no frame ever had "current stats": at every launch every frame of every collection was
+    /// queued again (1,068 collections in a day's log, "0 with current stats" for each, while the catalog held current stats for 78,891 of 78,943 photos).
+    #[test]
+    fn a_frame_with_current_stats_is_skipped_whatever_the_case_of_its_folder() {
+        let (c, root) = cat("mixedcase");
+        let a = shoot(&root, "Mixed Case Shoot", 3);
+        c.collection_add(&a, "A", "registered").unwrap();
+        c.record_recent("collection", &a, 20).unwrap();
+        let steps = plan(&c, COLLECTIONS);
+        assert_eq!(steps[0].files.len(), 3);
+        assert!(steps[0].has_stats_work(), "nothing measured yet");
+        let current = serde_json::to_string(&lib::ImageStats { v: lib::STATS_VERSION, ..Default::default() }).unwrap();
+        for f in &steps[0].files {
+            c.set_stats(f, &current).unwrap();
+        }
+        let steps = plan(&c, COLLECTIONS);
+        assert_eq!(steps[0].skip_stats.len(), 3, "every frame has current stats: {:?}", steps[0]);
+        assert!(!steps[0].has_stats_work(), "so the pass has nothing to measure");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
