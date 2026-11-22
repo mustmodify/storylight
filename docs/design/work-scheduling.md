@@ -540,6 +540,12 @@ switches per row either (JW 215): the behaviours below are derived from these fa
 - **Gates.** Place, the kind's measured class and the health band decide run, paced or wait. Places 1 and 2 run in every
   band, paced at red when HEAVY (JW 235). Places 3 to 7: FREE runs at red, LIGHT runs paced at red, HEAVY waits at red
   (JW's point 7). The thresholds come from the harness numbers, not from a guess.
+- **Tie-break by resource fit (JW 12-11, optional).** JW: "As a tie breaker, the scheduler may also consider "this
+  command is heavy in disk, disk is in good health" downgrading memory-heavy earlier requests if memory is not in good
+  health. Optional." Within one place, and only there, work whose heavy resource (from the harness's per-resource
+  class) is healthy now goes ahead of earlier work whose heavy resource is strained (from the health sample's
+  per-resource readings: processor, memory, graphics memory, disk busy, #975). It never moves work across places. It is
+  part of the pure function in A1, inert until 0b's per-resource classes exist, and switched on per kind as they land.
 - **Workers.** For places 1 and 2, the worker count follows the machine: more when green, fewer when red (JW's point 5).
   It also follows the disk: a spinning disk can get slower with more readers, so its count comes from the harness, not
   the core count (JW's point 9: thumbnails first).
