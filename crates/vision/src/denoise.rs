@@ -182,6 +182,94 @@ pub fn denoise_tiled<D: Denoiser>(den: &mut D, img: &Rgb32, mut progress: impl F
     Ok(Rgb32 { w: img.w, h: img.h, data: out })
 }
 
+/// [`denoise_tiled`] without the whole frame in memory (#933 S4b): the frame is asked for one tile row at a time and the finished rows are
+/// handed on as soon as no later tile can change them, so what is held is a tile row of input and a tile row of accumulator (about
+/// 33 MB each at 5464 pixels wide), not 45 MP of each. The result is bit for bit what [`denoise_tiled`] makes: every pixel gets its
+/// tiles' contributions in the same order.
+///
+/// * `source(y0, n)` returns rows `y0..y0 + n` of the `w`-wide frame (`n * w * 3` values). Called once per tile row (the rows the next
+///   tile row shares with this one are asked for again; the caller may cache them or recompute them).
+/// * `sink(y0, rows)` receives finished rows in order, each row once, from the top.
+/// * `before_tile()` is asked before every tile, the first included; returning false stops the run with [`Stopped`]. It is where the
+///   caller waits for Develop to be quiet, or for memory, or for a Red band to pass (it may block).
+/// * `progress(done, total)` after each tile, false to stop.
+pub fn denoise_streamed<D: Denoiser>(
+    den: &mut D,
+    w: usize,
+    h: usize,
+    mut source: impl FnMut(usize, usize) -> Result<Vec<f32>>,
+    mut sink: impl FnMut(usize, &[f32]) -> Result<()>,
+    mut before_tile: impl FnMut() -> bool,
+    mut progress: impl FnMut(usize, usize) -> bool,
+) -> Result<()> {
+    if w == 0 || h == 0 {
+        bail!("an image of {w} x {h} has nothing to denoise");
+    }
+    let (xs, ys) = (starts(w), starts(h));
+    let total = xs.len() * ys.len();
+    let mut tile = vec![0.0f32; TILE * TILE * 3];
+    // the accumulator holds rows `acc_y0 ..` of the frame, `acc_rows` of them
+    let mut acc: Vec<f32> = Vec::new();
+    let mut acc_y0 = 0usize;
+    let mut done = 0;
+    for (j, &y0) in ys.iter().enumerate() {
+        let rows = TILE.min(h - y0);
+        let src = source(y0, rows)?;
+        if src.len() != rows * w * 3 {
+            bail!("the source returned {} values for {rows} rows of {w}", src.len());
+        }
+        // rows y0..y0 + rows: the ones before y0 + (what the last tile row left) are already there
+        if j == 0 {
+            acc = vec![0.0f32; rows * w * 3];
+            acc_y0 = y0;
+        } else {
+            acc.resize(rows * w * 3, 0.0);
+        }
+        debug_assert_eq!(acc_y0, y0);
+        let wy = axis_weights(&ys, j);
+        for (i, &x0) in xs.iter().enumerate() {
+            if !before_tile() {
+                return Err(Stopped.into());
+            }
+            let wx = axis_weights(&xs, i);
+            for ty in 0..TILE {
+                let sy = if ty < rows { ty } else { mirror(ty, rows) };
+                for tx in 0..TILE {
+                    let sx = if x0 + tx < w { x0 + tx } else { mirror(x0 + tx, w) };
+                    let (s, t) = ((sy * w + sx) * 3, (ty * TILE + tx) * 3);
+                    tile[t..t + 3].copy_from_slice(&src[s..s + 3]);
+                }
+            }
+            let res = den.denoise_tile(&tile)?;
+            if res.len() != tile.len() {
+                bail!("the denoiser returned {} values for a tile of {}", res.len(), tile.len());
+            }
+            for ty in 0..rows {
+                for tx in 0..TILE.min(w - x0) {
+                    let wt = wx[tx] * wy[ty];
+                    let (d, t) = ((ty * w + x0 + tx) * 3, (ty * TILE + tx) * 3);
+                    for c in 0..3 {
+                        acc[d + c] += wt * res[t + c];
+                    }
+                }
+            }
+            done += 1;
+            if !progress(done, total) {
+                return Err(Stopped.into());
+            }
+        }
+        // rows above the next tile row's start are final; the rest stay for it
+        let next = ys.get(j + 1).copied();
+        let final_rows = next.map_or(rows, |n| n - y0);
+        sink(y0, &acc[..final_rows * w * 3])?;
+        if let Some(n) = next {
+            acc.drain(..final_rows * w * 3);
+            acc_y0 = n;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,6 +397,61 @@ mod tests {
         assert_eq!(seen.len(), 9);
         let err = denoise_tiled(&mut Identity, &img, |d, _| d < 4).unwrap_err();
         assert!(err.downcast_ref::<Stopped>().is_some(), "{err}");
+    }
+
+    /// #933 S4b: the streamed run is the whole-image run to the bit, at awkward sizes, for a denoiser that changes things (every tile its own level),
+    /// the rows come out once each and in order, and what is held is a tile row, not the frame.
+    #[test]
+    fn the_streamed_run_equals_the_whole_image_run_to_the_bit() {
+        for (w, h) in [(1, 1), (7, 300), (300, 200), (512, 512), (513, 512), (512, 513), (1100, 530), (1500, 1300), (2000, 40)] {
+            let img = pattern(w, h);
+            let want = denoise_tiled(&mut EachTileItsOwnLevel { calls: 0, step: 0.01 }, &img, |_, _| true).unwrap();
+            let mut got = vec![0.0f32; w * h * 3];
+            let mut next_row = 0usize;
+            let mut asked = 0usize;
+            let mut most_asked = 0usize;
+            denoise_streamed(
+                &mut EachTileItsOwnLevel { calls: 0, step: 0.01 },
+                w,
+                h,
+                |y0, n| {
+                    asked += 1;
+                    most_asked = most_asked.max(n);
+                    Ok(img.data[y0 * w * 3..(y0 + n) * w * 3].to_vec())
+                },
+                |y0, rows| {
+                    assert_eq!(y0, next_row, "{w}x{h}: rows come once each and in order");
+                    got[y0 * w * 3..y0 * w * 3 + rows.len()].copy_from_slice(rows);
+                    next_row += rows.len() / (w * 3);
+                    Ok(())
+                },
+                || true,
+                |_, _| true,
+            )
+            .unwrap();
+            assert_eq!(next_row, h, "{w}x{h}: every row was handed on");
+            assert_eq!(asked, starts(h).len(), "{w}x{h}: the source is asked once per tile row");
+            assert!(most_asked <= TILE, "{w}x{h}: never more than a tile row of input: {most_asked}");
+            assert!(got.iter().zip(&want.data).all(|(a, b)| a.to_bits() == b.to_bits()), "{w}x{h}: not bit-equal to the whole-image run");
+        }
+    }
+
+    /// `before_tile` is asked before every tile and can stop the run; a failing source or sink is the run's error, not a panic.
+    #[test]
+    fn the_streamed_run_asks_before_every_tile_and_can_be_stopped() {
+        let img = pattern(1100, 1100);
+        let src = |y0: usize, n: usize| Ok(img.data[y0 * 1100 * 3..(y0 + n) * 1100 * 3].to_vec());
+        let mut asked = 0;
+        denoise_streamed(&mut Identity, 1100, 1100, src, |_, _| Ok(()), || { asked += 1; true }, |_, _| true).unwrap();
+        assert_eq!(asked, 9, "3 x 3 tiles");
+        let mut n = 0;
+        let err = denoise_streamed(&mut Identity, 1100, 1100, src, |_, _| Ok(()), || { n += 1; n <= 4 }, |_, _| true).unwrap_err();
+        assert!(err.downcast_ref::<Stopped>().is_some(), "{err}");
+        assert_eq!(n, 5, "stopped at the fifth ask: no tile ran after it");
+        let err = denoise_streamed(&mut Identity, 1100, 1100, |_, _| bail!("disk"), |_, _| Ok(()), || true, |_, _| true).unwrap_err();
+        assert!(err.to_string().contains("disk"));
+        let err = denoise_streamed(&mut Identity, 1100, 1100, src, |_, _| bail!("full"), || true, |_, _| true).unwrap_err();
+        assert!(err.to_string().contains("full"));
     }
 
     /// A denoiser answering with the wrong number of values is an error, not a panic or a silent garbage frame.
