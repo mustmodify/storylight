@@ -29,6 +29,8 @@ const MAGIC: &[u8; 8] = b"SLDN0001";
 const HEADER: u64 = 16; // magic, width u32, height u32
 const TRAILER: u64 = 32; // blake3 of the rows
 const EXT: &str = "sdn";
+/// 1.0 as an f16: the alpha of an Rgba16Float texel.
+const ONE_F16: u16 = 0x3c00;
 
 /// What the cache folder is, under `data` (`localdata::local_data_dir()`).
 pub fn folder(data: &Path) -> PathBuf {
@@ -361,6 +363,50 @@ impl Reader {
         Ok(bytes.chunks_exact(2).map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]]))).collect())
     }
 
+    /// The window `rect` (`[x, y, w, h]`, photosites of the frame) as Rgba16Float texels, row by row: the stored f16 values with alpha 1.0, which
+    /// is what the viewport's window texture holds. No float conversion: the stored bits are copied. Done on a worker thread.
+    pub fn read_rect_rgba16(&mut self, rect: [u32; 4]) -> io::Result<Vec<u16>> {
+        let [x, y, w, h] = rect;
+        if w == 0 || h == 0 || x as u64 + w as u64 > self.w as u64 || y as u64 + h as u64 > self.h as u64 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a window outside the frame"));
+        }
+        let mut out = Vec::with_capacity(w as usize * h as usize * 4);
+        let mut bytes = vec![0u8; w as usize * 6];
+        for r in 0..h as u64 {
+            self.file.seek(SeekFrom::Start(HEADER + ((y as u64 + r) * self.w as u64 + x as u64) * 6))?;
+            self.file.read_exact(&mut bytes)?;
+            for px in bytes.chunks_exact(6) {
+                out.extend_from_slice(&[u16::from_le_bytes([px[0], px[1]]), u16::from_le_bytes([px[2], px[3]]), u16::from_le_bytes([px[4], px[5]]), ONE_F16]);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The whole frame at half size (each texel the mean of a 2 x 2 block, an odd last row or column dropped) as Rgba16Float texels: the working
+    /// image's replacement, so the fit view and the 100% window agree. Read in pairs of rows, so no more than a strip is in memory besides the result.
+    pub fn half_rgba16(&mut self) -> io::Result<((u32, u32), Vec<u16>)> {
+        let (hw, hh) = (self.w / 2, self.h / 2);
+        let mut out = Vec::with_capacity(hw as usize * hh as usize * 4);
+        self.file.seek(SeekFrom::Start(HEADER))?;
+        let row_bytes = self.w as usize * 6;
+        let mut two = vec![0u8; row_bytes * 2];
+        let at = |b: &[u8], i: usize| f16_to_f32(u16::from_le_bytes([b[i * 2], b[i * 2 + 1]]));
+        for _ in 0..hh {
+            self.file.read_exact(&mut two)?;
+            let (a, b) = two.split_at(row_bytes);
+            for x in 0..hw as usize {
+                for c in 0..3 {
+                    let i = |dx: usize| (x * 2 + dx) * 3 + c;
+                    let m = (at(a, i(0)) + at(a, i(1)) + at(b, i(0)) + at(b, i(1))) * 0.25;
+                    out.push(f32_to_f16(m));
+                }
+                out.push(ONE_F16);
+            }
+            // an odd last column: its bytes are skipped by the next row's read position, which stays row aligned
+        }
+        Ok(((hw, hh), out))
+    }
+
     /// Read every byte and check the hash: for a result about to be trusted after a crash or a disk error.
     pub fn verify(&mut self) -> io::Result<bool> {
         self.file.seek(SeekFrom::Start(HEADER))?;
@@ -594,6 +640,51 @@ mod tests {
         }
         assert!(d.join("sub").join("deep.sdn").exists());
         assert_eq!(c.sweep_leftovers(), 0);
+        let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_window_and_the_half_size_frame_come_back_as_rgba16_texels() {
+        let d = dir("rgba");
+        let c = DeepCache::new(d.clone(), MAX_BYTES);
+        let (w, h) = (10u32, 8u32);
+        let f = frame(w, h);
+        let mut wr = c.writer("k", w, h).unwrap();
+        wr.write_rows(&f).unwrap();
+        wr.finish().unwrap();
+        let mut r = c.open("k").unwrap().unwrap();
+        // a window from the middle: the texels are the stored f16 values with alpha 1
+        let win = r.read_rect_rgba16([3, 2, 4, 3]).unwrap();
+        assert_eq!(win.len(), 4 * 3 * 4);
+        for yy in 0..3usize {
+            for xx in 0..4usize {
+                for ch in 0..3usize {
+                    let want = f32_to_f16(f[((2 + yy) * w as usize + 3 + xx) * 3 + ch]);
+                    assert_eq!(win[(yy * 4 + xx) * 4 + ch], want, "texel ({xx},{yy}) channel {ch}");
+                }
+                assert_eq!(win[(yy * 4 + xx) * 4 + 3], 0x3c00, "alpha is 1.0");
+            }
+        }
+        assert!(r.read_rect_rgba16([8, 0, 4, 1]).is_err() && r.read_rect_rgba16([0, 0, 0, 1]).is_err(), "outside the frame / empty");
+        // the half-size frame: each texel the mean of its 2 x 2 block, to f16 accuracy
+        let ((hw, hh), half) = r.half_rgba16().unwrap();
+        assert_eq!((hw, hh), (5, 4));
+        for yy in 0..hh as usize {
+            for xx in 0..hw as usize {
+                for ch in 0..3usize {
+                    let at = |dx: usize, dy: usize| f16_to_f32(f32_to_f16(f[((yy * 2 + dy) * w as usize + xx * 2 + dx) * 3 + ch]));
+                    let mean = (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) / 4.0;
+                    let got = f16_to_f32(half[(yy * hw as usize + xx) * 4 + ch]);
+                    assert!((got - mean).abs() <= mean.abs() / 1000.0 + 1e-6, "({xx},{yy}) {ch}: {got} vs {mean}");
+                }
+            }
+        }
+        // an odd-sized frame drops its last column and row, and still reads in step
+        let mut wr = c.writer("odd", 7, 5).unwrap();
+        wr.write_rows(&frame(7, 5)).unwrap();
+        wr.finish().unwrap();
+        let ((ow, oh), odd) = c.open("odd").unwrap().unwrap().half_rgba16().unwrap();
+        assert_eq!((ow, oh, odd.len()), (3, 2, 3 * 2 * 4));
         let _ = fs::remove_dir_all(d);
     }
 
