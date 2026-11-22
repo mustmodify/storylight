@@ -3630,6 +3630,27 @@
     const vis = batch.filter((e) => e.ev === "photo.visible");
     ok("photo.visible says where and which picture, and when after the click", vis.length === 2 && vis[0].extra.where === "fullview" && vis[0].extra.src === "thumb" && vis[1].extra.src === "rendered" && vis[0].photo === "a.cr3" && vis[0].ms >= 0);
     ok("every event has the moment it happened", batch.every((e) => Number.isFinite(e.at) && Math.abs(e.at - Date.now()) < 5000));
+    // #959: a photo asked for later in the same view counts from its own ask, not from the click that opened the view
+    {
+      mark = calls.length;
+      EvLog.current.t0 -= 16000; // the view opened 16 s ago
+      EvLog.ask("preview", { photo: "first.cr3" }); // the photo the view opened on: from the click
+      EvLog.visible("preview", { photo: "first.cr3", extra: { src: "rendered" } });
+      EvLog.ask("preview", { photo: "next.cr3" }); // an arrow
+      EvLog.visible("preview", { photo: "next.cr3", extra: { src: "thumb" } });
+      EvLog.visible("preview", { photo: "never-asked.cr3", extra: { src: "thumb" } }); // no ask: from the click, as before
+      EvLog.ask("preview", { photo: "first.cr3" }); // back to the first one
+      const again = EvLog.visible("preview", { photo: "first.cr3", extra: { src: "rendered" } });
+      EvLog.current.t0 += 16000;
+      EvLog.flush();
+      const v = sent(mark).filter((e) => e.ev === "photo.visible");
+      const ms = (n) => (v.find((e) => e.photo === n) || {}).ms;
+      ok("the photo the view opened on counts from the click", ms("first.cr3") >= 16000, String(ms("first.cr3")));
+      ok("a photo arrowed to counts from its own ask, not from the view's open", ms("next.cr3") >= 0 && ms("next.cr3") < 1000, String(ms("next.cr3")));
+      ok("a photo nobody asked for counts from the click, as before", ms("never-asked.cr3") >= 16000, String(ms("never-asked.cr3")));
+      ok("a photo asked for again is reported again, and every one keeps the view's click id", again === true && v.length === 4 && v.every((e) => e.id === id), JSON.stringify(v.map((e) => e.id)));
+      ok("the run counts the photos asked for in the view", v.find((e) => e.photo === "next.cr3").extra.run === 2);
+    }
     // events with no live click carry no id, and since/visible say nothing
     const before = EvLog.queued;
     ok("with no click since() and visible() write nothing for a new place", EvLog.event("tick", {}) === undefined && EvLog.queued === before + 1);
