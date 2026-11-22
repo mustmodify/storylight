@@ -112,8 +112,14 @@ fn spawn_writer_with(mut write_line: impl FnMut(&str) -> (Duration, Duration) + 
 /// `note_panic` waits for it, and everything logged before it, to be written. The hook installed at start calls it for every panic,
 /// caught or not; the default hook then prints to stderr as it always did.
 fn note_panic(w: &Writer, line: String) {
+    note_panic_within(w, line, Duration::from_millis(500));
+}
+
+/// [`note_panic`] with the wait named: the hook's 500 ms is a promise not to hang a dying process, and a test of the order of the lines
+/// must not depend on the machine being quick (#989).
+fn note_panic_within(w: &Writer, line: String, bound: Duration) {
     enqueue(w, line);
-    flush_writer(w, Duration::from_millis(500));
+    flush_writer(w, bound);
 }
 
 /// Install the panic hook: the panic's message, where and on which thread, in the log, flushed. Before this a panic that nothing
@@ -563,6 +569,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex as StdMutex};
 
     /// A writer whose every line takes `each` to write, recording what it wrote and when.
@@ -597,7 +604,7 @@ mod tests {
         let (w, wrote) = slow_writer(Duration::from_millis(40));
         enqueue(&w, "just before".into());
         enqueue(&w, "and this".into());
-        note_panic(&w, "the panic itself".into());
+        note_panic_within(&w, "the panic itself".into(), Duration::from_secs(30)); // the order is the check, not the speed (#989)
         // no waiting here: the process may be gone a moment after the hook returns
         let got: Vec<String> = wrote.lock().unwrap().iter().map(|(l, _)| l.clone()).collect();
         assert_eq!(got, ["just before", "and this", "the panic itself"], "{got:?}");
@@ -729,10 +736,16 @@ mod tests {
     fn events_under_a_stalled_disk_never_block_and_the_drops_are_counted_in_the_event_file() {
         let wrote: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
         let w2 = wrote.clone();
+        // The disk is stalled until the test says it is not: the writer waits on this flag, not on a sleep per line, so how long the drain
+        // takes does not depend on the machine's timer or load (#989).
+        let stalled = Arc::new(AtomicBool::new(true));
+        let s2 = stalled.clone();
         let w = spawn_writer_with(
             |_| (Duration::ZERO, Duration::ZERO),
             move |l| {
-                std::thread::sleep(Duration::from_micros(300));
+                while s2.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 w2.lock().unwrap().push(l.to_string());
             },
         );
@@ -742,15 +755,15 @@ mod tests {
         }
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         assert!(w.dropped.load(Ordering::Relaxed) > 0, "some were refused and counted");
-        // the next line to get in carries the count into the event file
-        for _ in 0..400 {
+        stalled.store(false, Ordering::Relaxed); // the disk comes back
+        // the next line to get in carries the count into the event file: keep offering lines until one does (the event, not a fixed number of tries)
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while w.dropped.load(Ordering::Relaxed) != 0 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
             emit(&w, &Event::new("after"));
-            if w.dropped.load(Ordering::Relaxed) == 0 {
-                break;
-            }
         }
-        assert!(flush_writer(&w, Duration::from_secs(30)));
+        assert_eq!(w.dropped.load(Ordering::Relaxed), 0, "the count was taken into a line");
+        assert!(flush_writer(&w, Duration::from_secs(60)));
         let counted: u64 = wrote.lock().unwrap().iter().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter(|v| v["ev"] == "log.dropped").filter_map(|v| v["n"].as_u64()).sum();
         assert!(counted > 0, "a log.dropped event says how many were lost");
     }
