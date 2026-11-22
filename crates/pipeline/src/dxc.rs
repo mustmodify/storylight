@@ -33,7 +33,7 @@ pub enum Source {
 }
 
 /// The compiler chosen: a verified DXC pair, or FXC (`dxc: None`), and the one line saying which and why.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Choice {
     pub dxc: Option<(Source, PathBuf, PathBuf)>,
     pub note: String,
