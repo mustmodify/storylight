@@ -5,7 +5,13 @@ use std::time::Duration;
 use storylight_costharness::cli::{parse, USAGE};
 use storylight_costharness::guard::{check_writable, real_roots};
 use storylight_costharness::harness::{run_all, Settings};
+use storylight_costharness::kinds::{self, Photos};
 use storylight_costharness::runner::{FakeKind, Kind};
+use std::sync::Arc;
+
+// the way the app runs, which decodes raws: parallel decodes contend in the Windows heap (workspace Cargo.toml)
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -16,9 +22,8 @@ fn main() {
             std::process::exit(if e == USAGE { 0 } else { 2 });
         }
     };
-    let all_names = ["fake"];
     if a.list {
-        for n in all_names {
+        for n in kinds::NAMES {
             println!("{n}");
         }
         return;
@@ -42,16 +47,37 @@ fn main() {
     std::env::set_var("APPDATA", &fake_appdata);
     std::env::set_var("LOCALAPPDATA", &fake_appdata);
 
-    let wanted: Vec<String> = if a.selftest { vec!["fake".into()] } else { a.kinds.clone() };
-    let unknown: Vec<&String> = wanted.iter().filter(|k| !all_names.contains(&k.as_str())).collect();
-    if !unknown.is_empty() {
-        eprintln!("unknown kind(s) {unknown:?}; --list names them");
-        std::process::exit(2);
-    }
-    let kinds: Vec<Box<dyn Kind>> = vec![Box::new(FakeKind { spin: Duration::from_millis(2), fail_every: 0 })];
-    let kinds: Vec<Box<dyn Kind>> = if wanted.is_empty() { kinds } else { kinds.into_iter().filter(|k| wanted.iter().any(|w| w == k.name())).collect() };
-    if !a.selftest && kinds.iter().any(|k| k.name() != "fake") && a.photos.is_none() {
-        eprintln!("--photos <dir> is needed for these kinds");
+    let kinds: Vec<Box<dyn Kind>> = if a.selftest {
+        vec![Box::new(FakeKind { spin: Duration::from_millis(2), fail_every: 0 })]
+    } else {
+        let wanted: Vec<String> = if a.kinds.is_empty() { kinds::NAMES.iter().map(|s| s.to_string()).collect() } else { a.kinds.clone() };
+        let Some(dir) = a.photos.clone() else {
+            eprintln!("--photos <dir> is needed");
+            std::process::exit(2);
+        };
+        let photos = match Photos::scan(&[dir]) {
+            Ok(p) => Arc::new(p),
+            Err(e) => {
+                eprintln!("{e:#}");
+                std::process::exit(2);
+            }
+        };
+        eprintln!("{} photos ({} raw); a run past the end of them wraps round", photos.len(), photos.raw_count());
+        let mut made: Vec<Box<dyn Kind>> = Vec::new();
+        for name in &wanted {
+            let Some(k) = kinds::build(name, &photos) else {
+                eprintln!("unknown kind {name}; --list names them");
+                std::process::exit(2);
+            };
+            match k.prepare() {
+                Ok(()) => made.push(k),
+                Err(e) => eprintln!("skipping {name}: {e:#}"),
+            }
+        }
+        made
+    };
+    if kinds.is_empty() {
+        eprintln!("nothing to run");
         std::process::exit(2);
     }
     let s = if a.selftest {
