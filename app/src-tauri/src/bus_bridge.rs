@@ -157,7 +157,7 @@ pub fn page_beat() {
     LAST_BEAT.store(start_instant().elapsed().as_millis() as u64 + 1, std::sync::atomic::Ordering::Relaxed);
 }
 /// Milliseconds since the page last said it was alive; `None` before its first heartbeat.
-fn page_silent_ms() -> Option<u64> {
+pub(crate) fn page_silent_ms() -> Option<u64> {
     match LAST_BEAT.load(std::sync::atomic::Ordering::Relaxed) {
         0 => None,
         t => Some((start_instant().elapsed().as_millis() as u64 + 1).saturating_sub(t)),
