@@ -16,6 +16,7 @@ pub mod lr_tone;
 pub mod color;
 pub mod dcp;
 pub mod dngpack;
+pub mod fills;
 pub mod hdr;
 pub mod hdr_regions;
 pub mod hsl_grade;
@@ -564,7 +565,7 @@ fn build_mips(
 /// working image or a full-resolution window, or None if the GPU refuses it
 /// (see [`allocate_texture`]); the caller shows what it has instead.
 fn allocate_image(device: &wgpu::Device, w: u32, h: u32, mips: u32) -> Option<wgpu::Texture> {
-    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING;
+    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
     allocate_texture(device, "detail-image", w, h, mips, wgpu::TextureFormat::Rgba16Float, usage)
         .inspect_err(|e| eprintln!("full-resolution window {w}x{h} not allocated, showing the working image: {e}"))
         .ok()
@@ -1739,6 +1740,67 @@ struct SmoothInputs<'a> {
 }
 
 /// The plane Smooth's field is written into: the grid's side, rgba16float, red = log2 of the broad luminance, green = the feathered weight; all zero = none.
+/// The blend of a fill patch over the pixels under it (fills.wgsl). Made the first time a photo has a fill.
+struct FillPass {
+    pipeline: wgpu::ComputePipeline,
+    layout: wgpu::BindGroupLayout,
+}
+
+impl FillPass {
+    fn new(device: &wgpu::Device) -> Self {
+        let tex = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("fills-layout"),
+            entries: &[
+                tex(0),
+                tex(1),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: wgpu::TextureFormat::Rgba16Float, view_dimension: wgpu::TextureViewDimension::D2 },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+            ],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fills"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/fills.wgsl").into()) });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fills-layout"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("fills"),
+            layout: Some(&pl),
+            module: &shader,
+            entry_point: Some("fills_blend_cs"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        FillPass { pipeline, layout }
+    }
+}
+
+/// What `set_fills` wrote into the working image: the patches (kept to draw into a 100 % window as it is built) and, for each, a
+/// copy of the pixels it covered before, to put back.
+struct AppliedFills {
+    key: u64,
+    patches: Vec<fills::FillPatch>,
+    saved: Vec<(u32, u32, wgpu::Texture)>,
+}
+
+/// A `w` x `h` Rgba16Float texture that can be copied from and to, read by a shader.
+fn fill_scratch(device: &wgpu::Device, label: &str, w: u32, h: u32, format: wgpu::TextureFormat) -> Option<wgpu::Texture> {
+    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+    allocate_texture(device, label, w, h, 1, format, usage).ok()
+}
+
 fn smooth_plane(device: &wgpu::Device) -> Option<(wgpu::Texture, wgpu::TextureView)> {
     let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC; // (COPY_SRC: the tests read the field back)
     let t = allocate_texture(device, "smooth-plane", SMOOTH_SIDE, SMOOTH_SIDE, 1, wgpu::TextureFormat::Rgba16Float, usage).ok()?;
@@ -2601,6 +2663,9 @@ pub struct Viewport {
     smooth_view: wgpu::TextureView,
     /// The compute passes that write it, made the first time they are needed (None: not yet, or the GPU refused).
     smooth_pass: Option<SmoothPass>,
+    /// Remove's fills (#913): the blend pass (made with the first fill) and what is written into the working image now.
+    fill_pass: Option<FillPass>,
+    fills: Option<AppliedFills>,
     /// What the plane was last built for (masks, exposure, orientation, rasters, image); None: it must be built before the next draw that needs it.
     smooth_key: Option<u64>,
     /// The plane holds a field (some mask had Smooth when it was built), so it is cleared when none has.
@@ -2988,6 +3053,8 @@ impl Viewport {
             smooth_tex,
             smooth_view,
             smooth_pass: None,
+            fill_pass: None,
+            fills: None,
             smooth_key: None,
             smooth_live: false,
             mask_fade_for: 0,
@@ -3671,6 +3738,7 @@ impl Viewport {
                 self.detail_refused = Some(area(rect));
                 return None;
             };
+            self.fills_into_window(&texture, rect);
             let view = texture.create_view(&Default::default());
             self.detail = Some(Detail { texture, view, denoised: None, denoise_refused: false, rect, method });
             self.denoise_window(noise);
@@ -4085,7 +4153,7 @@ impl Viewport {
             h,
             mip_levels,
             wgpu::TextureFormat::Rgba16Float,
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
         )
         .map_err(|e| anyhow!("the GPU refused the {w}x{h} working image: {e}"))?;
 
@@ -4154,6 +4222,7 @@ impl Viewport {
         let base_view = base.as_ref().map_or(&self.no_base, |b| &b.view);
         self.bind_group = Some(self.display_bind(&view, &view, &self.no_detail, base_view));
         self.smooth_key = None; // a new image: the field is built again if a mask needs it
+        self.fills = None; // the fills belonged to the photo before: the new one gets its own (set_fills)
         self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("histogram-bind"),
@@ -4245,7 +4314,7 @@ impl Viewport {
             h,
             mip_levels,
             wgpu::TextureFormat::Rgba16Float,
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
         )
         .map_err(|e| anyhow!("the GPU refused the {w}x{h} working image: {e}"))?;
         self.convert_into(&texture, d)?;
@@ -4264,6 +4333,7 @@ impl Viewport {
         let base_view = base.as_ref().map_or(&self.no_base, |b| &b.view);
         self.bind_group = Some(self.display_bind(&view, &view, &self.no_detail, base_view));
         self.smooth_key = None; // a new image: the field is built again if a mask needs it
+        self.fills = None; // the fills belonged to the photo before: the new one gets its own (set_fills)
         self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("histogram-bind"),
@@ -4649,6 +4719,139 @@ impl Viewport {
             let aspect = img.width as f32 / (img.height as f32).max(1.0);
             lens::LensCorrection::new(&p.correction, p.lens_crop, p.camera_crop, aspect)
         });
+    }
+
+    /// The photo's noise as measured when it loaded (noise.rs): per photosite, per brightness band, before any slider. For grain that
+    /// matches it (fills.rs). `None` with no photo loaded.
+    pub fn noise_table(&self) -> Option<noise::NoiseTable> {
+        self.image.as_ref().map(|i| i.noise)
+    }
+
+    /// The working image's size in pixels, its EXIF orientation, and how many photosites a pixel covers on a side (2 for a raw, 1 for
+    /// a JPEG/TIFF/PNG): what the fills of a photo are made and drawn against.
+    pub fn working_frame(&self) -> Option<(u32, u32, u32, f32)> {
+        self.image.as_ref().map(|i| (i.width, i.height, i.orientation, if i.raw { 2.0 } else { 1.0 }))
+    }
+
+    /// Blend `r` (a rendered patch, in `target`'s own pixels) over `target`, whose pixels under it `saved` already holds a copy of.
+    /// Recorded into `encoder`; the order of the encoder is the order of the writes.
+    fn blend_fill(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Texture, saved: &wgpu::Texture, r: &fills::Rendered) {
+        let Some(pass) = &self.fill_pass else { return };
+        let Some(fill) = fill_scratch(&self.device, "fill-patch", r.w, r.h, wgpu::TextureFormat::Rgba32Float) else { return };
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &fill, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            bytemuck::cast_slice::<f32, u8>(&r.rgba),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(r.w * 16), rows_per_image: Some(r.h) },
+            wgpu::Extent3d { width: r.w, height: r.h, depth_or_array_layers: 1 },
+        );
+        let origin = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fill-origin"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&origin, 0, bytemuck::bytes_of(&[r.x, r.y, 0u32, 0u32]));
+        let out = target.create_view(&wgpu::TextureViewDescriptor { base_mip_level: 0, mip_level_count: Some(1), ..Default::default() });
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fills-bind"),
+            layout: &pass.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&saved.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&fill.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&out) },
+                wgpu::BindGroupEntry { binding: 3, resource: origin.as_entire_binding() },
+            ],
+        });
+        let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("fills"), timestamp_writes: None });
+        cp.set_pipeline(&pass.pipeline);
+        cp.set_bind_group(0, &bind, &[]);
+        cp.dispatch_workgroups(r.w.div_ceil(8), r.h.div_ceil(8), 1);
+    }
+
+    /// Copy the `w` x `h` rectangle at (`x`, `y`) of `from` (mip 0) into a new scratch texture; `None` if the GPU refuses it.
+    fn save_rect(&self, encoder: &mut wgpu::CommandEncoder, from: &wgpu::Texture, x: u32, y: u32, w: u32, h: u32) -> Option<wgpu::Texture> {
+        let saved = fill_scratch(&self.device, "fill-saved", w, h, wgpu::TextureFormat::Rgba16Float)?;
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo { texture: from, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyTextureInfo { texture: &saved, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        Some(saved)
+    }
+
+    /// Remove's fills (#913): write the patches of the photo's spots into the working image, before any tone or colour, replacing
+    /// the ones written before (an empty list puts every pixel back as it was). `key` names the list (the app's hash of the spots
+    /// and the photo): the same key again does nothing. The patches are made at the working image's resolution and drawn here at
+    /// the working scale, with grain from the photo's noise table; a 100 % window gets the same patches drawn at its own scale as
+    /// it is built (`ensure_detail`). Nothing is read back and nothing waits on the GPU: a few small copies and one blend per patch,
+    /// then the mips and the base plane are made again, and the denoised copy and Smooth's field follow on the next frame.
+    /// Returns how many patches were drawn.
+    pub fn set_fills(&mut self, key: u64, patches: Vec<fills::FillPatch>) -> usize {
+        if self.fills.as_ref().is_some_and(|f| f.key == key) || (self.fills.is_none() && patches.is_empty()) {
+            return self.fills.as_ref().map_or(0, |f| f.saved.len());
+        }
+        let Some(img) = &self.image else { return 0 };
+        if self.fill_pass.is_none() && !patches.is_empty() {
+            self.fill_pass = Some(FillPass::new(&self.device));
+        }
+        let (w, h, orientation, site) = (img.width, img.height, img.orientation, if img.raw { 2.0 } else { 1.0 });
+        let table = img.noise.at_site(site);
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fills") });
+        // put back what the last list covered, the last patch first (a later patch saved what an earlier one had written)
+        if let Some(old) = self.fills.take() {
+            for (x, y, saved) in old.saved.iter().rev() {
+                let (sw, sh) = (saved.width(), saved.height());
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo { texture: saved, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    wgpu::TexelCopyTextureInfo { texture: &img.texture, mip_level: 0, origin: wgpu::Origin3d { x: *x, y: *y, z: 0 }, aspect: wgpu::TextureAspect::All },
+                    wgpu::Extent3d { width: sw, height: sh, depth_or_array_layers: 1 },
+                );
+            }
+        }
+        let mut saved = Vec::new();
+        let mut drawn = Vec::new();
+        for patch in patches {
+            let Some(r) = patch.render(orientation, w, h, &table) else { continue };
+            let Some(before) = self.save_rect(&mut encoder, &img.texture, r.x, r.y, r.w, r.h) else { continue };
+            self.blend_fill(&mut encoder, &img.texture, &before, &r);
+            saved.push((r.x, r.y, before));
+            drawn.push(patch);
+        }
+        self.queue.submit([encoder.finish()]);
+        let n = saved.len();
+        self.fills = Some(AppliedFills { key, patches: drawn, saved });
+        // everything that reads the working image reads it again: the blur pyramid, the base plane, the denoised copy, Smooth's field
+        let img = self.image.as_mut().expect("checked above");
+        let levels = img.texture.mip_level_count();
+        build_mips(&self.device, &self.mipgen, &img.texture, w, h, levels, &self.queue);
+        if self.edge_aware {
+            img.base = build_base(&self.device, &self.queue, &self.base_pass, &img.texture, w, h);
+        }
+        if let Some(d) = img.denoised.as_mut() {
+            d.noise = [-1.0, -1.0]; // not the sliders' value: the next frame's ensure_denoised runs it again
+        }
+        self.smooth_key = None;
+        // a window already built holds the photo as it was: drop it, and the next frame builds it again with the fills on it
+        self.drop_detail();
+        self.rebind();
+        n
+    }
+
+    /// Draw the fills into a freshly demosaiced 100 % window: `texture` covers `rect` (photosites: x, y, w, h) of the 2w x 2h frame.
+    fn fills_into_window(&self, texture: &wgpu::Texture, rect: [u32; 4]) {
+        let (Some(fills), Some(img)) = (&self.fills, &self.image) else { return };
+        if fills.patches.is_empty() || self.fill_pass.is_none() {
+            return;
+        }
+        let (fw, fh) = (img.width * 2, img.height * 2);
+        let table = img.noise.at_site(1.0);
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fills-window") });
+        for patch in &fills.patches {
+            let Some(r) = patch.render(img.orientation, fw, fh, &table).and_then(|r| r.clip(rect)) else { continue };
+            let Some(before) = self.save_rect(&mut encoder, texture, r.x, r.y, r.w, r.h) else { continue };
+            self.blend_fill(&mut encoder, texture, &before, &r);
+        }
+        self.queue.submit([encoder.finish()]);
     }
 
     /// Write the Params uniform (`PARAMS_FLOATS`) both `render` and `histogram` read.
@@ -10667,6 +10870,124 @@ mod orientation_agreement_tests {
                     assert_eq!(stored.get_pixel(px, py), upright.get_pixel(u, v), "tag {o}: upright ({u},{v}) samples stored ({px},{py})");
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fills_tests {
+    use super::*;
+    use crate::fills::FillPatch;
+
+    /// A `w` x `h` grey picture (sRGB byte `grey`) of EXIF `orientation`, loaded into an offscreen viewport with no grain in its noise table.
+    fn grey_viewport(w: u32, h: u32, orientation: u32, grey: u8) -> Option<Viewport> {
+        let mut vp = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm).ok()?;
+        let px: Vec<u8> = (0..w * h).flat_map(|_| [grey, grey, grey, 255]).collect();
+        let d = DecodedImage { samples: Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation, decode_ms: 0.0 };
+        vp.load_decoded_image(&d).expect("load");
+        vp.image.as_mut().expect("loaded").noise = noise::NoiseTable { spread: [0.0; noise::BANDS] };
+        Some(vp)
+    }
+
+    fn develop(vp: &mut Viewport, w: u32, h: u32) -> ExportImage {
+        vp.export_rgb8(w.max(h), EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export")
+    }
+
+    fn white_patch(rect: [f32; 4], seed: u64) -> FillPatch {
+        FillPatch { rect, w: 8, h: 8, rgb: vec![0.8; 8 * 8 * 3], alpha: vec![1.0; 64], seed }
+    }
+
+    fn px(img: &ExportImage, x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * img.w + x) * 3) as usize;
+        [img.rgb[i], img.rgb[i + 1], img.rgb[i + 2]]
+    }
+
+    /// #913 3b-1: a fill is written into the working image: the box it covers is the fill, nothing outside it changes, and an empty
+    /// list puts every pixel back exactly. The same list again (same key) does nothing; a later patch draws over an earlier one.
+    #[test]
+    fn a_fill_is_written_where_its_box_is_and_taken_back_exactly() {
+        let Some(mut vp) = grey_viewport(64, 64, 1, 60) else { return crate::tests::no_gpu("GPU adapter") };
+        let before = develop(&mut vp, 64, 64);
+        assert_eq!(vp.set_fills(1, vec![white_patch([0.25, 0.25, 0.5, 0.5], 1)]), 1);
+        let with = develop(&mut vp, 64, 64);
+        assert_ne!(px(&with, 24, 24), px(&before, 24, 24), "inside the box the fill is there");
+        assert!(px(&with, 24, 24)[0] > px(&before, 24, 24)[0] + 40, "lighter: {:?} vs {:?}", px(&with, 24, 24), px(&before, 24, 24));
+        for (x, y) in [(5, 5), (60, 60), (10, 40), (40, 10), (50, 24)] {
+            assert_eq!(px(&with, x, y), px(&before, x, y), "outside the box ({x},{y}) is as it was");
+        }
+        assert_eq!(vp.set_fills(1, vec![white_patch([0.0, 0.0, 0.1, 0.1], 9)]), 1, "the same key: nothing is redone");
+        assert_eq!(develop(&mut vp, 64, 64).rgb, with.rgb, "and the picture is the same");
+        // two overlapping patches: the later one is on top, and both come off
+        let dark = FillPatch { rgb: vec![0.001; 8 * 8 * 3], ..white_patch([0.3, 0.3, 0.45, 0.45], 2) };
+        assert_eq!(vp.set_fills(2, vec![white_patch([0.25, 0.25, 0.5, 0.5], 1), dark]), 2);
+        let two = develop(&mut vp, 64, 64);
+        assert!(px(&two, 24, 24)[0] < px(&before, 24, 24)[0], "the later, dark patch is over the white one: {:?}", px(&two, 24, 24));
+        assert_eq!(vp.set_fills(3, Vec::new()), 0);
+        assert_eq!(develop(&mut vp, 64, 64).rgb, before.rgb, "an empty list puts every pixel back exactly");
+    }
+
+    /// The fill is before tone: an Exposure change after it lights the fill as it lights the picture.
+    #[test]
+    fn the_fill_takes_the_tone_the_picture_takes() {
+        let Some(mut vp) = grey_viewport(64, 64, 1, 60) else { return crate::tests::no_gpu("GPU adapter") };
+        vp.set_fills(1, vec![white_patch([0.25, 0.25, 0.5, 0.5], 1)]);
+        let flat = develop(&mut vp, 64, 64);
+        vp.params.exposure_ev = -1.0;
+        let dim = develop(&mut vp, 64, 64);
+        assert!(px(&dim, 24, 24)[0] < px(&flat, 24, 24)[0] && px(&dim, 5, 5)[0] < px(&flat, 5, 5)[0], "both the fill and the picture follow Exposure");
+        assert!(px(&dim, 24, 24)[0] > px(&dim, 5, 5)[0] + 20, "and the fill is still the lighter of the two after the change: {:?} vs {:?}", px(&dim, 24, 24), px(&dim, 5, 5));
+    }
+
+    /// The patch is in the UPRIGHT picture: on a picture stored turned (orientation 6) the fill still shows where it was placed.
+    #[test]
+    fn a_fill_lands_where_it_was_placed_on_a_turned_picture() {
+        for o in [6u32, 8, 3] {
+            let (w, h) = (64u32, 32u32);
+            let Some(mut vp) = grey_viewport(w, h, o, 60) else { return crate::tests::no_gpu("GPU adapter") };
+            let (uw, uh) = if o >= 5 { (h, w) } else { (w, h) }; // the developed picture's size
+            let before = develop(&mut vp, uw, uh);
+            assert_eq!((before.w, before.h), (uw, uh), "orientation {o}");
+            // upright top-right corner area
+            vp.set_fills(1, vec![white_patch([0.7, 0.05, 0.95, 0.3], 1)]);
+            let with = develop(&mut vp, uw, uh);
+            let (x, y) = ((uw as f32 * 0.82) as u32, (uh as f32 * 0.17) as u32);
+            assert!(px(&with, x, y)[0] > px(&before, x, y)[0] + 40, "orientation {o}: lit at the upright top right ({x},{y})");
+            for (x, y) in [(uw / 10, uh / 10), (uw / 10, uh * 9 / 10), (uw * 9 / 10, uh * 9 / 10), (uw / 2, uh / 2)] {
+                assert_eq!(px(&with, x, y), px(&before, x, y), "orientation {o}: ({x},{y}) is untouched");
+            }
+        }
+    }
+
+    /// The noise table the grain is matched to is there once a photo is loaded, and its frame is what the fills are made against.
+    #[test]
+    fn the_viewport_hands_out_the_photos_noise_table_and_frame() {
+        let Some(vp) = grey_viewport(64, 32, 6, 60) else { return crate::tests::no_gpu("GPU adapter") };
+        assert!(vp.noise_table().is_some());
+        assert_eq!(vp.working_frame(), Some((64, 32, 6, 1.0)));
+    }
+
+    /// Cost of `set_fills` on the render thread, the number the plan (3b-1, answer 3) is waiting for: a working image of 12 MP (a 24 MP
+    /// raw's) and 22.5 MP (a 45 MP raw's), one patch, then again after a change. The CPU time of the call is what the render thread
+    /// waits for; the GPU time adds a wait for the queue and is the work the next frame sits behind. Under 16 ms is one frame. Not run
+    /// by default: it makes two big images (run it with --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn the_cost_of_set_fills_at_24_and_45_mp() {
+        for (label, w, h) in [("24 MP raw (4000 x 3000 working)", 4000u32, 3000u32), ("45 MP raw (5400 x 4150 working)", 5400, 4150)] {
+            let Some(mut vp) = grey_viewport(w, h, 1, 90) else { return crate::tests::no_gpu("GPU adapter") };
+            let patch = |seed| white_patch([0.40, 0.40, 0.42, 0.43], seed);
+            for round in 0..3u64 {
+                let t = Instant::now();
+                let n = vp.set_fills(round + 1, vec![patch(round)]);
+                let cpu = t.elapsed().as_secs_f32() * 1000.0;
+                vp.device.poll(wgpu::PollType::Wait).expect("poll");
+                let gpu = t.elapsed().as_secs_f32() * 1000.0;
+                eprintln!("{label}: set_fills round {round} ({n} patch): {cpu:.2} ms on the CPU, {gpu:.2} ms until the GPU is done");
+            }
+            let t = Instant::now();
+            vp.set_fills(99, Vec::new());
+            vp.device.poll(wgpu::PollType::Wait).expect("poll");
+            eprintln!("{label}: taking them all back: {:.2} ms", t.elapsed().as_secs_f32() * 1000.0);
         }
     }
 }
