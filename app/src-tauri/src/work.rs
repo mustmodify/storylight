@@ -167,6 +167,39 @@ pub fn photo_on_screen(path: &str) -> Option<bool> {
     })
 }
 
+/// What A1's place function (storylight_metrics::place) says about a piece of work now, for the shadow log (#985): computed from the
+/// page's last report, never acted on. `subject_kind` is as `sched_wait::Wait` names it ("photo", "stack", "collection", "none"); a photo
+/// or a stack job's `subject` is its photo's canonical key. What the page does not report yet (visible waits, the next photo) and the
+/// assistant's outstanding calls are the later parts of A2. `None` before the page has reported anything.
+pub fn shadow_place(subject_kind: &str, subject: &str, collection: &str) -> Option<storylight_metrics::place::Place> {
+    lock(&FOCUS).as_ref().map(|f| shadow_place_in(f, subject_kind, subject, collection))
+}
+
+fn shadow_place_in(f: &Focus, subject_kind: &str, subject: &str, collection: &str) -> storylight_metrics::place::Place {
+    use storylight_metrics::place::{place, Attention, Subject, Work};
+    let key = |s: &str| (!s.is_empty()).then(|| canon(s));
+    let mut sub = match subject_kind {
+        "photo" | "stack" => Subject { photo: key(subject), stack: None, collection: key(collection) },
+        "collection" => Subject { photo: None, stack: None, collection: key(subject) },
+        _ => Subject::default(),
+    };
+    // the Develop photo is the one in front; any other open frame is the open stack
+    let (front_photo, open_stack) = if f.develop { (f.open.iter().next().cloned(), None) } else { (None, None::<String>) };
+    let open_frame = sub.photo.as_ref().is_some_and(|p| f.open.contains(p));
+    if open_frame && !f.develop {
+        sub.stack = sub.photo.clone(); // a frame of the open stack
+    }
+    let visible_frame = sub.photo.as_ref().is_some_and(|p| f.visible.contains_key(p));
+    let screen = Attention {
+        front_photo,
+        open_collection: f.collection.clone(),
+        open_stack: open_stack.or_else(|| (open_frame && !f.develop).then(|| sub.photo.clone()).flatten()),
+        visible_photos: if visible_frame { sub.photo.iter().cloned().collect() } else { Default::default() },
+        ..Default::default()
+    };
+    place(&Work { subject: sub, ..Default::default() }, &screen, &Default::default())
+}
+
 /// Whether the collection at `path` is the one the user is looking at. `None` before the page has reported anything.
 pub fn collection_on_screen(path: &str) -> Option<bool> {
     let key = canon(path);
@@ -1052,6 +1085,7 @@ fn report_wait(job: &Job, w: &lib::work::WaitInfo, outcome: &StepOutcome, ran: D
         kind,
         subject_kind,
         subject: &canon(&job.photo),
+        collection: &job.collection,
         place: lane_name(w.lane_at_pop),
         reason: &wait_reason(w, outcome),
         on_screen_start: Some(lane_on_screen(w.lane_at_push)),
@@ -1292,6 +1326,39 @@ mod tests {
     /// other's: that is every test that calls `set_focus` or `begin_scan` (which sets the
     /// focused collection), or its jobs are ranked against another test's screen (#603).
     static FOCUS_TEST: Mutex<()> = Mutex::new(());
+
+    /// #985 (A2): the page's report, read as A1's place function reads it: the Develop photo is Now, the open stack's frames and the tiles in
+    /// view are on screen, the rest of the open collection is "this collection", any other is "elsewhere", work with no subject is upkeep.
+    #[test]
+    fn the_shadow_place_reads_the_pages_report_through_the_place_function() {
+        use storylight_metrics::place::Place;
+        let focus = |develop: bool, open: &[&str], visible: &[&str], coll: Option<&str>| Focus {
+            open: open.iter().map(|s| s.to_string()).collect(),
+            visible: visible.iter().enumerate().map(|(i, s)| (s.to_string(), i as u64)).collect(),
+            collection: coll.map(|s| s.to_string()),
+            develop,
+        };
+        let develop = focus(true, &["c:/a/3.cr3"], &[], Some("c:/a"));
+        assert_eq!(shadow_place_in(&develop, "photo", "c:/a/3.cr3", "c:/a"), Place::Now, "the photo in Develop");
+        let library = focus(false, &["c:/a/1.cr3"], &["c:/a/5.cr3"], Some("c:/a"));
+        assert_eq!(shadow_place_in(&library, "stack", "c:/a/1.cr3", "c:/a"), Place::OnScreen, "the open stack");
+        assert_eq!(shadow_place_in(&library, "photo", "c:/a/5.cr3", "c:/a"), Place::OnScreen, "a tile in view");
+        assert_eq!(shadow_place_in(&library, "photo", "c:/a/9.cr3", "c:/a"), Place::ThisCollection);
+        assert_eq!(shadow_place_in(&library, "photo", "c:/b/1.cr3", "c:/b"), Place::Elsewhere);
+        assert_eq!(shadow_place_in(&library, "collection", "c:/a", ""), Place::ThisCollection, "the open collection itself");
+        assert_eq!(shadow_place_in(&library, "collection", "c:/b", ""), Place::Elsewhere);
+        assert_eq!(shadow_place_in(&library, "none", "", ""), Place::Upkeep);
+        assert_eq!(shadow_place_in(&library, "photo", "", ""), Place::Upkeep, "a photo job that names nothing has no subject");
+    }
+
+    #[test]
+    fn before_the_page_has_reported_there_is_no_shadow_place() {
+        let _own = lock(&FOCUS_TEST);
+        *lock(&FOCUS) = None;
+        assert_eq!(shadow_place("photo", "c:/a/1.cr3", "c:/a"), None);
+        set_focus(&json!({ "screen": "library", "collection": "C:/a", "open": ["C:/a/1.cr3"] }));
+        assert_eq!(shadow_place("photo", "c:/a/1.cr3", "c:/a"), Some(storylight_metrics::place::Place::OnScreen));
+    }
 
     /// #45 B2/B4: the open stack's frames, or the Develop photo, go to the Open lane;
     /// the frames of stacks on screen to Visible in tile order; a collection the
