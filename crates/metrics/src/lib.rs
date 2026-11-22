@@ -44,6 +44,7 @@ use serde::Serialize;
 
 pub mod gpu;
 pub mod load;
+pub mod place;
 pub use gpu::{GpuProbe, GpuReading};
 
 /// A health **score**: a *decimal* on 0.0 (worst / F / red) .. 4.0 (best / A /
