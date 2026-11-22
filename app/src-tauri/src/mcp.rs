@@ -3456,6 +3456,23 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 "Started making the {group} mask of {file} (task {task}, shown in the Tasks panel; a few seconds). The model runs once and its selection is stored with the edit; when it finishes the mask is added to the photo's masks as ONE undoable step in the library history (history_undo, no scope). Check develop_get for the new mask (it adjusts nothing yet: set its local sliders with develop_set `masks`). If the photo is open in Develop it updates by itself."
             )))
         }
+        "develop.remove.run" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let file = text("filename").ok_or("filename is required: the photo to remove spots from (see frame_list).")?;
+            let source = frame_file(&dir, file).ok_or_else(|| format!("Not found in this collection: {file}. Use frame_list."))?;
+            // said now, not by a job that fails later: a spot stored with no model to fill it would sit unfilled
+            crate::fills_job::availability_for(args.and_then(|a| a.get("spots")), &storylight_library::subjects::model_dirs())?;
+            let spots = args.and_then(|a| a.get("spots")).cloned().ok_or("spots is required: a list of circles and brush strokes (an empty list with mode set takes them all away).")?;
+            let mut payload = json!({ "path": source.to_string_lossy(), "spots": spots, "actor": Actor::Assistant });
+            if let Some(m) = text("mode") {
+                payload["mode"] = json!(m);
+            }
+            let reply = bus_request(crate::commands::remove::RUN, payload)?;
+            let total = reply.get("spots").and_then(Value::as_u64).unwrap_or(0);
+            Ok(text_reply(format!(
+                "Stored the spots on {file}: {total} in its list now. The fill is made and drawn when the photo is open in the app (a few seconds, the first time the model starts a little longer); history_undo takes this call off as one step."
+            )))
+        }
         "develop.backdrop.smooth.run" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let names = strings("filenames");
