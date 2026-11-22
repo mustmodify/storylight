@@ -14,6 +14,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// Where a job stands in the queue, best first (the derived order is the serving
 /// order).
@@ -85,6 +86,36 @@ type Key = (Lane, u64, u64);
 struct Entry {
     job: Job,
     arrival: u64,
+    /// For the measuring line (#976): when the job was queued, its place then, how many jobs had been served by then, and whether a
+    /// collection hold ever skipped it.
+    pushed_at: Instant,
+    lane_at_push: Lane,
+    served_at_push: u64,
+    was_held: bool,
+}
+
+/// How long a job waited and what held it (#976), handed to the worker that takes it: [`take_wait`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaitInfo {
+    pub waited: Duration,
+    /// Its place when it was queued and when it was taken (the screen moving changes it).
+    pub lane_at_push: Lane,
+    pub lane_at_pop: Lane,
+    /// What held it: a lane limit that covered its lane while it waited (`"health"`, `"splash"`, ...), if any.
+    pub limit: Option<&'static str>,
+    /// A collection hold skipped it while it waited.
+    pub collection_held: bool,
+    /// Jobs served while it waited.
+    pub served_meanwhile: u64,
+}
+
+/// A lane limit's history: its lane, since when, and until when (None while it holds). Kept after it ends so a job that waited
+/// through it can say so.
+#[derive(Clone, Copy, Debug)]
+struct LimitSpan {
+    lane: Lane,
+    since: Instant,
+    until: Option<Instant>,
 }
 
 impl Entry {
@@ -107,6 +138,10 @@ struct State {
     /// Collections whose jobs are not served right now
     /// ([`WorkQueue::set_collection_hold`]), by canonical path.
     held: std::collections::HashSet<String>,
+    /// Every lane limit that has held, with when ([`WaitInfo::limit`]): a handful of static reasons, so it does not grow.
+    limit_log: HashMap<&'static str, LimitSpan>,
+    /// Jobs served so far, for [`WaitInfo::served_meanwhile`].
+    served: u64,
 }
 
 /// The queue. Cloning shares it.
@@ -127,6 +162,11 @@ impl WorkQueue {
     /// Queue a job. A photo already queued keeps one job: the wants are merged
     /// and it takes the better of the two places.
     pub fn push(&self, job: Job) {
+        self.push_at(job, Instant::now());
+    }
+
+    /// [`WorkQueue::push`] at a given time (a test's clock).
+    pub fn push_at(&self, job: Job, now: Instant) {
         let mut s = self.lock();
         if s.closed {
             return;
@@ -137,6 +177,7 @@ impl WorkQueue {
                 s.by_key.remove(&old_key);
                 old.job.want = old.job.want.merged(job.want);
                 if (job.lane, job.order) < (old.job.lane, old.job.order) {
+                    old.lane_at_push = old.lane_at_push.min(job.lane);
                     old.job.lane = job.lane;
                     old.job.order = job.order;
                     old.job.collection = job.collection;
@@ -147,7 +188,7 @@ impl WorkQueue {
             None => {
                 let arrival = s.next_arrival;
                 s.next_arrival += 1;
-                let e = Entry { job, arrival };
+                let e = Entry { lane_at_push: job.lane, job, arrival, pushed_at: now, served_at_push: s.served, was_held: false };
                 s.by_key.insert(e.key(), e.job.photo.clone());
                 s.jobs.insert(e.job.photo.clone(), e);
             }
@@ -162,11 +203,22 @@ impl WorkQueue {
     /// sleeps holding a job for it: work the limit keeps back just stays queued,
     /// so an `Open` job always finds a free worker.
     pub fn set_limit(&self, reason: &'static str, worst: Lane) {
+        self.set_limit_at(reason, worst, Instant::now());
+    }
+
+    /// [`WorkQueue::set_limit`] at a given time (a test's clock).
+    pub fn set_limit_at(&self, reason: &'static str, worst: Lane, now: Instant) {
         let mut s = self.lock();
         if worst == Lane::Background {
             s.limits.remove(reason);
+            if let Some(span) = s.limit_log.get_mut(reason) {
+                span.until.get_or_insert(now);
+            }
         } else {
-            s.limits.insert(reason, worst);
+            let was = s.limits.insert(reason, worst);
+            if was != Some(worst) {
+                s.limit_log.insert(reason, LimitSpan { lane: worst, since: now, until: None });
+            }
         }
         drop(s);
         self.inner.1.notify_all();
@@ -188,10 +240,11 @@ impl WorkQueue {
         self.inner.1.notify_all();
     }
 
-    fn take_first(s: &mut State, worst: Lane) -> Option<Job> {
+    fn take_first(s: &mut State, worst: Lane, now: Instant) -> Option<Job> {
         let limit = s.limits.values().copied().min().unwrap_or(Lane::Background);
         let allowed = worst.min(limit);
         let mut found = None;
+        let mut skipped: Vec<String> = Vec::new();
         for (&key, photo) in s.by_key.iter() {
             if key.0 > allowed {
                 break; // sorted: nothing behind it is better
@@ -202,19 +255,40 @@ impl WorkQueue {
                 found = Some(key);
                 break;
             }
+            skipped.push(photo.clone());
+        }
+        for p in skipped {
+            if let Some(e) = s.jobs.get_mut(&p) {
+                e.was_held = true;
+            }
         }
         let key = found?;
         let photo = s.by_key.remove(&key)?;
-        let job = s.jobs.remove(&photo).map(|e| e.job);
-        if job.is_some() {
-            s.running += 1;
-        }
-        job
+        let entry = s.jobs.remove(&photo)?;
+        s.running += 1;
+        s.served += 1;
+        // what held it: the strictest lane limit that covered its place and overlapped its wait (#976)
+        let limit = s
+            .limit_log
+            .iter()
+            .filter(|(_, span)| entry.lane_at_push.max(entry.job.lane) > span.lane && span.until.map_or(true, |u| u > entry.pushed_at))
+            .min_by(|a, b| a.1.lane.cmp(&b.1.lane).then(a.0.cmp(b.0)))
+            .map(|(r, _)| *r);
+        let info = WaitInfo {
+            waited: now.saturating_duration_since(entry.pushed_at),
+            lane_at_push: entry.lane_at_push,
+            lane_at_pop: entry.job.lane,
+            limit,
+            collection_held: entry.was_held,
+            served_meanwhile: s.served.saturating_sub(entry.served_at_push).saturating_sub(1),
+        };
+        LAST_WAIT.with(|w| w.set(Some(info)));
+        Some(entry.job)
     }
 
     /// The best job in `worst` or a better lane, without waiting.
     pub fn try_pop_up_to(&self, worst: Lane) -> Option<Job> {
-        Self::take_first(&mut self.lock(), worst)
+        Self::take_first(&mut self.lock(), worst, Instant::now())
     }
 
     /// The best job in `worst` or a better lane; waits for one. `None` once the
@@ -225,7 +299,7 @@ impl WorkQueue {
             if s.closed {
                 return None;
             }
-            if let Some(j) = Self::take_first(&mut s, worst) {
+            if let Some(j) = Self::take_first(&mut s, worst, Instant::now()) {
                 return Some(j);
             }
             s = self.inner.1.wait(s).unwrap_or_else(|e| e.into_inner());
@@ -308,8 +382,16 @@ impl WorkQueue {
 }
 
 thread_local! {
+    /// How long the job this thread last took waited (#976); [`take_wait`] reads and clears it.
+    static LAST_WAIT: Cell<Option<WaitInfo>> = const { Cell::new(None) };
     static ON_WORKER: Cell<bool> = const { Cell::new(false) };
     static BACKGROUND_JOB: Cell<bool> = const { Cell::new(false) };
+}
+
+/// How long the job this thread just popped waited, and what held it (#976): called once by whoever runs the job, right after the pop.
+/// `None` when this thread has not popped one (or already took it).
+pub fn take_wait() -> Option<WaitInfo> {
+    LAST_WAIT.with(|w| w.take())
 }
 
 /// Whether the calling worker is running a background job: one for the rest of the open
@@ -614,5 +696,62 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), [("x".to_string(), true)]);
         q.push(job("late", "a", Lane::Open, 0));
         assert!(q.is_empty(), "a closed queue takes no more");
+    }
+
+    /// #976: a job held by a lane limit says so when it is finally taken: the limit's name, how long, its place then and now.
+    #[test]
+    fn a_job_held_by_a_limit_reports_the_limit_and_how_long_it_waited() {
+        let q = WorkQueue::new();
+        let t0 = Instant::now();
+        q.set_limit_at("health", Lane::Open, t0);
+        q.push_at(job("p", "a", Lane::Collection, 0), t0 + Duration::from_millis(10));
+        assert!(q.try_pop_up_to(Lane::Background).is_none(), "held at red");
+        q.set_limit_at("health", Lane::Background, t0 + Duration::from_millis(900));
+        let taken = {
+            let mut s = q.lock();
+            WorkQueue::take_first(&mut s, Lane::Background, t0 + Duration::from_millis(1210))
+        };
+        assert!(taken.is_some());
+        let w = take_wait().expect("the wait of the job just taken");
+        assert_eq!((w.waited, w.limit, w.lane_at_push, w.lane_at_pop), (Duration::from_millis(1200), Some("health"), Lane::Collection, Lane::Collection));
+        assert!(!w.collection_held);
+        assert!(take_wait().is_none(), "read once");
+    }
+
+    /// A job nothing held reports no limit; a limit that ended before it was queued is not its reason; and a limit that does not
+    /// cover its lane (an Open job at red) is not either.
+    #[test]
+    fn a_limit_that_did_not_hold_the_job_is_not_named() {
+        let q = WorkQueue::new();
+        let t0 = Instant::now();
+        q.set_limit_at("splash", Lane::Open, t0);
+        q.set_limit_at("splash", Lane::Background, t0 + Duration::from_millis(100));
+        q.push_at(job("late", "a", Lane::Collection, 0), t0 + Duration::from_millis(200));
+        q.set_limit_at("health", Lane::Open, t0 + Duration::from_millis(300));
+        q.push_at(job("open", "a", Lane::Open, 0), t0 + Duration::from_millis(310));
+        let mut s = q.lock();
+        WorkQueue::take_first(&mut s, Lane::Background, t0 + Duration::from_millis(320)).unwrap();
+        assert_eq!(take_wait().unwrap().limit, None, "the Open job is inside the health limit's lane");
+        s.limits.clear();
+        WorkQueue::take_first(&mut s, Lane::Background, t0 + Duration::from_millis(330)).unwrap();
+        assert_eq!(take_wait().unwrap().limit, Some("health"), "the Collection job waited through the health limit (splash ended before it was queued)");
+    }
+
+    /// A collection hold that skipped a job is named, and the jobs served while it waited are counted.
+    #[test]
+    fn a_collection_hold_and_the_jobs_served_meanwhile_are_reported() {
+        let q = WorkQueue::new();
+        let t0 = Instant::now();
+        q.push_at(job("held", "a", Lane::Collection, 0), t0);
+        q.push_at(job("other", "b", Lane::Collection, 1), t0);
+        q.set_collection_hold("a", true);
+        assert_eq!(q.try_pop_up_to(Lane::Background).unwrap().photo, "other");
+        take_wait();
+        q.set_collection_hold("a", false);
+        let j = q.try_pop_up_to(Lane::Background).unwrap();
+        assert_eq!(j.photo, "held");
+        let w = take_wait().unwrap();
+        assert!(w.collection_held, "{w:?}");
+        assert_eq!(w.served_meanwhile, 1, "one job went first while it waited");
     }
 }

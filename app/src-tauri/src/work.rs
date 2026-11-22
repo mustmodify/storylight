@@ -18,7 +18,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use storylight_bus::{Filter, Subscription};
 use storylight_catalog::Catalog;
@@ -140,6 +140,38 @@ pub fn user_in_develop() -> bool {
 }
 
 static FOCUS: Mutex<Option<Focus>> = Mutex::new(None);
+
+thread_local! {
+    /// A buffer the on-screen lookups build their key in, so a lookup allocates nothing after the first on a thread (#976: the thumbnail
+    /// permit's hot path).
+    static KEY_BUF: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// `path` in the canonical key form ([`canon`]) written into `buf`: forward slashes, ASCII-lowercased, no trailing separator.
+fn canon_into(buf: &mut String, path: &str) {
+    buf.clear();
+    buf.extend(path.chars().map(|c| if c == '\\' { '/' } else { c.to_ascii_lowercase() }));
+    while buf.ends_with('/') {
+        buf.pop();
+    }
+}
+
+/// Whether the photo is on screen by the work queue's own reckoning: the open stack, the photo in Develop, or a stack on screen (the
+/// page's last `attention/set`). `None` before the page has reported anything. Allocation-free after the first call on a thread, and
+/// takes only the focus lock, which the page's thread never does (#976: stamped on a thumbnail's permit wait).
+pub fn photo_on_screen(path: &str) -> Option<bool> {
+    KEY_BUF.with(|b| {
+        let mut b = b.borrow_mut();
+        canon_into(&mut b, path);
+        lock(&FOCUS).as_ref().map(|f| f.open.contains(b.as_str()) || f.visible.contains_key(b.as_str()))
+    })
+}
+
+/// Whether the collection at `path` is the one the user is looking at. `None` before the page has reported anything.
+pub fn collection_on_screen(path: &str) -> Option<bool> {
+    let key = canon(path);
+    lock(&FOCUS).as_ref().map(|f| f.collection.as_deref() == Some(key.as_str()))
+}
 
 /// Take the focus from an `attention/set` payload. `open` (a list of paths) names
 /// the open stack, `visible` the frames of the stacks on screen, `collection` the
@@ -970,10 +1002,69 @@ impl Env {
     }
 }
 
-/// What a worker does with a job.
+/// What a worker does with a job: runs it, and says how long it waited and what held it (#976, the measuring line: nothing here changes
+/// what runs or when).
 fn run(job: Job) {
     static ENV: OnceLock<Env> = OnceLock::new();
-    step(&job, ENV.get_or_init(Env::real));
+    let wait = lib::work::take_wait(); // set by the pop that gave this worker the job
+    let started = Instant::now();
+    let outcome = step(&job, ENV.get_or_init(Env::real));
+    if let (Some(wait), Some(outcome)) = (wait, outcome) {
+        report_wait(&job, &wait, &outcome, started.elapsed());
+    }
+}
+
+/// Today's lane names, for the measuring line's `place`.
+fn lane_name(l: Lane) -> &'static str {
+    match l {
+        Lane::Action => "Action",
+        Lane::Open => "Open",
+        Lane::Visible => "Visible",
+        Lane::Collection => "Collection",
+        Lane::Background => "Background",
+    }
+}
+
+/// On screen by the queue's own reckoning: a lane the user is looking at or waiting on.
+fn lane_on_screen(l: Lane) -> bool {
+    l <= Lane::Visible
+}
+
+/// What held a job (#976): a lane limit's name (`health` is red, said so), a collection hold, the jobs served first, or nothing.
+fn wait_reason(w: &lib::work::WaitInfo, outcome: &StepOutcome) -> String {
+    match (w.limit, w.collection_held) {
+        (Some("health"), _) => "health:red".to_string(),
+        (Some(other), _) => other.to_string(),
+        (None, true) => "collection-hold".to_string(),
+        (None, false) if outcome.throttled > Duration::ZERO => "health:orange".to_string(),
+        (None, false) if w.served_meanwhile > 0 => format!("queue-behind:{}", w.served_meanwhile),
+        (None, false) => "none".to_string(),
+    }
+}
+
+/// Count a finished job's wait and, when it is over 100 ms, write its line. The wait is the time in the queue plus the time the orange
+/// trickle held it before it ran (`throttled`).
+fn report_wait(job: &Job, w: &lib::work::WaitInfo, outcome: &StepOutcome, ran: Duration) {
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let waited = ms(w.waited) + ms(outcome.throttled);
+    let (kind, subject_kind) = (outcome.kind, if job.want.signature { "stack" } else { "photo" });
+    crate::sched_wait::record(&crate::sched_wait::Wait {
+        kind,
+        subject_kind,
+        subject: &canon(&job.photo),
+        place: lane_name(w.lane_at_pop),
+        reason: &wait_reason(w, outcome),
+        on_screen_start: Some(lane_on_screen(w.lane_at_push)),
+        on_screen_end: Some(lane_on_screen(w.lane_at_pop)),
+        waited_ms: waited,
+        ran_ms: Some((ms(ran) - ms(outcome.throttled)).max(0.0)),
+    });
+}
+
+/// What a step ran: the kind of the pass it served (as `task.start` names it) and how long the orange trickle held it first.
+struct StepOutcome {
+    kind: &'static str,
+    throttled: Duration,
 }
 
 /// Raw-check frames waiting for a worker: the photo's path and where the answer goes.
@@ -1006,7 +1097,7 @@ fn raw_clip_on(queue: &WorkQueue, collection: &str, path: &Path) -> Option<lib::
 /// Measure the job's photo once and hand the measurement to every pass of its
 /// collection that still wants it; fingerprint it once for the grouping scans;
 /// count its raw if the raw check asked.
-fn step(job: &Job, env: &Env) {
+fn step(job: &Job, env: &Env) -> Option<StepOutcome> {
     let wants_measure = job.want.sharp || job.want.stats || job.want.blown || job.want.subjects;
     let key = canon(&job.collection);
     let runs: Vec<Arc<dyn Run>> = if wants_measure || job.want.signature {
@@ -1018,12 +1109,16 @@ fn step(job: &Job, env: &Env) {
     let scans = if job.want.signature { scans } else { Vec::new() };
     let chores = if wants_measure { chores } else { Vec::new() };
     if scans.is_empty() && chores.is_empty() && !job.want.raw_blown {
-        return;
+        return None;
     }
+    let kind = scans.first().or(chores.first()).map_or("rawcheck", |r| r.kind());
+    let mut throttled = Duration::ZERO;
     // The user is waiting for an Action or Open job: the health trickle holds
     // back background work, not that (principle 3).
     if job.lane > Lane::Open {
+        let t = Instant::now();
         (env.throttle)(scans.first().or(chores.first()).map_or(0, |r| r.task()));
+        throttled = t.elapsed();
     }
     if job.want.raw_blown {
         let clip = (env.raw_clip)(Path::new(&job.photo));
@@ -1045,7 +1140,7 @@ fn step(job: &Job, env: &Env) {
         }
     }
     if chores.is_empty() {
-        return;
+        return Some(StepOutcome { kind, throttled });
     }
     let m = (env.measure)(Path::new(&job.photo));
     for run in chores {
@@ -1054,6 +1149,7 @@ fn step(job: &Job, env: &Env) {
             finish(&run, env);
         }
     }
+    Some(StepOutcome { kind, throttled })
 }
 
 // ---- the grouping scan

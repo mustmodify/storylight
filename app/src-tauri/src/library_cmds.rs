@@ -2190,6 +2190,7 @@ pub async fn exif_pass(catalog: std::sync::Arc<storylight_catalog::Catalog>, pat
         move |task| {
             // Decide by the stored dimensions (v12), not exif: images indexed before
             // v12 have exif but no width, so this re-reads them once to backfill.
+            crate::tasks::set_subject(task, &dir); // for the health pause's "on screen" (#976)
             let skip = catalog.paths_with_dims(&dir).unwrap_or_default();
             // Count and progress only: this pass shares the index pool with
             // grouping, so it takes no per-frame throttle (see `lib::FrameHooks`).

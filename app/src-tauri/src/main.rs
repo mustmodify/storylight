@@ -28,6 +28,7 @@ mod pause;
 mod privacy;
 mod reach;
 mod resume;
+mod sched_wait;
 mod exif_queue;
 mod ingest_cmds;
 mod landing;
@@ -2504,7 +2505,7 @@ async fn rendered_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     if let Some(win) = win {
         // A window at 1:1 (zoomed past the rendered picture, #636): drawn, never kept.
         let Some(win) = win else { return thumb_not_found() };
-        let permit = tasks::acquire(tasks::Resource::GpuDecode).await;
+        let permit = tasks::acquire_as(tasks::Resource::GpuDecode, "rendered", Some(&path)).await;
         let c = cat.clone();
         let made = tauri::async_runtime::spawn_blocking(move || rendered::render_window(&c, &path, win)).await;
         drop(permit);
@@ -2527,7 +2528,7 @@ async fn rendered_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     if let Ok(Some(bytes)) = tauri::async_runtime::spawn_blocking(move || rendered::cached(&c, &p, px)).await {
         return thumb_ok(bytes);
     }
-    let permit = tasks::acquire(tasks::Resource::GpuDecode).await;
+    let permit = tasks::acquire_as(tasks::Resource::GpuDecode, "rendered", Some(&path)).await;
     let c = cat.clone();
     let made = tauri::async_runtime::spawn_blocking(move || rendered::render(&c, &path, px)).await;
     drop(permit);
@@ -2621,7 +2622,7 @@ async fn thumb_plain_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     // Miss: generate under the GpuDecode admission cap. thumbnail_cached
     // re-checks the cache first, so requests racing on the same tile mostly
     // collapse to one decode.
-    let permit = tasks::acquire(tasks::Resource::GpuDecode).await;
+    let permit = tasks::acquire_as(tasks::Resource::GpuDecode, "thumb", Some(&path)).await;
     let record = path.clone();
     let made = tauri::async_runtime::spawn_blocking(move || {
         // While the splash is up, Home's first thumbnails (~146 misses of 0.4-2.5 s each at JW's 12-11 launch: Home's tiles
