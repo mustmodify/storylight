@@ -423,7 +423,6 @@ function slCarryOverHome(recs) {
   const THEMES = SL_THEMES, ACCENT = SL_ACCENT;
   const palKey = THEMES.includes(host.dataset.theme) ? host.dataset.theme : THEMES[(Math.random() * 3) | 0];
   host.dataset.theme = palKey;
-  window.slSplashTheme = palKey;   // this launch's pick: the app's aurora follows it (#137)
   const MODES = ["aurora", "caustics", "waves", "prism"];
   const mode = MODES[(Math.random() * MODES.length) | 0];
   host.style.setProperty("--sl-accent", ACCENT[palKey]);
