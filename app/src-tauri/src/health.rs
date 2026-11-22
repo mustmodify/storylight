@@ -350,6 +350,10 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
                     "health": serde_json::to_value(&health).unwrap_or(serde_json::Value::Null),
                 }),
             );
+            // one line each time the SHOWN band changes (#962), so the chip changes per hour can be counted from the log
+            if let Some(from) = last_band {
+                crate::applog::sys(&format!("health: shown band {from:?} -> {band:?}"));
+            }
             last_band = Some(band);
         }
         std::thread::sleep(SAMPLE_EVERY);

@@ -239,6 +239,21 @@ trait Run: Send + Sync {
     fn joins_the_running_one(&self) -> bool {
         true
     }
+    /// How long the pass's task stays open after its last piece of work (#963): a chore that keeps finding a little work is ONE task, not a
+    /// new one for each crumb. `None`: the task ends with the pass.
+    fn linger(&self) -> Option<std::time::Duration> {
+        None
+    }
+    /// The pass's body, for a pass that lingers.
+    fn body(&self) -> Option<&Body> {
+        None
+    }
+    /// More photos for the pass while its task is open: returns those that were new to it (the others were already its own).
+    fn absorb(&self, _files: &[PathBuf]) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    /// The pass has run out of work and its task now lingers: store what is waiting.
+    fn on_idle(&self) {}
 }
 
 /// Jobs of the chores sort after every scan job of the lane: grouping first.
@@ -252,9 +267,29 @@ struct Body {
     todo: Mutex<HashSet<String>>,
     label: String,
     started: Instant,
+    /// When the pass ran out of work and its task began to linger (#963); `None` while it has some.
+    idle_since: Mutex<Option<Instant>>,
 }
 
 impl Body {
+    /// The pass has no work left: its task begins to linger. False when it already was.
+    fn go_idle(&self) -> bool {
+        let mut idle = lock(&self.idle_since);
+        if idle.is_some() {
+            return false;
+        }
+        *idle = Some(Instant::now());
+        true
+    }
+    /// Work arrived: the task is open again.
+    fn resume(&self) {
+        *lock(&self.idle_since) = None;
+    }
+    /// How long the task has lingered; `None` when it has work.
+    fn idle_for(&self) -> Option<std::time::Duration> {
+        lock(&self.idle_since).map(|t| t.elapsed())
+    }
+
     fn new(kind: &'static str, verb: &str, collection: &str, files: &[PathBuf]) -> Body {
         let label = crate::applog::base(collection).to_string();
         let active = tasks::Active::start(&tasks::Spec {
@@ -272,6 +307,7 @@ impl Body {
             todo: Mutex::new(files.iter().map(|p| p.to_string_lossy().into_owned()).collect()),
             label,
             started: Instant::now(),
+            idle_since: Mutex::new(None),
         }
     }
 
@@ -327,6 +363,12 @@ fn launch(queue: &WorkQueue, run: Arc<dyn Run>, files: &[PathBuf]) -> u64 {
         finish(&run, &Env::real());
         return run.task();
     }
+    queue_jobs(queue, &run, files);
+    run.task()
+}
+
+/// A job a file for `run`, in the lanes its photos rank into.
+fn queue_jobs(queue: &WorkQueue, run: &Arc<dyn Run>, files: &[PathBuf]) {
     let want = if run.wants_fingerprint() {
         Want { signature: true, ..Default::default() }
     } else {
@@ -338,10 +380,60 @@ fn launch(queue: &WorkQueue, run: Arc<dyn Run>, files: &[PathBuf]) -> u64 {
         let (lane, order) = rank(&photo, run.collection(), base, run.order_base() + i as u64);
         queue.push(Job { lane, photo, collection: run.collection().to_string(), want, order });
     }
-    run.task()
+}
+
+/// More work for the pass of `kind` on `collection` that is still open or lingering (#963): its new photos are queued and join its task, whose
+/// total grows. The task of the pass, or `None` when there is no such pass (a user's action is never a chore's pass, so it never joins one).
+fn join_running(queue: &WorkQueue, kind: &str, collection: &str, files: &[PathBuf]) -> Option<u64> {
+    let key = canon(collection);
+    let all = registry();
+    let run = all.iter().find(|r| r.kind() == kind && r.linger().is_some() && canon(r.collection()) == key)?.clone();
+    let new = run.absorb(files);
+    if !new.is_empty() {
+        if let Some(body) = run.body() {
+            body.resume();
+        }
+        queue_jobs(queue, &run, &new);
+    }
+    Some(run.task())
 }
 
 fn finish(run: &Arc<dyn Run>, env: &Env) {
+    if let (Some(linger), Some(body)) = (run.linger(), run.body()) {
+        if !linger.is_zero() {
+            // the pass is out of work, and its task stays open for a linger (#963): work that arrives meanwhile joins it
+            if body.go_idle() {
+                run.on_idle();
+                let run = run.clone();
+                let _ = std::thread::Builder::new().name("storylight-linger".into()).spawn(move || {
+                    let mut wait = linger;
+                    loop {
+                        std::thread::sleep(wait);
+                        let all = registry();
+                        match run.body().and_then(|b| b.idle_for()) {
+                            None => return, // work came: the task is open again, and the pass's next finish starts its own timer
+                            Some(idle) if idle < linger => wait = linger - idle,
+                            Some(_) => {
+                                // leave the registry under the same lock a joining photo takes, so none joins a pass that is ending
+                                let mut all = all;
+                                let task = run.task();
+                                let Some(i) = all.iter().position(|r| r.task() == task) else { return };
+                                all.remove(i);
+                                drop(all);
+                                run.complete(&Env::real());
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+            return;
+        }
+    }
+    end_pass(run, env);
+}
+
+fn end_pass(run: &Arc<dyn Run>, env: &Env) {
     let task = run.task();
     let mut all = registry();
     let Some(i) = all.iter().position(|r| r.task() == task) else { return }; // finished by another worker
@@ -486,12 +578,17 @@ type StatsRows = Vec<(String, lib::ImageStats)>;
 /// that and 200 can gather in well under 5 ms; the gap is explicit, not left to
 /// the arrival rate.
 const SINK_ROWS: usize = 200;
+/// How long the stats task stays open after its last photo (#963): JW's 11-15 log had it start and end about 3,800 times, every ~0.5 s while he browsed.
+const STATS_LINGER: std::time::Duration = std::time::Duration::from_secs(5);
 const SINK_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
 const SINK_GAP: std::time::Duration = std::time::Duration::from_millis(5);
 
 struct StatsRun {
     body: Body,
-    total: usize,
+    /// The photos the pass has been given: grows as work joins it while its task is open (#963).
+    total: std::sync::atomic::AtomicUsize,
+    /// How long its task stays open after the last photo (#963); zero ends it with the pass.
+    linger: std::time::Duration,
     /// Rows waiting for their transaction, and when the oldest arrived.
     pending: Mutex<(StatsRows, Option<Instant>)>,
     stored: std::sync::atomic::AtomicUsize,
@@ -537,6 +634,26 @@ impl Run for StatsRun {
     fn lane(&self) -> Lane {
         Lane::Collection
     }
+    fn linger(&self) -> Option<std::time::Duration> {
+        Some(self.linger)
+    }
+    fn body(&self) -> Option<&Body> {
+        Some(&self.body)
+    }
+    fn absorb(&self, files: &[PathBuf]) -> Vec<PathBuf> {
+        let mut todo = lock(&self.body.todo);
+        let new: Vec<PathBuf> = files.iter().filter(|p| todo.insert(p.to_string_lossy().into_owned())).cloned().collect();
+        drop(todo);
+        if !new.is_empty() {
+            let total = self.total.fetch_add(new.len(), std::sync::atomic::Ordering::SeqCst) + new.len();
+            tasks::set_total(self.body.task, total);
+        }
+        new
+    }
+    fn on_idle(&self) {
+        let rest = std::mem::take(&mut lock(&self.pending).0);
+        self.flush(rest);
+    }
     fn record(&self, photo: &str, m: &lib::Measured, _env: &Env) -> (bool, bool) {
         // The photo is taken off the list and its row put with the waiting rows under ONE hold of the rows' lock (#825): another worker
         // that takes the last photo sees the list empty, ends the pass and stores what waits, and that must include this row. With the
@@ -558,7 +675,7 @@ impl Run for StatsRun {
         if let Some(batch) = ready {
             self.flush(batch);
         }
-        tasks::progress(self.body.task, self.body.done_count(self.total));
+        tasks::progress(self.body.task, self.body.done_count(self.total.load(std::sync::atomic::Ordering::SeqCst)));
         (true, over)
     }
     fn complete(&self, _env: &Env) {
@@ -590,7 +707,7 @@ pub fn start_stats(catalog: Arc<Catalog>, collection: &str, skip: &HashSet<Strin
 }
 
 fn begin_stats(queue: &WorkQueue, collection: &str, skip: &HashSet<String>, store: Box<dyn Fn(StatsRows) + Send + Sync>) -> u64 {
-    begin_stats_batched(queue, collection, skip, store, SINK_ROWS, SINK_EVERY, SINK_GAP)
+    begin_stats_batched(queue, collection, skip, store, SINK_ROWS, SINK_EVERY, SINK_GAP, STATS_LINGER)
 }
 
 /// [`begin_stats`] with the sink's two limits given, so a test can see each.
@@ -602,11 +719,17 @@ fn begin_stats_batched(
     rows: usize,
     every: std::time::Duration,
     gap: std::time::Duration,
+    linger: std::time::Duration,
 ) -> u64 {
     let files = lib::media_files_under(collection, skip);
+    // a pass of this collection that is open or lingering takes the new photos into its own task (#963)
+    if let Some(task) = join_running(queue, "stats", collection, &files) {
+        return task;
+    }
     let run = Arc::new(StatsRun {
         body: Body::new("stats", "Analyzing photos", collection, &files),
-        total: files.len(),
+        total: std::sync::atomic::AtomicUsize::new(files.len()),
+        linger,
         pending: Mutex::new((Vec::new(), None)),
         stored: std::sync::atomic::AtomicUsize::new(0),
         rows,
@@ -1275,7 +1398,7 @@ mod tests {
             lib::measured_with_stats_probe(lib::ImageStats::default())
         });
         let (q, env) = (WorkQueue::new(), Arc::new(env));
-        begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(|_| {}), 200, Duration::from_secs(3600), Duration::ZERO);
+        begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(|_| {}), 200, Duration::from_secs(3600), Duration::ZERO, Duration::ZERO);
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
             move |j| step(&j, &env)
@@ -1356,6 +1479,69 @@ mod tests {
         workers.stop();
         assert_eq!(measured.load(SeqCst), 3, "three photos, three measurements, not six");
         assert!(stored.lock().unwrap().is_empty(), "these frames have no tone measurement, so nothing is stored (no empty transaction)");
+    }
+
+    /// The tasks of the stats kind for the folder `dir` (a label ends in its name), oldest first.
+    fn stats_tasks(dir: &str) -> Vec<crate::tasks::TaskInfo> {
+        let base = crate::applog::base(dir).to_string();
+        crate::tasks::list().into_iter().filter(|t| t.kind == "stats" && t.label.ends_with(&base)).collect()
+    }
+
+    /// Run every job on the queue now (a stub measures), so a small pass ends.
+    fn run_queue(q: &WorkQueue, env: &Env) {
+        while let Some(j) = q.try_pop_up_to(Lane::Background) {
+            step(&j, env);
+        }
+    }
+
+    /// #963: a chore that keeps finding a little work is ONE task. Twenty small stats batches 0.1 s apart make one task (one task/started, one
+    /// task/done), which stays open while the work keeps coming and closes a linger after the last piece of it.
+    #[test]
+    fn twenty_small_stats_batches_are_one_task_that_closes_after_the_last() {
+        let dir = folder("crumbs", &["a.jpg"]);
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let (q, env) = (WorkQueue::new(), stub_env(&published, &measured));
+        let linger = Duration::from_millis(600);
+        let store = || -> Box<dyn Fn(StatsRows) + Send + Sync> { Box::new(|_| {}) };
+        for i in 0..20 {
+            let name = format!("n{i}.jpg");
+            std::fs::write(std::path::Path::new(&dir).join(&name), b"x").unwrap(); // one new frame a batch
+            let skip: HashSet<String> = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| !e.path().to_string_lossy().ends_with(&name)).map(|e| storylight_ingest::pathkey::key_from_path(&e.path())).collect();
+            begin_stats_batched(&q, &dir, &skip, store(), SINK_ROWS, SINK_EVERY, Duration::ZERO, linger);
+            run_queue(&q, &env);
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        let tasks = stats_tasks(&dir);
+        assert_eq!(tasks.len(), 1, "twenty small batches are one task: found");
+        assert_eq!(tasks[0].state, "running", "and it is still open while the work keeps coming");
+        assert_eq!(tasks[0].total, 20, "its total grew as the work joined");
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(stats_tasks(&dir)[0].state, "running", "it does not close until a linger has passed since the last piece of work");
+        eventually("the task to close after the linger", || stats_tasks(&dir)[0].state == "done");
+        assert_eq!(stats_tasks(&dir).len(), 1);
+        eventually("the run to leave the registry", || registry().iter().all(|r| canon(r.collection()) != canon(&dir)));
+    }
+
+    /// #963: a user's action never joins a chore's task: another task of the same kind that is not a chore pass stays its own.
+    #[test]
+    fn a_users_action_never_joins_a_chores_task() {
+        let dir = folder("crumbs-action", &["a.jpg"]);
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let (q, env) = (WorkQueue::new(), stub_env(&published, &measured));
+        let action = crate::tasks::Active::start(&crate::tasks::Spec {
+            kind: "stats",
+            label: format!("Analyzing photos {}", crate::applog::base(&dir)),
+            resource: crate::tasks::Resource::IndexCpu,
+            class: crate::tasks::Class::Action,
+            total: 1,
+            writes_disk: false,
+        });
+        let chore = begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(|_| {}), SINK_ROWS, SINK_EVERY, Duration::ZERO, Duration::from_millis(100));
+        assert_ne!(chore, action.id(), "the chore pass made its own task");
+        run_queue(&q, &env);
+        eventually("the chore's task to close", || crate::tasks::list().iter().any(|t| t.id == chore && t.state == "done"));
+        assert!(crate::tasks::list().iter().any(|t| t.id == action.id() && t.state == "running"), "the action's task was not touched");
+        action.finish("done");
     }
 
     /// #45 B3a: the post-import analysis queues at Background (nothing on screen
@@ -1526,7 +1712,7 @@ mod tests {
         let batches = Arc::new(Mutex::new(Vec::<usize>::new()));
         let b = batches.clone();
         // only the SIZE decides here (#825): the production time limit would split a batch whenever a loaded machine was slow
-        begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(move |rows| b.lock().unwrap().push(rows.len())), 200, Duration::from_secs(3600), Duration::ZERO);
+        begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(move |rows| b.lock().unwrap().push(rows.len())), 200, Duration::from_secs(3600), Duration::ZERO, Duration::ZERO);
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
             move |j| step(&j, &env)
@@ -1547,7 +1733,7 @@ mod tests {
         let (q, env) = (WorkQueue::new(), Arc::new(stats_env(&published, &measured)));
         let batches = Arc::new(Mutex::new(Vec::<usize>::new()));
         let b = batches.clone();
-        begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(move |rows| b.lock().unwrap().push(rows.len())), 1000, Duration::ZERO, Duration::ZERO);
+        begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(move |rows| b.lock().unwrap().push(rows.len())), 1000, Duration::ZERO, Duration::ZERO, Duration::ZERO);
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
             move |j| step(&j, &env)
@@ -1582,6 +1768,7 @@ mod tests {
             1,
             Duration::from_secs(60),
             gap,
+            Duration::ZERO,
         );
         let workers = Workers::start(&q, 4, {
             let env = env.clone();
