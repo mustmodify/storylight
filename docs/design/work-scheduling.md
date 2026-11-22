@@ -545,7 +545,9 @@ switches per row either (JW 215): the behaviours below are derived from these fa
   health. Optional." Within one place, and only there, work whose heavy resource (from the harness's per-resource
   class) is healthy now goes ahead of earlier work whose heavy resource is strained (from the health sample's
   per-resource readings: processor, memory, graphics memory, disk busy, #975). It never moves work across places. It is
-  part of the pure function in A1, inert until 0b's per-resource classes exist, and switched on per kind as they land.
+  part of the pure function in A1. It starts from what each task already declares today (`tasks::Spec.resource`: one of
+  IndexCpu, GpuDecode, CatalogWrite, Io, written by hand, about 114 sites; commands declare none). The harness's measured
+  per-resource classes replace those declarations kind by kind as they land, and add memory, which no declaration names.
 - **Workers.** For places 1 and 2, the worker count follows the machine: more when green, fewer when red (JW's point 5).
   It also follows the disk: a spinning disk can get slower with more readers, so its count comes from the harness, not
   the core count (JW's point 9: thumbnails first).
