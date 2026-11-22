@@ -266,6 +266,7 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
 
         let health = mon.sample();
         let load = mon.read_load(); // #975: this thread only; a counter that fails reads None
+        crate::sched_wait::flush_if_due(); // #976: the waits' roll-up, at most once a second
         // OTHER programs' load (the machine's busy share less ours): the splash says so when it is over 70% for 3 s (#966)
         let (busy_share, own_share) = mon.cpu_shares();
         let others_share = (busy_share - own_share).max(0.0);
