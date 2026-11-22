@@ -6,6 +6,7 @@ pub mod buildload;
 pub mod class;
 pub mod cli;
 pub mod guard;
+pub mod kinds;
 pub mod harness;
 pub mod plan;
 pub mod probe;

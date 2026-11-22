@@ -64,7 +64,24 @@ item `i` of the whole photo list. Register it in `main.rs`. Re-run (full, not `-
 counts or priorities change, when a new kind of background work is added, after a big change to the build or the machine, and before
 the Tech Lead changes a gate's thresholds.
 
+## The kinds
+
+Each is a call into the crate that does the work in the app, over photos read from `--photos` (all its photo files, recursively; a run past the end of them wraps round, so a small folder still feeds ten slices, at the price of warmer file caches):
+
+| kind | what an item is |
+|---|---|
+| thumb | a 320 px JPEG thumbnail of one photo (`storylight_ingest::thumbnail_jpeg`) |
+| preview | the embedded preview of one raw, decoded (`preview_rgba8`) |
+| exif | one file's EXIF read (`capture::read_exif`) |
+| sharpness | one photo's sharpness assessment (`assess_sharpness`; its cache goes to the scratch folder) |
+| stackscore | six frames ranked as one stack (`rank_stack`) |
+| fingerprint | one frame's grouping signature (`fingerprint_frame`) |
+| embed | one photo's image embedding on the CPU (`describe::embed_of_decoded`); needs the models: set `STORYLIGHT_MODELS` to the folder that holds them (read only) or the kind is skipped |
+| develop-decode | one raw decoded as Develop opens it (`Viewport::decode_raw`); needs a raw among the photos |
+
+The catalog kinds, the GPU render fill, and the per-disk readings come in the later slices of #980.
+
 ## Status
 
-Slice 1 of #980: the core (percentiles, classes, run plan, guard, probe, sampler, build load, report) and the fake kind. The kinds
-come in slices 2 to 4 (file-only kinds; catalog kinds; GPU kinds and per-disk readings); the real run and its write-up are slice 5.
+Slices 1 and 2 of #980: the core, and the file-only kinds above. The catalog kinds, the GPU kinds and per-disk readings are slices 3 and 4; the
+real run and its write-up are slice 5.

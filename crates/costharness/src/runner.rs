@@ -15,6 +15,10 @@ pub trait Kind: Sync {
     fn name(&self) -> &'static str;
     /// How many items run at once: what the app runs this kind with.
     fn workers(&self) -> usize;
+    /// Whether this kind can run at all here (a model file, a raw among the photos); the harness leaves out one that says no.
+    fn prepare(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
     fn run_item(&self, global_index: usize) -> anyhow::Result<()>;
 }
 
