@@ -111,7 +111,7 @@ impl Spot {
     }
 
     /// The spot's own bytes, for a cache key.
-    fn key_bytes(&self) -> Vec<u8> {
+    pub fn key_bytes(&self) -> Vec<u8> {
         let mut b = Vec::new();
         let mut f = |x: f32| b.extend_from_slice(&x.to_bits().to_le_bytes());
         f(self.feather);
