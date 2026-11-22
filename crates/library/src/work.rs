@@ -86,12 +86,10 @@ type Key = (Lane, u64, u64);
 struct Entry {
     job: Job,
     arrival: u64,
-    /// For the measuring line (#976): when the job was queued, its place then, how many jobs had been served by then, and whether a
-    /// collection hold ever skipped it.
+    /// For the measuring line (#976): when the job was queued, its place then, and how many jobs had been served by then.
     pushed_at: Instant,
     lane_at_push: Lane,
     served_at_push: u64,
-    was_held: bool,
 }
 
 /// How long a job waited and what held it (#976), handed to the worker that takes it: [`take_wait`].
@@ -138,6 +136,9 @@ struct State {
     held: std::collections::HashSet<String>,
     /// Every lane limit that has held, with when ([`WaitInfo::limit`]): a handful of static reasons, so it does not grow.
     limit_log: HashMap<&'static str, LimitSpan>,
+    /// Every collection hold, by canonical key: None while it holds, else when it was lifted ([`WaitInfo::collection_held`]). One entry
+    /// per collection ever held, so it does not grow with the jobs.
+    hold_log: HashMap<String, Option<Instant>>,
     /// Jobs served so far, for [`WaitInfo::served_meanwhile`].
     served: u64,
 }
@@ -186,7 +187,7 @@ impl WorkQueue {
             None => {
                 let arrival = s.next_arrival;
                 s.next_arrival += 1;
-                let e = Entry { lane_at_push: job.lane, job, arrival, pushed_at: now, served_at_push: s.served, was_held: false };
+                let e = Entry { lane_at_push: job.lane, job, arrival, pushed_at: now, served_at_push: s.served };
                 s.by_key.insert(e.key(), e.job.photo.clone());
                 s.jobs.insert(e.job.photo.clone(), e);
             }
@@ -227,12 +228,19 @@ impl WorkQueue {
     /// worker parks for it; the other collections' jobs go on. Held for good until
     /// released.
     pub fn set_collection_hold(&self, collection: &str, held: bool) {
+        self.set_collection_hold_at(collection, held, Instant::now());
+    }
+
+    /// [`WorkQueue::set_collection_hold`] at a given time (a test's clock).
+    pub fn set_collection_hold_at(&self, collection: &str, held: bool, now: Instant) {
         let key = storylight_ingest::pathkey::canon(collection);
         let mut s = self.lock();
         if held {
-            s.held.insert(key);
-        } else {
-            s.held.remove(&key);
+            if s.held.insert(key.clone()) {
+                s.hold_log.insert(key, None);
+            }
+        } else if s.held.remove(&key) {
+            s.hold_log.insert(key, Some(now));
         }
         drop(s);
         self.inner.1.notify_all();
@@ -242,7 +250,6 @@ impl WorkQueue {
         let limit = s.limits.values().copied().min().unwrap_or(Lane::Background);
         let allowed = worst.min(limit);
         let mut found = None;
-        let mut skipped: Vec<String> = Vec::new();
         for (&key, photo) in s.by_key.iter() {
             if key.0 > allowed {
                 break; // sorted: nothing behind it is better
@@ -252,12 +259,6 @@ impl WorkQueue {
             if !held {
                 found = Some(key);
                 break;
-            }
-            skipped.push(photo.clone());
-        }
-        for p in skipped {
-            if let Some(e) = s.jobs.get_mut(&p) {
-                e.was_held = true;
             }
         }
         let key = found?;
@@ -277,7 +278,9 @@ impl WorkQueue {
             lane_at_push: entry.lane_at_push,
             lane_at_pop: entry.job.lane,
             limit,
-            collection_held: entry.was_held,
+            // a hold of its collection that overlapped its wait: one lookup, no scan of the queue
+            collection_held: !s.hold_log.is_empty()
+                && s.hold_log.get(&storylight_ingest::pathkey::canon(&entry.job.collection)).is_some_and(|until| until.map_or(true, |u| u > entry.pushed_at)),
             served_meanwhile: s.served.saturating_sub(entry.served_at_push).saturating_sub(1),
         };
         LAST_WAIT.with(|w| w.set(Some(info)));
@@ -735,21 +738,30 @@ mod tests {
         assert_eq!(take_wait().unwrap().limit, Some("health"), "the Collection job waited through the health limit (splash ended before it was queued)");
     }
 
-    /// A collection hold that skipped a job is named, and the jobs served while it waited are counted.
+    /// A collection hold that overlapped a job's wait is named, one that ended before the job was queued is not, and the jobs served
+    /// while it waited are counted.
     #[test]
-    fn a_collection_hold_and_the_jobs_served_meanwhile_are_reported() {
+    fn a_collection_hold_that_overlapped_the_wait_is_reported_and_one_before_it_is_not() {
         let q = WorkQueue::new();
         let t0 = Instant::now();
-        q.push_at(job("held", "a", Lane::Collection, 0), t0);
-        q.push_at(job("other", "b", Lane::Collection, 1), t0);
-        q.set_collection_hold("a", true);
-        assert_eq!(q.try_pop_up_to(Lane::Background).unwrap().photo, "other");
-        take_wait();
-        q.set_collection_hold("a", false);
-        let j = q.try_pop_up_to(Lane::Background).unwrap();
-        assert_eq!(j.photo, "held");
+        let ms = |n| t0 + Duration::from_millis(n);
+        q.set_collection_hold_at("a", true, t0);
+        q.set_collection_hold_at("a", false, ms(50)); // over before "early" is queued
+        q.push_at(job("early", "a", Lane::Collection, 0), ms(100));
+        q.push_at(job("held", "b", Lane::Collection, 1), ms(100));
+        q.push_at(job("other", "c", Lane::Collection, 2), ms(100));
+        q.set_collection_hold_at("b", true, ms(150));
+        let mut s = q.lock();
+        assert_eq!(WorkQueue::take_first(&mut s, Lane::Background, ms(200)).unwrap().photo, "early");
+        assert!(!take_wait().unwrap().collection_held, "its hold ended before it was queued");
+        assert_eq!(WorkQueue::take_first(&mut s, Lane::Background, ms(210)).unwrap().photo, "other", "b is held: skipped in place");
+        assert!(!take_wait().unwrap().collection_held, "c was never held");
+        drop(s);
+        q.set_collection_hold_at("b", false, ms(300));
+        let mut s = q.lock();
+        assert_eq!(WorkQueue::take_first(&mut s, Lane::Background, ms(310)).unwrap().photo, "held");
         let w = take_wait().unwrap();
         assert!(w.collection_held, "{w:?}");
-        assert_eq!(w.served_meanwhile, 1, "one job went first while it waited");
+        assert_eq!(w.served_meanwhile, 2, "two jobs went first while it waited");
     }
 }
