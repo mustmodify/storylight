@@ -574,6 +574,7 @@ function previewViewShow(path) {
   if (!previewView) return;
   SL.dispatch({ type: "library.photo.move", path });
   pvShown = path;
+  EvLog.ask("preview", { photo: frameNameOf(path) }); // #959: its figure counts from this ask, not from the view's open
   const el = previewViewEl();
   const pic = el.querySelector(".pv-pic");
   pic.classList.remove("shown");
