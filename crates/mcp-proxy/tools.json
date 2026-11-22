@@ -246,10 +246,14 @@
         },
         "filenames": {
           "type": "array",
-          "description": "Photo filenames within the collection (e.g. '_T1A7392.CR3'), 1 to 16.",
+          "description": "Photo filenames within the collection (e.g. '_T1A7392.CR3'), 1 to 16. Or give filename for one photo.",
           "items": {
             "type": "string"
           }
+        },
+        "filename": {
+          "type": "string",
+          "description": "One photo's filename within the collection; the same as a filenames list of one. Pass filename or filenames, not both."
         },
         "edited": {
           "type": "boolean",
@@ -270,8 +274,7 @@
         }
       },
       "required": [
-        "collection_id",
-        "filenames"
+        "collection_id"
       ],
       "additionalProperties": false
     }
@@ -288,15 +291,18 @@
         },
         "filenames": {
           "type": "array",
-          "description": "Frame filenames within the collection (e.g. '_T1A7392.CR3').",
+          "description": "Frame filenames within the collection (e.g. '_T1A7392.CR3'). Or give filename for one photo.",
           "items": {
             "type": "string"
           }
+        },
+        "filename": {
+          "type": "string",
+          "description": "One photo's filename within the collection; the same as a filenames list of one. Pass filename or filenames, not both."
         }
       },
       "required": [
-        "collection_id",
-        "filenames"
+        "collection_id"
       ],
       "additionalProperties": false
     }
@@ -341,15 +347,18 @@
         },
         "filenames": {
           "type": "array",
-          "description": "Frame filenames within the collection (e.g. '_T1A7392.CR3').",
+          "description": "Frame filenames within the collection (e.g. '_T1A7392.CR3'). Or give filename for one photo.",
           "items": {
             "type": "string"
           }
+        },
+        "filename": {
+          "type": "string",
+          "description": "One photo's filename within the collection; the same as a filenames list of one. Pass filename or filenames, not both."
         }
       },
       "required": [
-        "collection_id",
-        "filenames"
+        "collection_id"
       ],
       "additionalProperties": false
     }
@@ -399,6 +408,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "filename": {
+          "type": "string",
+          "description": "One photo's filename within the collection; the same as a filenames list of one. Pass filename or filenames, not both."
         },
         "flag": {
           "type": "string",

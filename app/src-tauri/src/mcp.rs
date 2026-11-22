@@ -207,7 +207,9 @@ fn per_photo_tools() -> &'static Vec<(String, bool)> {
             if name.starts_with("history_") || name == "stack_set" || name == "units_convert" || props.get("collection_id").is_none() {
                 continue;
             }
-            if props.get("filename").is_some() {
+            // these take one photo or a list alike (#935), so a selection serves them when no photo is in front; the others that have a filename are single-photo
+            let takes_a_list = ["histogram_get", "frame_metrics_get", "frame_analysis_get", "frame_render"].contains(&name);
+            if props.get("filename").is_some() && !takes_a_list {
                 out.push((name.to_string(), true));
             } else if props.get("filenames").is_some() {
                 out.push((name.to_string(), false));
@@ -1847,6 +1849,17 @@ fn region_report(kind: &str, src: &std::path::Path, edit: &crate::DevelopEdit, w
         return json!({ "kind": kind, "found": boxes.len(), "note": format!("every {kind} box lies outside the crop") });
     }
     json!({ "kind": kind, "found": boxes.len(), "boxes": measured })
+}
+
+/// The photos a call names, one way everywhere (#935): `filename` (one photo) or `filenames` (several), not both; empty when neither is given.
+fn photo_names(args: Option<&Value>) -> Result<Vec<String>, String> {
+    let list = args.and_then(|a| a.get("filenames")).and_then(Value::as_array).map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>());
+    let one = args.and_then(|a| a.get("filename")).and_then(Value::as_str).filter(|s| !s.is_empty());
+    match (one, list) {
+        (Some(_), Some(_)) => Err("Pass filename (one photo) or filenames (several), not both.".into()),
+        (Some(n), None) => Ok(vec![n.to_string()]),
+        (None, list) => Ok(list.unwrap_or_default()),
+    }
 }
 
 /// `develop_get`: each named photo's stored Develop edit as Develop shows it, JSON, in the
@@ -3956,9 +3969,12 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 },
                 Some("frame_metrics_get") => match text("collection_id") {
                     Some(id) => {
-                        let names = strings("filenames");
+                        let names = match photo_names(args) {
+                            Ok(n) => n,
+                            Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                        };
                         if names.is_empty() {
-                            Err("filenames is required (one or more frame filenames).".into())
+                            Err("filename (one frame) or filenames (several) is required.".into())
                         } else {
                             with_wait_note(|| frame_metrics_get(&ctx.catalog, id, &names))
                         }
@@ -3974,10 +3990,11 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         Some(other) => Err(format!("region is \"frame\" (default), \"face\" or \"person\", not \"{other}\".")),
                     }
                     .and_then(|region| {
+                        let names = photo_names(args)?;
                         histogram_get(
                             &ctx.catalog,
                             id,
-                            &strings("filenames"),
+                            &names,
                             args.and_then(|a| a.get("edited")).and_then(Value::as_bool).unwrap_or(true),
                             int("long_edge").unwrap_or(1024).clamp(256, 4096) as u32,
                             region,
@@ -3988,19 +4005,22 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 Some("develop_get") => match text("collection_id") {
                     Some(id) => {
                         // #935: filename (one photo) or filenames, like develop_set
-                        let mut names = strings("filenames");
-                        if names.is_empty() {
-                            names = text("filename").map(|n| vec![n.to_string()]).unwrap_or_default();
-                        }
+                        let names = match photo_names(args) {
+                            Ok(n) => n,
+                            Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                        };
                         develop_get(&ctx.catalog, id, &names)
                     }
                     None => Err("collection_id is required (see collection_list).".into()),
                 },
                 Some("frame_analysis_get") => match text("collection_id") {
                     Some(id) => {
-                        let names = strings("filenames");
+                        let names = match photo_names(args) {
+                            Ok(n) => n,
+                            Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                        };
                         if names.is_empty() {
-                            Err("filenames is required (one or more frame filenames).".into())
+                            Err("filename (one frame) or filenames (several) is required.".into())
                         } else {
                             with_wait_note(|| frame_analysis_get(&ctx.catalog, id, &names))
                         }
@@ -4105,7 +4125,10 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                     &ctx.catalog,
                                     id,
                                     RenderRequest {
-                                        filenames: strings("filenames"),
+                                        filenames: match photo_names(args) {
+                                            Ok(n) => n,
+                                            Err(e) => return Err(e),
+                                        },
                                         flag,
                                         exclude: strings("exclude"),
                                         edges,
@@ -4498,6 +4521,30 @@ mod tests {
         assert_eq!(said(json!({"screen": "stack", "detail": "Elk Falls"})), "stack (Elk Falls)", "no mode key at all");
         assert_eq!(said(json!({"screen": "develop", "detail": null, "mode": null})), "develop");
         assert_eq!(said(json!({"screen": "stack", "detail": null, "mode": "preview"})), "stack: preview");
+    }
+
+    /// #935: every tool that names photos takes `filename` (one) or `filenames` (several), the same way, and refuses both.
+    #[test]
+    fn photo_names_take_filename_or_filenames_not_both() {
+        assert_eq!(photo_names(Some(&json!({"filename": "a.cr3"}))).unwrap(), vec!["a.cr3"]);
+        assert_eq!(photo_names(Some(&json!({"filenames": ["a.cr3", "b.cr3"]}))).unwrap(), vec!["a.cr3", "b.cr3"]);
+        assert!(photo_names(Some(&json!({}))).unwrap().is_empty());
+        assert!(photo_names(None).unwrap().is_empty());
+        let both = photo_names(Some(&json!({"filename": "a.cr3", "filenames": ["b.cr3"]}))).unwrap_err();
+        assert!(both.contains("filename") && both.contains("filenames") && both.contains("not both"), "{both}");
+    }
+
+    /// #935: the tool list says it too: each of these tools lists both arguments, and none makes `filenames` required.
+    #[test]
+    fn the_photo_naming_tools_list_filename_and_filenames() {
+        let all = listed_tools();
+        for name in ["histogram_get", "frame_metrics_get", "frame_analysis_get", "frame_render", "develop_get", "crop_get"] {
+            let t = all.as_array().unwrap().iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("{name} is not listed"));
+            let props = t["inputSchema"]["properties"].as_object().unwrap();
+            assert!(props.contains_key("filename") && props.contains_key("filenames"), "{name} takes filename and filenames");
+            let required = t["inputSchema"]["required"].as_array().cloned().unwrap_or_default();
+            assert!(!required.iter().any(|r| r == "filenames"), "{name} does not require filenames");
+        }
     }
 
     /// Every tool in tools.json reaches a `tools/call` arm: called with no
