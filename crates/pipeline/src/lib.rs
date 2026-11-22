@@ -10935,6 +10935,7 @@ mod fills_tests {
         vp.params.exposure_ev = -1.0;
         let dim = develop(&mut vp, 64, 64);
         assert!(px(&dim, 24, 24)[0] < px(&flat, 24, 24)[0] && px(&dim, 5, 5)[0] < px(&flat, 5, 5)[0], "both the fill and the picture follow Exposure");
+        assert!(px(&dim, 24, 24)[0] > px(&dim, 5, 5)[0] + 20, "and the fill is still the lighter of the two after the change: {:?} vs {:?}", px(&dim, 24, 24), px(&dim, 5, 5));
     }
 
     /// The patch is in the UPRIGHT picture: on a picture stored turned (orientation 6) the fill still shows where it was placed.
