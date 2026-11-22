@@ -1795,6 +1795,58 @@ struct AppliedFills {
     saved: Vec<(u32, u32, wgpu::Texture)>,
 }
 
+/// One readback of [`Viewport::crop_unedited`], waiting for the GPU on the crop worker's thread.
+struct CropJob {
+    device: wgpu::Device,
+    buffer: wgpu::Buffer,
+    /// Kept alive until the copy is done.
+    scratch: wgpu::Texture,
+    w: u32,
+    h: u32,
+    padded: u32,
+    done: Box<dyn FnOnce(Result<(u32, u32, Vec<f32>)>) + Send>,
+}
+
+/// The one long-lived thread that waits for crops' readbacks (#913 3b-2), so the render thread never does and no thread is made per crop.
+fn crop_worker() -> &'static std::sync::mpsc::Sender<CropJob> {
+    static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<CropJob>> = std::sync::OnceLock::new();
+    WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<CropJob>();
+        std::thread::Builder::new()
+            .name("fill-crop".into())
+            .spawn(move || {
+                for job in rx {
+                    let CropJob { device, buffer, scratch, w, h, padded, done } = job;
+                    let answer = (|| -> Result<(u32, u32, Vec<f32>)> {
+                        let slice = buffer.slice(..);
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        slice.map_async(wgpu::MapMode::Read, move |r| {
+                            let _ = tx.send(r);
+                        });
+                        device.poll(wgpu::PollType::Wait).map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
+                        rx.recv().map_err(|e| anyhow!("readback never answered: {e}"))??;
+                        let data = slice.get_mapped_range();
+                        let mut rgb = Vec::with_capacity(w as usize * h as usize * 3);
+                        for y in 0..h as usize {
+                            let texels: &[half::f16] = bytemuck::cast_slice(&data[y * padded as usize..y * padded as usize + w as usize * 8]);
+                            for p in texels.chunks_exact(4) {
+                                rgb.extend([p[0].to_f32(), p[1].to_f32(), p[2].to_f32()]);
+                            }
+                        }
+                        drop(data);
+                        buffer.unmap();
+                        Ok((w, h, rgb))
+                    })();
+                    drop(scratch);
+                    // a caller's closure that panics must not end the one thread every later crop needs
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || done(answer)));
+                }
+            })
+            .expect("the crop worker thread starts");
+        tx
+    })
+}
+
 /// A `w` x `h` Rgba16Float texture that can be copied from and to, read by a shader.
 fn fill_scratch(device: &wgpu::Device, label: &str, w: u32, h: u32, format: wgpu::TextureFormat) -> Option<wgpu::Texture> {
     let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
@@ -4777,6 +4829,59 @@ impl Viewport {
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         Some(saved)
+    }
+
+    /// A part of the working image as it was developed, BEFORE any fill (#913) and before any Develop slider: `rect` is `[x, y, w, h]`
+    /// of the stored frame (clipped to it), and the answer is `w * h * 3` linear floats (rgb, unclamped) through `done`. The render
+    /// thread only records copies (the rectangle of mip 0, then the originals each applied fill saved put back over it, so a second
+    /// spot never sees the first spot's fill) and starts the readback; a helper thread waits for the GPU and calls `done`, which is
+    /// where the caller's own thread picks the answer up. `None` and `done` never called if there is no picture or the rectangle
+    /// misses it.
+    pub fn crop_unedited(&self, rect: [u32; 4], done: impl FnOnce(Result<(u32, u32, Vec<f32>)>) + Send + 'static) -> Option<()> {
+        let img = self.image.as_ref()?;
+        let (x0, y0) = (rect[0].min(img.width), rect[1].min(img.height));
+        let (x1, y1) = ((rect[0] + rect[2]).min(img.width), (rect[1] + rect[3]).min(img.height));
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let (w, h) = (x1 - x0, y1 - y0);
+        let scratch = fill_scratch(&self.device, "fill-crop", w, h, wgpu::TextureFormat::Rgba16Float)?;
+        let padded = (w * 8 + 255) & !255; // Rgba16Float: 8 bytes a texel
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fill-crop-readback"),
+            size: u64::from(padded) * u64::from(h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fill-crop") });
+        let copy = |encoder: &mut wgpu::CommandEncoder, from: &wgpu::Texture, fx: u32, fy: u32, tx: u32, ty: u32, cw: u32, ch: u32| {
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo { texture: from, mip_level: 0, origin: wgpu::Origin3d { x: fx, y: fy, z: 0 }, aspect: wgpu::TextureAspect::All },
+                wgpu::TexelCopyTextureInfo { texture: &scratch, mip_level: 0, origin: wgpu::Origin3d { x: tx, y: ty, z: 0 }, aspect: wgpu::TextureAspect::All },
+                wgpu::Extent3d { width: cw, height: ch, depth_or_array_layers: 1 },
+            );
+        };
+        copy(&mut encoder, &img.texture, x0, y0, 0, 0, w, h);
+        if let Some(applied) = &self.fills {
+            // the last applied saved a copy that may hold an earlier fill; the first saved the true original: put them back newest first
+            for (sx, sy, saved) in applied.saved.iter().rev() {
+                let (sw, sh) = (saved.width(), saved.height());
+                let (ix0, iy0) = ((*sx).max(x0), (*sy).max(y0));
+                let (ix1, iy1) = ((sx + sw).min(x1), (sy + sh).min(y1));
+                if ix1 > ix0 && iy1 > iy0 {
+                    copy(&mut encoder, saved, ix0 - sx, iy0 - sy, ix0 - x0, iy0 - y0, ix1 - ix0, iy1 - iy0);
+                }
+            }
+        }
+        encoder.copy_texture_to_buffer(
+            scratch.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) } },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([encoder.finish()]);
+        let job = CropJob { device: self.device.clone(), buffer, scratch, w, h, padded, done: Box::new(done) };
+        crop_worker().send(job).ok()?;
+        Some(())
     }
 
     /// Remove's fills (#913): write the patches of the photo's spots into the working image, before any tone or colour, replacing
@@ -10964,6 +11069,37 @@ mod fills_tests {
         let Some(vp) = grey_viewport(64, 32, 6, 60) else { return crate::tests::no_gpu("GPU adapter") };
         assert!(vp.noise_table().is_some());
         assert_eq!(vp.working_frame(), Some((64, 32, 6, 1.0)));
+    }
+
+    /// #913 3b-2: the crop the model is shown is the picture as developed, before the fills: with two overlapping fills on it, a crop
+    /// over both is the original grey everywhere, and one beside them is too; nothing is read on the calling thread's GPU wait.
+    #[test]
+    fn a_crop_for_the_model_never_shows_a_fill() {
+        let Some(mut vp) = grey_viewport(64, 64, 1, 60) else { return crate::tests::no_gpu("GPU adapter") };
+        let crop = |vp: &Viewport, rect: [u32; 4]| -> (u32, u32, Vec<f32>) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let caller = std::thread::current().id();
+            vp.crop_unedited(rect, move |r| {
+                let _ = tx.send((std::thread::current().id(), r));
+            })
+            .expect("a crop inside the picture");
+            let (on, r) = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("answered");
+            assert_ne!(on, caller, "the answer is made on the crop worker, the caller never waits on the map");
+            r.expect("read")
+        };
+        let (w, h, plain) = crop(&vp, [0, 0, 64, 64]);
+        assert_eq!((w, h, plain.len()), (64, 64, 64 * 64 * 3));
+        let grey = plain[0];
+        assert!(grey > 0.03 && grey < 0.07, "sRGB 60 is about 0.045 in linear light: {grey}");
+        let dark = FillPatch { rgb: vec![0.001; 8 * 8 * 3], ..white_patch([0.3, 0.3, 0.45, 0.45], 2) };
+        vp.set_fills(7, vec![white_patch([0.25, 0.25, 0.5, 0.5], 1), dark]);
+        for rect in [[0, 0, 64, 64], [14, 14, 30, 30], [40, 2, 10, 10], [20, 20, 5, 5]] {
+            let (w, h, got) = crop(&vp, rect);
+            assert_eq!((w, h), (rect[2], rect[3]));
+            let worst = got.iter().map(|v| (v - grey).abs()).fold(0.0f32, f32::max);
+            assert!(worst < 1e-3, "crop {rect:?} still shows a fill: off by {worst}");
+        }
+        assert!(vp.crop_unedited([100, 100, 5, 5], |_| {}).is_none(), "a rectangle outside the picture is not read");
     }
 
     /// Cost of `set_fills` on the render thread, the number the plan (3b-1, answer 3) is waiting for: a working image of 12 MP (a 24 MP
