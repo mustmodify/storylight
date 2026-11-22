@@ -10,6 +10,7 @@ mod cache_keys;
 mod coalesce;
 mod clipboard;
 mod deep_denoise;
+mod deep_worker;
 mod develop_input;
 mod commands;
 mod cutout;
@@ -3668,6 +3669,7 @@ fn run_on_exit_thread(started: &std::sync::atomic::AtomicBool, done: &'static st
 /// Start the exit: the windows go out of sight at once (what the person sees is the app closing, as before), and the exit work runs on its own
 /// thread, which then asks for the exit again, now let through (#965).
 fn begin_exit(app: &tauri::AppHandle) {
+    deep_worker::stop_all(); // #933: one atomic; the deep-denoise thread stops within a tile or a poll and is not joined
     use tauri::Manager;
     for w in app.webview_windows().values() {
         let _ = w.hide();
