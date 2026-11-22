@@ -1133,6 +1133,11 @@ pub(crate) struct DevelopEdit {
     /// the edit like every other setting (a JSON field with a default, so no schema change), and
     /// reach the pipeline through `apply_edit`.
     masks: Vec<MaskEdit>,
+    /// Remove (#913): the photo's spots, an ordered list of circles and brush strokes in fractions of the picture
+    /// (`storylight_vision::removals::Spot`'s JSON, kept to six decimals; `mutations::remove`). A JSON field with a default, so
+    /// no schema change and an older edit or sidecar, which has no key, reads as no spots. The pipeline does not read it yet (the
+    /// fills are the next slice); a copy, a paste and a vibe leave it out (the spots belong to this photo's pixels).
+    removals: Vec<serde_json::Value>,
     /// What Auto (#71) proposed for this photo and the strength it was applied at: the full-strength values of its
     /// eight sliders, so the strength can be changed later and the screen can say "edited" once any of them was moved by
     /// hand. Written by Auto in the same change as the sliders, carried back unchanged by every save of the edit,
