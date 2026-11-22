@@ -76,15 +76,18 @@ struct Bin {
     sum_ms: AtomicU64,
     max_ms: AtomicU32,
     buckets: [AtomicU32; BUCKETS],
+    /// Waits by the place A1 computed for them (#985): index 0 not known, 1 to 7 the places.
+    by_place: [AtomicU32; 8],
 }
 
 impl Bin {
     const fn new() -> Bin {
-        Bin { count: AtomicU32::new(0), over_100: AtomicU32::new(0), left: AtomicU32::new(0), sum_ms: AtomicU64::new(0), max_ms: AtomicU32::new(0), buckets: [const { AtomicU32::new(0) }; BUCKETS] }
+        Bin { count: AtomicU32::new(0), over_100: AtomicU32::new(0), left: AtomicU32::new(0), sum_ms: AtomicU64::new(0), max_ms: AtomicU32::new(0), buckets: [const { AtomicU32::new(0) }; BUCKETS], by_place: [const { AtomicU32::new(0) }; 8] }
     }
 
-    fn add(&self, ms: f64, left: bool) {
+    fn add(&self, ms: f64, left: bool, place: u8) {
         self.count.fetch_add(1, Relaxed);
+        self.by_place[usize::from(place).min(7)].fetch_add(1, Relaxed);
         if left {
             self.left.fetch_add(1, Relaxed);
         }
@@ -103,7 +106,11 @@ impl Bin {
         for (b, a) in buckets.iter_mut().zip(&self.buckets) {
             *b = a.swap(0, Relaxed);
         }
-        Taken { count, over_100: self.over_100.swap(0, Relaxed), left: self.left.swap(0, Relaxed), sum_ms: self.sum_ms.swap(0, Relaxed), max_ms: self.max_ms.swap(0, Relaxed), buckets }
+        let mut by_place = [0u32; 8];
+        for (b, a) in by_place.iter_mut().zip(&self.by_place) {
+            *b = a.swap(0, Relaxed);
+        }
+        Taken { count, over_100: self.over_100.swap(0, Relaxed), left: self.left.swap(0, Relaxed), sum_ms: self.sum_ms.swap(0, Relaxed), max_ms: self.max_ms.swap(0, Relaxed), buckets, by_place }
     }
 }
 
@@ -115,6 +122,7 @@ pub struct Taken {
     pub sum_ms: u64,
     pub max_ms: u32,
     pub buckets: [u32; BUCKETS],
+    pub by_place: [u32; 8],
 }
 
 static BINS: [[Bin; 2]; KINDS.len()] = [const { [Bin::new(), Bin::new()] }; KINDS.len()];
@@ -122,7 +130,12 @@ static BINS: [[Bin; 2]; KINDS.len()] = [const { [Bin::new(), Bin::new()] }; KIND
 /// Count one wait. `on_screen` is whether its subject was on screen when it was requested (unknown counts as not) and `on_screen_end`
 /// when it was served: a wait that began on screen and ended off it counts in `left_screen`. Allocation-free: use this on a hot path.
 pub fn count(kind: &str, on_screen: Option<bool>, on_screen_end: Option<bool>, waited_ms: f64) {
-    BINS[kind_index(kind)][usize::from(on_screen == Some(true))].add(waited_ms.max(0.0), on_screen == Some(true) && on_screen_end == Some(false));
+    count_at(kind, on_screen, on_screen_end, waited_ms, 0);
+}
+
+/// [`count`] with the place A1 computed for the work (1 to 7; 0 when it is not known), for the roll-up's `by_place`.
+pub fn count_at(kind: &str, on_screen: Option<bool>, on_screen_end: Option<bool>, waited_ms: f64, place: u8) {
+    BINS[kind_index(kind)][usize::from(on_screen == Some(true))].add(waited_ms.max(0.0), on_screen == Some(true) && on_screen_end == Some(false), place);
 }
 
 /// The roll-up lines for the span since the last flush: one per kind and side that had a wait.
@@ -144,7 +157,7 @@ pub fn rollup_lines_of(span: Duration, only: Option<&str>) -> Vec<serde_json::Va
             }
             out.push(serde_json::json!({
                 "kind": kind, "on_screen": side == 1, "span_ms": span.as_millis() as u64, "count": t.count, "over_100ms": t.over_100, "left_screen": t.left,
-                "p50_ms": quantile_ms(&t.buckets, 0.5), "p90_ms": quantile_ms(&t.buckets, 0.9), "max_ms": t.max_ms, "sum_ms": t.sum_ms,
+                "p50_ms": quantile_ms(&t.buckets, 0.5), "p90_ms": quantile_ms(&t.buckets, 0.9), "max_ms": t.max_ms, "sum_ms": t.sum_ms, "by_place": t.by_place,
             }));
         }
     }
@@ -190,6 +203,8 @@ pub struct Wait<'a> {
     pub place: &'a str,
     /// What held it: "health:red", "health:orange", "splash", "collection-hold", "permit-busy", "queue-behind:N", "none".
     pub reason: &'a str,
+    /// The collection the work is in, when the subject is a photo or a stack (A1's "this collection" and "elsewhere" need it); "" if unknown.
+    pub collection: &'a str,
     pub on_screen_start: Option<bool>,
     pub on_screen_end: Option<bool>,
     pub waited_ms: f64,
@@ -198,21 +213,24 @@ pub struct Wait<'a> {
 }
 
 /// The `sched.wait` line for a wait, if it gets one: not for a rolled-up-only kind, and not for a wait of 100 ms or less. Pure.
-pub fn wait_line(w: &Wait) -> Option<serde_json::Value> {
+pub fn wait_line(w: &Wait, place_new: Option<storylight_metrics::place::Place>) -> Option<serde_json::Value> {
+
     if ROLLED_ONLY.contains(&w.kind) || w.waited_ms <= LINE_OVER_MS {
         return None;
     }
     Some(serde_json::json!({
         "kind": w.kind, "subject_kind": w.subject_kind, "subject": if w.subject.is_empty() { serde_json::Value::Null } else { subject_key(w.subject).into() },
         "place": w.place, "reason": w.reason, "on_screen_start": w.on_screen_start, "on_screen_end": w.on_screen_end,
+        "place_new": place_new.map(|p| p.number()), "place_new_name": place_new.map(|p| p.name()),
         "waited_ms": w.waited_ms.round(), "ran_ms": w.ran_ms.map(f64::round),
     }))
 }
 
 /// Record a finished wait: into the roll-up always, and as its own line when it gets one.
 pub fn record(w: &Wait) {
-    count(w.kind, w.on_screen_start, w.on_screen_end, w.waited_ms);
-    if let Some(line) = wait_line(w) {
+    let place_new = crate::work::shadow_place(w.subject_kind, w.subject, w.collection);
+    count_at(w.kind, w.on_screen_start, w.on_screen_end, w.waited_ms, place_new.map_or(0, |p| p.number()));
+    if let Some(line) = wait_line(w, place_new) {
         crate::applog::event(&crate::applog::Event::new("sched.wait").extra(line));
     }
 }
@@ -222,7 +240,33 @@ mod tests {
     use super::*;
 
     fn w<'a>(kind: &'a str, waited_ms: f64) -> Wait<'a> {
-        Wait { kind, subject_kind: "photo", subject: "e:/photos/a.cr3", place: "Collection", reason: "health:red", on_screen_start: Some(true), on_screen_end: Some(false), waited_ms, ran_ms: Some(40.0) }
+        Wait { kind, subject_kind: "photo", subject: "e:/photos/a.cr3", collection: "e:/photos", place: "Collection", reason: "health:red", on_screen_start: Some(true), on_screen_end: Some(false), waited_ms, ran_ms: Some(40.0) }
+    }
+
+    /// #985 (A2): every line carries the place A1 computes beside today's lane, as a number and a name, and null when the page has not
+    /// reported yet.
+    #[test]
+    fn a_line_carries_the_computed_place_beside_todays_lane() {
+        use storylight_metrics::place::Place;
+        let line = wait_line(&w("stats", 450.0), Some(Place::OnScreen)).unwrap();
+        assert_eq!((line["place_new"].as_u64(), line["place_new_name"].as_str(), line["place"].as_str()), (Some(2), Some("on screen"), Some("Collection")));
+        let unknown = wait_line(&w("stats", 450.0), None).unwrap();
+        assert!(unknown["place_new"].is_null() && unknown["place_new_name"].is_null(), "{unknown}");
+    }
+
+    /// The roll-up counts the waits by the place computed for them (index 0: not known), beside the count by "on screen".
+    #[test]
+    fn the_rollup_counts_waits_by_computed_place() {
+        let kind = "cache-keys"; // a kind no other test in this process counts
+        count_at(kind, Some(true), Some(true), 10.0, 2);
+        count_at(kind, Some(true), Some(true), 10.0, 2);
+        count_at(kind, Some(false), None, 10.0, 6);
+        count(kind, Some(false), None, 10.0); // not known
+        let lines = rollup_lines_of(Duration::from_secs(1), Some(kind));
+        let on = lines.iter().find(|l| l["on_screen"] == true).unwrap();
+        let off = lines.iter().find(|l| l["on_screen"] == false).unwrap();
+        assert_eq!(on["by_place"], serde_json::json!([0, 0, 2, 0, 0, 0, 0, 0]));
+        assert_eq!(off["by_place"], serde_json::json!([1, 0, 0, 0, 0, 0, 1, 0]));
     }
 
     #[test]
@@ -265,9 +309,9 @@ mod tests {
     /// A rolled-up-only kind writes no line however long it waited; a short wait of any kind writes none; a long wait of another kind does.
     #[test]
     fn which_waits_get_their_own_line() {
-        assert!(wait_line(&w("thumb", 5000.0)).is_none() && wait_line(&w("exif", 5000.0)).is_none(), "only the roll-up");
-        assert!(wait_line(&w("stats", 100.0)).is_none(), "100 ms is not over 100 ms");
-        let line = wait_line(&w("stats", 450.4)).expect("a long wait of an ordinary kind");
+        assert!(wait_line(&w("thumb", 5000.0), None).is_none() && wait_line(&w("exif", 5000.0), None).is_none(), "only the roll-up");
+        assert!(wait_line(&w("stats", 100.0), None).is_none(), "100 ms is not over 100 ms");
+        let line = wait_line(&w("stats", 450.4), None).expect("a long wait of an ordinary kind");
         assert_eq!((line["kind"].as_str(), line["reason"].as_str(), line["waited_ms"].as_f64(), line["ran_ms"].as_f64()), (Some("stats"), Some("health:red"), Some(450.0), Some(40.0)));
         assert_eq!((line["on_screen_start"].as_bool(), line["on_screen_end"].as_bool(), line["place"].as_str()), (Some(true), Some(false), Some("Collection")));
     }
@@ -275,14 +319,14 @@ mod tests {
     /// Ids, never names: the subject is a hash, stable, and not the path.
     #[test]
     fn the_subject_is_a_key_never_a_name() {
-        let line = wait_line(&w("stats", 500.0)).unwrap();
+        let line = wait_line(&w("stats", 500.0), None).unwrap();
         let s = line["subject"].as_str().unwrap();
         assert_eq!(s.len(), 16);
         assert!(!s.contains("photos") && !s.contains("cr3"));
         assert_eq!(s, subject_key("e:/photos/a.cr3"), "stable");
         assert_ne!(s, subject_key("e:/photos/b.cr3"));
         let none = Wait { subject: "", subject_kind: "none", ..w("stats", 500.0) };
-        assert!(wait_line(&none).unwrap()["subject"].is_null());
+        assert!(wait_line(&none, None).unwrap()["subject"].is_null());
     }
 
     /// Every wait counts in the roll-up (long or short, lined or not), split by on screen when requested, with p50/p90/max and the waits
