@@ -2744,6 +2744,10 @@
       clearTimeout(renderRefreshTimers.get(renderTickKey("E:/x/rf-a.cr3")));
       renderRefreshTimers.delete(renderTickKey("E:/x/rf-a.cr3"));
       ok("an edit puts a spinner on that photo's tile, and on no other", spin("a") && !spin("b") && !spin("c"));
+      const waitingPaths = (window.__slWaiting ||= () => { const c = window.__SL_CALLS.filter((x) => x.cmd === "bus_publish" && x.args.topic === "attention/waiting"); return c.length ? c[c.length - 1].args.payload.paths : null; });
+      ok("(#985) a tile's spinner is a visible wait: the page reports its photo, and only it", JSON.stringify(waitingPaths()) === JSON.stringify(["E:/x/rf-a.cr3"]), JSON.stringify(waitingPaths()));
+      { const n = window.__SL_CALLS.filter((x) => x.cmd === "bus_publish" && x.args.topic === "attention/waiting").length; paintStale(); paintStale();
+        ok("...and says nothing again while nothing changes", window.__SL_CALLS.filter((x) => x.cmd === "bus_publish" && x.args.topic === "attention/waiting").length === n); }
       onRenderedReady(["E:/x/rf-a.cr3"]);
       clearTimeout(renderReadyTimer);
       flushRenderReady();
@@ -2753,6 +2757,7 @@
       clearTimeout(renderReadyTimer);
       flushRenderReady();
       ok("rendered/ready after the ask clears the spinner and repaints the tile", !spin("a") && !renderStale.has(renderTickKey("E:/x/rf-a.cr3")));
+      ok("(#985) ...and the report drops the photo when its picture is there", JSON.stringify(waitingPaths()) === "[]", JSON.stringify(waitingPaths()));
 
       // A stale tile borrows the larger picture preview-view already shows, and drops it when the render lands (#699).
       const savedPv = { level: SL.getState().view.library.level, photo: SL.getState().view.library.photo };
@@ -4300,7 +4305,7 @@
       openLoupeG = { frames: set };
       const callsBefore = (window.__SL_CALLS || []).length;
       // Opening may log the view change, move the window title, park the Develop viewport and say no collection is on screen, nothing else.
-      const strayCalls = () => (window.__SL_CALLS || []).slice(callsBefore).filter((c) => !(/viewport|title|library_exif_idle/i.test(c.cmd) || (c.cmd === "bus_request" && c.args && (c.args.topic === "ui.log.add" || c.args.topic === "hdr.preview.run")))).map((c) => c.cmd);
+      const strayCalls = () => (window.__SL_CALLS || []).slice(callsBefore).filter((c) => !(/viewport|title|library_exif_idle/i.test(c.cmd) || (c.cmd === "bus_request" && c.args && (c.args.topic === "ui.log.add" || c.args.topic === "hdr.preview.run")) || (c.cmd === "bus_publish" && c.args && c.args.topic === "attention/waiting"))).map((c) => c.cmd);
       ok("hdrOpen opens a bracket that is in the open stack", hdrOpen("m1.CR3") === true && onScreen("hdr"));
       const cards = [...document.querySelectorAll("#hdr-sources .hdr-source")];
       ok("the sources column has the three raws, named -2 EV / 0 / +2 EV, the Base marked",
@@ -9479,6 +9484,8 @@
           const asked = requests("hdr.preview.run").filter((x) => x.collection === "C:/p");
           ok("opening the screen asks for the preview merge of the bracket", asked.length === 1 && asked[0].bracket === "m1.CR3" && asked[0].base === "C:/p/m1.CR3" && asked[0].files.length === 3, JSON.stringify(asked));
           ok("while it is made the Base stays on show with a 'Preparing the merge' line", hdrState.preview.status === "running" && /Preparing the merge/.test($("hdr-panel").textContent) && $("hdr-main").querySelector("img").alt === "m1.CR3", $("hdr-panel").textContent);
+          const waitingPaths = (window.__slWaiting ||= () => { const c = window.__SL_CALLS.filter((x) => x.cmd === "bus_publish" && x.args.topic === "attention/waiting"); return c.length ? c[c.length - 1].args.payload.paths : null; });
+          ok("(#985) 'Preparing the merge' is a visible wait: the page reports the bracket's photos", ["C:/p/m1.CR3", "C:/p/m2.CR3", "C:/p/m3.CR3"].every((p) => (waitingPaths() || []).includes(p)), JSON.stringify(waitingPaths()));
           fact("task/done", { id: 99, label: "x", detail: "C:/lib/other.jpg" });
           ok("another task's end is not the preview's", hdrState.preview.status === "running");
           fact("task/done", { id: 31, label: "HDR preview m1.CR3", detail: "C:/lib/hdr-recipes/preview-1.jpg" });
@@ -9486,6 +9493,7 @@
           ok("when it lands the preview takes the main area, with a card of its own and a note that it is lower resolution",
             hdrState.preview.status === "done" && /preview-1\.jpg/.test(decodeURIComponent($("hdr-main").querySelector("img").src)) && !!document.querySelector('#hdr-sources .hdr-source[data-path="preview"]') && /lower resolution/.test($("hdr-panel").textContent),
             $("hdr-panel").textContent);
+          ok("(#985) the preview landing ends the wait: the bracket's photos are not reported any more", ["C:/p/m1.CR3", "C:/p/m2.CR3", "C:/p/m3.CR3"].every((p) => !(waitingPaths() || []).includes(p)), JSON.stringify(waitingPaths()));
           document.querySelector('#hdr-sources .hdr-source:not(.result)').click();
           ok("a source card still shows that exposure", $("hdr-main").querySelector("img").alt === "m2.CR3" || $("hdr-main").querySelector("img").alt === "m1.CR3");
           // Merge HDR stops a preview still being made
@@ -10269,6 +10277,7 @@
         hdrClose();
         await wait(20);
         ok("closing the screen cancels the preview task", requests("task.cancel").some((x) => x.task === 63) && hdrState.preview.status !== "running", JSON.stringify(requests("task.cancel")));
+        { const files = requests("hdr.preview.run").slice(-1)[0].files; ok("(#985) ...and closing the screen ends the wait: none of the bracket's photos is reported any more", files.length > 0 && files.every((p) => !(window.__slWaiting() || []).includes(p)), JSON.stringify(window.__slWaiting())); }
         fact("task/done", { id: 63, label: "HDR preview", detail: "C:/lib/late-preview.jpg" });
         await wait(20);
         ok("...and a late answer for the closed screen is dropped: nothing shown, no image kept", hdrState.preview.status !== "done" && !hdrState.preview.image && hdrState.shown !== HDR_PREVIEW_KEY, JSON.stringify(hdrState.preview));
@@ -19182,9 +19191,12 @@
         ok("...still none at 60 ms", !on());
         await wait(150);
         ok("...the pill 'Rendering…' after 150 ms", on() && /Rendering/.test(root.querySelector(".render-pill").textContent), root.innerHTML);
+        const waitingPaths = (window.__slWaiting ||= () => { const c = window.__SL_CALLS.filter((x) => x.cmd === "bus_publish" && x.args.topic === "attention/waiting"); return c.length ? c[c.length - 1].args.payload.paths : null; });
+        ok("(#985) the pill is a visible wait: the page reports its photo", (waitingPaths() || []).includes(Q), JSON.stringify(waitingPaths()));
         pic.dataset.loaded = "A";
         sync();
         ok("...and it goes the moment the picture has loaded", !on());
+        ok("(#985) ...and the report drops it", !(waitingPaths() || []).includes(Q), JSON.stringify(waitingPaths()));
         pic.dataset.asked = "B";
         delete pic.dataset.loaded;
         sync();
