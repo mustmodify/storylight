@@ -396,6 +396,8 @@ function hdrHasMerge() {
 }
 
 function hdrRenderSide() {
+  // "Preparing the merge" is a hole where the preview goes: a visible wait for the bracket's photos (#985)
+  reportVisibleWaits();
   const t = HDR_WORDS.tabs.find((x) => x.id === hdrState.tab) || HDR_WORDS.tabs[0];
   $("hdr-tabs").innerHTML = HDR_WORDS.tabs
     .map((x) => {
@@ -1044,6 +1046,7 @@ function hdrStopPreview() {
   const p = hdrState.preview;
   if (p.status === "running" && p.task != null) Bus.request("task.cancel", { task: p.task }).catch(() => {});
   p.status = p.status === "running" ? "idle" : p.status;
+  reportVisibleWaits();
 }
 
 Bus.on("task/done", (p) => {
