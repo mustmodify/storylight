@@ -139,13 +139,14 @@ fn tried_mark(path: &std::path::Path, collection: &str, files: usize) {
 
 /// How many of `files` have current stats.
 fn stats_current_count(files: impl Iterator<Item = String>, current: &HashSet<String>) -> usize {
-    files.filter(|f| current.contains(f)).count()
+    files.filter(|f| current.contains(&storylight_catalog::pathkey::canon(f))).count()
 }
 
 /// The frames the stats pass leaves alone: those with current stats and, unless this collection's embedding was `tried` already, with their embedding too.
 /// `frames` is each frame's key and whether it still needs its embedding. Pure, so the launch / backfill / launch sequence is a test.
 fn frames_to_skip(frames: impl Iterator<Item = (String, bool)>, current: &HashSet<String>, tried: bool) -> HashSet<String> {
-    frames.filter(|(key, needs_clip)| current.contains(key) && (tried || !needs_clip)).map(|(key, _)| key).collect()
+    // `current` holds the catalog's keys (lower case): a frame is looked up by its key form and returned as it was given (the spelling on disk)
+    frames.filter(|(file, needs_clip)| current.contains(&storylight_catalog::pathkey::canon(file)) && (tried || !needs_clip)).map(|(file, _)| file).collect()
 }
 
 /// The catalog, for the backfill that starts when the Words model has just been downloaded.
