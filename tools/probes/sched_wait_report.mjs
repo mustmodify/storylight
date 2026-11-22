@@ -9,6 +9,10 @@
 // Prints per kind: waits, waits over 100 ms, how many of those began on screen, how many left the screen while waiting, p50/p90/max (from the
 // roll-up's own buckets: quarter-octave, within 19%), the total waited, and a warning for any kind that wrote over 10 `sched.wait` lines in a
 // second (it belongs on the rolled-up-only list in sched_wait.rs).
+//
+// #985 (docs/design/work-scheduling.md §11): the lines also carry the place the new rank computes (`place_new_name`) beside today's lane
+// (`place`). Two more tables: for each kind with its own lines, how many the new place would have put somewhere today's lane would not (the
+// Before for 11.5), with the most common pairs; and for every wait of every kind (the roll-up's `by_place`), the computed place's counts.
 import fs from "node:fs";
 import zlib from "node:zlib";
 
@@ -21,7 +25,18 @@ export function* lines(path) {
   }
 }
 
-const blank = () => ({ waits: 0, over100: 0, onScreenOver100: 0, left: 0, p50: [], p90: [], max: 0, sum: 0, lined: 0, legacyPauses: 0, legacyMs: 0, perSecond: new Map() });
+/** The places each of today's lanes agrees with (§11.2: Open is the stack and the photo in front, Visible the tiles in view, Collection the open
+ *  collection, Background what the user left or no collection). Anything else is a disagreement the new order would change. */
+export const LANE_AGREES = {
+  Action: ["now"],
+  Open: ["now", "on screen"],
+  Visible: ["on screen"],
+  Collection: ["this collection", "next", "assistant call"],
+  Background: ["elsewhere", "upkeep"],
+};
+export const PLACE_NAMES = ["now", "on screen", "next", "assistant call", "this collection", "elsewhere", "upkeep"];
+
+const blank = () => ({ pairs: new Map(), byPlace: Array(8).fill(0), waits: 0, over100: 0, onScreenOver100: 0, left: 0, p50: [], p90: [], max: 0, sum: 0, lined: 0, legacyPauses: 0, legacyMs: 0, perSecond: new Map() });
 
 export function summarise(events) {
   const kinds = new Map();
@@ -37,10 +52,12 @@ export function summarise(events) {
       if (e.on_screen) s.onScreenOver100 += e.over_100ms;
       // weight each second's quantile by its count: a rough overall p50/p90 (the exact one needs the buckets)
       s.p50.push([e.p50_ms, e.count]); s.p90.push([e.p90_ms, e.count]);
+      if (Array.isArray(e.by_place)) e.by_place.forEach((n, i) => { if (i < 8) s.byPlace[i] += n; });
     } else if (ev === "sched.wait") {
       sawNew = true;
       const s = k(e.kind);
       s.lined += 1;
+      if (e.place_new_name) { const key = `${e.place}→${e.place_new_name}`; s.pairs.set(key, (s.pairs.get(key) || 0) + 1); }
       const sec = Math.floor(Date.parse(e.t || 0) / 1000) || 0;
       s.perSecond.set(sec, (s.perSecond.get(sec) || 0) + 1);
     } else if (ev === "health.pause.start") {
@@ -72,7 +89,32 @@ export function report({ kinds, sawNew }) {
     const hot = [...s.perSecond.values()].filter((n) => n > 10).length;
     if (hot) out.push(`  WARNING: ${name} wrote over 10 sched.wait lines in ${hot} second(s): add it to ROLLED_ONLY in app/src-tauri/src/sched_wait.rs`);
   }
+  out.push(...placeTables(kinds));
   return out.join("\n");
+}
+
+/** The two #985 tables, as lines (none when no line or roll-up carries a computed place). */
+function placeTables(kinds) {
+  const out = [];
+  const rows = [];
+  for (const [name, s] of [...kinds].sort()) {
+    if (!s.pairs.size) continue;
+    let n = 0, bad = 0;
+    const off = [];
+    for (const [pair, c] of s.pairs) {
+      n += c;
+      const [lane, place] = pair.split("→");
+      if (!(LANE_AGREES[lane] || []).includes(place)) { bad += c; off.push([pair, c]); }
+    }
+    const fmt = (m) => m.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([p, c]) => `${p} ${c}`).join(", ");
+    rows.push(`${name} | ${n} | ${bad} | ${fmt(off) || "none"}`);
+    rows.push(`  all pairs: ${fmt([...s.pairs])}`);
+  }
+  if (rows.length) out.push("", "kind | own lines with a computed place | disagree with today's lane | the disagreeing pairs (lane→place)", ...rows);
+  const places = [];
+  for (const [name, s] of [...kinds].sort()) if (s.byPlace.some((n) => n)) places.push(`${name} | ${s.byPlace.join(" | ")}`);
+  if (places.length) out.push("", `kind | not known | ${PLACE_NAMES.join(" | ")}  (every wait, by the place computed for it)`, ...places);
+  return out;
 }
 
 function selftest() {
@@ -84,8 +126,17 @@ function selftest() {
     { ev: "health.pause.end", kind: "exif", task: 7, t: "2026-12-11T10:00:02.000Z" },
   ];
   for (let i = 0; i < 12; i++) ev.push({ ev: "sched.wait", kind: "sharpness", t: "2026-12-11T10:00:01.500Z" });
+  // #985: today's lane beside the computed place (own lines), and the computed place of every wait (the roll-up)
+  const own = (kind, place, pn) => ({ ev: "sched.wait", kind, place, place_new_name: pn, t: "2026-12-11T10:00:09.000Z" });
+  ev.push(own("stacking", "Collection", "this collection"), own("stacking", "Collection", "this collection"), own("stacking", "Collection", "elsewhere"), own("stacking", "Background", "upkeep"), own("stacking", "Open", "on screen"), own("stacking", "Visible", "now"));
+  ev.push({ ev: "sched.wait", kind: "stacking", place: "Collection", place_new_name: null, t: "2026-12-11T10:00:09.000Z" }); // the page had not reported
+  ev.push({ ev: "sched.wait.rollup", kind: "fill", on_screen: false, count: 9, over_100ms: 0, left_screen: 0, p50_ms: 5, p90_ms: 9, max_ms: 9, sum_ms: 40, by_place: [1, 0, 2, 0, 0, 3, 2, 1] });
+  ev.push({ ev: "sched.wait.rollup", kind: "fill", on_screen: true, count: 2, over_100ms: 0, left_screen: 0, p50_ms: 5, p90_ms: 9, max_ms: 9, sum_ms: 10, by_place: [0, 0, 2, 0, 0, 0, 0, 0] });
   const text = report(summarise(ev));
-  const must = ["thumb | 100 | 17 | 12 | 3 |", "WARNING: sharpness", "exif | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.0 | 0 | health.pause pairs: 1, 2.0 s"];
+  const must = [
+    "stacking | 6 | 2 | Collection→elsewhere 1, Visible→now 1",
+    "fill | 1 | 0 | 4 | 0 | 0 | 3 | 2 | 1",
+    "Collection→this collection 2","thumb | 100 | 17 | 12 | 3 |", "WARNING: sharpness", "exif | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.0 | 0 | health.pause pairs: 1, 2.0 s"];
   for (const m of must) if (!text.includes(m)) { console.error(`selftest failed: missing "${m}" in\n${text}`); process.exit(1); }
   console.log("selftest ok");
 }
