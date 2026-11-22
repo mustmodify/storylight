@@ -132,7 +132,7 @@
     if (ev && ev.listen) ev.listen("health://tick", (e) => {
       const p = e && e.payload; let s = p && typeof p.score === "number" ? p.score : null;
       const hh = p && p.health;
-      if (hh) { const pts = ["processor", "memory", "gpu"].map((k) => hh[k] && hh[k].score && hh[k].score.points).filter((v) => typeof v === "number"); if (pts.length) s = Math.min(...pts); }
+      if (hh) { const pts = ["processor", "memory", "vram_pressure"].map((k) => hh[k] && hh[k].score && hh[k].score.points).filter((v) => typeof v === "number"); if (pts.length) s = Math.min(...pts); }
       const red = typeof s === "number" && s < HEALTH_FLOOR;
       if (red !== healthRed) { healthRed = red; sync(); }
     }).catch(() => {});
