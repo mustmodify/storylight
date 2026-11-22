@@ -174,6 +174,9 @@ fn park(mut vp: Viewport) {
     if vp.lost().is_some() {
         return; // a lost device is not worth keeping
     }
+    // an overlay drawn for one call (a mask shown red or as its alpha) must not stay on for the next render of this engine
+    vp.show_mask(0);
+    vp.mask_overlay_style = 0;
     vp.clear();
     *ENGINE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Parked { vp, since: Instant::now() });
     if !REAPER.swap(true, SeqCst) {
@@ -612,7 +615,13 @@ pub struct Patch {
 /// (`[x0, y0, x1, y1]`, fractions of the upright, uncropped photo), 12 hue bins of 30 degrees (bin 0 is 345 to 15, red) by 4
 /// saturation bins (0-25%, 25-50%, 50-75%, 75-100%). The photo's own global White Balance and Exposure are on, the crop and turns off,
 /// so the box is in the same place the pixels unit names. Blown and black pixels are left out. Returns the counts and the pixels in the box.
-pub fn develop_hue_histogram(cat: &Catalog, src: &str, rect: [f32; 4], cancel: &CancelFlag) -> Result<([[u32; 4]; 12], u32, u32), Failure> {
+pub fn develop_hue_histogram(cat: &Catalog, src: &str, rect: [f32; 4], mask: Option<&str>, cancel: &CancelFlag) -> Result<([[u32; 4]; 12], u32, u32), Failure> {
+    // With a mask (#935): the pixels it selects (alpha 128 or more) are the ones counted. Its alpha is drawn the way Develop's overlay draws it, from a
+    // second render with the stored masks and nothing else of the edit, at the same size and place as the colours.
+    let slot = match mask {
+        Some(id) => Some(mask_slot(cat, src, id)?),
+        None => None,
+    };
     let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
     let flat = crate::DevelopEdit {
         profile: stored.profile.clone(),
@@ -624,8 +633,24 @@ pub fn develop_hue_histogram(cat: &Catalog, src: &str, rect: [f32; 4], cancel: &
         noise_color: Some(0.0),
         ..Default::default()
     };
+    let alpha = match slot {
+        Some(which) => {
+            let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+            let only_masks = crate::DevelopEdit { masks: stored.masks.clone(), profile: stored.profile.clone(), lens_correction: stored.lens_correction, exposure: stored.exposure, temp: stored.temp, tint: stored.tint, sharpen_amount: Some(0.0), noise_color: Some(0.0), ..Default::default() };
+            let shown = develop_with(cat, src, cancel, Some(only_masks), &mut |vp| {
+                vp.show_mask(which);
+                vp.mask_overlay_style = storylight_pipeline::masks::OVERLAY_ALPHA_ONLY;
+                vp.export_fit_rgb8(1600)
+            })?;
+            Some(shown.image)
+        }
+        None => None,
+    };
     let developed = develop_with(cat, src, cancel, Some(flat), &mut |vp| vp.export_fit_rgb8(1600))?;
     let img = developed.image;
+    if alpha.as_ref().is_some_and(|a| (a.w, a.h) != (img.w, img.h)) {
+        return Err(failed("the mask and the colours were drawn at different sizes"));
+    }
     let (w, h) = (img.w as usize, img.h as usize);
     let (x0, x1) = (((rect[0].min(rect[2]) * w as f32) as usize).min(w), ((rect[0].max(rect[2]) * w as f32).ceil() as usize).min(w));
     let (y0, y1) = (((rect[1].min(rect[3]) * h as f32) as usize).min(h), ((rect[1].max(rect[3]) * h as f32).ceil() as usize).min(h));
@@ -633,8 +658,11 @@ pub fn develop_hue_histogram(cat: &Catalog, src: &str, rect: [f32; 4], cancel: &
     let (mut used, mut of) = (0u32, 0u32);
     for y in y0..y1 {
         for x in x0..x1 {
-            of += 1;
             let i = (y * w + x) * 3;
+            if alpha.as_ref().is_some_and(|a| a.rgb[i] < 128) {
+                continue;
+            }
+            of += 1;
             let (r, g, b) = (img.rgb[i] as f32, img.rgb[i + 1] as f32, img.rgb[i + 2] as f32);
             let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
             if hi >= 250.0 || hi < 4.0 {
