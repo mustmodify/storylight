@@ -131,4 +131,4 @@ Following the masks' own pattern (survey):
 `crates/pipeline/src/masks.rs`: caps 16-24, `Kind` 39-62, `sample_raster` 71, tests 318-497; `crates/pipeline/src/lib.rs`:
 `set_mask_raster` 3918, the parity tests 6893-7237; shaders `pipeline_common.wgsl`: `raster_alpha` 583, `mask_alpha` 696,
 `gradient_handles` 760; `crates/catalog`: `mask_rasters` (schema v18), `mask_raster_put` (INSERT OR IGNORE);
-`app/src-tauri/src/mutations/develop.rs`: `set` 532 (one history row per changed top-level key, `masks` included).
+`app/src-tauri/src/commands/develop.rs`: `set` 532 (one history row per changed top-level key, `masks` included).

@@ -508,7 +508,7 @@ mod tests {
         // undo, by the same path the history takes: the disk half, then the catalog
         let e = cat.transaction(|tx| tx.history_undo_next("library")).unwrap().unwrap();
         let m = step_disk(&e, false, &disk).unwrap();
-        crate::mutations::history::step(&cat, "library", false, Actor::User).unwrap();
+        crate::commands::history::step(&cat, "library", false, Actor::User).unwrap();
         assert!(m.finish(&disk).is_empty());
         assert_eq!(ls(&a), vec!["IMG_1.CR3", "IMG_1.xmp", "IMG_2.CR3", "IMG_3.CR3"], "copied back");
         assert_eq!(std::fs::read(a.join("IMG_1.CR3")).unwrap(), bytes);

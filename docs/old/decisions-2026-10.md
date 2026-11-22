@@ -43,8 +43,8 @@ If an entry here contradicts a design doc or the code, the doc and the code are 
   collection scan, which is the same path an import used before #559. Verified on JW's Estatoe Falls
   raws (an `#[ignore]`d test, run by hand): merge, thumbnail of the DNG, one history entry, undo
   with confirmation (file deleted), redo (file made again, entry back). Reverse: delete
-  `mutations/hdr.rs`, the two rows and `hdr::FINISH` in `commands/mod.rs`, the confirm/redo branches
-  in `mutations/history.rs`, `spawn_job_task` and the cancel registry in `tasks.rs`, the setting and
+  `commands/hdr.rs`, the two rows and `hdr::FINISH` in `commands/mod.rs`, the confirm/redo branches
+  in `commands/history.rs`, `spawn_job_task` and the cancel registry in `tasks.rs`, the setting and
   its dialog, `Mode`/`Merge HDR` wiring in `ui/hdr.js`.
 
 - **The HDR merge screen's shell, and its names** (Dev-3, 2026-09-13, #588 WP4 step

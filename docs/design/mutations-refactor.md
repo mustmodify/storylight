@@ -1,6 +1,8 @@
 # The mutations / dataproducts refactor (partly built)
 
-> **Status (2026-10-11).** Built: `app/src-tauri/src/mutations/` (one receiver per
+> **Renamed (#979, JW 2026-11-21):** `mutations/` is now `app/src-tauri/src/commands/`, and the command table is `commands/list.rs`. Where this page says mutation, read command.
+
+> **Status (2026-10-11).** Built: `app/src-tauri/src/commands/` (one receiver per
 > command: flag, label, caption, name, order, cover, stack, develop, history, the HDR
 > merge, presets and the rest), each running inside `cat.transaction`; `CatalogTx`
 > (crates/catalog/src/lib.rs, the public handle the closure sees); and step 1 of the
@@ -34,7 +36,7 @@ Three contracts (design doc §2): **Mutation** (changes user-visible state),
 ### The directory system (settled in principle)
 
 ```
-mutations/            # one file = one mutation; ALL of them declared in mod.rs
+commands/            # one file = one mutation; ALL of them declared in mod.rs
   mod.rs              #   the registry (Rust has no autoload — this list IS it)
   flag.rs · merge_stack.rs · split_stack.rs · name_stack.rs · set_develop.rs
   import.rs · export.rs · reconcile_sidecars.rs · …
@@ -43,7 +45,7 @@ dataproducts/         # one file = one read-only product
   histogram.rs · sharpness.rs · edge_map.rs · saliency.rs · …
 ```
 
-A change is a **request topic with one receiver** (messaging.md) that calls into `mutations::<name>`; the
+A change is a **request topic with one receiver** (messaging.md) that calls into `commands::<name>`; the
 logic lives in the mutation file, not the handler. Adding a mutation = drop a
 file, list it in `mod.rs`.
 
@@ -65,14 +67,14 @@ it prevents):
   hazard in every mutation file. A keeps it closed by construction.
 - **Raw SQL is the `unsafe` of a data layer** — idiomatic Rust concentrates the
   dangerous primitive behind a safe API and audits it in one place. Spraying SQL
-  across `mutations/*.rs` is spraying `unsafe`.
+  across `commands/*.rs` is spraying `unsafe`.
 - **The codebase already has the drift evidence** — finding #31 / #104:
   `migrate.rs` duplicated SQL and drifted (INSERT OR IGNORE vs UPSERT). B is the
   pattern we already filed a bug against.
 
 **Resolving "one op in two files = scattering":** the refactor's goal is to stop
 scattering *orchestration* through command handlers — A meets that fully (each
-op's logic is in one `mutations/x.rs`). Calling a catalog method is
+op's logic is in one `commands/x.rs`). Calling a catalog method is
 *composition*, not scattering (JW's Rails analogy argues for A: a model owns
 logic in one file and calls ActiveRecord; it does not inline SQL). The reference
 slice felt like scattering because `Catalog::set_flags` was a thin 1:1 mirror.
@@ -89,9 +91,9 @@ The closure sees only `&CatalogTx` (never `&Catalog`), so a re-entrant-mutex
 deadlock is unrepresentable, and holding the mutex for the closure *is* the
 design's depth-1 catalog-write serialization (§7).
 
-**Settled sub-decisions:** (1) **shell vs crate** — `mutations/` can start in the
+**Settled sub-decisions:** (1) **shell vs crate** — `commands/` can start in the
 shell; because the load-bearing SQL stays in the `catalog` crate (reachable by
-`slcli`/MCP), finding #36 can't bite and promoting `mutations/` to a crate later
+`slcli`/MCP), finding #36 can't bite and promoting `commands/` to a crate later
 moves no SQL. (2) **plain fns**, not a `Mutation` trait (matches design §4); the
 tx handle doesn't force a trait.
 
@@ -99,7 +101,7 @@ tx handle doesn't force a trait.
 note echoes)
 
 1. The three **local fixes** first (#42–#44 below) — they need no scheduler and
-   are literally the first files that go in `mutations/`.
+   are literally the first files that go in `commands/`.
 2. Then **run one real Claude collection cycle** (#52) to learn what the
    scheduler and DataProducts actually need. (A read-only cycle ran on 2026-08-23. The Tech Lead ruled on 2026-10-11 (#457) that the scheduler's hold no
    longer waits for a full cycle: it lifts when the Efficiency tab's "Waiting in line" and slow-inputs headline show
@@ -112,7 +114,7 @@ The image-adjustment math lives **once**, in `pipeline_common.wgsl` (WGSL = a
 GPU program run per-pixel). The live preview, the histogram, and — when built —
 **export all run that same shader**, just aimed at different targets/resolutions.
 So there are **not** two copies of "how to apply brightness"; export is a
-`mutations/export.rs` that runs the shared shader at full res into a file. The
+`commands/export.rs` that runs the shared shader at full res into a file. The
 only legitimate difference is *upstream* (export wants the full-res / better
 demosaic, #77–#78), not the adjustment math. Also single-source the params:
 `DevelopEdit` currently exists in 3 unlinked copies (#102), so a renamed slider

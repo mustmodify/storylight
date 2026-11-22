@@ -319,7 +319,7 @@ sharp/soft and eyes open/closed, people and objects present.
 | data.md:244-246 | quick_check because integrity_check is "too slow for every open" | corruption missed | time both on a copy of JW's catalog |
 | data.md:40 | logs pruned after 5 days | a bug reported a week later has no log | log MB per day |
 | command-palette.md:171-174 | library_search is "LIKE … indexed, a few milliseconds"; a substring LIKE can't use an index (replaced by #697) | the elsewhere search lags on JW's catalog | #697's bench on a copy of JW's catalog |
-| mutations/models.rs:29 | model downloads need 20 GB free, "the same floor the build leases keep" | a user with 15 GB free can't download a few hundred MB | base it on model size plus a margin (no measurement needed) |
+| commands/models.rs:29 | model downloads need 20 GB free, "the same floor the build leases keep" | a user with 15 GB free can't download a few hundred MB | base it on model size plus a margin (no measurement needed) |
 | DECISIONS:1142-1145 | serde_json float_roundtrip "about 2× slower, negligible here", app-wide | slower stats, EXIF and MCP replies | time photo_search and frame_list with and without |
 
 ## I. Timeouts and shutdown
