@@ -668,6 +668,9 @@ mod tests {
         let [x0, y0, x1, y1] = patches[0].rect;
         assert!(x0 < 0.5 && 0.5 < x1 && y0 < 0.25 && 0.25 < y1, "the patch {:?} covers the spot", patches[0].rect);
         assert!(crops.get() >= 1);
+        // the picture is 1000 wide and 1600 tall upright, so a square window is a narrower fraction of the height than of the width
+        assert!(x1 - x0 > y1 - y0, "the window is square in pixels, so wider than tall in fractions of a portrait picture: {:?}", patches[0].rect);
+        assert!(((x1 - x0) * 1000.0 - (y1 - y0) * 1600.0).abs() < 2.0, "both sides are the same number of pixels: {:?}", patches[0].rect);
         assert!(patches[0].rgb.iter().any(|v| *v > 0.0));
         // a list nobody asked the model about, and an end to the job, stop it at the next window
         let spot2 = Spot::from_json(&serde_json::json!({ "kind": "circle", "cx": 0.2, "cy": 0.2, "r": 0.01 })).unwrap();

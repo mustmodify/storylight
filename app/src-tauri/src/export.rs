@@ -758,12 +758,8 @@ fn develop_with(
     draw: &mut dyn FnMut(&mut storylight_pipeline::Viewport) -> anyhow::Result<storylight_pipeline::ExportImage>,
 ) -> Result<Developed, Failure> {
     // the spots of Remove are filled on this engine before it draws, so an export has what Develop shows
-    let removals = match &edit_override {
-        Some(e) => e.removals.clone(),
-        None => crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default().removals,
-    };
-    let image = with_photo(cat, src, cancel, edit_override, &mut |vp| {
-        crate::fills_job::apply_to_export(src, &removals, vp)?;
+    let image = with_photo_edit(cat, src, cancel, edit_override, &mut |vp, edit| {
+        crate::fills_job::apply_to_export(src, &edit.removals, vp)?;
         draw(vp)
     })?;
     let meta = ExportMeta {
@@ -781,6 +777,18 @@ fn with_photo<T>(
     cancel: &CancelFlag,
     edit_override: Option<crate::DevelopEdit>,
     work: &mut dyn FnMut(&mut storylight_pipeline::Viewport) -> anyhow::Result<T>,
+) -> Result<T, Failure> {
+    with_photo_edit(cat, src, cancel, edit_override, &mut |vp, _| work(vp))
+}
+
+/// [`with_photo`] whose `work` is also given the edit that was loaded (the override, else the stored one), so a caller that needs it
+/// does not read the catalog again.
+fn with_photo_edit<T>(
+    cat: &Catalog,
+    src: &str,
+    cancel: &CancelFlag,
+    edit_override: Option<crate::DevelopEdit>,
+    work: &mut dyn FnMut(&mut storylight_pipeline::Viewport, &crate::DevelopEdit) -> anyhow::Result<T>,
 ) -> Result<T, Failure> {
     let edit = match edit_override {
         Some(e) => e,
@@ -803,7 +811,7 @@ fn with_photo<T>(
         // As Develop shows it: a raw's lens correction goes on too.
         vp.set_lens_profile(raw_photo.then(|| crate::lens::profile_for_choice(cat, src, edit.lens_correction)).flatten());
         crate::apply_edit(&mut vp, &edit);
-        work(&mut vp)
+        work(&mut vp, &edit)
     })();
     park(vp);
     done.map_err(|e| match e.downcast_ref::<Cancelled>() {
