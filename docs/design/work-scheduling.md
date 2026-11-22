@@ -469,75 +469,137 @@ orange in 10%, yellow in 16%, green or teal in 55%.
 
 ---
 
-## 11. The plan, as one project (Tech Lead, 2026-11-21; DRAFT until JW picks the names)
+## 11. The plan, as one project (Tech Lead with the Fresh Perspective Agent, 2026-11-21; FOR VETTING)
 
-JW, 239: "this seems like a hot mess.. Yes plan the fix, once we have names; Then get feedback from Fresh and Reviewer."
-This is that plan, drafted while the names are open so it is ready when they are. It uses the words above (*command*,
-*work*, the four *why*s, the six places). They are placeholders: 240 and 241 (the two doors) and 208 (decoration and
-getting ready) replace them, and nothing is built under a placeholder name. Its review by the Fresh Perspective Agent and
-the Code Reviewer comes after the names.
+**Where this differs from §6, this section wins.** §6.1's two doors and its four *why*s (reply, show, ready, keep)
+are dropped; the names asked for them (240, 241, 208's second word) are no longer needed.
 
-### 11.1 What is settled, and by what
+JW's direction, 12-11, verbatim:
 
-- **The structure is §6.1:** two doors; work declares *about* and *why*, never a priority; one function in one file
-  gives the place in line from what is on screen now; the gates read the place, not the kind; queues stay one per
-  resource. Step 0 (§10) found nothing against it.
-- **On-screen work runs at red, paced.** §8.1 is answered by JW's 235: "I want thumbnails to start appearing, either one
-  at a time or in small batches, within one or two seconds of opening a new collection. Even if there are things left to
-  run. Otherwise we're violating principle 1 or 1a or something." That revises "no chores at red, ever" (2026-08-23)
-  for places 1 and 2 only; places 3 to 6 still wait at red. It goes back to him in plain words with the plan, because it
-  changes a rule he wrote.
-- **His order is the places:** current image (1), current stack and what is on screen (2), this collection (4), other
-  collections (5), cleanup (6). Place 3 (getting the next step ready) is new and sits between, as 208's second word.
-- **Decoration is not work.** The splash's field and Home's aurora are not in the line. They follow the 12-11 rule
-  (time gives first, then the animation, below a threshold), as 208's first word.
-- **Step 0's verdict per kind:** exif and sharpness for what is open move to place 2 (held 56–60% of their time today,
-  90% of it near him); stats stays in places 4 to 6 and keeps waiting (65% held, 28% near him, which is the gate
-  working); the sweeps are place 6; search, the fill, the raw check and the cache keys get a place by their subject
-  (today ungated, and they are what the machine is busy with while he works).
+- 239: "this seems like a hot mess.. Yes plan the fix, once we have names; Then get feedback from Fresh and Reviewer."
+- On the earlier framing (store 215): "I am not sure I agree that "staying in line" has anything to do with "here's my
+  number check back later." … I think you could be in line, not need to run in a specific order relative to your peers,
+  and have a number that could be checked. Or many combinations." So order, a check-back number, a transaction, history
+  and announcing are **separate properties**; a "command" and a "task" are two common bundles of them.
+- "I think the scheduler should determine what is wanted based on the current UI state?"
+- His nine points (board 3561): "1. consolidate the "commands and command-like-things happen in five or more places" …
+  3. Consolidate every callable thing into the commands table-and-directory. Note whether it needs order etc if that's
+  helpful. 4. Create a more effective scheduler. ("One function that decides who goes first.") 5. Scheduler should be
+  able to start multiple channels to handle urgent tasks if the machine is in a good place. … 6. … Move stack scoring,
+  tile rendering and Develop's decode list onto it. 7. Test to see how much 1000 of those things affects the system both
+  when there's a build happening and when there is not. … Things that barely or don't affect performance when the
+  machine is weak can run when the machine is red. Things that affect it barely can run slowly when red. … 8. Scheduler
+  should group like operations when feasible (ie flags) (optional) 9. Thumbnails can DEFINITELY be parallelized …"
+- "Once you have a consensus on a plan, you take the reins, make a plan, vet it with both perspective and code
+  reviewer, and then you create todos."
 
-### 11.2 How it will be judged: measured, before and after (principle 0)
+### 11.1 The model in one sentence
 
-Each phase lands only if the measurements below hold on JW's own launches, read from his logs the way §10 was. The
-before numbers are §2 and §10.
+**Work names its subject; the screen and the assistant door say who is waiting right now; the scheduler works out the
+rest.**
+
+### 11.2 The facts, by who supplies them
+
+Nothing else may affect a piece of work's place in line.
+
+| Fact | Supplied by | When |
+|---|---|---|
+| What it reads and what it writes | the kind's row in the command table | written once per kind |
+| Its result is a decision (yours, an agent's) or recomputable (a thumbnail, a score) | the kind's row | once per kind |
+| It can be undone, or not (an export, a download, files written out cannot) | the kind's row | once per kind |
+| Its subject: a photo, stack or collection key, or nothing | the call | per call |
+| Who asked (JW, an assistant, the app itself) | already on every bus message | per call |
+| What JW is looking at, and **which requests he is visibly waiting on** (a spinner, a progress row he is looking at, the HDR screen open on its preview) | the page's attention report, extended | live |
+| Which assistant calls are outstanding (dropped at the 30 s timeout or a closed connection) | the MCP server | live |
+| How heavy the kind is, per resource (processor, graphics card, each disk): FREE, LIGHT or HEAVY | **measured** by the cost harness (#980), not stated by the author | per kind, re-measured |
+
+One row per **kind** of callable thing, never a record per call: thumbnails are one row, not 20,000 a day. Not seven
+switches per row either (JW 215): the behaviours below are derived from these facts.
+
+### 11.3 The behaviours, derived
+
+- **Place in line.** One function, in one file, pure: subject and who asked, against the live attention report and the
+  assistant's outstanding calls, give a place:
+
+  | Place | Who is in it |
+  |---|---|
+  | 1. Now | the photo in front; any request JW is visibly waiting on, whatever its subject (Synchronize pressed on Home is about collections elsewhere, and it is first) |
+  | 2. On screen | subjects visible: the open stack, tiles in view, the open collection while it has nothing to show yet |
+  | 3. Next | what the likely next step needs, worked out from what is open (the next photo's decode, Develop's set-up) |
+  | 4. An assistant's waiting call | an outstanding MCP call, wherever its subject is (**JW's 212**; recommendation) |
+  | 5. This collection | the rest of the open collection |
+  | 6. Elsewhere | other collections, import follow-ups |
+  | 7. Upkeep | no subject: sweeps, indexing, cleanup (cleanup lowest inside it) |
+
+- **Live, not fixed at birth.** A change in the attention report re-ranks what is waiting. A wait JW walks away from
+  drops by itself; when he comes back it rises. If a screen forgets to report a wait, the work keeps its subject's
+  place.
+- **Inheritance.** Work that ranked work is waiting on takes the better of the two places: an export waiting on a
+  render, Auto waiting on a decode. The queue already does this for one photo's merged wants; it becomes the rule, so a
+  low-ranked job never holds up a first-ranked one.
+- **Gates.** Place, the kind's measured class and the health band decide run, paced or wait. Places 1 and 2 run in every
+  band, paced at red when HEAVY (JW 235). Places 3 to 7: FREE runs at red, LIGHT runs paced at red, HEAVY waits at red
+  (JW's point 7). The thresholds come from the harness numbers, not from a guess.
+- **Workers.** For places 1 and 2, the worker count follows the machine: more when green, fewer when red (JW's point 5).
+  It also follows the disk: a spinning disk can get slower with more readers, so its count comes from the harness, not
+  the core count (JW's point 9: thumbnails first).
+- **Order** is kept only among writes that touch the same thing (subject and field). The command runner keeps its
+  ordered lane as built. A write that ends long computing checks, inside its transaction, that what it read has not
+  changed, and skips and says so if it has (the #977 rule, made general).
+- **May be dropped or redone:** only recomputable results. A decision never.
+- **History:** only for decisions that can be undone. History implies one all-or-nothing transaction; the reverse does
+  not hold.
+- **Announcing:** unchanged; a change is announced where something listens.
+- **Grouping like writes (JW's point 8, optional):** not for commands, where a multi-photo flag is already one command
+  and merging presses would merge his undo steps. Considered for background result writes only, and only if the harness
+  shows bursts of them cost something he feels.
+
+### 11.4 What is already settled, and by what
+
+- **On-screen work runs at red, paced.** JW 235: "I want thumbnails to start appearing, either one at a time or in small
+  batches, within one or two seconds of opening a new collection. Even if there are things left to run." It changes his
+  2026-08-23 rule for places 1 and 2 only, so it goes back to him in plain words (211).
+- **Decoration is not work.** The splash's field and Home's aurora are not in the line.
+- **Step 0's verdict per kind (§10)** still holds and maps onto the places: exif and sharpness for what is open are
+  place 2; stats for elsewhere is place 6; the sweeps are place 7.
+- **Measuring first:** #976's `sched.wait` line has landed (bf064b42); it gives the before numbers per kind.
+
+### 11.5 How it will be judged (principle 0)
+
+Each phase lands only if these hold on JW's own launches, read from his logs as §10 was. Before numbers: §2, §10 and
+#976's line.
 
 | What | Before | Target |
 |---|---|---|
-| First thumbnails of a newly opened collection, any band (JW 235) | tiles in view at 22–26 s (case C) | first tiles within 2 s; the screen's tiles filling one by one after that |
+| First thumbnails of a newly opened collection, any band (JW 235) | tiles in view at 22–26 s (case C) | first tiles within 2 s, then filling one by one |
 | A small collection's stacks, opened at red (case A: 13 photos) | 10.9 s to first stacks, 22.3 s to ready | first stacks within 3 s; ready within 8 s |
-| Camera data and sharpness for what is open | held 56–60% of their time | never held while on screen; paced at red |
-| Work for a collection he left (case B) | runs on after he leaves | drops to place 5 within a second of leaving |
-| His other programs while Storylight works at red | (no measure today) | Storylight's own CPU at red stays under a bound the phase sets and logs |
-| Held while on screen (the step-0 line) | not logged | logged per kind; zero for places 1 and 2 |
+| Held while on screen, per kind (`sched.wait`) | exif and sharpness held 56–60% of their time | zero for places 1 and 2 beyond pacing |
+| Work for a collection he left (case B) | runs on after he leaves | drops to place 6 within a second |
+| A request he is visibly waiting on | ranked by its subject | place 1 within one attention report |
+| His other programs while Storylight works at red | no measure | Storylight's own processor share, added to the health sample, stays under the bound the harness sets |
 
-The step-0 line in §6.2 (kind, place, reason, ms, whether the subject was on screen) is built first, in phase A,
-because the targets cannot be read without it. #975 (the disk score is 4.0 in every sample) must land before any gate
-uses the disk.
+### 11.6 Phases: designed once, landed in order (risks flagged)
 
-### 11.3 Phases: designed once, landed in order
-
-One design, landed in four phases because each carries a different risk. Not small steps decided one at a time. Each
-phase has its own branch, its own measurement against 11.2, and the old path behind a switch for one build where the risk
-is high.
-
-| Phase | Contents (§6.2 steps) | Risk, and its guard | What JW notices |
+| Phase | Contents | Risk, and its guard | Todos |
 |---|---|---|---|
-| A. The rank and the gates | The place-in-line function and the gate table in one file, pure, with behaviour tests that replace the source-text tests. The work queue, the camera-data pass and the fill read them. The measuring line. (Steps 0's line, 1, 2.) | More work at red. Guard: paced one job at a time with a pause, and the CPU bound in 11.2. | A collection opened on a busy machine fills in seconds; the Tasks panel says why something waits. |
-| B. Ranked permits | Thumbnails, `rendered://` and the fill ask for a ranked permit; decode and GPU permits split; a tile that left the screen moves back or is dropped. (Step 3.) | The hottest path in the app; a wrong rank starves tiles. Guard: a bench of a fast scroll and a stand-still, against today's arrival order; the old semaphore behind a switch for one build; the claim-inversion care of #270. | Tiles in front of him come first while scrolling and standing still. |
-| C. Work declares why | Every `Spec` says *about* and *why*; its class is derived. HDR preview, Synchronize, Overflow and verify get their real reasons. (Step 4: about 37 sites in 13 files.) | A misdeclared reason is the present disease in a new place. Guard: each site's reason reviewed by a dev who did not write it (the skeptic rule). | HDR preview and Synchronize no longer wait at red. |
-| D. Threads and budgets | The thread table and helper; the 20 s, 45 s and 90 s sleeps become conditions; the embedding's thread count and the tag-line threads come under the gates; one budget of running work per resource; the 15-minute starvation banner covers place 6. (Step 5: about 45 thread starts.) | Many small edits. Guard: one row per thread, reviewed as a table. | His other programs stay quick with Storylight behind them. |
+| 0. Independent, now | Rename `mutations/` to `commands/`, the table to `commands/list.rs`. The cost harness. The inventory of every callable thing. | **Rename: many call sites** (121 references in 11 files); one mechanical sha, timed around open branches. **Harness: must never launch the app**; it runs in the test process; a build through the build script, under a lease, is the load. | #979, #980, #982 step 1 |
+| A. The rank, live | The place function and gate table in one file, pure, with behaviour tests. The attention report gains visible waits; the MCP server reports outstanding calls. The health sample gains Storylight's own processor share. The work queue (stack scoring), the camera-data pass and the fill read the rank. | **The work queue** is the riskiest piece: more work at red. Guard: pacing, the processor bound, the old path behind a switch for one build. Plan to the Code Reviewer first. | replaces #981 (part) |
+| B. Ranked permits | Thumbnails, `rendered://`, render tiles and Develop's decode list ask the one function; the decode and graphics permits split; a tile that left the screen moves back or is dropped. | **The hottest path in the app**; a wrong rank starves tiles. Guard: a fast-scroll and stand-still bench against today's arrival order; the old semaphore behind a switch for one build. | replaces #981 (part) |
+| C. Facts in the table | Each command-table row states its facts (11.2); callable things outside it (142 Tauri functions, 9 bus receivers, 18 hand-written MCP tools) move in, in groups: queries first, then Tauri handlers, then MCP tools generated from rows. A task's class is no longer written by hand: it comes from the facts and the harness. | **Many call sites**; a wrong fact puts a decision where it can be dropped. Guard: each row's facts reviewed by a dev who did not write it. | replaces #982 steps 2–3 |
+| D. Workers and threads | Health- and disk-scaled worker counts for places 1 and 2, thumbnails first (#46 folded in); the thread table; the fixed 20 s, 45 s and 90 s sleeps become conditions. | Many small edits. Guard: one row per thread, reviewed as a table. | replaces #983 |
+| (E. Optional) | Group background result writes, only if the harness shows a cost. | Low. | replaces #984 |
 
-### 11.4 Out of this project
+### 11.7 Out of this project
 
-- The command lane's single thread (§5, the weak point of the other door): its own todo.
-- Which drive a read is on: after #975 shows whether disk waits matter.
-- Pacing inside a rayon loop already running: separate work; this project controls only who starts.
+- Pacing inside a rayon loop already running: this project controls who starts.
+- Which drive a read is on, beyond the worker count per disk: after the harness shows whether it matters.
 
-### 11.5 Still for JW, one at a time
+### 11.8 Still for JW, one at a time
 
-1. The names: 240, 241 and 208, together.
-2. On-screen work at red, in plain words: "When you're looking at something, the app works on it even when other programs
-   are busy: slowly, one piece at a time. Everything else still waits." (Read as yes from 235; asked to confirm,
-   because it changes his 2026-08-23 rule.)
-3. Is an assistant's request as urgent as his own? Recommendation: one place behind (§7.8).
-4. Import's follow-ups: question 207.
+1. **212:** an assistant's waiting call ranks behind everything on his screen and behind getting the next step ready,
+   and ahead of all work nobody is waiting on. Recommendation: yes.
+2. **211:** on-screen work at red, in plain words: "When you're looking at something, the app works on it even when
+   other programs are busy: slowly, one piece at a time. Everything else still waits." Read as yes from 235; asked to
+   confirm because it changes his 2026-08-23 rule.
+3. **261:** thumbnails beside his photos as hidden files, or kept in the app's cache folder. Recommendation: the cache.
+4. **Place names**, only if the Tasks panel shows them ("waiting: on screen"); until then they are code names.
