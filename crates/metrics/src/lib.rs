@@ -43,6 +43,8 @@
 use serde::Serialize;
 
 pub mod gpu;
+pub mod load;
+pub mod place;
 pub use gpu::{GpuProbe, GpuReading};
 
 /// A health **score**: a *decimal* on 0.0 (worst / F / red) .. 4.0 (best / A /
@@ -129,7 +131,7 @@ pub fn worst(scores: impl IntoIterator<Item = Score>) -> Score {
 /// its raw variance-of-Laplacian.
 #[derive(Clone, Debug, Serialize)]
 pub struct Metric {
-    /// What this measures: "processor", "memory", "storage", "gpu".
+    /// What this measures: "processor", "memory", "disk_free" (free space on the working disk), "vram_pressure" (this process's share of its video-memory budget).
     pub kind: &'static str,
     pub score: Score,
     /// Human one-liner for a tooltip / log line.
@@ -141,8 +143,10 @@ pub struct Metric {
 pub struct Health {
     pub processor: Metric,
     pub memory: Metric,
-    pub storage: Metric,
-    pub gpu: Metric,
+    /// Free space on the working disk (renamed from `storage`, #975: it was never a load reading; see [`load`] for those).
+    pub disk_free: Metric,
+    /// This process's share of its video-memory budget (renamed from `gpu`, #975: not the GPU's load; see [`load`]).
+    pub vram_pressure: Metric,
     /// Bytes of memory the OS reports as available at this sample, the number
     /// behind `memory`'s score (0 when it could not be read).
     pub available_memory: u64,
@@ -151,7 +155,7 @@ pub struct Health {
 impl Health {
     /// Every metric, for iteration.
     pub fn metrics(&self) -> [&Metric; 4] {
-        [&self.processor, &self.memory, &self.storage, &self.gpu]
+        [&self.processor, &self.memory, &self.disk_free, &self.vram_pressure]
     }
 
     /// Whole-machine "is the machine red?" score: the worst subsystem, unknowns
@@ -172,7 +176,7 @@ impl Health {
     /// The cause alone ("the computer is busy (processor at 95%)"), for text that says it in its own sentence (the MCP tools);
     /// the same reading as [`Health::wait_line`].
     pub fn wait_cause(&self) -> Option<String> {
-        let (kind, score) = [&self.processor, &self.memory, &self.gpu, &self.storage]
+        let (kind, score) = [&self.processor, &self.memory, &self.vram_pressure, &self.disk_free]
             .into_iter()
             .filter(|m| matches!(m.score.band(), Band::Orange | Band::Red))
             .filter_map(|m| m.score.points().map(|p| (m.kind, p)))
@@ -181,7 +185,7 @@ impl Health {
             // The processor score is a straight ramp from 10% busy (4.0) to 90% (0.0): read the percentage back off it.
             "processor" => format!("the computer is busy (processor at {:.0}%)", 10.0 + 80.0 * (1.0 - score / 4.0)),
             "memory" => format!("memory is low ({} GB free)", gib(self.available_memory)),
-            "gpu" => "the graphics card is busy".to_string(),
+            "vram_pressure" => "the graphics card is busy".to_string(),
             _ => "the disk is nearly full".to_string(),
         })
     }
@@ -266,9 +270,29 @@ pub struct Monitor {
     sys: sysinfo::System,
     disks: sysinfo::Disks,
     probe: Box<dyn GpuProbe>,
+    /// Disk and GPU busy readings (#975), read by [`Monitor::read_load`] on the caller's thread; logged, not scored.
+    load: Box<dyn load::LoadProbe>,
     /// The disk we care about (where the catalog + caches live); the disk whose
     /// mount point is the longest prefix of this path is scored.
     working_path: std::path::PathBuf,
+    /// The last sample's whole-machine CPU busy percent, and this program's own share of the machine (percent), for [`Monitor::cpu_shares`].
+    last_busy: f32,
+    last_own: f32,
+    /// (when, this program's CPU time in 100 ns units) at the last sample, for the own share (Windows).
+    #[cfg(windows)]
+    own_prev: Option<(std::time::Instant, u64)>,
+}
+
+/// This program's kernel plus user CPU time so far, in 100 ns units (Windows).
+#[cfg(windows)]
+fn own_cpu_100ns() -> Option<u64> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    // SAFETY: GetCurrentProcess is a pseudo-handle that needs no closing; the four FILETIMEs are live locals.
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u).ok()? };
+    let ft = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+    Some(ft(k) + ft(u))
 }
 
 /// Bytes as GiB to one decimal: whole numbers read "0 / 15 GiB free" on a nearly full disk.
@@ -291,8 +315,55 @@ impl Monitor {
             sys: sysinfo::System::new(),
             disks: sysinfo::Disks::new_with_refreshed_list(),
             probe: gpu::default_probe(),
+            load: load::default_load_probe(),
             working_path,
+            last_busy: 0.0,
+            last_own: 0.0,
+            #[cfg(windows)]
+            own_prev: None,
         }
+    }
+
+    /// This program's share of the whole machine's CPU since the last call, in percent. Measured: sysinfo's per-process refresh costs 11 ms even for one
+    /// process (it reads every process on Windows), too much for a 1.5 s sampler, so on Windows the program's own CPU time comes from
+    /// GetProcessTimes, which takes microseconds. Elsewhere sysinfo's refresh of this one process is used.
+    fn own_share(&mut self, n_cpus: usize) -> f32 {
+        #[cfg(windows)]
+        {
+            let now = std::time::Instant::now();
+            let cpu = own_cpu_100ns();
+            let share = match (self.own_prev, cpu) {
+                (Some((t0, c0)), Some(c1)) if now > t0 => {
+                    let wall = now.duration_since(t0).as_secs_f64();
+                    (c1.saturating_sub(c0) as f64 / 1e7 / (wall * n_cpus.max(1) as f64) * 100.0) as f32
+                }
+                _ => 0.0,
+            };
+            self.own_prev = cpu.map(|c| (now, c));
+            share.clamp(0.0, 100.0)
+        }
+        #[cfg(not(windows))]
+        {
+            let Ok(pid) = sysinfo::get_current_pid() else { return 0.0 };
+            self.sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+            self.sys.process(pid).map(|p| (p.cpu_usage() / n_cpus.max(1) as f32).clamp(0.0, 100.0)).unwrap_or(0.0)
+        }
+    }
+
+    /// The last sample's whole-machine CPU busy percent and this program's own share of the machine (percent). Both 0 before a sample.
+    pub fn cpu_shares(&self) -> (f32, f32) {
+        (self.last_busy, self.last_own)
+    }
+
+    /// [`Monitor::read_load`] with each disk's numbers beside it (#980), from one collection.
+    pub fn read_load_by_disk(&mut self) -> (load::LoadReading, Vec<load::DiskLoad>) {
+        self.load.read_by_disk()
+    }
+
+    /// How busy the disk and the GPU are right now (#975): readings only, never scored and never part of [`Health`]. A counter that
+    /// cannot be read is `None`. Call it from the monitor\'s own thread.
+    pub fn read_load(&mut self) -> load::LoadReading {
+        self.load.read()
     }
 
     /// Swap in a different GPU probe (tests, or a fitted vendor probe later).
@@ -309,15 +380,21 @@ impl Monitor {
         self.sys.refresh_cpu_usage();
 
         let cpus = self.sys.cpus();
+        let n_cpus = cpus.len();
         let busy = if cpus.is_empty() {
             0.0
         } else {
-            cpus.iter().map(|c| c.cpu_usage()).sum::<f32>() / cpus.len() as f32
+            cpus.iter().map(|c| c.cpu_usage()).sum::<f32>() / n_cpus as f32
         };
+        // This program's own share of the machine, so a caller can tell the machine's load from other programs' (the splash's busy rule,
+        // #966). A process's cpu_usage is a percent of ONE core, so it is divided by the core count.
+        self.last_busy = busy.clamp(0.0, 100.0);
+        self.last_own = 0.0;
+        self.last_own = self.own_share(n_cpus);
         let processor = Metric {
             kind: "processor",
             score: score_processor(busy),
-            detail: format!("{busy:.0}% busy across {} cores", cpus.len()),
+            detail: format!("{busy:.0}% busy across {n_cpus} cores"),
         };
 
         let total = self.sys.total_memory();
@@ -342,12 +419,12 @@ impl Monitor {
 
         let gpu = match self.probe.read() {
             Some(r) => Metric {
-                kind: "gpu",
+                kind: "vram_pressure",
                 score: r.score(),
                 detail: r.describe(),
             },
             None => Metric {
-                kind: "gpu",
+                kind: "vram_pressure",
                 score: Score::Unknown,
                 detail: "no GPU probe on this platform".into(),
             },
@@ -356,8 +433,8 @@ impl Monitor {
         Health {
             processor,
             memory,
-            storage,
-            gpu,
+            disk_free: storage,
+            vram_pressure: gpu,
             available_memory: avail,
         }
     }
@@ -377,7 +454,7 @@ impl Monitor {
                 let free_frac = d.available_space() as f32 / d.total_space() as f32;
                 let free_gib = d.available_space() as f32 / (1u64 << 30) as f32;
                 Metric {
-                    kind: "storage",
+                    kind: "disk_free",
                     score: score_storage(free_frac, free_gib),
                     detail: format!(
                         "{} / {} GiB free on {} ({:.0}%)",
@@ -389,7 +466,7 @@ impl Monitor {
                 }
             }
             _ => Metric {
-                kind: "storage",
+                kind: "disk_free",
                 score: Score::Unknown,
                 detail: format!("no disk found for {}", self.working_path.display()),
             },
@@ -421,7 +498,7 @@ mod tests {
         Metric { kind, score: Score::from_points(points), detail: String::new() }
     }
     fn health(processor: f32, memory: f32, gpu: f32, storage: f32, available: u64) -> Health {
-        Health { processor: metric("processor", processor), memory: metric("memory", memory), storage: metric("storage", storage), gpu: metric("gpu", gpu), available_memory: available }
+        Health { processor: metric("processor", processor), memory: metric("memory", memory), disk_free: metric("disk_free", storage), vram_pressure: metric("vram_pressure", gpu), available_memory: available }
     }
 
     /// #535: one plain line, worded from the worst unhealthy reading; none for a healthy machine.
@@ -441,7 +518,7 @@ mod tests {
         assert_eq!(health(1.0, 0.2, 4.0, 4.0, gb).wait_line().as_deref(), Some("Waiting: memory is low (1.0 GB free)."));
         // An unreadable subsystem never makes a line.
         let mut h = health(4.0, 3.0, 4.0, 4.0, gb);
-        h.gpu.score = Score::Unknown;
+        h.vram_pressure.score = Score::Unknown;
         assert_eq!(h.wait_line(), None);
     }
 
@@ -563,5 +640,54 @@ mod tests {
         let line_gib: f64 = health.memory.detail.split(" / ").next().unwrap().parse().unwrap();
         let gib = available as f64 / (1u64 << 30) as f64;
         assert!((gib - line_gib).abs() <= 0.1, "the sample's own line: {} for {gib}", health.memory.detail);
+    }
+
+    #[test]
+    fn a_sample_reports_the_machines_busy_share_and_this_programs_own() {
+        let mut m = Monitor::new(std::env::temp_dir());
+        let _ = m.sample();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let _ = m.sample();
+        let (busy, own) = m.cpu_shares();
+        assert!((0.0..=100.0).contains(&busy), "the machine's busy share is a percent ({busy})");
+        assert!((0.0..=100.0).contains(&own), "this program's share of the machine is a percent ({own})");
+    }
+
+    /// What a sample costs the health thread, with this program's own CPU share in it (the splash's busy rule). Printed with --nocapture, with what sysinfo's
+    /// per-process refresh would have cost (measured 11 ms for ONE process, 17 ms for all: why it is not used on Windows).
+    #[test]
+    fn a_whole_sample_with_this_programs_own_cpu_share_stays_under_5_ms() {
+        let mut m = Monitor::new(std::env::temp_dir());
+        let _ = m.sample();
+        let n = 40;
+        let t = std::time::Instant::now();
+        let mut system_only = std::time::Duration::ZERO;
+        for _ in 0..n {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let s = std::time::Instant::now();
+            let _ = m.sample();
+            system_only += s.elapsed();
+        }
+        let per_sample = system_only.as_secs_f64() * 1000.0 / n as f64;
+        let mut sys = sysinfo::System::new();
+        let pid = sysinfo::get_current_pid().unwrap();
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+        let r = std::time::Instant::now();
+        for _ in 0..n {
+            sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+        }
+        let own = r.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        let all = {
+            let mut s2 = sysinfo::System::new();
+            s2.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+            let a = std::time::Instant::now();
+            for _ in 0..5 {
+                s2.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+            }
+            a.elapsed().as_secs_f64() * 1000.0 / 5.0
+        };
+        let _ = t;
+        println!("MEASURED: a whole sample() takes {per_sample:.2} ms; refreshing only this program's process {own:.3} ms; refreshing EVERY process {all:.2} ms");
+        assert!(per_sample < 5.0, "a whole sample took {per_sample:.2} ms (this program's own share is read with GetProcessTimes, not sysinfo's {own:.1} ms per-process refresh)");
     }
 }

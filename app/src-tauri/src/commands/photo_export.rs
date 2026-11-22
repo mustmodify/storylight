@@ -137,7 +137,7 @@ mod tests {
         let to_bin = |p: &Path| std::fs::rename(p, bin.join(p.file_name().unwrap())).map_err(|e| e.to_string());
         assert!(recycle_all(&todo, &to_bin).is_empty());
         assert!(!a.exists() && !b.exists() && bin.join("a.jpg").exists());
-        let step = crate::mutations::history::step(&cat, history::LIBRARY, false, Actor::Assistant).unwrap();
+        let step = crate::commands::history::step(&cat, history::LIBRARY, false, Actor::Assistant).unwrap();
         assert!(matches!(step, history::Outcome::Applied { .. }), "the catalog step applies: {step:?}");
         let redo = cat.transaction(|tx| tx.history_redo_next(history::LIBRARY)).unwrap().expect("a redo");
         assert!(check(&redo, true).unwrap_err().contains("export the photos again"));

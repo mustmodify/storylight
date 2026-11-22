@@ -1058,7 +1058,7 @@ mod tests {
     fn undoing_something_else_is_not_asked_about() {
         let c = cat("other");
         c.collection_add(COLL, "Shoot", "registered").unwrap();
-        crate::mutations::flag::set(&c, "m1", &["e:/photography/shoot/a.cr3".to_string()], 1, Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        crate::commands::flag::set(&c, "m1", &["e:/photography/shoot/a.cr3".to_string()], 1, Actor::User, storylight_catalog::SeqId::next()).unwrap();
         let r = history::handle(&c, &undo_msg(None), false).unwrap();
         assert_eq!(r["status"], "applied", "{r}");
     }
@@ -1326,7 +1326,7 @@ mod tests {
         assert!((1..=40).contains(&active) && mosaic.sources == 3, "{active} regions, {} exposures", mosaic.sources);
         // The Eligibility tab's reads (#626 4c-3): open the Draft (a task), render it, edit a choice, render again.
         {
-            use crate::mutations::hdr_mosaic as tab;
+            use crate::commands::hdr_mosaic as tab;
             let ask = |topic: &str, payload: Value| Message::backend(topic, payload);
             let bus = storylight_bus::bus();
             let call = |run: fn(&crate::commands::Ctx) -> Result<Run, String>, msg: &Message| -> Value {
@@ -1358,8 +1358,8 @@ mod tests {
             // exclude an exposure where another still counts: the Draft changes, and the old picture is replaced
             let edit = mosaic.active().find_map(|r| (1..mosaic.sources).find(|&s| mosaic.region_usable(r, s) && mosaic.region_usable(r, 0)).map(|s| (r.id, s)));
             if let Some((region, source)) = edit {
-                let change = crate::mutations::hdr_region::change("test-merge-1".into(), crate::mutations::hdr_region::Edit::Choice { region, source, choice: storylight_pipeline::hdr_regions::Choice::Exclude }, Actor::User);
-                crate::commands::apply_change(&cat, crate::mutations::hdr_region::TOPIC, "test-edit-1", change).expect("the edit is made");
+                let change = crate::commands::hdr_region::change("test-merge-1".into(), crate::commands::hdr_region::Edit::Choice { region, source, choice: storylight_pipeline::hdr_regions::Choice::Exclude }, Actor::User);
+                crate::commands::apply_change(&cat, crate::commands::hdr_region::TOPIC, "test-edit-1", change).expect("the edit is made");
                 let second = call(tab::render, &ask(tab::RENDER, json!({ "merge": "test-merge-1", "selected": region })));
                 let second_path = PathBuf::from(second["image"].as_str().unwrap());
                 assert_ne!(std::fs::read(&second_path).unwrap(), first_bytes, "excluding an exposure changes the Draft (and outlines the region)");
@@ -1387,8 +1387,8 @@ mod tests {
                 }
                 assert_ne!(std::fs::read(&dng).unwrap(), saved_before, "the saved DNG changed: the exposure is out of that region");
                 assert_eq!(behind(&cat), json!(false), "the file now matches the choices");
-                let back = crate::mutations::hdr_region::change("test-merge-1".into(), crate::mutations::hdr_region::Edit::Choice { region, source, choice: storylight_pipeline::hdr_regions::Choice::Auto }, Actor::User);
-                crate::commands::apply_change(&cat, crate::mutations::hdr_region::TOPIC, "test-edit-2", back).expect("the edit is made");
+                let back = crate::commands::hdr_region::change("test-merge-1".into(), crate::commands::hdr_region::Edit::Choice { region, source, choice: storylight_pipeline::hdr_regions::Choice::Auto }, Actor::User);
+                crate::commands::apply_change(&cat, crate::commands::hdr_region::TOPIC, "test-edit-2", back).expect("the edit is made");
                 assert_eq!(behind(&cat), json!(true), "back to Auto leaves the file behind again");
                 // Contribution (4d): a bias on the Base in that region moves its typical share up, the file is behind again
                 let share = |cat: &Catalog| {
@@ -1397,12 +1397,12 @@ mod tests {
                     got["weights"][at][0].as_f64().expect("the Draft is open, so the typical weights are there")
                 };
                 let before = share(&cat);
-                let weighted = crate::mutations::hdr_region::change("test-merge-1".into(), crate::mutations::hdr_region::Edit::Bias { region, source: 0, bias: 4.0 }, Actor::User);
-                crate::commands::apply_change(&cat, crate::mutations::hdr_region::TOPIC, "test-edit-3", weighted).expect("the bias is set");
+                let weighted = crate::commands::hdr_region::change("test-merge-1".into(), crate::commands::hdr_region::Edit::Bias { region, source: 0, bias: 4.0 }, Actor::User);
+                crate::commands::apply_change(&cat, crate::commands::hdr_region::TOPIC, "test-edit-3", weighted).expect("the bias is set");
                 let after = share(&cat);
                 assert!(after > before, "x4 on the Base raises its typical share in the region: {before} -> {after}");
-                let reset = crate::mutations::hdr_region::change("test-merge-1".into(), crate::mutations::hdr_region::Edit::ResetBias { region: None }, Actor::User);
-                crate::commands::apply_change(&cat, crate::mutations::hdr_region::TOPIC, "test-edit-4", reset).expect("reset");
+                let reset = crate::commands::hdr_region::change("test-merge-1".into(), crate::commands::hdr_region::Edit::ResetBias { region: None }, Actor::User);
+                crate::commands::apply_change(&cat, crate::commands::hdr_region::TOPIC, "test-edit-4", reset).expect("reset");
                 assert!((share(&cat) - before).abs() < 1e-9, "reset all puts the shares back");
             }
         }

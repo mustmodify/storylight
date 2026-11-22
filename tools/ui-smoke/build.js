@@ -53,8 +53,9 @@ const registered = [
 
 const uiFiles = [...fs.readdirSync(path.join(root, "ui")), ...fs.readdirSync(path.join(root, "ui/state")).map((f) => `state/${f}`)].filter((f) => f.endsWith(".js"));
 const uiSource = uiFiles.map((f) => fs.readFileSync(path.join(root, "ui", f), "utf8")).join("\n");
+// (`inv(...)` too: loading.js reads the page's invoke into `inv`, and a `log_ui` that was no longer a command slipped past this scrape, 2026-11-21)
 const invoked = [
-  ...new Set([...uiSource.matchAll(/invoke\(\s*"([a-z_][a-z0-9_]*)"/g)].map((m) => m[1])),
+  ...new Set([...uiSource.matchAll(/\b(?:invoke|inv)\(\s*"([a-z_][a-z0-9_]*)"/g)].map((m) => m[1])),
 ].sort();
 
 // --- the arguments too (DVT-36) and the stub's canned replies (DVT-38) ------
@@ -81,13 +82,13 @@ if (contractProblems.length) {
 // --- the same check for bus REQUESTS -------------------------------------
 // Changes to the user's data are request messages now (photo.flag.set, stack.set,
 // history.undo, …), each handled by exactly one receiver registered from the
-// command registry (app/src-tauri/src/commands/mod.rs, one `id:` per row). A
+// command registry (app/src-tauri/src/commands/list.rs, one `id:` per row). A
 // request with no receiver fails at runtime exactly like a missing command
 // ("nothing receives 'x' requests"), so the same two lists are scraped: the
 // registry's ids, and every quoted topic in the first argument of
 // `Bus.request(` or `Bus.send(` across ui/*.js (which catches both arms of a
 // `redo ? "history.redo" : "history.undo"`).
-const registryRs = fs.readFileSync(path.join(root, "app/src-tauri/src/commands/mod.rs"), "utf8");
+const registryRs = fs.readFileSync(path.join(root, "app/src-tauri/src/commands/list.rs"), "utf8");
 // The receivers outside the registry (ui_writes.rs: ui.log.add, keymap.set, ...; stacking.rs: stacking.ensure) are found by ONE rule,
 // which the Rust test every_ui_request_topic_is_a_command applies too: a file directly under app/src-tauri/src that registers a
 // receiver (`.receive(` or `receive_lane(`) names its request topics as `pub const NAME: &str = "a.b";`. A new such module needs
@@ -110,7 +111,7 @@ const requested = [
   ),
 ].sort();
 if (receivers.length < 3) {
-  console.error(`only ${receivers.length} receivers scraped from commands/mod.rs — fix the scrape`);
+  console.error(`only ${receivers.length} receivers scraped from commands/list.rs — fix the scrape`);
   process.exit(1);
 }
 
@@ -179,8 +180,9 @@ if (unloaded.length) {
   process.exit(1);
 }
 
-// The stub and the scraped lists have to exist before the first UI script runs
-// (loading.js reaches for window.__TAURI__ immediately).
+// The stub and the scraped lists have to exist before the first UI script runs: the splash's inline script (it shows the hidden
+// window) and loading.js reach for window.__TAURI__ at once. In the app Tauri injects it before the page; here it goes just ahead of
+// the splash's markup, the first place the page runs a script.
 const preamble =
   `<script>\n${stub}\n` +
   // the baseline measures the app's own scheduling: a draw on the next frame, not at the end of the dispatch
@@ -189,7 +191,10 @@ const preamble =
   `window.__SL_INVOKED = ${JSON.stringify(invoked)};\n` +
   `window.__SL_RECEIVERS = ${JSON.stringify(receivers)};\n` +
   `window.__SL_REQUESTED = ${JSON.stringify(requested)};\n</script>\n`;
-inlined = inlined.replace("<script data-from=", `${preamble}<script data-from=`);
+const splashAt = inlined.indexOf('<div id="sl-loading"');
+inlined = splashAt >= 0 && splashAt < inlined.indexOf("<script data-from=")
+  ? inlined.slice(0, splashAt) + preamble + inlined.slice(splashAt)
+  : inlined.replace("<script data-from=", `${preamble}<script data-from=`);
 
 // Checks run last, once every script has defined its globals.
 // They run when the page has loaded, as the app's own start does (startMain in main.js, registered first, runs before them): not in the

@@ -245,7 +245,7 @@ mod tests {
     fn only_the_owners_job_and_the_waiting_reset_write_a_folders_entries() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut others = Vec::new();
-        for e in std::fs::read_dir(&src).unwrap().chain(std::fs::read_dir(src.join("mutations")).unwrap()).chain(std::fs::read_dir(src.join("commands")).unwrap()) {
+        for e in std::fs::read_dir(&src).unwrap().chain(std::fs::read_dir(src.join("commands")).unwrap()) {
             let p = e.unwrap().path();
             if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("library_cmds.rs") && !p.ends_with("stacking.rs") && std::fs::read_to_string(&p).unwrap().contains("persist_and_read") {
                 others.push(p.display().to_string());

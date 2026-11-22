@@ -20,7 +20,7 @@ serde_json = "1"
 anyhow = { workspace = true }
 storylight-pipeline = { path = "../../crates/pipeline" }
 storylight-ingest = { path = "../../crates/ingest" }
-# The HDR merge task reads the bracket's raws itself (mutations/hdr.rs); the version the pipeline and
+# The HDR merge task reads the bracket's raws itself (commands/hdr.rs); the version the pipeline and
 # ingest crates already use.
 rawler = "0.8"
 storylight-library = { path = "../../crates/library" }
@@ -39,9 +39,14 @@ base64 = "0.22"
 # Only the sync primitives (the thumb-generation semaphore); tokio itself is
 # already in the tree via tauri.
 tokio = { version = "1", features = ["sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time"] }
 # Reads the written JPEG's size in mcp.rs frame_render; also builds the test
 # fixtures (the grouping-marker tests write small JPEGs).
 image = "0.25"
+# the fill job's list key and grain seed (the same crate the vision and ingest crates use)
+sha2 = "0.10"
 # The global allocator (main.rs, #575), and its options.
 mimalloc = { workspace = true }
 # Pinned with mimalloc (workspace Cargo.toml): main.rs sets an option by its index.

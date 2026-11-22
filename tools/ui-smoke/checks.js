@@ -245,7 +245,7 @@
       developState.contrast = 40;
       paintAuto();
       ok("putting the slider back is not edited any more", document.getElementById("dev-auto-note").textContent === "");
-      // the same rounding as the backend (mutations::auto::applied tests the same numbers)
+      // the same rounding as the backend (commands::auto::applied tests the same numbers)
       ok("autoApplied rounds as the slider does: Exposure to the hundredth, the rest whole, halves away from zero",
         autoApplied("exposure", 0.8, 50) === 0.4 && autoApplied("exposure", 0.37, 33) === 0.12 && autoApplied("contrast", 41, 50) === 21 && autoApplied("highlights", -41, 50) === -21 && Object.is(autoApplied("blacks", -1, 10), 0));
       // release the slider: one request, the percent, for this photo
@@ -1717,7 +1717,7 @@
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
       ok("Masks is a group of Develop, with a dot only when the photo has masks", DEVELOP_TABS.some((t) => t.id === "masks") && !tabDirty("masks"));
-      ok("with none, the tab says so and offers the tiles (#853)", /No masks/.test(host.textContent) && !!host.querySelector('[data-mask-new="luminance"]') && host.querySelectorAll(".mask-tile").length === 13);
+      ok("with none, the tab says so and offers the tiles (#853)", /No masks/.test(host.textContent) && !!host.querySelector('[data-mask-new="luminance"]') && host.querySelectorAll(".mask-tile").length === 14);
 
       host.querySelector('[data-mask-new="luminance"]').click(); settleMasks();
       ok("The Brightness tile makes a brightness-range mask and opens it in the photo's edit: the highlights, with a soft edge, nothing adjusted yet",
@@ -1815,7 +1815,7 @@
       const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
       for (let i = 0; i < MASK_MAX; i++) { toList(); host.querySelector('[data-mask-new="luminance"]').click(); }
       toList();
-      ok("a photo has at most eight, and the tiles are off at the limit", developState.masks.length === MASK_MAX && [...host.querySelectorAll(".mask-tile")].every((t) => t.disabled));
+      ok("a photo has at most sixteen, and the tiles are off at the limit", developState.masks.length === MASK_MAX && [...host.querySelectorAll(".mask-tile")].every((t) => t.disabled));
     } finally {
       // Later sections count requests from the start: leave none of ours, except the render's (the first
       // set_params is in flight and the "render" section looks for it).
@@ -1840,7 +1840,7 @@
       const host = document.getElementById("develop-controls");
       const tile = (id) => host.querySelector(`.mask-tile[data-tile="${id}"]`);
       const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
-      ok("thirteen tiles, three across: eight AI (the seven groups, then Smooth backdrop #908), five by hand (the order is the spec's)", host.querySelectorAll(".mask-tile").length === 13 && [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.selectorText === ".mask-tiles" && /repeat\(3,/.test(r.style.gridTemplateColumns)); } catch (e) { return false; } }) && ["sky", "subject", "person", "plants", "water", "building", "ground", "backdrop", "luminance", "hue", "linear", "radial", "mask"].every((id, i) => host.querySelectorAll(".mask-tile")[i].dataset.tile === id));
+      ok("fourteen tiles, three across: eight AI (the seven groups, then Smooth backdrop #908), six by hand (the order is the spec's)", host.querySelectorAll(".mask-tile").length === 14 && [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.selectorText === ".mask-tiles" && /repeat\(3,/.test(r.style.gridTemplateColumns)); } catch (e) { return false; } }) && ["sky", "subject", "person", "plants", "water", "building", "ground", "backdrop", "luminance", "hue", "linear", "radial", "polygon", "mask"].every((id, i) => host.querySelectorAll(".mask-tile")[i].dataset.tile === id));
       ok("every tile has an icon and a word", [...host.querySelectorAll(".mask-tile")].every((t) => !!t.querySelector("svg.mask-ico") && t.querySelector(".mask-tile-word").textContent.trim().length > 0));
       ok("the list is above the tiles (one constant says which)", MASKS_LIST_FIRST === (host.querySelector(".mask-list").compareDocumentPosition(host.querySelector(".mask-tiles-wrap")) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
       ok("Combine masks is off while the photo has no mask", tile("mask").disabled);
@@ -2185,11 +2185,12 @@
 
       host.querySelector('[data-comp-del="1"]').click();
       ok("Remove range takes it out", developState.masks[0].components.length === 1 && host.querySelectorAll(".mask-comp").length === 1);
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < MASK_COMPONENTS_MAX + 2; i++) {
         const b = host.querySelector("[data-comp-add]");
         if (!b.disabled) b.click();
       }
-      ok("a mask has at most four ranges", developState.masks[0].components.length === MASK_COMPONENTS_MAX && host.querySelector("[data-comp-add]").disabled);
+      ok("a mask has at most sixteen ranges, and the add button is off at the cap", developState.masks[0].components.length === MASK_COMPONENTS_MAX && MASK_COMPONENTS_MAX === 16 && host.querySelector("[data-comp-add]").disabled);
+      ok("...its tooltip gives the limit and names Flatten", /at most 16/.test(host.querySelector("[data-comp-add]").title) && /Flatten/.test(host.querySelector("[data-comp-add]").title));
     } finally {
       window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
       developState.masks = savedMasks;
@@ -2463,6 +2464,75 @@
     }
   });
 
+  // --- #936: a radial turns, a polygon is drawn by clicking, its points drag ------------------------------------------------
+  section("radial angle and polygon shapes", () => {
+    const mark = window.__SL_CALLS.length;
+    const wasTab = developTab;
+    const saved = { masks: developState.masks };
+    const dev = views.develop, wasActive = onScreen("develop"), wasAspect = baseDisplayAspect;
+    const e = (kind, x, y, buttons = 0) => ({ kind, x, y, w: 1000, h: 500, buttons });
+    try {
+      setScreen("develop");
+      baseDisplayAspect = 2;
+      // a radial at the middle, rx 20 (of the height), ry 10, turned 90 degrees: its rx handle is now below the centre
+      developState.masks = [{ ...newLuminanceMask(1), components: [{ ...newComponent("radial"), cx: 50, cy: 50, rx: 20, ry: 10, angle: 90 }] }];
+      maskOverlay = 1;
+      const hs = maskHandles(developState.masks[0].components[0]);
+      const rx = hs.find((h) => h.id === "rx").uv, ry = hs.find((h) => h.id === "ry").uv;
+      ok("a radial turned 90 degrees clockwise has its rx handle straight below the centre", Math.abs(rx.x - 0.5) < 1e-9 && Math.abs(rx.y - 0.7) < 1e-9, JSON.stringify(rx));
+      ok("...and its ry handle to the left of it", Math.abs(ry.x - (0.5 - 0.1 / 2)) < 1e-9 && Math.abs(ry.y - 0.5) < 1e-9, JSON.stringify(ry));
+      const zero = maskHandles({ ...developState.masks[0].components[0], angle: 0 });
+      ok("an angle of 0 puts the handles where they always were", Math.abs(zero.find((h) => h.id === "rx").uv.x - (0.5 + 0.2 / 2)) < 1e-9 && Math.abs(zero.find((h) => h.id === "ry").uv.y - 0.6) < 1e-9);
+      // dragging the rotate handle to the right of the centre turns it to 90
+      const centre = maskUvToClient({ x: 0.5, y: 0.5 }, e("down", 0, 0));
+      maskMoveHandle({ mi: 0, ci: 0, id: "rot" }, maskClientToUv({ x: centre.x + 100, y: centre.y }, e("down", 0, 0)));
+      ok("dragging the rotate handle right of the centre sets the angle to 90", Math.abs(developState.masks[0].components[0].angle - 90) < 0.11, String(developState.masks[0].components[0].angle));
+      const host = document.getElementById("develop-controls");
+      setDevelopTab("masks");
+      renderMasksPanel.drill = 0; renderMasksPanel(host);
+      ok("the radial has an Angle slider", !!host.querySelector('[data-ck="angle"]') || /Angle/.test(host.textContent));
+
+      // a polygon: the tile makes a mask, drawing starts; each press adds a point; a double-click closes it
+      developState.masks = [];
+      renderMasksPanel.drill = -1; renderMasksPanel(host);
+      host.querySelector('[data-mask-new="polygon"]').click();
+      ok("the Polygon tile makes a mask with a polygon and starts drawing", developState.masks.length === 1 && developState.masks[0].components[0].kind === "polygon" && !!renderMasksPanel.poly && developState.masks[0].components[0].points.length === 0);
+      for (const [x, y] of [[250, 100], [750, 100], [750, 400], [250, 400]]) onPolyPointer(e("down", x, y));
+      const pts = developState.masks[0].components[0].points;
+      ok("each press adds a point, in percent of the picture", pts.length === 4 && Math.abs(pts[0][0] - 25) < 1e-6 && Math.abs(pts[0][1] - 20) < 1e-6 && Math.abs(pts[2][0] - 75) < 1e-6 && Math.abs(pts[2][1] - 80) < 1e-6, JSON.stringify(pts));
+      onPolyPointer(e("dblclick", 250, 400));
+      ok("a double-click closes the shape and ends drawing", renderMasksPanel.poly === null && developState.masks[0].components[0].points.length === 4);
+      ok("a drawn polygon has handles to drag", maskHandlesActive() && maskHandles(developState.masks[0].components[0]).length === 4);
+      onMaskPointer(e("down", 252, 102));
+      ok("a press near a point grabs it", !!maskDrag && maskDrag.id === "p0");
+      onMaskPointer(e("move", 300, 150));
+      onMaskPointer(e("up", 300, 150));
+      const moved = developState.masks[0].components[0].points[0];
+      ok("dragging moves that point", Math.abs(moved[0] - 30) < 1e-6 && Math.abs(moved[1] - 30) < 1e-6, JSON.stringify(moved));
+      onMaskPointer(e("down", 750, 100, 4)); // Shift+click on a point
+      ok("Shift+click removes a point", developState.masks[0].components[0].points.length === 3 && maskDrag === null);
+      onMaskPointer(e("down", 750, 400, 4));
+      ok("...but never below three", developState.masks[0].components[0].points.length === 3);
+      // drawing with fewer than three points keeps the shape it had
+      polyStart(0, 0);
+      onPolyPointer(e("down", 100, 100));
+      polyEnd(true);
+      ok("closing with one point keeps the shape it had", renderMasksPanel.poly === null && developState.masks[0].components[0].points.length === 3);
+      polyStart(0, 0);
+      polyEnd(false);
+      ok("Escape keeps the shape it had", renderMasksPanel.poly === null && developState.masks[0].components[0].points.length === 3);
+    } finally {
+      window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
+      renderMasksPanel.poly = null;
+      maskDrag = null;
+      maskOverlay = 0;
+      developState.masks = saved.masks;
+      toggleScreen("develop", wasActive);
+      baseDisplayAspect = wasAspect;
+      setDevelopTab(wasTab);
+    }
+  });
+
   // --- vibes: a saved look, applied as one step (#649) -------------------------------------
   section("vibes", () => {
     const sentTo = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
@@ -2674,6 +2744,10 @@
       clearTimeout(renderRefreshTimers.get(renderTickKey("E:/x/rf-a.cr3")));
       renderRefreshTimers.delete(renderTickKey("E:/x/rf-a.cr3"));
       ok("an edit puts a spinner on that photo's tile, and on no other", spin("a") && !spin("b") && !spin("c"));
+      const waitingPaths = (window.__slWaiting ||= () => { const c = window.__SL_CALLS.filter((x) => x.cmd === "bus_publish" && x.args.topic === "attention/waiting"); return c.length ? c[c.length - 1].args.payload.paths : null; });
+      ok("(#985) a tile's spinner is a visible wait: the page reports its photo, and only it", JSON.stringify(waitingPaths()) === JSON.stringify(["E:/x/rf-a.cr3"]), JSON.stringify(waitingPaths()));
+      { const n = window.__SL_CALLS.filter((x) => x.cmd === "bus_publish" && x.args.topic === "attention/waiting").length; paintStale(); paintStale();
+        ok("...and says nothing again while nothing changes", window.__SL_CALLS.filter((x) => x.cmd === "bus_publish" && x.args.topic === "attention/waiting").length === n); }
       onRenderedReady(["E:/x/rf-a.cr3"]);
       clearTimeout(renderReadyTimer);
       flushRenderReady();
@@ -2683,6 +2757,7 @@
       clearTimeout(renderReadyTimer);
       flushRenderReady();
       ok("rendered/ready after the ask clears the spinner and repaints the tile", !spin("a") && !renderStale.has(renderTickKey("E:/x/rf-a.cr3")));
+      ok("(#985) ...and the report drops the photo when its picture is there", JSON.stringify(waitingPaths()) === "[]", JSON.stringify(waitingPaths()));
 
       // A stale tile borrows the larger picture preview-view already shows, and drops it when the render lands (#699).
       const savedPv = { level: SL.getState().view.library.level, photo: SL.getState().view.library.photo };
@@ -3560,6 +3635,27 @@
     const vis = batch.filter((e) => e.ev === "photo.visible");
     ok("photo.visible says where and which picture, and when after the click", vis.length === 2 && vis[0].extra.where === "fullview" && vis[0].extra.src === "thumb" && vis[1].extra.src === "rendered" && vis[0].photo === "a.cr3" && vis[0].ms >= 0);
     ok("every event has the moment it happened", batch.every((e) => Number.isFinite(e.at) && Math.abs(e.at - Date.now()) < 5000));
+    // #959: a photo asked for later in the same view counts from its own ask, not from the click that opened the view
+    {
+      mark = calls.length;
+      EvLog.current.t0 -= 16000; // the view opened 16 s ago
+      EvLog.ask("preview", { photo: "first.cr3" }); // the photo the view opened on: from the click
+      EvLog.visible("preview", { photo: "first.cr3", extra: { src: "rendered" } });
+      EvLog.ask("preview", { photo: "next.cr3" }); // an arrow
+      EvLog.visible("preview", { photo: "next.cr3", extra: { src: "thumb" } });
+      EvLog.visible("preview", { photo: "never-asked.cr3", extra: { src: "thumb" } }); // no ask: from the click, as before
+      EvLog.ask("preview", { photo: "first.cr3" }); // back to the first one
+      const again = EvLog.visible("preview", { photo: "first.cr3", extra: { src: "rendered" } });
+      EvLog.current.t0 += 16000;
+      EvLog.flush();
+      const v = sent(mark).filter((e) => e.ev === "photo.visible");
+      const ms = (n) => (v.find((e) => e.photo === n) || {}).ms;
+      ok("the photo the view opened on counts from the click", ms("first.cr3") >= 16000, String(ms("first.cr3")));
+      ok("a photo arrowed to counts from its own ask, not from the view's open", ms("next.cr3") >= 0 && ms("next.cr3") < 1000, String(ms("next.cr3")));
+      ok("a photo nobody asked for counts from the click, as before", ms("never-asked.cr3") >= 16000, String(ms("never-asked.cr3")));
+      ok("a photo asked for again is reported again, and every one keeps the view's click id", again === true && v.length === 4 && v.every((e) => e.id === id), JSON.stringify(v.map((e) => e.id)));
+      ok("the run counts the photos asked for in the view", v.find((e) => e.photo === "next.cr3").extra.run === 2);
+    }
     // events with no live click carry no id, and since/visible say nothing
     const before = EvLog.queued;
     ok("with no click since() and visible() write nothing for a new place", EvLog.event("tick", {}) === undefined && EvLog.queued === before + 1);
@@ -4209,7 +4305,7 @@
       openLoupeG = { frames: set };
       const callsBefore = (window.__SL_CALLS || []).length;
       // Opening may log the view change, move the window title, park the Develop viewport and say no collection is on screen, nothing else.
-      const strayCalls = () => (window.__SL_CALLS || []).slice(callsBefore).filter((c) => !(/viewport|title|library_exif_idle/i.test(c.cmd) || (c.cmd === "bus_request" && c.args && (c.args.topic === "ui.log.add" || c.args.topic === "hdr.preview.run")))).map((c) => c.cmd);
+      const strayCalls = () => (window.__SL_CALLS || []).slice(callsBefore).filter((c) => !(/viewport|title|library_exif_idle/i.test(c.cmd) || (c.cmd === "bus_request" && c.args && (c.args.topic === "ui.log.add" || c.args.topic === "hdr.preview.run")) || (c.cmd === "bus_publish" && c.args && c.args.topic === "attention/waiting"))).map((c) => c.cmd);
       ok("hdrOpen opens a bracket that is in the open stack", hdrOpen("m1.CR3") === true && onScreen("hdr"));
       const cards = [...document.querySelectorAll("#hdr-sources .hdr-source")];
       ok("the sources column has the three raws, named -2 EV / 0 / +2 EV, the Base marked",
@@ -4850,7 +4946,7 @@
 
   // --- bus requests have receivers -----------------------------------------
   // The messaging counterpart of the check above: every request topic the UI
-  // sends must have its one receiver registered in mutations/mod.rs.
+  // sends must have its one receiver registered in commands/list.rs.
   section("requests", () => {
     const receivers = window.__SL_RECEIVERS || [];
     const requested = window.__SL_REQUESTED || [];
@@ -5110,6 +5206,15 @@
       const firstTop = Math.min(...[...document.querySelectorAll("#library-body .groupings .grouping")].map((g) => g.getBoundingClientRect().top));
       const sheetTops = [...document.querySelectorAll("#library-body .groupings .grouping")].filter((g) => g.getBoundingClientRect().top === firstTop).flatMap((g) => [...g.querySelectorAll(".sheet")].map((s) => s.getBoundingClientRect().top));
       ok("the highest sheet of the first row is at least 20px below the buttons", sheetTops.length > 0 && Math.min(...sheetTops) - actions.bottom >= 20, `${Math.min(...sheetTops)} vs ${actions.bottom} (${sheetTops.length} sheets)`);
+      // #972 (JW 245): no "Still grouping" line in the header; the stacks do not jump up when grouping ends
+      const gridTop = () => document.querySelector("#library-body .groupings").getBoundingClientRect().top;
+      scanActive = true;
+      renderCollection();
+      const topWhile = gridTop();
+      ok("(#972) while grouping runs the collection header has no 'Still grouping' line", !/Still grouping/.test($("library-body").textContent) && !document.querySelector("#library-body .collection-head .scan-strip"), $("library-body").querySelector(".collection-head").textContent.replace(/\s+/g, " "));
+      scanActive = false;
+      renderCollection();
+      ok("...and the stack grid's top does not move when grouping ends", Math.abs(gridTop() - topWhile) <= 1, `${topWhile} -> ${gridTop()}`);
     } finally {
       body.innerHTML = saved.html;
       $("library-crumbs").innerHTML = saved.crumbs;
@@ -5678,6 +5783,31 @@
     }
   });
 
+  // --- the splash appears at once (JW 2026-11-21: "I want an image to appear immediately") --------------------------------
+  section("the splash's first paint and its start", () => {
+    const host = document.getElementById("sl-loading");
+    const themes = ["darkroom", "bluehour", "ember"];
+    if (!host) {
+      skip("the splash's first paint is a still of the field in this launch's theme", "the splash was already removed");
+    } else {
+      const bg = getComputedStyle(host).backgroundImage;
+      ok("the splash's first paint is a still of the field in this launch's theme, from CSS before any script (data-theme + gradients)", themes.includes(host.dataset.theme) && /radial-gradient/.test(bg), `${host.dataset.theme} ${bg.slice(0, 60)}`);
+    }
+    const shown = window.__SL_CALLS.findIndex((c) => c.cmd === "splash_shown");
+    const cmds = window.__SL_CALLS.map((c) => c.cmd);
+    const later = ["home_data", "log_ui", "build_info"].map((c) => cmds.indexOf(c)).filter((i) => i >= 0);
+    ok("the page shows the hidden window as soon as the still is in place: splash_shown comes before Home's data and loading.js's calls", shown >= 0 && later.every((i) => shown < i), `at ${shown} of ${cmds.slice(0, 6).join(",")}`);
+    const first = document.querySelector("script[data-from]");
+    ok("loading.js is the page's first script file, right after the splash's markup: the field starts before the rest of the page is read", !!first && first.getAttribute("data-from") === "loading.js", first && first.getAttribute("data-from"));
+    const calls = [];
+    const gate = window.makeStartupGate((cmd) => { calls.push(cmd); return cmd === "startup_error" ? new Promise(() => {}) : Promise.resolve(null); });
+    gate.invoke("splash_done");
+    gate.invoke("splash_shown");
+    gate.invoke("home_data");
+    ok("splash_done and splash_shown pass the startup gate at once (they need no catalog); home_data still waits", calls.includes("splash_done") && calls.includes("splash_shown") && !calls.includes("home_data"), calls.join(","));
+    ok("loading.js tells the backend when the splash has gone (splash_done), and logs how it ran", typeof window.SLLoading.stats === "function" && /invoke\("splash_done"\)|inv\("splash_done"\)/.test(String([...document.querySelectorAll("script[data-from]")].find((sc) => sc.getAttribute("data-from") === "loading.js").textContent)));
+  });
+
   // --- #843: the splash wordmark keeps its own class; the shortlist's bookmark has another ----------------------------------
   section("the splash wordmark is not the bookmark", () => {
     const host = document.createElement("div");
@@ -6212,6 +6342,61 @@
     }
   });
 
+  section("long hover texts wrap at about 60 characters, in one place (#957)", () => {
+    const long = "Every photo of the collection that the Filter lets through, in the order the Sort gives, including the ones of stacks that are closed";
+    const w = window.wrapTooltip(long);
+    const lines = w.split("\n");
+    ok("a long text is broken into lines of at most 60 characters", lines.length > 1 && lines.every((l) => l.length <= 60), JSON.stringify(lines.map((l) => l.length)));
+    ok("...with the same words in the same order", lines.join(" ") === long);
+    ok("a short text is left alone", window.wrapTooltip("Close the stack (Esc)") === "Close the stack (Esc)");
+    ok("line breaks the text already has stay, and a word longer than a line keeps its own", window.wrapTooltip("one\ntwo") === "one\ntwo" && window.wrapTooltip("a " + "x".repeat(70) + " b").split("\n").length === 3);
+    const b = document.createElement("button");
+    b.title = long;
+    const s = document.createElement("span");
+    b.appendChild(s);
+    document.body.appendChild(b);
+    s.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    ok("the pointer reaching an element (or what is inside it) wraps its title, once", b.title === w && (s.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })), b.title === w));
+    b.remove();
+  });
+
+  section("the startup gate: the page is up at once and commands wait for the backend (#946)", () => {
+    const calls = [];
+    const raw = (cmd) => { calls.push(cmd); return cmd === "startup_error" ? new Promise(() => {}) : Promise.resolve(cmd + ":done"); };
+    const gate = window.makeStartupGate(raw);
+    gate.invoke("library_open", { path: "x" });
+    gate.invoke("build_info");
+    gate.invoke("startup_error");
+    gate.invoke("photo_flag_set");
+    ok("the gate asks the backend once, for itself and for the page's boot", calls.filter((c) => c === "startup_error").length === 1, calls.join());
+    ok("a command with no state goes at once", calls.includes("build_info"), calls.join());
+    ok("a command that needs the catalog is held while the backend starts", !calls.includes("library_open") && !calls.includes("photo_flag_set") && !gate.isOpen(), calls.join());
+    // ready: each held command goes once, in the order sent
+    gate.settle(null);
+    ok("when the backend is ready the held commands go, once each, in order", calls.join() === "build_info,startup_error,library_open,photo_flag_set" && gate.isOpen() && gate.held() === 0, calls.join());
+    gate.settle(null);
+    ok("a second ready releases nothing again", calls.length === 4, calls.join());
+    // failed: the held commands are refused with the error, and later ones too
+    const log2 = [];
+    const g2 = window.makeStartupGate((c) => { log2.push(c); return new Promise(() => {}); });
+    const refused = [];
+    g2.invoke("library_open").catch((e) => refused.push(e));
+    g2.settle("catalog is newer");
+    g2.invoke("photo_flag_set").catch((e) => refused.push(e));
+    ok("a failed startup reaches the held commands as that error, none of them runs", !log2.includes("library_open") && !log2.includes("photo_flag_set") && g2.held() === 0 && !g2.isOpen(), log2.join());
+    ok("the page's own gate is in place", !!window.SLStartup && typeof window.SLStartup.invoke === "function");
+  });
+
+  section("a failed catalog check after the launch shows a notice now, without a damaged copy to show (#949)", () => {
+    const el = document.getElementById("catalog-notice");
+    window.Bus.publish("catalog.check_failed", { text: "Storylight's check of its catalog found damage. It will be set aside and rebuilt the next time Storylight starts." });
+    ok("the notice is shown", el && !el.hidden && /found damage/.test(document.getElementById("catalog-notice-text").textContent), el && el.hidden);
+    ok("it says it is rebuilt at the next start", /next time Storylight starts/.test(document.getElementById("catalog-notice-text").textContent));
+    ok("there is no damaged copy to show yet", document.getElementById("catalog-notice-show").hidden);
+    document.getElementById("catalog-notice-close").click();
+    ok("it can be dismissed", el.hidden);
+  });
+
   section("a Welcome photo tile opens in full-view over Welcome's tiles, not Develop (#928)", () => {
     const host = document.getElementById("home-body");
     const savedHtml = host.innerHTML;
@@ -6471,7 +6656,16 @@
       // #808: the View card, beside Sort: Size and Grid / Winnow
       {
         const vb = loupe.querySelector("#menu-view-stack"), vc = loupe.querySelector("#card-view-stack"), sb = loupe.querySelector("#menu-sort-stack");
-        ok("(#808) the stack header has a View button right beside Sort", !!vb && !!sb && sb.closest(".hmenu").nextElementSibling === vb.closest(".hmenu"));
+        ok("(#808) the stack header has a View button after Sort and Filter (#956)", !!vb && !!sb && sb.closest(".hmenu").nextElementSibling === loupe.querySelector("#menu-filter-grid").closest(".hmenu") && loupe.querySelector("#menu-filter-grid").closest(".hmenu").nextElementSibling === vb.closest(".hmenu"));
+        {
+          // #956: the stack's Filter is the collection's single flag filter: unticking a flag in its card sets it, and the grid's card follows
+          const card = loupe.querySelector("#card-filter-grid");
+          const box = card && card.querySelector('input[data-flag="r"]');
+          const was = flagFilter;
+          if (box) { box.checked = false; card.dispatchEvent(new Event("change", { bubbles: true })); }
+          ok("(#956) unticking a flag in the stack's Filter card sets the collection's flag filter", !!box && flagFilter !== "all" && !String(FILTER_LETTERS[flagFilter] || flagFilter).includes("r"), String(flagFilter));
+          setFlagFilter(was);
+        }
         ok("...the size squares are gone from the header", !loupe.querySelector(".size-picker, .size-btn"));
         ok("...its card is closed until View is pressed", !!vc && vc.hidden);
         vb.click();
@@ -7171,6 +7365,32 @@
     }
   });
 
+  // --- #945 slice 2: a bucket from the backend is applied as one unit ---------------------
+  section("a bucket of bus messages repaints once, not once per message", () => {
+    let paints = 0, heard = 0;
+    const paint = () => { paints++; };
+    const off = window.Bus.on("test945/", () => { heard++; window.Bus.afterBucket(paint); });
+    try {
+      const msgs = (n) => Array.from({ length: n }, (_, i) => ({ topic: "test945/progress", payload: { i }, origin: "backend" }));
+      window.__SL_EMIT("bus://message", msgs(300));
+      ok("every message of the bucket is heard", heard === 300, String(heard));
+      ok("...and the repaint they asked for runs once", paints === 1, String(paints));
+      window.__SL_EMIT("bus://message", msgs(2));
+      ok("the next bucket repaints once more", paints === 2 && heard === 302, `${paints} ${heard}`);
+      window.__SL_EMIT("bus://message", msgs(1)[0]);
+      ok("a lone message is a bucket of one", paints === 3, String(paints));
+      window.__SL_EMIT("bus://message", []);
+      ok("an empty bucket paints nothing", paints === 3, String(paints));
+      window.Bus.afterBucket(paint);
+      ok("outside a bucket the repaint is at once", paints === 4, String(paints));
+      // a subscriber that throws does not stop the bucket or its repaint
+      const off2 = window.Bus.on("test945/", () => { throw new Error("boom"); });
+      const err = console.error; console.error = () => {};
+      try { window.__SL_EMIT("bus://message", msgs(3)); } finally { console.error = err; off2(); }
+      ok("a throwing subscriber leaves the bucket whole", heard === 306 && paints === 5, `${heard} ${paints}`);
+    } finally { off(); }
+  });
+
   // --- #311: the drawer marks a frame the decoder refused ---------------------
   section("the drawer shows the undecodable warning on a refused frame", () => {
     const saved = undecodable;
@@ -7786,15 +8006,8 @@
   }
   render();
 
-  // --- the splash stops animating on a busy machine (#136), which needs real frames ------------
-  // The only asynchronous check here, because the thing being asserted IS
-  // time: that the animation loop stops. `loading.js` keeps its state inside
-  // an IIFE, so this watches the observable consequence instead — the frame
-  // counter the stub installs — which is also the thing that actually matters.
-  //
-  // One page load can only test one branch: the check decides on the SECOND
-  // sample (the first is the launch spike) and never re-judges. This takes the
-  // branch worth proving, since the healthy one is just "nothing changes".
+  // --- the splash's live checks (#136 the stand-down, JW 2026-11-21 the worker) run on the boot page (tools/ui-smoke/boot.js), where
+  // the splash is still up when they run: here the suite's own work outlasts it.
   (async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     // The open path waits up to WRITE_SETTLE_MS for a save; several fixtures never
@@ -7802,45 +8015,6 @@
     // at the end.
     const settleWas = WRITE_SETTLE_MS;
     WRITE_SETTLE_MS = 250;
-    try {
-      if (!document.getElementById("sl-loading")) {
-        ok("splash stops on a busy machine: splash still up to test", false, "the splash was already removed");
-      } else {
-        const before = window.__SL_RAF;
-        await wait(120);
-        const animating = window.__SL_RAF - before;
-        if (animating === 0 || !realFrames) {
-          // requestAnimationFrame does not fire in a background tab, so zero
-          // frames means "cannot observe", not "broken". Asserting either way
-          // here would make this check depend on whether the window happened to
-          // be in front — which is exactly how a suite earns being ignored.
-          skip(
-            "splash stops on a busy machine",
-            "no frames drawn at all — the page is probably not visible (rAF is paused in a background tab). Bring it to the front and reload."
-          );
-        } else {
-          ok("the splash animates by default", true);
-
-          // The first sample is the launch spike: below the floor, yet ignored.
-          window.__SL_EMIT("health://tick", { score: 0.9, band: "orange" });
-          // The deciding sample is logged, so what was decided is observable
-          // even when no frames fire (headless).
-          const decided = () => window.__SL_CALLS.filter((c) => c.cmd === "log_ui" && /^splash: health/.test(c.args.msg)).length;
-          ok("the first health sample is not judged", decided() === 0);
-
-          // A second sample below the 1.5 floor: the machine is genuinely tight.
-          window.__SL_EMIT("health://tick", { score: 0.9, band: "orange" });
-          await wait(60);                 // let the in-flight frame finish
-          const mid = window.__SL_RAF;
-          await wait(160);
-          const after = window.__SL_RAF - mid;
-          ok("a second health sample below 1.5 stops the animation", after === 0 && decided() === 1, `${after} frames still drawn after it stopped; ${decided()} decisions logged`);
-          ok("...and the splash is still on screen, not removed", !!document.getElementById("sl-loading"));
-        }
-      }
-    } catch (e) {
-      results.push({ name: "splash stops on a busy machine (threw)", pass: false, detail: String((e && e.stack) || e) });
-    }
 
     // --- Export... (#84) ------------------------------------------------------
     try {
@@ -9309,6 +9483,8 @@
           const asked = requests("hdr.preview.run").filter((x) => x.collection === "C:/p");
           ok("opening the screen asks for the preview merge of the bracket", asked.length === 1 && asked[0].bracket === "m1.CR3" && asked[0].base === "C:/p/m1.CR3" && asked[0].files.length === 3, JSON.stringify(asked));
           ok("while it is made the Base stays on show with a 'Preparing the merge' line", hdrState.preview.status === "running" && /Preparing the merge/.test($("hdr-panel").textContent) && $("hdr-main").querySelector("img").alt === "m1.CR3", $("hdr-panel").textContent);
+          const waitingPaths = (window.__slWaiting ||= () => { const c = window.__SL_CALLS.filter((x) => x.cmd === "bus_publish" && x.args.topic === "attention/waiting"); return c.length ? c[c.length - 1].args.payload.paths : null; });
+          ok("(#985) 'Preparing the merge' is a visible wait: the page reports the bracket's photos", ["C:/p/m1.CR3", "C:/p/m2.CR3", "C:/p/m3.CR3"].every((p) => (waitingPaths() || []).includes(p)), JSON.stringify(waitingPaths()));
           fact("task/done", { id: 99, label: "x", detail: "C:/lib/other.jpg" });
           ok("another task's end is not the preview's", hdrState.preview.status === "running");
           fact("task/done", { id: 31, label: "HDR preview m1.CR3", detail: "C:/lib/hdr-recipes/preview-1.jpg" });
@@ -9316,6 +9492,7 @@
           ok("when it lands the preview takes the main area, with a card of its own and a note that it is lower resolution",
             hdrState.preview.status === "done" && /preview-1\.jpg/.test(decodeURIComponent($("hdr-main").querySelector("img").src)) && !!document.querySelector('#hdr-sources .hdr-source[data-path="preview"]') && /lower resolution/.test($("hdr-panel").textContent),
             $("hdr-panel").textContent);
+          ok("(#985) the preview landing ends the wait: the bracket's photos are not reported any more", ["C:/p/m1.CR3", "C:/p/m2.CR3", "C:/p/m3.CR3"].every((p) => !(waitingPaths() || []).includes(p)), JSON.stringify(waitingPaths()));
           document.querySelector('#hdr-sources .hdr-source:not(.result)').click();
           ok("a source card still shows that exposure", $("hdr-main").querySelector("img").alt === "m2.CR3" || $("hdr-main").querySelector("img").alt === "m1.CR3");
           // Merge HDR stops a preview still being made
@@ -10099,6 +10276,7 @@
         hdrClose();
         await wait(20);
         ok("closing the screen cancels the preview task", requests("task.cancel").some((x) => x.task === 63) && hdrState.preview.status !== "running", JSON.stringify(requests("task.cancel")));
+        { const files = requests("hdr.preview.run").slice(-1)[0].files; ok("(#985) ...and closing the screen ends the wait: none of the bracket's photos is reported any more", files.length > 0 && files.every((p) => !(window.__slWaiting() || []).includes(p)), JSON.stringify(window.__slWaiting())); }
         fact("task/done", { id: 63, label: "HDR preview", detail: "C:/lib/late-preview.jpg" });
         await wait(20);
         ok("...and a late answer for the closed screen is dropped: nothing shown, no image kept", hdrState.preview.status !== "done" && !hdrState.preview.image && hdrState.shown !== HDR_PREVIEW_KEY, JSON.stringify(hdrState.preview));
@@ -11057,7 +11235,8 @@
         ok("level 3 has no bar either: crumbs hidden, the frame column and the stack column start at the view's top, and the header's first row is the collection link (#729)", getComputedStyle($("library-crumbs")).display === "none" && near(dr3.top, view.top, 8) && near(col3.top, view.top, 8) && !!drawer().querySelector(".loupe-head > .loupe-collrow .loupe-coll") && getComputedStyle(drawer().querySelector(".loupe-collrow")).display !== "none", JSON.stringify([dr3.top, col3.top, view.top]));
         ok("...right of the stack column", fr[0].left >= col3.right - 1 && near(dr3.left, col3.right, 16));
         ok("...and preview-view takes the rest: its left edge is right of the frame column, its right edge the view's", pv.left >= dr3.right - 1 && near(pv.right, view.right, 1) && pv.width > 100, `${JSON.stringify(pv)} drawer ${dr3.right}`);
-        ok("...the drawer's header shows the name, the close button and the stack's Sort (#741), and nothing else of the actions row", getComputedStyle(drawer().querySelector(".loupe-meta")).display === "none" && getComputedStyle(drawer().querySelector(".loupe-title")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-actions")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-sort-stack")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-stack-utilities").closest(".hmenu")).display === "none" && getComputedStyle(drawer().querySelector("#menu-view-stack").closest(".hmenu")).display === "none");
+        ok("...the drawer's header shows the name, the close button, the stack's Sort (#741) and Filter (#956), and nothing else of the actions row", getComputedStyle(drawer().querySelector(".loupe-title")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-actions")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-sort-stack")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-filter-grid").closest(".hmenu")).display !== "none" && getComputedStyle(drawer().querySelector("#menu-stack-utilities").closest(".hmenu")).display === "none" && getComputedStyle(drawer().querySelector("#menu-view-stack").closest(".hmenu")).display === "none");
+        ok("...and the count of selected photos stays, the counts and the flag key beside it do not (#956)", getComputedStyle(drawer().querySelector(".loupe-meta")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-meta .sel-count")).display !== "none" && getComputedStyle(drawer().querySelector(".loupe-meta .loupe-line")).display === "none");
         {
           // #741: the Sort on the frame column's header re-sorts the frames in place; the previewed frame stays shown and in view
           const dg = () => drawer().querySelector(".frame-grid");
@@ -11549,7 +11728,10 @@
         await showHome();
         await showHome();
         const seeds = seedsOf().slice(before);
-        ok("each visit asks for Welcome with a seed, and a new visit a new one", seeds.length === 2 && seeds.every((x) => Number.isSafeInteger(x) && x >= 0) && seeds[0] !== seeds[1], JSON.stringify(seeds));
+        ok("(#971) every visit of the run asks for Welcome with the SAME seed, so the tiles and their order are kept: the run's seed was chosen once", seeds.length === 2 && seeds.every((x) => Number.isSafeInteger(x) && x >= 0) && seeds[0] === seeds[1] && seeds[0] === homeRun.seed, JSON.stringify([seeds, homeRun.seed]));
+        const first = homeRun.seed;
+        await showHome();
+        ok("...and a third visit the same again (the seed is not drawn anew once chosen)", seedsOf().slice(-1)[0] === first && homeRun.seed === first);
         // without tiers (an older answer, the stub's) the mix line says nothing
         SL.dispatch({ type: "fact/home.loaded", home: { ...data, recent_collections: [{ ...colls[0], tier: undefined }], recent_photos: [] } });
         renderHome();
@@ -11728,7 +11910,7 @@
       const tickWas = lastHealthTick, ddHiddenWas = $("health-dropdown").hidden;
       try {
         const sub = (p) => ({ score: { points: p }, detail: "ok" });
-        updateHealthPill({ score: 3.2, health: { processor: sub(3.2), memory: sub(3.4), storage: sub(3.9), gpu: sub(3.5) } });
+        updateHealthPill({ score: 3.2, health: { processor: sub(3.2), memory: sub(3.4), disk_free: sub(3.9), vram_pressure: sub(3.5) } });
         $("health-dropdown").hidden = false;
         updateHealthPill({ score: null, health: null });
         const rows = [...document.querySelectorAll("#health-dropdown .hd-score")].map((e) => e.textContent);
@@ -11737,6 +11919,40 @@
       } finally {
         $("health-dropdown").hidden = ddHiddenWas;
         lastHealthTick = tickWas;
+      }
+
+      // #960: the last freeze (the backend keeps it ten minutes) is in the pill's hover text and the Tasks panel, in plain words, and the pill keeps its size.
+      const tickWas960 = lastHealthTick, tasksWas960 = tasksList, panelHiddenWas960 = $("tasks-panel").hidden;
+      try {
+        const sub = (p) => ({ score: { points: p }, detail: "ok" });
+        const base = { score: 3.2, health: { processor: sub(3.2), memory: sub(3.4), disk_free: sub(3.9), vram_pressure: sub(3.5) } };
+        updateHealthPill(base);
+        const sizeBefore = $("health-pill").getBoundingClientRect().width;
+        updateHealthPill({ ...base, lastFreeze: { ms: 3200, endedMs: Date.now() } });
+        ok("#960: after a freeze the pill's hover text says how long and when, in plain words", /The screen froze for 3\.2 s at /.test($("health-label").title) && !/page/i.test($("health-label").title), $("health-label").title);
+        ok("#960: ...and the pill is the same size (no line in or beside it)", $("health-pill").getBoundingClientRect().width === sizeBefore);
+        tasksList = [{ id: 9601, label: "A", state: "running", done: 1, total: 4, started_ms: Date.now() - 2000 }, { id: 9602, label: "B", state: "done", done: 1, total: 1, started_ms: Date.now() - 9000, finished_ms: Date.now() - 5000 }];
+        updateHealthPill(base);
+        $("tasks-panel").hidden = false; // laid out, so the rows' places can be measured
+        renderTasksPanel();
+        const tops = () => [...document.querySelectorAll("#tasks-panel .task-row")].slice(0, 2).map((r) => Math.round(r.getBoundingClientRect().top - $("tasks-panel").getBoundingClientRect().top));
+        const topsBefore = tops();
+        const panelHeightBefore = $("tasks-panel").getBoundingClientRect().height;
+        updateHealthPill({ ...base, lastFreeze: { ms: 3200, endedMs: Date.now() } });
+        renderTasksPanel();
+        const rowsNow = [...document.querySelectorAll("#tasks-panel .task-row")];
+        ok("#960: ...and the Tasks panel lists it, at the bottom", /The screen froze for 3\.2 s/.test(rowsNow[rowsNow.length - 1].textContent) && rowsNow.length === 3, $("tasks-panel").textContent);
+        ok("#960: ...adding the row leaves the rows already in the panel where they were", JSON.stringify(tops()) === JSON.stringify(topsBefore), JSON.stringify([topsBefore, tops()]));
+        updateHealthPill(base);
+        renderTasksPanel();
+        ok("#960: ...and removing it does too", JSON.stringify(tops()) === JSON.stringify(topsBefore) && document.querySelectorAll("#tasks-panel .task-row").length === 2, JSON.stringify([topsBefore, tops(), panelHeightBefore]));
+        updateHealthPill(base);
+        ok("#960: with no freeze (kept ten minutes by the backend) the hover text has no such line", !/froze/.test($("health-label").title));
+      } finally {
+        lastHealthTick = tickWas960;
+        tasksList = tasksWas960;
+        renderTasksPanel();
+        $("tasks-panel").hidden = panelHiddenWas960;
       }
 
       // SHL-32: a refused save leaves the settings as they were and says so; a saved one takes them.
@@ -13490,6 +13706,331 @@
       }
     } catch (e) {
       results.push({ name: "full-view full-resolution window (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the detail chip and the ask that cannot be starved (#958) ------------------------------------
+    try {
+      const savedMs = FV_DEEP_MS;
+      const mk = (n) => ({ filename: `${n}.cr3`, path: `E:/x/chip-${n}.cr3`, captured: `10:0${n}` });
+      const frames = [mk("a"), mk("b")];
+      const g = { key: "chp", uuid: "u-chp", is_stack: true, count: 2, start: 0, end: 1, frames, name: "CHP" };
+      const loaded = (el) => {
+        const pic = el.querySelector(".fv-pic");
+        pic.dataset.asked = pic.dataset.asked || "x";
+        pic.dataset.loaded = pic.dataset.asked;
+        delete pic.dataset.failed;
+      };
+      const chip = () => document.querySelector("#fullview .fv-chip");
+      const zoomAll = (el) => { for (let i = 0; i < FV_ZOOM_MAX; i++) fullViewZoomIn(el.clientWidth / 2, el.clientHeight / 2); };
+      try {
+        FV_DEEP_MS = 20;
+        // 1. a stream of updates cannot keep the ask from being made: the wait is reset again and again, and the ask comes anyway
+        dimsMap[frames[0].path.toLowerCase()] = [8192, 5464];
+        fullViewOpen(frames[0].path, g);
+        fullView.full = fullViewFullSize([8192, 5464], null);
+        const el = document.getElementById("fullview");
+        zoomAll(el);
+        const t0 = Date.now();
+        while (Date.now() - t0 < 300 && fullView.deepAsks === 0) { fullViewApply(false); await wait(8); }
+        ok("(#958) the raw window is asked for within 500 ms though the view is updated every few ms", fullView.deepAsks >= 1 && Date.now() - t0 < 500, `${fullView.deepAsks} asks after ${Date.now() - t0} ms`);
+        // 2. the chip: preview (and the arrow to full res while the ask is out), then full res alone when the window has arrived
+        await wait(60);
+        fullViewClose(false);
+        fullViewOpen(frames[0].path, g);
+        fullView.full = fullViewFullSize([8192, 5464], null);
+        loaded(el);
+        fullViewApply(false);
+        ok("(#958) fitted on the rendered picture, the chip says 'preview' and nothing is on its way", !chip().hidden && chip().dataset.cur === "rendered" && chip().dataset.target === "" && /preview/.test(chip().textContent), chip().outerHTML);
+        FV_DEEP_MS = 500; // the ask stays pending, so the chip shows it on its way
+        zoomAll(el);
+        ok("(#958) zoomed past the rendered size with the ask pending: 'preview', an arrow, and 'full res' in grey with the working sign", chip().dataset.cur === "rendered" && chip().dataset.target === "full" && !!chip().querySelector(".fv-lvl.grey") && !!chip().querySelector(".fv-arrow") && !!chip().querySelector(".fv-working") && !chip().querySelector(".fv-retry"), chip().innerHTML);
+        FV_DEEP_MS = 10;
+        await wait(620); // the pending ask is made, and the stub's image fails to load: the ask failed
+        for (let t0 = Date.now(); !fullView.deepFailed && Date.now() - t0 < 15000; ) await wait(25); // on a busy machine it comes later (#978)
+        ok("(#958) a failed ask keeps the current level and puts Retry beside the grey target", !!fullView.deepFailed && chip().dataset.cur === "rendered" && !!chip().querySelector(".fv-retry") && !chip().querySelector(".fv-working"), chip().innerHTML);
+        // the window arrives (as if): the chip is 'full res' alone
+        const win = fullViewDeepWindow(fullViewVisible(fullView.t, el.clientWidth, el.clientHeight));
+        fullView.deep = win;
+        fullView.deepFailed = false;
+        fullView.deepLoading = false;
+        el.querySelector(".fv-deep").classList.add("shown");
+        fullViewApply(false);
+        ok("(#958) when the window covers the view the chip says 'full res' and nothing is on its way", chip().dataset.cur === "full" && chip().dataset.target === "" && /full res/.test(chip().textContent), chip().outerHTML);
+        fullViewClose(false);
+        // 3. JW's photo: cropped to ~1530 px, so the rendered picture holds every pixel it has: no ask, and the chip says full res
+        const cropped = fullViewFullSize([5586, 8352], { crop_left: 0.39, crop_right: 0.336, crop_top: 0.345, crop_bottom: 0.472 });
+        ok("(#958) the cropped photo's own size is under the rendered picture's", Math.max(cropped.w, cropped.h) < 2560, JSON.stringify(cropped));
+        dimsMap[frames[1].path.toLowerCase()] = [5586, 8352];
+        fullViewOpen(frames[1].path, g);
+        fullView.full = cropped;
+        loaded(el);
+        FV_DEEP_MS = 20;
+        zoomAll(el);
+        await wait(80);
+        ok("(#958) a photo with no more pixels than the rendered picture asks for nothing, and the chip says 'full res' (it is at its own detail)", fullView.deepAsks === 0 && fullView.deepTimer === null && chip().dataset.cur === "full" && chip().dataset.target === "", `${fullView.deepAsks} ${chip().outerHTML}`);
+      } finally {
+        FV_DEEP_MS = savedMs;
+        if (fullView) fullViewClose(false);
+        delete dimsMap[frames[0].path.toLowerCase()];
+        delete dimsMap[frames[1].path.toLowerCase()];
+      }
+    } catch (e) {
+      results.push({ name: "the detail chip (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- when the detail chip shows (#958, JW 215): 10 s after a photo is first shown, while a better level loads and 10 s after, and while the mouse moves (+2 s) ---
+    try {
+      const savedMs = FV_DEEP_MS;
+      const pth = "E:/x/chip-vis.cr3";
+      const g = { key: "chv", uuid: "u-chv", is_stack: true, count: 1, start: 0, end: 0, frames: [{ filename: "v.cr3", path: pth, captured: "10:00" }], name: "CHV" };
+      const chip = () => document.querySelector("#fullview .fv-chip");
+      const vis = () => chip().dataset.visible;
+      try {
+        FV_DEEP_MS = 60000; // an ask that stays pending: the picture is "about to load" for the whole test
+        dimsMap[pth.toLowerCase()] = [8192, 5464];
+        fullViewOpen(pth, g);
+        fullView.full = fullViewFullSize([8192, 5464], null);
+        const el = document.getElementById("fullview");
+        const pic = el.querySelector(".fv-pic");
+        pic.dataset.asked = "x"; pic.dataset.loaded = "x"; delete pic.dataset.failed;
+        fullViewApply(false);
+        ok("(#958) the chip is up when a photo is first shown", vis() === "1", chip().outerHTML);
+        await wait(9000);
+        ok("(#958) ...still up 9 s later", vis() === "1", vis());
+        await wait(1500);
+        ok("(#958) ...and faded out 10 s after the photo was first shown when nothing is loading", vis() === "0", vis());
+        el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 50, clientY: 50 }));
+        ok("(#958) a mouse move over the picture brings it back", vis() === "1", vis());
+        await wait(1800);
+        ok("(#958) ...it stays 1.8 s after the mouse stops", vis() === "1", vis());
+        await wait(500);
+        ok("(#958) ...and fades out 2 s after the mouse stops", vis() === "0", vis());
+        // a better level on its way keeps it up for as long as it is on its way
+        for (let i = 0; i < FV_ZOOM_MAX; i++) fullViewZoomIn(el.clientWidth / 2, el.clientHeight / 2);
+        ok("(#958) zoomed past the rendered size, the ask is waiting: the chip is up", chip().dataset.target === "full" && vis() === "1", chip().outerHTML);
+        await wait(11000);
+        ok("(#958) ...and still up 11 s later (past the 10 s windows), the better level still on its way", vis() === "1", vis());
+        // it arrives: the chip says full res, and stays 10 s more
+        const win = fullViewDeepWindow(fullViewVisible(fullView.t, el.clientWidth, el.clientHeight));
+        fullView.deep = win;
+        fullView.deepLoading = false;
+        clearTimeout(fullView.deepTimer);
+        fullView.deepTimer = null;
+        el.querySelector(".fv-deep").classList.add("shown");
+        fullViewApply(false);
+        ok("(#958) when it arrives the chip shows full res alone, still up", chip().dataset.cur === "full" && chip().dataset.target === "" && vis() === "1", chip().outerHTML);
+        await wait(9000);
+        ok("(#958) ...still up 9 s after it arrived", vis() === "1", vis());
+        await wait(1500);
+        ok("(#958) ...and faded out 10 s after it arrived", vis() === "0", vis());
+      } finally {
+        FV_DEEP_MS = savedMs;
+        if (fullView) fullViewClose(false);
+        delete dimsMap[pth.toLowerCase()];
+      }
+    } catch (e) {
+      results.push({ name: "when the detail chip shows (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the startup notice card and the temporary Startup menu (#966, #967; docs/design/startup-notices.md) ------------------------
+    try {
+      const host = () => document.getElementById("sl-loading");
+      const cardEl = () => (host() ? host().querySelector(".sl-notices") : null);
+      const cardTexts = () => Array.from((cardEl() || document.createElement("div")).querySelectorAll(".sl-notice")).map((e) => e.textContent.trim());
+      const menuBtn = document.getElementById("tab-startup");
+      ok("(#966) the top nav has a temporary Startup menu", !!menuBtn && /Startup/.test(menuBtn.textContent), menuBtn && menuBtn.outerHTML);
+      const items = () => Array.from(document.querySelectorAll("[data-startup]")).map((e) => e.dataset.startup);
+      if (menuBtn) menuBtn.click();
+      ok("(#966) its items replay: a normal launch, a busy machine, the catalog rebuilt, a drive offline, a startup error, reduced motion", ["normal", "busy", "catalog-rebuilt", "drive-offline", "error", "reduced-motion"].every((i) => items().includes(i)), items().join(","));
+      const calls0 = window.__SL_CALLS.length;
+      const play = (id) => { if (!document.querySelector(`[data-startup="${id}"]`)) menuBtn.click(); document.querySelector(`[data-startup="${id}"]`).click(); };
+      const leave = async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await wait(60); };
+      // a normal launch: the splash over the app, no card
+      play("normal");
+      await wait(700);
+      ok("(#966) a normal-launch preview puts the splash over the running app, with no notice card showing", !!host() && getComputedStyle(host()).zIndex === "9000" && !!cardEl() && !cardEl().classList.contains("on") && cardTexts().length === 0, host() ? host().outerHTML.slice(0, 200) : "no splash");
+      await leave();
+      ok("(#966) Esc ends a preview and takes the splash away", !host());
+      // a busy machine
+      play("busy");
+      await wait(1000);
+      const busy = cardTexts();
+      ok("(#966) the busy-machine preview shows the busy notice in the card", busy.length === 1 && /Your computer is busy/.test(busy[0]) && cardEl().classList.contains("on"), busy.join(" | "));
+      const cardBg = getComputedStyle(cardEl()).backgroundColor;
+      ok("(#964) the card's background is solid: its alpha is 1, so the field behind it does not show through", /^rgb\(/.test(cardBg) || /,\s*1\)$/.test(cardBg), cardBg);
+      ok("(#966) a warning notice has the amber mark", !!cardEl().querySelector(".sl-notice.warn"));
+      await wait(4400);
+      ok("(#966) the busy preview clears the notice at 4.8 s: 1 s later it is still showing", cardTexts().length === 1, cardTexts().join(" | "));
+      await wait(1900);
+      ok("(#966) ...and it has faded 2 s after (at 6.8 s)", cardTexts().length === 0, cardTexts().join(" | "));
+      await wait(3000);
+      ok("(#966) the busy preview runs about 9 s and then ends with the normal outro", !host(), host() ? "still there" : "gone");
+      // the other notices
+      play("catalog-rebuilt");
+      await wait(700);
+      ok("(#966) the catalog-rebuilt preview says the catalog was set aside and is being rebuilt, and that the photos are not touched", cardTexts().length === 1 && /set it aside and is rebuilding it/.test(cardTexts()[0]) && /not touched/.test(cardTexts()[0]), cardTexts().join(" | "));
+      await wait(5700);
+      ok("(#966) the catalog-rebuilt preview's notice has faded 2 s after the rebuild was done (3.5 s + 2 s = 5.5 s, and the card's own 0.3 s fade)", cardTexts().length === 0, cardTexts().join(" | "));
+      await leave();
+      play("drive-offline");
+      await wait(700);
+      ok("(#966) the drive-offline preview names the drive and has an OK", cardTexts().length === 1 && /Drive M: isn't connected/.test(cardTexts()[0]) && !!cardEl().querySelector(".sl-notice-ok"), cardTexts().join(" | "));
+      await wait(6200);
+      ok("(#966) it is still there when the preview's splash would have gone: it waits for his OK", !host() || cardTexts().length === 1, cardTexts().join(" | "));
+      await leave();
+      const overHome = () => document.getElementById("sl-notices-home");
+      ok("(#966) after the splash it is a small card over the app, with the same OK", !!overHome() && overHome().classList.contains("on") && /Drive M: isn't connected/.test(overHome().textContent) && !!overHome().querySelector(".sl-notice-ok") && getComputedStyle(overHome()).position === "fixed", overHome() && overHome().outerHTML.slice(0, 200));
+      overHome().querySelector(".sl-notice-ok").click();
+      await wait(400);
+      ok("(#966) OK on the card over the app takes it away", !overHome().classList.contains("on") && overHome().querySelectorAll(".sl-notice").length === 0);
+      overHome().remove();
+      // a startup error: today's error text and OK; OK closes the preview instead of quitting
+      play("error");
+      await wait(200);
+      const st = host() && host().querySelector(".sl-status");
+      const okBtn = host() && host().querySelector(".sl-ok");
+      ok("(#966) the startup-error preview shows the error line and an OK button", !!st && st.classList.contains("sl-error") && !!okBtn, st && st.outerHTML);
+      if (okBtn) okBtn.click();
+      await wait(60);
+      ok("(#966) OK closes the preview and does not quit the app", !host() && !window.__SL_CALLS.slice(calls0).some((c) => c.cmd === "quit_app"));
+      // reduced motion: a still field and the quiet exit
+      play("reduced-motion");
+      await wait(300);
+      ok("(#966) the reduced-motion preview draws a still field (no frames after it is drawn) and has the notice card ready", !!host() && !!cardEl());
+      await leave();
+      // a preview calls nothing in the backend at all
+      const own = window.__SL_CALLS.slice(calls0).filter((c) => /^(splash_|log_ui$|health|startup_|quit_app$)/.test(c.cmd)); // the page's own background work (heartbeat, frame report, another check's bus requests) runs whatever a preview does
+      ok("(#966) no preview called the backend's splash, log, health, startup or quit commands", own.length === 0, own.map((c) => c.cmd).join(","));
+      // the card itself
+      const holder = document.createElement("div");
+      holder.className = "sl-notices";
+      document.body.appendChild(holder);
+      const card = makeNoticeCard(holder);
+      card.notice({ id: "a", text: "first info", level: "info" });
+      card.notice({ id: "b", text: "second info", level: "info" });
+      card.notice({ id: "c", text: "a warning", level: "warn" });
+      card.notice({ id: "d", text: "fourth", level: "info" });
+      const shown = () => Array.from(holder.querySelectorAll(".sl-notice")).map((e) => e.textContent.trim());
+      ok("(#966) at most three notices show: a fourth replaces the oldest info one", JSON.stringify(shown()) === JSON.stringify(["second info", "a warning", "fourth"]), shown().join(" | "));
+      card.notice({ id: "c", text: "the warning, updated", level: "warn", detail: "why" });
+      ok("(#966) a source updates its own notice by id, and the detail is the hover text", shown().includes("the warning, updated") && shown().length === 3 && holder.querySelector('.sl-notice[data-id="c"]').title === "why", shown().join(" | "));
+      card.clearNotice("c"); card.clearNotice("b", 0); card.clearNotice("d", 0);
+      await wait(1000);
+      ok("(#966) clearing a notice leaves it showing: it fades 2 s later, not at once", shown().includes("the warning, updated"), shown().join(" | "));
+      card.notice({ id: "c", text: "the warning, again", level: "warn" });
+      await wait(1500);
+      ok("(#966) a notice its source says again while it lingers stays (the fade is cancelled)", shown().includes("the warning, again"), shown().join(" | "));
+      card.clearNotice("c");
+      await wait(2500);
+      ok("(#966) a cleared notice is gone 2 s after (the card then fades out)", shown().length === 0, shown().join(" | "));
+      card.notice({ id: "drive", text: "Drive M: isn't connected", level: "warn", ack: true });
+      card.clearNotice("drive", 0);
+      await wait(100);
+      ok("(#966) an acknowledge-notice stays when its source clears it, with an OK", shown().length === 1 && !!holder.querySelector(".sl-notice-ok"), shown().join(" | "));
+      holder.querySelector(".sl-notice-ok").click();
+      await wait(400);
+      ok("(#966) OK takes it away", shown().length === 0 && !holder.classList.contains("on"), holder.className);
+      holder.remove();
+    } catch (e) {
+      results.push({ name: "the startup notice card and the Startup menu (threw)", pass: false, detail: String((e && e.stack) || e) });
+      const h = document.getElementById("sl-loading"); if (h) h.remove();
+    }
+
+    // --- every dropdown and popup menu has a solid background (#964, JW 2026-11-21: "dropdown menus should not have a transparent background") ----
+    try {
+      const alphaOf = (c) => { const m = String(c).match(/rgba?\(([^)]*)\)/); if (!m) return c === "transparent" ? 0 : -1; const p = m[1].split(",").map(parseFloat); return p.length > 3 ? p[3] : 1; };
+      const probe = (make) => { const holder = document.createElement("div"); holder.style.cssText = "position:fixed;left:-9999px;top:0"; document.body.appendChild(holder); const el = make(holder); const cs = getComputedStyle(el); const r = { bg: cs.backgroundColor, bf: cs.backdropFilter || cs.webkitBackdropFilter || "none" }; holder.remove(); return r; };
+      const plain = (cls) => probe((h) => { const d = document.createElement("div"); d.className = cls; h.appendChild(d); return d; });
+      const menus = { "ctx-menu": plain("ctx-menu"), "decode-menu": plain("decode-menu"), "tr-menu": plain("tr-menu"), "hcard": plain("hcard"), "palette": plain("palette"), "health-dropdown": probe((h) => { const d = document.createElement("div"); d.id = "health-dropdown"; h.appendChild(d); return d; }),
+        "startup-menu": probe((h) => { const d = document.createElement("div"); d.id = "startup-menu"; h.appendChild(d); return d; }), "sl-notices": plain("sl-notices"), "coll-compact": plain("coll-compact"),
+        "pv-flagmenu": probe((h) => { const v = document.createElement("div"); v.className = "preview-view"; const d = document.createElement("div"); d.className = "pv-flagmenu"; v.appendChild(d); h.appendChild(v); return d; }),
+        "select": probe((h) => { const s = document.createElement("select"); s.innerHTML = "<option>a</option>"; h.appendChild(s); return s; }),
+        "select option": probe((h) => { const s = document.createElement("select"); s.innerHTML = "<option>a</option>"; h.appendChild(s); return s.firstChild; }),
+        ".hdr-cond select": probe((h) => { const w = document.createElement("div"); w.className = "hdr-cond"; w.innerHTML = "<select><option>a</option></select>"; h.appendChild(w); return w.firstChild; }),
+        ".mask-drill select option": probe((h) => { const w = document.createElement("div"); w.className = "mask-drill"; w.innerHTML = "<select><option>a</option></select>"; h.appendChild(w); return w.firstChild.firstChild; }) };
+      const bad = Object.entries(menus).filter(([, v]) => alphaOf(v.bg) !== 1 || (v.bf && v.bf !== "none")).map(([k, v]) => `${k}: ${v.bg} ${v.bf}`);
+      ok("(#964) every dropdown, popup menu and select's list has a solid background (alpha 1, no backdrop blur)", bad.length === 0, bad.join(" | "));
+    } catch (e) {
+      results.push({ name: "the menus' backgrounds (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the ease to a still (#966): the frame-rate rule, and the Choppy machine / No worker previews ------------------------------------
+    try {
+      const calm = () => fieldProgram(window, false).newCalm();
+      let c = calm(), at = 1000, st = false;
+      for (let i = 0; i < 40; i++) { at += 16; st = c.push(at, 16); }
+      ok("(#966) a steady 60 fps field is not eased", !st && c.state().eases === 0);
+      c = calm(); at = 1000;
+      for (let i = 0; i < 40; i++) { at += i === 20 ? 300 : 16; st = c.push(at, i === 20 ? 300 : 16); }
+      ok("(#966) one 300 ms hitch among steady frames is not a slow machine (the median decides)", !st);
+      c = calm(); at = 1000; let n = 0;
+      while (!st && n < 40) { at += 160; st = c.push(at, 160); n++; }
+      ok("(#966) a median frame gap over 100 ms (160 ms frames) eases the field to a still, after at least 8 frames", st && n >= 8 && n <= 14 && c.state().eases === 1, `after ${n} frames`);
+      // it comes back only when the median is under 40 ms for 2 s: an idle frame is cheap, so the field measures with empty frames
+      for (let i = 0; i < 60; i++) { at += 16; st = c.push(at, 16); }   // about 1 s of fast frames
+      ok("(#966) 1 s of fast frames is not enough to resume", st);
+      for (let i = 0; i < 80; i++) { at += 16; st = c.push(at, 16); }   // about 2.3 s in all
+      ok("(#966) under 40 ms for 2 s resumes the animation", !st && c.state().resumes === 1, JSON.stringify(c.state()));
+      c = calm(); at = 1000; st = false;
+      while (!st) { at += 160; st = c.push(at, 160); }
+      for (let i = 0; i < 100; i++) { at += 60; st = c.push(at, 60); }   // a steady 60 ms: neither slow nor fast
+      ok("(#966) between 40 and 100 ms nothing changes: it stays still (no flapping)", st && c.state().resumes === 0);
+      ok("(#966) the Startup menu has a Choppy machine and a No worker item", !!document.querySelector('[data-startup="choppy"]') || (window.SLStartupPreview && window.SLStartupPreview.situations.includes("choppy") && window.SLStartupPreview.situations.includes("no-worker")), JSON.stringify(window.SLStartupPreview && window.SLStartupPreview.situations));
+      window.SLStartupPreview.play("choppy");
+      await wait(900);
+      const eased = () => (window.SLStartupPreview.state() || {}).eases;
+      ok("(#966) in the Choppy machine preview the field is still moving before the rule trips", eased() === 0, String(eased()));
+      await wait(2600);
+      ok("(#966) ...then it eases to a still, once", eased() === 1, String(eased()));
+      window.SLStartupPreview.end();
+      window.SLStartupPreview.play("normal");
+      await wait(1800);
+      ok("(#966) a normal preview's field is never eased", eased() === 0, String(eased()));
+      window.SLStartupPreview.end();
+    } catch (e) {
+      results.push({ name: "the ease to a still (threw)", pass: false, detail: String((e && e.stack) || e) });
+      const h = document.getElementById("sl-loading"); if (h) h.remove();
+    }
+
+    // --- the checklist (#967): its lines, and the Slow step preview ------------------------------------------------------------------
+    try {
+      const holder = document.createElement("div");
+      document.body.appendChild(holder);
+      const list = makeChecklist(holder);
+      list.update([
+        { id: "catalog", state: "done", ms: 62 },
+        { id: "home", state: "running", ms: 4200 },
+        { id: "pictures", state: "waiting", ms: 0 },
+        { id: "develop", state: "failed", ms: 9100 },
+      ]);
+      const row = (id) => holder.querySelector(`.sl-step[data-id="${id}"]`);
+      ok("(#967) the checklist has a line per step with its words", row("catalog").textContent.includes("Opening the catalog") && row("home").textContent.includes("Reading Home") && row("pictures").textContent.includes("Drawing Home's first pictures") && row("develop").textContent.includes("Getting Develop ready"), holder.textContent);
+      ok("(#967) each line shows its state: waiting, running, done, failed", ["waiting", "running", "done", "failed"].every((s, i) => row(["pictures", "home", "catalog", "develop"][i]).dataset.state === s));
+      ok("(#967) a running or finished step shows its time so far, a waiting one shows none", /4\.2 s/.test(row("home").textContent) && /0\.1 s|62 ms/.test(row("catalog").textContent) && /9\.1 s/.test(row("develop").textContent) && !/\d s|ms/.test(row("pictures").querySelector(".sl-step-ms").textContent));
+      ok("(#967) a line's hover text says what the step is doing and why it can be slow", /intact/.test(row("catalog").title) && row("home").title.length > 20 && row("develop").title.length > 20, row("catalog").title);
+      list.update([{ id: "catalog", state: "done", ms: 62 }]);
+      ok("(#967) a step the backend does not report (Getting Develop ready) is not listed", !row("develop"), holder.textContent);
+      holder.remove();
+      // the Slow step preview: the checklist appears at 5 s; Getting Develop ready runs to 11 s
+      const menuBtn2 = document.getElementById("tab-startup");
+      menuBtn2.click();
+      ok("(#967) the Startup menu has a Slow step item", !!document.querySelector('[data-startup="slow"]'));
+      document.querySelector('[data-startup="slow"]').click();
+      await wait(4200);
+      const sh = () => document.querySelector("#sl-loading .sl-steps");
+      ok("(#967) in the Slow step preview the checklist is not up at 4 s", !!sh() && !sh().classList.contains("on"));
+      await wait(1300);
+      ok("(#967) ...and it fades in at 5 s", sh().classList.contains("on") && sh().querySelectorAll(".sl-step").length >= 3, sh().textContent);
+      await wait(3000);
+      const dev = () => sh().querySelector('.sl-step[data-id="develop"]');
+      ok("(#967) Getting Develop ready is still running at 8.5 s", !!dev() && dev().dataset.state === "running", dev() && dev().outerHTML.slice(0, 120));
+      await wait(3600);
+      ok("(#967) ...and done by 12 s, when the preview's splash ends", !document.getElementById("sl-loading") || (dev() && dev().dataset.state === "done"), dev() && dev().dataset.state);
+      await wait(1500);
+      ok("(#967) the Slow step preview ends with the outro", !document.getElementById("sl-loading"));
+    } catch (e) {
+      results.push({ name: "the checklist (threw)", pass: false, detail: String((e && e.stack) || e) });
+      const h = document.getElementById("sl-loading"); if (h) h.remove();
     }
 
     // --- Develop's R and I are commands with keys the keymap rebinds; its arrows and Esc are the keymap's (#258) ----
@@ -16665,14 +17206,16 @@
       const first = "http://thumb.localhost/?path=e%3A%2Fx%2F_t1a7666-sl-hdr.dng&px=320&v=1";
       img.src = first;
       box.appendChild(img);
-      await new Promise((r) => setTimeout(r, THUMB_RETRY_MS + 400));
+      // each wait is for the event it is waiting for (a busy machine stretches every timer, #978), not for a fixed time
+      const until = async (cond) => { const t0 = Date.now(); while (!cond() && Date.now() - t0 < 15000) await new Promise((r) => setTimeout(r, 25)); };
       const said = () => window.__SL_CALLS.slice(mark).map((c) => JSON.stringify(c.args)).filter((m) => /tile picture/.test(m));
+      await until(() => img.dataset.thumbRetry === "1" && said().some((m) => /asking again/.test(m)));
       ok("a tile picture that fails to load is asked for again under a fresh address after a moment",
         img.dataset.thumbRetry === "1" && img.getAttribute("src") === first + "&t=1", `${img.dataset.thumbRetry} ${img.getAttribute("src")}`);
       ok("...and the log names the file, its size and the wait", said().some((m) => /failed to load: _t1a7666-sl-hdr\.dng @320px; asking again/.test(m)), said().join(" | "));
-      await new Promise((r) => setTimeout(r, THUMB_RETRY_MS + 400));
+      await until(() => img.dataset.thumbRetry === "2");
       ok("a second failure asks once more, with its own address (the old one is replaced, not piled up)", img.dataset.thumbRetry === "2" && img.getAttribute("src") === first + "&t=2", img.getAttribute("src"));
-      await new Promise((r) => setTimeout(r, 300));
+      await until(() => said().some((m) => /failed to load after 2 more ask/.test(m)));
       ok("after the last ask a failure is logged as an error and stops there", said().some((m) => /failed to load after 2 more ask\(s\)/.test(m)) && img.dataset.thumbRetry === "2", said().join(" | "));
       // a tile that moved on by itself is left alone
       const img2 = document.createElement("img");
@@ -17822,8 +18365,7 @@
     }
 
     // --- the red-for-15-minutes banner (tasks::red_notice via health://tick) --
-    // Here, after the splash check, because loading.js judges only the SECOND
-    // health tick and these ticks must not be it. Checked by what is drawn.
+    // loading.js judges the SECOND health tick; by now the splash has gone, so these ticks are not judged. Checked by what is drawn.
     try {
       const el = document.getElementById("red-notice");
       const shown = () => getComputedStyle(el).display !== "none";
@@ -18648,9 +19190,12 @@
         ok("...still none at 60 ms", !on());
         await wait(150);
         ok("...the pill 'Rendering…' after 150 ms", on() && /Rendering/.test(root.querySelector(".render-pill").textContent), root.innerHTML);
+        const waitingPaths = (window.__slWaiting ||= () => { const c = window.__SL_CALLS.filter((x) => x.cmd === "bus_publish" && x.args.topic === "attention/waiting"); return c.length ? c[c.length - 1].args.payload.paths : null; });
+        ok("(#985) the pill is a visible wait: the page reports its photo", (waitingPaths() || []).includes(Q), JSON.stringify(waitingPaths()));
         pic.dataset.loaded = "A";
         sync();
         ok("...and it goes the moment the picture has loaded", !on());
+        ok("(#985) ...and the report drops it", !(waitingPaths() || []).includes(Q), JSON.stringify(waitingPaths()));
         pic.dataset.asked = "B";
         delete pic.dataset.loaded;
         sync();
@@ -20611,7 +21156,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "auroraBackground", "auroraTheme", "EXPORT_CUSTOM_KEY"];
+      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];

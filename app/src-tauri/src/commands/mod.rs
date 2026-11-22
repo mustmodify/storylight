@@ -15,14 +15,46 @@
 //! catalog transaction, record in the history and publish ([`Run::Ops`]), or the
 //! reply of a command that applied and recorded its own change ([`Run::Done`]).
 
-use std::sync::{Arc, OnceLock};
+pub mod auto;
+pub mod auto_texture;
+pub mod backdrop;
+pub mod list;
+pub mod remove;
+pub mod caption;
+pub mod label;
+pub mod label_name;
+pub mod cover;
+pub mod develop;
+pub mod flag;
+pub mod hdr;
+pub mod sync;
+pub mod overflow;
+pub mod hdr_mosaic;
+pub mod hdr_orient;
+pub mod hdr_region;
+pub mod history;
+pub mod look_match;
+pub mod mask;
+pub mod models;
+pub mod name;
+pub mod order;
+pub mod photo_collection;
+pub mod photo_delete;
+pub mod photo_remove;
+pub mod photo_export;
+pub mod vibe;
+pub mod stack;
+pub mod collection;
+pub mod collection_privacy;
+pub mod score;
+pub mod shortlist;
+pub mod tag;
+pub mod timeline;
+pub use list::{find, for_tool, init, init_on, list, tool_name, COMMANDS};
 
 use serde_json::{json, Value};
-use storylight_bus::{bus, timing, Message, Receiver};
+use storylight_bus::{timing, Message};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
-
-use crate::mutations::{auto, backdrop, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
-use crate::mutations::{collection, collection_privacy, label_name, overflow, photo_collection, photo_delete, photo_export, photo_remove, timeline};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -181,860 +213,6 @@ pub struct Agent {
     pub params: &'static str,
 }
 
-/// The MCP tool name for a command id: noun first, dots as underscores.
-pub fn tool_name(id: &str) -> String {
-    id.replace('.', "_")
-}
-
-/// The command a tool name stands for, if it is offered to agents.
-pub fn for_tool(tool: &str) -> Option<&'static CommandSpec> {
-    COMMANDS.iter().find(|c| c.mcp.is_some() && tool_name(c.id) == tool)
-}
-
-fn always(_: &Ctx) -> Result<(), String> {
-    Ok(())
-}
-
-const FLAG_PARAMS: &str = r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"flag":{"type":["string","null"],"enum":["pick","reject",null],"description":"pick, reject, or null to clear."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths","flag"]}"#;
-const STACK_SET_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"uuid":{"type":["string","null"],"description":"The stack; null makes a new one."},"images":{"type":["array","null"],"items":{"type":"string"},"description":"Its frames (filenames); null dissolves the stack."},"actor":{"type":"string"}},"required":["path"]}"#;
-const STACK_NAME_PARAMS: &str = r#"{"type":"object","properties":{"key":{"type":"string","description":"The stack key, <collection dir>|<anchor filename>."},"name":{"type":["string","null"],"description":"Empty or null clears the name."},"actor":{"type":"string"}},"required":["key"]}"#;
-const STACK_ORDER_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"order":{"type":"array","items":{"type":"object"},"description":"Top-level elements in their new order: {\"stack\": uuid} or {\"photo\": filename}."},"actor":{"type":"string"}},"required":["path","order"]}"#;
-const STACK_RESET_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"params":{"type":"object","description":"Stacking parameters."},"keep_kept":{"type":"boolean","description":"Re-cluster only the drafts and leave every kept stack as it is (the Similarity slider); the value is kept for the collection."},"actor":{"type":"string"}},"required":["path"]}"#;
-const COVER_PARAMS: &str = r#"{"type":"object","properties":{"collection":{"type":"string"},"cover":{"type":["string","null"],"description":"The frame path to pin; empty or null unpins."},"actor":{"type":"string"}},"required":["collection"]}"#;
-const DEVELOP_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"One photo's gesture: its path, with before and after."},"before":{"type":"object","description":"The edit before the gesture."},"after":{"type":"object","description":"The edit after it."},"paths":{"type":"array","items":{"type":"string"},"description":"Several photos at once, with settings: one change, one undo step in the library history."},"settings":{"type":"object","description":"With paths: the Develop settings to put on each."},"mode":{"type":"string","enum":["set","add"],"description":"With paths: set (default) or add to each photo's own value."},"actor":{"type":"string"}}}"#;
-const HISTORY_PARAMS: &str = r#"{"type":"object","properties":{"scope":{"type":"string","description":"'library' (default)."},"image":{"type":"string","description":"A photo path: that photo's Develop history instead."},"actor":{"type":"string"},"expected":{"type":"integer","description":"The history entry id the sender means: refused (status stale) unless it is the one on top."},"own_only":{"type":"boolean","description":"Refused (status not_yours) unless the step on top was made by the same actor."}}}"#;
-
-const HDR_MERGE_PARAMS: &str = r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection the bracket is in."},"bracket":{"type":"string","description":"The bracket's id (its first frame by name)."},"files":{"type":"array","items":{"type":"string"},"description":"The bracket's mergeable raws (paths)."},"base":{"type":"string","description":"The Base among them (path)."},"actor":{"type":"string"}},"required":["collection","bracket","files","base"]}"#;
-const HDR_MOSAIC_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id (the id hdr.merge.run answered with)."}},"required":["merge"]}"#;
-const HDR_REGION_PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id (the id hdr.merge.run answered with)."},"region":{"description":"The region's id; for a choice, a bias or a reset a list of ids too (one history step for all of them).","oneOf":[{"type":"integer"},{"type":"array","items":{"type":"integer"},"minItems":1}]},"source":{"type":"integer","description":"The exposure's index (with choice or bias)."},"choice":{"type":"string","enum":["auto","include","exclude"],"description":"What to do with that exposure in the region."},"refine":{"type":"boolean","description":"Split the region into at most five parts."},"recombine":{"type":"boolean","description":"Put a refined region's parts back."},"bias":{"type":"number","description":"With source: the factor that exposure's computed weight is scaled by in the region (1 = as computed, kept between 1/8 and 8)."},"reset":{"type":"boolean","description":"Put the region's biases back to 1 (every region's when region is left out)."},"actor":{"type":"string"}},"required":["merge"]}"#;
-const TASK_CANCEL_PARAMS: &str = r#"{"type":"object","properties":{"task":{"type":"integer","description":"The task's id (task/started, or the reply of the command that started it)."}},"required":["task"]}"#;
-
-const HDR_MERGE_AGENT: Agent = Agent {
-    about: "Merge an exposure bracket into one HDR DNG, written next to the raws, as a task (replies with its id at once; it takes a minute or more). Name the bracket's raw frames (two or more, as grouped in a stack); the middle exposure is the Base. Refused unless the Base is in a stack. The new DNG joins that stack, and the merge is ONE undoable step in the library history (history_undo sends the DNG to the Recycle Bin and takes it out of the stack). One merge at a time. Writes a new file into the user's collection - use it only when they asked for it.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection the bracket is in (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"minItems":2,"description":"The bracket's raw frames (frame_list)."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
-};
-
-const TASK_CANCEL_AGENT: Agent = Agent {
-    about: "Stop a task Claude started (a render, a merge, a download, a sync), by the id its tool replied with. Only tasks Claude started: one the user started is theirs to stop. The task ends as cancelled; what it had finished stays. Says whether there was anything running to cancel.",
-    params: r#"{"type":"object","properties":{"task":{"type":"integer","description":"The task's id, from the reply of the tool that started it."}},"required":["task"],"additionalProperties":false}"#,
-};
-
-const MODELS_LIST_AGENT: Agent = Agent {
-    about: "The models Storylight uses for its AI features (the AI masks, face and people detection): for each its id, what it is for, its size in bytes, whether it is installed, and whether it ships with the app (`bundled`: nothing to download), plus the free space on the drive a download would use. Read this before offering a download: the sizes are real (the subject model is 224 MB).",
-    params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
-};
-const MODELS_DOWNLOAD_AGENT: Agent = Agent {
-    about: "Download one AI model that is not installed (see models_list for the ids, sizes and what is missing). It runs as a task (progress in the Tasks panel, cancellable) and each file is kept only if its size and sha256 are exactly the expected ones. Refused when it would leave the drive under 20 GB free, for an unknown id, and for a model that ships with the app. A download is a large network transfer on the user's connection: do it only when the user asked for it, and tell them the size first.",
-    params: r#"{"type":"object","properties":{"id":{"type":"string","description":"The model's id from models_list."}},"required":["id"],"additionalProperties":false}"#,
-};
-const SYNC_AGENT: Agent = Agent {
-    about: "Synchronize the catalog with the library folder: every folder under it that holds photos becomes a collection, and each photo file a catalog row (nothing is decoded, so it takes seconds, not hours). Run it when photos were put on the drive outside Storylight. It runs as a task (progress in the Tasks panel, cancellable) and is safe to run again: existing photos, flags, edits and stacks are never touched, and nothing is deleted or moved; folders and photos that are gone from the disk are only counted (a collection is marked Not found on disk). The reply to the task's end says what was new.",
-    params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
-};
-const MODELS_DOWNLOAD_PARAMS: &str = r#"{"type":"object","properties":{"id":{"type":"string","description":"The model's id from models_list."}},"required":["id"]}"#;
-
-const HUE_GET_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"x":{"type":"number","description":"Across, 0 to 1 of the developed frame."},"y":{"type":"number","description":"Down, 0 to 1."}},"required":["path","x","y"]}"#;
-
-const HUE_GET_AGENT: Agent = Agent {
-    about: "The hue a hue-range mask would see at a spot of a photo: pass `x` and `y`, the spot's position as fractions of the frame as the photo is developed (0,0 top left, 1,1 bottom right; read them off frame_render or a sheet). Answers the hue in degrees (0 red, 60 yellow, 120 green, 210 sky blue, 300 magenta) and the saturation in percent, measured as a range mask measures (after the photo's own white balance and Exposure, as the screen encodes it, over a small patch), so setting a hue range to that hue selects that colour. Use it to set a mask's `hue` (develop_set `masks`, kind hue) from something you can see. Reads only; changes nothing. A spot that is blown out, black or grey has no hue and is refused with the reason.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo within the collection."},"x":{"type":"number","description":"Across, 0 to 1 of the developed frame."},"y":{"type":"number","description":"Down, 0 to 1."}},"required":["collection_id","filename","x","y"],"additionalProperties":false}"#,
-};
-
-const MASK_ADD_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"group":{"type":"string","enum":["sky","plants","person","water","building","ground","subject"],"description":"What to select."},"name":{"type":"string","description":"What to call the mask (default: the group)."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["path","group"]}"#;
-
-const BACKDROP_SMOOTH_PARAMS: &str = r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos."},"strength":{"type":"number","minimum":0,"maximum":100,"description":"Smooth's slider on the mask, 0 to 100 (default 60)."},"keep_shadows":{"type":"boolean","description":"Cast shadows are always left alone; only true (the default) is accepted."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths"]}"#;
-
-const BACKDROP_SMOOTH_AGENT: Agent = Agent {
-    about: "Smooth the backdrop of one or several photos (a studio's paper, wall or floor behind a subject): adds a mask named \"Smooth backdrop\" to each photo and puts Smooth on it, so the broad creases and ridges of the backdrop are flattened while its grain, colour, the fall of the light and its cast shadows stay. The mask is the wall and floor the region model sees, less the subject and a margin around it (the creases right under and beside the subject are left alone). Needs the subject model (models_list). Run as a task (a few seconds a photo; the reply is the task's id, it shows in the Tasks panel and says the share of each frame it smoothed and what the mask is made of by class (wall 61%, floor 30%, bed 9%: a room shot shows a lot of bed and table) when it ends); all the photos are changed as ONE undoable step in the library history (history_undo, no scope). The mask stays an ordinary, editable mask: change its Smooth, Amount or Invert (develop_set `masks`, or the Masks card), or delete it. A second run replaces the mask the first made. A photo with no wall or floor in it is left alone and named in the task's last line.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos."},"strength":{"type":"number","minimum":0,"maximum":100,"description":"Smooth's slider on the mask, 0 to 100 (default 60)."},"keep_shadows":{"type":"boolean","description":"Cast shadows are always left alone; only true (the default) is accepted."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
-};
-
-const MASK_SKY_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"mask":{"type":"string","description":"The id of the Sky mask in the photo's edit."},"mode":{"type":"string","enum":["clear","whole"],"description":"clear: the sky with the clouds weaker; whole: everything above the land, clouds and haze at full strength."},"precise":{"type":"boolean","description":"true: closed-form matting edges (slow the first time, a stored swap after); false: the ordinary ones."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["path","mask"]}"#;
-
-const MASK_ADD_AGENT: Agent = Agent {
-    about: "Add a mask to a photo's edit that selects what a model sees in it: its sky, plants, person, water, building or ground, or its subject (the main thing in the picture; the slower model, several seconds). The model runs once, as a task (a few seconds; the reply is the task's id and it shows in the Tasks panel), and the result is stored with the photo's edit, so the mask never changes afterwards and re-rendering never runs the model. The mask appears in the photo's masks when the task is done. The mask is an ordinary one with an 'AI selection' range: set its local sliders (exposure, highlights, temp ...) with develop_set `masks`, read it with develop_get, flip it with invert, ease it with amount. It is added as ONE undoable step in the library history (history_undo, no scope) when the task finishes. A photo has at most 8 masks. Needs the segmentation model files; the reply says so if they are missing. Changes the user's edit - use it only when they asked.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo."},"group":{"type":"string","enum":["sky","plants","person","water","building","ground","subject"],"description":"What to select."},"name":{"type":"string","description":"What to call the mask (default: the group)."}},"required":["collection_id","filename","group"],"additionalProperties":false}"#,
-};
-
-const VIBE_SAVE_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"What to call the vibe (an existing name is replaced)."},"from":{"type":"string","description":"A photo whose Develop settings to save."},"settings":{"type":"object","description":"Or the values themselves (what the sliders show)."},"look_from":{"type":"string","description":"With settings: the photo whose look (measured on its developed picture) the vibe matches when it carries Light or Colour. Default none: the values are copied."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"Which groups to keep. Default light, colour, detail, effects."},"actor":{"type":"string"}},"required":["name"]}"#;
-const VIBE_APPLY_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The vibe."},"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths: one change, one undo step in the library history."},"strength":{"type":"number","description":"0 to 100, default 100: how much of a matched look to apply."},"dry_run":{"type":"boolean","description":"Solve and report, write nothing."},"pooled":{"type":"boolean","description":"A matched look: give every photo the same values (the median of their solves)."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["name","paths"]}"#;
-const VIBE_NAME_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The vibe."}},"required":["name"]}"#;
-
-const VIBE_SAVE_AGENT: Agent = Agent {
-    about: "Save a photo's Develop settings as a named vibe, by group: light (Exposure ... the curve), colour (white balance, vibrance, saturation, profile), detail (sharpening, noise reduction), effects (Texture, Clarity, Dehaze, Encrisp, vignette) and geometry (crop, straighten, turns, flips; only when named). `filename` is the photo whose values are kept as they are now; `groups` defaults to the first four. An existing name is replaced. The user's vibes are listed in Develop and by develop_vibe_list; apply one with develop_vibe_run. A vibe that carries Light or Colour also stores the photo's look (colour cast, brightness spread, colour strength), so applying it brings each photo to that look instead of copying slider positions. This saves a look, it changes no photo.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo whose settings to save."},"name":{"type":"string","description":"What to call the vibe."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","detail","effects","geometry"]},"description":"Which groups to keep (default light, colour, detail, effects)."}},"required":["collection_id","filename","name"],"additionalProperties":false}"#,
-};
-const VIBE_APPLY_AGENT: Agent = Agent {
-    about: "Apply a saved vibe (see develop_vibe_list) to photos of one collection: the vibe's values replace each photo's own for the groups it was saved with, as ONE undoable step in the library history (history_undo, no scope), exactly as the user's Apply in Develop does. A vibe that carries a look decides per photo from its neutral colour cast: a photo in the source's light has its Light and Colour sliders solved to what the source's edit changed (about a second a photo), a photo in other light gets the saved values; a photo whose result would come out flat (a good deal narrower in tone than the source) is left unchanged and named (`how`: skipped); the answer says which (`how`: matched or copied), with the values, the residual of a matched one and a line like \"matched 18, copied the values on 6 (different light)\"; `dry_run` answers without writing and `strength` (0-100) blends. A photo that is missing refuses the whole call. Changes the user's edits - use it only when they asked.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to apply it to."},"name":{"type":"string","description":"The vibe's name from develop_vibe_list."},"strength":{"type":"number","description":"0 to 100, default 100: how much of a matched look to apply."},"dry_run":{"type":"boolean","description":"Solve and report the values per photo, write nothing."},"pooled":{"type":"boolean","description":"Give every photo the same values (the median of the individual solves), for a burst or stack that must not flicker."}},"required":["collection_id","filenames","name"],"additionalProperties":false}"#,
-};
-const LOOK_MATCH_PARAMS: &str = r#"{"type":"object","properties":{"from":{"type":"string","description":"The photo whose look to match (its developed picture, as its stored edit shows it)."},"paths":{"type":"array","items":{"type":"string"},"description":"The photos to change: one change, one undo step in the library history."},"strength":{"type":"number","description":"0 to 100, default 100: how much of the solved look to apply."},"dry_run":{"type":"boolean","description":"Solve and report, write nothing."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["from","paths"]}"#;
-const LOOK_MATCH_AGENT: Agent = Agent {
-    about: "Make photos look like another photo: measure the developed picture of `from_filename` (colour cast, colour strength, and the tones from shadow to highlight) and set each of `filenames`' Light and Colour sliders (Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temp, Tint, Vibrance, Saturation) to the values that bring it closest to that picture. The target is the other photo as it looks, not the numbers on its sliders, so the photos may have been shot in different light; nothing else on a photo changes. ONE undoable step in the library history (history_undo, no scope); more than three photos run as a task. The answer gives per photo the values put, the residual (mean colour difference from the look; under 5 is a match, `matched`) and a line like \"matched 5 to _T1A2661; 1 couldn't fully match\". `dry_run` (at most three photos) answers without writing; `strength` (0-100) blends from neutral. Changes the user's edits - use it only when they asked.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"from_filename":{"type":"string","description":"The photo to look like (in the same collection)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to change."},"strength":{"type":"number","description":"0 to 100, default 100: how much of the solved look to apply."},"dry_run":{"type":"boolean","description":"Solve and report the values per photo, write nothing."}},"required":["collection_id","from_filename","filenames"],"additionalProperties":false}"#,
-};
-const AUTO_AGENT: Agent = Agent {
-    about: "Auto: set photos' Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance and Saturation to what Lightroom's Auto would give them (a fixed recipe, plus an Exposure that follows how bright the photo is after its lens correction and white balance). White balance is never touched (set it with develop_wb_eyedropper_run or develop_set). Each photo also keeps what Auto proposed (develop_get shows `auto`, and `auto_edited` once a slider has been moved by hand), so the user can change the strength later. Values replace the photo's own for those eight sliders, as ONE undoable step in the library history (history_undo, no scope); more than three photos run as a task. `pooled` gives every photo the values of the middle photo, for a stack or burst that must not flicker. `dry_run` (at most three photos) reports the values per photo and writes nothing. Changes the user's edits - use it only when they asked.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos to run Auto on."},"pooled":{"type":"boolean","description":"Give every photo the same values (the middle photo's), for a stack or burst."},"dry_run":{"type":"boolean","description":"Report the values per photo, write nothing."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
-};
-const VIBE_REMOVE_AGENT: Agent = Agent {
-    about: "Delete a saved Develop vibe by name (see develop_vibe_list). Only the saved look goes: no photo and no edit is touched, and photos it was applied to keep what it put on them.",
-    params: r#"{"type":"object","properties":{"name":{"type":"string","description":"The vibe's name from develop_vibe_list."}},"required":["name"],"additionalProperties":false}"#,
-};
-const VIBE_LIST_AGENT: Agent = Agent {
-    about: "The user's saved Develop vibes: each one's name, the groups it carries and its settings.",
-    params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
-};
-
-const FLAG_AGENT: Agent = Agent {
-    about: "Set, or clear, the pick/reject flag on frames of one collection - the P/X/U cull, from an assistant. Pass `flag`: 'pick', 'reject', or null (also 'clear') to remove the flag. Sends the same request the culling UI does: the catalog flag is written (queued for the XMP sidecar), a running app repaints, and the change is recorded in the library history so history_undo (or Ctrl+Z) reverses it. Frames already at that flag are left alone. This changes your library - use it only when you mean to.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","description":"Frame filenames within the collection.","items":{"type":"string"}},"flag":{"type":["string","null"],"description":"'pick', 'reject', or null (also 'clear'/'unflagged') to remove the flag."},"sequence_id":{"type":"string","description":"Optional, and only echoed: it does not chain writes or group undo; every call is its own undo step."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
-};
-
-const STACK_AGENT: Agent = Agent {
-    about: "Make, change or dissolve a stack. Without stack_id: make a new stack from `filenames` of one collection (collection_id), optionally named. With stack_id: change that stack - `filenames` replaces the whole membership, or add_filenames / remove_filenames adjust it, merge_stacks folds other stacks of the same collection into it (they disappear), `name` renames it (an empty name clears it). With stack_id and dissolve: true: dissolve the stack, its frames become unstacked (no photo is deleted, moved or changed). A frame is in one stack at most, so frames leave the stack they were in. Membership changes in one call are ONE undoable step in the library history (a name change is a second step), tagged as from the assistant ('Claude: ...'); undo with history_undo or Ctrl+Z. An empty result is refused - dissolve instead. Changes the user's library - use it when they asked you to organise their stacks.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"To make a new stack: the collection's id from collection_list (a uuid)."},"stack_id":{"type":"string","description":"To change or dissolve a stack: its id from sheet_list (a uuid)."},"filenames":{"type":"array","description":"The frames of a new stack; with stack_id, the whole new membership.","items":{"type":"string"}},"add_filenames":{"type":"array","description":"Frames to add.","items":{"type":"string"}},"remove_filenames":{"type":"array","description":"Frames to take out (they become unstacked).","items":{"type":"string"}},"merge_stacks":{"type":"array","description":"Other stack ids (same collection) whose frames join this one; those stacks cease to exist.","items":{"type":"string"}},"name":{"type":"string","description":"The stack's name; with stack_id an empty string clears it."},"dissolve":{"type":"boolean","description":"With stack_id: dissolve the stack."}},"additionalProperties":false}"#,
-};
-
-const UNDO_AGENT: Agent = Agent {
-    about: "Undo the newest applied change in the library history. By default it undoes only YOUR OWN newest step: if the user's step is on top (they pressed a key while you were thinking) nothing is changed and the reply says whose step is on top and what it was. To undo a step on purpose, pass `step`, the id of the history_list entry, which must be the newest. Refuses (and drops that step) if anything it touches was changed since by something outside the history, rather than overwrite the newer change. This changes the library. Pass collection_id + filename to undo one photo's newest Develop edit instead.",
-    params: r#"{"type":"object","properties":{"scope":{"type":"string","description":"Which history: 'library' (default)."},"step":{"type":"integer","description":"The id of the history_list entry you mean, which must be the newest. If another step is on top now (the user made one while you were thinking) nothing is changed and the reply says whose step is on top."},"collection_id":{"type":"string","description":"With filename: address that one photo's Develop history (its slider edits) instead of the library's."},"filename":{"type":"string","description":"With collection_id: the photo whose Develop history to use."}},"additionalProperties":false}"#,
-};
-
-const REDO_AGENT: Agent = Agent {
-    about: "Re-apply the most recently undone change in the library history, as Ctrl+Shift+Z does. By default it redoes only YOUR OWN step; pass `step` (the history_list id) to redo a step on purpose, which must be the next one to redo. Only possible until a new change is made. This changes the library. Pass collection_id + filename to redo on one photo's Develop history instead.",
-    params: r#"{"type":"object","properties":{"scope":{"type":"string","description":"Which history: 'library' (default)."},"step":{"type":"integer","description":"The id of the history_list entry you mean, which must be the next to redo. If another step is next, nothing is changed and the reply says whose it is."},"collection_id":{"type":"string","description":"With filename: address that one photo's Develop history (its slider edits) instead of the library's."},"filename":{"type":"string","description":"With collection_id: the photo whose Develop history to use."}},"additionalProperties":false}"#,
-};
-
-const NAME_AGENT: Agent = Agent {
-    about: "Name a stack, or clear its name with an empty string. One undoable step in the library history, tagged as from the assistant. Changes the user's library - use it when they asked you to name their stacks.",
-    params: r#"{"type":"object","properties":{"stack_id":{"type":"string","description":"The stack's id from sheet_list (a uuid)."},"name":{"type":"string","description":"The name; an empty string clears it."}},"required":["stack_id","name"],"additionalProperties":false}"#,
-};
-
-const ORDER_AGENT: Agent = Agent {
-    about: "Set the order of a collection's grid: list stacks and loose frames in the order they should appear, first to last. Anything you leave out keeps its place after the ones you list. A stack is {stack_id}, a loose frame is {filename}. One undoable step in the library history. Changes the user's library - use it when they asked you to arrange their stacks.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"order":{"type":"array","description":"Items first to last.","items":{"type":"object","properties":{"stack_id":{"type":"string"},"filename":{"type":"string"}},"additionalProperties":false}}},"required":["collection_id","order"],"additionalProperties":false}"#,
-};
-
-const COVER_AGENT: Agent = Agent {
-    about: "Pin the frame a collection's tile shows on Home and the Library, or unpin it with filename: null (the tile goes back to its automatic pick). One undoable step in the library history. Changes the user's library.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":["string","null"],"description":"The frame to show, or null to unpin."}},"required":["collection_id","filename"],"additionalProperties":false}"#,
-};
-
-const RESET_AGENT: Agent = Agent {
-    about: "Reset a collection to fresh draft stacks: every stack the user kept is forgotten and the frames are re-grouped from scratch (no photo is changed or deleted). One undoable step - history_undo brings every kept stack back as itself - but it throws away the user's curation of that collection, so use it only when they asked for it.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."}},"required":["collection_id"],"additionalProperties":false}"#,
-};
-
-const DEVELOP_AGENT: Agent = Agent {
-    about: "Set Develop settings on one photo or several, e.g. {\"exposure\": 0.5, \"contrast\": 10}: the settings you give are merged into each photo's current edit and everything else stays. Unknown settings are refused by name, and a refused call changes nothing. To COPY AND PASTE settings pass `copy_from` (a photo) instead of `settings`, with `filenames` (the photos to paste onto) and optionally `groups` (light, colour, hsl, grading, detail, effects, geometry, masks; all but geometry and masks by default; hsl is the colour mixer's 24 sliders and grading the colour grading's 14): the photo's values of those groups replace each target's own, as ONE undoable step. MASKS (local adjustments, #147) are the `masks` setting: a list of at most 8, each {id (short unique text: what another mask's reference names), name, invert, amount (0-100, default 100), enabled (true unless you say false: a mask with enabled false applies none of its local sliders but is still selected, so a mask that reads it and the red overlay still see it; the user's eye on the Masks list), components: [{op: add|subtract|intersect, invert, kind: \"luminance\" with lo, lo_feather, hi, hi_feather (percent of the brightness range, as the screen shows it after the global Exposure), or kind: \"hue\" with hue (degrees: 0 red, 60 yellow, 120 green, 210 sky blue, 300 magenta), width and feather (degrees either side of it: full, then easing off), min_sat (percent: colours less saturated than this are left out), or kind: \"linear\" with x0, y0, x1, y1 (percent of the picture, in its own oriented space: full at the start, nothing at the end), or kind: \"radial\" with cx, cy (centre, percent), rx, ry (radii, percent of the picture's height) and radial_feather (percent), or kind: \"raster\" with raster (the id of a stored AI selection; make one with develop_mask_add, do not invent ids), or kind: \"mask\" with mask (the id of ANOTHER mask in the same list: the range is that mask's selection as the user sees it, after its own invert and amount, then this range's invert and op; its local sliders are not carried; a missing mask, the mask itself or a cycle is refused by name, and so is removing a mask another still uses)}], local: {exposure (EV), contrast, highlights, shadows, whites, blacks, temp, tint, saturation, vibrance, texture, clarity (-100..100)}}; the local sliders are added to the global ones, weighted by how much each pixel is selected. `masks` replaces the photo's whole list, so read it with develop_get first to change one; it is its own copy-and-paste group (`masks`, off unless named). Pass `filename` for one photo (one undoable step in that photo's own Develop history: history_undo with collection_id + filename), or `filenames` for several (the same settings on each, ONE undoable step in the library history: history_undo with no scope; a photo that is missing refuses the whole call). `mode`: \"set\" (default) puts the values on each photo; \"add\" adds each number to the photo's own value, kept inside the slider's range, for 'brighten each by 0.3 EV' (sliders only; read the current values with develop_get). The photo's file is not touched; the edit is the catalog's, and goes to the Lightroom sidecar like any other. If a photo is open in Develop, reopen it to see the change. Changes the user's edit - use it only when they asked. A mask's `group`, `precise`, `sky_mode` and `rasters` fields are READ-ONLY for you: develop_mask_add makes them (the model's selection and the Precise edges and sky choices the user makes in the Masks panel), so keep each as develop_get shows it when you send the list back, and never invent or change them. LENS CORRECTION (#604): the setting `lens_correction` (true or false) is the photo's own choice of whether its lens profile corrects distortion, dark corners and colour fringes (develop_get shows the effective value and the profile); null makes it follow the user's default again. It is in the geometry group.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"One photo within the collection (or use filenames)."},"filenames":{"type":"array","items":{"type":"string"},"description":"Several photos within the collection: the same settings on each, as one undoable step (or use filename)."},"settings":{"type":"object","description":"Develop settings by name (the list is filled in when tools are listed)."},"copy_from":{"type":"string","description":"COPY AND PASTE: a photo whose settings go onto `filenames` (instead of settings). Which settings: `groups`."},"groups":{"type":"array","items":{"type":"string","enum":["light","colour","hsl","grading","detail","effects","geometry","masks"]},"description":"With copy_from: the setting groups to carry. Default light, colour, hsl, grading, detail, effects; geometry (the crop, straighten, turns, flips) and masks only when named."},"mode":{"type":"string","enum":["set","add"],"description":"\"set\" (default): put these values on each photo. \"add\": add these numbers to each photo's own values, clamped to each slider's range."}},"required":["collection_id"],"additionalProperties":false}"#,
-};
-
-const WB_EYEDROPPER_AGENT: Agent = Agent {
-    about: "White balance eyedropper: set a photo's Temp and Tint from a spot that should be neutral (a white dress, a grey card, a wall). Pass `x` and `y`, the spot's position as fractions of the frame as the photo is developed (0,0 top left, 1,1 bottom right; find it on a sheet_get tile or a crop_get). The spot is a small patch, read before any white balance; clipped and black pixels are ignored. The reply gives the Temp and Tint it set and the ones the photo had. Refused, with the reason, if the spot is too dark, clipped, or a strong colour rather than a grey or white (pick another spot). ONE undoable step in that photo's own Develop history (history_undo with collection_id + filename). Changes the user's edit - use it only when they asked. Other settings are untouched; if the photo is open in Develop, reopen it to see the change.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo within the collection."},"x":{"type":"number","description":"Across, 0 = left edge, 1 = right edge of the developed frame."},"y":{"type":"number","description":"Down, 0 = top edge, 1 = bottom edge."}},"required":["collection_id","filename","x","y"],"additionalProperties":false}"#,
-};
-
-const CAPTION_AGENT: Agent = Agent {
-    about: "Set, or clear, the caption of photos: a line of text about the photo (for example misty morning, Em at the cauldron), kept in the catalog, found by photo_search, and written to the photo's Lightroom sidecar as its description. Pass `caption` (the text; null or an empty string clears it) and `filenames` (the photos of one collection). One undoable step in the library history for the whole call (history_undo, no scope). Changes the user's library - use it only when they asked for captions.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"caption":{"type":["string","null"],"description":"The caption; null or an empty string clears it."}},"required":["collection_id","filenames","caption"],"additionalProperties":false}"#,
-};
-
-const COLLECTION_ADD_AGENT: Agent = Agent {
-    about: "Add a folder of photos to the library as a collection (or bring a removed collection back). The folder must exist; `name` defaults to the folder's own name. One undoable step in the library history (history_undo, no scope). Changes the user's library - use it only when they asked for it.",
-    params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The folder's path."},"name":{"type":"string","description":"The collection's name; the folder's name when left out."}},"required":["path"],"additionalProperties":false}"#,
-};
-
-const PHOTO_COLLECTION_AGENT: Agent = Agent {
-    about: "Move photos from one collection to another: the files (and the sidecars they own) move on disk, and their flags, scores and edits go with them. One undoable step in the library history (history_undo, no scope) that moves the files back. Never overwrites: a name taken in the destination refuses the whole move. Across drives each file is copied and verified first and the original goes to the Recycle Bin; a drive with no bin keeps both copies and the reply names them. Moves the user's originals - use it only when they asked for it.",
-    params: r#"{"type":"object","properties":{"from_collection_id":{"type":"string","description":"The collection the photos are in (a uuid from collection_list)."},"to_collection_id":{"type":"string","description":"The collection to move them to (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos' filenames (frame_list)."}},"required":["from_collection_id","to_collection_id","filenames"],"additionalProperties":false}"#,
-};
-
-const PHOTO_EXPORT_AGENT: Agent = Agent {
-    about: "Export photos as full-size JPEGs, each developed with its own edit, as a task (replies with its id at once; the files appear as it works). Writes new files only: a name already taken gets the next free one, so nothing is overwritten, and a folder inside the photo library is refused. One undoable step in the library history (history_undo sends the files to the Recycle Bin, if they are still as written). Writes files on the user's disk - use it only when they asked for it.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection the photos are in (a uuid from collection_list)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos' filenames (frame_list)."},"out_dir":{"type":"string","description":"Absolute folder to write into (made if missing), outside the photo library. Default: the user's Export folder setting."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
-};
-
-const COLLECTION_RENAME_AGENT: Agent = Agent {
-    about: "Rename a collection (its display name; the folder keeps its name). One undoable step in the library history (history_undo, no scope). Changes the user's library - use it only when they asked for it.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"name":{"type":"string","description":"The new name."}},"required":["collection_id","name"],"additionalProperties":false}"#,
-};
-
-const COLLECTION_REMOVE_AGENT: Agent = Agent {
-    about: "Remove a collection from the library: the catalog forgets it (it leaves every list and search). Its photos, flags, edits and stacks stay stored, and NO file or folder is touched or deleted; adding the folder again, or history_undo, brings it back whole. One undoable step in the library history (history_undo, no scope). Changes the user's library - use it only when they asked for it.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."}},"required":["collection_id"],"additionalProperties":false}"#,
-};
-
-const SCORE_AGENT: Agent = Agent {
-    about: "Score photos by hand: a decimal from 0 to 4.3 (the best-of-stack scale is 0 to 4), or null to clear it back to the measured score. A hand score replaces both of a photo's measured scores (the quality badge and the best-of-stack rank), so it orders the stack and can win the trophy; re-measuring never overwrites it, and it stays in the catalog (not the Lightroom sidecar). frame_list and stack_rank_get show it as `1.24 (yours)`. Pass `filenames` (the photos of one collection). `dry_run` reports what would change and writes nothing. One undoable step in the library history for the whole call (history_undo, no scope). Changes the user's library - use it only when they asked to score photos.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"score":{"type":["number","null"],"minimum":0,"maximum":4.3,"description":"The score, 0 to 4.3; null clears it."},"dry_run":{"type":"boolean","description":"Report what would change, write nothing."}},"required":["collection_id","filenames","score"],"additionalProperties":false}"#,
-};
-
-const SHORTLIST_AGENT: Agent = Agent {
-    about: "Put photos on a collection's shortlist (the photos to publish, picked from what remains after the cull), or take them off with on: false. The shortlist is its own thing: independent of stacks and flags, kept in the catalog (not the Lightroom sidecar), and shown by the app as a bookmark on the photo and in its Shortlist view; frame_list shows a `shortlist` column once a collection has any. Pass `filenames` (the photos of one collection) and `on`. One undoable step in the library history for the whole call (history_undo, no scope). Changes the user's library - use it only when they asked to shortlist photos.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"on":{"type":"boolean","description":"true puts them on the shortlist, false takes them off."}},"required":["collection_id","filenames","on"],"additionalProperties":false}"#,
-};
-
-const TAG_AGENT: Agent = Agent {
-    about: "Correct the tags of photos by hand: `add` gives photos a tag the analysis did not (bird, spoon: a word the detectors do not know is fine), `remove` takes away one it gave (a wrong dark-corners or person), `clear` puts a tag back to what the analysis says. Tags are lower case with hyphens (Sports Ball is sports-ball). Corrections live in the catalog (not the Lightroom sidecar), survive re-measuring, and show in photo_search, frame_list (a hand-added tag reads `bird (yours)`, a removed one `removed: bear`) and the Analysis Tags card. Pass `filenames` (the photos of one collection). `dry_run` reports what would change and writes nothing. One undoable step in the library history for the whole call (history_undo, no scope). Changes the user's library - use it only when they asked to correct tags.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"add":{"type":"array","items":{"type":"string"},"description":"Tags to give the photos."},"remove":{"type":"array","items":{"type":"string"},"description":"Tags to take away."},"clear":{"type":"array","items":{"type":"string"},"description":"Tags to put back to the analysis's own word."},"dry_run":{"type":"boolean","description":"Report what would change, write nothing."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
-};
-
-const LABEL_AGENT: Agent = Agent {
-    about: "Set, or clear, the color label of photos: one of red, yellow, green, blue or purple, the labels Lightroom has (keys 6 to 9 on red to blue), kept in the catalog and written to the photo's Lightroom sidecar as its label. Pass `label` (a color word; null clears it) and `filenames` (the photos of one collection). One undoable step in the library history for the whole call (history_undo, no scope). Changes the user's library - use it only when they asked for labels.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos within the collection."},"label":{"type":["string","null"],"enum":["red","yellow","green","blue","purple",null],"description":"The color label; null clears it."}},"required":["collection_id","filenames","label"],"additionalProperties":false}"#,
-};
-
-/// Every command. One row per thing the app can be told to do.
-pub static COMMANDS: &[CommandSpec] = &[
-    CommandSpec {
-        id: "photo.flag.set",
-        label: "Set flag",
-        menu: &[],
-        bindings: &[
-            Binding { action: "pick", label: "Pick", keys: &["p"], params: r#"{"flag":"pick"}"# },
-            Binding { action: "reject", label: "Reject", keys: &["x"], params: r#"{"flag":"reject"}"# },
-            Binding { action: "unflag", label: "Unflag", keys: &["u"], params: r#"{"flag":null}"# },
-        ],
-        params: FLAG_PARAMS,
-        enabled: always,
-        run: |c| flag::run(c.msg),
-        mcp: Some(FLAG_AGENT),
-    },
-    CommandSpec {
-        id: "photo.label.set",
-        label: "Set color label",
-        menu: &[],
-        bindings: &[
-            Binding { action: "red", label: "Red label", keys: &["6"], params: r#"{"label":"red"}"# },
-            Binding { action: "yellow", label: "Yellow label", keys: &["7"], params: r#"{"label":"yellow"}"# },
-            Binding { action: "green", label: "Green label", keys: &["8"], params: r#"{"label":"green"}"# },
-            Binding { action: "blue", label: "Blue label", keys: &["9"], params: r#"{"label":"blue"}"# },
-            Binding { action: "purple", label: "Purple label", keys: &[], params: r#"{"label":"purple"}"# },
-            Binding { action: "unlabel", label: "Clear color label", keys: &[], params: r#"{"label":null}"# },
-        ],
-        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"label":{"type":["string","null"],"enum":["red","yellow","green","blue","purple",null],"description":"The color label; null clears it."},"actor":{"type":"string"}},"required":["paths","label"]}"#,
-        enabled: always,
-        run: |c| label::run(c.msg),
-        mcp: Some(LABEL_AGENT),
-    },
-    CommandSpec {
-        id: "label.name.set",
-        label: "Name a color label",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"color":{"type":"string","enum":["red","yellow","green","blue","purple"],"description":"The label's colour: its slot, which keeps Lightroom's colour word."},"name":{"type":"string","description":"The label's new name, up to 40 characters, different from the other four (whatever the case)."},"actor":{"type":"string"}},"required":["color","name"]}"#,
-        enabled: always,
-        run: |c| label_name::run(c.msg),
-        mcp: None,
-    },
-    CommandSpec {
-        id: "photo.caption.set",
-        label: "Set caption",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"caption":{"type":["string","null"],"description":"The caption; null or empty clears it."},"actor":{"type":"string"}},"required":["paths","caption"]}"#,
-        enabled: always,
-        run: |c| caption::run(c.msg),
-        mcp: Some(CAPTION_AGENT),
-    },
-    CommandSpec {
-        id: "collection.add",
-        label: "Add collection",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The folder's path."},"name":{"type":"string"},"actor":{"type":"string"}},"required":["path"]}"#,
-        enabled: always,
-        run: |c| collection::add(c),
-        mcp: Some(COLLECTION_ADD_AGENT),
-    },
-    CommandSpec {
-        id: "collection.name.set",
-        label: "Rename collection",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection's folder."},"name":{"type":"string"},"actor":{"type":"string"}},"required":["path","name"]}"#,
-        enabled: always,
-        run: |c| collection::rename(c),
-        mcp: Some(COLLECTION_RENAME_AGENT),
-    },
-    CommandSpec {
-        id: "collection.remove",
-        label: "Remove collection",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection's folder."},"actor":{"type":"string"}},"required":["path"]}"#,
-        enabled: always,
-        run: |c| collection::remove(c),
-        mcp: Some(COLLECTION_REMOVE_AGENT),
-    },
-    CommandSpec {
-        id: "photo.collection.set",
-        label: "Move photos to a collection",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"from":{"type":"string","description":"The collection folder the photos are in."},"to":{"type":"string","description":"The collection folder to move them to (a folder that is not a collection yet is registered, as `name`). Leave it out, with a `name`, to move them into a NEW collection in the folder the import template chooses."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames."},"name":{"type":"string"},"actor":{"type":"string"}},"required":["from","files"]}"#,
-        enabled: always,
-        run: |c| photo_collection::run(c),
-        mcp: Some(PHOTO_COLLECTION_AGENT),
-    },
-    CommandSpec {
-        id: "photo.export.run",
-        label: "Export photos",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Full photo paths."},"out_dir":{"type":"string","description":"Absolute folder; default the Export folder setting."},"actor":{"type":"string"}},"required":["paths"]}"#,
-        enabled: always,
-        run: |c| photo_export::run(c),
-        mcp: Some(PHOTO_EXPORT_AGENT),
-    },
-    CommandSpec {
-        id: "photo.remove.run",
-        label: "Remove from Storylight",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection's folder."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames of the photos."},"actor":{"type":"string"}},"required":["collection","files"]}"#,
-        enabled: always,
-        run: |c| photo_remove::run(c),
-        mcp: None,
-    },
-    CommandSpec {
-        id: "photo.removed.list",
-        label: "Photos removed from Storylight",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{}}"#,
-        enabled: always,
-        run: |c| photo_remove::list(c),
-        mcp: None,
-    },
-    CommandSpec {
-        id: "photo.restore.run",
-        label: "Bring back removed photos",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection's folder."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames of the removed photos."},"actor":{"type":"string"}},"required":["collection","files"]}"#,
-        enabled: always,
-        run: |c| photo_remove::bring_back(c),
-        mcp: None,
-    },
-    CommandSpec {
-        id: "photo.delete.run",
-        label: "Delete from disk",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection's folder."},"files":{"type":"array","items":{"type":"string"},"description":"Bare filenames of the photos."},"expect":{"type":"array","items":{"type":"object"},"description":"Each file's size as the dialog showed it."}},"required":["collection","files"]}"#,
-        enabled: always,
-        run: |c| photo_delete::run(c),
-        mcp: None,
-    },
-    CommandSpec {
-        id: "photo.shortlist.set",
-        label: "Shortlist",
-        menu: &[],
-        bindings: &[Binding { action: "shortlist", label: "Shortlist", keys: &["s"], params: "{}" }],
-        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"on":{"type":"boolean","description":"true puts them on their collection's shortlist, false takes them off."},"actor":{"type":"string"}},"required":["paths","on"]}"#,
-        enabled: always,
-        run: |c| shortlist::run(c),
-        mcp: Some(SHORTLIST_AGENT),
-    },
-    CommandSpec {
-        id: "photo.score.set",
-        label: "Score by hand",
-        menu: &[],
-        bindings: &[
-            Binding { action: "score0", label: "Score 0", keys: &["0"], params: r#"{"score":0}"# },
-            Binding { action: "score1", label: "Score 1", keys: &["1"], params: r#"{"score":1}"# },
-            Binding { action: "score2", label: "Score 2", keys: &["2"], params: r#"{"score":2}"# },
-            Binding { action: "score3", label: "Score 3", keys: &["3"], params: r#"{"score":3}"# },
-            Binding { action: "score4", label: "Score 4", keys: &["4"], params: r#"{"score":4}"# },
-        ],
-        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"score":{"type":["number","null"],"minimum":0,"maximum":4.3,"description":"The score, 0 to 4.3; null clears it."},"actor":{"type":"string"}},"required":["paths","score"]}"#,
-        enabled: always,
-        run: |c| score::run(c),
-        mcp: Some(SCORE_AGENT),
-    },
-    CommandSpec {
-        id: "photo.tag.set",
-        label: "Set tags",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"add":{"type":"array","items":{"type":"string"},"description":"Tags to give the photos."},"remove":{"type":"array","items":{"type":"string"},"description":"Tags to take away."},"clear":{"type":"array","items":{"type":"string"},"description":"Tags to put back to the analysis's own word."},"actor":{"type":"string"}},"required":["paths"]}"#,
-        enabled: always,
-        run: |c| tag::run(c),
-        mcp: Some(TAG_AGENT),
-    },
-    CommandSpec {
-        id: "stack.set",
-        label: "Edit stack",
-        menu: &[],
-        bindings: &[],
-        params: STACK_SET_PARAMS,
-        enabled: always,
-        run: |c| stack::handle(c.cat, c.msg, &crate::mutations::read_stacks).map(Run::Done),
-        mcp: Some(STACK_AGENT),
-    },
-    CommandSpec {
-        id: "stack.name.set",
-        label: "Name stack",
-        menu: &[],
-        bindings: &[],
-        params: STACK_NAME_PARAMS,
-        enabled: always,
-        run: |c| name::run(c.msg),
-        mcp: Some(NAME_AGENT),
-    },
-    CommandSpec {
-        id: "stack.order.set",
-        label: "Reorder",
-        menu: &[],
-        bindings: &[],
-        params: STACK_ORDER_PARAMS,
-        enabled: always,
-        run: |c| order::run(c.msg),
-        mcp: Some(ORDER_AGENT),
-    },
-    CommandSpec {
-        id: "stack.reset",
-        label: "Reset to drafts",
-        menu: &[],
-        bindings: &[],
-        params: STACK_RESET_PARAMS,
-        enabled: stack::reset_enabled,
-        run: |c| stack::handle_reset(c.bus, c.cat, c.msg, &crate::mutations::scan).map(Run::Done),
-        mcp: Some(RESET_AGENT),
-    },
-    CommandSpec {
-        id: "stack.cover.set",
-        label: "Set collection cover",
-        menu: &[],
-        bindings: &[Binding { action: "cover", label: "Set as collection cover", keys: &["c"], params: "{}" }],
-        params: COVER_PARAMS,
-        enabled: always,
-        run: |c| cover::run(c.msg),
-        mcp: Some(COVER_AGENT),
-    },
-    CommandSpec {
-        id: "collection.privacy.set",
-        label: "Archive or mark a collection Sensitive",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection's folder."},"archived":{"type":"boolean"},"sensitive":{"type":"boolean"},"actor":{"type":"string"}},"required":["path"]}"#,
-        enabled: always,
-        run: |c| collection_privacy::run(c),
-        mcp: None,
-    },
-    CommandSpec {
-        id: "develop.set",
-        label: "Develop edit",
-        menu: &[],
-        bindings: &[],
-        params: DEVELOP_PARAMS,
-        enabled: always,
-        run: develop::run,
-        mcp: Some(DEVELOP_AGENT),
-    },
-    CommandSpec {
-        id: "develop.wb.eyedropper.run",
-        label: "White balance from a spot",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"x":{"type":"number","description":"Across, 0 to 1 of the developed frame."},"y":{"type":"number","description":"Down, 0 to 1."},"actor":{"type":"string"}},"required":["path","x","y"]}"#,
-        enabled: always,
-        run: develop::wb_eyedropper_run,
-        mcp: Some(WB_EYEDROPPER_AGENT),
-    },
-    CommandSpec {
-        id: "develop.auto.run",
-        label: "Auto fix",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos."},"pooled":{"type":"boolean","description":"Give every photo the same values (a stack): the middle photo's."},"strength":{"type":"number","description":"0 to 100: the percent of Auto's proposal to put on the sliders (100 when left out). The whole proposal is kept, so it can be raised later."},"dry_run":{"type":"boolean","description":"Report the values per photo, write nothing."},"parts":{"type":"object","description":"Which parts of Auto to run: { exposure, tone, colour } of booleans, each on when left out. Tone is Contrast, Highlights, Shadows, Whites and Blacks; Colour is Vibrance and Saturation. A part that is off leaves its sliders exactly as they are. `texture` is its own switch.","properties":{"exposure":{"type":"boolean"},"tone":{"type":"boolean"},"colour":{"type":"boolean"}}},"texture":{"type":"boolean","description":"Also put an Auto Texture mask on each photo (default off)."},"source":{"type":"string","description":"Where Auto was asked from, for the record: button, drawer, utilities or tool (the default is button, or tool when Claude asks)."},"actor":{"type":"string"}},"required":["paths"]}"#,
-        enabled: always,
-        run: auto::run,
-        mcp: Some(AUTO_AGENT),
-    },
-    CommandSpec {
-        id: "auto.runs.list",
-        label: "Stored Auto runs",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"limit":{"type":"integer","description":"How many of the newest runs to list (default 50, at most 1000; 0 gives the count alone)."},"path":{"type":"string","description":"Only this photo's runs."}}}"#,
-        enabled: always,
-        run: auto::runs_list,
-        mcp: None,
-    },
-    CommandSpec {
-        id: "flight.timeline.get",
-        label: "Live timeline data",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"seconds":{"type":"number","description":"How far back to read (default 30, at most 120)."},"after_us":{"type":"integer","description":"Only what ended or happened after this moment of the recorder's clock (the last answer's now_us)."}}}"#,
-        enabled: always,
-        run: timeline::get,
-        mcp: None,
-    },
-    CommandSpec {
-        id: "auto.runs.remove",
-        label: "Delete stored Auto runs",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{}}"#,
-        enabled: always,
-        run: auto::runs_remove,
-        mcp: None,
-    },
-    CommandSpec {
-        id: "develop.auto.strength.set",
-        label: "Auto fix strength",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"The photos; each must have an Auto proposal."},"strength":{"type":"number","description":"0 to 100: the percent of Auto's proposal to put on the eight sliders."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths","strength"]}"#,
-        enabled: always,
-        run: auto::strength,
-        mcp: None,
-    },
-    CommandSpec {
-        id: "models.list",
-        label: "List models",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{}}"#,
-        enabled: always,
-        run: models::list,
-        mcp: Some(MODELS_LIST_AGENT),
-    },
-    CommandSpec {
-        id: "models.download.run",
-        label: "Download model",
-        menu: &[],
-        bindings: &[],
-        params: MODELS_DOWNLOAD_PARAMS,
-        enabled: always,
-        run: models::download,
-        mcp: Some(MODELS_DOWNLOAD_AGENT),
-    },
-    CommandSpec {
-        id: "develop.hue.get",
-        label: "Read a hue",
-        menu: &[],
-        bindings: &[],
-        params: HUE_GET_PARAMS,
-        enabled: always,
-        run: develop::hue_get_run,
-        mcp: Some(HUE_GET_AGENT),
-    },
-    CommandSpec {
-        id: "develop.mask.add",
-        label: "Add AI mask",
-        menu: &[],
-        bindings: &[],
-        params: MASK_ADD_PARAMS,
-        enabled: always,
-        run: mask::add,
-        mcp: Some(MASK_ADD_AGENT),
-    },
-    CommandSpec {
-        id: "develop.backdrop.smooth.run",
-        label: "Smooth backdrop",
-        menu: &[],
-        bindings: &[],
-        params: BACKDROP_SMOOTH_PARAMS,
-        enabled: always,
-        run: backdrop::run,
-        mcp: Some(BACKDROP_SMOOTH_AGENT),
-    },
-    CommandSpec {
-        id: "develop.mask.sky.set",
-        label: "Sky mask choices",
-        menu: &[],
-        bindings: &[],
-        params: MASK_SKY_PARAMS,
-        enabled: always,
-        run: mask::sky,
-        mcp: None,
-    },
-    CommandSpec {
-        id: "develop.vibe.set",
-        label: "Copy vibe",
-        menu: &[],
-        bindings: &[],
-        params: VIBE_SAVE_PARAMS,
-        enabled: always,
-        run: vibe::save,
-        mcp: Some(VIBE_SAVE_AGENT),
-    },
-    CommandSpec {
-        id: "develop.vibe.run",
-        label: "Apply vibe",
-        menu: &[],
-        bindings: &[],
-        params: VIBE_APPLY_PARAMS,
-        enabled: always,
-        run: vibe::apply,
-        mcp: Some(VIBE_APPLY_AGENT),
-    },
-    CommandSpec {
-        id: "develop.look.run",
-        label: "Match look",
-        menu: &[],
-        bindings: &[],
-        params: LOOK_MATCH_PARAMS,
-        enabled: always,
-        run: look_match::run,
-        mcp: Some(LOOK_MATCH_AGENT),
-    },
-    CommandSpec {
-        id: "develop.vibe.list",
-        label: "List vibes",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{}}"#,
-        enabled: always,
-        run: vibe::list,
-        mcp: Some(VIBE_LIST_AGENT),
-    },
-    CommandSpec {
-        id: "develop.vibe.remove",
-        label: "Delete vibe",
-        menu: &[],
-        bindings: &[],
-        params: VIBE_NAME_PARAMS,
-        enabled: always,
-        run: vibe::delete,
-        mcp: Some(VIBE_REMOVE_AGENT),
-    },
-    CommandSpec {
-        id: "settings.open",
-        label: "Open Settings",
-        menu: &[],
-        bindings: &[Binding { action: "openSettings", label: "Open Settings", keys: &["ctrl+,"], params: "{}" }],
-        params: r#"{"type":"object","properties":{"section":{"type":"string","description":"The section to show (import, organize, culling, develop, export, keyboard, integrations, advanced)."}}}"#,
-        enabled: always,
-        // the Settings tab is a screen: the command asks the screen to show it, at the section named if any
-        run: |c| {
-            crate::bus_bridge::publish("settings.requested", json!({ "section": c.msg.payload.get("section").cloned().unwrap_or(Value::Null) }));
-            Ok(Run::Done(json!({ "requested": true })))
-        },
-        mcp: None,
-    },
-    CommandSpec {
-        id: "trace.run",
-        label: "Write a trace now",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{}}"#,
-        enabled: always,
-        // the flight recorder (#763) runs in every build: this writes the last 30 s of what ran, shows the file, and says its name
-        run: |_| {
-            let path = crate::flight_trace::write_now()?;
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let _ = crate::ingest_cmds::ingest_reveal(path.to_string_lossy().into_owned());
-            Ok(Run::Done(json!({ "path": path.to_string_lossy(), "name": name })))
-        },
-        mcp: None,
-    },
-    CommandSpec {
-        id: "develop.copy.open",
-        label: "Copy settings",
-        menu: &[],
-        bindings: &[Binding { action: "copySettings", label: "Copy settings", keys: &["ctrl+shift+c"], params: "{}" }],
-        params: r#"{"type":"object","properties":{}}"#,
-        enabled: always,
-        // the copied settings live on the screen (what the sliders show): the command asks the screen to open its card
-        run: |_| {
-            crate::bus_bridge::publish("develop.copy.requested", json!({}));
-            Ok(Run::Done(json!({ "requested": true })))
-        },
-        mcp: None,
-    },
-    CommandSpec {
-        id: "develop.crop.toggle",
-        label: "Crop tool",
-        menu: &[],
-        bindings: &[Binding { action: "crop", label: "Crop tool", keys: &["r"], params: "{}" }],
-        params: r#"{"type":"object","properties":{}}"#,
-        enabled: always,
-        // the crop tool is the screen's: the command asks the Develop screen to open or close it
-        run: |_| {
-            crate::bus_bridge::publish("develop.crop.requested", json!({}));
-            Ok(Run::Done(json!({ "requested": true })))
-        },
-        mcp: None,
-    },
-    CommandSpec {
-        id: "develop.eyedropper.toggle",
-        label: "White balance eyedropper",
-        menu: &[],
-        bindings: &[Binding { action: "eyedropper", label: "White balance eyedropper", keys: &["i"], params: "{}" }],
-        params: r#"{"type":"object","properties":{}}"#,
-        enabled: always,
-        // the eyedropper waits for a click on the photo: the command asks the Develop screen to arm or disarm it
-        run: |_| {
-            crate::bus_bridge::publish("develop.eyedropper.requested", json!({}));
-            Ok(Run::Done(json!({ "requested": true })))
-        },
-        mcp: None,
-    },
-    CommandSpec {
-        id: "develop.paste.run",
-        label: "Paste settings",
-        menu: &[],
-        bindings: &[Binding { action: "pasteSettings", label: "Paste settings", keys: &["ctrl+shift+v"], params: "{}" }],
-        params: r#"{"type":"object","properties":{}}"#,
-        enabled: always,
-        // paste what was copied onto the photo open in Develop, or the stacks or photos selected (Claude: develop_set with copy_from)
-        run: |_| {
-            crate::bus_bridge::publish("develop.paste.requested", json!({}));
-            Ok(Run::Done(json!({ "requested": true })))
-        },
-        mcp: None,
-    },
-    CommandSpec {
-        id: "history.undo",
-        label: "Undo",
-        menu: &[],
-        bindings: &[],
-        params: HISTORY_PARAMS,
-        enabled: always,
-        run: |c| history::handle(c.cat, c.msg, false).map(Run::Done),
-        mcp: Some(UNDO_AGENT),
-    },
-    CommandSpec {
-        id: "history.redo",
-        label: "Redo",
-        menu: &[],
-        bindings: &[],
-        params: HISTORY_PARAMS,
-        enabled: always,
-        run: |c| history::handle(c.cat, c.msg, true).map(Run::Done),
-        mcp: Some(REDO_AGENT),
-    },
-    CommandSpec {
-        id: "library.sync.run",
-        label: "Synchronize",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{}}"#,
-        enabled: sync::enabled,
-        run: sync::run,
-        mcp: Some(SYNC_AGENT),
-    },
-    // Reads the Overflow places (#870 slice 2). Started only by this request: never at launch, never by a settings save. No MCP tool: no agent starts it.
-    CommandSpec {
-        id: "library.overflow.run",
-        label: "Read a folder",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"path":{"type":"string","description":"One listed folder to read (a read-in-place one); none: every one."}}}"#,
-        enabled: overflow::enabled,
-        run: overflow::run,
-        mcp: None,
-    },
-    CommandSpec {
-        id: "hdr.merge.run",
-        label: "HDR merge",
-        menu: &[],
-        bindings: &[],
-        params: HDR_MERGE_PARAMS,
-        enabled: hdr::enabled,
-        run: hdr::run,
-        mcp: Some(HDR_MERGE_AGENT),
-    },
-    CommandSpec {
-        id: "hdr.preview.run",
-        label: "HDR merge preview",
-        menu: &[],
-        bindings: &[],
-        params: HDR_MERGE_PARAMS,
-        enabled: always,
-        run: hdr::preview_run,
-        mcp: None,
-    },
-    CommandSpec {
-        id: "hdr.merge.get",
-        label: "HDR merge result",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"by":{"type":"string","description":"The id hdr.merge.run answered with."}},"required":["by"]}"#,
-        enabled: always,
-        run: |c| hdr::get(c.msg),
-        mcp: None,
-    },
-    CommandSpec {
-        id: "hdr.output.render",
-        label: "Make an HDR merge's picture again under its choices",
-        menu: &[],
-        bindings: &[],
-        params: HDR_MOSAIC_PARAMS,
-        enabled: always,
-        run: hdr::render,
-        mcp: None,
-    },
-    CommandSpec {
-        id: "hdr.mosaic.open",
-        label: "Open an HDR merge's Draft",
-        menu: &[],
-        bindings: &[],
-        params: HDR_MOSAIC_PARAMS,
-        enabled: always,
-        run: hdr_mosaic::open,
-        mcp: None,
-    },
-    CommandSpec {
-        id: "hdr.mosaic.get",
-        label: "HDR merge's regions",
-        menu: &[],
-        bindings: &[],
-        params: HDR_MOSAIC_PARAMS,
-        enabled: always,
-        run: hdr_mosaic::get,
-        mcp: None,
-    },
-    CommandSpec {
-        id: "hdr.mosaic.render",
-        label: "Render an HDR merge's Draft",
-        menu: &[],
-        bindings: &[],
-        params: r#"{"type":"object","properties":{"merge":{"type":"string","description":"The merge's id."},"selected":{"type":"integer","description":"A region to outline."}},"required":["merge"]}"#,
-        enabled: always,
-        run: hdr_mosaic::render,
-        mcp: None,
-    },
-    CommandSpec {
-        id: "hdr.region.set",
-        label: "HDR region",
-        menu: &[],
-        bindings: &[],
-        params: HDR_REGION_PARAMS,
-        enabled: always,
-        run: |c| hdr_region::run(c.msg),
-        mcp: None,
-    },
-    CommandSpec {
-        id: "task.cancel",
-        label: "Cancel task",
-        menu: &[],
-        bindings: &[],
-        params: TASK_CANCEL_PARAMS,
-        enabled: always,
-        run: |c| {
-            let id = c.msg.payload.get("task").and_then(Value::as_u64).ok_or("task (the task's id) is required")?;
-            if crate::mutations::actor_of(&c.msg.payload) == Actor::Assistant && !crate::tasks::started_by_assistant(id) {
-                return Err(format!("Task {id} was not started by Claude; only the user can cancel it."));
-            }
-            Ok(Run::Done(json!({ "cancelled": crate::tasks::cancel(id) })))
-        },
-        mcp: Some(TASK_CANCEL_AGENT),
-    },
-];
-
-/// The row for an id.
-pub fn find(id: &str) -> Option<&'static CommandSpec> {
-    COMMANDS.iter().find(|c| c.id == id)
-}
-
 /// The topic a refused request is announced on, for the screen to say so: `{ command, error }`.
 pub const REQUEST_REFUSED: &str = "request/refused";
 
@@ -1104,77 +282,92 @@ pub fn execute(spec: &CommandSpec, cat: &Catalog, bus: &storylight_bus::Bus, msg
     done
 }
 
-/// What a UI or an agent is told about the commands: id, label, keys, schema.
-pub fn list() -> Value {
-    Value::Array(
-        COMMANDS
-            .iter()
-            .map(|c| {
-                json!({
-                    "id": c.id,
-                    "label": c.label,
-                    "menu": c.menu,
-                    "bindings": c.bindings.iter().map(|b| json!({
-                        "action": b.action,
-                        "label": b.label,
-                        "keys": b.keys,
-                        "params": serde_json::from_str::<Value>(b.params).unwrap_or(Value::Null),
-                    })).collect::<Vec<_>>(),
-                    "params": serde_json::from_str::<Value>(c.params).unwrap_or(Value::Null),
-                    "mcp": c.mcp.as_ref().map(|a| json!({ "tool": tool_name(c.id), "about": a.about })),
-                })
-            })
-            .collect(),
+
+/// Who made the change a request asks for: the payload's `actor`, the user when absent.
+pub fn actor_of(payload: &Value) -> Actor {
+    payload
+        .get("actor")
+        .and_then(|a| serde_json::from_value(a.clone()).ok())
+        .unwrap_or(Actor::User)
+}
+
+/// The actor's name as history stores it.
+pub fn actor_name(actor: Actor) -> String {
+    serde_json::to_value(actor)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| "user".into())
+}
+
+/// The grouping parameters a reset asks for: none given (or null) means the defaults; ones that do not parse are refused by name,
+/// not replaced by the defaults without a word (LIB-86).
+fn stacking_params(params: Option<&serde_json::Value>) -> Result<Option<storylight_library::StackingParams>, String> {
+    match params {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(p) => serde_json::from_value(p.clone()).map(Some).map_err(|e| format!("the grouping parameters are not valid: {e}")),
+    }
+}
+
+/// A full re-cluster of one collection (the shell's synchronous scan), for the
+/// reset receiver. `params` are the UI's grouping parameters, if it sent any.
+pub(crate) fn scan(cat: &Catalog, path: &str, params: Option<&serde_json::Value>) -> Result<serde_json::Value, String> {
+    let params = stacking_params(params)?;
+    // A task of its own, so the Tasks panel shows the re-cluster while the user waits for it (#458). It is an action, not a
+    // chore: the user asked for it and the reply waits for it, so the throttle never holds it.
+    let spec = crate::tasks::Spec {
+        kind: "stacking",
+        label: format!("Re-stacking {}", crate::applog::base(path)),
+        resource: crate::tasks::Resource::IndexCpu,
+        class: crate::tasks::Class::Action,
+        total: 0,
+        writes_disk: true,
+    };
+    crate::tasks::run_registered(
+        &spec,
+        |_| {
+            let g = crate::library_cmds::scan_now(cat, path, params)?;
+            serde_json::to_value(g).map_err(|e| e.to_string())
+        },
+        |v| format!("{} groups", v.as_array().map_or(0, Vec::len)),
     )
 }
 
-/// The receivers live for the life of the process.
-static RECEIVERS: OnceLock<Vec<Receiver>> = OnceLock::new();
-
-/// Register the receivers for every row. Call once, after the catalog is open.
-pub fn init(cat: Arc<Catalog>) {
-    let _ = RECEIVERS.set(init_on(bus(), cat));
+/// A collection re-described with its (new) cover, for the cover reply.
+pub(crate) fn describe(cat: &Catalog, path: &str, cover: Option<&str>) -> Result<serde_json::Value, String> {
+    let c = crate::library_cmds::describe_with_cover(cat, path, cover)?;
+    serde_json::to_value(c).map_err(|e| e.to_string())
 }
 
-/// [`init`] on a given bus. All the commands share **one lane** (one inbox, one
-/// thread): they change the user's data and undo steps through the same history,
-/// so they must be served in the order they were sent. With a receiver each, an
-/// undo sent right after an edit could be served first, find nothing to undo,
-/// and the edit would commit after it (audit MSG-2). The cost is that a long
-/// command (`stack.reset` re-clusters a collection) holds the others for its
-/// duration.
-pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Receiver> {
-    // `stack.reset` is the one command off the lane: its re-cluster takes
-    // seconds. It sends the lane its two quick steps (stack::RESET_BEGIN and
-    // RESET_FINISH, which are not commands) and runs the scan on its own thread.
-    let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| *id != "stack.reset").collect();
-    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH]);
-    hdr::init(cat.clone());
-    photo_export::init(cat.clone());
-    sync::init(cat.clone());
-    overflow::init(cat.clone());
-    crate::exif_queue::init(cat.clone());
-    crate::exif_queue::seed_from_catalog(); // #724: collections nobody opens still get their camera info
-    crate::tag_index::init(cat.clone());
-    let lane_cat = cat.clone();
-    let mut receivers = bus.receive_lane(&ids, move |m| match m.topic.as_str() {
-        stack::RESET_BEGIN => stack::reset_begin(&lane_cat, m),
-        stack::RESET_FINISH => stack::reset_finish(&lane_cat, m),
-        hdr::FINISH => hdr::finish(&lane_cat, m),
-        topic => match find(topic) {
-            Some(spec) => execute(spec, &lane_cat, bus, m),
-            None => Err(format!("{topic} is not a command")),
-        },
-    });
-    let reset = find("stack.reset").expect("stack.reset is a command");
-    receivers.push(crate::stacking::init(bus, cat.clone()));
-    receivers.push(bus.receive(reset.id, move |m| execute(reset, &cat, bus, m)));
-    receivers
+/// A collection's stack state as the UI renders it (the shell decorates stacks
+/// with stored names), for replies that hand the sender the new state.
+pub(crate) fn read_stacks(cat: &Catalog, path: &str) -> Result<serde_json::Value, String> {
+    let g = crate::library_cmds::read_stacks(cat, path)?;
+    serde_json::to_value(g).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod stacking_params_tests {
+    use super::stacking_params;
+    use serde_json::json;
+
+    /// LIB-86: a reset with parameters that do not parse is refused by name, not run with the defaults.
+    #[test]
+    fn reset_params_that_do_not_parse_are_refused_and_absent_ones_mean_the_defaults() {
+        assert!(stacking_params(None).unwrap().is_none());
+        assert!(stacking_params(Some(&json!(null))).unwrap().is_none());
+        let p = stacking_params(Some(&json!({ "gap_secs": 300, "max_distance": 9 }))).unwrap().unwrap();
+        assert_eq!((p.gap_secs, p.max_distance), (300, 9));
+        for bad in [json!({ "gap_secs": "soon" }), json!({ "max_distance": 9 }), json!(5), json!({ "gap_secs": 1.5, "max_distance": 9 })] {
+            let e = stacking_params(Some(&bad)).unwrap_err();
+            assert!(e.contains("not valid"), "{bad}: {e}");
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     const VERBS: &str = "set|add|remove|open|close|toggle|select|undo|redo|reset|list|get|run|search|render|cancel";
 
@@ -1278,7 +471,7 @@ mod tests {
         let (release, released) = std::sync::mpsc::channel::<()>();
         let released = std::sync::Mutex::new(released);
         let slow_cat = cat.clone();
-        // The real stack.reset runs `mutations::scan`; this stands in with a scan that waits.
+        // The real stack.reset runs `commands::scan`; this stands in with a scan that waits.
         let _slow = bus.receive("test.reset.slow", move |m| {
             stack::handle_reset(bus, &slow_cat, m, &|_, _, _| {
                 started_tx.send(()).unwrap();
@@ -1323,14 +516,14 @@ mod tests {
         .unwrap();
         let cat = Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
         let path = d.join("hues.png").to_string_lossy().replace('\\', "/");
-        let (blue, sat) = crate::mutations::develop::hue_at(&cat, &path, 1.0 / 6.0, 0.5).unwrap();
+        let (blue, sat) = crate::commands::develop::hue_at(&cat, &path, 1.0 / 6.0, 0.5).unwrap();
         assert!((blue - 218.6).abs() < 2.5, "a sky blue: {blue}");
         assert!((sat - 60.9).abs() < 3.0, "its saturation: {sat}");
-        let (green, _) = crate::mutations::develop::hue_at(&cat, &path, 0.5, 0.5).unwrap();
+        let (green, _) = crate::commands::develop::hue_at(&cat, &path, 0.5, 0.5).unwrap();
         assert!((green - 114.5).abs() < 2.5, "a leaf green: {green}");
-        let grey = crate::mutations::develop::hue_at(&cat, &path, 5.0 / 6.0, 0.5).unwrap_err();
+        let grey = crate::commands::develop::hue_at(&cat, &path, 5.0 / 6.0, 0.5).unwrap_err();
         assert!(grey.contains("grey"), "{grey}");
-        assert!(crate::mutations::develop::hue_at(&cat, &path, 1.5, 0.5).is_err(), "a spot outside the frame is refused");
+        assert!(crate::commands::develop::hue_at(&cat, &path, 1.5, 0.5).is_err(), "a spot outside the frame is refused");
         // the command answers the same, and changes nothing
         let m = Message::backend("develop.hue.get", json!({"path": path, "x": 1.0 / 6.0, "y": 0.5}));
         let reply = execute(find("develop.hue.get").unwrap(), &cat, storylight_bus::bus(), &m).unwrap();
@@ -1382,10 +575,10 @@ mod tests {
         let mean = out.iter().sum::<f32>() / 3.0;
         assert!(out.iter().all(|c| (c - mean).abs() < 0.03 * mean), "the card is neutral after it: {out:?} from temp {temp} tint {tint}");
         // The app's click reads the same two numbers as the command wrote.
-        assert_eq!(crate::mutations::develop::wb_eyedropper(&cat, &path, 0.5, 0.5).unwrap(), (temp, tint));
+        assert_eq!(crate::commands::develop::wb_eyedropper(&cat, &path, 0.5, 0.5).unwrap(), (temp, tint));
 
         // One pick, one step in the photo's own history: undo puts both sliders back.
-        assert_eq!(cat.history_list(&crate::mutations::develop::scope(&path), 10).unwrap().len(), 1);
+        assert_eq!(cat.history_list(&crate::commands::develop::scope(&path), 10).unwrap().len(), 1);
         let undo = Message::backend("history.undo", json!({"image": path}));
         execute(find("history.undo").unwrap(), &cat, storylight_bus::bus(), &undo).unwrap();
         assert_eq!((number("temp"), number("tint")), (0.0, 0.0), "one undo undoes both");

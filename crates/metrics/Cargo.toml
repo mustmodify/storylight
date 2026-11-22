@@ -21,4 +21,9 @@ sysinfo = "0.33"
 # Pinned to the same 0.61 the shell uses, so the workspace shares one `windows`.
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.61"
-features = ["Win32_Foundation", "Win32_Graphics_Dxgi"]
+features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_System_Performance", "Win32_System_Threading"]
+
+# The GPU known-load test (a compute loop, #975): a dev-dependency only, so the crate itself stays free of wgpu.
+[dev-dependencies]
+wgpu = "25"
+pollster = "0.4"

@@ -173,6 +173,8 @@ const CANNED = {
     { slot: 4, color: "blue", name: "Blue" }, { slot: 5, color: "purple", name: "Purple" },
   ],
   library_scores: {},
+  // What the splash polls (#967, #966): the backend's steps, whether the load work (the GPU viewport) is done, the notices, whether OTHER programs are busy. The splash stays up until `loaded`; a check sets __SL_CANNED.splash_progress.
+  splash_progress: { steps: [{ id: "catalog", state: "done", ms: 62 }, { id: "develop", state: "running", ms: 3100 }], loaded: true, notices: [], others_busy: false },
   library_shortlist: [], // #839: the canonical paths on the collection's shortlist; a check sets __SL_CANNED.library_shortlist
   library_dims: {},
   export_name_clashes: 0, // #954: how many of the export's names are already in the folder; a check sets __SL_CANNED.export_name_clashes

@@ -38,7 +38,7 @@ struct Look {
 fn sliders(v: &[(&str, f64)], strength: f64) -> PipelineParams {
     let mut p = PipelineParams::default();
     for (k, x) in v {
-        // the app's rule (mutations::auto::applied): scaled from neutral, Exposure to the hundredth, the rest whole
+        // the app's rule (commands::auto::applied): scaled from neutral, Exposure to the hundredth, the rest whole
         let s = x * strength / 100.0;
         let s = if *k == "exposure" { (s * 100.0).round() / 100.0 } else { s.round() };
         match *k {

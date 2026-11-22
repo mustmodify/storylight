@@ -24,7 +24,6 @@ const ALLOWED: &[(&str, &str)] = &[
     // Trivial.
     ("set_window_title", "Tauri forwards the title to the window"),
     ("tasks_list", "copies a small in-memory list"),
-    ("startup_error", "reads a OnceLock"),
     ("quit_app", "asks the app to exit"),
     ("close_ready", "sets a flag and asks the window to close"),
     ("build_info", "returns constants"),

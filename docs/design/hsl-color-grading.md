@@ -112,7 +112,7 @@ shader. With every slider at zero the pass is skipped by a flag in the uniform, 
   colour grading as `grade_shadows_hue|sat|lum`, `grade_midtones_...`, `grade_highlights_...`, `grade_global_...` (hue 0..360, saturation 0..100,
   luminance -100..100, default 0), `grade_blending` (0..100, default 50), `grade_balance` (-100..100, default 0). 38 flat keys, like every other
   slider; `develop_get`, `develop_set`, paste groups (`ui/paste.js`: HSL and Grading join the "colour" group or get groups of their own),
-  undo, and the settings table (`mutations/develop.rs`, `SLIDER_GROUPS` and the ranges) learn them; `develop_edit_keys_exist` pins the names.
+  undo, and the settings table (`commands/develop.rs`, `SLIDER_GROUPS` and the ranges) learn them; `develop_edit_keys_exist` pins the names.
 - **Uniform buffer:** 11 more `vec4` rows after the current ones (3 x 2 for the HSL values, 4 for the wheels, 1 for blending, balance and the
   skip flag); `PARAMS_FLOATS` and the Rust packing in `lib.rs` (the `data` array) move together, and the histogram shader reads the same struct.
 - **Masks:** Lightroom lets masks carry colour grading in newer versions; not in this item. The slider set a mask carries (`MaskBlock`) can

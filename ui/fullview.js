@@ -28,6 +28,12 @@ const FV_DRAG_PX = 4;       // a press that moves less than this is a click
 let FV_PCT_MS = 8000;       // how long the percentage stays after a zoom (a test shortens it)
 // loose: a tuning constant that a test shortens
 let FV_DEEP_MS = 180;       // how long the view rests before the full-resolution window is asked for
+const FV_DEEP_MAX_WAITS = 4; // ...but a view that keeps changing is asked for after this many waits anyway: the wait can never be starved (#958)
+// When the detail chip shows (JW 215): 10 s after a photo is first shown; while a better level is loading or might load, and 10 s after it arrives;
+// whenever the mouse moves over the picture, until 2 s after it stops. The windows overlap and the latest end wins; otherwise it fades out.
+const FV_CHIP_FIRST_MS = 10000, FV_CHIP_AFTER_MS = 10000, FV_CHIP_MOUSE_MS = 2000;
+// "preview" is the chip's word for the `rendered` level (the 2560-px picture), not the preview view.
+const FV_CHIP_WORDS = { thumb: "thumb", rendered: "preview", full: "full res" };
 
 /// The frames a full-view steps through: the open drawer's order when it is showing, else the
 /// stack's own; hidden ones (a Lightroom-merged DNG, a flag the filter hides) are skipped.
@@ -182,9 +188,17 @@ function fullViewEl() {
     `</div>` +
     `<div class="fv-bar"><span class="fv-name"></span><span class="fv-pos"></span><span class="fv-flag"></span><span class="fv-sl" title="${SHORTLIST_MARK_TITLE}" hidden>Shortlisted</span></div>` +
     `<div class="fv-pct"></div>` +
+    `<div class="fv-chip" role="status" hidden></div>` +
     `<button class="fv-edit" type="button" title="Open in Develop (Enter, E)">Edit</button>`;
   document.body.appendChild(el);
   el.querySelector(".fv-edit").addEventListener("click", () => fullViewEdit());
+  el.addEventListener("pointermove", () => { if (fullView) { fullViewChipHold(FV_CHIP_MOUSE_MS); fullViewChipPaint(); } }); // the chip is up while the mouse moves, then 2 s (#958)
+  el.querySelector(".fv-thumb").addEventListener("load", () => fullViewChipPaint());
+  el.querySelector(".fv-chip").addEventListener("click", (e) => {
+    if (e.target.closest("[data-chip-retry]")) fullViewChipRetry();
+  });
+  el.querySelector(".fv-chip").addEventListener("pointerdown", (e) => e.stopPropagation()); // a click on the chip is not a click on the picture
+  el.querySelector(".fv-chip").addEventListener("pointerup", (e) => e.stopPropagation());
   const pic = el.querySelector(".fv-pic");
   pic.addEventListener("load", () => {
     pic.classList.add("shown");
@@ -198,6 +212,7 @@ function fullViewEl() {
     pic.dataset.failed = pic.getAttribute("src");
     slog(`full-view: the rendered picture did not load (${(fvShown || "").split(/[\\/]/).pop()}); the camera's stays`, "warn");
     renderPillSyncViews();
+    fullViewChipPaint();
   });
   const deep = el.querySelector(".fv-deep");
   deep.style.inset = "auto"; // placed by fullViewApply, over the part of the picture it was drawn for
@@ -284,6 +299,7 @@ function fullViewShow() {
   const { frames, index } = fullView;
   const f = frames[index];
   fvShown = f ? f.path : null;
+  if (f) EvLog.ask("fullview", { photo: f.filename || f.path.split(/[\\/]/).pop() }); // #959: counts from this ask, not from the view's open
   const el = fullViewEl();
   const pic = el.querySelector(".fv-pic");
   fullViewDeepRelease();
@@ -360,6 +376,111 @@ function fullViewApply(showPct) {
   } else {
     fullViewDeepReset(); // fitted, or nothing finer to show: the rendered picture alone
   }
+  fullViewChipPaint();
+}
+
+// ---- the detail chip (#958): which level of detail the picture shows, and what is on its way ----------------------------
+
+const FV_EYES = {
+  // a heavily pixelated eye, a softer one, a smooth one
+  thumb: '<svg class="fv-eye" viewBox="0 0 24 16" aria-hidden="true" shape-rendering="crispEdges"><path d="M8 2h8v2h4v2h2v4h-2v2h-4v2H8v-2H4v-2H2V6h2V4h4z" fill="currentColor"/><path d="M10 6h4v4h-4z" fill="#000" opacity=".55"/></svg>',
+  rendered: '<svg class="fv-eye" viewBox="0 0 24 16" aria-hidden="true"><path d="M2 8c3-4 6-6 10-6s7 2 10 6c-3 4-6 6-10 6S5 12 2 8z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-dasharray="3 1.5"/><circle cx="12" cy="8" r="3" fill="currentColor"/></svg>',
+  full: '<svg class="fv-eye" viewBox="0 0 24 16" aria-hidden="true"><path d="M2 8c3-4 6-6 10-6s7 2 10 6c-3 4-6 6-10 6S5 12 2 8z" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="8" r="3.4" fill="currentColor"/><circle cx="13.2" cy="6.8" r="1" fill="#000" opacity=".5"/></svg>',
+};
+
+/// What the picture shows and what is on its way: { cur, target, failed } (a level is "thumb", "rendered" or "full"). Null before anything shows.
+function fullViewChipState() {
+  if (!fullView) return null;
+  const el = fullViewEl();
+  const pic = el.querySelector(".fv-pic"), thumb = el.querySelector(".fv-thumb");
+  const picLoaded = !!pic.dataset.asked && pic.dataset.loaded === pic.dataset.asked;
+  const picFailed = !!pic.dataset.asked && pic.dataset.failed === pic.dataset.asked;
+  const thumbLoaded = !!thumb.getAttribute("src") && thumb.complete && thumb.naturalWidth > 0;
+  // the photo's own pixels reach no further than the rendered picture (a small photo, a tight crop): the rendered picture IS full resolution
+  const nothingFiner = !!fullView.full && Math.max(fullView.full.w, fullView.full.h) <= FV_RENDER_PX;
+  const top = nothingFiner ? "full" : "rendered";
+  let vis = null;
+  if (fullView.t) vis = fullViewVisible(fullView.t, el.clientWidth, el.clientHeight);
+  const deepShown = !!fullView.deep && !!vis && fullViewCovers(fullView.deep, vis) && el.querySelector(".fv-deep").classList.contains("shown");
+  if (deepShown) return { cur: "full", target: null, failed: false };
+  if (picLoaded) {
+    const wantsDeep = !nothingFiner && fullView.level > 0 && !!fullView.t;
+    const loading = wantsDeep && (!!fullView.deepLoading || fullView.deepTimer !== null);
+    const failed = wantsDeep && !!fullView.deepFailed;
+    return { cur: top, target: loading || failed ? "full" : null, failed };
+  }
+  if (thumbLoaded) return { cur: "thumb", target: top, failed: picFailed };
+  return null;
+}
+
+function fullViewChipHtml(s) {
+  const one = (lvl, grey) => `<span class="fv-lvl${grey ? " grey" : ""}">${FV_EYES[lvl]}<span class="fv-word">${FV_CHIP_WORDS[lvl]}</span></span>`;
+  let h = one(s.cur, false);
+  if (s.target) {
+    h += `<span class="fv-arrow${s.failed ? " failed" : ""}" aria-hidden="true">\u25B6</span>${one(s.target, true)}`;
+    h += s.failed ? `<button type="button" class="fv-retry" data-chip-retry>Retry</button>` : `<span class="fv-working" aria-label="working"></span>`;
+  }
+  return h;
+}
+
+/// The chip's hover text: what the level is, and for full res the real size ("every pixel this crop has" when nothing finer exists).
+function fullViewChipTitle(s) {
+  const f = fullView && fullView.full;
+  const size = f ? `${Math.round(f.w)} \u00D7 ${Math.round(f.h)} px` : "";
+  if (s.cur === "full") {
+    const nothingFiner = !!f && Math.max(f.w, f.h) <= FV_RENDER_PX;
+    return nothingFiner ? `Full res: ${size}, every pixel this crop has` : "Full res: the photo's own pixels, 1:1";
+  }
+  if (s.cur === "rendered") return `Preview: the rendered picture, ${FV_RENDER_PX} px on its long edge; full res is loaded when you zoom in`;
+  return "Thumb: the small picture, shown while the larger one loads";
+}
+
+/// Keep the chip up until `ms` from now (the latest end wins), and repaint then so it fades out.
+function fullViewChipHold(ms) {
+  if (!fullView) return;
+  const until = Date.now() + ms;
+  if (until > (fullView.chipUntil || 0)) fullView.chipUntil = until;
+  clearTimeout(fullView.chipTimer);
+  fullView.chipTimer = setTimeout(() => { if (fullView) fullViewChipPaint(); }, Math.max(0, fullView.chipUntil - Date.now()) + 20);
+}
+
+/// Paint the chip from the state of the pictures (called wherever one of them changes).
+function fullViewChipPaint() {
+  if (!fullView) return;
+  const chip = fullViewEl().querySelector(".fv-chip");
+  const s = fullViewChipState();
+  chip.hidden = !s;
+  if (!s) return;
+  const key = `${s.cur}|${s.target}|${s.failed}`;
+  if (chip.dataset.state !== key) {
+    chip.dataset.state = key;
+    chip.innerHTML = fullViewChipHtml(s);
+    chip.dataset.cur = s.cur;
+    chip.dataset.target = s.target || "";
+    chip.title = fullViewChipTitle(s);
+  }
+  if (fullView.chipPhoto !== fvShown) { // a photo is first shown
+    fullView.chipPhoto = fvShown;
+    fullViewChipHold(FV_CHIP_FIRST_MS);
+  }
+  const busy = !!s.target; // a better level is on its way (or its ask failed: Retry stays up)
+  if (fullView.chipBusy && !busy) fullViewChipHold(FV_CHIP_AFTER_MS); // it arrived
+  fullView.chipBusy = busy;
+  chip.dataset.visible = busy || Date.now() < (fullView.chipUntil || 0) ? "1" : "0";
+}
+
+/// Retry after a failed ask: the rendered picture asks again, or the full-resolution window does.
+function fullViewChipRetry() {
+  if (!fullView) return;
+  const pic = fullViewEl().querySelector(".fv-pic");
+  if (pic.dataset.failed && pic.dataset.failed === pic.dataset.asked) {
+    renderPicAsk(pic, renderedSrc(fvShown), true);
+    renderPillSyncViews();
+  } else if (fullView.deepFailed) {
+    fullView.deepFailed = false;
+    fullViewAskDeep();
+  }
+  fullViewChipPaint();
 }
 
 /// Lay the full-resolution window over the part of the picture it was drawn for.
@@ -391,6 +512,7 @@ function fullViewDeepReset() {
   fullView.deepSeq++;
   fullView.deep = null;
   fullView.deepAsks = 0;
+  fullView.deepFailed = false;
   fullView.deepUrl = "";
   const deep = fullViewEl().querySelector(".fv-deep");
   deep.classList.remove("shown");
@@ -401,7 +523,13 @@ function fullViewDeepReset() {
 /// request, not one per step.
 function fullViewDeepSchedule() {
   if (!fullView) return;
-  clearTimeout(fullView.deepTimer);
+  if (fullView.deepTimer) {
+    // a wait already running keeps running once it has run for FV_DEEP_MAX_WAITS waits: whatever keeps updating the view, the ask is made (#958)
+    if (Date.now() - fullView.deepSince >= FV_DEEP_MS * FV_DEEP_MAX_WAITS) return;
+    clearTimeout(fullView.deepTimer);
+  } else {
+    fullView.deepSince = Date.now();
+  }
   fullView.deepTimer = setTimeout(fullViewAskDeep, FV_DEEP_MS);
 }
 
@@ -418,6 +546,7 @@ function fullViewAskDeep() {
   const path = fullView.frames[fullView.index].path;
   const url = renderedWindowSrc(path, win);
   fullView.deepAsks++;
+  fullView.deepFailed = false;
   fullView.deepHeld = true;
   fullView.deepUrl = url;
   const seq = ++fullView.deepSeq;
@@ -425,6 +554,7 @@ function fullViewAskDeep() {
   const img = new Image();
   fullView.deepLoading = true; // the window is being drawn: "Rendering…" (#837)
   renderPillSyncViews();
+  fullViewChipPaint();
   img.onload = () => {
     if (!fullView || fullView.deepSeq !== seq) return; // the view moved on, or another photo
     const deep = el.querySelector(".fv-deep");
@@ -434,12 +564,15 @@ function fullViewAskDeep() {
     deep.classList.add("shown");
     fullViewDeepPlace();
     renderPillSyncViews();
+    fullViewChipPaint();
   };
   img.onerror = () => {
     if (!fullView || fullView.deepSeq !== seq) return;
     fullView.deepLoading = false;
+    fullView.deepFailed = true; // the chip says so and offers Retry (#958)
     slog("full-view: the full-resolution window did not load; the rendered picture stays", "warn");
     renderPillSyncViews();
+    fullViewChipPaint();
   };
   img.src = url;
 }
@@ -579,6 +712,7 @@ function fullViewClose(focus = true) {
   const toPreview = fullView.fromPreview && typeof previewViewIsOpen === "function" && previewViewIsOpen();
   fullViewDeepRelease();
   fullViewDeepReset();
+  clearTimeout(fullView.chipTimer);
   fullView = null;
   SL.dispatch({ type: "full.close" });
   fullViewDrag = null;

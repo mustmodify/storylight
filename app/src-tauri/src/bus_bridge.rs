@@ -77,6 +77,19 @@ impl Outbox {
         self.wake.notify_one();
     }
 
+    /// Everything waiting, in order; waits up to `wait` for something to be there (an empty list when nothing came).
+    fn take_for(&self, wait: Duration) -> Vec<Message> {
+        let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+        if q.is_empty() {
+            q = self.wake.wait_timeout(q, wait).unwrap_or_else(|p| p.into_inner()).0;
+        }
+        let taken = std::mem::take(&mut *q);
+        for _ in 0..taken.len() {
+            self.line.leave();
+        }
+        taken
+    }
+
     /// Everything waiting, in order; waits for something to be there.
     fn take(&self) -> Vec<Message> {
         let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
@@ -99,7 +112,10 @@ const REPLACEABLE_PER_FOLDER: &[&str] = &["stacking/partial", "stacking/progress
 
 /// What a replaceable fact is replaced by: the same key. The topic alone, or for the per-folder ones the topic and the folder.
 fn replace_key(m: &Message) -> Option<String> {
-    if REPLACEABLE.contains(&m.topic.as_str()) {
+    if m.topic == "task/progress" {
+        // a chore's progress: the latest of each task says it all (#945)
+        Some(format!("task/progress|{}", m.payload.get("id").map(|v| v.to_string()).unwrap_or_default()))
+    } else if REPLACEABLE.contains(&m.topic.as_str()) {
         Some(m.topic.clone())
     } else if REPLACEABLE_PER_FOLDER.contains(&m.topic.as_str()) {
         Some(format!("{}|{}", m.topic, m.payload.get("path").and_then(Value::as_str).unwrap_or("")))
@@ -126,7 +142,7 @@ pub fn coalesce(batch: Vec<Message>) -> Vec<Message> {
 // messages. The page says it is alive once a second (`ui.heartbeat`, answered by `bus_publish` without a bus message of its own); when it has not for
 // PAGE_STALE_MS the bridge HOLDS what it would send (the replaceable facts still replacing each other, the oldest progress and the like dropped past
 // HELD_MAX) and sends it all when the page answers again, or after HOLD_MAX_S anyway. Until the first heartbeat (a page that is still loading) nothing is held.
-const PAGE_STALE_MS: u64 = 4000;
+const PAGE_STALE_MS: u64 = 2000;
 const HOLD_MAX_S: u64 = 60;
 const HELD_MAX: usize = 4000;
 /// The messages the window can lose without losing any fact: the next one of each says it again.
@@ -141,7 +157,7 @@ pub fn page_beat() {
     LAST_BEAT.store(start_instant().elapsed().as_millis() as u64 + 1, std::sync::atomic::Ordering::Relaxed);
 }
 /// Milliseconds since the page last said it was alive; `None` before its first heartbeat.
-fn page_silent_ms() -> Option<u64> {
+pub(crate) fn page_silent_ms() -> Option<u64> {
     match LAST_BEAT.load(std::sync::atomic::Ordering::Relaxed) {
         0 => None,
         t => Some((start_instant().elapsed().as_millis() as u64 + 1).saturating_sub(t)),
@@ -181,36 +197,130 @@ fn hold_while_silent(mut batch: Vec<Message>, outbox: &Outbox, silent: impl Fn()
     (batch, peak, naps)
 }
 
-/// How many messages of each topic went to the window, logged every 10 s when there were many (#945: "bridge message counts" for the next freeze).
+/// What the bus carries, counted in memory and said once a second (#961, docs/design/messaging-review.md A5). One line per message was most of
+/// a 6.7 MB log on 2026-11-15 (818 slow log writes, and still no rate anyone could read). The counting subscriber takes a short lock of its own
+/// that only the once-a-second reader shares (a swap, not a walk); nothing else waits on it, and no message is logged on the dispatcher unless
+/// the dev setting asks for each one.
 #[derive(Default)]
-struct TopicCounts {
-    n: std::collections::HashMap<String, usize>,
+pub struct BusCounter {
+    /// Messages since the last line, by topic: [backend origin, frontend origin].
+    maps: Mutex<[std::collections::HashMap<String, u64>; 2]>,
+    /// Messages the bridge sent to the window since the last line.
+    to_window: std::sync::atomic::AtomicU64,
+    /// Say every message as its own log line too (the dev setting; off by default).
+    log_each: std::sync::atomic::AtomicBool,
+}
+
+/// The messages and the counters of one second, taken from a [`BusCounter`].
+pub type Taken = ([std::collections::HashMap<String, u64>; 2], u64);
+
+impl BusCounter {
+    /// Count one message. Returns its own log line when the dev setting asks for each message.
+    pub fn note(&self, m: &Message) -> Option<String> {
+        let slot = if m.origin == Origin::Backend { 0 } else { 1 };
+        {
+            let mut maps = self.maps.lock().unwrap_or_else(|p| p.into_inner());
+            // an existing topic is counted without a new String; one is made only the first time a topic is seen
+            match maps[slot].get_mut(m.topic.as_str()) {
+                Some(n) => *n += 1,
+                None => {
+                    maps[slot].insert(m.topic.clone(), 1);
+                }
+            }
+        }
+        if self.log_each.load(std::sync::atomic::Ordering::Relaxed) {
+            let from = if m.origin == Origin::Backend { "backend" } else { "frontend" };
+            return Some(format!("bus {from} · {}", m.topic));
+        }
+        None
+    }
+    /// The bridge sent `n` messages to the window.
+    pub fn sent_to_window(&self, n: usize) {
+        self.to_window.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn set_log_each(&self, on: bool) {
+        self.log_each.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+    /// Take what was counted since the last call, leaving it empty.
+    pub fn take(&self) -> Taken {
+        (std::mem::take(&mut *self.maps.lock().unwrap_or_else(|p| p.into_inner())), self.to_window.swap(0, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+/// The once-a-second line for what was taken, or `None` when no message went by. `dropped` and `slow` are the bus's counts since the last line,
+/// `queue_max` the deepest any queue got in that second.
+pub fn count_line(taken: &Taken, dropped: u64, slow: u64, queue_max: usize) -> Option<String> {
+    let (maps, to_window) = taken;
+    let total: u64 = maps.iter().flat_map(|m| m.values()).sum();
+    if total == 0 {
+        return None;
+    }
+    // a frontend-origin topic is told apart by a "ui:" in front of it
+    let mut all: Vec<(String, u64)> = maps[0].iter().map(|(t, n)| (t.clone(), *n)).chain(maps[1].iter().map(|(t, n)| (format!("ui:{t}"), *n))).collect();
+    all.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let top: Vec<String> = all.iter().take(8).map(|(t, n)| format!("{t} {n}")).collect();
+    let others = all.len().saturating_sub(8);
+    let more = if others > 0 { format!(" (+{others} other topics, {total} total)") } else { format!(" ({total} total)") };
+    Some(format!("bus 1s: {}{more} | to window {to_window} | dropped {dropped} | slow subs {slow} | queue max {queue_max}", top.join(", ")))
+}
+
+/// The ticker: once per `every`, takes the counts and writes the line when something moved. `stats` reads the bus's cumulative (dropped, slow callbacks)
+/// and the deepest queue of the interval; the line carries the change since the last one.
+pub fn spawn_counter_ticker(counter: Arc<BusCounter>, every: Duration, stats: impl Fn() -> (u64, u64, usize) + Send + 'static, write: impl Fn(&str) + Send + 'static) {
+    let spawned = std::thread::Builder::new().name("storylight-bus-counts".into()).spawn(move || {
+        let (mut last_dropped, mut last_slow) = (0u64, 0u64);
+        loop {
+            std::thread::sleep(every);
+            let taken = counter.take();
+            let (dropped, slow, queue_max) = stats();
+            let line = count_line(&taken, dropped.saturating_sub(last_dropped), slow.saturating_sub(last_slow), queue_max);
+            (last_dropped, last_slow) = (dropped, slow);
+            if let Some(line) = line {
+                write(&line);
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        applog::warn("bus", &format!("the bus count ticker could not start: {e}"));
+    }
+}
+
+/// The process's counter.
+pub fn counter() -> &'static Arc<BusCounter> {
+    static COUNTER: OnceLock<Arc<BusCounter>> = OnceLock::new();
+    COUNTER.get_or_init(Arc::default)
+}
+
+/// The chores' traffic (a sweep's task starts, progress and ends, its drawn pictures, the health samples, the throttle's flips) goes to the page in buckets,
+/// one per CHORE_BUCKET, not message by message (JW 2026-11-21, #945: "both of those should accept messages in buckets"); a reply or anything else goes at once.
+const CHORE_BUCKET: Duration = Duration::from_millis(250);
+const CHORE_TOPICS: &[&str] = &["task/progress", "task/started", "task/done", "task/error", "rendered/ready", "health/sample", "job.throttle.waiting", "job.throttle.started"];
+
+/// The chore messages waiting for their bucket.
+#[derive(Default)]
+struct ChoreBucket {
+    held: Vec<Message>,
     since: Option<Instant>,
 }
-impl TopicCounts {
-    fn note(&mut self, batch: &[Message]) {
-        let since = *self.since.get_or_insert_with(Instant::now);
-        for m in batch {
-            *self.n.entry(m.topic.clone()).or_insert(0) += 1;
+
+impl ChoreBucket {
+    /// `incoming` in: what goes to the page now out: the urgent messages, and the chore bucket when it is due (`now` - the first held one >= CHORE_BUCKET).
+    fn sift(&mut self, incoming: Vec<Message>, now: Instant) -> Vec<Message> {
+        let (chore, mut out): (Vec<Message>, Vec<Message>) = incoming.into_iter().partition(|m| CHORE_TOPICS.contains(&m.topic.as_str()));
+        if !chore.is_empty() {
+            self.since.get_or_insert(now);
+            self.held.extend(chore);
+            self.held = cap_held(coalesce(std::mem::take(&mut self.held)), HELD_MAX);
         }
-        if since.elapsed() >= Duration::from_secs(10) {
-            if let Some(line) = self.summary(since.elapsed().as_secs_f64()) {
-                crate::applog::proc(&line);
-            }
-            self.n.clear();
-            self.since = Some(Instant::now());
+        if self.since.is_some_and(|t| now.duration_since(t) >= CHORE_BUCKET) {
+            out.append(&mut self.held);
+            self.since = None;
         }
+        out
     }
-    /// The log line for the counts so far (`secs` long): `None` when there were fewer than 300 messages, the busiest six topics otherwise.
-    fn summary(&self, secs: f64) -> Option<String> {
-        let total: usize = self.n.values().sum();
-        if total < 300 {
-            return None;
-        }
-        let mut v: Vec<(&String, &usize)> = self.n.iter().collect();
-        v.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-        let top: Vec<String> = v.iter().take(6).map(|(t, n)| format!("{t} x{n}")).collect();
-        Some(format!("bridge sent {total} messages to the window in {secs:.0} s: {}", top.join(", ")))
+    /// How long until the bucket is due; `None` when nothing is held.
+    fn due_in(&self, now: Instant) -> Option<Duration> {
+        self.since.map(|t| CHORE_BUCKET.saturating_sub(now.duration_since(t)))
     }
 }
 
@@ -221,9 +331,12 @@ pub fn spawn_bridge(outbox: Arc<Outbox>, send: impl Fn(Vec<Message>) + Send + 's
         .name("storylight-bridge".into())
         .spawn(move || {
             let mut last: Option<Instant> = None;
-            let mut counts = TopicCounts::default();
+            let mut bucket = ChoreBucket::default();
             loop {
-                let first = outbox.take();
+                let first = match bucket.due_in(Instant::now()) {
+                    None => outbox.take(),
+                    Some(wait) => outbox.take_for(wait.max(Duration::from_millis(1))),
+                };
                 // a frame since the last emit, and whatever else arrives meanwhile goes with it
                 if let Some(t) = last {
                     let since = t.elapsed();
@@ -233,7 +346,10 @@ pub fn spawn_bridge(outbox: Arc<Outbox>, send: impl Fn(Vec<Message>) + Send + 's
                 }
                 let mut batch = first;
                 batch.append(&mut outbox.queue.lock().unwrap_or_else(|p| p.into_inner()));
-                let mut batch = coalesce(batch);
+                let mut batch = bucket.sift(coalesce(batch), Instant::now());
+                if batch.is_empty() {
+                    continue; // only chore traffic, still filling its bucket
+                }
                 // the page is not answering: hold, do not pile more on a window that cannot take it (#945)
                 if page_silent_ms().is_some_and(|s| s > PAGE_STALE_MS) {
                     let t = Instant::now();
@@ -241,7 +357,7 @@ pub fn spawn_bridge(outbox: Arc<Outbox>, send: impl Fn(Vec<Message>) + Send + 's
                     batch = held;
                     crate::applog::warn("bus", &format!("the page did not answer for {:.1} s: held {} messages (most waiting {peak}, {naps} waits), sent when it did", t.elapsed().as_secs_f64(), batch.len()));
                 }
-                counts.note(&batch);
+                counter().sent_to_window(batch.len());
                 send(batch);
                 last = Some(Instant::now());
             }
@@ -276,14 +392,22 @@ pub fn init(app: tauri::AppHandle) {
     // shaped (a scan started, a task finished), never per-frame, so this stays
     // quiet. It is also the standing proof that a Rust subscriber receives every
     // message — the backend half of JW's "both JS and backend subscribers".
-    let firehose = bus().subscribe_named("app log firehose", Filter::All, |m| {
-        let from = match m.origin {
-            Origin::Backend => "backend",
-            Origin::Frontend => "frontend",
-        };
-        applog::proc(&format!("bus {from} · {}", m.topic));
+    let firehose = bus().subscribe_named("bus counter", Filter::All, |m| {
+        if let Some(line) = counter().note(m) {
+            applog::proc(&line);
+        }
     });
 
+    // once a second: the bus's counts as ONE line (#961); the queue peaks are read and reset here, so each line carries its own second's maximum
+    spawn_counter_ticker(
+        counter().clone(),
+        Duration::from_secs(1),
+        || {
+            let s = bus().stats();
+            (s.dropped, s.slow_callbacks, bus().queue_depths(true).iter().map(|q| q.peak).max().unwrap_or(0))
+        },
+        applog::proc,
+    );
     let _ = SUBS.set(Mutex::new(vec![bridge, firehose]));
 }
 
@@ -538,15 +662,85 @@ mod tests {
         assert_eq!(all_kept.iter().filter(|x| x.topic != "task/progress").count(), 11, "only droppable ones go, even past the cap");
     }
 
+    fn counter_with(backend: &[(&str, usize)], frontend: &[(&str, usize)]) -> BusCounter {
+        let c = BusCounter::default();
+        for (topic, n) in backend {
+            (0..*n).for_each(|_| drop(c.note(&Message::backend(*topic, serde_json::Value::Null))));
+        }
+        for (topic, n) in frontend {
+            (0..*n).for_each(|_| drop(c.note(&Message::frontend(*topic, serde_json::Value::Null))));
+        }
+        c
+    }
+
+    /// #961: the bus's traffic is one line a second with the counts, and a quiet second says nothing.
     #[test]
-    fn the_bridge_counts_what_it_sends_per_topic_and_says_so_only_when_it_is_many() {
-        let m = |t: &str| Message::backend(t, serde_json::Value::Null);
-        let mut c = TopicCounts::default();
-        c.note(&(0..100).map(|_| m("quality/ranked")).collect::<Vec<_>>());
-        assert!(c.summary(10.0).is_none(), "a quiet ten seconds says nothing");
-        c.note(&(0..250).map(|_| m("quality/ranked")).chain((0..50).map(|_| m("task/progress"))).collect::<Vec<_>>());
-        let line = c.summary(10.0).expect("a busy ten seconds is logged");
-        assert!(line.contains("400 messages") && line.contains("quality/ranked x350, task/progress x50"), "{line}");
+    fn a_busy_second_is_one_line_with_the_counts_and_a_quiet_one_says_nothing() {
+        let c = counter_with(&[("quality/ranked", 60), ("task/progress", 30), ("scan/done", 10)], &[("ui/click", 5)]);
+        c.sent_to_window(80);
+        let line = count_line(&c.take(), 2, 1, 7).expect("a busy second is logged");
+        assert!(line.starts_with("bus 1s: quality/ranked 60, task/progress 30, scan/done 10, ui:ui/click 5"), "{line}");
+        assert!(line.contains("105 total") && line.contains("to window 80") && line.contains("dropped 2") && line.contains("slow subs 1") && line.contains("queue max 7"), "{line}");
+        assert!(count_line(&c.take(), 0, 0, 0).is_none(), "nothing went by: no line");
+    }
+
+    /// #961: only the eight busiest topics are named; the rest are counted.
+    #[test]
+    fn only_the_eight_busiest_topics_are_named() {
+        let topics: Vec<(String, usize)> = (0..12).map(|i| (format!("t/{i:02}"), 20 - i)).collect();
+        let refs: Vec<(&str, usize)> = topics.iter().map(|(t, n)| (t.as_str(), *n)).collect();
+        let line = count_line(&counter_with(&refs, &[]).take(), 0, 0, 0).unwrap();
+        assert!(line.contains("t/00 20") && line.contains("t/07 13") && !line.contains("t/08"), "{line}");
+        assert!(line.contains("+4 other topics"), "{line}");
+    }
+
+    /// #961: through the real bus: 100 messages on 3 topics reach the ticker as ONE line with those counts, and the seconds after it, being quiet,
+    /// write nothing.
+    #[test]
+    fn a_hundred_messages_on_three_topics_are_one_line_and_then_silence() {
+        let bus = storylight_bus::Bus::new();
+        let c = Arc::new(BusCounter::default());
+        let counting = c.clone();
+        let _sub = bus.subscribe_named("test counter", Filter::All, move |m| drop(counting.note(m)));
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let out = lines.clone();
+        spawn_counter_ticker(c, Duration::from_millis(250), || (0, 0, 0), move |l| out.lock().unwrap().push(l.to_string()));
+        for i in 0..100 {
+            bus.publish(Message::backend(["a/x", "b/y", "c/z"][i % 3], serde_json::Value::Null));
+        }
+        std::thread::sleep(Duration::from_millis(900));
+        let seen = lines.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1, "one line, then quiet seconds say nothing: {seen:?}");
+        assert!(seen[0].contains("a/x 34") && seen[0].contains("b/y 33") && seen[0].contains("c/z 33") && seen[0].contains("100 total"), "{seen:?}");
+    }
+
+    /// #961: the per-message line is the dev setting's, off by default.
+    #[test]
+    fn the_per_message_line_appears_only_with_the_dev_setting_on() {
+        let c = BusCounter::default();
+        let m = Message::backend("scan/done", serde_json::Value::Null);
+        assert_eq!(c.note(&m), None, "off by default");
+        c.set_log_each(true);
+        assert_eq!(c.note(&m).as_deref(), Some("bus backend · scan/done"));
+        c.set_log_each(false);
+        assert_eq!(c.note(&m), None);
+    }
+
+    #[test]
+    fn chore_traffic_goes_in_buckets_and_the_rest_at_once_with_progress_latest_wins_per_task() {
+        let m = |t: &str, id: i64| Message::backend(t, serde_json::json!({ "id": id }));
+        let mut b = ChoreBucket::default();
+        let t0 = Instant::now();
+        let out = b.sift(vec![m("task/started", 1), m("task/progress", 1), m("task/progress", 1), m("task/progress", 2), m("a/done", 0)], t0);
+        assert_eq!(out.iter().map(|x| x.topic.as_str()).collect::<Vec<_>>(), vec!["a/done"], "a reply goes at once; the chores wait for their bucket");
+        assert!(b.due_in(t0).is_some_and(|d| d <= CHORE_BUCKET));
+        let out = b.sift(vec![m("task/progress", 1), m("rendered/ready", 7)], t0 + Duration::from_millis(100));
+        assert!(out.is_empty(), "still filling");
+        let out = b.sift(vec![m("task/done", 1)], t0 + Duration::from_millis(260));
+        let topics: Vec<(&str, i64)> = out.iter().map(|x| (x.topic.as_str(), x.payload["id"].as_i64().unwrap())).collect();
+        assert_eq!(out.iter().filter(|x| x.topic == "task/progress").count(), 2, "one progress per task, the latest: {topics:?}");
+        assert!(out.iter().any(|x| x.topic == "task/started") && out.iter().any(|x| x.topic == "task/done") && out.iter().any(|x| x.topic == "rendered/ready"), "{topics:?}");
+        assert!(b.due_in(t0 + Duration::from_millis(260)).is_none(), "the bucket is empty after it went");
     }
 
     #[test]

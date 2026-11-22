@@ -196,10 +196,10 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
                     }
                     Fact::Label { path, slot } => {
                         reply["path"] = json!(path);
-                        reply["label"] = crate::mutations::label::word_of_slot(*slot);
+                        reply["label"] = crate::commands::label::word_of_slot(*slot);
                     }
                     Fact::LabelName { slot, name } => {
-                        reply["label"] = crate::mutations::label::word_of_slot(Some(*slot));
+                        reply["label"] = crate::commands::label::word_of_slot(Some(*slot));
                         reply["name"] = json!(name);
                     }
                     Fact::Tag { path, .. } => reply["path"] = json!(path),
@@ -379,7 +379,7 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mutations::{cover, name, order, stack};
+    use crate::commands::{cover, name, order, stack};
     use storylight_catalog::Catalog;
 
     fn cat(name: &str) -> Catalog {
@@ -398,16 +398,16 @@ mod tests {
         c.transaction(|tx| tx.flag_of(p)).unwrap()
     }
 
-    const A: &str = "C:/shoot/a.cr3";
-    const B: &str = "C:/shoot/b.cr3";
+    const A: &str = "C:/history-test/a.cr3";
+    const B: &str = "C:/history-test/b.cr3";
 
     #[test]
     fn undo_after_the_photo_moved_does_not_leave_a_row_at_the_old_path() {
         let c = cat("moved");
-        let (old, new) = ("C:/shoot/a.cr3", "C:/moved/a.cr3");
-        c.collection_add("C:/shoot", "Shoot", "registered").unwrap();
+        let (old, new) = ("C:/history-test/a.cr3", "C:/moved/a.cr3");
+        c.collection_add("C:/history-test", "Shoot", "registered").unwrap();
         set(&c, "m1", &[old], 1);
-        c.collection_adopt_files("C:/shoot", "C:/moved", "Moved", &["a.cr3".to_string()]).unwrap();
+        c.collection_adopt_files("C:/history-test", "C:/moved", "Moved", &["a.cr3".to_string()]).unwrap();
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
         assert!(!c.photo_exists(old).unwrap(), "undo must not recreate the old path");
@@ -417,7 +417,7 @@ mod tests {
     #[test]
     fn undo_of_a_flag_whose_photo_is_gone_is_a_conflict_not_a_new_row() {
         let c = cat("gone");
-        let path = "c:/shoot/never-a-row.cr3";
+        let path = "c:/history-test/never-a-row.cr3";
         c.transaction(|tx| {
             tx.set_last_change(path, flag::FIELD, "m1")?;
             tx.history_push(&storylight_catalog::NewHistory {
@@ -443,7 +443,7 @@ mod tests {
     #[test]
     fn redo_of_a_flag_whose_photo_is_gone_is_a_conflict_not_a_new_row() {
         let c = cat("redo-gone");
-        let path = "c:/shoot/never-a-row.cr3";
+        let path = "c:/history-test/never-a-row.cr3";
         c.transaction(|tx| {
             let id = tx.history_push(&storylight_catalog::NewHistory {
                 scope: LIBRARY.into(),
@@ -493,14 +493,14 @@ mod tests {
     #[test]
     fn moving_one_photo_leaves_the_history_of_a_longer_name_alone() {
         let c = cat("prefix");
-        c.collection_add("C:/shoot", "Shoot", "registered").unwrap();
-        set(&c, "m1", &["C:/shoot/img_1.tif"], 1);
-        set(&c, "m2", &["C:/shoot/img_1.tiff"], 1);
-        c.collection_adopt_files("C:/shoot", "C:/moved", "Moved", &["img_1.tif".to_string()]).unwrap();
+        c.collection_add("C:/history-test", "Shoot", "registered").unwrap();
+        set(&c, "m1", &["C:/history-test/img_1.tif"], 1);
+        set(&c, "m2", &["C:/history-test/img_1.tiff"], 1);
+        c.collection_adopt_files("C:/history-test", "C:/moved", "Moved", &["img_1.tif".to_string()]).unwrap();
         // The longer name did not move; undoing its pick still finds it where it is.
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
-        assert_eq!(flag_of(&c, "C:/shoot/img_1.tiff"), 0, "the tiff's own pick was undone");
+        assert_eq!(flag_of(&c, "C:/history-test/img_1.tiff"), 0, "the tiff's own pick was undone");
         assert!(!c.photo_exists("C:/moved/img_1.tiff").unwrap(), "the tiff was never moved");
     }
 
@@ -849,7 +849,7 @@ mod tests {
 
     // --- Develop: one history per photo ------------------------------------
 
-    const IMG: &str = "C:/shoot/a.cr3";
+    const IMG: &str = "C:/history-test/a.cr3";
 
     fn dev(v: serde_json::Value) -> serde_json::Map<String, Value> {
         develop::normalize(&v)

@@ -393,7 +393,7 @@ impl Actor {
     }
 }
 
-/// A correlation id for a chain of related mutations/tasks — a **v4 GUID**, the
+/// A correlation id for a chain of related commands/tasks — a **v4 GUID**, the
 /// same id shape the catalog already uses for collections and stacks. **In-memory
 /// only** (design §5 — a sequence can't be trusted across a restart, so it is
 /// never persisted); the fan-out/completion and cancellation layers (§5/§6) key
@@ -1679,10 +1679,16 @@ impl Catalog {
         Self::open_at(db_path, None)
     }
 
+    /// The time each step of the last open took, in order, drained: the app logs them after the open (#946: the 7 s open was one step, `quick_check`).
+    pub fn take_open_steps() -> Vec<(&'static str, f64)> {
+        std::mem::take(&mut *OPEN_STEPS.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     /// Testable core of `open_default`. `label_defaults` is the app-level
     /// default label names file (seeded with built-ins when absent).
     pub fn open_at(db_path: &Path, label_defaults: Option<&Path>) -> Result<(Self, Option<String>)> {
         let mut recovery = None;
+        let mut step = std::time::Instant::now();
         let mut damaged: Option<DamageNote> = None;
 
         // A corrupt catalog is set aside, never silently zeroed (the old
@@ -1700,20 +1706,32 @@ impl Catalog {
                     db_path.display()
                 )
             })?;
+            note_open_step("first-page check", &mut step);
             if let Some(why) = verdict {
-                let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
-                let aside = db_path.with_extension(format!("slcat.corrupt-{ts}"));
-                Self::set_aside(db_path, &aside).map_err(|e| {
-                    anyhow::anyhow!(
+                // The marker goes down BEFORE the first move, carrying the name the set-aside will use (#965). A kill anywhere in the set-aside then
+                // leaves the marker and the catalog in place, and the next open judges it damaged whatever the catalog shows on its own (it may have
+                // lost only its log) and redoes the set-aside under the SAME name, so the catalog and its -wal and -shm end up side by side.
+                let (marked_why, marked_aside) = read_failed_check_marker(db_path);
+                let had_marker = marked_why.is_some();
+                let aside = marked_aside.filter(|a| !a.exists()).unwrap_or_else(|| db_path.with_extension(format!("slcat.corrupt-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"))));
+                let ts = aside.file_name().and_then(|n| n.to_str()).and_then(|n| n.rsplit_once(".corrupt-")).map(|(_, ts)| ts.to_string()).unwrap_or_default();
+                let _ = Self::record_failed_check(db_path, &format!("{}\naside={}", marked_why.as_deref().unwrap_or(&why).trim(), aside.display()));
+                if let Err((e, restored)) = Self::set_aside(db_path, &aside) {
+                    if restored && !had_marker {
+                        let _ = std::fs::remove_file(failed_check_marker(db_path)); // nothing moved and nothing was marked before: leave it as it was
+                    }
+                    return Err(anyhow::anyhow!(
                         "Storylight's catalog at {} is damaged ({why}) and could not be set aside ({e:#}). Nothing was deleted. Close anything that has the file open and start again.",
                         db_path.display()
-                    )
-                })?;
+                    ));
+                }
+                let _ = std::fs::remove_file(failed_check_marker(db_path)); // the marker's work is done; the set-aside copy is kept
                 recovery = Some(format!("catalog failed its integrity check ({why}); set aside as {} and rebuilt fresh", aside.display()));
-                damaged = Some(DamageNote { why, aside: aside.to_string_lossy().into_owned(), at: ts.to_string() });
+                damaged = Some(DamageNote { why, aside: aside.to_string_lossy().into_owned(), at: ts });
             }
         }
 
+        Self::set_aside_strays(db_path);
         let conn = Connection::open(db_path)
             .with_context(|| format!("open catalog at {}", db_path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -1734,7 +1752,9 @@ impl Catalog {
         // the steps this catalog has not seen, stamps each after it commits,
         // and refuses a catalog from a newer build (finding #12).
         let mut conn = conn;
+        note_open_step("pragmas", &mut step);
         schema::migrate(&mut conn, db_path)?;
+        note_open_step("migrate", &mut step);
         // The files an older build left beside the catalog (.bak1-3, .pre-v<N>) go into catalog-backups\ (#88).
         let adopted = backup::adopt_old(db_path, chrono::Local::now().naive_local());
         if adopted > 0 {
@@ -1743,7 +1763,9 @@ impl Catalog {
 
         // The read pool opens after the write connection has established WAL +
         // the -shm file, so the read-only connections can attach to it.
+        note_open_step("backups", &mut step);
         let readers = ReadPool::open(db_path, READ_POOL_SIZE)?;
+        note_open_step("read pool", &mut step);
         let checkpointer = std::sync::Arc::new(checkpoint::Checkpointer::new(db_path));
         let thread = {
             let cp = checkpointer.clone();
@@ -1954,19 +1976,32 @@ impl Catalog {
         Ok(())
     }
 
-    /// `Ok(None)`: the catalog is sound. `Ok(Some(why))`: it is damaged (SQLite says the file is corrupt or not a database, or
-    /// `quick_check` finds a problem). `Err`: it could not be checked (a lock that did not clear, an unreadable file), which is
-    /// no verdict on the catalog.
+    /// The verdict at OPEN (#949): only what is found without reading the file. A catalog a check left a marker for on the last launch
+    /// ([`Catalog::record_failed_check`]) is damaged; a file SQLite will not read its first page of is damaged (`NotADatabase`, `Corrupt`);
+    /// one that could not be read for another reason (locked, a disk error) is `Err`. The whole-file `quick_check` is NOT run here: it
+    /// took 7.4 s on a 319 MB catalog and held the splash back; it runs after the launch ([`Catalog::background_check`]).
+    /// `Ok(None)`: no sign of damage. `Ok(Some(why))`: damaged.
     fn integrity_verdict(db_path: &Path) -> Result<Option<String>> {
         use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
         let damaged = |e: &rusqlite::Error| matches!(e, rusqlite::Error::SqliteFailure(f, _) if matches!(f.code, DatabaseCorrupt | NotADatabase));
+        let marked = read_failed_check_marker(db_path).0;
         let conn = Connection::open(db_path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        // `quick_check`, not `integrity_check`, on every open (finding #24):
-        // it runs on launch, and the full check is O(DB) — it re-walks index vs.
-        // content for the whole file. `quick_check` skips that cross-verification
-        // (the expensive part) while still catching structural corruption, which
-        // is what the rebuild-fresh recovery path below actually acts on.
+        match conn.query_row("PRAGMA schema_version", [], |r| r.get::<_, i64>(0)) {
+            Ok(_) => Ok(marked.map(|why| format!("found on the last launch: {}", why.trim()))),
+            Err(e) if damaged(&e) => Ok(Some(e.to_string())),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The whole-file check (#949), for a thread after the launch: `PRAGMA quick_check` on a connection of its own (`quick_check`, not
+    /// `integrity_check`, finding #24: it skips the index cross-verification and still finds the structural damage the rebuild acts on).
+    /// `Ok(None)`: sound. `Ok(Some(why))`: damaged. Reads the whole file: seconds on a large catalog, so never on the launch path.
+    pub fn background_check(db_path: &Path) -> Result<Option<String>> {
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        let damaged = |e: &rusqlite::Error| matches!(e, rusqlite::Error::SqliteFailure(f, _) if matches!(f.code, DatabaseCorrupt | NotADatabase));
+        let conn = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         match conn.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)) {
             Ok(v) if v == "ok" => Ok(None),
             Ok(v) => Ok(Some(format!("quick_check: {v}"))),
@@ -1975,22 +2010,86 @@ impl Catalog {
         }
     }
 
+    /// A background check found damage: leave a marker beside the catalog, so the NEXT open sets it aside and rebuilds, as an open that
+    /// found the damage itself would (the live catalog cannot be moved while it is open). The marker is a small text file with the verdict;
+    /// the open removes it once the damaged catalog is set aside. Nothing is deleted here.
+    pub fn record_failed_check(db_path: &Path, why: &str) -> std::io::Result<()> {
+        std::fs::write(failed_check_marker(db_path), why)
+    }
+
     /// Move the damaged catalog and its -wal and -shm to `aside` (and `aside-wal`, `aside-shm`). Nothing is deleted; if the
     /// catalog itself cannot be moved nothing has changed.
-    fn set_aside(db_path: &Path, aside: &Path) -> Result<()> {
+    /// On failure the error says whether everything moved so far was put back (then nothing has changed).
+    fn set_aside(db_path: &Path, aside: &Path) -> std::result::Result<(), (anyhow::Error, bool)> {
         let beside = |p: &Path, suffix: &str| {
             let mut s = p.as_os_str().to_owned();
             s.push(suffix);
             PathBuf::from(s)
         };
-        std::fs::rename(db_path, aside).with_context(|| format!("move {} to {}", db_path.display(), aside.display()))?;
+        // The log and the shared-memory file go FIRST, the catalog last (#965): a kill between the moves then leaves the catalog in place, and
+        // the failed-check marker the caller wrote first makes the next open redo the set-aside under the same name (the catalog may pass its
+        // check alone, having lost only its log). The other order left a log beside NO catalog, which a fresh catalog's open could replay.
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
         for suffix in ["-wal", "-shm"] {
             let from = beside(db_path, suffix);
             if from.exists() {
-                std::fs::rename(&from, beside(aside, suffix)).with_context(|| format!("move {}", from.display()))?;
+                let to = Self::free_name(&beside(aside, suffix));
+                if let Err(e) = std::fs::rename(&from, &to) {
+                    let restored = Self::move_back(&moved);
+                    return Err((anyhow::Error::new(e).context(format!("move {}", from.display())), restored));
+                }
+                moved.push((from, to));
             }
         }
+        let aside = Self::free_name(aside);
+        if let Err(e) = std::fs::rename(db_path, &aside) {
+            let restored = Self::move_back(&moved); // the catalog could not be moved: put its log back, so nothing has changed
+            return Err((anyhow::Error::new(e).context(format!("move {} to {}", db_path.display(), aside.display())), restored));
+        }
         Ok(())
+    }
+
+    /// `path` if nothing is there, else `path.2`, `path.3`, ...: a set-aside never replaces what is already under a name (on Windows a rename
+    /// replaces its target, and a redo may find the first try's log under the very name it wants; #965).
+    fn free_name(path: &Path) -> PathBuf {
+        if !path.exists() {
+            return path.to_path_buf();
+        }
+        (2..)
+            .map(|n| {
+                let mut s = path.as_os_str().to_owned();
+                s.push(format!(".{n}"));
+                PathBuf::from(s)
+            })
+            .find(|p| !p.exists())
+            .expect("an unused name")
+    }
+
+    /// Put files moved by [`Self::set_aside`] back where they were (best effort: a failure leaves them where they are, and nothing is deleted).
+    /// Returns whether every one went back.
+    fn move_back(moved: &[(PathBuf, PathBuf)]) -> bool {
+        moved.iter().rev().fold(true, |all, (from, to)| std::fs::rename(to, from).is_ok() && all)
+    }
+
+    /// A -wal or -shm beside a catalog that is not there (a kill during an older build's set-aside, or a copied-away catalog) would be replayed into
+    /// the fresh catalog the open is about to make. They are moved aside under a name that says so, never deleted (#965).
+    fn set_aside_strays(db_path: &Path) {
+        if db_path.exists() {
+            return;
+        }
+        let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        for suffix in ["-wal", "-shm"] {
+            let mut s = db_path.as_os_str().to_owned();
+            s.push(suffix);
+            let from = PathBuf::from(s);
+            if from.exists() {
+                let mut to = from.as_os_str().to_owned();
+                to.push(format!(".stray-{ts}"));
+                if let Err(e) = std::fs::rename(&from, PathBuf::from(&to)) {
+                    eprintln!("catalog: could not set aside the stray {}: {e}", from.display());
+                }
+            }
+        }
     }
 
     /// The write connection. Every INSERT/UPDATE/DELETE and every transaction
@@ -2879,7 +2978,30 @@ impl Catalog {
             )?,
             None => conn.query_row(COLS, [], row)?,
         };
-        Ok((p.unwrap_or(0), l.unwrap_or(0)))
+        let (mut p, mut l) = (p.unwrap_or(0), l.unwrap_or(0));
+        // #925: a photo is counted by the shape it SHOWS, not the camera's: a crop and the quarter turns of its edit move it between the two
+        let crops = self.crops_under(dir)?;
+        if !crops.is_empty() {
+            for (path, (w, h)) in self.dims_under(dir)? {
+                let Some(c) = crops.get(&path) else { continue };
+                let raw_portrait = h > w;
+                let (mut sw, mut sh) = (w as f32, h as f32);
+                if (c[4] as i32) % 2 == 1 {
+                    std::mem::swap(&mut sw, &mut sh);
+                }
+                sw *= 1.0 - c[0] - c[2];
+                sh *= 1.0 - c[1] - c[3];
+                let shown_portrait = sh > sw;
+                if raw_portrait && !shown_portrait {
+                    p = p.saturating_sub(1);
+                    l += 1;
+                } else if !raw_portrait && shown_portrait {
+                    l = l.saturating_sub(1);
+                    p += 1;
+                }
+            }
+        }
+        Ok((p, l))
     }
 
     /// Set (or clear, with 0) the flag on one photo path. One UPSERT.
@@ -5394,6 +5516,31 @@ mod tests {
     use super::{pathkey, prefix_upper};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// #965: the set-aside never REPLACES a file that is already under a name it wants (on Windows a rename replaces its target): a redo finds the
+    /// first try's log under the aside name, and a log made since beside the catalog; the first stays byte for byte and the new one goes to a free name.
+    #[test]
+    fn the_set_aside_never_replaces_a_file_already_under_the_aside_name() {
+        let d = std::env::temp_dir().join(format!("sl-set-aside-no-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (db, aside) = (d.join("c.slcat"), d.join("c.slcat.corrupt-1"));
+        std::fs::write(&db, b"the catalog").unwrap();
+        std::fs::write(d.join("c.slcat-wal"), b"a log made since").unwrap();
+        std::fs::write(d.join("c.slcat.corrupt-1-wal"), b"the first try's log").unwrap();
+        std::fs::write(&aside, b"an earlier catalog").unwrap();
+        super::Catalog::set_aside(&db, &aside).map_err(|e| e.0).unwrap();
+        let read = |n: &str| std::fs::read(d.join(n)).ok();
+        assert_eq!(read("c.slcat.corrupt-1-wal").as_deref(), Some(&b"the first try's log"[..]), "the first try's log is untouched");
+        assert_eq!(read("c.slcat.corrupt-1").as_deref(), Some(&b"an earlier catalog"[..]), "and so is a catalog already under the name");
+        let mut moved: Vec<Vec<u8>> = std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("c.slcat.corrupt-1")).map(|e| std::fs::read(e.path()).unwrap()).collect();
+        moved.sort();
+        for want in [&b"the catalog"[..], &b"a log made since"[..], &b"the first try's log"[..], &b"an earlier catalog"[..]] {
+            assert!(moved.iter().any(|m| m == want), "{:?} survives under some set-aside name", String::from_utf8_lossy(want));
+        }
+        assert!(!db.exists() && !d.join("c.slcat-wal").exists(), "both moved off the live names");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     static LOCK_HELD_AT_READ: AtomicUsize = AtomicUsize::new(0);
     static LOCK_FREE_AT_READ: AtomicUsize = AtomicUsize::new(0);
 
@@ -6040,4 +6187,29 @@ mod backup_tests {
         assert!(backup::verify(&empty_db).unwrap_err().to_string().contains("missing"), "a database without a catalog's tables");
         let _ = std::fs::remove_dir_all(&d);
     }
+}
+
+/// The steps of the last `open_at`, with their milliseconds ([`Catalog::take_open_steps`]).
+static OPEN_STEPS: Mutex<Vec<(&'static str, f64)>> = Mutex::new(Vec::new());
+
+/// Record how long the step that just ended took, and start timing the next.
+fn note_open_step(name: &'static str, since: &mut std::time::Instant) {
+    OPEN_STEPS.lock().unwrap_or_else(|e| e.into_inner()).push((name, since.elapsed().as_secs_f64() * 1000.0));
+    *since = std::time::Instant::now();
+}
+
+/// The marker a failed background check leaves beside the catalog ([`Catalog::record_failed_check`]).
+/// The failed-check marker's text: the reason (None when there is no marker) and, when a set-aside was started, the name it chose (the line
+/// `aside=<path>`).
+fn read_failed_check_marker(db_path: &Path) -> (Option<String>, Option<PathBuf>) {
+    let Ok(text) = std::fs::read_to_string(failed_check_marker(db_path)) else { return (None, None) };
+    let aside = text.lines().find_map(|l| l.strip_prefix("aside=")).map(|p| PathBuf::from(p.trim()));
+    let why = text.lines().filter(|l| !l.starts_with("aside=")).collect::<Vec<_>>().join("\n");
+    (Some(why), aside)
+}
+
+fn failed_check_marker(db_path: &Path) -> PathBuf {
+    let mut s = db_path.as_os_str().to_owned();
+    s.push(".check-failed");
+    PathBuf::from(s)
 }

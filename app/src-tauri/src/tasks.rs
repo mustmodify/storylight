@@ -200,8 +200,23 @@ pub fn set_total(id: u64, total: usize) {
     emit(true);
 }
 
-/// Mark a running task as held by the throttle (or released from it).
-fn set_waiting(id: u64, waiting: bool) {
+/// The health pauses going on now (#976): the task, since when, why, and whether its collection was on screen when it began. A pause is
+/// written as one `sched.wait` line when it ends (it replaces the `health.pause.start` / `health.pause.end` pair).
+static PAUSES: Mutex<Vec<(u64, Instant, &'static str, Option<bool>)>> = Mutex::new(Vec::new());
+/// The collection a task works on, where it says (#976: for "on screen" at a pause).
+static SUBJECTS: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+
+/// Say which collection a task works on, so its health pauses know whether the user was looking at it.
+pub fn set_subject(task: u64, collection_path: &str) {
+    if let Ok(mut v) = SUBJECTS.lock() {
+        v.retain(|(t, _)| *t != task);
+        v.push((task, collection_path.to_string()));
+    }
+}
+
+/// Mark a running task as held by the throttle (or released from it). `reason` names what holds it (`health:red`, `disk-full`) when
+/// this is the throttle's own pause, which is measured (#976); the work queue's hold, which its jobs measure themselves, passes `None`.
+fn set_waiting(id: u64, waiting: bool, reason: Option<&'static str>) {
     let mut kind = None;
     if let Ok(mut v) = TASKS.lock() {
         if let Some(t) = v.iter_mut().find(|t| t.id == id) {
@@ -211,9 +226,29 @@ fn set_waiting(id: u64, waiting: bool) {
             t.waiting = waiting;
         }
     }
-    // the event log (#818): a health pause starts when the throttle holds a task and ends when it lets it go
+    // the event log (#976): a health pause is one `sched.wait` line, written when the throttle lets the task go
     if let Some(kind) = kind {
-        crate::page_events::event(crate::applog::Event::new(if waiting { "health.pause.start" } else { "health.pause.end" }).extra(serde_json::json!({ "kind": kind, "task": id })));
+        let subject = SUBJECTS.lock().ok().and_then(|v| v.iter().find(|(t, _)| *t == id).map(|(_, s)| s.clone()));
+        let on_screen = || subject.as_deref().and_then(crate::work::collection_on_screen);
+        if waiting {
+            if let (Some(reason), Ok(mut p)) = (reason, PAUSES.lock()) {
+                p.retain(|x| x.0 != id);
+                p.push((id, Instant::now(), reason, on_screen()));
+            }
+        } else if let Some((_, since, why, started_on_screen)) = PAUSES.lock().ok().and_then(|mut p| p.iter().position(|x| x.0 == id).map(|i| p.remove(i))) {
+            crate::sched_wait::record(&crate::sched_wait::Wait {
+                kind: &kind,
+                subject_kind: if subject.is_some() { "collection" } else { "none" },
+                subject: subject.as_deref().unwrap_or(""),
+                collection: "",
+                place: "none",
+                reason: why,
+                on_screen_start: started_on_screen,
+                on_screen_end: on_screen(),
+                waited_ms: since.elapsed().as_secs_f64() * 1000.0,
+                ran_ms: None,
+            });
+        }
     }
     emit(true);
 }
@@ -227,6 +262,12 @@ pub fn fail(id: u64, err: &str) {
 }
 
 fn end(id: u64, state: &str, detail: &str) {
+    if let Ok(mut v) = SUBJECTS.lock() {
+        v.retain(|(t, _)| *t != id);
+    }
+    if let Ok(mut p) = PAUSES.lock() {
+        p.retain(|x| x.0 != id);
+    }
     let mut line = None;
     let mut label = None;
     let mut ended: Option<(String, f64, usize, usize)> = None;
@@ -400,14 +441,62 @@ impl Drop for Active {
 /// tiles from saturating disk and CPU; cache hits acquire nothing.
 static GPU_DECODE_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
+/// A decode permit, from whichever gate this launch uses (#987): the plain semaphore, or the ranked gate when
+/// `STORYLIGHT_RANKED_PERMITS=1`. Held for the decode and dropped; nothing reads inside it.
+#[allow(dead_code)]
+pub enum Admission {
+    Plain(tokio::sync::SemaphorePermit<'static>),
+    Ranked(crate::ranked_gate::RankedPermit),
+}
+
+/// The same four permits as [`GPU_DECODE_SEM`], handed to the best-placed waiter instead of the first (#987). Used instead of it, never
+/// beside it, so there are never more than four.
+static GPU_RANKED: crate::ranked_gate::RankedGate = crate::ranked_gate::RankedGate::new(4, crate::work::permit_rank, storylight_metrics::place::PASS_OVER_CAP);
+
 /// Acquire an admission permit for `resource`, held for as long as the returned
 /// guard lives. Uncapped resources return `None` immediately (nothing to hold).
-pub async fn acquire(resource: Resource) -> Option<tokio::sync::SemaphorePermit<'static>> {
+pub async fn acquire(resource: Resource) -> Option<Admission> {
+    acquire_as(resource, "other", None).await
+}
+
+/// [`acquire`] that also counts how long the permit took (#976): `kind` is what is waiting (`thumb`, `rendered`, `fill`) and `photo`
+/// its photo, so the roll-up can say whether the tile was on screen when it asked and when it was served. The wait is counted apart
+/// from the decode that follows. Cost per wait: two on-screen lookups (no allocation after a thread's first), two clock reads and
+/// four atomic adds.
+pub async fn acquire_as(resource: Resource, kind: &'static str, photo: Option<&str>) -> Option<Admission> {
     match resource {
         Resource::GpuDecode => {
             let queued = storylight_flight::now_us();
-            let permit = GPU_DECODE_SEM.acquire().await.ok();
+            let began = Instant::now();
+            let on_screen_start = photo.and_then(crate::work::photo_on_screen);
+            if let Some(p) = photo {
+                crate::sched_wait::note_run(kind, p); // #985: a cold decode of this kind for this photo, and was it done before
+            }
+            let permit = if crate::ranked_gate::ranked_on() {
+                Some(Admission::Ranked(GPU_RANKED.acquire(photo).await))
+            } else {
+                GPU_DECODE_SEM.acquire().await.ok().map(Admission::Plain)
+            };
             storylight_flight::record_over("queue.gpu-decode", "wait", queued, QUEUE_SPAN_MIN_US); // the timeline's Waiting lane (#817)
+            let waited_ms = began.elapsed().as_secs_f64() * 1000.0;
+            let on_screen_end = photo.and_then(crate::work::photo_on_screen);
+            if waited_ms > crate::sched_wait::LINE_OVER_MS && !crate::sched_wait::ROLLED_ONLY.contains(&kind) {
+                // a kind that gets its own line (the path is hashed, not logged); the rare long wait, so building it is fine
+                crate::sched_wait::record(&crate::sched_wait::Wait {
+                    kind,
+                    subject_kind: "photo",
+                    subject: &storylight_ingest::pathkey::canon(photo.unwrap_or("")),
+                    collection: "",
+                    place: "permit",
+                    reason: "permit-busy",
+                    on_screen_start,
+                    on_screen_end,
+                    waited_ms,
+                    ran_ms: None,
+                });
+            } else {
+                crate::sched_wait::count(kind, on_screen_start, on_screen_end, waited_ms);
+            }
             permit
         }
         Resource::IndexCpu | Resource::CatalogWrite | Resource::Io => None,
@@ -441,9 +530,9 @@ impl ScoreFor for Health {
     fn score_for(&self, resource: Resource) -> Score {
         let own = match resource {
             Resource::IndexCpu => self.processor.score,
-            Resource::GpuDecode => self.gpu.score,
+            Resource::GpuDecode => self.vram_pressure.score,
             // A catalog write and plain I/O are bounded by the disk, not the CPU/GPU.
-            Resource::CatalogWrite | Resource::Io => self.storage.score,
+            Resource::CatalogWrite | Resource::Io => self.disk_free.score,
         };
         storylight_metrics::worst([own, self.memory.score])
     }
@@ -587,9 +676,9 @@ impl RedClock {
         }
         // Hysteresis: a score hovering at the red line would otherwise flip the
         // banner on and off with every sample.
-        self.disk_full = match health.storage.score.points() {
+        self.disk_full = match health.disk_free.score.points() {
             None => false,
-            Some(_) if health.storage.score.band() == Band::Red => true,
+            Some(_) if health.disk_free.score.band() == Band::Red => true,
             Some(p) => self.disk_full && p < DISK_FULL_CLEARS_AT,
         };
     }
@@ -659,6 +748,11 @@ pub fn red_notice(health: &Health) -> Option<RedNotice> {
 /// ([`red_notice`]). Runs on the caller's blocking thread (it sleeps); never
 /// call it on the async runtime.
 fn throttle_for_job(resource: Resource, class: Class, task: u64, writes_disk: bool) {
+    // No chore while the splash is up (splash.rs): it would compete with the splash's animation for the processor, the GPU
+    // and the disks (the 12-11 launch read the spinning M: drive at once). The user's own work is not held.
+    if class == Class::Chore {
+        crate::splash::wait();
+    }
     throttle_with(
         resource,
         class,
@@ -743,7 +837,7 @@ impl Drop for RedHold {
 /// Mark a running task as held by the throttle (or released from it), for the
 /// Tasks panel.
 pub fn mark_waiting(id: u64, waiting: bool) {
-    set_waiting(id, waiting);
+    set_waiting(id, waiting, None);
 }
 
 /// How long to sleep between health re-checks while red.
@@ -800,7 +894,7 @@ fn throttle_with(
                         paused_at_us = storylight_flight::now_us();
                     }
                     waiter = Some((RedWaiter::new(counted_on), counted_on));
-                    set_waiting(task, true);
+                    set_waiting(task, true, Some(if held_for_disk { "disk-full" } else { "health:red" }));
                     if first {
                         crate::bus_bridge::publish(
                             "job.throttle.waiting",
@@ -821,7 +915,7 @@ fn throttle_with(
     // Leaving the throttle releases the waiter slot (its Drop) before the work runs.
     if waiter.take().is_some() {
         storylight_flight::record_over("health.pause", "wait", paused_at_us, 0);
-        set_waiting(task, false);
+        set_waiting(task, false, None);
         crate::bus_bridge::publish(
             "job.throttle.started",
             serde_json::json!({ "resource": resource, "waitedMs": start.elapsed().as_millis() as u64 }),
@@ -1229,8 +1323,8 @@ mod throttle_tests {
         Health {
             processor: metric("processor", cpu),
             memory: metric("memory", mem),
-            storage: metric("storage", 4.0),
-            gpu: metric("gpu", 4.0),
+            disk_free: metric("disk_free", 4.0),
+            vram_pressure: metric("vram_pressure", 4.0),
             available_memory: 0,
         }
     }
@@ -1352,7 +1446,7 @@ mod throttle_tests {
         // fix a full disk, so there is no 15-minute delay for this one.
         let t0 = Instant::now();
         let mut full = health(4.0, 4.0);
-        full.storage = metric("storage", 0.0); // nearly full -> red
+        full.disk_free = metric("disk_free", 0.0); // nearly full -> red
         let mut clock = RedClock::default();
         clock.observe(&full, t0);
         let mut io = [0; 4];
@@ -1407,7 +1501,7 @@ mod throttle_tests {
         // ...which is what makes the banner say "disk"
         let mut clock = RedClock::default();
         let mut sample = health(4.0, 4.0);
-        sample.storage = metric("storage", 0.2);
+        sample.disk_free = metric("disk_free", 0.2);
         clock.observe(&sample, Instant::now());
         let mut counted = [0; 4];
         counted[slot(Resource::CatalogWrite)] = waiters();
@@ -1474,12 +1568,12 @@ mod throttle_tests {
         let mut clock = RedClock::default();
         for points in [4.0f32, 2.5, 1.5, 0.9] {
             let mut h = health(4.0, 4.0);
-            h.storage = metric("storage", points);
+            h.disk_free = metric("disk_free", points);
             clock.observe(&h, t0);
             assert!(!clock.disk_full, "storage at {points} is not a full disk");
         }
         let mut h = health(4.0, 4.0);
-        h.storage = metric("storage", 0.2);
+        h.disk_free = metric("disk_free", 0.2);
         clock.observe(&h, t0);
         assert!(clock.disk_full, "a red storage score is");
     }
@@ -1491,7 +1585,7 @@ mod throttle_tests {
         io[slot(Resource::Io)] = 1;
         let disk = |points: f32| {
             let mut h = health(4.0, 4.0);
-            h.storage = metric("storage", points);
+            h.disk_free = metric("disk_free", points);
             h
         };
         let mut clock = RedClock::default();
@@ -1742,5 +1836,25 @@ mod progress_tests {
         set_total(id, 7);
         assert_eq!(total_of(), Some(7));
         task.finish("ok");
+    }
+
+    /// #976: a health pause is one measured wait: the pause's length goes into the roll-up under the task's kind when the throttle lets it
+    /// go; the work queue's own hold (`mark_waiting`) is not counted here (its jobs measure themselves).
+    #[test]
+    fn a_health_pause_is_counted_as_a_wait_of_the_tasks_kind_when_it_ends() {
+        let id = start(&Spec { kind: "tags", label: "t".into(), resource: Resource::Io, class: Class::Chore, total: 0, writes_disk: false });
+        mark_waiting(id, true);
+        mark_waiting(id, false);
+        assert!(crate::sched_wait::rollup_lines_of(Duration::from_secs(1), Some("tags")).is_empty(), "the queue's hold is not a throttle pause");
+        set_waiting(id, true, Some("health:red"));
+        std::thread::sleep(Duration::from_millis(30));
+        set_waiting(id, false, None);
+        let lines = crate::sched_wait::rollup_lines_of(Duration::from_secs(1), Some("tags"));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["count"].as_u64(), Some(1));
+        assert!(lines[0]["max_ms"].as_u64().unwrap() >= 30, "{}", lines[0]);
+        set_waiting(id, false, None); // nothing pending: no second count
+        assert!(crate::sched_wait::rollup_lines_of(Duration::from_secs(1), Some("tags")).is_empty());
+        finish(id, "done");
     }
 }

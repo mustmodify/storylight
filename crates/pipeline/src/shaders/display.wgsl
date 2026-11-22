@@ -213,11 +213,12 @@ fn crop_guides(c: vec3<f32>, t: vec2<f32>, crop: vec4<f32>) -> vec3<f32> {
     return col;
 }
 
-// A 5×7 pixel font for the zoom trail's size labels and the zoom percentage — just what they need:
-// 0-9, then '×' (10), space (11), '%' (12) and '.' (13). Seven rows per glyph, top first, 5 bits
+// A 5×7 pixel font for the zoom trail's size labels and the zoom badge — just what they need:
+// 0-9, then '×' (10), space (11), '%' (12) and '.' (13); the badge's words (#958) add '·' (14), '▸' (15), '…' (16), '(' (17), ')' (18),
+// 'R' (19), 'a'-'z' (20-45), '+' (46) and '-' (47). The label band reads only the first fourteen. Seven rows per glyph, top first, 5 bits
 // per row with the leftmost pixel in bit 4. A font file and a text renderer
 // would be a lot of machinery for twelve glyphs.
-var<private> FONT: array<u32, 98> = array<u32, 98>(
+var<private> FONT: array<u32, 336> = array<u32, 336>(
     0x0Eu, 0x11u, 0x13u, 0x15u, 0x19u, 0x11u, 0x0Eu, // 0
     0x04u, 0x0Cu, 0x04u, 0x04u, 0x04u, 0x04u, 0x0Eu, // 1
     0x0Eu, 0x11u, 0x01u, 0x02u, 0x04u, 0x08u, 0x1Fu, // 2
@@ -232,11 +233,55 @@ var<private> FONT: array<u32, 98> = array<u32, 98>(
     0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, // space
     0x19u, 0x19u, 0x02u, 0x04u, 0x08u, 0x13u, 0x13u, // %
     0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x0Cu, 0x0Cu, // .
+    0x00u, 0x00u, 0x00u, 0x04u, 0x00u, 0x00u, 0x00u, // ·
+    0x10u, 0x18u, 0x1Cu, 0x1Eu, 0x1Cu, 0x18u, 0x10u, // ▸
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x15u, // …
+    0x02u, 0x04u, 0x08u, 0x08u, 0x08u, 0x04u, 0x02u, // (
+    0x08u, 0x04u, 0x02u, 0x02u, 0x02u, 0x04u, 0x08u, // )
+    0x1Eu, 0x11u, 0x11u, 0x1Eu, 0x14u, 0x12u, 0x11u, // R
+    0x00u, 0x00u, 0x0Eu, 0x01u, 0x0Fu, 0x11u, 0x0Fu, // a
+    0x10u, 0x10u, 0x16u, 0x19u, 0x11u, 0x11u, 0x1Eu, // b
+    0x00u, 0x00u, 0x0Eu, 0x10u, 0x10u, 0x11u, 0x0Eu, // c
+    0x01u, 0x01u, 0x0Du, 0x13u, 0x11u, 0x11u, 0x0Fu, // d
+    0x00u, 0x00u, 0x0Eu, 0x11u, 0x1Fu, 0x10u, 0x0Eu, // e
+    0x06u, 0x09u, 0x08u, 0x1Cu, 0x08u, 0x08u, 0x08u, // f
+    0x00u, 0x0Fu, 0x11u, 0x11u, 0x0Fu, 0x01u, 0x0Eu, // g
+    0x10u, 0x10u, 0x16u, 0x19u, 0x11u, 0x11u, 0x11u, // h
+    0x04u, 0x00u, 0x0Cu, 0x04u, 0x04u, 0x04u, 0x0Eu, // i
+    0x02u, 0x00u, 0x06u, 0x02u, 0x02u, 0x12u, 0x0Cu, // j
+    0x10u, 0x10u, 0x12u, 0x14u, 0x18u, 0x14u, 0x12u, // k
+    0x0Cu, 0x04u, 0x04u, 0x04u, 0x04u, 0x04u, 0x0Eu, // l
+    0x00u, 0x00u, 0x1Au, 0x15u, 0x15u, 0x15u, 0x15u, // m
+    0x00u, 0x00u, 0x16u, 0x19u, 0x11u, 0x11u, 0x11u, // n
+    0x00u, 0x00u, 0x0Eu, 0x11u, 0x11u, 0x11u, 0x0Eu, // o
+    0x00u, 0x00u, 0x1Eu, 0x11u, 0x1Eu, 0x10u, 0x10u, // p
+    0x00u, 0x00u, 0x0Fu, 0x11u, 0x0Fu, 0x01u, 0x01u, // q
+    0x00u, 0x00u, 0x16u, 0x19u, 0x10u, 0x10u, 0x10u, // r
+    0x00u, 0x00u, 0x0Fu, 0x10u, 0x0Eu, 0x01u, 0x1Eu, // s
+    0x08u, 0x08u, 0x1Cu, 0x08u, 0x08u, 0x09u, 0x06u, // t
+    0x00u, 0x00u, 0x11u, 0x11u, 0x11u, 0x13u, 0x0Du, // u
+    0x00u, 0x00u, 0x11u, 0x11u, 0x11u, 0x0Au, 0x04u, // v
+    0x00u, 0x00u, 0x11u, 0x11u, 0x15u, 0x15u, 0x0Au, // w
+    0x00u, 0x00u, 0x11u, 0x0Au, 0x04u, 0x0Au, 0x11u, // x
+    0x00u, 0x00u, 0x11u, 0x11u, 0x0Fu, 0x01u, 0x0Eu, // y
+    0x00u, 0x00u, 0x1Fu, 0x02u, 0x04u, 0x08u, 0x1Fu, // z
+    0x00u, 0x04u, 0x04u, 0x1Fu, 0x04u, 0x04u, 0x00u, // +
+    0x00u, 0x00u, 0x00u, 0x1Fu, 0x00u, 0x00u, 0x00u, // -
 );
 
 fn label_code(i: u32) -> u32 {
     let word = select(u32(params.label.x), u32(params.label.y), i >= 6u);
     return (word >> (4u * (i % 6u))) & 15u;
+}
+
+// The badge's glyph codes (#958): six bits each, four to a float, twelve floats in badge_a, badge_b and badge_c; 63 ends the text.
+fn badge_code(i: u32) -> u32 {
+    var w = array<f32, 12>(
+        params.badge_a.x, params.badge_a.y, params.badge_a.z, params.badge_a.w,
+        params.badge_b.x, params.badge_b.y, params.badge_b.z, params.badge_b.w,
+        params.badge_c.x, params.badge_c.y, params.badge_c.z, params.badge_c.w,
+    );
+    return (u32(w[i / 4u]) >> (6u * (i % 4u))) & 63u;
 }
 
 // The zoom trail's size label: light text centred in a dark band under a pane.
@@ -284,8 +329,8 @@ fn badge_over(pos: vec2<f32>, col: vec4<f32>) -> vec4<f32> {
         return col;
     }
     var n = 0u;
-    for (var i = 0u; i < 12u; i = i + 1u) {
-        if (label_code(i) == 15u) { break; }
+    for (var i = 0u; i < 48u; i = i + 1u) {
+        if (badge_code(i) == 63u) { break; }
         n = i + 1u;
     }
     let s = max(params.label.z, 1.0);
@@ -296,7 +341,7 @@ fn badge_over(pos: vec2<f32>, col: vec4<f32>) -> vec4<f32> {
         let cx = u32((t.x - f32(gi) * 6.0 * s) / s);
         let cy = u32(t.y / s);
         if (gi < n && cx < 5u && cy < 7u) {
-            let row = FONT[min(label_code(gi), 13u) * 7u + cy];
+            let row = FONT[min(badge_code(gi), 47u) * 7u + cy];
             if (((row >> (4u - cx)) & 1u) == 1u) {
                 return vec4<f32>(1.0, 1.0, 1.0, 1.0);
             }
@@ -457,7 +502,7 @@ fn photo_pixel(in: VsOut) -> vec4<f32> {
     // The mask being edited, drawn red over the photo (#147): display only, never in the histogram.
     let overlay = overlay_alpha();
     let ostyle = overlay_style();
-    let shown = overlay_which() > 0u && overlay_which() <= min(u32(params.masks.x), 8u);
+    let shown = overlay_which() > 0u && overlay_which() <= min(u32(params.masks.x), 16u);
     if (shown && (ostyle & 8u) != 0u && (ostyle & 4u) == 0u) {
         // a small selection (#855): everything away from it fades toward black, by the field the coverage readback made
         let dark = textureSampleLevel(fade_field, samp, clamp(t, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).r;

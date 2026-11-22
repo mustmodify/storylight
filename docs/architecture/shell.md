@@ -95,7 +95,7 @@ Everything the UI can ask Rust to do is a `#[tauri::command]` registered in
   end of the message bus: publish is a broadcast, request queues a request for
   its one receiver; backend messages reach the UI as one `bus://message`
   event). Most user actions are such requests, served by the receivers in
-  @app/src-tauri/src/mutations/ (topics: @docs/design/messaging.md).
+  @app/src-tauri/src/commands/ (topics: @docs/design/messaging.md).
 
 Not a Tauri command but also in-process: the MCP server
 (@app/src-tauri/src/mcp.rs), served over a named pipe to the thin

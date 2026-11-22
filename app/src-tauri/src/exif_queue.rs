@@ -14,6 +14,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 use storylight_catalog::Catalog;
 
@@ -39,6 +40,8 @@ pub struct Queue {
     paused: Vec<String>,
     /// The key of the paused pass now being resumed (one at a time).
     resuming: Option<String>,
+    /// When each paused collection went on the list (by key), so a resumed pass can say how long it waited (#976).
+    paused_at: Vec<(String, Instant)>,
 }
 
 impl Queue {
@@ -52,6 +55,7 @@ impl Queue {
         }
         for (lk, lp) in left {
             self.paused.retain(|x| key(x) != lk);
+            self.note_paused(&lp, Instant::now());
             self.paused.insert(0, lp);
         }
         self.paused.retain(|x| key(x) != k);
@@ -84,6 +88,7 @@ impl Queue {
                 self.open_exif_done = true;
             }
         } else if self.open.as_deref() != Some(k.as_str()) && !self.paused.iter().any(|x| key(x) == k) {
+            self.note_paused(path, Instant::now());
             self.paused.insert(0, path.to_string());
         }
     }
@@ -117,6 +122,21 @@ impl Queue {
         Some((path, stop))
     }
 
+    /// `path` went on the paused list at `now` (kept from the first time it did, until it is resumed).
+    fn note_paused(&mut self, path: &str, now: Instant) {
+        let k = key(path);
+        if !self.paused_at.iter().any(|(x, _)| *x == k) {
+            self.paused_at.push((k, now));
+        }
+    }
+
+    /// How long `path` sat on the paused list before it was resumed at `now` (#976), once.
+    pub fn take_paused_wait(&mut self, path: &str, now: Instant) -> Option<std::time::Duration> {
+        let k = key(path);
+        let i = self.paused_at.iter().position(|(x, _)| *x == k)?;
+        Some(now.saturating_duration_since(self.paused_at.remove(i).1))
+    }
+
     pub fn paused(&self) -> Vec<String> {
         self.paused.clone()
     }
@@ -130,6 +150,7 @@ impl Queue {
             if self.running.iter().any(|r| r.key == k) || self.open.as_deref() == Some(k.as_str()) || self.resuming.as_deref() == Some(k.as_str()) || self.paused.iter().any(|x| key(x) == k) {
                 continue;
             }
+            self.note_paused(p, Instant::now());
             self.paused.push(p.clone());
         }
     }
@@ -142,6 +163,7 @@ static QUEUE: Mutex<Queue> = Mutex::new(Queue {
     running: Vec::new(),
     paused: Vec::new(),
     resuming: None,
+    paused_at: Vec::new(),
 });
 static CATALOG: OnceLock<Arc<Catalog>> = OnceLock::new();
 
@@ -159,7 +181,13 @@ fn with<R>(f: impl FnOnce(&mut Queue) -> R) -> R {
 /// capture times, no brackets): 5,023 of JW's raws were in that state. Reads the catalog off the caller's thread.
 pub fn seed_from_catalog() {
     let Some(cat) = CATALOG.get().cloned() else { return };
-    std::thread::spawn(move || match cat.collections_lacking_camera_info() {
+    std::thread::spawn(move || {
+        // Not while the splash is up (splash.rs): at the 12-11 launch this pass read raws on the spinning M: drive at once.
+        let waiting_since = Instant::now();
+        crate::splash::wait();
+        let waited_ms = waiting_since.elapsed().as_secs_f64() * 1000.0;
+        crate::sched_wait::record(&crate::sched_wait::Wait { kind: "exif", subject_kind: "none", subject: "", collection: "", place: "none", reason: "splash", on_screen_start: None, on_screen_end: None, waited_ms, ran_ms: None }); // #976
+        match cat.collections_lacking_camera_info() {
         Ok(paths) => {
             if !paths.is_empty() {
                 crate::applog::proc(&format!("exif pass queue: {} collection(s) have raws without camera info", paths.len()));
@@ -168,6 +196,7 @@ pub fn seed_from_catalog() {
             resume_next();
         }
         Err(e) => crate::applog::warn("proc", &format!("exif pass queue: could not list the collections: {e:#}")),
+        }
     });
 }
 
@@ -197,6 +226,21 @@ pub fn idle() {
 /// Run the next paused pass, if it is time. Each resumed pass asks again when it ends, so they run one at a time.
 fn resume_next() {
     let Some((path, stop)) = with(|q| q.next_resume()) else { return };
+    // how long this collection's pass sat on the paused list (#976); not on screen when it was paused, perhaps by now
+    if let Some(waited) = with(|q| q.take_paused_wait(&path, Instant::now())) {
+        crate::sched_wait::record(&crate::sched_wait::Wait {
+            kind: "exif",
+            subject_kind: "collection",
+            subject: &key(&path),
+            collection: "",
+            place: "none",
+            reason: "paused-behind-open",
+            on_screen_start: Some(false),
+            on_screen_end: crate::work::collection_on_screen(&path),
+            waited_ms: waited.as_secs_f64() * 1000.0,
+            ran_ms: None,
+        });
+    }
     let Some(cat) = CATALOG.get().cloned() else {
         with(|q| q.finished(&path, &stop, true));
         return;
@@ -316,5 +360,18 @@ mod tests {
         assert!(q.next_resume().is_none(), "B is running");
         q.finished("E:/x/B", &b, true);
         assert_eq!(q.next_resume().map(|r| r.0), Some("E:/x/A".to_string()));
+    }
+
+    /// #976: a collection's wait on the paused list runs from the first time it went on it to its resume, and is told once.
+    #[test]
+    fn a_paused_collection_says_how_long_it_waited_once() {
+        use std::time::Duration;
+        let mut q = Queue::default();
+        let t0 = Instant::now();
+        q.note_paused("E:/Photos/A", t0);
+        q.note_paused("e:/photos/a/", t0 + Duration::from_secs(5)); // the same collection: the first time stands
+        assert_eq!(q.take_paused_wait("e:/photos/a", t0 + Duration::from_secs(9)), Some(Duration::from_secs(9)));
+        assert_eq!(q.take_paused_wait("e:/photos/a", t0 + Duration::from_secs(10)), None, "told once");
+        assert_eq!(q.take_paused_wait("e:/photos/never", t0), None);
     }
 }

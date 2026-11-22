@@ -356,7 +356,7 @@ pause pipe was a stopgap for.
   **Requests** (work that must happen, one receiver each, never dropped;
   the UI does not wait for the reply, except for `stack.set` and `stack.reset`,
   whose reply carries the groupings (CONTRIBUTING 6b)): the nine commands in
-  `app/src-tauri/src/commands/mod.rs`, whose ids are the topics:
+  `app/src-tauri/src/commands/list.rs`, whose ids are the topics:
   `photo.flag.set`, `stack.set`, `stack.name.set`, `stack.order.set`, `stack.reset`,
   `stack.cover.set`, `develop.set`, `history.undo` and `history.redo`. Each
   receiver makes the change, records it for undo and publishes the fact
