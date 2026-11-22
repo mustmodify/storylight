@@ -223,6 +223,37 @@ fn canon_eq(raw: &str, canonical: &str) -> bool {
     raw[..end].chars().map(|c| if c == '\\' { '/' } else { c.to_ascii_lowercase() }).eq(canonical.chars())
 }
 
+/// Where a request for a permit stands now, from the page's last report (#987): the place and the order within it, for the ranked gates
+/// (`ranked_gate`), read each time a permit frees. The photo in Develop, or one the page shows a hole for, is Now; the open stack's frames
+/// are on screen first (order 0), then the tiles in view in tile order (1 and up); the rest of the open collection; everything else. A request
+/// that names no photo, and every request before the page has reported anything, rank alike, so they go in arrival order. Allocation-free:
+/// borrowed lookups on the thread's key buffer.
+pub fn permit_rank(photo: Option<&str>) -> (storylight_metrics::place::Place, u64) {
+    use storylight_metrics::place::Place;
+    let Some(photo) = photo.filter(|p| !p.is_empty()) else { return (Place::Upkeep, u64::MAX) };
+    let guard = lock(&FOCUS);
+    let Some(f) = guard.as_ref() else { return (Place::Upkeep, u64::MAX) };
+    KEY_BUF.with(|b| {
+        let mut b = b.borrow_mut();
+        canon_into(&mut b, photo);
+        let k = b.as_str();
+        let open = f.open.contains(k);
+        if f.waiting.contains(k) || (f.develop && open) {
+            return (Place::Now, 0);
+        }
+        if open {
+            return (Place::OnScreen, 0);
+        }
+        if let Some(&tile) = f.visible.get(k) {
+            return (Place::OnScreen, 1 + tile);
+        }
+        match f.collection.as_deref() {
+            Some(c) if k.len() > c.len() && k.starts_with(c) && k.as_bytes()[c.len()] == b'/' => (Place::ThisCollection, u64::MAX),
+            _ => (Place::Elsewhere, u64::MAX),
+        }
+    })
+}
+
 /// Whether the collection at `path` is the one the user is looking at. `None` before the page has reported anything.
 pub fn collection_on_screen(path: &str) -> Option<bool> {
     let key = canon(path);
@@ -1436,6 +1467,28 @@ mod tests {
         assert_eq!(shadow_place("photo", "c:/a/7.cr3", "c:/a"), Some(Place::Now), "an attention message does not carry the waits, and does not clear them");
         assert!(set_waiting(&json!({ "paths": [] })));
         assert_eq!(shadow_place("photo", "c:/a/7.cr3", "c:/a"), Some(Place::ThisCollection), "the hole is gone");
+    }
+
+    /// #987: where a request for a permit stands, read from the page's report.
+    #[test]
+    fn a_request_for_a_permit_ranks_by_where_its_photo_is() {
+        use storylight_metrics::place::Place::*;
+        let _own = lock(&FOCUS_TEST);
+        *lock(&FOCUS) = None;
+        assert_eq!(permit_rank(Some("C:/a/1.cr3")), (Upkeep, u64::MAX), "before the page reports: all alike, so arrival order");
+        set_focus(&json!({ "screen": "library", "collection": "C:/a", "open": ["C:/a/1.cr3"], "visible": ["C:/a/5.cr3", "C:/a/6.cr3"] }));
+        set_waiting(&json!({ "paths": ["C:/z/9.cr3"] }));
+        assert_eq!(permit_rank(Some("C:\\z\\9.CR3")), (Now, 0), "a hole on screen waits for it");
+        assert_eq!(permit_rank(Some("c:/a/1.cr3")), (OnScreen, 0), "the open stack first");
+        assert_eq!(permit_rank(Some("C:/a/5.cr3")), (OnScreen, 1), "then the tiles in view, in tile order");
+        assert_eq!(permit_rank(Some("C:/a/6.cr3")), (OnScreen, 2));
+        assert_eq!(permit_rank(Some("C:/a/7.cr3")), (ThisCollection, u64::MAX), "the rest of the open collection");
+        assert_eq!(permit_rank(Some("C:/ab/7.cr3")), (Elsewhere, u64::MAX), "a folder that merely starts with the collection's name is not in it");
+        assert_eq!(permit_rank(Some("C:/b/1.cr3")), (Elsewhere, u64::MAX));
+        assert_eq!(permit_rank(None), (Upkeep, u64::MAX));
+        set_waiting(&json!({ "paths": [] }));
+        set_focus(&json!({ "screen": "develop", "current": "C:/a/3.cr3", "sequence": ["C:/a/3.cr3"], "index": 0 }));
+        assert_eq!(permit_rank(Some("C:/a/3.cr3")), (Now, 0), "the photo in front");
     }
 
     #[test]
