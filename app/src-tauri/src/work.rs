@@ -1095,6 +1095,7 @@ fn report_wait(job: &Job, w: &lib::work::WaitInfo, outcome: &StepOutcome, ran: D
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
     let waited = ms(w.waited) + ms(outcome.throttled);
     let (kind, subject_kind) = (outcome.kind, if job.want.signature { "stack" } else { "photo" });
+    crate::sched_wait::note_run(kind, &job.photo); // #985: was this pass run for this photo before
     crate::sched_wait::record(&crate::sched_wait::Wait {
         kind,
         subject_kind,

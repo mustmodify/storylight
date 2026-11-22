@@ -36,7 +36,7 @@ export const LANE_AGREES = {
 };
 export const PLACE_NAMES = ["now", "on screen", "next", "assistant call", "this collection", "elsewhere", "upkeep"];
 
-const blank = () => ({ pairs: new Map(), byPlace: Array(8).fill(0), waits: 0, over100: 0, onScreenOver100: 0, left: 0, p50: [], p90: [], max: 0, sum: 0, lined: 0, legacyPauses: 0, legacyMs: 0, perSecond: new Map() });
+const blank = () => ({ runs: 0, repeats: 0, pairs: new Map(), byPlace: Array(8).fill(0), waits: 0, over100: 0, onScreenOver100: 0, left: 0, p50: [], p90: [], max: 0, sum: 0, lined: 0, legacyPauses: 0, legacyMs: 0, perSecond: new Map() });
 
 export function summarise(events) {
   const kinds = new Map();
@@ -60,6 +60,9 @@ export function summarise(events) {
       if (e.place_new_name) { const key = `${e.place}→${e.place_new_name}`; s.pairs.set(key, (s.pairs.get(key) || 0) + 1); }
       const sec = Math.floor(Date.parse(e.t || 0) / 1000) || 0;
       s.perSecond.set(sec, (s.perSecond.get(sec) || 0) + 1);
+    } else if (ev === "sched.redone") {
+      const s = k(e.kind);
+      s.runs += e.runs; s.repeats += e.repeats;
     } else if (ev === "health.pause.start") {
       openPauses.set(e.task, Date.parse(e.t || 0));
       k(e.kind).legacyPauses += 1;
@@ -89,8 +92,16 @@ export function report({ kinds, sawNew }) {
     const hot = [...s.perSecond.values()].filter((n) => n > 10).length;
     if (hot) out.push(`  WARNING: ${name} wrote over 10 sched.wait lines in ${hot} second(s): add it to ROLLED_ONLY in app/src-tauri/src/sched_wait.rs`);
   }
-  out.push(...placeTables(kinds));
+  out.push(...placeTables(kinds), ...redoneTable(kinds));
   return out.join("\n");
+}
+
+/** #985: work redone. A pass of a kind for a photo that this launch had already run it for (the first result was stored); a repeat rate
+ *  per kind. A photo edited since is counted as a repeat too, so read a high rate as "look here", not as waste. */
+function redoneTable(kinds) {
+  const rows = [];
+  for (const [name, s] of [...kinds].sort()) if (s.runs) rows.push(`${name} | ${s.runs} | ${s.repeats} | ${(100 * s.repeats / s.runs).toFixed(1)}%`);
+  return rows.length ? ["", "kind | passes run | repeats of an earlier pass this launch | repeat rate", ...rows] : [];
 }
 
 /** The two #985 tables, as lines (none when no line or roll-up carries a computed place). */
@@ -132,8 +143,11 @@ function selftest() {
   ev.push({ ev: "sched.wait", kind: "stacking", place: "Collection", place_new_name: null, t: "2026-12-11T10:00:09.000Z" }); // the page had not reported
   ev.push({ ev: "sched.wait.rollup", kind: "fill", on_screen: false, count: 9, over_100ms: 0, left_screen: 0, p50_ms: 5, p90_ms: 9, max_ms: 9, sum_ms: 40, by_place: [1, 0, 2, 0, 0, 3, 2, 1] });
   ev.push({ ev: "sched.wait.rollup", kind: "fill", on_screen: true, count: 2, over_100ms: 0, left_screen: 0, p50_ms: 5, p90_ms: 9, max_ms: 9, sum_ms: 10, by_place: [0, 0, 2, 0, 0, 0, 0, 0] });
+  ev.push({ ev: "sched.redone", kind: "thumb", runs: 80, repeats: 6 }, { ev: "sched.redone", kind: "thumb", runs: 20, repeats: 3 }, { ev: "sched.redone", kind: "rendered", runs: 10, repeats: 10 });
   const text = report(summarise(ev));
   const must = [
+    "thumb | 100 | 9 | 9.0%",
+    "rendered | 10 | 10 | 100.0%",
     "stacking | 6 | 2 | Collection→elsewhere 1, Visible→now 1",
     "fill | 1 | 0 | 4 | 0 | 0 | 3 | 2 | 1",
     "Collection→this collection 2","thumb | 100 | 17 | 12 | 3 |", "WARNING: sharpness", "exif | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.0 | 0 | health.pause pairs: 1, 2.0 s"];

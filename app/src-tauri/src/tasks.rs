@@ -457,6 +457,9 @@ pub async fn acquire_as(resource: Resource, kind: &'static str, photo: Option<&s
             let queued = storylight_flight::now_us();
             let began = Instant::now();
             let on_screen_start = photo.and_then(crate::work::photo_on_screen);
+            if let Some(p) = photo {
+                crate::sched_wait::note_run(kind, p); // #985: a cold decode of this kind for this photo, and was it done before
+            }
             let permit = GPU_DECODE_SEM.acquire().await.ok();
             storylight_flight::record_over("queue.gpu-decode", "wait", queued, QUEUE_SPAN_MIN_US); // the timeline's Waiting lane (#817)
             let waited_ms = began.elapsed().as_secs_f64() * 1000.0;
