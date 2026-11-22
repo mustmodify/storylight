@@ -299,6 +299,7 @@ function fullViewShow() {
   const { frames, index } = fullView;
   const f = frames[index];
   fvShown = f ? f.path : null;
+  if (f) EvLog.ask("fullview", { photo: f.filename || f.path.split(/[\\/]/).pop() }); // #959: counts from this ask, not from the view's open
   const el = fullViewEl();
   const pic = el.querySelector(".fv-pic");
   fullViewDeepRelease();

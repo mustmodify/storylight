@@ -1862,6 +1862,20 @@ fn photo_names(args: Option<&Value>) -> Result<Vec<String>, String> {
     }
 }
 
+/// The hue-by-saturation histogram of the pixels a mask selects, as text: the non-empty hue rows, then four saturation columns.
+fn hue_histogram_text(what: &str, bins: &[[u32; 4]; 12], used: u32, selected: u32) -> String {
+    let names = ["red", "orange", "yellow", "yellow-green", "green", "spring green", "cyan", "azure", "blue", "violet", "magenta", "rose"];
+    let mut out = format!(
+        "Colours in {what}, as a hue range mask reads them (the photo's own White Balance and Exposure on; {used} of the {selected} pixels the mask selects counted, blown and black ones left out). Rows are hue bins of 30 degrees centred on 0, 30, 60 ...; columns are saturation 0-25%, 25-50%, 50-75%, 75-100%.\n"
+    );
+    for (i, row) in bins.iter().enumerate() {
+        if row.iter().sum::<u32>() > 0 {
+            out.push_str(&format!("{:>3} deg {:<13} {:>7} {:>7} {:>7} {:>7}\n", i * 30, names[i], row[0], row[1], row[2], row[3]));
+        }
+    }
+    out
+}
+
 /// `develop_get`: each named photo's stored Develop edit as Develop shows it, JSON, in the
 /// order asked. A name that is not in the collection refuses the whole call.
 fn develop_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Result<Value, String> {
@@ -3387,13 +3401,27 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let filename = text("filename").or(if one.len() == 1 { Some(one[0].as_str()) } else { None }).ok_or("filename is required (one photo; a filenames list of one is fine).")?;
             let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
             let coord = |k: &str| args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: a per-edge proportion, 0 to 1 (x of the photo's width, y of its height, from the top-left)."));
+            // #935: with mask (a mask id of the photo) the answer is the histogram of the colours that mask selects; no spot is needed, and a box narrows it
+            if let Some(mask) = text("mask") {
+                let boxed = ["x", "y", "x2", "y2"].iter().any(|k| args.and_then(|a| a.get(k)).is_some());
+                let rect = if boxed {
+                    let (a, b) = agent_spot(coord("x")?, coord("y")?)?;
+                    let (c, d) = agent_spot(coord("x2")?, coord("y2")?)?;
+                    [a as f32, b as f32, c as f32, d as f32]
+                } else {
+                    [0.0, 0.0, 1.0, 1.0]
+                };
+                let (bins, used, of) = crate::export::develop_hue_histogram(&ctx.catalog, &file.to_string_lossy(), rect, Some(mask), &call_cancel()).map_err(|f| f.message())?;
+                let what = format!("the mask '{mask}' of {filename}{}", if boxed { ", inside the box given" } else { "" });
+                return Ok(text_reply(hue_histogram_text(&what, &bins, used, of)));
+            }
             let (fx, fy) = agent_spot(coord("x")?, coord("y")?)?;
             let at = place_text(&ctx.catalog, &file.to_string_lossy(), fx, fy);
             // #935: with x2 and y2 the answer is the colours in the box (x, y)-(x2, y2): a hue by saturation histogram
             if args.and_then(|a| a.get("x2")).is_some() || args.and_then(|a| a.get("y2")).is_some() {
                 let (fx2, fy2) = agent_spot(coord("x2")?, coord("y2")?)?;
                 let at2 = place_text(&ctx.catalog, &file.to_string_lossy(), fx2, fy2);
-                let (bins, used, of) = crate::export::develop_hue_histogram(&ctx.catalog, &file.to_string_lossy(), [fx as f32, fy as f32, fx2 as f32, fy2 as f32], &call_cancel()).map_err(|f| f.message())?;
+                let (bins, used, of) = crate::export::develop_hue_histogram(&ctx.catalog, &file.to_string_lossy(), [fx as f32, fy as f32, fx2 as f32, fy2 as f32], None, &call_cancel()).map_err(|f| f.message())?;
                 let names = ["red", "orange", "yellow", "yellow-green", "green", "spring green", "cyan", "azure", "blue", "violet", "magenta", "rose"];
                 let mut out = format!("Colours in the box {at} to {at2} of {filename}, as a hue range mask reads them (the photo's own White Balance and Exposure on; {used} of {of} pixels counted, blown and black ones left out). Rows are hue bins of 30 degrees centred on 0, 30, 60 ...; columns are saturation 0-25%, 25-50%, 50-75%, 75-100%.
 ");
@@ -4569,6 +4597,35 @@ mod tests {
         }
     }
 
+    /// #935: develop_hue_get with a mask id: the hue-by-saturation histogram of the colours the mask selects (a box narrows it further); a mask the
+    /// photo lacks is refused.
+    #[test]
+    fn develop_hue_get_reads_the_colours_inside_a_mask() {
+        let _own = crate::export::engine_test_lock();
+        let root = std::env::temp_dir().join(format!("sl-mcp-huemask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        // left half red, right half green
+        image::RgbImage::from_fn(640, 480, |x, _| if x < 320 { image::Rgb([200, 40, 40]) } else { image::Rgb([40, 200, 40]) }).save(coll.join("a.png")).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, _, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let p_a = pathkey::canon(&coll.join("a.png").to_string_lossy());
+        cat.transaction(|tx| tx.set_exif(&p_a, None, None, None, Some(640), Some(480))).unwrap();
+        // a circle on the red half only (stored form: percent, both radii of the height)
+        cat.develop_set(&p_a, r#"{"masks":[{"id":"left","name":"Left","components":[{"op":"add","kind":"radial","cx":25.0,"cy":50.0,"rx":30.0,"ry":30.0}]}]}"#).unwrap();
+        let (all, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "x": 0.0, "y": 0.0, "x2": 1.0, "y2": 1.0}));
+        assert!(!e && all.contains("red") && all.contains("green"), "the whole photo has both: {all}");
+        let (t, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "mask": "left"}));
+        assert!(!e, "a mask id needs no spot: {t}");
+        assert!(t.contains("red") && !t.contains("green") && t.contains("mask"), "only the red half is inside the mask: {t}");
+        let (t, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "mask": "ghost"}));
+        assert!(e && t.contains("no mask 'ghost'"), "{t}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// #935: frame_render draws a mask over the photo like Develop's overlay (red where it selects), for ONE photo; a mask the photo lacks, or
     /// a mask with several photos, is refused before anything is drawn; the plain render is untouched.
     #[test]
@@ -4606,6 +4663,10 @@ mod tests {
         assert!(!e, "{t}");
         let (inside, outside) = (px("alpha", 240, 180), px("alpha", 5, 5));
         assert!(inside[0] > 200 && outside[0] < 40, "alpha: white where the mask selects, black elsewhere: {inside:?} {outside:?}");
+        // the engine is parked after a masked render: the NEXT plain render must not still show the mask
+        let (t, e) = render("after", json!({}));
+        assert!(!e, "{t}");
+        assert_eq!((px("after", 240, 180), px("after", 5, 5)), (plain, px("plain", 5, 5)), "a plain render after an overlay one is the plain render again");
         let (t, e) = render("nope", json!({"mask": "ghost"}));
         assert!(e && t.contains("no mask 'ghost'"), "{t}");
         let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": ["a.png", "b.png"], "mask": "m1", "out_dir": root.join("two").to_string_lossy()}));
