@@ -7,6 +7,7 @@
 //! `Viewport` is the window; `PipelineParams` is what an edit becomes.
 
 pub mod acr3_curve;
+pub mod dxc;
 pub mod auto;
 pub mod auto_texture;
 pub mod builtin_vibes;
@@ -2889,11 +2890,7 @@ impl Viewport {
     /// `hwnd` must be a valid window handle that outlives this Viewport.
     pub fn new(hwnd: isize, width: u32, height: u32) -> Result<Self> {
         let mut clock = StageClock::start();
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            // DX12: HDR output's colour space is DXGI-only in wgpu; Vulkan measured 0.65 s / 14 ms warm, kept in reserve (#969).
-            backends: wgpu::Backends::DX12,
-            ..Default::default()
-        });
+        let instance = dxc::dx12_instance(); // DX12, DXC when a verified pair is found, no DEBUG shader flags (dxc.rs, #969)
 
         let raw_window = RawWindowHandle::Win32(Win32WindowHandle::new(
             NonZeroIsize::new(hwnd).ok_or_else(|| anyhow!("null hwnd"))?,
@@ -2917,11 +2914,7 @@ impl Viewport {
     /// shows at the same pane. Fails, never panics, when the GPU cannot give a device.
     pub fn new_offscreen(width: u32, height: u32, format: wgpu::TextureFormat) -> Result<Self> {
         let mut clock = StageClock::start();
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            // DX12: HDR output's colour space is DXGI-only in wgpu; Vulkan measured 0.65 s / 14 ms warm, kept in reserve (#969).
-            backends: wgpu::Backends::DX12,
-            ..Default::default()
-        });
+        let instance = dxc::dx12_instance(); // DX12, DXC when a verified pair is found, no DEBUG shader flags (dxc.rs, #969)
         clock.lap("instance + surface");
         Self::with_gpu(instance, None, width, height, format, false, clock)
     }
@@ -2931,7 +2924,11 @@ impl Viewport {
     fn offscreen_with_flags(width: u32, height: u32, format: wgpu::TextureFormat, flags: wgpu::InstanceFlags) -> Result<Self> {
         let mut clock = StageClock::start();
         // DX12: HDR output's colour space is DXGI-only in wgpu; Vulkan measured 0.65 s / 14 ms warm, kept in reserve (#969).
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, flags, ..Default::default() });
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::DX12,
+            flags,
+            backend_options: wgpu::BackendOptions { dx12: wgpu::Dx12BackendOptions { shader_compiler: dxc::dx12_compiler() }, ..Default::default() },
+        });
         clock.lap("instance + surface");
         Self::with_gpu(instance, None, width, height, format, true, clock)
     }
@@ -6165,11 +6162,7 @@ mod tests {
     }
 
     fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            // DX12: HDR output's colour space is DXGI-only in wgpu; Vulkan measured 0.65 s / 14 ms warm, kept in reserve (#969).
-            backends: wgpu::Backends::DX12,
-            ..Default::default()
-        });
+        let instance = dxc::dx12_instance(); // DX12, DXC when a verified pair is found, no DEBUG shader flags (dxc.rs, #969)
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
