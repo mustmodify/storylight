@@ -380,7 +380,7 @@ pub fn develop_photo_masked(
 }
 
 /// The photo with its stored edit and `settings` on top (the same keys as `develop.set`), as a dry run: nothing is
-/// written to the catalog (#646). The settings must have been through `mutations::develop::check_settings`.
+/// written to the catalog (#646). The settings must have been through `commands::develop::check_settings`.
 pub fn develop_photo_settings(
     cat: &Catalog,
     src: &str,
@@ -972,7 +972,7 @@ pub fn look_previews(cat: &Catalog, src: &str, cancel: &CancelFlag, tiles: &[Til
     if let Some((first, _)) = autos.first() {
         if let TileLook::Auto { parts, .. } = &tiles[*first].look {
             let shares: Vec<f64> = autos.iter().map(|(_, s)| *s).collect();
-            match crate::mutations::auto::tile_values(cat, src, &shares, &serde_json::json!({ "parts": parts }), cancel) {
+            match crate::commands::auto::tile_values(cat, src, &shares, &serde_json::json!({ "parts": parts }), cancel) {
                 Ok(list) => auto_values.extend(autos.iter().map(|(i, _)| *i).zip(list)),
                 Err(e) if e == "cancelled" => return Err(Failure::Cancelled),
                 Err(e) => crate::applog::warn("look", &format!("{src}: Auto's tiles could not be read: {e}")),
@@ -1069,7 +1069,7 @@ pub fn look_previews(cat: &Catalog, src: &str, cancel: &CancelFlag, tiles: &[Til
             return Err(Failure::Cancelled);
         }
         // a photo Auto Texture leaves out (no region model, no stored size, nothing to treat) keeps the tile it has
-        let Ok(treated) = crate::mutations::auto_texture::treat(cat, src, values, *share, cancel, true) else { continue };
+        let Ok(treated) = crate::commands::auto_texture::treat(cat, src, values, *share, cancel, true) else { continue };
         let mut m = values.clone();
         m.insert("masks".into(), serde_json::Value::Array(treated.masks));
         with_photo(cat, src, cancel, None, &mut |vp| {
@@ -1309,7 +1309,7 @@ pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>
         // What Claude wrote is one history step, so it can be undone; the files of a cancelled export are in it too.
         let unrecorded = actor == storylight_catalog::Actor::Assistant
             && n > 0
-            && crate::mutations::photo_export::record(&cat, task, &written.iter().map(PathBuf::from).collect::<Vec<_>>()).is_err();
+            && crate::commands::photo_export::record(&cat, task, &written.iter().map(PathBuf::from).collect::<Vec<_>>()).is_err();
         if unrecorded {
             active.finish(&format!("{n} exported, but the step could not be recorded, so history_undo cannot remove them"));
         } else if cancel.is_set() && n == 0 {
@@ -1501,10 +1501,10 @@ mod tests {
         assert!(mean(pic("low")) + 15.0 < mean(pic("bright")), "Low key is darker than Bright and open: {} against {}", mean(pic("low")), mean(pic("bright")));
         assert!(pic("a100") != pic("a0"), "Auto at 100 is not the photo as it is");
         // the Auto tiles are what the click puts on the photo: its sliders at the share, no proposal in them, parts left out left alone (#892)
-        let both = crate::mutations::auto::tile_values(&cat, &file.to_string_lossy(), &[100.0, 50.0], &serde_json::json!({ "parts": { "exposure": true, "tone": false, "colour": true, "wb": false } }), &CancelFlag::default()).unwrap();
+        let both = crate::commands::auto::tile_values(&cat, &file.to_string_lossy(), &[100.0, 50.0], &serde_json::json!({ "parts": { "exposure": true, "tone": false, "colour": true, "wb": false } }), &CancelFlag::default()).unwrap();
         assert!(!both[0].contains_key("auto") && !both[0].contains_key("contrast") && !both[0].contains_key("temp"), "only the parts that are on: {:?}", both[0].keys().collect::<Vec<_>>());
         for (k, v) in &both[0] {
-            assert_eq!(both[1][k].as_f64().unwrap(), crate::mutations::auto::applied(k, v.as_f64().unwrap(), 50.0), "{k} at 50 percent is the rule the click uses");
+            assert_eq!(both[1][k].as_f64().unwrap(), crate::commands::auto::applied(k, v.as_f64().unwrap(), 50.0), "{k} at 50 percent is the rule the click uses");
         }
         // a flag set at the start stops the run before its first picture
         let stop = CancelFlag::default();

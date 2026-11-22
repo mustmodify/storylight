@@ -33,7 +33,7 @@ DuPond 8755 newly fire from the region rule (0.37, 0.70), which the by-eye pass 
 
 ## 3. Where it runs
 
-In **Auto**, per photo, beside Auto's eight sliders and apart from Auto WB (its own button). `develop.auto.run` (`mutations/auto.rs`) reads each photo once at 256 px (`export::auto_reading`)
+In **Auto**, per photo, beside Auto's eight sliders and apart from Auto WB (its own button). `develop.auto.run` (`commands/auto.rs`) reads each photo once at 256 px (`export::auto_reading`)
 for the sliders. Auto Texture needs the picture at working size, so it is a **second reading** in the same task and the same ONE history change: `export::auto_texture_reading` decodes once through
 `with_photo` (the lens correction and white balance the photo has, Texture at 0, and the other sliders AFTER Auto has set them at its Strength: the noise JW sees depends on Auto's exposure and shadows lift, so the reading comes after the eight sliders are decided) and gives the 4096 px Texture-0 luma for the noise model and a ~1700 px copy for the models.
 Background work as Auto's is for more than SYNC_MAX photos, with the task's progress and cancel. Auto's Strength slider (#71) scales the mask's `amount`, so "Auto at 60%" is 60% of the Texture too;
@@ -44,7 +44,7 @@ Not pooled for a stack: each frame has its own map (a burst can differ by frame;
 
 **Decision: an ordinary mask with one `raster` component, carrying `local.texture = +TEXTURE_MAX`, the raster being amount/500** (alpha 0.6 is Texture +300; 200 and 150 before #799, section 6f). Not a new "texture-amount" raster type and not a texture-specific pass:
 
-- It is exactly what the AI masks already are (`mutations/mask.rs`, `ai_mask.rs`, the catalog's `mask_rasters`, schema v18): stored once, re-rendering never runs a model, one undo step, redo works, the eye (#853 1b) turns it off,
+- It is exactly what the AI masks already are (`commands/mask.rs`, `ai_mask.rs`, the catalog's `mask_rasters`, schema v18): stored once, re-rendering never runs a model, one undo step, redo works, the eye (#853 1b) turns it off,
   the heat map (#855, JW's "use this in the app", made for exactly this question of where Auto went) shows it, the Masks list names it "Auto Texture", Amount and Invert work, the Claude tools see it as any mask.
 - **No shader change and no new binding**: the shader already scales a mask's local Texture by the mask's alpha; a per-pixel amount is just a smooth alpha.
 - The map is smooth (24 px cells, feathered), so the 1024 px raster (`RASTER_LONG`, bilinear) is enough; one byte is 0.8 points of Texture.
@@ -95,7 +95,7 @@ The golden test is the research's table of frame sigmas: 12 of the 14 non-mood v
 
 `develop.auto.run` makes Auto Texture part of the same ONE history change: after the sliders are decided, each photo is rendered as it will look with them (`export::auto_texture_shots`: one decode, the whole upright picture, Texture 0, the
 photo's other masks on and its own old Auto Texture mask off; a 4096 px render for the noise, and four 1700 px renders at Texture 0/100/150/200 for the sharp cells, the regions and the halo cap), the rule runs
-(`mutations/auto_texture.rs`), the raster (1024 px long side, amount / 500 since #799) is stored like an AI mask's, and the photo's `masks` setting goes into the same `develop.set` as its sliders (`per_photo`, over the shared ones for a stack).
+(`commands/auto_texture.rs`), the raster (1024 px long side, amount / 500 since #799) is stored like an AI mask's, and the photo's `masks` setting goes into the same `develop.set` as its sliders (`per_photo`, over the shared ones for a stack).
 With `texture: true` it is part of the run, which is then always a task (progress counts a reading and a texture step per photo). It is OFF unless asked for (`texture` defaults to false, 2807: it lands dark until JW has looked at the app's renders; Auto on import never runs it). A photo with 8 masks and no Auto Texture of its own is
 skipped and the reply says so (`results[].texture.skipped`, also in the dry run, which stores nothing); so is a photo whose render or region model fails, which keeps its sliders. `develop.auto.strength.set` moves the mask's Amount with the sliders.
 

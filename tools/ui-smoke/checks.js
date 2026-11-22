@@ -245,7 +245,7 @@
       developState.contrast = 40;
       paintAuto();
       ok("putting the slider back is not edited any more", document.getElementById("dev-auto-note").textContent === "");
-      // the same rounding as the backend (mutations::auto::applied tests the same numbers)
+      // the same rounding as the backend (commands::auto::applied tests the same numbers)
       ok("autoApplied rounds as the slider does: Exposure to the hundredth, the rest whole, halves away from zero",
         autoApplied("exposure", 0.8, 50) === 0.4 && autoApplied("exposure", 0.37, 33) === 0.12 && autoApplied("contrast", 41, 50) === 21 && autoApplied("highlights", -41, 50) === -21 && Object.is(autoApplied("blacks", -1, 10), 0));
       // release the slider: one request, the percent, for this photo
@@ -4941,7 +4941,7 @@
 
   // --- bus requests have receivers -----------------------------------------
   // The messaging counterpart of the check above: every request topic the UI
-  // sends must have its one receiver registered in mutations/mod.rs.
+  // sends must have its one receiver registered in commands/list.rs.
   section("requests", () => {
     const receivers = window.__SL_RECEIVERS || [];
     const requested = window.__SL_REQUESTED || [];

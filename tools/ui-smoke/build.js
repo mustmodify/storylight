@@ -82,13 +82,13 @@ if (contractProblems.length) {
 // --- the same check for bus REQUESTS -------------------------------------
 // Changes to the user's data are request messages now (photo.flag.set, stack.set,
 // history.undo, …), each handled by exactly one receiver registered from the
-// command registry (app/src-tauri/src/commands/mod.rs, one `id:` per row). A
+// command registry (app/src-tauri/src/commands/list.rs, one `id:` per row). A
 // request with no receiver fails at runtime exactly like a missing command
 // ("nothing receives 'x' requests"), so the same two lists are scraped: the
 // registry's ids, and every quoted topic in the first argument of
 // `Bus.request(` or `Bus.send(` across ui/*.js (which catches both arms of a
 // `redo ? "history.redo" : "history.undo"`).
-const registryRs = fs.readFileSync(path.join(root, "app/src-tauri/src/commands/mod.rs"), "utf8");
+const registryRs = fs.readFileSync(path.join(root, "app/src-tauri/src/commands/list.rs"), "utf8");
 // The receivers outside the registry (ui_writes.rs: ui.log.add, keymap.set, ...; stacking.rs: stacking.ensure) are found by ONE rule,
 // which the Rust test every_ui_request_topic_is_a_command applies too: a file directly under app/src-tauri/src that registers a
 // receiver (`.receive(` or `receive_lane(`) names its request topics as `pub const NAME: &str = "a.b";`. A new such module needs
@@ -111,7 +111,7 @@ const requested = [
   ),
 ].sort();
 if (receivers.length < 3) {
-  console.error(`only ${receivers.length} receivers scraped from commands/mod.rs — fix the scrape`);
+  console.error(`only ${receivers.length} receivers scraped from commands/list.rs — fix the scrape`);
   process.exit(1);
 }
 

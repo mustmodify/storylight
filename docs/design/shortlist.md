@@ -12,7 +12,7 @@ Read from main `81e0376e` (a survey by file and function; line numbers move, fun
 ## 1. The model to copy: flags
 
 A flag is a column on `photos` (path-keyed: `path` lowercased and forward-slashed, UNIQUE NOCASE; a photo belongs to one collection;
-reads are scoped by a path-prefix range, `flags_under(dir)`), written by a command (`photo.flag.set`, handler `mutations/flag.rs`)
+reads are scoped by a path-prefix range, `flags_under(dir)`), written by a command (`photo.flag.set`, handler `commands/flag.rs`)
 as an **Op** (`Op::SetFlag`, in `crates/catalog/src/ops.rs`: `apply` returns the inverse), recorded by `history::record` so
 **undo/redo is free** (`history.undo` re-applies the ops; the conflict check uses `last_change`), published as a **fact**
 (`photo.flag.changed`), read into the UI by `library_flags(dir)` into `data.photos[pathKey].flag`, repainted by one `SL.render` diff.

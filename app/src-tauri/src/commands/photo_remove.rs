@@ -127,20 +127,20 @@ mod tests {
     #[test]
     fn removing_photos_is_one_undo_step_and_has_no_agent_tool() {
         let cat = cat("one-step");
-        cat.collection_add("C:/shoot", "Shoot", "registered").unwrap();
-        for p in ["c:/shoot/a.cr3", "c:/shoot/b.cr3", "c:/shoot/c.cr3"] {
+        cat.collection_add("C:/photo-remove-test", "Shoot", "registered").unwrap();
+        for p in ["c:/photo-remove-test/a.cr3", "c:/photo-remove-test/b.cr3", "c:/photo-remove-test/c.cr3"] {
             cat.set_flag(p, 1, Actor::User, SeqId::next()).unwrap();
         }
-        let r = send(&cat, RUN, json!({ "collection": "C:/shoot", "files": ["a.cr3", "b.cr3"] })).unwrap();
+        let r = send(&cat, RUN, json!({ "collection": "C:/photo-remove-test", "files": ["a.cr3", "b.cr3"] })).unwrap();
         assert_eq!(r["count"], 2);
         assert_eq!(cat.history_list("library", 20).unwrap().len(), 1, "one undo step for both");
-        assert!(!cat.flags_under("c:/shoot").unwrap().contains_key("c:/shoot/a.cr3"), "the row is gone");
-        assert_eq!(cat.flags_under("c:/shoot").unwrap().get("c:/shoot/c.cr3"), Some(&1), "the other photo is untouched");
+        assert!(!cat.flags_under("c:/photo-remove-test").unwrap().contains_key("c:/photo-remove-test/a.cr3"), "the row is gone");
+        assert_eq!(cat.flags_under("c:/photo-remove-test").unwrap().get("c:/photo-remove-test/c.cr3"), Some(&1), "the other photo is untouched");
         send(&cat, "history.undo", json!({ "scope": "library" })).unwrap();
-        assert_eq!(cat.flags_under("c:/shoot").unwrap().get("c:/shoot/a.cr3"), Some(&1), "undo puts the photo back as it was");
+        assert_eq!(cat.flags_under("c:/photo-remove-test").unwrap().get("c:/photo-remove-test/a.cr3"), Some(&1), "undo puts the photo back as it was");
         assert!(send(&cat, RUN, json!({ "collection": "C:/nowhere", "files": ["a.cr3"] })).is_err(), "not a collection");
-        assert!(send(&cat, RUN, json!({ "collection": "C:/shoot", "files": [] })).is_err(), "no files");
-        assert!(send(&cat, RUN, json!({ "collection": "C:/shoot", "files": ["sub/a.cr3"] })).is_err(), "a bare filename");
+        assert!(send(&cat, RUN, json!({ "collection": "C:/photo-remove-test", "files": [] })).is_err(), "no files");
+        assert!(send(&cat, RUN, json!({ "collection": "C:/photo-remove-test", "files": ["sub/a.cr3"] })).is_err(), "a bare filename");
         assert!(crate::commands::find(RUN).unwrap().mcp.is_none(), "no agent tool: removing a person's photos stays a person's action");
     }
 

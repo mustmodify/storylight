@@ -354,6 +354,11 @@ impl Monitor {
         (self.last_busy, self.last_own)
     }
 
+    /// [`Monitor::read_load`] with each disk's numbers beside it (#980), from one collection.
+    pub fn read_load_by_disk(&mut self) -> (load::LoadReading, Vec<load::DiskLoad>) {
+        self.load.read_by_disk()
+    }
+
     /// How busy the disk and the GPU are right now (#975): readings only, never scored and never part of [`Health`]. A counter that
     /// cannot be read is `None`. Call it from the monitor\'s own thread.
     pub fn read_load(&mut self) -> load::LoadReading {

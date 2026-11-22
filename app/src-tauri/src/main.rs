@@ -17,7 +17,6 @@ mod export;
 mod health;
 mod mcp;
 mod mcp_pipe;
-mod mutations;
 mod units;
 mod previews;
 mod process_lock;
@@ -694,7 +693,7 @@ fn winnow_release() {
 /// cannot be judged.
 #[tauri::command(async)]
 fn wb_sample(cat: tauri::State<'_, CatalogState>, path: String, x: f32, y: f32) -> Result<serde_json::Value, String> {
-    let (temp, tint) = mutations::develop::wb_eyedropper(&cat.0, &path, x, y)?;
+    let (temp, tint) = commands::develop::wb_eyedropper(&cat.0, &path, x, y)?;
     Ok(serde_json::json!({ "temp": temp, "tint": tint }))
 }
 
@@ -1137,7 +1136,7 @@ pub(crate) struct DevelopEdit {
     /// reach the pipeline through `apply_edit`.
     masks: Vec<MaskEdit>,
     /// Remove (#913): the photo's spots, an ordered list of circles and brush strokes in fractions of the picture
-    /// (`storylight_vision::removals::Spot`'s JSON, kept to six decimals; `mutations::remove`). A JSON field with a default, so
+    /// (`storylight_vision::removals::Spot`'s JSON, kept to six decimals; `commands::remove`). A JSON field with a default, so
     /// no schema change and an older edit or sidecar, which has no key, reads as no spots. The pipeline does not read it yet (the
     /// fills are the next slice); a copy, a paste and a vibe leave it out (the spots belong to this photo's pixels).
     removals: Vec<serde_json::Value>,
@@ -1151,7 +1150,7 @@ pub(crate) struct DevelopEdit {
 
 /// Auto's proposal for one photo (#71). `proposed` is `{ setting: value }` in Develop's units at full strength;
 /// `strength` is the percent (0..100) the sliders were last set at: each slider is the proposal scaled from neutral (0),
-/// rounded as the slider rounds (`mutations::auto::applied`).
+/// rounded as the slider rounds (`commands::auto::applied`).
 #[derive(serde::Deserialize, serde::Serialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub(crate) struct AutoEdit {
@@ -1815,9 +1814,9 @@ fn tiles_of(cat: &storylight_catalog::Catalog, reqs: &[TileReq]) -> Vec<export::
                 "builtin" => {
                     let built = storylight_pipeline::builtin_vibes::find(&r.name)?;
                     let (neutral, developed) = built.looks();
-                    export::TileLook::Solve(neutral, developed, mutations::vibe::colour_values(&mutations::vibe::Vibe::from_builtin(built)))
+                    export::TileLook::Solve(neutral, developed, commands::vibe::colour_values(&commands::vibe::Vibe::from_builtin(built)))
                 }
-                "vibe" => mutations::vibe::find(cat, &r.name)?.tile_look(),
+                "vibe" => commands::vibe::find(cat, &r.name)?.tile_look(),
                 "auto" => export::TileLook::Auto { share: r.share.unwrap_or(100.0), parts: r.parts.clone().unwrap_or_else(|| serde_json::json!({})), texture: r.texture },
                 "profile" => export::TileLook::Profile(r.name.clone()),
                 _ => return None,
@@ -1882,14 +1881,14 @@ async fn mask_thumb(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Option<s
     tauri::async_runtime::spawn_blocking(move || mask_thumb_blocking(masks, index, aspect)).await.ok().flatten()
 }
 
-/// Flatten (#934): mask `id` of the photo's `masks` baked into one stored raster (see `mutations::mask::flatten`). Returns the edit's masks with
+/// Flatten (#934): mask `id` of the photo's `masks` baked into one stored raster (see `commands::mask::flatten`). Returns the edit's masks with
 /// that one replaced; the Develop screen puts them in as ONE undo step. `aspect` is the picture's width over its height (oriented, uncropped).
 #[tauri::command]
 async fn mask_flatten(path: String, masks: Vec<serde_json::Value>, id: String, aspect: f32) -> Result<Vec<serde_json::Value>, String> {
     // a CPU pass over the stored rasters and a catalog write: off the window thread (CONTRIBUTING 6b)
     tauri::async_runtime::spawn_blocking(move || {
         let cat = CATALOG.get().ok_or("the catalog is not ready")?;
-        mutations::mask::flatten(cat, &path, &masks, &id, Some(aspect))
+        commands::mask::flatten(cat, &path, &masks, &id, Some(aspect))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1911,7 +1910,7 @@ fn mask_thumb_blocking(masks: Vec<MaskEdit>, index: usize, aspect: f32) -> Optio
 }
 
 /// Every command the app can run: id, label, key bindings, request schema (the
-/// UI seeds its keymap from this; see commands/mod.rs).
+/// UI seeds its keymap from this; see commands/list.rs).
 #[tauri::command]
 async fn command_list() -> serde_json::Value {
     commands::list()
@@ -2992,9 +2991,9 @@ fn main() {
                 storylight_ingest::multiexp::mark(catalog.multi_exposure_paths().unwrap_or_default());
                 pause::spawn_watchdog(library_cmds::resume_background); // a pause not renewed or released lapses (#255)
                 // a Reset to drafts the last run did not finish gives its kept stacks back (#257)
-                mutations::stack::recover_resets(&catalog);
+                commands::stack::recover_resets(&catalog);
                 // photos deleted from disk wait in a hidden holding folder; the due ones go to the Recycle Bin, now and every minute (#859)
-                mutations::photo_delete::spawn_purger(catalog.clone());
+                commands::photo_delete::spawn_purger(catalog.clone());
                 resume::spawn_after_startup(catalog.clone()); // the recent collections' queued work comes back (#551)
                 // an edit the app cannot read is kept, not overwritten, by the next write (#267)
                 storylight_catalog::set_develop_validator(|s| serde_json::from_str::<DevelopEdit>(s).is_ok());
@@ -3669,7 +3668,7 @@ fn exit_work(app: &tauri::AppHandle) {
         if let Some(cat) = app.try_state::<CatalogState>() {
             storylight_catalog::writer::drain_shared(&cat.0, Some(EXIT_DRAIN_BUDGET), &AppDrainSink);
             // what was deleted from disk and is still held goes to the Recycle Bin now (#859)
-            mutations::photo_delete::purge_all(&cat.0);
+            commands::photo_delete::purge_all(&cat.0);
             match cat.0.backup(storylight_catalog::backup::Why::Exit) {
                 Ok(file) => applog::sys(&format!("catalog backup taken on exit: {}", file.display())),
                 Err(e) => applog::warn("sys", &format!("catalog backup failed: {e}")),
@@ -4235,18 +4234,18 @@ mod tests {
         let edit = serde_json::to_value(DevelopEdit::default()).expect("DevelopEdit serialises");
         let mut fields: Vec<String> = edit.as_object().expect("an object").keys().cloned().collect();
         fields.sort();
-        let ranges: serde_json::Map<String, serde_json::Value> = crate::mutations::develop::normalize(&serde_json::Value::Null)
+        let ranges: serde_json::Map<String, serde_json::Value> = crate::commands::develop::normalize(&serde_json::Value::Null)
             .keys()
-            .filter_map(|k| crate::mutations::develop::range_of(k).map(|(lo, hi)| (k.clone(), json!([lo, hi]))))
+            .filter_map(|k| crate::commands::develop::range_of(k).map(|(lo, hi)| (k.clone(), json!([lo, hi]))))
             .collect();
         let bindings: Vec<serde_json::Value> = crate::commands::COMMANDS
             .iter()
             .flat_map(|c| c.bindings.iter())
             .map(|b| json!({ "action": b.action, "label": b.label, "keys": b.keys }))
             .collect();
-        let groups: Vec<serde_json::Value> = crate::mutations::develop::GROUPS
+        let groups: Vec<serde_json::Value> = crate::commands::develop::GROUPS
             .iter()
-            .map(|(id, name, keys)| json!({ "id": id, "name": name, "on": crate::mutations::develop::DEFAULT_GROUPS.contains(id), "keys": keys }))
+            .map(|(id, name, keys)| json!({ "id": id, "name": name, "on": crate::commands::develop::DEFAULT_GROUPS.contains(id), "keys": keys }))
             .collect();
         let crs: Vec<&str> = storylight_catalog::xmp::CRS_MAPPED.iter().chain(storylight_catalog::xmp::CRS_IMPORT_ONLY).map(|(k, _)| *k).collect();
         let grouping = storylight_library::StackingParams::default();
