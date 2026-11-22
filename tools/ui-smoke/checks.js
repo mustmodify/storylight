@@ -21231,6 +21231,11 @@
       window.__SL_EMIT("health://tick", { score: 3.2, band: "green" });
       const green = A.state();
       ok("#948: a green tick runs it again (when the window has focus), still on", green.on && green.shown && !green.red && (green.running || !document.hasFocus() || document.hidden), JSON.stringify(green));
+      // #962: the aurora follows the band the backend SHOWS (strained, after three samples in a row), not the raw score of one tick
+      window.__SL_EMIT("health://tick", { score: 0.5, band: "green", strained: false });
+      ok("#962: a raw red score on a tick the backend does not show as strained does not stand it still", !A.state().red, JSON.stringify(A.state()));
+      window.__SL_EMIT("health://tick", { score: 3.2, band: "red", strained: true });
+      ok("#962: a strained tick stands it still whatever the raw score says", A.state().red, JSON.stringify(A.state()));
       window.__SL_EMIT("health://tick", { score: 0.5, band: "red" });
       window.__SL_EMIT("health://tick", { score: 3.2, band: "green" });
       showView(screenWas);
