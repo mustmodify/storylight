@@ -566,8 +566,8 @@ switches per row either (JW 215): the behaviours below are derived from these fa
 
 ### 11.5 How it will be judged (principle 0)
 
-Each phase lands only if these hold on JW's own launches, read from his logs as §10 was. Before numbers: §2, §10 and
-#976's line.
+Each phase lands behind its switch (11.6); its old path is removed only if these hold on two of JW's own launches, read
+from his logs as §10 was. Before numbers: §2, §10 and #976's line.
 
 | What | Before | Target |
 |---|---|---|
@@ -578,16 +578,29 @@ Each phase lands only if these hold on JW's own launches, read from his logs as 
 | A request he is visibly waiting on | ranked by its subject | place 1 within one attention report |
 | His other programs while Storylight works at red | no measure | Storylight's own processor share, added to the health sample, stays under the bound the harness sets |
 
-### 11.6 Phases: designed once, landed in order (risks flagged)
+### 11.6 Phases: designed once, landed in slices (risks flagged)
 
-| Phase | Contents | Risk, and its guard | Todos |
+Each slice lands alone. Staffing and order within what the dependencies allow are the Code Reviewer's.
+
+| Slice | Contents | Needs | Risk, and its guard |
 |---|---|---|---|
-| 0. Independent, now | Rename `mutations/` to `commands/`, the table to `commands/list.rs`. The cost harness. The inventory of every callable thing. | **Rename: many call sites** (121 references in 11 files); one mechanical sha, timed around open branches. **Harness: must never launch the app**; it runs in the test process; a build through the build script, under a lease, is the load. | #979, #980, #982 step 1 |
-| A. The rank, live | The place function and gate table in one file, pure, with behaviour tests. The attention report gains visible waits; the MCP server reports outstanding calls. The health sample gains Storylight's own processor share. The work queue (stack scoring), the camera-data pass and the fill read the rank. | **The work queue** is the riskiest piece: more work at red. Guard: pacing, the processor bound, the old path behind a switch for one build. Plan to the Code Reviewer first. | replaces #981 (part) |
-| B. Ranked permits | Thumbnails, `rendered://`, render tiles and Develop's decode list ask the one function; the decode and graphics permits split; a tile that left the screen moves back or is dropped. | **The hottest path in the app**; a wrong rank starves tiles. Guard: a fast-scroll and stand-still bench against today's arrival order; the old semaphore behind a switch for one build. | replaces #981 (part) |
-| C. Facts in the table | Each command-table row states its facts (11.2); callable things outside it (142 Tauri functions, 9 bus receivers, 18 hand-written MCP tools) move in, in groups: queries first, then Tauri handlers, then MCP tools generated from rows. A task's class is no longer written by hand: it comes from the facts and the harness. | **Many call sites**; a wrong fact puts a decision where it can be dropped. Guard: each row's facts reviewed by a dev who did not write it. | replaces #982 steps 2–3 |
-| D. Workers and threads | Health- and disk-scaled worker counts for places 1 and 2, thumbnails first (#46 folded in); the thread table; the fixed 20 s, 45 s and 90 s sleeps become conditions. | Many small edits. Guard: one row per thread, reviewed as a table. | replaces #983 |
-| (E. Optional) | Group background result writes, only if the harness shows a cost. | Low. | replaces #984 |
+| 0a | Rename `mutations/` to `commands/`; the table to `commands/list.rs` (#979). | nothing | **Many call sites** (121 references in 11 files): one mechanical sha, timed around open branches. |
+| 0b | The cost harness: FREE, LIGHT or HEAVY per kind and resource (#980). | nothing | **Must never launch the app**: it runs in the test process; a build through the build script, under a lease, is the load. |
+| 0c | The inventory of every callable thing (#982 step 1). | nothing | Low: a list. |
+| A1 | The place function and gate table in one file, pure, with behaviour tests, including inheritance (11.3). Nothing wired. | nothing | Low. |
+| A2 | Its inputs, **logged only**: the attention report's visible waits, the MCP server's outstanding calls, Storylight's own processor share in the health sample. | nothing | Low: no behaviour changes. |
+| A3 | The work queue (stack scoring), the camera-data pass and the fill read the rank, with inheritance for the queue. Behind the switch. | A1, A2. **Gates:** until #980's classes exist, a kind with no class keeps today's gate, so A3 changes order, not what runs at red; the new gates switch on per kind as classes land. **Place 4** follows JW's 212; until he answers, an assistant's call ranks by its subject, as today. **Places 1 and 2 at red** follow JW's 211, as today until he confirms. | **The work queue: more work at red.** Guard: pacing, the processor bound, the switch. Plan to the Code Reviewer first. |
+| B | Ranked permits: thumbnails, `rendered://`, render tiles and Develop's decode list ask the one function, with inheritance for the permits; the decode and graphics permits split; a tile that left the screen moves back or is dropped. | A1 | **The hottest path in the app**; a wrong rank starves tiles. Guard: a fast-scroll and stand-still bench against today's arrival order; the switch. |
+| C | Facts in the table (11.2); callable things outside it (142 Tauri functions, 9 bus receivers, 18 hand-written MCP tools) move in by group: queries, then Tauri handlers, then MCP tools generated from rows. A task's class comes from the facts and the harness, not from a hand-written field. | 0a, 0c. **Not A or B**: C runs in parallel with them. | **Many call sites**; a wrong fact puts a decision where it can be dropped. Guard: one sha per group with full app bin and ui-smoke counts; each group's facts reviewed by a named second dev. |
+| D | Health- and disk-scaled worker counts for places 1 and 2, thumbnails first (#46 folded in); the thread table; the fixed 20 s, 45 s and 90 s sleeps become conditions. | B, 0b | Many small edits. Guard: one row per thread, reviewed as a table. |
+| (E, optional) | Group background result writes. | 0b shows a cost | Low. |
+
+**The switch.** One runtime setting per risky slice (A3, B), read at start, not shown in the UI, defaulting to the new
+path. Rolling back is a setting, not a rebuild. The dev who built the slice removes the old path and the setting once
+11.5's targets hold on two of JW's launches. The Code Reviewer says when.
+
+**Not in these phases:** the #977 rule made general (11.3, "Order"). It stays here as a design rule. Its work has its
+own todo, held until JW says so (12-11: "Let's not worry about auto for now").
 
 ### 11.7 Out of this project
 
