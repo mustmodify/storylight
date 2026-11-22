@@ -84,6 +84,54 @@ fn gauss(seed: u64, x: u32, y: u32) -> f32 {
     (-2.0 * u1.ln()).sqrt() * (std::f32::consts::TAU * u2).cos()
 }
 
+/// The stored-frame rectangle `[x, y, w, h]` (pixels) that an upright rectangle of the same kind covers, for a picture whose stored frame is
+/// `stored_w` x `stored_h` and whose EXIF orientation is `o`. The upright rectangle is clipped to the upright picture first; `None` if
+/// nothing is left.
+pub fn stored_rect(o: u32, stored_w: u32, stored_h: u32, upright: [u32; 4]) -> Option<[u32; 4]> {
+    let (uw, uh) = if matches!(o, 5..=8) { (stored_h, stored_w) } else { (stored_w, stored_h) };
+    let (x0, y0) = (upright[0].min(uw), upright[1].min(uh));
+    let (x1, y1) = ((upright[0] + upright[2]).min(uw), (upright[1] + upright[3]).min(uh));
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    // the two opposite corners of the upright rectangle (pixel centres), taken to the stored frame
+    let (a, b) = (upright_px_to_stored(o, stored_w, stored_h, x0, y0), upright_px_to_stored(o, stored_w, stored_h, x1 - 1, y1 - 1));
+    let (sx0, sx1) = (a.0.min(b.0), a.0.max(b.0));
+    let (sy0, sy1) = (a.1.min(b.1), a.1.max(b.1));
+    Some([sx0, sy0, sx1 - sx0 + 1, sy1 - sy0 + 1])
+}
+
+/// The stored pixel an upright pixel `(u, v)` is, for orientation `o` (integer form of [`upright_to_stored`]).
+pub fn upright_px_to_stored(o: u32, stored_w: u32, stored_h: u32, u: u32, v: u32) -> (u32, u32) {
+    let (cw, ch) = (stored_w, stored_h);
+    match o {
+        2 => (cw - 1 - u, v),
+        3 => (cw - 1 - u, ch - 1 - v),
+        4 => (u, ch - 1 - v),
+        5 => (v, u),
+        6 => (v, ch - 1 - u),
+        7 => (cw - 1 - v, ch - 1 - u),
+        8 => (cw - 1 - v, u),
+        _ => (u, v),
+    }
+}
+
+/// Turn a crop of the stored frame (`w` x `h`, 3 floats a pixel) upright for orientation `o`: the turned crop is `h` x `w` for the
+/// transposing orientations (5 to 8), else `w` x `h`. The crop is the part `stored_rect` named, so its pixels are the upright
+/// rectangle's, in the upright rectangle's order.
+pub fn turn_upright(o: u32, w: u32, h: u32, rgb: &[f32]) -> (u32, u32, Vec<f32>) {
+    let (uw, uh) = if matches!(o, 5..=8) { (h, w) } else { (w, h) };
+    let mut out = Vec::with_capacity(rgb.len());
+    for v in 0..uh {
+        for u in 0..uw {
+            let (sx, sy) = upright_px_to_stored(o, w, h, u, v);
+            let i = (sy * w + sx) as usize * 3;
+            out.extend_from_slice(&rgb[i..i + 3]);
+        }
+    }
+    (uw, uh, out)
+}
+
 impl Rendered {
     /// The part of the patch inside `rect` (`[x, y, w, h]` of the frame), in `rect`'s own pixels (a 100 % window's); `None` if none is.
     pub fn clip(&self, rect: [u32; 4]) -> Option<Rendered> {
@@ -331,5 +379,38 @@ mod tests {
         assert!(r.clip([0, 0, 5, 5]).is_none() && r.clip([20, 20, 5, 5]).is_none(), "a window that misses it gets nothing");
         let inside = r.clip([5, 15, 50, 50]).unwrap();
         assert_eq!((inside.x, inside.y, inside.w, inside.h), (5, 5, 4, 3), "a window around it keeps all, shifted");
+    }
+
+    /// The rectangle a crop is taken from, and the turn after it, give exactly the upright rectangle of the turned picture, for all eight
+    /// orientations: the same pixels `orient` makes (XC-14 again, in integers).
+    #[test]
+    fn a_crop_of_the_stored_frame_turned_upright_is_the_upright_rectangle() {
+        let (w, h) = (7u32, 5u32);
+        let stored = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([x as u8 * 30, y as u8 * 40, 9]));
+        for o in 1u32..=8 {
+            let upright = storylight_ingest::orient(stored.clone(), o);
+            let (uw, uh) = upright.dimensions();
+            for rect in [[0, 0, uw, uh], [1, 1, 3, 2], [uw - 2, uh - 3, 5, 5], [2, 0, 1, uh]] {
+                let sr = stored_rect(o, w, h, rect).expect("inside");
+                let mut crop = Vec::new();
+                for y in sr[1]..sr[1] + sr[3] {
+                    for x in sr[0]..sr[0] + sr[2] {
+                        crop.extend(stored.get_pixel(x, y).0.iter().map(|&c| f32::from(c)));
+                    }
+                }
+                let (tw, th, turned) = turn_upright(o, sr[2], sr[3], &crop);
+                let (ex0, ey0) = (rect[0].min(uw), rect[1].min(uh));
+                let (ex1, ey1) = ((rect[0] + rect[2]).min(uw), (rect[1] + rect[3]).min(uh));
+                assert_eq!((tw, th), (ex1 - ex0, ey1 - ey0), "orientation {o}, rect {rect:?}");
+                for v in 0..th {
+                    for u in 0..tw {
+                        let want = upright.get_pixel(ex0 + u, ey0 + v).0.map(f32::from);
+                        let i = (v * tw + u) as usize * 3;
+                        assert_eq!(&turned[i..i + 3], &want, "orientation {o}, rect {rect:?}, pixel ({u},{v})");
+                    }
+                }
+            }
+        }
+        assert!(stored_rect(1, 10, 10, [20, 20, 5, 5]).is_none());
     }
 }
