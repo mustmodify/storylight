@@ -213,6 +213,7 @@ mod tests {
     /// well above what the idle machine reads, and the reading comes back in a few milliseconds. (Never a photo drive's folder.)
     #[cfg(windows)]
     #[test]
+    #[ignore = "known load: 6 GiB write; run by hand"]
     fn a_big_write_shows_in_the_disk_readings_and_a_reading_is_quick() {
         let mut probe = default_load_probe();
         let dir = std::env::temp_dir().join(format!("storylight-load-test-{}", std::process::id()));
@@ -260,6 +261,7 @@ mod tests {
     /// (the counters need a real one).
     #[cfg(windows)]
     #[test]
+    #[ignore = "known load: GPU loop; run by hand"]
     fn a_compute_loop_shows_in_the_gpu_reading() {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, ..Default::default() });
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
