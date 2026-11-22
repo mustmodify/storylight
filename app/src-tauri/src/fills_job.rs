@@ -18,7 +18,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use storylight_pipeline::fills::{self, FillPatch};
 use storylight_vision::provider::{OpenOptions, Want};
-use storylight_vision::removals::{Remover, Spot};
+use storylight_vision::removals::{FillStore, Remover, Spot};
 use storylight_vision::remove::{Filled, Lama, Window};
 use tauri::Manager;
 
@@ -219,7 +219,7 @@ fn run(photo: &str, list: &[Value], key: u64, gen: u64) -> Result<String> {
             let mut s = state();
             match s.remover.take() {
                 Some((p, r)) if p == photo => r,
-                _ => Remover::new(),
+                _ => new_remover(),
             }
         };
         let result = with_lama(|lama| remover.run(lama, uw, uh, &spots, &mut source));
@@ -250,8 +250,91 @@ fn run(photo: &str, list: &[Value], key: u64, gen: u64) -> Result<String> {
         rx.blocking_recv().map_err(|_| anyhow!("the render thread went away"))?.map_err(|e| anyhow!(e))?;
     }
     state().drawn = n > 0;
+    sweep(&DiskStore::new().dir, CACHE_MAX_BYTES);
     let _ = site; // the render thread matches the grain to the photo's own noise table
     Ok(format!("{n} spot{} filled", if n == 1 { "" } else { "s" }))
+}
+
+/// The fills kept on disk, in their own folder under the app's local data: one file a fill, named by the remover's key (which names the
+/// source pixels, the spot, the window, the earlier fills and the model), so a changed photo or model is a miss and never a stale fill.
+struct DiskStore {
+    dir: std::path::PathBuf,
+}
+
+impl DiskStore {
+    fn new() -> Self {
+        DiskStore { dir: storylight_ingest::localdata::local_data_dir().join(CACHE_FOLDER) }
+    }
+
+    fn file(&self, key: &[u8; 32]) -> std::path::PathBuf {
+        self.dir.join(format!("{}{CACHE_EXT}", storylight_vision::models::hex(key)))
+    }
+}
+
+impl FillStore for DiskStore {
+    fn get(&self, key: &[u8; 32]) -> Option<Option<Filled>> {
+        storylight_vision::remove::fill_from_bytes(&std::fs::read(self.file(key)).ok()?)
+    }
+
+    fn put(&self, key: &[u8; 32], fill: &Option<Filled>) {
+        // a cache: a failed write only costs the next session a model run
+        if std::fs::create_dir_all(&self.dir).is_err() {
+            return;
+        }
+        let (to, tmp) = (self.file(key), self.dir.join(format!("{}.tmp", storylight_vision::models::hex(key))));
+        if std::fs::write(&tmp, storylight_vision::remove::fill_to_bytes(fill)).is_ok() && std::fs::rename(&tmp, &to).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+/// The folder's name, its files' ending, and how much the folder may hold.
+const CACHE_FOLDER: &str = "fills";
+const CACHE_EXT: &str = ".fill";
+const CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Is `name` one of this cache's own files: 64 hex digits and the ending, nothing else?
+fn is_cache_file(name: &str) -> bool {
+    name.strip_suffix(CACHE_EXT).is_some_and(|stem| stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+/// Trim the folder to `max_bytes`, oldest first, to 80 % of the cap. ONLY files that match [`is_cache_file`] are ever removed: a file
+/// anyone else put in the folder (or the folder being pointed at the wrong place) is never touched. Returns (files removed, bytes freed).
+fn sweep(dir: &std::path::Path, max_bytes: u64) -> (usize, u64) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return (0, 0) };
+    let mut ours: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = rd
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_str().is_some_and(is_cache_file))
+        .filter_map(|e| {
+            let md = e.metadata().ok().filter(|m| m.is_file())?;
+            Some((md.modified().unwrap_or(std::time::UNIX_EPOCH), md.len(), e.path()))
+        })
+        .collect();
+    let total: u64 = ours.iter().map(|(_, n, _)| n).sum();
+    if total <= max_bytes {
+        return (0, 0);
+    }
+    ours.sort_by_key(|(t, _, _)| *t);
+    let (mut left, target) = (total, max_bytes / 5 * 4);
+    let (mut files, mut freed) = (0, 0);
+    for (_, n, path) in ours {
+        if left <= target {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            left -= n;
+            files += 1;
+            freed += n;
+        }
+    }
+    (files, freed)
+}
+
+/// A remover for the removal model as it is now, with the on-disk store behind it.
+fn new_remover() -> Remover {
+    let mut r = Remover::with_model(MODEL_VERSION);
+    r.set_store(Box::new(DiskStore::new()));
+    r
 }
 
 /// Run `f` with the one model session, opening it on first use.
@@ -421,5 +504,46 @@ mod tests {
         let spot = Spot::from_json(&a).unwrap();
         let f = Filled { window: Window { x: 0, y: 0, size: 2 }, rgb: RgbImage::new(2, 2), alpha: vec![1.0; 4] };
         assert_ne!(patch_of("c:/x/a.cr3", &spot, &f, 1.0, (100, 100)).seed, patch_of("c:/x/b.cr3", &spot, &f, 1.0, (100, 100)).seed, "another photo, other grain");
+    }
+
+    /// #913 3b-2b-ii: the sweep takes only the cache's own files (64 hex digits and .fill), oldest first; anything else in the folder stays.
+    #[test]
+    fn the_sweep_only_ever_removes_files_with_the_caches_own_name() {
+        let dir = std::env::temp_dir().join(format!("sl-fills-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ours = |n: u8| format!("{:064x}{CACHE_EXT}", n);
+        let strangers = ["keep.txt".to_string(), "notes.fill".to_string(), format!("{:063x}{CACHE_EXT}", 1), format!("{:064X}{CACHE_EXT}", 0xABu8), format!("{:064x}.tmp", 3)];
+        for name in strangers.iter().chain([ours(1), ours(2), ours(3)].iter()) {
+            std::fs::write(dir.join(name), vec![7u8; 1000]).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20)); // distinct mtimes: the sweep goes oldest first
+        }
+        assert!(is_cache_file(&ours(1)) && strangers.iter().all(|s| !is_cache_file(s)));
+        let (n, freed) = sweep(&dir, 1500);
+        assert_eq!((n, freed), (2, 2000), "the two oldest of ours went, to get under 80 % of the cap");
+        assert!(dir.join(ours(3)).exists() && !dir.join(ours(1)).exists(), "the newest stays");
+        assert_eq!(sweep(&dir, 1), (1, 1000), "a tiny cap takes the last of ours");
+        for s in &strangers {
+            assert!(dir.join(s).exists(), "{s} is not ours and stays");
+        }
+        assert_eq!(sweep(&dir, 1).0, 0, "with none of ours left there is nothing to take, whatever the cap");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_fill_is_kept_on_disk_under_its_key_and_a_missing_or_torn_file_is_a_miss() {
+        let dir = std::env::temp_dir().join(format!("sl-fills-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = DiskStore { dir: dir.clone() };
+        let key = [9u8; 32];
+        assert!(store.get(&key).is_none(), "nothing yet");
+        let f = Filled { window: Window { x: 3, y: 4, size: 2 }, rgb: RgbImage::from_pixel(2, 2, image::Rgb([1, 2, 3])), alpha: vec![0.0, 0.5, 1.0, 0.25] };
+        store.put(&key, &Some(f.clone()));
+        assert_eq!(store.get(&key), Some(Some(f)));
+        store.put(&[1u8; 32], &None);
+        assert_eq!(store.get(&[1u8; 32]), Some(None));
+        std::fs::write(store.file(&key), b"SLF1 torn").unwrap();
+        assert!(store.get(&key).is_none(), "a torn file is a miss");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
