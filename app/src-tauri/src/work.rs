@@ -31,6 +31,8 @@ use crate::tasks;
 
 /// The topic the UI reports its attention on (ui/open-photo.js `publishAttention`, ui/stack-column.js).
 const ATTENTION: &str = "attention/set";
+/// The page's visible waits (#985): `{ paths: [..] }`, sent when the set changes.
+const WAITING: &str = "attention/waiting";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -40,6 +42,7 @@ struct Runtime {
     queue: WorkQueue,
     _workers: Workers,
     _attention: Subscription,
+    _waiting: Subscription,
 }
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
@@ -59,6 +62,9 @@ fn runtime() -> &'static Runtime {
             });
         }
         let workers = Workers::start(&queue, lib::work::default_workers(), run);
+        let waiting = storylight_bus::bus().subscribe(Filter::exact(WAITING), move |m| {
+            set_waiting(&m.payload); // shadow only (#985): nothing is reranked for it yet
+        });
         apply_band(&queue, tasks::band_for(tasks::Resource::IndexCpu), tasks::disk_full());
         let q = queue.clone();
         let attention = storylight_bus::bus().subscribe(Filter::exact(ATTENTION), move |m| {
@@ -66,7 +72,7 @@ fn runtime() -> &'static Runtime {
                 q.reprioritise(|j| rank(&j.photo, &j.collection, base_lane(&j.collection), j.order));
             }
         });
-        Runtime { queue, _workers: workers, _attention: attention }
+        Runtime { queue, _workers: workers, _attention: attention, _waiting: waiting }
     })
 }
 
@@ -124,6 +130,9 @@ struct Focus {
     collection: Option<String>,
     /// The Develop screen is up: the GPU and the decoder are the user's.
     develop: bool,
+    /// The photos the page shows a hole for (a spinner, the Rendering pill, the HDR preview being made): the user is visibly waiting on
+    /// them (#985, from `attention/waiting`). Kept across `attention/set` messages, which do not carry it.
+    waiting: HashSet<String>,
 }
 
 /// Whether the user is in Develop on exactly this photo (#699): its viewport holds the photo, so a tile can be read
@@ -189,7 +198,7 @@ fn shadow_place_in(f: &Focus, subject_kind: &str, subject: &str, collection: &st
                     let mut b = b.borrow_mut();
                     canon_into(&mut b, subject);
                     let open = f.open.contains(b.as_str());
-                    facts.now = open && f.develop; // the photo in front
+                    facts.now = (open && f.develop) || f.waiting.contains(b.as_str()); // the photo in front, or one the page shows a hole for
                     facts.on_screen = open || f.visible.contains_key(b.as_str());
                 });
             }
@@ -242,9 +251,20 @@ fn set_focus(payload: &serde_json::Value) -> bool {
         None if screen == Some("home") => None,
         None => focus.as_ref().and_then(|f| f.collection.clone()),
     };
-    let next = Focus { open, visible, collection, develop: screen == Some("develop") };
+    let waiting = focus.as_ref().map(|f| f.waiting.clone()).unwrap_or_default();
+    let next = Focus { open, visible, collection, develop: screen == Some("develop"), waiting };
     let changed = focus.as_ref().map_or(true, |f| *f != next);
     *focus = Some(next);
+    changed
+}
+
+/// Take the page's visible waits from an `attention/waiting` payload (`paths`: the photos it shows a hole for). Returns whether they changed.
+fn set_waiting(payload: &serde_json::Value) -> bool {
+    let waiting: HashSet<String> = payload.get("paths").and_then(|a| a.as_array()).map(|v| v.iter().filter_map(|p| p.as_str()).map(canon).collect()).unwrap_or_default();
+    let mut focus = lock(&FOCUS);
+    let f = focus.get_or_insert_with(Focus::default);
+    let changed = f.waiting != waiting;
+    f.waiting = waiting;
     changed
 }
 
@@ -1352,6 +1372,7 @@ mod tests {
             visible: visible.iter().enumerate().map(|(i, s)| (s.to_string(), i as u64)).collect(),
             collection: coll.map(|s| s.to_string()),
             develop,
+            waiting: Default::default(),
         };
         let develop = focus(true, &["c:/a/3.cr3"], &[], Some("c:/a"));
         assert_eq!(shadow_place_in(&develop, "photo", "c:/a/3.cr3", "c:/a"), Place::Now, "the photo in Develop");
@@ -1395,6 +1416,25 @@ mod tests {
         let ns = t0.elapsed().as_nanos() as f64 / n as f64;
         let _ = crate::sched_wait::rollup_lines_of(Duration::from_secs(1), Some("rendered-sweep"));
         std::fs::write(out, format!("{ns:.1} ns per record()\n")).unwrap();
+    }
+
+    /// #985: a photo the page shows a hole for is "now" whatever its subject, the visible waits stay across attention messages, and an empty
+    /// report takes them away.
+    #[test]
+    fn a_photo_the_page_waits_on_is_now_in_the_shadow() {
+        use storylight_metrics::place::Place;
+        let _own = lock(&FOCUS_TEST);
+        set_focus(&json!({ "screen": "library", "collection": "C:/a", "open": ["C:/a/1.cr3"], "visible": ["C:/a/5.cr3"] }));
+        set_waiting(&json!({ "paths": [] }));
+        assert_eq!(shadow_place("photo", "c:/a/7.cr3", "c:/a"), Some(Place::ThisCollection), "nothing waits on it");
+        assert!(set_waiting(&json!({ "paths": ["C:/b/9.CR3", "C:/a/7.cr3"] })), "the set changed");
+        assert_eq!(shadow_place("photo", "c:/a/7.cr3", "c:/a"), Some(Place::Now), "a hole on screen waits for it: place 1 whatever it is");
+        assert_eq!(shadow_place("photo", "c:/b/9.cr3", "c:/b"), Some(Place::Now), "even in a collection the user is not in");
+        assert!(!set_waiting(&json!({ "paths": ["c:/a/7.cr3", "C:\\b\\9.cr3"] })), "the same photos in other spellings: no change");
+        set_focus(&json!({ "screen": "library", "collection": "C:/a", "open": ["C:/a/1.cr3"], "visible": ["C:/a/5.cr3", "C:/a/6.cr3"] }));
+        assert_eq!(shadow_place("photo", "c:/a/7.cr3", "c:/a"), Some(Place::Now), "an attention message does not carry the waits, and does not clear them");
+        assert!(set_waiting(&json!({ "paths": [] })));
+        assert_eq!(shadow_place("photo", "c:/a/7.cr3", "c:/a"), Some(Place::ThisCollection), "the hole is gone");
     }
 
     #[test]
