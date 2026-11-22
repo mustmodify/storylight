@@ -452,9 +452,12 @@ orange in 10%, yellow in 16%, green or teal in 55%.
 
 **Gaps the logs cannot close (what a step-0 measuring line would add).**
 
-- The health monitor's GPU and disk scores are 4.0 in 22,514 of 22,520 samples (GPU) and in all 22,520 (disk): the
+- The health monitor's `vram_pressure` and `disk_free` scores (logged as `gpu` and `disk` until #975 renamed them) are 4.0 in 22,514 of 22,520 samples (GPU) and in all 22,520 (disk): the
   disk score cannot say "busy" at all, and the GPU score hardly ever does. CPU is the only signal that varies (41
   different values). Statements about disk waits, which the Tech Lead's plan wants, cannot be made from today's logs.
+  Why (#975): `disk_free` is free space by design and `vram_pressure` is this process's share of its video-memory budget; neither is a
+  load reading. The sample now also logs `disk_busy`, `disk_queue` and `gpu_busy` (Windows performance counters, readings only, no band
+  change); a few days of those answer the question.
 - A `health.pause` line does not say whether the paused work was for something on screen (the first gap named in §2).
   Step 0's own line (kind, place, reason, ms) is still the way to count "held while on screen"; this section only shows
   how much held time there is to count.

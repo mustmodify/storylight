@@ -570,7 +570,7 @@ function updateHealthPill(h) {
   if (label) {
     label.title =
       "Whole-machine health = the worst subsystem (0 worst … 4 best)\n" +
-      `CPU ${grade(m && m.processor)} · Memory ${grade(m && m.memory)} · Storage ${grade(m && m.storage)} · GPU ${grade(m && m.gpu)}`;
+      `CPU ${grade(m && m.processor)} · Memory ${grade(m && m.memory)} · Storage ${grade(m && m.disk_free)} · GPU ${grade(m && m.vram_pressure)}`;
   }
   if (score == null) {
     // Nothing readable (e.g. every subsystem Unknown) — neutral placeholder.
@@ -693,8 +693,8 @@ function showCatalogNotice(el, note) {
 const HEALTH_ROWS = [
   ["processor", "CPU"],
   ["memory", "Memory"],
-  ["storage", "Storage"],
-  ["gpu", "GPU"],
+  ["disk_free", "Storage"],
+  ["vram_pressure", "GPU"],
 ];
 // Build identity for the dropdown footer — which git branch + when this exe was
 // built, so a worktree build and the main-checkout build (same name, different

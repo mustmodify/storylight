@@ -1127,8 +1127,8 @@ mod tests {
         let health = |memory: Score, available_memory: u64| Health {
             processor: metric("processor", Score::from_points(4.0)),
             memory: metric("memory", memory),
-            storage: metric("storage", Score::from_points(4.0)),
-            gpu: metric("gpu", Score::Unknown),
+            disk_free: metric("disk_free", Score::from_points(4.0)),
+            vram_pressure: metric("vram_pressure", Score::Unknown),
             available_memory,
         };
         assert_eq!(available_from(None), UNSAMPLED_AVAILABLE, "no sample yet");
