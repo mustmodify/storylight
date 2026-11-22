@@ -414,6 +414,37 @@ pub fn pick(waiting: &[Waiting], bands: &Bands, cap: u32) -> Option<Pick> {
     Some(Pick { index: in_place[0], passed_over: Vec::new() })
 }
 
+// ---------------------------------------------------------------- who gets a freed permit (#987, §11.6 B)
+
+/// One request waiting for a permit of a ranked gate (the decode permit, the previews' gate).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Waiter {
+    /// Its place now (the caller works it out from the live attention report each time a permit frees).
+    pub place: Place,
+    /// Its order within the place: a tile's position on screen (top left first), or anything that sorts; `u64::MAX` for none.
+    pub order: u64,
+    /// When it asked: lower is earlier.
+    pub arrival: u64,
+    /// How many later arrivals went ahead of it.
+    pub passed_over: u32,
+    /// How long it has waited, in ms.
+    pub waited_ms: u64,
+}
+
+/// A waiter this old goes next whatever its place: nothing waits for ever behind better-placed work.
+pub const STARVED_AFTER_MS: u64 = 10_000;
+
+/// Which waiter gets the permit that just freed: the one in the best place, within a place the lower `order`, then the earlier arrival. A
+/// waiter passed over `cap` times, or waiting [`STARVED_AFTER_MS`], goes first (the earliest of those), so a steady stream of better-placed
+/// requests cannot hold one back for ever; a `cap` of 0 sends every waiter first-come first-served, as the plain queue does. The index of the
+/// waiter picked; `None` when no one waits.
+pub fn next_waiter(waiters: &[Waiter], cap: u32) -> Option<usize> {
+    let starved = |x: &Waiter| x.passed_over >= cap || x.waited_ms >= STARVED_AFTER_MS;
+    let first = |it: &mut dyn Iterator<Item = (usize, &Waiter)>, key: &dyn Fn(&Waiter) -> (Place, u64, u64)| it.min_by_key(|(_, x)| key(x)).map(|(i, _)| i);
+    first(&mut waiters.iter().enumerate().filter(|(_, x)| starved(x)), &|x| (Place::Now, 0, x.arrival))
+        .or_else(|| first(&mut waiters.iter().enumerate(), &|x| (x.place, x.order, x.arrival)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -772,5 +803,45 @@ mod tests {
             first_passed += p.passed_over.iter().filter(|i| **i == 0).count() as u32;
         }
         assert_eq!(went_at, Some(PASS_OVER_CAP as usize));
+    }
+
+    fn w(place: Place, order: u64, arrival: u64) -> Waiter {
+        Waiter { place, order, arrival, passed_over: 0, waited_ms: 0 }
+    }
+
+    #[test]
+    fn the_best_place_gets_the_permit() {
+        let line = [w(Place::Elsewhere, 0, 1), w(Place::OnScreen, 5, 2), w(Place::ThisCollection, 0, 3), w(Place::Now, 0, 4)];
+        assert_eq!(next_waiter(&line, PASS_OVER_CAP), Some(3), "now beats on screen beats this collection beats elsewhere");
+        assert_eq!(next_waiter(&line[..3], PASS_OVER_CAP), Some(1));
+        assert_eq!(next_waiter(&[], PASS_OVER_CAP), None);
+    }
+
+    #[test]
+    fn within_a_place_the_tile_nearest_the_top_left_goes_first_then_the_earlier() {
+        let line = [w(Place::OnScreen, 7, 1), w(Place::OnScreen, 2, 2), w(Place::OnScreen, 2, 3), w(Place::OnScreen, u64::MAX, 0)];
+        assert_eq!(next_waiter(&line, PASS_OVER_CAP), Some(1), "order 2 is before 7, and the earlier of the two order-2 requests");
+        let same = [w(Place::Elsewhere, u64::MAX, 9), w(Place::Elsewhere, u64::MAX, 4), w(Place::Elsewhere, u64::MAX, 6)];
+        assert_eq!(next_waiter(&same, PASS_OVER_CAP), Some(1), "no order: first come first served");
+    }
+
+    #[test]
+    fn a_waiter_passed_over_too_often_or_waiting_too_long_goes_first() {
+        let mut line = [w(Place::Elsewhere, 0, 1), w(Place::OnScreen, 0, 2)];
+        assert_eq!(next_waiter(&line, 8), Some(1));
+        line[0].passed_over = 8;
+        assert_eq!(next_waiter(&line, 8), Some(0), "passed over the cap: it goes");
+        line[0].passed_over = 7;
+        assert_eq!(next_waiter(&line, 8), Some(1), "one short of the cap");
+        line[0].waited_ms = STARVED_AFTER_MS;
+        assert_eq!(next_waiter(&line, 8), Some(0), "waited as long as the limit");
+        let two = [Waiter { passed_over: 9, ..w(Place::Upkeep, 0, 5) }, Waiter { passed_over: 9, ..w(Place::Elsewhere, 0, 3) }];
+        assert_eq!(next_waiter(&two, 8), Some(1), "of two starved ones, the earlier asker");
+    }
+
+    #[test]
+    fn a_cap_of_zero_is_first_come_first_served() {
+        let line = [w(Place::Elsewhere, 0, 3), w(Place::Now, 0, 9), w(Place::OnScreen, 0, 1)];
+        assert_eq!(next_waiter(&line, 0), Some(2), "the earliest asker, whatever the places");
     }
 }

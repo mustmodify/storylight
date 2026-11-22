@@ -19,6 +19,7 @@ mod health;
 mod mcp;
 mod mcp_calls;
 mod mcp_pipe;
+mod ranked_gate;
 mod units;
 mod previews;
 mod process_lock;
