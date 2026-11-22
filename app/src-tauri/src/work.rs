@@ -133,6 +133,9 @@ struct Focus {
     /// The photos the page shows a hole for (a spinner, the Rendering pill, the HDR preview being made): the user is visibly waiting on
     /// them (#985, from `attention/waiting`). Kept across `attention/set` messages, which do not carry it.
     waiting: HashSet<String>,
+    /// In Develop or an open stack: the photos around the one in front, each with its step in the wanted order (0 = the very next), so a
+    /// decode for one of them ranks as Next (#987 B3, read only by the ranked permit).
+    next: HashMap<String, u64>,
 }
 
 /// Whether the user is in Develop on exactly this photo (#699): its viewport holds the photo, so a tile can be read
@@ -247,6 +250,9 @@ pub fn permit_rank(photo: Option<&str>) -> (storylight_metrics::place::Place, u6
         if let Some(&tile) = f.visible.get(k) {
             return (Place::OnScreen, 1 + tile);
         }
+        if let Some(&step) = f.next.get(k) {
+            return (Place::Next, step);
+        }
         match f.collection.as_deref() {
             Some(c) if k.len() > c.len() && k.starts_with(c) && k.as_bytes()[c.len()] == b'/' => (Place::ThisCollection, u64::MAX),
             _ => (Place::Elsewhere, u64::MAX),
@@ -283,7 +289,16 @@ fn set_focus(payload: &serde_json::Value) -> bool {
         None => focus.as_ref().and_then(|f| f.collection.clone()),
     };
     let waiting = focus.as_ref().map(|f| f.waiting.clone()).unwrap_or_default();
-    let next = Focus { open, visible, collection, develop: screen == Some("develop"), waiting };
+    let mut around = HashMap::new();
+    if matches!(screen, Some("develop") | Some("stack")) {
+        let seq = payload.get("sequence").map(|l| list(l)).unwrap_or_default();
+        if let Some(i) = payload.get("index").and_then(|i| i.as_u64()).map(|i| i as usize).filter(|i| *i < seq.len()) {
+            for (step, k) in storylight_metrics::place::around(i, seq.len()).into_iter().enumerate() {
+                around.entry(seq[k].clone()).or_insert(step as u64);
+            }
+        }
+    }
+    let next = Focus { open, visible, collection, develop: screen == Some("develop"), waiting, next: around };
     let changed = focus.as_ref().map_or(true, |f| *f != next);
     *focus = Some(next);
     changed
@@ -1404,6 +1419,7 @@ mod tests {
             collection: coll.map(|s| s.to_string()),
             develop,
             waiting: Default::default(),
+            next: Default::default(),
         };
         let develop = focus(true, &["c:/a/3.cr3"], &[], Some("c:/a"));
         assert_eq!(shadow_place_in(&develop, "photo", "c:/a/3.cr3", "c:/a"), Place::Now, "the photo in Develop");
@@ -1489,6 +1505,24 @@ mod tests {
         set_waiting(&json!({ "paths": [] }));
         set_focus(&json!({ "screen": "develop", "current": "C:/a/3.cr3", "sequence": ["C:/a/3.cr3"], "index": 0 }));
         assert_eq!(permit_rank(Some("C:/a/3.cr3")), (Now, 0), "the photo in front");
+    }
+
+    /// #987 B3: the photos around the one in Develop rank as Next, ahead of the rest of the open collection.
+    #[test]
+    fn a_develop_neighbour_outranks_a_tile_of_the_collection() {
+        use storylight_metrics::place::Place::*;
+        let _own = lock(&FOCUS_TEST);
+        *lock(&FOCUS) = None;
+        set_focus(&json!({ "screen": "develop", "current": "C:/a/2.cr3", "sequence": ["C:/a/1.cr3", "C:/a/2.cr3", "C:/a/3.cr3", "C:/a/4.cr3"], "index": 1, "collection": "C:/a" }));
+        assert_eq!(permit_rank(Some("C:/a/2.cr3")).0, Now, "the photo in front");
+        assert_eq!(permit_rank(Some("C:/a/3.cr3")), (Next, 0), "+1 first");
+        assert_eq!(permit_rank(Some("C:/a/1.cr3")), (Next, 1), "then -1");
+        assert_eq!(permit_rank(Some("C:/a/4.cr3")), (Next, 2));
+        let other = permit_rank(Some("C:/a/9.cr3"));
+        assert_eq!(other.0, ThisCollection);
+        assert!((Next as u8) < (other.0 as u8) && (OnScreen as u8) < (Next as u8), "on screen, then next, then the collection");
+        set_focus(&json!({ "screen": "home", "current": "C:/a/2.cr3", "sequence": [], "index": null }));
+        assert_eq!(permit_rank(Some("C:/a/3.cr3")).0, Elsewhere, "nothing is next once Develop is left");
     }
 
     #[test]
