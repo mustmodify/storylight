@@ -384,7 +384,7 @@ mod tests {
         assert!(steps[0].has_stats_work(), "nothing measured yet");
         let current = serde_json::to_string(&lib::ImageStats { v: lib::STATS_VERSION, ..Default::default() }).unwrap();
         for f in &steps[0].files {
-            c.set_stats(f, &current).unwrap();
+            c.set_stats_rows(&[storylight_catalog::StatsRow { path: f.clone(), stats_json: current.clone() }]).unwrap();
         }
         let steps = plan(&c, COLLECTIONS);
         assert_eq!(steps[0].skip_stats.len(), 3, "every frame has current stats: {:?}", steps[0]);
