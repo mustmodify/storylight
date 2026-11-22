@@ -1061,7 +1061,7 @@ struct DemosaicUniform {
     pp_to_srgb: [[f32; 4]; 3],
     hsm_dims: [u32; 4],  // hue, sat, value, offset into the look buffer
     look_dims: [u32; 4],
-    curve: [u32; 4],     // point count, offset, has_look, unused
+    curve: [u32; 4],     // point count, offset, has_look, w = 1: store the normalised camera RGB, not the developed pixel (#933)
     window: [u32; 4],    // demosaic_full_cs: sensor window origin + size
 }
 
@@ -1223,6 +1223,8 @@ struct DemosaicPass {
     pipeline: wgpu::ComputePipeline,
     /// `demosaic_full_cs`: a window of the sensor at full resolution.
     full_pipeline: wgpu::ComputePipeline,
+    /// `develop_cs`: normalised camera RGB texels (half-float bits in an Rgba16Uint texture) developed as a window is (#933).
+    develop_pipeline: wgpu::ComputePipeline,
     bind_layout: wgpu::BindGroupLayout,
     params_buf: wgpu::Buffer,
     /// Hue/sat map, look table and tone curve, packed end to end. Grown on
@@ -1367,6 +1369,14 @@ impl DemosaicPass {
             compilation_options: Default::default(),
             cache: None,
         });
+        let develop_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("demosaic-develop-pipeline"),
+            layout: Some(&layout),
+            module: &shader,
+            entry_point: Some("develop_cs"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
 
         let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("demosaic-params"),
@@ -1383,7 +1393,7 @@ impl DemosaicPass {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { pipeline, full_pipeline, bind_layout, params_buf, look_buf, look_len: 1, rcd: std::cell::OnceCell::new() }
+        Self { pipeline, full_pipeline, develop_pipeline, bind_layout, params_buf, look_buf, look_len: 1, rcd: std::cell::OnceCell::new() }
     }
 }
 
@@ -2741,6 +2751,8 @@ pub struct Viewport {
     /// Where the deep-denoised frame comes from (#933 S2), if this photo has one, and how far the working image has taken it.
     deep: Option<std::sync::Arc<dyn deep::DeepSource>>,
     deep_base: DeepBase,
+    /// The camera-RGB staging texture the bands are written into before `develop_cs` develops them: one band tall, the window's width.
+    deep_staging: Option<wgpu::Texture>,
     /// What the plane was last built for (masks, exposure, orientation, rasters, image); None: it must be built before the next draw that needs it.
     smooth_key: Option<u64>,
     /// The plane holds a field (some mask had Smooth when it was built), so it is cleared when none has.
@@ -3132,6 +3144,7 @@ impl Viewport {
             fills: None,
             deep: None,
             deep_base: DeepBase::Off,
+            deep_staging: None,
             smooth_key: None,
             smooth_live: false,
             mask_fade_for: 0,
@@ -3844,8 +3857,14 @@ impl Viewport {
     /// allocate the texture; the caller shows the working image instead,
     /// rather than wgpu's default of panicking on an uncaptured error.
     fn demosaic_window(&self, bayer: &wgpu::Texture, uniform: DemosaicUniform, rect: [u32; 4], method: DemosaicMethod) -> Option<wgpu::Texture> {
+        self.demosaic_window_as(bayer, uniform, rect, method, false)
+    }
+
+    /// [`Self::demosaic_window`], or with `camera` the normalised camera RGB instead of the developed pixels (see `finish` in demosaic.wgsl).
+    fn demosaic_window_as(&self, bayer: &wgpu::Texture, uniform: DemosaicUniform, rect: [u32; 4], method: DemosaicMethod, camera: bool) -> Option<wgpu::Texture> {
         let texture = allocate_window(&self.device, rect[2], rect[3])?;
-        let u = DemosaicUniform { window: rect, ..uniform };
+        let mut u = DemosaicUniform { window: rect, ..uniform };
+        u.curve[3] = camera as u32;
         self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&u));
         let bayer_view = bayer.create_view(&Default::default());
         let out_view = texture.create_view(&Default::default());
@@ -3879,10 +3898,11 @@ impl Viewport {
         Some(texture)
     }
 
-    /// #933 S4a: demosaic `rect` (photosites of the 2w x 2h frame: x, y, w, h) with the SAME shader and method Develop's 100% window uses, read it back
-    /// as linear RGB f32 (w * h * 3, the shader's own output: black-subtracted, scaled, no exposure) and free the texture at once. For the deep-denoise
-    /// task, which feeds the model strip by strip on its own engine so no whole-frame demosaic is ever held. BLOCKS the calling thread until the
-    /// GPU is done: never the render thread; the task takes its GPU permit around this call. None if the GPU cannot allocate the strip, or no raw is loaded.
+    /// #933 S4a: demosaic `rect` (photosites of the 2w x 2h frame: x, y, w, h) with the SAME shader and method Develop's 100% window uses, but stopping
+    /// before the colour chain: the NORMALISED CAMERA RGB (black-subtracted, white = 1, no white balance, no profile), linear f32, `w * h * 3`. That is
+    /// the deep-denoise model's input (the wrapper applies the as-shot white balance and the sRGB curve itself). [`Self::develop_strip`] turns
+    /// the answer back into what the window holds. The texture is freed at once. BLOCKS the calling thread until the GPU is done: never the render
+    /// thread; the task takes its GPU permit around this call. None for an empty/outside rect, no raw loaded, or no memory for the strip.
     pub fn demosaic_strip(&self, rect: [u32; 4]) -> Option<Vec<f32>> {
         let img = self.image.as_ref()?;
         let (bayer, uniform) = img.sensor.clone()?;
@@ -3890,8 +3910,76 @@ impl Viewport {
         if rect[2] == 0 || rect[3] == 0 || rect[0] + rect[2] > extent[0] || rect[1] + rect[3] > extent[1] {
             return None;
         }
-        let texture = self.demosaic_window(&bayer, uniform, rect, self.demosaic_method)?;
-        let (w, h) = (rect[2], rect[3]);
+        let texture = self.demosaic_window_as(&bayer, uniform, rect, self.demosaic_method, true)?;
+        self.read_texels_f32(&texture)
+    }
+
+    /// #933 S4a2: camera RGB texels (`w * h * 3` linear f32, what [`Self::demosaic_strip`] gives, denoised or not) developed exactly as the 100%
+    /// window's own demosaic develops them (white balance, highlight reconstruction, profile, look), read back as linear sRGB f32 `w * h * 3`:
+    /// the space the cache holds and the window and the working image are drawn from. Blocks like `demosaic_strip`. None if no raw is loaded
+    /// (its colour profile is the one used) or the GPU has no memory for it.
+    pub fn develop_strip(&self, camera: &[f32], w: u32, h: u32) -> Option<Vec<f32>> {
+        let img = self.image.as_ref()?;
+        let (_, uniform) = img.sensor.clone()?;
+        if w == 0 || h == 0 || camera.len() != w as usize * h as usize * 3 {
+            return None;
+        }
+        let mut bits = Vec::with_capacity(w as usize * h as usize * 4);
+        for p in camera.chunks_exact(3) {
+            bits.extend([half::f16::from_f32(p[0]).to_bits(), half::f16::from_f32(p[1]).to_bits(), half::f16::from_f32(p[2]).to_bits(), 0]);
+        }
+        let input = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("deep-strip-camera"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Uint,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &input, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            bytemuck::cast_slice(&bits),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        let output = allocate_window(&self.device, w, h)?;
+        let mut u = DemosaicUniform { window: [0, 0, w, h], ..uniform };
+        u.curve[3] = 0;
+        self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&u));
+        let (in_view, out_view) = (input.create_view(&Default::default()), output.create_view(&Default::default()));
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("deep-develop-bind"),
+            layout: &self.demosaic.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&in_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&out_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.demosaic.params_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: self.demosaic.look_buf.as_entire_binding() },
+            ],
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("deep-develop") });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("deep-develop"), timestamp_writes: None });
+            pass.set_pipeline(&self.demosaic.develop_pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
+        }
+        self.queue.submit([encoder.finish()]);
+        self.read_texels_f32(&output)
+    }
+
+    /// The as-shot white-balance multipliers (red, green = 1, blue) of the open raw, the file's own, never the user's; None when no raw is open.
+    pub fn as_shot_wb(&self) -> Option<[f32; 3]> {
+        let (_, u) = self.image.as_ref()?.sensor.clone()?;
+        let g = u.wb[1];
+        (g.is_finite() && g > 0.0).then(|| [u.wb[0] / g, 1.0, u.wb[2] / g])
+    }
+
+    /// Read an Rgba16Float texture back as RGB f32 (`w * h * 3`), waiting for the GPU. None if the map fails.
+    fn read_texels_f32(&self, texture: &wgpu::Texture) -> Option<Vec<f32>> {
+        let (w, h) = (texture.width(), texture.height());
         let padded = (w * 8).next_multiple_of(256);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("deep-strip-readback"),
@@ -3901,7 +3989,7 @@ impl Viewport {
         });
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("deep-strip-readback") });
         encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) } },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
@@ -4351,6 +4439,7 @@ impl Viewport {
         self.smooth_key = None; // a new image: the field is built again if a mask needs it
         self.fills = None; // the fills belonged to the photo before: the new one gets its own (set_fills)
         self.deep = None; // and so did the deep-denoised frame
+        self.deep_staging = None;
         self.deep_base = DeepBase::Off;
         self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -4464,6 +4553,7 @@ impl Viewport {
         self.smooth_key = None; // a new image: the field is built again if a mask needs it
         self.fills = None; // the fills belonged to the photo before: the new one gets its own (set_fills)
         self.deep = None; // and so did the deep-denoised frame
+        self.deep_staging = None;
         self.deep_base = DeepBase::Off;
         self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -5030,6 +5120,9 @@ impl Viewport {
         if let Some(d) = self.detail.as_mut() {
             d.deep = if source.is_some() { DeepWindow::Waiting } else { DeepWindow::Off };
         }
+        if source.is_none() {
+            self.deep_staging = None;
+        }
         self.deep = source;
     }
 
@@ -5054,7 +5147,9 @@ impl Viewport {
                     None => DeepWindow::Waiting,
                 },
                 DeepWindow::Uploading(mut up) => {
-                    if up.step(&self.queue) {
+                    let (tex, w) = (up.texture.clone(), up.width());
+                    let last = up.step_with(|y0, rows, texels| self.develop_band(&tex, w, y0, rows, texels));
+                    if last {
                         self.swap_deep_window(up.texture, rect);
                         DeepWindow::Off
                     } else {
@@ -5080,7 +5175,9 @@ impl Viewport {
                 (None, _) => DeepBase::Waiting,
             },
             DeepBase::Uploading(mut up) => {
-                if up.step(&self.queue) {
+                let (tex, w) = (up.texture.clone(), up.width());
+                    let last = up.step_with(|y0, rows, texels| self.develop_band(&tex, w, y0, rows, texels));
+                if last {
                     self.swap_deep_base(up.texture);
                     DeepBase::Off
                 } else {
@@ -5089,6 +5186,65 @@ impl Viewport {
             }
             DeepBase::Off => DeepBase::Off,
         };
+    }
+
+    /// Develop one band of camera-RGB texels (half-float bits, RGBA, `rows * w * 4` values) into rows `y0..y0 + rows` of `dst` with the open photo's
+    /// own colour chain, as `develop_cs` does for a strip: one write of the band into a staging texture, one compute pass, one submit. Bounded: the
+    /// band is at most [`deep::BAND_ROWS`] rows; nothing waits.
+    fn develop_band(&mut self, dst: &wgpu::Texture, w: u32, y0: u32, rows: u32, texels: &[u16]) {
+        let Some((_, uniform)) = self.image.as_ref().and_then(|i| i.sensor.clone()) else {
+            // not a raw (a picture already in linear light): the band's colours are the picture's, copied as they are
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: dst, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: y0, z: 0 }, aspect: wgpu::TextureAspect::All },
+                bytemuck::cast_slice(texels),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(rows) },
+                wgpu::Extent3d { width: w, height: rows, depth_or_array_layers: 1 },
+            );
+            return;
+        };
+        let staging = {
+            if self.deep_staging.as_ref().is_none_or(|t| t.width() != w) {
+                self.deep_staging = Some(self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("deep-band-camera"),
+                    size: wgpu::Extent3d { width: w, height: deep::BAND_ROWS, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba16Uint,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                }));
+            }
+            self.deep_staging.clone().expect("made above")
+        };
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &staging, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            bytemuck::cast_slice(texels),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(rows) },
+            wgpu::Extent3d { width: w, height: rows, depth_or_array_layers: 1 },
+        );
+        let mut u = DemosaicUniform { window: [0, y0, w, rows], ..uniform };
+        u.curve[3] = 0;
+        self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&u));
+        let (in_view, out_view) = (staging.create_view(&Default::default()), dst.create_view(&wgpu::TextureViewDescriptor { mip_level_count: Some(1), ..Default::default() }));
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("deep-band-bind"),
+            layout: &self.demosaic.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&in_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&out_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.demosaic.params_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: self.demosaic.look_buf.as_entire_binding() },
+            ],
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("deep-band-develop") });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("deep-band-develop"), timestamp_writes: None });
+            pass.set_pipeline(&self.demosaic.develop_pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(w.div_ceil(16), rows.div_ceil(16), 1);
+        }
+        self.queue.submit([encoder.finish()]);
     }
 
     /// The window's second texture is complete: the fills go onto it, it replaces the demosaiced one on screen, and the noise pass runs over it again.
@@ -9503,7 +9659,8 @@ mod tests {
     /// own (its edges clamp), the window is a bigger rect cropped; away from the strip's edges they must agree within 1 code (8-bit sRGB), here on the
     /// synthetic raw; STORYLIGHT_STRIP_RAW names a real raw on E: for the same check (ignored test below).
     fn strip_vs_window_max_code_diff(vp: &mut Viewport, strip: [u32; 4], window: [u32; 4], margin: u32) -> (f32, usize) {
-        let s = vp.demosaic_strip(strip).expect("strip");
+        let cam = vp.demosaic_strip(strip).expect("strip");
+        let s = vp.develop_strip(&cam, strip[2], strip[3]).expect("developed");
         let img = vp.image.as_ref().expect("loaded");
         let (bayer, uniform) = img.sensor.clone().expect("sensor");
         let tex = vp.demosaic_window(&bayer, uniform, window, vp.demosaic_method).expect("window");
@@ -9526,6 +9683,42 @@ mod tests {
             }
         }
         (worst, n)
+    }
+
+    /// #933 S4a2: the strip is the demosaic BEFORE the colour chain: with white balance (2, 1, 1.5) the window is the strip times it, and the strip
+    /// is not the window; `develop_strip` puts the chain back.
+    #[test]
+    fn the_camera_strip_is_the_demosaic_before_the_colour_chain() {
+        let Some(mut vp) = test_viewport(256, 256) else {
+            crate::tests::no_gpu("GPU strip");
+            return;
+        };
+        let mut raw = synthetic_raw(512);
+        raw.uniform.wb = [2.0, 1.0, 1.5, 0.0];
+        vp.load_decoded(&raw).expect("load");
+        assert_eq!(vp.as_shot_wb(), Some([2.0, 1.0, 1.5]));
+        let rect = [64, 100, 300, 140];
+        let cam = vp.demosaic_strip(rect).expect("strip");
+        let img = vp.image.as_ref().expect("loaded");
+        let (bayer, uniform) = img.sensor.clone().expect("sensor");
+        let tex = vp.demosaic_window(&bayer, uniform, [0, 0, 512, 512], vp.demosaic_method).expect("window");
+        let win = read_rgba16(&vp, &tex);
+        let (mut worst, mut differs) = (0.0f32, 0usize);
+        for y in 8..rect[3] - 8 {
+            for x in 8..rect[2] - 8 {
+                let si = ((y * rect[2] + x) * 3) as usize;
+                let wi = (((rect[1] + y) * 512 + rect[0] + x) * 4) as usize;
+                for (c, m) in [2.0f32, 1.0, 1.5].into_iter().enumerate() {
+                    let w = half::f16::from_bits(win[wi + c]).to_f32();
+                    worst = worst.max((cam[si + c] * m - w).abs() / w.abs().max(0.05));
+                    if (cam[si + c] - w).abs() > 0.01 * w.abs().max(0.05) {
+                        differs += 1;
+                    }
+                }
+            }
+        }
+        assert!(worst < 3e-3, "strip x white balance is the window: worst relative difference {worst}");
+        assert!(differs > 1000, "and the strip itself is not the developed pixel ({differs} values differ)");
     }
 
     #[test]
@@ -9568,8 +9761,9 @@ mod tests {
         }
     }
 
-    /// #933 S2a: the 100% window takes its texels from the source in bands, shows the demosaic until the last band is in, then the source's
-    /// texels, and a source that hands over the demosaic itself changes nothing (the window is the same to the bit).
+    /// #933 S2a + X: the 100% window takes its texels from the source in bands (camera RGB, developed on the way in), shows the demosaic until the
+    /// last band is in, then the source's, and a source that hands over the demosaic's own camera RGB changes nothing (within the half float's
+    /// rounding).
     #[test]
     fn the_window_takes_the_deep_texels_in_bands_and_the_demosaic_itself_changes_nothing() {
         let Some(mut vp) = test_viewport(256, 256) else {
@@ -9584,12 +9778,14 @@ mod tests {
             (d.rect, read_rgba16(&vp, &d.texture))
         };
         assert!(rect[3] > crate::deep::BAND_ROWS, "the window is more than one band tall ({} rows) so the upload is banded", rect[3]);
-        // the source hands over the demosaic itself
+        // the source hands over the demosaic's own camera RGB for this window
+        let cam = vp.demosaic_strip(rect).expect("camera strip");
+        let cam_bits: Vec<u16> = cam.chunks_exact(3).flat_map(|p| [f16b(p[0]), f16b(p[1]), f16b(p[2]), 0x3c00]).collect();
         let src = std::sync::Arc::new(FixedWindow(std::sync::Mutex::new(None)));
         vp.set_deep_source(Some(src.clone()));
         drawn(&mut vp);
         assert!(!vp.deep_settled(), "the source is not ready: the window waits");
-        *src.0.lock().unwrap() = Some(before.clone());
+        *src.0.lock().unwrap() = Some(cam_bits);
         let first = vp.detail.as_ref().unwrap().texture.clone();
         let mut frames = 0;
         while !matches!(vp.detail.as_ref().unwrap().deep, DeepWindow::Off) {
@@ -9603,11 +9799,17 @@ mod tests {
         }
         assert!(frames as u32 >= rect[3].div_ceil(crate::deep::BAND_ROWS), "one band a frame: {frames} frames for {} rows", rect[3]);
         assert!(vp.detail.as_ref().unwrap().texture != first, "the second texture replaced the first");
-        assert_eq!(read_rgba16(&vp, &vp.detail.as_ref().unwrap().texture), before, "the demosaic itself in: the window is unchanged, to the bit");
-        // other texels in: the window shows them
-        let mut changed = before.clone();
+        let after = read_rgba16(&vp, &vp.detail.as_ref().unwrap().texture);
+        let worst = before.chunks_exact(4).zip(after.chunks_exact(4)).flat_map(|(a, b)| (0..3).map(move |c| {
+            let (x, y) = (half::f16::from_bits(a[c]).to_f32(), half::f16::from_bits(b[c]).to_f32());
+            (x - y).abs() / x.abs().max(0.02)
+        })).fold(0.0f32, f32::max);
+        assert!(worst < 3e-3, "the demosaic's own camera RGB in: the window is the same but for half-float rounding: worst relative {worst}");
+        // other texels in: the window shows them, developed (identity profile here: as they are)
+        let mut changed = vec![0u16; before.len()];
         for t in changed.chunks_exact_mut(4) {
             t[0] = 0x3c00; // red 1.0
+            t[3] = 0x3c00;
         }
         *src.0.lock().unwrap() = Some(changed.clone());
         vp.set_deep_source(Some(src.clone()));
@@ -9618,6 +9820,97 @@ mod tests {
             }
         }
         assert_eq!(read_rgba16(&vp, &vp.detail.as_ref().unwrap().texture), changed, "the source's texels are in the window");
+    }
+
+    /// #933 X, Tech Lead's condition 1 and 2(b): what ONE band costs the render thread with the develop dispatch included (write the band into
+    /// the staging texture, set the params, the compute pass, the submit: `develop_band`'s whole call), at the 24 MP window and at the 45 MP frame's
+    /// working image, and the time the GPU takes for it. A measurement: `--ignored --nocapture`.
+    #[test]
+    #[ignore = "GPU measurement"]
+    fn what_a_developed_band_costs_the_render_thread() {
+        let Some(mut vp) = test_viewport(256, 256) else { return };
+        vp.load_decoded(&synthetic_raw_wh(5464, 8192)).expect("load");
+        for (name, w, h, base) in [("24 MP window", 4899u32, 4899u32, false), ("45 MP working image", 2732, 4096, true)] {
+            let dst = if base { allocate_image(&vp.device, w, h, 1) } else { allocate_window(&vp.device, w, h) }.expect("texture");
+            let texels = vec![0x3000u16; w as usize * crate::deep::BAND_ROWS as usize * 4];
+            let (mut calls, mut gpu) = (Vec::new(), Vec::new());
+            for (y0, rows) in crate::deep::band_ranges(h, crate::deep::BAND_ROWS) {
+                let t = std::time::Instant::now();
+                vp.develop_band(&dst, w, y0, rows, &texels[..rows as usize * w as usize * 4]);
+                calls.push(t.elapsed().as_secs_f32() * 1000.0);
+                let t = std::time::Instant::now();
+                vp.device.poll(wgpu::PollType::Wait).ok();
+                gpu.push(t.elapsed().as_secs_f32() * 1000.0);
+            }
+            let stat = |v: &mut Vec<f32>| {
+                v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                (v[v.len() / 2], v[v.len() - 1])
+            };
+            let (first_call, first_gpu) = (calls[0], gpu[0]);
+            let (c50, cmax) = stat(&mut calls[1..].to_vec());
+            let (g50, gmax) = stat(&mut gpu[1..].to_vec());
+            eprintln!("{name}: {} bands: the first band: call {first_call:.2} ms, GPU {first_gpu:.2} ms; the rest: develop_band on the calling thread p50 {c50:.2} ms max {cmax:.2}; the GPU then needs p50 {g50:.2} ms max {gmax:.2}", calls.len());
+        }
+    }
+
+    fn f16b(v: f32) -> u16 {
+        half::f16::from_f32(v).to_bits()
+    }
+
+    /// One camera colour for every texel, window and working image alike (the working image's size given).
+    struct ConstCam([u16; 3], u32, u32);
+    impl crate::deep::DeepSource for ConstCam {
+        fn window(&self, r: [u32; 4]) -> Option<std::sync::Arc<Vec<u16>>> {
+            Some(std::sync::Arc::new((0..r[2] * r[3]).flat_map(|_| [self.0[0], self.0[1], self.0[2], 0x3c00]).collect()))
+        }
+        fn base(&self) -> Option<(u32, u32, std::sync::Arc<Vec<u16>>)> {
+            Some((self.1, self.2, std::sync::Arc::new((0..self.1 * self.2).flat_map(|_| [self.0[0], self.0[1], self.0[2], 0x3c00]).collect())))
+        }
+    }
+
+    /// #933 X, the Code Reviewer's and Tech Lead's condition: the cache holds camera RGB and the viewport develops it with the photo's CURRENT
+    /// profile. The same source, under one profile and then another (a channel-swapping matrix, white balance too), shows the colours of each; the
+    /// working image and the 100% window both.
+    #[test]
+    fn the_deep_colours_follow_the_profile_and_the_white_balance() {
+        let Some(mut vp) = test_viewport(256, 256) else {
+            crate::tests::no_gpu("GPU window");
+            return;
+        };
+        let cam = [f16b(0.2), f16b(0.1), f16b(0.05)];
+        let show = |vp: &mut Viewport, raw: &DecodedRaw| -> ([f32; 3], [f32; 3]) {
+            vp.load_decoded(raw).expect("load");
+            vp.panes = vec![Pane { rect: [0.0, 0.0, 1.0, 1.0], window: [0.45, 0.45, 0.1, 0.1], outline: None, label: None, label_px: 0.0, badge: None, badge_px: 0.0 }];
+            drawn(vp);
+            vp.set_deep_source(Some(std::sync::Arc::new(ConstCam(cam, raw.w, raw.h))));
+            for _ in 0..200 {
+                drawn(vp);
+                if vp.deep_settled() {
+                    break;
+                }
+            }
+            assert!(vp.deep_settled());
+            let at = |t: &wgpu::Texture| {
+                let d = read_rgba16(vp, t);
+                let i = (d.len() / 8) & !3; // a texel in the middle
+                [0, 1, 2].map(|c| half::f16::from_bits(d[i + c]).to_f32())
+            };
+            (at(&vp.detail.as_ref().expect("window").texture), at(&vp.image.as_ref().expect("image").texture))
+        };
+        let mut plain = synthetic_raw(2048);
+        plain.uniform.wb = [1.0, 1.0, 1.0, 0.0];
+        let (win1, base1) = show(&mut vp, &plain);
+        for t in [win1, base1] {
+            assert!((t[0] - 0.2).abs() < 2e-3 && (t[1] - 0.1).abs() < 2e-3 && (t[2] - 0.05).abs() < 2e-3, "identity profile: the camera colour as it is: {t:?}");
+        }
+        let mut other = synthetic_raw(2048);
+        other.uniform.wb = [2.0, 1.0, 1.5, 0.0];
+        other.uniform.cam_to_srgb = [[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [1.0, 0.0, 0.0, 0.0]]; // red <- green, green <- blue, blue <- red
+        let (win2, base2) = show(&mut vp, &other);
+        // wb first (0.4, 0.1, 0.075), then the matrix: (0.1, 0.075, 0.4)
+        for t in [win2, base2] {
+            assert!((t[0] - 0.1).abs() < 2e-3 && (t[1] - 0.075).abs() < 2e-3 && (t[2] - 0.4).abs() < 4e-3, "the other profile and white balance: the colours follow: {t:?}");
+        }
     }
 
     /// The noise-reduction wiring in a real Viewport (review of 0fbd733 #6):
