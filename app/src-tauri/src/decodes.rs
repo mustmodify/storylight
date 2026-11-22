@@ -94,29 +94,6 @@ impl Deref for DecodeQueue {
     }
 }
 
-/// The indexes around `i` in a sequence of `len`, in the order they are wanted:
-/// `+1, -1, +2, -2`, then two forward for one back (`+3, +4, -3, +5, +6, -4, ...`;
-/// the user steps forward more than back). A side that has run out of photos is
-/// skipped, not padded: at the end of a stack the rest is all behind.
-fn around(i: usize, len: usize) -> Vec<usize> {
-    let (ahead, behind) = (len.saturating_sub(i + 1), i.min(len));
-    let (mut forward, mut back) = (1, 1);
-    let mut out = Vec::with_capacity(ahead + behind);
-    let mut step = 0usize;
-    while forward <= ahead || back <= behind {
-        let want_forward = if step < 4 { step % 2 == 0 } else { (step - 4) % 3 != 2 };
-        step += 1;
-        if want_forward && forward <= ahead {
-            out.push(i + forward);
-            forward += 1;
-        } else if !want_forward && back <= behind {
-            out.push(i - back);
-            back += 1;
-        }
-    }
-    out
-}
-
 /// Every photo the position could want, best first, with no budget applied: the
 /// current one, then the ones around it in the sequence. Empty on Home and with
 /// no current photo; only the current one in the Library, where the grid's
@@ -131,7 +108,7 @@ fn wanted_order(pos: &Position) -> Vec<&PathKey> {
     let mut order = vec![current];
     if let Some(i) = pos.index.filter(|i| *i < pos.sequence.len()) {
         let mut seen: HashSet<&PathKey> = HashSet::from([current]);
-        for k in around(i, pos.sequence.len()) {
+        for k in storylight_metrics::place::around(i, pos.sequence.len()) {
             if seen.insert(&pos.sequence[k]) {
                 order.push(&pos.sequence[k]);
             }

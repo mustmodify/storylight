@@ -414,6 +414,28 @@ pub fn pick(waiting: &[Waiting], bands: &Bands, cap: u32) -> Option<Pick> {
     Some(Pick { index: in_place[0], passed_over: Vec::new() })
 }
 
+/// The indexes around `i` in a sequence of `len`, in the order they are wanted (Next, nearest first): `+1, -1, +2, -2`, then two forward for
+/// one back (`+3, +4, -3, +5, +6, -4, ...`; the user steps forward more than back). A side that has run out of photos is skipped, not
+/// padded. One definition for Develop's decode list (decodes.rs) and the permit rank (work.rs), moved here unchanged from decodes.rs (#987 B3).
+pub fn around(i: usize, len: usize) -> Vec<usize> {
+    let (ahead, behind) = (len.saturating_sub(i + 1), i.min(len));
+    let (mut forward, mut back) = (1, 1);
+    let mut out = Vec::with_capacity(ahead + behind);
+    let mut step = 0usize;
+    while forward <= ahead || back <= behind {
+        let want_forward = if step < 4 { step % 2 == 0 } else { (step - 4) % 3 != 2 };
+        step += 1;
+        if want_forward && forward <= ahead {
+            out.push(i + forward);
+            forward += 1;
+        } else if !want_forward && back <= behind {
+            out.push(i - back);
+            back += 1;
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------- who gets a freed permit (#987, §11.6 B)
 
 /// One request waiting for a permit of a ranked gate (the decode permit, the previews' gate).
@@ -803,6 +825,37 @@ mod tests {
             first_passed += p.passed_over.iter().filter(|i| **i == 0).count() as u32;
         }
         assert_eq!(went_at, Some(PASS_OVER_CAP as usize));
+    }
+
+    /// The list as decodes.rs built it before it moved here: the pin that the move changed no order.
+    fn around_as_it_was(i: usize, len: usize) -> Vec<usize> {
+        let (ahead, behind) = (len.saturating_sub(i + 1), i.min(len));
+        let (mut forward, mut back) = (1, 1);
+        let mut out = Vec::new();
+        let mut step = 0usize;
+        while forward <= ahead || back <= behind {
+            let want_forward = if step < 4 { step % 2 == 0 } else { (step - 4) % 3 != 2 };
+            step += 1;
+            if want_forward && forward <= ahead {
+                out.push(i + forward);
+                forward += 1;
+            } else if !want_forward && back <= behind {
+                out.push(i - back);
+                back += 1;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn around_is_the_order_decodes_used_before_it_moved_here() {
+        for len in 0..=12 {
+            for i in 0..len.max(1) {
+                assert_eq!(around(i, len), around_as_it_was(i, len), "len {len} at {i}");
+            }
+        }
+        assert_eq!(around(0, 5), vec![1, 2, 3, 4], "at the start, all of it is ahead");
+        assert_eq!(around(2, 6), vec![3, 1, 4, 0, 5], "+1, -1, +2, -2, +3");
     }
 
     fn w(place: Place, order: u64, arrival: u64) -> Waiter {
