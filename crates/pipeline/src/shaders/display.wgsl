@@ -502,7 +502,7 @@ fn photo_pixel(in: VsOut) -> vec4<f32> {
     // The mask being edited, drawn red over the photo (#147): display only, never in the histogram.
     let overlay = overlay_alpha();
     let ostyle = overlay_style();
-    let shown = overlay_which() > 0u && overlay_which() <= min(u32(params.masks.x), 8u);
+    let shown = overlay_which() > 0u && overlay_which() <= min(u32(params.masks.x), 16u);
     if (shown && (ostyle & 8u) != 0u && (ostyle & 4u) == 0u) {
         // a small selection (#855): everything away from it fades toward black, by the field the coverage readback made
         let dark = textureSampleLevel(fade_field, samp, clamp(t, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).r;

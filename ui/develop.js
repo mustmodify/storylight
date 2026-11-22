@@ -1485,6 +1485,12 @@ listen("viewport://pointer", (ev) => {
     onHuePointer(ev.payload);
     return;
   }
+  // a double-click on a polygon's edge adds a point there, not a zoom (#936)
+  if (kind === "dblclick" && typeof polyInsertAt === "function" && maskHandlesActive() && polyInsertAt(ev.payload)) return;
+  if (typeof renderMasksPanel !== "undefined" && renderMasksPanel.poly) {
+    onPolyPointer(ev.payload);
+    return;
+  }
   onViewportPointer(ev.payload);
   onZoomPointer(ev.payload);
 });

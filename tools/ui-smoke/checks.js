@@ -1717,7 +1717,7 @@
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
       ok("Masks is a group of Develop, with a dot only when the photo has masks", DEVELOP_TABS.some((t) => t.id === "masks") && !tabDirty("masks"));
-      ok("with none, the tab says so and offers the tiles (#853)", /No masks/.test(host.textContent) && !!host.querySelector('[data-mask-new="luminance"]') && host.querySelectorAll(".mask-tile").length === 13);
+      ok("with none, the tab says so and offers the tiles (#853)", /No masks/.test(host.textContent) && !!host.querySelector('[data-mask-new="luminance"]') && host.querySelectorAll(".mask-tile").length === 14);
 
       host.querySelector('[data-mask-new="luminance"]').click(); settleMasks();
       ok("The Brightness tile makes a brightness-range mask and opens it in the photo's edit: the highlights, with a soft edge, nothing adjusted yet",
@@ -1815,7 +1815,7 @@
       const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
       for (let i = 0; i < MASK_MAX; i++) { toList(); host.querySelector('[data-mask-new="luminance"]').click(); }
       toList();
-      ok("a photo has at most eight, and the tiles are off at the limit", developState.masks.length === MASK_MAX && [...host.querySelectorAll(".mask-tile")].every((t) => t.disabled));
+      ok("a photo has at most sixteen, and the tiles are off at the limit", developState.masks.length === MASK_MAX && [...host.querySelectorAll(".mask-tile")].every((t) => t.disabled));
     } finally {
       // Later sections count requests from the start: leave none of ours, except the render's (the first
       // set_params is in flight and the "render" section looks for it).
@@ -1840,7 +1840,7 @@
       const host = document.getElementById("develop-controls");
       const tile = (id) => host.querySelector(`.mask-tile[data-tile="${id}"]`);
       const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
-      ok("thirteen tiles, three across: eight AI (the seven groups, then Smooth backdrop #908), five by hand (the order is the spec's)", host.querySelectorAll(".mask-tile").length === 13 && [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.selectorText === ".mask-tiles" && /repeat\(3,/.test(r.style.gridTemplateColumns)); } catch (e) { return false; } }) && ["sky", "subject", "person", "plants", "water", "building", "ground", "backdrop", "luminance", "hue", "linear", "radial", "mask"].every((id, i) => host.querySelectorAll(".mask-tile")[i].dataset.tile === id));
+      ok("fourteen tiles, three across: eight AI (the seven groups, then Smooth backdrop #908), six by hand (the order is the spec's)", host.querySelectorAll(".mask-tile").length === 14 && [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.selectorText === ".mask-tiles" && /repeat\(3,/.test(r.style.gridTemplateColumns)); } catch (e) { return false; } }) && ["sky", "subject", "person", "plants", "water", "building", "ground", "backdrop", "luminance", "hue", "linear", "radial", "polygon", "mask"].every((id, i) => host.querySelectorAll(".mask-tile")[i].dataset.tile === id));
       ok("every tile has an icon and a word", [...host.querySelectorAll(".mask-tile")].every((t) => !!t.querySelector("svg.mask-ico") && t.querySelector(".mask-tile-word").textContent.trim().length > 0));
       ok("the list is above the tiles (one constant says which)", MASKS_LIST_FIRST === (host.querySelector(".mask-list").compareDocumentPosition(host.querySelector(".mask-tiles-wrap")) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
       ok("Combine masks is off while the photo has no mask", tile("mask").disabled);
@@ -2185,11 +2185,12 @@
 
       host.querySelector('[data-comp-del="1"]').click();
       ok("Remove range takes it out", developState.masks[0].components.length === 1 && host.querySelectorAll(".mask-comp").length === 1);
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < MASK_COMPONENTS_MAX + 2; i++) {
         const b = host.querySelector("[data-comp-add]");
         if (!b.disabled) b.click();
       }
-      ok("a mask has at most four ranges", developState.masks[0].components.length === MASK_COMPONENTS_MAX && host.querySelector("[data-comp-add]").disabled);
+      ok("a mask has at most sixteen ranges, and the add button is off at the cap", developState.masks[0].components.length === MASK_COMPONENTS_MAX && MASK_COMPONENTS_MAX === 16 && host.querySelector("[data-comp-add]").disabled);
+      ok("...its tooltip gives the limit and names Flatten", /at most 16/.test(host.querySelector("[data-comp-add]").title) && /Flatten/.test(host.querySelector("[data-comp-add]").title));
     } finally {
       window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
       developState.masks = savedMasks;
@@ -2457,6 +2458,75 @@
       developState.flip_h = saved.flip_h;
       [developState.crop_left, developState.crop_top, developState.crop_right, developState.crop_bottom] = saved.crop;
       developState.straighten = saved.straighten;
+      toggleScreen("develop", wasActive);
+      baseDisplayAspect = wasAspect;
+      setDevelopTab(wasTab);
+    }
+  });
+
+  // --- #936: a radial turns, a polygon is drawn by clicking, its points drag ------------------------------------------------
+  section("radial angle and polygon shapes", () => {
+    const mark = window.__SL_CALLS.length;
+    const wasTab = developTab;
+    const saved = { masks: developState.masks };
+    const dev = views.develop, wasActive = onScreen("develop"), wasAspect = baseDisplayAspect;
+    const e = (kind, x, y, buttons = 0) => ({ kind, x, y, w: 1000, h: 500, buttons });
+    try {
+      setScreen("develop");
+      baseDisplayAspect = 2;
+      // a radial at the middle, rx 20 (of the height), ry 10, turned 90 degrees: its rx handle is now below the centre
+      developState.masks = [{ ...newLuminanceMask(1), components: [{ ...newComponent("radial"), cx: 50, cy: 50, rx: 20, ry: 10, angle: 90 }] }];
+      maskOverlay = 1;
+      const hs = maskHandles(developState.masks[0].components[0]);
+      const rx = hs.find((h) => h.id === "rx").uv, ry = hs.find((h) => h.id === "ry").uv;
+      ok("a radial turned 90 degrees clockwise has its rx handle straight below the centre", Math.abs(rx.x - 0.5) < 1e-9 && Math.abs(rx.y - 0.7) < 1e-9, JSON.stringify(rx));
+      ok("...and its ry handle to the left of it", Math.abs(ry.x - (0.5 - 0.1 / 2)) < 1e-9 && Math.abs(ry.y - 0.5) < 1e-9, JSON.stringify(ry));
+      const zero = maskHandles({ ...developState.masks[0].components[0], angle: 0 });
+      ok("an angle of 0 puts the handles where they always were", Math.abs(zero.find((h) => h.id === "rx").uv.x - (0.5 + 0.2 / 2)) < 1e-9 && Math.abs(zero.find((h) => h.id === "ry").uv.y - 0.6) < 1e-9);
+      // dragging the rotate handle to the right of the centre turns it to 90
+      const centre = maskUvToClient({ x: 0.5, y: 0.5 }, e("down", 0, 0));
+      maskMoveHandle({ mi: 0, ci: 0, id: "rot" }, maskClientToUv({ x: centre.x + 100, y: centre.y }, e("down", 0, 0)));
+      ok("dragging the rotate handle right of the centre sets the angle to 90", Math.abs(developState.masks[0].components[0].angle - 90) < 0.11, String(developState.masks[0].components[0].angle));
+      const host = document.getElementById("develop-controls");
+      setDevelopTab("masks");
+      renderMasksPanel.drill = 0; renderMasksPanel(host);
+      ok("the radial has an Angle slider", !!host.querySelector('[data-ck="angle"]') || /Angle/.test(host.textContent));
+
+      // a polygon: the tile makes a mask, drawing starts; each press adds a point; a double-click closes it
+      developState.masks = [];
+      renderMasksPanel.drill = -1; renderMasksPanel(host);
+      host.querySelector('[data-mask-new="polygon"]').click();
+      ok("the Polygon tile makes a mask with a polygon and starts drawing", developState.masks.length === 1 && developState.masks[0].components[0].kind === "polygon" && !!renderMasksPanel.poly && developState.masks[0].components[0].points.length === 0);
+      for (const [x, y] of [[250, 100], [750, 100], [750, 400], [250, 400]]) onPolyPointer(e("down", x, y));
+      const pts = developState.masks[0].components[0].points;
+      ok("each press adds a point, in percent of the picture", pts.length === 4 && Math.abs(pts[0][0] - 25) < 1e-6 && Math.abs(pts[0][1] - 20) < 1e-6 && Math.abs(pts[2][0] - 75) < 1e-6 && Math.abs(pts[2][1] - 80) < 1e-6, JSON.stringify(pts));
+      onPolyPointer(e("dblclick", 250, 400));
+      ok("a double-click closes the shape and ends drawing", renderMasksPanel.poly === null && developState.masks[0].components[0].points.length === 4);
+      ok("a drawn polygon has handles to drag", maskHandlesActive() && maskHandles(developState.masks[0].components[0]).length === 4);
+      onMaskPointer(e("down", 252, 102));
+      ok("a press near a point grabs it", !!maskDrag && maskDrag.id === "p0");
+      onMaskPointer(e("move", 300, 150));
+      onMaskPointer(e("up", 300, 150));
+      const moved = developState.masks[0].components[0].points[0];
+      ok("dragging moves that point", Math.abs(moved[0] - 30) < 1e-6 && Math.abs(moved[1] - 30) < 1e-6, JSON.stringify(moved));
+      onMaskPointer(e("down", 750, 100, 4)); // Shift+click on a point
+      ok("Shift+click removes a point", developState.masks[0].components[0].points.length === 3 && maskDrag === null);
+      onMaskPointer(e("down", 750, 400, 4));
+      ok("...but never below three", developState.masks[0].components[0].points.length === 3);
+      // drawing with fewer than three points keeps the shape it had
+      polyStart(0, 0);
+      onPolyPointer(e("down", 100, 100));
+      polyEnd(true);
+      ok("closing with one point keeps the shape it had", renderMasksPanel.poly === null && developState.masks[0].components[0].points.length === 3);
+      polyStart(0, 0);
+      polyEnd(false);
+      ok("Escape keeps the shape it had", renderMasksPanel.poly === null && developState.masks[0].components[0].points.length === 3);
+    } finally {
+      window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
+      renderMasksPanel.poly = null;
+      maskDrag = null;
+      maskOverlay = 0;
+      developState.masks = saved.masks;
       toggleScreen("develop", wasActive);
       baseDisplayAspect = wasAspect;
       setDevelopTab(wasTab);
@@ -3560,6 +3630,27 @@
     const vis = batch.filter((e) => e.ev === "photo.visible");
     ok("photo.visible says where and which picture, and when after the click", vis.length === 2 && vis[0].extra.where === "fullview" && vis[0].extra.src === "thumb" && vis[1].extra.src === "rendered" && vis[0].photo === "a.cr3" && vis[0].ms >= 0);
     ok("every event has the moment it happened", batch.every((e) => Number.isFinite(e.at) && Math.abs(e.at - Date.now()) < 5000));
+    // #959: a photo asked for later in the same view counts from its own ask, not from the click that opened the view
+    {
+      mark = calls.length;
+      EvLog.current.t0 -= 16000; // the view opened 16 s ago
+      EvLog.ask("preview", { photo: "first.cr3" }); // the photo the view opened on: from the click
+      EvLog.visible("preview", { photo: "first.cr3", extra: { src: "rendered" } });
+      EvLog.ask("preview", { photo: "next.cr3" }); // an arrow
+      EvLog.visible("preview", { photo: "next.cr3", extra: { src: "thumb" } });
+      EvLog.visible("preview", { photo: "never-asked.cr3", extra: { src: "thumb" } }); // no ask: from the click, as before
+      EvLog.ask("preview", { photo: "first.cr3" }); // back to the first one
+      const again = EvLog.visible("preview", { photo: "first.cr3", extra: { src: "rendered" } });
+      EvLog.current.t0 += 16000;
+      EvLog.flush();
+      const v = sent(mark).filter((e) => e.ev === "photo.visible");
+      const ms = (n) => (v.find((e) => e.photo === n) || {}).ms;
+      ok("the photo the view opened on counts from the click", ms("first.cr3") >= 16000, String(ms("first.cr3")));
+      ok("a photo arrowed to counts from its own ask, not from the view's open", ms("next.cr3") >= 0 && ms("next.cr3") < 1000, String(ms("next.cr3")));
+      ok("a photo nobody asked for counts from the click, as before", ms("never-asked.cr3") >= 16000, String(ms("never-asked.cr3")));
+      ok("a photo asked for again is reported again, and every one keeps the view's click id", again === true && v.length === 4 && v.every((e) => e.id === id), JSON.stringify(v.map((e) => e.id)));
+      ok("the run counts the photos asked for in the view", v.find((e) => e.photo === "next.cr3").extra.run === 2);
+    }
     // events with no live click carry no id, and since/visible say nothing
     const before = EvLog.queued;
     ok("with no click since() and visible() write nothing for a new place", EvLog.event("tick", {}) === undefined && EvLog.queued === before + 1);
@@ -11811,7 +11902,7 @@
       const tickWas = lastHealthTick, ddHiddenWas = $("health-dropdown").hidden;
       try {
         const sub = (p) => ({ score: { points: p }, detail: "ok" });
-        updateHealthPill({ score: 3.2, health: { processor: sub(3.2), memory: sub(3.4), storage: sub(3.9), gpu: sub(3.5) } });
+        updateHealthPill({ score: 3.2, health: { processor: sub(3.2), memory: sub(3.4), disk_free: sub(3.9), vram_pressure: sub(3.5) } });
         $("health-dropdown").hidden = false;
         updateHealthPill({ score: null, health: null });
         const rows = [...document.querySelectorAll("#health-dropdown .hd-score")].map((e) => e.textContent);
@@ -11820,6 +11911,40 @@
       } finally {
         $("health-dropdown").hidden = ddHiddenWas;
         lastHealthTick = tickWas;
+      }
+
+      // #960: the last freeze (the backend keeps it ten minutes) is in the pill's hover text and the Tasks panel, in plain words, and the pill keeps its size.
+      const tickWas960 = lastHealthTick, tasksWas960 = tasksList, panelHiddenWas960 = $("tasks-panel").hidden;
+      try {
+        const sub = (p) => ({ score: { points: p }, detail: "ok" });
+        const base = { score: 3.2, health: { processor: sub(3.2), memory: sub(3.4), disk_free: sub(3.9), vram_pressure: sub(3.5) } };
+        updateHealthPill(base);
+        const sizeBefore = $("health-pill").getBoundingClientRect().width;
+        updateHealthPill({ ...base, lastFreeze: { ms: 3200, endedMs: Date.now() } });
+        ok("#960: after a freeze the pill's hover text says how long and when, in plain words", /The screen froze for 3\.2 s at /.test($("health-label").title) && !/page/i.test($("health-label").title), $("health-label").title);
+        ok("#960: ...and the pill is the same size (no line in or beside it)", $("health-pill").getBoundingClientRect().width === sizeBefore);
+        tasksList = [{ id: 9601, label: "A", state: "running", done: 1, total: 4, started_ms: Date.now() - 2000 }, { id: 9602, label: "B", state: "done", done: 1, total: 1, started_ms: Date.now() - 9000, finished_ms: Date.now() - 5000 }];
+        updateHealthPill(base);
+        $("tasks-panel").hidden = false; // laid out, so the rows' places can be measured
+        renderTasksPanel();
+        const tops = () => [...document.querySelectorAll("#tasks-panel .task-row")].slice(0, 2).map((r) => Math.round(r.getBoundingClientRect().top - $("tasks-panel").getBoundingClientRect().top));
+        const topsBefore = tops();
+        const panelHeightBefore = $("tasks-panel").getBoundingClientRect().height;
+        updateHealthPill({ ...base, lastFreeze: { ms: 3200, endedMs: Date.now() } });
+        renderTasksPanel();
+        const rowsNow = [...document.querySelectorAll("#tasks-panel .task-row")];
+        ok("#960: ...and the Tasks panel lists it, at the bottom", /The screen froze for 3\.2 s/.test(rowsNow[rowsNow.length - 1].textContent) && rowsNow.length === 3, $("tasks-panel").textContent);
+        ok("#960: ...adding the row leaves the rows already in the panel where they were", JSON.stringify(tops()) === JSON.stringify(topsBefore), JSON.stringify([topsBefore, tops()]));
+        updateHealthPill(base);
+        renderTasksPanel();
+        ok("#960: ...and removing it does too", JSON.stringify(tops()) === JSON.stringify(topsBefore) && document.querySelectorAll("#tasks-panel .task-row").length === 2, JSON.stringify([topsBefore, tops(), panelHeightBefore]));
+        updateHealthPill(base);
+        ok("#960: with no freeze (kept ten minutes by the backend) the hover text has no such line", !/froze/.test($("health-label").title));
+      } finally {
+        lastHealthTick = tickWas960;
+        tasksList = tasksWas960;
+        renderTasksPanel();
+        $("tasks-panel").hidden = panelHiddenWas960;
       }
 
       // SHL-32: a refused save leaves the settings as they were and says so; a saved one takes them.
@@ -21161,6 +21286,11 @@
       window.__SL_EMIT("health://tick", { score: 3.2, band: "green" });
       const green = A.state();
       ok("#948: a green tick runs it again (when the window has focus), still on", green.on && green.shown && !green.red && (green.running || !document.hasFocus() || document.hidden), JSON.stringify(green));
+      // #962: the aurora follows the band the backend SHOWS (strained, after three samples in a row), not the raw score of one tick
+      window.__SL_EMIT("health://tick", { score: 0.5, band: "green", strained: false });
+      ok("#962: a raw red score on a tick the backend does not show as strained does not stand it still", !A.state().red, JSON.stringify(A.state()));
+      window.__SL_EMIT("health://tick", { score: 3.2, band: "red", strained: true });
+      ok("#962: a strained tick stands it still whatever the raw score says", A.state().red, JSON.stringify(A.state()));
       window.__SL_EMIT("health://tick", { score: 0.5, band: "red" });
       window.__SL_EMIT("health://tick", { score: 3.2, band: "green" });
       showView(screenWas);

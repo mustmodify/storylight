@@ -174,6 +174,9 @@ fn park(mut vp: Viewport) {
     if vp.lost().is_some() {
         return; // a lost device is not worth keeping
     }
+    // an overlay drawn for one call (a mask shown red or as its alpha) must not stay on for the next render of this engine
+    vp.show_mask(0);
+    vp.mask_overlay_style = 0;
     vp.clear();
     *ENGINE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Parked { vp, since: Instant::now() });
     if !REAPER.swap(true, SeqCst) {
@@ -355,7 +358,25 @@ pub fn develop_photo_as(
     progress: &mut dyn FnMut(usize, usize) -> bool,
     with_edit: bool,
 ) -> Result<Developed, Failure> {
-    develop_photo_edit(cat, src, long_edge, cancel, progress, if with_edit { None } else { Some(Default::default()) })
+    develop_photo_edit(cat, src, long_edge, cancel, progress, if with_edit { None } else { Some(Default::default()) }, None)
+}
+
+/// [`develop_photo`] (or, with `settings`, [`develop_photo_settings`]) with the photo's mask `mask` = (id, alpha only) drawn over it as Develop's
+/// overlay does: red where it selects, or its grey alpha (#935). An id the photo lacks is an Err before anything is drawn.
+pub fn develop_photo_masked(
+    cat: &Catalog,
+    src: &str,
+    long_edge: Option<u32>,
+    cancel: &CancelFlag,
+    settings: Option<&serde_json::Map<String, serde_json::Value>>,
+    mask: (&str, bool),
+) -> Result<Developed, Failure> {
+    let slot = mask_slot(cat, src, mask.0)?;
+    let edit = match settings {
+        Some(s) => Some(edit_with_settings(cat, src, s)?),
+        None => None,
+    };
+    develop_photo_edit(cat, src, long_edge, cancel, &mut |_, _| true, edit, Some((slot, mask.1)))
 }
 
 /// The photo with its stored edit and `settings` on top (the same keys as `develop.set`), as a dry run: nothing is
@@ -368,6 +389,12 @@ pub fn develop_photo_settings(
     progress: &mut dyn FnMut(usize, usize) -> bool,
     settings: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<Developed, Failure> {
+    let edit = edit_with_settings(cat, src, settings)?;
+    develop_photo_edit(cat, src, long_edge, cancel, progress, Some(edit), None)
+}
+
+/// The photo's stored edit with `settings` merged on top (a dry run: nothing is written).
+fn edit_with_settings(cat: &Catalog, src: &str, settings: &serde_json::Map<String, serde_json::Value>) -> Result<crate::DevelopEdit, Failure> {
     let stored: serde_json::Value = cat.develop_get(src).ok().flatten().and_then(|(j, _)| serde_json::from_str(&j).ok()).unwrap_or(serde_json::Value::Null);
     let mut merged = match stored {
         serde_json::Value::Object(m) => m,
@@ -376,8 +403,7 @@ pub fn develop_photo_settings(
     for (k, v) in settings {
         merged.insert(k.clone(), v.clone());
     }
-    let edit: crate::DevelopEdit = serde_json::from_value(serde_json::Value::Object(merged)).map_err(|e| failed(format!("the settings do not make an edit: {e}")))?;
-    develop_photo_edit(cat, src, long_edge, cancel, progress, Some(edit))
+    serde_json::from_value(serde_json::Value::Object(merged)).map_err(|e| failed(format!("the settings do not make an edit: {e}")))
 }
 
 /// The photo developed with `edit_override` in place of its stored edit (`None`: the stored one).
@@ -388,9 +414,15 @@ fn develop_photo_edit(
     cancel: &CancelFlag,
     progress: &mut dyn FnMut(usize, usize) -> bool,
     edit_override: Option<crate::DevelopEdit>,
+    overlay: Option<(u32, bool)>,
 ) -> Result<Developed, Failure> {
     let rcd = cat.settings().rcd_export;
-    let mut developed = develop_with(cat, src, cancel, edit_override, &mut |vp| match long_edge {
+    let mut developed = develop_with(cat, src, cancel, edit_override, &mut |vp| {
+        if let Some((which, alpha)) = overlay {
+            vp.show_mask(which);
+            vp.mask_overlay_style = if alpha { storylight_pipeline::masks::OVERLAY_ALPHA_ONLY } else { 0 };
+        }
+        match long_edge {
         Some(le) if le <= FIT_MAX => vp.export_fit_rgb8(le),
         _ => {
             // RCD for an export at full size or larger only (#711): a smaller one is drawn at full size and shrunk, and
@@ -402,6 +434,7 @@ fn develop_photo_edit(
             };
             vp.demosaic_method = demosaic_for(rcd && full);
             vp.export_rgb8(TILE, EXPORT_TILE_MARGIN, progress)
+        }
         }
     })?;
     refuse_black(src, &developed.image)?;
@@ -519,6 +552,13 @@ pub fn develop_window(cat: &Catalog, src: &str, win: [f32; 4], max_edge: u32, ca
     Ok(image)
 }
 
+/// The 1-based slot of the photo's mask `id`, which is how the viewport is told which mask to show.
+pub fn mask_slot(cat: &Catalog, src: &str, id: &str) -> Result<u32, Failure> {
+    let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+    let at = stored.masks.iter().position(|m| m.id == id).ok_or_else(|| failed(format!("this photo has no mask '{id}'")))?;
+    Ok(at as u32 + 1)
+}
+
 /// A square of `size` px at 100% from the developed photo, centred at (`cx`, `cy`) as fractions of
 /// the frame and clamped inside it like [`storylight_ingest::crop_rgb`]; with the developed frame's
 /// size and the square's top-left corner. One shot: the engine is parked afterwards, never kept
@@ -529,10 +569,20 @@ pub fn develop_crop(
     cx: f32,
     cy: f32,
     size: u32,
+    overlay: Option<(&str, bool)>,
     cancel: &CancelFlag,
 ) -> Result<(storylight_pipeline::ExportImage, (u32, u32), (u32, u32)), Failure> {
     let mut geometry = ((0, 0), (0, 0));
+    // #935: overlay = (a mask's id, alpha only): the mask drawn red where it selects, or as its grey alpha, as Develop shows it
+    let shown = match overlay {
+        Some((id, alpha)) => Some((mask_slot(cat, src, id)?, alpha)),
+        None => None,
+    };
     let developed = develop_with(cat, src, cancel, None, &mut |vp| {
+        if let Some((which, alpha)) = shown {
+            vp.show_mask(which);
+            vp.mask_overlay_style = if alpha { storylight_pipeline::masks::OVERLAY_ALPHA_ONLY } else { 0 };
+        }
         let (fw, fh) = vp.export_frame_size().ok_or_else(|| anyhow::anyhow!("no image is loaded"))?;
         let side = size.max(64).min(fw.min(fh));
         let left = ((cx.clamp(0.0, 1.0) * fw as f32) as i64 - side as i64 / 2).clamp(0, (fw - side) as i64) as u32;
@@ -560,6 +610,75 @@ pub struct Patch {
     pub encoded_used: usize,
 }
 
+
+/// The colours inside a box, as the range masks read them (#935): a histogram of the screen's encoded colour in the box
+/// (`[x0, y0, x1, y1]`, fractions of the upright, uncropped photo), 12 hue bins of 30 degrees (bin 0 is 345 to 15, red) by 4
+/// saturation bins (0-25%, 25-50%, 50-75%, 75-100%). The photo's own global White Balance and Exposure are on, the crop and turns off,
+/// so the box is in the same place the pixels unit names. Blown and black pixels are left out. Returns the counts and the pixels in the box.
+pub fn develop_hue_histogram(cat: &Catalog, src: &str, rect: [f32; 4], mask: Option<&str>, cancel: &CancelFlag) -> Result<([[u32; 4]; 12], u32, u32), Failure> {
+    // With a mask (#935): the pixels it selects (alpha 128 or more) are the ones counted. Its alpha is drawn the way Develop's overlay draws it, from a
+    // second render with the stored masks and nothing else of the edit, at the same size and place as the colours.
+    let slot = match mask {
+        Some(id) => Some(mask_slot(cat, src, id)?),
+        None => None,
+    };
+    let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+    let flat = crate::DevelopEdit {
+        profile: stored.profile.clone(),
+        lens_correction: stored.lens_correction,
+        exposure: stored.exposure,
+        temp: stored.temp,
+        tint: stored.tint,
+        sharpen_amount: Some(0.0),
+        noise_color: Some(0.0),
+        ..Default::default()
+    };
+    let alpha = match slot {
+        Some(which) => {
+            let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+            let only_masks = crate::DevelopEdit { masks: stored.masks.clone(), profile: stored.profile.clone(), lens_correction: stored.lens_correction, exposure: stored.exposure, temp: stored.temp, tint: stored.tint, sharpen_amount: Some(0.0), noise_color: Some(0.0), ..Default::default() };
+            let shown = develop_with(cat, src, cancel, Some(only_masks), &mut |vp| {
+                vp.show_mask(which);
+                vp.mask_overlay_style = storylight_pipeline::masks::OVERLAY_ALPHA_ONLY;
+                vp.export_fit_rgb8(1600)
+            })?;
+            Some(shown.image)
+        }
+        None => None,
+    };
+    let developed = develop_with(cat, src, cancel, Some(flat), &mut |vp| vp.export_fit_rgb8(1600))?;
+    let img = developed.image;
+    if alpha.as_ref().is_some_and(|a| (a.w, a.h) != (img.w, img.h)) {
+        return Err(failed("the mask and the colours were drawn at different sizes"));
+    }
+    let (w, h) = (img.w as usize, img.h as usize);
+    let (x0, x1) = (((rect[0].min(rect[2]) * w as f32) as usize).min(w), ((rect[0].max(rect[2]) * w as f32).ceil() as usize).min(w));
+    let (y0, y1) = (((rect[1].min(rect[3]) * h as f32) as usize).min(h), ((rect[1].max(rect[3]) * h as f32).ceil() as usize).min(h));
+    let mut bins = [[0u32; 4]; 12];
+    let (mut used, mut of) = (0u32, 0u32);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = (y * w + x) * 3;
+            if alpha.as_ref().is_some_and(|a| a.rgb[i] < 128) {
+                continue;
+            }
+            of += 1;
+            let (r, g, b) = (img.rgb[i] as f32, img.rgb[i + 1] as f32, img.rgb[i + 2] as f32);
+            let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+            if hi >= 250.0 || hi < 4.0 {
+                continue;
+            }
+            let sat = (hi - lo) / hi;
+            let d = hi - lo;
+            let hue = if d == 0.0 { 0.0 } else if hi == r { 60.0 * (((g - b) / d).rem_euclid(6.0)) } else if hi == g { 60.0 * ((b - r) / d + 2.0) } else { 60.0 * ((r - g) / d + 4.0) };
+            let hb = (((hue + 15.0) / 30.0) as usize) % 12;
+            let sb = ((sat * 4.0) as usize).min(3);
+            bins[hb][sb] += 1;
+            used += 1;
+        }
+    }
+    Ok((bins, used, of))
+}
 pub fn develop_patch(cat: &Catalog, src: &str, x: f32, y: f32, cancel: &CancelFlag) -> Result<Patch, Failure> {
     develop_patch_as(cat, src, x, y, cancel, false)
 }

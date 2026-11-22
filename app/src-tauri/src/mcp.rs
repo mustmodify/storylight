@@ -204,10 +204,12 @@ fn per_photo_tools() -> &'static Vec<(String, bool)> {
             let props = &t["inputSchema"]["properties"];
             // history_* take a collection and a filename only to narrow the library's history to one photo (leaving them out means the library), and
             // stack_set's filenames are a new stack's frames.
-            if name.starts_with("history_") || name == "stack_set" || props.get("collection_id").is_none() {
+            if name.starts_with("history_") || name == "stack_set" || name == "units_convert" || props.get("collection_id").is_none() {
                 continue;
             }
-            if props.get("filename").is_some() {
+            // these take one photo or a list alike (#935), so a selection serves them when no photo is in front; the others that have a filename are single-photo
+            let takes_a_list = ["histogram_get", "frame_metrics_get", "frame_analysis_get", "frame_render"].contains(&name);
+            if props.get("filename").is_some() && !takes_a_list {
                 out.push((name.to_string(), true));
             } else if props.get("filenames").is_some() {
                 out.push((name.to_string(), false));
@@ -603,6 +605,41 @@ fn history_step(scope: &str, redo: bool, step: Option<i64>) -> Result<Value, Str
 
 fn text_reply(body: String) -> Value {
     json!({ "content": [{ "type": "text", "text": body }] })
+}
+
+/// `units_convert` (#935): points, sizes and rects between full-size pixels (the one unit every tool speaks) and fractions, percent, the
+/// pixels of an image a tool returned, and the cropped view. Names a photo (`collection_id` + `filename`) or gives its `width` and
+/// `height`; with a photo, `cropped` reads that photo's own crop and turns.
+fn units_convert_tool(cat: &Catalog, args: &Value) -> Result<String, String> {
+    use crate::units::{convert, CropView, Frame};
+    let num = |k: &str| args.get(k).and_then(Value::as_f64);
+    let mut view = None;
+    let frame = match (args.get("collection_id").and_then(Value::as_str), args.get("filename").and_then(Value::as_str)) {
+        (Some(cid), Some(name)) => {
+            let dir = collection_dir(cat, cid)?;
+            let file = frame_file(&dir, name).ok_or_else(|| format!("{name} is not in this collection (see frame_list)."))?;
+            let path = file.to_string_lossy().into_owned();
+            let dims = cat.dims_under(&dir).map_err(|e| e.to_string())?;
+            let (w, h) = dims.get(&storylight_catalog::pathkey::canon(&path)).copied().ok_or_else(|| format!("{name}'s size is not known yet."))?;
+            if let Some(stored) = cat.develop_get(&path).ok().flatten().and_then(|(j, _)| serde_json::from_str::<Value>(&j).ok()) {
+                let f = |k: &str| stored.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+                if stored.get("straighten").and_then(Value::as_f64).unwrap_or(0.0) != 0.0 || f("flip_h") != 0.0 || stored.get("flip_h").and_then(Value::as_bool) == Some(true) || stored.get("flip_v").and_then(Value::as_bool) == Some(true) {
+                    view = None;
+                } else {
+                    view = Some(CropView { left: f("crop_left"), top: f("crop_top"), right: f("crop_right"), bottom: f("crop_bottom"), quarters: stored.get("rotate_quarters").and_then(Value::as_i64).unwrap_or(0) as i32 });
+                }
+            } else {
+                view = Some(CropView { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0, quarters: 0 });
+            }
+            Frame { w: w as f64, h: h as f64 }
+        }
+        _ => match (num("width"), num("height")) {
+            (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Frame { w, h },
+            _ => return Err("name the photo (collection_id and filename) or give its full-size width and height in pixels.".into()),
+        },
+    };
+    let out = convert(args, frame, view)?;
+    Ok(serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?)
 }
 
 /// `note` in front of a text reply's text.
@@ -1560,7 +1597,7 @@ fn histogram_get(cat: &Catalog, collection_id: &str, filenames: &[String], edite
                 // inside the faces or people, on the same picture, with the crop of the edit that was developed
                 let area = (region != "frame").then(|| {
                     let edit = if edited { crate::stored_edit(cat, &src_str).ok().flatten().unwrap_or_default() } else { Default::default() };
-                    region_report(region, &src, &edit, d.image.w, d.image.h, &d.image.rgb)
+                    region_report(region, &src, &edit, d.image.w, d.image.h, &d.image.rgb, photo_frame(cat, &src.to_string_lossy()))
                 });
                 Ok((frame, area))
             });
@@ -1579,7 +1616,137 @@ fn histogram_get(cat: &Catalog, collection_id: &str, filenames: &[String], edite
 fn shown_settings(cat: &Catalog, path: &str, settings: &serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
     let params = cat.develop_get(path).ok().flatten().map(|(j, _)| j).unwrap_or_default();
     let (shown, _) = crate::mutations::develop::as_shown(&params, storylight_ingest::is_raw_path(std::path::Path::new(path)));
-    settings.keys().filter_map(|k| shown.get(k).map(|v| (k.clone(), v.clone()))).collect()
+    let mut out: serde_json::Map<String, Value> = settings.keys().filter_map(|k| shown.get(k).map(|v| (k.clone(), v.clone()))).collect();
+    masks_to_interface(cat, path, &mut out);
+    out
+}
+
+/// A photo's upright full size in pixels (#935): what every place a tool speaks is measured in. None while its size is not known.
+fn photo_frame(cat: &Catalog, path: &str) -> Option<crate::units::Frame> {
+    let dir = std::path::Path::new(path).parent()?.to_string_lossy().into_owned();
+    let (w, h) = cat.dims_under(&dir).ok()?.get(&storylight_catalog::pathkey::canon(path)).copied()?;
+    Some(crate::units::Frame { w: w as f64, h: h as f64 })
+}
+
+/// A spot as an agent gives it (#935): per-edge proportions, x of the photo's width and y of its height, 0 to 1 from the top-left of the
+/// upright, uncropped photo. Those are the fractions the colour readers take inside, so no photo size is needed. Refused, with the bounds
+/// named, when it is off the photo.
+fn agent_spot(x: f64, y: f64) -> Result<(f64, f64), String> {
+    if !(x.is_finite() && y.is_finite()) || !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+        return Err(format!("x and y are per-edge proportions, 0 to 1: x of the photo's width, y of its height (upright, uncropped, from the top-left). Got ({x}, {y}). units_convert turns pixels into them."));
+    }
+    Ok((x, y))
+}
+
+/// Which picture the proportions are of, for a reply (#935): always the whole UNCROPPED, upright photo, whatever crop the user or an agent has set;
+/// when a crop is set the reply says so and where it is, so nobody reads the numbers as of the cropped view (units_convert's `cropped` system maps them).
+fn frame_note(cat: &Catalog, path: &str) -> String {
+    let crop = crate::stored_edit(cat, path).ok().flatten().filter(|e| e.crop_left != 0.0 || e.crop_top != 0.0 || e.crop_right != 0.0 || e.crop_bottom != 0.0);
+    match crop {
+        Some(e) => format!(
+            "uncropped photo; a crop is set (it keeps x {:.6} to {:.6}, y {:.6} to {:.6} of it), and these numbers stay of the whole uncropped photo, not of the crop",
+            e.crop_left,
+            1.0 - e.crop_right,
+            e.crop_top,
+            1.0 - e.crop_bottom
+        ),
+        None => "uncropped photo (no crop is set)".to_string(),
+    }
+}
+
+/// Where a place is, in both units, for a reply: "(0.500000, 0.250000) = (3000.00, 1000.00) px of the 6000 x 4000 frame". Proportions with 6
+/// decimals (pixel-exact work needs 6 or more); the pixels only when the photo's size is known.
+fn place_text(cat: &Catalog, path: &str, x: f64, y: f64) -> String {
+    match photo_frame(cat, path) {
+        Some(f) => format!("({x:.6}, {y:.6}) = ({:.2}, {:.2}) px of the {} x {} {}", x * f.w, y * f.h, f.w, f.h, frame_note(cat, path)),
+        None => format!("({x:.6}, {y:.6})"),
+    }
+}
+
+/// Where each shape of a photo's masks landed, in both units (#935): a radial's centre and radii, a linear's ends, a polygon's corners, each as
+/// per-edge proportions (6 decimals) and as pixels of the full-size photo. Empty when the photo has no shape or its size is not known. A slip
+/// (an ellipse where a circle was meant, a place off by a factor of the other edge) shows in the pixels.
+fn shape_echo(cat: &Catalog, path: &str) -> String {
+    let Some(frame) = photo_frame(cat, path) else { return String::new() };
+    let Some(Value::Array(mut masks)) = cat.develop_get(path).ok().flatten().and_then(|(j, _)| serde_json::from_str::<Value>(&j).ok()).and_then(|v| v.get("masks").cloned()) else {
+        return String::new();
+    };
+    crate::units::masks_from_stored(&mut masks, frame); // now in full-size pixels
+    let both = |px: f64, side: f64| format!("{:.6} ({:.2} px)", px / side, px);
+    let mut lines = Vec::new();
+    for m in &masks {
+        let name = m.get("name").and_then(Value::as_str).or_else(|| m.get("id").and_then(Value::as_str)).unwrap_or("mask");
+        for c in m.get("components").and_then(Value::as_array).into_iter().flatten() {
+            let n = |k: &str| c.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+            match c.get("kind").and_then(Value::as_str) {
+                Some("radial") => lines.push(format!(
+                    "  {name}: radial centre ({}, {}), rx {}, ry {}",
+                    both(n("cx"), frame.w),
+                    both(n("cy"), frame.h),
+                    both(n("rx"), frame.w),
+                    both(n("ry"), frame.h)
+                )),
+                Some("linear") => lines.push(format!("  {name}: linear from ({}, {}) to ({}, {})", both(n("x0"), frame.w), both(n("y0"), frame.h), both(n("x1"), frame.w), both(n("y1"), frame.h))),
+                Some("polygon") => {
+                    let pts: Vec<String> = c
+                        .get("points")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|p| Some(format!("({}, {})", both(p.get(0)?.as_f64()?, frame.w), both(p.get(1)?.as_f64()?, frame.h))))
+                        .collect();
+                    lines.push(format!("  {name}: polygon, {} corners: {}", pts.len(), pts.join(" ")));
+                }
+                _ => {}
+            }
+        }
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!("\nWhere the shapes landed, as per-edge proportions (x of the width, y of the height) and pixels of the {} x {} {}:\n{}", frame.w, frame.h, frame_note(cat, path), lines.join("\n"))
+}
+
+/// The `masks` of a settings map, stored form -> the agent's per-edge proportions (#935).
+fn masks_to_interface(cat: &Catalog, path: &str, settings: &mut serde_json::Map<String, Value>) {
+    if let (Some(Value::Array(masks)), Some(frame)) = (settings.get_mut("masks"), photo_frame(cat, path)) {
+        crate::units::masks_stored_to_agent(masks, frame);
+    }
+}
+
+/// The `masks` of a request, the agent's per-edge proportions -> the stored form, for the photo at `path`. Refused by name when the photo's
+/// size is not known (a mask in pixels cannot be placed without it).
+fn masks_from_interface(cat: &Catalog, path: &str, settings: &mut serde_json::Map<String, Value>) -> Result<(), String> {
+    // #935: crop_box [x1, y1, x2, y2] (per-edge proportions of the full-size photo, upright, top-left) is the crop in the same unit as everything
+    // else; the edit stores insets (0..1 of the turned frame), so it is converted here for this photo, through the photo's pixels (which is
+    // where a crop is whole pixels)
+    let exact = settings.remove("crop_exact").and_then(|v| v.as_bool()).unwrap_or(false);
+    if let Some(b) = settings.remove("crop_box") {
+        let v: Vec<f64> = b.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+        if v.len() != 4 || !(v[0] < v[2] && v[1] < v[3]) {
+            return Err("crop_box is [x1, y1, x2, y2] in per-edge proportions of the full-size photo (x of the width, y of the height, 0 to 1) with x1 < x2 and y1 < y2.".into());
+        }
+        if let Some(bad) = v.iter().find(|n| !(0.0..=1.0).contains(*n)) {
+            return Err(format!("crop_box is per-edge proportions, 0 to 1: {bad} is outside them."));
+        }
+        let frame = photo_frame(cat, path).ok_or_else(|| format!("Not applied: the size of {path} is not known yet, so crop_box cannot be placed on it."))?;
+        let quarters = crate::stored_edit(cat, path).ok().flatten().map(|e| e.rotate_quarters).unwrap_or(0);
+        if quarters.rem_euclid(4) != 0 {
+            return Err(format!("Not applied: {path} is turned by the user's quarter-turns, which crop_box does not map through yet; set crop_left, crop_top, crop_right and crop_bottom (insets, 0 to 1 of the turned frame), or turn it back first."));
+        }
+        let ins = crate::units::crop_box_to_insets(frame, [v[0] * frame.w, v[1] * frame.h, v[2] * frame.w, v[3] * frame.h], exact)?;
+        for (k, val) in [("crop_left", ins[0]), ("crop_top", ins[1]), ("crop_right", ins[2]), ("crop_bottom", ins[3])] {
+            settings.insert(k.into(), json!(val));
+        }
+    }
+    if let Some(Value::Array(masks)) = settings.get_mut("masks") {
+        let has_places = masks.iter().any(|m| m["components"].as_array().is_some_and(|c| c.iter().any(|c| matches!(c["kind"].as_str(), Some("radial" | "linear" | "polygon")))));
+        if has_places {
+            let frame = photo_frame(cat, path).ok_or_else(|| format!("Not applied: the size of {path} is not known yet, so places cannot be set on it."))?;
+            crate::units::masks_agent_to_stored(masks, frame)?;
+        }
+    }
+    Ok(())
 }
 
 /// A setting's value for a reply: a number with at most three decimals ("0.3", "5"), anything else as it is.
@@ -1637,9 +1804,24 @@ fn measure_box(w: u32, h: u32, rgb: &[u8], b: [f32; 4]) -> Option<storylight_lib
 /// The most boxes of a kind `histogram_get` measures in one photo (the largest faces; people in the order found).
 const REGION_MAX_BOXES: usize = 4;
 
+/// The places of one detected box in a `histogram_get` region reply (#935). `whole` is the box on the full-size photo, `on` the same box on the
+/// developed (cropped) picture, the one that was measured.
+/// - `box`: per-edge proportions of the full-size photo, 6 decimals: the unit every tool takes, so an agent that copies it into another tool
+///   (a crop_box, a mask's place) gets the right place by default.
+/// - `box_pixels`: the same in pixels of the full-size photo.
+/// - `box_in_crop`: proportions of the DEVELOPED (cropped) picture, for reading the histogram's place only; it is never passed back to a tool.
+fn box_fields(whole: [f32; 4], on: [f32; 4], frame: Option<crate::units::Frame>) -> Value {
+    let photo = whole.map(|v| (v as f64 * 1e6).round() / 1e6);
+    let px = frame.map(|f| {
+        let (a, z) = (crate::units::fractions_to_spot(f, photo[0], photo[1]), crate::units::fractions_to_spot(f, photo[2], photo[3]));
+        [a[0], a[1], z[0], z[1]].map(|v| (v * 1e3).round() / 1e3)
+    });
+    json!({ "box": photo, "box_pixels": px, "box_in_crop": on.map(|v| (v as f64 * 1e6).round() / 1e6) })
+}
+
 /// What `histogram_get`'s `region` says about one developed photo: the numbers inside each face or person box,
 /// or why there are none (no detections, or an edit whose rotation or flip the boxes are not mapped through).
-fn region_report(kind: &str, src: &std::path::Path, edit: &crate::DevelopEdit, w: u32, h: u32, rgb: &[u8]) -> Value {
+fn region_report(kind: &str, src: &std::path::Path, edit: &crate::DevelopEdit, w: u32, h: u32, rgb: &[u8], frame: Option<crate::units::Frame>) -> Value {
     let boxes = match kind {
         "face" => storylight_library::stored_face_boxes(src),
         _ => storylight_library::stored_person_boxes(src),
@@ -1654,13 +1836,44 @@ fn region_report(kind: &str, src: &std::path::Path, edit: &crate::DevelopEdit, w
     let measured: Vec<Value> = boxes
         .iter()
         .take(REGION_MAX_BOXES)
-        .filter_map(|b| box_on_picture(*b, crop))
-        .filter_map(|b| measure_box(w, h, rgb, b).map(|hist| json!({ "box": b, "histogram": hist })))
+        .filter_map(|b| box_on_picture(*b, crop).map(|on| (*b, on)))
+        .filter_map(|(whole, b)| {
+            measure_box(w, h, rgb, b).map(|hist| {
+                let mut fields = box_fields(whole, b, frame);
+                fields["histogram"] = json!(hist);
+                fields
+            })
+        })
         .collect();
     if measured.is_empty() {
         return json!({ "kind": kind, "found": boxes.len(), "note": format!("every {kind} box lies outside the crop") });
     }
     json!({ "kind": kind, "found": boxes.len(), "boxes": measured })
+}
+
+/// The photos a call names, one way everywhere (#935): `filename` (one photo) or `filenames` (several), not both; empty when neither is given.
+fn photo_names(args: Option<&Value>) -> Result<Vec<String>, String> {
+    let list = args.and_then(|a| a.get("filenames")).and_then(Value::as_array).map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>());
+    let one = args.and_then(|a| a.get("filename")).and_then(Value::as_str).filter(|s| !s.is_empty());
+    match (one, list) {
+        (Some(_), Some(_)) => Err("Pass filename (one photo) or filenames (several), not both.".into()),
+        (Some(n), None) => Ok(vec![n.to_string()]),
+        (None, list) => Ok(list.unwrap_or_default()),
+    }
+}
+
+/// The hue-by-saturation histogram of the pixels a mask selects, as text: the non-empty hue rows, then four saturation columns.
+fn hue_histogram_text(what: &str, bins: &[[u32; 4]; 12], used: u32, selected: u32) -> String {
+    let names = ["red", "orange", "yellow", "yellow-green", "green", "spring green", "cyan", "azure", "blue", "violet", "magenta", "rose"];
+    let mut out = format!(
+        "Colours in {what}, as a hue range mask reads them (the photo's own White Balance and Exposure on; {used} of the {selected} pixels the mask selects counted, blown and black ones left out). Rows are hue bins of 30 degrees centred on 0, 30, 60 ...; columns are saturation 0-25%, 25-50%, 50-75%, 75-100%.\n"
+    );
+    for (i, row) in bins.iter().enumerate() {
+        if row.iter().sum::<u32>() > 0 {
+            out.push_str(&format!("{:>3} deg {:<13} {:>7} {:>7} {:>7} {:>7}\n", i * 30, names[i], row[0], row[1], row[2], row[3]));
+        }
+    }
+    out
 }
 
 /// `develop_get`: each named photo's stored Develop edit as Develop shows it, JSON, in the
@@ -1684,6 +1897,7 @@ fn develop_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Resu
             // The lens correction as the photo shows it (#688): its own choice, else the setting; and the profile its lens has.
             let own = settings.get("lens_correction").and_then(Value::as_bool);
             settings.insert("lens_correction".into(), json!(crate::lens::wanted(cat, own)));
+            masks_to_interface(cat, &path, &mut settings);
             // What Auto proposed (#71): shown with whether a slider has been moved since ("edited").
             let auto_edited = serde_json::from_str::<crate::DevelopEdit>(&params).ok().filter(|e| e.auto.is_some()).map(|e| crate::mutations::auto::is_edited(&e));
             let mut photo = json!({ "filename": name, "edited": !changed.is_empty(), "settings": settings, "changed": changed });
@@ -1789,6 +2003,27 @@ fn frame_analysis_get(cat: &Catalog, collection_id: &str, filenames: &[String]) 
         let stored = crate::library_cmds::stored_facts(cat, &path_str);
         let report = storylight_library::presenter::photo_report(&path_str, stored);
         out.push_str(&format!("{name}\n{}\n", report.to_text()));
+        // #935: the boxes and landmarks as per-edge proportions of the full-size photo (6 decimals), the unit every tool takes, with the same place in pixels
+        if let (Some(o), Some(f)) = (&report.overlay, photo_frame(cat, &path_str)) {
+            let px = |x: f32, y: f32| {
+                let p = crate::units::fractions_to_spot(f, x as f64, y as f64);
+                format!("({:.6}, {:.6}) [{:.1}, {:.1} px]", x, y, p[0], p[1])
+            };
+            let mut lines = Vec::new();
+            for b in o.persons.iter().chain(o.faces.iter()) {
+                let mut l = format!("  {}: top-left {}, bottom-right {}", b.label, px(b.x1, b.y1), px(b.x2, b.y2));
+                if !b.landmarks.is_empty() {
+                    l.push_str(&format!("; landmarks (eyes, nose, mouth corners) {}", b.landmarks.iter().map(|p| px(p[0], p[1])).collect::<Vec<_>>().join(" ")));
+                }
+                lines.push(l);
+            }
+            for b in &o.objects {
+                lines.push(format!("  {}: top-left {}, bottom-right {}", b.label, px(b.x1, b.y1), px(b.x2, b.y2)));
+            }
+            if !lines.is_empty() {
+                out.push_str(&format!("Places as per-edge proportions of the full-size photo (x of the width, y of the height, 0 to 1 from the top-left; the unit crop_get, develop_set and units_convert take), with pixels in brackets; the frame is {} x {} px, {}:\n{}\n\n", f.w, f.h, if f.w >= f.h { "landscape" } else { "portrait" }, lines.join("\n")));
+            }
+        }
     }
     out.push_str(
         "Grades are 0 (worst) to 4 (best); '-' means nothing grades that value or it could not be measured. Pixel measures are on the camera's embedded preview, not the raw. Blown area counts toward frame_metrics_get' acceptability (as the issue 'blown') and the rank's exposure once a frame has been measured for it.\n",
@@ -1925,15 +2160,21 @@ fn crop_one(
     y: f32,
     size: u32,
     want: crate::rendered::ThumbKind,
+    overlay: Option<(&str, bool)>,
 ) -> Result<(image::RgbImage, (u32, u32), (u32, u32), crate::rendered::ThumbKind, Option<String>), String> {
+    if overlay.is_some() && want != crate::rendered::ThumbKind::Generated {
+        return Err("A mask overlay needs the developed photo (kind thumb-generated).".into());
+    }
     use crate::rendered::ThumbKind;
     let mut why = None;
     if want == ThumbKind::Generated {
-        match crate::export::develop_crop(cat, src, x, y, size, &call_cancel()) {
+        match crate::export::develop_crop(cat, src, x, y, size, overlay, &call_cancel()) {
             Ok((img, dims, corner)) => {
                 let rgb = image::RgbImage::from_raw(img.w, img.h, img.rgb).ok_or("the developed crop does not match its size")?;
                 return Ok((rgb, dims, corner, ThumbKind::Generated, None));
             }
+            // an overlay is never swapped for the camera's JPEG: it would show no mask and say nothing
+            Err(f) if overlay.is_some() => return Err(f.message()),
             Err(f) => why = Some(f.message()),
         }
     }
@@ -1974,7 +2215,7 @@ fn default_loupe_centre(src: &std::path::Path) -> ((f32, f32), String) {
 /// [`default_loupe_centre`]'s choice, from what was found: the AF point, else the first (largest) face box, else the middle.
 fn loupe_centre_from(af: Option<(f32, f32)>, faces: &[[f32; 4]]) -> ((f32, f32), String) {
     if let Some((x, y)) = af {
-        return ((x, y), format!("the camera's AF point (the point it focused on, from the maker notes) at x {x:.2}, y {y:.2}"));
+        return ((x, y), format!("the camera's AF point (the point it focused on, from the maker notes) at x {x:.2}, y {y:.2} (fractions of the frame)"));
     }
     if let Some(f) = faces.first() {
         let (x, y) = ((f[0] + f[2]) / 2.0, (f[1] + f[3]) / 2.0);
@@ -1986,7 +2227,7 @@ fn loupe_centre_from(af: Option<(f32, f32)>, faces: &[[f32; 4]]) -> ((f32, f32),
 /// The loupe (#162): a 100% crop of one frame, so focus can be checked by eye
 /// rather than taken from a sharpness grade. With no `x`/`y` it is centred on the AF point, else the largest face, else the
 /// middle ([`default_loupe_centre`]), and the reply says which.
-fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>, Option<f32>), size: u32, want: crate::rendered::ThumbKind) -> Result<Value, String> {
+fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>, Option<f32>), size: u32, want: crate::rendered::ThumbKind, overlay: Option<(&str, bool)>) -> Result<Value, String> {
     use base64::Engine;
     let dir = collection_dir(cat, collection_id)?;
     let Some(src) = frame_file(&dir, filename) else {
@@ -1999,7 +2240,7 @@ fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>
         }
         (x, y) => ((x.unwrap_or(0.5), y.unwrap_or(0.5)), "Centred where you asked (x/y).".to_string()),
     };
-    let (crop, (w, h), (left, top), kind, why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want)?;
+    let (crop, (w, h), (left, top), kind, why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want, overlay)?;
     let side = crop.width();
     let mut jpeg = Vec::new();
     image::DynamicImage::ImageRgb8(crop)
@@ -2007,11 +2248,13 @@ fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, at: (Option<f32>
         .map_err(|e| e.to_string())?;
     let key = format!(
         "{filename} - a {side}x{side} px crop at 100% from the {w}x{h} frame, top-left at ({left}, {top}) \
-         = {:.0}%-{:.0}% across, {:.0}%-{:.0}% down. {centred} {} Move with x/y (0-1).\n",
-        left as f32 / w as f32 * 100.0,
-        (left + side) as f32 / w as f32 * 100.0,
-        top as f32 / h as f32 * 100.0,
-        (top + side) as f32 / h as f32 * 100.0,
+         = per-edge proportions x {:.6} to {:.6}, y {:.6} to {:.6} of the full-size photo (pixels x {left} to {}, y {top} to {}; scale 1: one image pixel is one photo pixel). {centred} {} Move with x/y: the centre, as per-edge proportions (x of the width, y of the height, 0 to 1, from the top-left of the upright, uncropped photo).\n",
+        left as f64 / w as f64,
+        (left + side) as f64 / w as f64,
+        top as f64 / h as f64,
+        (top + side) as f64 / h as f64,
+        left + side,
+        top + side,
         crop_source_note(kind, &why),
     );
     Ok(json!({ "content": [
@@ -2046,15 +2289,17 @@ fn crop_get_many(cat: &Catalog, collection_id: &str, filenames: &[String], x: f3
     for name in filenames {
         let src = frame_file(&dir, name).expect("checked above");
         // One frame at a time: the picture is dropped once its square is cut.
-        let (crop, (w, h), (left, top), kind, _why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want).map_err(|e| format!("{name}: {e}"))?;
+        let (crop, (w, h), (left, top), kind, _why) = crop_one(cat, &src.to_string_lossy(), x, y, size, want, None).map_err(|e| format!("{name}: {e}"))?;
         let side = crop.width();
         key.push_str(&format!(
-            "{}. {name} - {side}x{side} px at 100% from the {w}x{h} frame, top-left ({left}, {top}) = {:.0}%-{:.0}% across, {:.0}%-{:.0}% down, {}.\n",
+            "{}. {name} - {side}x{side} px at 100% (scale 1) from the {w}x{h} frame, box as per-edge proportions x {:.6} to {:.6}, y {:.6} to {:.6} (pixels x {left} to {}, y {top} to {}), {}.\n",
             panels.len() + 1,
-            left as f32 / w as f32 * 100.0,
-            (left + side) as f32 / w as f32 * 100.0,
-            top as f32 / h as f32 * 100.0,
-            (top + side) as f32 / h as f32 * 100.0,
+            left as f64 / w as f64,
+            (left + side) as f64 / w as f64,
+            top as f64 / h as f64,
+            (top + side) as f64 / h as f64,
+            left + side,
+            top + side,
             kind.as_str(),
         ));
         panels.push(storylight_library::sheet::CropPanel { filename: name.clone(), image: crop });
@@ -2211,6 +2456,8 @@ struct RenderRequest<'a> {
     verbose: bool,
     /// A dry run (#646): these Develop settings on top of each frame's stored edit; nothing is stored.
     settings: Option<serde_json::Map<String, Value>>,
+    /// Draw this mask (its id, and whether as its grey alpha alone) over the one frame, as Develop's overlay does (#935).
+    mask: Option<(String, bool)>,
 }
 
 /// One JPEG `frame_render` wrote.
@@ -2481,6 +2728,12 @@ static RENDER_DEVELOPS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 fn frame_render(cat: &Catalog, collection_id: &str, req: RenderRequest) -> Result<Value, String> {
     let (dir, collection_name) = collection_row(cat, collection_id)?;
     let names = select_render_frames(cat, &dir, &req.filenames, req.flag, &req.exclude)?;
+    // a mask the photo lacks is refused before anything is drawn or written (#935)
+    if let Some((id, _)) = &req.mask {
+        let [name] = names.as_slice() else { return Err("mask goes with ONE photo: give filename, not a flag or a list.".into()) };
+        let src = frame_file(&dir, name).ok_or_else(|| format!("{name} is not in this collection."))?;
+        crate::export::mask_slot(cat, &pathkey::canon(&src.to_string_lossy()), id).map_err(|f| f.message())?;
+    }
     // The minimum-score check (TODO #156): score every requested frame first, so the
     // reply can show the whole spread and name exactly what was held back —
     // a soft frame once reached an album because nothing checked.
@@ -2542,9 +2795,10 @@ fn frame_render(cat: &Catalog, collection_id: &str, req: RenderRequest) -> Resul
         if cancel.is_set() {
             return Err(CANCELLED.into());
         }
-        let developed = match &req.settings {
-            Some(settings) => crate::export::develop_photo_settings(cat, &src_str, Some(big), &cancel, &mut |_, _| true, settings),
-            None => crate::export::develop_photo(cat, &src_str, Some(big), &cancel, &mut |_, _| true),
+        let developed = match (&req.mask, &req.settings) {
+            (Some((id, alpha)), settings) => crate::export::develop_photo_masked(cat, &src_str, Some(big), &cancel, settings.as_ref(), (id, *alpha)),
+            (None, Some(settings)) => crate::export::develop_photo_settings(cat, &src_str, Some(big), &cancel, &mut |_, _| true, settings),
+            (None, None) => crate::export::develop_photo(cat, &src_str, Some(big), &cancel, &mut |_, _| true),
         };
         let developed = match developed {
             Ok(d) => d,
@@ -2799,19 +3053,21 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
         }
         "develop.wb.eyedropper.run" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
-            let filename = text("filename").ok_or("filename is required.")?;
+            let one = strings("filenames");
+            let filename = text("filename").or(if one.len() == 1 { Some(one[0].as_str()) } else { None }).ok_or("filename is required (one photo; a filenames list of one is fine).")?;
             let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
             let coord = |k: &str| {
-                args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: a fraction of the frame, 0 to 1."))
+                args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: a per-edge proportion, 0 to 1 (x of the photo's width, y of its height, from the top-left)."))
             };
-            let (x, y) = (coord("x")?, coord("y")?);
+            let (fx, fy) = agent_spot(coord("x")?, coord("y")?)?;
+            let at = place_text(&ctx.catalog, &file.to_string_lossy(), fx, fy);
             let reply = bus_request(
                 "develop.wb.eyedropper.run",
-                json!({ "path": file.to_string_lossy(), "x": x, "y": y, "actor": Actor::Assistant }),
+                json!({ "path": file.to_string_lossy(), "x": fx, "y": fy, "actor": Actor::Assistant }),
             )?;
             let num = |k: &str| reply.get(k).and_then(Value::as_f64).unwrap_or(0.0);
             Ok(text_reply(format!(
-                "White balance set from the spot at ({x:.2}, {y:.2}) of {filename}: Temp {:+.1} (was {:+.1}), Tint {:+.1} (was {:+.1}). ONE undoable step in that photo's own Develop history (history_undo with collection_id + filename). If the photo is open in Develop, reopen it to see the change.",
+                "White balance set from the spot at {at} of {filename}: Temp {:+.1} (was {:+.1}), Tint {:+.1} (was {:+.1}). ONE undoable step in that photo's own Develop history (history_undo with collection_id + filename). If the photo is open in Develop it repaints by itself.",
                 num("temp"),
                 num("was_temp"),
                 num("tint"),
@@ -3141,14 +3397,46 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
         }
         "develop.hue.get" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
-            let filename = text("filename").ok_or("filename is required.")?;
+            let one = strings("filenames");
+            let filename = text("filename").or(if one.len() == 1 { Some(one[0].as_str()) } else { None }).ok_or("filename is required (one photo; a filenames list of one is fine).")?;
             let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
-            let coord = |k: &str| args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: a fraction of the frame, 0 to 1."));
-            let (x, y) = (coord("x")?, coord("y")?);
-            let reply = bus_request("develop.hue.get", json!({ "path": file.to_string_lossy(), "x": x, "y": y }))?;
+            let coord = |k: &str| args.and_then(|a| a.get(k)).and_then(Value::as_f64).ok_or(format!("{k} is required: a per-edge proportion, 0 to 1 (x of the photo's width, y of its height, from the top-left)."));
+            // #935: with mask (a mask id of the photo) the answer is the histogram of the colours that mask selects; no spot is needed, and a box narrows it
+            if let Some(mask) = text("mask") {
+                let boxed = ["x", "y", "x2", "y2"].iter().any(|k| args.and_then(|a| a.get(k)).is_some());
+                let rect = if boxed {
+                    let (a, b) = agent_spot(coord("x")?, coord("y")?)?;
+                    let (c, d) = agent_spot(coord("x2")?, coord("y2")?)?;
+                    [a as f32, b as f32, c as f32, d as f32]
+                } else {
+                    [0.0, 0.0, 1.0, 1.0]
+                };
+                let (bins, used, of) = crate::export::develop_hue_histogram(&ctx.catalog, &file.to_string_lossy(), rect, Some(mask), &call_cancel()).map_err(|f| f.message())?;
+                let what = format!("the mask '{mask}' of {filename}{}", if boxed { ", inside the box given" } else { "" });
+                return Ok(text_reply(hue_histogram_text(&what, &bins, used, of)));
+            }
+            let (fx, fy) = agent_spot(coord("x")?, coord("y")?)?;
+            let at = place_text(&ctx.catalog, &file.to_string_lossy(), fx, fy);
+            // #935: with x2 and y2 the answer is the colours in the box (x, y)-(x2, y2): a hue by saturation histogram
+            if args.and_then(|a| a.get("x2")).is_some() || args.and_then(|a| a.get("y2")).is_some() {
+                let (fx2, fy2) = agent_spot(coord("x2")?, coord("y2")?)?;
+                let at2 = place_text(&ctx.catalog, &file.to_string_lossy(), fx2, fy2);
+                let (bins, used, of) = crate::export::develop_hue_histogram(&ctx.catalog, &file.to_string_lossy(), [fx as f32, fy as f32, fx2 as f32, fy2 as f32], None, &call_cancel()).map_err(|f| f.message())?;
+                let names = ["red", "orange", "yellow", "yellow-green", "green", "spring green", "cyan", "azure", "blue", "violet", "magenta", "rose"];
+                let mut out = format!("Colours in the box {at} to {at2} of {filename}, as a hue range mask reads them (the photo's own White Balance and Exposure on; {used} of {of} pixels counted, blown and black ones left out). Rows are hue bins of 30 degrees centred on 0, 30, 60 ...; columns are saturation 0-25%, 25-50%, 50-75%, 75-100%.
+");
+                for (i, row) in bins.iter().enumerate() {
+                    if row.iter().sum::<u32>() > 0 {
+                        out.push_str(&format!("{:>3} deg {:<13} {:>7} {:>7} {:>7} {:>7}
+", i * 30, names[i], row[0], row[1], row[2], row[3]));
+                    }
+                }
+                return Ok(text_reply(out));
+            }
+            let reply = bus_request("develop.hue.get", json!({ "path": file.to_string_lossy(), "x": fx, "y": fy }))?;
             let num = |k: &str| reply.get(k).and_then(Value::as_f64).unwrap_or(0.0);
             Ok(text_reply(format!(
-                "At ({x:.2}, {y:.2}) of {filename} the hue is {:.1} degrees, saturation {:.0}%. A hue range centred on {:.1} (kind hue in develop_set `masks`, with a width of 20 to 40) selects that colour. Nothing was changed.",
+                "At {at} of {filename} the hue is {:.1} degrees, saturation {:.0}%. A hue range centred on {:.1} (kind hue in develop_set `masks`, with a width of 20 to 40) selects that colour. Nothing was changed.",
                 num("hue"),
                 num("saturation"),
                 num("hue")
@@ -3257,7 +3545,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let head = if dry_run {
                 format!("Dry run of Auto (nothing was written), {} photo(s). Per photo: the reading (mean log2 of luminance over mid-grey) and the settings it would put:", names.len())
             } else {
-                format!("Ran Auto on {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop, reopen it to see the change. Per photo: the reading and the settings put:", names.len())
+                format!("Ran Auto on {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop it repaints by itself. Per photo: the reading and the settings put:", names.len())
             };
             Ok(text_reply(format!("{head}
 {body}")))
@@ -3308,7 +3596,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 format!("Nothing changed: {} photo(s) already had the vibe \"{name}\"'s settings.", names.len())
             } else {
                 format!(
-                    "Applied the vibe \"{name}\" to {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop, reopen it to see the change.",
+                    "Applied the vibe \"{name}\" to {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop it repaints by itself.",
                     names.len()
                 )
             }))
@@ -3347,7 +3635,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let head = if dry_run {
                 format!("Dry run of matching the look of {from_name} (nothing was written), {} photo(s): {line}.", results.len())
             } else {
-                format!("Matched the look of {from_name} on {} photo(s): {line}. ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop, reopen it to see the change.", results.len())
+                format!("Matched the look of {from_name} on {} photo(s): {line}. ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop it repaints by itself.", results.len())
             };
             Ok(text_reply(format!("{head} Per photo: the Light and Colour settings put on it and the residual (mean colour difference from the look; under 5 is a match):\n{body}")))
         }
@@ -3384,17 +3672,34 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                     format!("Nothing changed: {} photo(s) already had {from}'s {} settings.", names.len(), chosen.join(", "))
                 } else {
                     format!(
-                        "Pasted {from}'s {} settings on {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). The groups' settings replace each photo's own. If a photo is open in Develop, reopen it to see the change.",
+                        "Pasted {from}'s {} settings on {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). The groups' settings replace each photo's own. If a photo is open in Develop it repaints by itself.",
                         chosen.join(", "),
                         names.len()
                     )
                 }));
             }
-            let settings = args
-                .and_then(|a| a.get("settings"))
-                .and_then(Value::as_object)
-                .filter(|m| !m.is_empty())
-                .ok_or("settings is required: an object of Develop settings, e.g. {\"exposure\": 0.5}.")?;
+            // FLATTEN (#934): the one mask's components baked into one stored raster, then written as the photo's masks like any edit
+            let flat_owned: Option<serde_json::Map<String, Value>> = match text("flatten") {
+                Some(mask_id) => {
+                    let filename = text("filename").ok_or("flatten goes with filename (the one photo whose mask it is).")?;
+                    let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
+                    let path = file.to_string_lossy().into_owned();
+                    let masks = crate::mutations::mask::masks_of(&ctx.catalog, &path)?;
+                    let flat = crate::mutations::mask::flatten(&ctx.catalog, &path, &masks, mask_id, None)?;
+                    let mut m = serde_json::Map::new();
+                    m.insert("masks".into(), Value::Array(flat));
+                    Some(m)
+                }
+                None => None,
+            };
+            let settings = match &flat_owned {
+                Some(m) => m,
+                None => args
+                    .and_then(|a| a.get("settings"))
+                    .and_then(Value::as_object)
+                    .filter(|m| !m.is_empty())
+                    .ok_or("settings is required: an object of Develop settings, e.g. {\"exposure\": 0.5}.")?,
+            };
             let mode = text("mode").unwrap_or("set");
             if !matches!(mode, "set" | "add") {
                 return Err(format!("mode is \"set\" or \"add\", not \"{mode}\"."));
@@ -3414,10 +3719,27 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 }
                 let paths: Vec<String> = names.iter().filter_map(|n| frame_file(&dir, n)).map(|p| p.to_string_lossy().into_owned()).collect();
                 let before: Vec<_> = paths.iter().map(|p| shown_settings(&ctx.catalog, p, settings)).collect();
-                let reply = bus_request(
-                    crate::mutations::develop::TOPIC,
-                    json!({ "paths": paths, "settings": settings, "mode": mode, "actor": Actor::Assistant }),
-                )?;
+                // #935: masks arrive in full-size pixels, and each photo has its own size: the converted masks go to each photo by itself
+                let mut shared = settings.clone();
+                let mut per_photo = serde_json::Map::new();
+                if flat_owned.is_none() && (shared.contains_key("masks") || shared.contains_key("crop_box")) {
+                    for p in &paths {
+                        let mut own = serde_json::Map::new();
+                        for k in ["masks", "crop_box"] {
+                            if let Some(v) = shared.get(k) {
+                                own.insert(k.into(), v.clone());
+                            }
+                        }
+                        masks_from_interface(&ctx.catalog, p, &mut own)?;
+                        per_photo.insert(p.clone(), Value::Object(own));
+                    }
+                    shared.remove("masks");
+                }
+                let mut payload = json!({ "paths": paths, "settings": shared, "mode": mode, "actor": Actor::Assistant });
+                if !per_photo.is_empty() {
+                    payload["per_photo"] = Value::Object(per_photo);
+                }
+                let reply = bus_request(crate::mutations::develop::TOPIC, payload)?;
                 let changed = reply.get("changed").and_then(Value::as_u64).unwrap_or(0);
                 let keys: Vec<&str> = settings.keys().map(String::as_str).collect();
                 let lines: String = names
@@ -3428,13 +3750,19 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                     .collect::<Vec<_>>()
                     .join("
 ");
+                // #935: where each shape landed, in both units, for every photo the masks went to
+                let echo: String = if settings.contains_key("masks") {
+                    names.iter().zip(&paths).map(|(n, p)| format!("\n{n}:{}", shape_echo(&ctx.catalog, p))).collect()
+                } else {
+                    String::new()
+                };
                 return Ok(text_reply(if changed == 0 {
                     format!("Nothing changed: {} photo(s) already had those settings.", names.len())
                 } else {
                     format!(
-                        "{} {} on {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop, reopen it to see the change.
+                        "{} {} on {changed} of {} photo(s). ONE undoable step in the library history (history_undo, no scope). If a photo is open in Develop it repaints by itself.
 Before -> after:
-{lines}",
+{lines}{echo}",
                         if mode == "add" { "Added to" } else { "Set" },
                         keys.join(", "),
                         names.len()
@@ -3451,6 +3779,12 @@ Before -> after:
             // on top. Both go through the same normalisation Develop uses, so a
             // setting that is not one (or has the wrong type) is named and
             // refused instead of being silently ignored (check_settings).
+            // #935: places in the masks arrive in full-size pixels; the edit stores them its own way
+            let mut converted = settings.clone();
+            if flat_owned.is_none() {
+                masks_from_interface(&ctx.catalog, &path, &mut converted)?;
+            }
+            let settings = &converted;
             crate::mutations::develop::check_settings(settings)?;
             let stored: Value = ctx
                 .catalog
@@ -3479,9 +3813,10 @@ Before -> after:
             let changed = reply.get("changed").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
             let line = before_after(filename, &shown_before, &shown_settings(&ctx.catalog, &path, settings)).unwrap_or_default();
             Ok(text_reply(format!(
-                "Set {changed} on {filename}. One undoable step in that photo's Develop history (history_undo with collection_id + filename). If the photo is open in Develop, reopen it to see the change.
+                "Set {changed} on {filename}. One undoable step in that photo's Develop history (history_undo with collection_id + filename). If the photo is open in Develop it repaints by itself.
 Before -> after:
-{line}"
+{line}{}",
+                if settings.contains_key("masks") { shape_echo(&ctx.catalog, &path) } else { String::new() }
             )))
         }
         "history.undo" | "history.redo" => {
@@ -3671,15 +4006,19 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 },
                 Some("frame_metrics_get") => match text("collection_id") {
                     Some(id) => {
-                        let names = strings("filenames");
+                        let names = match photo_names(args) {
+                            Ok(n) => n,
+                            Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                        };
                         if names.is_empty() {
-                            Err("filenames is required (one or more frame filenames).".into())
+                            Err("filename (one frame) or filenames (several) is required.".into())
                         } else {
                             with_wait_note(|| frame_metrics_get(&ctx.catalog, id, &names))
                         }
                     }
                     None => Err("collection_id is required (see collection_list).".into()),
                 },
+                Some("units_convert") => units_convert_tool(&ctx.catalog, args.unwrap_or(&Value::Null)).map(text_reply),
                 Some("histogram_get") => match text("collection_id") {
                     Some(id) => match text("region") {
                         None | Some("frame") => Ok("frame"),
@@ -3688,10 +4027,11 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         Some(other) => Err(format!("region is \"frame\" (default), \"face\" or \"person\", not \"{other}\".")),
                     }
                     .and_then(|region| {
+                        let names = photo_names(args)?;
                         histogram_get(
                             &ctx.catalog,
                             id,
-                            &strings("filenames"),
+                            &names,
                             args.and_then(|a| a.get("edited")).and_then(Value::as_bool).unwrap_or(true),
                             int("long_edge").unwrap_or(1024).clamp(256, 4096) as u32,
                             region,
@@ -3700,14 +4040,24 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     None => Err("collection_id is required (see collection_list).".into()),
                 },
                 Some("develop_get") => match text("collection_id") {
-                    Some(id) => develop_get(&ctx.catalog, id, &strings("filenames")),
+                    Some(id) => {
+                        // #935: filename (one photo) or filenames, like develop_set
+                        let names = match photo_names(args) {
+                            Ok(n) => n,
+                            Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                        };
+                        develop_get(&ctx.catalog, id, &names)
+                    }
                     None => Err("collection_id is required (see collection_list).".into()),
                 },
                 Some("frame_analysis_get") => match text("collection_id") {
                     Some(id) => {
-                        let names = strings("filenames");
+                        let names = match photo_names(args) {
+                            Ok(n) => n,
+                            Err(e) => return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                        };
                         if names.is_empty() {
-                            Err("filenames is required (one or more frame filenames).".into())
+                            Err("filename (one frame) or filenames (several) is required.".into())
                         } else {
                             with_wait_note(|| frame_analysis_get(&ctx.catalog, id, &names))
                         }
@@ -3736,7 +4086,15 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 Some("crop_get") => match text("collection_id") {
                     None => Err("collection_id is required (see collection_list).".into()),
                     Some(id) => {
-                        let given = |k: &str| args.and_then(|a| a.get(k)).and_then(|v| v.as_f64()).map(|v| v.clamp(0.0, 1.0) as f32);
+                        // #935: x and y are per-edge proportions (0 to 1 of the width and of the height): the fractions the crop works in
+                        for k in ["x", "y"] {
+                            if let Some(v) = args.and_then(|a| a.get(k)).and_then(|v| v.as_f64()) {
+                                if let Err(e) = agent_spot(if k == "x" { v } else { 0.0 }, if k == "y" { v } else { 0.0 }) {
+                                    return ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true }));
+                                }
+                            }
+                        }
+                        let given = |k: &str| -> Option<f32> { args.and_then(|a| a.get(k)).and_then(|v| v.as_f64()).map(|v| v.clamp(0.0, 1.0) as f32) };
                         let frac = |k: &str| given(k).unwrap_or(0.5);
                         let kind = match parse_crop_kind(text("kind")) {
                             Ok(k) => k,
@@ -3765,6 +4123,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                     (given("x"), given("y")),
                                     int("size").unwrap_or(1024).clamp(64, 1600) as u32,
                                     kind,
+                                    text("mask").map(|id| (id, text("overlay") == Some("alpha"))),
                                 ),
                                 None => Err("filename (one frame, e.g. '_T1A7392.CR3') or filenames (up to 8) is required.".into()),
                             }
@@ -3790,6 +4149,18 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                             Some(Value::Object(m)) if !m.is_empty() => crate::mutations::develop::check_settings(m).map(|()| Some(m.clone())),
                             Some(_) => Err("settings is an object of Develop settings, e.g. {\"exposure\": 0.5} (the keys develop_set takes).".to_string()),
                         };
+                        // #935: mask = one photo's mask id, drawn over it (red, or overlay "alpha"), as crop_get does
+                        let mask: Result<Option<(String, bool)>, String> = match text("mask") {
+                            None => Ok(None),
+                            Some(m) => {
+                                let named = photo_names(args).map(|n| n.len()).unwrap_or(0);
+                                if named != 1 {
+                                    Err("mask goes with ONE photo: give filename (or one name in filenames), not a flag or a list.".to_string())
+                                } else {
+                                    Ok(Some((m.to_string(), text("overlay") == Some("alpha"))))
+                                }
+                            }
+                        };
                         let dry = settings.as_ref().ok().and_then(|s| s.as_ref()).map(|m| m.keys().cloned().collect::<Vec<_>>().join(", "));
                         let several = !listed.is_empty();
                         let mut edges = if several { listed } else { vec![int("long_edge").unwrap_or(2048).clamp(256, 8192) as u32] };
@@ -3803,7 +4174,10 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                     &ctx.catalog,
                                     id,
                                     RenderRequest {
-                                        filenames: strings("filenames"),
+                                        filenames: match photo_names(args) {
+                                            Ok(n) => n,
+                                            Err(e) => return Err(e),
+                                        },
                                         flag,
                                         exclude: strings("exclude"),
                                         edges,
@@ -3817,6 +4191,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                             .map(|v| v.clamp(0.0, 4.0) as f32),
                                         verbose: args.and_then(|a| a.get("verbose")).and_then(Value::as_bool).unwrap_or(false),
                                         settings: settings?,
+                                        mask: mask?,
                                     },
                                 )
                             })
@@ -4196,6 +4571,108 @@ mod tests {
         assert_eq!(said(json!({"screen": "stack", "detail": "Elk Falls"})), "stack (Elk Falls)", "no mode key at all");
         assert_eq!(said(json!({"screen": "develop", "detail": null, "mode": null})), "develop");
         assert_eq!(said(json!({"screen": "stack", "detail": null, "mode": "preview"})), "stack: preview");
+    }
+
+    /// #935: every tool that names photos takes `filename` (one) or `filenames` (several), the same way, and refuses both.
+    #[test]
+    fn photo_names_take_filename_or_filenames_not_both() {
+        assert_eq!(photo_names(Some(&json!({"filename": "a.cr3"}))).unwrap(), vec!["a.cr3"]);
+        assert_eq!(photo_names(Some(&json!({"filenames": ["a.cr3", "b.cr3"]}))).unwrap(), vec!["a.cr3", "b.cr3"]);
+        assert!(photo_names(Some(&json!({}))).unwrap().is_empty());
+        assert!(photo_names(None).unwrap().is_empty());
+        let both = photo_names(Some(&json!({"filename": "a.cr3", "filenames": ["b.cr3"]}))).unwrap_err();
+        assert!(both.contains("filename") && both.contains("filenames") && both.contains("not both"), "{both}");
+    }
+
+    /// #935: the tool list says it too: each of these tools lists both arguments, and none makes `filenames` required.
+    #[test]
+    fn the_photo_naming_tools_list_filename_and_filenames() {
+        let all = listed_tools();
+        for name in ["histogram_get", "frame_metrics_get", "frame_analysis_get", "frame_render", "develop_get", "crop_get"] {
+            let t = all.as_array().unwrap().iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("{name} is not listed"));
+            let props = t["inputSchema"]["properties"].as_object().unwrap();
+            assert!(props.contains_key("filename") && props.contains_key("filenames"), "{name} takes filename and filenames");
+            let required = t["inputSchema"]["required"].as_array().cloned().unwrap_or_default();
+            assert!(!required.iter().any(|r| r == "filenames"), "{name} does not require filenames");
+        }
+    }
+
+    /// #935: develop_hue_get with a mask id: the hue-by-saturation histogram of the colours the mask selects (a box narrows it further); a mask the
+    /// photo lacks is refused.
+    #[test]
+    fn develop_hue_get_reads_the_colours_inside_a_mask() {
+        let _own = crate::export::engine_test_lock();
+        let root = std::env::temp_dir().join(format!("sl-mcp-huemask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        // left half red, right half green
+        image::RgbImage::from_fn(640, 480, |x, _| if x < 320 { image::Rgb([200, 40, 40]) } else { image::Rgb([40, 200, 40]) }).save(coll.join("a.png")).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, _, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let p_a = pathkey::canon(&coll.join("a.png").to_string_lossy());
+        cat.transaction(|tx| tx.set_exif(&p_a, None, None, None, Some(640), Some(480))).unwrap();
+        // a circle on the red half only (stored form: percent, both radii of the height)
+        cat.develop_set(&p_a, r#"{"masks":[{"id":"left","name":"Left","components":[{"op":"add","kind":"radial","cx":25.0,"cy":50.0,"rx":30.0,"ry":30.0}]}]}"#).unwrap();
+        let (all, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "x": 0.0, "y": 0.0, "x2": 1.0, "y2": 1.0}));
+        assert!(!e && all.contains("red") && all.contains("green"), "the whole photo has both: {all}");
+        let (t, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "mask": "left"}));
+        assert!(!e, "a mask id needs no spot: {t}");
+        assert!(t.contains("red") && !t.contains("green") && t.contains("mask"), "only the red half is inside the mask: {t}");
+        let (t, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "mask": "ghost"}));
+        assert!(e && t.contains("no mask 'ghost'"), "{t}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #935: frame_render draws a mask over the photo like Develop's overlay (red where it selects), for ONE photo; a mask the photo lacks, or
+    /// a mask with several photos, is refused before anything is drawn; the plain render is untouched.
+    #[test]
+    fn frame_render_draws_a_mask_overlay_when_asked() {
+        let _own = crate::export::engine_test_lock();
+        let root = std::env::temp_dir().join(format!("sl-mcp-maskrender-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        for f in ["a.png", "b.png"] {
+            image::RgbImage::from_fn(640, 480, |_, _| image::Rgb([110, 120, 130])).save(coll.join(f)).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, _, _) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let p_a = pathkey::canon(&coll.join("a.png").to_string_lossy());
+        cat.transaction(|tx| tx.set_exif(&p_a, None, None, None, Some(640), Some(480))).unwrap();
+        // stored form: percent across / down, both radii of the height (a 192 px circle in the middle of 640 x 480)
+        cat.develop_set(&p_a, r#"{"masks":[{"id":"m1","name":"Middle","components":[{"op":"add","kind":"radial","cx":50.0,"cy":50.0,"rx":40.0,"ry":40.0}]}]}"#).unwrap();
+        let render = |out: &str, extra: Value| {
+            let mut args = json!({"collection_id": cid, "filename": "a.png", "long_edge": 480, "out_dir": root.join(out).to_string_lossy()});
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            call(&ctx, "frame_render", args)
+        };
+        let (t, e) = render("plain", json!({}));
+        assert!(!e, "{t}");
+        let (t, e) = render("red", json!({"mask": "m1"}));
+        assert!(!e, "{t}");
+        let px = |out: &str, x: u32, y: u32| image::open(root.join(out).join("a.jpg")).unwrap().to_rgb8().get_pixel(x, y).0;
+        let (plain, red) = (px("plain", 240, 180), px("red", 240, 180));
+        assert!(red[0] as i32 - plain[0] as i32 > 25 && red[2] as i32 <= plain[2] as i32 + 5, "inside the mask the picture is red-tinted: {plain:?} -> {red:?}");
+        assert_eq!(px("plain", 5, 5), px("red", 5, 5), "outside the mask it is untouched");
+        let (t, e) = render("alpha", json!({"mask": "m1", "overlay": "alpha"}));
+        assert!(!e, "{t}");
+        let (inside, outside) = (px("alpha", 240, 180), px("alpha", 5, 5));
+        assert!(inside[0] > 200 && outside[0] < 40, "alpha: white where the mask selects, black elsewhere: {inside:?} {outside:?}");
+        // the engine is parked after a masked render: the NEXT plain render must not still show the mask
+        let (t, e) = render("after", json!({}));
+        assert!(!e, "{t}");
+        assert_eq!((px("after", 240, 180), px("after", 5, 5)), (plain, px("plain", 5, 5)), "a plain render after an overlay one is the plain render again");
+        let (t, e) = render("nope", json!({"mask": "ghost"}));
+        assert!(e && t.contains("no mask 'ghost'"), "{t}");
+        let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": ["a.png", "b.png"], "mask": "m1", "out_dir": root.join("two").to_string_lossy()}));
+        assert!(e && t.contains("ONE photo"), "a mask goes with ONE photo: {t}");
+        assert!(!root.join("nope").join("a.jpg").exists(), "a refused call writes nothing");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Every tool in tools.json reaches a `tools/call` arm: called with no
@@ -5208,6 +5685,42 @@ mod tests {
         assert!(box_on_picture([0.3, 0.3, 0.7, 0.7], [0.6, 0.0, 0.5, 0.0]).is_none(), "a crop with no area has no box");
     }
 
+    /// #935: a region's `box` is in the unit every tool takes (per-edge proportions of the full-size photo), so an agent that copies it into
+    /// another tool gets the right place; the developed picture's box is `box_in_crop`, and the old `box_photo` is gone.
+    #[test]
+    fn a_region_box_is_the_unit_every_tool_takes() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-regionbox-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        image::RgbImage::new(8, 8).save(coll.join("a.png")).unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let p = coll.join("a.png").to_string_lossy().into_owned();
+        cat.transaction(|tx| tx.set_exif(&p, None, None, None, Some(6000), Some(4000))).unwrap();
+        let frame = photo_frame(&cat, &p);
+        // a face at x 0.2..0.4, y 0.25..0.5 of the photo; the crop keeps x 0.1..0.9, so on the developed picture it is x 0.125..0.375
+        let whole = [0.2f32, 0.25, 0.4, 0.5];
+        let on = box_on_picture(whole, [0.1, 0.0, 0.1, 0.0]).unwrap();
+        let fields = box_fields(whole, on, frame);
+        assert!(fields.get("box_photo").is_none(), "no old name is kept: {fields}");
+        let b: Vec<f64> = fields["box"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert_eq!(b, vec![0.2f32 as f64, 0.25, 0.4f32 as f64, 0.5].iter().map(|v| (v * 1e6).round() / 1e6).collect::<Vec<_>>(), "box is of the full-size photo, 6 decimals: {fields}");
+        let in_crop: Vec<f64> = fields["box_in_crop"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert!((in_crop[0] - 0.125).abs() < 1e-5 && (in_crop[2] - 0.375).abs() < 1e-5, "box_in_crop is of the developed picture: {fields}");
+        assert_eq!(fields["box_pixels"], json!([1200.0, 1000.0, 2400.0, 2000.0]), "{fields}");
+        // and `box` goes straight into a tool that takes a box, landing on the same face
+        let mut settings = serde_json::Map::new();
+        settings.insert("crop_box".into(), fields["box"].clone());
+        assert!(masks_from_interface(&cat, &p, &mut settings).is_ok(), "box is accepted as a crop_box as it is: {settings:?}");
+        let inset = |k: &str| settings[k].as_f64().unwrap();
+        assert!(
+            (inset("crop_left") - 0.2).abs() < 1e-3 && (inset("crop_top") - 0.25).abs() < 1e-3 && (inset("crop_right") - 0.6).abs() < 1e-3 && (inset("crop_bottom") - 0.5).abs() < 1e-3,
+            "the crop lands on the face (insets from each edge): {settings:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// #646: a region is measured inside its box only.
     #[test]
     fn a_region_is_measured_inside_its_box() {
@@ -5366,6 +5879,11 @@ mod tests {
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
 
+        // #935: x and y are per-edge proportions; the photo sizes let the reply say the box in pixels too
+        for (f, w, h) in [("a.png", 320u32, 240u32), ("b.png", 640, 480), ("c.png", 400, 400)] {
+            let p = coll.join(f).to_string_lossy().into_owned();
+            cat.transaction(|tx| tx.set_exif(&p, None, None, None, Some(w), Some(h))).unwrap();
+        }
         let ask = |args: Value| {
             let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"crop_get","arguments":args}});
             respond(&msg, &ctx).unwrap()["result"].clone()
@@ -5489,6 +6007,8 @@ mod tests {
         cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let plain = coll.join("plain.png").to_string_lossy().into_owned();
+        cat.transaction(|tx| tx.set_exif(&plain, None, None, None, Some(256), Some(192))).unwrap();
         let ask = |extra: Value| -> String {
             let mut args = json!({"collection_id": cid, "filename": "plain.png", "size": 64, "kind": "thumb-embedded"});
             for (k, v) in extra.as_object().unwrap() {
@@ -5524,6 +6044,11 @@ mod tests {
         assert!(e && t.contains("nope.png"), "{t}");
         let (t, e) = call(&ctx, "develop_wb_eyedropper_run", json!({"collection_id": cid, "filename": "a.png", "x": 0.5}));
         assert!(e && t.contains("y is required"), "{t}");
+        // #935: a spot is a per-edge proportion, 0 to 1: pixels (or anything off the photo) are refused with the bounds named, before the bus
+        let (t, e) = call(&ctx, "develop_wb_eyedropper_run", json!({"collection_id": cid, "filename": "a.png", "x": 16, "y": 16}));
+        assert!(e && t.contains("per-edge proportions, 0 to 1") && t.contains("units_convert"), "{t}");
+        let (t, e) = call(&ctx, "develop_hue_get", json!({"collection_id": cid, "filename": "a.png", "x": 0.5, "y": -0.1}));
+        assert!(e && t.contains("per-edge proportions, 0 to 1"), "{t}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -6165,6 +6690,119 @@ mod tests {
         let (_, e) = call(&ctx, "history_redo", json!({}));
         assert!(!e);
         assert_eq!(masks_of("c.jpg").len(), 2, "redo puts both back");
+
+        // #934: the limits are 16 masks and 16 components, REFUSED by name past them (never cut), by ONE check for the MCP and the Develop screen alike
+        // #935: agents give per-edge proportions of the full-size photo (6000 x 4000 here); the core is pixels, stored as percent inside
+        let p_dims = coll.join("c.jpg").to_string_lossy().into_owned();
+        cat.transaction(|tx| tx.set_exif(&p_dims, None, None, None, Some(6000), Some(4000))).unwrap();
+        // (per-edge proportions of 6000 x 4000: a 120 px circle is rx 0.02 of the width and ry 0.03 of the height)
+        let ring = |n: usize| (0..n).map(|k| json!({"op": "add", "kind": "radial", "cx": (300.0 + 300.0 * k as f64) / 6000.0, "cy": 0.5, "rx": 0.02, "ry": 0.03})).collect::<Vec<_>>();
+        let lips = |n: usize| json!({"id": "lips", "name": "lips", "components": ring(n)});
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [lips(16)]}}));
+        assert!(!e, "sixteen components are accepted: {t}");
+        // #935: an edit Claude makes on one photo says so (develop.changed), so the photo repaints if it is open in Develop; the reply no longer says "reopen it"
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_in = seen.clone();
+        let _watch = storylight_bus::bus().subscribe(storylight_bus::Filter::exact("develop.changed"), move |m| seen_in.lock().unwrap().push(m.payload["path"].as_str().unwrap_or("").to_string()));
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"exposure": 0.31}}));
+        assert!(!e && !t.contains("reopen"), "the reply no longer sends the user to reopen the photo: {t}");
+        storylight_bus::bus().wait_idle(std::time::Duration::from_secs(5));
+        assert!(seen.lock().unwrap().iter().any(|p| pathkey::canon(p) == pathkey::canon(&p_dims)), "the open photo is told: {:?}", seen.lock().unwrap());
+        assert_eq!(masks_of("c.jpg")[0]["components"].as_array().unwrap().len(), 16, "and all sixteen are stored");
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [lips(17)]}}));
+        assert!(e && t.contains("mask 'lips' has 17 components; at most 16") && t.contains("flatten"), "the MCP refuses the 17th by name and says Flatten: {t}");
+        assert_eq!(masks_of("c.jpg")[0]["components"].as_array().unwrap().len(), 16, "nothing was stored");
+        let many: Vec<Value> = (0..17).map(|k| json!({"id": format!("m{k}"), "name": format!("m{k}"), "components": ring(1)})).collect();
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": many}}));
+        assert!(e && t.contains("17 masks; at most 16"), "and a 17th mask: {t}");
+        let p = coll.join("c.jpg").to_string_lossy().into_owned();
+        let stored = cat.develop_get(&p).unwrap().unwrap().0;
+        let after: Value = {
+            let mut a: Value = serde_json::from_str(&stored).unwrap();
+            a["masks"] = json!([lips(17)]);
+            a
+        };
+        let e = bus_request(crate::mutations::develop::TOPIC, json!({"path": p, "before": serde_json::from_str::<Value>(&stored).unwrap(), "after": after})).unwrap_err();
+        assert!(e.contains("mask 'lips' has 17 components"), "the Develop screen's write is held to the same limit: {e}");
+        assert_eq!(cat.develop_get(&p).unwrap().unwrap().0, stored, "and stores nothing");
+        // #935: the stored form is percent (across / down; both radii of the height), the interface's pixels come back as they went in
+        let stored = masks_of("c.jpg");
+        let c0 = &stored[0]["components"][0];
+        assert_eq!((c0["cx"].as_f64(), c0["cy"].as_f64(), c0["rx"].as_f64(), c0["ry"].as_f64()), (Some(5.0), Some(50.0), Some(3.0), Some(3.0)), "stored: {c0}");
+        let (t, e) = call(&ctx, "develop_get", json!({"collection_id": cid, "filenames": ["c.jpg"]}));
+        assert!(!e, "{t}");
+        let (t2, e2) = call(&ctx, "develop_get", json!({"collection_id": cid, "filename": "c.jpg"}));
+        assert!(!e2, "develop_get takes filename too, like develop_set: {t2}");
+        assert_eq!(serde_json::from_str::<Value>(&t2).unwrap()["photos"][0]["filename"], "c.jpg");
+        let got: Value = serde_json::from_str(&t).unwrap();
+        // #935: the crop in per-edge proportions of the full-size photo (c.jpg is 6000 x 4000)
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"crop_box": [0.1, 0.1, 0.9, 0.9]}}));
+        assert!(!e, "crop_box is accepted: {t}");
+        let (t, _) = call(&ctx, "develop_get", json!({"collection_id": cid, "filename": "c.jpg"}));
+        let g: Value = serde_json::from_str(&t).unwrap();
+        let s = &g["photos"][0]["settings"];
+        assert!((s["crop_left"].as_f64().unwrap() - 0.1).abs() < 1e-6 && (s["crop_bottom"].as_f64().unwrap() - 0.1).abs() < 1e-6, "{s}");
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"crop_box": [0.1, 0.1, 1.1, 0.9]}}));
+        assert!(e && t.contains("per-edge proportions, 0 to 1"), "an out-of-bounds crop is refused with the bounds named: {t}");
+        let g0 = &got["photos"][0]["settings"]["masks"][0]["components"][0];
+        assert_eq!((g0["cx"].as_f64(), g0["cy"].as_f64(), g0["rx"].as_f64(), g0["ry"].as_f64()), (Some(0.05), Some(0.5), Some(0.02), Some(0.03)), "develop_get speaks per-edge proportions: {g0}");
+        // units_convert: percent <-> pixels for this photo, and a returned image's pixels
+        let (t, e) = call(&ctx, "units_convert", json!({"collection_id": cid, "filename": "c.jpg", "from": "percent", "to": "pixels", "points": [[50, 25]]}));
+        assert!(!e && serde_json::from_str::<Value>(&t).unwrap()["points"][0] == json!([3000.0, 1000.0]), "{t}");
+        let (t, e) = call(&ctx, "units_convert", json!({"width": 6000, "height": 4000, "from": "image", "to": "fractions", "box": [1631, 1679], "scale": 1, "points": [[0, 0]]}));
+        assert!(!e, "{t}");
+        let (_, e) = call(&ctx, "units_convert", json!({"from": "percent", "to": "pixels", "points": [[1, 1]]}));
+        assert!(e, "a photo or its size is needed");
+        // Flatten: the 16 components become one raster that selects the same places (the CPU grid, so the same alpha), one undo step
+        let flat = crate::mutations::mask::flatten(&cat, &p, &masks_of("c.jpg"), "lips", Some(1.5)).unwrap();
+        assert_eq!(flat[0]["components"].as_array().unwrap().len(), 1);
+        assert_eq!(flat[0]["components"][0]["kind"], "raster");
+        let rid = flat[0]["components"][0]["raster"].as_str().unwrap().to_string();
+        let row = cat.mask_raster_get(&rid).unwrap().expect("the raster is stored");
+        assert_eq!((row.w, row.h), (1024, 683), "the picture's shape, 1024 on the long side");
+        assert!(row.alpha[(341 * 1024 + 512) as usize] > 200 && row.alpha[(341 * 1024 + 8) as usize] == 0, "selected inside a ring, nothing far from them");
+        assert!(crate::mutations::mask::flatten(&cat, &p, &masks_of("c.jpg"), "nope", Some(1.5)).unwrap_err().contains("no mask with the id"));
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "flatten": "lips"}));
+        if e {
+            assert!(t.contains("size is not known"), "the only way a flatten of places fails here: {t}");
+        } else {
+            assert_eq!(masks_of("c.jpg")[0]["components"].as_array().unwrap().len(), 1, "flattened through develop_set: {t}");
+        }
+        let colour = json!({"id": "c1", "name": "Skin", "components": [{"op": "add", "kind": "hue", "hue": 10.0, "width": 20.0, "min_sat": 10.0}]});
+        let (_, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filenames": ["c.jpg"], "settings": {"masks": [colour]}}));
+        assert!(!e);
+        let why = crate::mutations::mask::flatten(&cat, &p, &masks_of("c.jpg"), "c1", Some(1.5)).unwrap_err();
+        assert!(why.contains("'Skin' reads the photo's colours"), "a colour range is refused by name: {why}");
+        // #936: a polygon and a turned radial (per-edge proportions) round-trip, and the reply says where each landed in both units; fewer than 3 points and more than 256 are refused by name
+        let shapes = json!([{"id": "sh", "name": "Shapes", "components": [
+            {"op": "add", "kind": "polygon", "points": [[0.1, 0.1], [0.5, 0.1], [0.5, 0.5]], "polygon_feather": 0.05},
+            {"op": "add", "kind": "radial", "cx": 0.5, "cy": 0.5, "rx": 0.25, "ry": 0.125, "radial_feather": 20, "angle": 30}
+        ], "local": {"exposure": 0.2}}]);
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": shapes}}));
+        assert!(!e, "a polygon and a turned radial are accepted: {t}");
+        assert!(t.contains("Where the shapes landed") && t.contains("6000 x 4000") && t.contains("rx 0.250000 (1500.00 px)") && t.contains("ry 0.125000 (500.00 px)") && t.contains("polygon, 3 corners"), "every shape edit echoes where it landed, in both units: {t}");
+        // the crop (0.1 to 0.9 on each edge) was set above: the reply says the numbers stay of the UNCROPPED photo, and where the crop is
+        assert!(t.contains("uncropped photo; a crop is set") && t.contains("x 0.100000 to 0.900000") && t.contains("not of the crop"), "with a crop set the reply says which picture the proportions are of: {t}");
+        let (t0, e0) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"crop_left": 0.0, "crop_top": 0.0, "crop_right": 0.0, "crop_bottom": 0.0}}));
+        assert!(!e0, "{t0}");
+        let flat_shape = json!([{"id": "sh2", "name": "Ring", "components": [{"op": "add", "kind": "radial", "cx": 0.5, "cy": 0.5, "rx": 0.1, "ry": 0.15}]}]);
+        let (t1, e1) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": flat_shape}}));
+        assert!(!e1 && t1.contains("uncropped photo (no crop is set)"), "and with no crop it says so: {t1}");
+        // put the shapes of the next checks back
+        let (_, e2) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": shapes}}));
+        assert!(!e2);
+        let (t, _) = call(&ctx, "develop_get", json!({"collection_id": cid, "filename": "c.jpg"}));
+        let g: Value = serde_json::from_str(&t).unwrap();
+        let comps = g["photos"][0]["settings"]["masks"][0]["components"].clone();
+        assert_eq!(comps[0]["points"], json!([[0.1, 0.1], [0.5, 0.1], [0.5, 0.5]]), "{comps}");
+        assert!((comps[0]["polygon_feather"].as_f64().unwrap() - 0.05).abs() < 1e-6 && comps[1]["angle"].as_f64() == Some(30.0), "{comps}");
+        let few = json!([{"id": "f", "name": "Few", "components": [{"op": "add", "kind": "polygon", "points": [[0.1, 0.1], [0.2, 0.2]]}]}]);
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": few}}));
+        assert!(e && t.contains("Few") && t.contains("at least 3"), "{t}");
+        let many: Vec<Value> = (0..257).map(|i| json!([(i + 1) as f64 / 300.0, ((i % 7) + 1) as f64 / 10.0])).collect();
+        let big = json!([{"id": "b", "name": "Big", "components": [{"op": "add", "kind": "polygon", "points": many}]}]);
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "c.jpg", "settings": {"masks": big}}));
+        assert!(e && t.contains("Big") && t.contains("at most 256"), "{t}");
 
         // stack_reset: forget the kept stacks; the history can bring them back
         let (t, e) = call(&ctx, "stack_reset", json!({"collection_id": cid}));

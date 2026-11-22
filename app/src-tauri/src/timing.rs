@@ -433,6 +433,7 @@ pub fn init() {
 /// Dev mode on or off, and where its store is: called at startup and whenever
 /// Settings save. Turning it on also deletes requests older than 30 days.
 pub fn configure(s: &storylight_devtools::DevSettings) {
+    crate::bus_bridge::counter().set_log_each(s.dev_mode); // #961: each bus message as its own log line is the dev setting's
     let db = if s.dev_mode { storylight_devtools::resolve(s).ok().map(|p| p.db) } else { None };
     let on = db.is_some();
     if let Ok(mut d) = DB.lock() {

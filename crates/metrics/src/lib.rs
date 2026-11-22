@@ -43,6 +43,7 @@
 use serde::Serialize;
 
 pub mod gpu;
+pub mod load;
 pub use gpu::{GpuProbe, GpuReading};
 
 /// A health **score**: a *decimal* on 0.0 (worst / F / red) .. 4.0 (best / A /
@@ -129,7 +130,7 @@ pub fn worst(scores: impl IntoIterator<Item = Score>) -> Score {
 /// its raw variance-of-Laplacian.
 #[derive(Clone, Debug, Serialize)]
 pub struct Metric {
-    /// What this measures: "processor", "memory", "storage", "gpu".
+    /// What this measures: "processor", "memory", "disk_free" (free space on the working disk), "vram_pressure" (this process's share of its video-memory budget).
     pub kind: &'static str,
     pub score: Score,
     /// Human one-liner for a tooltip / log line.
@@ -141,8 +142,10 @@ pub struct Metric {
 pub struct Health {
     pub processor: Metric,
     pub memory: Metric,
-    pub storage: Metric,
-    pub gpu: Metric,
+    /// Free space on the working disk (renamed from `storage`, #975: it was never a load reading; see [`load`] for those).
+    pub disk_free: Metric,
+    /// This process's share of its video-memory budget (renamed from `gpu`, #975: not the GPU's load; see [`load`]).
+    pub vram_pressure: Metric,
     /// Bytes of memory the OS reports as available at this sample, the number
     /// behind `memory`'s score (0 when it could not be read).
     pub available_memory: u64,
@@ -151,7 +154,7 @@ pub struct Health {
 impl Health {
     /// Every metric, for iteration.
     pub fn metrics(&self) -> [&Metric; 4] {
-        [&self.processor, &self.memory, &self.storage, &self.gpu]
+        [&self.processor, &self.memory, &self.disk_free, &self.vram_pressure]
     }
 
     /// Whole-machine "is the machine red?" score: the worst subsystem, unknowns
@@ -172,7 +175,7 @@ impl Health {
     /// The cause alone ("the computer is busy (processor at 95%)"), for text that says it in its own sentence (the MCP tools);
     /// the same reading as [`Health::wait_line`].
     pub fn wait_cause(&self) -> Option<String> {
-        let (kind, score) = [&self.processor, &self.memory, &self.gpu, &self.storage]
+        let (kind, score) = [&self.processor, &self.memory, &self.vram_pressure, &self.disk_free]
             .into_iter()
             .filter(|m| matches!(m.score.band(), Band::Orange | Band::Red))
             .filter_map(|m| m.score.points().map(|p| (m.kind, p)))
@@ -181,7 +184,7 @@ impl Health {
             // The processor score is a straight ramp from 10% busy (4.0) to 90% (0.0): read the percentage back off it.
             "processor" => format!("the computer is busy (processor at {:.0}%)", 10.0 + 80.0 * (1.0 - score / 4.0)),
             "memory" => format!("memory is low ({} GB free)", gib(self.available_memory)),
-            "gpu" => "the graphics card is busy".to_string(),
+            "vram_pressure" => "the graphics card is busy".to_string(),
             _ => "the disk is nearly full".to_string(),
         })
     }
@@ -266,6 +269,8 @@ pub struct Monitor {
     sys: sysinfo::System,
     disks: sysinfo::Disks,
     probe: Box<dyn GpuProbe>,
+    /// Disk and GPU busy readings (#975), read by [`Monitor::read_load`] on the caller's thread; logged, not scored.
+    load: Box<dyn load::LoadProbe>,
     /// The disk we care about (where the catalog + caches live); the disk whose
     /// mount point is the longest prefix of this path is scored.
     working_path: std::path::PathBuf,
@@ -309,6 +314,7 @@ impl Monitor {
             sys: sysinfo::System::new(),
             disks: sysinfo::Disks::new_with_refreshed_list(),
             probe: gpu::default_probe(),
+            load: load::default_load_probe(),
             working_path,
             last_busy: 0.0,
             last_own: 0.0,
@@ -346,6 +352,12 @@ impl Monitor {
     /// The last sample's whole-machine CPU busy percent and this program's own share of the machine (percent). Both 0 before a sample.
     pub fn cpu_shares(&self) -> (f32, f32) {
         (self.last_busy, self.last_own)
+    }
+
+    /// How busy the disk and the GPU are right now (#975): readings only, never scored and never part of [`Health`]. A counter that
+    /// cannot be read is `None`. Call it from the monitor\'s own thread.
+    pub fn read_load(&mut self) -> load::LoadReading {
+        self.load.read()
     }
 
     /// Swap in a different GPU probe (tests, or a fitted vendor probe later).
@@ -401,12 +413,12 @@ impl Monitor {
 
         let gpu = match self.probe.read() {
             Some(r) => Metric {
-                kind: "gpu",
+                kind: "vram_pressure",
                 score: r.score(),
                 detail: r.describe(),
             },
             None => Metric {
-                kind: "gpu",
+                kind: "vram_pressure",
                 score: Score::Unknown,
                 detail: "no GPU probe on this platform".into(),
             },
@@ -415,8 +427,8 @@ impl Monitor {
         Health {
             processor,
             memory,
-            storage,
-            gpu,
+            disk_free: storage,
+            vram_pressure: gpu,
             available_memory: avail,
         }
     }
@@ -436,7 +448,7 @@ impl Monitor {
                 let free_frac = d.available_space() as f32 / d.total_space() as f32;
                 let free_gib = d.available_space() as f32 / (1u64 << 30) as f32;
                 Metric {
-                    kind: "storage",
+                    kind: "disk_free",
                     score: score_storage(free_frac, free_gib),
                     detail: format!(
                         "{} / {} GiB free on {} ({:.0}%)",
@@ -448,7 +460,7 @@ impl Monitor {
                 }
             }
             _ => Metric {
-                kind: "storage",
+                kind: "disk_free",
                 score: Score::Unknown,
                 detail: format!("no disk found for {}", self.working_path.display()),
             },
@@ -480,7 +492,7 @@ mod tests {
         Metric { kind, score: Score::from_points(points), detail: String::new() }
     }
     fn health(processor: f32, memory: f32, gpu: f32, storage: f32, available: u64) -> Health {
-        Health { processor: metric("processor", processor), memory: metric("memory", memory), storage: metric("storage", storage), gpu: metric("gpu", gpu), available_memory: available }
+        Health { processor: metric("processor", processor), memory: metric("memory", memory), disk_free: metric("disk_free", storage), vram_pressure: metric("vram_pressure", gpu), available_memory: available }
     }
 
     /// #535: one plain line, worded from the worst unhealthy reading; none for a healthy machine.
@@ -500,7 +512,7 @@ mod tests {
         assert_eq!(health(1.0, 0.2, 4.0, 4.0, gb).wait_line().as_deref(), Some("Waiting: memory is low (1.0 GB free)."));
         // An unreadable subsystem never makes a line.
         let mut h = health(4.0, 3.0, 4.0, 4.0, gb);
-        h.gpu.score = Score::Unknown;
+        h.vram_pressure.score = Score::Unknown;
         assert_eq!(h.wait_line(), None);
     }
 

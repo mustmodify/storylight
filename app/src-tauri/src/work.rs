@@ -18,7 +18,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use storylight_bus::{Filter, Subscription};
 use storylight_catalog::Catalog;
@@ -141,6 +141,38 @@ pub fn user_in_develop() -> bool {
 
 static FOCUS: Mutex<Option<Focus>> = Mutex::new(None);
 
+thread_local! {
+    /// A buffer the on-screen lookups build their key in, so a lookup allocates nothing after the first on a thread (#976: the thumbnail
+    /// permit's hot path).
+    static KEY_BUF: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// `path` in the canonical key form ([`canon`]) written into `buf`: forward slashes, ASCII-lowercased, no trailing separator.
+fn canon_into(buf: &mut String, path: &str) {
+    buf.clear();
+    buf.extend(path.chars().map(|c| if c == '\\' { '/' } else { c.to_ascii_lowercase() }));
+    while buf.ends_with('/') {
+        buf.pop();
+    }
+}
+
+/// Whether the photo is on screen by the work queue's own reckoning: the open stack, the photo in Develop, or a stack on screen (the
+/// page's last `attention/set`). `None` before the page has reported anything. Allocation-free after the first call on a thread, and
+/// takes only the focus lock, which the page's thread never does (#976: stamped on a thumbnail's permit wait).
+pub fn photo_on_screen(path: &str) -> Option<bool> {
+    KEY_BUF.with(|b| {
+        let mut b = b.borrow_mut();
+        canon_into(&mut b, path);
+        lock(&FOCUS).as_ref().map(|f| f.open.contains(b.as_str()) || f.visible.contains_key(b.as_str()))
+    })
+}
+
+/// Whether the collection at `path` is the one the user is looking at. `None` before the page has reported anything.
+pub fn collection_on_screen(path: &str) -> Option<bool> {
+    let key = canon(path);
+    lock(&FOCUS).as_ref().map(|f| f.collection.as_deref() == Some(key.as_str()))
+}
+
 /// Take the focus from an `attention/set` payload. `open` (a list of paths) names
 /// the open stack, `visible` the frames of the stacks on screen, `collection` the
 /// collection being looked at; a Develop message names its photo and leaves the
@@ -239,6 +271,21 @@ trait Run: Send + Sync {
     fn joins_the_running_one(&self) -> bool {
         true
     }
+    /// How long the pass's task stays open after its last piece of work (#963): a chore that keeps finding a little work is ONE task, not a
+    /// new one for each crumb. `None`: the task ends with the pass.
+    fn linger(&self) -> Option<std::time::Duration> {
+        None
+    }
+    /// The pass's body, for a pass that lingers.
+    fn body(&self) -> Option<&Body> {
+        None
+    }
+    /// More photos for the pass while its task is open: returns those that were new to it (the others were already its own).
+    fn absorb(&self, _files: &[PathBuf]) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    /// The pass has run out of work and its task now lingers: store what is waiting.
+    fn on_idle(&self) {}
 }
 
 /// Jobs of the chores sort after every scan job of the lane: grouping first.
@@ -252,9 +299,29 @@ struct Body {
     todo: Mutex<HashSet<String>>,
     label: String,
     started: Instant,
+    /// When the pass ran out of work and its task began to linger (#963); `None` while it has some.
+    idle_since: Mutex<Option<Instant>>,
 }
 
 impl Body {
+    /// The pass has no work left: its task begins to linger. False when it already was.
+    fn go_idle(&self) -> bool {
+        let mut idle = lock(&self.idle_since);
+        if idle.is_some() {
+            return false;
+        }
+        *idle = Some(Instant::now());
+        true
+    }
+    /// Work arrived: the task is open again.
+    fn resume(&self) {
+        *lock(&self.idle_since) = None;
+    }
+    /// How long the task has lingered; `None` when it has work.
+    fn idle_for(&self) -> Option<std::time::Duration> {
+        lock(&self.idle_since).map(|t| t.elapsed())
+    }
+
     fn new(kind: &'static str, verb: &str, collection: &str, files: &[PathBuf]) -> Body {
         let label = crate::applog::base(collection).to_string();
         let active = tasks::Active::start(&tasks::Spec {
@@ -272,6 +339,7 @@ impl Body {
             todo: Mutex::new(files.iter().map(|p| p.to_string_lossy().into_owned()).collect()),
             label,
             started: Instant::now(),
+            idle_since: Mutex::new(None),
         }
     }
 
@@ -327,6 +395,12 @@ fn launch(queue: &WorkQueue, run: Arc<dyn Run>, files: &[PathBuf]) -> u64 {
         finish(&run, &Env::real());
         return run.task();
     }
+    queue_jobs(queue, &run, files);
+    run.task()
+}
+
+/// A job a file for `run`, in the lanes its photos rank into.
+fn queue_jobs(queue: &WorkQueue, run: &Arc<dyn Run>, files: &[PathBuf]) {
     let want = if run.wants_fingerprint() {
         Want { signature: true, ..Default::default() }
     } else {
@@ -338,10 +412,60 @@ fn launch(queue: &WorkQueue, run: Arc<dyn Run>, files: &[PathBuf]) -> u64 {
         let (lane, order) = rank(&photo, run.collection(), base, run.order_base() + i as u64);
         queue.push(Job { lane, photo, collection: run.collection().to_string(), want, order });
     }
-    run.task()
+}
+
+/// More work for the pass of `kind` on `collection` that is still open or lingering (#963): its new photos are queued and join its task, whose
+/// total grows. The task of the pass, or `None` when there is no such pass (a user's action is never a chore's pass, so it never joins one).
+fn join_running(queue: &WorkQueue, kind: &str, collection: &str, files: &[PathBuf]) -> Option<u64> {
+    let key = canon(collection);
+    let all = registry();
+    let run = all.iter().find(|r| r.kind() == kind && r.linger().is_some() && canon(r.collection()) == key)?.clone();
+    let new = run.absorb(files);
+    if !new.is_empty() {
+        if let Some(body) = run.body() {
+            body.resume();
+        }
+        queue_jobs(queue, &run, &new);
+    }
+    Some(run.task())
 }
 
 fn finish(run: &Arc<dyn Run>, env: &Env) {
+    if let (Some(linger), Some(body)) = (run.linger(), run.body()) {
+        if !linger.is_zero() {
+            // the pass is out of work, and its task stays open for a linger (#963): work that arrives meanwhile joins it
+            if body.go_idle() {
+                run.on_idle();
+                let run = run.clone();
+                let _ = std::thread::Builder::new().name("storylight-linger".into()).spawn(move || {
+                    let mut wait = linger;
+                    loop {
+                        std::thread::sleep(wait);
+                        let all = registry();
+                        match run.body().and_then(|b| b.idle_for()) {
+                            None => return, // work came: the task is open again, and the pass's next finish starts its own timer
+                            Some(idle) if idle < linger => wait = linger - idle,
+                            Some(_) => {
+                                // leave the registry under the same lock a joining photo takes, so none joins a pass that is ending
+                                let mut all = all;
+                                let task = run.task();
+                                let Some(i) = all.iter().position(|r| r.task() == task) else { return };
+                                all.remove(i);
+                                drop(all);
+                                run.complete(&Env::real());
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+            return;
+        }
+    }
+    end_pass(run, env);
+}
+
+fn end_pass(run: &Arc<dyn Run>, env: &Env) {
     let task = run.task();
     let mut all = registry();
     let Some(i) = all.iter().position(|r| r.task() == task) else { return }; // finished by another worker
@@ -486,12 +610,17 @@ type StatsRows = Vec<(String, lib::ImageStats)>;
 /// that and 200 can gather in well under 5 ms; the gap is explicit, not left to
 /// the arrival rate.
 const SINK_ROWS: usize = 200;
+/// How long the stats task stays open after its last photo (#963): JW's 11-15 log had it start and end about 3,800 times, every ~0.5 s while he browsed.
+const STATS_LINGER: std::time::Duration = std::time::Duration::from_secs(5);
 const SINK_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
 const SINK_GAP: std::time::Duration = std::time::Duration::from_millis(5);
 
 struct StatsRun {
     body: Body,
-    total: usize,
+    /// The photos the pass has been given: grows as work joins it while its task is open (#963).
+    total: std::sync::atomic::AtomicUsize,
+    /// How long its task stays open after the last photo (#963); zero ends it with the pass.
+    linger: std::time::Duration,
     /// Rows waiting for their transaction, and when the oldest arrived.
     pending: Mutex<(StatsRows, Option<Instant>)>,
     stored: std::sync::atomic::AtomicUsize,
@@ -537,6 +666,26 @@ impl Run for StatsRun {
     fn lane(&self) -> Lane {
         Lane::Collection
     }
+    fn linger(&self) -> Option<std::time::Duration> {
+        Some(self.linger)
+    }
+    fn body(&self) -> Option<&Body> {
+        Some(&self.body)
+    }
+    fn absorb(&self, files: &[PathBuf]) -> Vec<PathBuf> {
+        let mut todo = lock(&self.body.todo);
+        let new: Vec<PathBuf> = files.iter().filter(|p| todo.insert(p.to_string_lossy().into_owned())).cloned().collect();
+        drop(todo);
+        if !new.is_empty() {
+            let total = self.total.fetch_add(new.len(), std::sync::atomic::Ordering::SeqCst) + new.len();
+            tasks::set_total(self.body.task, total);
+        }
+        new
+    }
+    fn on_idle(&self) {
+        let rest = std::mem::take(&mut lock(&self.pending).0);
+        self.flush(rest);
+    }
     fn record(&self, photo: &str, m: &lib::Measured, _env: &Env) -> (bool, bool) {
         // The photo is taken off the list and its row put with the waiting rows under ONE hold of the rows' lock (#825): another worker
         // that takes the last photo sees the list empty, ends the pass and stores what waits, and that must include this row. With the
@@ -558,7 +707,7 @@ impl Run for StatsRun {
         if let Some(batch) = ready {
             self.flush(batch);
         }
-        tasks::progress(self.body.task, self.body.done_count(self.total));
+        tasks::progress(self.body.task, self.body.done_count(self.total.load(std::sync::atomic::Ordering::SeqCst)));
         (true, over)
     }
     fn complete(&self, _env: &Env) {
@@ -590,7 +739,7 @@ pub fn start_stats(catalog: Arc<Catalog>, collection: &str, skip: &HashSet<Strin
 }
 
 fn begin_stats(queue: &WorkQueue, collection: &str, skip: &HashSet<String>, store: Box<dyn Fn(StatsRows) + Send + Sync>) -> u64 {
-    begin_stats_batched(queue, collection, skip, store, SINK_ROWS, SINK_EVERY, SINK_GAP)
+    begin_stats_batched(queue, collection, skip, store, SINK_ROWS, SINK_EVERY, SINK_GAP, STATS_LINGER)
 }
 
 /// [`begin_stats`] with the sink's two limits given, so a test can see each.
@@ -602,11 +751,17 @@ fn begin_stats_batched(
     rows: usize,
     every: std::time::Duration,
     gap: std::time::Duration,
+    linger: std::time::Duration,
 ) -> u64 {
     let files = lib::media_files_under(collection, skip);
+    // a pass of this collection that is open or lingering takes the new photos into its own task (#963)
+    if let Some(task) = join_running(queue, "stats", collection, &files) {
+        return task;
+    }
     let run = Arc::new(StatsRun {
         body: Body::new("stats", "Analyzing photos", collection, &files),
-        total: files.len(),
+        total: std::sync::atomic::AtomicUsize::new(files.len()),
+        linger,
         pending: Mutex::new((Vec::new(), None)),
         stored: std::sync::atomic::AtomicUsize::new(0),
         rows,
@@ -847,10 +1002,69 @@ impl Env {
     }
 }
 
-/// What a worker does with a job.
+/// What a worker does with a job: runs it, and says how long it waited and what held it (#976, the measuring line: nothing here changes
+/// what runs or when).
 fn run(job: Job) {
     static ENV: OnceLock<Env> = OnceLock::new();
-    step(&job, ENV.get_or_init(Env::real));
+    let wait = lib::work::take_wait(); // set by the pop that gave this worker the job
+    let started = Instant::now();
+    let outcome = step(&job, ENV.get_or_init(Env::real));
+    if let (Some(wait), Some(outcome)) = (wait, outcome) {
+        report_wait(&job, &wait, &outcome, started.elapsed());
+    }
+}
+
+/// Today's lane names, for the measuring line's `place`.
+fn lane_name(l: Lane) -> &'static str {
+    match l {
+        Lane::Action => "Action",
+        Lane::Open => "Open",
+        Lane::Visible => "Visible",
+        Lane::Collection => "Collection",
+        Lane::Background => "Background",
+    }
+}
+
+/// On screen by the queue's own reckoning: a lane the user is looking at or waiting on.
+fn lane_on_screen(l: Lane) -> bool {
+    l <= Lane::Visible
+}
+
+/// What held a job (#976): a lane limit's name (`health` is red, said so), a collection hold, the jobs served first, or nothing.
+fn wait_reason(w: &lib::work::WaitInfo, outcome: &StepOutcome) -> String {
+    match (w.limit, w.collection_held) {
+        (Some("health"), _) => "health:red".to_string(),
+        (Some(other), _) => other.to_string(),
+        (None, true) => "collection-hold".to_string(),
+        (None, false) if outcome.throttled > Duration::ZERO => "health:orange".to_string(),
+        (None, false) if w.served_meanwhile > 0 => format!("queue-behind:{}", w.served_meanwhile),
+        (None, false) => "none".to_string(),
+    }
+}
+
+/// Count a finished job's wait and, when it is over 100 ms, write its line. The wait is the time in the queue plus the time the orange
+/// trickle held it before it ran (`throttled`).
+fn report_wait(job: &Job, w: &lib::work::WaitInfo, outcome: &StepOutcome, ran: Duration) {
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let waited = ms(w.waited) + ms(outcome.throttled);
+    let (kind, subject_kind) = (outcome.kind, if job.want.signature { "stack" } else { "photo" });
+    crate::sched_wait::record(&crate::sched_wait::Wait {
+        kind,
+        subject_kind,
+        subject: &canon(&job.photo),
+        place: lane_name(w.lane_at_pop),
+        reason: &wait_reason(w, outcome),
+        on_screen_start: Some(lane_on_screen(w.lane_at_push)),
+        on_screen_end: Some(lane_on_screen(w.lane_at_pop)),
+        waited_ms: waited,
+        ran_ms: Some((ms(ran) - ms(outcome.throttled)).max(0.0)),
+    });
+}
+
+/// What a step ran: the kind of the pass it served (as `task.start` names it) and how long the orange trickle held it first.
+struct StepOutcome {
+    kind: &'static str,
+    throttled: Duration,
 }
 
 /// Raw-check frames waiting for a worker: the photo's path and where the answer goes.
@@ -883,7 +1097,7 @@ fn raw_clip_on(queue: &WorkQueue, collection: &str, path: &Path) -> Option<lib::
 /// Measure the job's photo once and hand the measurement to every pass of its
 /// collection that still wants it; fingerprint it once for the grouping scans;
 /// count its raw if the raw check asked.
-fn step(job: &Job, env: &Env) {
+fn step(job: &Job, env: &Env) -> Option<StepOutcome> {
     let wants_measure = job.want.sharp || job.want.stats || job.want.blown || job.want.subjects;
     let key = canon(&job.collection);
     let runs: Vec<Arc<dyn Run>> = if wants_measure || job.want.signature {
@@ -895,12 +1109,16 @@ fn step(job: &Job, env: &Env) {
     let scans = if job.want.signature { scans } else { Vec::new() };
     let chores = if wants_measure { chores } else { Vec::new() };
     if scans.is_empty() && chores.is_empty() && !job.want.raw_blown {
-        return;
+        return None;
     }
+    let kind = scans.first().or(chores.first()).map_or("rawcheck", |r| r.kind());
+    let mut throttled = Duration::ZERO;
     // The user is waiting for an Action or Open job: the health trickle holds
     // back background work, not that (principle 3).
     if job.lane > Lane::Open {
+        let t = Instant::now();
         (env.throttle)(scans.first().or(chores.first()).map_or(0, |r| r.task()));
+        throttled = t.elapsed();
     }
     if job.want.raw_blown {
         let clip = (env.raw_clip)(Path::new(&job.photo));
@@ -922,7 +1140,7 @@ fn step(job: &Job, env: &Env) {
         }
     }
     if chores.is_empty() {
-        return;
+        return Some(StepOutcome { kind, throttled });
     }
     let m = (env.measure)(Path::new(&job.photo));
     for run in chores {
@@ -931,6 +1149,7 @@ fn step(job: &Job, env: &Env) {
             finish(&run, env);
         }
     }
+    Some(StepOutcome { kind, throttled })
 }
 
 // ---- the grouping scan
@@ -1180,7 +1399,9 @@ mod tests {
         let (q, env) = (WorkQueue::new(), Arc::new(stub_env(&published, &measured)));
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         let a = after.clone();
         begin_quality(&q, &dir, stacks, Box::new(move || { a.fetch_add(1, SeqCst); }));
@@ -1241,7 +1462,9 @@ mod tests {
         assert!(apply_band(&q, Band::Red, false), "red is red");
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         begin_quality(&q, &dir, Vec::new(), Box::new(|| {}));
         // The user opens a stack: its frame is promoted.
@@ -1275,10 +1498,12 @@ mod tests {
             lib::measured_with_stats_probe(lib::ImageStats::default())
         });
         let (q, env) = (WorkQueue::new(), Arc::new(env));
-        begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(|_| {}), 200, Duration::from_secs(3600), Duration::ZERO);
+        begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(|_| {}), 200, Duration::from_secs(3600), Duration::ZERO, Duration::ZERO);
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         std::thread::sleep(Duration::from_millis(100)); // the backlog is going
         let asked = Instant::now();
@@ -1300,7 +1525,9 @@ mod tests {
         assert!(apply_band(&q, Band::Green, true), "a full disk holds the chores though the processor is green");
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         begin_quality(&q, &dir, Vec::new(), Box::new(|| {}));
         q.reprioritise(|j| if j.photo.ends_with("open.jpg") { (Lane::Open, 0) } else { (Lane::Collection, j.order) });
@@ -1349,13 +1576,78 @@ mod tests {
         assert_eq!(q.len(), 3, "one job a photo, not one a pass");
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         let left = || registry().iter().filter(|r| canon(r.collection()) == canon(&dir)).count() == 0;
         eventually("both passes to finish", || published.lock().unwrap().iter().any(|m| m["done"] == true) && left());
         workers.stop();
         assert_eq!(measured.load(SeqCst), 3, "three photos, three measurements, not six");
         assert!(stored.lock().unwrap().is_empty(), "these frames have no tone measurement, so nothing is stored (no empty transaction)");
+    }
+
+    /// The tasks of the stats kind for the folder `dir` (a label ends in its name), oldest first.
+    fn stats_tasks(dir: &str) -> Vec<crate::tasks::TaskInfo> {
+        let base = crate::applog::base(dir).to_string();
+        crate::tasks::list().into_iter().filter(|t| t.kind == "stats" && t.label.ends_with(&base)).collect()
+    }
+
+    /// Run every job on the queue now (a stub measures), so a small pass ends.
+    fn run_queue(q: &WorkQueue, env: &Env) {
+        while let Some(j) = q.try_pop_up_to(Lane::Background) {
+            step(&j, env);
+        }
+    }
+
+    /// #963: a chore that keeps finding a little work is ONE task. Twenty small stats batches 0.1 s apart make one task (one task/started, one
+    /// task/done), which stays open while the work keeps coming and closes a linger after the last piece of it.
+    #[test]
+    fn twenty_small_stats_batches_are_one_task_that_closes_after_the_last() {
+        let dir = folder("crumbs", &["a.jpg"]);
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let (q, env) = (WorkQueue::new(), stub_env(&published, &measured));
+        let linger = Duration::from_millis(600);
+        let store = || -> Box<dyn Fn(StatsRows) + Send + Sync> { Box::new(|_| {}) };
+        for i in 0..20 {
+            let name = format!("n{i}.jpg");
+            std::fs::write(std::path::Path::new(&dir).join(&name), b"x").unwrap(); // one new frame a batch
+            let skip: HashSet<String> = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| !e.path().to_string_lossy().ends_with(&name)).map(|e| storylight_ingest::pathkey::key_from_path(&e.path())).collect();
+            begin_stats_batched(&q, &dir, &skip, store(), SINK_ROWS, SINK_EVERY, Duration::ZERO, linger);
+            run_queue(&q, &env);
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        let tasks = stats_tasks(&dir);
+        assert_eq!(tasks.len(), 1, "twenty small batches are one task: found");
+        assert_eq!(tasks[0].state, "running", "and it is still open while the work keeps coming");
+        assert_eq!(tasks[0].total, 20, "its total grew as the work joined");
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(stats_tasks(&dir)[0].state, "running", "it does not close until a linger has passed since the last piece of work");
+        eventually("the task to close after the linger", || stats_tasks(&dir)[0].state == "done");
+        assert_eq!(stats_tasks(&dir).len(), 1);
+        eventually("the run to leave the registry", || registry().iter().all(|r| canon(r.collection()) != canon(&dir)));
+    }
+
+    /// #963: a user's action never joins a chore's task: another task of the same kind that is not a chore pass stays its own.
+    #[test]
+    fn a_users_action_never_joins_a_chores_task() {
+        let dir = folder("crumbs-action", &["a.jpg"]);
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let (q, env) = (WorkQueue::new(), stub_env(&published, &measured));
+        let action = crate::tasks::Active::start(&crate::tasks::Spec {
+            kind: "stats",
+            label: format!("Analyzing photos {}", crate::applog::base(&dir)),
+            resource: crate::tasks::Resource::IndexCpu,
+            class: crate::tasks::Class::Action,
+            total: 1,
+            writes_disk: false,
+        });
+        let chore = begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(|_| {}), SINK_ROWS, SINK_EVERY, Duration::ZERO, Duration::from_millis(100));
+        assert_ne!(chore, action.id(), "the chore pass made its own task");
+        run_queue(&q, &env);
+        eventually("the chore's task to close", || crate::tasks::list().iter().any(|t| t.id == chore && t.state == "done"));
+        assert!(crate::tasks::list().iter().any(|t| t.id == action.id() && t.state == "running"), "the action's task was not touched");
+        action.finish("done");
     }
 
     /// #45 B3a: the post-import analysis queues at Background (nothing on screen
@@ -1371,7 +1663,9 @@ mod tests {
         assert_eq!(base_lane(&dir), Lane::Background);
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         eventually("the analysis to be measured", || measured.load(SeqCst) == 2);
         eventually("the run to leave the registry", || registry().iter().all(|r| canon(r.collection()) != canon(&dir)));
@@ -1387,7 +1681,9 @@ mod tests {
         let (q, env) = (WorkQueue::new(), Arc::new(stub_env(&published, &measured)));
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         let in_registry = || registry().iter().any(|r| canon(r.collection()) == canon(&dir));
         let path = |n: &str| Path::new(&dir).join(n).to_string_lossy().into_owned();
@@ -1418,7 +1714,9 @@ mod tests {
         assert_eq!(q.len(), 3, "the landed one and the two the listing found");
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         eventually("all three to be measured", || measured.load(SeqCst) == 3);
         eventually("the pass to end", || registry().iter().all(|r| canon(r.collection()) != canon(&dir)));
@@ -1488,7 +1786,9 @@ mod tests {
         assert!(apply_band(&q, Band::Red, false));
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         let driver = {
             let (q, dir) = (q.clone(), dir.clone());
@@ -1526,10 +1826,12 @@ mod tests {
         let batches = Arc::new(Mutex::new(Vec::<usize>::new()));
         let b = batches.clone();
         // only the SIZE decides here (#825): the production time limit would split a batch whenever a loaded machine was slow
-        begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(move |rows| b.lock().unwrap().push(rows.len())), 200, Duration::from_secs(3600), Duration::ZERO);
+        begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(move |rows| b.lock().unwrap().push(rows.len())), 200, Duration::from_secs(3600), Duration::ZERO, Duration::ZERO);
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         eventually("the pass to end and store its rows", || batches.lock().unwrap().iter().sum::<usize>() == 450 && q.pending() == 0);
         workers.stop();
@@ -1547,10 +1849,12 @@ mod tests {
         let (q, env) = (WorkQueue::new(), Arc::new(stats_env(&published, &measured)));
         let batches = Arc::new(Mutex::new(Vec::<usize>::new()));
         let b = batches.clone();
-        begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(move |rows| b.lock().unwrap().push(rows.len())), 1000, Duration::ZERO, Duration::ZERO);
+        begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(move |rows| b.lock().unwrap().push(rows.len())), 1000, Duration::ZERO, Duration::ZERO, Duration::ZERO);
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         eventually("the rows", || batches.lock().unwrap().iter().sum::<usize>() == 3 && q.pending() == 0);
         workers.stop();
@@ -1582,10 +1886,13 @@ mod tests {
             1,
             Duration::from_secs(60),
             gap,
+            Duration::ZERO,
         );
         let workers = Workers::start(&q, 4, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         eventually("six batches", || starts.lock().unwrap().len() == 6);
         workers.stop();
@@ -1634,7 +1941,9 @@ mod tests {
         let rx = begin_scan(&q, &dir, &files, buf.clone(), progress.clone(), 9_000_001);
         let workers = Workers::start(&q, 2, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         rx.blocking_recv().expect("the scan says it is done");
         workers.stop();
@@ -1729,7 +2038,9 @@ mod tests {
         let rx = begin_scan(&q, &dir, &files, buf.clone(), Arc::new(AtomicUsize::new(0)), 9_000_003);
         let workers = Workers::start(&q, 3, {
             let env = env.clone();
-            move |j| step(&j, &env)
+            move |j| {
+                step(&j, &env);
+            }
         });
         eventually("four fingerprints", || buf.len() >= 4);
         std::thread::sleep(Duration::from_millis(300)); // the test thread stalls, as it does on a loaded machine
@@ -1740,5 +2051,38 @@ mod tests {
         rx.blocking_recv().unwrap();
         workers.stop();
         set_focus(&json!({ "screen": "home" }));
+    }
+
+    /// #976: whether a photo is on screen is the open stack, the Develop photo or a visible stack, looked up by a key built in a reused
+    /// buffer (so the lookup allocates nothing after a thread's first): the same answer for any spelling of the path.
+    #[test]
+    fn a_photo_is_on_screen_when_it_is_open_or_visible_whatever_the_spelling() {
+        let _g = FOCUS_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        set_focus(&json!({ "screen": "library", "collection": "C:/Shoot", "open": ["C:/Shoot/1.CR3"], "visible": ["C:/Shoot/2.CR3"] }));
+        assert_eq!(photo_on_screen("c:\\shoot\\1.cr3"), Some(true), "open, in another spelling");
+        assert_eq!(photo_on_screen("C:/Shoot/2.CR3"), Some(true), "visible");
+        assert_eq!(photo_on_screen("C:/Shoot/9.CR3"), Some(false), "neither");
+        assert_eq!(collection_on_screen("c:\\shoot\\"), Some(true));
+        assert_eq!(collection_on_screen("C:/Other"), Some(false));
+        let mut buf = String::new();
+        canon_into(&mut buf, "C:\\A\\B.CR3");
+        assert_eq!(buf, canon("C:\\A\\B.CR3"), "the buffer's key is the canonical key");
+        set_focus(&json!({ "screen": "home" }));
+    }
+
+    /// #976: what held a job, in the log's words: red, another lane limit by its name, a collection hold, the orange trickle, the jobs
+    /// served first, or nothing.
+    #[test]
+    fn a_waits_reason_is_named_in_the_logs_words() {
+        let info = |limit, held, served| lib::work::WaitInfo { waited: Duration::from_millis(5), lane_at_push: Lane::Collection, lane_at_pop: Lane::Collection, limit, collection_held: held, served_meanwhile: served };
+        let out = |ms| StepOutcome { kind: "stats", throttled: Duration::from_millis(ms) };
+        assert_eq!(wait_reason(&info(Some("health"), false, 0), &out(0)), "health:red");
+        assert_eq!(wait_reason(&info(Some("splash"), false, 0), &out(0)), "splash");
+        assert_eq!(wait_reason(&info(None, true, 0), &out(0)), "collection-hold");
+        assert_eq!(wait_reason(&info(None, false, 0), &out(200)), "health:orange");
+        assert_eq!(wait_reason(&info(None, false, 7), &out(0)), "queue-behind:7");
+        assert_eq!(wait_reason(&info(None, false, 0), &out(0)), "none");
+        assert!(lane_on_screen(Lane::Action) && lane_on_screen(Lane::Open) && lane_on_screen(Lane::Visible));
+        assert!(!lane_on_screen(Lane::Collection) && !lane_on_screen(Lane::Background));
     }
 }
