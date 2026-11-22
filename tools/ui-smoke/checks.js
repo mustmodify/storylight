@@ -11892,6 +11892,40 @@
         lastHealthTick = tickWas;
       }
 
+      // #960: the last freeze (the backend keeps it ten minutes) is in the pill's hover text and the Tasks panel, in plain words, and the pill keeps its size.
+      const tickWas960 = lastHealthTick, tasksWas960 = tasksList, panelHiddenWas960 = $("tasks-panel").hidden;
+      try {
+        const sub = (p) => ({ score: { points: p }, detail: "ok" });
+        const base = { score: 3.2, health: { processor: sub(3.2), memory: sub(3.4), disk_free: sub(3.9), vram_pressure: sub(3.5) } };
+        updateHealthPill(base);
+        const sizeBefore = $("health-pill").getBoundingClientRect().width;
+        updateHealthPill({ ...base, lastFreeze: { ms: 3200, endedMs: Date.now() } });
+        ok("#960: after a freeze the pill's hover text says how long and when, in plain words", /The screen froze for 3\.2 s at /.test($("health-label").title) && !/page/i.test($("health-label").title), $("health-label").title);
+        ok("#960: ...and the pill is the same size (no line in or beside it)", $("health-pill").getBoundingClientRect().width === sizeBefore);
+        tasksList = [{ id: 9601, label: "A", state: "running", done: 1, total: 4, started_ms: Date.now() - 2000 }, { id: 9602, label: "B", state: "done", done: 1, total: 1, started_ms: Date.now() - 9000, finished_ms: Date.now() - 5000 }];
+        updateHealthPill(base);
+        $("tasks-panel").hidden = false; // laid out, so the rows' places can be measured
+        renderTasksPanel();
+        const tops = () => [...document.querySelectorAll("#tasks-panel .task-row")].slice(0, 2).map((r) => Math.round(r.getBoundingClientRect().top - $("tasks-panel").getBoundingClientRect().top));
+        const topsBefore = tops();
+        const panelHeightBefore = $("tasks-panel").getBoundingClientRect().height;
+        updateHealthPill({ ...base, lastFreeze: { ms: 3200, endedMs: Date.now() } });
+        renderTasksPanel();
+        const rowsNow = [...document.querySelectorAll("#tasks-panel .task-row")];
+        ok("#960: ...and the Tasks panel lists it, at the bottom", /The screen froze for 3\.2 s/.test(rowsNow[rowsNow.length - 1].textContent) && rowsNow.length === 3, $("tasks-panel").textContent);
+        ok("#960: ...adding the row leaves the rows already in the panel where they were", JSON.stringify(tops()) === JSON.stringify(topsBefore), JSON.stringify([topsBefore, tops()]));
+        updateHealthPill(base);
+        renderTasksPanel();
+        ok("#960: ...and removing it does too", JSON.stringify(tops()) === JSON.stringify(topsBefore) && document.querySelectorAll("#tasks-panel .task-row").length === 2, JSON.stringify([topsBefore, tops(), panelHeightBefore]));
+        updateHealthPill(base);
+        ok("#960: with no freeze (kept ten minutes by the backend) the hover text has no such line", !/froze/.test($("health-label").title));
+      } finally {
+        lastHealthTick = tickWas960;
+        tasksList = tasksWas960;
+        renderTasksPanel();
+        $("tasks-panel").hidden = panelHiddenWas960;
+      }
+
       // SHL-32: a refused save leaves the settings as they were and says so; a saved one takes them.
       const prevSettings = settings, failWas = window.__SL_BUS_FAIL;
       let viewBefore32 = null;
