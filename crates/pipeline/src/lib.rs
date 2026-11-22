@@ -3862,14 +3862,14 @@ impl Viewport {
     /// allocate the texture; the caller shows the working image instead,
     /// rather than wgpu's default of panicking on an uncaptured error.
     fn demosaic_window(&self, bayer: &wgpu::Texture, uniform: DemosaicUniform, rect: [u32; 4], method: DemosaicMethod) -> Option<wgpu::Texture> {
-        self.demosaic_window_as(bayer, uniform, rect, method, false)
+        self.demosaic_window_as(bayer, uniform, rect, method, 0)
     }
 
     /// [`Self::demosaic_window`], or with `camera` the normalised camera RGB instead of the developed pixels (see `finish` in demosaic.wgsl).
-    fn demosaic_window_as(&self, bayer: &wgpu::Texture, uniform: DemosaicUniform, rect: [u32; 4], method: DemosaicMethod, camera: bool) -> Option<wgpu::Texture> {
+    fn demosaic_window_as(&self, bayer: &wgpu::Texture, uniform: DemosaicUniform, rect: [u32; 4], method: DemosaicMethod, mode: u32) -> Option<wgpu::Texture> {
         let texture = allocate_window(&self.device, rect[2], rect[3])?;
         let mut u = DemosaicUniform { window: rect, ..uniform };
-        u.curve[3] = camera as u32;
+        u.curve[3] = mode; // 0 develop, 1 camera RGB, 2 camera RGB with the photosites NOT floored at black (a measurement, never Develop)
         self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&u));
         let bayer_view = bayer.create_view(&Default::default());
         let out_view = texture.create_view(&Default::default());
@@ -3915,7 +3915,20 @@ impl Viewport {
         if rect[2] == 0 || rect[3] == 0 || rect[0] + rect[2] > extent[0] || rect[1] + rect[3] > extent[1] {
             return None;
         }
-        let texture = self.demosaic_window_as(&bayer, uniform, rect, self.demosaic_method, true)?;
+        let texture = self.demosaic_window_as(&bayer, uniform, rect, self.demosaic_method, 1)?;
+        self.read_texels_f32(&texture)
+    }
+
+    /// [`Self::demosaic_strip`] with the photosites NOT floored at black: the signed mean the sensor really recorded (a measurement for the deep
+    /// denoise colour check, #933; Develop never asks for it). Always the MHC demosaic: the RCD pass floors its own steps.
+    pub fn demosaic_strip_unfloored(&self, rect: [u32; 4]) -> Option<Vec<f32>> {
+        let img = self.image.as_ref()?;
+        let (bayer, uniform) = img.sensor.clone()?;
+        let extent = [img.width * 2, img.height * 2];
+        if rect[2] == 0 || rect[3] == 0 || rect[0] + rect[2] > extent[0] || rect[1] + rect[3] > extent[1] {
+            return None;
+        }
+        let texture = self.demosaic_window_as(&bayer, uniform, rect, DemosaicMethod::Mhc, 2)?;
         self.read_texels_f32(&texture)
     }
 
@@ -9737,6 +9750,32 @@ mod tests {
         assert!(n > 30_000, "compared {n}");
         assert!(worst <= 1.0, "a strip differs from the window by {worst} codes");
         assert!(vp.demosaic_strip([0, 0, 0, 10]).is_none() && vp.demosaic_strip([500, 0, 20, 10]).is_none(), "an empty or outside rect is None");
+    }
+
+    /// #933 (the colour check): the unfloored strip keeps what is below black, the ordinary strip floors every photosite at zero first. A
+    /// frame whose mosaic is mostly below its black level has a negative mean unfloored and a positive one floored, and where nothing is below
+    /// black the two are the same.
+    #[test]
+    fn the_unfloored_strip_keeps_what_the_sensor_recorded_below_black() {
+        let Some(mut vp) = test_viewport(256, 256) else {
+            crate::tests::no_gpu("GPU unfloored strip");
+            return;
+        };
+        let mut raw = synthetic_raw(512);
+        raw.uniform.black_range[0] = 1480.0; // samples run 1000..1960: about half of them are below black
+        vp.load_decoded(&raw).expect("load");
+        let rect = [64, 64, 128, 128];
+        let (floored, unfloored) = (vp.demosaic_strip(rect).expect("floored"), vp.demosaic_strip_unfloored(rect).expect("unfloored"));
+        let mean = |v: &[f32]| v.iter().map(|x| *x as f64).sum::<f64>() / v.len() as f64;
+        assert!(unfloored.iter().any(|v| *v < -0.01), "some texels are below black");
+        assert!(mean(&unfloored) < mean(&floored) - 0.005, "unfloored {} floored {}", mean(&unfloored), mean(&floored));
+        // nothing below black: the same strip
+        let mut raw = synthetic_raw(512);
+        raw.uniform.black_range[0] = 0.0;
+        vp.load_decoded(&raw).expect("load");
+        let (a, b) = (vp.demosaic_strip(rect).unwrap(), vp.demosaic_strip_unfloored(rect).unwrap());
+        let worst = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+        assert!(worst < 1e-4, "with nothing below black the two agree: {worst}");
     }
 
     /// A real raw: STORYLIGHT_STRIP_RAW (a copy on E:, read only). Prints and checks the worst difference in codes.
