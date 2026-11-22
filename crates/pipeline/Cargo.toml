@@ -6,6 +6,7 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 anyhow = { workspace = true }
+sha2 = "0.10" # the DXC files are checked against the versions we measured (dxc.rs, #969)
 # The one raw-header check (ingest::looks_like_raw, #413), which decode_raw calls before rawler sees a file.
 storylight-ingest = { path = "../ingest" }
 wgpu = "25"

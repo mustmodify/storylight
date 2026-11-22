@@ -327,6 +327,7 @@ pub fn spawn_viewport(hwnd: isize, app: tauri::AppHandle) -> Render<Viewport> {
         if v.is_software {
             applog::warn("perf", "GPU is a software/CPU adapter — the develop pipeline will be slow");
         }
+        applog::sys(&storylight_pipeline::dxc::choice().note); // which shader compiler, and why (#969)
         applog::sys(&storylight_pipeline::init_report(&v.init_stages, v.init_total_ms));
         applog::perf("viewport init (wgpu device + swapchain)", t.elapsed().as_secs_f64() * 1000.0, 800.0);
         Ok(v)
