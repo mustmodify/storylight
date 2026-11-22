@@ -23,7 +23,7 @@ fn main() {
         }
     };
     if a.list {
-        for n in kinds::NAMES {
+        for n in kinds::all_names() {
             println!("{n}");
         }
         return;
@@ -47,10 +47,21 @@ fn main() {
     std::env::set_var("APPDATA", &fake_appdata);
     std::env::set_var("LOCALAPPDATA", &fake_appdata);
 
+    let catalog = if a.selftest {
+        None
+    } else {
+        match kinds::make_catalog(&scratch.join("catalog")) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                eprintln!("cannot make the throwaway catalog: {e:#}");
+                std::process::exit(2);
+            }
+        }
+    };
     let kinds: Vec<Box<dyn Kind>> = if a.selftest {
         vec![Box::new(FakeKind { spin: Duration::from_millis(2), fail_every: 0 })]
     } else {
-        let wanted: Vec<String> = if a.kinds.is_empty() { kinds::NAMES.iter().map(|s| s.to_string()).collect() } else { a.kinds.clone() };
+        let wanted: Vec<String> = if a.kinds.is_empty() { kinds::all_names().iter().map(|s| s.to_string()).collect() } else { a.kinds.clone() };
         let Some(dir) = a.photos.clone() else {
             eprintln!("--photos <dir> is needed");
             std::process::exit(2);
@@ -65,7 +76,8 @@ fn main() {
         eprintln!("{} photos ({} raw); a run past the end of them wraps round", photos.len(), photos.raw_count());
         let mut made: Vec<Box<dyn Kind>> = Vec::new();
         for name in &wanted {
-            let Some(k) = kinds::build(name, &photos) else {
+            let built = kinds::build(name, &photos).or_else(|| catalog.as_ref().and_then(|c| kinds::build_catalog(name, c)));
+            let Some(k) = built else {
                 eprintln!("unknown kind {name}; --list names them");
                 std::process::exit(2);
             };
@@ -81,7 +93,7 @@ fn main() {
         std::process::exit(2);
     }
     let s = if a.selftest {
-        Settings { runs: 2, items: 30, baseline: Duration::from_secs(1), build_cmd: None, out_dir: out_dir.clone(), working_path: scratch.clone(), warmup: Duration::from_millis(200) }
+        Settings { runs: 2, items: 30, baseline: Duration::from_secs(1), build_cmd: None, out_dir: out_dir.clone(), working_path: scratch.clone(), catalog: None, warmup: Duration::from_millis(200) }
     } else {
         Settings {
             runs: a.runs,
@@ -90,6 +102,7 @@ fn main() {
             build_cmd: a.build_cmd.clone(),
             out_dir: out_dir.clone(),
             working_path: scratch.clone(),
+            catalog: catalog.clone(),
             warmup: Duration::from_secs(15),
         }
     };

@@ -136,6 +136,70 @@ impl Kind for Simple {
     }
 }
 
+/// Every kind there is: the file kinds, then the catalog kinds.
+pub fn all_names() -> Vec<&'static str> {
+    NAMES.iter().chain(CATALOG_NAMES.iter()).copied().collect()
+}
+
+/// The kinds that write to the catalog, each one transaction per item as a click in the app is.
+pub const CATALOG_NAMES: [&str; 4] = ["flag-write", "score-write", "label-write", "caption-write"];
+
+/// A throwaway catalog in `dir`, never the real one, with a collection and the rows the catalog kinds write to.
+pub fn make_catalog(dir: &Path) -> anyhow::Result<Arc<storylight_catalog::Catalog>> {
+    use storylight_catalog::{Actor, Catalog, SeqId};
+    std::fs::create_dir_all(dir)?;
+    let cat = Catalog::open_at(&dir.join("cost.slcat"), None)?.0;
+    cat.collection_add(CAT_DIR, "cost", "registered")?;
+    // the rows the writes land on, as a collection that was loaded has
+    cat.transaction(|tx| {
+        for i in 0..CAT_ROWS {
+            tx.set_flag(&cat_path(i), 0, Actor::Import, SeqId::next())?;
+        }
+        Ok(())
+    })?;
+    Ok(Arc::new(cat))
+}
+
+const CAT_DIR: &str = "C:/cost-harness/shoot";
+const CAT_ROWS: usize = 2000;
+
+fn cat_path(i: usize) -> String {
+    format!("{CAT_DIR}/IMG_{:05}.cr3", i % CAT_ROWS)
+}
+
+pub fn build_catalog(name: &str, cat: &Arc<storylight_catalog::Catalog>) -> Option<Box<dyn Kind>> {
+    use storylight_catalog::{Actor, SeqId};
+    type Op = fn(&storylight_catalog::CatalogTx, usize) -> anyhow::Result<()>;
+    let (name, op): (&'static str, Op) = match name {
+        "flag-write" => ("flag-write", |tx, i| tx.set_flag(&cat_path(i), if i % 2 == 0 { 1 } else { -1 }, Actor::User, SeqId::next())),
+        "score-write" => ("score-write", |tx, i| tx.set_score(&cat_path(i), Some((i % 100) as u16))),
+        "label-write" => ("label-write", |tx, i| tx.set_label(&cat_path(i), Some((i % 4) as u8 + 1))),
+        "caption-write" => ("caption-write", |tx, i| tx.set_caption(&cat_path(i), Some("a caption of the usual length, a sentence or two about the photo"))),
+        _ => return None,
+    };
+    Some(Box::new(CatalogKind { name, cat: cat.clone(), op }))
+}
+
+struct CatalogKind {
+    name: &'static str,
+    cat: Arc<storylight_catalog::Catalog>,
+    op: fn(&storylight_catalog::CatalogTx, usize) -> anyhow::Result<()>,
+}
+
+impl Kind for CatalogKind {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    /// One writer: the catalog has one write connection, and the app's writes to it go one at a time.
+    fn workers(&self) -> usize {
+        1
+    }
+    fn run_item(&self, i: usize) -> anyhow::Result<()> {
+        self.cat.transaction(|tx| (self.op)(tx, i))?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,6 +274,26 @@ mod tests {
                 k.run_item(i).unwrap_or_else(|e| panic!("{n} item {i}: {e:#}"));
             }
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_catalog_kinds_write_to_a_throwaway_catalog_one_transaction_per_item() {
+        let d = tmp("catalog");
+        let cat = make_catalog(&d).unwrap();
+        assert!(d.join("cost.slcat").is_file(), "the catalog is in the folder given");
+        for n in CATALOG_NAMES {
+            let k = build_catalog(n, &cat).unwrap_or_else(|| panic!("{n} builds"));
+            assert_eq!(k.name(), n);
+            k.prepare().unwrap();
+            let before = cat.transactions();
+            for i in 0..5 {
+                k.run_item(i).unwrap_or_else(|e| panic!("{n} item {i}: {e:#}"));
+            }
+            assert_eq!(cat.transactions() - before, 5, "{n}: one transaction per item");
+        }
+        assert!(build_catalog("nope", &cat).is_none());
+        drop(cat);
         let _ = std::fs::remove_dir_all(&d);
     }
 

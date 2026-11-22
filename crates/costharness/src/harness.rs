@@ -9,7 +9,7 @@ use crate::runner::{run_step, Kind, StepConfig};
 use std::path::PathBuf;
 use std::time::Duration;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Settings {
     pub runs: usize,
     pub items: usize,
@@ -18,6 +18,8 @@ pub struct Settings {
     /// The folder the three result files go in (made if it is not there).
     pub out_dir: PathBuf,
     pub working_path: PathBuf,
+    /// The throwaway catalog the catalog kinds write to and the catalog read probe reads.
+    pub catalog: Option<std::sync::Arc<storylight_catalog::Catalog>>,
     /// How long the build runs before the first build-condition step is measured.
     pub warmup: Duration,
 }
@@ -29,7 +31,7 @@ pub fn run_all(kinds: &[Box<dyn Kind>], s: &Settings) -> anyhow::Result<Vec<Row>
     let steps = plan(&names, s.runs, s.build_cmd.is_some());
     let csv_path = s.out_dir.join("results.csv");
     std::fs::write(&csv_path, csv(&[]))?;
-    let cfg = StepConfig { items: s.items, baseline: s.baseline, working_path: s.working_path.clone() };
+    let cfg = StepConfig { items: s.items, baseline: s.baseline, working_path: s.working_path.clone(), catalog: s.catalog.clone() };
     let mut all: Vec<Row> = Vec::new();
     let mut load: Option<BuildLoad> = None;
     for (n, step) in steps.iter().enumerate() {
@@ -83,6 +85,7 @@ mod tests {
             build_cmd: build.map(str::to_string),
             out_dir: dir.to_path_buf(),
             working_path: dir.to_path_buf(),
+            catalog: None,
             warmup: Duration::from_millis(100),
         }
     }
