@@ -5,6 +5,8 @@
 pub mod buildload;
 pub mod catprobe;
 pub mod class;
+pub mod diskprobe;
+pub mod gpuprobe;
 pub mod cli;
 pub mod guard;
 pub mod kinds;

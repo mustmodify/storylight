@@ -14,6 +14,7 @@ pub const USAGE: &str = "cost_harness: how much 1,000 of each kind of work slows
   --build-cmd <cmd>     the command that is the build load, looped in PowerShell while the build-condition steps run;
                         without it only the idle condition is measured
   --out <dir>           where results go (default E:\\research\\980); a dated folder is made inside
+  --priority <p>        normal | lowest: the priority the kinds' workers run at (default lowest, as the app's chore pool does)
   --quick               a smoke run: 2 runs of 100 items, 8 s baselines (explicit options still win)
   --selftest            run the harness on its own fake kind, no photos
   --list                list the kinds
@@ -30,12 +31,15 @@ pub struct Args {
     pub out: PathBuf,
     pub selftest: bool,
     pub list: bool,
+    /// Run the workers at the priority the app's chore pool runs at (the lowest). `--priority normal` turns it off.
+    pub low_priority: bool,
 }
 
 pub fn parse(args: &[String]) -> Result<Args, String> {
     let (mut photos, mut kinds, mut build_cmd, mut out) = (None, Vec::new(), None, PathBuf::from(r"E:\research\980"));
     let (mut runs, mut items, mut baseline) = (None, None, None);
     let (mut quick, mut selftest, mut list) = (false, false, false);
+    let mut low_priority = true;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = |flag: &str| it.next().cloned().ok_or_else(|| format!("{flag} needs a value"));
@@ -49,6 +53,13 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
             "--baseline-secs" => baseline = Some(number(a, value(a)?)? as u64),
             "--build-cmd" => build_cmd = Some(value(a)?),
             "--out" => out = PathBuf::from(value(a)?),
+            "--priority" => {
+                low_priority = match value(a)?.as_str() {
+                    "lowest" => true,
+                    "normal" => false,
+                    other => return Err(format!("{a} is normal or lowest, got {other:?}")),
+                }
+            }
             "--quick" => quick = true,
             "--selftest" => selftest = true,
             "--list" => list = true,
@@ -65,6 +76,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
         out,
         selftest,
         list,
+        low_priority,
     })
 }
 
@@ -111,6 +123,15 @@ mod tests {
         assert!(p(&["--runs", "x"]).unwrap_err().contains("--runs"));
         assert!(p(&["--runs", "0"]).unwrap_err().contains("--runs"));
         assert!(p(&["--help"]).unwrap_err().contains("--build-cmd"));
+    }
+
+    #[test]
+    fn the_workers_run_at_the_chore_pools_lowest_priority_unless_told_otherwise() {
+        assert!(p(&[]).unwrap().low_priority);
+        assert!(p(&["--priority", "lowest"]).unwrap().low_priority);
+        assert!(!p(&["--priority", "normal"]).unwrap().low_priority);
+        assert!(p(&["--priority", "high"]).unwrap_err().contains("--priority"));
+        assert!(p(&["--priority"]).unwrap_err().contains("--priority"));
     }
 
     #[test]

@@ -50,6 +50,15 @@ impl Photos {
     pub fn pick_raw(&self, i: usize) -> &str {
         &self.raws[i % self.raws.len()]
     }
+    /// Up to `n` photos spread evenly over the list, each at least `min_bytes` long (what a read probe reads blocks from).
+    pub fn sample(&self, n: usize, min_bytes: u64) -> Vec<PathBuf> {
+        let big: Vec<&String> = self.all.iter().filter(|p| std::fs::metadata(p).map(|m| m.len() >= min_bytes).unwrap_or(false)).collect();
+        let take = n.min(big.len());
+        (0..take).map(|i| PathBuf::from(big[i * big.len() / take])).collect()
+    }
+    pub fn first_raw(&self) -> Option<PathBuf> {
+        self.raws.first().map(PathBuf::from)
+    }
 }
 
 fn is_photo(p: &Path) -> bool {
@@ -58,7 +67,7 @@ fn is_photo(p: &Path) -> bool {
 }
 
 /// Every kind's name, in the order they run.
-pub const NAMES: [&str; 8] = ["thumb", "preview", "exif", "sharpness", "stackscore", "fingerprint", "embed", "develop-decode"];
+pub const NAMES: [&str; 9] = ["thumb", "preview", "exif", "sharpness", "stackscore", "fingerprint", "embed", "develop-decode", "render-fill"];
 
 /// The kind called `name`, or None for a name nobody knows.
 pub fn build(name: &str, photos: &Arc<Photos>) -> Option<Box<dyn Kind>> {
@@ -95,6 +104,17 @@ pub fn build(name: &str, photos: &Arc<Photos>) -> Option<Box<dyn Kind>> {
                 .map(|_| ())
                 .map_err(|e| anyhow::anyhow!("the image model cannot run here ({e}); set STORYLIGHT_MODELS to the folder with the models"))
         }),
+        // what the render fill does for a photo: decode the raw, draw it on a GPU device of its own, read it back at 2560 (the app's fill)
+        "render-fill" => ("render-fill", |p, i| {
+            let decoded = storylight_pipeline::Viewport::decode_raw(Path::new(p.pick_raw(i)), None, &storylight_pipeline::CancelFlag::default(), true)?;
+            let mut vp = storylight_pipeline::Viewport::new_offscreen(1024, 1024, wgpu::TextureFormat::Rgba8Unorm)?;
+            vp.load_decoded(&decoded)?;
+            vp.export_fit_rgb8(2560)?;
+            Ok(())
+        }, |p| {
+            anyhow::ensure!(p.raw_count() > 0, "the render fill needs a raw among the photos and there is none");
+            storylight_pipeline::Viewport::new_offscreen(64, 64, wgpu::TextureFormat::Rgba8Unorm).map(|_| ()).map_err(|e| anyhow::anyhow!("no GPU device here: {e:#}"))
+        }),
         "develop-decode" => ("develop-decode", |p, i| {
             storylight_pipeline::Viewport::decode_raw(Path::new(p.pick_raw(i)), None, &storylight_pipeline::CancelFlag::default(), true).map(|_| ())
         }, |p| {
@@ -130,6 +150,10 @@ impl Kind for Simple {
     }
     fn prepare(&self) -> anyhow::Result<()> {
         (self.prep)(&self.photos)
+    }
+    /// A fill takes seconds an item (a device, shaders, a GPU read-back): 1,000 of them would be hours a run.
+    fn max_items(&self) -> Option<usize> {
+        (self.name == "render-fill").then_some(30)
     }
     fn run_item(&self, global_index: usize) -> anyhow::Result<()> {
         (self.work)(&self.photos, global_index)
@@ -233,6 +257,33 @@ mod tests {
         sorted.sort();
         assert_eq!(names, sorted);
         assert_eq!(p.pick(3), p.pick(0), "past the end wraps round");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_sample_is_spread_over_the_list_and_only_takes_files_of_the_size_asked_for() {
+        let d = tmp("sample");
+        for i in 0..10u8 {
+            let p = d.join(format!("p{i:02}.bin.jpg"));
+            std::fs::write(&p, vec![i; if i % 2 == 0 { 3000 } else { 100 }]).unwrap();
+        }
+        let photos = Photos::scan(&[d.clone()]).unwrap();
+        let s = photos.sample(3, 2000);
+        assert_eq!(s.len(), 3, "{s:?}");
+        assert!(s.iter().all(|p| std::fs::metadata(p).unwrap().len() >= 2000));
+        assert!(s.windows(2).all(|w| w[0] < w[1]), "distinct, in list order");
+        assert_eq!(photos.sample(50, 2000).len(), 5, "no more than there are");
+        assert!(photos.sample(0, 0).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_render_fill_needs_a_raw_and_says_so() {
+        let d = tmp("nofill");
+        jpeg(&d.join("a.jpg"), 3);
+        let photos = Arc::new(Photos::scan(&[d.clone()]).unwrap());
+        let e = build("render-fill", &photos).unwrap().prepare().unwrap_err();
+        assert!(format!("{e:#}").contains("raw"), "{e:#}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
