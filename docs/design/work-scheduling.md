@@ -388,3 +388,78 @@ pool is never lowered.
 Not done: no build, no run, no measurement of my own. Whether `rendered::render` in the fill uses the export
 engine's GPU device or the viewport's was not traced. The 56 plain `command(async)` functions were listed, not
 read. `crates/mcp-proxy` was left out. Logs before 11-15 were not read.
+
+---
+
+## 10. Step 0 numbers: what background work costs on JW's machine (#974)
+
+Measured, not changed: nothing in the app was touched. The source is JW's own structured event files
+(`events-2026-11-15`, `-10`, `-11`: 13 launches, 53.7 hours of samples, 22,509 health samples), read by a script that
+joins each `task.start`/`task.end` with the `health.sample` lines inside its run and with the UI events around it. No
+exe was launched. Collection names are not in this section.
+
+**How to read the columns.** *Wall* is the sum of the kind's `task.end` durations: it includes time spent held by the
+health gate, so it is how long the work was *open*, not how long it ran. *Held* is the `health.pause` count and
+seconds for that kind. *Band* is the share of the health samples taken during its runs that were red / orange. *CPU
+headroom* is the mean CPU score of those samples on the monitor's own 0 to 4 scale (4 = idle machine, 0 = nothing
+left); over every sample of the three days it is 2.3. *Near him* is the share of the kind's wall time in runs that
+started or ended within 30 s after a UI open, draw or preview event (the app's `ui.open.*`, `ui.photo.*`,
+`ui.draw.*`, `develop.photo.*`): a coarse "he was doing something in the app", not "this work was for what he was
+looking at" (the log cannot say that, see below).
+
+| Kind | Class today | Runs | Wall | Typical run (median / slowest tenth) | Items | Band red / orange | CPU headroom | Held | Near him |
+|---|---|---|---|---|---|---|---|---|---|
+| stats | chore | 5,751 | 5,127 s | 18 ms / 1.1 s | 409,216 | 51% / 25% | 0.9 | 637 times, 3,340 s | 28% |
+| rawcheck | chore | 22 | 2,075 s | 90 ms / 56 s | - | 59% / 31% | 0.6 | none | 100% |
+| render (the fill) | chore | 4 | 1,257 s | 18 s / 20 min | 313 | 63% / 28% | 0.5 | none | 100% |
+| search | action | 64 | 1,129 s | 4.9 s / 63 s | - | 96% / 1% | 0.1 | none | 97% |
+| exif | chore | 52 | 302 s | 1.0 s / 24 s | 5,650 | 53% / 17% | 0.9 | 10 times, 169 s | 91% |
+| stacking | chore | 10 | 272 s | 0.9 s / 223 s | 4,591 | 70% / 21% | 0.5 | 28 times, 194 s | 16% |
+| rendered-sweep | chore | 12 | 138 s | 11 s / 25 s | 12 | 31% / 15% | 1.8 | none | 0% |
+| thumb-sweep | chore | 10 | 133 s | 14 s / 33 s | 10 | 32% / 14% | 1.9 | none | 8% |
+| sharpness | chore | 25 | 126 s | 1.7 s / 16 s | 13,659 | 58% / 21% | 0.7 | 14 times, 75 s | 90% |
+| record-sweep | chore | 9 | 124 s | 14 s / 34 s | 9 | 29% / 13% | 2.0 | none | 0% |
+| mcp | action | 40 | 88 s | 0.3 s / 11 s | 83 | 14% / 8% | 2.1 | none | 13% |
+| cache-keys | chore | 11 | 49 s | 3.6 s / 10 s | 2,812 | 57% / 20% | 0.8 | none | 100% |
+| auto | action | 3 | 9 s | 2.3 s / 4.6 s | 6 | 0% / 0% | 3.0 | none | 51% |
+
+Kinds under five seconds of wall in the three days are left out. For scale: the machine was red in 20% of all samples,
+orange in 10%, yellow in 16%, green or teal in 55%.
+
+**What the table says about the lanes (Open, Visible, Collection, Background; cleanup lowest in Background).**
+
+1. **The gate holds the stats pass for most of its life.** Stats is held 637 times for 3,340 s, 65% of its 5,127 s of
+   wall time, and its runs sit in red or orange samples 76% of the time. It is the bulk of Background work by count
+   (409,216 items), so under the ruled mapping it is the kind that should wait; the cost to him is only that results
+   for photos he is looking at arrive late. 28% of its wall time is near him, the lowest of the busy kinds.
+2. **Camera data (exif), grouping (stacking) and sharpness are where the lane choice shows.** Their runs are held 56%,
+   71% and 60% of their wall time (169 of 302 s, 194 of 272 s, 75 of 126 s) and sit mostly in red samples. Exif and
+   sharpness were near his activity in 91% and 90% of their wall time, stacking in 16%. Under the ruling, exif and
+   sharpness for what is open belong in Visible or Open and would no longer be held at red; stacking for a collection
+   he is not in belongs in Background and keeps waiting. The numbers agree with the cases in §2 (a 13-photo collection
+   with its camera data held 24 s at red).
+3. **Four kinds run only or mostly while he is working and are not gated at all:** search (actions, 97% near him, red
+   in 96% of its samples), the fill (`render`), the raw check (100% near him) and the cache-key pass (100%). They have
+   no `health.pause` lines (the fill has its own hold at red, §3 E, which does not log one) and their CPU headroom is 0.1 to 0.8, the lowest rows of the table: they are what the machine is
+   busy with when he is using the app. Whether they should be in Visible or Background depends on whether their subject
+   is on screen, which the log does not say.
+4. **The sweeps (thumb, rendered, record) are cheap and quiet:** about 14 s a run, headroom 1.8 to 2.0, none held, almost
+   none near him (0 to 8%). They are the cleanup the ruling puts lowest; nothing here argues for moving them.
+5. **Upkeep that does not show here.** The catalog backup logs "taken on exit" / "none needed" with no duration, and its
+   whole-file check is logged at 1.2 to 4.1 s (three times in three days). No export ran in these three days, and no
+   import follow-up (the log only shows him opening the import screen). Develop's set-up is 6.4 to 6.9 s at the two
+   launches that logged it (#969 is cutting it). These could not be measured from the logs.
+
+**Gaps the logs cannot close (what a step-0 measuring line would add).**
+
+- The health monitor's GPU and disk scores are 4.0 in 22,514 of 22,520 samples (GPU) and in all 22,520 (disk): the
+  disk score cannot say "busy" at all, and the GPU score hardly ever does. CPU is the only signal that varies (41
+  different values). Statements about disk waits, which the Tech Lead's plan wants, cannot be made from today's logs.
+- A `health.pause` line does not say whether the paused work was for something on screen (the first gap named in §2).
+  Step 0's own line (kind, place, reason, ms) is still the way to count "held while on screen"; this section only shows
+  how much held time there is to count.
+- "Near him" is a time window, not a subject. It over-counts (any UI event within 30 s) and cannot tell a thumbnail he
+  is looking at from one he scrolled past.
+- Three days, one machine, 13 launches, most of them short; the 12-09 day alone is 6.7 MB of log with its own flood
+  (#945), so absolute counts for stats are inflated by passes re-queued at every launch (the key mismatch fixed in #953) and by that day's flood.
+  The proportions (held share, band share) are more trustworthy than the counts.
