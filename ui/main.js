@@ -2952,7 +2952,7 @@ function renderTasksPanel() {
   if (!panel) return;
   const freeze = freezeLine(lastHealthTick && lastHealthTick.lastFreeze);
   const freezeRow = freeze ? `<div class="task-row done"><div class="task-top"><span class="task-label">${esc(freeze)}</span></div></div>` : "";
-  const rows = freezeRow + [...tasksList]
+  const rows = [...tasksList]
     .sort((a, b) => b.started_ms - a.started_ms)
     .map((t) => {
       const pct = t.total ? Math.round((t.done / t.total) * 100) : 0;
@@ -2977,7 +2977,7 @@ function renderTasksPanel() {
         <div class="task-top"><span class="task-label">${esc(t.label)}</span><span class="task-state">${state}</span>${cancel}</div>
         ${body}</div>`;
     })
-    .join("");
+    .join("") + freezeRow; // at the bottom: the rows above it keep their places (the no-jump rule, #960)
   panel.innerHTML = rows || `<div class="task-empty">No background tasks yet this session.</div>`;
   panel.querySelectorAll(".task-cancel").forEach((b) => (b.onclick = () => cancelTask(Number(b.dataset.task))));
 }
