@@ -190,6 +190,81 @@ fn app_state() -> Result<tauri::AppHandle> {
     crate::viewport_app().cloned().ok_or_else(|| anyhow!("the app is not ready"))
 }
 
+/// Runs the remover over a list with a model: the real one in the app, a stand-in in a test.
+type ModelRun<'a> = dyn FnMut(&mut Remover, u32, u32, &[Spot], &mut dyn FnMut(Window) -> Result<RgbImage>) -> Result<Vec<Option<Arc<Filled>>>> + 'a;
+
+/// The real model, through the app's one session.
+fn real_model(remover: &mut Remover, w: u32, h: u32, spots: &[Spot], source: &mut dyn FnMut(Window) -> Result<RgbImage>) -> Result<Vec<Option<Arc<Filled>>>> {
+    with_lama(|lama| remover.run(lama, w, h, spots, source))
+}
+
+/// The patches for `spots` on a photo whose working image is `frame` = (width, height, EXIF orientation, photosites a pixel): the model is
+/// shown each window as `crop` gives it (stored pixels, linear, as developed before any fill), and `alive` going false ends the job at
+/// the next window. The app's job and the export both come through here, so a spot is filled the same way in both.
+fn patches_for(
+    photo: &str,
+    spots: &[Spot],
+    frame: (u32, u32, u32, f32),
+    crop: &mut dyn FnMut([u32; 4]) -> Result<(u32, u32, Vec<f32>)>,
+    alive: &dyn Fn() -> bool,
+    remover: &mut Remover,
+    model: &mut ModelRun,
+) -> Result<Vec<fills::FillPatch>> {
+    let (sw, sh, orientation, _site) = frame;
+    let (uw, uh) = if matches!(orientation, 5..=8) { (sh, sw) } else { (sw, sh) };
+    // the windows the model was shown, so each patch can be put back into linear light with its own clip scale
+    let scales: Mutex<Vec<((u32, u32, u32), f32)>> = Mutex::new(Vec::new());
+    let mut source = |win: Window| -> Result<RgbImage> {
+        if !alive() {
+            bail!("superseded");
+        }
+        let upright = [win.x, win.y, win.size, win.size];
+        let rect = fills::stored_rect(orientation, sw, sh, upright).ok_or_else(|| anyhow!("the window is outside the picture"))?;
+        let (cw, ch, rgb) = crop(rect)?;
+        let (tw, th, turned) = fills::turn_upright(orientation, cw, ch, &rgb);
+        if (tw, th) != (win.size, win.size) {
+            bail!("the crop is {tw} x {th}, not the window's {} square", win.size);
+        }
+        let (img, scale) = encode_window(tw, th, &turned);
+        scales.lock().unwrap_or_else(|e| e.into_inner()).push(((win.x, win.y, win.size), scale));
+        Ok(img)
+    };
+    let filled = model(remover, uw, uh, spots, &mut source)?;
+    let scales = scales.into_inner().unwrap_or_else(|e| e.into_inner());
+    let mut patches = Vec::new();
+    for (i, f) in filled.iter().enumerate() {
+        let Some(f) = f else { continue };
+        let w = f.window;
+        let scale = scales.iter().rev().find(|(k, _)| *k == (w.x, w.y, w.size)).map_or(1.0, |(_, s)| *s);
+        patches.push(patch_of(photo, &spots[i], f, scale, (uw, uh)));
+    }
+    Ok(patches)
+}
+
+/// An export's engine, loaded and edited, gets the photo's fills before it draws: the same model, windows and patches the app uses (and the
+/// same disk cache, so a spot the app already filled costs a read). No spots: nothing happens. A missing model is an error, not an
+/// export without the fills the user asked for.
+pub fn apply_to_export(photo: &str, removals: &[Value], vp: &mut storylight_pipeline::Viewport) -> Result<()> {
+    if removals.is_empty() {
+        return Ok(());
+    }
+    availability().map_err(|e| anyhow!(e))?;
+    let spots: Vec<Spot> = removals.iter().enumerate().map(|(i, v)| Spot::from_json(v).map_err(|e| anyhow!("spot {}: {e}", i + 1))).collect::<Result<_>>()?;
+    let frame = vp.working_frame().ok_or_else(|| anyhow!("no picture is loaded"))?;
+    let mut crop = |rect: [u32; 4]| -> Result<(u32, u32, Vec<f32>)> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        vp.crop_unedited(rect, move |r| {
+            let _ = tx.send(r);
+        })
+        .ok_or_else(|| anyhow!("the window is outside the picture"))?;
+        rx.recv().map_err(|_| anyhow!("the crop was dropped"))?
+    };
+    let mut remover = new_remover();
+    let patches = patches_for(photo, &spots, frame, &mut crop, &|| true, &mut remover, &mut real_model)?;
+    vp.set_fills(list_key(photo, removals), patches);
+    Ok(())
+}
+
 /// The job: fill `list` on `photo` and send the patches. `gen` says which job is newest; a superseded one ends quietly.
 fn run(photo: &str, list: &[Value], key: u64, gen: u64) -> Result<String> {
     availability().map_err(|e| anyhow!(e))?;
@@ -199,30 +274,13 @@ fn run(photo: &str, list: &[Value], key: u64, gen: u64) -> Result<String> {
     let render = &st.render;
     let (tx, rx) = tokio::sync::oneshot::channel();
     render.send(Msg::Frame(tx));
-    let (sw, sh, orientation, site) = rx.blocking_recv().map_err(|_| anyhow!("the render thread went away"))?.map_err(|e| anyhow!(e))?;
-    let (uw, uh) = if matches!(orientation, 5..=8) { (sh, sw) } else { (sw, sh) };
-
-    // the windows the model was shown, so each patch can be put back into linear light with its own clip scale
-    let scales: Mutex<Vec<((u32, u32, u32), f32)>> = Mutex::new(Vec::new());
-    let mut source = |win: Window| -> Result<RgbImage> {
-        if !current(gen) {
-            bail!("superseded");
-        }
-        let upright = [win.x, win.y, win.size, win.size];
-        let rect = fills::stored_rect(orientation, sw, sh, upright).ok_or_else(|| anyhow!("the window is outside the picture"))?;
+    let frame = rx.blocking_recv().map_err(|_| anyhow!("the render thread went away"))?.map_err(|e| anyhow!(e))?;
+    let mut crop = |rect: [u32; 4]| -> Result<(u32, u32, Vec<f32>)> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         render.send(Msg::Crop { rect, reply: tx });
-        let (cw, ch, rgb) = rx.blocking_recv().map_err(|_| anyhow!("the render thread did not answer the crop"))?.map_err(|e| anyhow!(e))?;
-        let (tw, th, turned) = fills::turn_upright(orientation, cw, ch, &rgb);
-        if (tw, th) != (win.size, win.size) {
-            bail!("the crop is {tw} x {th}, not the window's {} square", win.size);
-        }
-        let (img, scale) = encode_window(tw, th, &turned);
-        scales.lock().unwrap_or_else(|e| e.into_inner()).push(((win.x, win.y, win.size), scale));
-        Ok(img)
+        rx.blocking_recv().map_err(|_| anyhow!("the render thread did not answer the crop"))?.map_err(|e| anyhow!(e))
     };
-
-    let filled: Vec<Option<Arc<Filled>>> = {
+    let patches = {
         let mut remover = {
             let mut s = state();
             match s.remover.take() {
@@ -230,20 +288,12 @@ fn run(photo: &str, list: &[Value], key: u64, gen: u64) -> Result<String> {
                 _ => new_remover(),
             }
         };
-        let result = with_lama(|lama| remover.run(lama, uw, uh, &spots, &mut source));
+        let result = patches_for(photo, &spots, frame, &mut crop, &|| current(gen), &mut remover, &mut real_model);
         if current(gen) {
             state().remover = Some((photo.to_string(), remover));
         }
         result?
     };
-    let scales = scales.into_inner().unwrap_or_else(|e| e.into_inner());
-    let mut patches = Vec::new();
-    for (i, f) in filled.iter().enumerate() {
-        let Some(f) = f else { continue };
-        let w = f.window;
-        let scale = scales.iter().rev().find(|(k, _)| *k == (w.x, w.y, w.size)).map_or(1.0, |(_, s)| *s);
-        patches.push(patch_of(photo, &spots[i], f, scale, (uw, uh)));
-    }
     let n = patches.len();
     let mut sent = None;
     let applied = finish(gen, || {
@@ -259,7 +309,6 @@ fn run(photo: &str, list: &[Value], key: u64, gen: u64) -> Result<String> {
     }
     state().drawn = n > 0;
     sweep(&DiskStore::new().dir, CACHE_MAX_BYTES);
-    let _ = site; // the render thread matches the grain to the photo's own noise table
     Ok(format!("{n} spot{} filled", if n == 1 { "" } else { "s" }))
 }
 
@@ -587,5 +636,42 @@ mod tests {
         assert!(availability_for(Some(&serde_json::json!([])), &none).is_ok(), "an empty list needs no model");
         assert!(availability_for(Some(&serde_json::json!([{ "kind": "circle", "cx": 0.5, "cy": 0.5, "r": 0.01 }])), &none).is_err());
         assert!(availability_for(None, &none).is_err(), "no list given: the command will say so; the model is checked first");
+    }
+
+    struct PaintFill;
+    impl storylight_vision::remove::Filler for PaintFill {
+        fn fill_512(&mut self, image: &RgbImage, mask: &image::GrayImage) -> Result<RgbImage> {
+            let mut o = image.clone();
+            for (x, y, p) in mask.enumerate_pixels() {
+                if p.0[0] > 127 {
+                    o.put_pixel(x, y, image::Rgb([200, 100, 50]));
+                }
+            }
+            Ok(o)
+        }
+    }
+
+    /// 3b-3: the export and the app share `patches_for`. A turned (orientation 6) 1600 x 1000 stored picture is 1000 x 1600 upright: a spot
+    /// at the upright picture's (0.5, 0.25) gives a patch whose rect is in upright fractions around it, whatever the stored size.
+    #[test]
+    fn a_patch_for_a_turned_photo_sits_where_the_spot_is_in_the_upright_picture() {
+        let spot = Spot::from_json(&serde_json::json!({ "kind": "circle", "cx": 0.5, "cy": 0.25, "r": 0.01, "feather": 20 })).unwrap();
+        let crops = std::cell::Cell::new(0);
+        let mut crop = |rect: [u32; 4]| -> Result<(u32, u32, Vec<f32>)> {
+            crops.set(crops.get() + 1);
+            Ok((rect[2], rect[3], vec![0.3; (rect[2] * rect[3] * 3) as usize]))
+        };
+        let mut remover = Remover::with_model("test");
+        let mut model = |r: &mut Remover, w: u32, h: u32, spots: &[Spot], src: &mut dyn FnMut(Window) -> Result<RgbImage>| r.run(&mut PaintFill, w, h, spots, src);
+        let patches = patches_for("c:/x/y.cr3", &[spot], (1600, 1000, 6, 2.0), &mut crop, &|| true, &mut remover, &mut model).unwrap();
+        assert_eq!(patches.len(), 1);
+        let [x0, y0, x1, y1] = patches[0].rect;
+        assert!(x0 < 0.5 && 0.5 < x1 && y0 < 0.25 && 0.25 < y1, "the patch {:?} covers the spot", patches[0].rect);
+        assert!(crops.get() >= 1);
+        assert!(patches[0].rgb.iter().any(|v| *v > 0.0));
+        // a list nobody asked the model about, and an end to the job, stop it at the next window
+        let spot2 = Spot::from_json(&serde_json::json!({ "kind": "circle", "cx": 0.2, "cy": 0.2, "r": 0.01 })).unwrap();
+        let mut again = Remover::with_model("test");
+        assert!(patches_for("c:/x/y.cr3", &[spot2], (1600, 1000, 6, 2.0), &mut crop, &|| false, &mut again, &mut model).is_err(), "superseded ends it");
     }
 }

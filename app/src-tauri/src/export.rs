@@ -757,7 +757,15 @@ fn develop_with(
     edit_override: Option<crate::DevelopEdit>,
     draw: &mut dyn FnMut(&mut storylight_pipeline::Viewport) -> anyhow::Result<storylight_pipeline::ExportImage>,
 ) -> Result<Developed, Failure> {
-    let image = with_photo(cat, src, cancel, edit_override, draw)?;
+    // the spots of Remove are filled on this engine before it draws, so an export has what Develop shows
+    let removals = match &edit_override {
+        Some(e) => e.removals.clone(),
+        None => crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default().removals,
+    };
+    let image = with_photo(cat, src, cancel, edit_override, &mut |vp| {
+        crate::fills_job::apply_to_export(src, &removals, vp)?;
+        draw(vp)
+    })?;
     let meta = ExportMeta {
         facts: storylight_ingest::capture::read_exif(Path::new(src)).unwrap_or_default(),
         flag: cat.transaction(|tx| tx.flag_of(src)).unwrap_or(0),
