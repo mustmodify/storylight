@@ -4365,6 +4365,7 @@ fn serve_lines(reader: impl std::io::BufRead, writer: impl Write + Send + 'stati
 fn serve_lines_watched(reader: impl std::io::BufRead, writer: impl Write + Send + 'static, ctx: &McpCtx, idle: &Arc<crate::mcp_pipe::Idle>) {
     use std::sync::{Arc, Mutex};
     let writer = Arc::new(Mutex::new(writer));
+    let conn = crate::mcp_calls::new_conn(); // #985: this connection's calls are the assistant's outstanding ones, until they end or it closes
     let running: Arc<Mutex<std::collections::HashMap<String, storylight_pipeline::CancelFlag>>> = Default::default();
     let mut warned_no_id = false;
     for line in crate::mcp_pipe::capped_lines(reader, crate::mcp_pipe::MAX_LINE) {
@@ -4431,6 +4432,7 @@ fn serve_lines_watched(reader: impl std::io::BufRead, writer: impl Write + Send 
                     task
                 });
                 let (writer, running, ctx, idle_call) = (writer.clone(), running.clone(), ctx.clone(), idle.clone());
+                let outstanding = crate::mcp_calls::begin(conn);
                 idle.call_started();
                 let spawned = std::thread::Builder::new().name("mcp-call".into()).spawn(move || {
                     let reply = respond_cancellable(&msg, &ctx, &flag, task.as_ref().map(|t| t.id()));
@@ -4450,6 +4452,7 @@ fn serve_lines_watched(reader: impl std::io::BufRead, writer: impl Write + Send 
                         let _ = w.write_all(line.as_bytes()).and_then(|_| w.flush());
                     }
                     idle_call.call_ended();
+                    drop(outstanding);
                 });
                 if let Err(e) = spawned {
                     idle.call_ended();
@@ -4469,6 +4472,7 @@ fn serve_lines_watched(reader: impl std::io::BufRead, writer: impl Write + Send 
     for flag in running.lock().unwrap_or_else(|p| p.into_inner()).values() {
         flag.set(); // the client is gone: nobody wants what is still running
     }
+    crate::mcp_calls::end_conn(conn);
 }
 
 /// Non-Windows stub: a Unix port swaps the named pipe for a socket here.
