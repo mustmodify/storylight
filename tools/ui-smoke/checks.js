@@ -13738,6 +13738,7 @@
         ok("(#958) zoomed past the rendered size with the ask pending: 'preview', an arrow, and 'full res' in grey with the working sign", chip().dataset.cur === "rendered" && chip().dataset.target === "full" && !!chip().querySelector(".fv-lvl.grey") && !!chip().querySelector(".fv-arrow") && !!chip().querySelector(".fv-working") && !chip().querySelector(".fv-retry"), chip().innerHTML);
         FV_DEEP_MS = 10;
         await wait(620); // the pending ask is made, and the stub's image fails to load: the ask failed
+        for (let t0 = Date.now(); !fullView.deepFailed && Date.now() - t0 < 15000; ) await wait(25); // on a busy machine it comes later (#978)
         ok("(#958) a failed ask keeps the current level and puts Retry beside the grey target", !!fullView.deepFailed && chip().dataset.cur === "rendered" && !!chip().querySelector(".fv-retry") && !chip().querySelector(".fv-working"), chip().innerHTML);
         // the window arrives (as if): the chip is 'full res' alone
         const win = fullViewDeepWindow(fullViewVisible(fullView.t, el.clientWidth, el.clientHeight));
@@ -17197,14 +17198,16 @@
       const first = "http://thumb.localhost/?path=e%3A%2Fx%2F_t1a7666-sl-hdr.dng&px=320&v=1";
       img.src = first;
       box.appendChild(img);
-      await new Promise((r) => setTimeout(r, THUMB_RETRY_MS + 400));
+      // each wait is for the event it is waiting for (a busy machine stretches every timer, #978), not for a fixed time
+      const until = async (cond) => { const t0 = Date.now(); while (!cond() && Date.now() - t0 < 15000) await new Promise((r) => setTimeout(r, 25)); };
       const said = () => window.__SL_CALLS.slice(mark).map((c) => JSON.stringify(c.args)).filter((m) => /tile picture/.test(m));
+      await until(() => img.dataset.thumbRetry === "1" && said().some((m) => /asking again/.test(m)));
       ok("a tile picture that fails to load is asked for again under a fresh address after a moment",
         img.dataset.thumbRetry === "1" && img.getAttribute("src") === first + "&t=1", `${img.dataset.thumbRetry} ${img.getAttribute("src")}`);
       ok("...and the log names the file, its size and the wait", said().some((m) => /failed to load: _t1a7666-sl-hdr\.dng @320px; asking again/.test(m)), said().join(" | "));
-      await new Promise((r) => setTimeout(r, THUMB_RETRY_MS + 400));
+      await until(() => img.dataset.thumbRetry === "2");
       ok("a second failure asks once more, with its own address (the old one is replaced, not piled up)", img.dataset.thumbRetry === "2" && img.getAttribute("src") === first + "&t=2", img.getAttribute("src"));
-      await new Promise((r) => setTimeout(r, 300));
+      await until(() => said().some((m) => /failed to load after 2 more ask/.test(m)));
       ok("after the last ask a failure is logged as an error and stops there", said().some((m) => /failed to load after 2 more ask\(s\)/.test(m)) && img.dataset.thumbRetry === "2", said().join(" | "));
       // a tile that moved on by itself is left alone
       const img2 = document.createElement("img");
