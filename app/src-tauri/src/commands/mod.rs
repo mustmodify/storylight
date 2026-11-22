@@ -249,6 +249,8 @@ const BACKDROP_SMOOTH_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","items":{"type":"string"},"description":"The photos."},"strength":{"type":"number","minimum":0,"maximum":100,"description":"Smooth's slider on the mask, 0 to 100 (default 60)."},"keep_shadows":{"type":"boolean","description":"Cast shadows are always left alone; only true (the default) is accepted."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
 };
 
+const REMOVE_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"spots":{"type":"array","items":{"type":"object"},"description":"Circles {kind:'circle', cx, cy, r, feather?} and brush strokes {kind:'brush', points:[[x,y],..], size, feather?}: x and y fractions of the picture's width and height, r and size fractions of its long edge, feather 0 to 100 (default 20)."},"mode":{"type":"string","enum":["add","set"],"description":"add (default): the spots go last in the list; set: they are the whole list (an empty list takes every spot away)."}},"required":["path","spots"]}"#;
+
 const MASK_SKY_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The photo."},"mask":{"type":"string","description":"The id of the Sky mask in the photo's edit."},"mode":{"type":"string","enum":["clear","whole"],"description":"clear: the sky with the clouds weaker; whole: everything above the land, clouds and haze at full strength."},"precise":{"type":"boolean","description":"true: closed-form matting edges (slow the first time, a stored swap after); false: the ordinary ones."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["path","mask"]}"#;
 
 const MASK_ADD_AGENT: Agent = Agent {
@@ -744,6 +746,17 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: backdrop::run,
         mcp: Some(BACKDROP_SMOOTH_AGENT),
+    },
+    CommandSpec {
+        // #913 slice 3a: records the photo's spots; not offered to Claude (`mcp: None`) until the fills are drawn, or it would say done and show nothing.
+        id: "develop.remove.run",
+        label: "Remove spots",
+        menu: &[],
+        bindings: &[],
+        params: REMOVE_PARAMS,
+        enabled: always,
+        run: crate::mutations::remove::run,
+        mcp: None,
     },
     CommandSpec {
         id: "develop.mask.sky.set",

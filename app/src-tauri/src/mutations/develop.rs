@@ -257,6 +257,12 @@ fn check_known(settings: &Map<String, Value>) -> Result<(), String> {
                 }
             }
         }
+        // #913: the spots are checked where the edit is made: each is a circle or a brush stroke with its numbers in range, and not too many
+        if let Some(Value::Array(list)) = settings.get("removals") {
+            if let Err(why) = super::remove::check_list(list) {
+                return Err(format!("Not applied: removals ({why})."));
+            }
+        }
         return Ok(());
     }
     let names: Vec<&str> = known.keys().map(String::as_str).collect();
@@ -676,8 +682,8 @@ mod tests {
     fn every_develop_setting_is_in_exactly_one_group_and_geometry_is_off_by_default() {
         let all: Vec<String> = normalize(&Value::Null).keys().cloned().collect();
         for key in &all {
-            if key == "auto" {
-                continue; // Auto's proposal (#71) is no setting: a copy, a paste and a vibe leave it out
+            if key == "auto" || key == "removals" {
+                continue; // Auto's proposal (#71) is no setting, and a photo's spots (#913) are its own pixels': a copy, a paste and a vibe leave them out
             }
             let n = GROUPS.iter().filter(|(_, _, keys)| keys.contains(&key.as_str())).count();
             assert_eq!(n, 1, "{key} is in {n} groups");
