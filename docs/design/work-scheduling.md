@@ -463,3 +463,78 @@ orange in 10%, yellow in 16%, green or teal in 55%.
 - Three days, one machine, 13 launches, most of them short; the 12-09 day alone is 6.7 MB of log with its own flood
   (#945), so absolute counts for stats are inflated by passes re-queued at every launch (the key mismatch fixed in #953) and by that day's flood.
   The proportions (held share, band share) are more trustworthy than the counts.
+
+---
+
+## 11. The plan, as one project (Tech Lead, 2026-11-21; DRAFT until JW picks the names)
+
+JW, 239: "this seems like a hot mess.. Yes plan the fix, once we have names; Then get feedback from Fresh and Reviewer."
+This is that plan, drafted while the names are open so it is ready when they are. It uses the words above (*command*,
+*work*, the four *why*s, the six places). They are placeholders: 240 and 241 (the two doors) and 208 (decoration and
+getting ready) replace them, and nothing is built under a placeholder name. Its review by the Fresh Perspective Agent and
+the Code Reviewer comes after the names.
+
+### 11.1 What is settled, and by what
+
+- **The structure is §6.1:** two doors; work declares *about* and *why*, never a priority; one function in one file
+  gives the place in line from what is on screen now; the gates read the place, not the kind; queues stay one per
+  resource. Step 0 (§10) found nothing against it.
+- **On-screen work runs at red, paced.** §8.1 is answered by JW's 235: "I want thumbnails to start appearing, either one
+  at a time or in small batches, within one or two seconds of opening a new collection. Even if there are things left to
+  run. Otherwise we're violating principle 1 or 1a or something." That revises "no chores at red, ever" (2026-08-23)
+  for places 1 and 2 only; places 3 to 6 still wait at red. It goes back to him in plain words with the plan, because it
+  changes a rule he wrote.
+- **His order is the places:** current image (1), current stack and what is on screen (2), this collection (4), other
+  collections (5), cleanup (6). Place 3 (getting the next step ready) is new and sits between, as 208's second word.
+- **Decoration is not work.** The splash's field and Home's aurora are not in the line. They follow the 12-11 rule
+  (time gives first, then the animation, below a threshold), as 208's first word.
+- **Step 0's verdict per kind:** exif and sharpness for what is open move to place 2 (held 56–60% of their time today,
+  90% of it near him); stats stays in places 4 to 6 and keeps waiting (65% held, 28% near him, which is the gate
+  working); the sweeps are place 6; search, the fill, the raw check and the cache keys get a place by their subject
+  (today ungated, and they are what the machine is busy with while he works).
+
+### 11.2 How it will be judged: measured, before and after (principle 0)
+
+Each phase lands only if the measurements below hold on JW's own launches, read from his logs the way §10 was. The
+before numbers are §2 and §10.
+
+| What | Before | Target |
+|---|---|---|
+| First thumbnails of a newly opened collection, any band (JW 235) | tiles in view at 22–26 s (case C) | first tiles within 2 s; the screen's tiles filling one by one after that |
+| A small collection's stacks, opened at red (case A: 13 photos) | 10.9 s to first stacks, 22.3 s to ready | first stacks within 3 s; ready within 8 s |
+| Camera data and sharpness for what is open | held 56–60% of their time | never held while on screen; paced at red |
+| Work for a collection he left (case B) | runs on after he leaves | drops to place 5 within a second of leaving |
+| His other programs while Storylight works at red | (no measure today) | Storylight's own CPU at red stays under a bound the phase sets and logs |
+| Held while on screen (the step-0 line) | not logged | logged per kind; zero for places 1 and 2 |
+
+The step-0 line in §6.2 (kind, place, reason, ms, whether the subject was on screen) is built first, in phase A,
+because the targets cannot be read without it. #975 (the disk score is 4.0 in every sample) must land before any gate
+uses the disk.
+
+### 11.3 Phases: designed once, landed in order
+
+One design, landed in four phases because each carries a different risk. Not small steps decided one at a time. Each
+phase has its own branch, its own measurement against 11.2, and the old path behind a switch for one build where the risk
+is high.
+
+| Phase | Contents (§6.2 steps) | Risk, and its guard | What JW notices |
+|---|---|---|---|
+| A. The rank and the gates | The place-in-line function and the gate table in one file, pure, with behaviour tests that replace the source-text tests. The work queue, the camera-data pass and the fill read them. The measuring line. (Steps 0's line, 1, 2.) | More work at red. Guard: paced one job at a time with a pause, and the CPU bound in 11.2. | A collection opened on a busy machine fills in seconds; the Tasks panel says why something waits. |
+| B. Ranked permits | Thumbnails, `rendered://` and the fill ask for a ranked permit; decode and GPU permits split; a tile that left the screen moves back or is dropped. (Step 3.) | The hottest path in the app; a wrong rank starves tiles. Guard: a bench of a fast scroll and a stand-still, against today's arrival order; the old semaphore behind a switch for one build; the claim-inversion care of #270. | Tiles in front of him come first while scrolling and standing still. |
+| C. Work declares why | Every `Spec` says *about* and *why*; its class is derived. HDR preview, Synchronize, Overflow and verify get their real reasons. (Step 4: about 37 sites in 13 files.) | A misdeclared reason is the present disease in a new place. Guard: each site's reason reviewed by a dev who did not write it (the skeptic rule). | HDR preview and Synchronize no longer wait at red. |
+| D. Threads and budgets | The thread table and helper; the 20 s, 45 s and 90 s sleeps become conditions; the embedding's thread count and the tag-line threads come under the gates; one budget of running work per resource; the 15-minute starvation banner covers place 6. (Step 5: about 45 thread starts.) | Many small edits. Guard: one row per thread, reviewed as a table. | His other programs stay quick with Storylight behind them. |
+
+### 11.4 Out of this project
+
+- The command lane's single thread (§5, the weak point of the other door): its own todo.
+- Which drive a read is on: after #975 shows whether disk waits matter.
+- Pacing inside a rayon loop already running: separate work; this project controls only who starts.
+
+### 11.5 Still for JW, one at a time
+
+1. The names: 240, 241 and 208, together.
+2. On-screen work at red, in plain words: "When you're looking at something, the app works on it even when other programs
+   are busy: slowly, one piece at a time. Everything else still waits." (Read as yes from 235; asked to confirm,
+   because it changes his 2026-08-23 rule.)
+3. Is an assistant's request as urgent as his own? Recommendation: one place behind (§7.8).
+4. Import's follow-ups: question 207.
