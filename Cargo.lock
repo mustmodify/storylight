@@ -5269,6 +5269,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "storylight-costharness"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "image",
+ "mimalloc",
+ "serde",
+ "serde_json",
+ "storylight-catalog",
+ "storylight-ingest",
+ "storylight-library",
+ "storylight-metrics",
+ "storylight-pipeline",
+ "windows 0.61.3",
+]
+
+[[package]]
 name = "storylight-devtools"
 version = "0.1.0"
 dependencies = [

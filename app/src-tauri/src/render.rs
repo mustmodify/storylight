@@ -79,7 +79,8 @@ pub trait Target {
     /// What an open decoded the photo to, off this thread.
     type Decoded: Send + 'static;
     fn resize(&mut self, w: u32, h: u32);
-    fn render(&mut self) -> anyhow::Result<()>;
+    /// Draw a frame; answers how its time split (#920).
+    fn render(&mut self) -> anyhow::Result<crate::frame_spans::DrawSplit>;
     fn clear(&mut self);
     fn showing_preview(&self) -> bool;
     fn load_preview(&mut self, rgba: &[u8], w: u32, h: u32);
@@ -115,9 +116,9 @@ impl Target for Viewport {
     fn resize(&mut self, w: u32, h: u32) {
         Viewport::resize(self, w, h)
     }
-    fn render(&mut self) -> anyhow::Result<()> {
+    fn render(&mut self) -> anyhow::Result<crate::frame_spans::DrawSplit> {
         self.demosaic_method = if DEVELOP_RCD.load(Relaxed) { storylight_pipeline::DemosaicMethod::Rcd } else { storylight_pipeline::DemosaicMethod::Mhc };
-        Viewport::render(self).map(|_| ())
+        Viewport::render(self).map(|s| crate::frame_spans::DrawSplit::from_stats(&s))
     }
     fn clear(&mut self) {
         Viewport::clear(self)
@@ -233,8 +234,9 @@ pub enum Msg<T: Target> {
         sent: Instant,
         reply: Reply<Loaded<T::Stats>>,
     },
-    /// A slider edit; answered with the render's milliseconds.
-    Params { edit: DevelopEdit, reply: Reply<f32> },
+    /// A slider edit; answered with the render's milliseconds. `sent` is when the command handed it over (the queue wait is read from
+    /// it) and `slider` the control that moved, for the slow-frame line (#920).
+    Params { edit: DevelopEdit, reply: Reply<f32>, sent: Instant, slider: String },
     CropTool { active: bool, guide: Option<u32> },
     /// The photo's lens correction on or off (#688): the profile to correct with, or none.
     Lens { lens: Option<LensProfile> },
@@ -672,6 +674,9 @@ fn apply_batch<T, P>(
     let mut coverages: Vec<Reply<(f32, f32)>> = Vec::new();
     let mut mask_thumbs: Vec<(Vec<u32>, Reply<Vec<MaskThumb>>)> = Vec::new();
     let start = Instant::now();
+    // the oldest edit of the batch has waited longest; the last one's slider names the frame (#920)
+    let mut oldest_sent: Option<Instant> = None;
+    let mut slider = String::new();
     let mut blanked = false;
     for (i, msg) in batch.into_iter().enumerate() {
         match msg {
@@ -753,13 +758,15 @@ fn apply_batch<T, P>(
                     }
                 }
             }
-            Msg::Params { edit, reply } => {
+            Msg::Params { edit, reply, sent, slider: name } => {
                 let Some(t) = target.as_mut() else {
                     let _ = reply.send(Err("viewport not ready".into()));
                     continue;
                 };
                 p.params.push(reply);
+                oldest_sent = Some(oldest_sent.map_or(sent, |o| o.min(sent)));
                 if Some(i) == last_params {
+                    slider = name;
                     t.apply(&edit);
                     p.dirty = true;
                 }
@@ -819,8 +826,10 @@ fn apply_batch<T, P>(
             });
         }
     };
+    let draw_start = Instant::now();
+    let mut draw = crate::frame_spans::DrawSplit::default();
     let rendered: Result<(), String> = match (p.dirty, target.as_mut()) {
-        (true, Some(t)) => t.render().map_err(|e| e.to_string()),
+        (true, Some(t)) => t.render().map(|d| draw = d).map_err(|e| e.to_string()),
         _ => Ok(()),
     };
     if let Err(e) = &rendered {
@@ -835,9 +844,23 @@ fn apply_batch<T, P>(
     let ms = start.elapsed().as_secs_f32() * 1000.0;
     // the event log (#818): a slow render after an edit is an event (a fast one is the norm and would be sixty lines a second while a
     // slider moves); each photo load that drew is an event, below
-    if rendered.is_ok() && !p.params.is_empty() && ms >= SLOW_RENDER_MS {
-        crate::page_events::event(crate::applog::Event::new("render.slow").ms(f64::from(ms)).n(p.params.len() as u64));
+    // #920: every edit's frame is counted by stage (Instant reads and relaxed atomics, nothing allocated here); one at or over
+    // SLOW_MS also gets this line, with its split and the slider's name
+    if rendered.is_ok() && !p.params.is_empty() {
+        let frame = crate::frame_spans::ThreadFrame {
+            queue_ms: oldest_sent.map_or(0.0, |o| start.saturating_duration_since(o).as_secs_f32() * 1000.0),
+            apply_ms: draw_start.saturating_duration_since(start).as_secs_f32() * 1000.0,
+            draw,
+            total_ms: ms,
+        };
+        crate::frame_spans::spans().record_thread(&frame);
+        if ms >= crate::frame_spans::SLOW_MS {
+            crate::page_events::event(
+                crate::applog::Event::new("render.slow").ms(f64::from(ms)).n(p.params.len() as u64).extra(crate::frame_spans::slow_extra(&frame, &slider)),
+            );
+        }
     }
+    crate::frame_spans::stamp_reply();
     for r in p.params {
         let _ = r.send(rendered.clone().map(|_| ms));
     }
@@ -869,9 +892,6 @@ fn apply_batch<T, P>(
         });
     }
 }
-
-/// A render after an edit that takes this long is written to the event log (#818); quicker ones are the norm.
-const SLOW_RENDER_MS: f32 = 40.0;
 
 #[cfg(test)]
 mod tests {
@@ -905,10 +925,10 @@ mod tests {
         fn resize(&mut self, w: u32, h: u32) {
             self.log.push(format!("resize {w}x{h}"));
         }
-        fn render(&mut self) -> anyhow::Result<()> {
+        fn render(&mut self) -> anyhow::Result<crate::frame_spans::DrawSplit> {
             std::thread::sleep(Duration::from_millis(self.render_ms));
             self.log.push("render");
-            Ok(())
+            Ok(Default::default())
         }
         fn clear(&mut self) {
             self.log.push("clear");
@@ -1035,7 +1055,7 @@ mod tests {
 
     fn params(r: &Render<Fake>, exposure: f32) -> oneshot::Receiver<Result<f32, String>> {
         let (tx, rx) = oneshot::channel();
-        r.send(Msg::Params { edit: edit(exposure), reply: tx });
+        r.send(Msg::Params { edit: edit(exposure), reply: tx, sent: Instant::now(), slider: "exposure".into() });
         rx
     }
 

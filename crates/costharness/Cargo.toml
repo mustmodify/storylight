@@ -1,0 +1,29 @@
+[package]
+name = "storylight-costharness"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+# The cost harness (#980): how much a thousand of each kind of background work slows the machine, idle and during a build.
+# A headless tool, never the app: see docs/cost-harness.md. It depends on the crates whose work it measures, and nothing depends on it.
+[dependencies]
+anyhow = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = "0.4"
+image = "0.25"
+storylight-metrics = { path = "../metrics" }
+storylight-catalog = { path = "../catalog" }
+storylight-ingest = { path = "../ingest" }
+storylight-library = { path = "../library" }
+storylight-pipeline = { path = "../pipeline" }
+# The global allocator of the binaries that decode raws (workspace Cargo.toml): the harness must run the way the app does.
+mimalloc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.61"
+features = ["Win32_Media"]
+
+[[bin]]
+name = "cost_harness"
+path = "src/main.rs"

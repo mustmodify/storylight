@@ -1,0 +1,117 @@
+//! The cost harness's command line (#980). Usage: `cost_harness --help`, and docs/cost-harness.md.
+
+use std::path::PathBuf;
+use std::time::Duration;
+use storylight_costharness::cli::{parse, USAGE};
+use storylight_costharness::guard::{check_writable, real_roots};
+use storylight_costharness::harness::{run_all, Settings};
+use storylight_costharness::kinds::{self, Photos};
+use storylight_costharness::runner::{FakeKind, Kind};
+use std::sync::Arc;
+
+// the way the app runs, which decodes raws: parallel decodes contend in the Windows heap (workspace Cargo.toml)
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let a = match parse(&args) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(if e == USAGE { 0 } else { 2 });
+        }
+    };
+    if a.list {
+        for n in kinds::all_names() {
+            println!("{n}");
+        }
+        return;
+    }
+    // where it writes: the dated results folder and its own scratch. Refused, before anything runs, if either is the real AppData folder
+    // or holds it (the real roots are read BEFORE the environment is pointed away from them).
+    let roots = real_roots();
+    let stamp = chrono::Local::now().format("%Y-%m-%d-%H%M").to_string();
+    let out_dir = if a.selftest { std::env::temp_dir().join(format!("sl-costharness-selftest-{}", std::process::id())) } else { a.out.join(&stamp) };
+    let scratch = std::env::temp_dir().join(format!("sl-costharness-{}", std::process::id()));
+    if let Err(e) = check_writable(&[out_dir.as_path(), scratch.as_path()], &roots) {
+        eprintln!("{e}");
+        std::process::exit(2);
+    }
+    // anything that asks the environment where AppData is lands in the scratch folder, never the real one
+    let fake_appdata: PathBuf = scratch.join("appdata");
+    if let Err(e) = std::fs::create_dir_all(&fake_appdata) {
+        eprintln!("cannot make {}: {e}", fake_appdata.display());
+        std::process::exit(2);
+    }
+    std::env::set_var("APPDATA", &fake_appdata);
+    std::env::set_var("LOCALAPPDATA", &fake_appdata);
+
+    let catalog = if a.selftest {
+        None
+    } else {
+        match kinds::make_catalog(&scratch.join("catalog")) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                eprintln!("cannot make the throwaway catalog: {e:#}");
+                std::process::exit(2);
+            }
+        }
+    };
+    let kinds: Vec<Box<dyn Kind>> = if a.selftest {
+        vec![Box::new(FakeKind { spin: Duration::from_millis(2), fail_every: 0 })]
+    } else {
+        let wanted: Vec<String> = if a.kinds.is_empty() { kinds::all_names().iter().map(|s| s.to_string()).collect() } else { a.kinds.clone() };
+        let Some(dir) = a.photos.clone() else {
+            eprintln!("--photos <dir> is needed");
+            std::process::exit(2);
+        };
+        let photos = match Photos::scan(&[dir]) {
+            Ok(p) => Arc::new(p),
+            Err(e) => {
+                eprintln!("{e:#}");
+                std::process::exit(2);
+            }
+        };
+        eprintln!("{} photos ({} raw); a run past the end of them wraps round", photos.len(), photos.raw_count());
+        let mut made: Vec<Box<dyn Kind>> = Vec::new();
+        for name in &wanted {
+            let built = kinds::build(name, &photos).or_else(|| catalog.as_ref().and_then(|c| kinds::build_catalog(name, c)));
+            let Some(k) = built else {
+                eprintln!("unknown kind {name}; --list names them");
+                std::process::exit(2);
+            };
+            match k.prepare() {
+                Ok(()) => made.push(k),
+                Err(e) => eprintln!("skipping {name}: {e:#}"),
+            }
+        }
+        made
+    };
+    if kinds.is_empty() {
+        eprintln!("nothing to run");
+        std::process::exit(2);
+    }
+    let s = if a.selftest {
+        Settings { runs: 2, items: 30, baseline: Duration::from_secs(1), build_cmd: None, out_dir: out_dir.clone(), working_path: scratch.clone(), catalog: None, warmup: Duration::from_millis(200) }
+    } else {
+        Settings {
+            runs: a.runs,
+            items: a.items,
+            baseline: Duration::from_secs(a.baseline_secs),
+            build_cmd: a.build_cmd.clone(),
+            out_dir: out_dir.clone(),
+            working_path: scratch.clone(),
+            catalog: catalog.clone(),
+            warmup: Duration::from_secs(15),
+        }
+    };
+    match run_all(&kinds, &s) {
+        Ok(_) => println!("results: {}", out_dir.display()),
+        Err(e) => {
+            eprintln!("failed: {e:#}");
+            std::process::exit(1);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+}
