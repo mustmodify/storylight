@@ -22,6 +22,7 @@ mod previews;
 mod process_lock;
 mod rendered;
 mod fill;
+mod fills_job;
 mod stacking;
 mod pause;
 mod privacy;
@@ -259,6 +260,11 @@ const EXIT_DRAIN_BUDGET: std::time::Duration = std::time::Duration::from_secs(3)
 /// on every message since `viewport_wndproc` is a raw WNDPROC with no capturable
 /// state of its own.
 static VIEWPORT_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
+/// The app's handle, once the window is up (the jobs that talk to the render thread read it).
+pub(crate) fn viewport_app() -> Option<&'static tauri::AppHandle> {
+    VIEWPORT_APP.get()
+}
 
 const WM_XBUTTONUP: u32 = 0x020C;
 const XBUTTON1: u16 = 1;
@@ -934,6 +940,8 @@ async fn open_image(
         let _ = OPEN_GEN.compare_exchange(my_gen, my_gen + 1, SeqCst, SeqCst);
     }
     let render::Loaded { stats, queue_ms, gpu_ms, blank_ms } = loaded?;
+    // Remove (#913): the stored list of spots is filled now that the picture is there
+    fills_job::opened(&path, edit.as_ref().map_or(&[][..], |e| &e.removals[..]));
     if from_store {
         applog::proc(&format!("open_image {} — store hit", applog::base(&path)));
     }
@@ -1658,6 +1666,7 @@ async fn set_params(app: tauri::AppHandle, edit: DevelopEdit, slider: Option<Str
     let (tx, rx) = tokio::sync::oneshot::channel();
     let sent = std::time::Instant::now();
     let slider = slider.filter(|s| !s.is_empty() && s.len() <= 32).unwrap_or_else(|| "other".into());
+    fills_job::sync_open(&edit.removals);
     app.state::<AppState>().render.send(render::Msg::Params { edit, reply: tx, sent, slider });
     let pre_ms = sent.saturating_duration_since(started).as_secs_f32() * 1000.0;
     let latency_ms = render::await_reply("set_params", rx).await?;
