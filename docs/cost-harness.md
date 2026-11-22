@@ -23,6 +23,8 @@ idle steps resume or the run ends. Without `--build-cmd` only the idle condition
 
 ## What it does
 
+**Run it on a quiet machine**: the numbers are small differences of milliseconds, and another build or test run beside it is noise (the unit tests of this crate flake under load for the same reason). Nobody should be building, and the app should not be in use.
+
 For each kind it runs `--items` (1,000) items, `--runs` (5) times idle and 5 times during a build, on the kind's usual number of
 workers. Each run reads its own slice of the photos (nobody reads another run's page cache) and the runs rotate which kind goes
 first. Between them are probe-only **baseline** runs, so the probes' own cost is in the baseline and subtracted.
@@ -78,12 +80,15 @@ Each is a call into the crate that does the work in the app, over photos read fr
 | fingerprint | one frame's grouping signature (`fingerprint_frame`) |
 | embed | one photo's image embedding on the CPU (`describe::embed_of_decoded`); needs the models: set `STORYLIGHT_MODELS` to the folder that holds them (read only) or the kind is skipped |
 | develop-decode | one raw decoded as Develop opens it (`Viewport::decode_raw`); needs a raw among the photos |
+| render-fill | one raw drawn as the render fill draws a photo: decode, a GPU device of its own, load, read back at 2560 px (`export_fit_rgb8`); needs a raw and a GPU. It takes seconds an item, so a run is capped at 30 items |
 
 The catalog kinds write to a throwaway catalog the harness makes in its scratch folder (never the real one; 2,000 synthetic rows), one transaction per item as a click in the app is, on the one writer the catalog has: `flag-write`, `score-write`, `label-write`, `caption-write`. Beside every step a **catalog read probe** (`catprobe.rs`) reads the catalog through the read pool every 5 ms and records how long each read took (`catalog_p50_ms`, `catalog_p99_ms`, `catalog_max_ms` in results.csv): what the page feels of the catalog while the work writes.
 
-The GPU render fill and the per-disk readings come in slice 4.
+The other probes beside every step: the **reference Develop frame** (`gpuprobe.rs`: one raw loaded on its own GPU device, a frame with the heavy sliders moved, timed until the GPU is done, at 60 a second; rows `gpu_frame_*`; needs a raw and a GPU, else the run goes on without those rows) and the **per-disk small read** (`diskprobe.rs`: 4 KiB read straight from the disk, no OS cache, at a random place in a sample of the photos and in a file of the harness's own in its scratch folder, every 40 ms; rows `disk_read_*[e:]` per drive). The resource rows are per disk too: `disk_busy_max_pct[1 e:]`, `disk_queue_max[1 e:]` (from `storylight-metrics`, `read_load_by_disk`).
+
+**Priority.** The kinds' workers run at the lowest thread priority, as the app's chore pool does (`--priority normal` turns it off). The probes run at normal priority, as the UI does.
 
 ## Status
 
-Slices 1 to 3 of #980: the core, the file-only kinds and the catalog kinds with the catalog probe. The GPU kinds and per-disk readings are slice 4; the
-real run and its write-up are slice 5.
+Slices 1 to 4 of #980: the core, the file-only kinds, the catalog kinds and probe, the GPU fill and frame probe, per-disk readings; the
+the real run and its write-up are slice 5. The unit test of the GPU probe runs only when `COSTHARNESS_TEST_RAW` names a raw (read only).

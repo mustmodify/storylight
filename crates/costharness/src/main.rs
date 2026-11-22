@@ -58,22 +58,29 @@ fn main() {
             }
         }
     };
-    let kinds: Vec<Box<dyn Kind>> = if a.selftest {
-        vec![Box::new(FakeKind { spin: Duration::from_millis(2), fail_every: 0 })]
+    let photos: Option<Arc<Photos>> = if a.selftest {
+        None
     } else {
-        let wanted: Vec<String> = if a.kinds.is_empty() { kinds::all_names().iter().map(|s| s.to_string()).collect() } else { a.kinds.clone() };
         let Some(dir) = a.photos.clone() else {
             eprintln!("--photos <dir> is needed");
             std::process::exit(2);
         };
-        let photos = match Photos::scan(&[dir]) {
-            Ok(p) => Arc::new(p),
+        match Photos::scan(&[dir]) {
+            Ok(p) => {
+                eprintln!("{} photos ({} raw); a run past the end of them wraps round", p.len(), p.raw_count());
+                Some(Arc::new(p))
+            }
             Err(e) => {
                 eprintln!("{e:#}");
                 std::process::exit(2);
             }
-        };
-        eprintln!("{} photos ({} raw); a run past the end of them wraps round", photos.len(), photos.raw_count());
+        }
+    };
+    let kinds: Vec<Box<dyn Kind>> = if a.selftest {
+        vec![Box::new(FakeKind { spin: Duration::from_millis(2), fail_every: 0 })]
+    } else {
+        let photos = photos.clone().expect("photos are scanned unless this is the selftest");
+        let wanted: Vec<String> = if a.kinds.is_empty() { kinds::all_names().iter().map(|s| s.to_string()).collect() } else { a.kinds.clone() };
         let mut made: Vec<Box<dyn Kind>> = Vec::new();
         for name in &wanted {
             let built = kinds::build(name, &photos).or_else(|| catalog.as_ref().and_then(|c| kinds::build_catalog(name, c)));
@@ -92,8 +99,17 @@ fn main() {
         eprintln!("nothing to run");
         std::process::exit(2);
     }
+    // the per-disk read probe reads from a sample of the photos (their disk) and from a file of its own in the scratch folder (that disk)
+    let mut disk_files: Vec<PathBuf> = photos.as_ref().map(|p| p.sample(48, 4 << 20)).unwrap_or_default();
+    if !a.selftest {
+        let own = scratch.join("disk-probe.bin");
+        if std::fs::write(&own, vec![0x5Au8; 64 << 20]).is_ok() {
+            disk_files.push(own);
+        }
+    }
+    let gpu_raw = photos.as_ref().and_then(|p| p.first_raw());
     let s = if a.selftest {
-        Settings { runs: 2, items: 30, baseline: Duration::from_secs(1), build_cmd: None, out_dir: out_dir.clone(), working_path: scratch.clone(), catalog: None, warmup: Duration::from_millis(200) }
+        Settings { runs: 2, items: 30, baseline: Duration::from_secs(1), build_cmd: None, out_dir: out_dir.clone(), working_path: scratch.clone(), catalog: None, low_priority: false, disk_files: Vec::new(), gpu_raw: None, warmup: Duration::from_millis(200) }
     } else {
         Settings {
             runs: a.runs,
@@ -103,6 +119,9 @@ fn main() {
             out_dir: out_dir.clone(),
             working_path: scratch.clone(),
             catalog: catalog.clone(),
+            low_priority: a.low_priority,
+            disk_files,
+            gpu_raw,
             warmup: Duration::from_secs(15),
         }
     };

@@ -1,6 +1,8 @@
 //! One step of the plan: run a kind's items on its workers while the probes watch, and turn what they saw into rows (#980).
 
 use crate::catprobe::CatalogProbe;
+use crate::diskprobe::DiskProbe;
+use crate::gpuprobe::GpuFrameProbe;
 use crate::plan::Step;
 use crate::probe::{FrameProbe, FRAME_PERIOD, FRAME_WORK};
 use crate::report::Row;
@@ -20,6 +22,10 @@ pub trait Kind: Sync {
     fn prepare(&self) -> anyhow::Result<()> {
         Ok(())
     }
+    /// The most items a run of this kind takes, when 1,000 of them would take hours (a GPU fill takes seconds an item).
+    fn max_items(&self) -> Option<usize> {
+        None
+    }
     fn run_item(&self, global_index: usize) -> anyhow::Result<()>;
 }
 
@@ -32,6 +38,12 @@ pub struct StepConfig {
     pub working_path: std::path::PathBuf,
     /// The throwaway catalog, when this run has one: the catalog read probe runs against it beside the frame probe.
     pub catalog: Option<std::sync::Arc<storylight_catalog::Catalog>>,
+    /// Run the kinds' workers at the priority the app's chore pool runs at (the lowest), which is how the app does its background work.
+    pub low_priority: bool,
+    /// Files the per-disk read probe reads small blocks from (their drives are the disks it reports); none, no disk probe.
+    pub disk_files: Vec<std::path::PathBuf>,
+    /// A raw for the reference Develop frame on the GPU; none, no GPU frame probe.
+    pub gpu_raw: Option<std::path::PathBuf>,
 }
 
 /// Run `step` (a kind's, or the baseline when `kind` is None) and return its rows: the item times, the probe's frame times and the
@@ -40,9 +52,17 @@ pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<R
     let sampler = Sampler::start(cfg.working_path.clone(), Duration::from_millis(250));
     let probe = FrameProbe::start(FRAME_PERIOD, FRAME_WORK);
     let cat_probe = cfg.catalog.clone().map(|c| CatalogProbe::start(c, Duration::from_millis(5)));
+    let disk_probe = (!cfg.disk_files.is_empty()).then(|| DiskProbe::start(cfg.disk_files.clone(), Duration::from_millis(40)));
+    let gpu_probe = cfg.gpu_raw.clone().and_then(|raw| match GpuFrameProbe::start(raw, FRAME_PERIOD) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            eprintln!("no GPU frame probe: {e}");
+            None
+        }
+    });
     let began = Instant::now();
     let (item_ms, errors) = match kind {
-        Some(k) => run_items(k, step.slice, cfg.items),
+        Some(k) => run_items(k, step.slice, k.max_items().map_or(cfg.items, |m| cfg.items.min(m)), cfg.low_priority),
         None => {
             std::thread::sleep(cfg.baseline);
             (Vec::new(), 0)
@@ -51,6 +71,8 @@ pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<R
     let wall = began.elapsed().as_secs_f64();
     let frames = probe.stop();
     let cat_reads = cat_probe.map(|p| p.stop());
+    let disk_reads = disk_probe.map(|p| p.stop());
+    let gpu_frames = gpu_probe.map(|p| p.stop());
     let resources = sampler.stop();
 
     let mut rows = Vec::new();
@@ -74,6 +96,22 @@ pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<R
         put("frame_p99_ms", s.p99);
         put("frame_max_ms", s.max);
     }
+    for (drive, reads) in disk_reads.iter().flatten() {
+        put(&format!("disk_read_n[{drive}]"), reads.len() as f64);
+        if let Some(s) = summarize(reads) {
+            put(&format!("disk_read_p50_ms[{drive}]"), s.p50);
+            put(&format!("disk_read_p99_ms[{drive}]"), s.p99);
+            put(&format!("disk_read_max_ms[{drive}]"), s.max);
+        }
+    }
+    if let Some(frames) = &gpu_frames {
+        put("gpu_frame_n", frames.len() as f64);
+        if let Some(s) = summarize(frames) {
+            put("gpu_frame_p50_ms", s.p50);
+            put("gpu_frame_p99_ms", s.p99);
+            put("gpu_frame_max_ms", s.max);
+        }
+    }
     if let Some(reads) = &cat_reads {
         put("catalog_n", reads.len() as f64);
         if let Some(s) = summarize(reads) {
@@ -83,19 +121,22 @@ pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<R
         }
     }
     for (m, v) in summary_rows(&resources) {
-        put(m, v);
+        put(&m, v);
     }
     rows
 }
 
 /// Run `items` items of `slice` on the kind's workers; the items' own times, and how many failed.
-fn run_items(kind: &dyn Kind, slice: usize, items: usize) -> (Vec<f64>, usize) {
+fn run_items(kind: &dyn Kind, slice: usize, items: usize, low_priority: bool) -> (Vec<f64>, usize) {
     let next = AtomicUsize::new(0);
     let errors = AtomicUsize::new(0);
     let times = Mutex::new(Vec::with_capacity(items));
     std::thread::scope(|scope| {
         for _ in 0..kind.workers().max(1) {
             scope.spawn(|| {
+                if low_priority {
+                    storylight_library::lowest_current_thread_priority();
+                }
                 let mut mine = Vec::new();
                 loop {
                     let i = next.fetch_add(1, Relaxed);
@@ -148,6 +189,48 @@ mod tests {
     use super::*;
     use crate::plan::{Condition, BASELINE};
 
+    #[cfg(windows)]
+    #[test]
+    fn workers_run_at_the_chore_pools_priority_when_asked_and_at_normal_when_not() {
+        use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+        struct Prio(Mutex<Vec<i32>>);
+        impl Kind for Prio {
+            fn name(&self) -> &'static str {
+                "prio"
+            }
+            fn workers(&self) -> usize {
+                2
+            }
+            fn run_item(&self, _: usize) -> anyhow::Result<()> {
+                self.0.lock().unwrap().push(unsafe { GetThreadPriority(GetCurrentThread()) });
+                Ok(())
+            }
+        }
+        let k = Prio(Mutex::new(Vec::new()));
+        run_items(&k, 0, 20, true);
+        assert_eq!(k.0.lock().unwrap().len(), 20);
+        assert!(k.0.lock().unwrap().iter().all(|p| *p <= -2), "lowest: {:?}", k.0.lock().unwrap());
+        let n = Prio(Mutex::new(Vec::new()));
+        run_items(&n, 0, 20, false);
+        assert!(n.0.lock().unwrap().iter().all(|p| *p == 0), "normal: {:?}", n.0.lock().unwrap());
+    }
+
+    #[test]
+    fn a_step_with_files_for_the_disk_probe_adds_per_drive_read_rows() {
+        let f = std::env::temp_dir().join(format!("sl-costharness-runner-disk-{}.bin", std::process::id()));
+        std::fs::write(&f, vec![1u8; 4 * 1024 * 1024]).unwrap();
+        let mut c = cfg(10);
+        c.disk_files = vec![f.clone()];
+        c.baseline = Duration::from_millis(600);
+        let step = Step { kind: BASELINE.into(), cond: Condition::Idle, run: 0, slice: 0 };
+        let rows = run_step(None, &step, &c);
+        let drive = crate::diskprobe::drive_of(&f);
+        assert!(get(&rows, &format!("disk_read_n[{drive}]")).unwrap_or(0.0) >= 5.0);
+        assert!(get(&rows, &format!("disk_read_p99_ms[{drive}]")).is_some());
+        assert!(run_step(None, &step, &cfg(10)).iter().all(|r| !r.metric.starts_with("disk_read")));
+        let _ = std::fs::remove_file(&f);
+    }
+
     #[test]
     fn a_step_with_a_catalog_adds_the_catalog_read_rows() {
         let dir = std::env::temp_dir().join(format!("sl-costharness-runner-cat-{}", std::process::id()));
@@ -168,7 +251,7 @@ mod tests {
     }
 
     fn cfg(items: usize) -> StepConfig {
-        StepConfig { items, baseline: Duration::from_millis(300), working_path: std::env::temp_dir(), catalog: None }
+        StepConfig { items, baseline: Duration::from_millis(300), working_path: std::env::temp_dir(), catalog: None, low_priority: false, disk_files: Vec::new(), gpu_raw: None }
     }
 
     fn get(rows: &[Row], m: &str) -> Option<f64> {
@@ -189,6 +272,28 @@ mod tests {
         let p50 = get(&rows, "item_p50_ms").unwrap();
         assert!((1.5..30.0).contains(&p50), "an item spins 2 ms, got {p50}");
         assert!(get(&rows, "cpu_busy_mean_pct").is_some());
+    }
+
+    #[test]
+    fn a_kind_that_caps_its_items_runs_no_more_than_that() {
+        struct Capped;
+        impl Kind for Capped {
+            fn name(&self) -> &'static str {
+                "capped"
+            }
+            fn workers(&self) -> usize {
+                1
+            }
+            fn max_items(&self) -> Option<usize> {
+                Some(7)
+            }
+            fn run_item(&self, _: usize) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+        let step = Step { kind: "capped".into(), cond: Condition::Idle, run: 0, slice: 0 };
+        assert_eq!(get(&run_step(Some(&Capped), &step, &cfg(60)), "items"), Some(7.0));
+        assert_eq!(get(&run_step(Some(&Capped), &step, &cfg(5)), "items"), Some(5.0), "a smaller ask is kept");
     }
 
     #[test]

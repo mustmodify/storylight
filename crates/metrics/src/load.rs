@@ -24,9 +24,38 @@ pub struct LoadReading {
     pub gpu_busy: Option<f32>,
 }
 
+/// One physical disk's load in a sample (#980: which disk a background job leans on, not only the busiest).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiskLoad {
+    /// PDH's instance name for the disk, lower case: its number and its drive letters, like `1 e:` or `0 c: d:`.
+    pub name: String,
+    /// Busy time, percent (0 to 100).
+    pub busy: f32,
+    /// Average queue length (requests waiting).
+    pub queue: f32,
+}
+
 /// A source of load readings.
 pub trait LoadProbe: Send {
     fn read(&mut self) -> LoadReading;
+    /// The same reading with each physical disk's own numbers beside it, from one collection. A probe that cannot say which disk gives
+    /// the reading and an empty list.
+    fn read_by_disk(&mut self) -> (LoadReading, Vec<DiskLoad>) {
+        (self.read(), Vec::new())
+    }
+}
+
+/// The disks from the two per-disk counters' instances: a disk is in the list when either counter has it (a missing one reads 0), the
+/// `_Total` aggregate is left out, and the list is sorted by name. Pure, so it is tested without the counters.
+pub fn per_disk(busy: &[(String, f64)], queue: &[(String, f64)]) -> Vec<DiskLoad> {
+    let mut by_name: std::collections::BTreeMap<&str, (f32, f32)> = std::collections::BTreeMap::new();
+    for (n, v) in busy.iter().filter(|(n, _)| !n.eq_ignore_ascii_case("_Total")) {
+        by_name.entry(n).or_default().0 = (*v as f32).clamp(0.0, 100.0);
+    }
+    for (n, v) in queue.iter().filter(|(n, _)| !n.eq_ignore_ascii_case("_Total")) {
+        by_name.entry(n).or_default().1 = (*v as f32).max(0.0);
+    }
+    by_name.into_iter().map(|(name, (busy, queue))| DiskLoad { name: name.to_string(), busy, queue }).collect()
 }
 
 /// Reads nothing: the default off Windows, and when the counters cannot be opened.
@@ -64,12 +93,12 @@ pub fn gpu_busy_from_instances(instances: &[(String, f64)]) -> Option<f32> {
 /// The busiest of a counter's per-disk instances, leaving the `_Total` aggregate out (it sums the disks, so two half-busy disks
 /// would read as one saturated one). Pure for the same reason.
 pub fn busiest_disk(instances: &[(String, f64)]) -> Option<f32> {
-    instances.iter().filter(|(n, _)| n != "_Total").map(|(_, v)| *v).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v)))).map(|v| v as f32)
+    instances.iter().filter(|(n, _)| !n.eq_ignore_ascii_case("_Total")).map(|(_, v)| *v).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v)))).map(|v| v as f32)
 }
 
 #[cfg(windows)]
 mod pdh {
-    use super::{busiest_disk, gpu_busy_from_instances, LoadProbe, LoadReading};
+    use super::{busiest_disk, gpu_busy_from_instances, per_disk, DiskLoad, LoadProbe, LoadReading};
     use windows::core::{w, PCWSTR};
     use windows::Win32::System::Performance::{
         PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW, PDH_FMT_COUNTERVALUE_ITEM_W,
@@ -154,21 +183,27 @@ mod pdh {
 
     impl LoadProbe for PdhLoad {
         fn read(&mut self) -> LoadReading {
+            self.read_by_disk().0
+        }
+
+        fn read_by_disk(&mut self) -> (LoadReading, Vec<DiskLoad>) {
             // SAFETY: a plain PDH call on the query `new` opened.
             if unsafe { PdhCollectQueryData(self.query) } != 0 {
-                return LoadReading::default();
+                return (LoadReading::default(), Vec::new());
             }
             let mut r = LoadReading::default();
-            if let Some(i) = self.disk_busy.and_then(Self::instances) {
-                r.disk_busy = busiest_disk(&i).map(|v| v.clamp(0.0, 100.0));
+            let busy = self.disk_busy.and_then(Self::instances);
+            let queue = self.disk_queue.and_then(Self::instances);
+            if let Some(i) = &busy {
+                r.disk_busy = busiest_disk(i).map(|v| v.clamp(0.0, 100.0));
             }
-            if let Some(i) = self.disk_queue.and_then(Self::instances) {
-                r.disk_queue = busiest_disk(&i).map(|v| v.max(0.0));
+            if let Some(i) = &queue {
+                r.disk_queue = busiest_disk(i).map(|v| v.max(0.0));
             }
             if let Some(i) = self.gpu.and_then(Self::instances) {
                 r.gpu_busy = gpu_busy_from_instances(&i);
             }
-            r
+            (r, per_disk(busy.as_deref().unwrap_or(&[]), queue.as_deref().unwrap_or(&[])))
         }
     }
 }
@@ -200,10 +235,43 @@ mod tests {
     fn the_disk_is_its_busiest_disk_and_the_total_is_left_out() {
         assert_eq!(busiest_disk(&named(&[("0 c:", 20.0), ("1 e:", 60.0), ("_Total", 80.0)])), Some(60.0));
         assert_eq!(busiest_disk(&named(&[("_Total", 80.0)])), None);
+        // the real counters hand the names over lower case: the aggregate is left out all the same
+        assert_eq!(busiest_disk(&named(&[("0 c:", 20.0), ("_total", 80.0)])), Some(20.0));
         assert_eq!(busiest_disk(&[]), None);
     }
 
     /// A probe that cannot read gives no numbers and does not panic.
+    #[test]
+    fn each_disk_has_its_own_numbers_and_the_total_is_left_out() {
+        let d = per_disk(&named(&[("1 e:", 60.0), ("0 c:", 20.0), ("_Total", 80.0)]), &named(&[("0 c:", 0.5), ("1 e:", 2.5), ("_Total", 3.0)]));
+        assert_eq!(
+            d,
+            vec![
+                DiskLoad { name: "0 c:".into(), busy: 20.0, queue: 0.5 },
+                DiskLoad { name: "1 e:".into(), busy: 60.0, queue: 2.5 },
+            ],
+            "sorted by name, joined by name"
+        );
+        let one = per_disk(&named(&[("2 d:", 10.0)]), &[]);
+        assert_eq!(one, vec![DiskLoad { name: "2 d:".into(), busy: 10.0, queue: 0.0 }], "a disk one counter does not have reads 0 there");
+        assert_eq!(per_disk(&named(&[("0 c:", 130.0)]), &named(&[("0 c:", -1.0)]))[0], DiskLoad { name: "0 c:".into(), busy: 100.0, queue: 0.0 }, "clamped as the one reading is");
+        assert!(per_disk(&[], &[]).is_empty());
+        assert!(per_disk(&named(&[("_Total", 5.0)]), &[]).is_empty());
+    }
+
+    /// With the real counters: the disks come back by name, and a null probe says nothing.
+    #[cfg(windows)]
+    #[test]
+    fn the_real_counters_name_the_disks() {
+        let Some(mut p) = pdh::PdhLoad::new() else { return };
+        let _ = p.read();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let (_, disks) = p.read_by_disk();
+        assert!(!disks.is_empty(), "this machine has a disk");
+        assert!(disks.iter().all(|d| !d.name.contains("_total") && (0.0..=100.0).contains(&d.busy) && d.queue >= 0.0), "{disks:?}");
+        assert!(NullLoad.read_by_disk().1.is_empty());
+    }
+
     #[test]
     fn a_probe_that_reads_nothing_gives_none_everywhere() {
         assert_eq!(NullLoad.read(), LoadReading::default());
