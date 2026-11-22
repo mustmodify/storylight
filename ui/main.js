@@ -548,6 +548,14 @@ function refreshImportWaitLines() {
   });
 }
 
+// The last time the screen froze for 2 s or more, kept ten minutes by the backend and sent with each health tick (#960). The wording is
+// one place, placeholder until JW rules: "The screen froze for 3.2 s at 10:41". Never "page"; shown in the pill's hover text and the Tasks
+// panel, never as a line in or beside the pill (it would change the pill's size).
+function freezeLine(f) {
+  if (!f || typeof f.ms !== "number" || typeof f.endedMs !== "number") return "";
+  const at = new Date(f.endedMs - f.ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return `The screen froze for ${(f.ms / 1000).toFixed(1)} s at ${at}`;
+}
 function updateHealthPill(h) {
   lastHealthTick = h;
   machineWaitHistory.note(h);
@@ -570,7 +578,8 @@ function updateHealthPill(h) {
   if (label) {
     label.title =
       "Whole-machine health = the worst subsystem (0 worst … 4 best)\n" +
-      `CPU ${grade(m && m.processor)} · Memory ${grade(m && m.memory)} · Storage ${grade(m && m.disk_free)} · GPU ${grade(m && m.vram_pressure)}`;
+      `CPU ${grade(m && m.processor)} · Memory ${grade(m && m.memory)} · Storage ${grade(m && m.disk_free)} · GPU ${grade(m && m.vram_pressure)}` +
+      (freezeLine(h && h.lastFreeze) ? `\n${freezeLine(h.lastFreeze)}` : "");
   }
   if (score == null) {
     // Nothing readable (e.g. every subsystem Unknown) — neutral placeholder.
@@ -2941,7 +2950,9 @@ function renderTasksButton() {
 function renderTasksPanel() {
   const panel = $("tasks-panel");
   if (!panel) return;
-  const rows = [...tasksList]
+  const freeze = freezeLine(lastHealthTick && lastHealthTick.lastFreeze);
+  const freezeRow = freeze ? `<div class="task-row done"><div class="task-top"><span class="task-label">${esc(freeze)}</span></div></div>` : "";
+  const rows = freezeRow + [...tasksList]
     .sort((a, b) => b.started_ms - a.started_ms)
     .map((t) => {
       const pct = t.total ? Math.round((t.done / t.total) * 100) : 0;
