@@ -125,12 +125,8 @@ pub fn init(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         .expect("spawn storylight-health monitor");
 }
 
-/// Below this score (of the processor, memory or GPU) the aurora stands still: the splash's gate (#136), the aurora's `HEALTH_FLOOR` in ui/aurora.js.
-const AURORA_FLOOR: f32 = 1.5;
-
 /// How many samples in a row a new value must hold before what is SHOWN changes (#962): about 4.5 s at one sample every 1.5 s. The band was
-/// changing about every third sample (4,351 changes in 12,780 samples on 2026-11-15), so the header chip flipped colour and the aurora flickered
-/// between still and moving. The raw value still goes to the event log (health.sample) and to the throttle, which must not wait.
+/// changing about every third sample (4,351 changes in 12,780 samples on 2026-11-15), so the header chip flipped colour. The raw value still goes to the event log (health.sample) and to the throttle, which must not wait.
 const SHOW_AFTER: u32 = 3;
 
 /// A value that changes only after the new one has held for [`SHOW_AFTER`] samples in a row. The first sample is shown at once.
@@ -242,7 +238,6 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
 
     let mut last_band: Option<Band> = None;
     let mut shown_band = Debounce::<Band>::new();
-    let mut shown_strained = Debounce::<bool>::new();
     let mut last_bus = storylight_bus::BusStats::default();
     let mut last_red_notice: Option<crate::tasks::RedNotice> = None;
     let mut last_logged: Option<(SampleKey, Instant)> = None;
@@ -293,15 +288,12 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
             crate::applog::sys(&format!("splash: other programs are using {others_share:.0}% of the machine (this program {own_share:.0}%): {}", if crate::splash::progress_now().others_busy { "busy" } else { "no longer busy" }));
         }
         let raw_band = health.low_score().band();
-        // what the header chip, the bus and the aurora are told changes only after three samples in a row (#962); the raw band stays in the log
+        // what the header chip and the bus are told changes only after three samples in a row (#962); the raw band stays in the log
         // below and goes to the throttle at once (a chore must not run on after the machine has really gone red)
         let (band, _) = shown_band.feed(raw_band);
         if raw_band == Band::Red && band != Band::Red {
             crate::applog::sys("health: a red sample (shown band stays until it holds for three)");
         }
-        // the aurora stands still when the processor, memory or GPU is below its floor (the splash's #136 gate), judged here so it follows the same rule
-        let raw_strained = [&health.processor, &health.memory, &health.vram_pressure].iter().filter_map(|m| m.score.points()).fold(f32::INFINITY, f32::min) < AURORA_FLOOR;
-        let (strained, _) = shown_strained.feed(raw_strained);
         // the event log (#818): what loaded the machine, line by line with what the user waited on (#821)
         let mut key = sample_key(&health, load, crate::bus_bridge::page_silent_ms(), own_share);
         key.mcp_calls = crate::mcp_calls::outstanding().min(99) as i32;
@@ -347,8 +339,6 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
             serde_json::json!({
                 "score": health.low_score().points(),
                 "band": band,
-                // the aurora's still/moving state, held three samples like the band (#962)
-                "strained": strained,
                 "health": serde_json::to_value(&health).unwrap_or(serde_json::Value::Null),
                 "redNotice": red_notice.is_some(),
                 "redReason": red_notice.map(|r| r.as_str()),

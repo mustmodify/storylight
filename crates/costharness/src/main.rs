@@ -26,6 +26,9 @@ fn main() {
         for n in kinds::all_names() {
             println!("{n}");
         }
+        for (n, _) in kinds::SCALE_NAMES {
+            println!("{n}   (only when named; thumb-scale names all six)");
+        }
         return;
     }
     // where it writes: the dated results folder and its own scratch. Refused, before anything runs, if either is the real AppData folder
@@ -80,7 +83,7 @@ fn main() {
         vec![Box::new(FakeKind { spin: Duration::from_millis(2), fail_every: 0 })]
     } else {
         let photos = photos.clone().expect("photos are scanned unless this is the selftest");
-        let wanted: Vec<String> = if a.kinds.is_empty() { kinds::all_names().iter().map(|s| s.to_string()).collect() } else { a.kinds.clone() };
+        let wanted: Vec<String> = if a.kinds.is_empty() { kinds::all_names().iter().map(|s| s.to_string()).collect() } else { kinds::expand_kinds(&a.kinds) };
         let mut made: Vec<Box<dyn Kind>> = Vec::new();
         for name in &wanted {
             let built = kinds::build(name, &photos).or_else(|| catalog.as_ref().and_then(|c| kinds::build_catalog(name, c)));
