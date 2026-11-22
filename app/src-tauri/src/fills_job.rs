@@ -69,6 +69,14 @@ pub fn availability_in(dirs: &[std::path::PathBuf]) -> Result<(), String> {
     }
 }
 
+/// [`availability_in`] for a call's `spots`: an empty list (which with mode set takes every spot away) needs no model, so it is never refused.
+pub fn availability_for(spots: Option<&serde_json::Value>, dirs: &[std::path::PathBuf]) -> Result<(), String> {
+    if spots.and_then(|s| s.as_array()).is_some_and(|a| a.is_empty()) {
+        return Ok(());
+    }
+    availability_in(dirs)
+}
+
 fn model_file() -> Option<(std::path::PathBuf, bool)> {
     let dirs = storylight_library::subjects::model_dirs();
     dirs.iter().find(|d| d.join(DML_FILE).is_file()).map(|d| (d.join(DML_FILE), true)).or_else(|| dirs.iter().find(|d| d.join(CPU_FILE).is_file()).map(|d| (d.join(CPU_FILE), false)))
@@ -571,5 +579,13 @@ mod tests {
         assert_eq!(sweep(&fills, 1), (1, 1000));
         assert!(parent.join("cc-dd.sdn").exists(), "the fills sweep never takes a deep-denoise file");
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn taking_every_spot_away_needs_no_model_but_adding_one_does() {
+        let none: Vec<std::path::PathBuf> = vec![];
+        assert!(availability_for(Some(&serde_json::json!([])), &none).is_ok(), "an empty list needs no model");
+        assert!(availability_for(Some(&serde_json::json!([{ "kind": "circle", "cx": 0.5, "cy": 0.5, "r": 0.01 }])), &none).is_err());
+        assert!(availability_for(None, &none).is_err(), "no list given: the command will say so; the model is checked first");
     }
 }

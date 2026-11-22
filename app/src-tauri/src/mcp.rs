@@ -3461,7 +3461,7 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             let file = text("filename").ok_or("filename is required: the photo to remove spots from (see frame_list).")?;
             let source = frame_file(&dir, file).ok_or_else(|| format!("Not found in this collection: {file}. Use frame_list."))?;
             // said now, not by a job that fails later: a spot stored with no model to fill it would sit unfilled
-            crate::fills_job::availability()?;
+            crate::fills_job::availability_for(args.and_then(|a| a.get("spots")), &storylight_library::subjects::model_dirs())?;
             let spots = args.and_then(|a| a.get("spots")).cloned().ok_or("spots is required: a list of circles and brush strokes (an empty list with mode set takes them all away).")?;
             let mut payload = json!({ "path": source.to_string_lossy(), "spots": spots, "actor": Actor::Assistant });
             if let Some(m) = text("mode") {
