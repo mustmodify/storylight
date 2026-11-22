@@ -264,17 +264,41 @@ pub enum Gate {
     Wait(Why),
 }
 
-/// What place 2 does at red until the cost harness has decided it (JW 211, 235: thumbnails start within a second or two even at red; how
-/// is decided from measurement). The one place to change it.
-pub const ON_SCREEN_AT_RED: Gate = Gate::Paced;
+/// What visible work (tiles and stacks in view that are not the open stack) does at red: today it waits, with the chores (the queue's
+/// "health" limit holds the `Visible` lane). JW 235 and §11.3 want it to run, paced, and say how is decided from measurement (JW 211); the
+/// Tech Lead writes that after the cost harness reports. Until then the table equals today's gates, so A2's shadow shows only what the new
+/// order changes. The one place to change it (proposal: `Gate::Paced`).
+pub const ON_SCREEN_AT_RED: Gate = Gate::Wait(Why::Band(Resource::Cpu));
+
+/// Of work on screen, which kind of lane it holds today. Place 2 is two things in the queue now: the open stack (and the photo in
+/// Develop), which the user's own lanes serve, and the stacks and tiles merely in view, which are held like chores by the splash, a
+/// nearly full disk and red. The gate keeps that difference until measurement says otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    /// The open stack, the photo in front: today's `Open` lane.
+    Open,
+    /// Merely in view: today's `Visible` lane.
+    Visible,
+}
+
+/// Which of the two a piece of work on screen is. Work not on screen answers `Visible`, which only place 2 reads.
+pub fn screen_of(work: &Work, screen: &Attention) -> Screen {
+    let is = |mine: &Option<String>, theirs: &Option<String>| mine.is_some() && mine == theirs;
+    if is(&work.subject.photo, &screen.front_photo) || is(&work.subject.stack, &screen.open_stack) {
+        Screen::Open
+    } else {
+        Screen::Visible
+    }
+}
 
 /// May work of this place and kind run now?
-pub fn gate(place: Place, kind: &Kind, world: &World) -> Gate {
+pub fn gate(place: Place, on: Screen, kind: &Kind, world: &World) -> Gate {
     // JW's own pause names itself first, and holds whatever the place (as a collection's hold does in the queue today)
     if world.collection_paused {
         return Gate::Wait(Why::Paused);
     }
-    let users_own = place <= Place::OnScreen;
+    // today's lanes: Action and Open run through the splash, a full disk and red; Visible and everything behind it are held by all three
+    let users_own = place == Place::Now || (place == Place::OnScreen && on == Screen::Open);
     if !users_own {
         if world.splash_up {
             return Gate::Wait(Why::Splash);
@@ -286,13 +310,14 @@ pub fn gate(place: Place, kind: &Kind, world: &World) -> Gate {
     if kind.holds_for_develop && world.develop_up {
         return Gate::Wait(Why::DevelopUp);
     }
-    if place == Place::Now {
+    if users_own {
         return Gate::Run;
     }
     // the bands gate at red only
     const ALL: [Resource; 4] = [Resource::Cpu, Resource::Gpu, Resource::Memory, Resource::Disk];
     let red = |r: Resource| world.bands.of(r) == Band::Red;
     if place == Place::OnScreen {
+        // merely in view
         let strained = if kind.weights.is_unmeasured() { red(Resource::Cpu) } else { ALL.iter().any(|r| kind.weights.class(*r).is_some() && red(*r)) };
         return if strained { ON_SCREEN_AT_RED } else { Gate::Run };
     }
@@ -500,6 +525,13 @@ mod tests {
     fn world() -> World {
         World::default()
     }
+    /// A place's gate, for work that is not merely in view.
+    fn g(p: Place, k: &Kind, w: &World) -> Gate {
+        gate(p, Screen::Open, k, w)
+    }
+    fn gv(k: &Kind, w: &World) -> Gate {
+        gate(Place::OnScreen, Screen::Visible, k, w)
+    }
     fn red() -> Bands {
         Bands { cpu: Band::Red, ..Bands::default() }
     }
@@ -517,7 +549,7 @@ mod tests {
     fn at_green_everything_runs() {
         for p in [Place::Now, Place::OnScreen, Place::Next, Place::AssistantCall, Place::ThisCollection, Place::Elsewhere, Place::Upkeep] {
             for k in [Kind::default(), heavy_cpu(), light_cpu(), free_cpu()] {
-                assert_eq!(gate(p, &k, &world()), Gate::Run, "{p:?} {k:?}");
+                assert_eq!(g(p, &k, &world()), Gate::Run, "{p:?} {k:?}");
             }
         }
     }
@@ -526,27 +558,32 @@ mod tests {
     fn what_he_is_waiting_on_runs_in_every_band() {
         for cpu in [Band::Teal, Band::Green, Band::Yellow, Band::Orange, Band::Red, Band::Unknown] {
             let w = World { bands: Bands { cpu, ..Bands::default() }, ..world() };
-            assert_eq!(gate(Place::Now, &heavy_cpu(), &w), Gate::Run, "{cpu:?}");
+            assert_eq!(g(Place::Now, &heavy_cpu(), &w), Gate::Run, "{cpu:?}");
         }
     }
 
     #[test]
-    fn on_screen_work_runs_at_red_as_the_one_constant_says() {
+    fn on_screen_work_at_red_is_what_today_does_and_the_one_constant_says() {
         let w = World { bands: red(), ..world() };
-        assert_eq!(gate(Place::OnScreen, &heavy_cpu(), &w), ON_SCREEN_AT_RED);
-        assert_eq!(gate(Place::OnScreen, &Kind::default(), &w), ON_SCREEN_AT_RED, "classed or not");
-        assert_ne!(ON_SCREEN_AT_RED, Gate::Wait(Why::Band(Resource::Cpu)), "JW 235: thumbnails start at red");
+        // the open stack and the photo in Develop run at red (today's Open lane)
+        assert_eq!(g(Place::OnScreen, &heavy_cpu(), &w), Gate::Run);
+        assert_eq!(g(Place::OnScreen, &Kind::default(), &w), Gate::Run);
+        // tiles and stacks merely in view wait at red today (the Visible lane is held with the chores), classed or not
+        assert_eq!(ON_SCREEN_AT_RED, Gate::Wait(Why::Band(Resource::Cpu)), "today's gate; JW 235 would have it paced, decided from measurement");
+        assert_eq!(gv(&heavy_cpu(), &w), ON_SCREEN_AT_RED);
+        assert_eq!(gv(&Kind::default(), &w), ON_SCREEN_AT_RED, "classed or not");
+        assert_eq!(gv(&free_cpu(), &w), ON_SCREEN_AT_RED, "even a FREE kind: not yet decided");
         let orange = World { bands: Bands { cpu: Band::Orange, ..Bands::default() }, ..world() };
-        assert_eq!(gate(Place::OnScreen, &heavy_cpu(), &orange), Gate::Run, "only red gates");
+        assert_eq!(gv(&heavy_cpu(), &orange), Gate::Run, "only red gates");
     }
 
     #[test]
     fn behind_the_screen_free_runs_light_is_paced_and_heavy_waits_at_red() {
         let w = World { bands: red(), ..world() };
         for p in [Place::Next, Place::AssistantCall, Place::ThisCollection, Place::Elsewhere, Place::Upkeep] {
-            assert_eq!(gate(p, &free_cpu(), &w), Gate::Run, "{p:?} free");
-            assert_eq!(gate(p, &light_cpu(), &w), Gate::Paced, "{p:?} light");
-            assert_eq!(gate(p, &heavy_cpu(), &w), Gate::Wait(Why::Band(Resource::Cpu)), "{p:?} heavy");
+            assert_eq!(g(p, &free_cpu(), &w), Gate::Run, "{p:?} free");
+            assert_eq!(g(p, &light_cpu(), &w), Gate::Paced, "{p:?} light");
+            assert_eq!(g(p, &heavy_cpu(), &w), Gate::Wait(Why::Band(Resource::Cpu)), "{p:?} heavy");
         }
     }
 
@@ -554,51 +591,53 @@ mod tests {
     fn a_kind_nobody_has_measured_keeps_todays_gate_the_processor_at_red() {
         let w = World { bands: red(), ..world() };
         assert!(Kind::default().weights.is_unmeasured());
-        assert_eq!(gate(Place::ThisCollection, &Kind::default(), &w), Gate::Wait(Why::Band(Resource::Cpu)));
+        assert_eq!(g(Place::ThisCollection, &Kind::default(), &w), Gate::Wait(Why::Band(Resource::Cpu)));
         let gpu_red = World { bands: Bands { gpu: Band::Red, ..Bands::default() }, ..world() };
-        assert_eq!(gate(Place::ThisCollection, &Kind::default(), &gpu_red), Gate::Run, "today's gate looks at the processor alone");
+        assert_eq!(g(Place::ThisCollection, &Kind::default(), &gpu_red), Gate::Run, "today's gate looks at the processor alone");
         let orange = World { bands: Bands { cpu: Band::Orange, ..Bands::default() }, ..world() };
-        assert_eq!(gate(Place::ThisCollection, &Kind::default(), &orange), Gate::Run);
+        assert_eq!(g(Place::ThisCollection, &Kind::default(), &orange), Gate::Run);
     }
 
     #[test]
     fn each_resource_gates_by_its_own_band_and_the_worst_answer_holds() {
         let gpu_heavy = Kind { weights: Weights { gpu: Some(Class::Heavy), cpu: Some(Class::Free), ..Default::default() }, ..Default::default() };
         let gpu_red = World { bands: Bands { gpu: Band::Red, ..Bands::default() }, ..world() };
-        assert_eq!(gate(Place::ThisCollection, &gpu_heavy, &gpu_red), Gate::Wait(Why::Band(Resource::Gpu)));
+        assert_eq!(g(Place::ThisCollection, &gpu_heavy, &gpu_red), Gate::Wait(Why::Band(Resource::Gpu)));
         let cpu_red = World { bands: red(), ..world() };
-        assert_eq!(gate(Place::ThisCollection, &gpu_heavy, &cpu_red), Gate::Run, "heavy on the graphics card, free on the processor: the processor's red does not hold it");
+        assert_eq!(g(Place::ThisCollection, &gpu_heavy, &cpu_red), Gate::Run, "heavy on the graphics card, free on the processor: the processor's red does not hold it");
         let mixed = Kind { weights: Weights { cpu: Some(Class::Light), disk: Some(Class::Heavy), ..Default::default() }, ..Default::default() };
         let both = World { bands: Bands { cpu: Band::Red, disk: Band::Red, ..Bands::default() }, ..world() };
-        assert_eq!(gate(Place::Elsewhere, &mixed, &both), Gate::Wait(Why::Band(Resource::Disk)), "wait beats paced");
+        assert_eq!(g(Place::Elsewhere, &mixed, &both), Gate::Wait(Why::Band(Resource::Disk)), "wait beats paced");
         let unknown = World { bands: Bands { disk: Band::Unknown, ..Bands::default() }, ..world() };
-        assert_eq!(gate(Place::Elsewhere, &mixed, &unknown), Gate::Run, "a resource nothing reads never strains");
+        assert_eq!(g(Place::Elsewhere, &mixed, &unknown), Gate::Run, "a resource nothing reads never strains");
     }
 
     #[test]
-    fn the_splash_holds_everything_but_the_users_own_places() {
+    fn the_splash_holds_everything_but_the_users_own_lanes_as_today() {
         let w = World { splash_up: true, ..world() };
-        assert_eq!(gate(Place::Now, &free_cpu(), &w), Gate::Run);
-        assert_eq!(gate(Place::OnScreen, &free_cpu(), &w), Gate::Run);
+        assert_eq!(g(Place::Now, &free_cpu(), &w), Gate::Run);
+        assert_eq!(g(Place::OnScreen, &free_cpu(), &w), Gate::Run, "the open stack: today's Open lane runs through the splash");
+        assert_eq!(gv(&free_cpu(), &w), Gate::Wait(Why::Splash), "tiles merely in view: today's Visible lane is held (proposal for the Tech Lead: let them run)");
         for p in [Place::Next, Place::AssistantCall, Place::ThisCollection, Place::Elsewhere, Place::Upkeep] {
-            assert_eq!(gate(p, &free_cpu(), &w), Gate::Wait(Why::Splash), "{p:?}");
+            assert_eq!(g(p, &free_cpu(), &w), Gate::Wait(Why::Splash), "{p:?}");
         }
     }
 
     #[test]
-    fn a_nearly_full_disk_holds_what_is_behind_the_screen() {
+    fn a_nearly_full_disk_holds_what_is_not_the_open_stack_as_today() {
         let w = World { disk_nearly_full: true, ..world() };
-        assert_eq!(gate(Place::Now, &free_cpu(), &w), Gate::Run);
-        assert_eq!(gate(Place::OnScreen, &free_cpu(), &w), Gate::Run);
-        assert_eq!(gate(Place::ThisCollection, &free_cpu(), &w), Gate::Wait(Why::DiskFull), "even a FREE kind: every pass writes");
-        assert_eq!(gate(Place::Upkeep, &Kind::default(), &w), Gate::Wait(Why::DiskFull));
+        assert_eq!(g(Place::Now, &free_cpu(), &w), Gate::Run);
+        assert_eq!(g(Place::OnScreen, &free_cpu(), &w), Gate::Run);
+        assert_eq!(gv(&free_cpu(), &w), Gate::Wait(Why::DiskFull), "visible thumbnails write to the disk cache: #382");
+        assert_eq!(g(Place::ThisCollection, &free_cpu(), &w), Gate::Wait(Why::DiskFull), "even a FREE kind: every pass writes");
+        assert_eq!(g(Place::Upkeep, &Kind::default(), &w), Gate::Wait(Why::DiskFull));
     }
 
     #[test]
     fn a_paused_collections_work_waits_in_every_place() {
         let w = World { collection_paused: true, ..world() };
         for p in [Place::Now, Place::OnScreen, Place::Next, Place::ThisCollection, Place::Elsewhere] {
-            assert_eq!(gate(p, &free_cpu(), &w), Gate::Wait(Why::Paused), "{p:?}: it is held as it is today, whatever its lane");
+            assert_eq!(g(p, &free_cpu(), &w), Gate::Wait(Why::Paused), "{p:?}: it is held as it is today, whatever its lane");
         }
     }
 
@@ -606,21 +645,33 @@ mod tests {
     fn the_fill_waits_while_develop_is_up_and_other_kinds_do_not() {
         let fill = Kind { holds_for_develop: true, ..free_cpu() };
         let w = World { develop_up: true, ..world() };
-        assert_eq!(gate(Place::OnScreen, &fill, &w), Gate::Wait(Why::DevelopUp));
-        assert_eq!(gate(Place::Elsewhere, &fill, &w), Gate::Wait(Why::DevelopUp));
-        assert_eq!(gate(Place::OnScreen, &free_cpu(), &w), Gate::Run);
-        assert_eq!(gate(Place::OnScreen, &fill, &world()), Gate::Run, "Develop is not up");
+        assert_eq!(g(Place::OnScreen, &fill, &w), Gate::Wait(Why::DevelopUp));
+        assert_eq!(gv(&fill, &w), Gate::Wait(Why::DevelopUp));
+        assert_eq!(g(Place::Elsewhere, &fill, &w), Gate::Wait(Why::DevelopUp));
+        assert_eq!(g(Place::OnScreen, &free_cpu(), &w), Gate::Run);
+        assert_eq!(g(Place::OnScreen, &fill, &world()), Gate::Run, "Develop is not up");
     }
 
     #[test]
     fn when_several_gates_hold_the_first_in_the_tables_order_is_the_reason() {
         let w = World { splash_up: true, disk_nearly_full: true, collection_paused: true, develop_up: true, bands: red() };
         let fill = Kind { holds_for_develop: true, ..heavy_cpu() };
-        assert_eq!(gate(Place::Elsewhere, &fill, &w), Gate::Wait(Why::Paused), "JW's own pause names itself before the machine's reasons");
+        assert_eq!(g(Place::Elsewhere, &fill, &w), Gate::Wait(Why::Paused), "JW's own pause names itself before the machine's reasons");
         let w2 = World { collection_paused: false, ..w };
-        assert_eq!(gate(Place::Elsewhere, &fill, &w2), Gate::Wait(Why::Splash));
+        assert_eq!(g(Place::Elsewhere, &fill, &w2), Gate::Wait(Why::Splash));
         let w3 = World { splash_up: false, ..w2 };
-        assert_eq!(gate(Place::Elsewhere, &fill, &w3), Gate::Wait(Why::DiskFull));
+        assert_eq!(g(Place::Elsewhere, &fill, &w3), Gate::Wait(Why::DiskFull));
+    }
+
+    #[test]
+    fn work_on_screen_is_the_open_stack_or_merely_in_view() {
+        let sc = screen();
+        assert_eq!(screen_of(&photo("front"), &sc), Screen::Open);
+        let in_open_stack = Work { subject: Subject { photo: Some("x".into()), stack: Some("stackA".into()), ..Default::default() }, ..Default::default() };
+        assert_eq!(screen_of(&in_open_stack, &sc), Screen::Open);
+        assert_eq!(screen_of(&photo("tile1"), &sc), Screen::Visible, "a tile in view");
+        let in_view_stack = Work { subject: Subject { stack: Some("stackB".into()), ..Default::default() }, ..Default::default() };
+        assert_eq!(screen_of(&in_view_stack, &sc), Screen::Visible);
     }
 
     // ---- the tie-break
