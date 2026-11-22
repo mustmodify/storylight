@@ -176,28 +176,42 @@ pub fn shadow_place(subject_kind: &str, subject: &str, collection: &str) -> Opti
 }
 
 fn shadow_place_in(f: &Focus, subject_kind: &str, subject: &str, collection: &str) -> storylight_metrics::place::Place {
-    use storylight_metrics::place::{place, Attention, Subject, Work};
-    let key = |s: &str| (!s.is_empty()).then(|| canon(s));
-    let mut sub = match subject_kind {
-        "photo" | "stack" => Subject { photo: key(subject), stack: None, collection: key(collection) },
-        "collection" => Subject { photo: None, stack: None, collection: key(subject) },
-        _ => Subject::default(),
-    };
-    // the Develop photo is the one in front; any other open frame is the open stack
-    let (front_photo, open_stack) = if f.develop { (f.open.iter().next().cloned(), None) } else { (None, None::<String>) };
-    let open_frame = sub.photo.as_ref().is_some_and(|p| f.open.contains(p));
-    if open_frame && !f.develop {
-        sub.stack = sub.photo.clone(); // a frame of the open stack
+    use storylight_metrics::place::{place_from, Facts};
+    // Allocation-free: borrowed lookups only (on the pop path of every job, #985). The subject is a canonical key already; the collection
+    // is compared in place with `canon_eq`, the photo through the thread's key buffer.
+    let mut facts = Facts::default();
+    let open_collection = f.collection.as_deref();
+    match subject_kind {
+        "photo" | "stack" => {
+            facts.has_subject = !subject.is_empty() || !collection.is_empty();
+            if !subject.is_empty() {
+                KEY_BUF.with(|b| {
+                    let mut b = b.borrow_mut();
+                    canon_into(&mut b, subject);
+                    let open = f.open.contains(b.as_str());
+                    facts.now = open && f.develop; // the photo in front
+                    facts.on_screen = open || f.visible.contains_key(b.as_str());
+                });
+            }
+            facts.this_collection = !collection.is_empty() && open_collection.is_some_and(|c| canon_eq(collection, c));
+        }
+        "collection" => {
+            facts.has_subject = !subject.is_empty();
+            facts.this_collection = !subject.is_empty() && open_collection.is_some_and(|c| canon_eq(subject, c));
+        }
+        _ => {}
     }
-    let visible_frame = sub.photo.as_ref().is_some_and(|p| f.visible.contains_key(p));
-    let screen = Attention {
-        front_photo,
-        open_collection: f.collection.clone(),
-        open_stack: open_stack.or_else(|| (open_frame && !f.develop).then(|| sub.photo.clone()).flatten()),
-        visible_photos: if visible_frame { sub.photo.iter().cloned().collect() } else { Default::default() },
-        ..Default::default()
-    };
-    place(&Work { subject: sub, ..Default::default() }, &screen, &Default::default())
+    place_from(&facts)
+}
+
+/// Whether `raw` is `canonical` once canonicalised ([`canon_into`]'s rules: forward slashes, ASCII lower case, no trailing separator),
+/// without building the canonical form.
+fn canon_eq(raw: &str, canonical: &str) -> bool {
+    let mut end = raw.len();
+    while end > 0 && matches!(raw.as_bytes()[end - 1], b'/' | b'\\') {
+        end -= 1;
+    }
+    raw[..end].chars().map(|c| if c == '\\' { '/' } else { c.to_ascii_lowercase() }).eq(canonical.chars())
 }
 
 /// Whether the collection at `path` is the one the user is looking at. `None` before the page has reported anything.
@@ -1349,6 +1363,48 @@ mod tests {
         assert_eq!(shadow_place_in(&library, "collection", "c:/b", ""), Place::Elsewhere);
         assert_eq!(shadow_place_in(&library, "none", "", ""), Place::Upkeep);
         assert_eq!(shadow_place_in(&library, "photo", "", ""), Place::Upkeep, "a photo job that names nothing has no subject");
+    }
+
+    /// #985: what one `sched_wait::record()` costs on the pop path with the shadow place in it (a short wait: no line is written, so this is
+    /// the count plus the place). Runs only when BENCH_OUT names a file to write the nanoseconds per call to (the numbers go in the sha message);
+    /// the loop is 100,000 records, and nothing is asserted about the time (a loaded machine would flake).
+    #[test]
+    fn shadow_place_cost_per_record() {
+        let Ok(out) = std::env::var("BENCH_OUT") else { return };
+        let _own = lock(&FOCUS_TEST);
+        set_focus(&json!({ "screen": "library", "collection": "C:/Photos/Trip", "open": ["C:/Photos/Trip/IMG_0001.CR3"], "visible": ["C:/Photos/Trip/IMG_0002.CR3", "C:/Photos/Trip/IMG_0003.CR3"] }));
+        let subjects = ["c:/photos/trip/img_0001.cr3", "c:/photos/trip/img_0003.cr3", "c:/photos/trip/img_0900.cr3", "c:/photos/other/img_0001.cr3"];
+        let n = 100_000usize;
+        let t0 = std::time::Instant::now();
+        for i in 0..n {
+            let subject = subjects[i % subjects.len()];
+            crate::sched_wait::record(&crate::sched_wait::Wait {
+                kind: "rendered-sweep",
+                subject_kind: "photo",
+                subject,
+                collection: if i % 4 == 3 { "C:\\Photos\\Other" } else { "C:\\Photos\\Trip" },
+                place: "Collection",
+                reason: "none",
+                on_screen_start: Some(true),
+                on_screen_end: Some(true),
+                waited_ms: 5.0,
+                ran_ms: None,
+            });
+        }
+        let ns = t0.elapsed().as_nanos() as f64 / n as f64;
+        let _ = crate::sched_wait::rollup_lines_of(Duration::from_secs(1), Some("rendered-sweep"));
+        std::fs::write(out, format!("{ns:.1} ns per record()\n")).unwrap();
+    }
+
+    #[test]
+    fn canon_eq_agrees_with_canon_into() {
+        for raw in ["C:\\Photos\\Trip", "c:/photos/trip/", "C:/Photos/Trip//", "E:\\", "", "/", "Ünï/X"] {
+            let mut b = String::new();
+            canon_into(&mut b, raw);
+            assert!(canon_eq(raw, &b), "{raw:?} is {b:?}");
+            assert!(!canon_eq(raw, &format!("{b}x")), "{raw:?}");
+        }
+        assert!(!canon_eq("c:/a", "c:/b") && !canon_eq("c:/a/b", "c:/a"));
     }
 
     #[test]

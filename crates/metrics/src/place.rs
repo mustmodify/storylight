@@ -116,30 +116,55 @@ pub fn place(work: &Work, screen: &Attention, outstanding_calls: &HashSet<u64>) 
     let in_set = |mine: &Option<String>, set: &HashSet<String>| mine.as_ref().is_some_and(|k| set.contains(k));
 
     let waited_on = work.request.is_some_and(|r| screen.waiting_requests.contains(&r));
-    if waited_on || is(&s.photo, &screen.front_photo) {
-        return Place::Now;
-    }
-    if in_set(&s.photo, &screen.visible_photos)
-        || is(&s.stack, &screen.open_stack)
-        || in_set(&s.stack, &screen.visible_stacks)
-        || in_set(&s.collection, &screen.visible_collections)
-        || (screen.open_collection_has_nothing_yet && is(&s.collection, &screen.open_collection))
-    {
-        return Place::OnScreen;
-    }
-    if s.photo.as_ref().is_some_and(|k| screen.next_photos.iter().take(screen.next_bound).any(|n| n == k)) {
-        return Place::Next;
-    }
-    if work.assistant_call.is_some_and(|c| outstanding_calls.contains(&c)) {
-        return Place::AssistantCall;
-    }
-    if is(&s.collection, &screen.open_collection) {
-        return Place::ThisCollection;
-    }
-    if s.is_none() {
-        Place::Upkeep
-    } else {
+    place_from(&Facts {
+        now: waited_on || is(&s.photo, &screen.front_photo),
+        on_screen: in_set(&s.photo, &screen.visible_photos)
+            || is(&s.stack, &screen.open_stack)
+            || in_set(&s.stack, &screen.visible_stacks)
+            || in_set(&s.collection, &screen.visible_collections)
+            || (screen.open_collection_has_nothing_yet && is(&s.collection, &screen.open_collection)),
+        next: s.photo.as_ref().is_some_and(|k| screen.next_photos.iter().take(screen.next_bound).any(|n| n == k)),
+        assistant_call: work.assistant_call.is_some_and(|c| outstanding_calls.contains(&c)),
+        this_collection: is(&s.collection, &screen.open_collection),
+        has_subject: !s.is_none(),
+    })
+}
+
+/// What the screen says about one piece of work, as yes or no: everything [`place`] looks up, decided by the caller. A caller that holds
+/// the screen's data behind a lock and must not allocate (the scheduler's measuring line, on every pop) answers these from borrowed
+/// lookups and calls [`place_from`], so no [`Attention`] is built.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// The photo in front, or a request JW is visibly waiting on.
+    pub now: bool,
+    /// The open stack, a tile or stack in view, a collection in view, or the open collection with nothing to show yet.
+    pub on_screen: bool,
+    /// Within the decode list's bound.
+    pub next: bool,
+    /// An outstanding assistant call waits on it.
+    pub assistant_call: bool,
+    /// In the open collection.
+    pub this_collection: bool,
+    /// It names a photo, a stack or a collection.
+    pub has_subject: bool,
+}
+
+/// The place [`Facts`] give: the best any of them gives, the order [`place`] always had.
+pub fn place_from(f: &Facts) -> Place {
+    if f.now {
+        Place::Now
+    } else if f.on_screen {
+        Place::OnScreen
+    } else if f.next {
+        Place::Next
+    } else if f.assistant_call {
+        Place::AssistantCall
+    } else if f.this_collection {
+        Place::ThisCollection
+    } else if f.has_subject {
         Place::Elsewhere
+    } else {
+        Place::Upkeep
     }
 }
 
