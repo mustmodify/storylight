@@ -188,13 +188,16 @@ struct SampleKey {
     gpu_busy: Option<i32>,
     /// A stall of the page going on now, whole seconds (#960); None when the page answers.
     page_stalled_s: Option<i32>,
+    /// This program's own share of the machine's processor (#985), in tens of percent: so a sample is written when the program's own load
+    /// changes meaningfully, and the log can tell Storylight's load from the other programs'.
+    own_cpu: i32,
 }
 
-fn sample_key(h: &Health, load: storylight_metrics::load::LoadReading, page_silent_ms: Option<u64>) -> SampleKey {
+fn sample_key(h: &Health, load: storylight_metrics::load::LoadReading, page_silent_ms: Option<u64>, own_cpu_share: f32) -> SampleKey {
     let tenth = |m: &storylight_metrics::Metric| m.score.points().map(|p| (p * 10.0).round() as i32);
     SampleKey { cpu: tenth(&h.processor), mem: tenth(&h.memory), disk: tenth(&h.disk_free), gpu: tenth(&h.vram_pressure), mem_free_dgb: (h.available_memory as f64 / 1e8).round() as i64,
         disk_busy: load.disk_busy.map(|v| (v / 10.0).round() as i32), disk_queue: load.disk_queue.map(|v| (v * 2.0).round() as i32), gpu_busy: load.gpu_busy.map(|v| (v / 10.0).round() as i32),
-        page_stalled_s: stalled_secs(page_silent_ms).map(|v| v as i32) }
+        page_stalled_s: stalled_secs(page_silent_ms).map(|v| v as i32), own_cpu: (own_cpu_share / 10.0).round() as i32 }
 }
 
 /// Whether to write this sample: the first, any that differs from the last written at the tenth, and one after the heartbeat of quiet.
@@ -212,7 +215,9 @@ fn sample_event(k: SampleKey, band: Band) -> serde_json::Value {
         // the load readings (#975): percent to the nearest ten, the queue to the nearest half request; null when not readable
         "disk_busy": k.disk_busy.map(|v| v * 10), "disk_queue": k.disk_queue.map(|v| f64::from(v) / 2.0), "gpu_busy": k.gpu_busy.map(|v| v * 10),
         // a stall of the page going on now, in seconds (#960); null when the page answers. Not part of the band: a stalled page is no reason to pause chores.
-        "page_stalled_s": k.page_stalled_s })
+        "page_stalled_s": k.page_stalled_s,
+        // this program's own share of the machine's processor, percent to the nearest ten (#985)
+        "own_cpu": k.own_cpu * 10 })
 }
 
 fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
@@ -285,7 +290,7 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         let raw_strained = [&health.processor, &health.memory, &health.vram_pressure].iter().filter_map(|m| m.score.points()).fold(f32::INFINITY, f32::min) < AURORA_FLOOR;
         let (strained, _) = shown_strained.feed(raw_strained);
         // the event log (#818): what loaded the machine, line by line with what the user waited on (#821)
-        let key = sample_key(&health, load, crate::bus_bridge::page_silent_ms());
+        let key = sample_key(&health, load, crate::bus_bridge::page_silent_ms(), own_share);
         if should_log(last_logged, key, Instant::now()) {
             crate::applog::event(&crate::applog::Event::new("health.sample").extra(sample_event(key, raw_band)));
             last_logged = Some((key, Instant::now()));
@@ -368,7 +373,20 @@ mod event_log_tests {
     use storylight_metrics::{Metric, Score};
 
     fn sample_key_idle(h: &Health) -> SampleKey {
-        sample_key(h, storylight_metrics::load::LoadReading::default(), None)
+        sample_key(h, storylight_metrics::load::LoadReading::default(), None, 0.0)
+    }
+
+    /// #985: the sample carries this program's own share of the processor, to the nearest ten percent, and a change of ten is worth a line.
+    #[test]
+    fn the_sample_carries_this_programs_own_processor_share() {
+        let h = health(3.0, 4.0, 8_000_000_000);
+        let load = storylight_metrics::load::LoadReading::default();
+        let mine = sample_key(&h, load, None, 37.0);
+        assert_eq!(sample_event(mine, h.low_score().band())["own_cpu"], 40, "37% to the nearest ten");
+        assert_eq!(sample_event(sample_key(&h, load, None, 0.0), h.low_score().band())["own_cpu"], 0);
+        let t0 = Instant::now();
+        assert!(!should_log(Some((mine, t0)), sample_key(&h, load, None, 38.5), t0 + Duration::from_secs(2)), "within the same ten: not written");
+        assert!(should_log(Some((mine, t0)), sample_key(&h, load, None, 55.0), t0 + Duration::from_secs(2)), "ten percent more of the machine is a change");
     }
 
     fn health(cpu: f32, mem: f32, free_bytes: u64) -> Health {
@@ -437,14 +455,14 @@ mod event_log_tests {
     fn the_sample_event_carries_the_load_readings_and_a_busy_disk_is_written_at_once() {
         use storylight_metrics::load::LoadReading;
         let h = health(3.0, 4.0, 8_000_000_000);
-        let idle = sample_key(&h, LoadReading { disk_busy: Some(2.0), disk_queue: Some(0.1), gpu_busy: Some(3.0) }, None);
+        let idle = sample_key(&h, LoadReading { disk_busy: Some(2.0), disk_queue: Some(0.1), gpu_busy: Some(3.0) }, None, 0.0);
         let v = sample_event(idle, h.low_score().band());
         assert_eq!((v["disk_busy"].as_i64(), v["gpu_busy"].as_i64()), (Some(0), Some(0)), "{v}");
         assert!(sample_event(sample_key_idle(&h), h.low_score().band())["disk_busy"].is_null(), "unreadable is null");
         let t0 = Instant::now();
-        let jitter = sample_key(&h, LoadReading { disk_busy: Some(4.0), disk_queue: Some(0.2), gpu_busy: Some(2.0) }, None);
+        let jitter = sample_key(&h, LoadReading { disk_busy: Some(4.0), disk_queue: Some(0.2), gpu_busy: Some(2.0) }, None, 0.0);
         assert!(!should_log(Some((idle, t0)), jitter, t0 + Duration::from_secs(2)), "a few percent is not written");
-        let busy = sample_key(&h, LoadReading { disk_busy: Some(95.0), disk_queue: Some(3.0), gpu_busy: Some(3.0) }, None);
+        let busy = sample_key(&h, LoadReading { disk_busy: Some(95.0), disk_queue: Some(3.0), gpu_busy: Some(3.0) }, None, 0.0);
         assert!(should_log(Some((idle, t0)), busy, t0 + Duration::from_secs(2)), "a busy disk is");
         assert_eq!(sample_event(busy, h.low_score().band())["disk_queue"].as_f64(), Some(3.0));
     }
@@ -468,8 +486,8 @@ mod event_log_tests {
         assert_eq!(stalled_secs(Some(3_400)), Some(3));
         assert_eq!(stalled_secs(Some(60_000)), Some(60));
         let h = health(3.0, 4.0, 8_000_000_000);
-        let idle = sample_key(&h, storylight_metrics::load::LoadReading::default(), Some(500));
-        let stalled = sample_key(&h, storylight_metrics::load::LoadReading::default(), Some(3_400));
+        let idle = sample_key(&h, storylight_metrics::load::LoadReading::default(), Some(500), 0.0);
+        let stalled = sample_key(&h, storylight_metrics::load::LoadReading::default(), Some(3_400), 0.0);
         assert!(sample_event(idle, h.low_score().band())["page_stalled_s"].is_null());
         assert_eq!(sample_event(stalled, h.low_score().band())["page_stalled_s"].as_i64(), Some(3));
         let t0 = Instant::now();
