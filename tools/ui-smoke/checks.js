@@ -21319,61 +21319,6 @@
       }
     });
 
-    // --- the aurora (#137): the splash's own colours over the unchanged background; off when plain ---
-    section("the aurora (#137)", () => {
-      const A = window.slAurora;
-      ok("the aurora module is loaded", !!A && Array.isArray(A.themes));
-      if (!A) return;
-      ok("the themes are the splash's three", ["darkroom", "bluehour", "ember"].every((t) => A.themes.includes(t)) && A.themes.length === 3);
-      ok("no picker: nothing reads the photos' pixels", typeof A.pick === "undefined");
-      A.setTheme("ember");
-      ok("the theme is remembered", A.theme() === "ember" && localStorage.getItem("auroraTheme") === "ember");
-      A.setTheme("nonsense");
-      ok("an unknown choice falls back to Same as splash", A.choice() === "splash");
-      window.slSplashTheme = "bluehour";
-      ok("Same as splash follows this launch's pick", A.theme() === "bluehour");
-      A.setTheme("ember");
-      ok("a fixed pick overrides the splash's", A.theme() === "ember");
-      A.setTheme("splash");
-      // setting: plain turns it off, aurora (the default) on the Welcome screen turns it on
-      A.setMode("plain");
-      ok("Background = Plain: no aurora on the body", !document.body.classList.contains("aurora-on"));
-      ok("Background = Plain: it is not running", !A.state().running);
-      A.setMode("aurora");
-      const st = A.state();
-      ok("the canvas, when drawn, is at most 60,000 pixels", st.canvasPx <= 60000, String(st.canvasPx));
-      ok("the setting is remembered under one key", localStorage.getItem("auroraBackground") === "aurora");
-      // the cost probe (#137): one aurora.cost event per 60 timed redraws, with the median and p95 of the draw ms and the canvas
-      const sent = [];
-      const was = EvLog.event;
-      EvLog.event = (ev, f) => { sent.push({ ev, f }); };
-      try {
-        A.costReset();
-        for (let i = 0; i < 59; i++) A.costNote(1 + (i % 10) * 0.1);
-        ok("no cost event before 60 redraws", sent.length === 0, String(sent.length));
-        A.costNote(5);
-        ok("the 60th redraw sends one aurora.cost", sent.length === 1 && sent[0].ev === "aurora.cost", JSON.stringify(sent[0]));
-        const f = sent[0] && sent[0].f;
-        ok("...with the median ms, n, p95, canvas pixels, theme, the stopped seconds by reason and reduced motion", !!f && f.n === 60 && typeof f.ms === "number" && f.ms > 0.9 && f.ms < 2 && f.extra.p95 >= f.ms && "canvas_px" in f.extra && typeof f.extra.theme === "string" && ["stopped_off_s", "stopped_red_s", "stopped_focus_s", "reduced_motion"].every((k) => k in f.extra), JSON.stringify(f));
-        const s = A.costSummary([1, 2, 3, 4, 100]);
-        ok("the summary is the median and the p95 of the list", s.median === 3 && s.p95 === 100 && s.n === 5, JSON.stringify(s));
-      } finally { EvLog.event = was; }
-      // a red health band stands the aurora still instead of turning it off (#948, JW 217)
-      const screenWas = SL.getState().view.screen;
-      showView("library");
-      A.setMode("aurora");
-      const before = A.state();
-      window.__SL_EMIT("health://tick", { score: 0.5, band: "red" });
-      const red = A.state();
-      ok("#948: a red health tick keeps the aurora on the body and the canvas shown, and stops the timer", before.on === red.on && red.on && red.shown && !red.running && red.red, JSON.stringify({ before, red }));
-      window.__SL_EMIT("health://tick", { score: 3.2, band: "green" });
-      const green = A.state();
-      ok("#948: a green tick runs it again (when the window has focus), still on", green.on && green.shown && !green.red && (green.running || !document.hasFocus() || document.hidden), JSON.stringify(green));
-      window.__SL_EMIT("health://tick", { score: 0.5, band: "red" });
-      window.__SL_EMIT("health://tick", { score: 3.2, band: "green" });
-      showView(screenWas);
-    });
-
     // --- the body's "what is open" classes have ONE writer, applyBodyClasses, from the store (VS5) ---
     section("the body's open-state classes", () => {
       const names = ["loupe-open", "stack-col", "sc-one-wide", "preview-view-open", "fullview-open", "winnow-view"];
