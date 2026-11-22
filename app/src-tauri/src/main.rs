@@ -27,6 +27,7 @@ mod pause;
 mod privacy;
 mod reach;
 mod resume;
+mod frame_spans;
 mod sched_wait;
 mod exif_queue;
 mod ingest_cmds;
@@ -573,6 +574,8 @@ async fn list_profiles(model: String) -> Result<Vec<String>, String> {
 #[derive(Serialize)]
 struct RenderResult {
     latency_ms: f32,
+    /// The command's own time, from its start to this answer: the page subtracts it from its round trip to find the webview's share (#920).
+    handler_ms: f32,
 }
 
 /// Where the viewport sits, in CSS pixels; a zero size hides it. Sent to the
@@ -1646,11 +1649,22 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
 /// drawn, with how long the render thread spent on it; the UI keeps one in
 /// flight and sends the latest when it returns (`pushDevelop`).
 #[tauri::command]
-async fn set_params(app: tauri::AppHandle, edit: DevelopEdit) -> Result<RenderResult, String> {
+async fn set_params(app: tauri::AppHandle, edit: DevelopEdit, slider: Option<String>, spans: Option<frame_spans::PageSpans>) -> Result<RenderResult, String> {
+    let started = std::time::Instant::now();
+    // #920: the page's account of the frame before (its slider-to-call time and round trip), counted with this frame's own stages
+    if let Some(p) = spans.filter(|p| p.input_ms.is_finite() && p.rt_ms.is_finite() && p.handler_ms.is_finite()) {
+        frame_spans::spans().record_page(&p);
+    }
     let (tx, rx) = tokio::sync::oneshot::channel();
-    app.state::<AppState>().render.send(render::Msg::Params { edit, reply: tx });
+    let sent = std::time::Instant::now();
+    let slider = slider.filter(|s| !s.is_empty() && s.len() <= 32).unwrap_or_else(|| "other".into());
+    app.state::<AppState>().render.send(render::Msg::Params { edit, reply: tx, sent, slider });
+    let pre_ms = sent.saturating_duration_since(started).as_secs_f32() * 1000.0;
     let latency_ms = render::await_reply("set_params", rx).await?;
-    Ok(RenderResult { latency_ms })
+    let wake_ms = frame_spans::since_reply_ms();
+    let handler_ms = started.elapsed().as_secs_f32() * 1000.0;
+    frame_spans::spans().record_command(pre_ms, wake_ms, handler_ms);
+    Ok(RenderResult { latency_ms, handler_ms })
 }
 
 /// Turn the open photo's lens correction on or off (#688): the viewport corrects with the photo's lens profile or
