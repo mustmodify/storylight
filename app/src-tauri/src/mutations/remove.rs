@@ -28,7 +28,23 @@ pub(crate) fn spots_of(cat: &storylight_catalog::Catalog, path: &str) -> Result<
 
 /// One spot as the edit stores it: read, checked and rounded; an error names the spot.
 pub fn stored_spot(v: &Value) -> Result<Value, String> {
-    Spot::from_json(v).and_then(|s| s.normalised()).map(|s| s.to_json()).map_err(|e| e.to_string())
+    let mut stored = Spot::from_json(v).and_then(|s| s.normalised()).map(|s| s.to_json()).map_err(|e| e.to_string())?;
+    round6(&mut stored);
+    Ok(stored)
+}
+
+/// The numbers of a stored spot as six-decimal f64s: a spot's f32 widened to JSON reads 0.12345699965953827, and the stored edit should say 0.123457.
+fn round6(v: &mut Value) {
+    match v {
+        Value::Number(n) => {
+            if let Some(x) = n.as_f64() {
+                *v = json!((x * 1e6).round() / 1e6);
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(round6),
+        Value::Object(o) => o.values_mut().for_each(round6),
+        _ => {}
+    }
 }
 
 /// Every spot of a list as stored, and not more than a photo holds; an error says which spot (counting from 1) and what is wrong.
@@ -155,9 +171,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let cat = storylight_catalog::Catalog::open_at(&d.join("c.slcat"), None).unwrap().0;
-        let path = "c:/shoot/a.cr3";
+        let path = "c:/remove913-test/spot-photo.cr3";
         let msg = |payload: Value| storylight_bus::Message::backend(RUN, payload);
         cat.load_images(&[storylight_catalog::LoadedImage { path: path.into(), captured_at: None }]).unwrap();
+        assert!(cat.photo_exists(path).unwrap(), "load_images made the photo's row");
         let set = develop::handle(&cat, &storylight_bus::Message::backend(develop::TOPIC, json!({ "path": path, "after": { "exposure": 0.5 } })));
         assert!(set.is_ok(), "{set:?}");
         let run_it = |payload: Value| -> Result<Value, String> {
