@@ -10932,7 +10932,7 @@ mod fills_tests {
         let Some(mut vp) = grey_viewport(64, 64, 1, 60) else { return crate::tests::no_gpu("GPU adapter") };
         vp.set_fills(1, vec![white_patch([0.25, 0.25, 0.5, 0.5], 1)]);
         let flat = develop(&mut vp, 64, 64);
-        vp.params.exposure = -1.0;
+        vp.params.exposure_ev = -1.0;
         let dim = develop(&mut vp, 64, 64);
         assert!(px(&dim, 24, 24)[0] < px(&flat, 24, 24)[0] && px(&dim, 5, 5)[0] < px(&flat, 5, 5)[0], "both the fill and the picture follow Exposure");
     }

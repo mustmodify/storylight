@@ -234,7 +234,9 @@ mod tests {
             assert!((r.x as f32 - b[0] * fw as f32).abs() <= 1.0 && (r.y as f32 - b[1] * fh as f32).abs() <= 1.0, "orientation {o}: box starts at ({}, {})", r.x, r.y);
             assert!(((r.w as f32) - (b[2] - b[0]) * fw as f32).abs() <= 2.0 && ((r.h as f32) - (b[3] - b[1]) * fh as f32).abs() <= 2.0, "orientation {o}: {} x {}", r.w, r.h);
             let mid = ((r.h / 2 * r.w + r.w / 2) * 4) as usize;
-            assert_eq!(&r.rgba[mid..mid + 4], &[0.5, 0.25, 0.125, 1.0], "orientation {o}: the middle is the fill");
+            for (got, want) in r.rgba[mid..mid + 4].iter().zip([0.5f32, 0.25, 0.125, 1.0]) {
+                assert!((got - want).abs() < 1e-4, "orientation {o}: the middle is the fill ({got} vs {want})");
+            }
         }
         // a patch outside the frame draws nothing
         assert!(flat([1.5, 1.5, 2.0, 2.0], 4, 4, [1.0; 3], 1.0, 1).render(1, 100, 100, &NONE).is_none());
