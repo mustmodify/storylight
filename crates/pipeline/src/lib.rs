@@ -10433,6 +10433,39 @@ mod tests {
         }
     }
 
+    /// #999: the classic noise reduction must keep the MEAN of a dark flat frame whose noise goes below black (signed pixels, white balance already in:
+    /// sd 0.0060, 0.0046, 0.0126 = 66 raw codes x gains 1.31, 1.00, 2.73 over 14336). The floored version averaged a positive floor into every pixel
+    /// (about 0.4 x sd: 0.0024, 0.0018, 0.0050) however much it was asked to smooth.
+    #[test]
+    fn noise_reduction_keeps_the_mean_of_a_dark_flat_frame() {
+        let Some(vp) = test_viewport(64, 64) else {
+            crate::tests::no_gpu("GPU dark flat noise reduction");
+            return;
+        };
+        let (w, h) = (256u32, 256u32);
+        let sd = [0.0060f32, 0.0046, 0.0126];
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut uni = move || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let mut gauss = move || (0..12).map(|_| uni()).sum::<f32>() - 6.0;
+        let img: Vec<[f32; 3]> = (0..w * h).map(|_| [sd[0] * gauss(), sd[1] * gauss(), sd[2] * gauss()]).collect();
+        let mean_in: Vec<f32> = (0..3).map(|c| img.iter().map(|p| p[c]).sum::<f32>() / img.len() as f32).collect();
+        for amounts in [[0.5f32, 0.5], [0.0, 0.25], [0.5, 0.0]] {
+            let out = run_denoise(&vp.device, &vp.queue, &img, w, h, amounts);
+            for c in 0..3 {
+                let mean = out.iter().map(|p| p[c]).sum::<f32>() / out.len() as f32;
+                assert!(
+                    (mean - mean_in[c]).abs() < 0.0006,
+                    "amounts {amounts:?} colour {c}: mean {mean:.5} against {:.5} in (floored: about +{:.4})",
+                    mean_in[c],
+                    0.4 * sd[c]
+                );
+            }
+        }
+    }
+
     /// Run the noise-reduction pass over a `w`×`h` linear RGB image (one
     /// photosite per pixel) and read the result back.
     fn run_denoise(device: &wgpu::Device, queue: &wgpu::Queue, rgb: &[[f32; 3]], w: u32, h: u32, amounts: [f32; 2]) -> Vec<[f32; 3]> {
