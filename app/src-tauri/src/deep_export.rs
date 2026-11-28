@@ -320,6 +320,14 @@ mod tests {
         let first = time("on, inline run + export", r#"{"trained_denoise":true}"#, "on1");
         let second = time("on, from the cache", r#"{"trained_denoise":true}"#, "on2");
         assert_eq!(first.rgb, second.rgb, "the same result from the cache as from the inline run");
+        if let Some(dir) = std::env::var_os("STORYLIGHT_DEEP_PPM") {
+            // for a side-by-side: both pictures as binary PPM (a viewer or a script makes the sizes and crops; nothing here goes in git)
+            for (name, img) in [("off", &off), ("on", &first)] {
+                let mut bytes = format!("P6\n{} {}\n255\n", img.w, img.h).into_bytes();
+                bytes.extend_from_slice(&img.rgb);
+                std::fs::write(PathBuf::from(&dir).join(format!("{name}.ppm")), bytes).unwrap();
+            }
+        }
         let moved = off.rgb.iter().zip(&first.rgb).map(|(a, b)| a.abs_diff(*b) as u64).sum::<u64>() as f64 / off.rgb.len() as f64;
         eprintln!("mean code difference, off vs on: {moved:.3}");
         let mean = |img: &storylight_pipeline::ExportImage, c: usize| img.rgb.iter().skip(c).step_by(3).map(|v| *v as u64).sum::<u64>() as f64 / (img.rgb.len() / 3) as f64;
