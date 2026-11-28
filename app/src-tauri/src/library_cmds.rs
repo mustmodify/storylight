@@ -1991,7 +1991,7 @@ fn image_counts_now(cat: &storylight_catalog::Catalog) -> Vec<(String, u32)> {
 /// lowered lids held across the burst. Asking for a collection whose pass is
 /// already running returns that pass's task id.
 #[tauri::command]
-pub async fn library_quality(cat: tauri::State<'_, CatalogState>, path: String) -> Result<u64, String> {
+pub async fn library_quality(cat: tauri::State<'_, CatalogState>, path: String, only: Option<Vec<String>>) -> Result<u64, String> {
     let catalog = cat.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
         // The stacks with their frames' capture times; a catalog that can't be
@@ -2005,7 +2005,7 @@ pub async fn library_quality(cat: tauri::State<'_, CatalogState>, path: String) 
             .into_iter()
             .map(|p| p.files.into_iter().map(|f| { let t = time_of(&f); (f, t) }).collect())
             .collect();
-        crate::work::start_quality(catalog, &path, stacks)
+        crate::work::start_quality(catalog, &path, stacks, only.map(|o| o.into_iter().collect()))
     })
     .await
     .map_err(|e| e.to_string())
@@ -2027,8 +2027,8 @@ impl Drop for RawCheckRunning {
 /// Start the raw check of `path` (`lib::raw_check_collection`) as a chore, unless
 /// one is already running for it. Its stacks and each frame's exposure come from
 /// the catalog. After each round that decoded something it publishes
-/// `quality/stale` `{ collection }`: the view re-reads the scores
-/// (`library_quality`), which now judge those frames on their raw.
+/// `quality/stale` `{ collection, frames }`: the view re-reads the scores of the stacks of those frames
+/// (`library_quality` with `only`), which now judge them on their raw (#994: not the whole collection).
 pub(crate) fn spawn_raw_check(catalog: std::sync::Arc<storylight_catalog::Catalog>, path: String) {
     let key = pathkey_of(&path);
     {
@@ -2087,8 +2087,8 @@ pub(crate) fn spawn_raw_check(catalog: std::sync::Arc<storylight_catalog::Catalo
                     &dir,
                     &stacks,
                     &progress,
-                    &|| {
-                        crate::bus_bridge::publish("quality/stale", serde_json::json!({ "collection": collection }));
+                    &|frames| {
+                        crate::bus_bridge::publish("quality/stale", serde_json::json!({ "collection": collection, "frames": frames }));
                     },
                     &|p| crate::work::raw_clip_via_queue(&collection, p),
                 );
@@ -2165,7 +2165,8 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
         return Ok(0);
     }
     // This collection is the one on screen: the passes of the others give way to it and wait their turn (#692).
-    let stop = crate::exif_queue::opened(&path);
+    // Its own pass already running (a quick second open): that one reads the folder, no second (#994).
+    let Some(stop) = crate::exif_queue::opened_once(&path) else { return Ok(0) };
     let r = exif_pass(cat.0.clone(), path.clone(), stop.clone()).await;
     crate::exif_queue::finished(&path, &stop, r.as_ref().map(|(_, complete)| *complete).unwrap_or(true));
     r.map(|(n, _)| n)

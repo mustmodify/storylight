@@ -273,12 +273,12 @@ pub struct RawCheckReport {
 /// left for the standard chores. Lowest priority: it decodes one frame at a
 /// time on its own lowest-priority thread ([`crate::raw_check_pool`]).
 /// `progress` counts frames checked; `on_round` is called after each
-/// round that decoded something, once its results are stored.
+/// round that decoded something, once its results are stored, with the names of the frames it checked.
 pub fn raw_check_collection(
     dir: &str,
     stacks: &[Vec<(String, Option<f64>)>],
     progress: &std::sync::atomic::AtomicUsize,
-    on_round: &(dyn Fn() + Sync),
+    on_round: &(dyn Fn(&[String]) + Sync),
 ) -> RawCheckReport {
     raw_check_collection_with(dir, stacks, progress, on_round, &raw_clip_job)
 }
@@ -300,7 +300,7 @@ pub fn raw_check_collection_with(
     dir: &str,
     stacks: &[Vec<(String, Option<f64>)>],
     progress: &std::sync::atomic::AtomicUsize,
-    on_round: &(dyn Fn() + Sync),
+    on_round: &(dyn Fn(&[String]) + Sync),
     clip_of: &dyn Fn(&Path) -> Option<RawClip>,
 ) -> RawCheckReport {
     let root = PathBuf::from(dir);
@@ -377,7 +377,7 @@ pub fn raw_check_collection_with(
         }
         report.checked += results.len();
         measured.extend(results);
-        on_round();
+        on_round(&round);
     }
     for stack in &grouped {
         for (_, step) in plan_stack(stack, &measured) {
@@ -586,7 +586,7 @@ mod tests {
         let stack = vec![(name(&clean), Some(10.0)), (name(&flagged), Some(10.0))];
         let progress = std::sync::atomic::AtomicUsize::new(0);
         let rounds = std::sync::atomic::AtomicUsize::new(0);
-        let report = raw_check_collection(&dir.to_string_lossy(), &[stack], &progress, &|| {
+        let report = raw_check_collection(&dir.to_string_lossy(), &[stack], &progress, &|_| {
             rounds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         });
         assert_eq!(rounds.into_inner(), 1);
