@@ -196,11 +196,16 @@ pub struct Real {
     vp: Option<Viewport>,
     /// Kept between photos of a batch (opening a session takes seconds and ~220 MB); dropped at a Red pause and when the queue runs dry.
     den: Option<SensorDenoiser<Scunet>>,
+    /// The mean restore's sigma in pixels (`STORYLIGHT_DEEP_RESTORE`; none until the Tech Lead rules which one), and where the tile being
+    /// done comes from, and how many photosites the reference left out as hot on this photo.
+    restore_sigma: Option<f32>,
+    map: Option<storylight_vision::restore::TileMap>,
+    pub hot_left_out: usize,
 }
 
 impl Real {
     pub fn new() -> Self {
-        Real { path: PathBuf::new(), model: None, cancel: CancelFlag::default(), decoded: None, vp: None, den: None }
+        Real { path: PathBuf::new(), model: None, cancel: CancelFlag::default(), decoded: None, vp: None, den: None, restore_sigma: restore_sigma_from_env(), map: None, hot_left_out: 0 }
     }
 
     /// Start a photo: its raw (already decoded, for its size) and its stop flag.
@@ -214,11 +219,11 @@ impl Real {
     fn engine(&mut self) -> Result<&mut Viewport> {
         if self.vp.is_none() {
             let mut vp = export::engine_for_task().map_err(|e| anyhow!(e))?;
-            let raw = match self.decoded.take() {
-                Some(r) => r,
-                None => Viewport::decode_raw(&self.path, None, &self.cancel, false)?, // after a Red pause: the raw again (not held through it)
-            };
-            let loaded = vp.load_decoded(&raw);
+            if self.decoded.is_none() {
+                self.decoded = Some(Viewport::decode_raw(&self.path, None, &self.cancel, false)?); // after a Red pause: the raw again (not held through it)
+            }
+            // the decoded raw stays: the mean restore reads its signed mosaic (about 90 MB on a 45 MP frame; gone with the photo or at a Red pause)
+            let loaded = vp.load_decoded(self.decoded.as_ref().expect("made above"));
             if let Err(e) = loaded {
                 export::park_engine(vp);
                 return Err(e);
@@ -265,7 +270,20 @@ impl Resources for Real {
         if let Some(wb) = wb {
             den.wb = wb; // this photo's, when the model was kept from the last one
         }
+        // the mean restore: the tile's own low-frequency level, from the signed mosaic (a float or non-Bayer raw has none: no restore)
+        den.restore_sigma = None;
+        if let (Some(sigma), Some(map), Some(m)) = (self.restore_sigma, self.map, self.decoded.as_ref().and_then(|d| d.signed_mosaic())) {
+            let mosaic = storylight_vision::restore::Mosaic { data: m.0, w: m.1, h: m.2, black: m.3, inv_range: m.4, red: m.5, blue: m.6 };
+            let (reference, hot) = storylight_vision::restore::reference_levels(&mosaic, &map, sigma);
+            self.hot_left_out += hot;
+            den.reference = Some(reference);
+            den.restore_sigma = Some(sigma);
+        }
         den.denoise_tile(tile)
+    }
+
+    fn tile_origin(&mut self, map: &storylight_vision::restore::TileMap) {
+        self.map = Some(*map);
     }
 
     fn release(&mut self) {
@@ -275,6 +293,11 @@ impl Resources for Real {
             export::park_engine(vp);
         }
     }
+}
+
+/// The mean restore's sigma from the environment, for the measurements (none by default: the ruling on the value waits for the table).
+fn restore_sigma_from_env() -> Option<f32> {
+    std::env::var("STORYLIGHT_DEEP_RESTORE").ok()?.parse::<f32>().ok().filter(|s| *s >= 1.0)
 }
 
 /// The cache key of a photo as it is now (path, modified time, size, model).
@@ -356,6 +379,7 @@ fn worker() {
             Ok(Outcome::Done) => {
                 active.finish(&format!("done in {:.0} s", started.elapsed().as_secs_f64()));
                 crate::bus_bridge::publish("deep-denoise/ready", serde_json::json!({ "path": job.photo }));
+                crate::deep_feed::ready(&job.photo);
             }
             Ok(Outcome::Stopped) => active.fail("stopped"),
             Err(e) => {
@@ -489,10 +513,160 @@ mod tests {
             }
         }
         let wb = res.borrow().vp.as_ref().unwrap().as_shot_wb().unwrap();
-        let code = |v: f64, c: usize| 255.0 * crate::deep_worker::tests::oetf((v as f32 * wb[c]).clamp(0.0, 1.0)) as f64;
+        let code = |v: f64, c: usize| 255.0 * oetf((v as f32 * wb[c]).clamp(0.0, 1.0)) as f64;
         eprintln!("{} dark flat patches; white balance {wb:?}", picks.len());
         for (c, name) in ["red", "green", "blue"].into_iter().enumerate() {
             eprintln!("{name}: off {:.5} on {:.5} (sensor units); codes off {:.2} on {:.2}, change {:+.2}", off[c], on[c], code(off[c], c), code(on[c], c), code(on[c], c) - code(off[c], c));
+        }
+        res.borrow_mut().end_photo();
+    }
+
+    /// #933 the mean restore on a real raw (Tech Lead's ruling): STORYLIGHT_DEEP_RAW (a copy on E:, read only), STORYLIGHT_DEEP_MODEL. For 60
+    /// dark flat 64 x 64 patches chosen on the SIGNED mosaic (the model blind), a 512 tile around each is run through the model with no restore
+    /// and with sigma 16, 32 and 64; per channel the remaining bias against the sensor's true mean (8-bit codes, after white balance and the sRGB curve),
+    /// the blotchiness (the spread of the 32 x 32 block means over the patches) for the input, the model's answer and each restore, how many
+    /// photosites the reference left out as hot, and a dark/bright edge's profile (a restore must not overshoot it by a code). Prints only.
+    #[test]
+    #[ignore = "GPU, DirectML model and a real raw on E:"]
+    fn the_mean_restore_on_a_real_raw_bias_blotches_and_halo() {
+        use storylight_vision::restore::{Mosaic, TileMap};
+        let _lock = export::engine_test_lock();
+        let raw_path = PathBuf::from(std::env::var("STORYLIGHT_DEEP_RAW").expect("STORYLIGHT_DEEP_RAW"));
+        let model = model_path().expect("STORYLIGHT_DEEP_MODEL");
+        let cancel = CancelFlag::default();
+        let res = RefCell::new(Real::new());
+        let decoded = Viewport::decode_raw(&raw_path, None, &cancel, false).unwrap();
+        let (fw, fh) = decoded.frame_extent();
+        let (fw, fh) = (fw as usize, fh as usize);
+        res.borrow_mut().begin(&raw_path, decoded, model, cancel.clone());
+        res.borrow_mut().strip([0, 0, 64, 64]).unwrap(); // makes the engine
+        let wb = res.borrow().vp.as_ref().unwrap().as_shot_wb().unwrap();
+        let code = |v: f64, c: usize| 255.0 * crate::deep_worker::tests::oetf((v as f32 * wb[c]).clamp(0.0, 1.0)) as f64;
+        // the mosaic's own view (copied out of the borrow so the engine can be used meanwhile)
+        let (m_data, m_w, m_h, black, inv, red, blue) = {
+            let r = res.borrow();
+            let m = r.decoded.as_ref().unwrap().signed_mosaic().expect("a plain Bayer raw");
+            (m.0.to_vec(), m.1, m.2, m.3, m.4, m.5, m.6)
+        };
+        let mosaic = Mosaic { data: &m_data, w: m_w, h: m_h, black, inv_range: inv, red, blue };
+        let all_mean = |x: usize, y: usize, w: usize, h: usize| (0..3).map(|c| mosaic.true_mean([x, y, w, h], c)).sum::<f64>() / 3.0;
+        // patches: dark and flat, the tile around them inside the frame
+        let mut found: Vec<(usize, usize)> = Vec::new();
+        let mut edge: Option<(usize, usize)> = None;
+        for by in (288..fh.saturating_sub(352)).step_by(64) {
+            for bx in (288..fw.saturating_sub(352)).step_by(64) {
+                let blocks: Vec<f64> = (0..64).map(|i| all_mean(bx + (i % 8) * 8, by + (i / 8) * 8, 8, 8)).collect();
+                let mean = blocks.iter().sum::<f64>() / 64.0;
+                let sd = (blocks.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / 64.0).sqrt();
+                if mean > 0.002 && mean < 0.03 && sd < 0.004 {
+                    found.push((bx, by));
+                }
+                // a dark/bright vertical edge: this patch dark, the one to its right at least 8x brighter and bright in absolute terms
+                if edge.is_none() && mean < 0.01 && sd < 0.004 && bx + 128 <= fw {
+                    let right = all_mean(bx + 64, by, 64, 64);
+                    if right > 0.15 && right > 8.0 * mean.max(0.002) {
+                        edge = Some((bx + 64, by));
+                    }
+                }
+            }
+        }
+        assert!(found.len() >= 60, "dark flat patches: {}", found.len());
+        let step = found.len() / 60;
+        let picks: Vec<(usize, usize)> = found.iter().step_by(step).take(60).copied().collect();
+        eprintln!("{} candidate patches, 60 used; white balance {wb:?}; edge at {edge:?}", found.len());
+        let sigmas: [Option<f32>; 4] = [None, Some(16.0), Some(32.0), Some(64.0)];
+        let names = ["no restore", "sigma 16", "sigma 32", "sigma 64"];
+        // sums over the patches: [variant][channel] of the centre's mean, and the block means of each variant, plus the input's
+        let mut centre = vec![[0.0f64; 3]; 4];
+        let mut truth = [0.0f64; 3];
+        let mut blocks_in: Vec<[f64; 3]> = Vec::new();
+        let mut blocks_v: Vec<Vec<[f64; 3]>> = vec![Vec::new(); 4];
+        res.borrow_mut().hot_left_out = 0;
+        for (bx, by) in &picks {
+            let (x0, y0) = (bx + 32 - 256, by + 32 - 256);
+            let tile = res.borrow_mut().strip([x0 as u32, y0 as u32, 512, 512]).unwrap();
+            for c in 0..3 {
+                truth[c] += mosaic.true_mean([*bx, *by, 64, 64], c) / picks.len() as f64;
+            }
+            let block_means = |t: &[f32]| -> Vec<[f64; 3]> {
+                let mut out = Vec::new();
+                for (qx, qy) in [(224usize, 224usize), (256, 224), (224, 256), (256, 256)] {
+                    let mut s = [0.0f64; 3];
+                    for y in qy..qy + 32 {
+                        for x in qx..qx + 32 {
+                            for c in 0..3 {
+                                s[c] += t[(y * 512 + x) * 3 + c] as f64 / 1024.0;
+                            }
+                        }
+                    }
+                    out.push(s);
+                }
+                out
+            };
+            blocks_in.extend(block_means(&tile));
+            for (k, sigma) in sigmas.iter().enumerate() {
+                res.borrow_mut().restore_sigma = *sigma;
+                res.borrow_mut().tile_origin(&TileMap { x0, y0, w: fw, rows: 512 });
+                let out = res.borrow_mut().denoise(&tile).unwrap();
+                let bm = block_means(&out);
+                for b in &bm {
+                    for c in 0..3 {
+                        centre[k][c] += b[c] / 4.0 / picks.len() as f64;
+                    }
+                }
+                blocks_v[k].extend(bm);
+            }
+        }
+        let hot = res.borrow().hot_left_out;
+        eprintln!("photosites left out as hot, over {} tiles x 3 sigmas: {hot}", picks.len());
+        for (k, name) in names.iter().enumerate() {
+            let line: Vec<String> = ["red", "green", "blue"]
+                .iter()
+                .enumerate()
+                .map(|(c, n)| format!("{n} {:+.2}", code(centre[k][c], c) - code(truth[c], c)))
+                .collect();
+            eprintln!("bias against the sensor's true mean (codes): {name}: {}", line.join(", "));
+        }
+        let spread = |b: &[[f64; 3]], c: usize| {
+            let m = b.iter().map(|x| x[c]).sum::<f64>() / b.len() as f64;
+            (b.iter().map(|x| (x[c] - m).powi(2)).sum::<f64>() / b.len() as f64).sqrt()
+        };
+        let base: Vec<f64> = (0..3).map(|c| spread(&blocks_v[0], c)).collect();
+        eprintln!("blotchiness (spread of {} 32x32 block means, sensor units x 1e-4): input {:.2}/{:.2}/{:.2}", blocks_in.len(), spread(&blocks_in, 0) * 1e4, spread(&blocks_in, 1) * 1e4, spread(&blocks_in, 2) * 1e4);
+        for (k, name) in names.iter().enumerate() {
+            let s: Vec<f64> = (0..3).map(|c| spread(&blocks_v[k], c)).collect();
+            eprintln!("  {name}: {:.2}/{:.2}/{:.2}  (against the model's own: {:+.1}% / {:+.1}% / {:+.1}%)", s[0] * 1e4, s[1] * 1e4, s[2] * 1e4, 100.0 * (s[0] / base[0] - 1.0), 100.0 * (s[1] / base[1] - 1.0), 100.0 * (s[2] / base[2] - 1.0));
+        }
+        // the edge: a 1-D profile across it, the restore against the model's own answer, green channel in codes
+        if let Some((ex, ey)) = edge {
+            let (x0, y0) = (ex.saturating_sub(256).min(fw - 512), (ey + 32).saturating_sub(256).min(fh - 512));
+            let tile = res.borrow_mut().strip([x0 as u32, y0 as u32, 512, 512]).unwrap();
+            let profile = |t: &[f32]| -> Vec<f64> { (0..512).map(|x| (200..264).map(|y| t[(y * 512 + x) * 3 + 1] as f64).sum::<f64>() / 64.0).collect() };
+            let mut plain = Vec::new();
+            for sigma in sigmas {
+                res.borrow_mut().restore_sigma = sigma;
+                res.borrow_mut().tile_origin(&TileMap { x0, y0, w: fw, rows: 512 });
+                let out = res.borrow_mut().denoise(&tile).unwrap();
+                let p = profile(&out);
+                if sigma.is_none() {
+                    plain = p;
+                    continue;
+                }
+                let (lo, hi) = (plain.iter().copied().fold(f64::MAX, f64::min), plain.iter().copied().fold(f64::MIN, f64::max));
+                let over_env = p.iter().map(|v| (code(*v - hi, 1) + 0.0).max(code(lo - *v, 1))).fold(0.0f64, f64::max);
+                let near: f64 = (0..512).filter(|x| (*x as isize - (ex - x0) as isize).abs() < 48).map(|x| (code(p[x].max(0.0), 1) - code(plain[x].max(0.0), 1)).abs()).fold(0.0, f64::max);
+                let far: f64 = (0..512).filter(|x| (*x as isize - (ex - x0) as isize).abs() > 128).map(|x| (code(p[x].max(0.0), 1) - code(plain[x].max(0.0), 1)).abs()).fold(0.0, f64::max);
+                let overshoot = (0..512)
+                    .map(|x| {
+                        let (a, b) = (code(p[x].max(0.0), 1), code(plain[x].max(0.0), 1));
+                        let d = (a - b).abs();
+                        if (ex as isize - x0 as isize - x as isize).abs() < 48 { d } else { 0.0 }
+                    })
+                    .fold(0.0, f64::max);
+                eprintln!("edge at x {ex}, y {ey} (green, codes): sigma {:?}: the restore moves the profile by at most {near:.2} within 48 px of the edge, {far:.2} beyond 128 px; past the model's own envelope {over_env:.2}; local max change {overshoot:.2}", sigma.unwrap());
+            }
+        } else {
+            eprintln!("no dark/bright vertical edge found in this frame");
         }
         res.borrow_mut().end_photo();
     }

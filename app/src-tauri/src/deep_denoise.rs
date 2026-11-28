@@ -59,6 +59,8 @@ pub trait Resources {
     fn denoise(&mut self, tile: &[f32]) -> Result<Vec<f32>>;
     /// Let go of the engine and the model: their graphics memory is free when this returns.
     fn release(&mut self);
+    /// Where the next tile's pixels come from in the frame (the mean restore reads the sensor's own values there).
+    fn tile_origin(&mut self, _map: &storylight_vision::restore::TileMap) {}
 }
 
 /// How a run ended.
@@ -81,6 +83,9 @@ struct Model<'a, R: Resources>(&'a RefCell<R>);
 impl<R: Resources> Denoiser for Model<'_, R> {
     fn denoise_tile(&mut self, tile: &[f32]) -> Result<Vec<f32>> {
         self.0.borrow_mut().denoise(tile)
+    }
+    fn tile_origin(&mut self, map: &storylight_vision::restore::TileMap) {
+        self.0.borrow_mut().tile_origin(map);
     }
 }
 
