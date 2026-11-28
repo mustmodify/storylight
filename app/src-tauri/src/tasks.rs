@@ -502,8 +502,15 @@ static DECODE_HEALTHY: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 
 /// Is this photo's path on a drive thumbnails have been measured on?
 fn drive_measured(photo: &str) -> bool {
-    let drive = photo.get(..2).unwrap_or("");
-    MEASURED_DRIVES.iter().any(|d| d.eq_ignore_ascii_case(drive))
+    // an extended-length path (\\?\E:\...) names the drive after its prefix; a network path (\\server\..., \\?\UNC\...) names none
+    let p = photo.strip_prefix("\\\\?\\").unwrap_or(photo);
+    let b = p.as_bytes();
+    // "X:" followed by a separator: "E:a.arw" is relative to a drive's current folder, which we do not read as a place on the drive
+    if b.len() < 3 || b[1] != b':' || !(b[2] == b'\\' || b[2] == b'/') || !b[0].is_ascii_alphabetic() {
+        return false;
+    }
+    let drive = format!("{}:", b[0] as char);
+    MEASURED_DRIVES.iter().any(|d| d.eq_ignore_ascii_case(&drive))
 }
 
 /// How many permits a thumbnail of `photo` may use on the decode gate: the ceiling on a measured drive while the machine is healthy, the floor
@@ -524,8 +531,24 @@ fn decode_limit_now(photo: Option<&str>) -> usize {
 /// The health sample says the processor is in `band`: record whether thumbnails may use the ceiling, and serve waiters at once when it rose.
 pub fn note_decode_band(band: Band) {
     let healthy = matches!(band, Band::Teal | Band::Green);
-    if DECODE_HEALTHY.swap(healthy, std::sync::atomic::Ordering::SeqCst) != healthy && healthy && crate::ranked_gate::ranked_on() {
+    let was = DECODE_HEALTHY.swap(healthy, std::sync::atomic::Ordering::SeqCst);
+    if !crate::ranked_gate::ranked_on() {
+        return; // the switch is off: nothing here changes what runs, so nothing is logged
+    }
+    if let Some(line) = decode_limit_note(was, healthy) {
+        applog::sys(&line); // once per band change, so the log shows when the ceiling was in use
+    }
+    if healthy && !was {
         GPU_RANKED.nudge();
+    }
+}
+
+/// The log line for a change of the decode limit's state (none when nothing changed).
+fn decode_limit_note(was: bool, now: bool) -> Option<String> {
+    match (was, now) {
+        (false, true) => Some(format!("decode limit {DECODE_CEILING} (floor {DECODE_FLOOR}, ceiling {DECODE_CEILING} on measured drives): processor healthy")),
+        (true, false) => Some(format!("decode limit {DECODE_FLOOR}: processor no longer healthy")),
+        _ => None,
     }
 }
 
@@ -1713,6 +1736,31 @@ mod decode_limit_tests {
         assert_eq!(decode_limit(Some("E:\\a.arw"), false), DECODE_FLOOR, "not healthy: today's four");
         assert_eq!(decode_limit(None, true), DECODE_FLOOR);
         assert_eq!((DECODE_FLOOR, DECODE_CEILING), (4, 6));
+    }
+
+    /// The drive check on odd paths: anything it does not recognise as a measured drive is the floor.
+    #[test]
+    fn odd_paths_are_recognised_or_get_the_floor() {
+        let at = |p: &str| decode_limit(Some(p), true);
+        assert_eq!(at("\\\\server\\share\\a.arw"), DECODE_FLOOR, "a network path (UNC)");
+        assert_eq!(at("\\\\?\\UNC\\server\\share\\a.arw"), DECODE_FLOOR, "an extended-length network path");
+        assert_eq!(at("\\\\?\\E:\\Photography\\a.arw"), DECODE_CEILING, "an extended-length path on E:");
+        assert_eq!(at("\\\\?\\M:\\a.arw"), DECODE_FLOOR, "an extended-length path on M:");
+        assert_eq!(at("Photography\\a.arw"), DECODE_FLOOR, "a relative path");
+        assert_eq!(at("E:a.arw"), DECODE_FLOOR, "a path relative to the drive's current folder");
+        assert_eq!(at("E:"), DECODE_FLOOR);
+        assert_eq!(at(""), DECODE_FLOOR);
+        assert_eq!(at("E"), DECODE_FLOOR);
+        assert_eq!(at("é:\\a.arw"), DECODE_FLOOR, "no panic on a multi-byte start");
+    }
+
+    /// The limit decision is logged once per band change, not per request.
+    #[test]
+    fn the_limit_decision_is_logged_on_a_band_change_only() {
+        assert_eq!(decode_limit_note(false, true), Some("decode limit 6 (floor 4, ceiling 6 on measured drives): processor healthy".to_string()));
+        assert_eq!(decode_limit_note(true, false), Some("decode limit 4: processor no longer healthy".to_string()));
+        assert_eq!(decode_limit_note(true, true), None, "no change, no line");
+        assert_eq!(decode_limit_note(false, false), None);
     }
 }
 
