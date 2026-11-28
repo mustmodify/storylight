@@ -203,6 +203,7 @@ fn shadow_place_in(f: &Focus, subject_kind: &str, subject: &str, collection: &st
                     let open = f.open.contains(b.as_str());
                     facts.now = (open && f.develop) || f.waiting.contains(b.as_str()); // the photo in front, or one the page shows a hole for
                     facts.on_screen = open || f.visible.contains_key(b.as_str());
+                    facts.assistant_call = crate::mcp_calls::waits_on(b.as_str(), collection); // an assistant's outstanding call names it (place 4)
                 });
             }
             facts.this_collection = !collection.is_empty() && open_collection.is_some_and(|c| canon_eq(collection, c));
@@ -210,6 +211,7 @@ fn shadow_place_in(f: &Focus, subject_kind: &str, subject: &str, collection: &st
         "collection" => {
             facts.has_subject = !subject.is_empty();
             facts.this_collection = !subject.is_empty() && open_collection.is_some_and(|c| canon_eq(subject, c));
+            facts.assistant_call = !subject.is_empty() && crate::mcp_calls::waits_on("", subject);
         }
         _ => {}
     }
@@ -218,7 +220,7 @@ fn shadow_place_in(f: &Focus, subject_kind: &str, subject: &str, collection: &st
 
 /// Whether `raw` is `canonical` once canonicalised ([`canon_into`]'s rules: forward slashes, ASCII lower case, no trailing separator),
 /// without building the canonical form.
-fn canon_eq(raw: &str, canonical: &str) -> bool {
+pub(crate) fn canon_eq(raw: &str, canonical: &str) -> bool {
     let mut end = raw.len();
     while end > 0 && matches!(raw.as_bytes()[end - 1], b'/' | b'\\') {
         end -= 1;
@@ -1437,6 +1439,23 @@ mod tests {
         assert_eq!(shadow_place_in(&library, "collection", "c:/b", ""), Place::Elsewhere);
         assert_eq!(shadow_place_in(&library, "none", "", ""), Place::Upkeep);
         assert_eq!(shadow_place_in(&library, "photo", "", ""), Place::Upkeep, "a photo job that names nothing has no subject");
+    }
+
+    /// #986 A3-0: an assistant's outstanding call that names a photo of another collection makes it place 4 (it was 6); a call on the open collection's photo
+    /// that is not on screen is still place 4 (not 5); a photo on screen stays place 2.
+    #[test]
+    fn an_outstanding_assistant_call_gives_its_photos_place_four() {
+        use storylight_metrics::place::Place;
+        let focus = Focus { open: ["c:/a3work/a/1.cr3".to_string()].into(), visible: Default::default(), collection: Some("c:/a3work/a".into()), develop: false, waiting: Default::default(), next: Default::default() };
+        assert_eq!(shadow_place_in(&focus, "photo", "c:/a3work/b/7.cr3", "c:/a3work/b"), Place::Elsewhere, "before any call");
+        let conn = crate::mcp_calls::new_conn();
+        let call = crate::mcp_calls::begin_with(conn, crate::mcp_calls::Subject { collection: Some("c:/a3work/b".into()), photos: ["c:/a3work/b/7.cr3".to_string()].into() });
+        assert_eq!(shadow_place_in(&focus, "photo", "c:/a3work/b/7.cr3", "c:/a3work/b"), Place::AssistantCall, "the photo the call names");
+        assert_eq!(shadow_place_in(&focus, "photo", "c:/a3work/b/8.cr3", "c:/a3work/b"), Place::Elsewhere, "another photo of that collection");
+        assert_eq!(shadow_place_in(&focus, "photo", "c:/a3work/a/1.cr3", "c:/a3work/a"), Place::OnScreen, "on screen stays place 2 whatever calls are out");
+        drop(call);
+        assert_eq!(shadow_place_in(&focus, "photo", "c:/a3work/b/7.cr3", "c:/a3work/b"), Place::Elsewhere, "the call ended");
+        crate::mcp_calls::end_conn(conn);
     }
 
     /// #985: what one `sched_wait::record()` costs on the pop path with the shadow place in it (a short wait: no line is written, so this is
