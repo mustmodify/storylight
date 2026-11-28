@@ -447,11 +447,54 @@ static GPU_DECODE_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_ne
 pub enum Admission {
     Plain(tokio::sync::SemaphorePermit<'static>),
     Ranked(crate::ranked_gate::RankedPermit),
+    /// A deep-denoise strip: its place in the one-at-a-time deep line, and the graphics permit it holds while it runs (#987 B4).
+    Deep(crate::ranked_gate::RankedPermit, crate::ranked_gate::RankedPermit),
 }
 
 /// The same four permits as [`GPU_DECODE_SEM`], handed to the best-placed waiter instead of the first (#987). Used instead of it, never
 /// beside it, so there are never more than four.
 static GPU_RANKED: crate::ranked_gate::RankedGate = crate::ranked_gate::RankedGate::new(4, crate::work::permit_rank, storylight_metrics::place::PASS_OVER_CAP);
+
+/// How many graphics jobs (the render fill, `rendered://`, deep denoise) run at once when ranked permits are on (#987 B4). Slice 5 of #980
+/// measured one render fill as HEAVY on the frame stand-in, so more than a couple only fights the frame; a thumbnail is FREE up to four.
+/// One number, set by the Tech Lead's budget; the decode gate keeps today's four.
+pub const GRAPHICS_PERMITS: usize = 2;
+
+/// The graphics gate: its own permits, so a run of fills and renders never holds the ones thumbnails wait for (and the other way round).
+/// Used only when [`crate::ranked_gate::ranked_on`]; with the switch off the one plain semaphore of four serves both, as before.
+static GRAPHICS_RANKED: crate::ranked_gate::RankedGate = crate::ranked_gate::RankedGate::new(GRAPHICS_PERMITS, crate::work::permit_rank, storylight_metrics::place::PASS_OVER_CAP);
+
+/// How many deep-denoise strips hold graphics permits at once. A strip holds its permit for a long time, so two of them would leave the
+/// on-screen renders and fills none; one leaves them the other (#987 B4, Code Reviewer).
+pub const DEEP_PERMITS: usize = 1;
+
+/// The deep-denoise line: a strip takes a place here BEFORE it asks the graphics gate, so at most [`DEEP_PERMITS`] of the graphics permits are ever held by strips.
+static DEEP_RANKED: crate::ranked_gate::RankedGate = crate::ranked_gate::RankedGate::new(DEEP_PERMITS, crate::work::permit_rank, storylight_metrics::place::PASS_OVER_CAP);
+
+/// A permit from the ranked gates for `kind` (the switch is on): deep denoise through its own line first, everything else through its gate.
+async fn acquire_ranked(kind: &str, photo: Option<&str>) -> Admission {
+    if kind == "deep-denoise" {
+        let deep = DEEP_RANKED.acquire(photo).await;
+        Admission::Deep(deep, GRAPHICS_RANKED.acquire(photo).await)
+    } else {
+        Admission::Ranked(ranked_gate_for(kind).acquire(photo).await)
+    }
+}
+
+/// Work that draws on the graphics card, by what is waiting: the rendered picture, the render fill, the deep denoise. A thumbnail miss (and
+/// anything else) is a decode.
+fn is_graphics(kind: &str) -> bool {
+    matches!(kind, "rendered" | "fill" | "deep-denoise")
+}
+
+/// The ranked gate a waiter of this kind joins.
+fn ranked_gate_for(kind: &str) -> &'static crate::ranked_gate::RankedGate {
+    if is_graphics(kind) {
+        &GRAPHICS_RANKED
+    } else {
+        &GPU_RANKED
+    }
+}
 
 /// Acquire an admission permit for `resource`, held for as long as the returned
 /// guard lives. Uncapped resources return `None` immediately (nothing to hold).
@@ -473,7 +516,7 @@ pub async fn acquire_as(resource: Resource, kind: &'static str, photo: Option<&s
                 crate::sched_wait::note_run(kind, p); // #985: a cold decode of this kind for this photo, and was it done before
             }
             let permit = if crate::ranked_gate::ranked_on() {
-                Some(Admission::Ranked(GPU_RANKED.acquire(photo).await))
+                Some(acquire_ranked(kind, photo).await)
             } else {
                 GPU_DECODE_SEM.acquire().await.ok().map(Admission::Plain)
             };
@@ -1521,12 +1564,16 @@ mod throttle_tests {
         let at_start = waiters();
         let full = std::sync::Arc::new(AtomicBool::new(false));
         let items = std::sync::Arc::new(AtomicUsize::new(0));
-        let pass = |writes: bool| {
+        // `fill_at`: the pass itself fills the disk once that many items are done. The test thread cannot do it in time on a loaded machine: it
+        // is descheduled while the whole pass (8 x 10 ms) runs to its end, nothing ever waits, and the wait below ends only at its 60 s cap.
+        let pass = |writes: bool, fill_at: usize| {
             let (f, n) = (full.clone(), items.clone());
             std::thread::spawn(move || {
                 for _ in 0..8 {
                     throttle_with(Resource::IndexCpu, Class::Chore, u64::MAX, writes, &|| f.load(Relaxed), &|| Band::Green, Duration::from_millis(5), Duration::from_millis(1), Duration::ZERO);
-                    n.fetch_add(1, Relaxed);
+                    if n.fetch_add(1, Relaxed) + 1 == fill_at {
+                        f.store(true, Relaxed);
+                    }
                     std::thread::sleep(Duration::from_millis(10)); // the item's work
                 }
             })
@@ -1541,14 +1588,14 @@ mod throttle_tests {
         };
         // a pass that only reads is not stopped by a full disk
         full.store(true, Relaxed);
-        pass(false).join().unwrap();
+        pass(false, usize::MAX).join().unwrap();
         assert_eq!(items.load(Relaxed), 8, "a reading pass ran to the end on a full disk");
         // a writing pass: admitted with room, stops at its next item when the disk fills
         items.store(0, Relaxed);
         full.store(false, Relaxed);
-        let worker = pass(true);
+        let worker = pass(true, 3);
         wait_until(&|| items.load(Relaxed) >= 3);
-        full.store(true, Relaxed);
+        std::thread::sleep(Duration::from_millis(300)); // the test thread descheduled for 300 ms: the pass is parked all the same
         wait_until(&|| waiters() == at_start + 1);
         std::thread::sleep(Duration::from_millis(60)); // let any item already past the check finish
         let parked_at = items.load(Relaxed);
@@ -1607,6 +1654,66 @@ mod throttle_tests {
         // Memory can throttle even when the CPU is idle (a RAM-tight machine).
         let s = health(4.0, 0.5).score_for(Resource::IndexCpu);
         assert_eq!(s.band(), Band::Red, "low memory drags the CPU score to red");
+    }
+}
+
+#[cfg(test)]
+mod graphics_gate_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// The tests share the gates (statics), so they take turns.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// #987 B4: the render fill, rendered:// and deep denoise are graphics; a thumbnail miss and anything unnamed are decodes.
+    #[test]
+    fn kinds_are_sorted_into_the_decode_and_the_graphics_gate() {
+        for k in ["rendered", "fill", "deep-denoise"] {
+            assert!(std::ptr::eq(ranked_gate_for(k), &GRAPHICS_RANKED), "{k} is graphics");
+        }
+        for k in ["thumb", "other", ""] {
+            assert!(std::ptr::eq(ranked_gate_for(k), &GPU_RANKED), "{k} is decode");
+        }
+        assert!(!std::ptr::eq(&GPU_RANKED, &GRAPHICS_RANKED));
+    }
+
+    /// Deep denoise holds at most one of the graphics permits: with a strip running and a second strip waiting, an on-screen render still gets a
+    /// permit at once.
+    #[test]
+    fn a_deep_denoise_strip_leaves_the_on_screen_render_a_graphics_permit() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let strip = acquire_ranked("deep-denoise", Some("a")).await;
+            let second = tokio::time::timeout(Duration::from_millis(100), acquire_ranked("deep-denoise", Some("b"))).await;
+            assert!(second.is_err(), "a second strip waits its turn");
+            assert_eq!(GRAPHICS_RANKED.in_flight(), 1, "so the strips hold one of the graphics permits");
+            let render = tokio::time::timeout(Duration::from_millis(1000), acquire_ranked("rendered", Some("c"))).await;
+            assert!(render.is_ok(), "and the render gets the other one at once");
+            drop(render);
+            drop(strip);
+        });
+    }
+
+    /// A flood of fills fills only the graphics gate: a thumbnail still gets a permit at once, and graphics never runs more than its number.
+    #[test]
+    fn a_flood_of_fills_never_holds_a_thumbnails_permit() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let decode_before = GPU_RANKED.in_flight();
+            let mut held = Vec::new();
+            for _ in 0..GRAPHICS_PERMITS {
+                held.push(ranked_gate_for("fill").acquire(None).await);
+            }
+            assert_eq!(GRAPHICS_RANKED.in_flight(), GRAPHICS_PERMITS, "graphics is full");
+            assert_eq!(GPU_RANKED.in_flight(), decode_before, "and decode has not lost a permit");
+            let more_fill = tokio::time::timeout(Duration::from_millis(100), ranked_gate_for("rendered").acquire(None)).await;
+            assert!(more_fill.is_err(), "a further graphics job waits");
+            let thumb = tokio::time::timeout(Duration::from_millis(1000), ranked_gate_for("thumb").acquire(None)).await;
+            assert!(thumb.is_ok(), "a thumbnail does not");
+            drop(held);
+        });
     }
 }
 

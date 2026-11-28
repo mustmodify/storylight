@@ -42,6 +42,8 @@ pub mod photo_collection;
 pub mod photo_delete;
 pub mod photo_remove;
 pub mod photo_export;
+pub mod handlers;
+pub mod mcp_tools;
 pub mod queries;
 pub mod vibe;
 pub mod stack;
@@ -110,6 +112,8 @@ pub enum Store {
     Tasks,
     /// The app's own files outside the library: logs, traces, the flight recorder.
     Logs,
+    /// Something of the user's outside Storylight's own folders and the photos: the OS clipboard, another program's config.
+    Outside,
 }
 
 /// Whose is the result: somebody's decision, which only they can make again, or something worked out from other things.
@@ -477,6 +481,70 @@ mod tests {
         }
     }
 
+    /// #988 sha 4: `crates/mcp-proxy/tools.json` (the relay's fallback list) is what `mcp_tools::TOOLS` writes: the tools' names, descriptions and schemas
+    /// are written once. With `STORYLIGHT_WRITE_TOOLS=1` the test writes the file instead of comparing. The facts of each tool agree as the rows' do.
+    #[test]
+    fn the_tools_file_is_what_the_table_writes() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/mcp-proxy/tools.json");
+        let want = mcp_tools::tools_json();
+        if std::env::var_os("STORYLIGHT_WRITE_TOOLS").is_some() {
+            std::fs::write(&path, serde_json::to_string_pretty(&want).unwrap() + "\n").unwrap();
+        }
+        let have: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(have, want, "crates/mcp-proxy/tools.json is not what commands/mcp_tools.rs says: regenerate it (see that file's header)");
+        let mut names: Vec<_> = mcp_tools::TOOLS.iter().map(|t| t.name).collect();
+        names.sort();
+        assert!(names.windows(2).all(|w| w[0] != w[1]), "a tool is listed twice");
+        for t in mcp_tools::TOOLS {
+            let e = t.effects;
+            if e.writes.is_empty() {
+                assert!(e.kept == Kept::Recomputable && e.undo == Undo::Not, "'{}' writes nothing, so nothing of it is kept or undone", t.name);
+            }
+            if e.undo == Undo::Undoable {
+                assert!(e.writes.contains(&Store::Catalog) && e.kept == Kept::Decision, "'{}' is undoable, so it writes the catalog as a decision", t.name);
+            }
+            if t.name.ends_with("_get") || t.name.ends_with("_list") {
+                assert!(e.kept == Kept::Recomputable && !e.writes.iter().any(|w| matches!(w, Store::Catalog | Store::PhotoFiles)), "'{}' only reads", t.name);
+            }
+        }
+    }
+
+    /// #988 sha 3b: `handlers::HANDLERS` is the list of `generate_handler!` in main.rs, entry for entry, so a handler cannot be added without its
+    /// facts and a table entry cannot outlive its handler; and each entry's facts agree with each other as the rows' do.
+    #[test]
+    fn the_handler_table_is_the_handler_list_of_main_rs() {
+        let main = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
+        let from = main.find("generate_handler![").expect("main.rs registers handlers") + "generate_handler![".len();
+        let block = &main[from..from + main[from..].find("])").unwrap()];
+        let mut listed: Vec<String> = block
+            .lines()
+            .map(|l| l.split("//").next().unwrap().trim().trim_end_matches(',').trim())
+            .filter(|l| !l.is_empty())
+            .map(|l| l.rsplit("::").next().unwrap().to_string())
+            .collect();
+        let mut table: Vec<String> = handlers::HANDLERS.iter().map(|(n, _)| n.to_string()).collect();
+        listed.sort();
+        table.sort();
+        assert!(listed.len() > 100, "the block was read ({} entries)", listed.len());
+        let dup: Vec<_> = table.windows(2).filter(|w| w[0] == w[1]).collect();
+        assert!(dup.is_empty(), "a handler is listed twice: {dup:?}");
+        let missing: Vec<_> = listed.iter().filter(|n| !table.contains(n)).collect();
+        let stale: Vec<_> = table.iter().filter(|n| !listed.contains(n)).collect();
+        assert!(missing.is_empty(), "handlers with no facts in commands/handlers.rs: {missing:?}");
+        assert!(stale.is_empty(), "entries of commands/handlers.rs that main.rs no longer registers: {stale:?}");
+        for (name, e) in handlers::HANDLERS {
+            if e.writes.is_empty() {
+                assert!(e.kept == Kept::Recomputable && e.undo == Undo::Not, "'{name}' writes nothing, so nothing of it is kept or undone");
+            }
+            if e.undo == Undo::Undoable {
+                assert!(e.writes.contains(&Store::Catalog) && e.kept == Kept::Decision, "'{name}' is undoable, so it writes the catalog as a decision");
+            }
+            if e.writes == [Store::Window] {
+                assert!(e.kept == Kept::Recomputable && e.undo == Undo::Not, "'{name}' only moves the window's state, which is nobody's decision");
+            }
+        }
+    }
+
     /// #988: a row that reaches a catalog call that dirties a sidecar (the flag, a develop edit, a label, a label's name, a caption, moved files:
     /// each sets `xmp_dirty`, and the writer rewrites the .xmp beside the photo at its next drain) lists PhotoFiles. Keyed on the CAUSE, read from the
     /// source of each command module, not on the topic's prefix: a row named otherwise (a label, a caption, an Auto) dirties sidecars as well.
@@ -512,7 +580,7 @@ mod tests {
             .unwrap()
             .lines()
             .filter_map(|l| l.strip_prefix("pub mod ").map(|m| m.trim_end_matches(';').to_string()))
-            .filter(|m| m != "list")
+            .filter(|m| !matches!(m.as_str(), "list" | "handlers" | "mcp_tools")) // tables: their words name the calls, they make none
             .collect();
         for m in &modules {
             if reaches(m) {
