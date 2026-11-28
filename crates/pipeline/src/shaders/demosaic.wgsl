@@ -683,7 +683,9 @@ fn develop(raw: vec3<f32>) -> vec3<f32> {
     let peak = max(wb_cam.r, max(wb_cam.g, wb_cam.b));
     // A float raw (an HDR merge) has no clipped sensor values: what is near 1.0 is
     // real radiance, kept as it is (the CPU path does the same).
-    let cw = select(smoothstep(vec3<f32>(0.95), vec3<f32>(1.0), vec3<f32>(r, g, b)), vec3<f32>(0.0), dp.black_range.z > 0.5);
+    // The clip level: 1.0, the stated white, unless the body has a real top above it (#1000: the R5; black_range.w, 0 = none).
+    let clip = select(1.0, dp.black_range.w, dp.black_range.w > 0.0);
+    let cw = select(smoothstep(vec3<f32>(0.95 * clip), vec3<f32>(clip), vec3<f32>(r, g, b)), vec3<f32>(0.0), dp.black_range.z > 0.5);
     let cam = mix(wb_cam, vec3<f32>(peak), cw);
 
     var srgb: vec3<f32>;

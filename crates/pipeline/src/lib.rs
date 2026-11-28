@@ -5659,7 +5659,9 @@ fn demosaic_uniform(
     u.wb = [wr * gain, gain, wb_ * gain, 0.0];
     // A float raw's samples reach the GPU as half floats (`DecodedRaw::bayer`).
     let float = matches!(raw.data, rawler::RawImageData::Float(_)) as u32 as f32;
-    u.black_range = [black, 1.0 / range, float, 0.0];
+    // w = the clip level when the body has a real top above its stated white (#1000), else 0 (the shader reads 0 as 1.0)
+    let clip = highlight_clip(raw, black, white);
+    u.black_range = [black, 1.0 / range, float, if clip > 1.0 { clip } else { 0.0 }];
     u.cfa_dims = [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), half_w, half_h];
     u
 }
@@ -5899,11 +5901,42 @@ fn smoothstep01(e0: f32, e1: f32, x: f32) -> f32 {
 /// term, so dehaze and the clipping histogram are unaffected.
 ///
 /// Mirrored exactly in `demosaic.wgsl`; the GPU/CPU parity tests enforce it.
+/// The sensor's real top where the file's stated white level is below it (#1000): by body and stated white (the R5 states 14008 at ISO 100
+/// and 14888 at every other ISO). Measured on 243 R5 raws of E:\random (E:\research\1000\step1.md and E:\research\testset\lc-3): the samples
+/// pile up at 16382/16383 and the response is linear to within 1% (2% at ISO 100) up to about 15500-16000, so a sample between the stated white and
+/// the top is real light, not a clipped one. The value is the pile-up minus a margin (300 at ISO 100, where the top 2% drifts, 150 elsewhere). A
+/// body or white not listed has no entry: the stated white is its clip, as it always was (the 5D III's top is 189 above its stated white: 0.02 EV).
+pub(crate) fn real_top(make: &str, model: &str, stated_white: u32) -> Option<u32> {
+    const TABLE: &[(&str, &str, u32, u32)] = &[("Canon", "EOS R5", 14008, 16083), ("Canon", "EOS R5", 14888, 16233)];
+    // rawler names the model with the make in front ("Canon EOS R5"): take that off
+    let model = model.trim();
+    let model = if model.len() > make.len() && model[..make.len()].eq_ignore_ascii_case(make) { model[make.len()..].trim_start() } else { model };
+    TABLE.iter().find(|(ma, mo, w, _)| make.eq_ignore_ascii_case(ma) && model.eq_ignore_ascii_case(mo) && *w == stated_white).map(|e| e.3)
+}
+
+/// Where a channel counts as clipped, in the units of the normalised raw (1.0 = the stated white): 1.0 unless the body has a [`real_top`] above its
+/// stated white. Exposure is not touched: the raw is still normalised by the stated white; only the highlight reconstruction's clip test moves.
+pub(crate) fn highlight_clip(raw: &rawler::RawImage, black: f32, white: f32) -> f32 {
+    if matches!(raw.data, rawler::RawImageData::Float(_)) {
+        return 1.0;
+    }
+    match real_top(&raw.camera.make, &raw.camera.model, white as u32) {
+        Some(top) if top as f32 > white => (top as f32 - black) / (white - black).max(1.0),
+        _ => 1.0,
+    }
+}
+
 pub(crate) fn reconstruct_highlights(cam: [f32; 3], raw: [f32; 3]) -> [f32; 3] {
+    reconstruct_highlights_at(cam, raw, 1.0)
+}
+
+/// [`reconstruct_highlights`] with the clip level `clip` (1.0 = the stated white; [`highlight_clip`]): a channel counts as clipped from 0.95 of it.
+/// Mirrored in `demosaic.wgsl` (`black_range.w`, 0 = 1.0).
+pub(crate) fn reconstruct_highlights_at(cam: [f32; 3], raw: [f32; 3], clip: f32) -> [f32; 3] {
     let peak = cam[0].max(cam[1]).max(cam[2]);
     let mut out = cam;
     for c in 0..3 {
-        let w = smoothstep01(0.95, 1.0, raw[c]);
+        let w = smoothstep01(0.95 * clip, clip, raw[c]);
         out[c] = cam[c] * (1.0 - w) + peak * w;
     }
     out
@@ -5967,6 +6000,7 @@ pub fn demosaic_half_with(
 
     let mut out = vec![0f32; (w * h * 3) as usize];
     let norm = |v: f32| ((v - black) / range).max(0.0);
+    let clip = highlight_clip(raw, black, white);
 
     for y in 0..h as usize {
         for x in 0..w as usize {
@@ -5986,7 +6020,7 @@ pub fn demosaic_half_with(
             let cam = if matches!(raw.data, RawImageData::Float(_)) {
                 [r * wr, gval * wg, b * wb_]
             } else {
-                reconstruct_highlights([r * wr, gval * wg, b * wb_], [r, gval, b])
+                reconstruct_highlights_at([r * wr, gval * wg, b * wb_], [r, gval, b], clip)
             };
             let srgb = profile.apply(cam);
             out[i] = srgb[0];
@@ -10734,6 +10768,55 @@ mod tests {
         out
     }
 
+    /// #1000: with a clip level above 1.0 in black_range.w the GPU reconstruction clips at 0.95 of it, exactly as the CPU twin does; with 0 it is as before.
+    #[test]
+    fn gpu_demosaic_matches_cpu_math_with_a_real_top() {
+        let Some((device, queue)) = gpu_device() else {
+            crate::tests::no_gpu("DX12 adapter");
+            return;
+        };
+        let (full_w, full_h) = (8u32, 6u32);
+        let (w, h) = (full_w / 2, full_h / 2);
+        let black = 100.0f32;
+        let range = 3900.0f32;
+        let clip = 1.15f32;
+        // values from 0.8 to about 1.2 of the stated white, so some are below, some between, some above the real top
+        let data: Vec<u16> = (0..full_w * full_h).map(|i| (black + range * (0.8 + 0.4 * (i as f32 / (full_w * full_h) as f32))) as u16).collect();
+        let (wr, wg, wb_) = (2.1f32, 1.0f32, 1.4f32);
+        let cfa = rawler::CFA::new("RGGB");
+        let (r_off, b_off) = cfa_quad_offsets(&cfa);
+        for (wclip, cpu_clip) in [(clip, clip), (0.0, 1.0)] {
+            let uniform = DemosaicUniform {
+                wb: [wr, wg, wb_, 0.0],
+                black_range: [black, 1.0 / range, 0.0, wclip],
+                cfa_dims: [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), w, h],
+                cam_to_srgb: color::ColorProfile::passthrough().to_uniform_rows(),
+                ..<DemosaicUniform as bytemuck::Zeroable>::zeroed()
+            };
+            let gpu = run_gpu_demosaic(&device, &queue, &data, full_w, full_h, uniform, &[]);
+            let norm = |v: u16| ((v as f32 - black) / range).max(0.0);
+            let px = |dx: u32, dy: u32, x: u32, y: u32| data[((y * 2 + dy) * full_w + x * 2 + dx) as usize];
+            for y in 0..h {
+                for x in 0..w {
+                    let r = norm(px(r_off.0, r_off.1, x, y));
+                    let b = norm(px(b_off.0, b_off.1, x, y));
+                    let mut gsum = 0.0;
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        if (dx, dy) != (r_off.0, r_off.1) && (dx, dy) != (b_off.0, b_off.1) {
+                            gsum += norm(px(dx, dy, x, y));
+                        }
+                    }
+                    let g = gsum * 0.5;
+                    let expect = reconstruct_highlights_at([r * wr, g * wg, b * wb_], [r, g, b], cpu_clip);
+                    let i = ((y * w + x) * 4) as usize;
+                    for c in 0..3 {
+                        assert!((gpu[i + c] - expect[c]).abs() <= 0.002, "clip {wclip} pixel ({x},{y}) ch{c}: gpu {} vs cpu {}", gpu[i + c], expect[c]);
+                    }
+                }
+            }
+        }
+    }
+
     /// The GPU pass must match the CPU demosaic math for every CFA layout:
     /// black subtraction, range normalization, clamping at both ends, green
     /// averaging, and WB gains.
@@ -11979,5 +12062,71 @@ mod fills_tests {
             vp.device.poll(wgpu::PollType::Wait).expect("poll");
             eprintln!("{label}: taking them all back: {:.2} ms", t.elapsed().as_secs_f32() * 1000.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod real_top_tests {
+    use super::*;
+
+    /// The clip level of the R5 at ISO 100, as the table gives it: black 512, stated white 14008, real top 16083.
+    const C100: f32 = (16083.0 - 512.0) / (14008.0 - 512.0);
+
+    /// A channel above the stated white but below the real top is real light: it keeps its own value, where today it is lifted to the pixel's peak.
+    #[test]
+    fn a_ramp_above_the_stated_white_keeps_its_gradient_up_to_the_real_top() {
+        // red is the brightest after white balance (0.6 * 2.0 = 1.2); green is the one near the stated white
+        let mut last = 0.0f32;
+        for k in 0..=20 {
+            let g = 0.90 + 0.01 * k as f32; // 0.90 .. 1.10, all below 0.95 * C100 = 1.0963 except the last
+            let cam = [1.2, g, 0.4];
+            let today = reconstruct_highlights(cam, [0.6, g, 0.4]);
+            let now = reconstruct_highlights_at(cam, [0.6, g, 0.4], C100);
+            if g > 1.0 {
+                assert!(today[1] > g + 1e-4, "today it is lifted toward the peak at {g}");
+            }
+            if g < 0.95 * C100 {
+                assert_eq!(now[1], g, "now it keeps its own value at {g}");
+            }
+            assert!(now[1] >= last, "and never goes back down as the ramp rises");
+            last = now[1];
+        }
+        // at the real top it is clipped, as before: lifted to the peak
+        let at_top = reconstruct_highlights_at([1.2, C100, 0.4], [0.6, C100, 0.4], C100);
+        assert!((at_top[1] - 1.2).abs() < 1e-5, "{at_top:?}");
+    }
+
+    /// A body with no table entry (or 1.0): bit-identical to today at every value.
+    #[test]
+    fn with_no_entry_the_clip_level_is_the_stated_white_exactly() {
+        for k in 0..=240 {
+            let g = k as f32 * 0.005;
+            let (cam, raw) = ([1.2, g, 0.4], [0.6, g, 0.4]);
+            assert_eq!(reconstruct_highlights(cam, raw).map(f32::to_bits), reconstruct_highlights_at(cam, raw, 1.0).map(f32::to_bits));
+        }
+        assert_eq!(real_top("Canon", "EOS 5D Mark III", 15094), None, "the 5D III has no entry");
+        assert_eq!(real_top("Canon", "EOS R5", 14500), None, "an unlisted white of a listed body has none");
+        assert_eq!(real_top("Sony", "ILCE-7M4", 14008), None);
+    }
+
+    #[test]
+    fn the_r5_table_gives_the_measured_tops() {
+        assert_eq!(real_top("Canon", "EOS R5", 14008), Some(16083));
+        assert_eq!(real_top("canon", "eos r5", 14888), Some(16233));
+        assert_eq!(real_top("Canon", "Canon EOS R5", 14008), Some(16083), "as rawler names it");
+    }
+
+    /// A real R5 frame (when the experiment folder is there): its clip level is the table's, an integer raw only.
+    #[test]
+    fn a_real_r5_frame_gets_the_clip_level_from_its_own_make_model_and_white() {
+        let dir = std::path::Path::new("E:\\random");
+        let Some(file) = std::fs::read_dir(dir).ok().and_then(|rd| rd.flatten().map(|e| e.path()).find(|p| p.to_string_lossy().ends_with("T1A5746.CR3"))) else {
+            return;
+        };
+        let raw = rawler::decode_file(&file).expect("decode");
+        let black = raw.blacklevel.levels.first().map(|b| b.as_f32()).unwrap_or(0.0);
+        let white = raw.whitelevel.0.first().copied().unwrap() as f32;
+        let c = highlight_clip(&raw, black, white);
+        assert!((c - (16083.0 - black) / (white - black)).abs() < 1e-4 && c > 1.1, "{c} for white {white}, black {black}, make {:?} model {:?}", raw.camera.make, raw.camera.model);
     }
 }
