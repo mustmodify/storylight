@@ -604,6 +604,22 @@ switches per row either (JW 215): the behaviours below are derived from these fa
   2026-08-23 rule ("no chores at red") in two ways: places 1 and 2 run at red (JW 235; how, decided from measurement
   per JW 211), and FREE and LIGHT kinds in places 3 to 7 run at red, LIGHT paced (JW's point 7). HEAVY kinds in places
   3 to 7 still wait at red.
+  **The determination (Tech Lead, 2026-11-22, from #980's full run, E:\research\980\slice5-notes.md).** The harness's
+  "build" condition (a real build loading the processor) stands in for red. Under it, thumbnail, preview, exif, sharpness,
+  fingerprint and the catalog writes are FREE; Develop's decode and the render fill are HEAVY (21-24 ms on the frame
+  probe); thumbnails are FREE up to 4 workers, LIGHT at 6, HEAVY from 8. So, at red:
+  - **FREE kinds in places 1 and 2 run**, at today's 4 decode workers (D1 raises the count only at teal or green).
+    This is what meets JW 235: thumbnails arrive in the first second or two even at red.
+  - **HEAVY kinds in place 1 run, one at a time**: the photo JW is looking at or waiting on (Develop's decode, its
+    render, Trained denoise for the open photo). He asked for it; holding it would be the wait he complained of.
+  - **HEAVY kinds in place 2 wait** for yellow or better: the render fill of tiles on screen. Those tiles already show
+    the camera's own picture, so nothing is blank; Storylight's render replaces it when the band allows. This is
+    today's behaviour (the fill holds at red), now kept on evidence.
+  - **Unclassified kinds keep today's gate**: stack scoring measured bimodal (HEAVY in half its idle runs, quiet in the
+    others) and is re-run alone before anyone classifies it.
+  Limits: the stand-in is processor load only, so red from memory, a full disk or the graphics card was not measured; the
+  photos were read from a hot cache on one drive (E:). Re-run the harness when the cold-disk and per-drive runs exist
+  (#980), and revisit this if a class moves.
 - **Decoration is not work.** The splash's field is not in the line. (Home's aurora is gone: #990, JW 12-11.)
 - **Step 0's verdict per kind (§10)** still holds and maps onto the places: exif and sharpness for what is open are
   place 2; stats for elsewhere is place 6; the sweeps are place 7.
