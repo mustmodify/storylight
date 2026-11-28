@@ -604,6 +604,33 @@ switches per row either (JW 215): the behaviours below are derived from these fa
   2026-08-23 rule ("no chores at red") in two ways: places 1 and 2 run at red (JW 235; how, decided from measurement
   per JW 211), and FREE and LIGHT kinds in places 3 to 7 run at red, LIGHT paced (JW's point 7). HEAVY kinds in places
   3 to 7 still wait at red.
+  **The rules for now: today's behaviour kept, plus JW 235. Red is not yet measured** (Tech Lead 2026-11-22, corrected
+  after the Fresh Perspective Agent's review, board 3768). #980's 12-12 run (E:\research\980\slice5-notes.md) had no
+  red condition: its "build" condition ran at 31% busy against 28% idle, both green (red needs about 76%). What it
+  does show, at green: thumbnail, preview, exif, sharpness, fingerprint and the catalog writes are FREE; Develop's decode
+  and the render fill are HEAVY (21-24 ms on the frame probe, about the same in both conditions); thumbnails are FREE up
+  to 4 workers, LIGHT at 6, HEAVY from 8. Until the real-red run (#1002), at red:
+  - **FREE kinds in places 1 and 2 run**, at today's 4 decode workers (D1 raises the count only at teal or green).
+    This is what meets JW 235: thumbnails arrive in the first second or two even at red.
+  - **HEAVY kinds in place 1 run, one at a time**: the photo JW is looking at or waiting on (Develop's decode, its
+    render). He asked for it; holding it would be the wait he complained of.
+  - **HEAVY kinds in place 2 wait** for yellow or better: the render fill of tiles on screen, which shows the camera's
+    own picture meanwhile. This is today's behaviour (the fill holds at red), kept, not yet backed by a red measurement.
+  - **Unclassified kinds keep today's gate**: stack scoring (bimodal in the run: HEAVY in half its idle runs, quiet in
+    the others) and Trained denoise (#933; not in the harness table; it takes its permit per strip, so one at a time is
+    not a two-minute hold).
+  **Open points for #1002 to settle** (FPA 3768):
+  - **Our own load.** The HEAVY kinds drive the band red by themselves (develop-decode 93-95% busy with its own share
+    62-64%; render-fill 82-83%, own 48-51%), so a place-2 gate on the band holds the fill on its own load and cycles.
+    The gate should probably read the machine's load less Storylight's own share (A2 put own_cpu in health.sample).
+  - **Drawing, not band.** The fill costs a frame about 22 ms whenever it runs, at green as much as at red. Gating
+    place-2 HEAVY on whether the page is drawing (a scroll or drag in the last few hundred ms, the shape
+    `develop_input::wait_for_quiet` has) in every band may fit the cost better than the band does.
+  - **A cap on the place-2 wait.** For an edited photo the tile shows the camera's picture without the edit for as long
+    as red lasts, and red can last minutes from other programs. After some seconds a waiting place-2 fill should run, one
+    at a time, unless an edited tile repaints on demand through `rendered://` anyway (to check).
+  Other limits: processor load only (red from memory, a full disk or the graphics card not measured); a hot cache on one
+  drive (E:). A rule change from #1002 that JW would notice goes to him as a question first.
 - **Decoration is not work.** The splash's field is not in the line. (Home's aurora is gone: #990, JW 12-11.)
 - **Step 0's verdict per kind (§10)** still holds and maps onto the places: exif and sharpness for what is open are
   place 2; stats for elsewhere is place 6; the sweeps are place 7.
