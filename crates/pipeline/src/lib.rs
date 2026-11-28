@@ -1584,6 +1584,32 @@ const BASE_RADIUS_FRAC: f32 = 0.015;
 /// The filter's epsilon in EV squared (LightCraft's 0.35): smaller keeps more edges, larger blurs more.
 const BASE_EPS: f32 = 0.35;
 
+/// #991 check 2 (a measurement tool, never on main): 0 = today's guided filter; 1 = a plain Gaussian of the log luminance whose sigma is
+/// [`BASE_PROBE_SIGMA`] of the plane's long side (three box passes). Read when a photo is loaded.
+static BASE_PROBE_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static BASE_PROBE_SIGMA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Set the test-only base filter for the photos loaded from now on (see [`BASE_PROBE_MODE`]); `mode` 0 restores today's.
+#[doc(hidden)]
+pub fn set_base_probe(mode: u8, sigma_frac: f32) {
+    BASE_PROBE_SIGMA.store(sigma_frac.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    BASE_PROBE_MODE.store(mode, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The three box radii (texels) whose passes approximate a Gaussian of `sigma` texels (the standard three-box estimate).
+fn gaussian_box_radii(sigma: f32) -> [u32; 3] {
+    let n = 3.0f32;
+    let ideal = (12.0 * sigma * sigma / n + 1.0).sqrt();
+    let mut wl = ideal.floor() as i32;
+    if wl % 2 == 0 {
+        wl -= 1;
+    }
+    let wl = wl.max(1);
+    let wu = wl + 2;
+    let m = ((12.0 * sigma * sigma - n * (wl * wl) as f32 - 4.0 * n * wl as f32 - 3.0 * n) / (-4.0 * wl as f32 - 4.0)).round() as i32;
+    std::array::from_fn(|i| ((if (i as i32) < m { wl } else { wu }) as u32 - 1) / 2)
+}
+
 /// Build the edge-aware base plane of `image` (the working image with its mips built): the
 /// self-guided filter of its log luminance on the first mip level of at most [`BASE_MAX_SIDE`]
 /// pixels. Submitted, not waited on. None if the GPU refuses a plane.
@@ -1609,6 +1635,26 @@ fn build_base(device: &wgpu::Device, queue: &wgpu::Queue, pass: &BasePass, image
     });
     let words: [u32; 8] = [bw, bh, radius, 0, BASE_EPS.to_bits(), 0, 0, 0];
     queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&words));
+    // the test-only Gaussian (BASE_PROBE_MODE): one uniform per box radius, and the last step copies the blurred log luminance (w = 1)
+    let probe = BASE_PROBE_MODE.load(std::sync::atomic::Ordering::Relaxed) != 0;
+    let radii = if probe {
+        gaussian_box_radii((f32::from_bits(BASE_PROBE_SIGMA.load(std::sync::atomic::Ordering::Relaxed)) * bw.max(bh) as f32).max(0.5))
+    } else {
+        [0; 3]
+    };
+    let probe_uniforms: Vec<wgpu::Buffer> = (0..4)
+        .map(|i| {
+            let b = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("base-probe-params"),
+                size: 32,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let w: [u32; 8] = [bw, bh, if i < 3 { radii[i] } else { 0 }, if i == 3 { 1 } else { 0 }, BASE_EPS.to_bits(), 0, 0, 0];
+            queue.write_buffer(&b, 0, bytemuck::cast_slice(&w));
+            b
+        })
+        .collect();
 
     let out_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("guided-out"),
@@ -1618,16 +1664,31 @@ fn build_base(device: &wgpu::Device, queue: &wgpu::Queue, pass: &BasePass, image
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("guided") });
     // (pipeline, source, second source, destination): one compute pass each, so a plane written by
     // one step is read by the next in a usage scope of its own.
-    let steps: [(usize, &wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView); 7] = [
-        (0, &level, &level, &v0), // (L, L*L)
-        (1, &v0, &v0, &v1),       // box, across
-        (2, &v1, &v1, &v2),       // box, down: (mean L, mean L*L)
-        (3, &v2, &v2, &v1),       // a, b
-        (1, &v1, &v1, &v2),
-        (2, &v2, &v2, &v1),       // (mean a, mean b)
-        (4, &v1, &v0, &vd),       // base = mean a * L + mean b, into the plane
-    ];
-    for (index, src, src2, dst) in steps {
+    let steps: Vec<(usize, &wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView, &wgpu::Buffer)> = if probe {
+        let u = &probe_uniforms;
+        vec![
+            (0, &level, &level, &v0, &uniform),
+            (1, &v0, &v0, &v1, &u[0]),
+            (2, &v1, &v1, &v2, &u[0]),
+            (1, &v2, &v2, &v1, &u[1]),
+            (2, &v1, &v1, &v2, &u[1]),
+            (1, &v2, &v2, &v1, &u[2]),
+            (2, &v1, &v1, &v2, &u[2]),
+            (4, &v2, &v0, &vd, &u[3]),
+        ]
+    } else {
+        [
+        (0, &level, &level, &v0, &uniform), // (L, L*L)
+        (1, &v0, &v0, &v1, &uniform),       // box, across
+        (2, &v1, &v1, &v2, &uniform),       // box, down: (mean L, mean L*L)
+        (3, &v2, &v2, &v1, &uniform),       // a, b
+        (1, &v1, &v1, &v2, &uniform),
+        (2, &v2, &v2, &v1, &uniform),       // (mean a, mean b)
+        (4, &v1, &v0, &vd, &uniform),       // base = mean a * L + mean b, into the plane
+        ]
+        .to_vec()
+    };
+    for (index, src, src2, dst, uniform) in steps {
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("guided-bind"),
             layout: &pass.layout,

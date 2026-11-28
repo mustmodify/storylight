@@ -91,5 +91,10 @@ fn final_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let ab = textureLoad(src, vec2<u32>(gid.xy), 0);
     let l = textureLoad(src2, vec2<u32>(gid.xy), 0).x;
+    if (gp.size.w == 1u) {
+        // #991 check 2 (test-only): the plain Gaussian of the log luminance, which the box passes left in the first channel
+        textureStore(out_plane, vec2<i32>(gid.xy), vec4<f32>(ab.x, 0.0, 0.0, 1.0));
+        return;
+    }
     textureStore(out_plane, vec2<i32>(gid.xy), vec4<f32>(ab.x * l + ab.y, 0.0, 0.0, 1.0));
 }
