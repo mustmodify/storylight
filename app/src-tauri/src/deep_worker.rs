@@ -603,7 +603,7 @@ mod tests {
         let (p, m, n) = (f.to_string_lossy().to_string(), md.modified().unwrap(), md.len());
         assert_eq!(key_for(&f).unwrap(), cache_key(&p, m, n, &recipe(Some(RESTORE_SIGMA))), "key_for is the one function and uses the recipe");
         assert_ne!(key_for(&f).unwrap(), cache_key(&p, m, n, MODEL_VERSION), "not the key of an unrestored entry");
-        assert_ne!(key_for(&f).unwrap(), cache_key(&p, m, n, &recipe(Some(16.0))), "not the key of another sigma");
+        assert_ne!(key_for(&f).unwrap(), cache_key(&p, m, n, &recipe(Some(RESTORE_SIGMA * 2.0))), "not the key of another sigma");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
