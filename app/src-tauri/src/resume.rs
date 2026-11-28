@@ -23,9 +23,6 @@ use storylight_library as lib;
 /// How many of the most recently opened collections are picked up again.
 pub const COLLECTIONS: usize = 2;
 
-/// How long after startup the work is queued: the window and Home come first.
-const AFTER_STARTUP: Duration = Duration::from_secs(20);
-
 /// One collection's share of the resumed work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
@@ -228,14 +225,26 @@ pub fn run(cat: &Arc<Catalog>, steps: &[Step]) {
 pub fn spawn_after_startup(cat: Arc<Catalog>) {
     let _ = CATALOG.set(cat.clone());
     let _ = std::thread::Builder::new().name("resume".into()).spawn(move || {
-        std::thread::sleep(AFTER_STARTUP);
         storylight_pipeline::lower_current_thread_priority();
+        crate::tasks::wait_after_splash_unless_red(); // was a fixed 20 s (#983 D2c-2): after the splash, and not while the processor is red
         let steps = plan(&cat, COLLECTIONS);
         run(&cat, &steps);
         // A backfill the last run did not finish (the Words model is installed, some photos have no embedding yet) goes on in the other collections.
         let done: HashSet<String> = steps.iter().map(|s| s.collection.clone()).collect();
         backfill_embeddings(&cat, &done);
     });
+}
+
+#[cfg(test)]
+mod startup_wait_tests {
+    /// #983 D2c-2: the resume thread waits for a condition (the splash gone, the processor not red), never a fixed number of seconds.
+    #[test]
+    fn resume_waits_for_the_splash_and_not_red_not_for_a_fixed_time() {
+        let src = include_str!("resume.rs");
+        let body = src.split("pub fn spawn_after_startup(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(body.contains("wait_after_splash_unless_red()"), "it settles on the splash and the band");
+        assert!(!body.contains("thread::sleep"), "and does not sleep a fixed time");
+    }
 }
 
 #[cfg(test)]
