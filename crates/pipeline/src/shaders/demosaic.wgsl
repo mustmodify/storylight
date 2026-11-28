@@ -65,7 +65,7 @@ fn sample_value(v: u32) -> f32 {
 
 fn norm_at(base: vec2<u32>, off: vec2<u32>) -> f32 {
     let v = textureLoad(bayer, vec2<i32>(base + off), 0).x;
-    return max((sample_value(v) - dp.black_range.x) * dp.black_range.y, 0.0);
+    return (sample_value(v) - dp.black_range.x) * dp.black_range.y; // signed: noise below black stays, so averages keep their mean (#999)
 }
 
 fn mul3(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
@@ -244,7 +244,7 @@ fn site(p: vec2<i32>) -> f32 {
     var q = abs(p);
     q = select(q, 2 * (size - vec2<i32>(1)) - q, q >= size);
     let v = textureLoad(bayer, q, 0).x;
-    return max((sample_value(v) - dp.black_range.x) * dp.black_range.y, 0.0);
+    return (sample_value(v) - dp.black_range.x) * dp.black_range.y; // signed: noise below black stays, so averages keep their mean (#999)
 }
 
 // Malvar-He-Cutler at sensor photosite `p`: each missing colour is bilinear plus a correction from the site's own
@@ -480,7 +480,7 @@ fn rcd_green_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
     let e_est = rcd_est(i, 1, 2);
     let v_est = (s_grad * n_est + n_grad * s_est) / (n_grad + s_grad);
     let h_est = (w_grad * e_est + e_grad * w_est) / (e_grad + w_grad);
-    g_b[i] = clamp(disc * h_est + (1.0 - disc) * v_est, 0.0, 1.0);
+    g_b[i] = clamp(disc * h_est + (1.0 - disc) * v_est, -1.0, 1.0);
 }
 
 // Pass 3: the two diagonals against each other at red and blue sites (overwrites the low-pass mosaic).
@@ -527,7 +527,7 @@ fn rcd_across_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
         let se_est = cfa_b[i + w1 + 1] - g_b[i + w1 + 1];
         let p_est = (nw_grad * se_est + se_grad * nw_est) / (nw_grad + se_grad);
         let q_est = (ne_grad * sw_est + sw_grad * ne_est) / (ne_grad + sw_grad);
-        out = clamp(g_b[i] + (1.0 - disc) * p_est + disc * q_est, 0.0, 1.0);
+        out = clamp(g_b[i] + (1.0 - disc) * p_est + disc * q_est, -1.0, 1.0);
     }
     x_b[i] = out;
 }
@@ -566,7 +566,7 @@ fn rcd_atgreen_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
             let e_est = rcd_rb(i + 1, x + 1, y, c) - g_b[i + 1];
             let v_est = (n_grad * s_est + s_grad * n_est) / (n_grad + s_grad);
             let h_est = (e_grad * w_est + w_grad * e_est) / (e_grad + w_grad);
-            let v = clamp(g_b[i] + (1.0 - disc) * v_est + disc * h_est, 0.0, 1.0);
+            let v = clamp(g_b[i] + (1.0 - disc) * v_est + disc * h_est, -1.0, 1.0);
             if (c == 0) { red = v; } else { blue = v; }
         }
     }
@@ -597,7 +597,7 @@ fn rcd_assemble_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
             v = vec3<f32>(x_b[i], g_b[i], cfa_b[i]);
         }
     } else {
-        v = max(mhc_at(vec2<i32>(i32(dp.window.x) + x, i32(dp.window.y) + gy)), vec3<f32>(0.0)) * vec3<f32>(rp.scale.x, rp.scale.y, rp.scale.z);
+        v = mhc_at(vec2<i32>(i32(dp.window.x) + x, i32(dp.window.y) + gy)) * vec3<f32>(rp.scale.x, rp.scale.y, rp.scale.z);
     }
     vh_b[i] = v.x;
     g_b[i] = v.y;
@@ -644,7 +644,7 @@ fn finish(raw: vec3<f32>) -> vec3<f32> {
     if (dp.curve.w == 1u) {
         return raw; // signed, as the filter made it: no clamp at black here (#933, LightCraft #2598 finding 1)
     }
-    return develop(max(raw, vec3<f32>(0.0)));
+    return develop(raw); // signed: the one clamp is at the top of `graded_color` (#999)
 }
 
 // #933: develop texels that are already normalised camera RGB: `bayer` is then an Rgba16Uint texture holding half-float bit patterns (red,
@@ -690,13 +690,19 @@ fn develop(raw: vec3<f32>) -> vec3<f32> {
     if (dp.curve.z == 0u) {
         srgb = mul3(dp.cam_to_srgb0, dp.cam_to_srgb1, dp.cam_to_srgb2, cam);
     } else {
-        var pp = mul3(dp.cam_to_pp0, dp.cam_to_pp1, dp.cam_to_pp2, cam);
+        // The look tables are built for light >= 0: they see the positive part; what is below black (noise) goes through the same matrices
+        // linearly and is added after (#999).
+        let neg = min(cam, vec3<f32>(0.0));
+        var pp = mul3(dp.cam_to_pp0, dp.cam_to_pp1, dp.cam_to_pp2, max(cam, vec3<f32>(0.0)));
         pp = apply_table(dp.hsm_dims, pp);
         if (dp.curve.x >= 2u) {
             pp = vec3<f32>(curve_at(pp.r), curve_at(pp.g), curve_at(pp.b));
         }
         pp = apply_table(dp.look_dims, pp);
         srgb = mul3(dp.pp_to_srgb0, dp.pp_to_srgb1, dp.pp_to_srgb2, pp);
+        if (any(neg < vec3<f32>(0.0))) {
+            srgb = srgb + mul3(dp.pp_to_srgb0, dp.pp_to_srgb1, dp.pp_to_srgb2, mul3(dp.cam_to_pp0, dp.cam_to_pp1, dp.cam_to_pp2, neg));
+        }
     }
     return srgb;
 }

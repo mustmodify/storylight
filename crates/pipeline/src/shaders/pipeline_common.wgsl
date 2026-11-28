@@ -1101,7 +1101,10 @@ fn smooth_flatten(c: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
     return c * exp2(-(small - f.r) * f.g);
 }
 
-fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
+fn graded_color(raw_signed: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
+    // The ONE clamp at black (#999). The working image carries what is below black (sensor noise, signed) so averages keep their mean; every
+    // nonlinear stage from here on sees light >= 0, as before. Camera white balance is already in the pixel.
+    let raw = max(raw_signed, vec3<f32>(0.0));
     var c = raw;
     let raw_luma = luma(raw);
 

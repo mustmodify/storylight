@@ -9739,6 +9739,45 @@ mod tests {
         (worst, n)
     }
 
+    /// #999: a dark flat frame (no light, sensor noise sd 66 around black 2048) must come out of the demosaic with its mean at zero, per colour, after
+    /// white balance (1.31, 1.00, 2.73): the working image is signed. With each photosite floored at black (the old demosaic) the mean was a positive
+    /// 0.4 x sd x gain (about 26, 26, 72 raw codes), blue most of all: the blue-purple cast of dark shadows (LightCraft #2598).
+    #[test]
+    fn a_dark_flat_frame_keeps_its_mean_at_zero_through_the_demosaic() {
+        let Some(mut vp) = test_viewport(256, 256) else {
+            crate::tests::no_gpu("GPU dark flat");
+            return;
+        };
+        let (black, range, gains) = (2048.0f32, 14336.0f32, [1.31f32, 1.0, 2.73]);
+        let mut raw = synthetic_raw(512);
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut uni = move || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 40) as f32 / (1u64 << 24) as f32
+        };
+        raw.bayer = (0..512 * 512)
+            .map(|_| {
+                let g: f32 = (0..12).map(|_| uni()).sum::<f32>() - 6.0;
+                (black + 66.0 * g).round() as u16
+            })
+            .collect();
+        raw.uniform = passthrough_uniform("RGGB", black, range, gains, (256, 256));
+        vp.load_decoded(&raw).expect("load");
+        let img = vp.image.as_ref().expect("loaded");
+        let (bayer, uniform) = img.sensor.clone().expect("sensor");
+        for method in [DemosaicMethod::Mhc, DemosaicMethod::Rcd] {
+            let tex = vp.demosaic_window(&bayer, uniform, [16, 16, 480, 480], method).expect("window");
+            let px = read_rgba16(&vp, &tex);
+            let n = (px.len() / 4) as f32;
+            for c in 0..3 {
+                let mean = px.chunks_exact(4).map(|p| half::f16::from_bits(p[c]).to_f32()).sum::<f32>() / n;
+                // raw codes at the sensor, before white balance
+                let codes = mean * range / gains[c];
+                assert!(codes.abs() < 3.0, "{method:?} colour {c}: mean {codes:.2} raw codes (a floored frame gives +26 or more)");
+            }
+        }
+    }
+
     /// #933 S4a2: the strip is the demosaic BEFORE the colour chain: with white balance (2, 1, 1.5) the window is the strip times it, and the strip
     /// is not the window; `develop_strip` puts the chain back.
     #[test]
@@ -10769,7 +10808,7 @@ mod tests {
             let gpu = run_gpu_demosaic(&device, &queue, &data, full_w, full_h, uniform, &[]);
 
             // CPU reference: demosaic_half's exact math.
-            let norm = |v: u16| ((v as f32 - black) / range).max(0.0);
+            let norm = |v: u16| ((v as f32 - black) / range);
             let px = |dx: u32, dy: u32, x: u32, y: u32| data[((y * 2 + dy) * full_w + x * 2 + dx) as usize];
             for y in 0..h {
                 for x in 0..w {
@@ -10816,7 +10855,7 @@ mod tests {
         };
         let site = |x: i32, y: i32| {
             let (x, y) = (reflect(x, size[0]) as u32, reflect(y, size[1]) as u32);
-            ((data[(y * full_w + x) as usize] as f32 - u.black_range[0]) * u.black_range[1]).max(0.0)
+            ((data[(y * full_w + x) as usize] as f32 - u.black_range[0]) * u.black_range[1])
         };
         let r_off = (u.cfa_dims[0] & 1, u.cfa_dims[0] >> 1);
         let b_off = (u.cfa_dims[1] & 1, u.cfa_dims[1] >> 1);
@@ -10838,8 +10877,7 @@ mod tests {
                     let row = (5.0 * c + 4.0 * h1 - h2 - d4 + 0.5 * v2) / 8.0;
                     let col = (5.0 * c + 4.0 * v1 - v2 - d4 + 0.5 * h2) / 8.0;
                     if (par.0 ^ 1, par.1) == r_off { [row, c, col] } else { [col, c, row] }
-                }
-                .map(|v| v.max(0.0));
+                };
                 let wb = [rgb[0] * u.wb[0], rgb[1] * u.wb[1], rgb[2] * u.wb[2]];
                 out.push(reconstruct_highlights(wb, rgb));
             }
@@ -10922,7 +10960,7 @@ mod tests {
         let pattern = rcd::Cfa { red: flip(r_off), blue: flip(b_off) };
         let k = u.wb[0].max(u.wb[1]).max(u.wb[2]);
         let scale = [u.wb[0] / k, u.wb[1] / k, u.wb[2] / k];
-        let norm = |x: u32, y: u32| ((data[(y * full_w + x) as usize] as f32 - u.black_range[0]) * u.black_range[1]).max(0.0);
+        let norm = |x: u32, y: u32| ((data[(y * full_w + x) as usize] as f32 - u.black_range[0]) * u.black_range[1]);
         let mut cfa = vec![0f32; w * h];
         for y in 0..h {
             for x in 0..w {
