@@ -552,6 +552,20 @@ fn decode_limit_note(was: bool, now: bool) -> Option<String> {
     }
 }
 
+/// A startup wait that is a condition, not a guess (#983 D2c): wait for the splash to be gone, then while the processor is at red. What
+/// used to be a fixed "sleep 90 seconds and hope the app has settled". `pause` is one poll's rest. Call it only on a thread that may sleep.
+pub fn settle(splash_wait: impl Fn(), band: impl Fn() -> Band, pause: impl Fn()) {
+    splash_wait();
+    while band() == Band::Red {
+        pause();
+    }
+}
+
+/// [`settle`] with the app's own splash, health and a 5 s poll.
+pub fn wait_after_splash_unless_red() {
+    settle(crate::splash::wait, || band_for(Resource::IndexCpu), || std::thread::sleep(Duration::from_secs(5)));
+}
+
 /// The ranked gate a waiter of this kind joins.
 fn ranked_gate_for(kind: &str) -> &'static crate::ranked_gate::RankedGate {
     if is_graphics(kind) {
@@ -1719,6 +1733,30 @@ mod throttle_tests {
         // Memory can throttle even when the CPU is idle (a RAM-tight machine).
         let s = health(4.0, 0.5).score_for(Resource::IndexCpu);
         assert_eq!(s.band(), Band::Red, "low memory drags the CPU score to red");
+    }
+}
+
+#[cfg(test)]
+mod settle_tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    /// #983 D2c: it waits for the splash first, then rests only while the band is red, and never sleeps a fixed time.
+    #[test]
+    fn it_waits_for_the_splash_then_only_while_red() {
+        let log = RefCell::new(Vec::<&str>::new());
+        let bands = RefCell::new(vec![Band::Red, Band::Red, Band::Green]);
+        settle(|| log.borrow_mut().push("splash"), || { let b = bands.borrow_mut().remove(0); log.borrow_mut().push("band"); b }, || log.borrow_mut().push("rest"));
+        assert_eq!(*log.borrow(), vec!["splash", "band", "rest", "band", "rest", "band"], "splash, then a rest per red sample, then on");
+    }
+
+    #[test]
+    fn at_once_when_the_splash_is_gone_and_the_processor_is_not_red() {
+        let rests = Cell::new(0);
+        for band in [Band::Teal, Band::Green, Band::Yellow, Band::Orange, Band::Unknown] {
+            settle(|| {}, || band, || rests.set(rests.get() + 1));
+        }
+        assert_eq!(rests.get(), 0, "only red makes it wait");
     }
 }
 
