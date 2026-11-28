@@ -460,9 +460,7 @@ impl Bus {
         let disp_subs = subs.clone();
         let health = Arc::new(Health::default());
         let disp_health = health.clone();
-        std::thread::Builder::new()
-            .name("storylight-bus".into())
-            .spawn(move || {
+        storylight_threads::spawn_named("storylight-bus", storylight_threads::Kind::Infrastructure, storylight_threads::Prio::Normal, move || {
                 while let Ok(msg) = rx.recv() {
                     disp_queue.queued.fetch_sub(1, Relaxed);
                     // Snapshot the list, then release the lock *before* calling
@@ -586,9 +584,7 @@ impl Bus {
         let name = topics.join("+");
         let timed = self.timed.clone();
         let busy = self.busy.clone();
-        std::thread::Builder::new()
-            .name(format!("storylight-recv:{name}"))
-            .spawn(move || {
+        storylight_threads::spawn_named(&format!("storylight-recv:{name}"), storylight_threads::Kind::Infrastructure, storylight_threads::Prio::Normal, move || {
                 while let Ok((req, ahead)) = inbox.recv() {
                     let t = req.topic.clone();
                     let received_at = timing::now();

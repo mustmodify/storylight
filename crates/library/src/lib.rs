@@ -817,20 +817,8 @@ pub fn media_files_under(dir: &str, skip: &std::collections::HashSet<String>) ->
     media_under(dir, skip)
 }
 
-/// Drop the calling thread to the lowest OS priority: what every chore thread
-/// runs at, so the machine's other apps come first. Non-fatal if it fails; the
-/// app also calls it for the verify's own thread.
-#[cfg(windows)]
-pub fn lowest_current_thread_priority() {
-    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
-    // SAFETY: as in lower_current_thread_priority.
-    unsafe {
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-    }
-}
-
-#[cfg(not(windows))]
-pub fn lowest_current_thread_priority() {}
+/// The thread priority functions: the one copy is in `storylight-threads` (#983 D2b); pipeline had its own `lower`.
+pub use storylight_threads::{lower_current_thread_priority, lowest_current_thread_priority};
 
 /// Background mode on the calling thread for as long as the guard lives: the lowest CPU
 /// priority as `lowest_current_thread_priority` gives, and also low I/O and memory
@@ -905,23 +893,6 @@ pub(crate) fn in_background_mode() -> bool {
     false
 }
 
-/// Drop the calling thread to below-normal OS priority (principle 4/2 — a chore
-/// yields to actions and stays a good neighbour). Applied to every index-pool
-/// worker via rayon's `start_handler`. Non-fatal if it fails.
-#[cfg(windows)]
-pub fn lower_current_thread_priority() {
-    use windows::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
-    };
-    // SAFETY: GetCurrentThread is a pseudo-handle to the calling thread; calling
-    // SetThreadPriority on it is always valid.
-    unsafe {
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    }
-}
-
-#[cfg(not(windows))]
-pub fn lower_current_thread_priority() {}
 
 /// A live, thread-safe accumulation of fingerprinted frames. The scan pushes
 /// each frame in as it completes; a caller on another thread can snapshot and
