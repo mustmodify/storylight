@@ -342,9 +342,19 @@ pub fn gate(place: Place, on: Screen, kind: &Kind, world: &World) -> Gate {
     const ALL: [Resource; 4] = [Resource::Cpu, Resource::Gpu, Resource::Memory, Resource::Disk];
     let red = |r: Resource| world.bands.of(r) == Band::Red;
     if place == Place::OnScreen {
-        // merely in view
-        let strained = if kind.weights.is_unmeasured() { red(Resource::Cpu) } else { ALL.iter().any(|r| kind.weights.class(*r).is_some() && red(*r)) };
-        return if strained { ON_SCREEN_AT_RED } else { Gate::Run };
+        // merely in view (§11.4, the rules for now): a kind nobody has measured keeps today's gate; a measured one by its worst class on a red
+        // resource: FREE runs, LIGHT runs paced, HEAVY waits (`ON_SCREEN_AT_RED`)
+        if kind.weights.is_unmeasured() {
+            return if red(Resource::Cpu) { ON_SCREEN_AT_RED } else { Gate::Run };
+        }
+        let on_red = |c: Class| ALL.iter().any(|r| kind.weights.class(*r) == Some(c) && red(*r));
+        return if on_red(Class::Heavy) {
+            ON_SCREEN_AT_RED
+        } else if on_red(Class::Light) {
+            Gate::Paced
+        } else {
+            Gate::Run
+        };
     }
     if kind.weights.is_unmeasured() {
         return if red(Resource::Cpu) { Gate::Wait(Why::Band(Resource::Cpu)) } else { Gate::Run };
@@ -641,16 +651,17 @@ mod tests {
     }
 
     #[test]
-    fn on_screen_work_at_red_is_what_today_does_and_the_one_constant_says() {
+    fn on_screen_work_at_red_waits_unless_the_kind_is_measured_free_or_light() {
         let w = World { bands: red(), ..world() };
         // the open stack and the photo in Develop run at red (today's Open lane)
         assert_eq!(g(Place::OnScreen, &heavy_cpu(), &w), Gate::Run);
         assert_eq!(g(Place::OnScreen, &Kind::default(), &w), Gate::Run);
-        // tiles and stacks merely in view wait at red today (the Visible lane is held with the chores), classed or not
+        // tiles and stacks merely in view wait at red today (the Visible lane is held with the chores): kept for a kind nobody has measured and for HEAVY ones
         assert_eq!(ON_SCREEN_AT_RED, Gate::Wait(Why::Band(Resource::Cpu)), "today's gate; JW 235 would have it paced, decided from measurement");
         assert_eq!(gv(&heavy_cpu(), &w), ON_SCREEN_AT_RED);
         assert_eq!(gv(&Kind::default(), &w), ON_SCREEN_AT_RED, "classed or not");
-        assert_eq!(gv(&free_cpu(), &w), ON_SCREEN_AT_RED, "even a FREE kind: not yet decided");
+        assert_eq!(gv(&free_cpu(), &w), Gate::Run, "a FREE kind runs at red (§11.4, JW 235: thumbnails within a second or two)");
+        assert_eq!(gv(&light_cpu(), &w), Gate::Paced, "a LIGHT kind runs paced");
         let orange = World { bands: Bands { cpu: Band::Orange, ..Bands::default() }, ..world() };
         assert_eq!(gv(&heavy_cpu(), &orange), Gate::Run, "only red gates");
     }
