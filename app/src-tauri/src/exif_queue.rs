@@ -196,9 +196,10 @@ fn with<R>(f: impl FnOnce(&mut Queue) -> R) -> R {
 pub fn seed_from_catalog() {
     let Some(cat) = CATALOG.get().cloned() else { return };
     let _ = crate::spawn::spawn_named("exif-reader", crate::spawn::Kind::Place(crate::spawn::Place::Elsewhere), crate::spawn::Prio::Normal, move || {
-        // Not while the splash is up (splash.rs): at the 12-11 launch this pass read raws on the spinning M: drive at once.
+        // Not while the splash is up (splash.rs): at the 12-11 launch this pass read raws on the spinning M: drive at once. And not
+        // while the processor is red: it is Elsewhere work (#983 D2c).
         let waiting_since = Instant::now();
-        crate::splash::wait();
+        crate::tasks::wait_after_splash_unless_red();
         let waited_ms = waiting_since.elapsed().as_secs_f64() * 1000.0;
         crate::sched_wait::record(&crate::sched_wait::Wait { kind: "exif", subject_kind: "none", subject: "", collection: "", place: "none", reason: "splash", on_screen_start: None, on_screen_end: None, waited_ms, ran_ms: None }); // #976
         match cat.collections_lacking_camera_info() {
@@ -274,6 +275,18 @@ fn resume_next() {
         };
         finished(&path, &stop, complete);
     });
+}
+
+#[cfg(test)]
+mod startup_wait_tests {
+    /// #983 D2c: the exif reader is Elsewhere work: it waits for the splash and rests while the processor is red, as one condition.
+    #[test]
+    fn the_reader_settles_on_the_splash_and_the_band() {
+        let src = include_str!("exif_queue.rs");
+        let body = src.split("pub fn seed_from_catalog(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(body.contains("wait_after_splash_unless_red()"), "it waits for the splash and not red");
+        assert!(!body.contains("splash::wait()"), "not for the splash alone");
+    }
 }
 
 #[cfg(test)]
