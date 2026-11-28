@@ -9,7 +9,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::Mutex;
+use std::sync::OnceLock;
 
 /// How many recent evictions the ring remembers: 50,000 hashes of 8 bytes.
 pub const RING_CAP: usize = 50_000;
@@ -99,6 +99,11 @@ impl EvictStats {
     }
 }
 
+/// Was this key evicted in an earlier launch (in `prior`, the ring's file as it was read) or by this launch's sweep (`this`)?
+pub fn evicted_in(prior: &HashSet<u64>, this: Option<&HashSet<u64>>, hash: u64) -> bool {
+    prior.contains(&hash) || this.is_some_and(|s| s.contains(&hash))
+}
+
 /// A miss for the entry `file_name`: ask the ring and count it either way. Returns whether it had been evicted earlier.
 pub fn note_miss_in(ring: &EvictRing, stats: &EvictStats, file_name: &str) -> bool {
     let earlier = key_hash(file_name).is_some_and(|h| ring.contains(h));
@@ -136,32 +141,42 @@ pub fn save_ring(path: &Path, ring: &EvictRing) {
     }
 }
 
-/// The app's ring, loaded from its file on the first miss or sweep.
-static RING: Mutex<Option<EvictRing>> = Mutex::new(None);
+/// The keys evicted in earlier launches, read from the ring's file once (on the first miss), then only read: the miss path takes no lock.
+static PRIOR: OnceLock<HashSet<u64>> = OnceLock::new();
 
-fn with_ring<R>(f: impl FnOnce(&mut EvictRing) -> R) -> R {
-    let mut g = RING.lock().unwrap_or_else(|e| e.into_inner());
-    f(g.get_or_insert_with(|| load_ring(&ring_path())))
-}
+/// The keys this launch's sweep evicted: set once, when the sweep is done, then only read.
+static THIS_LAUNCH: OnceLock<HashSet<u64>> = OnceLock::new();
 
-/// A thumbnail is about to be made because it was not in the cache: count it as first seen or evicted earlier.
+/// A thumbnail is about to be made because it was not in the cache: count it as first seen or evicted earlier. Atomics and two reads of
+/// sets that never change after they are set: no lock, no I/O (but the ring's file is read once, by the first miss that finds it unread).
 pub fn note_thumb_miss(file_name: &str) {
-    with_ring(|ring| {
-        note_miss_in(ring, &STATS, file_name);
+    let earlier = key_hash(file_name).is_some_and(|h| {
+        let prior = PRIOR.get_or_init(|| load_ring(&ring_path()).set);
+        evicted_in(prior, THIS_LAUNCH.get(), h)
     });
+    if earlier {
+        STATS.evicted_earlier.fetch_add(1, Relaxed);
+    } else {
+        STATS.first_seen.fetch_add(1, Relaxed);
+    }
 }
 
-/// The sweep removed these entries (name, bytes): count them, remember their keys, and keep the ring's file current.
+/// The sweep removed these entries (name, bytes): count them, remember their keys in the ring's file (once, here, in the sweep chore), and
+/// make them known to this launch's misses.
 pub fn note_thumb_evictions(removed: &[(String, u64)]) {
     if removed.is_empty() {
         return;
     }
-    with_ring(|ring| {
-        for (name, len) in removed {
-            note_eviction_in(ring, &STATS, name, *len);
+    let mut ring = load_ring(&ring_path());
+    let mut now = HashSet::new();
+    for (name, len) in removed {
+        note_eviction_in(&mut ring, &STATS, name, *len);
+        if let Some(h) = key_hash(name) {
+            now.insert(h);
         }
-        save_ring(&ring_path(), ring);
-    });
+    }
+    save_ring(&ring_path(), &ring);
+    let _ = THIS_LAUNCH.set(now); // a second sweep in one launch is not expected; its keys still reach the file
 }
 
 #[cfg(test)]
@@ -240,6 +255,23 @@ mod tests {
         assert!(ring.contains(1) && !ring.contains(4), "the ring knows the evicted, not the kept");
         assert!(note_miss_in(&ring, &stats, &name(1)) && !note_miss_in(&ring, &stats, &name(4)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The global miss path has no lock: it reads two sets that never change once set.
+    #[test]
+    fn the_miss_path_takes_no_lock() {
+        let src = include_str!("evictlog.rs");
+        let body = src.split("pub fn note_thumb_miss(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(!body.contains(".lock()") && !body.contains("Mutex"), "no lock on a miss");
+    }
+
+    /// A key evicted in an earlier launch, or by this launch's sweep, reads as evicted earlier; any other is first seen.
+    #[test]
+    fn evicted_in_looks_at_the_earlier_launches_and_this_ones_sweep() {
+        let prior: HashSet<u64> = [1, 2].into_iter().collect();
+        let this: HashSet<u64> = [3].into_iter().collect();
+        assert!(evicted_in(&prior, Some(&this), 1) && evicted_in(&prior, Some(&this), 3));
+        assert!(!evicted_in(&prior, Some(&this), 9) && !evicted_in(&prior, None, 3));
     }
 
     #[test]
