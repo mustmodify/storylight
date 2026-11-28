@@ -62,6 +62,11 @@ impl Queue {
         self.todo.len()
     }
 
+    /// Is the photo waiting?
+    pub fn contains(&self, photo: &str) -> bool {
+        self.todo.iter().any(|j| j.photo == photo)
+    }
+
     /// The next job: the best by `rank` (lower is better; ONE call per waiting job), the first queued on a tie. No ordering logic of its own.
     pub fn pick(&mut self, rank: &dyn Fn(&Job) -> (Lane, u64)) -> Option<Job> {
         let i = self.todo.iter().enumerate().min_by_key(|(i, j)| {
@@ -133,6 +138,90 @@ pub fn cancel(photo: &str) -> bool {
         }
     }
     hit
+}
+
+/// Where a photo's trained denoise stands, for the Develop checkbox's line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    /// Nothing queued, nothing cached.
+    Idle,
+    /// Waiting its turn.
+    Waiting,
+    /// The worker is on it.
+    Working,
+    /// The result is in the cache.
+    Ready,
+}
+
+/// The state of `photo`: cached first (a result is a result however it got there), then running, then waiting.
+pub fn state_of(photo: &str) -> State {
+    if key_for(Path::new(photo)).map(|k| cache().has(&k)).unwrap_or(false) {
+        return State::Ready;
+    }
+    let s = lock();
+    if s.running.as_ref().is_some_and(|(p, _)| p == photo) {
+        State::Working
+    } else if s.queue.contains(photo) {
+        State::Waiting
+    } else {
+        State::Idle
+    }
+}
+
+/// The photo's edit now says Trained denoise is `on` or off: bring the work in line. Idempotent, so any number of sources may say it (a tick,
+/// a paste, an undo, a tool): on queues the photo unless it is done, working or waiting (a JPEG or a missing model queues nothing), and gives the
+/// open photo its feed; off stops the photo's work (a result already made stays in the cache) and takes the feed away. Does file IO: call it off
+/// the bus's and the UI's threads.
+pub fn reconcile(photo: &str, on: bool) {
+    if on {
+        if storylight_ingest::is_raw_path(Path::new(photo)) && model_path().is_some() && state_of(photo) == State::Idle {
+            enqueue(Job { photo: photo.to_string(), collection: String::new(), order: 0 });
+        }
+    } else {
+        cancel(photo);
+    }
+    crate::deep_feed::set_wanted(photo, on);
+}
+
+/// The photos whose edit has been seen saying on (so the same save, repeated by every slider, is acted on once).
+fn on_now() -> std::sync::MutexGuard<'static, std::collections::HashSet<String>> {
+    static ON: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    ON.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Follow every saved or changed Develop edit (a tick in Develop, a paste on a stack, an undo, a tool): [`reconcile`] the photo with what the edit
+/// says. Called once at start. The bus callback only hands the work to the blocking pool.
+pub fn watch_edits() {
+    use storylight_bus::{bus, Filter};
+    for topic in ["develop.saved", "develop.changed"] {
+        let sub = bus().subscribe(Filter::exact(topic), |m| {
+            let Some((path, on)) = edit_says(&m.payload) else { return };
+            if first_say(&mut on_now(), &path, on) {
+                tauri::async_runtime::spawn_blocking(move || reconcile(&path, on));
+            }
+        });
+        std::mem::forget(sub);
+    }
+}
+
+/// What a saved or changed edit's message says about Trained denoise: the photo and the switch. A message that does not say (no path, an edit
+/// without the key) says nothing.
+fn edit_says(payload: &serde_json::Value) -> Option<(String, bool)> {
+    let path = payload.get("path")?.as_str()?.to_string();
+    let on = payload.get("trained_denoise").or_else(|| payload.get("edit")?.get("trained_denoise"))?.as_bool()?;
+    Some((path, on))
+}
+
+/// Is this saying new? On is acted on once per photo until it has been off again (every slider's save repeats it); off is always acted on (it
+/// is cheap, and the photo may have been on before this run began).
+fn first_say(on_now: &mut std::collections::HashSet<String>, path: &str, on: bool) -> bool {
+    if on {
+        on_now.insert(path.to_string())
+    } else {
+        on_now.remove(path);
+        true
+    }
 }
 
 /// The app is quitting: everything stops within a tile or a poll. One atomic and a wake; the thread is not joined.
@@ -299,10 +388,23 @@ impl Resources for Real {
 /// the shadow bias of the model's answer, -1.5 codes red and -1.15 green, is gone to within 0.05).
 pub const RESTORE_SIGMA: f32 = 32.0;
 
-/// The cache key of a photo as it is now (path, modified time, size, model).
+/// What a result is made with beyond the file: the model, and the mean restore's recipe (its version and sigma). This is what goes into the key's
+/// version part, so an entry made without the restore, or with another sigma or another restore, is a different key and is made again; raise
+/// [`RESTORE_VERSION`] with any change to `storylight_vision::restore`.
+pub fn recipe(sigma: Option<f32>) -> String {
+    match sigma {
+        Some(s) => format!("{MODEL_VERSION}+restore{RESTORE_VERSION}-s{s}"),
+        None => MODEL_VERSION.to_string(),
+    }
+}
+
+/// The version of the mean restore's method (the blur, the reference, the hot-site rule).
+pub const RESTORE_VERSION: u32 = 1;
+
+/// The cache key of a photo as it is now (path, modified time, size, and the recipe: model + restore).
 pub fn key_for(path: &Path) -> Result<String> {
     let md = std::fs::metadata(path)?;
-    Ok(cache_key(&path.to_string_lossy(), md.modified()?, md.len(), MODEL_VERSION))
+    Ok(cache_key(&path.to_string_lossy(), md.modified()?, md.len(), &recipe(Some(RESTORE_SIGMA))))
 }
 
 /// One photo, start to finish, on this thread: decode (for its size), run, hand the engine back. `progress(done, total)` after each tile.
@@ -395,6 +497,50 @@ mod tests {
 
     fn job(p: &str, c: &str, o: u64) -> Job {
         Job { photo: p.into(), collection: c.into(), order: o }
+    }
+
+    /// The key includes the restore: results made without it, with another sigma or another restore version are other entries, so one is
+    /// never served as another (the Code Reviewer's standing rule, before any restored entry is written).
+    #[test]
+    fn an_edits_message_says_the_switch_only_when_it_has_it_and_on_is_acted_on_once() {
+        use serde_json::json;
+        assert_eq!(edit_says(&json!({"path": "a", "trained_denoise": true})), Some(("a".to_string(), true)), "a save");
+        assert_eq!(edit_says(&json!({"path": "a", "edit": {"trained_denoise": false}})), Some(("a".to_string(), false)), "a change");
+        assert_eq!(edit_says(&json!({"path": "a"})), None, "no key: no word");
+        assert_eq!(edit_says(&json!({"edit": {"trained_denoise": true}})), None, "no path");
+        assert_eq!(edit_says(&json!({"path": "a", "trained_denoise": 1})), None, "not a switch");
+        let mut set = Default::default();
+        assert!(first_say(&mut set, "a", true) && !first_say(&mut set, "a", true), "on once");
+        assert!(first_say(&mut set, "b", true), "another photo");
+        assert!(first_say(&mut set, "a", false) && first_say(&mut set, "a", false), "off is always acted on");
+        assert!(first_say(&mut set, "a", true), "on again after off");
+    }
+
+    #[test]
+    fn a_queue_knows_which_photos_wait() {
+        let mut q = Queue::default();
+        assert!(!q.contains("a"));
+        q.enqueue(job("a", "c", 0));
+        assert!(q.contains("a") && !q.contains("b"));
+        q.cancel("a");
+        assert!(!q.contains("a"));
+    }
+
+    #[test]
+    fn the_key_includes_the_restore_recipe() {
+        assert_ne!(recipe(Some(32.0)), recipe(None));
+        assert_ne!(recipe(Some(32.0)), recipe(Some(16.0)));
+        assert!(recipe(Some(RESTORE_SIGMA)).contains(&format!("restore{RESTORE_VERSION}")));
+        let dir = std::env::temp_dir().join(format!("sl-deepkey-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.cr3");
+        std::fs::write(&f, b"x").unwrap();
+        let md = std::fs::metadata(&f).unwrap();
+        let (p, m, n) = (f.to_string_lossy().to_string(), md.modified().unwrap(), md.len());
+        assert_eq!(key_for(&f).unwrap(), cache_key(&p, m, n, &recipe(Some(RESTORE_SIGMA))), "key_for is the one function and uses the recipe");
+        assert_ne!(key_for(&f).unwrap(), cache_key(&p, m, n, MODEL_VERSION), "not the key of an unrestored entry");
+        assert_ne!(key_for(&f).unwrap(), cache_key(&p, m, n, &recipe(Some(16.0))), "not the key of another sigma");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The next photo is the best the ONE rank call says, the first queued on a tie, and rank is asked once per waiting job per pick.
