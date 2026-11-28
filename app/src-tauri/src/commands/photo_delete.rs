@@ -289,10 +289,26 @@ pub fn purge_all(cat: &Catalog) {
 
 /// A thread that sends the due held files to the bin: once at start (leftovers) and then every minute.
 pub fn spawn_purger(cat: std::sync::Arc<Catalog>) {
-    let _ = std::thread::Builder::new().name("held-purge".into()).spawn(move || loop {
-        purge_due(&cat);
-        std::thread::sleep(std::time::Duration::from_secs(60));
+    let _ = std::thread::Builder::new().name("held-purge".into()).spawn(move || {
+        crate::splash::wait(); // the leftovers at start are Upkeep: not while the splash is up (#983 D2c-3)
+        loop {
+            purge_due(&cat);
+            std::thread::sleep(std::time::Duration::from_secs(60)); // a period, not a startup guess
+        }
     });
+}
+
+#[cfg(test)]
+mod purger_start_tests {
+    /// #983 D2c-3: the purger's first pass (the leftovers) waits for the splash to be gone; the minute between passes stays a period.
+    #[test]
+    fn the_first_purge_waits_for_the_splash() {
+        let src = include_str!("photo_delete.rs");
+        let body = src.split("pub fn spawn_purger(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        let wait = body.find("splash::wait()").expect("it waits for the splash");
+        let first = body.find("purge_due(").expect("and purges");
+        assert!(wait < first, "before the first pass, not after it");
+    }
 }
 
 #[cfg(test)]
