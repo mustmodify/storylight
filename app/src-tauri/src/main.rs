@@ -2343,6 +2343,18 @@ fn startup_wait() {
     }
 }
 
+/// The longest a quit waits for the startup worker (a catalog open: a migration, or a set-aside and rebuild) before the exit work (#965 B2).
+const EXIT_STARTUP_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Wait up to `bound` for the startup worker to be done (`pair` is [`STARTUP_DONE`] in the app): true when it is, false when the bound ran out.
+/// Returns at once when it already is. Never held by the window's thread (the exit thread calls it).
+fn wait_startup_bounded(pair: &(Mutex<bool>, std::sync::Condvar), bound: std::time::Duration) -> bool {
+    let (lock, cv) = pair;
+    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (guard, _) = cv.wait_timeout_while(guard, bound, |done| !*done).unwrap_or_else(|e| e.into_inner());
+    *guard
+}
+
 /// How long after a held close a second close request goes through.
 const CLOSE_HOLD_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 /// When the window's close was last held for unfinished moves.
@@ -3677,7 +3689,18 @@ fn begin_exit(app: &tauri::AppHandle) {
         let _ = w.hide();
     }
     let (work_app, exit_app) = (app.clone(), app.clone());
-    run_on_exit_thread(&EXIT_THREAD_STARTED, &EXIT_WORK_DONE, move || exit_work(&work_app), move || exit_app.exit(0));
+    run_on_exit_thread(
+        &EXIT_THREAD_STARTED,
+        &EXIT_WORK_DONE,
+        move || {
+            // A quit during the catalog open waits for it (#965 B2); a second click does not cut this short: it asks begin_exit again, which starts nothing.
+            if !wait_startup_bounded(&STARTUP_DONE, EXIT_STARTUP_WAIT) {
+                applog::warn("sys", "the quit waited the longest it will for the catalog open to end; exiting without the backup");
+            }
+            exit_work(&work_app)
+        },
+        move || exit_app.exit(0),
+    );
 }
 
 /// The work of a clean exit: the edits still queued on the bus lanes, the sidecar drain, the catalog backup, then the
@@ -3700,6 +3723,75 @@ fn exit_work(app: &tauri::AppHandle) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod exit_startup_wait_tests {
+    use super::*;
+    use std::sync::{Arc, Condvar};
+    use std::time::{Duration, Instant};
+
+    fn pair(done: bool) -> Arc<(Mutex<bool>, Condvar)> {
+        Arc::new((Mutex::new(done), Condvar::new()))
+    }
+
+    /// #965 B2: a quit after the startup worker is done does not wait.
+    #[test]
+    fn the_wait_returns_true_at_once_when_the_startup_is_done() {
+        assert!(wait_startup_bounded(&pair(true), Duration::from_secs(30)));
+    }
+
+    /// Not done and never will be: it gives up after the bound and says so (no upper bound asserted: a slow machine may take longer).
+    #[test]
+    fn the_wait_gives_up_after_the_bound_when_the_startup_never_ends() {
+        let p = pair(false);
+        let t = Instant::now();
+        assert!(!wait_startup_bounded(&p, Duration::from_millis(60)));
+        assert!(t.elapsed() >= Duration::from_millis(60), "it waited the whole bound: {:?}", t.elapsed());
+    }
+
+    /// Done while it waits: it wakes and returns true, long before a generous bound.
+    #[test]
+    fn the_wait_wakes_when_the_startup_ends_during_it() {
+        let p = pair(false);
+        let p2 = p.clone();
+        let setter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            *p2.0.lock().unwrap() = true;
+            p2.1.notify_all();
+        });
+        assert!(wait_startup_bounded(&p, Duration::from_secs(60)));
+        setter.join().unwrap();
+    }
+
+    /// The exit thread's FIRST step is the startup wait, then the exit work (the order is the point: the work needs the catalog opened).
+    #[test]
+    fn the_exit_threads_first_step_is_the_startup_wait() {
+        let src = include_str!("main.rs");
+        let begin = src.split("fn begin_exit(").nth(1).unwrap().split("\nfn exit_work(").next().unwrap();
+        let wait = begin.find("wait_startup_bounded(&STARTUP_DONE, EXIT_STARTUP_WAIT)").expect("begin_exit waits for the startup");
+        let work = begin.find("exit_work(&work_app)").expect("and then does the exit work");
+        assert!(wait < work, "the wait comes before the exit work");
+    }
+
+    /// A second request to quit while the first waits starts nothing new and is held: the thread is started once.
+    #[test]
+    fn a_second_quit_request_starts_no_second_exit_thread() {
+        static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let r1 = ran.clone();
+        assert!(run_on_exit_thread(&STARTED, &DONE, move || { rx.recv().ok(); r1.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }, || {}));
+        let r2 = ran.clone();
+        assert!(!run_on_exit_thread(&STARTED, &DONE, move || { r2.fetch_add(10, std::sync::atomic::Ordering::SeqCst); }, || {}), "the second asks for nothing");
+        tx.send(()).unwrap();
+        let t = Instant::now();
+        while !DONE.load(std::sync::atomic::Ordering::SeqCst) && t.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 1, "the first work ran once, the second never");
+    }
 }
 
 #[cfg(test)]
@@ -3822,8 +3914,8 @@ mod exit_work_tests {
         assert_eq!(handler.matches("exit_work(app);").count(), 1, "the only inline call is the last-resort one at Exit, never at ExitRequested");
         assert!(handler.contains("if let tauri::RunEvent::Exit = event { exit_work(app); }"), "that one call is at Exit");
         assert!(
-            handler.contains("move || exit_work(&work_app), move || exit_app.exit(0)"),
-            "the exit thread runs the work, then asks for the exit again"
+            handler.contains("exit_work(&work_app) }, move || exit_app.exit(0)"),
+            "the exit thread runs the work (after the startup wait, #965 B2), then asks for the exit again"
         );
         assert!(!handler.contains("catalog.backup(") && !handler.contains("cat.0.backup("), "no second copy of the backup outside exit_work");
     }
