@@ -253,9 +253,15 @@ impl DeepCache {
 
     /// The clear button: every result goes (except those in `protect`), whatever the cap.
     pub fn clear(&self, protect: &[&str]) -> (usize, u64) {
+        self.clear_with(protect, &*self.remover)
+    }
+
+    /// [`DeepCache::clear`] with another way to take a file away than the cache's own: the app's Clear sends them to the Recycle Bin (nothing it
+    /// holds is ever deleted for good), while eviction and a result that failed its hash go through the cache's remover.
+    pub fn clear_with(&self, protect: &[&str], remover: &dyn Fn(&Path) -> io::Result<()>) -> (usize, u64) {
         let (mut removed, mut freed) = (0, 0u64);
         for (_, len, path) in self.files() {
-            if self.is_removable(&path, protect) && (self.remover)(&path).is_ok() {
+            if self.is_removable(&path, protect) && remover(&path).is_ok() {
                 removed += 1;
                 freed += len;
             }
