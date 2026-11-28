@@ -62,8 +62,12 @@ fn runtime() -> &'static Runtime {
             });
         }
         let workers = Workers::start(&queue, lib::work::default_workers(), run);
+        let wq = queue.clone();
         let waiting = storylight_bus::bus().subscribe(Filter::exact(WAITING), move |m| {
-            set_waiting(&m.payload); // shadow only (#985): nothing is reranked for it yet
+            // A hole the page shows is place 1 when the queue follows the place function (#986 A3-1); otherwise shadow only (#985).
+            if set_waiting(&m.payload) && ranked_work_on() {
+                wq.reprioritise(|j| rank(&j.photo, &j.collection, base_lane(&j.collection), j.order));
+            }
         });
         apply_band(&queue, tasks::band_for(tasks::Resource::IndexCpu), tasks::disk_full());
         let q = queue.clone();
@@ -242,24 +246,49 @@ pub fn permit_rank(photo: Option<&str>) -> (storylight_metrics::place::Place, u6
         let mut b = b.borrow_mut();
         canon_into(&mut b, photo);
         let k = b.as_str();
-        let open = f.open.contains(k);
-        if f.waiting.contains(k) || (f.develop && open) {
-            return (Place::Now, 0);
-        }
-        if open {
-            return (Place::OnScreen, 0);
-        }
-        if let Some(&tile) = f.visible.get(k) {
-            return (Place::OnScreen, 1 + tile);
-        }
-        if let Some(&step) = f.next.get(k) {
-            return (Place::Next, step);
-        }
-        match f.collection.as_deref() {
-            Some(c) if k.len() > c.len() && k.starts_with(c) && k.as_bytes()[c.len()] == b'/' => (Place::ThisCollection, u64::MAX),
-            _ => (Place::Elsewhere, u64::MAX),
-        }
+        let in_open = f.collection.as_deref().is_some_and(|c| k.len() > c.len() && k.starts_with(c) && k.as_bytes()[c.len()] == b'/');
+        ladder(f, k, "", in_open, false)
     })
+}
+
+/// The one ladder (#986 A3-1): where the photo with canonical key `k` (in `collection`) stands by the page's last report, as A1's place function
+/// reads it, and the step within the place (the on-screen order, the next-photo step; `u64::MAX` where the place has no order of its own). The
+/// ranked permits ([`permit_rank`]) and the work queue's order ([`rank_in`] on) both read it. `in_open`: the photo is in the open collection.
+/// `assistant`: ask whether an outstanding assistant call names the photo or its collection (place 4; the permits do not use it yet).
+/// Allocation-free.
+fn ladder(f: &Focus, k: &str, collection: &str, in_open: bool, assistant: bool) -> (storylight_metrics::place::Place, u64) {
+    use storylight_metrics::place::{place_from, Facts, Place};
+    let open = f.open.contains(k);
+    let tile = f.visible.get(k).copied();
+    let step = f.next.get(k).copied();
+    let facts = Facts {
+        now: f.waiting.contains(k) || (f.develop && open),
+        on_screen: open || tile.is_some(),
+        next: step.is_some(),
+        assistant_call: assistant && crate::mcp_calls::waits_on(k, collection),
+        this_collection: in_open,
+        has_subject: true,
+    };
+    let place = place_from(&facts);
+    let order = match place {
+        Place::Now => 0,
+        Place::OnScreen if open => 0,
+        Place::OnScreen => 1 + tile.unwrap_or(0),
+        Place::Next => step.unwrap_or(0),
+        _ => u64::MAX,
+    };
+    (place, order)
+}
+
+/// An assistant's call that names a subject began or ended: with the queue following the place function, its photos move to or from place 4
+/// (#986 A3-1). A no-op when the switch is off or the queue has not started.
+pub fn assistant_calls_changed() {
+    if !ranked_work_on() {
+        return;
+    }
+    if let Some(rt) = RUNTIME.get() {
+        rt.queue.reprioritise(|j| rank(&j.photo, &j.collection, base_lane(&j.collection), j.order));
+    }
 }
 
 /// Whether the collection at `path` is the one the user is looking at. `None` before the page has reported anything.
@@ -323,17 +352,52 @@ fn set_waiting(payload: &serde_json::Value) -> bool {
 /// in (`base`) in the order it was queued (`order`).
 fn rank(photo: &str, collection: &str, base: Lane, order: u64) -> (Lane, u64) {
     let focus = lock(&FOCUS);
-    let Some(f) = focus.as_ref() else { return (base, order) };
+    rank_in(focus.as_ref(), photo, collection, base, order, ranked_work_on())
+}
+
+/// Whether the work queue (and, in later slices, the gates, the camera-data pass and the fill) follow the place function this launch
+/// (#986 A3): `STORYLIGHT_RANKED_WORK` set to `1` or `true`. Read once at start; default off until its own sha turns it on.
+pub fn ranked_work_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::ranked_gate::switch_from(std::env::var("STORYLIGHT_RANKED_WORK").ok().as_deref()))
+}
+
+/// Jobs of the next photos sort after every tile in view of the `Visible` lane, and those an assistant waits on after those (#986 A3-1).
+const NEXT_ORDER: u64 = 1 << 24;
+const ASSISTANT_ORDER: u64 = 1 << 28;
+
+/// [`rank`] for a given focus. With `ranked` off this is today's rule: `Open` for the open stack's photos, `Visible` in tile order, `Background`
+/// for another collection, else the pass's lane. With it on the place function decides (the one [`ladder`]): the photo in front or one the page
+/// shows a hole for is `Open` (place 1); the open stack and the tiles in view as above (place 2); the photos around the one in front go behind
+/// the tiles in the `Visible` lane, in their step order (place 3), then those an assistant's outstanding call names (place 4); the rest of the
+/// open collection in its pass's lane (5); another collection in `Background` (6). It changes the ORDER only: the lanes the gates hold at red
+/// (`Open` runs, everything below waits) are the same ones.
+fn rank_in(f: Option<&Focus>, photo: &str, collection: &str, base: Lane, order: u64, ranked: bool) -> (Lane, u64) {
+    use storylight_metrics::place::Place;
+    let Some(f) = f else { return (base, order) };
     let key = canon(photo);
+    let in_open = f.collection.as_ref().map_or(true, |c| *c == canon(collection));
+    if ranked {
+        return match ladder(f, &key, collection, in_open, true) {
+            (Place::Now, _) => (Lane::Open, order),
+            (Place::OnScreen, 0) => (Lane::Open, order),
+            (Place::OnScreen, tile) => (Lane::Visible, tile - 1),
+            (Place::Next, step) => (Lane::Visible, NEXT_ORDER + step),
+            (Place::AssistantCall, _) => (Lane::Visible, ASSISTANT_ORDER + order),
+            _ if !in_open => (Lane::Background, order),
+            _ => (base, order),
+        };
+    }
     if f.open.contains(&key) {
         return (Lane::Open, order);
     }
     if let Some(&place) = f.visible.get(&key) {
         return (Lane::Visible, place);
     }
-    match &f.collection {
-        Some(c) if *c != canon(collection) => (Lane::Background, order),
-        _ => (base, order),
+    if in_open {
+        (base, order)
+    } else {
+        (Lane::Background, order)
     }
 }
 
@@ -342,7 +406,8 @@ fn rank(photo: &str, collection: &str, base: Lane, order: u64) -> (Lane, u64) {
 /// has left behind all of those. Read each time the fill picks, so a stack opened a moment ago
 /// moves to the front.
 pub fn render_rank(photo: &str, collection: &str, order: u64) -> (Lane, u64) {
-    rank(photo, collection, Lane::Collection, order)
+    let focus = lock(&FOCUS);
+    rank_in(focus.as_ref(), photo, collection, Lane::Collection, order, false) // the fill follows the place function in its own slice (A3-4)
 }
 
 /// The lane a collection's queued work belongs in when the user is not on it: the
@@ -1547,6 +1612,73 @@ mod tests {
         assert!((Next as u8) < (other.0 as u8) && (OnScreen as u8) < (Next as u8), "on screen, then next, then the collection");
         set_focus(&json!({ "screen": "home", "current": "C:/a/2.cr3", "sequence": [], "index": null }));
         assert_eq!(permit_rank(Some("C:/a/3.cr3")).0, Elsewhere, "nothing is next once Develop is left");
+    }
+
+    fn focus_for_rank() -> Focus {
+        let k = |s: &str| s.to_string();
+        Focus {
+            open: [k("c:/a3rank/a/1.cr3")].into(),
+            visible: [(k("c:/a3rank/a/5.cr3"), 0), (k("c:/a3rank/a/6.cr3"), 1)].into(),
+            collection: Some(k("c:/a3rank/a")),
+            develop: false,
+            waiting: [k("c:/a3rank/a/8.cr3")].into(),
+            next: [(k("c:/a3rank/a/2.cr3"), 0), (k("c:/a3rank/a/3.cr3"), 1)].into(),
+        }
+    }
+
+    /// #986 A3-1: with the switch off the order is today's: the page's holes, the next photos and an assistant's calls change nothing.
+    #[test]
+    fn ranked_work_off_is_todays_order() {
+        let f = focus_for_rank();
+        let r = |photo: &str, coll: &str| rank_in(Some(&f), photo, coll, Lane::Collection, 7, false);
+        assert_eq!(r("C:/A3Rank/a/1.cr3", "c:/a3rank/a"), (Lane::Open, 7), "the open stack");
+        assert_eq!(r("c:/a3rank/a/6.cr3", "c:/a3rank/a"), (Lane::Visible, 1), "a tile in view");
+        assert_eq!(r("c:/a3rank/a/8.cr3", "c:/a3rank/a"), (Lane::Collection, 7), "a hole the page shows is not looked at");
+        assert_eq!(r("c:/a3rank/a/2.cr3", "c:/a3rank/a"), (Lane::Collection, 7), "nor is the next photo");
+        assert_eq!(r("c:/a3rank/b/1.cr3", "c:/a3rank/b"), (Lane::Background, 7), "another collection");
+        assert_eq!(rank_in(None, "c:/x.cr3", "c:/", Lane::Collection, 7, true), (Lane::Collection, 7), "before the page has reported anything");
+    }
+
+    /// #986 A3-1: with it on, the place function decides: a hole the page shows is first, the next photos follow the tiles in view, an assistant's
+    /// call's photos follow those, then the rest of the collection, then the other collections. What does not move for any photo that is none of
+    /// those three is checked against the switch-off order.
+    #[test]
+    fn ranked_work_on_follows_the_place_function() {
+        let f = focus_for_rank();
+        let r = |photo: &str, coll: &str| rank_in(Some(&f), photo, coll, Lane::Collection, 7, true);
+        assert_eq!(r("c:/a3rank/a/8.cr3", "c:/a3rank/a"), (Lane::Open, 7), "place 1: a hole the page shows");
+        assert_eq!(r("c:/a3rank/a/1.cr3", "c:/a3rank/a"), (Lane::Open, 7), "place 2: the open stack");
+        assert_eq!(r("c:/a3rank/a/6.cr3", "c:/a3rank/a"), (Lane::Visible, 1), "place 2: a tile in view, in tile order");
+        let next = r("c:/a3rank/a/2.cr3", "c:/a3rank/a");
+        assert_eq!(next, (Lane::Visible, NEXT_ORDER), "place 3: the next photo, after every tile");
+        assert_eq!(r("c:/a3rank/a/3.cr3", "c:/a3rank/a"), (Lane::Visible, NEXT_ORDER + 1));
+        assert!(next > (Lane::Visible, 1) && next < (Lane::Collection, 0), "behind the tiles, ahead of the collection");
+        assert_eq!(r("c:/a3rank/a/9.cr3", "c:/a3rank/a"), (Lane::Collection, 7), "place 5: the rest of the open collection keeps its pass's lane");
+        assert_eq!(r("c:/a3rank/b/1.cr3", "c:/a3rank/b"), (Lane::Background, 7), "place 6: another collection");
+        // place 4: an outstanding call names a photo of the other collection, and (alone) the whole of a third
+        let conn = crate::mcp_calls::new_conn();
+        let photo_call = crate::mcp_calls::begin_with(conn, crate::mcp_calls::Subject { collection: Some("c:/a3rank/b".into()), photos: ["c:/a3rank/b/2.cr3".to_string()].into() });
+        let whole_call = crate::mcp_calls::begin_with(conn, crate::mcp_calls::Subject { collection: Some("c:/a3rank/c".into()), photos: Default::default() });
+        let called = r("c:/a3rank/b/2.cr3", "c:/a3rank/b");
+        assert_eq!(called, (Lane::Visible, ASSISTANT_ORDER + 7), "place 4: the photo a call names");
+        assert!(called > next && called < (Lane::Collection, 0), "behind the next photos, ahead of the collection");
+        assert_eq!(r("c:/a3rank/b/3.cr3", "c:/a3rank/b"), (Lane::Background, 7), "another photo of that collection is not named");
+        assert_eq!(r("c:/a3rank/c/1.cr3", "c:/a3rank/c"), (Lane::Visible, ASSISTANT_ORDER + 7), "a call that names a collection waits on all of it");
+        assert_eq!(r("c:/a3rank/a/1.cr3", "c:/a3rank/a"), (Lane::Open, 7), "calls out never move what is on screen");
+        drop((photo_call, whole_call));
+        assert_eq!(r("c:/a3rank/b/2.cr3", "c:/a3rank/b"), (Lane::Background, 7), "the call ended");
+        // the switch changes none of the others
+        for (photo, coll) in [("c:/a3rank/a/1.cr3", "c:/a3rank/a"), ("c:/a3rank/a/5.cr3", "c:/a3rank/a"), ("c:/a3rank/a/9.cr3", "c:/a3rank/a"), ("c:/a3rank/b/1.cr3", "c:/a3rank/b")] {
+            assert_eq!(rank_in(Some(&f), photo, coll, Lane::Collection, 7, true), rank_in(Some(&f), photo, coll, Lane::Collection, 7, false), "{photo}");
+        }
+        crate::mcp_calls::end_conn(conn);
+    }
+
+    /// #986 A3-1: the fill keeps today's rule until its own slice, switch or not.
+    #[test]
+    fn the_render_rank_ignores_the_switch_until_the_fill_has_its_slice() {
+        let f = focus_for_rank();
+        assert_eq!(rank_in(Some(&f), "c:/a3rank/a/2.cr3", "c:/a3rank/a", Lane::Collection, 7, false), (Lane::Collection, 7));
     }
 
     #[test]
