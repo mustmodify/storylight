@@ -15,6 +15,10 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // measured, then opted out of Windows' own throttling (Efficiency mode), so the harness and its burners run as JW's app does (#1002)
+    let eco_before = storylight_costharness::eco::read();
+    let powershells_at_start = storylight_costharness::eco::process_count("powershell.exe");
+    storylight_costharness::eco::opt_out();
     // the red load's burner child (#1002): `--burn <threads> <seconds>`, nothing else runs
     if args.first().map(String::as_str) == Some("--burn") {
         let n: usize = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(1);
@@ -154,7 +158,12 @@ fn main() {
         }
     };
     match run_all(&kinds, &s) {
-        Ok(_) => println!("results: {}", out_dir.display()),
+        Ok(_) => {
+            // the harness process's own throttling state at start and now (the burner child opts out the same way, in its own process)
+            let show = |s: Option<storylight_costharness::eco::ProcState>| s.map_or("unreadable".to_string(), |s| format!("priority class 0x{:X}, throttling control {} state {}, throttled {}", s.priority_class, s.control, s.state, s.throttled()));
+            let _ = std::fs::write(out_dir.join("process-state.txt"), format!("at start (before the opt-out): {}\nafter the opt-out: {}\npowershell.exe processes at start: {} (background wait loops of other sessions show here), at end: {}\n", show(eco_before), show(storylight_costharness::eco::read()), powershells_at_start, storylight_costharness::eco::process_count("powershell.exe")));
+            println!("results: {}", out_dir.display())
+        }
         Err(e) => {
             eprintln!("failed: {e:#}");
             std::process::exit(1);

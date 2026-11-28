@@ -7,6 +7,7 @@ pub mod burn;
 pub mod catprobe;
 pub mod class;
 pub mod diskprobe;
+pub mod eco;
 pub mod gpuprobe;
 pub mod cli;
 pub mod guard;
