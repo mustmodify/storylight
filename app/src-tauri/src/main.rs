@@ -10,6 +10,7 @@ mod cache_keys;
 mod coalesce;
 mod clipboard;
 mod deep_denoise;
+mod deep_feed;
 mod deep_worker;
 mod develop_input;
 mod commands;
@@ -931,6 +932,11 @@ async fn open_image(
     let render::Loaded { stats, queue_ms, gpu_ms, blank_ms } = loaded?;
     // Remove (#913): the stored list of spots is filled now that the picture is there
     fills_job::opened(&path, edit.as_ref().map_or(&[][..], |e| &e.removals[..]));
+    // Deep denoise (#933): a finished result for this photo is handed to the viewport (the cache check is a file open: off this thread)
+    if is_raw {
+        let (app, p) = (app.clone(), path.clone());
+        tokio::task::spawn_blocking(move || deep_feed::opened(&app, &p, my_gen));
+    }
     if from_store {
         applog::proc(&format!("open_image {} — store hit", applog::base(&path)));
     }

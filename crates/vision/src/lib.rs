@@ -34,6 +34,7 @@ pub mod clip;
 pub mod clip_text;
 pub mod clip_words;
 pub mod denoise;
+pub mod restore;
 pub mod facemesh;
 pub mod geom;
 pub mod matting;

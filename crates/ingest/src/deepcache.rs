@@ -180,6 +180,16 @@ impl DeepCache {
         Ok(Some(Reader { file: BufReader::new(f), w, h, rows_len: rows }))
     }
 
+    /// Take one result away (a result that failed its hash is no result): the file named by `key`, nothing else. Whether there was one.
+    pub fn remove(&self, key: &str) -> io::Result<bool> {
+        Self::check_key(key)?;
+        match (self.remover)(&self.path(key)) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Start a result for `key`: a frame `w` x `h`, written with [`Writer::write_rows`] top to bottom and made real by [`Writer::finish`].
     pub fn writer(&self, key: &str, w: u32, h: u32) -> io::Result<Writer> {
         Self::check_key(key)?;
@@ -445,6 +455,22 @@ mod tests {
         let mut wr = c.writer(key, w, h).unwrap();
         wr.write_rows(&frame(w, h)).unwrap();
         wr.finish().unwrap();
+    }
+
+    #[test]
+    fn a_result_can_be_removed_by_its_key_and_only_that_one() {
+        let d = dir("remove");
+        let c = DeepCache::new(d.clone(), 1 << 30);
+        for k in ["aa", "bb"] {
+            let mut w = c.writer(k, 2, 2).unwrap();
+            w.write_rows(&frame(2, 2)).unwrap();
+            w.finish().unwrap();
+        }
+        assert!(c.remove("aa").unwrap());
+        assert!(!c.has("aa") && c.has("bb"));
+        assert!(!c.remove("aa").unwrap(), "already gone is not an error");
+        assert!(c.remove("../x").is_err(), "a key cannot leave the folder");
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

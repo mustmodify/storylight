@@ -99,6 +99,11 @@ pub fn eotf(c: f32) -> f32 {
 pub struct SensorDenoiser<M: EncodedModel> {
     pub model: M,
     pub wb: [f32; 3],
+    /// The mean restore (#933, see [`crate::restore`]): the Gaussian's sigma in pixels, `None` for no restore.
+    pub restore_sigma: Option<f32>,
+    /// The tile's own low-frequency level before the model ([`crate::restore::reference_levels`]), `TILE * TILE * 3` sensor values, set by
+    /// the caller before each tile and used once. With a sigma set and none given the tile fails: a restore that silently didn't happen is worse.
+    pub reference: Option<Vec<f32>>,
 }
 
 impl<M: EncodedModel> SensorDenoiser<M> {
@@ -106,7 +111,7 @@ impl<M: EncodedModel> SensorDenoiser<M> {
         if wb.iter().any(|m| !m.is_finite() || *m <= 0.0) {
             bail!("white-balance multipliers must be positive numbers, got {wb:?}");
         }
-        Ok(SensorDenoiser { model, wb })
+        Ok(SensorDenoiser { model, wb, restore_sigma: None, reference: None })
     }
 
     /// The tile as the model wants it, and the scale that brought it into 0..1 (1 when nothing was over 1).
@@ -131,7 +136,15 @@ impl<M: EncodedModel> Denoiser for SensorDenoiser<M> {
         let (enc, scale) = self.encode(tile);
         let answer = self.model.run_encoded(&enc)?;
         ensure!(answer.len() == tile.len(), "the model returned {} values for a tile of {}", answer.len(), tile.len());
-        Ok(self.decode(&answer, scale))
+        let out = self.decode(&answer, scale);
+        match (self.restore_sigma, self.reference.take()) {
+            (Some(sigma), Some(reference)) => {
+                ensure!(reference.len() == out.len(), "the reference is {} values for a tile of {}", reference.len(), out.len());
+                Ok(crate::restore::restore(&out, &reference, sigma))
+            }
+            (Some(_), None) => bail!("a restore is asked for and the tile has no reference level"),
+            _ => Ok(out),
+        }
     }
 }
 
@@ -232,6 +245,24 @@ mod tests {
         assert_eq!(scale, 1.0);
         let (_, scale) = d.encode(&tile_of(|_| 0.5));
         assert!((scale - 0.5 * 2.73).abs() < 1e-5, "{scale}");
+    }
+
+    /// The mean restore (#933): with a sigma and a reference the answer's low-frequency level is the reference's, the detail stays the
+    /// model's; with a sigma and no reference the tile fails; with no sigma nothing changes.
+    #[test]
+    fn the_restore_brings_the_references_level_back_and_a_missing_reference_is_an_error() {
+        let tile = vec![0.02f32; TILE * TILE * 3];
+        let mut d = SensorDenoiser::new(Spy::default(), [1.0, 1.0, 1.0]).unwrap();
+        let plain = d.denoise_tile(&tile).unwrap();
+        assert!((plain[100] - 0.02).abs() < 1e-3, "the spy returns what it was given: {}", plain[100]);
+        d.restore_sigma = Some(16.0);
+        assert!(d.denoise_tile(&tile).is_err(), "a restore without a reference is not skipped quietly");
+        d.reference = Some(vec![0.03; TILE * TILE * 3]);
+        let restored = d.denoise_tile(&tile).unwrap();
+        assert!(restored.iter().all(|v| (v - 0.03).abs() < 1e-3), "the level is the reference's");
+        assert!(d.reference.is_none(), "a reference is used once");
+        d.restore_sigma = None;
+        assert_eq!(d.denoise_tile(&tile).unwrap(), plain, "without a sigma nothing changes");
     }
 
     #[test]

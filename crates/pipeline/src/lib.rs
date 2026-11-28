@@ -807,6 +807,18 @@ impl DecodedRaw {
         Some((&self.bayer, self.full_w as usize, self.full_h as usize, self.crop, self.white, self.pattern?))
     }
 
+    /// #933 (the mean restore): the Bayer plane as the sensor recorded it, for a worker that wants the SIGNED values (the demosaic floors every
+    /// photosite at zero after the black level, which biases a shadow's mean upward): `(samples, width, height, black, 1 / range, red site, blue site)`
+    /// with the sites as `(x, y)` in a 2 x 2 cell. `None` for a mosaic that is not a plain 2 x 2 Bayer of integers.
+    pub fn signed_mosaic(&self) -> Option<(&[u16], usize, usize, f32, f32, (usize, usize), (usize, usize))> {
+        if !self.bayer_2x2 || self.uniform.black_range[2] > 0.5 {
+            return None;
+        }
+        let u = &self.uniform;
+        let site = |v: u32| ((v & 1) as usize, (v >> 1) as usize);
+        Some((&self.bayer, self.full_w as usize, self.full_h as usize, u.black_range[0], u.black_range[1], site(u.cfa_dims[0]), site(u.cfa_dims[1])))
+    }
+
     /// Heap bytes held: the Bayer plane and the look table (the rest is a few
     /// hundred bytes).
     pub fn bytes(&self) -> usize {
