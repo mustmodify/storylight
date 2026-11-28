@@ -22,6 +22,25 @@ pub fn csv(rows: &[Row]) -> String {
     s
 }
 
+/// The rows of a results.csv as [`csv`] wrote them (a line it cannot read is left out): so several chunks of one measurement can be merged.
+pub fn read_csv(text: &str) -> Vec<Row> {
+    let mut out = Vec::new();
+    for line in text.lines().skip(1) {
+        let f: Vec<&str> = line.splitn(5, ',').collect();
+        if f.len() != 5 {
+            continue;
+        }
+        let cond = match f[1] {
+            "idle" => Condition::Idle,
+            "build" => Condition::Build,
+            _ => continue,
+        };
+        let (Ok(run), Ok(value)) = (f[2].parse::<usize>(), f[4].parse::<f64>()) else { continue };
+        out.push(Row { kind: f[0].to_string(), cond, run, metric: f[3].to_string(), value });
+    }
+    out
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClassRow {
     pub kind: String,
@@ -95,6 +114,17 @@ pub fn tables_md(rows: &[Row], classes: &[ClassRow]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_csv_writes_read_csv_reads_back() {
+        let rows = vec![
+            Row { kind: "thumb".into(), cond: Condition::Idle, run: 0, metric: "frame_p99_ms".into(), value: 3.5 },
+            Row { kind: "(baseline)".into(), cond: Condition::Build, run: 4, metric: "disk_read_p50_ms[C:]".into(), value: 0.25 },
+        ];
+        assert_eq!(read_csv(&csv(&rows)), rows);
+        assert_eq!(read_csv(&format!("{}garbage\nthumb,sideways,0,x,1\n", csv(&rows))), rows, "lines it cannot read are left out");
+        assert!(read_csv("").is_empty());
+    }
+
     use super::*;
     use crate::class::THRESHOLDS;
 
