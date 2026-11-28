@@ -117,6 +117,38 @@ pub fn cache() -> &'static DeepCache {
     })
 }
 
+/// What Settings shows beside the Clear button: the bytes the results hold and the cap they are kept under.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct CacheInfo {
+    pub bytes: u64,
+    pub max_bytes: u64,
+}
+
+/// A walk of the cache folder: call it off the UI thread.
+pub fn cache_info() -> CacheInfo {
+    CacheInfo { bytes: cache().size(), max_bytes: cache().max_bytes() }
+}
+
+/// What Clear did.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct Cleared {
+    pub removed: usize,
+    pub bytes: u64,
+}
+
+/// The Clear button: every result goes to the Recycle Bin (never deleted for good, AGENTS 1.4) except the photo being made now. The shell's
+/// recycle takes its time: call it off the UI thread.
+pub fn clear_cache() -> Cleared {
+    let running = lock().running.as_ref().and_then(|(p, _)| key_for(Path::new(p)).ok());
+    clear_into(cache(), &running.iter().map(String::as_str).collect::<Vec<_>>(), &|p| crate::commands::photo_export::bin(p).map_err(std::io::Error::other))
+}
+
+/// [`clear_cache`] on a given cache with a given way to bin a file, for the test.
+fn clear_into(cache: &DeepCache, protect: &[&str], bin: &dyn Fn(&Path) -> std::io::Result<()>) -> Cleared {
+    let (removed, bytes) = cache.clear_with(protect, bin);
+    Cleared { removed, bytes }
+}
+
 /// Queue a photo for deep denoising and wake the worker (started on first use).
 pub fn enqueue(job: Job) -> bool {
     let added = lock().queue.enqueue(job);
@@ -514,6 +546,37 @@ mod tests {
         assert!(first_say(&mut set, "b", true), "another photo");
         assert!(first_say(&mut set, "a", false) && first_say(&mut set, "a", false), "off is always acted on");
         assert!(first_say(&mut set, "a", true), "on again after off");
+    }
+
+    /// S6: Clear sends every result to the bin it is given (here a folder of the test's own) and removes nothing for good; the photo being made
+    /// now is kept; the size is what the files hold; a file that is not the cache's own is left alone.
+    #[test]
+    fn clear_bins_every_result_but_the_running_ones_and_never_deletes() {
+        let dir = std::env::temp_dir().join(format!("storylight-clear-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = DeepCache::new(dir.join("cache"), 1 << 30);
+        for key in ["aaaa", "bbbb", "cccc"] {
+            let mut w = cache.writer(key, 4, 4).unwrap();
+            w.write_rows(&[0.25; 4 * 4 * 3]).unwrap();
+            w.finish().unwrap();
+        }
+        std::fs::write(dir.join("cache").join("notes.txt"), b"not ours").unwrap();
+        let size = cache.size();
+        assert!(size > 0 && size == 3 * (size / 3), "the size is what the three files hold: {size}");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let moved = std::cell::RefCell::new(Vec::new());
+        let to_bin = |p: &Path| {
+            moved.borrow_mut().push(p.file_name().unwrap().to_string_lossy().to_string());
+            std::fs::rename(p, bin.join(p.file_name().unwrap()))
+        };
+        let out = clear_into(&cache, &["bbbb"], &to_bin);
+        assert_eq!(out, Cleared { removed: 2, bytes: size / 3 * 2 });
+        assert!(cache.has("bbbb") && !cache.has("aaaa") && !cache.has("cccc"), "the running photo's result stays");
+        assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 2, "the two went to the bin: they were moved, not deleted");
+        assert_eq!(moved.borrow().len(), 2, "only through the bin function");
+        assert!(dir.join("cache").join("notes.txt").exists(), "a file that is not the cache's own is left alone");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

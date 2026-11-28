@@ -1698,6 +1698,18 @@ struct TrainedState {
     state: deep_worker::State,
 }
 
+/// Settings > Image quality > Trained denoise: how much the kept results hold and the cap (#933 S6). A walk of a folder: off the UI thread.
+#[tauri::command]
+async fn trained_denoise_cache() -> deep_worker::CacheInfo {
+    tokio::task::spawn_blocking(deep_worker::cache_info).await.unwrap_or(deep_worker::CacheInfo { bytes: 0, max_bytes: 0 })
+}
+
+/// The Clear button next to it: the results go to the Recycle Bin (never deleted for good); off the UI thread, since the shell takes its time.
+#[tauri::command]
+async fn trained_denoise_cache_clear() -> Result<deep_worker::Cleared, String> {
+    tokio::task::spawn_blocking(deep_worker::clear_cache).await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn trained_denoise_state(path: String) -> TrainedState {
     tokio::task::spawn_blocking(move || TrainedState {
@@ -3160,6 +3172,8 @@ fn main() {
             set_params,
             set_lens_correction,
             trained_denoise_state,
+            trained_denoise_cache,
+            trained_denoise_cache_clear,
             set_crop_tool,
             set_mask_overlay,
             set_mask_overlay_style,
