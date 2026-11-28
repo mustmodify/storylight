@@ -323,12 +323,19 @@ mod tests {
         assert!(r.feed.window([2, 2, 4, 3]).is_none(), "another rectangle: not there yet");
         assert_eq!(r.run_jobs(), 1);
         assert!(r.feed.window([2, 2, 4, 3]).is_some());
-        // the lock held by the reading job: the ask returns at once and asks for another frame
-        let _held = r.feed.inner.lock().unwrap();
+        // the lock held by the reading job: the ask returns at once and asks for another frame. The asks run on their own thread so a
+        // feed that WAITED for the lock fails this test by timeout instead of hanging the suite.
+        let held = r.feed.inner.lock().unwrap();
         let before = r.wakes.load(SeqCst);
-        assert!(r.feed.window([0, 0, 4, 3]).is_none() && r.feed.base().is_none());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let feed = r.feed.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(feed.window([0, 0, 4, 3]).is_none() && feed.base().is_none());
+        });
+        let both_none = rx.recv_timeout(std::time::Duration::from_secs(3)).expect("the ask waited for the lock held by the job");
+        assert!(both_none);
         assert_eq!(r.wakes.load(SeqCst), before + 2);
-        drop(_held);
+        drop(held);
         let _ = std::fs::remove_dir_all(&r.dir);
     }
 

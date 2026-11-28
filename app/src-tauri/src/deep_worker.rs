@@ -196,7 +196,7 @@ pub struct Real {
     vp: Option<Viewport>,
     /// Kept between photos of a batch (opening a session takes seconds and ~220 MB); dropped at a Red pause and when the queue runs dry.
     den: Option<SensorDenoiser<Scunet>>,
-    /// The mean restore's sigma in pixels (`STORYLIGHT_DEEP_RESTORE`; none until the Tech Lead rules which one), and where the tile being
+    /// The mean restore's sigma in pixels ([`RESTORE_SIGMA`]; a test sets it directly), and where the tile being
     /// done comes from, and how many photosites the reference left out as hot on this photo.
     restore_sigma: Option<f32>,
     map: Option<storylight_vision::restore::TileMap>,
@@ -205,7 +205,7 @@ pub struct Real {
 
 impl Real {
     pub fn new() -> Self {
-        Real { path: PathBuf::new(), model: None, cancel: CancelFlag::default(), decoded: None, vp: None, den: None, restore_sigma: restore_sigma_from_env(), map: None, hot_left_out: 0 }
+        Real { path: PathBuf::new(), model: None, cancel: CancelFlag::default(), decoded: None, vp: None, den: None, restore_sigma: Some(RESTORE_SIGMA), map: None, hot_left_out: 0 }
     }
 
     /// Start a photo: its raw (already decoded, for its size) and its stop flag.
@@ -295,10 +295,9 @@ impl Resources for Real {
     }
 }
 
-/// The mean restore's sigma from the environment, for the measurements (none by default: the ruling on the value waits for the table).
-fn restore_sigma_from_env() -> Option<f32> {
-    std::env::var("STORYLIGHT_DEEP_RESTORE").ok()?.parse::<f32>().ok().filter(|s| *s >= 1.0)
-}
+/// The mean restore's Gaussian sigma in pixels (the Tech Lead's ruling, 2026-11-22: 32, on for everyone; measured on a real high-ISO raw:
+/// the shadow bias of the model's answer, -1.5 codes red and -1.15 green, is gone to within 0.05).
+pub const RESTORE_SIGMA: f32 = 32.0;
 
 /// The cache key of a photo as it is now (path, modified time, size, model).
 pub fn key_for(path: &Path) -> Result<String> {
@@ -580,6 +579,7 @@ mod tests {
         let mut centre = vec![[0.0f64; 3]; 4];
         let mut truth = [0.0f64; 3];
         let mut blocks_in: Vec<[f64; 3]> = Vec::new();
+        let mut blocks_unfloored: Vec<[f64; 3]> = Vec::new();
         let mut blocks_v: Vec<Vec<[f64; 3]>> = vec![Vec::new(); 4];
         res.borrow_mut().hot_left_out = 0;
         for (bx, by) in &picks {
@@ -604,6 +604,11 @@ mod tests {
                 out
             };
             blocks_in.extend(block_means(&tile));
+            // the same blocks off the SIGNED mosaic (no floor), centre 64 x 64 of the patch's tile, 32 x 32 photosites each, sensor units
+            for (qx, qy) in [(224usize, 224usize), (256, 224), (224, 256), (256, 256)] {
+                let (fx, fy) = (x0 + qx, y0 + qy);
+                blocks_unfloored.push([mosaic.true_mean([fx, fy, 32, 32], 0), mosaic.true_mean([fx, fy, 32, 32], 1), mosaic.true_mean([fx, fy, 32, 32], 2)]);
+            }
             for (k, sigma) in sigmas.iter().enumerate() {
                 res.borrow_mut().restore_sigma = *sigma;
                 res.borrow_mut().tile_origin(&TileMap { x0, y0, w: fw, rows: 512 });
@@ -633,6 +638,9 @@ mod tests {
         };
         let base: Vec<f64> = (0..3).map(|c| spread(&blocks_v[0], c)).collect();
         eprintln!("blotchiness (spread of {} 32x32 block means, sensor units x 1e-4): input {:.2}/{:.2}/{:.2}", blocks_in.len(), spread(&blocks_in, 0) * 1e4, spread(&blocks_in, 1) * 1e4, spread(&blocks_in, 2) * 1e4);
+        // the input above is the FLOORED strip, which squeezes the negative noise of a dark channel (most of all blue): the unfloored figure is
+        // the sensor's own, the one a restored output should be compared with (Tech Lead 2026-11-22)
+        eprintln!("  UNFLOORED input (the sensor's own, 32x32 photosites): {:.2}/{:.2}/{:.2}", spread(&blocks_unfloored, 0) * 1e4, spread(&blocks_unfloored, 1) * 1e4, spread(&blocks_unfloored, 2) * 1e4);
         for (k, name) in names.iter().enumerate() {
             let s: Vec<f64> = (0..3).map(|c| spread(&blocks_v[k], c)).collect();
             eprintln!("  {name}: {:.2}/{:.2}/{:.2}  (against the model's own: {:+.1}% / {:+.1}% / {:+.1}%)", s[0] * 1e4, s[1] * 1e4, s[2] * 1e4, 100.0 * (s[0] / base[0] - 1.0), 100.0 * (s[1] / base[1] - 1.0), 100.0 * (s[2] / base[2] - 1.0));
