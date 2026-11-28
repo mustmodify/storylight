@@ -11,7 +11,7 @@ use storylight_catalog::{Actor, Catalog};
 
 use super::{auto, backdrop, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
 use super::{collection, collection_privacy, label_name, overflow, photo_collection, photo_delete, photo_export, photo_remove, timeline};
-use super::{Agent, Binding, CommandSpec, Ctx, Run, execute};
+use super::{Agent, Binding, CommandSpec, Ctx, Effects, Kept, Run, Store, Undo, execute};
 
 /// The MCP tool name for a command id: noun first, dots as underscores.
 pub fn tool_name(id: &str) -> String {
@@ -240,6 +240,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| flag::run(c.msg),
         mcp: Some(FLAG_AGENT),
+        effects: Effects::EDIT_STEP,
     },
     CommandSpec {
         id: "photo.label.set",
@@ -257,6 +258,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| label::run(c.msg),
         mcp: Some(LABEL_AGENT),
+        effects: Effects::CATALOG_STEP,
     },
     CommandSpec {
         id: "label.name.set",
@@ -267,6 +269,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| label_name::run(c.msg),
         mcp: None,
+        effects: Effects::CATALOG_STEP,
     },
     CommandSpec {
         id: "photo.caption.set",
@@ -277,6 +280,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| caption::run(c.msg),
         mcp: Some(CAPTION_AGENT),
+        effects: Effects::CATALOG_STEP,
     },
     CommandSpec {
         id: "collection.add",
@@ -287,6 +291,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| collection::add(c),
         mcp: Some(COLLECTION_ADD_AGENT),
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Undoable },
     },
     CommandSpec {
         id: "collection.name.set",
@@ -297,6 +302,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| collection::rename(c),
         mcp: Some(COLLECTION_RENAME_AGENT),
+        effects: Effects::CATALOG_STEP,
     },
     CommandSpec {
         id: "collection.remove",
@@ -307,6 +313,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| collection::remove(c),
         mcp: Some(COLLECTION_REMOVE_AGENT),
+        effects: Effects::CATALOG_STEP,
     },
     CommandSpec {
         id: "photo.collection.set",
@@ -317,6 +324,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| photo_collection::run(c),
         mcp: Some(PHOTO_COLLECTION_AGENT),
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Undoable },
     },
     CommandSpec {
         id: "photo.export.run",
@@ -327,6 +335,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| photo_export::run(c),
         mcp: Some(PHOTO_EXPORT_AGENT),
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Models, Store::Cache], writes: &[Store::PhotoFiles, Store::Cache, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "photo.remove.run",
@@ -337,6 +346,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| photo_remove::run(c),
         mcp: None,
+        effects: Effects::CATALOG_STEP,
     },
     CommandSpec {
         id: "photo.removed.list",
@@ -347,6 +357,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| photo_remove::list(c),
         mcp: None,
+        effects: Effects::CATALOG_QUERY,
     },
     CommandSpec {
         id: "photo.restore.run",
@@ -357,6 +368,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| photo_remove::bring_back(c),
         mcp: None,
+        effects: Effects::CATALOG_STEP,
     },
     CommandSpec {
         id: "photo.delete.run",
@@ -367,6 +379,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| photo_delete::run(c),
         mcp: None,
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Undoable },
     },
     CommandSpec {
         id: "photo.shortlist.set",
@@ -377,6 +390,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| shortlist::run(c),
         mcp: Some(SHORTLIST_AGENT),
+        effects: Effects::CATALOG_STEP,
     },
     CommandSpec {
         id: "photo.score.set",
@@ -393,6 +407,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| score::run(c),
         mcp: Some(SCORE_AGENT),
+        effects: Effects::CATALOG_STEP,
     },
     CommandSpec {
         id: "photo.tag.set",
@@ -403,6 +418,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| tag::run(c),
         mcp: Some(TAG_AGENT),
+        effects: Effects::CATALOG_STEP,
     },
     CommandSpec {
         id: "stack.set",
@@ -413,6 +429,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| stack::handle(c.cat, c.msg, &crate::commands::read_stacks).map(Run::Done),
         mcp: Some(STACK_AGENT),
+        effects: Effects::CATALOG_STEP,
     },
     CommandSpec {
         id: "stack.name.set",
@@ -423,6 +440,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| name::run(c.msg),
         mcp: Some(NAME_AGENT),
+        effects: Effects::CATALOG_STEP,
     },
     CommandSpec {
         id: "stack.order.set",
@@ -433,6 +451,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| order::run(c.msg),
         mcp: Some(ORDER_AGENT),
+        effects: Effects::CATALOG_STEP,
     },
     CommandSpec {
         id: "stack.reset",
@@ -443,6 +462,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: stack::reset_enabled,
         run: |c| stack::handle_reset(c.bus, c.cat, c.msg, &crate::commands::scan).map(Run::Done),
         mcp: Some(RESET_AGENT),
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Undoable },
     },
     CommandSpec {
         id: "stack.cover.set",
@@ -453,6 +473,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| cover::run(c.msg),
         mcp: Some(COVER_AGENT),
+        effects: Effects::CATALOG_STEP,
     },
     CommandSpec {
         id: "collection.privacy.set",
@@ -463,6 +484,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| collection_privacy::run(c),
         mcp: None,
+        effects: Effects::CATALOG_STEP,
     },
     CommandSpec {
         id: "develop.set",
@@ -473,6 +495,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: develop::run,
         mcp: Some(DEVELOP_AGENT),
+        effects: Effects::EDIT_STEP,
     },
     CommandSpec {
         id: "develop.wb.eyedropper.run",
@@ -483,6 +506,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: develop::wb_eyedropper_run,
         mcp: Some(WB_EYEDROPPER_AGENT),
+        effects: Effects::EDIT_STEP,
     },
     CommandSpec {
         id: "develop.auto.run",
@@ -493,6 +517,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: auto::run,
         mcp: Some(AUTO_AGENT),
+        effects: Effects::EDIT_STEP,
     },
     CommandSpec {
         id: "auto.runs.list",
@@ -503,6 +528,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: auto::runs_list,
         mcp: None,
+        effects: Effects::CATALOG_QUERY,
     },
     CommandSpec {
         id: "flight.timeline.get",
@@ -513,6 +539,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: timeline::get,
         mcp: None,
+        effects: Effects { reads: &[Store::Logs], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "auto.runs.remove",
@@ -523,6 +550,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: auto::runs_remove,
         mcp: None,
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
     },
     CommandSpec {
         id: "develop.auto.strength.set",
@@ -533,6 +561,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: auto::strength,
         mcp: None,
+        effects: Effects::EDIT_STEP,
     },
     CommandSpec {
         id: "models.list",
@@ -543,6 +572,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: models::list,
         mcp: Some(MODELS_LIST_AGENT),
+        effects: Effects { reads: &[Store::Models], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "models.download.run",
@@ -553,6 +583,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: models::download,
         mcp: Some(MODELS_DOWNLOAD_AGENT),
+        effects: Effects { reads: &[], writes: &[Store::Models, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "develop.hue.get",
@@ -563,6 +594,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: develop::hue_get_run,
         mcp: Some(HUE_GET_AGENT),
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "develop.mask.add",
@@ -573,6 +605,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: mask::add,
         mcp: Some(MASK_ADD_AGENT),
+        effects: Effects::EDIT_STEP,
     },
     CommandSpec {
         id: "develop.backdrop.smooth.run",
@@ -583,6 +616,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: backdrop::run,
         mcp: Some(BACKDROP_SMOOTH_AGENT),
+        effects: Effects::EDIT_STEP,
     },
     CommandSpec {
         // #913 slice 3a: records the photo's spots; not offered to Claude (`mcp: None`) until the fills are drawn, or it would say done and show nothing.
@@ -594,6 +628,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: crate::commands::remove::run,
         mcp: Some(REMOVE_AGENT),
+        effects: Effects::EDIT_STEP,
     },
     CommandSpec {
         id: "develop.mask.sky.set",
@@ -604,6 +639,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: mask::sky,
         mcp: None,
+        effects: Effects::EDIT_STEP,
     },
     CommandSpec {
         id: "develop.vibe.set",
@@ -614,6 +650,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: vibe::save,
         mcp: Some(VIBE_SAVE_AGENT),
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
     },
     CommandSpec {
         id: "develop.vibe.run",
@@ -624,6 +661,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: vibe::apply,
         mcp: Some(VIBE_APPLY_AGENT),
+        effects: Effects::EDIT_STEP,
     },
     CommandSpec {
         id: "develop.look.run",
@@ -634,6 +672,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: look_match::run,
         mcp: Some(LOOK_MATCH_AGENT),
+        effects: Effects::EDIT_STEP,
     },
     CommandSpec {
         id: "develop.vibe.list",
@@ -644,6 +683,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: vibe::list,
         mcp: Some(VIBE_LIST_AGENT),
+        effects: Effects::CATALOG_QUERY,
     },
     CommandSpec {
         id: "develop.vibe.remove",
@@ -654,6 +694,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: vibe::delete,
         mcp: Some(VIBE_REMOVE_AGENT),
+        effects: Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not },
     },
     CommandSpec {
         id: "settings.open",
@@ -668,6 +709,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             Ok(Run::Done(json!({ "requested": true })))
         },
         mcp: None,
+        effects: Effects::WINDOW_ONLY,
     },
     CommandSpec {
         id: "trace.run",
@@ -684,6 +726,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             Ok(Run::Done(json!({ "path": path.to_string_lossy(), "name": name })))
         },
         mcp: None,
+        effects: Effects { reads: &[Store::Logs], writes: &[Store::Logs], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "develop.copy.open",
@@ -698,6 +741,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             Ok(Run::Done(json!({ "requested": true })))
         },
         mcp: None,
+        effects: Effects::WINDOW_ONLY,
     },
     CommandSpec {
         id: "develop.crop.toggle",
@@ -712,6 +756,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             Ok(Run::Done(json!({ "requested": true })))
         },
         mcp: None,
+        effects: Effects::WINDOW_ONLY,
     },
     CommandSpec {
         id: "develop.eyedropper.toggle",
@@ -726,6 +771,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             Ok(Run::Done(json!({ "requested": true })))
         },
         mcp: None,
+        effects: Effects::WINDOW_ONLY,
     },
     CommandSpec {
         id: "develop.paste.run",
@@ -740,6 +786,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             Ok(Run::Done(json!({ "requested": true })))
         },
         mcp: None,
+        effects: Effects::WINDOW_ONLY,
     },
     CommandSpec {
         id: "history.undo",
@@ -750,6 +797,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| history::handle(c.cat, c.msg, false).map(Run::Done),
         mcp: Some(UNDO_AGENT),
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Not },
     },
     CommandSpec {
         id: "history.redo",
@@ -760,6 +808,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| history::handle(c.cat, c.msg, true).map(Run::Done),
         mcp: Some(REDO_AGENT),
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Not },
     },
     CommandSpec {
         id: "library.sync.run",
@@ -770,6 +819,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: sync::enabled,
         run: sync::run,
         mcp: Some(SYNC_AGENT),
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not },
     },
     // Reads the Overflow places (#870 slice 2). Started only by this request: never at launch, never by a settings save. No MCP tool: no agent starts it.
     CommandSpec {
@@ -781,6 +831,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: overflow::enabled,
         run: overflow::run,
         mcp: None,
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "hdr.merge.run",
@@ -791,6 +842,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: hdr::enabled,
         run: hdr::run,
         mcp: Some(HDR_MERGE_AGENT),
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::PhotoFiles, Store::Cache, Store::Tasks], kept: Kept::Decision, undo: Undo::Undoable },
     },
     CommandSpec {
         id: "hdr.preview.run",
@@ -801,6 +853,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: hdr::preview_run,
         mcp: None,
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Cache, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "hdr.merge.get",
@@ -811,6 +864,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| hdr::get(c.msg),
         mcp: None,
+        effects: Effects { reads: &[Store::Cache], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "hdr.output.render",
@@ -821,6 +875,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: hdr::render,
         mcp: None,
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Cache], writes: &[Store::PhotoFiles, Store::Cache, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "hdr.mosaic.open",
@@ -831,6 +886,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: hdr_mosaic::open,
         mcp: None,
+        effects: Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Cache], writes: &[Store::Cache, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "hdr.mosaic.get",
@@ -841,6 +897,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: hdr_mosaic::get,
         mcp: None,
+        effects: Effects { reads: &[Store::Catalog, Store::Cache], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "hdr.mosaic.render",
@@ -851,6 +908,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: hdr_mosaic::render,
         mcp: None,
+        effects: Effects { reads: &[Store::Catalog, Store::Cache], writes: &[Store::Cache], kept: Kept::Recomputable, undo: Undo::Not },
     },
     CommandSpec {
         id: "hdr.region.set",
@@ -861,6 +919,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| hdr_region::run(c.msg),
         mcp: None,
+        effects: Effects::CATALOG_STEP,
     },
     CommandSpec {
         id: "task.cancel",
@@ -877,6 +936,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             Ok(Run::Done(json!({ "cancelled": crate::tasks::cancel(id) })))
         },
         mcp: Some(TASK_CANCEL_AGENT),
+        effects: Effects { reads: &[Store::Tasks], writes: &[Store::Tasks], kept: Kept::Decision, undo: Undo::Not },
     },
 ];
 

@@ -86,6 +86,69 @@ pub struct CommandSpec {
     pub run: fn(&Ctx) -> Result<Run, String>,
     /// How agents see it: `None` = not offered over MCP.
     pub mcp: Option<Agent>,
+    /// What it does to the world, stated once per kind (never per call): what it reads and writes, whether its result is somebody's
+    /// decision or can be worked out again, whether it can be undone. Required: a row without it does not compile
+    /// (docs/design/work-scheduling.md 11.2; #988). Behaviours are derived from these, never switched per row (JW 215).
+    pub effects: Effects,
+}
+
+/// A place a command reads or writes (the "what it reads and writes" of [`Effects`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Store {
+    /// The catalog database: photos, edits, flags, stacks, history.
+    Catalog,
+    /// The photo files and the sidecars beside them: read, moved or written.
+    PhotoFiles,
+    /// Caches that can be rebuilt: thumbnails, renders, fills, merge drafts.
+    Cache,
+    /// The AI models on disk.
+    Models,
+    /// The page's and the render thread's own state: what is on screen, a card opened. Nothing of it is kept.
+    Window,
+    /// The task list: the command starts, or stops, a background task.
+    Tasks,
+    /// The app's own files outside the library: logs, traces, the flight recorder.
+    Logs,
+}
+
+/// Whose is the result: somebody's decision, which only they can make again, or something worked out from other things.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// A choice of the user's or an agent's (a flag, an edit, a name): losing it loses their work.
+    Decision,
+    /// Worked out from other things (a thumbnail, a list, a score): can be made again.
+    Recomputable,
+}
+
+/// Whether the history can take the command back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undo {
+    /// One step in a history: undo restores what it changed.
+    Undoable,
+    /// It cannot be taken back: a command that only reads, files written out, a download, a task started or stopped.
+    Not,
+}
+
+/// What a command row states about its kind of work (#988). `reads` and `writes` name the places; a row that writes nothing has
+/// nothing to undo (`Undo::Not`) and nothing it decides (`Kept::Recomputable`).
+#[derive(Clone, Copy, Debug)]
+pub struct Effects {
+    pub reads: &'static [Store],
+    pub writes: &'static [Store],
+    pub kept: Kept,
+    pub undo: Undo,
+}
+
+impl Effects {
+    /// A setter of the catalog that is one step in the history (a flag, a label, a name, an order): the commonest kind.
+    pub const CATALOG_STEP: Effects = Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Undoable };
+    /// A step that changes a photo's flag or stored edit: the sidecar writer wakes on `photo.flag.` and `develop.` (main.rs) and rewrites the
+    /// photo's .xmp beside the file, so it writes the photo files too.
+    pub const EDIT_STEP: Effects = Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Undoable };
+    /// A question the catalog answers: writes nothing.
+    pub const CATALOG_QUERY: Effects = Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not };
+    /// A request to the page for something on screen: nothing is kept.
+    pub const WINDOW_ONLY: Effects = Effects { reads: &[], writes: &[Store::Window], kept: Kept::Recomputable, undo: Undo::Not };
 }
 
 /// What a command's `run` answers with.
@@ -387,6 +450,34 @@ mod tests {
             assert!(seen.insert(c.id), "'{}' appears twice", c.id);
         }
         assert!(!well_named("flag/set") && !well_named("photo.flag") && !well_named("photo.Flag.set"));
+    }
+
+    /// #988: every row states its effects (the field is required, so a row without them does not compile), and they agree with each other and
+    /// with the verb in the id: a `get` or `list` writes nothing; a row that writes nothing decides nothing and has nothing to undo; an
+    /// undoable row writes the catalog (the history lives there).
+    #[test]
+    fn every_rows_effects_agree_with_each_other_and_with_its_verb() {
+        for c in COMMANDS {
+            let e = &c.effects;
+            let verb = c.id.rsplit('.').next().unwrap();
+            if matches!(verb, "get" | "list") {
+                assert!(e.writes.is_empty(), "'{}' reads, so it writes nothing", c.id);
+            }
+            if e.writes.is_empty() {
+                assert_eq!((e.kept, e.undo), (Kept::Recomputable, Undo::Not), "'{}' writes nothing: nothing to decide, nothing to undo", c.id);
+            }
+            if e.undo == Undo::Undoable {
+                assert!(e.writes.contains(&Store::Catalog), "'{}' is undoable, so it writes the catalog's history", c.id);
+                assert_eq!(e.kept, Kept::Decision, "'{}': a step in the history is somebody's decision", c.id);
+            }
+            // the sidecar writer wakes on photo.flag. and develop. (main.rs): a step of those that changes a photo's data rewrites its .xmp
+            if (c.id.starts_with("photo.flag.") || c.id.starts_with("develop.")) && e.undo == Undo::Undoable {
+                assert!(e.writes.contains(&Store::PhotoFiles), "'{}' changes a photo's flag or edit, so its sidecar is written: it lists PhotoFiles", c.id);
+            }
+            if e.writes == [Store::Window] {
+                assert!(e.reads.is_empty() && e.undo == Undo::Not, "'{}' only asks the screen", c.id);
+            }
+        }
     }
 
     /// One word for the concept (#590): the UI and the command descriptions say "stack",
@@ -734,7 +825,7 @@ mod tests {
         fn boom(_: &Ctx) -> Result<Run, String> {
             panic!("ran a disabled command")
         }
-        let spec = CommandSpec { id: "x.y.set", label: "", menu: &[], bindings: &[], params: "{}", enabled: never, run: boom, mcp: None };
+        let spec = CommandSpec { id: "x.y.set", label: "", menu: &[], bindings: &[], params: "{}", enabled: never, run: boom, mcp: None, effects: Effects::WINDOW_ONLY };
         let d = std::env::temp_dir().join(format!("sl-cmd-disabled-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -848,7 +939,7 @@ mod tests {
                 }),
             }))
         }
-        let spec = CommandSpec { id: "x.y.set", label: "", menu: &[], bindings: &[], params: "{}", enabled: ok, run, mcp: None };
+        let spec = CommandSpec { id: "x.y.set", label: "", menu: &[], bindings: &[], params: "{}", enabled: ok, run, mcp: None, effects: Effects::WINDOW_ONLY };
         let d = std::env::temp_dir().join(format!("sl-cmd-stamps-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
