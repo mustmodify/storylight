@@ -416,9 +416,10 @@ impl Resources for Real {
     }
 }
 
-/// The mean restore's Gaussian sigma in pixels (the Tech Lead's ruling, 2026-11-22: 32, on for everyone; measured on a real high-ISO raw:
-/// the shadow bias of the model's answer, -1.5 codes red and -1.15 green, is gone to within 0.05).
-pub const RESTORE_SIGMA: f32 = 32.0;
+/// The mean restore's Gaussian sigma in pixels (on for everyone). Was 32 (Tech Lead, 2026-11-22); 16 since the halo study (12-12): masked, 16 had the
+/// smaller dark bias on both real raws (Biltmore night -0.07/-0.03/-0.01 codes against 32's -0.14/-0.08/-0.03; the high-ISO raw +0.04/+0.01/+0.01)
+/// and the narrower blur leaves less to spread at an edge. See the masked restore in `storylight_vision::restore`.
+pub const RESTORE_SIGMA: f32 = 16.0;
 
 /// What a result is made with beyond the file: the model, and the mean restore's recipe (its version and sigma). This is what goes into the key's
 /// version part, so an entry made without the restore, or with another sigma or another restore, is a different key and is made again; raise
@@ -431,7 +432,7 @@ pub fn recipe(sigma: Option<f32>) -> String {
 }
 
 /// The version of the mean restore's method (the blur, the reference, the hot-site rule).
-pub const RESTORE_VERSION: u32 = 1;
+pub const RESTORE_VERSION: u32 = 2;
 
 /// The cache key of a photo as it is now (path, modified time, size, and the recipe: model + restore).
 pub fn key_for(path: &Path) -> Result<String> {
