@@ -170,6 +170,13 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
 mod tests {
     use super::*;
 
+    /// #933 S7b: a look match solves Light and Colour only; Trained denoise is not among its groups' keys.
+    #[test]
+    fn a_look_match_never_carries_trained_denoise() {
+        let keys = crate::commands::develop::group_keys(&groups()).unwrap();
+        assert!(!keys.contains(&"trained_denoise") && keys.contains(&"exposure"));
+    }
+
     #[test]
     fn the_line_names_the_photo_to_match_and_the_ones_that_fell_short() {
         assert_eq!(line(3, "E:/p/_T1A2661.CR3", 0), "matched 3 to _T1A2661");
