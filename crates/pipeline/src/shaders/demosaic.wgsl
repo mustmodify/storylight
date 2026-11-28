@@ -65,8 +65,7 @@ fn sample_value(v: u32) -> f32 {
 
 fn norm_at(base: vec2<u32>, off: vec2<u32>) -> f32 {
     let v = textureLoad(bayer, vec2<i32>(base + off), 0).x;
-    let n = (sample_value(v) - dp.black_range.x) * dp.black_range.y;
-    return select(max(n, 0.0), n, dp.curve.w == 2u); // mode 2: a measurement, the sensor's signed value
+    return max((sample_value(v) - dp.black_range.x) * dp.black_range.y, 0.0);
 }
 
 fn mul3(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
@@ -245,8 +244,7 @@ fn site(p: vec2<i32>) -> f32 {
     var q = abs(p);
     q = select(q, 2 * (size - vec2<i32>(1)) - q, q >= size);
     let v = textureLoad(bayer, q, 0).x;
-    let n = (sample_value(v) - dp.black_range.x) * dp.black_range.y;
-    return select(max(n, 0.0), n, dp.curve.w == 2u); // mode 2: a measurement, the sensor's signed value
+    return max((sample_value(v) - dp.black_range.x) * dp.black_range.y, 0.0);
 }
 
 // Malvar-He-Cutler at sensor photosite `p`: each missing colour is bilinear plus a correction from the site's own
@@ -643,7 +641,7 @@ fn rcd_match_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
 // normalised camera RGB itself (black subtracted, white = 1, no white balance, no profile): the model's input. `develop_cs` below turns
 // such texels, denoised, into the developed ones the window holds.
 fn finish(raw: vec3<f32>) -> vec3<f32> {
-    if (dp.curve.w >= 1u) {
+    if (dp.curve.w == 1u) {
         return raw; // signed, as the filter made it: no clamp at black here (#933, LightCraft #2598 finding 1)
     }
     return develop(max(raw, vec3<f32>(0.0)));

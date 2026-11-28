@@ -474,15 +474,13 @@ mod tests {
         // the same patches OFF: the demosaic of the raw, the model's input
         let decoded = Viewport::decode_raw(&raw_path, None, &cancel, false).unwrap();
         res.borrow_mut().begin(&raw_path, decoded, model, cancel.clone());
-        let (mut off, mut offu, mut on) = ([0.0f64; 3], [0.0f64; 3], [0.0f64; 3]);
+        let (mut off, mut on) = ([0.0f64; 3], [0.0f64; 3]);
         for (bx, by, deep) in &picks {
             let strip = res.borrow_mut().strip([*bx as u32 - 32, *by as u32 - 32, 128, 128]).unwrap();
-            let unfloored = res.borrow().vp.as_ref().unwrap().demosaic_strip_unfloored([*bx as u32 - 32, *by as u32 - 32, 128, 128]).unwrap();
             for y in 32..96 {
                 for x in 32..96 {
                     for c in 0..3 {
                         off[c] += strip[(y * 128 + x) * 3 + c] as f64 / 4096.0 / picks.len() as f64;
-                        offu[c] += unfloored[(y * 128 + x) * 3 + c] as f64 / 4096.0 / picks.len() as f64;
                     }
                 }
             }
@@ -494,10 +492,7 @@ mod tests {
         let code = |v: f64, c: usize| 255.0 * crate::deep_worker::tests::oetf((v as f32 * wb[c]).clamp(0.0, 1.0)) as f64;
         eprintln!("{} dark flat patches; white balance {wb:?}", picks.len());
         for (c, name) in ["red", "green", "blue"].into_iter().enumerate() {
-            eprintln!(
-                "{name}: sensor units: off floored {:.5}, off UNFLOORED {:.5}, on {:.5}; codes: off floored {:.2}, off unfloored {:.2}, on {:.2}; on - unfloored {:+.2}, on - floored {:+.2}",
-                off[c], offu[c], on[c], code(off[c], c), code(offu[c], c), code(on[c], c), code(on[c], c) - code(offu[c], c), code(on[c], c) - code(off[c], c)
-            );
+            eprintln!("{name}: off {:.5} on {:.5} (sensor units); codes off {:.2} on {:.2}, change {:+.2}", off[c], on[c], code(off[c], c), code(on[c], c), code(on[c], c) - code(off[c], c));
         }
         res.borrow_mut().end_photo();
     }
