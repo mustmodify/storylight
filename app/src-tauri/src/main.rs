@@ -1143,6 +1143,11 @@ pub(crate) struct DevelopEdit {
     /// no schema change and an older edit or sidecar, which has no key, reads as no spots. The pipeline does not read it yet (the
     /// fills are the next slice); a copy, a paste and a vibe leave it out (the spots belong to this photo's pixels).
     removals: Vec<serde_json::Value>,
+    /// Trained denoise (#933): this photo's raw is denoised by the trained model (`deep_worker`; the result is kept in the deep cache and shown
+    /// in Develop and used by the export). Off by default, and only a person turns it on (a checkbox, or the paste group of the same name):
+    /// Auto, a vibe and a look match never set or carry it. A JSON field with a default, so no schema change and every edit stored before reads as off.
+    /// The pipeline's `apply_edit` ignores it: it decides what is cached, not what a slider does.
+    trained_denoise: bool,
     /// What Auto (#71) proposed for this photo and the strength it was applied at: the full-strength values of its
     /// eight sliders, so the strength can be changed later and the screen can say "edited" once any of them was moved by
     /// hand. Written by Auto in the same change as the sliders, carried back unchanged by every save of the edit,

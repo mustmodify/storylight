@@ -17,6 +17,8 @@ const SETTINGS_GROUPS = [
   { id: "geometry", name: "Geometry", on: false, keys: ["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v", "lens_correction"] },
   // The masks of the photo (#147): whole, as a list; off unless ticked, like the crop.
   { id: "masks", name: "Masks", on: false, keys: ["masks"] },
+  // Trained denoise (#933): off unless ticked, like the crop and the masks.
+  { id: "trained_denoise", name: "Trained denoise", on: false, keys: ["trained_denoise"] },
 ];
 
 /// What was copied: the photo, the groups, and their values then.

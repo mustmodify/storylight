@@ -179,6 +179,8 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
     ("effects", "Effects", &["texture", "clarity", "dehaze", "encrisp", "vignette_amount", "vignette_midpoint", "vignette_feather", "vignette_roundness"]),
     ("geometry", "Geometry", &["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten", "rotate_quarters", "flip_h", "flip_v", "lens_correction"]),
     ("masks", "Masks", &["masks"]),
+    // Trained denoise (#933): off unless ticked, like the crop: it costs minutes of the graphics card and disk, so it is never a surprise.
+    ("trained_denoise", "Trained denoise", &["trained_denoise"]),
 ];
 
 /// The groups a paste carries when none are named.
@@ -706,7 +708,7 @@ mod tests {
             }
         }
         let default: Vec<&str> = DEFAULT_GROUPS.to_vec();
-        assert!(!default.contains(&"geometry") && !default.contains(&"masks") && default.len() == GROUPS.len() - 2, "{default:?}");
+        assert!(!default.contains(&"geometry") && !default.contains(&"masks") && default.len() == GROUPS.len() - 3 && !default.contains(&"trained_denoise"), "{default:?}");
         assert_eq!(group_keys(&[]).unwrap().len(), default.iter().map(|g| GROUPS.iter().find(|(n, ..)| n == g).unwrap().2.len()).sum::<usize>(), "no groups named means the default ones");
         assert!(!group_keys(&[]).unwrap().contains(&"crop_left"), "a paste with no groups named never carries the crop");
         assert!(group_keys(&["geometry".to_string()]).unwrap().contains(&"crop_left"));
@@ -868,6 +870,31 @@ mod colour_mixer_tests {
         assert_eq!(range_of("grading_midtones_lum"), Some((-100.0, 100.0)));
         assert_eq!(range_of("grading_blending"), Some((0.0, 100.0)));
         assert_eq!(range_of("grading_balance"), Some((-100.0, 100.0)));
+    }
+
+    /// #933: Trained denoise is a setting of the photo that only a person sets: stored edits without it read as off, it round-trips, a
+    /// paste with no groups named never carries it, the group of its own does, and a wrong type is refused.
+    #[test]
+    fn trained_denoise_is_off_by_default_never_pasted_unasked_and_checked_as_a_bool() {
+        assert_eq!(normalize(&Value::Null).get("trained_denoise"), Some(&json!(false)), "an edit that has no key reads as off");
+        let old: crate::DevelopEdit = serde_json::from_str(r#"{"exposure":0.5}"#).unwrap();
+        assert!(!old.trained_denoise);
+        let on: crate::DevelopEdit = serde_json::from_value(json!({ "trained_denoise": true })).unwrap();
+        assert!(on.trained_denoise);
+        assert_eq!(normalize(&json!({ "trained_denoise": true })).get("trained_denoise"), Some(&json!(true)), "it survives a store and a read");
+        assert!(!group_keys(&[]).unwrap().contains(&"trained_denoise"), "a paste with no groups named never carries it");
+        for g in ["light", "colour", "hsl", "grading", "detail", "effects", "geometry", "masks"] {
+            assert!(!group_keys(&[g.to_string()]).unwrap().contains(&"trained_denoise"), "{g} does not carry it");
+        }
+        assert_eq!(group_keys(&["trained_denoise".to_string()]).unwrap(), vec!["trained_denoise"]);
+        let mut ok = Map::new();
+        ok.insert("trained_denoise".into(), json!(true));
+        assert!(check_settings(&ok).is_ok());
+        let mut bad = Map::new();
+        bad.insert("trained_denoise".into(), json!(0.5));
+        assert!(check_settings(&bad).unwrap_err().contains("trained_denoise"), "a number is not a switch");
+        assert!(is_edited(r#"{"trained_denoise":true}"#, true), "turning it on is an edit");
+        assert!(!is_edited(r#"{"trained_denoise":false}"#, true));
     }
 
     #[test]

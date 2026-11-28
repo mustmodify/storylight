@@ -2769,6 +2769,10 @@ pub struct Viewport {
     /// Where the deep-denoised frame comes from (#933 S2), if this photo has one, and how far the working image has taken it.
     deep: Option<std::sync::Arc<dyn deep::DeepSource>>,
     deep_base: DeepBase,
+    /// The working image IS the denoised one now (its swap is done), so a fill drawn over it gets no grain from the photo's noise table: the
+    /// grain the table describes is gone from the picture (#933 with #913, the Tech Lead's 3559 (c)). False again when the source is changed
+    /// or taken away and when a photo is loaded.
+    deep_in_use: bool,
     /// The camera-RGB staging texture the bands are written into before `develop_cs` develops them: one band tall, the window's width.
     deep_staging: Option<wgpu::Texture>,
     /// What the plane was last built for (masks, exposure, orientation, rasters, image); None: it must be built before the next draw that needs it.
@@ -3158,6 +3162,7 @@ impl Viewport {
             fills: None,
             deep: None,
             deep_base: DeepBase::Off,
+            deep_in_use: false,
             deep_staging: None,
             smooth_key: None,
             smooth_live: false,
@@ -3842,7 +3847,7 @@ impl Viewport {
                 self.detail_refused = Some(area(rect));
                 return None;
             };
-            self.fills_into_window(&texture, rect);
+            self.fills_into_window(&texture, rect, false);
             let view = texture.create_view(&Default::default());
             let deep = if self.deep.is_some() { DeepWindow::Waiting } else { DeepWindow::Off };
             self.detail = Some(Detail { texture, view, denoised: None, denoise_refused: false, rect, method, deep });
@@ -4455,6 +4460,7 @@ impl Viewport {
         self.deep = None; // and so did the deep-denoised frame
         self.deep_staging = None;
         self.deep_base = DeepBase::Off;
+        self.deep_in_use = false;
         self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("histogram-bind"),
@@ -4569,6 +4575,7 @@ impl Viewport {
         self.deep = None; // and so did the deep-denoised frame
         self.deep_staging = None;
         self.deep_base = DeepBase::Off;
+        self.deep_in_use = false;
         self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("histogram-bind"),
@@ -5084,7 +5091,8 @@ impl Viewport {
             self.fill_pass = Some(FillPass::new(&self.device));
         }
         let (w, h, orientation, site) = (img.width, img.height, img.orientation, if img.raw { 2.0 } else { 1.0 });
-        let table = img.noise.at_site(site);
+        // a denoised working image has none of the grain the table describes: the fill matches the picture, not the table
+        let table = if self.deep_in_use { noise::NoiseTable { spread: [0.0; noise::BANDS] } } else { img.noise.at_site(site) };
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fills") });
         // put back what the last list covered, the last patch first (a later patch saved what an earlier one had written)
         if let Some(old) = self.fills.take() {
@@ -5131,6 +5139,7 @@ impl Viewport {
     /// the caller loads the photo again, which is the one way back (#933: switching Deep denoise off is a reload).
     pub fn set_deep_source(&mut self, source: Option<std::sync::Arc<dyn deep::DeepSource>>) {
         self.deep_base = if source.is_some() { DeepBase::Waiting } else { DeepBase::Off };
+        self.deep_in_use = false; // until the new source's working image has swapped in
         if let Some(d) = self.detail.as_mut() {
             d.deep = if source.is_some() { DeepWindow::Waiting } else { DeepWindow::Off };
         }
@@ -5263,7 +5272,7 @@ impl Viewport {
 
     /// The window's second texture is complete: the fills go onto it, it replaces the demosaiced one on screen, and the noise pass runs over it again.
     fn swap_deep_window(&mut self, texture: wgpu::Texture, rect: [u32; 4]) {
-        self.fills_into_window(&texture, rect);
+        self.fills_into_window(&texture, rect, true);
         let Some(d) = self.detail.as_mut() else { return };
         d.view = texture.create_view(&Default::default());
         d.texture = texture;
@@ -5289,6 +5298,7 @@ impl Viewport {
         if let Some(d) = img.denoised.as_mut() {
             d.noise = [-1.0, -1.0];
         }
+        self.deep_in_use = true; // the fills below are drawn again over the denoised picture, without the table's grain
         self.smooth_key = None;
         let redo = self.fills.take().map(|f| (f.key, f.patches));
         if let Some((key, patches)) = redo {
@@ -5299,13 +5309,14 @@ impl Viewport {
     }
 
     /// Draw the fills into a freshly demosaiced 100 % window: `texture` covers `rect` (photosites: x, y, w, h) of the 2w x 2h frame.
-    fn fills_into_window(&self, texture: &wgpu::Texture, rect: [u32; 4]) {
+    fn fills_into_window(&self, texture: &wgpu::Texture, rect: [u32; 4], denoised: bool) {
         let (Some(fills), Some(img)) = (&self.fills, &self.image) else { return };
         if fills.patches.is_empty() || self.fill_pass.is_none() {
             return;
         }
         let (fw, fh) = (img.width * 2, img.height * 2);
-        let table = img.noise.at_site(1.0);
+        // `denoised`: the texture is the deep-denoised window, which has none of the grain the table describes (#933 with #913, 3559 (c))
+        let table = if denoised { noise::NoiseTable { spread: [0.0; noise::BANDS] } } else { img.noise.at_site(1.0) };
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fills-window") });
         for patch in &fills.patches {
             let Some(r) = patch.render(img.orientation, fw, fh, &table).and_then(|r| r.clip(rect)) else { continue };
@@ -11776,6 +11787,40 @@ mod fills_tests {
         for (x, y) in [(24, 24), (5, 5), (40, 40)] {
             assert!((px(&back, x, y)[0] as i32 - 188).abs() <= 2, "({x},{y}) taken back is the denoised grey, not 60: {:?}", px(&back, x, y));
         }
+    }
+
+    /// The spread of a flat white patch's 8-bit values over the box it covers (the grain makes it vary; no grain leaves it flat). The box is inside the patch: a rect is [x0, y0, x1, y1] in fractions, so [0.25, 0.25, 0.5, 0.5] on 64 px is 16..32.
+    fn patch_spread(img: &ExportImage, x0: u32, y0: u32, n: u32) -> f32 {
+        let v: Vec<f32> = (y0..y0 + n).flat_map(|y| (x0..x0 + n).map(move |x| (x, y))).map(|(x, y)| px(img, x, y)[0] as f32).collect();
+        let m = v.iter().sum::<f32>() / v.len() as f32;
+        (v.iter().map(|a| (a - m).powi(2)).sum::<f32>() / v.len() as f32).sqrt()
+    }
+
+    /// #933 with #913 (the Tech Lead's 3559 (c)): when the denoised base is in use, a fill gets no grain from the photo's noise table (the
+    /// base has none left to match), and without it the fill still has its grain. A fill drawn before the swap is drawn again without it.
+    #[test]
+    fn a_fill_on_the_denoised_base_has_no_grain_and_on_the_original_it_has() {
+        let Some(mut vp) = grey_viewport(64, 64, 1, 60) else { return crate::tests::no_gpu("GPU adapter") };
+        vp.image.as_mut().expect("loaded").noise = noise::NoiseTable { spread: [0.05; noise::BANDS] };
+        // a bright fill (linear 0.8) so the grain shows in 8-bit codes
+        assert_eq!(vp.set_fills(1, vec![white_patch([0.25, 0.25, 0.5, 0.5], 1)]), 1);
+        let on_original = patch_spread(&develop(&mut vp, 64, 64), 18, 18, 12);
+        assert!(on_original > 1.0, "on the original the fill has the photo's grain: spread {on_original}");
+        vp.set_deep_source(Some(std::sync::Arc::new(FlatBase(64, 64, 0x3800))));
+        settle(&mut vp);
+        let after = develop(&mut vp, 64, 64);
+        let on_denoised = patch_spread(&after, 18, 18, 12);
+        assert!(on_denoised < 0.5, "on the denoised base the same fill is drawn again with no grain: spread {on_denoised}");
+        // a list set AFTER the swap gets none either
+        assert_eq!(vp.set_fills(2, vec![white_patch([0.25, 0.25, 0.5, 0.5], 3)]), 1);
+        let later = patch_spread(&develop(&mut vp, 64, 64), 18, 18, 12);
+        assert!(later < 0.5, "a fill made after the swap: spread {later}");
+        // taking the denoised base away (a reload is the one way back) puts the grain back for the next list
+        vp.set_deep_source(None);
+        vp.load_decoded_image(&DecodedImage { samples: Samples::Rgba8((0..64 * 64).flat_map(|_| [60u8, 60, 60, 255]).collect()), w: 64, h: 64, full_w: 64, full_h: 64, orientation: 1, decode_ms: 0.0 }).expect("load");
+        vp.image.as_mut().expect("loaded").noise = noise::NoiseTable { spread: [0.05; noise::BANDS] };
+        assert_eq!(vp.set_fills(3, vec![white_patch([0.25, 0.25, 0.5, 0.5], 1)]), 1);
+        assert!(patch_spread(&develop(&mut vp, 64, 64), 18, 18, 12) > 1.0, "back on the original: the grain again");
     }
 
     /// The fill is before tone: an Exposure change after it lights the fill as it lights the picture.
