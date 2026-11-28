@@ -3399,6 +3399,8 @@ impl Viewport {
         self.panes.clear();
         let mut done = 0usize;
         let mut times = ExportTimes { tiles: total, ..Default::default() };
+        // a deep-denoised export: the working image is the denoised one before any tile is drawn (the fills and every tap read it)
+        self.settle_deep()?;
         for ty in 0..rows {
             for tx in 0..cols {
                 if !progress(done, total) {
@@ -3422,6 +3424,11 @@ impl Viewport {
                 }];
                 let t_render = Instant::now();
                 self.render()?;
+                // a new 100 % window was built by that draw (waiting for the denoised texels): settle it and draw the tile again over it
+                if self.deep.is_some() && !self.deep_settled() {
+                    self.settle_deep()?;
+                    self.render()?;
+                }
                 let render_ms = t_render.elapsed().as_secs_f64() * 1e3;
                 let t_read = Instant::now();
                 let pixels = self.read_offscreen()?;
@@ -5152,6 +5159,32 @@ impl Viewport {
     /// Whether the working image and the window show the deep-denoised frame yet (false while a band upload is under way or the source is not ready).
     pub fn deep_settled(&self) -> bool {
         matches!(self.deep_base, DeepBase::Off) && self.detail.as_ref().map_or(true, |d| matches!(d.deep, DeepWindow::Off))
+    }
+
+    /// Finish the deep-denoised uploads at once, a band after a band, for a caller that is not a frame loop (an export, which draws a tile only when
+    /// the texture it samples is the denoised one). Runs on the calling thread: never the render thread's frame (CONTRIBUTING 6b); a source that
+    /// does not answer is an Err after the bands it would take, not a wait. Nothing to do without a source.
+    pub fn settle_deep(&mut self) -> Result<()> {
+        if self.deep.is_none() {
+            return Ok(());
+        }
+        let bands = |h: u32| h.div_ceil(deep::BAND_ROWS) as usize;
+        let cap = 2 * (self.image.as_ref().map_or(0, |i| bands(i.height)) + self.detail.as_ref().map_or(0, |d| bands(d.rect[3]))) + 16;
+        for _ in 0..cap {
+            if self.deep_settled() {
+                return Ok(());
+            }
+            self.step_deep();
+            self.gpu_ok()?;
+            let _ = self.device.poll(wgpu::PollType::Poll); // retire what is finished, so the submissions do not pile up
+        }
+        anyhow::ensure!(self.deep_settled(), "the denoised picture did not come in: its source did not answer");
+        Ok(())
+    }
+
+    /// Whether the working image is now the deep-denoised one (false when the source was taken away, was not this photo's size, or has not come in).
+    pub fn deep_base_applied(&self) -> bool {
+        self.deep_in_use
     }
 
     /// One frame's share of the deep-denoised uploads: at most one band into each texture being filled, and the swap of a texture whose last
@@ -9887,6 +9920,35 @@ mod tests {
         fn base(&self) -> Option<(u32, u32, std::sync::Arc<Vec<u16>>)> {
             Some((self.1, self.2, std::sync::Arc::new((0..self.1 * self.2).flat_map(|_| [self.0[0], self.0[1], self.0[2], 0x3c00]).collect())))
         }
+    }
+
+    /// #933 S5: an export (the tiles) takes every tile from the deep source: the working image first, then each tile's 100 % window settled
+    /// before it is drawn, edge tiles included. Without that the export draws the demosaic under a window that is still waiting.
+    #[test]
+    fn an_export_takes_every_tile_from_the_deep_source_edge_tiles_included() {
+        let Ok(mut vp) = Viewport::new_offscreen(100, 100, wgpu::TextureFormat::Rgba8Unorm) else { return crate::tests::no_gpu("GPU adapter") };
+        let mut raw = synthetic_raw(512);
+        raw.uniform.wb = [1.0, 1.0, 1.0, 0.0];
+        vp.load_decoded(&raw).expect("load");
+        let plain = vp.export_rgb8(200, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export");
+        assert_eq!((plain.w, plain.h), (512, 512));
+        // the pin (the Code Reviewer's condition 3): with no deep source the raw export is main's, byte for byte (recorded on 70c03628)
+        let pin = plain.rgb.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
+        eprintln!("PIN raw={pin:#018x}");
+        assert_eq!(pin, 0, "the flag-off raw export is main's picture");
+        vp.set_deep_source(Some(std::sync::Arc::new(ConstCam([f16b(0.2), f16b(0.1), f16b(0.05)], raw.w, raw.h))));
+        let deep = vp.export_rgb8(200, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export");
+        assert!(vp.deep_base_applied(), "the working image was the deep one");
+        let at = |x: u32, y: u32| [deep.rgb[((y * 512 + x) * 3) as usize], deep.rgb[((y * 512 + x) * 3) as usize + 1], deep.rgb[((y * 512 + x) * 3) as usize + 2]];
+        let centre = at(256, 256);
+        assert_ne!(plain.rgb, deep.rgb, "the deep source is what was drawn, not the demosaic");
+        // every tile, the last column and row (112 px) and the corner included, is the source's one colour
+        for (x, y) in [(10, 10), (250, 10), (450, 10), (511, 10), (10, 450), (511, 511), (300, 511), (205, 205)] {
+            let p = at(x, y);
+            assert!((0..3).all(|c| (p[c] as i32 - centre[c] as i32).abs() <= 1), "({x},{y}) is {p:?}, the source's colour is {centre:?}");
+        }
+        let worst = deep.rgb.chunks_exact(3).map(|p| (0..3).map(|c| (p[c] as i32 - centre[c] as i32).abs()).max().unwrap()).max().unwrap();
+        assert!(worst <= 1, "every pixel of every tile is the source's colour: worst {worst} codes off");
     }
 
     /// #933 X, the Code Reviewer's and Tech Lead's condition: the cache holds camera RGB and the viewport develops it with the photo's CURRENT
