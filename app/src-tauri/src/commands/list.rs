@@ -258,7 +258,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| label::run(c.msg),
         mcp: Some(LABEL_AGENT),
-        effects: Effects::CATALOG_STEP,
+        effects: Effects::EDIT_STEP,
     },
     CommandSpec {
         id: "label.name.set",
@@ -269,7 +269,9 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| label_name::run(c.msg),
         mcp: None,
-        effects: Effects::CATALOG_STEP,
+        // HEAVY on the photos' drive: one rename re-dirties EVERY photo wearing the label (catalog set_label_name), so the sidecar writer rewrites
+        // that many .xmp files at its next drain.
+        effects: Effects::EDIT_STEP,
     },
     CommandSpec {
         id: "photo.caption.set",
@@ -280,7 +282,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         enabled: always,
         run: |c| caption::run(c.msg),
         mcp: Some(CAPTION_AGENT),
-        effects: Effects::CATALOG_STEP,
+        effects: Effects::EDIT_STEP,
     },
     CommandSpec {
         id: "collection.add",

@@ -471,12 +471,59 @@ mod tests {
                 assert!(e.writes.contains(&Store::Catalog), "'{}' is undoable, so it writes the catalog's history", c.id);
                 assert_eq!(e.kept, Kept::Decision, "'{}': a step in the history is somebody's decision", c.id);
             }
-            // the sidecar writer wakes on photo.flag. and develop. (main.rs): a step of those that changes a photo's data rewrites its .xmp
-            if (c.id.starts_with("photo.flag.") || c.id.starts_with("develop.")) && e.undo == Undo::Undoable {
-                assert!(e.writes.contains(&Store::PhotoFiles), "'{}' changes a photo's flag or edit, so its sidecar is written: it lists PhotoFiles", c.id);
-            }
             if e.writes == [Store::Window] {
                 assert!(e.reads.is_empty() && e.undo == Undo::Not, "'{}' only asks the screen", c.id);
+            }
+        }
+    }
+
+    /// #988: a row that reaches a catalog call that dirties a sidecar (the flag, a develop edit, a label, a label's name, a caption, moved files:
+    /// each sets `xmp_dirty`, and the writer rewrites the .xmp beside the photo at its next drain) lists PhotoFiles. Keyed on the CAUSE, read from the
+    /// source of each command module, not on the topic's prefix: a row named otherwise (a label, a caption, an Auto) dirties sidecars as well.
+    #[test]
+    fn a_row_that_dirties_a_sidecar_lists_the_photo_files() {
+        const DIRTIES: &[&str] = &[
+            "Op::SetFlag", "Op::SetLabel", "Op::SetLabelName", "Op::SetCaption", "Op::SetDevelop", "Op::MoveFiles", "develop_write", "develop_set", ".set_flag(",
+            "develop::many", "develop::TOPIC",
+        ];
+        // each command module that reaches one, and the rows that run from it and do
+        const REACHING: &[(&str, &[&str])] = &[
+            ("auto", &["develop.auto.run", "develop.auto.strength.set"]),
+            ("backdrop", &["develop.backdrop.smooth.run"]),
+            ("caption", &["photo.caption.set"]),
+            ("develop", &["develop.set", "develop.wb.eyedropper.run"]),
+            ("flag", &["photo.flag.set"]),
+            ("history", &["history.undo", "history.redo"]),
+            ("label", &["photo.label.set"]),
+            ("label_name", &["label.name.set"]),
+            ("look_match", &["develop.look.run"]),
+            ("mask", &["develop.mask.add", "develop.mask.sky.set"]),
+            ("photo_collection", &["photo.collection.set"]),
+            ("remove", &["develop.remove.run"]),
+            ("vibe", &["develop.vibe.run"]),
+        ];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands");
+        let reaches = |module: &str| -> bool {
+            let src = std::fs::read_to_string(dir.join(format!("{module}.rs"))).unwrap_or_else(|e| panic!("{module}.rs: {e}"));
+            let code = src.split("#[cfg(test)]").next().unwrap();
+            DIRTIES.iter().any(|d| code.contains(d))
+        };
+        let modules: Vec<String> = std::fs::read_to_string(dir.join("mod.rs"))
+            .unwrap()
+            .lines()
+            .filter_map(|l| l.strip_prefix("pub mod ").map(|m| m.trim_end_matches(';').to_string()))
+            .filter(|m| m != "list")
+            .collect();
+        for m in &modules {
+            if reaches(m) {
+                assert!(REACHING.iter().any(|(n, _)| n == m), "command module '{m}' reaches a call that dirties a sidecar: name its rows in REACHING, with PhotoFiles");
+            }
+        }
+        for (m, ids) in REACHING {
+            assert!(reaches(m), "'{m}' no longer reaches a sidecar-dirtying call: drop it from REACHING");
+            for id in *ids {
+                let row = COMMANDS.iter().find(|c| c.id == *id).unwrap_or_else(|| panic!("{id} is a row"));
+                assert!(row.effects.writes.contains(&Store::PhotoFiles), "'{id}' reaches a call that dirties a sidecar, so it lists PhotoFiles");
             }
         }
     }
