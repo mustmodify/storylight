@@ -1262,6 +1262,13 @@ pub fn export_photo(
     Ok(Exported { path, width: image.w, height: image.h, bytes: jpeg.len(), tiles: image.times.tiles })
 }
 
+/// The picture an export makes (what [`export_photo`] draws, before it is encoded), with the Trained denoise made if the edit says so: for the
+/// measurement in `deep_export`'s tests.
+#[cfg(test)]
+pub fn develop_photo_for_measurement(cat: &Catalog, src: &str, cancel: &CancelFlag, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<storylight_pipeline::ExportImage, Failure> {
+    develop_photo_edit(cat, src, None, cancel, progress, None, None, crate::deep_export::Use::Make).map(|d| d.image)
+}
+
 /// Whether an export can run here (a GPU device can be made); for tests that need one.
 #[cfg(test)]
 pub fn gpu_or_skip(what: &str) -> bool {
@@ -1569,7 +1576,7 @@ mod tests {
         if skip_without_gpu() {
             return;
         }
-        const MAINS: u64 = 0;
+        const MAINS: u64 = 0x7046fdda7da7b7e5;
         let f = fixture("pin");
         let cancel = CancelFlag::default();
         let rgb = |f: &Fixture| develop_photo(&f.cat, &f.src, None, &cancel, &mut no_progress()).expect("developed").image.rgb;

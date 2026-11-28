@@ -287,6 +287,81 @@ mod tests {
         assert_eq!(WHEN_IT_CANT_RUN, WhenItCantRun::SkipPhoto, "the placeholder until JW answers 225");
     }
 
+    /// MEASUREMENT (the Code Reviewer's condition 4): the real export of one real raw with Trained denoise on, the cache empty (the inline run is
+    /// part of it), then again with the result in the cache; and the same photo with the switch off. Prints the three times and how far the
+    /// picture moved. `STORYLIGHT_DEEP_RAW` (a copy on E:), `STORYLIGHT_DEEP_OUT` (an empty folder for the cache and the files), the model.
+    #[test]
+    #[ignore = "GPU, DirectML model and a real raw on E:"]
+    fn a_real_raw_exports_through_the_inline_denoise_and_then_from_the_cache() {
+        let _lock = crate::export::engine_test_lock();
+        let (raw_path, out) = (PathBuf::from(std::env::var("STORYLIGHT_DEEP_RAW").expect("STORYLIGHT_DEEP_RAW")), PathBuf::from(std::env::var("STORYLIGHT_DEEP_OUT").expect("STORYLIGHT_DEEP_OUT")));
+        let _redirect = storylight_ingest::localdata::redirect_local_data(out.join("data"));
+        std::fs::create_dir_all(out.join("dest")).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&out.join("c.slcat"), None).unwrap();
+        let src = storylight_ingest::pathkey::canon(&raw_path.to_string_lossy());
+        let cancel = CancelFlag::default();
+        let mut time = |label: &str, json: &str, dest: &str| {
+            cat.develop_set(&src, json).unwrap();
+            let t = std::time::Instant::now();
+            let mut last = 0;
+            let done = crate::export::develop_photo_for_measurement(&cat, &src, &cancel, &mut |d, total| {
+                if d % 50 == 0 && d != last {
+                    last = d;
+                    eprintln!("  {label}: tile {d}/{total} after {:.0} s", t.elapsed().as_secs_f32());
+                }
+                true
+            })
+            .expect("the export");
+            eprintln!("{label}: {:.1} s, {}x{}", t.elapsed().as_secs_f32(), done.w, done.h);
+            let _ = dest;
+            done
+        };
+        let off = time("off", r#"{"trained_denoise":false}"#, "off");
+        let first = time("on, inline run + export", r#"{"trained_denoise":true}"#, "on1");
+        let second = time("on, from the cache", r#"{"trained_denoise":true}"#, "on2");
+        assert_eq!(first.rgb, second.rgb, "the same result from the cache as from the inline run");
+        let moved = off.rgb.iter().zip(&first.rgb).map(|(a, b)| a.abs_diff(*b) as u64).sum::<u64>() as f64 / off.rgb.len() as f64;
+        eprintln!("mean code difference, off vs on: {moved:.3}");
+        let mean = |img: &storylight_pipeline::ExportImage, c: usize| img.rgb.iter().skip(c).step_by(3).map(|v| *v as u64).sum::<u64>() as f64 / (img.rgb.len() / 3) as f64;
+        for (c, name) in ["red", "green", "blue"].iter().enumerate() {
+            eprintln!("{name}: mean level off {:.3}, on {:.3}", mean(&off, c), mean(&first, c));
+        }
+        // where the shift is: 64 x 64 blocks, each block's mean of every channel off and on, binned by the block's OFF luma (a block mean has no
+        // noise to speak of, so the bins are not chosen by the noise they then lose)
+        let (w, h) = (first.w as usize, first.h as usize);
+        let edges = [0.0f64, 8.0, 24.0, 48.0, 96.0, 160.0, 256.0];
+        let mut bins = vec![(0u32, [0f64; 3], [0f64; 3]); edges.len() - 1];
+        for by in (0..h - 63).step_by(64) {
+            for bx in (0..w - 63).step_by(64) {
+                let (mut a, mut b) = ([0f64; 3], [0f64; 3]);
+                for y in by..by + 64 {
+                    for x in bx..bx + 64 {
+                        let i = (y * w + x) * 3;
+                        for c in 0..3 {
+                            a[c] += off.rgb[i + c] as f64;
+                            b[c] += first.rgb[i + c] as f64;
+                        }
+                    }
+                }
+                let (a, b) = (a.map(|v| v / 4096.0), b.map(|v| v / 4096.0));
+                let luma = 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2];
+                if let Some(k) = edges.windows(2).position(|e| luma >= e[0] && luma < e[1]) {
+                    bins[k].0 += 1;
+                    for c in 0..3 {
+                        bins[k].1[c] += a[c];
+                        bins[k].2[c] += b[c];
+                    }
+                }
+            }
+        }
+        let total = bins.iter().map(|b| b.0).sum::<u32>().max(1);
+        for (k, (n, a, b)) in bins.iter().enumerate() {
+            let m = |v: &[f64; 3]| v.map(|x| (x / (*n).max(1) as f64 * 10.0).round() / 10.0);
+            eprintln!("blocks of luma {:>3}..{:<3} ({:>4.1}% of the frame): off {:?} on {:?}", edges[k], edges[k + 1], 100.0 * *n as f64 / total as f64, m(a), m(b));
+        }
+        assert!(moved > 0.05, "the denoise changed the picture");
+    }
+
     /// A model that costs nothing, on a frame that is all zero: what matters here is how the run ends.
     struct Nothing;
     impl Resources for Nothing {

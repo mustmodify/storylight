@@ -9935,7 +9935,7 @@ mod tests {
         // the pin (the Code Reviewer's condition 3): with no deep source the raw export is main's, byte for byte (recorded on 70c03628)
         let pin = plain.rgb.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
         eprintln!("PIN raw={pin:#018x}");
-        assert_eq!(pin, 0, "the flag-off raw export is main's picture");
+        assert_eq!(pin, 0x89c8a9b5121bdde0, "the flag-off raw export is main's picture");
         vp.set_deep_source(Some(std::sync::Arc::new(ConstCam([f16b(0.2), f16b(0.1), f16b(0.05)], raw.w, raw.h))));
         let deep = vp.export_rgb8(200, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export");
         assert!(vp.deep_base_applied(), "the working image was the deep one");

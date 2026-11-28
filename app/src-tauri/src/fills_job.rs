@@ -45,9 +45,11 @@ struct State {
     drawn: bool,
     /// How many spots the list `key` names has (an empty list on a photo with none is nothing to compare).
     count: usize,
+    /// The list `key` names, kept so that a new base (the deep-denoised picture arriving, #933) can start it again.
+    list: Vec<Value>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { photo: String::new(), key: 0, gen: 0, remover: None, drawn: false, count: 0 });
+static STATE: Mutex<State> = Mutex::new(State { photo: String::new(), key: 0, gen: 0, remover: None, drawn: false, count: 0, list: Vec::new() });
 
 /// One model session for the app, as the region models have: `Lama::run` takes `&mut self`, so the jobs of any photos take turns.
 static LAMA: Mutex<Option<(bool, Lama)>> = Mutex::new(None);
@@ -137,6 +139,7 @@ pub fn sync(photo: &str, removals: &[Value]) {
         }
         s.photo = photo.to_string();
         s.key = key;
+        s.list = removals.to_vec();
         s.count = removals.len();
         s.gen += 1;
         (s.gen, s.drawn)
@@ -167,6 +170,36 @@ pub fn sync(photo: &str, removals: &[Value]) {
         crate::tasks::progress(task, list.len());
         Ok(said)
     });
+}
+
+/// The working image has just become the deep-denoised one (#933, the Tech Lead's 3699): the spots are filled again ONCE, from the denoised
+/// picture, so a patch does not carry the noisy context's grain into a clean surrounding. Called from the render thread, which only spawns:
+/// the work waits for Develop to be quiet and runs on the blocking pool. The fills of the noisy base stay in the disk cache (the remover's key
+/// names the source pixels), so a photo taken back to the original draws them again with no model run.
+pub fn base_changed() {
+    tauri::async_runtime::spawn_blocking(|| {
+        if has_list() && crate::develop_input::wait_for_quiet(&|| false) {
+            redo_for_new_base();
+        }
+    });
+}
+
+fn has_list() -> bool {
+    !state().list.is_empty()
+}
+
+/// Start the stored list again as if it were new (its key forgotten): the job reads the working image as it is now. Nothing for a photo with
+/// no spots.
+fn redo_for_new_base() {
+    let (photo, list) = {
+        let mut s = state();
+        if s.photo.is_empty() || s.list.is_empty() {
+            return;
+        }
+        s.key = 0;
+        (s.photo.clone(), s.list.clone())
+    };
+    sync(&photo, &list);
 }
 
 fn current(gen: u64) -> bool {
@@ -545,6 +578,35 @@ mod tests {
         let running = state().gen;
         reset_for_open();
         assert!(!finish(running, || applied.push("before the open")), "a job from before an open is dropped");
+    }
+
+    /// #933 (Tech Lead 3699): when the denoised working image arrives, the stored list is started again ONCE (a newer job; the key is the same list
+    /// again), a photo with no spots starts nothing, and the same list sent again by an ordinary edit still does nothing.
+    #[test]
+    fn a_new_base_starts_the_stored_list_again_once() {
+        let _one_at_a_time = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let a = serde_json::json!({ "kind": "circle", "cx": 0.5, "cy": 0.5, "r": 0.01, "feather": 20.0 });
+        reset_for_open();
+        sync("c:/x/newbase.cr3", &[a.clone()]);
+        let (g0, key) = {
+            let s = state();
+            (s.gen, s.key)
+        };
+        sync("c:/x/newbase.cr3", &[a.clone()]);
+        assert_eq!(state().gen, g0, "the same list again (any slider edit) does nothing");
+        redo_for_new_base();
+        let s = state();
+        assert_eq!(s.gen, g0 + 1, "the denoised base starts the list again, once");
+        assert_eq!(s.key, key, "it is the same list");
+        drop(s);
+        sync("c:/x/newbase.cr3", &[a.clone()]);
+        assert_eq!(state().gen, g0 + 1, "and it has been done: the list is current again");
+        // a photo with no spots: nothing to make again
+        reset_for_open();
+        sync("c:/x/nospots.cr3", &[]);
+        let g1 = state().gen;
+        redo_for_new_base();
+        assert_eq!(state().gen, g1, "no spots, nothing started");
     }
 
     #[test]

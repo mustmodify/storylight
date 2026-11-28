@@ -118,6 +118,10 @@ pub trait Target {
     /// Deep denoise (#933): where the denoised camera frame comes from for the photo now loaded (`None` takes it back). One call, no read:
     /// the viewport asks the source for its bands a frame at a time and the source never waits.
     fn set_deep_source(&mut self, source: Option<std::sync::Arc<dyn storylight_pipeline::deep::DeepSource>>);
+    /// Deep denoise (#933): the working image is now the denoised one (so the photo's fills are made again from it).
+    fn deep_base_applied(&self) -> bool {
+        false
+    }
 }
 
 impl Target for Viewport {
@@ -202,6 +206,9 @@ impl Target for Viewport {
     }
     fn set_deep_source(&mut self, source: Option<std::sync::Arc<dyn storylight_pipeline::deep::DeepSource>>) {
         Viewport::set_deep_source(self, source)
+    }
+    fn deep_base_applied(&self) -> bool {
+        Viewport::deep_base_applied(self)
     }
 }
 
@@ -577,6 +584,8 @@ struct State<T: Target> {
     /// When a blank frame (`Msg::Blank`) finished presenting on its own, until
     /// the next photo's first frame replaces it.
     blank_shown: Option<Instant>,
+    /// The deep-denoised working image has been announced to the fills job for the photo now open (once per photo; reset when it is not in use).
+    deep_announced: bool,
 }
 
 fn run<T, M, P, R>(rx: Receiver<Msg<T>>, make: M, mut place: P, reset: R)
@@ -599,7 +608,7 @@ where
         tell: false,
     };
     k.ensure();
-    let mut s: State<T> = State { histograms: Vec::new(), loaded_gen: 0, blank_shown: None };
+    let mut s: State<T> = State { histograms: Vec::new(), loaded_gen: 0, blank_shown: None, deep_announced: false };
     let mut carry: Option<Msg<T>> = None;
     loop {
         let first = match carry.take() {
@@ -901,6 +910,16 @@ fn apply_batch<T, P>(
     };
     if let Err(e) = &rendered {
         applog::warn("render", &format!("render failed: {e}"));
+    }
+    // #933: once the denoised working image is in, the photo's spots are filled again from it (a spawn; nothing waits here)
+    if rendered.is_ok() {
+        let applied = target.as_ref().is_some_and(|t| t.deep_base_applied());
+        if applied && !s.deep_announced {
+            s.deep_announced = true;
+            crate::fills_job::base_changed();
+        } else if !applied {
+            s.deep_announced = false;
+        }
     }
     // A blank frame that went out alone stays on screen until a later batch's
     // load presents (#338: how long that is, measured in use).
