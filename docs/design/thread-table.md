@@ -23,6 +23,8 @@ D2b moved threads onto the helper and changed no behaviour: the kind is recorded
 | `exif-reader` (Elsewhere) | waits for the splash, does not check the band | a D2c slice |
 | `embed-backfill` (Elsewhere) | waits for neither the splash nor the band | a D2c slice |
 | `deep-denoise` (Worker) | its pressure behaviour at red is not verified | the D2c slice that touches it |
+| `backup-age-check` (Upkeep) | sleeps a fixed 45 s after startup, then checks the newest backup: a startup delay that should be a condition | a D2c slice (`tasks::settle`) |
+| `catalog-check` (Upkeep) | sleeps `CATALOG_CHECK_DELAY` (a fixed startup delay) before the whole-file check | a D2c slice, if it is a guess rather than a period |
 | `sl-decode-{n}` (Worker) | no band check (memory budget only); §11 says decodes run at red | per-item gating |
 
 Closed by D2c: the roll-up's fixed 90 s start, resume's fixed 20 s start and held-purge's first pass at once (`tasks::settle`,
