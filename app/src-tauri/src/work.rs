@@ -62,14 +62,18 @@ fn runtime() -> &'static Runtime {
             });
         }
         let workers = Workers::start(&queue, lib::work::default_workers(), run);
+        let wq = queue.clone();
         let waiting = storylight_bus::bus().subscribe(Filter::exact(WAITING), move |m| {
-            set_waiting(&m.payload); // shadow only (#985): nothing is reranked for it yet
+            // A hole the page shows is place 1 when the queue follows the place function (#986 A3-1); otherwise shadow only (#985).
+            if set_waiting(&m.payload) && ranked_work_on() {
+                wq.reprioritise(|j| rank(&j.photo, &j.collection, base_lane(&j.collection), j.order, j.want));
+            }
         });
         apply_band(&queue, tasks::band_for(tasks::Resource::IndexCpu), tasks::disk_full());
         let q = queue.clone();
         let attention = storylight_bus::bus().subscribe(Filter::exact(ATTENTION), move |m| {
             if set_focus(&m.payload) {
-                q.reprioritise(|j| rank(&j.photo, &j.collection, base_lane(&j.collection), j.order));
+                q.reprioritise(|j| rank(&j.photo, &j.collection, base_lane(&j.collection), j.order, j.want));
             }
         });
         Runtime { queue, _workers: workers, _attention: attention, _waiting: waiting }
@@ -94,6 +98,9 @@ fn apply_band(queue: &WorkQueue, band: Band, disk_full: bool) -> bool {
 /// and whether it is held for a full disk (counted as a catalog-write waiter, so the banner says "disk") or for the processor.
 static HOLD: Mutex<Option<(bool, tasks::RedHold)>> = Mutex::new(None);
 
+/// Whether the processor's band was red at the last health sample (for [`on_health`]'s re-rank).
+static RED_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The health monitor took a sample (`health.rs`, every 1.5 s): apply the
 /// chores' band to the queue, and while chores are held at red say so in the
 /// Tasks panel. A direct, non-blocking call once per sample, not a poll and not
@@ -104,6 +111,10 @@ static HOLD: Mutex<Option<(bool, tasks::RedHold)>> = Mutex::new(None);
 pub fn on_health(band: Band, disk_full: bool) {
     let Some(rt) = RUNTIME.get() else { return };
     let red = apply_band(&rt.queue, band, disk_full);
+    // The tiles in view whose kind the gates let run at red sit in the user's lane only while the band is red (#986 A3-2): re-rank when it flips.
+    if ranked_work_on() && RED_SEEN.swap(band == Band::Red, std::sync::atomic::Ordering::Relaxed) != (band == Band::Red) {
+        rt.queue.reprioritise(|j| rank(&j.photo, &j.collection, base_lane(&j.collection), j.order, j.want));
+    }
     let waiting = red && !rt.queue.is_empty();
     let mut hold = lock(&HOLD);
     // The reason can change while held (the disk fills while the processor was red): count the hold where the banner looks.
@@ -242,24 +253,49 @@ pub fn permit_rank(photo: Option<&str>) -> (storylight_metrics::place::Place, u6
         let mut b = b.borrow_mut();
         canon_into(&mut b, photo);
         let k = b.as_str();
-        let open = f.open.contains(k);
-        if f.waiting.contains(k) || (f.develop && open) {
-            return (Place::Now, 0);
-        }
-        if open {
-            return (Place::OnScreen, 0);
-        }
-        if let Some(&tile) = f.visible.get(k) {
-            return (Place::OnScreen, 1 + tile);
-        }
-        if let Some(&step) = f.next.get(k) {
-            return (Place::Next, step);
-        }
-        match f.collection.as_deref() {
-            Some(c) if k.len() > c.len() && k.starts_with(c) && k.as_bytes()[c.len()] == b'/' => (Place::ThisCollection, u64::MAX),
-            _ => (Place::Elsewhere, u64::MAX),
-        }
+        let in_open = f.collection.as_deref().is_some_and(|c| k.len() > c.len() && k.starts_with(c) && k.as_bytes()[c.len()] == b'/');
+        ladder(f, k, "", in_open, false)
     })
+}
+
+/// The one ladder (#986 A3-1): where the photo with canonical key `k` (in `collection`) stands by the page's last report, as A1's place function
+/// reads it, and the step within the place (the on-screen order, the next-photo step; `u64::MAX` where the place has no order of its own). The
+/// ranked permits ([`permit_rank`]) and the work queue's order ([`rank_in`] on) both read it. `in_open`: the photo is in the open collection.
+/// `assistant`: ask whether an outstanding assistant call names the photo or its collection (place 4; the permits do not use it yet).
+/// Allocation-free.
+fn ladder(f: &Focus, k: &str, collection: &str, in_open: bool, assistant: bool) -> (storylight_metrics::place::Place, u64) {
+    use storylight_metrics::place::{place_from, Facts, Place};
+    let open = f.open.contains(k);
+    let tile = f.visible.get(k).copied();
+    let step = f.next.get(k).copied();
+    let facts = Facts {
+        now: f.waiting.contains(k) || (f.develop && open),
+        on_screen: open || tile.is_some(),
+        next: step.is_some(),
+        assistant_call: assistant && crate::mcp_calls::waits_on(k, collection),
+        this_collection: in_open,
+        has_subject: true,
+    };
+    let place = place_from(&facts);
+    let order = match place {
+        Place::Now => 0,
+        Place::OnScreen if open => 0,
+        Place::OnScreen => 1 + tile.unwrap_or(0),
+        Place::Next => step.unwrap_or(0),
+        _ => u64::MAX,
+    };
+    (place, order)
+}
+
+/// An assistant's call that names a subject began or ended: with the queue following the place function, its photos move to or from place 4
+/// (#986 A3-1). A no-op when the switch is off or the queue has not started.
+pub fn assistant_calls_changed() {
+    if !ranked_work_on() {
+        return;
+    }
+    if let Some(rt) = RUNTIME.get() {
+        rt.queue.reprioritise(|j| rank(&j.photo, &j.collection, base_lane(&j.collection), j.order, j.want));
+    }
 }
 
 /// Whether the collection at `path` is the one the user is looking at. `None` before the page has reported anything.
@@ -321,19 +357,123 @@ fn set_waiting(payload: &serde_json::Value) -> bool {
 /// collection the user has left (it continues, never cancelled, but behind
 /// everything of the collection being looked at); else the lane its pass starts
 /// in (`base`) in the order it was queued (`order`).
-fn rank(photo: &str, collection: &str, base: Lane, order: u64) -> (Lane, u64) {
+fn rank(photo: &str, collection: &str, base: Lane, order: u64, want: Want) -> (Lane, u64) {
     let focus = lock(&FOCUS);
-    let Some(f) = focus.as_ref() else { return (base, order) };
+    let ranked = ranked_work_on();
+    let world = if ranked { Some(world_now()) } else { None };
+    rank_in(focus.as_ref(), photo, collection, base, order, ranked.then(|| (&want, world.as_ref().unwrap())))
+}
+
+/// The gates' view of the machine now (A1's `World`): the processor's band (the one the chores follow), the splash, a nearly full disk. Nothing
+/// else reads yet (the graphics card and the disk have no band; a collection's pause is the queue's own hold).
+fn world_now() -> storylight_metrics::place::World {
+    use storylight_metrics::place::{Bands, World};
+    World {
+        bands: Bands { cpu: tasks::band_for(tasks::Resource::IndexCpu), ..Bands::default() },
+        splash_up: crate::splash::is_up(),
+        disk_nearly_full: tasks::disk_full(),
+        ..World::default()
+    }
+}
+
+/// What the gates know of each want of a job (#986 A3-2): the cost class of the work a want asks, per resource, from the cost harness (#980,
+/// E:\research\980\slice5-notes.md; red not yet measured: #1002). One line per want, so a number from #1002 moves a kind with one line.
+/// `None`: nobody has measured it, and a kind like that keeps today's gate (the processor at red alone). Stack scoring (`sharp`) is
+/// unclassified on purpose (§11.4: bimodal in the run); exif is not queue work. Trained denoise takes its permit per strip, not a queue slot.
+fn weights_of(which: &str) -> Option<storylight_metrics::place::Weights> {
+    use storylight_metrics::place::{Class::Free, Weights};
+    let free = Some(Weights { cpu: Some(Free), disk: Some(Free), ..Weights::default() });
+    match which {
+        "signature" => free, // fingerprint: FREE (#980)
+        "exif" => free,      // FREE (#980)
+        _ => None,           // sharp (stack scoring), stats, blown, subjects, raw_blown: unclassified, today's gate
+    }
+}
+
+/// The kind a job is for the gates: the worst of its wants' classes per resource, or unmeasured when any want it carries is. A job measures
+/// its photo once for every want it carries, so it runs only as freely as its least-measured want allows.
+fn kind_of(want: &Want) -> storylight_metrics::place::Kind {
+    use storylight_metrics::place::{Class, Kind, Weights};
+    let carried: Vec<&str> = [
+        (want.signature, "signature"),
+        (want.exif, "exif"),
+        (want.sharp, "sharp"),
+        (want.stats, "stats"),
+        (want.blown, "blown"),
+        (want.subjects, "subjects"),
+        (want.raw_blown, "raw_blown"),
+    ]
+    .into_iter()
+    .filter_map(|(has, name)| has.then_some(name))
+    .collect();
+    let mut all = Weights::default();
+    for name in &carried {
+        let Some(w) = weights_of(name) else { return Kind::default() };
+        let worst = |a: Option<Class>, b: Option<Class>| match (a, b) {
+            (Some(Class::Heavy), _) | (_, Some(Class::Heavy)) => Some(Class::Heavy),
+            (Some(Class::Light), _) | (_, Some(Class::Light)) => Some(Class::Light),
+            (Some(c), None) | (None, Some(c)) => Some(c),
+            (a, _) => a,
+        };
+        all = Weights { cpu: worst(all.cpu, w.cpu), gpu: worst(all.gpu, w.gpu), memory: worst(all.memory, w.memory), disk: worst(all.disk, w.disk) };
+    }
+    if carried.is_empty() {
+        return Kind::default();
+    }
+    Kind { weights: all, holds_for_develop: false }
+}
+
+/// Jobs of tiles in view that the gates let run at red go in the `Open` lane behind the open stack's (#986 A3-2).
+const RED_VISIBLE_ORDER: u64 = 1 << 40;
+
+/// Whether the work queue (and, in later slices, the gates, the camera-data pass and the fill) follow the place function this launch
+/// (#986 A3): `STORYLIGHT_RANKED_WORK` set to `1` or `true`. Read once at start; default off until its own sha turns it on.
+pub fn ranked_work_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::ranked_gate::switch_from(std::env::var("STORYLIGHT_RANKED_WORK").ok().as_deref()))
+}
+
+/// Jobs of the next photos sort after every tile in view of the `Visible` lane, and those an assistant waits on after those (#986 A3-1).
+const NEXT_ORDER: u64 = 1 << 24;
+const ASSISTANT_ORDER: u64 = 1 << 28;
+
+/// [`rank`] for a given focus. With `ranked` off this is today's rule: `Open` for the open stack's photos, `Visible` in tile order, `Background`
+/// for another collection, else the pass's lane. With it on the place function decides (the one [`ladder`]): the photo in front or one the page
+/// shows a hole for is `Open` (place 1); the open stack and the tiles in view as above (place 2); the photos around the one in front go behind
+/// the tiles in the `Visible` lane, in their step order (place 3), then those an assistant's outstanding call names (place 4); the rest of the
+/// open collection in its pass's lane (5); another collection in `Background` (6). It changes the ORDER only: the lanes the gates hold at red
+/// (`Open` runs, everything below waits) are the same ones.
+fn rank_in(f: Option<&Focus>, photo: &str, collection: &str, base: Lane, order: u64, ranked: Option<(&Want, &storylight_metrics::place::World)>) -> (Lane, u64) {
+    use storylight_metrics::place::{gate, Gate, Place, Screen};
+    let Some(f) = f else { return (base, order) };
     let key = canon(photo);
+    let in_open = f.collection.as_ref().map_or(true, |c| *c == canon(collection));
+    if let Some((want, world)) = ranked {
+        return match ladder(f, &key, collection, in_open, true) {
+            (Place::Now, _) => (Lane::Open, order),
+            (Place::OnScreen, 0) => (Lane::Open, order),
+            // a tile merely in view: the Visible lane, unless the gates let its kind run now (a FREE kind at red, §11.4: the same answer the
+            // lanes give at green) and then the user's own lane, which the red limit does not hold
+            (Place::OnScreen, tile) if gate(Place::OnScreen, Screen::Visible, &kind_of(want), world) == Gate::Run && world.bands.cpu == storylight_metrics::Band::Red => {
+                (Lane::Open, RED_VISIBLE_ORDER + tile - 1)
+            }
+            (Place::OnScreen, tile) => (Lane::Visible, tile - 1),
+            (Place::Next, step) => (Lane::Visible, NEXT_ORDER + step),
+            (Place::AssistantCall, _) => (Lane::Visible, ASSISTANT_ORDER + order),
+            _ if !in_open => (Lane::Background, order),
+            _ => (base, order),
+        };
+    }
     if f.open.contains(&key) {
         return (Lane::Open, order);
     }
     if let Some(&place) = f.visible.get(&key) {
         return (Lane::Visible, place);
     }
-    match &f.collection {
-        Some(c) if *c != canon(collection) => (Lane::Background, order),
-        _ => (base, order),
+    if in_open {
+        (base, order)
+    } else {
+        (Lane::Background, order)
     }
 }
 
@@ -342,7 +482,8 @@ fn rank(photo: &str, collection: &str, base: Lane, order: u64) -> (Lane, u64) {
 /// has left behind all of those. Read each time the fill picks, so a stack opened a moment ago
 /// moves to the front.
 pub fn render_rank(photo: &str, collection: &str, order: u64) -> (Lane, u64) {
-    rank(photo, collection, Lane::Collection, order)
+    let focus = lock(&FOCUS);
+    rank_in(focus.as_ref(), photo, collection, Lane::Collection, order, None) // the fill follows the place function in its own slice (A3-4)
 }
 
 /// The lane a collection's queued work belongs in when the user is not on it: the
@@ -524,7 +665,7 @@ fn queue_jobs(queue: &WorkQueue, run: &Arc<dyn Run>, files: &[PathBuf]) {
     let base = run.lane();
     for (i, p) in files.iter().enumerate() {
         let photo = p.to_string_lossy().into_owned();
-        let (lane, order) = rank(&photo, run.collection(), base, run.order_base() + i as u64);
+        let (lane, order) = rank(&photo, run.collection(), base, run.order_base() + i as u64, want);
         queue.push(Job { lane, photo, collection: run.collection().to_string(), want, order });
     }
 }
@@ -1045,7 +1186,7 @@ impl LandingAnalysis {
         let first = total - fresh.len();
         let mut w = lock(&l.run.window);
         for (i, photo) in fresh.into_iter().enumerate() {
-            let (lane, order) = rank(photo, run.collection(), run.lane(), run.order_base() + (first + i) as u64);
+            let (lane, order) = rank(photo, run.collection(), run.lane(), run.order_base() + (first + i) as u64, want);
             w.waiting.push_back(Job { lane, photo: photo.clone(), collection: run.collection().to_string(), want, order });
         }
         w.pump();
@@ -1369,7 +1510,7 @@ fn begin_scan(
         let f = focus.get_or_insert_with(Focus::default);
         f.collection = Some(canon(collection));
     }
-    queue.reprioritise(|j| rank(&j.photo, &j.collection, base_lane(&j.collection), j.order));
+    queue.reprioritise(|j| rank(&j.photo, &j.collection, base_lane(&j.collection), j.order, j.want));
     let run = Arc::new(ScanRun {
         collection: collection.to_string(),
         task,
@@ -1549,6 +1690,114 @@ mod tests {
         assert_eq!(permit_rank(Some("C:/a/3.cr3")).0, Elsewhere, "nothing is next once Develop is left");
     }
 
+    fn focus_for_rank() -> Focus {
+        let k = |s: &str| s.to_string();
+        Focus {
+            open: [k("c:/a3rank/a/1.cr3")].into(),
+            visible: [(k("c:/a3rank/a/5.cr3"), 0), (k("c:/a3rank/a/6.cr3"), 1)].into(),
+            collection: Some(k("c:/a3rank/a")),
+            develop: false,
+            waiting: [k("c:/a3rank/a/8.cr3")].into(),
+            next: [(k("c:/a3rank/a/2.cr3"), 0), (k("c:/a3rank/a/3.cr3"), 1)].into(),
+        }
+    }
+
+    /// #986 A3-1: with the switch off the order is today's: the page's holes, the next photos and an assistant's calls change nothing.
+    #[test]
+    fn ranked_work_off_is_todays_order() {
+        let f = focus_for_rank();
+        let r = |photo: &str, coll: &str| rank_in(Some(&f), photo, coll, Lane::Collection, 7, None);
+        assert_eq!(r("C:/A3Rank/a/1.cr3", "c:/a3rank/a"), (Lane::Open, 7), "the open stack");
+        assert_eq!(r("c:/a3rank/a/6.cr3", "c:/a3rank/a"), (Lane::Visible, 1), "a tile in view");
+        assert_eq!(r("c:/a3rank/a/8.cr3", "c:/a3rank/a"), (Lane::Collection, 7), "a hole the page shows is not looked at");
+        assert_eq!(r("c:/a3rank/a/2.cr3", "c:/a3rank/a"), (Lane::Collection, 7), "nor is the next photo");
+        assert_eq!(r("c:/a3rank/b/1.cr3", "c:/a3rank/b"), (Lane::Background, 7), "another collection");
+        assert_eq!(rank_in(None, "c:/x.cr3", "c:/", Lane::Collection, 7, Some((&Want::default(), &storylight_metrics::place::World::default()))), (Lane::Collection, 7), "before the page has reported anything");
+    }
+
+    /// #986 A3-1: with it on, the place function decides: a hole the page shows is first, the next photos follow the tiles in view, an assistant's
+    /// call's photos follow those, then the rest of the collection, then the other collections. What does not move for any photo that is none of
+    /// those three is checked against the switch-off order.
+    #[test]
+    fn ranked_work_on_follows_the_place_function() {
+        let f = focus_for_rank();
+        let r = |photo: &str, coll: &str| rank_in(Some(&f), photo, coll, Lane::Collection, 7, Some((&Want::default(), &storylight_metrics::place::World::default())));
+        assert_eq!(r("c:/a3rank/a/8.cr3", "c:/a3rank/a"), (Lane::Open, 7), "place 1: a hole the page shows");
+        assert_eq!(r("c:/a3rank/a/1.cr3", "c:/a3rank/a"), (Lane::Open, 7), "place 2: the open stack");
+        assert_eq!(r("c:/a3rank/a/6.cr3", "c:/a3rank/a"), (Lane::Visible, 1), "place 2: a tile in view, in tile order");
+        let next = r("c:/a3rank/a/2.cr3", "c:/a3rank/a");
+        assert_eq!(next, (Lane::Visible, NEXT_ORDER), "place 3: the next photo, after every tile");
+        assert_eq!(r("c:/a3rank/a/3.cr3", "c:/a3rank/a"), (Lane::Visible, NEXT_ORDER + 1));
+        assert!(next > (Lane::Visible, 1) && next < (Lane::Collection, 0), "behind the tiles, ahead of the collection");
+        assert_eq!(r("c:/a3rank/a/9.cr3", "c:/a3rank/a"), (Lane::Collection, 7), "place 5: the rest of the open collection keeps its pass's lane");
+        assert_eq!(r("c:/a3rank/b/1.cr3", "c:/a3rank/b"), (Lane::Background, 7), "place 6: another collection");
+        // place 4: an outstanding call names a photo of the other collection, and (alone) the whole of a third
+        let conn = crate::mcp_calls::new_conn();
+        let photo_call = crate::mcp_calls::begin_with(conn, crate::mcp_calls::Subject { collection: Some("c:/a3rank/b".into()), photos: ["c:/a3rank/b/2.cr3".to_string()].into() });
+        let whole_call = crate::mcp_calls::begin_with(conn, crate::mcp_calls::Subject { collection: Some("c:/a3rank/c".into()), photos: Default::default() });
+        let called = r("c:/a3rank/b/2.cr3", "c:/a3rank/b");
+        assert_eq!(called, (Lane::Visible, ASSISTANT_ORDER + 7), "place 4: the photo a call names");
+        assert!(called > next && called < (Lane::Collection, 0), "behind the next photos, ahead of the collection");
+        assert_eq!(r("c:/a3rank/b/3.cr3", "c:/a3rank/b"), (Lane::Background, 7), "another photo of that collection is not named");
+        assert_eq!(r("c:/a3rank/c/1.cr3", "c:/a3rank/c"), (Lane::Visible, ASSISTANT_ORDER + 7), "a call that names a collection waits on all of it");
+        assert_eq!(r("c:/a3rank/a/1.cr3", "c:/a3rank/a"), (Lane::Open, 7), "calls out never move what is on screen");
+        drop((photo_call, whole_call));
+        assert_eq!(r("c:/a3rank/b/2.cr3", "c:/a3rank/b"), (Lane::Background, 7), "the call ended");
+        // the switch changes none of the others
+        for (photo, coll) in [("c:/a3rank/a/1.cr3", "c:/a3rank/a"), ("c:/a3rank/a/5.cr3", "c:/a3rank/a"), ("c:/a3rank/a/9.cr3", "c:/a3rank/a"), ("c:/a3rank/b/1.cr3", "c:/a3rank/b")] {
+            assert_eq!(rank_in(Some(&f), photo, coll, Lane::Collection, 7, Some((&Want::default(), &storylight_metrics::place::World::default()))), rank_in(Some(&f), photo, coll, Lane::Collection, 7, None), "{photo}");
+        }
+        crate::mcp_calls::end_conn(conn);
+    }
+
+    /// #986 A3-2: the kinds' classes are one table, and a job is as free as its least-measured want allows.
+    #[test]
+    fn a_jobs_kind_is_its_least_measured_want() {
+        use storylight_metrics::place::Class;
+        let k = |w: Want| kind_of(&w);
+        assert!(k(Want::default()).weights.is_unmeasured(), "no want: nothing measured");
+        assert_eq!(k(Want { signature: true, ..Default::default() }).weights.cpu, Some(Class::Free), "a fingerprint scan is FREE (#980)");
+        assert!(k(Want { sharp: true, ..Default::default() }).weights.is_unmeasured(), "stack scoring is unclassified on purpose (§11.4)");
+        assert!(k(Want { signature: true, sharp: true, ..Default::default() }).weights.is_unmeasured(), "one unmeasured want makes the job unmeasured");
+        for w in [Want { stats: true, ..Default::default() }, Want { blown: true, ..Default::default() }, Want { subjects: true, ..Default::default() }, Want { raw_blown: true, ..Default::default() }] {
+            assert!(k(w).weights.is_unmeasured(), "{w:?}");
+        }
+    }
+
+    /// #986 A3-2: at red a tile in view whose kind is FREE runs in the user's lane (§11.4: places 1 and 2 at red run FREE kinds); an unmeasured
+    /// kind waits as today; at any other band nothing moves; a splash or a full disk still holds it; place 1 and the open stack are as before.
+    #[test]
+    fn at_red_a_free_kind_on_screen_runs_and_the_rest_wait_as_today() {
+        use storylight_metrics::place::{Bands, World};
+        use storylight_metrics::Band as B;
+        let f = focus_for_rank();
+        let scan = Want { signature: true, ..Default::default() };
+        let quality = Want { sharp: true, ..Default::default() };
+        let world = |cpu: B| World { bands: Bands { cpu, ..Bands::default() }, ..World::default() };
+        let r = |w: &Want, world: &World, photo: &str| rank_in(Some(&f), photo, "c:/a3rank/a", Lane::Collection, 7, Some((w, world)));
+        let red = world(B::Red);
+        assert_eq!(r(&scan, &red, "c:/a3rank/a/6.cr3"), (Lane::Open, RED_VISIBLE_ORDER + 1), "a tile in view, FREE kind, red: the user's lane, in tile order");
+        assert_eq!(r(&scan, &red, "c:/a3rank/a/5.cr3").1, RED_VISIBLE_ORDER);
+        assert_eq!(r(&quality, &red, "c:/a3rank/a/6.cr3"), (Lane::Visible, 1), "stack scoring is unclassified: today's gate");
+        assert_eq!(r(&Want::default(), &red, "c:/a3rank/a/6.cr3"), (Lane::Visible, 1), "unmeasured: today's gate");
+        assert_eq!(r(&scan, &world(B::Green), "c:/a3rank/a/6.cr3"), (Lane::Visible, 1), "not red: nothing moves");
+        assert_eq!(r(&scan, &world(B::Orange), "c:/a3rank/a/6.cr3"), (Lane::Visible, 1));
+        let splash = World { splash_up: true, ..red };
+        assert_eq!(r(&scan, &splash, "c:/a3rank/a/6.cr3"), (Lane::Visible, 1), "the splash still holds it");
+        let full = World { disk_nearly_full: true, ..red };
+        assert_eq!(r(&scan, &full, "c:/a3rank/a/6.cr3"), (Lane::Visible, 1), "a full disk still holds it");
+        assert_eq!(r(&scan, &red, "c:/a3rank/a/9.cr3"), (Lane::Collection, 7), "the rest of the collection waits at red (§11.4 rules for now)");
+        assert_eq!(r(&quality, &red, "c:/a3rank/a/8.cr3"), (Lane::Open, 7), "place 1 runs at red whatever the kind");
+        assert_eq!(r(&quality, &red, "c:/a3rank/a/1.cr3"), (Lane::Open, 7), "the open stack too");
+    }
+
+    /// #986 A3-1: the fill keeps today's rule until its own slice, switch or not.
+    #[test]
+    fn the_render_rank_ignores_the_switch_until_the_fill_has_its_slice() {
+        let f = focus_for_rank();
+        assert_eq!(rank_in(Some(&f), "c:/a3rank/a/2.cr3", "c:/a3rank/a", Lane::Collection, 7, None), (Lane::Collection, 7));
+    }
+
     #[test]
     fn canon_eq_agrees_with_canon_into() {
         for raw in ["C:\\Photos\\Trip", "c:/photos/trip/", "C:/Photos/Trip//", "E:\\", "", "/", "Ünï/X"] {
@@ -1576,7 +1825,7 @@ mod tests {
     #[test]
     fn attention_names_the_open_stack_the_visible_ones_and_the_collection() {
         let _own = lock(&FOCUS_TEST);
-        let lane = |photo: &str, coll: &str| rank(photo, coll, Lane::Collection, 7);
+        let lane = |photo: &str, coll: &str| rank(photo, coll, Lane::Collection, 7, Want::default());
         assert!(set_focus(&json!({ "screen": "library", "current": null, "collection": "C:/a", "open": ["C:/a/1.cr3", "C:/a/2.cr3"], "visible": ["C:/a/5.cr3", "C:/a/4.cr3", "C:/a/1.cr3"] })));
         assert_eq!(lane("C:/a/1.cr3", "C:/a"), (Lane::Open, 7), "open beats visible");
         assert_eq!(lane("C:/a/5.cr3", "C:/a"), (Lane::Visible, 0), "visible, first on screen first");
@@ -1607,7 +1856,7 @@ mod tests {
         begin_stats(&q, &b, &HashSet::new(), Box::new(|_| {}));
         let b3 = Path::new(&b).join("b3.jpg").to_string_lossy().into_owned();
         set_focus(&json!({ "screen": "library", "collection": b, "visible": [b3] }));
-        q.reprioritise(|j| rank(&j.photo, &j.collection, base_lane(&j.collection), j.order));
+        q.reprioritise(|j| rank(&j.photo, &j.collection, base_lane(&j.collection), j.order, j.want));
         let order: Vec<String> = std::iter::from_fn(|| q.try_pop_up_to(Lane::Background)).map(|j| Path::new(&j.photo).file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(order.len(), 6, "nothing dropped: {order:?}");
         assert_eq!(order[0], "b3.jpg", "the visible frame first: {order:?}");
