@@ -1564,12 +1564,16 @@ mod throttle_tests {
         let at_start = waiters();
         let full = std::sync::Arc::new(AtomicBool::new(false));
         let items = std::sync::Arc::new(AtomicUsize::new(0));
-        let pass = |writes: bool| {
+        // `fill_at`: the pass itself fills the disk once that many items are done. The test thread cannot do it in time on a loaded machine: it
+        // is descheduled while the whole pass (8 x 10 ms) runs to its end, nothing ever waits, and the wait below ends only at its 60 s cap.
+        let pass = |writes: bool, fill_at: usize| {
             let (f, n) = (full.clone(), items.clone());
             std::thread::spawn(move || {
                 for _ in 0..8 {
                     throttle_with(Resource::IndexCpu, Class::Chore, u64::MAX, writes, &|| f.load(Relaxed), &|| Band::Green, Duration::from_millis(5), Duration::from_millis(1), Duration::ZERO);
-                    n.fetch_add(1, Relaxed);
+                    if n.fetch_add(1, Relaxed) + 1 == fill_at {
+                        f.store(true, Relaxed);
+                    }
                     std::thread::sleep(Duration::from_millis(10)); // the item's work
                 }
             })
@@ -1584,14 +1588,14 @@ mod throttle_tests {
         };
         // a pass that only reads is not stopped by a full disk
         full.store(true, Relaxed);
-        pass(false).join().unwrap();
+        pass(false, usize::MAX).join().unwrap();
         assert_eq!(items.load(Relaxed), 8, "a reading pass ran to the end on a full disk");
         // a writing pass: admitted with room, stops at its next item when the disk fills
         items.store(0, Relaxed);
         full.store(false, Relaxed);
-        let worker = pass(true);
+        let worker = pass(true, 3);
         wait_until(&|| items.load(Relaxed) >= 3);
-        full.store(true, Relaxed);
+        std::thread::sleep(Duration::from_millis(300)); // the test thread descheduled for 300 ms: the pass is parked all the same
         wait_until(&|| waiters() == at_start + 1);
         std::thread::sleep(Duration::from_millis(60)); // let any item already past the check finish
         let parked_at = items.load(Relaxed);
