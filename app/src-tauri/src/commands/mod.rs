@@ -142,6 +142,9 @@ pub struct Effects {
 impl Effects {
     /// A setter of the catalog that is one step in the history (a flag, a label, a name, an order): the commonest kind.
     pub const CATALOG_STEP: Effects = Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Undoable };
+    /// A step that changes a photo's flag or stored edit: the sidecar writer wakes on `photo.flag.` and `develop.` (main.rs) and rewrites the
+    /// photo's .xmp beside the file, so it writes the photo files too.
+    pub const EDIT_STEP: Effects = Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Undoable };
     /// A question the catalog answers: writes nothing.
     pub const CATALOG_QUERY: Effects = Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not };
     /// A request to the page for something on screen: nothing is kept.
@@ -466,6 +469,10 @@ mod tests {
             if e.undo == Undo::Undoable {
                 assert!(e.writes.contains(&Store::Catalog), "'{}' is undoable, so it writes the catalog's history", c.id);
                 assert_eq!(e.kept, Kept::Decision, "'{}': a step in the history is somebody's decision", c.id);
+            }
+            // the sidecar writer wakes on photo.flag. and develop. (main.rs): a step of those that changes a photo's data rewrites its .xmp
+            if (c.id.starts_with("photo.flag.") || c.id.starts_with("develop.")) && e.undo == Undo::Undoable {
+                assert!(e.writes.contains(&Store::PhotoFiles), "'{}' changes a photo's flag or edit, so its sidecar is written: it lists PhotoFiles", c.id);
             }
             if e.writes == [Store::Window] {
                 assert!(e.reads.is_empty() && e.undo == Undo::Not, "'{}' only asks the screen", c.id);
