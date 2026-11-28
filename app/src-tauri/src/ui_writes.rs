@@ -135,7 +135,8 @@ fn handle(cat: &Arc<Catalog>, m: &Message) -> Result<Value, String> {
                 serde_json::from_value(m.payload.get("edit").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
             let json = serde_json::to_string(&edit).map_err(|e| e.to_string())?;
             cat.develop_set(path, &json).map_err(err)?;
-            crate::bus_bridge::publish("develop.saved", json!({ "path": path }));
+            // `trained_denoise` rides along: the deep-denoise worker starts or stops that photo's work on it (#933, `deep_worker::watch_edits`)
+            crate::bus_bridge::publish("develop.saved", json!({ "path": path, "trained_denoise": edit.trained_denoise }));
         }
         INGEST_SETTINGS_SET => {
             let mut settings: storylight_ingest::Settings =
