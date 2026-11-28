@@ -564,9 +564,7 @@ struct OpenResult {
 /// pixel decode); empty for a non-raw or an unreadable file.
 #[tauri::command]
 async fn photo_shot_info(path: String) -> Result<Vec<(String, String)>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        storylight_ingest::capture::read_shot_info(&PathBuf::from(&path)).unwrap_or_default()
-    })
+    tauri::async_runtime::spawn_blocking(move || commands::queries::shot_rows(&path))
     .await
     .map_err(|e| e.to_string())
 }
@@ -576,9 +574,7 @@ async fn photo_shot_info(path: String) -> Result<Vec<(String, String)>, String> 
 /// wait holds up nothing but the dropdown's contents.
 #[tauri::command]
 async fn list_profiles(model: String) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        storylight_pipeline::profile_names(storylight_pipeline::dcp::for_camera(&model))
-    })
+    tauri::async_runtime::spawn_blocking(move || commands::queries::profiles_of(&model))
     .await
     .map_err(|e| e.to_string())
 }
@@ -738,26 +734,14 @@ fn develop_peek(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Opt
 /// collection or stack matches besides filenames (#691). Photos with no tag are left out.
 #[tauri::command(async)]
 fn frames_tags(cat: tauri::State<'_, CatalogState>, paths: Vec<String>) -> std::collections::HashMap<String, Vec<String>> {
-    let mut out = std::collections::HashMap::new();
-    for p in paths {
-        let (exif, stats) = cat.0.photo_record(&p).ok().flatten().map(|r| (r.exif_json, r.stats_json)).unwrap_or_default();
-        let corrections = library_cmds::tag_corrections_of(&cat.0, &p);
-        let tags = storylight_library::tags::FrameTags::stored(&p, exif.as_deref(), stats.as_deref(), &corrections).all();
-        if !tags.is_empty() {
-            out.insert(storylight_catalog::pathkey::canon(&p), tags);
-        }
-    }
-    out
+    commands::queries::tags_of(&cat.0, &paths)
 }
 
 /// Where the eyes, faces and heads are in some photos, from the detections already stored (#758), by canonical path: what
 /// a cropped thumbnail keeps inside. Photos with nothing stored are left out (nothing is decoded or detected here).
 #[tauri::command(async)]
 fn crop_hints(paths: Vec<String>) -> std::collections::HashMap<String, storylight_library::CropHints> {
-    paths
-        .into_iter()
-        .filter_map(|p| storylight_library::crop_hints(&p).map(|h| (storylight_catalog::pathkey::canon(&p), h)))
-        .collect()
+    commands::queries::hints_of(paths)
 }
 
 /// The words the Tags card's "+" chip suggests (#691): each kind's vocabulary and the detector's classes.
@@ -769,7 +753,7 @@ fn tag_vocabulary() -> Vec<String> {
 /// A photo's caption (#529), or null: what the Info card's caption field shows. Reads only.
 #[tauri::command(async)]
 fn photo_caption_get(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Option<String>, String> {
-    cat.0.transaction(|tx| tx.caption_of(&path)).map_err(|e| e.to_string())
+    commands::queries::caption_of(&cat.0, &path)
 }
 
 /// An open's decode, in two steps: the stored edit (it settles which profile to
@@ -2361,6 +2345,74 @@ fn wait_startup_bounded(pair: &(Mutex<bool>, std::sync::Condvar), bound: std::ti
     *guard
 }
 
+/// What the page's exit overlay says (#965 C). The ordinary quit shows nothing at all: the windows go out of sight at once and the work runs
+/// unseen. The overlay appears only when there is real work to protect (JW: "Nearly every close is instant and shows nothing; the message appears
+/// only when there's real work to protect"): the catalog still opening (B2's wait), or the drain still running past 400 ms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExitLine {
+    /// "Shutting down…"
+    Shutting,
+    /// JW's line, "Inconvenient timing, it'll be just a bit…": the catalog is still opening, or the drain has run past 3 s.
+    Long,
+}
+
+impl ExitLine {
+    fn name(self) -> &'static str {
+        match self {
+            ExitLine::Shutting => "shutting",
+            ExitLine::Long => "long",
+        }
+    }
+}
+
+/// How long the drain runs before the window and "Shutting down…" appear.
+const EXIT_OVERLAY_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
+/// How long the drain runs before the line becomes JW's.
+const EXIT_LONG_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What the overlay should say when the drain (the bus lanes and the sidecar drain) has run for `elapsed`: nothing at first.
+fn overlay_for_drain(elapsed: std::time::Duration) -> Option<ExitLine> {
+    if elapsed >= EXIT_LONG_AFTER {
+        Some(ExitLine::Long)
+    } else if elapsed >= EXIT_OVERLAY_AFTER {
+        Some(ExitLine::Shutting)
+    } else {
+        None
+    }
+}
+
+/// Watch the drain: while `draining`, call `show` once for each line the overlay moves to ([`overlay_for_drain`]). The backup that follows the
+/// drain is NOT watched (it runs unseen, even when it takes seconds): the caller says `draining` is over before it starts.
+fn watch_drain(draining: &dyn Fn() -> bool, elapsed: &dyn Fn() -> std::time::Duration, pause: &dyn Fn(), show: &mut dyn FnMut(ExitLine)) {
+    let mut shown: Option<ExitLine> = None;
+    while draining() {
+        let want = overlay_for_drain(elapsed());
+        if let Some(line) = want.filter(|l| Some(*l) != shown) {
+            shown = Some(line);
+            show(line);
+        }
+        pause();
+    }
+}
+
+/// True from the start of the exit work until the drain is over (then the Recycle Bin purge, the backup and the checkpoint run unseen).
+static EXIT_DRAINING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Bring the windows back and tell the page what to say (#965 C): the overlay is the page's, on whichever screen it is, the splash included.
+fn show_exit_line(app: &tauri::AppHandle, line: ExitLine) {
+    use tauri::{Emitter, Manager};
+    for w in app.webview_windows().values() {
+        let _ = w.show();
+    }
+    let _ = app.emit("app://shutting-down", serde_json::json!({ "line": line.name() }));
+    applog::sys(&format!("exit: overlay {}", line.name()));
+}
+
+/// Whether the startup worker has finished (the catalog is open, or it failed).
+fn startup_is_done() -> bool {
+    *STARTUP_DONE.0.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// How long after a held close a second close request goes through.
 const CLOSE_HOLD_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 /// When the window's close was last held for unfinished moves.
@@ -3190,9 +3242,6 @@ fn main() {
             library_cmds::library_verify_failures,
             library_cmds::library_verify_dismiss,
             library_cmds::library_recycle_file,
-            library_cmds::library_new_stack,
-            library_cmds::library_dissolve_stack,
-            library_cmds::library_add_collection,
             export::photo_export_run,
             export::export_name_clashes,
             export::export_status,
@@ -3694,18 +3743,26 @@ fn begin_exit(app: &tauri::AppHandle) {
     for w in app.webview_windows().values() {
         let _ = w.hide();
     }
+    applog::sys("exit: window hidden");
     let (work_app, exit_app) = (app.clone(), app.clone());
     run_on_exit_thread(
         &EXIT_THREAD_STARTED,
         &EXIT_WORK_DONE,
         move || {
             // A quit during the catalog open waits for it (#965 B2); a second click does not cut this short: it asks begin_exit again, which starts nothing.
+            // the catalog is still opening: a real wait, so the window comes back and says so at once (#965 C)
+            if !startup_is_done() {
+                show_exit_line(&work_app, ExitLine::Long);
+            }
             if !wait_startup_bounded(&STARTUP_DONE, EXIT_STARTUP_WAIT) {
                 applog::warn("sys", "the quit waited the longest it will for the catalog open to end; exiting without the backup");
             }
             exit_work(&work_app)
         },
-        move || exit_app.exit(0),
+        move || {
+            applog::sys("exit: process ending");
+            exit_app.exit(0)
+        },
     );
 }
 
@@ -3713,9 +3770,25 @@ fn begin_exit(app: &tauri::AppHandle) {
 /// checkpoint. The drain and backup must include the lanes' edits, and nothing after the lanes may commit one.
 fn exit_work(app: &tauri::AppHandle) {
     run_once(&EXIT_WORK_STARTED, || {
+        // The drain (the bus lanes, the sidecar drain) is watched: past 400 ms the window and "Shutting down…" come back, past 3 s it is JW's
+        // line (#965 C). The Recycle Bin purge, the backup and the checkpoint after it are not: they run unseen.
+        EXIT_DRAINING.store(true, std::sync::atomic::Ordering::SeqCst);
+        let began = std::time::Instant::now();
+        let watcher_app = app.clone();
+        let _ = std::thread::Builder::new().name("exit-overlay".into()).spawn(move || {
+            watch_drain(
+                &|| EXIT_DRAINING.load(std::sync::atomic::Ordering::SeqCst),
+                &|| began.elapsed(),
+                &|| std::thread::sleep(std::time::Duration::from_millis(50)),
+                &mut |line| show_exit_line(&watcher_app, line),
+            )
+        });
         wait_for_lanes_at_exit(storylight_bus::bus(), EXIT_LANE_WAIT);
         if let Some(cat) = app.try_state::<CatalogState>() {
             storylight_catalog::writer::drain_shared(&cat.0, Some(EXIT_DRAIN_BUDGET), &AppDrainSink);
+        }
+        EXIT_DRAINING.store(false, std::sync::atomic::Ordering::SeqCst); // the drain is over: what follows runs unseen
+        if let Some(cat) = app.try_state::<CatalogState>() {
             // what was deleted from disk and is still held goes to the Recycle Bin now (#859)
             commands::photo_delete::purge_all(&cat.0);
             match cat.0.backup(storylight_catalog::backup::Why::Exit) {
@@ -3797,6 +3870,77 @@ mod exit_startup_wait_tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 1, "the first work ran once, the second never");
+    }
+}
+
+#[cfg(test)]
+mod exit_overlay_tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::time::Duration;
+
+    const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    /// Drive `watch_drain` on a fake clock: the drain lasts `drain_ms`, the clock moves 50 ms a pause. The lines it showed.
+    fn shown_when_the_drain_lasts(drain_ms: u64) -> Vec<ExitLine> {
+        let now = Cell::new(0u64);
+        let shown = RefCell::new(Vec::new());
+        watch_drain(&|| now.get() < drain_ms, &|| MS(now.get()), &|| now.set(now.get() + 50), &mut |l| shown.borrow_mut().push(l));
+        shown.into_inner()
+    }
+
+    /// #965 C: the thresholds. Nothing for the first 400 ms, then "Shutting down…", then JW's line from 3 s.
+    #[test]
+    fn the_overlay_says_nothing_for_400_ms_then_shutting_down_then_jws_line_from_3_s() {
+        assert_eq!(overlay_for_drain(MS(0)), None);
+        assert_eq!(overlay_for_drain(MS(399)), None);
+        assert_eq!(overlay_for_drain(MS(400)), Some(ExitLine::Shutting));
+        assert_eq!(overlay_for_drain(MS(2999)), Some(ExitLine::Shutting));
+        assert_eq!(overlay_for_drain(MS(3000)), Some(ExitLine::Long));
+        assert_eq!(overlay_for_drain(Duration::from_secs(60)), Some(ExitLine::Long));
+    }
+
+    /// A quit with the startup done and a quick drain never shows the window or emits a long event.
+    #[test]
+    fn a_quick_drain_never_shows_the_overlay() {
+        assert!(shown_when_the_drain_lasts(0).is_empty());
+        assert!(shown_when_the_drain_lasts(100).is_empty());
+        assert!(shown_when_the_drain_lasts(350).is_empty(), "under 400 ms: nothing");
+    }
+
+    /// A slow drain shows each line once, in order.
+    #[test]
+    fn a_slow_drain_shows_shutting_down_once_and_then_the_long_line_once() {
+        assert_eq!(shown_when_the_drain_lasts(1000), vec![ExitLine::Shutting]);
+        assert_eq!(shown_when_the_drain_lasts(3500), vec![ExitLine::Shutting, ExitLine::Long]);
+    }
+
+    /// The backup step alone never triggers the overlay: the drain is declared over before the purge and the backup, and only the drain is watched.
+    #[test]
+    fn the_backup_is_outside_the_watched_drain() {
+        let src = include_str!("main.rs");
+        let body = src.split("fn exit_work(").nth(1).unwrap().split("\n}").next().unwrap();
+        let over = body.find("EXIT_DRAINING.store(false").expect("the drain is declared over");
+        let purge = body.find("purge_all(").expect("the purge");
+        let backup = body.find(".backup(").expect("the backup");
+        let checkpoint = body.find("checkpoint_truncate(").expect("the checkpoint");
+        assert!(over < purge && over < backup && over < checkpoint, "the unseen steps come after the drain is over");
+        let drain = body.find("drain_shared(").expect("the drain");
+        assert!(drain < over, "the drain is inside the watched part");
+    }
+
+    /// The ordinary quit hides the windows first and logs it; the exit logs that the process is ending; only a real wait brings the window back.
+    #[test]
+    fn the_ordinary_quit_hides_at_once_and_only_a_real_wait_shows_the_window() {
+        let src = include_str!("main.rs");
+        let begin = src.split("fn begin_exit(").nth(1).unwrap().split("\nfn exit_work(").next().unwrap();
+        let hide = begin.find("w.hide()").expect("hides");
+        let logged = begin.find("exit: window hidden").expect("says so in the log");
+        let show = begin.find("show_exit_line(&work_app, ExitLine::Long)").expect("the catalog-open wait shows the window");
+        assert!(hide < logged && logged < show, "hidden first, then only a real wait shows it");
+        assert!(begin.contains("if !startup_is_done()"), "and only when the catalog is still opening");
+        assert!(begin.contains("exit: process ending"), "the exit logs that the process is ending");
+        assert_eq!(src.matches("w.show()").count() >= 1, true);
     }
 }
 
@@ -3920,7 +4064,7 @@ mod exit_work_tests {
         assert_eq!(handler.matches("exit_work(app);").count(), 1, "the only inline call is the last-resort one at Exit, never at ExitRequested");
         assert!(handler.contains("if let tauri::RunEvent::Exit = event { exit_work(app); }"), "that one call is at Exit");
         assert!(
-            handler.contains("exit_work(&work_app) }, move || exit_app.exit(0)"),
+            handler.contains("exit_work(&work_app) }, move || { applog::sys(\"exit: process ending\"); exit_app.exit(0) }"),
             "the exit thread runs the work (after the startup wait, #965 B2), then asks for the exit again"
         );
         assert!(!handler.contains("catalog.backup(") && !handler.contains("cat.0.backup("), "no second copy of the backup outside exit_work");

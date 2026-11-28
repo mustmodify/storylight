@@ -58,7 +58,7 @@ pub const KINDS: &[&str] = &["exif", "stacking", "sharpness", "stats", "analysis
 
 /// Kinds that write no `sched.wait` line of their own, only the roll-up (a fixed list, not a rate check: thumbnails and camera data are
 /// too many). The reading script flags any other kind going over 10 a second, and it is added here then.
-pub const ROLLED_ONLY: &[&str] = &["thumb", "exif"];
+pub const ROLLED_ONLY: &[&str] = &["thumb", "exif", "sharpness", "stats"];
 
 /// A wait over this long gets its own line (a kind not in [`ROLLED_ONLY`]) and counts in the roll-up's `over_100ms`.
 pub const LINE_OVER_MS: f64 = 100.0;
@@ -307,9 +307,9 @@ mod tests {
     #[test]
     fn a_line_carries_the_computed_place_beside_todays_lane() {
         use storylight_metrics::place::Place;
-        let line = wait_line(&w("stats", 450.0), Some(Place::OnScreen)).unwrap();
+        let line = wait_line(&w("analysis", 450.0), Some(Place::OnScreen)).unwrap();
         assert_eq!((line["place_new"].as_u64(), line["place_new_name"].as_str(), line["place"].as_str()), (Some(2), Some("on screen"), Some("Collection")));
-        let unknown = wait_line(&w("stats", 450.0), None).unwrap();
+        let unknown = wait_line(&w("analysis", 450.0), None).unwrap();
         assert!(unknown["place_new"].is_null() && unknown["place_new_name"].is_null(), "{unknown}");
     }
 
@@ -391,22 +391,23 @@ mod tests {
     #[test]
     fn which_waits_get_their_own_line() {
         assert!(wait_line(&w("thumb", 5000.0), None).is_none() && wait_line(&w("exif", 5000.0), None).is_none(), "only the roll-up");
-        assert!(wait_line(&w("stats", 100.0), None).is_none(), "100 ms is not over 100 ms");
-        let line = wait_line(&w("stats", 450.4), None).expect("a long wait of an ordinary kind");
-        assert_eq!((line["kind"].as_str(), line["reason"].as_str(), line["waited_ms"].as_f64(), line["ran_ms"].as_f64()), (Some("stats"), Some("health:red"), Some(450.0), Some(40.0)));
+        assert!(wait_line(&w("sharpness", 5000.0), None).is_none() && wait_line(&w("stats", 5000.0), None).is_none(), "207 a pass is too many lines (#994)");
+        assert!(wait_line(&w("analysis", 100.0), None).is_none(), "100 ms is not over 100 ms");
+        let line = wait_line(&w("analysis", 450.4), None).expect("a long wait of an ordinary kind");
+        assert_eq!((line["kind"].as_str(), line["reason"].as_str(), line["waited_ms"].as_f64(), line["ran_ms"].as_f64()), (Some("analysis"), Some("health:red"), Some(450.0), Some(40.0)));
         assert_eq!((line["on_screen_start"].as_bool(), line["on_screen_end"].as_bool(), line["place"].as_str()), (Some(true), Some(false), Some("Collection")));
     }
 
     /// Ids, never names: the subject is a hash, stable, and not the path.
     #[test]
     fn the_subject_is_a_key_never_a_name() {
-        let line = wait_line(&w("stats", 500.0), None).unwrap();
+        let line = wait_line(&w("analysis", 500.0), None).unwrap();
         let s = line["subject"].as_str().unwrap();
         assert_eq!(s.len(), 16);
         assert!(!s.contains("photos") && !s.contains("cr3"));
         assert_eq!(s, subject_key("e:/photos/a.cr3"), "stable");
         assert_ne!(s, subject_key("e:/photos/b.cr3"));
-        let none = Wait { subject: "", subject_kind: "none", ..w("stats", 500.0) };
+        let none = Wait { subject: "", subject_kind: "none", ..w("analysis", 500.0) };
         assert!(wait_line(&none, None).unwrap()["subject"].is_null());
     }
 

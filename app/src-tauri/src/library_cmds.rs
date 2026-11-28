@@ -1991,7 +1991,7 @@ fn image_counts_now(cat: &storylight_catalog::Catalog) -> Vec<(String, u32)> {
 /// lowered lids held across the burst. Asking for a collection whose pass is
 /// already running returns that pass's task id.
 #[tauri::command]
-pub async fn library_quality(cat: tauri::State<'_, CatalogState>, path: String) -> Result<u64, String> {
+pub async fn library_quality(cat: tauri::State<'_, CatalogState>, path: String, only: Option<Vec<String>>) -> Result<u64, String> {
     let catalog = cat.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
         // The stacks with their frames' capture times; a catalog that can't be
@@ -2005,7 +2005,7 @@ pub async fn library_quality(cat: tauri::State<'_, CatalogState>, path: String) 
             .into_iter()
             .map(|p| p.files.into_iter().map(|f| { let t = time_of(&f); (f, t) }).collect())
             .collect();
-        crate::work::start_quality(catalog, &path, stacks)
+        crate::work::start_quality(catalog, &path, stacks, only.map(|o| o.into_iter().collect()))
     })
     .await
     .map_err(|e| e.to_string())
@@ -2027,8 +2027,8 @@ impl Drop for RawCheckRunning {
 /// Start the raw check of `path` (`lib::raw_check_collection`) as a chore, unless
 /// one is already running for it. Its stacks and each frame's exposure come from
 /// the catalog. After each round that decoded something it publishes
-/// `quality/stale` `{ collection }`: the view re-reads the scores
-/// (`library_quality`), which now judge those frames on their raw.
+/// `quality/stale` `{ collection, frames }`: the view re-reads the scores of the stacks of those frames
+/// (`library_quality` with `only`), which now judge them on their raw (#994: not the whole collection).
 pub(crate) fn spawn_raw_check(catalog: std::sync::Arc<storylight_catalog::Catalog>, path: String) {
     let key = pathkey_of(&path);
     {
@@ -2087,8 +2087,8 @@ pub(crate) fn spawn_raw_check(catalog: std::sync::Arc<storylight_catalog::Catalo
                     &dir,
                     &stacks,
                     &progress,
-                    &|| {
-                        crate::bus_bridge::publish("quality/stale", serde_json::json!({ "collection": collection }));
+                    &|frames| {
+                        crate::bus_bridge::publish("quality/stale", serde_json::json!({ "collection": collection, "frames": frames }));
                     },
                     &|p| crate::work::raw_clip_via_queue(&collection, p),
                 );
@@ -2165,7 +2165,8 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
         return Ok(0);
     }
     // This collection is the one on screen: the passes of the others give way to it and wait their turn (#692).
-    let stop = crate::exif_queue::opened(&path);
+    // Its own pass already running (a quick second open): that one reads the folder, no second (#994).
+    let Some(stop) = crate::exif_queue::opened_once(&path) else { return Ok(0) };
     let r = exif_pass(cat.0.clone(), path.clone(), stop.clone()).await;
     crate::exif_queue::finished(&path, &stop, r.as_ref().map(|(_, complete)| *complete).unwrap_or(true));
     r.map(|(n, _)| n)
@@ -2271,83 +2272,6 @@ pub async fn library_image_stats(cat: tauri::State<'_, CatalogState>, path: Stri
     })
     .await
     .map_err(|e| e.to_string())
-}
-
-/// Carve a set of frames into a new stack within the same collection.
-#[tauri::command]
-pub async fn library_new_stack(
-    cat: tauri::State<'_, CatalogState>,
-    path: String,
-    files: Vec<String>,
-    name: Option<String>,
-    params: Option<lib::StackingParams>,
-) -> Result<Vec<lib::Grouping>, String> {
-    if files.is_empty() {
-        return Err("No photos selected.".into());
-    }
-    let cat = cat.0.clone();
-    crate::tasks::blocking(move || {
-        // Make sure the collection is registered (a no-op when it already is) so
-        // the stack has a row to hang off.
-        let folder_name = ing::pathkey::display_name(&path);
-        cat.collection_add(&path, &folder_name, "registered").map_err(err)?;
-        cat.stack_create(&path, &files, name.as_deref()).map_err(err)?;
-        crate::bus_bridge::publish(
-            "stack/created",
-            serde_json::json!({ "path": path.clone(), "count": files.len(), "name": name }),
-        );
-        scan_now(&cat, &path, params)
-    })
-    .await
-}
-
-/// Dissolve a manual stack back into automatic clustering. `files` identifies it
-/// (any of its frames); the stack containing them for this collection is removed.
-#[tauri::command]
-pub async fn library_dissolve_stack(
-    cat: tauri::State<'_, CatalogState>,
-    path: String,
-    files: Vec<String>,
-    params: Option<lib::StackingParams>,
-) -> Result<Vec<lib::Grouping>, String> {
-    let cat = cat.0.clone();
-    crate::tasks::blocking(move || {
-        cat.stack_dissolve_containing(&path, &files).map_err(err)?;
-        crate::bus_bridge::publish(
-            "stack/dissolved",
-            serde_json::json!({ "path": path.clone(), "count": files.len() }),
-        );
-        scan_now(&cat, &path, params)
-    })
-    .await
-}
-
-/// The name a folder is registered under: its last component, or the whole path for a drive
-/// root or a share root, which have none.
-fn registered_name(path: &str) -> String {
-    ing::pathkey::display_name(path)
-}
-
-/// Register an existing folder as a library collection, and every folder under it that holds photos as a nested
-/// collection (a background task; the notice says how many, #324).
-#[tauri::command(async)]
-pub fn library_add_collection(
-    cat: tauri::State<'_, CatalogState>,
-    path: String,
-) -> Result<lib::Collection, String> {
-    add_collection_core(&cat.0, &path)
-}
-
-/// [`library_add_collection`] without the Tauri state.
-pub(crate) fn add_collection_core(cat: &std::sync::Arc<storylight_catalog::Catalog>, path: &str) -> Result<lib::Collection, String> {
-    let p = PathBuf::from(path);
-    if !p.is_dir() {
-        return Err(format!("Not a folder: {path}"));
-    }
-    let name = registered_name(path);
-    cat.collection_add(path, &name, "registered").map_err(err)?;
-    start_walk(cat.clone(), path.to_string());
-    Ok(lib::describe_collection(path, &name, None))
 }
 
 /// The bus fact a walk announces when it ends: `{ root, count, cancelled }`.
@@ -3903,10 +3827,10 @@ mod path_spelling_tests {
     /// ("Folder has no name").
     #[test]
     fn a_drive_root_or_share_root_is_registered_under_its_own_name() {
-        assert_eq!(registered_name(r"E:\Photos\Shoot"), "Shoot");
-        assert_eq!(registered_name(r"E:\"), "E:");
-        assert_eq!(registered_name("E:/"), "E:");
-        assert!(!registered_name(r"\server\photos").is_empty());
+        assert_eq!(ing::pathkey::display_name(r"E:\Photos\Shoot"), "Shoot");
+        assert_eq!(ing::pathkey::display_name(r"E:\"), "E:");
+        assert_eq!(ing::pathkey::display_name("E:/"), "E:");
+        assert!(!ing::pathkey::display_name(r"\server\photos").is_empty());
         assert!(std::path::Path::new(r"E:\").file_name().is_none(), "why the old file_name() lookup refused it");
     }
 
@@ -4097,7 +4021,10 @@ mod walk_tests {
             std::fs::write(parent.join(dir).join(file), b"raw").unwrap();
         }
         let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
-        add_collection_core(&cat, &parent.to_string_lossy()).unwrap();
+        // what the Add-collection row does: register the folder itself (the user's own add), then walk below it
+        let parent_s = parent.to_string_lossy().into_owned();
+        cat.collection_add(&parent_s, &ing::pathkey::display_name(&parent_s), "registered").unwrap();
+        start_walk(cat.clone(), parent_s);
         let rows = || {
             let walked = cat.walked_collections().unwrap();
             let mut v: Vec<(String, bool)> = cat.collections().unwrap().into_iter().map(|c| (c.1, walked.contains(&c.0))).collect();

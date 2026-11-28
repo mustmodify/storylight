@@ -21319,6 +21319,25 @@
       }
     });
 
+    // --- the exit overlay (#965 C): the backend brings the window back and says which line; the ordinary quit shows nothing ---
+    section("the exit overlay (#965 C)", () => {
+      const was = document.getElementById("sl-shutdown");
+      if (was) was.remove();
+      ok("no overlay until the backend asks", !document.getElementById("sl-shutdown"));
+      window.__SL_EMIT("app://shutting-down", { line: "shutting" });
+      const el = document.getElementById("sl-shutdown");
+      ok("'shutting' says Shutting down\u2026", !!el && el.textContent === "Shutting down\u2026", el && el.textContent);
+      window.__SL_EMIT("app://shutting-down", { line: "long" });
+      ok("'long' is JW's line, his words, with the ellipsis character", el.textContent === "Inconvenient timing, it'll be just a bit\u2026", el.textContent);
+      window.__SL_EMIT("app://shutting-down", { line: "nonsense" });
+      window.__SL_EMIT("app://shutting-down", {});
+      ok("an unknown line changes nothing", el.textContent === "Inconvenient timing, it'll be just a bit\u2026");
+      const cs = getComputedStyle(el);
+      ok("it covers the whole window above everything", cs.position === "fixed" && el.getBoundingClientRect().width >= innerWidth - 1 && el.getBoundingClientRect().height >= innerHeight - 1 && Number(cs.zIndex) >= 1000000, cs.position + " " + cs.zIndex);
+      ok("there is only one element however many lines came", document.querySelectorAll("#sl-shutdown").length === 1);
+      el.remove();
+    });
+
     // --- the body's "what is open" classes have ONE writer, applyBodyClasses, from the store (VS5) ---
     section("the body's open-state classes", () => {
       const names = ["loupe-open", "stack-col", "sc-one-wide", "preview-view-open", "fullview-open", "winnow-view"];

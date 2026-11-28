@@ -692,15 +692,20 @@ impl Run for QualityRun {
 /// Queue the quality pass for `collection` and return its task id. A pass already
 /// running for it is the answer (its id), not a second pass. When it ends the raw
 /// check starts, as the old pass did.
-pub fn start_quality(catalog: Arc<Catalog>, collection: &str, stacks: Vec<Vec<lib::StackFrame>>) -> u64 {
+pub fn start_quality(catalog: Arc<Catalog>, collection: &str, stacks: Vec<Vec<lib::StackFrame>>, only: Option<HashSet<String>>) -> u64 {
     let path = collection.to_string();
     let after = Box::new(move || crate::library_cmds::spawn_raw_check(catalog.clone(), path.clone()));
-    begin_quality(&runtime().queue, collection, stacks, after)
+    begin_quality_only(&runtime().queue, collection, stacks, only.as_ref(), after)
 }
 
 /// [`start_quality`] on a given queue, with what follows the pass given too.
 fn begin_quality(queue: &WorkQueue, collection: &str, stacks: Vec<Vec<lib::StackFrame>>, after: Box<dyn Fn() + Send + Sync>) -> u64 {
-    let (pass, files) = lib::QualityPass::new(collection, &stacks);
+    begin_quality_only(queue, collection, stacks, None, after)
+}
+
+/// [`begin_quality`] over only the stacks of the `only` frames (#994).
+fn begin_quality_only(queue: &WorkQueue, collection: &str, stacks: Vec<Vec<lib::StackFrame>>, only: Option<&HashSet<String>>, after: Box<dyn Fn() + Send + Sync>) -> u64 {
+    let (pass, files) = lib::QualityPass::new_only(collection, &stacks, only);
     let run = Arc::new(QualityRun { body: Body::new("sharpness", "Sharpness", collection, &files), pass: Mutex::new(pass), total: files.len(), after, outbox: Mutex::new(ScoreOutbox::default()) });
     launch(queue, run, &files)
 }

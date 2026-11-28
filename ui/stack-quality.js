@@ -14,11 +14,11 @@ const qualityRerun = new Set();
 /// `quality/ranked` messages, a stack's frames at a time (`qualityPartial`), and a
 /// last one saying the pass is done (`qualityDone`). The first pass on a big
 /// collection decodes every preview, so it can take a bit; scores cache after that.
-async function ensureQuality(path) {
+async function ensureQuality(path, only) {
   if (qualityRunning.has(path)) return;
   qualityRunning.add(path);
   try {
-    await invoke("library_quality", { path });
+    await invoke("library_quality", { path, only: only || null });
   } catch (e) {
     // Nothing on screen waits for this pass (it runs by itself since #535): a failure is for the log, and a later open asks again.
     qualityRunning.delete(path);
