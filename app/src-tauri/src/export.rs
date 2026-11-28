@@ -368,7 +368,8 @@ pub fn develop_photo_as(
     progress: &mut dyn FnMut(usize, usize) -> bool,
     with_edit: bool,
 ) -> Result<Developed, Failure> {
-    develop_photo_edit(cat, src, long_edge, cancel, progress, if with_edit { None } else { Some(Default::default()) }, None)
+    let how = if with_edit { crate::deep_export::Use::IfReady } else { crate::deep_export::Use::Off };
+    develop_photo_edit(cat, src, long_edge, cancel, progress, if with_edit { None } else { Some(Default::default()) }, None, how)
 }
 
 /// [`develop_photo`] (or, with `settings`, [`develop_photo_settings`]) with the photo's mask `mask` = (id, alpha only) drawn over it as Develop's
@@ -386,7 +387,7 @@ pub fn develop_photo_masked(
         Some(s) => Some(edit_with_settings(cat, src, s)?),
         None => None,
     };
-    develop_photo_edit(cat, src, long_edge, cancel, &mut |_, _| true, edit, Some((slot, mask.1)))
+    develop_photo_edit(cat, src, long_edge, cancel, &mut |_, _| true, edit, Some((slot, mask.1)), crate::deep_export::Use::Off)
 }
 
 /// The photo with its stored edit and `settings` on top (the same keys as `develop.set`), as a dry run: nothing is
@@ -400,7 +401,7 @@ pub fn develop_photo_settings(
     settings: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<Developed, Failure> {
     let edit = edit_with_settings(cat, src, settings)?;
-    develop_photo_edit(cat, src, long_edge, cancel, progress, Some(edit), None)
+    develop_photo_edit(cat, src, long_edge, cancel, progress, Some(edit), None, crate::deep_export::Use::Off)
 }
 
 /// The photo's stored edit with `settings` merged on top (a dry run: nothing is written).
@@ -425,9 +426,17 @@ fn develop_photo_edit(
     progress: &mut dyn FnMut(usize, usize) -> bool,
     edit_override: Option<crate::DevelopEdit>,
     overlay: Option<(u32, bool)>,
+    how: crate::deep_export::Use,
 ) -> Result<Developed, Failure> {
     let rcd = cat.settings().rcd_export;
-    let mut developed = develop_with(cat, src, cancel, edit_override, &mut |vp| {
+    // Trained denoise (#933 S5): a raw whose edit says so is drawn from its denoised frame. Asked for BEFORE the engine is taken: making the
+    // result takes an engine of its own, and an export that cannot have it fails or goes on without it as crate::deep_export::WHEN_IT_CANT_RUN says.
+    let on = match &edit_override {
+        Some(e) => e.trained_denoise,
+        None => crate::stored_edit(cat, src).map_err(failed)?.is_some_and(|e| e.trained_denoise),
+    };
+    let deep = crate::deep_export::prepare(src, on, how, cancel, &mut *progress)?;
+    let mut developed = develop_with_deep(cat, src, cancel, edit_override, deep, &mut |vp| {
         if let Some((which, alpha)) = overlay {
             vp.show_mask(which);
             vp.mask_overlay_style = if alpha { storylight_pipeline::masks::OVERLAY_ALPHA_ONLY } else { 0 };
@@ -767,10 +776,33 @@ fn develop_with(
     edit_override: Option<crate::DevelopEdit>,
     draw: &mut dyn FnMut(&mut storylight_pipeline::Viewport) -> anyhow::Result<storylight_pipeline::ExportImage>,
 ) -> Result<Developed, Failure> {
+    develop_with_deep(cat, src, cancel, edit_override, None, draw)
+}
+
+/// [`develop_with`] drawn from the photo's denoised frame (`deep`, from `deep_export::prepare`), when there is one: the working image is the
+/// denoised one BEFORE the spots are filled, so a fill is made from, and drawn on, the denoised picture (the Tech Lead's 3699), and the
+/// tiles then take their 100 % windows from it ([`storylight_pipeline::Viewport::export_rgb8`]).
+fn develop_with_deep(
+    cat: &Catalog,
+    src: &str,
+    cancel: &CancelFlag,
+    edit_override: Option<crate::DevelopEdit>,
+    deep: Option<Arc<dyn storylight_pipeline::deep::DeepSource>>,
+    draw: &mut dyn FnMut(&mut storylight_pipeline::Viewport) -> anyhow::Result<storylight_pipeline::ExportImage>,
+) -> Result<Developed, Failure> {
     // the spots of Remove are filled on this engine before it draws, so an export has what Develop shows
     let image = with_photo_edit(cat, src, cancel, edit_override, &mut |vp, edit| {
-        crate::fills_job::apply_to_export(src, &edit.removals, vp)?;
-        draw(vp)
+        if let Some(source) = &deep {
+            vp.set_deep_source(Some(source.clone()));
+            let settled = vp.settle_deep().and_then(|_| if vp.deep_base_applied() { Ok(()) } else { Err(anyhow::anyhow!("the denoised picture is not this photo's (its size differs)")) });
+            if let Err(e) = settled {
+                vp.set_deep_source(None);
+                return Err(e);
+            }
+        }
+        let drawn = crate::fills_job::apply_to_export(src, &edit.removals, vp).and_then(|_| draw(vp));
+        vp.set_deep_source(None); // the engine goes back to the pool without the photo's frame
+        drawn
     })?;
     let meta = ExportMeta {
         facts: storylight_ingest::capture::read_exif(Path::new(src)).unwrap_or_default(),
@@ -1222,11 +1254,19 @@ pub fn export_photo(
     cancel: &CancelFlag,
     progress: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Result<Exported, Failure> {
-    let Developed { image, meta } = develop_photo(cat, src, long_edge, cancel, progress)?;
+    // an export may MAKE the Trained denoise result when the cache has none (a sheet or a tool's render only uses one that is there)
+    let Developed { image, meta } = develop_photo_edit(cat, src, long_edge, cancel, progress, None, None, crate::deep_export::Use::Make)?;
     let jpeg = encode_jpeg(&image.rgb, image.w, image.h, quality, &meta).map_err(|e| failed(format!("{e:#}")))?;
     let stem = file_stem_as_stored(src);
     let path = write_new(dest, &stem, "jpg", &jpeg).map_err(|e| failed(format!("could not write the file: {e}")))?;
     Ok(Exported { path, width: image.w, height: image.h, bytes: jpeg.len(), tiles: image.times.tiles })
+}
+
+/// The picture an export makes (what [`export_photo`] draws, before it is encoded), with the Trained denoise made if the edit says so: for the
+/// measurement in `deep_export`'s tests.
+#[cfg(test)]
+pub fn develop_photo_for_measurement(cat: &Catalog, src: &str, cancel: &CancelFlag, progress: &mut dyn FnMut(usize, usize) -> bool) -> Result<storylight_pipeline::ExportImage, Failure> {
+    develop_photo_edit(cat, src, None, cancel, progress, None, None, crate::deep_export::Use::Make).map(|d| d.image)
 }
 
 /// Whether an export can run here (a GPU device can be made); for tests that need one.
@@ -1520,6 +1560,33 @@ mod tests {
         assert_eq!(b.path.file_name().unwrap(), "IMG_0001-2.jpg", "the first file is left alone");
         assert_eq!(std::fs::read(&a.path).unwrap(), bytes);
         let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// FNV-1a over the bytes: a stable fingerprint for the pins below (no dependency; the same on every machine).
+    fn fingerprint(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3))
+    }
+
+    /// #933 S5, the Code Reviewer's condition 3: with Trained denoise OFF an export is byte for byte what MAIN's code made before the feature
+    /// (these fingerprints were recorded by running this test on main's export code, 70c03628). It holds for a photo whose edit has the flag
+    /// off, and for a stray flag on a photo that is not a raw (the checkbox is disabled there; a paste may still carry it).
+    #[test]
+    fn with_trained_denoise_off_the_export_is_the_picture_main_made() {
+        let _own = engine_test_lock();
+        if skip_without_gpu() {
+            return;
+        }
+        const MAINS: u64 = 0x7046fdda7da7b7e5;
+        let f = fixture("pin");
+        let cancel = CancelFlag::default();
+        let rgb = |f: &Fixture| develop_photo(&f.cat, &f.src, None, &cancel, &mut no_progress()).expect("developed").image.rgb;
+        let off = fingerprint(&rgb(&f));
+        f.cat.develop_set(&f.src, r#"{"trained_denoise":true}"#).unwrap();
+        let stray = fingerprint(&rgb(&f));
+        let _ = std::fs::remove_dir_all(&f.dir);
+        eprintln!("PIN off={off:#018x} stray={stray:#018x}");
+        assert_eq!(off, MAINS, "the flag-off export is main's picture");
+        assert_eq!(stray, off, "a stray flag on a JPEG changes nothing");
     }
 
     /// #954: a Small export's long edge is what was asked for, the original's is the crop's, and a photo smaller than the ask is not enlarged.

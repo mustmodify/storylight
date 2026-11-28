@@ -10,6 +10,7 @@ mod cache_keys;
 mod coalesce;
 mod clipboard;
 mod deep_denoise;
+mod deep_export;
 mod deep_feed;
 mod deep_worker;
 mod develop_input;

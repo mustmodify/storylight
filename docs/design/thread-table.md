@@ -51,7 +51,7 @@ A row says what the thread **is**, not whether it is right. Nothing here changes
 |---|---|---|---|---|---|---|
 | `sl-work-{i}` | crates/library work.rs:434 | the work queue's workers (measure, exif, embed, stats passes), place by lane | Now to Upkeep, by lane | lowest | held by `splash-lift` | lane limits hold chores at red |
 | `sl-decode-{n}` | decodes.rs:696 | Develop's decode pool | On screen / Next | lower (decodes.rs:582) | no | no: memory budget only (§11 says it runs at red) |
-| `render-fill` | fill.rs:148 | draws the fill pictures | On screen | lower | held by the queue lane | **holds at red (GAP: §11 says On screen runs at red; D2c)** |
+| `render-fill` | fill.rs:148 | draws every photo of the open collection, the open stack and on-screen stacks first (work::render_rank) | This collection | lower | held by the queue lane | holds at red, as its place says. Whether its on-screen items should run at red is §11.4's open question, decided from #980's run: not a D2 gap |
 | `deep-denoise` | deep_worker.rs:240 | one deep-denoise strip at a time | On screen | normal | no | pressure check (deep_worker.rs:172); at red it should run per §11 (GAP to confirm in the pressure function) |
 | `fill-crop` | crates/pipeline lib.rs:1844 | waits for a crop's readback so the render thread never does | On screen | normal | n/a | n/a (a readback wait, no work of its own) |
 | `sl-raw-clip` | library_cmds.rs:2129 | counts clipped channels of a decoded raw offered by a decode | This collection | lower | no | no |
