@@ -2019,6 +2019,39 @@ $("auto-runs-delete").onclick = async () => {
   paintAutoRuns();
 };
 
+/// Settings > Image quality > Trained denoise (#933 S6): what the kept cleaned pictures hold, and the button that sends them to the Recycle Bin.
+/// Both ask the backend off the page's thread and say nothing until it answers.
+async function paintTrainedCache() {
+  const out = $("trained-cache-size"), btn = $("trained-cache-clear");
+  if (!out || !btn) return;
+  let info = null;
+  try {
+    info = await invoke("trained_denoise_cache");
+  } catch (e) {
+    out.textContent = "";
+    btn.disabled = true;
+    return;
+  }
+  const bytes = (info && Number(info.bytes)) || 0;
+  out.textContent = bytes ? `${fmtBytes(bytes)} kept` : "None kept";
+  btn.disabled = bytes === 0;
+  btn.dataset.bytes = String(bytes);
+}
+$("trained-cache-clear").onclick = async () => {
+  const btn = $("trained-cache-clear");
+  const bytes = Number(btn.dataset.bytes) || 0;
+  if (!bytes) return;
+  if (!(await askUser(`Send the ${fmtBytes(bytes)} of kept Trained denoise pictures to the Recycle Bin? An export makes one again when it needs it.`, { okLabel: "Clear", cancelLabel: "Keep" }))) return;
+  btn.disabled = true;
+  $("trained-cache-size").textContent = "Clearing…";
+  try {
+    await invoke("trained_denoise_cache_clear");
+  } catch (e) {
+    slog(`Trained denoise pictures not cleared: ${e}`, "warn");
+  }
+  paintTrainedCache();
+};
+
 // ------------------------------------------------------------------ Settings > Organize > Words for photos (#790 step 2)
 // The editable list of the image-text model's tag words, one a line: `word | cut | other phrasing; another`. It is on the page only where the model's text
 // side is installed (`describe_words_get` says); otherwise the section stays hidden and nothing is asked again.
@@ -2100,6 +2133,7 @@ function fillSettingsForm() {
   $("hdr-confirm-undo").checked = settings.hdr_confirm_undo !== false;
   $("store-auto-training").checked = settings.store_auto_training !== false;
   paintAutoRuns();
+  paintTrainedCache();
   $("show-flag-in-preview").checked = settings.show_flag_in_preview !== false;
   $("advance-on-flag").checked = settings.advance_on_flag === true;
   $("allow-archiving").checked = settings.allow_archiving !== false;

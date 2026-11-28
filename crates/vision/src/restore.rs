@@ -9,6 +9,10 @@
 //! #991 decides about the floor. If #991 moves Develop's floor after noise reduction, `G(in)` could come from the strip itself; nothing here is
 //! built for that.
 //!
+//! HALO STUDY (#933, 2026-11-22): a plain restore spread what the model changed at a bright edge over its dark neighbours (a rim about 30 px wide
+//! at full size and a green tint near clipped areas, measured on a night frame: the ring -7.3 codes, G/(R+B) 0.5348 against 0.5125 without Trained
+//! denoise). [`restore_masked`] therefore gives no correction near bright pixels (-1.7 and 0.5140 with sigma 16; the model's own rim is -1.4).
+//!
 //! The black level is the one the decoder gives (one value), as the demosaic uses it; per-site levels are #991 check 4's question.
 
 use crate::denoise::{mirror, TILE};
@@ -202,7 +206,40 @@ fn replace_hot(plane: &mut [f32], w: usize, h: usize) -> usize {
     n
 }
 
-/// `out + reference - G(out)`: the model's answer with the tile's own low-frequency level back, per channel. `out` and `reference` are
+/// Over this much of the range (white = 1, linear, AFTER the as-shot white balance: what the model was shown) a pixel is "bright" for the masked restore.
+pub const BRIGHT: f32 = 0.5;
+/// The masked restore's weights: the share of the Gaussian's weight that falls on bright pixels. Full correction at or under `W_FULL`, none at or over
+/// `W_ZERO`, linear between (a bright edge 2 sigma away puts about 0.023 there: a correction is zero within about 2 sigma of one).
+pub const W_FULL: f32 = 0.002;
+pub const W_ZERO: f32 = 0.02;
+
+/// [`restore`] with no correction near bright pixels: wherever `tile` (the model's input) or `out` is over [`BRIGHT`] in any channel, the model has
+/// changed a pixel for reasons other than the dark level's bias, and a 32 px blur of that difference would spread it onto the neighbours as a
+/// rim and a tint. `weight = 1` in the open dark, falling to 0 as the Gaussian's share of bright pixels goes from `W_FULL` to `W_ZERO`.
+pub fn restore_masked(out: &[f32], tile: &[f32], reference: &[f32], sigma: f32, wb: [f32; 3]) -> Vec<f32> {
+    let mut bright = vec![0.0f32; TILE * TILE];
+    for (i, b) in bright.iter_mut().enumerate() {
+        let hot = (0..3).any(|c| tile[i * 3 + c] * wb[c] > BRIGHT || out[i * 3 + c] * wb[c] > BRIGHT);
+        *b = if hot { 1.0 } else { 0.0 };
+    }
+    let share = gaussian(&bright, TILE, TILE, sigma);
+    let mut result = out.to_vec();
+    let mut plane = vec![0.0f32; TILE * TILE];
+    for c in 0..3 {
+        for (i, v) in plane.iter_mut().enumerate() {
+            *v = out[i * 3 + c];
+        }
+        let low = gaussian(&plane, TILE, TILE, sigma);
+        for (i, l) in low.iter().enumerate() {
+            let w = ((W_ZERO - share[i]) / (W_ZERO - W_FULL)).clamp(0.0, 1.0);
+            result[i * 3 + c] += w * (reference[i * 3 + c] - l);
+        }
+    }
+    result
+}
+
+/// `out + reference - G(out)`: the model's answer with the tile's own low-frequency level back, per channel (the plain form, kept for the tests
+/// to compare [`restore_masked`] with; the app uses the masked one). `out` and `reference` are
 /// `TILE * TILE * 3` interleaved sensor values.
 pub fn restore(out: &[f32], reference: &[f32], sigma: f32) -> Vec<f32> {
     let mut result = out.to_vec();
@@ -225,6 +262,46 @@ mod tests {
 
     fn mosaic<'a>(data: &'a [u16], w: usize, h: usize) -> Mosaic<'a> {
         Mosaic { data, w, h, black: 100.0, inv_range: 1.0 / 3900.0, red: (0, 0), blue: (1, 1) }
+    }
+
+    /// The halo study's fix: a bright edge the model changed must not be spread onto the dark beside it. The left of the tile is dark (0.04) and the
+    /// right bright (0.8); the model lowered the bright half by 0.05 and the dark half by 0.002 (the shadow bias the restore is for). The plain restore
+    /// pushes the difference of the bright side onto the dark pixels next to the edge; the masked one leaves those alone and still restores the dark
+    /// far from the edge.
+    #[test]
+    fn the_masked_restore_does_not_spread_a_bright_edge_into_the_dark() {
+        let edge = TILE * 3 / 4;
+        let mut tile = vec![0.0f32; TILE * TILE * 3];
+        let mut out = tile.clone();
+        for y in 0..TILE {
+            for x in 0..TILE {
+                for c in 0..3 {
+                    let i = (y * TILE + x) * 3 + c;
+                    let bright = x >= edge;
+                    tile[i] = if bright { 0.8 } else { 0.04 };
+                    out[i] = tile[i] - if bright { 0.05 } else { 0.002 };
+                }
+            }
+        }
+        let mut plane = vec![0.0f32; TILE * TILE];
+        let mut reference = vec![0.0f32; TILE * TILE * 3];
+        for c in 0..3 {
+            for (i, v) in plane.iter_mut().enumerate() {
+                *v = tile[i * 3 + c];
+            }
+            for (i, l) in gaussian(&plane, TILE, TILE, 32.0).iter().enumerate() {
+                reference[i * 3 + c] = *l;
+            }
+        }
+        let (plain, masked) = (restore(&out, &reference, 32.0), restore_masked(&out, &tile, &reference, 32.0, [1.0; 3]));
+        let at = |v: &[f32], x: usize| v[(TILE / 2 * TILE + x) * 3 + 1];
+        // 20 px left of the edge: the plain restore lifts it by the blurred bright difference (a few thousandths), the masked one leaves the model's answer
+        let near = edge - 20;
+        assert!((at(&plain, near) - at(&out, near)).abs() > 0.004, "the plain restore spreads: {}", at(&plain, near) - at(&out, near));
+        assert!((at(&masked, near) - at(&out, near)).abs() < 1e-6, "the masked one does not: {}", at(&masked, near) - at(&out, near));
+        // 200 px from it the dark is restored, to the same value as the plain restore gives
+        assert!((at(&masked, 20) - at(&out, 20)).abs() > 0.0015, "the open dark is restored");
+        assert!((at(&masked, 20) - at(&plain, 20)).abs() < 1e-4);
     }
 
     #[test]
