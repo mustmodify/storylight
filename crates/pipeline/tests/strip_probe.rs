@@ -84,3 +84,45 @@ fn strip_probe() {
 fn pipeline_demosaic(raw: &rawler::RawImage) -> (Vec<f32>, u32, u32) {
     storylight_pipeline::demosaic_half(raw).expect("demosaic")
 }
+
+/// #1000: are the colours of the pixels above 0.95 of the stated white real? Per bin of the quad's green (normalised by the stated white), the mean
+/// raw R/G and B/G (no white balance) in two regions: the band in question (RECT_A) and a reference region (RECT_B), both as fractions x0,y0,x1,y1.
+/// Env: HUE_FILE, HUE_A, HUE_B, HUE_OUT. A no-op without HUE_FILE.
+#[test]
+fn hue_probe() {
+    let Ok(file) = std::env::var("HUE_FILE") else { return };
+    let rect = |k: &str| -> [f64; 4] {
+        let v: Vec<f64> = std::env::var(k).unwrap().split(',').map(|s| s.parse().unwrap()).collect();
+        [v[0], v[1], v[2], v[3]]
+    };
+    let raw = rawler::decode_file(&file).expect("decode");
+    let rawler::RawImageData::Integer(d) = &raw.data else { panic!("integer raw") };
+    let black = raw.blacklevel.levels.first().map(|b| b.as_f32()).unwrap();
+    let white = raw.whitelevel.0.first().copied().unwrap() as f32;
+    let (w, h) = (raw.width, raw.height);
+    let mut out = format!("white {white} black {black} {}x{} cfa {:?}\n", w, h, raw.camera.cfa.name);
+    for (label, key) in [("A", "HUE_A"), ("B", "HUE_B")] {
+        let r = rect(key);
+        let mut bins = vec![(0usize, 0f64, 0f64); 24];
+        let (x0, x1, y0, y1) = ((r[0] * w as f64) as usize & !1, (r[2] * w as f64) as usize, (r[1] * h as f64) as usize & !1, (r[3] * h as f64) as usize);
+        for y in (y0..y1.saturating_sub(1)).step_by(2) {
+            for x in (x0..x1.saturating_sub(1)).step_by(2) {
+                let n = |dx: usize, dy: usize| ((d[(y + dy) * w + x + dx] as f32 - black) / (white - black)) as f64;
+                let (rr, bb, g) = (n(0, 0), n(1, 1), (n(1, 0) + n(0, 1)) / 2.0);
+                if g < 0.3 || g > 1.25 {
+                    continue;
+                }
+                let k = ((g - 0.3) / 0.05) as usize;
+                let e = &mut bins[k.min(23)];
+                e.0 += 1;
+                e.1 += rr / g;
+                e.2 += bb / g;
+            }
+        }
+        out += &format!("region {label} {:?}\n G-bin\tn\tR/G\tB/G\n", r);
+        for (k, e) in bins.iter().enumerate().filter(|(_, e)| e.0 > 0) {
+            out += &format!("{:.2}\t{}\t{:.3}\t{:.3}\n", 0.3 + 0.05 * k as f64, e.0, e.1 / e.0 as f64, e.2 / e.0 as f64);
+        }
+    }
+    std::fs::write(std::env::var("HUE_OUT").unwrap(), out).unwrap();
+}
