@@ -15,6 +15,10 @@ pub const USAGE: &str = "cost_harness: how much 1,000 of each kind of work slows
                         without it only the idle condition is measured
   --out <dir>           where results go (default E:\\research\\980); a dated folder is made inside
   --priority <p>        normal | lowest: the priority the kinds' workers run at (default lowest, as the app's chore pool does)
+  --run-offset <n>      number this run's runs from n (default 0): a later chunk of one long measurement reads other photos
+                        than the earlier chunk and carries on the kinds' rotation
+  --merge a,b,c         no run: read the results.csv of these result folders and write one merged tables.md, run.json and
+                        results.csv into a new folder under --out
   --quick               a smoke run: 2 runs of 100 items, 8 s baselines (explicit options still win)
   --selftest            run the harness on its own fake kind, no photos
   --list                list the kinds
@@ -33,6 +37,10 @@ pub struct Args {
     pub list: bool,
     /// Run the workers at the priority the app's chore pool runs at (the lowest). `--priority normal` turns it off.
     pub low_priority: bool,
+    /// The run numbers start here (see `--run-offset`).
+    pub run_offset: usize,
+    /// Result folders to merge instead of running anything.
+    pub merge: Vec<PathBuf>,
 }
 
 pub fn parse(args: &[String]) -> Result<Args, String> {
@@ -40,6 +48,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
     let (mut runs, mut items, mut baseline) = (None, None, None);
     let (mut quick, mut selftest, mut list) = (false, false, false);
     let mut low_priority = true;
+    let (mut run_offset, mut merge) = (0usize, Vec::new());
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = |flag: &str| it.next().cloned().ok_or_else(|| format!("{flag} needs a value"));
@@ -60,6 +69,8 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
                     other => return Err(format!("{a} is normal or lowest, got {other:?}")),
                 }
             }
+            "--run-offset" => run_offset = value(a)?.parse::<usize>().map_err(|_| format!("{a} needs a whole number"))?,
+            "--merge" => merge = value(a)?.split(',').map(|s| PathBuf::from(s.trim())).filter(|p| !p.as_os_str().is_empty()).collect(),
             "--quick" => quick = true,
             "--selftest" => selftest = true,
             "--list" => list = true,
@@ -77,6 +88,8 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
         selftest,
         list,
         low_priority,
+        run_offset,
+        merge,
     })
 }
 
@@ -132,6 +145,18 @@ mod tests {
         assert!(!p(&["--priority", "normal"]).unwrap().low_priority);
         assert!(p(&["--priority", "high"]).unwrap_err().contains("--priority"));
         assert!(p(&["--priority"]).unwrap_err().contains("--priority"));
+    }
+
+    #[test]
+    fn a_chunk_can_start_its_runs_at_an_offset_and_results_can_be_merged() {
+        let a = p(&[]).unwrap();
+        assert_eq!(a.run_offset, 0);
+        assert!(a.merge.is_empty());
+        let a = p(&["--run-offset", "3", "--runs", "2", "--merge", r"E:\a, E:\b"]).unwrap();
+        assert_eq!((a.run_offset, a.runs), (3, 2));
+        assert_eq!(a.merge, vec![PathBuf::from(r"E:\a"), PathBuf::from(r"E:\b")]);
+        assert!(p(&["--run-offset", "x"]).unwrap_err().contains("--run-offset"));
+        assert!(p(&["--run-offset"]).unwrap_err().contains("--run-offset"));
     }
 
     #[test]

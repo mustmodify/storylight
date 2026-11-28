@@ -25,6 +25,10 @@ pub const OVERLAP: usize = 128;
 pub trait Denoiser {
     /// `tile` is `TILE * TILE * 3` interleaved values; the answer is the same length.
     fn denoise_tile(&mut self, tile: &[f32]) -> Result<Vec<f32>>;
+
+    /// Called before each [`Denoiser::denoise_tile`] with where the tile's pixels come from in the frame (the mean restore reads the
+    /// sensor's own values there, #933). Most denoisers don't care.
+    fn tile_origin(&mut self, _map: &crate::restore::TileMap) {}
 }
 
 /// An RGB image: `w * h * 3` interleaved f32.
@@ -126,7 +130,7 @@ fn axis_weights(starts: &[usize], i: usize) -> Vec<f32> {
 }
 
 /// Index `i` mirrored into `0..len` (reflect, edge pixel not repeated), for padding an image smaller than a tile.
-fn mirror(i: usize, len: usize) -> usize {
+pub(crate) fn mirror(i: usize, len: usize) -> usize {
     if len <= 1 {
         return 0;
     }
@@ -160,6 +164,7 @@ pub fn denoise_tiled<D: Denoiser>(den: &mut D, img: &Rgb32, mut progress: impl F
                     tile[t..t + 3].copy_from_slice(&img.data[s..s + 3]);
                 }
             }
+            den.tile_origin(&crate::restore::TileMap { x0, y0, w: img.w, rows: TILE.min(img.h - y0) });
             let res = den.denoise_tile(&tile)?;
             if res.len() != tile.len() {
                 bail!("the denoiser returned {} values for a tile of {}", res.len(), tile.len());
@@ -240,6 +245,7 @@ pub fn denoise_streamed<D: Denoiser>(
                     tile[t..t + 3].copy_from_slice(&src[s..s + 3]);
                 }
             }
+            den.tile_origin(&crate::restore::TileMap { x0, y0, w, rows });
             let res = den.denoise_tile(&tile)?;
             if res.len() != tile.len() {
                 bail!("the denoiser returned {} values for a tile of {}", res.len(), tile.len());
@@ -292,6 +298,58 @@ mod tests {
             let add = self.step * self.calls as f32;
             self.calls += 1;
             Ok(tile.iter().map(|v| v + add).collect())
+        }
+    }
+
+    /// Remembers where each tile came from.
+    #[derive(Default)]
+    struct Recording {
+        maps: Vec<crate::restore::TileMap>,
+        wrong: usize,
+    }
+    impl Denoiser for Recording {
+        fn tile_origin(&mut self, map: &crate::restore::TileMap) {
+            self.maps.push(*map);
+        }
+        fn denoise_tile(&mut self, tile: &[f32]) -> Result<Vec<f32>> {
+            // the image's pixel (x, y) is x + 10000 y in red: every tile pixel must be the photosite the map says
+            let map = *self.maps.last().expect("told where before each tile");
+            for ty in 0..TILE {
+                for tx in 0..TILE {
+                    let (sx, sy) = map.src(tx, ty);
+                    if tile[(ty * TILE + tx) * 3] != (sx + 10000 * sy) as f32 {
+                        self.wrong += 1;
+                    }
+                }
+            }
+            Ok(tile.to_vec())
+        }
+    }
+
+    fn coords(w: usize, h: usize) -> Rgb32 {
+        Rgb32::new(w, h, (0..w * h * 3).map(|i| if i % 3 == 0 { ((i / 3) % w + 10000 * ((i / 3) / w)) as f32 } else { 0.0 }).collect()).unwrap()
+    }
+
+    #[test]
+    fn both_tilers_say_where_each_tile_comes_from_and_the_map_is_right_to_the_pixel() {
+        for (w, h) in [(600usize, 700usize), (1100, 1100), (700, 520)] {
+            let img = coords(w, h);
+            let mut a = Recording::default();
+            denoise_tiled(&mut a, &img, |_, _| true).unwrap();
+            let mut b = Recording::default();
+            denoise_streamed(
+                &mut b,
+                w,
+                h,
+                |y0, rows| Ok(img.data[y0 * w * 3..(y0 + rows) * w * 3].to_vec()),
+                |_, _| Ok(()),
+                || true,
+                |_, _| true,
+            )
+            .unwrap();
+            assert_eq!(a.maps.len(), starts(w).len() * starts(h).len(), "{w}x{h}: one map per tile");
+            assert_eq!(a.maps, b.maps, "{w}x{h}: both tilers agree");
+            assert_eq!((a.wrong, b.wrong), (0, 0), "{w}x{h}: every tile pixel is the photosite its map names");
         }
     }
 

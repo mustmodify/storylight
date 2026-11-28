@@ -115,6 +115,9 @@ pub trait Target {
     /// Remove (#913): a part of the working image as developed, before any fill, read without waiting on this thread: `done` is called
     /// from another thread. An error when there is no picture or the rectangle misses it (`done` is dropped uncalled).
     fn crop_unedited(&mut self, rect: [u32; 4], done: Box<dyn FnOnce(anyhow::Result<(u32, u32, Vec<f32>)>) + Send>) -> Result<(), String>;
+    /// Deep denoise (#933): where the denoised camera frame comes from for the photo now loaded (`None` takes it back). One call, no read:
+    /// the viewport asks the source for its bands a frame at a time and the source never waits.
+    fn set_deep_source(&mut self, source: Option<std::sync::Arc<dyn storylight_pipeline::deep::DeepSource>>);
 }
 
 impl Target for Viewport {
@@ -197,6 +200,9 @@ impl Target for Viewport {
     fn crop_unedited(&mut self, rect: [u32; 4], done: Box<dyn FnOnce(anyhow::Result<(u32, u32, Vec<f32>)>) + Send>) -> Result<(), String> {
         Viewport::crop_unedited(self, rect, done).ok_or_else(|| "no picture there to read".to_string())
     }
+    fn set_deep_source(&mut self, source: Option<std::sync::Arc<dyn storylight_pipeline::deep::DeepSource>>) {
+        Viewport::set_deep_source(self, source)
+    }
 }
 
 /// A small picture of the photo on screen, 8-bit RGB (#699).
@@ -277,6 +283,9 @@ pub enum Msg<T: Target> {
     Crop { rect: [u32; 4], reply: Reply<(u32, u32, Vec<f32>)> },
     /// Remove (#913): the working image's `(width, height, orientation, photosites per pixel)`, for planning the fills.
     Frame(Reply<(u32, u32, u32, f32)>),
+    /// Deep denoise (#933): the photo's denoised frame is ready to be shown (or, `None`, is no longer). Dropped when `gen` is not [`OPEN_GEN`]:
+    /// it was made for a photo that is no longer the open one. A load clears the source, so this follows every load that has one.
+    DeepSource { gen: u64, source: Option<std::sync::Arc<dyn storylight_pipeline::deep::DeepSource>> },
     Quit,
 }
 
@@ -354,6 +363,7 @@ pub fn spawn_viewport(hwnd: isize, app: tauri::AppHandle) -> Render<Viewport> {
         if v.is_software {
             applog::warn("perf", "GPU is a software/CPU adapter — the develop pipeline will be slow");
         }
+        applog::sys(&storylight_pipeline::dxc::choice().note); // which shader compiler, and why (#969)
         applog::sys(&storylight_pipeline::init_report(&v.init_stages, v.init_total_ms));
         applog::perf("viewport init (wgpu device + swapchain)", t.elapsed().as_secs_f64() * 1000.0, 800.0);
         Ok(v)
@@ -860,6 +870,14 @@ fn apply_batch<T, P>(
                 }
             }
             Msg::MaskCoverage(reply) => coverages.push(reply),
+            Msg::DeepSource { gen, source } => {
+                if source.is_none() || OPEN_GEN.load(SeqCst) == gen {
+                    if let Some(t) = target.as_mut() {
+                        t.set_deep_source(source);
+                        p.dirty = true;
+                    }
+                }
+            }
             Msg::MaskThumbs { which, reply } => mask_thumbs.push((which, reply)),
             Msg::Histogram(reply) => s.histograms.push(reply),
             Msg::Tile { long_edge, reply } => tiles.push((long_edge, reply)),
@@ -1012,6 +1030,9 @@ mod tests {
         fn mask_overlay_style(&mut self, style: u32) {
             self.log.push(format!("mask_overlay_style {style}"));
         }
+        fn set_deep_source(&mut self, source: Option<std::sync::Arc<dyn storylight_pipeline::deep::DeepSource>>) {
+            self.log.push(format!("deep_source {}", source.is_some()));
+        }
         fn mask_coverage(&mut self) -> anyhow::Result<(f32, f32)> {
             self.log.push("mask_coverage");
             Ok((1.0, 0.25))
@@ -1158,6 +1179,32 @@ mod tests {
         let at = |what: &str| l.iter().position(|e| e.starts_with(what)).unwrap_or_else(|| panic!("{what} is not in {l:?}"));
         assert!(at("crop [2, 3, 4, 5]") < at("set_fills 77 1") && at("set_fills 77 1") < at("apply"), "in the order sent: {l:?}");
         assert!(l.iter().any(|e| e == "render"), "a fill list draws a frame: {l:?}");
+    }
+
+    /// #933 S4d: a deep source made for a photo that is no longer the open one is dropped; taking the source back (`None`) always applies,
+    /// and it lands in order with the edits.
+    #[test]
+    fn a_deep_source_for_an_old_photo_is_dropped_and_taking_it_back_is_not() {
+        struct Nothing;
+        impl storylight_pipeline::deep::DeepSource for Nothing {
+            fn window(&self, _: [u32; 4]) -> Option<Arc<Vec<u16>>> {
+                None
+            }
+            fn base(&self) -> Option<(u32, u32, Arc<Vec<u16>>)> {
+                None
+            }
+        }
+        let (r, log) = start(0);
+        rect(&r, 100.0, 100.0);
+        assert!(wait(params(&r, 1.0)).is_ok());
+        log.take();
+        r.send(Msg::DeepSource { gen: u64::MAX, source: Some(Arc::new(Nothing)) });
+        r.send(Msg::DeepSource { gen: u64::MAX, source: None });
+        assert!(wait(params(&r, 2.0)).is_ok());
+        let l = log.take();
+        assert!(!l.iter().any(|e| e == "deep_source true"), "the old photo's source is not set: {l:?}");
+        let at = |what: &str| l.iter().position(|e| e == what).unwrap_or_else(|| panic!("{what} is not in {l:?}"));
+        assert!(at("deep_source false") < at("apply 2"), "in order with the edits: {l:?}");
     }
 
     /// The target is made as the thread starts, before anything is sent;

@@ -26,10 +26,29 @@ fn main() {
         for n in kinds::all_names() {
             println!("{n}");
         }
+        for (n, _) in kinds::SCALE_NAMES {
+            println!("{n}   (only when named; thumb-scale names all six)");
+        }
         return;
     }
     // where it writes: the dated results folder and its own scratch. Refused, before anything runs, if either is the real AppData folder
     // or holds it (the real roots are read BEFORE the environment is pointed away from them).
+    if !a.merge.is_empty() {
+        let stamp = chrono::Local::now().format("%Y-%m-%d-%H%M").to_string();
+        let out = a.out.join(format!("{stamp}-merged"));
+        if let Err(e) = check_writable(&[out.as_path()], &real_roots()) {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+        match storylight_costharness::harness::merge(&a.merge, &out) {
+            Ok(rows) => println!("merged {} rows into {}", rows.len(), out.display()),
+            Err(e) => {
+                eprintln!("merge failed: {e:#}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let roots = real_roots();
     let stamp = chrono::Local::now().format("%Y-%m-%d-%H%M").to_string();
     let out_dir = if a.selftest { std::env::temp_dir().join(format!("sl-costharness-selftest-{}", std::process::id())) } else { a.out.join(&stamp) };
@@ -80,7 +99,7 @@ fn main() {
         vec![Box::new(FakeKind { spin: Duration::from_millis(2), fail_every: 0 })]
     } else {
         let photos = photos.clone().expect("photos are scanned unless this is the selftest");
-        let wanted: Vec<String> = if a.kinds.is_empty() { kinds::all_names().iter().map(|s| s.to_string()).collect() } else { a.kinds.clone() };
+        let wanted: Vec<String> = if a.kinds.is_empty() { kinds::all_names().iter().map(|s| s.to_string()).collect() } else { kinds::expand_kinds(&a.kinds) };
         let mut made: Vec<Box<dyn Kind>> = Vec::new();
         for name in &wanted {
             let built = kinds::build(name, &photos).or_else(|| catalog.as_ref().and_then(|c| kinds::build_catalog(name, c)));
@@ -109,7 +128,7 @@ fn main() {
     }
     let gpu_raw = photos.as_ref().and_then(|p| p.first_raw());
     let s = if a.selftest {
-        Settings { runs: 2, items: 30, baseline: Duration::from_secs(1), build_cmd: None, out_dir: out_dir.clone(), working_path: scratch.clone(), catalog: None, low_priority: false, disk_files: Vec::new(), gpu_raw: None, warmup: Duration::from_millis(200) }
+        Settings { runs: 2, items: 30, baseline: Duration::from_secs(1), build_cmd: None, out_dir: out_dir.clone(), working_path: scratch.clone(), catalog: None, low_priority: false, disk_files: Vec::new(), gpu_raw: None, warmup: Duration::from_millis(200), run_offset: 0 }
     } else {
         Settings {
             runs: a.runs,
@@ -123,6 +142,7 @@ fn main() {
             disk_files,
             gpu_raw,
             warmup: Duration::from_secs(15),
+            run_offset: a.run_offset,
         }
     };
     match run_all(&kinds, &s) {

@@ -257,7 +257,7 @@ collection in front of him and place 5 for one he left; the queue already moves 
 | Red (other programs busy) | run, **paced**: one at a time with a pause, "its speed, not its turn" | wait | wait |
 | Disk nearly full | run if they write nothing | wait | wait |
 
-Presentation (the splash's animation, Home's aurora) is not work and is not in the line; it follows JW's 12-11 rule
+Presentation (the splash's animation) is not work and is not in the line; it follows JW's 12-11 rule
 (time gives first, then the animation below a further threshold).
 
 **One scheduler or two?** One ranking, several queues. The queues stay per resource because the resources have
@@ -556,7 +556,13 @@ switches per row either (JW 215): the behaviours below are derived from these fa
 
   **Every gate in one table.** The band is not the only gate. These stay, and move into the same table so one place
   answers "may this run now": the splash limit (work.rs:54, "the splash is not a time to run chores"); the nearly-full-disk
-  hold (#382); JW's own pause of a collection; the fill's hold while Develop is up; and the health band.
+  hold (#382); JW's own pause of a collection; the graphics-card hold while Develop has input (one function,
+  `develop_input::wait_for_quiet`; Trained denoise's strips use it: no strip within 500 ms of Develop input); and the health band.
+
+  **Trained denoise (#933) is a kind like any other**, not a new gate: subject = the photo, recomputable, heavy on the
+  graphics card. Its "none at red unless the photo is in front" is just places 1 and 2 at red. Until A3, #933 calls
+  `wait_for_quiet` and work.rs's Open lane (via `render_rank`) directly; A3 moves both into this table (Tech Lead, 12-11, after the
+  fresh-eyes review).
 
   **Per resource.** Today's band is in effect a processor band (§10: the graphics-card and disk scores never moved;
   #975's disk_busy and gpu_busy are readings only). A kind that is HEAVY on resource R waits when R is strained. Until
@@ -593,12 +599,12 @@ switches per row either (JW 215): the behaviours below are derived from these fa
 
 ### 11.4 What is already settled, and by what
 
-- **On-screen work runs at red, paced.** JW 235: "I want thumbnails to start appearing, either one at a time or in small
+- **On-screen work runs at red; how is decided from #980.** JW 235: "I want thumbnails to start appearing, either one at a time or in small
   batches, within one or two seconds of opening a new collection. Even if there are things left to run." It changes his
   2026-08-23 rule ("no chores at red") in two ways: places 1 and 2 run at red (JW 235; how, decided from measurement
   per JW 211), and FREE and LIGHT kinds in places 3 to 7 run at red, LIGHT paced (JW's point 7). HEAVY kinds in places
   3 to 7 still wait at red.
-- **Decoration is not work.** The splash's field and Home's aurora are not in the line.
+- **Decoration is not work.** The splash's field is not in the line. (Home's aurora is gone: #990, JW 12-11.)
 - **Step 0's verdict per kind (§10)** still holds and maps onto the places: exif and sharpness for what is open are
   place 2; stats for elsewhere is place 6; the sweeps are place 7.
 - **Measuring first:** #976's `sched.wait` line has landed (bf064b42); it gives the before numbers per kind.
@@ -646,7 +652,7 @@ Each slice lands alone. Staffing and order within what the dependencies allow ar
 
 **The switch.** One runtime setting per risky slice (A3, B), read at start, not shown in the UI, defaulting to the new
 path. Rolling back is a setting, not a rebuild. The dev who built the slice removes the old path and the setting once
-11.5's targets hold on two of JW's launches. The Code Reviewer says when.
+11.5's targets hold on two of JW's launches that each include a spell at red. The Code Reviewer says when.
 
 **Not in these phases:** the #977 rule made general (11.3, "Order"). It stays here as a design rule. Its work has its
 own todo, held until JW says so (12-11: "Let's not worry about auto for now").

@@ -224,6 +224,58 @@
     }
   });
 
+  // --- Trained denoise: the Detail tab's checkbox (#933 S7a) ------------------------------
+  section("trained denoise checkbox", () => {
+    const mark = window.__SL_CALLS.length;
+    const saved = { info: { ...paintTrained.info }, on: changeTrained.on, own: developState.trained_denoise, path: currentDevelopPath, loaded: developEditLoaded, tab: developTab };
+    const box = () => document.getElementById("trained-denoise");
+    const line = () => document.getElementById("trained-line").textContent;
+    try {
+      currentDevelopPath = "E:/x/a.cr3";
+      developEditLoaded = true;
+      developState.trained_denoise = false;
+      changeTrained.on = false;
+      setDevelopTab("detail");
+      ok("the Detail tab has a 'Trained denoise' checkbox under the noise sliders, off by default", !!box() && !box().checked && /Trained denoise/.test(box().parentElement.textContent));
+      ok("...with the note, and no time claim", /Cleans noise with a trained model\. Runs in the background\./.test(box().closest(".dev-trained").textContent) && !/minute|second/.test(box().closest(".dev-trained").textContent));
+      paintTrained.info = { raw: false, model: true, state: "idle" };
+      paintTrained();
+      ok("on a JPEG, TIFF or PNG it is disabled and says 'Raw photos only'", box().disabled && line() === "Raw photos only");
+      paintTrained.info = { raw: true, model: false, state: "idle" };
+      paintTrained();
+      ok("with the model file missing it is disabled and says 'Model not installed'", box().disabled && line() === "Model not installed");
+      paintTrained.info = { raw: true, model: true, state: "idle" };
+      paintTrained();
+      ok("on a raw with the model it can be ticked", !box().disabled && line() === "");
+      box().checked = true;
+      box().dispatchEvent(new Event("change", { bubbles: true }));
+      ok("ticking sets the photo's switch and shows that it is starting", developState.trained_denoise === true && changeTrained.on === true && line() === "Starting…", line());
+      paintTrained.info = { ...paintTrained.info, state: "waiting" };
+      paintTrained();
+      ok("...waiting its turn", line() === "Waiting its turn…");
+      paintTrained.info = { ...paintTrained.info, state: "working" };
+      paintTrained();
+      ok("...and while it works the line says so until the cleaned picture is there", line() === "Working on it…");
+      paintTrained.info = { ...paintTrained.info, state: "ready" };
+      paintTrained();
+      ok("...then 'Done'", line() === "Done" && box().checked);
+      ok("an undo that puts the switch back to off is noticed (the screen goes back to the original)", (() => {
+        const n0 = window.__SL_CALLS.length;
+        developState.trained_denoise = false;
+        syncTrained();
+        return changeTrained.on === false && window.__SL_CALLS.slice(n0).some((c) => c.cmd === "bus_request" && c.args.topic === "develop.edit.set" && c.args.payload.edit.trained_denoise === false);
+      })());
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      paintTrained.info = saved.info;
+      changeTrained.on = saved.on;
+      developState.trained_denoise = saved.own;
+      currentDevelopPath = saved.path;
+      developEditLoaded = saved.loaded;
+      setDevelopTab(saved.tab);
+    }
+  });
+
   // --- Auto strength: the row, "edited [show auto]", and the request (#71) ---------------
   section("auto strength", () => {
     const sentTo = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
@@ -10800,7 +10852,7 @@
 
         openCopyCard();
         const boxes = [...document.querySelectorAll("#copy-card input[data-group]")];
-        ok("the card lists the eight groups, Geometry and Masks unticked", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join() === "light+,colour+,hsl+,grading+,detail+,effects+,geometry-,masks-", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join());
+        ok("the card lists the nine groups, Geometry, Masks and Trained denoise unticked", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join() === "light+,colour+,hsl+,grading+,detail+,effects+,geometry-,masks-,trained_denoise-", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join());
         document.getElementById("copy-do").click();
         ok("Copy keeps the ticked groups' values and closes the card", !!settingsClipboard && !document.getElementById("copy-card") && settingsClipboard.values.exposure === 0.5 && settingsClipboard.values.temp === 20 && settingsClipboard.values.sharpen_amount === 50 && settingsClipboard.values.vignette_amount === -10, JSON.stringify(settingsClipboard));
         ok("...and not the crop or the straighten (Geometry is off)", settingsClipboard.values.crop_left === undefined && settingsClipboard.values.straighten === undefined, JSON.stringify(settingsClipboard.values));
@@ -21156,7 +21208,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY"];
+      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];
@@ -21248,6 +21300,94 @@
           }
         }
       } finally { host.remove(); }
+    });
+
+    // --- the Export screen (#954): which photos, the strip, where, the size, the names, then the progress ---
+    section("the Export screen (#954)", () => {
+      const lists = (s, h, p, u = 0) => ({ selected: Array.from({ length: s }, (_, i) => `E:/x/S${i}.cr2`), shortlist: Array.from({ length: h }, (_, i) => `E:/x/H${i}.cr2`), picks: Array.from({ length: p }, (_, i) => `E:/x/P${i}.cr2`), unrejected: Array.from({ length: u }, (_, i) => `E:/x/U${i}.cr2`) });
+      ok("the default tile: two or more selected -> Selected", exportDefaultSource(lists(2, 5, 5)) === "selected");
+      ok("the default tile: one selected with a shortlist -> Shortlist", exportDefaultSource(lists(1, 3, 5)) === "shortlist");
+      ok("the default tile: none selected with a shortlist -> Shortlist", exportDefaultSource(lists(0, 3, 5)) === "shortlist");
+      ok("the default tile: no selection and no shortlist -> Picks", exportDefaultSource(lists(0, 0, 4)) === "picks");
+      ok("the size choices: the original has no edge, Small 1024, Medium 2048, Custom what is typed within 100-20000", exportEdge("original", 0).edge === null && exportEdge("small", 0).edge === 1024 && exportEdge("medium", 0).edge === 2048 && exportEdge("custom", 3000).edge === 3000 && exportEdge("custom", 99).bad && exportEdge("custom", 20001).bad && !exportEdge("custom", 100).bad && !exportEdge("custom", 20000).bad && exportEdge("custom", "abc").bad);
+      const was = { screen: SL.getState().view.screen, lists: exportScreen.lists, source: exportScreen.source, size: exportScreen.size, dir: exportScreen.dir, run: exportScreen.run, status: exportScreen.status };
+      const settingsWas = SL.getState().data.settings;
+      try {
+        SL.dispatch({ type: "fact/settings.loaded", settings: { ...settingsWas, export_recent: ["E:/out/c", "E:/out/b", "E:/out/a"], export_folder: "E:/out/c" } });
+        Object.assign(exportScreen, { lists: lists(0, 40, 0), source: "shortlist", size: "original", dir: "E:/out/c", run: null, status: null, clashes: 0, error: "" });
+        showView("export");
+        renderExport();
+        const host = $("export-body");
+        const tile = (id) => host.querySelector(`[data-export-source="${id}"]`);
+        ok("a tile with no photos is disabled; the others are not", tile("selected").disabled && !tile("shortlist").disabled && tile("picks").disabled);
+        ok("the tiles are radio buttons, the chosen one checked", host.querySelector('[role="radiogroup"]') && tile("shortlist").getAttribute("aria-checked") === "true" && tile("selected").getAttribute("aria-checked") === "false");
+        const strip = $("export-strip");
+        ok("the strip shows the chosen photos, 40 of them", strip.querySelectorAll("img.export-thumb").length === 40);
+        ok("the strip is capped at three rows of tiles, and scrolls past them", strip.getBoundingClientRect().height <= exportStripMaxPx() + 1 && strip.scrollHeight > strip.clientHeight, `${strip.getBoundingClientRect().height} cap ${exportStripMaxPx()} scroll ${strip.scrollHeight}/${strip.clientHeight}`);
+        ok("a fourth tile, All but rejected, is a radio button too", !!host.querySelector('[data-export-source="unrejected"]') && host.querySelectorAll(".export-sources [role=radio], .export-sources .export-tile").length === 4 && host.querySelector('[data-export-source="unrejected"]').disabled);
+        exportScreen.lists = lists(3, 40, 7, 400);
+        renderExport();
+        host.querySelector('[data-export-source="unrejected"]').click();
+        ok("a long strip (400 photos) is drawn in pieces: the first piece at once, the rest in the following frames, never in one go", $("export-strip").querySelectorAll("img.export-thumb").length === EXPORT_THUMB_CHUNK && /Export 400 photos/.test($("export-run").textContent));
+        for (let i = 0; i < 3; i++) exportFillStrip(exportScreen.fillToken); // the following frames' pieces
+        ok("...and the pieces complete the strip: all 400 are there, each once", $("export-strip").querySelectorAll("img.export-thumb").length === 400);
+        exportScreen.lists = lists(3, 40, 7);
+        renderExport();
+        host.querySelector('[data-export-source="picks"]').click();
+        ok("clicking Picks puts the 7 picks in the strip at once", $("export-strip").querySelectorAll("img.export-thumb").length === 7 && /Export 7 photos/.test($("export-run").textContent));
+        ok("the folder field offers the three recent folders, newest first", [...host.querySelectorAll("#export-recent option")].map((o) => o.value).join("|") === "E:/out/c|E:/out/b|E:/out/a");
+        ok("the quality line says what is written", /JPEG, quality 100/.test($("export-quality").textContent));
+        host.querySelector('[data-export-size="small"]').click();
+        ok("the Small tile is chosen (1024 px)", exportScreen.size === "small" && exportEdge(exportScreen.size, exportScreen.custom).edge === 1024 && $("export-body").querySelector('[data-export-size="small"]').getAttribute("aria-checked") === "true");
+        const px = $("export-custom-px");
+        px.value = "50";
+        px.dispatchEvent(new Event("input"));
+        ok("a custom size under 100 px says so and cannot be exported", exportScreen.size === "custom" && $("export-run").disabled && !!$("export-bad"));
+        px.value = "3000";
+        px.dispatchEvent(new Event("input"));
+        ok("a custom size of 3000 px is accepted and remembered", !$("export-run").disabled && localStorage.getItem(EXPORT_CUSTOM_KEY) === "3000");
+        exportScreen.dir = "";
+        renderExport();
+        ok("with no folder there is nothing to export into", $("export-run").disabled);
+        exportScreen.dir = "E:/out/c";
+        exportScreen.clashes = 2;
+        renderExport();
+        ok("the screen says how many names are already in the folder, and that they are numbered, never overwritten", /2 of these names are already in that folder/.test($("export-names").textContent) && /-2, -3/.test($("export-names").textContent));
+        exportScreen.clashes = 0;
+        renderExport();
+        ok("with no clashes it says every name is free, and that an existing one is never overwritten", /Every name is free/.test($("export-names").textContent) && /never overwritten/.test($("export-names").textContent));
+        // the progress and the end
+        const st = { task: 7, total: 4, index: 2, current: "E:/x/P1.cr2", written: ["E:/out/c/P0.jpg"], problems: [], done: false, cancelled: false };
+        const prog = document.createElement("div");
+        prog.innerHTML = exportProgressHtml(st);
+        ok("progress: photo n of N, the current thumbnail and a Cancel button", /Exporting photo 2 of 4/.test(prog.textContent) && !!prog.querySelector("img.export-now") && !!prog.querySelector("#export-cancel"));
+        prog.innerHTML = exportProgressHtml({ ...st, done: true, written: ["a", "b", "c"], problems: [["E:/x/P3.cr2", "no decoder"]] });
+        ok("done: N exported, the failure listed, Open folder and Back to collection", /3 exported, 1 failed/.test(prog.textContent) && /P3\.cr2/.test(prog.textContent) && !!prog.querySelector("#export-open") && !!prog.querySelector("#export-back"));
+        ok("the Utilities card has Export photos...", /Export photos/.test(utilitiesCardHtml()));
+      } finally {
+        exportScreen.lists = was.lists; exportScreen.source = was.source; exportScreen.size = was.size; exportScreen.dir = was.dir; exportScreen.run = was.run; exportScreen.status = was.status;
+        SL.dispatch({ type: "fact/settings.loaded", settings: settingsWas });
+        showView(was.screen);
+      }
+    });
+
+    // --- the exit overlay (#965 C): the backend brings the window back and says which line; the ordinary quit shows nothing ---
+    section("the exit overlay (#965 C)", () => {
+      const was = document.getElementById("sl-shutdown");
+      if (was) was.remove();
+      ok("no overlay until the backend asks", !document.getElementById("sl-shutdown"));
+      window.__SL_EMIT("app://shutting-down", { line: "shutting" });
+      const el = document.getElementById("sl-shutdown");
+      ok("'shutting' says Shutting down\u2026", !!el && el.textContent === "Shutting down\u2026", el && el.textContent);
+      window.__SL_EMIT("app://shutting-down", { line: "long" });
+      ok("'long' is JW's line, his words, with the ellipsis character", el.textContent === "Inconvenient timing, it'll be just a bit\u2026", el.textContent);
+      window.__SL_EMIT("app://shutting-down", { line: "nonsense" });
+      window.__SL_EMIT("app://shutting-down", {});
+      ok("an unknown line changes nothing", el.textContent === "Inconvenient timing, it'll be just a bit\u2026");
+      const cs = getComputedStyle(el);
+      ok("it covers the whole window above everything", cs.position === "fixed" && el.getBoundingClientRect().width >= innerWidth - 1 && el.getBoundingClientRect().height >= innerHeight - 1 && Number(cs.zIndex) >= 1000000, cs.position + " " + cs.zIndex);
+      ok("there is only one element however many lines came", document.querySelectorAll("#sl-shutdown").length === 1);
+      el.remove();
     });
 
     // --- the body's "what is open" classes have ONE writer, applyBodyClasses, from the store (VS5) ---

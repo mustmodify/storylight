@@ -71,6 +71,9 @@ pub const NAMES: [&str; 9] = ["thumb", "preview", "exif", "sharpness", "stacksco
 
 /// The kind called `name`, or None for a name nobody knows.
 pub fn build(name: &str, photos: &Arc<Photos>) -> Option<Box<dyn Kind>> {
+    if let Some(&(name, workers)) = SCALE_NAMES.iter().find(|(n, _)| *n == name) {
+        return Some(Box::new(Scaled { name, workers, photos: photos.clone() }));
+    }
     let (name, work, prep): (&'static str, Work, Prep) = match name {
         // 320 px: the size of the thumbnails the grid and the rendered fill make
         "thumb" => ("thumb", |p, i| storylight_ingest::thumbnail_jpeg(p.pick(i), 320).map(|_| ()), no_prep),
@@ -158,6 +161,43 @@ impl Kind for Simple {
     fn run_item(&self, global_index: usize) -> anyhow::Result<()> {
         (self.work)(&self.photos, global_index)
     }
+}
+
+/// The thumbnail kind at a set number of workers, to find where its throughput stops rising (#983 D0): the same item as `thumb`, run on 1, 2, 4, 6, 8
+/// and 12 workers. Not among the default kinds (six more kinds would double a full run); named with `--kinds`, or all six as `--kinds thumb-scale`.
+/// Run it with `--priority normal`: the app's thumbnails decode at normal priority (they run on the request's blocking thread), not the chore pool's lowest.
+/// One run per drive the photos are on: point `--photos` at a folder of each (the per-disk read rows say which drive each run read).
+pub const SCALE_NAMES: [(&str, usize); 6] = [("thumb-w1", 1), ("thumb-w2", 2), ("thumb-w4", 4), ("thumb-w6", 6), ("thumb-w8", 8), ("thumb-w12", 12)];
+
+struct Scaled {
+    name: &'static str,
+    workers: usize,
+    photos: Arc<Photos>,
+}
+
+impl Kind for Scaled {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn workers(&self) -> usize {
+        self.workers
+    }
+    fn run_item(&self, global_index: usize) -> anyhow::Result<()> {
+        storylight_ingest::thumbnail_jpeg(self.photos.pick(global_index), 320).map(|_| ())
+    }
+}
+
+/// `--kinds` as named, with `thumb-scale` standing for the six worker counts.
+pub fn expand_kinds(wanted: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for k in wanted {
+        if k == "thumb-scale" {
+            out.extend(SCALE_NAMES.iter().map(|(n, _)| n.to_string()));
+        } else {
+            out.push(k.clone());
+        }
+    }
+    out
 }
 
 /// Every kind there is: the file kinds, then the catalog kinds.
@@ -326,6 +366,33 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_thumbnail_scaling_kinds_run_the_thumbnail_on_their_own_worker_counts() {
+        let d = tmp("scale");
+        let _cache = storylight_ingest::localdata::redirect_local_data(tmp("scache"));
+        for i in 0..4u8 {
+            jpeg(&d.join(format!("s{i}.jpg")), i * 30);
+        }
+        let photos = Arc::new(Photos::scan(&[d.clone()]).unwrap());
+        for (n, w) in SCALE_NAMES {
+            let k = build(n, &photos).unwrap_or_else(|| panic!("{n} builds"));
+            assert_eq!((k.name(), k.workers()), (n, w));
+            k.run_item(1).unwrap_or_else(|e| panic!("{n}: {e:#}"));
+        }
+        assert!(!all_names().iter().any(|n| n.starts_with("thumb-w")), "they are named, not run by default");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn thumb_scale_stands_for_the_six_worker_counts_and_other_names_pass_through() {
+        let got = expand_kinds(&["exif".to_string(), "thumb-scale".to_string(), "thumb".to_string()]);
+        let mut want = vec!["exif".to_string()];
+        want.extend(SCALE_NAMES.iter().map(|(n, _)| n.to_string()));
+        want.push("thumb".to_string());
+        assert_eq!(got, want);
+        assert_eq!(expand_kinds(&[]), Vec::<String>::new());
     }
 
     #[test]

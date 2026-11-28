@@ -692,15 +692,20 @@ impl Run for QualityRun {
 /// Queue the quality pass for `collection` and return its task id. A pass already
 /// running for it is the answer (its id), not a second pass. When it ends the raw
 /// check starts, as the old pass did.
-pub fn start_quality(catalog: Arc<Catalog>, collection: &str, stacks: Vec<Vec<lib::StackFrame>>) -> u64 {
+pub fn start_quality(catalog: Arc<Catalog>, collection: &str, stacks: Vec<Vec<lib::StackFrame>>, only: Option<HashSet<String>>) -> u64 {
     let path = collection.to_string();
     let after = Box::new(move || crate::library_cmds::spawn_raw_check(catalog.clone(), path.clone()));
-    begin_quality(&runtime().queue, collection, stacks, after)
+    begin_quality_only(&runtime().queue, collection, stacks, only.as_ref(), after)
 }
 
 /// [`start_quality`] on a given queue, with what follows the pass given too.
 fn begin_quality(queue: &WorkQueue, collection: &str, stacks: Vec<Vec<lib::StackFrame>>, after: Box<dyn Fn() + Send + Sync>) -> u64 {
-    let (pass, files) = lib::QualityPass::new(collection, &stacks);
+    begin_quality_only(queue, collection, stacks, None, after)
+}
+
+/// [`begin_quality`] over only the stacks of the `only` frames (#994).
+fn begin_quality_only(queue: &WorkQueue, collection: &str, stacks: Vec<Vec<lib::StackFrame>>, only: Option<&HashSet<String>>, after: Box<dyn Fn() + Send + Sync>) -> u64 {
+    let (pass, files) = lib::QualityPass::new_only(collection, &stacks, only);
     let run = Arc::new(QualityRun { body: Body::new("sharpness", "Sharpness", collection, &files), pass: Mutex::new(pass), total: files.len(), after, outbox: Mutex::new(ScoreOutbox::default()) });
     launch(queue, run, &files)
 }
@@ -1731,38 +1736,41 @@ mod tests {
     }
 
     /// JW's slow open after the Words model install (2026-11-15): a photo the user opens is measured ahead of a full backlog of
-    /// background analysis (the embedding backlog), within the normal budget: about one job's time, not the backlog's.
+    /// background analysis (the embedding backlog). Asserted by POSITION, never by time (#998): the order jobs are taken in is recorded, and
+    /// the on-screen photo, the last of the backlog, is taken within the jobs already in the workers' hands when it was asked for, not after the
+    /// sixty. Deterministic on a loaded machine.
     #[test]
     fn an_on_screen_photo_is_served_ahead_of_a_full_analysis_backlog() {
+        const WORKERS: usize = 2;
         let names: Vec<String> = (0..60).map(|i| format!("b{i:02}.jpg")).collect();
         let dir = folder("backlog", &names.iter().map(String::as_str).collect::<Vec<_>>());
-        let open_file = Path::new(&dir).join("b59.jpg"); // the LAST of the backlog: served last unless it jumps the queue
         let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
-        let open_done = Arc::new(Mutex::new(None::<Instant>));
+        let taken = Arc::new(Mutex::new(Vec::<String>::new()));
         let mut env = stats_env(&published, &measured);
-        let (od, of, count) = (open_done.clone(), open_file.clone(), measured.clone());
+        let (order, count) = (taken.clone(), measured.clone());
         env.measure = Box::new(move |p| {
+            order.lock().unwrap().push(p.file_name().unwrap().to_string_lossy().into_owned());
             count.fetch_add(1, SeqCst);
-            std::thread::sleep(Duration::from_millis(40)); // an analysis job takes a moment: the whole backlog is 60 x 40 ms / 2 workers = 1.2 s
-            if p == of.as_path() {
-                *od.lock().unwrap() = Some(Instant::now());
-            }
+            std::thread::sleep(Duration::from_millis(20)); // an analysis job takes a moment, so the backlog is still there when the photo is asked for
             lib::measured_with_stats_probe(lib::ImageStats::default())
         });
         let (q, env) = (WorkQueue::new(), Arc::new(env));
         begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(|_| {}), 200, Duration::from_secs(3600), Duration::ZERO, Duration::ZERO);
-        let workers = Workers::start(&q, 2, {
+        let workers = Workers::start(&q, WORKERS, {
             let env = env.clone();
             move |j| {
                 step(&j, &env);
             }
         });
-        std::thread::sleep(Duration::from_millis(100)); // the backlog is going
-        let asked = Instant::now();
+        eventually("the backlog to be going", || taken.lock().unwrap().len() >= 4);
+        let before = taken.lock().unwrap().len(); // jobs taken when the photo is asked for (a worker may take one more before the ask lands)
         q.reprioritise(|j| if j.photo.ends_with("b59.jpg") { (Lane::Open, 0) } else { (Lane::Collection, j.order) });
-        eventually("the on-screen photo to be measured", || open_done.lock().unwrap().is_some());
-        let waited = open_done.lock().unwrap().unwrap().duration_since(asked);
-        assert!(waited < Duration::from_millis(400), "the on-screen photo waited {waited:?} behind the backlog (it would be about 1 s at the back)");
+        eventually("the on-screen photo to be measured", || taken.lock().unwrap().iter().any(|n| n == "b59.jpg"));
+        let at = taken.lock().unwrap().iter().position(|n| n == "b59.jpg").unwrap();
+        assert!(
+            at < before + 2 * WORKERS,
+            "the on-screen photo was taken {at}th, after {before} jobs were already taken (it would be 59th at the back of the line)"
+        );
         eventually("the backlog to finish", || measured.load(SeqCst) == 60);
         workers.stop();
     }

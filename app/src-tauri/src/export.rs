@@ -153,6 +153,16 @@ fn take_engine() -> Result<Viewport, String> {
     }
 }
 
+/// The deep-denoise task's engine (#933): the parked one or a new one, exactly as an export takes it. Give it back with [`park_engine`].
+pub(crate) fn engine_for_task() -> Result<Viewport, String> {
+    take_engine()
+}
+
+/// Give the task's engine back: it is parked with no photo in it (a few MB), as after an export.
+pub(crate) fn park_engine(vp: Viewport) {
+    park(vp)
+}
+
 /// The demosaic a 100% window or a full-size export uses when its setting is `on` (#711).
 fn demosaic_for(on: bool) -> storylight_pipeline::DemosaicMethod {
     if on {
@@ -1201,17 +1211,18 @@ fn shrink(image: storylight_pipeline::ExportImage, long_edge: u32) -> anyhow::Re
 }
 
 /// Export `src` with its stored Develop edit into `dest` as `<name>.jpg` (or the next free
-/// `<name>-2.jpg`...), at full size. Nothing is written unless the whole picture was made.
+/// `<name>-2.jpg`...), at full size or, with `long_edge`, shrunk so its long side is that many pixels (never enlarged). Nothing is written unless the whole picture was made.
 /// See [`develop_photo`] for `cancel` and `progress`.
 pub fn export_photo(
     cat: &Catalog,
     src: &str,
     dest: &Path,
     quality: u8,
+    long_edge: Option<u32>,
     cancel: &CancelFlag,
     progress: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Result<Exported, Failure> {
-    let Developed { image, meta } = develop_photo(cat, src, None, cancel, progress)?;
+    let Developed { image, meta } = develop_photo(cat, src, long_edge, cancel, progress)?;
     let jpeg = encode_jpeg(&image.rgb, image.w, image.h, quality, &meta).map_err(|e| failed(format!("{e:#}")))?;
     let stem = file_stem_as_stored(src);
     let path = write_new(dest, &stem, "jpg", &jpeg).map_err(|e| failed(format!("could not write the file: {e}")))?;
@@ -1251,6 +1262,41 @@ pub fn cancel(task: u64) -> bool {
     }
 }
 
+/// Where the running (or last) export has got to, for the Export screen (#954), which asks every few tenths of a second: no bus topic, so the screen
+/// polls this. `index` is the photo being made (1-based), `current` its path; `written` and `problems` (path, why) fill as photos end; `done` is set when the
+/// task has ended (cancelled or not).
+#[derive(Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportStatus {
+    pub task: u64,
+    pub index: usize,
+    pub total: usize,
+    pub current: String,
+    pub written: Vec<String>,
+    pub problems: Vec<(String, String)>,
+    pub done: bool,
+    pub cancelled: bool,
+}
+
+static STATUS: Mutex<Option<ExportStatus>> = Mutex::new(None);
+
+fn status_edit(task: u64, f: impl FnOnce(&mut ExportStatus)) {
+    let mut g = STATUS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = g.as_mut().filter(|s| s.task == task) {
+        f(s);
+    }
+}
+
+/// The last export's progress, or None before any (#954).
+#[tauri::command]
+pub async fn export_status() -> Option<ExportStatus> {
+    STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The long edge an export may ask for, px (the Export screen's Custom size, #954); no long edge is the original size.
+pub const EXPORT_LONG_EDGE_MIN: u32 = 100;
+pub const EXPORT_LONG_EDGE_MAX: u32 = 20_000;
+
 /// The folder Export writes to: `out_dir` (Claude's tool may name one), else the `export_folder` setting, made if it is missing. Refused
 /// when it is unset or relative ("Choose a folder to export into.": the UI asks for one first)
 /// or inside the photo library (an export never lands among the originals).
@@ -1273,15 +1319,48 @@ fn export_dest(cat: &Catalog, out_dir: Option<&str>) -> Result<PathBuf, String> 
 /// runs, so a change made at export time (the Export control saves it first) is the one used.
 /// (A working name: the command.)
 #[tauri::command]
-pub async fn photo_export_run(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<String>) -> Result<u64, String> {
-    start_export(cat.0.clone(), paths, None, storylight_catalog::Actor::User)
+pub async fn photo_export_run(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<String>, out_dir: Option<String>, long_edge: Option<u32>) -> Result<u64, String> {
+    // The Export screen (#954) names the folder and the size; the folder becomes the export folder and the newest of the recent ones.
+    if let Some(dir) = out_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        export_dest(&cat.0, Some(dir))?; // refused (a library folder, a relative one) before anything is remembered
+        let mut s = cat.0.settings();
+        s.remember_export_folder(dir);
+        cat.0.save_settings(&s).map_err(|e| format!("Could not remember the export folder: {e}"))?;
+    }
+    start_export(cat.0.clone(), paths, out_dir.as_deref(), long_edge, storylight_catalog::Actor::User)
+}
+
+/// How many of `paths` would find their name `<name>.jpg` already taken in `dir` (the Export screen says so before it starts: those are written as
+/// `<name>-2.jpg`, never over the file there). 0 for a folder that is not there yet.
+#[tauri::command]
+pub async fn export_name_clashes(dir: String, paths: Vec<String>) -> Result<usize, String> {
+    Ok(name_clashes(Path::new(dir.trim()), &paths))
+}
+
+fn name_clashes(dir: &Path, paths: &[String]) -> usize {
+    // two photos with one name in this export: the second is -2 inside the export itself, so a name counts once per photo that will find it taken
+    let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut n = 0;
+    for p in paths {
+        let stem = file_stem_as_stored(p);
+        let name = format!("{stem}.jpg").to_lowercase();
+        if dir.join(format!("{stem}.jpg")).exists() || !taken.insert(name) {
+            n += 1;
+        }
+    }
+    n
 }
 
 /// [`photo_export_run`]'s work, for the user's Export control and for Claude's `photo.export.run`. What Claude exported is
 /// recorded as one library history step when the task has written its files (undo sends them to the Recycle Bin, #55);
 /// the user's own exports are not history.
-pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>, actor: storylight_catalog::Actor) -> Result<u64, String> {
+pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>, long_edge: Option<u32>, actor: storylight_catalog::Actor) -> Result<u64, String> {
     use crate::tasks::{Active, Class, Resource, Spec};
+    if let Some(le) = long_edge {
+        if !(EXPORT_LONG_EDGE_MIN..=EXPORT_LONG_EDGE_MAX).contains(&le) {
+            return Err(format!("The long edge is {le} px: choose between {EXPORT_LONG_EDGE_MIN} and {EXPORT_LONG_EDGE_MAX}, or leave it out for the original size."));
+        }
+    }
     if paths.is_empty() {
         return Err("Choose at least one photo to export.".into());
     }
@@ -1292,15 +1371,20 @@ pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>
     };
     let active = Active::start(&Spec { kind: "export", label, resource: Resource::GpuDecode, class: Class::Action, total: 0, writes_disk: false, });
     let task = active.id();
+    *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(ExportStatus { task, total: paths.len(), ..Default::default() });
     let cancel = CancelFlag::default();
     RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push((task, cancel.clone()));
     crate::tasks::register_cancel(task, cancel.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let (mut written, mut problems) = (Vec::<String>::new(), Vec::<(String, String)>::new());
         let (mut base_done, mut base_total) = (0usize, 0usize);
-        for src in &paths {
+        for (i, src) in paths.iter().enumerate() {
+            status_edit(task, |s| {
+                s.index = i + 1;
+                s.current = src.clone();
+            });
             let mut last = (0usize, 0usize);
-            let result = export_photo(&cat, src, &dest_dir, JPEG_QUALITY, &cancel, &mut |done, total| {
+            let result = export_photo(&cat, src, &dest_dir, JPEG_QUALITY, long_edge, &cancel, &mut |done, total| {
                 crate::tasks::set_total(task, base_total + total);
                 crate::tasks::progress(task, base_done + done);
                 last = (done, total);
@@ -1309,18 +1393,28 @@ pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>
             base_done += last.1;
             base_total += last.1;
             match result {
-                Ok(e) => written.push(e.path.to_string_lossy().into_owned()),
+                Ok(e) => {
+                    let p = e.path.to_string_lossy().into_owned();
+                    status_edit(task, |s| s.written.push(p.clone()));
+                    written.push(p);
+                }
                 Err(Failure::Cancelled) => {
                     problems.push((src.clone(), "cancelled".into()));
+                    status_edit(task, |s| s.cancelled = true);
                     break;
                 }
                 Err(Failure::Failed(why)) => {
                     crate::applog::warn("export", &format!("{}: {why}", crate::applog::base(src)));
+                    status_edit(task, |s| s.problems.push((src.clone(), why.clone())));
                     problems.push((src.clone(), why));
                 }
             }
         }
         RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != task);
+        status_edit(task, |s| {
+            s.done = true;
+            s.cancelled |= cancel.is_set();
+        });
         let n = written.len();
         // What Claude wrote is one history step, so it can be undone; the files of a cancelled export are in it too.
         let unrecorded = actor == storylight_catalog::Actor::Assistant
@@ -1413,7 +1507,7 @@ mod tests {
         f.cat.develop_set(&f.src, r#"{"crop_left":0.25,"crop_right":0.25}"#).unwrap();
         f.cat.set_flag(&f.src, 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
         let cancel = CancelFlag::default();
-        let a = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, &cancel, &mut no_progress()).expect("exported");
+        let a = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, None, &cancel, &mut no_progress()).expect("exported");
         assert_eq!(a.path.file_name().unwrap(), "IMG_0001.jpg");
         assert_eq!((a.width, a.height), (600, 800), "the crop is half the width");
         let bytes = std::fs::read(&a.path).unwrap();
@@ -1422,10 +1516,46 @@ mod tests {
         let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
         assert!(has(b"xmpDM:pick=\"1\"") && has(b"ICC_PROFILE\0") && has(b"Exif\0\0"), "pick flag, profile and EXIF are in the file");
         assert!(engine_parked(), "the device is kept for the next export");
-        let b = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, &cancel, &mut no_progress()).expect("exported again");
+        let b = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, None, &cancel, &mut no_progress()).expect("exported again");
         assert_eq!(b.path.file_name().unwrap(), "IMG_0001-2.jpg", "the first file is left alone");
         assert_eq!(std::fs::read(&a.path).unwrap(), bytes);
         let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// #954: a Small export's long edge is what was asked for, the original's is the crop's, and a photo smaller than the ask is not enlarged.
+    #[test]
+    fn a_sized_export_has_the_asked_long_edge_and_is_never_enlarged() {
+        let _own = engine_test_lock();
+        if skip_without_gpu() {
+            return;
+        }
+        let f = fixture("sized");
+        let cancel = CancelFlag::default();
+        let small = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, Some(600), &cancel, &mut no_progress()).expect("exported small");
+        assert_eq!(small.width.max(small.height), 600, "the long edge is the one asked for");
+        assert_eq!((small.width, small.height), (600, 400), "the shape is kept");
+        let huge = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, Some(5000), &cancel, &mut no_progress()).expect("exported at 5000");
+        assert_eq!((huge.width, huge.height), (1200, 800), "a photo smaller than the ask stays as it is");
+        let orig = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, None, &cancel, &mut no_progress()).expect("exported original");
+        assert_eq!((orig.width, orig.height), (1200, 800), "the original size is the photo's");
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// #954: the Export screen counts the names that are already taken in the folder (those are written as -2, -3), a folder that is not there has none,
+    /// and two photos of one name in the same export count the second.
+    #[test]
+    fn the_name_clash_count_matches_what_is_in_the_folder() {
+        let dir = std::env::temp_dir().join(format!("sl-export-clash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("A.jpg"), b"x").unwrap();
+        std::fs::write(dir.join("B.jpg"), b"x").unwrap();
+        let p = |n: &str| format!("C:/shoot/{n}");
+        assert_eq!(name_clashes(&dir, &[p("A.cr2"), p("B.cr2"), p("C.cr2")]), 2);
+        assert_eq!(name_clashes(&dir, &[p("C.cr2")]), 0);
+        assert_eq!(name_clashes(&dir, &[p("C.cr2"), p("c.jpg")]), 1, "the second C of this export is -2 on its own");
+        assert_eq!(name_clashes(&dir.join("not-there"), &[p("A.cr2")]), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Stopped between tiles: the typed outcome and no file.
@@ -1463,7 +1593,7 @@ mod tests {
             return;
         }
         let f = fixture("cancel");
-        let r = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, &CancelFlag::default(), &mut |_, _| false);
+        let r = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, None, &CancelFlag::default(), &mut |_, _| false);
         assert!(matches!(r, Err(Failure::Cancelled)), "{r:?}");
         assert_eq!(std::fs::read_dir(&f.dest).unwrap().count(), 0, "nothing was written");
         assert!(engine_parked(), "the engine is still usable after a cancel");
@@ -1474,7 +1604,7 @@ mod tests {
     fn a_missing_or_unreadable_photo_is_a_plain_failure() {
         let _own = engine_test_lock();
         let f = fixture("missing");
-        let r = export_photo(&f.cat, "C:/nope/none.jpg", &f.dest, JPEG_QUALITY, &CancelFlag::default(), &mut no_progress());
+        let r = export_photo(&f.cat, "C:/nope/none.jpg", &f.dest, JPEG_QUALITY, None, &CancelFlag::default(), &mut no_progress());
         assert!(matches!(r, Err(Failure::Failed(_))), "{r:?}");
         let _ = std::fs::remove_dir_all(&f.dir);
     }

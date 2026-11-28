@@ -48,6 +48,20 @@ impl Queue {
     /// `path` is now the collection on screen and is about to run its own pass: stop every other running pass and put its
     /// collection on the paused list, newest first. Returns the flag that stops this pass.
     pub fn opened(&mut self, path: &str) -> Arc<AtomicBool> {
+        let k = self.open_state(path);
+        self.start(k, path)
+    }
+
+    /// [`Queue::opened`] for a collection that opens again while its own pass is still running (JW's 12-11 log: two opens 0.4 s apart ran two
+    /// passes, the second 11 s for 0 new, #994): the screen state is the same, but no second pass starts; `None` then.
+    pub fn opened_once(&mut self, path: &str) -> Option<Arc<AtomicBool>> {
+        let k = key(path);
+        let running = self.running.iter().any(|p| p.key == k);
+        let k = self.open_state(path);
+        (!running).then(|| self.start(k, path))
+    }
+
+    fn open_state(&mut self, path: &str) -> String {
         let k = key(path);
         let left: Vec<(String, String)> = self.running.iter().filter(|p| p.key != k).map(|p| (p.key.clone(), p.path.clone())).collect();
         for p in self.running.iter().filter(|p| p.key != k) {
@@ -65,7 +79,7 @@ impl Queue {
         self.open = Some(k.clone());
         self.open_exif_done = false;
         self.open_scan_done = false;
-        self.start(k, path)
+        k
     }
 
     fn start(&mut self, k: String, path: &str) -> Arc<AtomicBool> {
@@ -201,6 +215,10 @@ pub fn seed_from_catalog() {
 }
 
 /// The collection at `path` is on screen and starts its pass.
+pub fn opened_once(path: &str) -> Option<Arc<AtomicBool>> {
+    with(|q| q.opened_once(path))
+}
+
 pub fn opened(path: &str) -> Arc<AtomicBool> {
     with(|q| q.opened(path))
 }
@@ -325,6 +343,18 @@ mod tests {
         q.finished("E:/x/D", &d, true);
         q.scan_done("E:/x/D");
         assert_eq!(q.next_resume().map(|r| r.0), Some("E:/x/A".to_string()), "and it resumes again after D");
+    }
+
+    /// #994: a collection opened twice in quick succession (JW's 12-11 log, 0.4 s apart) runs one pass, not two.
+    #[test]
+    fn opening_a_collection_twice_runs_one_pass() {
+        let mut q = Queue::default();
+        let first = q.opened_once("E:/x/A");
+        assert!(first.is_some(), "the first open starts its pass");
+        assert!(q.opened_once("E:/x/a").is_none(), "the second open of the same collection starts none while that one runs");
+        let stop = first.unwrap();
+        q.finished("E:/x/A", &stop, true);
+        assert!(q.opened_once("E:/x/A").is_some(), "after it ended, an open starts a pass again");
     }
 
     /// With nothing open (Home, Develop) the paused passes run at once; a pass still finishing its last file is waited for.

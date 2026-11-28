@@ -306,6 +306,7 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         }
         // The work queue holds its chores back at red (work.rs): tell it, once per sample.
         crate::tasks::observe_health(&health);
+        crate::tasks::note_decode_band(crate::tasks::band_in(&health, crate::tasks::Resource::IndexCpu));
         crate::work::on_health(crate::tasks::band_in(&health, crate::tasks::Resource::IndexCpu), crate::tasks::disk_full());
 
         // Is background work on hold, and why? (tasks::throttle_for_job never runs a chore

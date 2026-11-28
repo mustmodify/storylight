@@ -33,9 +33,16 @@ pub struct Step {
 }
 
 pub fn plan(kinds: &[&str], runs: usize, with_build: bool) -> Vec<Step> {
+    plan_from(kinds, runs, 0, with_build)
+}
+
+/// [`plan`] for `runs` runs numbered from `offset`: a later chunk of one long measurement (a cold lease holds the machine 40 minutes at most). The
+/// run number also picks the slice of the photos and rotates the kinds, so chunks that do not overlap in runs read different photos and
+/// continue the rotation.
+pub fn plan_from(kinds: &[&str], runs: usize, offset: usize, with_build: bool) -> Vec<Step> {
     let conds: &[Condition] = if with_build { &[Condition::Idle, Condition::Build] } else { &[Condition::Idle] };
     let mut out = Vec::new();
-    for run in 0..runs {
+    for run in offset..offset + runs {
         for (ci, &cond) in conds.iter().enumerate() {
             let slice = run * 2 + ci;
             out.push(Step { kind: BASELINE.into(), cond, run, slice });
@@ -67,6 +74,21 @@ mod tests {
             }
         }
         assert_eq!(p.len(), 5 * 2 * 5);
+    }
+
+    #[test]
+    fn a_chunk_numbers_its_runs_and_slices_from_its_offset_and_shares_none_with_the_earlier_chunk() {
+        let first = plan_from(&KINDS, 2, 0, true);
+        let second = plan_from(&KINDS, 2, 3, true);
+        assert_eq!(first, plan(&KINDS, 2, true), "offset 0 is the plain plan");
+        assert!(second.iter().all(|s| (3..5).contains(&s.run)), "runs 3 and 4");
+        let slices = |p: &[Step]| p.iter().map(|s| s.slice).collect::<HashSet<_>>();
+        assert!(slices(&first).is_disjoint(&slices(&second)), "no photos read twice: {:?} {:?}", slices(&first), slices(&second));
+        // the rotation goes on from the run number, as in one long plan
+        let long = plan_from(&KINDS, 5, 0, true);
+        let tail: Vec<&Step> = long.iter().filter(|s| s.run >= 3).collect();
+        assert_eq!(tail.len(), second.len());
+        assert!(tail.iter().zip(&second).all(|(a, b)| *a == b), "chunk 2 is the tail of the long plan");
     }
 
     #[test]

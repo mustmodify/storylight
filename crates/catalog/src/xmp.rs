@@ -1265,6 +1265,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #933: Trained denoise is not a Lightroom setting. It rides in our own `storylight:Params` blob (so a sidecar read brings it back and never
+    /// clears it) and no `crs:` key is written for it, which Lightroom would not know.
+    #[test]
+    fn the_trained_denoise_switch_round_trips_in_the_params_and_has_no_crs_key() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-trained-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for on in [true, false] {
+            let media = dir.join(format!("IMG_{on}.CR3"));
+            let s = SidecarState { params_json: Some(format!(r#"{{"exposure":0.5,"trained_denoise":{on}}}"#)), ..state() };
+            write_sidecar(&media, &s).unwrap();
+            let text = std::fs::read_to_string(sidecar_path(&media)).unwrap();
+            assert!(!text.to_lowercase().contains("crs:trained") && !text.contains("TrainedDenoise"), "no Lightroom key for it: {text}");
+            let got: serde_json::Value = serde_json::from_str(&read_sidecar(&media).unwrap().params_json.unwrap()).unwrap();
+            assert_eq!(got["trained_denoise"].as_bool(), Some(on), "the switch comes back as it was: {got}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn roundtrip_read() {
         let dir = std::env::temp_dir().join(format!("sl-xmp-{}", std::process::id()));

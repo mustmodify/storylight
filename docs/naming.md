@@ -151,6 +151,7 @@ available, and rename that one, which is not always the newest.
 Answers not repeated here live in todo #537 (and the question store,
 `question_list`, once it reaches every session).
 | **marked for change**, the **change dot** (`markForChange` / `unmarkForChange`, `.change-dot`, ui/marks.js) | the small dot in a photo's top-left corner while an operation (Auto fix first; a preset or a paste later) is about to change it, gone when its change lands (#747) | JW, 2026-10-11: "when I select "auto fix" from a stack, the images that are to be fixed should show a dot in corner, call it the "marked for change" dot (presumably will be used again) that disappears when the operation is done." Checked 2026-10-11: no "change-dot" or "marked for change" elsewhere in ui/, docs/ or STYLE.md. |
+| **Trained denoise** (sentence case, like the app's other labels) | the noise reduction done by a trained (ML) model, #933: the checkbox in Develop's Noise reduction section, the paste group (off by default) and the Tasks row ("Trained denoise: 40%"); replaces the placeholder "Deep denoise" in everything a person or agent sees (labels, hover texts, MCP descriptions, docs); code identifiers (`deep_*`, the localdata folder `deep-denoise`) stay | store 218, asked as 282, 2026-11-21: "Just call it Trained Denoise or something indicating it's an ML model." (Tech Lead's ruling on the exact form). Off reloads the original in about 1 s, no second texture (no answer from JW, the default stands) |
 
 ## 6. Open
 
