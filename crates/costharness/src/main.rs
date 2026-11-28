@@ -15,6 +15,13 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // the red load's burner child (#1002): `--burn <threads> <seconds>`, nothing else runs
+    if args.first().map(String::as_str) == Some("--burn") {
+        let n: usize = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(1);
+        let secs: u64 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(60);
+        storylight_costharness::burn::burn(n, Duration::from_secs(secs));
+        return;
+    }
     let a = match parse(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -128,13 +135,14 @@ fn main() {
     }
     let gpu_raw = photos.as_ref().and_then(|p| p.first_raw());
     let s = if a.selftest {
-        Settings { runs: 2, items: 30, baseline: Duration::from_secs(1), build_cmd: None, out_dir: out_dir.clone(), working_path: scratch.clone(), catalog: None, low_priority: false, disk_files: Vec::new(), gpu_raw: None, warmup: Duration::from_millis(200), run_offset: 0 }
+        Settings { runs: 2, items: 30, baseline: Duration::from_secs(1), build_cmd: None, red_cmd: None, out_dir: out_dir.clone(), working_path: scratch.clone(), catalog: None, low_priority: false, disk_files: Vec::new(), gpu_raw: None, warmup: Duration::from_millis(200), run_offset: 0 }
     } else {
         Settings {
             runs: a.runs,
             items: a.items,
             baseline: Duration::from_secs(a.baseline_secs),
             build_cmd: a.build_cmd.clone(),
+            red_cmd: a.red_cmd.clone(),
             out_dir: out_dir.clone(),
             working_path: scratch.clone(),
             catalog: catalog.clone(),

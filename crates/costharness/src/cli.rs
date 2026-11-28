@@ -13,6 +13,9 @@ pub const USAGE: &str = "cost_harness: how much 1,000 of each kind of work slows
   --baseline-secs <n>   how long a probe-only run lasts (default 20)
   --build-cmd <cmd>     the command that is the build load, looped in PowerShell while the build-condition steps run;
                         without it only the idle condition is measured
+  --red-cmd <cmd>       the load for the red condition (#1002), looped like --build-cmd; a run's red steps are labelled red
+                        only if its probe-only baseline read red on the processor (else \"notred\")
+  --red-burners <n>     shorthand for --red-cmd: n CPU burner threads in a child process of this program (see docs/cost-harness.md)
   --out <dir>           where results go (default E:\\research\\980); a dated folder is made inside
   --priority <p>        normal | lowest: the priority the kinds' workers run at (default lowest, as the app's chore pool does)
   --run-offset <n>      number this run's runs from n (default 0): a later chunk of one long measurement reads other photos
@@ -32,6 +35,7 @@ pub struct Args {
     pub items: usize,
     pub baseline_secs: u64,
     pub build_cmd: Option<String>,
+    pub red_cmd: Option<String>,
     pub out: PathBuf,
     pub selftest: bool,
     pub list: bool,
@@ -44,6 +48,7 @@ pub struct Args {
 }
 
 pub fn parse(args: &[String]) -> Result<Args, String> {
+    let mut red_cmd: Option<String> = None;
     let (mut photos, mut kinds, mut build_cmd, mut out) = (None, Vec::new(), None, PathBuf::from(r"E:\research\980"));
     let (mut runs, mut items, mut baseline) = (None, None, None);
     let (mut quick, mut selftest, mut list) = (false, false, false);
@@ -61,6 +66,12 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
             "--items" => items = Some(number(a, value(a)?)?),
             "--baseline-secs" => baseline = Some(number(a, value(a)?)? as u64),
             "--build-cmd" => build_cmd = Some(value(a)?),
+            "--red-cmd" => red_cmd = Some(value(a)?),
+            "--red-burners" => {
+                let n = number(a, value(a)?)?;
+                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                red_cmd = Some(format!("& '{}' --burn {n} 600", exe.display()));
+            }
             "--out" => out = PathBuf::from(value(a)?),
             "--priority" => {
                 low_priority = match value(a)?.as_str() {
@@ -84,6 +95,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
         items: items.unwrap_or(if quick { 100 } else { 1000 }),
         baseline_secs: baseline.unwrap_or(if quick { 8 } else { 20 }),
         build_cmd,
+        red_cmd,
         out,
         selftest,
         list,
@@ -157,6 +169,14 @@ mod tests {
         assert_eq!(a.merge, vec![PathBuf::from(r"E:\a"), PathBuf::from(r"E:\b")]);
         assert!(p(&["--run-offset", "x"]).unwrap_err().contains("--run-offset"));
         assert!(p(&["--run-offset"]).unwrap_err().contains("--run-offset"));
+    }
+
+    #[test]
+    fn a_red_load_is_a_command_or_a_number_of_burners() {
+        assert!(p(&[]).unwrap().red_cmd.is_none());
+        assert_eq!(p(&["--red-cmd", "x"]).unwrap().red_cmd.as_deref(), Some("x"));
+        assert!(p(&["--red-burners", "12"]).unwrap().red_cmd.unwrap().ends_with("--burn 12 600"));
+        assert!(p(&["--red-burners", "0"]).unwrap_err().contains("--red-burners"));
     }
 
     #[test]

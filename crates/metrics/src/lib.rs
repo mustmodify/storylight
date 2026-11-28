@@ -219,6 +219,12 @@ fn score_processor(busy: f32) -> Score {
     Score::from_points(4.0 * (1.0 - ramp(busy, 10.0, 90.0)))
 }
 
+/// The band the processor score alone gives for `busy` (average across cores, 0..=100): red from about 76% busy. Public so the cost
+/// harness (#1002) can refuse to call a load "red" when the machine did not reach it; it is the same function the health score uses.
+pub fn processor_band(busy: f32) -> Band {
+    score_processor(busy).band()
+}
+
 /// Score memory the same way [`score_storage`] scores the disk: the **better**
 /// of a free-*fraction* ramp and an absolute free-**GiB** ramp (#47d).
 ///
@@ -476,6 +482,17 @@ impl Monitor {
 
 #[cfg(test)]
 mod tests {
+    /// #1002: the cost harness's red floor is the health score's own processor term, not a copy: the same band at every busy %.
+    #[test]
+    fn processor_band_is_the_health_scores_own_processor_band() {
+        for busy in 0..=100 {
+            let b = busy as f32;
+            assert_eq!(processor_band(b), score_processor(b).band(), "{busy}%");
+        }
+        assert_eq!(processor_band(95.0), Band::Red);
+        assert_ne!(processor_band(31.0), Band::Red);
+    }
+
     #[test]
     fn gib_is_shown_to_one_decimal_so_a_small_disk_does_not_read_zero() {
         assert_eq!(super::gib(15 * (1 << 30) + (1 << 29)), "15.5");

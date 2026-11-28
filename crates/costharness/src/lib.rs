@@ -3,6 +3,7 @@
 //! settings (see [`guard`]). How to run it, and when to re-run it: docs/cost-harness.md.
 
 pub mod buildload;
+pub mod burn;
 pub mod catprobe;
 pub mod class;
 pub mod diskprobe;
