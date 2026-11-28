@@ -2727,6 +2727,14 @@
               <input type="checkbox" id="rcd-export" />
               <label for="rcd-export" style="margin:0">Use RCD in full-size exports, and exports larger than full size</label>
             </div>
+            <div class="field">
+              <label>Trained denoise</label>
+              <div class="dest">The cleaned pictures are kept so a photo you turned Trained denoise on for shows cleaned at once. The oldest-used go first once they pass 10 GB. Clear sends them to the Recycle Bin; an export makes a cleaned picture again when it needs one.</div>
+              <div class="row" style="margin-top:6px">
+                <span class="dest" id="trained-cache-size" style="flex:1;align-self:center"></span>
+                <button type="button" class="btn" id="trained-cache-clear" disabled>Clear</button>
+              </div>
+            </div>
           </section>
 
           <section class="settings-pane" data-section="export" hidden>

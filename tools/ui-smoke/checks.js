@@ -17850,6 +17850,40 @@
       }
     }
 
+    // --- #933 S6: Settings > Image quality > Trained denoise: what the kept pictures hold, and Clear (asks first; the bin, not a delete) -----------------
+    {
+      const savedAsk = askUser, had = Object.prototype.hasOwnProperty.call(window.__SL_CANNED, "trained_denoise_cache"), was = window.__SL_CANNED.trained_denoise_cache;
+      const sent = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      try {
+        window.__SL_CANNED.trained_denoise_cache = { bytes: 2400000000, max_bytes: 10000000000 };
+        window.__SL_CANNED.trained_denoise_cache_clear = { removed: 12, bytes: 2400000000 };
+        const pane = document.querySelector('.settings-pane[data-section="quality"]');
+        const out = document.getElementById("trained-cache-size"), btn = document.getElementById("trained-cache-clear");
+        fillSettingsForm();
+        await new Promise((r) => setTimeout(r, 60));
+        ok("Image quality has a Trained denoise row with what is kept and a Clear button, saying it goes to the Recycle Bin", !!out && pane.contains(btn) && /Recycle Bin/.test(pane.textContent) && /2\.4 GB kept/.test(out.textContent) && !btn.disabled, out && out.textContent);
+        let asked = null;
+        askUser = async (msg) => { asked = msg; return false; };
+        const n0 = sent("trained_denoise_cache_clear").length;
+        btn.click();
+        await new Promise((r) => setTimeout(r, 30));
+        ok("Clear asks first, with the size and the Recycle Bin", /2\.4 GB/.test(asked || "") && /Recycle Bin/.test(asked || ""), String(asked));
+        ok("...and a No clears nothing", sent("trained_denoise_cache_clear").length === n0);
+        askUser = async () => true;
+        window.__SL_CANNED.trained_denoise_cache = { bytes: 0, max_bytes: 10000000000 };
+        btn.click();
+        await new Promise((r) => setTimeout(r, 80));
+        ok("a Yes clears once", sent("trained_denoise_cache_clear").length === n0 + 1);
+        ok("...and the size and the button follow", /None kept/.test(out.textContent) && btn.disabled, out.textContent);
+      } catch (e) {
+        results.push({ name: "Trained denoise cache row (threw)", pass: false, detail: String((e && e.stack) || e) });
+      } finally {
+        askUser = savedAsk;
+        if (had) window.__SL_CANNED.trained_denoise_cache = was; else delete window.__SL_CANNED.trained_denoise_cache;
+        delete window.__SL_CANNED.trained_denoise_cache_clear;
+      }
+    }
+
     // --- #864 slice 2: the Auto button and its card in Develop; the options are ONE choice for every way into Auto ---------------------------------------
   section("the Auto button and card", () => {
     const mark = window.__SL_CALLS.length;

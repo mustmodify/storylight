@@ -140,7 +140,7 @@ impl<M: EncodedModel> Denoiser for SensorDenoiser<M> {
         match (self.restore_sigma, self.reference.take()) {
             (Some(sigma), Some(reference)) => {
                 ensure!(reference.len() == out.len(), "the reference is {} values for a tile of {}", reference.len(), out.len());
-                Ok(crate::restore::restore(&out, &reference, sigma))
+                Ok(crate::restore::restore_masked(&out, tile, &reference, sigma, self.wb))
             }
             (Some(_), None) => bail!("a restore is asked for and the tile has no reference level"),
             _ => Ok(out),
