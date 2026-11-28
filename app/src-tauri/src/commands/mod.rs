@@ -43,6 +43,7 @@ pub mod photo_delete;
 pub mod photo_remove;
 pub mod photo_export;
 pub mod handlers;
+pub mod mcp_tools;
 pub mod queries;
 pub mod vibe;
 pub mod stack;
@@ -111,6 +112,8 @@ pub enum Store {
     Tasks,
     /// The app's own files outside the library: logs, traces, the flight recorder.
     Logs,
+    /// Something of the user's outside Storylight's own folders and the photos: the OS clipboard, another program's config.
+    Outside,
 }
 
 /// Whose is the result: somebody's decision, which only they can make again, or something worked out from other things.
@@ -478,6 +481,34 @@ mod tests {
         }
     }
 
+    /// #988 sha 4: `crates/mcp-proxy/tools.json` (the relay's fallback list) is what `mcp_tools::TOOLS` writes: the tools' names, descriptions and schemas
+    /// are written once. With `STORYLIGHT_WRITE_TOOLS=1` the test writes the file instead of comparing. The facts of each tool agree as the rows' do.
+    #[test]
+    fn the_tools_file_is_what_the_table_writes() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/mcp-proxy/tools.json");
+        let want = mcp_tools::tools_json();
+        if std::env::var_os("STORYLIGHT_WRITE_TOOLS").is_some() {
+            std::fs::write(&path, serde_json::to_string_pretty(&want).unwrap() + "\n").unwrap();
+        }
+        let have: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(have, want, "crates/mcp-proxy/tools.json is not what commands/mcp_tools.rs says: regenerate it (see that file's header)");
+        let mut names: Vec<_> = mcp_tools::TOOLS.iter().map(|t| t.name).collect();
+        names.sort();
+        assert!(names.windows(2).all(|w| w[0] != w[1]), "a tool is listed twice");
+        for t in mcp_tools::TOOLS {
+            let e = t.effects;
+            if e.writes.is_empty() {
+                assert!(e.kept == Kept::Recomputable && e.undo == Undo::Not, "'{}' writes nothing, so nothing of it is kept or undone", t.name);
+            }
+            if e.undo == Undo::Undoable {
+                assert!(e.writes.contains(&Store::Catalog) && e.kept == Kept::Decision, "'{}' is undoable, so it writes the catalog as a decision", t.name);
+            }
+            if t.name.ends_with("_get") || t.name.ends_with("_list") {
+                assert!(e.kept == Kept::Recomputable && !e.writes.iter().any(|w| matches!(w, Store::Catalog | Store::PhotoFiles)), "'{}' only reads", t.name);
+            }
+        }
+    }
+
     /// #988 sha 3b: `handlers::HANDLERS` is the list of `generate_handler!` in main.rs, entry for entry, so a handler cannot be added without its
     /// facts and a table entry cannot outlive its handler; and each entry's facts agree with each other as the rows' do.
     #[test]
@@ -549,7 +580,7 @@ mod tests {
             .unwrap()
             .lines()
             .filter_map(|l| l.strip_prefix("pub mod ").map(|m| m.trim_end_matches(';').to_string()))
-            .filter(|m| m != "list")
+            .filter(|m| !matches!(m.as_str(), "list" | "handlers" | "mcp_tools")) // tables: their words name the calls, they make none
             .collect();
         for m in &modules {
             if reaches(m) {
