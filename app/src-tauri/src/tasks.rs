@@ -95,7 +95,7 @@ fn emit(force: bool) {
     match EMITS.step(now_ms(), force) {
         Step::Send => send_changed(),
         Step::Trail(wait) => {
-            let _ = std::thread::Builder::new().name("tasks-emit".into()).spawn(move || {
+            let _ = crate::spawn::spawn_named("tasks-emit", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
                 std::thread::sleep(Duration::from_millis(wait));
                 EMITS.trail_done(now_ms()); // stamps the time first, so an emit arriving now is inside the window, and only then lets another trailing one be asked for
                 send_list();

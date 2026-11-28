@@ -4307,9 +4307,7 @@ pub fn serve_pipe(ctx: McpCtx) {
         // when the client disconnects closes this instance.
         let file = unsafe { std::fs::File::from_raw_handle(handle.0 as _) };
         let conn_ctx = ctx.clone();
-        let spawned = std::thread::Builder::new()
-            .name("mcp-conn".into())
-            .spawn(move || serve_conn(file, &conn_ctx));
+        let spawned = crate::spawn::spawn_named("mcp-conn", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || serve_conn(file, &conn_ctx));
         if let Err(e) = spawned {
             crate::applog::warn("sys", &format!("MCP connection thread failed: {e}"));
         }
@@ -4431,7 +4429,7 @@ fn serve_lines_watched(reader: impl std::io::BufRead, writer: impl Write + Send 
                 let (writer, running, ctx, idle_call) = (writer.clone(), running.clone(), ctx.clone(), idle.clone());
                 let outstanding = crate::mcp_calls::begin(conn);
                 idle.call_started();
-                let spawned = std::thread::Builder::new().name("mcp-call".into()).spawn(move || {
+                let spawned = crate::spawn::spawn_named("mcp-call", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
                     let reply = respond_cancellable(&msg, &ctx, &flag, task.as_ref().map(|t| t.id()));
                     running.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
                     if let Some(task) = task {

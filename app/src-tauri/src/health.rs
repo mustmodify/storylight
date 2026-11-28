@@ -119,9 +119,7 @@ fn listen_for_freezes() {
 pub fn init(app: tauri::AppHandle, working_path: std::path::PathBuf) {
     listen_for_freezes();
     crate::tasks::adopt_throttle_gauges();
-    std::thread::Builder::new()
-        .name("storylight-health".into())
-        .spawn(move || run(app, working_path))
+    crate::spawn::spawn_named("storylight-health", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || run(app, working_path))
         .expect("spawn storylight-health monitor");
 }
 

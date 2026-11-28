@@ -102,7 +102,7 @@ pub fn wait() {
 
 /// Start the safety net: the hold lifts after [`MAX_HOLD`] whatever the page does. Called once, at launch.
 pub fn start() {
-    let _ = std::thread::Builder::new().name("splash-hold".into()).spawn(|| {
+    let _ = crate::spawn::spawn_named("splash-hold", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, || {
         std::thread::sleep(MAX_HOLD);
         done("no word from the page in 20 s");
     });
@@ -121,7 +121,7 @@ pub const SHOW_BY: Duration = Duration::from_millis(2500);
 /// window (JW 2026-11-21, after a launch that showed 2.2 s of black). The page shows it once the still is in place (`splash_shown`);
 /// this shows it at SHOW_BY if that never comes. Showing a shown window does nothing.
 pub fn show_by_deadline(app: tauri::AppHandle) {
-    let _ = std::thread::Builder::new().name("splash-show".into()).spawn(move || {
+    let _ = crate::spawn::spawn_named("splash-show", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
         std::thread::sleep(SHOW_BY);
         if let Some(w) = tauri::Manager::get_webview_window(&app, "main") {
             if !w.is_visible().unwrap_or(true) {
