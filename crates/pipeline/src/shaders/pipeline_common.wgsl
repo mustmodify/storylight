@@ -466,8 +466,9 @@ var<private> view_lod: f32 = 0.0;
 // variance, done here with one extra mip tap instead of a separate
 // box-filter pass.
 fn edge_aware_dark(suv: vec2<f32>) -> f32 {
-    let coarse = textureSampleLevel(img, samp, suv, LOD_DEHAZE_LOCAL).rgb;
-    let sharp = textureSampleLevel(img, samp, suv, LOD_DEHAZE_SHARP).rgb;
+    // the pyramid carries what is below black too (#999): the dark channel and the edge read light >= 0, as before
+    let coarse = max(textureSampleLevel(img, samp, suv, LOD_DEHAZE_LOCAL).rgb, vec3<f32>(0.0));
+    let sharp = max(textureSampleLevel(img, samp, suv, LOD_DEHAZE_SHARP).rgb, vec3<f32>(0.0));
     let dark_coarse = min(coarse.r, min(coarse.g, coarse.b));
     let dark_sharp = min(sharp.r, min(sharp.g, sharp.b));
     let edge = distance(coarse, sharp);
@@ -488,7 +489,7 @@ fn edge_aware_dark(suv: vec2<f32>) -> f32 {
 // space.
 fn local_contrast_ratio(raw_luma: f32, suv: vec2<f32>, lod: f32) -> f32 {
     let blurred = textureSampleLevel(img, samp, suv, lod + view_lod).rgb;
-    let bl = luma(blurred);
+    let bl = max(luma(blurred), 0.0); // the blur may sit below black now (#999)
     return clamp((raw_luma + 0.003) / (bl + 0.003), 0.2, 5.0);
 }
 
@@ -666,7 +667,7 @@ fn dehaze_adaptive(c: vec3<f32>, raw: vec3<f32>, suv: vec2<f32>, amt: f32) -> ve
     // Atmospheric light: a near-global (coarse-LOD), brightened blur sample.
     // Not the true "top 0.1% of the dark channel" search, but adapts to this
     // photo's actual sky/haze colour instead of a fixed constant.
-    let coarse = textureSampleLevel(img, samp, suv, LOD_ATMOSPHERE).rgb;
+    let coarse = max(textureSampleLevel(img, samp, suv, LOD_ATMOSPHERE).rgb, vec3<f32>(0.0));
     let atmosphere = clamp(coarse * 1.35, vec3<f32>(0.15), vec3<f32>(1.0));
     let a_luma = max(luma(atmosphere), 0.05);
 
