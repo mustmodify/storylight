@@ -40,8 +40,6 @@ base64 = "0.22"
 # already in the tree via tauri.
 tokio = { version = "1", features = ["sync", "time"] }
 
-[dev-dependencies]
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time"] }
 # Reads the written JPEG's size in mcp.rs frame_render; also builds the test
 # fixtures (the grouping-marker tests write small JPEGs).
 image = "0.25"
@@ -71,3 +69,8 @@ features = [
     "Win32_System_DataExchange",
     "Win32_System_Memory",
 ]
+
+# Test-only (ranked_gate.rs tests drive async acquires). Last in the file: a table header here
+# swallows every plain dependency below it, which a test build does not notice and a release build does.
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time"] }
