@@ -2781,7 +2781,20 @@ impl QualityPass {
     /// A pass over the media files directly under `dir`, with the collection's
     /// `stacks`. Also returns the files to measure, in name order.
     pub fn new(dir: &str, stacks: &[Vec<StackFrame>]) -> (QualityPass, Vec<PathBuf>) {
-        let files = media_under(dir, &Default::default());
+        Self::new_only(dir, stacks, None)
+    }
+
+    /// [`QualityPass::new`] over only the stacks that hold one of the `only` frames (a burst is judged together, so the whole stack is
+    /// measured), plus each of those frames that is in no stack. `None` is every frame (#994: one frame's new raw verdict re-scored 207).
+    pub fn new_only(dir: &str, stacks: &[Vec<StackFrame>], only: Option<&std::collections::HashSet<String>>) -> (QualityPass, Vec<PathBuf>) {
+        let mut files = media_under(dir, &Default::default());
+        if let Some(only) = only {
+            let mut allowed: std::collections::HashSet<&str> = only.iter().map(|n| n.as_str()).collect();
+            for stack in stacks.iter().filter(|s| s.iter().any(|(n, _)| only.contains(n))) {
+                allowed.extend(stack.iter().map(|(n, _)| n.as_str()));
+            }
+            files.retain(|p| p.file_name().is_some_and(|n| allowed.contains(n.to_string_lossy().as_ref())));
+        }
         let names: std::collections::HashSet<String> =
             files.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
         let mut stack_of = std::collections::HashMap::new();
@@ -3417,6 +3430,24 @@ mod quality_pass_tests {
 
     fn name_of(p: &Path) -> String {
         p.file_name().unwrap().to_string_lossy().into_owned()
+    }
+
+    /// #994: a pass over the frames of one stack (a new raw verdict for one of them) measures that stack and the named lone frames, not the
+    /// collection.
+    #[test]
+    fn a_pass_for_named_frames_measures_only_their_stacks() {
+        let dir = three_frames("quality-pass-only");
+        let mut names: Vec<String> = media_under(&dir, &Default::default()).iter().map(|p| name_of(p)).collect();
+        names.sort();
+        let stacks = vec![vec![(names[0].clone(), Some(100)), (names[2].clone(), Some(101))]];
+        let only: std::collections::HashSet<String> = [names[2].clone()].into();
+        let (_, todo) = QualityPass::new_only(&dir, &stacks, Some(&only));
+        let got: Vec<String> = todo.iter().map(|p| name_of(p)).collect();
+        assert_eq!(got, vec![names[0].clone(), names[2].clone()], "the whole burst, and not the lone frame");
+        let lone: std::collections::HashSet<String> = [names[1].clone()].into();
+        let (_, todo) = QualityPass::new_only(&dir, &stacks, Some(&lone));
+        assert_eq!(todo.iter().map(|p| name_of(p)).collect::<Vec<_>>(), vec![names[1].clone()]);
+        assert_eq!(QualityPass::new_only(&dir, &stacks, None).1.len(), 3, "no list is every frame");
     }
 
     /// #45 B2: a stack's frames come out together when its last frame is recorded,
