@@ -10,7 +10,7 @@ use storylight_bus::{bus, Receiver};
 use storylight_catalog::{Actor, Catalog};
 
 use super::{auto, backdrop, caption, cover, develop, flag, hdr, hdr_mosaic, hdr_region, history, label, look_match, mask, models, name, order, vibe, score, shortlist, stack, sync, tag};
-use super::{collection, collection_privacy, label_name, overflow, photo_collection, photo_delete, photo_export, photo_remove, timeline};
+use super::{collection, collection_privacy, label_name, overflow, photo_collection, photo_delete, photo_export, photo_remove, queries, timeline};
 use super::{Agent, Binding, CommandSpec, Ctx, Effects, Kept, Run, Store, Undo, execute};
 
 /// The MCP tool name for a command id: noun first, dots as underscores.
@@ -937,6 +937,83 @@ pub static COMMANDS: &[CommandSpec] = &[
         },
         mcp: Some(TASK_CANCEL_AGENT),
         effects: Effects { reads: &[Store::Tasks], writes: &[Store::Tasks], kept: Kept::Decision, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "photo.caption.get",
+        label: "A photo's caption",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#,
+        enabled: always,
+        run: queries::caption_get,
+        mcp: None,
+        effects: Effects::CATALOG_QUERY,
+    },
+    CommandSpec {
+        id: "photo.tags.list",
+        label: "Tags of photos",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"}}},"required":["paths"]}"#,
+        enabled: always,
+        run: queries::tags_list,
+        mcp: None,
+        effects: Effects::CATALOG_QUERY,
+    },
+    CommandSpec {
+        id: "tag.vocabulary.list",
+        label: "Tag words",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{}}"#,
+        enabled: always,
+        run: queries::vocabulary_list,
+        mcp: None,
+        effects: Effects { reads: &[], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "crop.hints.get",
+        label: "Where the eyes and faces are",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"}}},"required":["paths"]}"#,
+        enabled: always,
+        run: queries::crop_hints_get,
+        mcp: None,
+        effects: Effects { reads: &[Store::Cache], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "develop.edit.get",
+        label: "A photo's stored edit",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#,
+        enabled: always,
+        run: queries::edit_get,
+        mcp: None,
+        effects: Effects::CATALOG_QUERY,
+    },
+    CommandSpec {
+        id: "photo.shot.get",
+        label: "How a shot was taken",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#,
+        enabled: always,
+        run: queries::shot_get,
+        mcp: None,
+        effects: Effects { reads: &[Store::PhotoFiles], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
+    },
+    CommandSpec {
+        id: "camera.profiles.list",
+        label: "Colour profiles of a camera",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"model":{"type":"string"}},"required":["model"]}"#,
+        enabled: always,
+        run: queries::profiles_list,
+        mcp: None,
+        effects: Effects { reads: &[Store::Cache], writes: &[], kept: Kept::Recomputable, undo: Undo::Not },
     },
 ];
 

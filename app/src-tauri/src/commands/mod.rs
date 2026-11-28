@@ -42,6 +42,7 @@ pub mod photo_collection;
 pub mod photo_delete;
 pub mod photo_remove;
 pub mod photo_export;
+pub mod queries;
 pub mod vibe;
 pub mod stack;
 pub mod collection;

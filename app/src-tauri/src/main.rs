@@ -563,9 +563,7 @@ struct OpenResult {
 /// pixel decode); empty for a non-raw or an unreadable file.
 #[tauri::command]
 async fn photo_shot_info(path: String) -> Result<Vec<(String, String)>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        storylight_ingest::capture::read_shot_info(&PathBuf::from(&path)).unwrap_or_default()
-    })
+    tauri::async_runtime::spawn_blocking(move || commands::queries::shot_rows(&path))
     .await
     .map_err(|e| e.to_string())
 }
@@ -575,9 +573,7 @@ async fn photo_shot_info(path: String) -> Result<Vec<(String, String)>, String> 
 /// wait holds up nothing but the dropdown's contents.
 #[tauri::command]
 async fn list_profiles(model: String) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        storylight_pipeline::profile_names(storylight_pipeline::dcp::for_camera(&model))
-    })
+    tauri::async_runtime::spawn_blocking(move || commands::queries::profiles_of(&model))
     .await
     .map_err(|e| e.to_string())
 }
@@ -737,26 +733,14 @@ fn develop_peek(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Opt
 /// collection or stack matches besides filenames (#691). Photos with no tag are left out.
 #[tauri::command(async)]
 fn frames_tags(cat: tauri::State<'_, CatalogState>, paths: Vec<String>) -> std::collections::HashMap<String, Vec<String>> {
-    let mut out = std::collections::HashMap::new();
-    for p in paths {
-        let (exif, stats) = cat.0.photo_record(&p).ok().flatten().map(|r| (r.exif_json, r.stats_json)).unwrap_or_default();
-        let corrections = library_cmds::tag_corrections_of(&cat.0, &p);
-        let tags = storylight_library::tags::FrameTags::stored(&p, exif.as_deref(), stats.as_deref(), &corrections).all();
-        if !tags.is_empty() {
-            out.insert(storylight_catalog::pathkey::canon(&p), tags);
-        }
-    }
-    out
+    commands::queries::tags_of(&cat.0, &paths)
 }
 
 /// Where the eyes, faces and heads are in some photos, from the detections already stored (#758), by canonical path: what
 /// a cropped thumbnail keeps inside. Photos with nothing stored are left out (nothing is decoded or detected here).
 #[tauri::command(async)]
 fn crop_hints(paths: Vec<String>) -> std::collections::HashMap<String, storylight_library::CropHints> {
-    paths
-        .into_iter()
-        .filter_map(|p| storylight_library::crop_hints(&p).map(|h| (storylight_catalog::pathkey::canon(&p), h)))
-        .collect()
+    commands::queries::hints_of(paths)
 }
 
 /// The words the Tags card's "+" chip suggests (#691): each kind's vocabulary and the detector's classes.
@@ -768,7 +752,7 @@ fn tag_vocabulary() -> Vec<String> {
 /// A photo's caption (#529), or null: what the Info card's caption field shows. Reads only.
 #[tauri::command(async)]
 fn photo_caption_get(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Option<String>, String> {
-    cat.0.transaction(|tx| tx.caption_of(&path)).map_err(|e| e.to_string())
+    commands::queries::caption_of(&cat.0, &path)
 }
 
 /// An open's decode, in two steps: the stored edit (it settles which profile to
