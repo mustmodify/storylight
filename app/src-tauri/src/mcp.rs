@@ -257,14 +257,11 @@ fn fill_current_photo(msg: &Value, ctx: &McpCtx) -> Option<Result<(Value, String
     Some(Ok((filled, format!("No ids given, so this used the photo open in Storylight: {used} in {collection} (collection_id {id})."))))
 }
 
-/// The tool definitions (name, description, input schema) are data, kept in
-/// `crates/mcp-proxy/tools.json` — the one copy. The relay compiles in the same
-/// file as its while-the-app-is-down fallback, so the two cannot drift. Adding a
-/// tool = an entry there plus an arm in `respond`'s `tools/call` match.
-const TOOLS_JSON: &str = include_str!("../../../crates/mcp-proxy/tools.json");
-
+/// The tool definitions (name, description, input schema) are `commands::mcp_tools::TOOLS`, with the facts of each (#988). The relay's
+/// fallback list, `crates/mcp-proxy/tools.json`, is written from the same table and a test keeps it equal. Adding a tool = an entry there
+/// (and that file rewritten) plus an arm in `respond`'s `tools/call` match.
 fn tools() -> Value {
-    serde_json::from_str(TOOLS_JSON).expect("crates/mcp-proxy/tools.json is valid JSON")
+    crate::commands::mcp_tools::tools_json()
 }
 
 /// The tools a session is offered: every tool in `tools.json` (the queries and
