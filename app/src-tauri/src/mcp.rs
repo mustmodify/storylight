@@ -4429,7 +4429,9 @@ fn serve_lines_watched(reader: impl std::io::BufRead, writer: impl Write + Send 
                     task
                 });
                 let (writer, running, ctx, idle_call) = (writer.clone(), running.clone(), ctx.clone(), idle.clone());
-                let outstanding = crate::mcp_calls::begin(conn);
+                // what the call is about, for place 4 (#986 A3-0): in memory, for as long as the call is outstanding
+                let subject = crate::mcp_calls::subject_of(msg.pointer("/params/arguments").unwrap_or(&Value::Null), &|id| collection_dir(&ctx.catalog, id).ok());
+                let outstanding = crate::mcp_calls::begin_with(conn, subject);
                 idle.call_started();
                 let spawned = std::thread::Builder::new().name("mcp-call".into()).spawn(move || {
                     let reply = respond_cancellable(&msg, &ctx, &flag, task.as_ref().map(|t| t.id()));
