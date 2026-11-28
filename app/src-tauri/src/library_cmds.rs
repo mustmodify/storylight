@@ -2274,83 +2274,6 @@ pub async fn library_image_stats(cat: tauri::State<'_, CatalogState>, path: Stri
     .map_err(|e| e.to_string())
 }
 
-/// Carve a set of frames into a new stack within the same collection.
-#[tauri::command]
-pub async fn library_new_stack(
-    cat: tauri::State<'_, CatalogState>,
-    path: String,
-    files: Vec<String>,
-    name: Option<String>,
-    params: Option<lib::StackingParams>,
-) -> Result<Vec<lib::Grouping>, String> {
-    if files.is_empty() {
-        return Err("No photos selected.".into());
-    }
-    let cat = cat.0.clone();
-    crate::tasks::blocking(move || {
-        // Make sure the collection is registered (a no-op when it already is) so
-        // the stack has a row to hang off.
-        let folder_name = ing::pathkey::display_name(&path);
-        cat.collection_add(&path, &folder_name, "registered").map_err(err)?;
-        cat.stack_create(&path, &files, name.as_deref()).map_err(err)?;
-        crate::bus_bridge::publish(
-            "stack/created",
-            serde_json::json!({ "path": path.clone(), "count": files.len(), "name": name }),
-        );
-        scan_now(&cat, &path, params)
-    })
-    .await
-}
-
-/// Dissolve a manual stack back into automatic clustering. `files` identifies it
-/// (any of its frames); the stack containing them for this collection is removed.
-#[tauri::command]
-pub async fn library_dissolve_stack(
-    cat: tauri::State<'_, CatalogState>,
-    path: String,
-    files: Vec<String>,
-    params: Option<lib::StackingParams>,
-) -> Result<Vec<lib::Grouping>, String> {
-    let cat = cat.0.clone();
-    crate::tasks::blocking(move || {
-        cat.stack_dissolve_containing(&path, &files).map_err(err)?;
-        crate::bus_bridge::publish(
-            "stack/dissolved",
-            serde_json::json!({ "path": path.clone(), "count": files.len() }),
-        );
-        scan_now(&cat, &path, params)
-    })
-    .await
-}
-
-/// The name a folder is registered under: its last component, or the whole path for a drive
-/// root or a share root, which have none.
-fn registered_name(path: &str) -> String {
-    ing::pathkey::display_name(path)
-}
-
-/// Register an existing folder as a library collection, and every folder under it that holds photos as a nested
-/// collection (a background task; the notice says how many, #324).
-#[tauri::command(async)]
-pub fn library_add_collection(
-    cat: tauri::State<'_, CatalogState>,
-    path: String,
-) -> Result<lib::Collection, String> {
-    add_collection_core(&cat.0, &path)
-}
-
-/// [`library_add_collection`] without the Tauri state.
-pub(crate) fn add_collection_core(cat: &std::sync::Arc<storylight_catalog::Catalog>, path: &str) -> Result<lib::Collection, String> {
-    let p = PathBuf::from(path);
-    if !p.is_dir() {
-        return Err(format!("Not a folder: {path}"));
-    }
-    let name = registered_name(path);
-    cat.collection_add(path, &name, "registered").map_err(err)?;
-    start_walk(cat.clone(), path.to_string());
-    Ok(lib::describe_collection(path, &name, None))
-}
-
 /// The bus fact a walk announces when it ends: `{ root, count, cancelled }`.
 pub const COLLECTIONS_FOUND: &str = "library/collections.found";
 
@@ -3904,10 +3827,10 @@ mod path_spelling_tests {
     /// ("Folder has no name").
     #[test]
     fn a_drive_root_or_share_root_is_registered_under_its_own_name() {
-        assert_eq!(registered_name(r"E:\Photos\Shoot"), "Shoot");
-        assert_eq!(registered_name(r"E:\"), "E:");
-        assert_eq!(registered_name("E:/"), "E:");
-        assert!(!registered_name(r"\server\photos").is_empty());
+        assert_eq!(ing::pathkey::display_name(r"E:\Photos\Shoot"), "Shoot");
+        assert_eq!(ing::pathkey::display_name(r"E:\"), "E:");
+        assert_eq!(ing::pathkey::display_name("E:/"), "E:");
+        assert!(!ing::pathkey::display_name(r"\server\photos").is_empty());
         assert!(std::path::Path::new(r"E:\").file_name().is_none(), "why the old file_name() lookup refused it");
     }
 
@@ -4098,7 +4021,10 @@ mod walk_tests {
             std::fs::write(parent.join(dir).join(file), b"raw").unwrap();
         }
         let cat = std::sync::Arc::new(storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
-        add_collection_core(&cat, &parent.to_string_lossy()).unwrap();
+        // what the Add-collection row does: register the folder itself (the user's own add), then walk below it
+        let parent_s = parent.to_string_lossy().into_owned();
+        cat.collection_add(&parent_s, &ing::pathkey::display_name(&parent_s), "registered").unwrap();
+        start_walk(cat.clone(), parent_s);
         let rows = || {
             let walked = cat.walked_collections().unwrap();
             let mut v: Vec<(String, bool)> = cat.collections().unwrap().into_iter().map(|c| (c.1, walked.contains(&c.0))).collect();
