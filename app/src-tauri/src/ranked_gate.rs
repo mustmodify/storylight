@@ -40,6 +40,9 @@ struct Queued {
 
 pub struct RankedGate {
     limit: usize,
+    /// How many permits may be in use for a request about this photo to be served (#983 D1): read live, so it can rise or fall with the
+    /// machine's health. None: the gate's own number for everyone.
+    limit_for: Option<fn(Option<&str>) -> usize>,
     in_flight: AtomicUsize,
     next_arrival: AtomicU64,
     waiters: Mutex<Vec<Queued>>,
@@ -60,7 +63,12 @@ impl Drop for RankedPermit {
 
 impl RankedGate {
     pub const fn new(limit: usize, rank: RankFn, cap: u32) -> RankedGate {
-        RankedGate { limit, in_flight: AtomicUsize::new(0), next_arrival: AtomicU64::new(0), waiters: Mutex::new(Vec::new()), rank, cap }
+        Self::new_with(limit, rank, cap, None)
+    }
+
+    /// A gate whose limit depends on the request's photo and the live state (#983 D1). `limit` is the base: the floor.
+    pub const fn new_with(limit: usize, rank: RankFn, cap: u32, limit_for: Option<fn(Option<&str>) -> usize>) -> RankedGate {
+        RankedGate { limit, limit_for, in_flight: AtomicUsize::new(0), next_arrival: AtomicU64::new(0), waiters: Mutex::new(Vec::new()), rank, cap }
     }
 
     /// Permits in use now (held, or handed to a waiter that has not yet woken).
@@ -68,11 +76,16 @@ impl RankedGate {
         self.in_flight.load(SeqCst)
     }
 
-    /// Take a permit if one is free: one compare-and-swap, no lock.
-    fn try_take(&self) -> bool {
+    /// How many permits may be in use for a request about `photo` to be served now.
+    fn limit_of(&self, photo: Option<&str>) -> usize {
+        self.limit_for.map_or(self.limit, |f| f(photo))
+    }
+
+    /// Take a permit if fewer than `limit` are in use: one compare-and-swap, no lock.
+    fn try_take(&self, limit: usize) -> bool {
         let mut cur = self.in_flight.load(SeqCst);
         loop {
-            if cur >= self.limit {
+            if cur >= limit {
                 return false;
             }
             match self.in_flight.compare_exchange_weak(cur, cur + 1, SeqCst, SeqCst) {
@@ -82,18 +95,18 @@ impl RankedGate {
         }
     }
 
-    /// A permit for a request about `photo`. Takes one at once when one is free; otherwise waits its turn. Dropping the future while it waits
-    /// leaves the line without taking a permit (and a permit handed to it in that instant goes to the next waiter).
+    /// A permit for a request about `photo`. Takes one at once when one is free for it; otherwise waits its turn. Dropping the future while it
+    /// waits leaves the line without taking a permit (and a permit handed to it in that instant goes to the next waiter).
     pub async fn acquire(&'static self, photo: Option<&str>) -> RankedPermit {
         loop {
-            if self.try_take() {
+            if self.try_take(self.limit_of(photo)) {
                 return RankedPermit { gate: self };
             }
             let (tx, rx) = oneshot::channel();
             {
                 let mut q = self.waiters.lock().unwrap_or_else(|p| p.into_inner());
                 // Look again under the lock: a release that saw no waiter has already freed its permit, and it will not come back for us.
-                if self.try_take() {
+                if self.try_take(self.limit_of(photo)) {
                     return RankedPermit { gate: self };
                 }
                 let arrival = self.next_arrival.fetch_add(1, SeqCst);
@@ -106,26 +119,33 @@ impl RankedGate {
         }
     }
 
-    /// Which queued waiter gets a permit now (an index into `q`), by the live ranking.
-    fn pick(&self, q: &[Queued]) -> Option<usize> {
+    /// Which queued waiter gets a permit now (an index into `q`), by the live ranking, among those whose limit allows it with `in_use` permits
+    /// in use.
+    fn pick(&self, q: &[Queued], in_use: usize) -> Option<usize> {
         let now = Instant::now();
+        let mut at = Vec::new();
         let ws: Vec<Waiter> = q
             .iter()
-            .map(|w| {
+            .enumerate()
+            .filter(|(_, w)| eligible(self.limit_of(w.photo.as_deref()), in_use))
+            .map(|(i, w)| {
+                at.push(i);
                 let (place, order) = (self.rank)(w.photo.as_deref());
                 Waiter { place, order, arrival: w.arrival, passed_over: w.passed_over, waited_ms: now.saturating_duration_since(w.since).as_millis() as u64 }
             })
             .collect();
-        next_waiter(&ws, self.cap)
+        next_waiter(&ws, self.cap).map(|i| at[i])
     }
 
-    /// A permit came free: hand it to the best waiter, or give it back to the pool. Under the lock, so an acquirer that is about to queue
-    /// either sees the freed permit (its second look) or is in the line this sees.
+    /// A permit came free: hand it to the best waiter it may go to, or give it back to the pool. Under the lock, so an acquirer that is about to
+    /// queue either sees the freed permit (its second look) or is in the line this sees. When the gate has been using more than a waiter's limit,
+    /// that waiter is passed over until enough permits are back (lowering never takes a running permit away; it just stops handing out).
     fn release(&'static self) {
         let mut q = self.waiters.lock().unwrap_or_else(|p| p.into_inner());
         loop {
             q.retain(|w| !w.tx.is_closed()); // a waiter whose future was dropped is gone
-            let Some(i) = self.pick(&q) else {
+            let in_use_after = self.in_flight.load(SeqCst).saturating_sub(1);
+            let Some(i) = self.pick(&q, in_use_after) else {
                 self.in_flight.fetch_sub(1, SeqCst);
                 return;
             };
@@ -139,6 +159,31 @@ impl RankedGate {
             }
         }
     }
+
+    /// Limits may have risen (the machine got healthier): serve every waiter that can now be served, best first.
+    pub fn nudge(&'static self) {
+        let mut q = self.waiters.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            q.retain(|w| !w.tx.is_closed());
+            let Some(i) = self.pick(&q, self.in_flight.load(SeqCst)) else { return };
+            if !self.try_take(self.limit_of(q[i].photo.as_deref())) {
+                return; // someone took the room in the meantime
+            }
+            let w = q.remove(i);
+            for x in q.iter_mut().filter(|x| x.arrival < w.arrival) {
+                x.passed_over += 1;
+            }
+            if let Err(permit) = w.tx.send(RankedPermit { gate: self }) {
+                std::mem::forget(permit); // it went away in this instant
+                self.in_flight.fetch_sub(1, SeqCst);
+            }
+        }
+    }
+}
+
+/// May a waiter whose limit is `limit` be served while `in_use` permits are in use?
+fn eligible(limit: usize, in_use: usize) -> bool {
+    in_use < limit
 }
 
 #[cfg(test)]
@@ -438,5 +483,77 @@ mod tests {
             report.push_str(&format!("{label}: {} of 17 pages got an on-screen tile in time; first on-screen tile of those served after p50 {} ms, p90 {} ms\n", firsts.len(), pct(0.5), pct(0.9)));
         }
         std::fs::write(out, report).unwrap();
+    }
+
+    /// A limit the tests control by the photo's name: "x6" may use 6 permits, anything else only the gate's own.
+    fn by_suffix(photo: Option<&str>) -> usize {
+        photo.and_then(|p| p.strip_prefix('x')).and_then(|n| n.parse().ok()).unwrap_or(4)
+    }
+
+    fn gate_with_limits(limit: usize, f: fn(Option<&str>) -> usize) -> &'static RankedGate {
+        Box::leak(Box::new(RankedGate::new_with(limit, by_name, 8, Some(f))))
+    }
+
+    /// #983 D1: a request whose limit is higher takes permits beyond the gate's own four, while a plain request waits.
+    #[test]
+    fn a_request_with_a_higher_limit_takes_permits_beyond_the_base() {
+        rt().block_on(async {
+            let g = gate_with_limits(4, by_suffix);
+            let mut held = Vec::new();
+            for i in 0..6 {
+                held.push(tokio::time::timeout(Duration::from_millis(500), g.acquire(Some("x6"))).await.unwrap_or_else(|_| panic!("permit {i} of 6")));
+            }
+            assert_eq!(g.in_flight(), 6);
+            assert!(tokio::time::timeout(Duration::from_millis(100), g.acquire(Some("plain"))).await.is_err(), "a plain request waits");
+            assert!(tokio::time::timeout(Duration::from_millis(100), g.acquire(Some("x6"))).await.is_err(), "and so does a seventh");
+            drop(held);
+            assert_eq!(g.in_flight(), 0);
+        });
+    }
+
+    /// A permit freed while more than a waiter's limit are in use does not go to that waiter: the pool drains back (lowering never revokes).
+    #[test]
+    fn a_freed_permit_is_not_handed_to_a_waiter_whose_limit_is_passed() {
+        rt().block_on(async {
+            let g = gate_with_limits(4, by_suffix);
+            let mut held: Vec<RankedPermit> = Vec::new();
+            for _ in 0..6 {
+                held.push(g.acquire(Some("x6")).await);
+            }
+            let plain = tokio::spawn(g.acquire(Some("plain")));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            held.pop(); // 5 in use
+            held.pop(); // 4 in use: a plain request needs fewer than 4
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(!plain.is_finished(), "not served while 4 are in use");
+            held.pop(); // 3 in use
+            let got = tokio::time::timeout(Duration::from_secs(2), plain).await.expect("served once the pool is back under its limit").unwrap();
+            assert_eq!(g.in_flight(), 4, "the three still held and the one it took");
+            drop((got, held));
+            assert_eq!(g.in_flight(), 0);
+        });
+    }
+
+    static LIFT: AtomicBool = AtomicBool::new(false);
+    fn lifted(_: Option<&str>) -> usize {
+        if LIFT.load(SeqCst) { 4 } else { 2 }
+    }
+
+    /// Raising the limit (the machine got healthier) serves the waiters that can now be served, without waiting for a release.
+    #[test]
+    fn nudge_serves_the_waiters_whose_limit_has_risen() {
+        rt().block_on(async {
+            let g = gate_with_limits(2, lifted);
+            let (a, b) = (g.acquire(Some("a")).await, g.acquire(Some("b")).await);
+            let waiting = tokio::spawn(g.acquire(Some("c")));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(!waiting.is_finished(), "at the limit it waits");
+            LIFT.store(true, SeqCst);
+            g.nudge();
+            let c = tokio::time::timeout(Duration::from_secs(2), waiting).await.expect("served by the nudge").unwrap();
+            assert_eq!(g.in_flight(), 3);
+            drop((a, b, c));
+            assert_eq!(g.in_flight(), 0);
+        });
     }
 }

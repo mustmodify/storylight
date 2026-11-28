@@ -453,7 +453,8 @@ pub enum Admission {
 
 /// The same four permits as [`GPU_DECODE_SEM`], handed to the best-placed waiter instead of the first (#987). Used instead of it, never
 /// beside it, so there are never more than four.
-static GPU_RANKED: crate::ranked_gate::RankedGate = crate::ranked_gate::RankedGate::new(4, crate::work::permit_rank, storylight_metrics::place::PASS_OVER_CAP);
+static GPU_RANKED: crate::ranked_gate::RankedGate =
+    crate::ranked_gate::RankedGate::new_with(DECODE_FLOOR, crate::work::permit_rank, storylight_metrics::place::PASS_OVER_CAP, Some(decode_limit_now));
 
 /// How many graphics jobs (the render fill, `rendered://`, deep denoise) run at once when ranked permits are on (#987 B4). Slice 5 of #980
 /// measured one render fill as HEAVY on the frame stand-in, so more than a couple only fights the frame; a thumbnail is FREE up to four.
@@ -485,6 +486,47 @@ async fn acquire_ranked(kind: &str, photo: Option<&str>) -> Admission {
 /// anything else) is a decode.
 fn is_graphics(kind: &str) -> bool {
     matches!(kind, "rendered" | "fill" | "deep-denoise")
+}
+
+/// The decode gate's own number of permits, and the most a thumbnail request may use while the machine can spare them (#983 D1). Slice 5 of
+/// #980 measured the frame stand-in as FREE up to four thumbnail workers and LIGHT at six (idle; FREE under a build), HEAVY from eight.
+pub const DECODE_FLOOR: usize = 4;
+pub const DECODE_CEILING: usize = 6;
+
+/// The drives the cost harness has measured thumbnails on (slice 5 ran on E: only, and on a hot cache). A thumbnail on any other drive keeps the
+/// floor until a cold per-drive run says otherwise; the Tech Lead adds a drive here when it has been measured.
+pub const MEASURED_DRIVES: [&str; 1] = ["E:"];
+
+/// Whether the processor is healthy enough (Teal or Green) for thumbnail requests to use the ceiling. Written from the health sample.
+static DECODE_HEALTHY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Is this photo's path on a drive thumbnails have been measured on?
+fn drive_measured(photo: &str) -> bool {
+    let drive = photo.get(..2).unwrap_or("");
+    MEASURED_DRIVES.iter().any(|d| d.eq_ignore_ascii_case(drive))
+}
+
+/// How many permits a thumbnail of `photo` may use on the decode gate: the ceiling on a measured drive while the machine is healthy, the floor
+/// otherwise (and at yellow, orange, red or unknown: red behaves as today).
+fn decode_limit(photo: Option<&str>, healthy: bool) -> usize {
+    if healthy && photo.is_some_and(drive_measured) {
+        DECODE_CEILING
+    } else {
+        DECODE_FLOOR
+    }
+}
+
+/// The decode gate's limit for a request, from the live health.
+fn decode_limit_now(photo: Option<&str>) -> usize {
+    decode_limit(photo, DECODE_HEALTHY.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// The health sample says the processor is in `band`: record whether thumbnails may use the ceiling, and serve waiters at once when it rose.
+pub fn note_decode_band(band: Band) {
+    let healthy = matches!(band, Band::Teal | Band::Green);
+    if DECODE_HEALTHY.swap(healthy, std::sync::atomic::Ordering::SeqCst) != healthy && healthy && crate::ranked_gate::ranked_on() {
+        GPU_RANKED.nudge();
+    }
 }
 
 /// The ranked gate a waiter of this kind joins.
@@ -1650,6 +1692,23 @@ mod throttle_tests {
         // Memory can throttle even when the CPU is idle (a RAM-tight machine).
         let s = health(4.0, 0.5).score_for(Resource::IndexCpu);
         assert_eq!(s.band(), Band::Red, "low memory drags the CPU score to red");
+    }
+}
+
+#[cfg(test)]
+mod decode_limit_tests {
+    use super::*;
+
+    /// #983 D1: the ceiling only for a thumbnail on a measured drive while healthy; red (and every unmeasured case) is today's four.
+    #[test]
+    fn the_ceiling_is_for_a_thumbnail_on_a_measured_drive_while_healthy() {
+        assert_eq!(decode_limit(Some("E:\\Photography\\a.arw"), true), DECODE_CEILING);
+        assert_eq!(decode_limit(Some("e:/Photography/a.arw"), true), DECODE_CEILING, "any spelling of the drive");
+        assert_eq!(decode_limit(Some("M:\\media\\a.arw"), true), DECODE_FLOOR, "M: is unmeasured");
+        assert_eq!(decode_limit(Some("G:\\a.arw"), true), DECODE_FLOOR);
+        assert_eq!(decode_limit(Some("E:\\a.arw"), false), DECODE_FLOOR, "not healthy: today's four");
+        assert_eq!(decode_limit(None, true), DECODE_FLOOR);
+        assert_eq!((DECODE_FLOOR, DECODE_CEILING), (4, 6));
     }
 }
 
