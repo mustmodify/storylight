@@ -49,6 +49,7 @@ mod home_mix;
 mod library_cmds;
 mod render;
 mod splash;
+mod spawn;
 mod tag_index;
 mod flight_trace;
 mod tasks;

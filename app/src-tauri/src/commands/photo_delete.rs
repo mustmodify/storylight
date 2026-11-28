@@ -289,7 +289,7 @@ pub fn purge_all(cat: &Catalog) {
 
 /// A thread that sends the due held files to the bin: once at start (leftovers) and then every minute.
 pub fn spawn_purger(cat: std::sync::Arc<Catalog>) {
-    let _ = std::thread::Builder::new().name("held-purge".into()).spawn(move || {
+    let _ = crate::spawn::spawn_named("held-purge", crate::spawn::Kind::Place(storylight_metrics::place::Place::Upkeep), crate::spawn::Prio::Normal, move || {
         crate::splash::wait(); // the leftovers at start are Upkeep: not while the splash is up (#983 D2c-3)
         loop {
             purge_due(&cat);
