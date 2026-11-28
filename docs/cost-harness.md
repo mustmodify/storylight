@@ -69,6 +69,15 @@ screenful). What to read: where `items_per_s` stops rising with workers (the dis
 moves, and how far `frame_p99_ms` and the processor share move at each count, idle and during a build. What it does not measure: cache misses
 on photos already seen (that is the app's cache, not the harness's; the 2 GB cap question waits for a counter in the app).
 
+## A long measurement in chunks
+
+A cold build lease holds the machine for 40 minutes at most (the lease-run wrapper stops the command at the cap), and a full run is about
+75 minutes. So run it in chunks of 40 minutes or less, each its own cold lease: `--runs 2 --run-offset 3` is a chunk of runs 3 and 4. Chunks
+that do not share run numbers read different slices of the photos (no chunk reads the page cache another warmed) and the kinds' rotation
+carries on. Every chunk writes when it started into its tables.md and run.json, so mixed times are visible. A chunk that was stopped early
+keeps the rows it wrote; its folder name is its start. Then `--merge folder1,folder2,folder3 --out E:\research\980` reads their results.csv
+and writes one `<stamp>-merged` folder with the rows together, one tables.md that lists each chunk, and the classes of the whole.
+
 ## Adding a kind, and when to re-run
 
 A kind is a type that implements `Kind` (`runner.rs`): its name, how many workers it runs with in the app, and `run_item(i)`, which does
