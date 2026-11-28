@@ -453,6 +453,30 @@ pub enum Admission {
 /// beside it, so there are never more than four.
 static GPU_RANKED: crate::ranked_gate::RankedGate = crate::ranked_gate::RankedGate::new(4, crate::work::permit_rank, storylight_metrics::place::PASS_OVER_CAP);
 
+/// How many graphics jobs (the render fill, `rendered://`, deep denoise) run at once when ranked permits are on (#987 B4). Slice 5 of #980
+/// measured one render fill as HEAVY on the frame stand-in, so more than a couple only fights the frame; a thumbnail is FREE up to four.
+/// One number, set by the Tech Lead's budget; the decode gate keeps today's four.
+pub const GRAPHICS_PERMITS: usize = 2;
+
+/// The graphics gate: its own permits, so a run of fills and renders never holds the ones thumbnails wait for (and the other way round).
+/// Used only when [`crate::ranked_gate::ranked_on`]; with the switch off the one plain semaphore of four serves both, as before.
+static GRAPHICS_RANKED: crate::ranked_gate::RankedGate = crate::ranked_gate::RankedGate::new(GRAPHICS_PERMITS, crate::work::permit_rank, storylight_metrics::place::PASS_OVER_CAP);
+
+/// Work that draws on the graphics card, by what is waiting: the rendered picture, the render fill, the deep denoise. A thumbnail miss (and
+/// anything else) is a decode.
+fn is_graphics(kind: &str) -> bool {
+    matches!(kind, "rendered" | "fill" | "deep-denoise")
+}
+
+/// The ranked gate a waiter of this kind joins.
+fn ranked_gate_for(kind: &str) -> &'static crate::ranked_gate::RankedGate {
+    if is_graphics(kind) {
+        &GRAPHICS_RANKED
+    } else {
+        &GPU_RANKED
+    }
+}
+
 /// Acquire an admission permit for `resource`, held for as long as the returned
 /// guard lives. Uncapped resources return `None` immediately (nothing to hold).
 pub async fn acquire(resource: Resource) -> Option<Admission> {
@@ -473,7 +497,7 @@ pub async fn acquire_as(resource: Resource, kind: &'static str, photo: Option<&s
                 crate::sched_wait::note_run(kind, p); // #985: a cold decode of this kind for this photo, and was it done before
             }
             let permit = if crate::ranked_gate::ranked_on() {
-                Some(Admission::Ranked(GPU_RANKED.acquire(photo).await))
+                Some(Admission::Ranked(ranked_gate_for(kind).acquire(photo).await))
             } else {
                 GPU_DECODE_SEM.acquire().await.ok().map(Admission::Plain)
             };
@@ -1611,6 +1635,44 @@ mod throttle_tests {
         // Memory can throttle even when the CPU is idle (a RAM-tight machine).
         let s = health(4.0, 0.5).score_for(Resource::IndexCpu);
         assert_eq!(s.band(), Band::Red, "low memory drags the CPU score to red");
+    }
+}
+
+#[cfg(test)]
+mod graphics_gate_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// #987 B4: the render fill, rendered:// and deep denoise are graphics; a thumbnail miss and anything unnamed are decodes.
+    #[test]
+    fn kinds_are_sorted_into_the_decode_and_the_graphics_gate() {
+        for k in ["rendered", "fill", "deep-denoise"] {
+            assert!(std::ptr::eq(ranked_gate_for(k), &GRAPHICS_RANKED), "{k} is graphics");
+        }
+        for k in ["thumb", "other", ""] {
+            assert!(std::ptr::eq(ranked_gate_for(k), &GPU_RANKED), "{k} is decode");
+        }
+        assert!(!std::ptr::eq(&GPU_RANKED, &GRAPHICS_RANKED));
+    }
+
+    /// A flood of fills fills only the graphics gate: a thumbnail still gets a permit at once, and graphics never runs more than its number.
+    #[test]
+    fn a_flood_of_fills_never_holds_a_thumbnails_permit() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let decode_before = GPU_RANKED.in_flight();
+            let mut held = Vec::new();
+            for _ in 0..GRAPHICS_PERMITS {
+                held.push(ranked_gate_for("fill").acquire(None).await);
+            }
+            assert_eq!(GRAPHICS_RANKED.in_flight(), GRAPHICS_PERMITS, "graphics is full");
+            assert_eq!(GPU_RANKED.in_flight(), decode_before, "and decode has not lost a permit");
+            let more_fill = tokio::time::timeout(Duration::from_millis(100), ranked_gate_for("rendered").acquire(None)).await;
+            assert!(more_fill.is_err(), "a further graphics job waits");
+            let thumb = tokio::time::timeout(Duration::from_millis(1000), ranked_gate_for("thumb").acquire(None)).await;
+            assert!(thumb.is_ok(), "a thumbnail does not");
+            drop(held);
+        });
     }
 }
 
