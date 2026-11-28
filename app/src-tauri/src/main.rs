@@ -935,7 +935,8 @@ async fn open_image(
     // Deep denoise (#933): a finished result for this photo is handed to the viewport (the cache check is a file open: off this thread)
     if is_raw {
         let (app, p) = (app.clone(), path.clone());
-        tokio::task::spawn_blocking(move || deep_feed::opened(&app, &p, my_gen));
+        let wanted = edit.as_ref().is_some_and(|e| e.trained_denoise);
+        tokio::task::spawn_blocking(move || deep_feed::opened(&app, &p, my_gen, wanted));
     }
     if from_store {
         applog::proc(&format!("open_image {} — store hit", applog::base(&path)));
@@ -1143,6 +1144,11 @@ pub(crate) struct DevelopEdit {
     /// no schema change and an older edit or sidecar, which has no key, reads as no spots. The pipeline does not read it yet (the
     /// fills are the next slice); a copy, a paste and a vibe leave it out (the spots belong to this photo's pixels).
     removals: Vec<serde_json::Value>,
+    /// Trained denoise (#933): this photo's raw is denoised by the trained model (`deep_worker`; the result is kept in the deep cache and shown
+    /// in Develop and used by the export). Off by default, and only a person turns it on (a checkbox, or the paste group of the same name):
+    /// Auto, a vibe and a look match never set or carry it. A JSON field with a default, so no schema change and every edit stored before reads as off.
+    /// The pipeline's `apply_edit` ignores it: it decides what is cached, not what a slider does.
+    trained_denoise: bool,
     /// What Auto (#71) proposed for this photo and the strength it was applied at: the full-strength values of its
     /// eight sliders, so the strength can be changed later and the screen can say "edited" once any of them was moved by
     /// hand. Written by Auto in the same change as the sliders, carried back unchanged by every save of the edit,
@@ -1680,6 +1686,26 @@ async fn set_lens_correction(app: tauri::AppHandle, path: String, on: bool) -> R
     let lens = tokio::task::spawn_blocking(move || lens::matched(&cat, &path).map(|(profile, _)| profile)).await.map_err(|e| e.to_string())?;
     app.state::<AppState>().render.send(render::Msg::Lens { lens: lens.filter(|_| on) });
     Ok(())
+}
+
+/// What Develop's Trained denoise checkbox needs to know about a photo (#933 S7a): whether it can be ticked (a raw, and the model file there)
+/// and where the work stands. Cheap (a stat and a lookup); Develop asks again while it works.
+#[derive(serde::Serialize)]
+struct TrainedState {
+    raw: bool,
+    model: bool,
+    state: deep_worker::State,
+}
+
+#[tauri::command]
+async fn trained_denoise_state(path: String) -> TrainedState {
+    tokio::task::spawn_blocking(move || TrainedState {
+        raw: storylight_ingest::is_raw_path(std::path::Path::new(&path)),
+        model: deep_worker::model_path().is_some(),
+        state: deep_worker::state_of(&path),
+    })
+    .await
+    .unwrap_or(TrainedState { raw: false, model: false, state: deep_worker::State::Idle })
 }
 
 /// Set the OS window title.
@@ -2997,6 +3023,7 @@ fn main() {
                     storylight_ingest::contentkey::set_provider(move |p| cat.content_key(p).ok().map(|c| c.key), move |p| peeker.content_key_peek(p));
                     storylight_library::register_cache_adopters();
                     cache_keys::init();
+                    deep_worker::watch_edits(); // #933: a photo's Trained denoise switch, however it was set, starts or stops its work
                 }
                 // The exit backup misses a kill, a crash or a shutdown, so a backup a day old (or none) is
                 // renewed shortly after launch (#385): off the window thread, after the catalog is open and the
@@ -3131,6 +3158,7 @@ fn main() {
             open_image,
             set_params,
             set_lens_correction,
+            trained_denoise_state,
             set_crop_tool,
             set_mask_overlay,
             set_mask_overlay_style,

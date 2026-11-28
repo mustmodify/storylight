@@ -224,6 +224,58 @@
     }
   });
 
+  // --- Trained denoise: the Detail tab's checkbox (#933 S7a) ------------------------------
+  section("trained denoise checkbox", () => {
+    const mark = window.__SL_CALLS.length;
+    const saved = { info: { ...paintTrained.info }, on: changeTrained.on, own: developState.trained_denoise, path: currentDevelopPath, loaded: developEditLoaded, tab: developTab };
+    const box = () => document.getElementById("trained-denoise");
+    const line = () => document.getElementById("trained-line").textContent;
+    try {
+      currentDevelopPath = "E:/x/a.cr3";
+      developEditLoaded = true;
+      developState.trained_denoise = false;
+      changeTrained.on = false;
+      setDevelopTab("detail");
+      ok("the Detail tab has a 'Trained denoise' checkbox under the noise sliders, off by default", !!box() && !box().checked && /Trained denoise/.test(box().parentElement.textContent));
+      ok("...with the note, and no time claim", /Cleans noise with a trained model\. Runs in the background\./.test(box().closest(".dev-trained").textContent) && !/minute|second/.test(box().closest(".dev-trained").textContent));
+      paintTrained.info = { raw: false, model: true, state: "idle" };
+      paintTrained();
+      ok("on a JPEG, TIFF or PNG it is disabled and says 'Raw photos only'", box().disabled && line() === "Raw photos only");
+      paintTrained.info = { raw: true, model: false, state: "idle" };
+      paintTrained();
+      ok("with the model file missing it is disabled and says 'Model not installed'", box().disabled && line() === "Model not installed");
+      paintTrained.info = { raw: true, model: true, state: "idle" };
+      paintTrained();
+      ok("on a raw with the model it can be ticked", !box().disabled && line() === "");
+      box().checked = true;
+      box().dispatchEvent(new Event("change", { bubbles: true }));
+      ok("ticking sets the photo's switch and shows that it is starting", developState.trained_denoise === true && changeTrained.on === true && line() === "Starting…", line());
+      paintTrained.info = { ...paintTrained.info, state: "waiting" };
+      paintTrained();
+      ok("...waiting its turn", line() === "Waiting its turn…");
+      paintTrained.info = { ...paintTrained.info, state: "working" };
+      paintTrained();
+      ok("...and while it works the line says so until the cleaned picture is there", line() === "Working on it…");
+      paintTrained.info = { ...paintTrained.info, state: "ready" };
+      paintTrained();
+      ok("...then 'Done'", line() === "Done" && box().checked);
+      ok("an undo that puts the switch back to off is noticed (the screen goes back to the original)", (() => {
+        const n0 = window.__SL_CALLS.length;
+        developState.trained_denoise = false;
+        syncTrained();
+        return changeTrained.on === false && window.__SL_CALLS.slice(n0).some((c) => c.cmd === "bus_request" && c.args.topic === "develop.edit.set" && c.args.payload.edit.trained_denoise === false);
+      })());
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      paintTrained.info = saved.info;
+      changeTrained.on = saved.on;
+      developState.trained_denoise = saved.own;
+      currentDevelopPath = saved.path;
+      developEditLoaded = saved.loaded;
+      setDevelopTab(saved.tab);
+    }
+  });
+
   // --- Auto strength: the row, "edited [show auto]", and the request (#71) ---------------
   section("auto strength", () => {
     const sentTo = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic);
@@ -10800,7 +10852,7 @@
 
         openCopyCard();
         const boxes = [...document.querySelectorAll("#copy-card input[data-group]")];
-        ok("the card lists the eight groups, Geometry and Masks unticked", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join() === "light+,colour+,hsl+,grading+,detail+,effects+,geometry-,masks-", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join());
+        ok("the card lists the nine groups, Geometry, Masks and Trained denoise unticked", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join() === "light+,colour+,hsl+,grading+,detail+,effects+,geometry-,masks-,trained_denoise-", boxes.map((b) => b.dataset.group + (b.checked ? "+" : "-")).join());
         document.getElementById("copy-do").click();
         ok("Copy keeps the ticked groups' values and closes the card", !!settingsClipboard && !document.getElementById("copy-card") && settingsClipboard.values.exposure === 0.5 && settingsClipboard.values.temp === 20 && settingsClipboard.values.sharpen_amount === 50 && settingsClipboard.values.vignette_amount === -10, JSON.stringify(settingsClipboard));
         ok("...and not the crop or the straighten (Geometry is off)", settingsClipboard.values.crop_left === undefined && settingsClipboard.values.straighten === undefined, JSON.stringify(settingsClipboard.values));

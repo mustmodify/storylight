@@ -26,6 +26,7 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("open_image", Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Cache], writes: &[Store::Window], kept: Kept::Recomputable, undo: Undo::Not }),
     ("set_params", Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Cache], writes: &[Store::Window], kept: Kept::Recomputable, undo: Undo::Not }),
     ("set_lens_correction", Effects::WINDOW_ONLY),
+    ("trained_denoise_state", Effects { reads: &[Store::PhotoFiles, Store::Cache, Store::Models], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("set_crop_tool", Effects::WINDOW_ONLY),
     ("set_mask_overlay", Effects::WINDOW_ONLY),
     ("set_mask_overlay_style", Effects::WINDOW_ONLY),

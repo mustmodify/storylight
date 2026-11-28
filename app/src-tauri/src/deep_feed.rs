@@ -180,6 +180,8 @@ struct Open {
     path: String,
     gen: u64,
     feed: Option<Arc<Feed>>,
+    /// The photo's edit says Trained denoise is on: only then does it get a feed (off shows the original, whatever the cache holds).
+    wanted: bool,
 }
 
 static OPEN: Mutex<Option<Open>> = Mutex::new(None);
@@ -190,9 +192,36 @@ fn open_lock() -> std::sync::MutexGuard<'static, Option<Open>> {
 
 /// The photo `path` has just been loaded into the viewport (generation `gen`): remember it, and give the viewport a feed if the cache holds a
 /// result for it. Call it off the async threads (the blocking pool): it opens a file. Never touches the render thread except to send one message.
-pub fn opened(app: &tauri::AppHandle, path: &str, gen: u64) {
-    *open_lock() = Some(Open { app: app.clone(), path: path.to_string(), gen, feed: None });
+pub fn opened(app: &tauri::AppHandle, path: &str, gen: u64, wanted: bool) {
+    *open_lock() = Some(Open { app: app.clone(), path: path.to_string(), gen, feed: None, wanted });
     attach(path);
+}
+
+/// The person ticked or unticked Trained denoise for `path`: if it is the open photo, a feed is made when the result is there (on), or let go (off;
+/// the screen goes back to the original when the photo is loaded again, which the caller does).
+pub fn set_wanted(path: &str, on: bool) {
+    let gen = {
+        let mut g = open_lock();
+        match g.as_mut() {
+            Some(o) if o.path == path => {
+                if o.wanted == on && (on || o.feed.is_none()) {
+                    return; // nothing changes (every save of an edit with the switch off says so)
+                }
+                o.wanted = on;
+                if !on {
+                    o.feed = None;
+                }
+                o.gen
+            }
+            _ => return,
+        }
+    };
+    if on {
+        attach(path);
+    } else if let Some(app) = open_lock().as_ref().map(|o| o.app.clone()) {
+        use tauri::Manager;
+        app.state::<crate::AppState>().render.send(crate::render::Msg::DeepSource { gen, source: None });
+    }
 }
 
 /// A photo has been denoised: if it is the one on screen, show the result.
@@ -204,8 +233,8 @@ fn attach(path: &str) {
     let (app, gen) = {
         let g = open_lock();
         match g.as_ref() {
-            Some(o) if o.path == path && o.feed.is_none() => (o.app.clone(), o.gen),
-            _ => return, // another photo is open, or its feed is already there
+            Some(o) if o.path == path && o.feed.is_none() && o.wanted => (o.app.clone(), o.gen),
+            _ => return, // another photo is open, its feed is already there, or the photo's edit has Trained denoise off
         }
     };
     let Ok(key) = crate::deep_worker::key_for(Path::new(path)) else { return };

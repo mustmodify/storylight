@@ -163,6 +163,7 @@ const DEVELOP_SECTIONS = [
     tab: "detail",
     title: "Noise reduction",
     note: "Like sharpening, judge it zoomed in.",
+    extrasAfter: "trained",
     rows: [
       { k: "noise_luminance", label: "Luminance", tip: "smooths grain, keeps edges", min: 0, max: 100, def: 0 },
       { k: "noise_color", label: "Color", tip: "evens out coloured speckle, keeps brightness", min: 0, max: 100, def: RAW_COLOR_NR_DEFAULT, rawDef: RAW_COLOR_NR_DEFAULT },
@@ -269,6 +270,9 @@ developState.profile = null;
 // The photo's own lens-correction choice (#688): null follows the setting "Apply lens corrections to new photos".
 // Like the profile it is not in DEVELOP_EXTRA_DEFAULTS: the Shape group's Reset leaves it alone.
 developState.lens_correction = null;
+// Trained denoise (#933): this photo's raw is cleaned by the trained model, in the background. Not in DEVELOP_EXTRA_DEFAULTS: no group Reset
+// switches it off. Off by default; only the checkbox (or a paste of its group) turns it on.
+developState.trained_denoise = false;
 // What Auto proposed for this photo and the strength it was applied at (#71): `{ proposed: { slider: value }, strength }` or
 // null. Not in DEVELOP_EXTRA_DEFAULTS (a group Reset does not run through there); carried back unchanged by every save of
 // the edit, replaced by the stored edit on open and on every change to the photo, and cleared by a Reset of a section or
@@ -475,6 +479,9 @@ function noteProfile(res) {
   // the previous photo's choice onto this one.
   developState.profile = res?.edit?.profile ?? null;
   developState.lens_correction = res?.edit?.lens_correction ?? null;
+  developState.trained_denoise = res?.edit?.trained_denoise === true;
+  changeTrained.on = developState.trained_denoise; // the backend drew this photo with that already
+  refreshTrained();
   lensProfile = res?.lens_profile ?? null;
   lensOn = !!res?.lens_on;
   paintLensRow();
@@ -895,6 +902,104 @@ function syncLens() {
   invoke("set_lens_correction", { path: currentDevelopPath, on: want }).catch((e) => slog(`set_lens_correction failed: ${e}`, "warn"));
   paintLensRow();
 }
+
+// ---- Trained denoise (#933 S7a) ----
+// The checkbox under Noise reduction. The backend starts and stops the work by itself when the saved edit says so (deep_worker::watch_edits: a
+// tick, a paste, an undo or a tool all arrive the same way); this side saves, shows how it stands, and, when it is switched OFF, loads the photo
+// again so the original is on the screen (about a second; a result already made stays in the cache, so switching on again is instant).
+// Its state is held on the functions that own it (as `setProfile.seq` is), not in top-level variables: `paintTrained.info` is what the backend last
+// said about the open photo (raw? model? how far), `changeTrained.on` what the photo's switch was when the backend was last in step with it (an undo
+// is noticed by the difference), `refreshTrained.timer` the poll while it works and `refreshTrained.idle` how many polls found it not started.
+
+function trainedExtrasHtml() {
+  return `<div class="dev-trained">
+      <label title="Cleans noise with a trained model. Runs in the background."><input type="checkbox" id="trained-denoise"> Trained denoise</label>
+      <div class="dev-note">Cleans noise with a trained model. Runs in the background.</div>
+      <div class="dev-note" id="trained-line"></div>
+    </div>`;
+}
+
+function paintTrained() {
+  const box = document.getElementById("trained-denoise");
+  if (!box) return;
+  const on = !!developState.trained_denoise;
+  const why = !paintTrained.info.raw ? "Raw photos only" : !paintTrained.info.model ? "Model not installed" : "";
+  box.checked = on;
+  box.disabled = !!why && !on;
+  const line = document.getElementById("trained-line");
+  if (!line) return;
+  const states = { working: "Working on it…", waiting: "Waiting its turn…", ready: "Done", idle: why || "Starting…" };
+  line.textContent = on ? states[paintTrained.info.state] || "" : why;
+}
+
+/// Ask how the open photo's trained denoise stands and, while it works, ask again every couple of seconds (stops when it is done or the photo changes).
+async function refreshTrained() {
+  clearTimeout(refreshTrained.timer);
+  const path = currentDevelopPath;
+  if (!path) return;
+  try {
+    paintTrained.info = (await invoke("trained_denoise_state", { path })) || paintTrained.info;
+  } catch {
+    return;
+  }
+  if (path !== currentDevelopPath) return;
+  paintTrained();
+  if (!developState.trained_denoise || !paintTrained.info.raw || !paintTrained.info.model || paintTrained.info.state === "ready") {
+    refreshTrained.idle = 0;
+    return;
+  }
+  refreshTrained.idle = paintTrained.info.state === "idle" ? refreshTrained.idle + 1 : 0;
+  if (refreshTrained.idle < 5) refreshTrained.timer = setTimeout(refreshTrained, 2000);
+}
+
+/// The person ticked or unticked it: one undo step, saved at once, and shown as it stands.
+async function setTrained(on) {
+  if (!currentDevelopPath || !developEditLoaded) return;
+  commitUndoSnapshot({ ...developState });
+  developState.trained_denoise = on;
+  await changeTrained(on);
+}
+
+/// The switch is now `on` for the open photo (a tick, or an undo or redo or paste putting it there).
+async function changeTrained(on) {
+  const path = currentDevelopPath;
+  if (!path) return;
+  changeTrained.on = on;
+  paintTrained();
+  if (on) {
+    saveDevelop();
+    refreshTrained();
+    return;
+  }
+  // off: the stored edit says so BEFORE the photo is loaded again (the load reads it), then the original comes back
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  try {
+    await trackWrite(path, Bus.request("develop.edit.set", { path, edit: { ...developState } }));
+    if (path !== currentDevelopPath) return;
+    await setProfile(developState.profile ?? null, true);
+  } catch (e) {
+    slog(`Trained denoise: could not switch off: ${e}`, "warn");
+  }
+  refreshTrained();
+}
+
+function syncTrained() {
+  if (!currentDevelopPath || !!developState.trained_denoise === changeTrained.on) return;
+  changeTrained(!!developState.trained_denoise);
+}
+
+function wireTrained(host) {
+  const box = host.querySelector("#trained-denoise");
+  if (!box) return;
+  box.onchange = () => setTrained(box.checked);
+  paintTrained();
+  refreshTrained();
+}
+
+paintTrained.info = { raw: true, model: true, state: "idle" };
+changeTrained.on = false;
+refreshTrained.idle = 0;
 
 function wireGeometry(host) {
   const lens = host.querySelector("#lens-correction");
@@ -2235,6 +2340,7 @@ function buildDevelopPanel() {
           ${s.extras === "mixer" ? mixerExtrasHtml() : ""}
           ${s.extras === "grading" ? gradingExtrasHtml() : ""}
           ${rows}
+          ${s.extrasAfter === "trained" ? trainedExtrasHtml() : ""}
         </div>
       </section>`;
     })
@@ -2280,6 +2386,7 @@ function buildDevelopPanel() {
   wireGeometry(host);
   wireWbEyedropper(host);
   wireAuto(host);
+  wireTrained(host);
   wireColourPickers(host);
 
   host.querySelectorAll("[data-toggle]").forEach((h) => {
@@ -2575,6 +2682,8 @@ function applyDevelop(edit) {
     developState[k] = edit && edit[k] != null ? edit[k] : DEVELOP_EXTRA_DEFAULTS[k];
   });
   developState.lens_correction = edit && edit.lens_correction != null ? edit.lens_correction : null;
+  developState.trained_denoise = !!(edit && edit.trained_denoise === true);
+  syncTrained(); // an undo, a redo or a paste may have switched it
   developState.auto = edit && edit.auto && typeof edit.auto === "object" ? edit.auto : null;
   syncLens();
   developState.masks = edit && Array.isArray(edit.masks) ? edit.masks.map((m) => JSON.parse(JSON.stringify(m))) : [];
