@@ -3798,6 +3798,7 @@ fn begin_exit(app: &tauri::AppHandle) {
 /// checkpoint. The drain and backup must include the lanes' edits, and nothing after the lanes may commit one.
 fn exit_work(app: &tauri::AppHandle) {
     run_once(&EXIT_WORK_STARTED, || {
+        applog::proc(&storylight_ingest::evictlog::STATS.line()); // #983 D0: the launch's one cache line (atomics read; no wait)
         // The drain (the bus lanes, the sidecar drain) is watched: past 400 ms the window and "Shutting down…" come back, past 3 s it is JW's
         // line (#965 C). The Recycle Bin purge, the backup and the checkpoint after it are not: they run unseen.
         EXIT_DRAINING.store(true, std::sync::atomic::Ordering::SeqCst);

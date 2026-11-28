@@ -9,6 +9,7 @@ pub mod contentkey;
 pub mod copycheck;
 pub mod deepcache;
 pub mod diskfree;
+pub mod evictlog;
 pub mod export_file;
 pub mod localdata;
 pub mod multiexp;
@@ -1011,7 +1012,10 @@ pub const THUMB_CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// skipped rather than failing the sweep — the cache is disposable by
 /// construction, so nothing here is worth an error.
 pub fn thumb_cache_sweep(max_bytes: u64) -> (usize, u64) {
-    sweep_dir(&thumb_cache_dir(), max_bytes)
+    let mut removed_entries = Vec::new();
+    let out = sweep_dir_collecting(&thumb_cache_dir(), max_bytes, None, &mut |name, len| removed_entries.push((name.to_string(), len)));
+    evictlog::note_thumb_evictions(&removed_entries); // #983 D0: count what the cap took, and remember it
+    out
 }
 
 /// [`thumb_cache_sweep`] for any flat cache folder: the analysis and signature records use it (#50, XC-15). Oldest written first;
@@ -1030,6 +1034,16 @@ pub(crate) fn sweep_dir(dir: &Path, max_bytes: u64) -> (usize, u64) {
 /// toward the total, but only older files are taken. The rendered cache's launch sweep uses it so it
 /// cannot delete what the render fill drew in the same session, whatever the cap (#645).
 pub(crate) fn sweep_dir_keeping(dir: &Path, max_bytes: u64, keep_since: Option<std::time::SystemTime>) -> (usize, u64) {
+    sweep_dir_collecting(dir, max_bytes, keep_since, &mut |_, _| {})
+}
+
+/// [`sweep_dir_keeping`] that also tells `removed` the name and size of each file it removed.
+pub(crate) fn sweep_dir_collecting(
+    dir: &Path,
+    max_bytes: u64,
+    keep_since: Option<std::time::SystemTime>,
+    removed: &mut dyn FnMut(&str, u64),
+) -> (usize, u64) {
     let Ok(rd) = fs::read_dir(dir) else { return (0, 0) };
     let mut entries: Vec<(std::time::SystemTime, u64, PathBuf)> = rd
         .filter_map(|e| e.ok())
@@ -1049,7 +1063,7 @@ pub(crate) fn sweep_dir_keeping(dir: &Path, max_bytes: u64, keep_since: Option<s
     // it, so the next sweep is not immediately due again.
     entries.sort_by_key(|(t, _, _)| *t);
     let target = max_bytes / 5 * 4;
-    let (mut removed, mut freed) = (0usize, 0u64);
+    let (mut n_removed, mut freed) = (0usize, 0u64);
     for (written, len, path) in entries {
         if total - freed <= target {
             break;
@@ -1058,11 +1072,12 @@ pub(crate) fn sweep_dir_keeping(dir: &Path, max_bytes: u64, keep_since: Option<s
             break; // oldest first, so everything after this is newer still
         }
         if fs::remove_file(&path).is_ok() {
-            removed += 1;
+            n_removed += 1;
             freed += len;
+            removed(path.file_name().and_then(|n| n.to_str()).unwrap_or(""), len);
         }
     }
-    (removed, freed)
+    (n_removed, freed)
 }
 
 /// The thumbnail cache key for `path` at `max_px`.
@@ -1191,6 +1206,9 @@ pub fn thumbnail_cached(path: &str, max_px: u32) -> Result<Vec<u8>> {
         if let Some(bytes) = read_thumb_cache_adopting(path, max_px, k) {
             return Ok(bytes);
         }
+    }
+    if let Some(k) = &key {
+        evictlog::note_thumb_miss(&format!("{k}.jpg")); // #983 D0: first seen, or evicted by the cap earlier (one set lookup)
     }
     let bytes = thumbnail_jpeg(path, max_px)?;
     if let Some(k) = &key {
