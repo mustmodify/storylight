@@ -380,4 +380,63 @@ mod tests {
         }
         std::fs::write(out, report).unwrap();
     }
+
+    /// The same scroll with a render fill running behind it (#987 B4): fills of 150 ms, eight always waiting, against thumbnails of 20 ms. One
+    /// shared gate of four (what the single decode permit is) against the split: a decode gate of four for thumbnails and a graphics gate of two
+    /// for the fills. Runs only when BENCH_OUT names a file; nothing is asserted about the time.
+    #[test]
+    fn bench_fills_behind_a_scroll() {
+        let Ok(out) = std::env::var("BENCH_OUT") else { return };
+        static PAGE: AtomicUsize = AtomicUsize::new(0);
+        fn rank(photo: Option<&str>) -> (Place, u64) {
+            let Some(p) = photo else { return (Place::Upkeep, u64::MAX) };
+            if p.starts_with('f') {
+                return (Place::ThisCollection, u64::MAX);
+            }
+            let (page, tile) = p[1..].split_once(':').map(|(a, b)| (a.parse::<usize>().unwrap_or(0), b.parse::<u64>().unwrap_or(0))).unwrap_or((0, 0));
+            if page == PAGE.load(SeqCst) { (Place::OnScreen, tile) } else { (Place::Elsewhere, u64::MAX) }
+        }
+        let mut report = String::new();
+        for (label, split) in [("one shared gate of 4", false), ("decode 4 + graphics 2", true)] {
+            let decode: &'static RankedGate = Box::leak(Box::new(RankedGate::new(4, rank, 8)));
+            let graphics: &'static RankedGate = if split { Box::leak(Box::new(RankedGate::new(2, rank, 8))) } else { decode };
+            PAGE.store(0, SeqCst);
+            let mut firsts = rt().block_on(async move {
+                let results: Arc<Mutex<Vec<(usize, u64)>>> = Default::default(); // (page, ms after the page appeared, for an on-screen tile)
+                let mut tasks = Vec::new();
+                for n in 0..40 {
+                    tasks.push(tokio::spawn(async move {
+                        let p = graphics.acquire(Some(&format!("f{n}"))).await;
+                        tokio::time::sleep(Duration::from_millis(150)).await; // a fill
+                        drop(p);
+                    }));
+                }
+                for page in 0..17usize {
+                    PAGE.store(page, SeqCst);
+                    let appeared = Instant::now();
+                    for tile in 0..24usize {
+                        let results = results.clone();
+                        tasks.push(tokio::spawn(async move {
+                            let p = decode.acquire(Some(&format!("p{page}:{tile}"))).await;
+                            if PAGE.load(SeqCst) == page {
+                                results.lock().unwrap().push((page, appeared.elapsed().as_millis() as u64));
+                            }
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            drop(p);
+                        }));
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                for t in tasks {
+                    t.await.unwrap();
+                }
+                let r = results.lock().unwrap().clone();
+                (0..17).filter_map(|p| r.iter().filter(|x| x.0 == p).map(|x| x.1).min()).collect::<Vec<u64>>()
+            });
+            firsts.sort();
+            let pct = |q: f64| firsts.get(((firsts.len() as f64 * q) as usize).min(firsts.len().saturating_sub(1))).copied().unwrap_or(0);
+            report.push_str(&format!("{label}: {} of 17 pages got an on-screen tile in time; first on-screen tile of those served after p50 {} ms, p90 {} ms\n", firsts.len(), pct(0.5), pct(0.9)));
+        }
+        std::fs::write(out, report).unwrap();
+    }
 }
