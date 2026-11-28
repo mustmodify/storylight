@@ -1102,10 +1102,26 @@ fn smooth_flatten(c: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
     return c * exp2(-(small - f.r) * f.g);
 }
 
+// The clamp at black near black (#999 sha 4): where a dark pixel has a channel below black, keep its luminance and take the colour out
+// (blend toward grey just enough that every channel is >= 0; none at all when its luminance is <= 0), ramped off by luminance 0.01..0.03.
+fn clamp_near_black(c: vec3<f32>) -> vec3<f32> {
+    let per = max(c, vec3<f32>(0.0));
+    if (min(c.r, min(c.g, c.b)) >= 0.0) {
+        return c;
+    }
+    let l = luma(c);
+    var k = vec3<f32>(0.0);
+    if (l > 0.0) {
+        let tn = select(vec3<f32>(0.0), -c / (vec3<f32>(l) - c), c < vec3<f32>(0.0));
+        k = mix(c, vec3<f32>(l), max(tn.x, max(tn.y, tn.z)));
+    }
+    return mix(per, k, 1.0 - smoothstep(0.01, 0.03, l));
+}
+
 fn graded_color(raw_signed: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
     // The ONE clamp at black (#999). The working image carries what is below black (sensor noise, signed) so averages keep their mean; every
     // nonlinear stage from here on sees light >= 0, as before. Camera white balance is already in the pixel.
-    let raw = max(raw_signed, vec3<f32>(0.0));
+    let raw = clamp_near_black(raw_signed);
     var c = raw;
     let raw_luma = luma(raw);
 

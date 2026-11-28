@@ -50,7 +50,7 @@
 // What the sharpening, the lens fringe reads and the grading see: the texels as the filter left them (signed, below black included, so a
 // bilinear tap keeps its mean), clamped at black here, before anything nonlinear (#999).
 fn sample_raw(suv: vec2<f32>) -> vec3<f32> {
-    return max(sample_raw_signed(suv), vec3<f32>(0.0));
+    return clamp_near_black(sample_raw_signed(suv));
 }
 
 fn sample_raw_signed(suv: vec2<f32>) -> vec3<f32> {

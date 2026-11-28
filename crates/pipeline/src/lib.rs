@@ -9778,6 +9778,78 @@ mod tests {
         }
     }
 
+    /// A raw frame of `full` x `full` photosites (RGGB, passthrough matrix, base look on like a camera raw) whose every photosite is `value(x, y, colour)` codes
+    /// above black 2048 (range 14336), white balance 1.31, 1.00, 2.73.
+    fn flat_raw_with(full: u32, mut value: impl FnMut(u32, u32, usize) -> f32) -> DecodedRaw {
+        let mut raw = synthetic_raw(full);
+        raw.base_look = true;
+        raw.bayer = (0..full * full)
+            .map(|i| {
+                let (x, y) = (i % full, i / full);
+                let c = match (x & 1, y & 1) {
+                    (0, 0) => 0,
+                    (1, 1) => 2,
+                    _ => 1,
+                };
+                (2048.0 + value(x, y, c)).round().max(0.0) as u16
+            })
+            .collect();
+        raw.uniform = passthrough_uniform("RGGB", 2048.0, 14336.0, [1.31, 1.0, 2.73], (full / 2, full / 2));
+        raw
+    }
+
+    /// #999 sha 4: a dark flat frame (no light, noise sd 66 around black) is shown as black with neutral grain, not as red, green and blue confetti:
+    /// where a pixel has a channel below black, its luminance is kept and its colour taken out. Clamping each channel on its own left every surviving
+    /// excursion as one primary. Mean spread between the largest and the smallest channel of 8-bit codes at the raw defaults (Color 25), measured on
+    /// this frame (release, GPU): 8.27 with each channel clamped alone, 2.22 with the luma-keeping clamp; noise reduction off, where every pixel that
+    /// keeps three positive channels keeps its colour: 15.9 against 6.76.
+    #[test]
+    fn dark_noise_is_shown_as_neutral_grain_not_confetti() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut uni = move || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 40) as f32 / (1u64 << 24) as f32
+        };
+        vp.load_decoded(&flat_raw_with(512, |_, _, _| 66.0 * ((0..12).map(|_| uni()).sum::<f32>() - 6.0))).expect("load");
+        vp.params = PipelineParams { noise_color: 0.25, ..PipelineParams::default() }; // the raw defaults: Luminance 0, Color 25
+        let img = vp.export_fit_rgb8(256).expect("render");
+        let n = (img.rgb.len() / 3) as f32;
+        let chroma = img.rgb.chunks_exact(3).map(|p| (p.iter().max().unwrap() - p.iter().min().unwrap()) as f32).sum::<f32>() / n;
+        eprintln!("dark flat frame: mean chroma {chroma:.3} codes");
+        assert!(chroma < 4.0, "mean chroma {chroma:.3} codes: the noise is shown in single primaries");
+    }
+
+    /// #999 sha 4, the case the blend could touch: a dim, saturated real colour (a deep blue night sky: luma about 0.023, red a little below black after
+    /// the matrix). Clamping the channel on its own gives red = 0; the luma-keeping clamp must move the picture by no more than a code or two against
+    /// that, i.e. take out only what the clamp would have taken anyway and not grey a real dim colour. Reference: the same patch with red exactly at
+    /// black (red 0 under either clamp). Measured (release, GPU): 0, 1 and 3 codes at red -8, -20 and -40 raw codes below black; the last is a far
+    /// larger dip than the noise gives and is not asserted.
+    #[test]
+    fn a_dim_saturated_colour_is_not_greyed_by_the_clamp_near_black() {
+        let Ok(mut vp) = Viewport::new_offscreen(64, 64, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let render = |vp: &mut Viewport, red: f32| {
+            vp.load_decoded(&flat_raw_with(128, |_, _, c| [red, 60.0, 1455.0][c])).expect("load");
+            vp.params = PipelineParams::default();
+            vp.export_fit_rgb8(64).expect("render")
+        };
+        let clamped_alone = render(&mut vp, 0.0);
+        let mut worst = 0u8;
+        for red in [-8.0f32, -20.0] {
+            let img = render(&mut vp, red);
+            let d = img.rgb.iter().zip(&clamped_alone.rgb).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            eprintln!("red {red}: largest code difference from the per-channel result {d}");
+            worst = worst.max(d);
+        }
+        assert!(worst <= 2, "the blend moved a dim saturated colour by {worst} codes");
+    }
+
     /// #933 S4a2: the strip is the demosaic BEFORE the colour chain: with white balance (2, 1, 1.5) the window is the strip times it, and the strip
     /// is not the window; `develop_strip` puts the chain back.
     #[test]
