@@ -1,5 +1,6 @@
 //! One-off: register a folder as a collection in the default catalog, the
-//! same thing `library_add_collection` does from the UI. Must be run
+//! same thing the `collection.add` command does from the UI (it registers the
+//! folder; `start_walk` in the app then registers the photo folders below it). Must be run
 //! unvirtualized (e.g. via explorer.exe, not a Claude Code shell) to touch
 //! the user's real %APPDATA%, not the MSIX-redirected copy.
 //!
