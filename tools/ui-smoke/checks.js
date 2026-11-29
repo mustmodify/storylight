@@ -1333,6 +1333,137 @@
   });
 
 
+  // --- #1011 (JW 12-13): Shift+arrows select a range, from the anchor, in the collection view's cards and in the drawer's frames ---
+  section("Shift+arrows select a range in the collection view", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, filter: flagFilter, sel: [...selectedGroupings], anchor: gridAnchor, libWas: onScreen("library") };
+    try {
+      setScreen("library");
+      openCollection = { path: "E:/x", name: "x" };
+      groupings = Array.from({ length: 12 }, (_, i) => ({ key: `g${i}`, uuid: `u-g${i}`, count: 1, seed: 1, frames: [{ filename: `g${i}-0.cr3`, path: `E:/x/g${i}-0.cr3` }] }));
+      setFlags({});
+      flagFilter = "all";
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      groupings.forEach((g) => wireGrouping(g));
+      selectedGroupings.clear();
+      gridAnchor = null;
+      const keys = () => [...selectedGroupings].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1))).join(",");
+      const key = (k, shift) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey: !!shift, bubbles: true, cancelable: true }));
+      const click = (k) => {
+        const stack = body.querySelector(`.grouping[data-key="${k}"] .stack`);
+        const at = { button: 0, pointerId: 31, bubbles: true, cancelable: true, clientX: 5, clientY: 5 };
+        stack.dispatchEvent(new PointerEvent("pointerdown", at));
+        stack.dispatchEvent(new PointerEvent("pointerup", at));
+      };
+      click("g2");
+      key("ArrowRight", true); key("ArrowRight", true); key("ArrowRight", true);
+      ok("#1011: click a card, Shift+Right x3 selects it and the three after it", keys() === "g2,g3,g4,g5", keys());
+      ok("...and the anchor stays where the click put it", gridAnchor === "g2");
+      key("ArrowLeft", true);
+      ok("Shift+Left once shrinks the range to three", keys() === "g2,g3,g4", keys());
+      key("ArrowLeft", true); key("ArrowLeft", true); key("ArrowLeft", true); key("ArrowLeft", true);
+      ok("past the anchor the range goes the other way round, from the anchor", keys() === "g0,g1,g2", keys());
+      key("ArrowRight");
+      ok("a plain arrow after a range leaves one card selected and moves the anchor to it", keys() === "g1" && gridAnchor === "g1", keys());
+      key("ArrowRight");
+      ok("a plain arrow moves one card, in the collection view too", keys() === "g2", keys());
+      click("g0");
+      key("ArrowLeft", true);
+      ok("Shift+Left at the first card stays put", keys() === "g0", keys());
+      click("g11");
+      key("ArrowRight", true);
+      ok("Shift+Right at the last card stays put", keys() === "g11", keys());
+      // Down: the card below, by the row the cards are laid out in
+      const cards = [...body.querySelectorAll(".grouping")];
+      const top0 = cards[0].getBoundingClientRect().top;
+      const cols = cards.findIndex((c) => Math.abs(c.getBoundingClientRect().top - top0) > 1);
+      if (cols > 0) {
+        click("g0");
+        key("ArrowDown", true);
+        const below = [...body.querySelectorAll(".grouping")].filter((c) => Math.abs(c.getBoundingClientRect().top - cards[cols].getBoundingClientRect().top) < 2);
+        const mid = (c) => c.getBoundingClientRect().left + c.getBoundingClientRect().width / 2;
+        const want = below.reduce((a, c) => (Math.abs(mid(c) - mid(cards[0])) < Math.abs(mid(a) - mid(cards[0])) ? c : a)).dataset.key;
+        const wantIdx = Number(want.slice(1));
+        ok("Shift+Down selects through the card below, a whole row", keys() === Array.from({ length: wantIdx + 1 }, (_, i) => `g${i}`).join(","), keys() + " want to " + want);
+        key("ArrowUp", true);
+        ok("Shift+Up back shrinks it to the anchor alone", keys() === "g0", keys());
+      } else {
+        ok("(the cards fit one row here: no Down check)", true);
+      }
+      // no anchor: Shift+arrow starts from the card the arrows are on
+      selectedGroupings.clear();
+      gridAnchor = null;
+      key("ArrowRight", true);
+      ok("with nothing selected Shift+Right selects the first card", keys() === "g0", keys());
+      // a flag filter: the range is the cards shown
+      for (const f of [...groupings[3].frames, ...groupings[4].frames]) flagMap[pathKey(f.path)] = -1;
+      flagFilter = "keep";
+      body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      groupings.forEach((g) => wireGrouping(g));
+      click("g2");
+      key("ArrowRight", true); key("ArrowRight", true);
+      ok("with a filter on, Shift+Right skips the hidden cards", keys() === "g2,g5,g6", keys());
+    } finally {
+      setFlags({});
+      flagFilter = saved.filter;
+      groupings = saved.groupings;
+      body.innerHTML = saved.html;
+      openCollection = saved.coll;
+      selectedGroupings.clear();
+      for (const k of saved.sel) selectedGroupings.add(k);
+      gridAnchor = saved.anchor;
+      if (!saved.libWas) setScreen("home");
+    }
+  });
+
+  section("Shift+arrows select a range in the drawer", () => {
+    const prevView = activeViewName();
+    const names = ["a", "b", "c", "d", "e", "f", "g"].map((n) => `${n}.cr3`);
+    const saved = { frames: loupeFrames, focus: focusFile, sel: frameSelection, anchor: frameAnchor };
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;left:0;top:0;width:450px;z-index:2147483000";
+    host.innerHTML = `<div class="stack-loupe"><div class="frame-panel"><div class="frame-grid" style="display:flex;flex-wrap:wrap;width:450px">${names
+      .map((n) => `<figure data-file="${n}" data-path="E:/x/${n}" style="width:100px;height:60px;flex:none;margin:0"></figure>`)
+      .join("")}</div></div></div>`;
+    document.body.appendChild(host);
+    try {
+      showView("library");
+      loupeFrames = names.map((n) => ({ filename: n, path: `E:/x/${n}` }));
+      const sel = () => names.filter((n) => frameSelection.has(n)).map((n) => n[0]).join("");
+      const key = (k, shift) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey: !!shift, bubbles: true }));
+      const start = (n) => { focusFile = n; frameSelection = new Set([n]); frameAnchor = n; };
+      start("b.cr3");
+      key("ArrowRight", true); key("ArrowRight", true); key("ArrowRight", true);
+      ok("#1011: Shift+Right x3 from b selects b, c, d, e", sel() === "bcde" && focusFile === "e.cr3", sel());
+      ok("...and the anchor stays on b", frameAnchor === "b.cr3");
+      key("ArrowLeft", true);
+      ok("Shift+Left once shrinks it to b, c, d", sel() === "bcd", sel());
+      start("b.cr3");
+      key("ArrowDown", true);
+      ok("Shift+Down from b selects through the frame below (rows are a b c d / e f g, so b..f)", sel() === "bcdef" && focusFile === "f.cr3", sel());
+      key("ArrowUp", true);
+      ok("Shift+Up shrinks it back to b alone", sel() === "b", sel());
+      key("ArrowRight", true); key("ArrowRight", true);
+      key("ArrowRight");
+      ok("a plain arrow leaves one frame selected and moves the anchor to it", sel().length === 1 && frameAnchor === focusFile, sel());
+      start("a.cr3");
+      key("ArrowLeft", true);
+      ok("Shift+Left at the first frame changes nothing", sel() === "a", sel());
+      start("g.cr3");
+      key("ArrowRight", true);
+      ok("Shift+Right at the last frame changes nothing", sel() === "g", sel());
+      frameAnchor = null; focusFile = "c.cr3"; frameSelection = new Set(["c.cr3"]);
+      key("ArrowRight", true);
+      ok("with no anchor Shift+arrow starts from the frame the cursor is on", sel() === "cd", sel());
+    } finally {
+      host.remove();
+      loupeFrames = saved.frames; focusFile = saved.focus; frameSelection = saved.sel; frameAnchor = saved.anchor;
+      if (prevView) showView(prevView);
+    }
+  });
+
   // --- the grid: shift-click selects the range, and the menu moves the selection to a new collection (#717) ---
   section("grid range select and move", () => {
     const body = document.getElementById("library-body");

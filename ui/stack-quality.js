@@ -470,12 +470,7 @@ function wireFrameFigures(g0, panel) {
       let plain = false;
       if (ev.shiftKey && frameAnchor) {
         // Range from the anchor to here, in displayed order.
-        const a = order.indexOf(frameAnchor);
-        const b = order.indexOf(file);
-        if (a >= 0 && b >= 0) {
-          const [lo, hi] = a < b ? [a, b] : [b, a];
-          for (let i = lo; i <= hi; i++) frameSelection.add(order[i]);
-        }
+        for (const n of rangeBetween(order, frameAnchor, file) || []) frameSelection.add(n);
       } else if (ev.ctrlKey || ev.metaKey) {
         if (frameSelection.has(file)) frameSelection.delete(file);
         else frameSelection.add(file);
