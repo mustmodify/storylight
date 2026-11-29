@@ -1708,7 +1708,7 @@ function renderInfoCard(ctx) {
         `</span>`
       )}
       ${row("Flag", `<span id="info-flag">${esc(flagWord(frame.path))}</span>`)}
-      <div class="info-row" id="info-quality-row" hidden><span class="info-k">Quality</span><span class="info-v info-warn" id="info-quality"></span></div>
+      <div class="info-row" id="info-quality-row"><span class="info-k">Quality</span><span class="info-v" id="info-quality">–</span></div>
       ${row("Color label", `<span id="info-label">${esc(labelOf(frame.path) || "none")}</span>`)}
       ${verifyFailedOf(frame.path) ? row("Copy check", `<span class="info-warn" title="The copy made at import did not match what came off the card. It is still the file you have; Copy again is on the Import screen.">Did not match the card (${esc(verifyFailedOf(frame.path))})</span>`) : ""}
       ${row("Caption", `<textarea id="info-caption" class="info-caption" rows="2" maxlength="2000" placeholder="Add a caption" title="A line about this photo: kept in the catalog, searchable, and written to the sidecar for Lightroom"></textarea>`)}
@@ -1759,8 +1759,12 @@ function paintInfoQuality() {
   const frame = developContext && developContext.frames[developContext.index];
   const q = frame && typeof qualityOf === "function" ? qualityOf(frame) : null;
   const issues = ((q && q.issues) || []).filter((i) => i && i.detail);
-  row.hidden = !issues.length;
-  if (!issues.length) return;
+  const v = $("info-quality");
+  v.classList.toggle("info-warn", issues.length > 0);
+  if (!issues.length) {
+    v.textContent = "–"; // the row keeps its line when there is nothing to say (#973)
+    return;
+  }
   const s = q.score;
   const shown = typeof s === "number" ? `${Number.isInteger(s) ? s : s.toFixed(1)}/4 — ` : "";
   $("info-quality").textContent = shown + issues.map((i) => i.detail).join("; ");
