@@ -190,6 +190,13 @@ pub fn photo_on_screen(path: &str) -> Option<bool> {
     })
 }
 
+/// The place number (1 to 7) a photo's work stands in now, for the wait roll-up's `by_place` (#1014: a thumbnail's wait carried none, so every one counted as 0); 0 when
+/// the page has not reported yet or there is no photo. The photo's collection is not known at a permit, so a photo that is not in front, in view, next
+/// or named by an assistant counts as place 6 (places 5 and 6 are not told apart there). Allocation-free: it is read on the hot path of every thumbnail request.
+pub fn photo_place_number(path: Option<&str>) -> u8 {
+    path.and_then(|p| shadow_place("photo", p, "")).map_or(0, |pl| pl.number())
+}
+
 /// What A1's place function (storylight_metrics::place) says about a piece of work now, for the shadow log (#985): computed from the
 /// page's last report, never acted on. `subject_kind` is as `sched_wait::Wait` names it ("photo", "stack", "collection", "none"); a photo
 /// or a stack job's `subject` is its photo's canonical key. What the page does not report yet (visible waits, the next photo) and the
@@ -2238,6 +2245,18 @@ mod tests {
             assert!(!canon_eq(raw, &format!("{b}x")), "{raw:?}");
         }
         assert!(!canon_eq("c:/a", "c:/b") && !canon_eq("c:/a/b", "c:/a"));
+    }
+
+    /// #1014: a thumbnail's wait is counted with the place of its photo: 2 on screen, 0 before the page reports or with no photo.
+    #[test]
+    fn the_place_number_of_a_photo_is_read_for_the_roll_up() {
+        let _own = lock(&FOCUS_TEST);
+        *lock(&FOCUS) = None;
+        assert_eq!(photo_place_number(Some("c:/p1014/a/1.cr3")), 0, "the page has not reported");
+        set_focus(&json!({ "screen": "library", "collection": "C:/p1014/a", "open": ["C:/p1014/a/1.cr3"] }));
+        assert_eq!(photo_place_number(Some("C:\\p1014\\a\\1.cr3")), 2, "on screen, in another spelling");
+        assert_eq!(photo_place_number(Some("c:/p1014/a/9.cr3")), 6, "not on screen: the collection is not known here, so places 5 and 6 are not told apart");
+        assert_eq!(photo_place_number(None), 0, "no photo");
     }
 
     #[test]
