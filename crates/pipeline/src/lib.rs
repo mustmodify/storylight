@@ -755,6 +755,10 @@ fn gets_base_look(prof: &color::ColorProfile) -> bool {
 }
 
 impl DecodedRaw {
+    /// #1020 (measurement only, wt/rcd1001, never for main): switch the default look (base_tone) off or on.
+    pub fn set_base_look(&mut self, on: bool) {
+        self.base_look = on;
+    }
     /// The sensor frame the deep-denoise cache holds, in photosites: the extent `demosaic_window` and `demosaic_strip` address (2w x 2h).
     pub fn frame_extent(&self) -> (u32, u32) {
         (self.w * 2, self.h * 2)

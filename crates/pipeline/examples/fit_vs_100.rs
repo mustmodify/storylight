@@ -48,7 +48,10 @@ fn main() -> anyhow::Result<()> {
     println!("file\tdemosaic\tbin_enc_luma\tcells\tfit_enc\tfull_enc\tenc_ratio\tfit_light\tfull_light\tlight_ratio\twhole_fit_enc\twhole_full_enc\twhole_fit_light\twhole_full_light");
     for path in std::env::args().skip(1) {
         let name = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("?").to_string();
-        let d = Viewport::decode_raw(std::path::Path::new(&path), None, &CancelFlag::default(), true)?;
+        let mut d = Viewport::decode_raw(std::path::Path::new(&path), None, &CancelFlag::default(), true)?;
+        if std::env::var("NOTONE").is_ok() {
+            d.set_base_look(false); // no default look: scene-linear straight to the sRGB encode
+        }
         vp.load_decoded(&d)?;
         vp.params = PipelineParams::default();
         for (label, m) in [("mhc", DemosaicMethod::Mhc), ("rcd", DemosaicMethod::Rcd)] {
