@@ -11,6 +11,10 @@ pub const BASELINE: &str = "(baseline)";
 pub enum Condition {
     Idle,
     Build,
+    /// A load that reaches red on the processor (#1002): checked by the baseline's busy % before any kind is labelled with it.
+    Red,
+    /// A "red" condition whose baseline stayed under the red floor: kept, but never labelled red.
+    NotRed,
 }
 
 impl Condition {
@@ -18,6 +22,8 @@ impl Condition {
         match self {
             Condition::Idle => "idle",
             Condition::Build => "build",
+            Condition::Red => "red",
+            Condition::NotRed => "notred",
         }
     }
 }
@@ -41,6 +47,11 @@ pub fn plan(kinds: &[&str], runs: usize, with_build: bool) -> Vec<Step> {
 /// continue the rotation.
 pub fn plan_from(kinds: &[&str], runs: usize, offset: usize, with_build: bool) -> Vec<Step> {
     let conds: &[Condition] = if with_build { &[Condition::Idle, Condition::Build] } else { &[Condition::Idle] };
+    plan_conds(kinds, runs, offset, conds)
+}
+
+/// [`plan_from`] for any list of conditions (in the order given within a run).
+pub fn plan_conds(kinds: &[&str], runs: usize, offset: usize, conds: &[Condition]) -> Vec<Step> {
     let mut out = Vec::new();
     for run in offset..offset + runs {
         for (ci, &cond) in conds.iter().enumerate() {
@@ -89,6 +100,16 @@ mod tests {
         let tail: Vec<&Step> = long.iter().filter(|s| s.run >= 3).collect();
         assert_eq!(tail.len(), second.len());
         assert!(tail.iter().zip(&second).all(|(a, b)| *a == b), "chunk 2 is the tail of the long plan");
+    }
+
+    #[test]
+    fn a_red_condition_comes_after_idle_and_build_with_its_own_slice() {
+        let p = plan_conds(&KINDS, 2, 0, &[Condition::Idle, Condition::Red]);
+        assert_eq!(of(&p, BASELINE, Condition::Red).len(), 2);
+        let slices: HashSet<usize> = p.iter().filter(|s| s.kind == "a").map(|s| s.slice).collect();
+        assert_eq!(slices.len(), 4);
+        assert_eq!(Condition::Red.name(), "red");
+        assert_eq!(Condition::NotRed.name(), "notred");
     }
 
     #[test]
