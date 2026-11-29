@@ -150,6 +150,20 @@ pub fn waits_on_at(photo_key: &str, collection: &str, now: Instant) -> bool {
     })
 }
 
+/// Whether an outstanding call (one that began no more than [`DROP_AFTER`] before `now`) names the collection `collection` (any spelling), whether or
+/// not it also names photos of it (#986 A3-3: the camera-data pass reads whole collections).
+pub fn names_collection_at(collection: &str, now: Instant) -> bool {
+    if WITH_SUBJECT.load(Relaxed) == 0 || collection.is_empty() {
+        return false;
+    }
+    calls().iter().any(|c| now.saturating_duration_since(c.since) <= DROP_AFTER && c.subject.collection.as_deref().is_some_and(|d| crate::work::canon_eq(collection, d)))
+}
+
+/// [`names_collection_at`] now.
+pub fn names_collection(collection: &str) -> bool {
+    names_collection_at(collection, Instant::now())
+}
+
 /// [`waits_on_at`] now.
 pub fn waits_on(photo_key: &str, collection: &str) -> bool {
     waits_on_at(photo_key, collection, Instant::now())
@@ -217,6 +231,20 @@ mod tests {
         let _none = begin_at(conn, t0);
         assert!(!waits_on_at(photo, "C:/A3Test/Place4", t0), "a call with no subject waits on nothing");
         end_conn(conn);
+    }
+
+    #[test]
+    fn a_call_names_its_collection_whether_or_not_it_names_photos() {
+        let conn = new_conn();
+        let t0 = Instant::now();
+        assert!(!names_collection_at("C:/A3Exif/One", t0));
+        let _photos = begin_with_at(conn, Subject { collection: Some("c:/a3exif/one".into()), photos: ["c:/a3exif/one/p.cr3".to_string()].into() }, t0);
+        let _whole = begin_with_at(conn, Subject { collection: Some("c:/a3exif/two".into()), photos: Default::default() }, t0);
+        assert!(names_collection_at("C:\\A3Exif\\One\\", t0) && names_collection_at("c:/a3exif/two", t0));
+        assert!(!names_collection_at("c:/a3exif/three", t0) && !names_collection_at("", t0));
+        assert!(!names_collection_at("c:/a3exif/two", t0 + DROP_AFTER + Duration::from_secs(1)), "older than thirty seconds");
+        end_conn(conn);
+        assert!(!names_collection_at("c:/a3exif/two", t0));
     }
 
     #[test]
