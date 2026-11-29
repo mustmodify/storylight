@@ -56,6 +56,22 @@
   const setScreen = (n) => { noHistory(); SL.dispatch({ type: "screen.set", screen: n }); }; // (a check that moves between screens starts with no places to go back to: #877)
   const clearScreen = (n) => { if (onScreen(n)) setScreen(""); };
   const toggleScreen = (n, on) => (on ? setScreen(n) : clearScreen(n));
+  // Measure something in its own screen: a check on a line place needs the screen laid out (an element in a screen that is not up has no size). The screen goes back as it was.
+  const whyHidden = (el) => {
+    for (let e = el; e; e = e.parentElement) if (getComputedStyle(e).display === "none") return e.tagName + "#" + e.id + "." + e.className;
+    return "laid out";
+  };
+  const inView = (el, fn) => {
+    const v = el.closest(".view");
+    const n = v ? v.id.replace(/^view-/, "") : "";
+    const was = !n || onScreen(n);
+    if (!was) setScreen(n);
+    try {
+      return fn();
+    } finally {
+      if (!was) clearScreen(n);
+    }
+  };
   const setFlags = (m) => SL.dispatch({ type: "fact/flags.loaded", flags: m || {} });
 
   // Synchronous bodies only: nothing awaits the result, so checks after an
@@ -237,6 +253,19 @@
       changeTrained.on = false;
       setDevelopTab("detail");
       ok("the Detail tab has a 'Trained denoise' checkbox under the noise sliders, off by default", !!box() && !box().checked && /Trained denoise/.test(box().parentElement.textContent));
+      { // #973 slice A: the status line keeps its place whether it says something or not
+        const tl = document.getElementById("trained-line");
+        const blockH = () => tl.closest(".dev-trained").getBoundingClientRect().height;
+        const [h0, h1] = inView(tl, () => {
+          tl.textContent = "";
+          const a = blockH();
+          tl.textContent = "Waiting its turn…";
+          const b = blockH();
+          tl.textContent = "";
+          return [a, b];
+        });
+        ok("#973: the trained-denoise status line keeps its place: saying something or nothing does not move what is below", h0 > 0 && Math.abs(h1 - h0) <= 1, `${h0} -> ${h1}`);
+      }
       ok("...with the note, and no time claim", /Cleans noise with a trained model\. Runs in the background\./.test(box().closest(".dev-trained").textContent) && !/minute|second/.test(box().closest(".dev-trained").textContent));
       paintTrained.info = { raw: false, model: true, state: "idle" };
       paintTrained();
@@ -298,6 +327,20 @@
       applyDevelop({ exposure: 0.8, contrast: 40, highlights: -20, shadows: 10, vibrance: 30, auto: { proposed, strength: 100 } });
       const row = document.getElementById("dev-auto");
       ok("a stored proposal shows the row at its strength, not edited", !row.hidden && document.getElementById("dev-auto-out").textContent === "100%" && document.getElementById("dev-auto-note").textContent === "", document.getElementById("dev-auto-note").textContent);
+      { // #973 slice A: the "edited [show auto]" line keeps its place
+        const dn = document.getElementById("dev-auto-note");
+        const keep = dn.innerHTML;
+        const rowH = () => row.getBoundingClientRect().height;
+        const [h0, h1] = inView(dn, () => {
+          dn.textContent = "";
+          const a = rowH();
+          dn.innerHTML = 'edited <button type="button" class="link">show auto</button>';
+          const b = rowH();
+          dn.innerHTML = keep;
+          return [a, b];
+        });
+        ok("#973: the Auto strength row keeps its height whether the 'edited [show auto]' line is there or not", h0 > 0 && Math.abs(h1 - h0) <= 1, `${h0} -> ${h1}`);
+      }
       developState.contrast = 41;
       paintAuto();
       ok("one slider moved by hand reads 'edited [show auto]'", /edited/.test(document.getElementById("dev-auto-note").textContent) && !!document.getElementById("dev-auto-show"));
@@ -2552,6 +2595,21 @@
       maskModels = { regions: { id: "regions", installed: false, bytes: 38625002 }, subject: { id: "subject", installed: false, bytes: 224005088 } };
       paintAiList(host);
       ok("the region choices say this build cannot make them, and are off", opt("sky").disabled && /not in this build/.test(opt("sky").textContent) && opt("ground").disabled);
+      { // #973 slice A: a tile's note line keeps its place, so the tiles do not grow when the model list arrives
+        const sky = opt("sky");
+        const nt = sky.querySelector(".mask-tile-note");
+        const notes = [...host.querySelectorAll(".mask-tile-note")];
+        const tileH = () => sky.parentElement.getBoundingClientRect().height;
+        const [withNote, without] = inView(sky, () => {
+          const a = tileH();
+          const said = notes.map((n) => n.textContent);
+          notes.forEach((n) => (n.textContent = ""));
+          const b = tileH();
+          notes.forEach((n, i) => (n.textContent = said[i]));
+          return [a, b];
+        });
+        ok("#973: an AI tile is as tall with its note empty as with the note filled in", withNote > 0 && Math.abs(withNote - without) <= 1, `${withNote} vs ${without}`);
+      }
       ok("the subject says what its download costs", /download 224 MB/.test(opt("subject").textContent) && !opt("subject").disabled, opt("subject").textContent);
         } finally {
       window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
@@ -5096,8 +5154,10 @@
 
   section("hidden really hides", () => {
     // Everything marked hidden right now.
+    // (#973: a Settings error line and an Export warning line keep their line when they are not showing: invisible, not undrawn)
+    const keepsLine = (el) => el.matches(".field-error, .export-warn") && getComputedStyle(el).visibility === "hidden";
     const leaking = [...document.querySelectorAll("[hidden]")]
-      .filter((el) => getComputedStyle(el).display !== "none")
+      .filter((el) => getComputedStyle(el).display !== "none" && !keepsLine(el))
       .map((el) => (el.id ? `#${el.id}` : `${el.tagName.toLowerCase()}.${[...el.classList].join(".")}`));
     ok("every element marked hidden is not drawn", leaking.length === 0, leaking.join(", "));
     // And every element the UI toggles with `.hidden`, whatever state it is in
@@ -11227,15 +11287,18 @@
           if (this.classList && this.classList.contains("loupe-scroll")) madeAnims.push({ from: keyframes[0].opacity, to: keyframes[keyframes.length - 1].opacity, ms: typeof options === "number" ? options : options && options.duration });
           return realAnimate.call(this, keyframes, options);
         };
-        click("s1");
         // the fade-in is a running animation: wait for it, then let it finish
         let seen = null;
-        for (let i = 0; i < 150 && !seen; i++) {
-          const an = drawer() ? drawer().querySelector(".loupe-scroll").getAnimations()[0] : null;
-          if (an) seen = { from: an.effect.getKeyframes()[0].opacity, to: an.effect.getKeyframes()[1].opacity, ms: an.effect.getTiming().duration };
-          else await wait(10);
+        try {
+          click("s1");
+          for (let i = 0; i < 150 && !seen; i++) {
+            const an = drawer() ? drawer().querySelector(".loupe-scroll").getAnimations()[0] : null;
+            if (an) seen = { from: an.effect.getKeyframes()[0].opacity, to: an.effect.getKeyframes()[1].opacity, ms: an.effect.getTiming().duration };
+            else await wait(10);
+          }
+        } finally {
+          Element.prototype.animate = realAnimate; // (a throw above must not leave animate wrapped for the checks after)
         }
-        Element.prototype.animate = realAnimate;
         const fadeIn = madeAnims.length ? { anim: madeAnims[madeAnims.length - 1] } : seen ? { anim: seen } : samples.find((x) => x.anim);
         drawer().querySelector(".loupe-scroll").getAnimations().forEach((a) => a.finish());
         await wait(100);
@@ -15705,6 +15768,8 @@
         box.checked = true;
         box.dispatchEvent(new Event("change", { bubbles: true }));
         ok("ticking it shows the name field", basketState().renameOn === true && !!panel().querySelector("#basket-rename-text"));
+        const pvEmpty = inView(panel(), () => panel().querySelector("#basket-rename-preview").getBoundingClientRect().height); // #973 slice A: the preview line is there, empty, with its line's height
+        ok("#973: the rename preview line has its line's height before anything is typed", pvEmpty >= parseFloat(getComputedStyle(panel().querySelector("#basket-rename-preview")).fontSize), String(pvEmpty));
         // typing shows the first and last names the backend gives
         let n0 = window.__SL_CALLS.length;
         const field = () => panel().querySelector("#basket-rename-text");
@@ -15714,6 +15779,7 @@
         const asked = calls("ingest_rename_preview", n0).slice(-1)[0];
         ok("the preview asks the backend with the text and the files", !!asked && asked.args.base === "colors" && asked.args.shots.length === 3, JSON.stringify(asked && asked.args.base));
         ok("...and shows the first and last names", /colors-1\.CR3 … colors-3\.CR3 \(3 files\)/.test(panel().querySelector("#basket-rename-preview").textContent), panel().querySelector("#basket-rename-preview").textContent);
+        ok("#973: ...and it is no taller with the names in it than it was empty", Math.abs(inView(panel(), () => panel().querySelector("#basket-rename-preview").getBoundingClientRect().height) - pvEmpty) <= 1, String(pvEmpty));
         // a name Windows refuses is shown with its reason, and the import is not made
         CANNED.ingest_rename_preview = { error: "A name can't contain \"/\".", first: "", last: "", count: 0 };
         field().value = "a/b";
@@ -17646,6 +17712,22 @@
         await settle();
         ok("a new name is one label.name.set request with the colour and the trimmed name", sent().length === 1 && sent()[0].color === "red" && sent()[0].name === "Keepers", JSON.stringify(sent()));
         ok("...and the field shows the name", rows()[0].value === "Keepers" && err.hidden);
+        { // #973 slice A: a Settings field-error line keeps its place
+          const boxH = () => err.parentElement.getBoundingClientRect().height;
+          const wasSection = localStorage.getItem("settingsSection");
+          showSettingsSection("culling"); // the card is on the Culling page
+          const [h0, h1] = inView(err, () => {
+            const a = boxH();
+            err.hidden = false;
+            err.textContent = "Names must differ";
+            const b = boxH();
+            err.textContent = "";
+            err.hidden = true;
+            return [a, b];
+          });
+          if (wasSection) showSettingsSection(wasSection);
+          ok("#973: the label-names error line keeps its place: the card is as tall without the error as with it", h0 > 0 && Math.abs(h1 - h0) <= 1, `${h0} -> ${h1} ${whyHidden(err)}`);
+        }
 
         type(rows()[0], "Keepers");
         await settle();
@@ -21935,6 +22017,25 @@
         px.value = "3000";
         px.dispatchEvent(new Event("input"));
         ok("a custom size of 3000 px is accepted and remembered", !$("export-run").disabled && localStorage.getItem(EXPORT_CUSTOM_KEY) === "3000");
+        { // #973 slice A: the export screen's two warning lines keep their places
+          const qTop = () => $("export-quality").getBoundingClientRect().top;
+          const top0 = qTop();
+          const px2 = $("export-custom-px");
+          px2.value = "50";
+          px2.dispatchEvent(new Event("input"));
+          const top1 = qTop();
+          $("export-custom-px").value = "3000";
+          $("export-custom-px").dispatchEvent(new Event("input"));
+          ok("#973: the quality line does not move when 'The long edge is between ...' shows and goes", top0 > 0 && Math.abs(top1 - top0) <= 1, `${top0} -> ${top1}`);
+          const eTop = () => $("export-run").getBoundingClientRect().top;
+          const e0 = eTop();
+          exportScreen.error = "The folder is not writable";
+          renderExport();
+          const e1 = eTop();
+          exportScreen.error = "";
+          renderExport();
+          ok("#973: the Export button does not move when 'Export refused' shows and goes", e0 > 0 && Math.abs(e1 - e0) <= 1, `${e0} -> ${e1}`);
+        }
         exportScreen.dir = "";
         renderExport();
         ok("with no folder there is nothing to export into", $("export-run").disabled);
@@ -22523,6 +22624,24 @@
         setQuality({});
         paintQualityBadges();
         ok("...and a photo not measured has none", $("info-quality-row").hidden);
+        { // #973 slice A: the Quality row keeps its line, so the row below does not move when it fills or empties
+          const labelTop = () => $("info-card").getBoundingClientRect().height; // (the card's height: the scrolled panel keeps what is in view still, so a position below the row would not show it)
+          let qShown = false;
+          const wasInfoTab = developTab;
+          setDevelopTab("info"); // the card is only shown on the Info tab
+          const [t0, t1] = inView($("info-label"), () => {
+            const a = labelTop();
+            setQuality({ "a.cr3": { score: 3.2, rank_score: 3.2, issues: [{ kind: "soft", score: 3.2, detail: "slightly soft" }] } });
+            paintQualityBadges();
+            const b = labelTop();
+            qShown = !$("info-quality-row").hidden;
+            setQuality({});
+            paintQualityBadges();
+            return [a, b];
+          });
+          setDevelopTab(wasInfoTab);
+          ok("#973: the Info card is as tall with the Quality row filled as empty, so nothing below it moves", qShown && t0 > 0 && Math.abs(t1 - t0) <= 1, `shown ${qShown}: ${t0} -> ${t1} ${whyHidden($("info-label"))}`);
+        }
       } finally {
         setQuality(savedQ);
         developContext = savedCtx;
