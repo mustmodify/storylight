@@ -29,6 +29,18 @@ fn main() -> anyhow::Result<()> {
                 b.push(f.times.readback_ms);
                 mp = f.w as f64 * f.h as f64 / 1e6;
             }
+            // GPU-only: K draws back to back, then one draw + readback; the slope in K is one draw's GPU time (what a slider move costs the Develop view, which has no readback)
+            let time_k = |vp: &mut Viewport, k: usize| -> anyhow::Result<f64> {
+                let t = std::time::Instant::now();
+                for _ in 0..k {
+                    vp.render()?;
+                }
+                let _ = vp.export_fit_rgb8(long)?;
+                Ok(t.elapsed().as_secs_f64() * 1e3)
+            };
+            let t1 = median((0..7).map(|_| time_k(&mut vp, 1)).collect::<anyhow::Result<Vec<_>>>()?);
+            let t41 = median((0..7).map(|_| time_k(&mut vp, 41)).collect::<anyhow::Result<Vec<_>>>()?);
+            println!("GPU\t{name}\t{long}\t{mp:.2} MP\tdraw_gpu_ms={:.2}", (t41 - t1) / 40.0);
             let (r, b) = (median(r), median(b));
             println!("{name}\t{long}\t{mp:.2}\t{r:.2}\t{b:.2}\t{:.2}\t{:.2}", r + b, (r + b) / mp);
         }
