@@ -102,8 +102,9 @@ pub trait Target {
     fn open_reset(&mut self);
     fn panes(&mut self, panes: Vec<Pane>);
     /// Start a read of the histogram of the picture as it is now (#1024) and return without waiting for the GPU: `done` is called,
-    /// from any thread, with the numbers (or the reason there are none). The thread keeps one read out at a time.
-    fn histogram_start(&mut self, done: Box<dyn FnOnce(anyhow::Result<Self::Hist>) + Send>) -> anyhow::Result<()>;
+    /// from any thread, with the numbers (or the reason there are none). The thread keeps one read out at a time. `sampled` reads a
+    /// point sample of the picture (about 1/16 of the work, for the frames of a drag); otherwise every texel (#1024 cut 2).
+    fn histogram_start(&mut self, sampled: bool, done: Box<dyn FnOnce(anyhow::Result<Self::Hist>) + Send>) -> anyhow::Result<()>;
     /// How long a started read may take before the thread gives up on it and answers its waiters with an error.
     fn histogram_give_up(&self) -> Duration {
         HIST_GIVE_UP
@@ -189,8 +190,8 @@ impl Target for Viewport {
     fn panes(&mut self, panes: Vec<Pane>) {
         self.panes = panes;
     }
-    fn histogram_start(&mut self, done: Box<dyn FnOnce(anyhow::Result<HistogramData>) + Send>) -> anyhow::Result<()> {
-        Viewport::histogram_start(self, done)
+    fn histogram_start(&mut self, sampled: bool, done: Box<dyn FnOnce(anyhow::Result<HistogramData>) + Send>) -> anyhow::Result<()> {
+        Viewport::histogram_start(self, sampled, done)
     }
     fn tile(&mut self, long_edge: u32) -> anyhow::Result<TilePixels> {
         let img = self.export_fit_rgb8(long_edge)?;
@@ -285,7 +286,9 @@ pub enum Msg<T: Target> {
     /// The thumbnails of these masks (counting from 1), drawn after every message before this one (#865).
     MaskThumbs { which: Vec<u32>, reply: Reply<Vec<MaskThumb>> },
     Panes(Vec<Pane>),
-    Histogram(Reply<T::Hist>),
+    /// A histogram of the picture on screen; `sampled` is what the asker will take (a drag's frames), not what it gets: the read is
+    /// sampled only when every ask waiting for it took a sampled one.
+    Histogram { reply: Reply<T::Hist>, sampled: bool },
     /// A tile-size picture of the photo on screen as it is after every edit sent before this (#699).
     Tile { long_edge: u32, reply: Reply<TilePixels> },
     /// Remove (#913): the finished fills of the photo's spots, written into the working image where this message falls in the batch;
@@ -604,7 +607,8 @@ struct HistRead<T: Target> {
 
 /// The thread's histogram reads: asks waiting for the next one, and at most ONE read out (the staging buffer is shared).
 struct HistState<T: Target> {
-    waiting: Vec<Reply<T::Hist>>,
+    /// The asks waiting for the next read, each with whether a sampled answer will do.
+    waiting: Vec<(Reply<T::Hist>, bool)>,
     inflight: Option<HistRead<T>>,
     seq: u64,
     done_tx: Sender<(u64, Result<T::Hist, String>)>,
@@ -765,12 +769,15 @@ where
             let _held = crate::frame_spans::MsgTimer::new(msg_kind_named("histogram"));
             s.hist.seq += 1;
             let seq = s.hist.seq;
-            let waiters = std::mem::take(&mut s.hist.waiting);
+            let asks = std::mem::take(&mut s.hist.waiting);
+            // exact when anyone waiting needs it: a drag's sampled asks never keep the exact one at rest waiting for a later read
+            let sampled = asks.iter().all(|(_, sampled)| *sampled);
+            let waiters: Vec<Reply<T::Hist>> = asks.into_iter().map(|(reply, _)| reply).collect();
             let done_tx = s.hist.done_tx.clone();
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match k.target.as_mut() {
                 Some(t) => {
                     let give_up = t.histogram_give_up();
-                    t.histogram_start(Box::new(move |r| {
+                    t.histogram_start(sampled, Box::new(move |r| {
                         let _ = done_tx.send((seq, r.map_err(|e| e.to_string())));
                     }))
                     .map(|_| give_up)
@@ -814,7 +821,7 @@ fn msg_kind<T: Target>(m: &Msg<T>) -> usize {
         Msg::MaskCoverage(_) => "mask_coverage",
         Msg::MaskThumbs { .. } => "mask_thumbs",
         Msg::Panes(_) => "panes",
-        Msg::Histogram(_) => "histogram",
+        Msg::Histogram { .. } => "histogram",
         Msg::Tile { .. } => "tile",
         Msg::Fills { .. } => "fills",
         Msg::Crop { .. } => "crop",
@@ -1024,7 +1031,7 @@ fn apply_batch<T, P>(
                 }
             }
             Msg::MaskThumbs { which, reply } => mask_thumbs.push((which, reply)),
-            Msg::Histogram(reply) => s.hist.waiting.push(reply),
+            Msg::Histogram { reply, sampled } => s.hist.waiting.push((reply, sampled)),
             Msg::Tile { long_edge, reply } => tiles.push((long_edge, reply)),
         }
     }
@@ -1253,8 +1260,8 @@ mod tests {
             self.log.push(format!("tile {long_edge}"));
             Ok(TilePixels { rgb: vec![0; 3], w: 1, h: 1 })
         }
-        fn histogram_start(&mut self, done: Box<dyn FnOnce(anyhow::Result<u32>) + Send>) -> anyhow::Result<()> {
-            self.log.push("histogram");
+        fn histogram_start(&mut self, sampled: bool, done: Box<dyn FnOnce(anyhow::Result<u32>) + Send>) -> anyhow::Result<()> {
+            self.log.push(if sampled { "histogram sampled" } else { "histogram" });
             let h = self.hold.clone();
             h.starts.fetch_add(1, SeqCst);
             let open = h.open.fetch_add(1, SeqCst) + 1;
@@ -1364,7 +1371,13 @@ mod tests {
 
     fn histogram(r: &Render<Fake>) -> oneshot::Receiver<Result<u32, String>> {
         let (tx, rx) = oneshot::channel();
-        r.send(Msg::Histogram(tx));
+        r.send(Msg::Histogram { reply: tx, sampled: false });
+        rx
+    }
+
+    fn histogram_sampled(r: &Render<Fake>) -> oneshot::Receiver<Result<u32, String>> {
+        let (tx, rx) = oneshot::channel();
+        r.send(Msg::Histogram { reply: tx, sampled: true });
         rx
     }
 
@@ -1872,6 +1885,37 @@ mod tests {
         assert!(until(1000, || hold.parked_now() == 1), "the next ask starts a fresh read");
         hold.complete();
         assert_eq!(within(again, 1000), Some(Ok(42)));
+    }
+
+    /// #1024 cut 2: a read is sampled only when every ask waiting for it took a sampled one: a drag's frames read the sample, and one exact
+    /// ask (the read at rest) among them makes it exact, so the thread never answers it from a sample.
+    #[test]
+    fn a_read_is_sampled_only_when_every_ask_waiting_for_it_took_a_sampled_one() {
+        let _g = gen_lock();
+        let (r, log, hold, _lost) = start_parked(0);
+        rect(&r, 10.0, 10.0);
+        assert!(wait(params(&r, 0.0)).is_ok());
+        let first = histogram_sampled(&r);
+        assert!(until(1000, || hold.parked_now() == 1));
+        assert!(log.take().iter().any(|e| e == "histogram sampled"), "a lone sampled ask reads the sample");
+        // two sampled asks and an exact one wait for the next read
+        let (a, b, rest) = (histogram_sampled(&r), histogram_sampled(&r), histogram(&r));
+        std::thread::sleep(Duration::from_millis(30));
+        hold.complete();
+        assert_eq!(within(first, 1000), Some(Ok(42)));
+        assert!(until(1000, || hold.parked_now() == 1));
+        let l = log.take();
+        assert!(l.iter().any(|e| e == "histogram") && !l.iter().any(|e| e == "histogram sampled"), "one exact ask makes the read exact: {l:?}");
+        hold.complete();
+        for h in [a, b, rest] {
+            assert_eq!(within(h, 1000), Some(Ok(42)), "all three are answered by that one read");
+        }
+        // only sampled asks waiting: the next read is sampled again
+        let one = histogram_sampled(&r);
+        assert!(until(1000, || hold.parked_now() == 1));
+        assert!(log.take().iter().any(|e| e == "histogram sampled"));
+        hold.complete();
+        assert_eq!(within(one, 1000), Some(Ok(42)));
     }
 
     /// #1024: an edit drawn while a read is out, with a newer ask waiting: the old read is dropped and the newer ask gets a fresh one.
