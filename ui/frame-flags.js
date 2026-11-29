@@ -579,30 +579,45 @@ function showGridMenu(x, y, g) {
 function rowStep(panel, dir) {
   const figs = panel ? [...panel.querySelectorAll("figure[data-file]")].filter((f) => f.offsetParent !== null) : [];
   const cur = figs.find((f) => f.dataset.file === focusFile) || figs[0];
-  if (!cur) return 0;
-  const box = (f) => f.getBoundingClientRect();
-  const mid = (f) => box(f).left + box(f).width / 2;
-  const beyond = figs.filter((f) => (dir > 0 ? box(f).top > box(cur).top + 1 : box(f).top < box(cur).top - 1));
-  if (!beyond.length) return 0;
-  const rowTop = (dir > 0 ? Math.min : Math.max)(...beyond.map((f) => box(f).top));
-  const best = beyond
-    .filter((f) => Math.abs(box(f).top - rowTop) < 2)
-    .reduce((a, f) => (Math.abs(mid(f) - mid(cur)) < Math.abs(mid(a) - mid(cur)) ? f : a));
+  const best = cur && nearestInNextRow(figs, cur, dir);
+  if (!best) return 0;
   const order = loupeFrames.map((f) => f.filename);
   return order.indexOf(best.dataset.file) - order.indexOf(cur.dataset.file);
 }
 
-/// Move the focus cursor by `delta` frames, select just that frame, scroll to it.
-function moveFocus(delta) {
+/// Of `els` (laid out in rows), the one in the next row down (`dir` 1) or up (-1) from `cur` whose horizontal centre is nearest `cur`'s; null when
+/// there is no such row. The drawer's frames and the collection's cards share it (#905, #1011).
+function nearestInNextRow(els, cur, dir) {
+  const box = (f) => f.getBoundingClientRect();
+  const mid = (f) => box(f).left + box(f).width / 2;
+  const beyond = els.filter((f) => (dir > 0 ? box(f).top > box(cur).top + 1 : box(f).top < box(cur).top - 1));
+  if (!beyond.length) return null;
+  const rowTop = (dir > 0 ? Math.min : Math.max)(...beyond.map((f) => box(f).top));
+  return beyond
+    .filter((f) => Math.abs(box(f).top - rowTop) < 2)
+    .reduce((a, f) => (Math.abs(mid(f) - mid(cur)) < Math.abs(mid(a) - mid(cur)) ? f : a));
+}
+
+/// Move the focus cursor by `delta` frames, select just that frame, scroll to it. With `extend` (Shift held, #1011) the selection is instead the
+/// range from the anchor to the new frame, and the anchor stays: moving back toward it shrinks the range. No usable anchor: the frame the cursor
+/// was on becomes the anchor.
+function moveFocus(delta, extend = false) {
   const panel = document.querySelector(".stack-loupe .frame-panel");
   if (!panel || !loupeFrames.length) return;
   const order = loupeFrames.map((f) => f.filename);
+  const from = focusFile && order.includes(focusFile) ? focusFile : null;
   let i = focusFile ? order.indexOf(focusFile) : -1;
   i = Math.max(0, Math.min(order.length - 1, (i < 0 ? 0 : i) + delta));
   focusFile = order[i];
   noteStackFocus();
-  frameSelection = new Set([focusFile]);
-  frameAnchor = focusFile;
+  const range = extend ? rangeBetween(order, order.includes(frameAnchor) ? frameAnchor : (from || focusFile), focusFile) : null;
+  if (range) {
+    if (!order.includes(frameAnchor)) frameAnchor = from || focusFile;
+    frameSelection = new Set(range);
+  } else {
+    frameSelection = new Set([focusFile]);
+    frameAnchor = focusFile;
+  }
   paintFrameSelection(panel);
   winnowShowFocus(); // Winnow: the arrows cross page edges
   const fig = panel.querySelector(`figure[data-file="${CSS.escape(focusFile)}"]`);
@@ -684,7 +699,7 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     // Up and Down go to the photo above or below, in the drawer's grid and in the level-3 column alike, where a row can
     // hold two verticals (#722, #905); Left and Right (or a rebound key) step one frame.
-    return moveFocus(e.key === "ArrowDown" || e.key === "ArrowUp" ? rowStep(panel, dir) : dir);
+    return moveFocus(e.key === "ArrowDown" || e.key === "ArrowUp" ? rowStep(panel, dir) : dir, e.shiftKey); // Shift: select the range (#1011)
   }
   switch (e.key) {
     case "PageDown":   if (winnowOn()) { e.preventDefault(); return winnowMovePage(1); } break;
@@ -776,6 +791,38 @@ function paintDevelopFlag() {
   if (el && currentDevelopPath) el.textContent = flagWord(currentDevelopPath);
 }
 
+/// An arrow key on the collection view's cards (#1011): moves the card the arrows are on (`gridFocus`) one card along the displayed order
+/// (Left/Right; the flag filter and the sort count), or to the card above or below (Up/Down, the nearest centre in the next row), clamped at the
+/// first and last card. A plain arrow selects just that card and makes it the anchor; with `extend` (Shift) the selection becomes the range from
+/// the anchor to it, replacing what was selected, and the anchor stays. With no card to start from the first one is selected.
+function moveGridCursor(dir, vertical, extend) {
+  const shown = visibleStacks(groupings, flagFilter).map((x) => x.key);
+  if (!shown.length) return;
+  const card = (k) => document.querySelector(`#library-body .grouping[data-key="${CSS.escape(k)}"]`);
+  const firstSelected = shown.find((k) => selectedGroupings.has(k));
+  const from = shown.includes(gridFocus) && selectedGroupings.has(gridFocus) ? gridFocus : firstSelected || null; // (a cursor left on a card no longer selected is stale)
+  let target = shown[0];
+  if (from) {
+    target = from;
+    if (vertical) {
+      const cur = card(from);
+      const best = cur && nearestInNextRow(shown.map(card).filter((el) => el && el.offsetParent !== null), cur, dir);
+      if (best) target = best.dataset.key;
+    } else {
+      target = shown[Math.max(0, Math.min(shown.length - 1, shown.indexOf(from) + dir))];
+    }
+  }
+  const anchor = shown.includes(gridAnchor) ? gridAnchor : from || target;
+  const range = extend && from ? rangeBetween(shown, anchor, target) : null;
+  selectedGroupings.clear();
+  for (const k of range || [target]) selectedGroupings.add(k);
+  gridAnchor = range ? anchor : target;
+  gridFocus = target;
+  paintGroupingSelection();
+  const el = card(target);
+  if (el) el.scrollIntoView({ block: "nearest" });
+}
+
 // Keyboard on the collection grid (no drawer open): pick/reject/clear flags
 // every frame in the selected stacks/singles (#130). The loupe owns keys while
 // a drawer is open, and Develop is a different view, so check both.
@@ -787,6 +834,11 @@ window.addEventListener("keydown", (e) => {
   if (e.target.matches("input, textarea")) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const act = keyAction(e);
+  if ((act === "next" || act === "prev") && !fullViewIsOpen() && !previewViewIsOpen() && !document.getElementById("frame-menu")) {
+    // The arrows move through the cards, Shift selecting the range from the anchor (#1011).
+    e.preventDefault();
+    return moveGridCursor(act === "next" ? 1 : -1, e.key === "ArrowDown" || e.key === "ArrowUp", e.shiftKey);
+  }
   if (act === "stack" || act === "edit") {
     // The stack key (none by default since S became the shortlist, #839; a rebind still works) and the edit key (Enter, JW #839 Q1) open
     // the selected stack; with several selected, the first in grid order (#589). In the drawer, edit still means Edit (its own handler).
