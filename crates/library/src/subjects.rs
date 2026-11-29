@@ -320,7 +320,7 @@ pub struct CropGeom {
 
 impl CropGeom {
     /// The preview pixel a crop pixel came from.
-    fn to_image(&self, u: f32, v: f32) -> (f32, f32) {
+    pub fn to_image(&self, u: f32, v: f32) -> (f32, f32) {
         let step = self.size / facemesh::SIDE as f32;
         let (du, dv) = ((u - facemesh::SIDE as f32 / 2.0) * step, (v - facemesh::SIDE as f32 / 2.0) * step);
         let (c, s) = (self.angle.cos(), self.angle.sin());
