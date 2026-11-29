@@ -58,6 +58,15 @@ pub fn time_to_nth(finish_s: &[f64], n: usize) -> Option<f64> {
 
 /// Run `step` (a kind's, or the baseline when `kind` is None) and return its rows: the item times, the probe's frame times and the
 /// resource readings, all taken at the same time.
+/// Whether storylight.exe is running (JW's own app: a step it overlaps is contaminated and is rerun). Read-only: lists processes, touches none.
+pub fn storylight_running() -> bool {
+    std::process::Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq storylight.exe", "/NH"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains("storylight.exe"))
+        .unwrap_or(false)
+}
+
 pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<Row> {
     let sampler = Sampler::start(cfg.working_path.clone(), Duration::from_millis(250));
     let probe = FrameProbe::start(FRAME_PERIOD, FRAME_WORK);
@@ -70,6 +79,7 @@ pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<R
             None
         }
     });
+    let app_at_start = storylight_running();
     let began = Instant::now();
     let (item_ms, errors, finish_s) = match kind {
         Some(k) => run_items(k, step.slice, k.max_items().map_or(cfg.items, |m| cfg.items.min(m)), cfg.low_priority),
@@ -85,6 +95,7 @@ pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<R
     let gpu_frames = gpu_probe.map(|p| p.stop());
     let resources = sampler.stop();
 
+    let app_ran = app_at_start || storylight_running();
     let mut rows = Vec::new();
     let mut put = |metric: &str, value: f64| rows.push(Row { kind: step.kind.clone(), cond: step.cond, run: step.run, metric: metric.to_string(), value });
     if kind.is_some() {
@@ -102,6 +113,7 @@ pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<R
             put("item_max_ms", s.max);
         }
     }
+    put("storylight_running", if app_ran { 1.0 } else { 0.0 });
     put("frame_n", frames.len() as f64);
     if let Some(s) = summarize(&frames) {
         put("frame_p50_ms", s.p50);

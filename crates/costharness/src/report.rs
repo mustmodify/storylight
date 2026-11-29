@@ -33,6 +33,8 @@ pub fn read_csv(text: &str) -> Vec<Row> {
         let cond = match f[1] {
             "idle" => Condition::Idle,
             "build" => Condition::Build,
+            "red" => Condition::Red,
+            "notred" => Condition::NotRed,
             _ => continue,
         };
         let (Ok(run), Ok(value)) = (f[2].parse::<usize>(), f[4].parse::<f64>()) else { continue };
@@ -87,17 +89,17 @@ pub fn tables_md(rows: &[Row], classes: &[ClassRow]) -> String {
         median(&v)
     };
     let cell = |v: Option<f64>| v.map_or("-".to_string(), |v| format!("{v:.1}"));
-    let mut s = String::from("# Cost harness results\n\nMedians over each kind's runs. \"move\" is the probe's p99 with the kind running less the probe-only baseline's, in the same condition.\n");
+    let mut s = String::from("# Cost harness results\n\nMedians over each kind's runs. \"machine busy %\" and \"own %\" are the processor's mean busy share and this process's own share while the kind ran (own is the kind's share of the machine). Conditions: red = the load made the baseline read red on the processor; notred = a red load whose baseline did not (never to be read as red). \"move\" is the probe's p99 with the kind running less the probe-only baseline's, in the same condition.\n");
     for kind in kinds {
-        s.push_str(&format!("\n## {kind}\n\n| condition | runs | item p50 ms | item p99 ms | items/s | probe p99 ms | move ms | class |\n|---|---|---|---|---|---|---|---|\n"));
-        for cond in [Condition::Idle, Condition::Build] {
+        s.push_str(&format!("\n## {kind}\n\n| condition | runs | item p50 ms | item p99 ms | items/s | probe p99 ms | move ms | class | machine busy % | own % |\n|---|---|---|---|---|---|---|---|---|---|\n"));
+        for cond in [Condition::Idle, Condition::Build, Condition::Red, Condition::NotRed] {
             let runs = rows.iter().filter(|r| r.kind == kind && r.cond == cond && r.metric == "frame_p99_ms").count();
             if runs == 0 {
                 continue;
             }
             let class = classes.iter().find(|c| c.kind == kind && c.cond == cond);
             s.push_str(&format!(
-                "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
                 cond.name(),
                 runs,
                 cell(med(kind, cond, "item_p50_ms")),
@@ -106,6 +108,8 @@ pub fn tables_md(rows: &[Row], classes: &[ClassRow]) -> String {
                 cell(med(kind, cond, "frame_p99_ms")),
                 cell(class.map(|c| c.delta_ms)),
                 class.map_or("-", |c| c.class.name()),
+                cell(med(kind, cond, "cpu_busy_mean_pct")),
+                cell(med(kind, cond, "own_cpu_mean_pct")),
             ));
         }
     }
