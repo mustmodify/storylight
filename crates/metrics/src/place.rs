@@ -19,45 +19,8 @@ use std::collections::HashSet;
 
 // ------------------------------------------------------------------ places
 
-/// Where work stands in line, best first (the derived order is the serving order). The names in the code are these; the Tasks panel
-/// may show others once JW has chosen them (§11.8).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Place {
-    /// 1. The photo in front, and any request JW is visibly waiting on, whatever its subject.
-    Now = 1,
-    /// 2. Subjects that are visible: the open stack, tiles in view, the open collection while it has nothing to show yet.
-    OnScreen = 2,
-    /// 3. What the likely next step needs (the next photo's decode): bounded.
-    Next = 3,
-    /// 4. An outstanding assistant call, wherever its subject is.
-    AssistantCall = 4,
-    /// 5. The rest of the open collection.
-    ThisCollection = 5,
-    /// 6. Other collections, import follow-ups.
-    Elsewhere = 6,
-    /// 7. No subject: sweeps, indexing, cleanup.
-    Upkeep = 7,
-}
-
-impl Place {
-    /// The number, 1 to 7.
-    pub fn number(self) -> u8 {
-        self as u8
-    }
-
-    /// For the log lines.
-    pub fn name(self) -> &'static str {
-        match self {
-            Place::Now => "now",
-            Place::OnScreen => "on screen",
-            Place::Next => "next",
-            Place::AssistantCall => "assistant call",
-            Place::ThisCollection => "this collection",
-            Place::Elsewhere => "elsewhere",
-            Place::Upkeep => "upkeep",
-        }
-    }
-}
+/// Where work stands in line (defined in `storylight-threads`, so a thread can say where it stands without this crate).
+pub use storylight_threads::Place;
 
 /// What a piece of work is about, at every level it has. Keys are the canonical ones the rest of the app uses (the photo's path key,
 /// the stack's id, the collection's path key); compared as they are.

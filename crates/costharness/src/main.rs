@@ -165,6 +165,8 @@ fn main() {
             run_offset: a.run_offset,
         }
     };
+    storylight_costharness::probe::set_frames_above_normal(a.frame_above_normal);
+    storylight_costharness::runner::NORMAL_WORKERS.store(a.normal_workers, std::sync::atomic::Ordering::Relaxed);
     std::env::set_var("STORYLIGHT_BURN_STATE", out_dir.join("burner-state.txt"));
     match run_all(&kinds, &s) {
         Ok(_) => {

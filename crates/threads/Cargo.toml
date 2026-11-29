@@ -1,0 +1,15 @@
+[package]
+name = "storylight-threads"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+# The one way a thread of Storylight's is started (#983 D2b): `spawn_named(name, kind, prio, f)`, with the §11 `Place`, the thread's `Kind`
+# and its OS priority. A leaf below every crate that starts a thread (bus, catalog, ingest, library, pipeline, metrics, vision, the app), with
+# no storylight dependencies, so the helper costs them nothing. It is not the flight recorder's job, so it is not in `flight`.
+[dependencies]
+
+# Windows-only: the thread priority functions (one copy; pipeline and library used to have their own). Same 0.61 the workspace pins.
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.61"
+features = ["Win32_Foundation", "Win32_System_Threading"]

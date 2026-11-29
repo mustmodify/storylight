@@ -103,7 +103,7 @@ fn keep_window_engine(key: String, vp: Viewport) {
     trace("keep_window_engine");
     *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Kept { key, vp, since: Instant::now() });
     if !KEPT_REAPER.swap(true, SeqCst) {
-        let _ = std::thread::Builder::new().name("window-engine-idle".into()).spawn(|| loop {
+        let _ = crate::spawn::spawn_named("window-engine-idle", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Normal, || loop {
             std::thread::sleep(Duration::from_secs(5));
             let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
             match kept.as_ref() {
@@ -205,7 +205,7 @@ fn park(mut vp: Viewport) {
     vp.clear();
     *ENGINE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Parked { vp, since: Instant::now() });
     if !REAPER.swap(true, SeqCst) {
-        let _ = std::thread::Builder::new().name("export-engine-idle".into()).spawn(|| loop {
+        let _ = crate::spawn::spawn_named("export-engine-idle", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Normal, || loop {
             std::thread::sleep(Duration::from_secs(30));
             let mut engine = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
             match engine.as_ref() {

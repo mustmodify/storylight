@@ -49,6 +49,7 @@ mod home_mix;
 mod library_cmds;
 mod render;
 mod splash;
+mod spawn;
 mod tag_index;
 mod flight_trace;
 mod tasks;
@@ -2302,14 +2303,11 @@ fn tasks_list() -> Vec<tasks::TaskInfo> {
 /// by the bus topic `catalog.check_failed` when it arrives later.
 static CHECK_FAILED_NOTICE: Mutex<Option<String>> = Mutex::new(None);
 
-/// How long after the catalog opens the check waits, so the Library has painted and the first screen's own work is done.
-const CATALOG_CHECK_DELAY: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The whole-file `quick_check`, on a low-priority thread of its own after the launch (#949: it was 7.4 s of the open on a 319 MB catalog).
 fn spawn_catalog_check(db: std::path::PathBuf) {
-    let _ = std::thread::Builder::new().name("catalog-check".into()).spawn(move || {
-        std::thread::sleep(CATALOG_CHECK_DELAY);
-        storylight_library::lower_current_thread_priority();
+    let _ = crate::spawn::spawn_named("catalog-check", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Lower, move || {
+        crate::tasks::wait_after_splash_unless_red(); // was a fixed 20 s (#983 D2c): after the splash, and not while the processor is red
         check_catalog(&db);
     });
 }
@@ -2972,7 +2970,7 @@ fn main() {
             // command that needs the catalog until `startup_error` answers (ui/startup-gate.js); a panic is reported the same way, so the
             // splash never waits for ever. Nothing before this line opens the catalog or touches a file of the library.
             let app = app.handle().clone();
-            std::thread::Builder::new().name("startup".into()).spawn(move || {
+            crate::spawn::spawn_named("startup", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
             let startup: Result<(), Box<dyn std::error::Error>> = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), Box<dyn std::error::Error>> {
                 // Dev hook: force the fatal-startup path so the error dialog can be
                 // exercised without an actual bad catalog. Set SL_SIMULATE_STARTUP_ERROR.
@@ -3043,8 +3041,8 @@ fn main() {
                 // first screen has had its work, so the launch itself is no slower.
                 {
                     let cat = catalog.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_secs(45));
+                    let _ = crate::spawn::spawn_named("backup-age-check", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Normal, move || {
+                        crate::tasks::wait_after_splash_unless_red(); // was a fixed 45 s (#983 D2c): after the splash, and not while the processor is red
                         let age = cat.newest_backup_age();
                         let line = match age {
                             Some(a) => format!("newest catalog backup is {:.1} h old", a.as_secs_f64() / 3600.0),
@@ -3097,20 +3095,19 @@ fn main() {
                 // of the catalog Arc and the live screen state.
                 {
                     let ctx = mcp::McpCtx { catalog: catalog.clone(), screen: screen.clone(), privacy: app.state::<privacy::PrivacyState>().inner().clone() };
-                    std::thread::spawn(move || mcp::serve_pipe(ctx));
+                    let _ = crate::spawn::spawn_named("mcp-pipe", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || mcp::serve_pipe(ctx));
                 }
                 // Command timing: the collector and the bus sink. The dev store takes its rows in dev mode only; the flight recorder (#763)
                 // runs in every build, and the traces folder is kept to its caps (a cache: pruned off the main path).
                 timing::init();
                 timing::configure(&devtools::settings(&catalog).unwrap_or_default());
-                let _ = std::thread::Builder::new().name("storylight-traces-prune".into()).spawn(flight_trace::prune_at_startup);
+                let _ = crate::spawn::spawn_named("storylight-traces-prune", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Normal, flight_trace::prune_at_startup);
                 app.manage(UiScreen(screen));
                 // Read the lensfun database (if a folder is set) before the first open
                 // needs it: a startup chore, at below-normal priority.
                 {
                     let catalog = catalog.clone();
-                    let _ = std::thread::Builder::new().name("lensfun-warm".into()).spawn(move || {
-                        storylight_pipeline::lower_current_thread_priority();
+                    let _ = crate::spawn::spawn_named("lensfun-warm", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Lower, move || {
                         lens::warm(&catalog);
                     });
                 }
@@ -3319,7 +3316,7 @@ fn main() {
                         use tauri::{Emitter, Manager};
                         let _ = app.emit_to(label.as_str(), "app://closing", serde_json::json!({}));
                         let (app, label) = (app.clone(), label.clone());
-                        std::thread::spawn(move || {
+                        let _ = crate::spawn::spawn_named("close-flush", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
                             std::thread::sleep(CLOSE_FLUSH_WAIT);
                             if !CLOSE_FLUSHED.swap(true, std::sync::atomic::Ordering::SeqCst) {
                                 applog::warn("sys", "the page did not answer the close in time; closing the window anyway");
@@ -3771,7 +3768,7 @@ fn run_on_exit_thread(started: &std::sync::atomic::AtomicBool, done: &'static st
     run_once(started, || {
         let cell: std::sync::Arc<std::sync::Mutex<Pair>> = std::sync::Arc::new(std::sync::Mutex::new(Some((Box::new(work), Box::new(then)))));
         let for_thread = cell.clone();
-        if std::thread::Builder::new().name("exit".into()).spawn(move || run_pair(&for_thread, done)).is_err() {
+        if crate::spawn::spawn_named("exit", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || run_pair(&for_thread, done)).is_err() {
             applog::warn("sys", "the exit thread could not be made; the exit work runs on the asking thread");
             run_pair(&cell, done);
         }
@@ -3819,7 +3816,7 @@ fn exit_work(app: &tauri::AppHandle) {
         EXIT_DRAINING.store(true, std::sync::atomic::Ordering::SeqCst);
         let began = std::time::Instant::now();
         let watcher_app = app.clone();
-        let _ = std::thread::Builder::new().name("exit-overlay".into()).spawn(move || {
+        let _ = crate::spawn::spawn_named("exit-overlay", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
             watch_drain(
                 &|| EXIT_DRAINING.load(std::sync::atomic::Ordering::SeqCst),
                 &|| began.elapsed(),
@@ -3989,6 +3986,30 @@ mod exit_overlay_tests {
 }
 
 #[cfg(test)]
+mod catalog_check_start_tests {
+    /// #983 D2c: the catalog's background check (#949) is Upkeep: it waits for the splash and rests while red, not a fixed 20 s.
+    #[test]
+    fn the_catalog_check_settles_on_the_splash_and_the_band_not_a_fixed_delay() {
+        let src = include_str!("main.rs").replace("\r\n", "\n");
+        let body = src.split("fn spawn_catalog_check(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(body.contains("wait_after_splash_unless_red()"), "it settles first");
+        assert!(!body.contains("thread::sleep"), "and does not sleep a fixed time");
+    }
+}
+
+#[cfg(test)]
+mod backup_age_start_tests {
+    /// #983 D2c: the startup backup-age check is Upkeep: it waits for the splash and rests while red, not a fixed 45 s.
+    #[test]
+    fn the_backup_age_check_settles_on_the_splash_and_the_band_not_a_fixed_delay() {
+        let src = include_str!("main.rs").replace("\r\n", "\n");
+        let body = src.split("\"backup-age-check\"").nth(1).unwrap().split("cat.newest_backup_age()").next().unwrap();
+        assert!(body.contains("wait_after_splash_unless_red()"), "it settles first");
+        assert!(!body.contains("thread::sleep"), "and does not sleep a fixed time");
+    }
+}
+
+#[cfg(test)]
 mod catalog_check_tests {
     /// #949: a bad verdict from the check after the launch leaves the marker the next open acts on, and puts the notice where the page reads it.
     #[test]
@@ -4024,7 +4045,7 @@ mod startup_order_tests {
         let src = include_str!("main.rs").split_whitespace().collect::<Vec<_>>().join(" ");
         let (_, setup) = src.split_once(".setup(|app| {").expect("the setup closure");
         let setup = setup.split(".invoke_handler(").next().unwrap();
-        let (before, worker) = setup.split_once("std::thread::Builder::new().name(\"startup\".into()).spawn(").expect("setup starts the startup worker");
+        let (before, worker) = setup.split_once("crate::spawn::spawn_named(\"startup\", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, ").expect("setup starts the startup worker");
         for heavy in ["open_default(", "commands::init(", "ui_writes::init(", "CatalogState(", "Catalog::open", "resume::spawn_after_startup", "create_viewport_child(", "mcp::serve_pipe"] {
             assert!(!before.contains(heavy), "{heavy} runs in setup before the worker: the splash would wait for it");
             assert!(worker.contains(heavy), "{heavy} runs on the startup worker");

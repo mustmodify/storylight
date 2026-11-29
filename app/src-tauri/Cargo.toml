@@ -31,6 +31,7 @@ storylight-metrics = { path = "../../crates/metrics" }
 # The dev store and the dev tools (docs/design/dev-mcp.md); devtools.rs keeps the dev-mode setting and the tab's read.
 storylight-devtools = { path = "../../crates/devtools" }
 storylight-flight = { path = "../../crates/flight" }
+storylight-threads = { path = "../../crates/threads" }
 chrono = "0.4"
 flate2 = "1"
 # For the MCP surface only: image content in a JSON-RPC reply must be

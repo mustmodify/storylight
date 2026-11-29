@@ -79,9 +79,7 @@ fn spawn_writer(write_line: impl FnMut(&str) -> (Duration, Duration) + Send + 's
 fn spawn_writer_with(mut write_line: impl FnMut(&str) -> (Duration, Duration) + Send + 'static, mut write_json: impl FnMut(&str) + Send + 'static) -> Writer {
     let (tx, rx) = sync_channel::<Msg>(QUEUE_LINES);
     let writer = Writer { tx, dropped: AtomicU64::new(0) };
-    std::thread::Builder::new()
-        .name("storylight-log".into())
-        .spawn(move || {
+    crate::spawn::spawn_named("storylight-log", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
             while let Ok(msg) = rx.recv() {
                 match msg {
                     Msg::Line(line) => {

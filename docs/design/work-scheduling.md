@@ -637,6 +637,17 @@ switches per row either (JW 215): the behaviours below are derived from these fa
       the Code Reviewer): sharpness and previews at normal. Normal is taken if a screenful finishes within twice its
       idle time (about 10 s), at a frame-probe cost no worse than the thumbnail path's +16 ms on p99. Otherwise place 2
       stays at lowest and the open collection's analysis waits for the band like the rest.
+      **Result (Dev-2 3810, 8 runs each, paired against each run's own red baseline): normal missed.** All workers at
+      normal finished a screenful in time (sharpness 7.4 s, previews 9.2 s) but cost the probe a median +26 ms on p99,
+      7 runs of 8 over the line. Lowest took 31-45 s. So place 2 stays at lowest for now.
+      **Next test: how many at normal** (FPA 3811). The cost to the frame comes from how many normal threads share the
+      cores with it, so a few workers at normal should cost a fraction of +26 ms and still beat 30-45 s by far. One
+      harness window at red (10 burners, 48 items, 8 runs per count, paired as before): sharpness and previews with 1,
+      2 and 5 workers at normal, the rest at lowest. Place 2 takes the largest count whose median probe cost is no more
+      than +16 ms, if its screenful also finishes within 15 s (half of lowest's 30 s); the table's line then reads
+      "normal, at most N at a time" and the others wait at lowest. If no count passes, place 2 stays at lowest.
+      The frame-probe measurement below (#1006) does not decide this by itself: it would show what raising our render
+      thread could buy, which is a separate change with its own plan and JW's word.
     - **Places 3 to 7: lowest**, as today (background mode where a chore has it).
     The priority is set per job when a worker takes it, and goes back to lowest when the job ends (a test pins it).
     One table, one line per place; behind STORYLIGHT_RANKED_WORK, so the flip is one change. Until the test, the

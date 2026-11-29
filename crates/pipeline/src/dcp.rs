@@ -645,10 +645,7 @@ static INDEX_STATS: OnceLock<IndexStats> = OnceLock::new();
 /// collapses a racing caller into the same single build. `on_done` gets the
 /// cost, once.
 pub fn warm_index(on_done: impl FnOnce(IndexStats) + Send + 'static) {
-    std::thread::Builder::new()
-        .name("sl-dcp-warm".into())
-        .spawn(move || {
-            crate::lower_current_thread_priority();
+    storylight_threads::spawn_named("sl-dcp-warm", storylight_threads::Kind::Place(storylight_threads::Place::Upkeep), storylight_threads::Prio::Lower, move || {
             let _ = index();
             on_done(INDEX_STATS.get().copied().unwrap_or_default());
         })
