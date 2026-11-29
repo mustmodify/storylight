@@ -314,7 +314,7 @@ pub struct Real {
     model: Option<PathBuf>,
     cancel: CancelFlag,
     decoded: Option<DecodedRaw>,
-    vp: Option<Viewport>,
+    vp: Option<export::EngineGuard>,
     /// Kept between photos of a batch (opening a session takes seconds and ~220 MB); dropped at a Red pause and when the queue runs dry.
     den: Option<SensorDenoiser<Scunet>>,
     /// The mean restore's sigma in pixels ([`RESTORE_SIGMA`]; a test sets it directly), and where the tile being
@@ -339,19 +339,19 @@ impl Real {
 
     fn engine(&mut self) -> Result<&mut Viewport> {
         if self.vp.is_none() {
-            let mut vp = export::engine_for_task().map_err(|e| anyhow!(e))?;
+            let mut vp = export::engine_for_task().map_err(|e| anyhow!(e))?; // held until end_photo or release: other takers wait (#996)
             if self.decoded.is_none() {
                 self.decoded = Some(Viewport::decode_raw(&self.path, None, &self.cancel, false)?); // after a Red pause: the raw again (not held through it)
             }
             // the decoded raw stays: the mean restore reads its signed mosaic (about 90 MB on a 45 MP frame; gone with the photo or at a Red pause)
             let loaded = vp.load_decoded(self.decoded.as_ref().expect("made above"));
             if let Err(e) = loaded {
-                export::park_engine(vp);
+                drop(vp);
                 return Err(e);
             }
             self.vp = Some(vp);
         }
-        Ok(self.vp.as_mut().expect("made above"))
+        Ok(&mut **self.vp.as_mut().expect("made above"))
     }
 
     /// Let the model go as well (the queue is dry).
@@ -362,9 +362,7 @@ impl Real {
     /// Hand the engine back (the photo is done or stopped); the model stays for the next photo.
     pub fn end_photo(&mut self) {
         self.decoded = None;
-        if let Some(vp) = self.vp.take() {
-            export::park_engine(vp);
-        }
+        drop(self.vp.take());
     }
 }
 
@@ -410,9 +408,7 @@ impl Resources for Real {
     fn release(&mut self) {
         self.den = None;
         self.decoded = None;
-        if let Some(vp) = self.vp.take() {
-            export::park_engine(vp);
-        }
+        drop(self.vp.take());
     }
 }
 
