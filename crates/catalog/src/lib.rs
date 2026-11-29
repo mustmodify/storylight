@@ -1769,9 +1769,7 @@ impl Catalog {
         let checkpointer = std::sync::Arc::new(checkpoint::Checkpointer::new(db_path));
         let thread = {
             let cp = checkpointer.clone();
-            std::thread::Builder::new()
-                .name("storylight-checkpoint".into())
-                .spawn(move || cp.run(BUSY_TIMEOUT))
+            storylight_threads::spawn_named("storylight-checkpoint", storylight_threads::Kind::Infrastructure, storylight_threads::Prio::Normal, move || cp.run(BUSY_TIMEOUT))
                 .expect("spawn the checkpoint thread")
         };
         let cat = Self {

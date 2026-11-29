@@ -67,7 +67,7 @@ fn refresh_collection_later(cat: Arc<Catalog>, collection: String) {
             return;
         }
     }
-    std::thread::spawn(move || {
+    let _ = crate::spawn::spawn_named("tag-rewrite", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Normal, move || {
         refresh_under(&cat, &collection);
         BUSY.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).remove(&collection);
     });
@@ -112,7 +112,7 @@ pub fn init(cat: Arc<Catalog>) {
     let edited = storylight_bus::bus().subscribe(Filter::exact(crate::commands::tag::CHANGED), move |m| {
         if let Some(p) = m.payload.get("path").and_then(|v| v.as_str()) {
             let (cat, p) = (for_edit.clone(), p.to_string());
-            std::thread::spawn(move || refresh_photo(&cat, &p));
+            let _ = crate::spawn::spawn_named("tag-rewrite-photo", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Normal, move || refresh_photo(&cat, &p));
         }
     });
     let _ = SUBSCRIPTIONS.set(vec![ranked, edited]);

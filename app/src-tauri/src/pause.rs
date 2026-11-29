@@ -64,7 +64,7 @@ pub fn note(path: &str, paused: bool) {
 
 /// A thread that sends the resume for a pause that lapsed. Started once, at startup.
 pub fn spawn_watchdog(resume: fn(&str)) {
-    let _ = std::thread::Builder::new().name("pause-lease".into()).spawn(move || loop {
+    let _ = crate::spawn::spawn_named("pause-lease", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || loop {
         std::thread::sleep(Duration::from_secs(1));
         let lapsed = leases().lock().unwrap_or_else(|e| e.into_inner()).lapsed(Instant::now());
         for path in lapsed {
