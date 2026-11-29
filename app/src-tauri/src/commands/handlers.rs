@@ -131,6 +131,7 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("library_brackets", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("library_search", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("home_data", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
+    ("home_gone", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("collection_image_counts", Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("library_quality", Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not }),
     ("library_exif", Effects { reads: &[Store::Catalog, Store::PhotoFiles], writes: &[Store::Catalog, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not }),

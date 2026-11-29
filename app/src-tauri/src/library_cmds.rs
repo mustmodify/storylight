@@ -1725,6 +1725,44 @@ pub async fn home_data(cat: tauri::State<'_, CatalogState>, seed: Option<u64>) -
     crate::tasks::blocking(move || Ok(home_data_now(&cat, seed))).await
 }
 
+/// Which of what Welcome's plan draws is gone (#1012): a collection that is no longer in the catalog or no longer a folder, or that Welcome must now leave
+/// out (Archived, Sensitive or Locked: #707, it leaves at once, not at the next launch), and a photo whose file is not there or that lies in such a
+/// collection. Read-only and stat only: no photo is opened. The page asks with the plan's own paths, so it is bounded by what Welcome draws.
+#[tauri::command]
+pub async fn home_gone(cat: tauri::State<'_, CatalogState>, collections: Vec<String>, photos: Vec<String>) -> Result<Vec<String>, String> {
+    let cat = CatalogState(cat.0.clone());
+    crate::tasks::blocking(move || {
+        let known: std::collections::HashSet<String> = cat.0.collections().unwrap_or_default().iter().map(|(p, ..)| ing::pathkey::canon(p)).collect();
+        let hidden = crate::privacy::hidden_from_home(&cat.0.collection_privacy_all().unwrap_or_default());
+        Ok(home_gone_of(&known, &hidden, &|p| std::path::Path::new(p).exists(), &|p| std::path::Path::new(p).is_dir(), &collections, &photos))
+    })
+    .await
+}
+
+/// [`home_gone`] with what it reads passed in, for the tests: `known` (canonical collection paths), `hidden` (canonical paths Welcome leaves out),
+/// and the two stats.
+fn home_gone_of(
+    known: &std::collections::HashSet<String>,
+    hidden: &std::collections::HashSet<String>,
+    file_exists: &dyn Fn(&str) -> bool,
+    is_dir: &dyn Fn(&str) -> bool,
+    collections: &[String],
+    photos: &[String],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in collections {
+        if !known.contains(&ing::pathkey::canon(c)) || !is_dir(c) || crate::privacy::is_hidden(c, hidden) {
+            out.push(c.clone());
+        }
+    }
+    for p in photos {
+        if !file_exists(p) || crate::privacy::is_hidden(p, hidden) {
+            out.push(p.clone());
+        }
+    }
+    out
+}
+
 /// One collection's photos for the filler tiles, best first (#919): the photos recently viewed in it (only a RECENT collection's), its picks, the
 /// first photo of each of its stacks, the scene nominees, then any photo; never a reject.
 fn filler_candidates(cat: &CatalogState, dir: &str, files: &[lib::MediaEntry], stacks: &[&ing::GroupingStack], viewed: &[String], recent_tier: bool, rng: &mut home_mix::Rng) -> Vec<String> {
@@ -2161,12 +2199,83 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
     if crate::reach::is_offline(&cat.0, &path) {
         return Ok(0);
     }
+    // With the ranked switch on each photo's camera data is a job on the work queue, placed like any other work (#1004); off, the pass below.
+    if crate::work::exif_via_queue() {
+        return exif_ranked(cat.0.clone(), path).await;
+    }
     // This collection is the one on screen: the passes of the others give way to it and wait their turn (#692).
     // Its own pass already running (a quick second open): that one reads the folder, no second (#994).
     let Some(stop) = crate::exif_queue::opened_once(&path) else { return Ok(0) };
     let r = exif_pass(cat.0.clone(), path.clone(), stop.clone()).await;
     crate::exif_queue::finished(&path, &stop, r.as_ref().map(|(_, complete)| *complete).unwrap_or(true));
     r.map(|(n, _)| n)
+}
+
+/// #1004: the camera-data pass as one job per photo on the work queue (the ranked switch on): the photos on screen are read first, the rest of
+/// the collection behind them, another collection after both, and no pass-start throttle: each job passes the queue's gates (its lane, the
+/// per-job trickle). What the pass did at its end is the same as `exif_pass` does: the multi-exposure markers, the capture times put back,
+/// the search tags. Returns how many photos it read.
+async fn exif_ranked(catalog: std::sync::Arc<storylight_catalog::Catalog>, path: String) -> Result<usize, String> {
+    let label = crate::applog::base(&path).to_string();
+    let t0 = std::time::Instant::now();
+    let spec = crate::tasks::Spec {
+        kind: "exif",
+        label: format!("Reading camera info {label}"),
+        resource: crate::tasks::Resource::IndexCpu,
+        class: crate::tasks::Class::Chore,
+        total: 0,
+        writes_disk: true,
+    };
+    let active = crate::tasks::Active::start(&spec);
+    let task = active.id();
+    crate::tasks::set_subject(task, &path); // for the health pause's "on screen" (#976)
+    let (cat2, dir) = (catalog.clone(), path.clone());
+    let files = tauri::async_runtime::spawn_blocking(move || {
+        let skip = cat2.paths_with_dims(&dir).unwrap_or_default();
+        lib::exif_todo(&dir, &skip)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    crate::tasks::set_total(task, files.len());
+    crate::applog::proc(&format!("exif pass START: {label} ({} photos, queued per photo)", files.len()));
+    let (store_cat, end_cat, dir) = (catalog.clone(), catalog, path.clone());
+    let rx = crate::work::start_exif(
+        &path,
+        &files,
+        task,
+        Box::new(move |read| {
+            // Photos the camera blended from several exposures: their picture keys take a marker (#716).
+            storylight_ingest::multiexp::mark(read.iter().filter(|(_, f)| f.multi_exposure).map(|(p, _)| p));
+            let rows: Vec<storylight_catalog::ExifRow> = read
+                .into_iter()
+                .map(|(p, f)| storylight_catalog::ExifRow {
+                    model: f.model.clone(),
+                    captured_at: f.captured_at,
+                    width: f.width,
+                    height: f.height,
+                    exif_json: serde_json::to_string(&f).ok(),
+                    path: p,
+                })
+                .collect();
+            if let Err(e) = store_cat.set_exif_rows(&rows) {
+                crate::applog::warn("proc", &format!("persist exif failed: {e}"));
+            }
+        }),
+        Box::new(move || {
+            // #165(a): put back capture times the grouping scan overwrote with its mtime guess; catalog only, no file reads.
+            match end_cat.restore_exif_capture_times(&dir) {
+                Ok(0) => {}
+                Ok(k) => crate::applog::proc(&format!("restored {k} EXIF capture times under {dir}")),
+                Err(e) => crate::applog::warn("proc", &format!("restore capture times failed: {e}")),
+            }
+            // the camera facts are tags too: put them in the search index's tags line (#697)
+            crate::tag_index::refresh_under(&end_cat, &dir);
+        }),
+    );
+    let n = rx.await.unwrap_or(0);
+    active.finish("done");
+    crate::applog::proc(&format!("exif pass DONE: {label} — {n} new in {:.0} ms (per photo)", t0.elapsed().as_secs_f64() * 1000.0));
+    Ok(n)
 }
 
 /// One EXIF pass over `path` that stops between files when `stop` is set: how many frames it read, and whether it read
@@ -4365,5 +4474,32 @@ mod home_mix_tests {
             assert!(d.recent_photos[0].path.ends_with("p07.jpg"), "seed {seed}: {:?}", d.recent_photos.first().map(|p| &p.path));
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod home_gone_tests {
+    use super::home_gone_of;
+    use std::collections::HashSet;
+
+    fn set(v: &[&str]) -> HashSet<String> {
+        v.iter().map(|s| storylight_ingest::pathkey::canon(s)).collect()
+    }
+
+    /// #1012: what Welcome's plan draws is named gone when its collection is out of the catalog or not a folder, when its photo's file is missing, and
+    /// when its collection has become Archived, Sensitive or Locked (so it leaves at once); everything else is left alone.
+    #[test]
+    fn welcome_names_what_is_gone_and_a_hidden_collection_leaves_at_once() {
+        let known = set(&["E:/h/a", "E:/h/b", "E:/h/secret", "E:/h/nodir"]);
+        let hidden = set(&["E:/h/secret"]);
+        let exists = |p: &str| !p.ends_with("missing.cr3");
+        let is_dir = |p: &str| !p.ends_with("nodir");
+        let colls: Vec<String> = ["E:/h/a", "E:/h/b", "E:/h/removed", "E:/h/secret", "E:/h/nodir"].map(String::from).into();
+        let photos: Vec<String> = ["E:/h/a/1.cr3", "E:/h/a/missing.cr3", "E:/h/secret/2.cr3"].map(String::from).into();
+        let gone = home_gone_of(&known, &hidden, &exists, &is_dir, &colls, &photos);
+        assert_eq!(gone, ["E:/h/removed", "E:/h/secret", "E:/h/nodir", "E:/h/a/missing.cr3", "E:/h/secret/2.cr3"], "the removed one, the hidden one and its photo, the folder that is no folder, the missing file");
+        assert!(home_gone_of(&known, &hidden, &exists, &is_dir, &colls[..2], &photos[..1]).is_empty(), "nothing gone: nothing named");
+        let spelled = home_gone_of(&known, &hidden, &exists, &is_dir, &["e:\\H\\SECRET".to_string()], &[]);
+        assert_eq!(spelled.len(), 1, "a collection is the same collection spelled another way");
     }
 }

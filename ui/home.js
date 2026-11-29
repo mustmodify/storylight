@@ -33,52 +33,97 @@ function homeCountsDerived() {
 /// Import first, then recent collections, then stacks, then recent photos, in
 /// priority order — only as many as fit the current window. Square shape gives
 /// cohesion; each type is styled differently within it.
-/// How long the last visit's tiles wait before they are drawn while this visit's are read.
-const HOME_STAND_IN_MS = 150;
-/// Welcome's order is chosen ONCE, the first time Home is asked for (that is during the splash) and kept for the whole run (#971): every
-/// return to Home asks the same seed, so the tiles, their order and their pictures are the same and already decoded. A new launch draws a new seed.
-const homeRun = { seed: 0 };
+/// Welcome's tiles are planned ONCE per run (#971, #1012): the first `home_data` of the run (asked during the splash) is the plan, and every later visit
+/// draws that plan as it is, with no new draw and no stand-in swap. The seed alone did not keep it: the draw reads what moved since (collections opened,
+/// photos moved, covers), so the same seed gave other tiles. A new launch plans anew.
+/// A later visit only asks what is GONE from the plan (`home_gone`: a removed collection or file, or a collection that became Archived, Sensitive or
+/// Locked): when nothing is gone nothing is redrawn; when something is, the plan is drawn again once (the easy version of JW's 247, not tile by tile).
+/// A collection or stack made during the run therefore waits for the next launch.
+const homeRun = { seed: 0, plan: null, checking: false };
 function homeRunSeed() {
   if (!homeRun.seed) homeRun.seed = 1 + Math.floor(Math.random() * (2 ** 52 - 1));
   return homeRun.seed;
 }
 
+/// The collections and photos the plan draws, for the gone check: only what Welcome shows.
+function homePlanPaths(d) {
+  const colls = new Set();
+  const photos = new Set();
+  for (const c of d.recent_collections || []) {
+    colls.add(c.path);
+    for (const p of [...(c.sample || []), ...(c.stacks || [])]) photos.add(p);
+  }
+  for (const s of d.random_stacks || []) {
+    colls.add(s.collection);
+    for (const p of s.sample || []) photos.add(p);
+  }
+  for (const p of d.recent_photos || []) {
+    colls.add(p.collection);
+    photos.add(p.path);
+  }
+  return { collections: [...colls].filter(Boolean), photos: [...photos].filter(Boolean) };
+}
+
+/// Ask what is gone from the plan; draw the plan again, once, only if something is. Never twice at once.
+async function homeCheckGone() {
+  const d = homeRun.plan;
+  if (!d || homeRun.checking) return;
+  homeRun.checking = true;
+  try {
+    const gone = await invoke("home_gone", homePlanPaths(d));
+    if (!Array.isArray(gone) || !gone.length || homeRun.plan !== d) return;
+    // something is gone: the plan is drawn anew, once (the screen is not switched to Home for it: the store redraws Home if it is the one showing)
+    const plan = await invoke("home_data", { seed: homeRunSeed() });
+    if (homeRun.plan !== d) return;
+    homeRun.plan = plan;
+    SL.dispatch({ type: "fact/home.loaded", home: plan });
+  } catch (e) {
+    // a failed check leaves the plan as it is
+  } finally {
+    homeRun.checking = false;
+  }
+}
+
 async function showHome() {
   showView("home");
   const host = $("home-body");
-  // Always refetch, so a stack or collection just created in the library shows up without a manual refresh. The seed is the run's (#971): Welcome's
-  // mix of recent, less recent and older shoots (#919) is drawn with it, and the same seed gives the same tiles, so a visit shows what the last one did.
-  const fresh = invoke("home_data", { seed: homeRunSeed() });
-  let arrived = false;
-  const landed = fresh.then(() => { arrived = true; }, () => { arrived = true; });
-  if (!homeNow().data) host.innerHTML = '<div class="home-empty">Loading…</div>';
-  // Home shows tiles from every collection, so it needs the whole catalog's
-  // undecodable list — not the per-collection slice the library view uses.
-  invoke("library_undecodable", { path: null })
-    .then((m) => {
-      undecodable = m || {};
-      if (onScreen("home")) renderHome();
-    })
-    .catch(() => {});
-  // The whole-catalog image-count population for the tile-size histogram.
-  // Fetched, not awaited, so the screen paints immediately; the tiles re-size to
-  // their real bins when it lands. Cached across visits (only recomputed here).
-  invoke("collection_image_counts")
-    .then((rows) => SL.dispatch({ type: "fact/home.counts.loaded", rows: rows || [] }))
-    .catch(() => {});
-  // The last visit's tiles stand in while this visit's draw is read, but only after a beat: a draw that comes at once is drawn alone, so the
-  // tiles do not change under him once he is looking.
-  if (homeNow().data) {
-    await Promise.race([landed, new Promise((r) => setTimeout(r, HOME_STAND_IN_MS))]);
-    if (!arrived && onScreen("home")) renderHome();
+  if (homeRun.plan) {
+    // a later visit of the run: the plan stands (#1012). It is drawn only if the page does not already hold it.
+    if (homeNow().data !== homeRun.plan) SL.dispatch({ type: "fact/home.loaded", home: homeRun.plan });
+    if (!host.querySelector(".home-tile") && onScreen("home")) renderHome();
+    homeLoadAround();
+    homeCheckGone();
+    return;
   }
+  const fresh = invoke("home_data", { seed: homeRunSeed() });
+  if (!homeNow().data) host.innerHTML = '<div class="home-empty">Loading…</div>';
+  homeLoadAround();
   try {
-    SL.dispatch({ type: "fact/home.loaded", home: await fresh });
+    const plan = await fresh;
+    homeRun.plan = plan;
+    SL.dispatch({ type: "fact/home.loaded", home: plan });
   } catch (e) {
     if (!homeNow().data) host.innerHTML = `<div class="home-empty">${esc(e)}</div>`;
     try { window.SLLoading && window.SLLoading.finish(); } catch (_) {} // don't strand the splash on error
     return;
   }
+}
+
+/// What a visit reads besides the plan: Home shows tiles from every collection, so it needs the whole catalog's undecodable list (not the per-collection
+/// slice the library uses), and the image counts of every collection for the tile sizes. Fetched, not awaited, so the screen paints at once.
+function homeLoadAround() {
+  invoke("library_undecodable", { path: null })
+    .then((m) => {
+      // redrawn only if the list is not the one already drawn from: a visit that finds nothing changed draws nothing (#1012)
+      const next = m || {};
+      const changed = JSON.stringify(next) !== JSON.stringify(undecodable);
+      undecodable = next;
+      if (changed && onScreen("home")) renderHome();
+    })
+    .catch(() => {});
+  invoke("collection_image_counts")
+    .then((rows) => SL.dispatch({ type: "fact/home.counts.loaded", rows: rows || [] }))
+    .catch(() => {});
 }
 
 // Rebuild on resize so the column count and fillers match the window — but

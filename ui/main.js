@@ -578,7 +578,7 @@ function updateHealthPill(h) {
   if (label) {
     label.title =
       "Whole-machine health = the worst subsystem (0 worst … 4 best)\n" +
-      `CPU ${grade(m && m.processor)} · Memory ${grade(m && m.memory)} · Storage ${grade(m && m.disk_free)} · GPU ${grade(m && m.vram_pressure)}` +
+      `CPU ${grade(m && m.processor)} · Memory ${grade(m && m.memory)} · Storage ${grade(m && m.disk_free)} · Graphics memory ${grade(m && m.vram_pressure)}` +
       (freezeLine(h && h.lastFreeze) ? `\n${freezeLine(h.lastFreeze)}` : "");
   }
   if (score == null) {
@@ -703,7 +703,7 @@ const HEALTH_ROWS = [
   ["processor", "CPU"],
   ["memory", "Memory"],
   ["disk_free", "Storage"],
-  ["vram_pressure", "GPU"],
+  ["vram_pressure", "Graphics memory"],
 ];
 // Build identity for the dropdown footer — which git branch + when this exe was
 // built, so a worktree build and the main-checkout build (same name, different

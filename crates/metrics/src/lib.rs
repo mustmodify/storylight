@@ -185,7 +185,7 @@ impl Health {
             // The processor score is a straight ramp from 10% busy (4.0) to 90% (0.0): read the percentage back off it.
             "processor" => format!("the computer is busy (processor at {:.0}%)", 10.0 + 80.0 * (1.0 - score / 4.0)),
             "memory" => format!("memory is low ({} GB free)", gib(self.available_memory)),
-            "vram_pressure" => "the graphics card is busy".to_string(),
+            "vram_pressure" => "graphics memory is nearly full".to_string(),
             _ => "the disk is nearly full".to_string(),
         })
     }
@@ -529,7 +529,7 @@ mod tests {
         // 50% busy: 4.0 * (1 - 40/80) = 2.0 is a C; 70% busy: score 1.0 is a D, orange.
         assert_eq!(health(1.0, 3.0, 4.0, 4.0, 8 * gb).wait_line().as_deref(), Some("Waiting: the computer is busy (processor at 70%)."));
         assert_eq!(health(4.0, 0.5, 4.0, 4.0, gb + gb / 5).wait_line().as_deref(), Some("Waiting: memory is low (1.2 GB free)."));
-        assert_eq!(health(4.0, 3.0, 0.5, 4.0, 8 * gb).wait_line().as_deref(), Some("Waiting: the graphics card is busy."));
+        assert_eq!(health(4.0, 3.0, 0.5, 4.0, 8 * gb).wait_line().as_deref(), Some("Waiting: graphics memory is nearly full."));
         assert_eq!(health(4.0, 3.0, 4.0, 0.0, 8 * gb).wait_line().as_deref(), Some("Waiting: the disk is nearly full."));
         // The worst one is named when several are unhealthy.
         assert_eq!(health(1.0, 0.2, 4.0, 4.0, gb).wait_line().as_deref(), Some("Waiting: memory is low (1.0 GB free)."));
