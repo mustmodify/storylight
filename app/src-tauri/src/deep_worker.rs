@@ -269,7 +269,7 @@ fn ensure_worker() {
     if STARTED.swap(true, SeqCst) {
         return;
     }
-    if std::thread::Builder::new().name("deep-denoise".into()).spawn(worker).is_err() {
+    if crate::spawn::spawn_named("deep-denoise", crate::spawn::Kind::Worker, crate::spawn::Prio::Normal, worker).is_err() {
         STARTED.store(false, SeqCst);
     }
 }

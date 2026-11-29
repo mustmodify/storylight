@@ -146,8 +146,7 @@ fn ensure_worker(cat: Arc<Catalog>) {
     }
     s.worker = true;
     drop(s);
-    let _ = std::thread::Builder::new().name("render-fill".into()).spawn(move || {
-        storylight_pipeline::lower_current_thread_priority();
+    let _ = crate::spawn::spawn_named("render-fill", crate::spawn::Kind::Worker, crate::spawn::Prio::Lower, move || {
         worker(cat);
     });
 }

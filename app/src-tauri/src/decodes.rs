@@ -693,9 +693,7 @@ impl DecodePool {
         // an open is waiting for, when every other is held by a decode.
         for n in 0..=Self::MOST_WORKERS {
             let shared = shared.clone();
-            std::thread::Builder::new()
-                .name(format!("sl-decode-{n}"))
-                .spawn(move || shared.work())
+            crate::spawn::spawn_named(&format!("sl-decode-{n}"), crate::spawn::Kind::Worker, crate::spawn::Prio::Normal, move || shared.work())
                 .expect("spawn a decode worker");
         }
         DecodePool(Arc::new(Handle { shared }))

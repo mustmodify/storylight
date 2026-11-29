@@ -203,7 +203,7 @@ fn with<R>(f: impl FnOnce(&mut Queue) -> R) -> R {
 /// capture times, no brackets): 5,023 of JW's raws were in that state. Reads the catalog off the caller's thread.
 pub fn seed_from_catalog() {
     let Some(cat) = CATALOG.get().cloned() else { return };
-    std::thread::spawn(move || {
+    let _ = crate::spawn::spawn_named("exif-reader", crate::spawn::Kind::Place(crate::spawn::Place::Elsewhere), crate::spawn::Prio::Normal, move || {
         // Not while the splash is up (splash.rs): at the 12-11 launch this pass read raws on the spinning M: drive at once.
         let waiting_since = Instant::now();
         crate::splash::wait();

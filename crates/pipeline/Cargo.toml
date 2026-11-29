@@ -9,6 +9,7 @@ anyhow = { workspace = true }
 sha2 = "0.10" # the DXC files are checked against the versions we measured (dxc.rs, #969)
 # The one raw-header check (ingest::looks_like_raw, #413), which decode_raw calls before rawler sees a file.
 storylight-ingest = { path = "../ingest" }
+storylight-threads = { path = "../threads" }
 wgpu = "25"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
