@@ -617,7 +617,7 @@ pub async fn acquire_as(resource: Resource, kind: &'static str, photo: Option<&s
                     ran_ms: None,
                 });
             } else {
-                crate::sched_wait::count(kind, on_screen_start, on_screen_end, waited_ms);
+                crate::sched_wait::count_at(kind, on_screen_start, on_screen_end, waited_ms, crate::work::photo_place_number(photo)); // with its place (#1014)
             }
             permit
         }
