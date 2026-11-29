@@ -307,17 +307,33 @@ enum Priority {
     Lowest,
 }
 
-/// The priority table (Tech Lead, §11.4 re-ruled, d1376b6b), one line per place: place 1 normal; place 2 the lowest until it is measured (#1002's
-/// priority window moves it with one line); places 3 to 7 the lowest, as the workers are today.
+/// The priority table (Tech Lead, §11.4, ruling 3843), one line per place: places 1 and 2 normal, places 3 to 7 the lowest, as the workers are
+/// today. Place 2 is capped by `AT_MOST_RAISED` below.
 const PRIORITY_OF_PLACE: [Priority; 7] = [
     Priority::Normal,      // 1 Now
-    Priority::Lowest,      // 2 OnScreen (until measured)
+    Priority::Normal,      // 2 OnScreen (at most 2 at a time, see AT_MOST_RAISED)
     Priority::Lowest,      // 3 Next
     Priority::Lowest,      // 4 AssistantCall
     Priority::Lowest,      // 5 ThisCollection
     Priority::Lowest,      // 6 Elsewhere
     Priority::Lowest,      // 7 Upkeep
 ];
+
+/// How many jobs of one place may run above the lowest at once (Tech Lead 3843: #1002 measured 2 place-2 jobs at normal at +7.6/+4.3 ms frame p99,
+/// 5 at +19/+26 ms). A job over the cap runs at the lowest. `None`: no cap.
+const AT_MOST_RAISED: [Option<usize>; 7] = [None, Some(2), None, None, None, None, None];
+
+/// How many jobs of each place hold a raised priority right now.
+struct Raised([std::sync::atomic::AtomicUsize; 7]);
+
+impl Raised {
+    const fn new() -> Raised {
+        use std::sync::atomic::AtomicUsize as A;
+        Raised([A::new(0), A::new(0), A::new(0), A::new(0), A::new(0), A::new(0), A::new(0)])
+    }
+}
+
+static RAISED: Raised = Raised::new();
 
 fn priority_for(place: storylight_metrics::place::Place) -> Priority {
     PRIORITY_OF_PLACE[place.number() as usize - 1]
@@ -333,26 +349,60 @@ fn job_place(photo: &str, collection: &str) -> storylight_metrics::place::Place 
 }
 
 /// A worker thread at a raised priority for one job: dropped (the job ended, or panicked) it returns the thread to the lowest, which is what a
-/// work-queue worker is at between jobs, so a worker never carries a raised priority into the next job.
-struct PriorityGuard(bool);
+/// work-queue worker is at between jobs, so a worker never carries a raised priority into the next job. It also frees its place's slot under the cap.
+struct PriorityGuard<'a> {
+    lowered_on_drop: bool,
+    slot: Option<&'a std::sync::atomic::AtomicUsize>,
+    priority: Priority,
+}
 
-impl PriorityGuard {
-    fn set(p: Priority) -> PriorityGuard {
+impl PriorityGuard<'static> {
+    fn set(p: Priority) -> PriorityGuard<'static> {
+        PriorityGuard::raise(p, None)
+    }
+}
+
+impl<'a> PriorityGuard<'a> {
+    fn raise(p: Priority, slot: Option<&'a std::sync::atomic::AtomicUsize>) -> PriorityGuard<'a> {
         match p {
             Priority::Normal => storylight_pipeline::restore_current_thread_priority(),
             Priority::BelowNormal => lib::lower_current_thread_priority(),
             Priority::Lowest => {}
         }
-        PriorityGuard(p != Priority::Lowest)
+        PriorityGuard { lowered_on_drop: p != Priority::Lowest, slot, priority: p }
+    }
+
+    /// The guard of a job in `place`: its table priority, unless the place's cap is full, then the lowest.
+    fn for_place(place: storylight_metrics::place::Place, raised: &'a Raised) -> PriorityGuard<'a> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let index = place.number() as usize - 1;
+        let wanted = priority_for(place);
+        if wanted == Priority::Lowest {
+            return PriorityGuard::raise(wanted, None);
+        }
+        let count = &raised.0[index];
+        let Some(cap) = AT_MOST_RAISED[index] else { return PriorityGuard::raise(wanted, None) };
+        match count.fetch_update(SeqCst, SeqCst, |n| (n < cap).then_some(n + 1)) {
+            Ok(_) => PriorityGuard::raise(wanted, Some(count)),
+            Err(_) => PriorityGuard::raise(Priority::Lowest, None),
+        }
     }
 }
 
-impl Drop for PriorityGuard {
+impl Drop for PriorityGuard<'_> {
     fn drop(&mut self) {
-        if self.0 {
+        if self.lowered_on_drop {
             lib::lowest_current_thread_priority();
         }
+        if let Some(count) = self.slot {
+            count.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
     }
+}
+
+/// The priority guard of a job, or nothing at all when the switch is off (no priority change, no count).
+fn guard_for_job<'a>(on: bool, photo: &str, collection: &str, raised: &'a Raised) -> Option<PriorityGuard<'a>> {
+    on.then(|| PriorityGuard::for_place(job_place(photo, collection), raised))
 }
 
 /// Whether the collection at `path` is the one the user is looking at. `None` before the page has reported anything.
@@ -483,11 +533,16 @@ fn kind_of(want: &Want) -> storylight_metrics::place::Kind {
 /// Jobs of tiles in view that the gates let run at red go in the `Open` lane behind the open stack's (#986 A3-2).
 const RED_VISIBLE_ORDER: u64 = 1 << 40;
 
-/// Whether the work queue (and, in later slices, the gates, the camera-data pass and the fill) follow the place function this launch
-/// (#986 A3): `STORYLIGHT_RANKED_WORK` set to `1` or `true`. Read once at start; default off until its own sha turns it on.
+/// Whether the work queue, the camera-data pass and the fill follow the place function this launch (#986 A3). ON unless
+/// `STORYLIGHT_RANKED_WORK` is `0`, `false` or `off` (the rollback, no rebuild). Read once at start.
 pub fn ranked_work_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::ranked_gate::switch_from(std::env::var("STORYLIGHT_RANKED_WORK").ok().as_deref()))
+    *ON.get_or_init(|| ranked_work_from(std::env::var("STORYLIGHT_RANKED_WORK").ok().as_deref()))
+}
+
+/// The switch's reading: on when unset, empty or anything but an explicit off.
+fn ranked_work_from(value: Option<&str>) -> bool {
+    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "false" | "off"))
 }
 
 /// Whether the camera-data pass is queued per photo on the place function (#1004): only with the ranked switch on; off, `exif_pass` reads
@@ -1471,7 +1526,7 @@ fn run(job: Job) {
     let wait = lib::work::take_wait(); // set by the pop that gave this worker the job
     // With the queue following the place function, the job runs at the thread priority of its place and the worker goes back to the lowest
     // when it ends, however it ends (#986 A3-5)
-    let _priority = ranked_work_on().then(|| PriorityGuard::set(priority_for(job_place(&job.photo, &job.collection))));
+    let _priority = guard_for_job(ranked_work_on(), &job.photo, &job.collection, &RAISED);
     let started = Instant::now();
     let outcome = step(&job, ENV.get_or_init(Env::real));
     if let (Some(wait), Some(outcome)) = (wait, outcome) {
@@ -1990,13 +2045,20 @@ mod tests {
         std::fs::write(out, format!("rank_in per job: off {off:.1} ns, on {on:.1} ns\n")).unwrap();
     }
 
+    /// #986 flip: the work switch is on unless it is told off, and the rollback is `STORYLIGHT_RANKED_WORK=0`.
+    #[test]
+    fn ranked_work_is_on_unless_it_is_told_off() {
+        assert!(ranked_work_from(None) && ranked_work_from(Some("")) && ranked_work_from(Some("1")) && ranked_work_from(Some("true")) && ranked_work_from(Some("on")));
+        assert!(!ranked_work_from(Some("0")) && !ranked_work_from(Some("false")) && !ranked_work_from(Some(" OFF ")));
+    }
+
     /// #986 A3-5: each place has its priority, and a worker is back at the lowest once its job is over, however the job ended.
     #[test]
     fn a_job_runs_at_its_places_priority_and_the_worker_goes_back_to_the_lowest() {
         use storylight_metrics::place::Place::*;
         assert_eq!(priority_for(Now), Priority::Normal);
-        assert_eq!([OnScreen, Next].map(priority_for), [Priority::Lowest; 2], "place 2 stays at the lowest until it is measured");
-        assert_eq!([AssistantCall, ThisCollection, Elsewhere, Upkeep].map(priority_for), [Priority::Lowest; 4]);
+        assert_eq!(priority_for(OnScreen), Priority::Normal, "place 2 is normal, at most 2 at a time");
+        assert_eq!([Next, AssistantCall, ThisCollection, Elsewhere, Upkeep].map(priority_for), [Priority::Lowest; 5]);
         #[cfg(windows)]
         {
             use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL};
@@ -2028,6 +2090,83 @@ mod tests {
             })
             .join()
             .unwrap();
+        }
+    }
+
+    /// #986 §11.4 (Tech Lead 3843): at most 2 place-2 jobs run at normal at once; a third runs at the lowest; the slot is freed when a job ends,
+    /// also by a panic; the other places are not counted; with the switch off nothing changes.
+    #[test]
+    fn at_most_two_place_2_jobs_run_at_normal() {
+        use storylight_metrics::place::Place::*;
+        let raised = Raised::new();
+        let count = |n: usize| raised.0[n].load(std::sync::atomic::Ordering::SeqCst);
+        let a = PriorityGuard::for_place(OnScreen, &raised);
+        let b = PriorityGuard::for_place(OnScreen, &raised);
+        let c = PriorityGuard::for_place(OnScreen, &raised);
+        assert_eq!([a.priority, b.priority, c.priority], [Priority::Normal, Priority::Normal, Priority::Lowest], "the third is lowest");
+        assert_eq!(count(1), 2);
+        drop(c);
+        assert_eq!(count(1), 2, "a job that was never raised frees nothing");
+        drop(a);
+        assert_eq!(count(1), 1, "freed when the job ends");
+        let d = PriorityGuard::for_place(OnScreen, &raised);
+        assert_eq!(d.priority, Priority::Normal, "the freed slot is used again");
+        drop((b, d));
+        assert_eq!(count(1), 0);
+        // a panic frees the slot, the guard's Drop
+        let r = &raised;
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = PriorityGuard::for_place(OnScreen, r);
+            assert_eq!(count(1), 1);
+            panic!("a job panicked");
+        }));
+        assert_eq!(count(1), 0, "freed by a panic too");
+        // the other places: place 1 is not capped, the rest are the lowest and never counted
+        let ones: Vec<_> = (0..4).map(|_| PriorityGuard::for_place(Now, &raised)).collect();
+        assert!(ones.iter().all(|g| g.priority == Priority::Normal), "place 1 has no cap");
+        let rest: Vec<_> = [Next, AssistantCall, ThisCollection, Elsewhere, Upkeep].map(|p| PriorityGuard::for_place(p, &raised)).into();
+        assert!(rest.iter().all(|g| g.priority == Priority::Lowest));
+        assert_eq!((0..7).map(count).sum::<usize>(), 0, "no slot is held by places 1, 3 to 7");
+        drop((ones, rest));
+        // the switch off: no guard, no count
+        assert!(guard_for_job(false, "C:/cap/a/1.cr3", "C:/cap/a", &raised).is_none());
+        assert_eq!((0..7).map(count).sum::<usize>(), 0);
+    }
+
+    /// The same on real threads: the third place-2 job's worker stays at the lowest.
+    #[cfg(windows)]
+    #[test]
+    fn the_third_place_2_job_stays_at_the_lowest_thread_priority() {
+        use storylight_metrics::place::Place::OnScreen;
+        use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL};
+        static RAISED_HERE: Raised = Raised::new();
+        // SAFETY: the pseudo-handle of the calling thread is always valid.
+        let now = || unsafe { GetThreadPriority(GetCurrentThread()) };
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let go_rx = std::sync::Arc::new(std::sync::Mutex::new(go_rx));
+        let holders: Vec<_> = (0..2)
+            .map(|_| {
+                let (held_tx, go_rx) = (held_tx.clone(), go_rx.clone());
+                std::thread::spawn(move || {
+                    lib::lowest_current_thread_priority();
+                    let _g = PriorityGuard::for_place(OnScreen, &RAISED_HERE);
+                    held_tx.send(now()).unwrap();
+                    let _ = go_rx.lock().unwrap().recv();
+                })
+            })
+            .collect();
+        assert_eq!([held_rx.recv().unwrap(), held_rx.recv().unwrap()], [THREAD_PRIORITY_NORMAL.0; 2]);
+        std::thread::spawn(move || {
+            lib::lowest_current_thread_priority();
+            let _g = PriorityGuard::for_place(OnScreen, &RAISED_HERE);
+            assert_eq!(now(), THREAD_PRIORITY_LOWEST.0, "the third place-2 job runs at the lowest");
+        })
+        .join()
+        .unwrap();
+        drop(go_tx);
+        for h in holders {
+            h.join().unwrap();
         }
     }
 
@@ -2471,11 +2610,13 @@ mod tests {
         }
     }
 
-    /// #1004: with the switch off the camera data is read as today (one pass, `exif_pass`), not as queue jobs.
+    /// #1004: the camera data goes through the queue exactly when the switch is on (on by default since the flip); told off
+    /// (`STORYLIGHT_RANKED_WORK=0`) it is read as before, one pass (`exif_pass`).
     #[test]
     fn exif_goes_through_the_queue_only_with_the_switch_on() {
-        assert!(!ranked_work_on(), "tests run with the switch off");
-        assert!(!exif_via_queue());
+        assert_eq!(exif_via_queue(), ranked_work_on());
+        assert!(exif_via_queue(), "on by default");
+        assert!(!ranked_work_from(Some("0")), "told off, the queue is not used");
     }
 
     /// #382: a nearly-full disk keeps the queue's chores back exactly as red does (every pass writes the catalog or the caches), with the
