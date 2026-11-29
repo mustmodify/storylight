@@ -1497,7 +1497,7 @@ struct WriterGuard<'a> {
     checkpointer: &'a checkpoint::Checkpointer,
     /// The flight recorder's span (#763): how long the write connection was held.
     _held: storylight_flight::Guard,
-    /// The holder runs at normal while it holds (#1005); LAST, so it drops after the lock is released and the thread is never lowered while it still holds it.
+    /// The thread runs at normal from before it asks for the lock to after it lets go (#1005); LAST, so it drops after the lock is released.
     _raised: storylight_threads::NormalWhileHeld,
 }
 
@@ -2095,6 +2095,7 @@ impl Catalog {
     /// The write connection. Every INSERT/UPDATE/DELETE and every transaction
     /// goes through here; the mutex serializes writers (WAL permits only one).
     fn writer(&self) -> WriterGuard<'_> {
+        let raised = storylight_threads::normal_while_held(); // BEFORE the lock: a blocked thread at normal costs nothing, and a lowest one is never switched out right after it gets the lock (#1005)
         let asked = timing::requested();
         let line = timing::WriterWait::join();
         let waiting_since = std::time::Instant::now();
@@ -2102,7 +2103,7 @@ impl Catalog {
         drop(line);
         timing::note_wait(waiting_since.elapsed()); // #1005
         timing::acquired(asked);
-        WriterGuard { guard, checkpointer: &self.checkpointer, _held: storylight_flight::span("catalog.write", "catalog"), _raised: storylight_threads::normal_while_held() }
+        WriterGuard { guard, checkpointer: &self.checkpointer, _held: storylight_flight::span("catalog.write", "catalog"), _raised: raised }
     }
 
     /// The write connection's guard, recovered if a panic inside a transaction
