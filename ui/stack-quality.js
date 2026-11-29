@@ -9,6 +9,34 @@ const qualityRunning = new Set();
 // loose: a queue or set of work in flight: bookkeeping, not state
 const qualityRerun = new Set();
 
+/// How long the raw check's `quality/stale` rounds are gathered before one request is made for them (#994): its rounds end a few seconds apart,
+/// and each used to start a pass of its own over the stacks of its frames.
+const QUALITY_STALE_GATHER_MS = 1500;
+// Frames the raw check says have new scores, per collection, waiting to be asked for: { frames: Set, all: bool, timer }.
+// loose: a queue or set of work in flight: bookkeeping, not state
+const qualityStale = new Map();
+
+/// `quality/stale` for `frames` (all of the collection when empty): gather them, and ask once the burst is over.
+function noteQualityStale(path, frames) {
+  const e = qualityStale.get(path) || { frames: new Set(), all: false, timer: null };
+  if (Array.isArray(frames) && frames.length) for (const f of frames) e.frames.add(f);
+  else e.all = true;
+  qualityStale.set(path, e);
+  if (!e.timer) e.timer = setTimeout(() => sendQualityStale(path), QUALITY_STALE_GATHER_MS);
+}
+
+/// Ask for what was gathered, as one request over the union. While a pass for the collection runs it is not asked (that would be dropped by
+/// ensureQuality): it waits, and `qualityDone` sends it. Returns whether a request was sent.
+function sendQualityStale(path) {
+  const e = qualityStale.get(path);
+  if (!e) return false;
+  e.timer = null;
+  if (qualityRunning.has(path)) return false;
+  qualityStale.delete(path);
+  ensureQuality(path, e.all ? undefined : [...e.frames]);
+  return true;
+}
+
 /// Kick off (or reuse) the sharpness pass for the open collection. The backend
 /// queues it and answers at once (#45 Phase B); the scores come back as
 /// `quality/ranked` messages, a stack's frames at a time (`qualityPartial`), and a
@@ -31,6 +59,12 @@ async function ensureQuality(path, only) {
 /// and everything on screen is repainted from the scores in hand.
 function qualityDone(path) {
   qualityRunning.delete(path);
+  const waiting = qualityStale.get(path);
+  if (waiting) {
+    // what the raw check marked stale while the pass ran goes out now (#994); its own end comes back here, and the missing-scores check follows then
+    if (waiting.timer) clearTimeout(waiting.timer);
+    if (sendQualityStale(path)) return;
+  }
   // Scores that arrived while this collection was not open were not kept (and
   // opening a collection empties them): one more pass is quick, since the
   // frames are measured, and sends every stack again. Once, so a frame the pass

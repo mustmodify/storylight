@@ -564,7 +564,7 @@ if (window.Bus) window.Bus.on("library/collections.found", (p) => {
 // raw: re-read the open collection's scores. ensureQuality skips a pass already
 // in flight.
 if (window.Bus) window.Bus.on("quality/stale", (p) => {
-  if (p && openCollection && openCollection.path === p.collection) ensureQuality(p.collection, Array.isArray(p.frames) && p.frames.length ? p.frames : undefined);
+  if (p && openCollection && openCollection.path === p.collection) noteQualityStale(p.collection, p.frames); // gathered into one request (#994)
 });
 
 /// The stack Ctrl+Right (dir 1) or Ctrl+Left (dir -1) goes to from `fromKey`: the next one in the grid's order, among
