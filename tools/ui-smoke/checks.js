@@ -18195,6 +18195,35 @@
     }
   });
 
+  // --- #1013: the page's native dialogs are logged, and a freeze that held one says so ---------------------------------------------------------
+  section("native dialogs are logged and a freeze that held one says so", () => {
+    const evs = [];
+    const realEvent = EvLog.event;
+    EvLog.event = (ev, f) => { evs.push([ev, f]); };
+    const prev = { prompt: dialogsUseNative("prompt", () => "Trip"), alert: dialogsUseNative("alert", () => undefined) };
+    try {
+      ok("a wrapped prompt returns the native answer, and so does alert", window.prompt("Name the new collection (3 photos):", "") === "Trip" && window.alert("Done") === undefined);
+      const dlg = evs.filter((e) => e[0] === "ui.dialog").map((e) => `${e[1].extra.state}:${e[1].extra.kind}`);
+      ok("each call is logged open, then closed, by its kind", dlg.join() === "open:prompt,closed:prompt,open:alert,closed:alert", dlg.join());
+      ok("...with how long on the close, and never the text (it can name a photo or a collection)", evs.filter((e) => e[1].extra.state === "closed").every((e) => typeof e[1].ms === "number") && !/Name the new collection|Done/.test(JSON.stringify(evs)));
+      // the 11:08:54 case: a prompt that holds the page for seconds is a freeze that holds a dialog
+      dialogsUseNative("prompt", () => null); // (virtual time stands still, so the span has no length here: the overlap counts a touch at either end)
+      const t0 = performance.now();
+      window.prompt("Name the new collection (3 photos):", "");
+      const t1 = performance.now();
+      const during = freezeReport({ startTime: t0 - 4000, duration: 4700 }); // a 4.7 s stall that began 4 s before the prompt closed... and holds it
+      ok("a 4.7 s freeze that holds the 'Name the new collection' prompt says so, with its length", during.dialog === true && during.ms === 4700 && typeof during.ended_ms === "number", JSON.stringify(during));
+      ok("...and a freeze that ended before the dialog opened, or began after it closed, does not", freezeReport({ startTime: t0 - 6000, duration: 2500 }).dialog === false && freezeReport({ startTime: t1 + 100, duration: 2500 }).dialog === false);
+      ok("the overlap is the span's: a stall that touches it for a moment counts", dialogOverlaps(t0 - 5, t0 + 1) === true && dialogOverlaps(t1 + 50, t1 + 60) === false);
+      // the words
+      const now = Date.now();
+      ok("the freeze line adds 'while a dialog was open' only when one was", /while a dialog was open/.test(freezeLine({ ms: 4700, endedMs: now, dialog: true })) && !/dialog/.test(freezeLine({ ms: 4700, endedMs: now, dialog: false })) && !/dialog/.test(freezeLine({ ms: 4700, endedMs: now })), freezeLine({ ms: 4700, endedMs: now, dialog: true }));
+    } finally {
+      EvLog.event = realEvent;
+      for (const k of ["prompt", "alert"]) dialogsUseNative(k, prev[k]);
+    }
+  });
+
   // --- #1009: Develop's Auto button shows that it is working, and when it has finished ---------------------------------------------------------
   { // (a block, not section(): section() does not await an async body)
     const mark = window.__SL_CALLS.length;

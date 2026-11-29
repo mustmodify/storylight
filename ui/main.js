@@ -550,11 +550,11 @@ function refreshImportWaitLines() {
 
 // The last time the screen froze for 2 s or more, kept ten minutes by the backend and sent with each health tick (#960). The wording is
 // one place, placeholder until JW rules: "The screen froze for 3.2 s at 10:41". Never "page"; shown in the pill's hover text and the Tasks
-// panel, never as a line in or beside the pill (it would change the pill's size).
+// panel, never as a line in or beside the pill (it would change the pill's size). "while a dialog was open" (#1013) when a native dialog stopped the page: placeholder too.
 function freezeLine(f) {
   if (!f || typeof f.ms !== "number" || typeof f.endedMs !== "number") return "";
   const at = new Date(f.endedMs - f.ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  return `The screen froze for ${(f.ms / 1000).toFixed(1)} s at ${at}`;
+  return `The screen froze for ${(f.ms / 1000).toFixed(1)} s at ${at}${f.dialog ? " while a dialog was open" : ""}`;
 }
 function updateHealthPill(h) {
   lastHealthTick = h;
