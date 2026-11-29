@@ -17,7 +17,7 @@ pub const USAGE: &str = "cost_harness: how much 1,000 of each kind of work slows
                         only if its probe-only baseline read red on the processor (else \"notred\")
   --red-burners <n>     shorthand for --red-cmd: n CPU burner threads in a child process of this program (see docs/cost-harness.md)
   --out <dir>           where results go (default E:\\research\\980); a dated folder is made inside
-  --priority <p>        normal | lowest: the priority the kinds' workers run at (default lowest, as the app's chore pool does)
+  --priority <p>        normal | below-normal | lowest: the priority the kinds' workers run at (default lowest, as the app's chore pool does)
   --run-offset <n>      number this run's runs from n (default 0): a later chunk of one long measurement reads other photos
                         than the earlier chunk and carries on the kinds' rotation
   --merge a,b,c         no run: read the results.csv of these result folders and write one merged tables.md, run.json and
@@ -26,6 +26,14 @@ pub const USAGE: &str = "cost_harness: how much 1,000 of each kind of work slows
   --selftest            run the harness on its own fake kind, no photos
   --list                list the kinds
   --help";
+
+/// The thread priority of the kinds' workers: the app's chore pool runs at the lowest; its decoders at below normal (`lower_current_thread_priority`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Priority {
+    Lowest,
+    BelowNormal,
+    Normal,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Args {
@@ -40,7 +48,7 @@ pub struct Args {
     pub selftest: bool,
     pub list: bool,
     /// Run the workers at the priority the app's chore pool runs at (the lowest). `--priority normal` turns it off.
-    pub low_priority: bool,
+    pub priority: Priority,
     /// The run numbers start here (see `--run-offset`).
     pub run_offset: usize,
     /// Result folders to merge instead of running anything.
@@ -52,7 +60,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
     let (mut photos, mut kinds, mut build_cmd, mut out) = (None, Vec::new(), None, PathBuf::from(r"E:\research\980"));
     let (mut runs, mut items, mut baseline) = (None, None, None);
     let (mut quick, mut selftest, mut list) = (false, false, false);
-    let mut low_priority = true;
+    let mut priority = Priority::Lowest;
     let (mut run_offset, mut merge) = (0usize, Vec::new());
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -74,10 +82,11 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
             }
             "--out" => out = PathBuf::from(value(a)?),
             "--priority" => {
-                low_priority = match value(a)?.as_str() {
-                    "lowest" => true,
-                    "normal" => false,
-                    other => return Err(format!("{a} is normal or lowest, got {other:?}")),
+                priority = match value(a)?.as_str() {
+                    "lowest" => Priority::Lowest,
+                    "below-normal" => Priority::BelowNormal,
+                    "normal" => Priority::Normal,
+                    other => return Err(format!("{a} is normal, below-normal or lowest, got {other:?}")),
                 }
             }
             "--run-offset" => run_offset = value(a)?.parse::<usize>().map_err(|_| format!("{a} needs a whole number"))?,
@@ -99,7 +108,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
         out,
         selftest,
         list,
-        low_priority,
+        priority,
         run_offset,
         merge,
     })
@@ -152,9 +161,10 @@ mod tests {
 
     #[test]
     fn the_workers_run_at_the_chore_pools_lowest_priority_unless_told_otherwise() {
-        assert!(p(&[]).unwrap().low_priority);
-        assert!(p(&["--priority", "lowest"]).unwrap().low_priority);
-        assert!(!p(&["--priority", "normal"]).unwrap().low_priority);
+        assert_eq!(p(&[]).unwrap().priority, Priority::Lowest);
+        assert_eq!(p(&["--priority", "lowest"]).unwrap().priority, Priority::Lowest);
+        assert_eq!(p(&["--priority", "below-normal"]).unwrap().priority, Priority::BelowNormal);
+        assert_eq!(p(&["--priority", "normal"]).unwrap().priority, Priority::Normal);
         assert!(p(&["--priority", "high"]).unwrap_err().contains("--priority"));
         assert!(p(&["--priority"]).unwrap_err().contains("--priority"));
     }
