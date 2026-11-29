@@ -18,6 +18,7 @@ pub const USAGE: &str = "cost_harness: how much 1,000 of each kind of work slows
   --red-burners <n>     shorthand for --red-cmd: n CPU burner threads in a child process of this program (see docs/cost-harness.md)
   --out <dir>           where results go (default E:\\research\\980); a dated folder is made inside
   --priority <p>        normal | below-normal | lowest: the priority the kinds' workers run at (default lowest, as the app's chore pool does)
+  --normal-workers <n>  the first n workers of every kind run at normal priority, the rest at --priority (default 0)
   --run-offset <n>      number this run's runs from n (default 0): a later chunk of one long measurement reads other photos
                         than the earlier chunk and carries on the kinds' rotation
   --merge a,b,c         no run: read the results.csv of these result folders and write one merged tables.md, run.json and
@@ -49,6 +50,8 @@ pub struct Args {
     pub list: bool,
     /// Run the workers at the priority the app's chore pool runs at (the lowest). `--priority normal` turns it off.
     pub priority: Priority,
+    /// The first N workers of every kind run at normal priority whatever --priority says.
+    pub normal_workers: usize,
     /// The run numbers start here (see `--run-offset`).
     pub run_offset: usize,
     /// Result folders to merge instead of running anything.
@@ -61,6 +64,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
     let (mut runs, mut items, mut baseline) = (None, None, None);
     let (mut quick, mut selftest, mut list) = (false, false, false);
     let mut priority = Priority::Lowest;
+    let mut normal_workers = 0usize;
     let (mut run_offset, mut merge) = (0usize, Vec::new());
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -80,6 +84,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;
                 red_cmd = Some(format!("& '{}' --burn {n} 600", exe.display()));
             }
+            "--normal-workers" => normal_workers = value(a)?.parse::<usize>().map_err(|_| format!("{a} needs a whole number"))?,
             "--out" => out = PathBuf::from(value(a)?),
             "--priority" => {
                 priority = match value(a)?.as_str() {
@@ -109,6 +114,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
         selftest,
         list,
         priority,
+        normal_workers,
         run_offset,
         merge,
     })
@@ -167,6 +173,13 @@ mod tests {
         assert_eq!(p(&["--priority", "normal"]).unwrap().priority, Priority::Normal);
         assert!(p(&["--priority", "high"]).unwrap_err().contains("--priority"));
         assert!(p(&["--priority"]).unwrap_err().contains("--priority"));
+    }
+
+    #[test]
+    fn some_workers_can_be_held_at_normal() {
+        assert_eq!(p(&[]).unwrap().normal_workers, 0);
+        assert_eq!(p(&["--normal-workers", "2"]).unwrap().normal_workers, 2);
+        assert!(p(&["--normal-workers", "x"]).unwrap_err().contains("--normal-workers"));
     }
 
     #[test]
