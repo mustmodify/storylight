@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use storylight_catalog::Catalog;
 use storylight_library::work::Lane;
+use storylight_metrics::place::{gate, Bands, Class, Gate, Kind, Place, Screen, Weights, World};
 use storylight_metrics::Band;
 
 use crate::{rendered, tasks, work};
@@ -156,6 +157,26 @@ fn hold_fill(band: Band, disk_full: bool, in_develop: bool, edited: bool) -> boo
     band == Band::Red || disk_full || (in_develop && !edited)
 }
 
+/// The fill as the gates see it (#986 A3-4): a HEAVY draw on the processor and the graphics card that waits while JW is in Develop. One table
+/// entry, so #1002's numbers move it with one line (#980: render-fill HEAVY).
+pub const FILL_KIND: Kind = Kind {
+    weights: Weights { cpu: Some(Class::Heavy), gpu: Some(Class::Heavy), memory: None, disk: None },
+    holds_for_develop: true,
+};
+
+/// [`hold_fill`] by the place function (`STORYLIGHT_RANKED_WORK`): whether the picture of a photo in `place` waits now. The gate table decides
+/// (§11.4, rules for now): in place 1 (the photo in front, or one JW is waiting on) a HEAVY draw runs at red, one at a time (this worker draws
+/// one); in place 2 it waits at red (a tile's camera picture shows meanwhile: every place-2 draw is taken as merely in view, the open stack's
+/// too, as today); behind that it waits at red. Develop holds it except for a photo whose edit just settled, and a nearly full disk always does
+/// (it writes the cache, #382).
+fn hold_fill_for(place: Place, band: Band, disk_full: bool, in_develop: bool, edited: bool) -> bool {
+    if disk_full {
+        return true;
+    }
+    let world = World { bands: Bands { cpu: band, ..Bands::default() }, develop_up: in_develop && !edited, ..World::default() };
+    gate(place, Screen::Visible, &FILL_KIND, &world) != Gate::Run
+}
+
 fn worker(cat: Arc<Catalog>) {
     loop {
         let item = {
@@ -174,11 +195,19 @@ fn worker(cat: Arc<Catalog>) {
                 // the exception (#699): its tile is stale while the user is looking at the edit, so it is
                 // drawn now, at the fill's low thread priority, not parked until Develop closes.
                 let edited = s.todo.iter().any(|i| i.urgent);
-                if hold_fill(tasks::band_for(tasks::Resource::IndexCpu), tasks::disk_full(), work::user_in_develop(), edited) {
+                let (band, disk_full, in_develop) = (tasks::band_for(tasks::Resource::IndexCpu), tasks::disk_full(), work::user_in_develop());
+                let i = best(&s.todo, &|it| work::render_rank(&it.photo, &it.collection, it.order)).unwrap_or(0);
+                let held = if work::ranked_work_on() {
+                    // the best photo's place and the gate table decide (#986 A3-4); the photo is chosen first, so a photo JW waits on is drawn at red
+                    let it = &s.todo[i];
+                    hold_fill_for(work::fill_place(&it.photo, &it.collection), band, disk_full, in_develop, edited)
+                } else {
+                    hold_fill(band, disk_full, in_develop, edited)
+                };
+                if held {
                     s = fill().1.wait_timeout(s, Duration::from_millis(1500)).unwrap_or_else(|e| e.into_inner()).0;
                     continue;
                 }
-                let i = best(&s.todo, &|it| work::render_rank(&it.photo, &it.collection, it.order)).unwrap_or(0);
                 break s.todo.remove(i);
             }
         };
@@ -290,6 +319,26 @@ mod tests {
         assert!(hold_fill(Band::Red, false, false, false), "red still does");
         assert!(hold_fill(Band::Green, false, true, false), "Develop still does");
         assert!(!hold_fill(Band::Green, false, true, true), "and the edited photo is still the exception to Develop");
+    }
+
+    /// #986 A3-4: by the place function, a draw in place 1 runs at red (§11.4) and every other place waits there; Develop and a full disk hold
+    /// as they do today; off the switch nothing here is read.
+    #[test]
+    fn the_fill_by_place_follows_the_gate_table() {
+        use Place::*;
+        for place in [Now, OnScreen, Next, AssistantCall, ThisCollection, Elsewhere, Upkeep] {
+            assert!(!hold_fill_for(place, Band::Green, false, false, false), "{place:?}: at green it draws");
+            assert!(!hold_fill_for(place, Band::Orange, false, false, false), "{place:?}: orange only trickles, as today");
+        }
+        assert!(!hold_fill_for(Now, Band::Red, false, false, false), "place 1 HEAVY runs at red, one at a time (§11.4)");
+        for place in [OnScreen, Next, AssistantCall, ThisCollection, Elsewhere, Upkeep] {
+            assert!(hold_fill_for(place, Band::Red, false, false, false), "{place:?}: waits at red, as today");
+        }
+        assert!(hold_fill_for(Now, Band::Green, true, false, false), "a full disk holds it in every place");
+        assert!(hold_fill_for(OnScreen, Band::Green, true, true, true), "even an edited photo: the cache cannot be written");
+        assert!(hold_fill_for(OnScreen, Band::Green, false, true, false), "Develop holds it");
+        assert!(hold_fill_for(Now, Band::Green, false, true, false), "even the photo in front: the editor's GPU is its own");
+        assert!(!hold_fill_for(Now, Band::Green, false, true, true), "except the photo whose edit just settled");
     }
 
     fn item(photo: &str, order: u64) -> Item {

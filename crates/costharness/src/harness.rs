@@ -3,7 +3,7 @@
 
 use crate::buildload::BuildLoad;
 use crate::class::THRESHOLDS;
-use crate::plan::{plan_from, Condition, BASELINE};
+use crate::plan::{plan_conds, Condition, BASELINE};
 use crate::report::{classes, csv, read_csv, tables_md, Row};
 use crate::runner::{run_step, Kind, StepConfig};
 use std::path::PathBuf;
@@ -15,12 +15,15 @@ pub struct Settings {
     pub items: usize,
     pub baseline: Duration,
     pub build_cmd: Option<String>,
+    /// The load for the red condition (#1002): looped like the build command. A run's red steps are labelled "red" only if its baseline
+    /// really read red on the processor; otherwise "notred".
+    pub red_cmd: Option<String>,
     /// The folder the three result files go in (made if it is not there).
     pub out_dir: PathBuf,
     pub working_path: PathBuf,
     /// The throwaway catalog the catalog kinds write to and the catalog read probe reads.
     pub catalog: Option<std::sync::Arc<storylight_catalog::Catalog>>,
-    pub low_priority: bool,
+    pub priority: crate::cli::Priority,
     pub disk_files: Vec<PathBuf>,
     pub gpu_raw: Option<PathBuf>,
     /// How long the build runs before the first build-condition step is measured.
@@ -58,33 +61,74 @@ pub fn merge(dirs: &[PathBuf], out: &std::path::Path) -> anyhow::Result<Vec<Row>
     Ok(all)
 }
 
+/// The baseline step's mean processor busy % and the band the health score's processor term gives it (None when it has no reading).
+pub fn baseline_band(rows: &[Row]) -> Option<(f64, storylight_metrics::Band)> {
+    let busy = rows.iter().find(|r| r.metric == "cpu_busy_mean_pct")?.value;
+    Some((busy, storylight_metrics::processor_band(busy as f32)))
+}
+
+/// What a step run for the red condition is called: "red" only when its run's baseline read red; a load that fell short is "notred".
+pub fn red_label(cond: Condition, baseline_was_red: bool) -> Condition {
+    if cond == Condition::Red && !baseline_was_red {
+        Condition::NotRed
+    } else {
+        cond
+    }
+}
+
 pub fn run_all(kinds: &[Box<dyn Kind>], s: &Settings) -> anyhow::Result<Vec<Row>> {
     use std::io::Write;
     std::fs::create_dir_all(&s.out_dir)?;
     let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
-    let steps = plan_from(&names, s.runs, s.run_offset, s.build_cmd.is_some());
+    let mut conds = vec![Condition::Idle];
+    if s.build_cmd.is_some() {
+        conds.push(Condition::Build);
+    }
+    if s.red_cmd.is_some() {
+        conds.push(Condition::Red);
+    }
+    let steps = plan_conds(&names, s.runs, s.run_offset, &conds);
+    let mut red_runs: std::collections::HashMap<usize, bool> = std::collections::HashMap::new();
     let started = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
     let csv_path = s.out_dir.join("results.csv");
     std::fs::write(&csv_path, csv(&[]))?;
-    let cfg = StepConfig { items: s.items, baseline: s.baseline, working_path: s.working_path.clone(), catalog: s.catalog.clone(), low_priority: s.low_priority, disk_files: s.disk_files.clone(), gpu_raw: s.gpu_raw.clone() };
+    let cfg = StepConfig { items: s.items, baseline: s.baseline, working_path: s.working_path.clone(), catalog: s.catalog.clone(), priority: s.priority, disk_files: s.disk_files.clone(), gpu_raw: s.gpu_raw.clone() };
     let mut all: Vec<Row> = Vec::new();
-    let mut load: Option<BuildLoad> = None;
+    let mut load: Option<(Condition, BuildLoad)> = None;
     for (n, step) in steps.iter().enumerate() {
-        match (step.cond, load.is_some(), s.build_cmd.as_deref()) {
-            (Condition::Build, false, Some(cmd)) => {
-                eprintln!("starting the build load: {cmd}");
-                load = Some(BuildLoad::start(cmd)?);
+        let want: Option<&str> = match step.cond {
+            Condition::Build => s.build_cmd.as_deref(),
+            Condition::Red => s.red_cmd.as_deref(),
+            _ => None,
+        };
+        let have = load.as_ref().map(|(c, _)| *c);
+        if have != want.map(|_| step.cond) {
+            if load.take().is_some() {
+                std::thread::sleep(s.warmup); // what the load left running dies down before the next measurement
+            }
+            if let Some(cmd) = want {
+                eprintln!("starting the {} load: {cmd}", step.cond.name());
+                load = Some((step.cond, BuildLoad::start(cmd)?));
                 std::thread::sleep(s.warmup);
             }
-            (Condition::Idle, true, _) => {
-                load.take();
-                std::thread::sleep(s.warmup); // what the build left running dies down before an idle measurement
-            }
-            _ => {}
         }
         let kind: Option<&dyn Kind> = if step.kind == BASELINE { None } else { kinds.iter().find(|k| k.name() == step.kind).map(|k| k.as_ref()) };
         eprintln!("[{}/{}] {} {} run {}", n + 1, steps.len(), step.kind, step.cond.name(), step.run);
-        let rows = run_step(kind, step, &cfg);
+        let mut rows = run_step(kind, step, &cfg);
+        // the busy % and band of every step are printed; a baseline that is meant to be red and is not makes the whole run's red steps "notred"
+        if let Some((busy, band)) = baseline_band(&rows) {
+            eprintln!("    processor busy {busy:.0}% = {band:?} ({} {})", step.kind, step.cond.name());
+            if step.kind == BASELINE && step.cond == Condition::Red {
+                red_runs.insert(step.run, band == storylight_metrics::Band::Red);
+                if band != storylight_metrics::Band::Red {
+                    eprintln!("    NOT RED: run {} red baseline is {busy:.0}% busy ({band:?}, red needs the processor score under 0.7); its red steps are labelled notred", step.run);
+                }
+            }
+        }
+        let was_red = red_runs.get(&step.run).copied().unwrap_or(false);
+        for r in &mut rows {
+            r.cond = red_label(r.cond, was_red);
+        }
         // every step's rows are on disk as it ends: an interrupted run keeps what it measured
         let mut f = std::fs::OpenOptions::new().append(true).open(&csv_path)?;
         f.write_all(csv(&rows).lines().skip(1).map(|l| format!("{l}\n")).collect::<String>().as_bytes())?;
@@ -99,7 +143,7 @@ pub fn run_all(kinds: &[Box<dyn Kind>], s: &Settings) -> anyhow::Result<Vec<Row>
         .map(|c| serde_json::json!({ "kind": c.kind, "condition": c.cond.name(), "resource": c.resource, "delta_ms": c.delta_ms, "class": c.class.name() }))
         .collect();
     let run = serde_json::json!({
-        "started": started, "run_offset": s.run_offset, "runs": s.runs, "items": s.items, "low_priority": s.low_priority, "disk_probe_files": s.disk_files.len(), "gpu_probe": s.gpu_raw.is_some(), "baseline_s": s.baseline.as_secs_f64(), "build_cmd": s.build_cmd, "kinds": names,
+        "started": started, "run_offset": s.run_offset, "runs": s.runs, "items": s.items, "priority": format!("{:?}", s.priority), "disk_probe_files": s.disk_files.len(), "gpu_probe": s.gpu_raw.is_some(), "baseline_s": s.baseline.as_secs_f64(), "build_cmd": s.build_cmd, "kinds": names,
         "thresholds": { "free_ms": THRESHOLDS.free_ms, "light_ms": THRESHOLDS.light_ms },
         "cpus": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0), "classes": class_json,
     });
@@ -118,10 +162,11 @@ mod tests {
             items: 20,
             baseline: Duration::from_millis(150),
             build_cmd: build.map(str::to_string),
+            red_cmd: None,
             out_dir: dir.to_path_buf(),
             working_path: dir.to_path_buf(),
             catalog: None,
-            low_priority: false,
+            priority: crate::cli::Priority::Normal,
             disk_files: Vec::new(),
             gpu_raw: None,
             warmup: Duration::from_millis(100),
@@ -193,5 +238,26 @@ mod tests {
         let md = std::fs::read_to_string(dir.join("tables.md")).unwrap();
         assert!(md.contains("| build |"), "{md}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod red_tests {
+    use super::*;
+    use storylight_metrics::Band;
+
+    fn busy_rows(v: f64) -> Vec<Row> {
+        vec![Row { kind: BASELINE.into(), cond: Condition::Red, run: 0, metric: "cpu_busy_mean_pct".into(), value: v }]
+    }
+
+    #[test]
+    fn a_baseline_under_the_red_floor_is_not_called_red() {
+        assert_eq!(baseline_band(&busy_rows(95.0)).unwrap().1, Band::Red);
+        assert_eq!(baseline_band(&busy_rows(80.0)).unwrap().1, Band::Red);
+        assert_ne!(baseline_band(&busy_rows(31.0)).unwrap().1, Band::Red, "#980's build condition ran at 31% and was green");
+        assert!(baseline_band(&[]).is_none());
+        assert_eq!(red_label(Condition::Red, true), Condition::Red);
+        assert_eq!(red_label(Condition::Red, false), Condition::NotRed);
+        assert_eq!(red_label(Condition::Build, false), Condition::Build, "only the red condition is relabelled");
     }
 }

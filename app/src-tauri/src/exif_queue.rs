@@ -122,6 +122,13 @@ impl Queue {
     /// The next paused pass to run, if now is the time: the collection on screen has finished its pass and its scan (or none
     /// is open), no other pass is still running or finishing its last file, and no paused pass is already being resumed.
     pub fn next_resume(&mut self) -> Option<(String, Arc<AtomicBool>)> {
+        self.next_resume_by(&|_| false)
+    }
+
+    /// [`Queue::next_resume`] with the place function's say (#986 A3-3): a paused collection that an assistant's outstanding call names (`named`,
+    /// place 4) goes before the others, which stay in their order (this collection first, then newest left first). When it is time is unchanged:
+    /// the collection on screen and any running pass are never kept waiting by it, and one pass runs at a time.
+    pub fn next_resume_by(&mut self, named: &dyn Fn(&str) -> bool) -> Option<(String, Arc<AtomicBool>)> {
         let ready = match &self.open {
             None => true,
             Some(_) => self.open_exif_done && self.open_scan_done,
@@ -129,7 +136,8 @@ impl Queue {
         if !ready || self.resuming.is_some() || self.paused.is_empty() || !self.running.is_empty() {
             return None;
         }
-        let path = self.paused.remove(0);
+        let first = self.paused.iter().position(|p| named(p)).unwrap_or(0);
+        let path = self.paused.remove(first);
         let k = key(&path);
         self.resuming = Some(k.clone());
         let stop = self.start(k, &path);
@@ -244,7 +252,8 @@ pub fn idle() {
 
 /// Run the next paused pass, if it is time. Each resumed pass asks again when it ends, so they run one at a time.
 fn resume_next() {
-    let Some((path, stop)) = with(|q| q.next_resume()) else { return };
+    let ranked = crate::work::ranked_work_on();
+    let Some((path, stop)) = with(|q| q.next_resume_by(&|p| ranked && crate::mcp_calls::names_collection(p))) else { return };
     // how long this collection's pass sat on the paused list (#976); not on screen when it was paused, perhaps by now
     if let Some(waited) = with(|q| q.take_paused_wait(&path, Instant::now())) {
         crate::sched_wait::record(&crate::sched_wait::Wait {
@@ -295,6 +304,30 @@ mod tests {
 
     fn stopped(f: &Arc<AtomicBool>) -> bool {
         f.load(Ordering::Relaxed)
+    }
+
+    /// #986 A3-3: a paused collection an assistant's call names runs first; the rest keep their order; with nothing named it is today's order; and
+    /// it is never resumed before it is time (the open collection's pass and scan come first).
+    #[test]
+    fn a_paused_collection_an_assistant_names_is_resumed_first() {
+        let mut q = Queue::default();
+        let a = q.opened("E:/Photography/2025/A");
+        let b = q.opened("E:/Photography/2025/B");
+        let c = q.opened("E:/Photography/2025/C"); // paused: B, A (newest left first)
+        q.finished("E:/Photography/2025/A", &a, false); // the stopped passes end between files
+        q.finished("E:/Photography/2025/B", &b, false);
+        q.seed(&["E:/Photography/2025/D".to_string()]); // paused: B, A, D
+        let named_d = |p: &str| p.ends_with("/D");
+        assert!(q.next_resume_by(&named_d).is_none(), "the open collection is still reading: nothing resumes, named or not");
+        q.finished("E:/Photography/2025/C", &c, true);
+        q.scan_done("E:/Photography/2025/C");
+        let (first, stop) = q.next_resume_by(&named_d).expect("it is time");
+        assert_eq!(first, "E:/Photography/2025/D", "the one a call names goes before B and A");
+        q.finished(&first, &stop, true);
+        let (second, stop) = q.next_resume_by(&|_| false).expect("next");
+        assert_eq!(second, "E:/Photography/2025/B", "the others keep today's order");
+        q.finished(&second, &stop, true);
+        assert_eq!(q.paused(), vec!["E:/Photography/2025/A"]);
     }
 
     /// Opening a collection stops the other passes and lists their collections, the one left last first, once each.
