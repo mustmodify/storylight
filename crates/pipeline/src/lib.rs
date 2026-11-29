@@ -908,6 +908,8 @@ pub enum DemosaicMethod {
     #[default]
     Mhc,
     Rcd,
+    /// #1001 prototype, measurement only: MHC on a mosaic balanced by the white-balance gains (see `site` in demosaic.wgsl).
+    MhcBalanced,
 }
 
 /// Uniform for one band of the RCD passes — must match `RcdParams` in demosaic.wgsl.
@@ -3891,6 +3893,7 @@ impl Viewport {
         let texture = allocate_window(&self.device, rect[2], rect[3])?;
         let mut u = DemosaicUniform { window: rect, ..uniform };
         u.curve[3] = camera as u32;
+        u.wb[3] = if method == DemosaicMethod::MhcBalanced { 1.0 } else { 0.0 };
         self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&u));
         let bayer_view = bayer.create_view(&Default::default());
         let out_view = texture.create_view(&Default::default());

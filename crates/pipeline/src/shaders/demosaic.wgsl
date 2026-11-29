@@ -244,7 +244,17 @@ fn site(p: vec2<i32>) -> f32 {
     var q = abs(p);
     q = select(q, 2 * (size - vec2<i32>(1)) - q, q >= size);
     let v = textureLoad(bayer, q, 0).x;
-    return max((sample_value(v) - dp.black_range.x) * dp.black_range.y, 0.0);
+    let n = max((sample_value(v) - dp.black_range.x) * dp.black_range.y, 0.0);
+    // #1001 prototype (dp.wb.w = 1): the mosaic is balanced before the interpolation, each photosite times its own white-balance gain,
+    // and `mhc_balanced_out` divides the gains out again after it. The interpolation then sees a neutral edge as equal on all channels.
+    if (dp.wb.w > 0.5) {
+        let par = vec2<u32>(u32(q.x) & 1u, u32(q.y) & 1u);
+        let r_off = vec2<u32>(dp.cfa_dims.x & 1u, dp.cfa_dims.x >> 1u);
+        let b_off = vec2<u32>(dp.cfa_dims.y & 1u, dp.cfa_dims.y >> 1u);
+        let gain = select(select(dp.wb.y, dp.wb.z, all(par == b_off)), dp.wb.x, all(par == r_off));
+        return n * gain;
+    }
+    return n;
 }
 
 // Malvar-He-Cutler at sensor photosite `p`: each missing colour is bilinear plus a correction from the site's own
@@ -288,7 +298,11 @@ fn demosaic_full_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let p = vec2<i32>(i32(dp.window.x + gid.x), i32(dp.window.y + gid.y));
-    textureStore(out_img, vec2<i32>(gid.xy), vec4<f32>(finish(mhc_at(p)), 1.0));
+    var rgb = mhc_at(p);
+    if (dp.wb.w > 0.5) {
+        rgb = rgb / dp.wb.xyz; // the gains went in before the interpolation (site): out again
+    }
+    textureStore(out_img, vec2<i32>(gid.xy), vec4<f32>(finish(rgb), 1.0));
 }
 
 // RCD's direction score on the nine samples at offsets -4..4 along a line (s4 the photosite itself): the quadratic
