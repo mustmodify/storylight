@@ -13193,6 +13193,8 @@
       // #1024: every read says who asked, so the event log can count them by trigger
       const asked = window.__SL_CALLS.filter((c) => c.cmd === "histogram").slice(n0).map((c) => c.args && c.args.why);
       ok("a read asked for by histogram.ready says so", asked[1] === "ready", asked.join(","));
+      const modeReady = window.__SL_CALLS.filter((c) => c.cmd === "histogram").slice(n0).map((c) => c.args && c.args.sampled);
+      ok("a read at rest (histogram.ready) is exact", modeReady[1] === false, modeReady.join(","));
       // #1024: a read the app dropped as overtaken is "superseded": not a refusal, so no 5 s retry is set; any other refusal still retries once
       clearTimeout(histogramTimer);
       histogramTimer = null;
@@ -13249,6 +13251,9 @@
       ok("...and once more after the 150 ms wait", after === 3, `${after} requests in all`);
       const whys = window.__SL_CALLS.filter((c) => c.cmd === "histogram").slice(n0).map((c) => c.args && c.args.why).join(",");
       ok("each read of a drag says who asked: the every-third rule twice, then the trailing one", whys === "third,third,trailing", whys);
+      // #1024 cut 2: the frames of a drag read a sample; the one that follows the last frame, and every other read, is exact
+      const modes = window.__SL_CALLS.filter((c) => c.cmd === "histogram").slice(n0).map((c) => c.args && c.args.sampled).join(",");
+      ok("a drag's reads are sampled and the read after the last frame is exact", modes === "true,true,false", modes);
       currentDevelopPath = pathWas;
     } catch (e) {
       results.push({ name: "histogram during a drag (threw)", pass: false, detail: String((e && e.stack) || e) });

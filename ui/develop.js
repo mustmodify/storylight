@@ -2929,13 +2929,13 @@ let histogramAgain = false;
 function scheduleHistogram() {
   clearTimeout(histogramTimer);
   histogramRetries = 0;
-  if (++histogramFrames % 3 === 0 && !histogramBusy) refreshHistogram("third");
+  if (++histogramFrames % 3 === 0 && !histogramBusy) refreshHistogram("third", true); // a drag's frames read a sample (1/16 of the GPU work); the trailing read below is exact (#1024)
   histogramTimer = setTimeout(() => refreshHistogram("trailing"), 150);
 }
 
 // `why` says which of the page's own triggers asked (third, trailing, again, retry, ready, open, profile): it goes to the app with the
 // read and is counted there (#1024), so the log says who asks for the reads that hold the render thread.
-async function refreshHistogram(why = "other") {
+async function refreshHistogram(why = "other", sampled = false) {
   const canvas = $("histogram");
   if (!canvas || !currentDevelopPath) return;
   if (histogramBusy) {
@@ -2948,7 +2948,7 @@ async function refreshHistogram(why = "other") {
   let refused = false;
   let superseded = false;
   try {
-    h = await invoke("histogram", { why });
+    h = await invoke("histogram", { why, sampled });
   } catch (e) {
     refused = true;
     // The app dropped a read that was overtaken (the photo changed under it): not a failure, and nothing to retry on a timer: the

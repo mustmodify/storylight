@@ -35,8 +35,10 @@ struct Params {
     blacks_curve: vec4<f32>,
     // x: curve shadows, y: vignette amount, z: vignette midpoint, w: vignette feather
     curve_vig: vec4<f32>,
-    // x: vignette roundness, y and z: unused, w: preview flag (1 = blit the
-    // embedded preview untouched)
+    // x: vignette roundness, y: the histogram's sample stride (histogram.wgsl;
+    // written by every histogram read, 1 = every texel, 0 on every draw: the
+    // display and everything else leave it alone), z: unused, w: preview flag
+    // (1 = blit the embedded preview untouched)
     vig_misc: vec4<f32>,
     // x: texture, y: clarity, z: dehaze, w: dehaze_adaptive ("Encrisp")
     tex_clarity_dehaze: vec4<f32>,

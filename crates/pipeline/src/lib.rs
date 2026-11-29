@@ -5459,8 +5459,8 @@ impl Viewport {
             p.blacks, p.curve_highlights, p.curve_lights, p.curve_darks,
             // curve_vig
             p.curve_shadows, p.vignette_amount, p.vignette_midpoint, p.vignette_feather,
-            // vig_misc: y and z are unused padding, kept so every later float
-            // stays at its position
+            // vig_misc: y is the histogram's sample stride (histogram.wgsl; `histogram_submit` writes it on every read, 0 here: no
+            // draw reads it), z is unused padding, kept so every later float stays at its position
             p.vignette_roundness, 0.0, 0.0, preview_flag,
             // tex_clarity_dehaze
             p.texture, p.clarity, p.dehaze, p.dehaze_adaptive,
@@ -5516,30 +5516,43 @@ impl Viewport {
     /// render-hot-path frame during a drag). Fails while the histogram shader is
     /// still compiling after the viewport was created (a few seconds at most): ask again.
     pub fn histogram(&mut self) -> Result<HistogramData> {
-        if let Some(empty) = self.histogram_submit()? {
+        if let Submitted::Answer(empty) = self.histogram_submit(1)? {
             return Ok(empty);
         }
         let hp = self.histogram.as_ref().ok_or_else(|| anyhow!("no histogram pass"))?;
-        read_histogram(&self.device, &hp.staging_buf)
+        read_histogram(&self.device, &hp.staging_buf, 1)
     }
 
     /// The same read without the wait (#1024): the pass is recorded and submitted here, and the wait for the GPU and the copy out happen on
     /// the one histogram worker thread, which then calls `done` (on that thread; or at once, on this one, when there is nothing to read
     /// and the answer is the empty histogram). The render thread never sleeps on the GPU for it. The caller keeps ONE read out at a time:
     /// the staging buffer is shared, and a second submit while it is mapped would be a validation error.
-    pub fn histogram_start(&mut self, done: Box<dyn FnOnce(Result<HistogramData>) + Send>) -> Result<()> {
-        if let Some(empty) = self.histogram_submit()? {
-            done(Ok(empty));
-            return Ok(());
-        }
+    ///
+    /// `sampled` (#1024 cut 2) counts one texel in every [`HISTOGRAM_SAMPLE_STRIDE`] x [`HISTOGRAM_SAMPLE_STRIDE`] block, a point sample of the
+    /// full-size image, about 1/16 of the GPU work; the counts are scaled by the block's area, so a sampled and an exact histogram have the
+    /// same total and scale. It is for the frames of a drag; a histogram at rest, the MCP tools and Auto read the exact one.
+    pub fn histogram_start(&mut self, sampled: bool, done: Box<dyn FnOnce(Result<HistogramData>) + Send>) -> Result<()> {
+        let scale = match self.histogram_submit(if sampled { HISTOGRAM_SAMPLE_STRIDE } else { 1 })? {
+            Submitted::Answer(empty) => {
+                done(Ok(empty));
+                return Ok(());
+            }
+            Submitted::Read { scale } => scale,
+        };
         let hp = self.histogram.as_ref().ok_or_else(|| anyhow!("no histogram pass"))?;
-        let job = HistogramJob { device: self.device.clone(), staging: hp.staging_buf.clone(), done };
+        let job = HistogramJob { device: self.device.clone(), staging: hp.staging_buf.clone(), scale, done };
         histogram_worker().send(job).map_err(|_| anyhow!("the histogram worker is gone"))
     }
 
-    /// The first half of a histogram read: the params, the compute pass, the copy to the staging buffer, the submit. `Some` is the answer
-    /// when there is nothing to read (no pass or no photo: zeros); `None` means a read is on its way to the staging buffer.
-    fn histogram_submit(&mut self) -> Result<Option<HistogramData>> {
+    /// The first half of a histogram read: the params, the compute pass, the copy to the staging buffer, the submit. `Answer` is the result
+    /// when there is nothing to read (no pass or no photo: zeros); `Read` means a read is on its way to the staging buffer, its counts to be
+    /// multiplied by `scale`. The stride is written on EVERY read (1 for an exact one), never left to a later write. An image under 16 blocks
+    /// wide or high is read exactly whatever was asked: it costs nothing, and a sample of it could land on no texel.
+    fn histogram_submit(&mut self, stride: u32) -> Result<Submitted> {
+        let stride = match &self.image {
+            Some(img) if img.width.min(img.height) >= 16 * stride => stride,
+            _ => 1,
+        };
         // The params and Smooth's field first (the field is built with the viewport's own `&mut`): the histogram reads both as they are uploaded here.
         let prepared = self.image.as_ref().map(|img| {
             let orient = compose_quarter_turns(img.orientation, self.params.rotate_quarters);
@@ -5549,13 +5562,15 @@ impl Viewport {
         });
         if let Some((orient, aspect)) = prepared {
             self.write_params(orient, 1.0, 1.0, false, aspect, &PaneUniform::WHOLE);
+            // the sample stride, in vig_misc.y (byte 84): the next frame's write_params puts the 0 back, queue-ordered after this pass
+            self.queue.write_buffer(&self.params_buf, 84, bytemuck::bytes_of(&(stride as f32)));
             self.update_smooth();
         }
         let Some(hp) = &self.histogram else {
-            return Ok(Some(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
+            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
         };
         let Some(img) = &self.image else {
-            return Ok(Some(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
+            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
         };
         let Some(pipeline) = hp.pipeline.get() else {
             return Err(anyhow!("the histogram shader is still compiling"));
@@ -5573,7 +5588,7 @@ impl Viewport {
         self.queue.write_buffer(&hp.buckets_buf, 0, &[0u8; 1024 * 4]);
 
         let Some(bg) = &self.histogram_bind_group else {
-            return Ok(Some(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
+            return Ok(Submitted::Answer(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
         };
         let mut encoder = self
             .device
@@ -5585,7 +5600,7 @@ impl Viewport {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bg, &[]);
-            pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
+            pass.dispatch_workgroups(w.div_ceil(16 * stride), h.div_ceil(16 * stride), 1);
         }
         encoder.copy_buffer_to_buffer(
             &hp.buckets_buf,
@@ -5595,14 +5610,25 @@ impl Viewport {
             (1024 * std::mem::size_of::<u32>()) as u64,
         );
         self.queue.submit([encoder.finish()]);
-        Ok(None)
+        Ok(Submitted::Read { scale: stride * stride })
     }
 }
+
+/// What the first half of a histogram read left: the answer, or a read on its way.
+enum Submitted {
+    Answer(HistogramData),
+    Read { scale: u32 },
+}
+
+/// A sampled histogram read counts one texel in every this many, each way (#1024): 16 times less GPU work.
+pub const HISTOGRAM_SAMPLE_STRIDE: u32 = 4;
 
 /// One histogram read waiting on the GPU (#1024): the device, the staging buffer the pass was copied to, and who to tell.
 struct HistogramJob {
     device: wgpu::Device,
     staging: wgpu::Buffer,
+    /// What the counts are multiplied by: the area of a sampled block (1 for an exact read).
+    scale: u32,
     done: Box<dyn FnOnce(Result<HistogramData>) + Send>,
 }
 
@@ -5613,8 +5639,8 @@ fn histogram_worker() -> &'static std::sync::mpsc::Sender<HistogramJob> {
         let (tx, rx) = std::sync::mpsc::channel::<HistogramJob>();
         storylight_threads::spawn_named("histogram-read", storylight_threads::Kind::Infrastructure, storylight_threads::Prio::Normal, move || {
             for job in rx {
-                let HistogramJob { device, staging, done } = job;
-                let answer = read_histogram(&device, &staging);
+                let HistogramJob { device, staging, scale, done } = job;
+                let answer = read_histogram(&device, &staging, scale);
                 // a caller's closure that panics must not end the one thread every later read needs
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || done(answer)));
             }
@@ -5624,11 +5650,11 @@ fn histogram_worker() -> &'static std::sync::mpsc::Sender<HistogramJob> {
 }
 
 /// Wait for the GPU, then copy the 1024 buckets out of the staging buffer and unmap it.
-fn read_histogram(device: &wgpu::Device, staging: &wgpu::Buffer) -> Result<HistogramData> {
+fn read_histogram(device: &wgpu::Device, staging: &wgpu::Buffer, scale: u32) -> Result<HistogramData> {
     let slice = staging.slice(..);
     slice.map_async(wgpu::MapMode::Read, |_| {});
     device.poll(wgpu::PollType::Wait).map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
-    let buckets: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
+    let buckets: Vec<u32> = bytemuck::cast_slice::<u8, u32>(&slice.get_mapped_range()).iter().map(|n| n * scale).collect();
     staging.unmap();
     let mut out = HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] };
     out.r.copy_from_slice(&buckets[0..256]);
