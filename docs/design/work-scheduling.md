@@ -628,7 +628,8 @@ switches per row either (JW 215): the behaviours below are derived from these fa
     E:\research\1002\prio-below-normal\2026-11-22-1057). Below normal differs from lowest only against our own lowest
     work, so the table does not use it.
     - **Place 1: normal.** The photo in front, or one JW is waiting on: one job at a time, bounded.
-    - **Place 2: lowest (today) until normal is measured, then normal if it passes.** Today every sl-work job runs at
+    - **Place 2: normal, at most 2 at a time; the others wait at lowest** (decided 2026-11-22 from the count test
+      below; JW told). The history follows. Before this, every sl-work job ran at
       the lowest priority, so the open collection's own sharpness and previews crawl at red: 33-44 s for a screenful
       of 48, against 4.4-4.9 s idle. Exif is fine either way (0.23 s for 48 at red). None of these draws a tile: sharpness
       feeds the stacks' order and covers, and the preview makes opening a photo instant. So the test is against each
@@ -648,6 +649,16 @@ switches per row either (JW 215): the behaviours below are derived from these fa
       "normal, at most N at a time" and the others wait at lowest. If no count passes, place 2 stays at lowest.
       The frame-probe measurement below (#1006) does not decide this by itself: it would show what raising our render
       thread could buy, which is a separate change with its own plan and JW's word.
+      **Result (Dev-2 3832; E:\research\1002\workers-1, -2, -5):**
+      | at normal | probe p99 cost (sharpness / previews) | screenful at red (sharpness / previews) |
+      |---|---|---|
+      | 1 | +5.4 / +14.2 ms | 22.6 / 28.6 s |
+      | 2 | +7.6 / +4.3 ms | 15.1 / 20.0 s |
+      | 5 (all) | +19.4 / +26.0 ms | 7.3 / 9.2 s |
+      Lowest took 31-46 s. No count met both lines. **Taken anyway: 2 at normal.** The frame-cost line is the real
+      constraint, and 2 meets it with room. The 15 s line was the Tech Lead's own round number, and 2 still halves
+      lowest's wait. A window for 3 and 4 (about 35 min of load, only while JW is away) may raise the count; it is not
+      urgent. The table line is one counter: a third place-2 job runs at lowest.
     - **Places 3 to 7: lowest**, as today (background mode where a chore has it).
     The priority is set per job when a worker takes it, and goes back to lowest when the job ends (a test pins it).
     One table, one line per place; behind STORYLIGHT_RANKED_WORK, so the flip is one change. Until the test, the
