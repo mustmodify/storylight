@@ -310,9 +310,23 @@ pub fn record(w: &Wait) {
 }
 
 /// The fields of a `catalog.write.wait` line (#1005): who waited for the catalog writer, and the catalog-write band at that moment. The line
-/// carries the wait as its `ms`. Pure.
+/// carries the wait as its `ms`. #1014: also the LAST holder (the last thread to let go before the waiter got the lock; if the writer changed
+/// hands during the wait it is the final one, not the one the wait began behind): its thread, the catalog method that took the writer, and how
+/// long that hold lasted. Pure.
 pub fn catalog_write_wait_extra(s: &storylight_catalog::timing::SlowWrite, band: storylight_metrics::Band) -> serde_json::Value {
-    serde_json::json!({ "waiter": s.thread, "band": band })
+    let mut x = serde_json::json!({ "waiter": s.thread, "band": band });
+    if let Some(h) = &s.last_holder {
+        x["last_holder"] = serde_json::json!(h.thread);
+        x["last_holder_site"] = serde_json::json!(h.site);
+        x["last_holder_held_ms"] = serde_json::json!(h.held_ms.round());
+    }
+    x
+}
+
+/// The fields of a `catalog.write.held` line (#1014): the thread that held the catalog writer over 100 ms and the catalog method that took it.
+/// The line carries the hold as its `ms`. Pure.
+pub fn catalog_write_held_extra(s: &storylight_catalog::timing::SlowHold) -> serde_json::Value {
+    serde_json::json!({ "holder": s.thread, "site": s.site })
 }
 
 /// Writes `catalog.write.wait` whenever a thread waited over 100 ms for the catalog writer (#1005): before the writer is raised for its holder, the
@@ -322,6 +336,10 @@ pub fn install_catalog_write_wait_line() {
         let band = crate::tasks::band_for(crate::tasks::Resource::CatalogWrite);
         crate::applog::event(&crate::applog::Event::new("catalog.write.wait").ms(s.waited_ms).extra(catalog_write_wait_extra(s, band)));
     });
+    // #1014: one line per hold over 100 ms, written after the holder let go of the writer.
+    storylight_catalog::timing::set_slow_hold_hook(|s| {
+        crate::applog::event(&crate::applog::Event::new("catalog.write.held").ms(s.held_ms).extra(catalog_write_held_extra(s)));
+    });
 }
 
 #[cfg(test)]
@@ -329,9 +347,30 @@ mod tests {
     /// #1005: the line names the waiter and the band.
     #[test]
     fn a_catalog_write_wait_line_names_the_waiter_and_the_band() {
-        let s = storylight_catalog::timing::SlowWrite { waited_ms: 420.0, thread: "sl-work-1".into() };
+        let s = storylight_catalog::timing::SlowWrite { waited_ms: 420.0, thread: "sl-work-1".into(), last_holder: None };
         let x = super::catalog_write_wait_extra(&s, storylight_metrics::Band::Red);
         assert_eq!((x["waiter"].as_str(), x["band"].as_str()), (Some("sl-work-1"), Some("red")), "{x}");
+        assert!(x.get("last_holder").is_none(), "no holder known, no holder fields: {x}");
+    }
+
+    /// #1014: the wait line names the last holder, the catalog method that took the writer and how long it held; the held line names the holder
+    /// and the method.
+    #[test]
+    fn the_catalog_lines_name_the_last_holder_and_the_method() {
+        use storylight_catalog::timing::{Holder, SlowHold, SlowWrite};
+        let w = SlowWrite {
+            waited_ms: 390.0,
+            thread: "tokio-rt-worker".into(),
+            last_holder: Some(Holder { thread: "sl-work-3".into(), site: "lib.rs:3392".into(), held_ms: 388.4 }),
+        };
+        let x = super::catalog_write_wait_extra(&w, storylight_metrics::Band::Green);
+        assert_eq!(
+            (x["last_holder"].as_str(), x["last_holder_site"].as_str(), x["last_holder_held_ms"].as_f64()),
+            (Some("sl-work-3"), Some("lib.rs:3392"), Some(388.0)),
+            "{x}"
+        );
+        let h = super::catalog_write_held_extra(&SlowHold { held_ms: 388.4, thread: "sl-work-3".into(), site: "lib.rs:3392".into() });
+        assert_eq!((h["holder"].as_str(), h["site"].as_str()), (Some("sl-work-3"), Some("lib.rs:3392")), "{h}");
     }
 
     use super::*;
