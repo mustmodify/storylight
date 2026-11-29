@@ -151,9 +151,19 @@ pub fn mask_json(id: &str, name: &str, components: &[Value]) -> Value {
     })
 }
 
-/// A mask's name for its part and face: "Lips" when the photo has one face's part made, "Lips 2" for the second of several.
-pub fn default_name(group: &str, face: usize, faces_made: usize) -> String {
-    let word = match group {
+/// A mask's name for its part and face (Tech Lead 3890): "Lips" for the first face, "Lips 2" for the second.
+pub fn default_name(group: &str, face: usize) -> String {
+    let word = base_name(group);
+    if face > 1 {
+        format!("{word} {face}")
+    } else {
+        word
+    }
+}
+
+/// The part's own word, before a face number.
+pub fn base_name(group: &str) -> String {
+    match group {
         "face_skin" => "Face skin".to_string(),
         // Lightroom's phrase (Tech Lead 3890); a placeholder until JW rules on the words (store 240)
         "irises" => "Iris and pupil".to_string(),
@@ -161,11 +171,6 @@ pub fn default_name(group: &str, face: usize, faces_made: usize) -> String {
             let mut cs = g.chars();
             cs.next().map(|f| f.to_uppercase().collect::<String>() + cs.as_str()).unwrap_or_default()
         }
-    };
-    if faces_made > 1 {
-        format!("{word} {face}")
-    } else {
-        word
     }
 }
 
@@ -390,8 +395,8 @@ mod tests {
         let mask = mask_json("face-lips-1-x", "Lips", &comps);
         assert_eq!((mask["id"].as_str(), mask["name"].as_str(), mask["group"].as_str(), mask["amount"].as_i64()), (Some("face-lips-1-x"), Some("Lips"), Some(""), Some(100)));
         assert_eq!(mask["rasters"], json!({}));
-        assert_eq!((default_name("lips", 1, 1), default_name("lips", 2, 3), default_name("face_skin", 1, 1)), ("Lips".to_string(), "Lips 2".to_string(), "Face skin".to_string()));
-        assert_eq!(default_name("irises", 1, 1), "Iris and pupil", "Lightroom's phrase, until JW rules");
+        assert_eq!((default_name("lips", 1), default_name("lips", 2), default_name("face_skin", 1)), ("Lips".to_string(), "Lips 2".to_string(), "Face skin".to_string()));
+        assert_eq!(default_name("irises", 1), "Iris and pupil", "Lightroom's phrase, until JW rules");
     }
 
     const LIMITS: Limits = Limits { masks: 16, components: 16, polygon_points: 256, pool_points: 2048 };
@@ -421,20 +426,70 @@ mod tests {
         assert!(availability_in(&[]).unwrap_err().contains("face models"));
     }
 
-    /// With the models on this machine and a raw of E:\random (never JW's library): the parts of the first face come out whole. Not run by default.
+    /// Even-odd point in polygon (percent coordinates).
+    fn inside(poly: &[[f64; 2]], p: [f64; 2]) -> bool {
+        let mut c = false;
+        let mut j = poly.len() - 1;
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[j]);
+            if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+                c = !c;
+            }
+            j = i;
+        }
+        c
+    }
+
+    /// With the face models on this machine and raws of E:\random (JW's play set, never his library): `STORYLIGHT_FACE_PHOTOS` is a `;`-separated list. For each
+    /// photo that has a face, prints numbers only (faces, points per part, where the lips' ring and mouth opening fall), and the first two with faces end it.
+    /// Not run by default: `cargo test -p storylight-library real_faces -- --ignored --nocapture`.
     #[test]
-    #[ignore = "needs the face models and a raw from E:\\random"]
+    #[ignore = "needs the face models and raws from E:\\random"]
     fn real_faces_give_simple_polygons_in_the_right_places() {
-        let Some(dir) = std::env::var_os("STORYLIGHT_FACE_PHOTO") else { return };
-        let path = dir.to_string_lossy().into_owned();
-        for group in GROUPS {
-            let made = make(&path, group, None).unwrap();
-            assert!(!made.is_empty());
-            for p in &made {
-                for c in p.components.iter().filter(|c| c["kind"] == "polygon") {
-                    assert!(pts(c).len() >= 3);
+        let Some(list) = std::env::var_os("STORYLIGHT_FACE_PHOTOS") else { return };
+        let mut with_faces = 0;
+        for path in list.to_string_lossy().split(';').filter(|s| !s.is_empty()) {
+            let lips = match make(path, "lips", None) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("FACE {path}: {e}");
+                    continue;
+                }
+            };
+            with_faces += 1;
+            eprintln!("FACE {path}: {} face(s)", lips.len());
+            for group in GROUPS {
+                let made = make(path, group, None).unwrap();
+                for p in &made {
+                    let polys: Vec<usize> = p.components.iter().filter(|c| c["kind"] == "polygon").map(|c| pts(c).len()).collect();
+                    assert!(polys.iter().all(|&n| (3..=256).contains(&n)), "{group}: {polys:?}");
+                    eprintln!("  face {} {group}: {} components, polygon points {polys:?}", p.face, p.components.len());
                 }
             }
+            for p in &lips {
+                let (outer, inner) = (pts(&p.components[0]), pts(&p.components[1]));
+                let c = inner.iter().fold([0.0, 0.0], |a, q| [a[0] + q[0] / inner.len() as f64, a[1] + q[1] / inner.len() as f64]);
+                // the ring: halfway between the top of the outer outline (landmark 0) and the top of the opening (landmark 13), both index 15 of their loops
+                let ring = [(outer[15][0] + inner[15][0]) / 2.0, (outer[15][1] + inner[15][1]) / 2.0];
+                let far = [c[0], (c[1] + 30.0).min(99.0)];
+                eprintln!(
+                    "  face {} lips: opening centre ({:.1}, {:.1}) in outer {} in inner {} -> alpha {}; ring point in outer {} in inner {} -> alpha {}; 30 % below: in outer {}",
+                    p.face,
+                    c[0],
+                    c[1],
+                    inside(&outer, c),
+                    inside(&inner, c),
+                    u8::from(inside(&outer, c) && !inside(&inner, c)),
+                    inside(&outer, ring),
+                    inside(&inner, ring),
+                    u8::from(inside(&outer, ring) && !inside(&inner, ring)),
+                    inside(&outer, far)
+                );
+            }
+            if with_faces >= 2 {
+                break;
+            }
         }
+        assert!(with_faces > 0, "no face in any of the photos given");
     }
 }
