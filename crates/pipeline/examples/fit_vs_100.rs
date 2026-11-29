@@ -57,6 +57,29 @@ fn main() -> anyhow::Result<()> {
             let fc = cells(&fit.rgb, fit.w as usize, fit.h as usize);
             let full = vp.export_rgb8(2048, storylight_pipeline::EXPORT_TILE_MARGIN, &mut |_, _| true)?;
             let uc = cells(&full.rgb, full.w as usize, full.h as usize);
+            if std::env::var("SWEEP").is_ok() {
+                // the fit picture at growing sizes: where does it meet the full-size render? (bright cells = fit-size cell luma >= 128)
+                let bright: Vec<usize> = (0..G * G).filter(|&i| fc[i].0 / fc[i].2 >= 128.0).collect();
+                let (mut u_light, mut u_n) = (0.0, 0.0);
+                for &i in &bright {
+                    u_light += uc[i].1 / uc[i].2;
+                    u_n += 1.0;
+                }
+                for long in [400u32, 800, 1600, 3200, 5000] {
+                    let f = vp.export_fit_rgb8(long)?;
+                    let c = cells(&f.rgb, f.w as usize, f.h as usize);
+                    let (mut l, mut all) = (0.0, 0.0);
+                    for &i in &bright {
+                        l += c[i].1 / c[i].2;
+                    }
+                    for i in 0..G * G {
+                        all += c[i].1 / c[i].2;
+                    }
+                    let whole_u: f64 = (0..G * G).map(|i| uc[i].1 / uc[i].2).sum();
+                    println!("SWEEP\t{name}\t{label}\t{long}\t{}x{}\tbright_cells={}\tlight_vs_full_bright={:.4}\tlight_vs_full_whole={:.4}", f.w, f.h, bright.len(), (l / bright.len().max(1) as f64) / (u_light / u_n.max(1.0)), all / whole_u);
+                }
+                continue;
+            }
             let (mut wfe, mut wue, mut wfl, mut wul, mut n) = (0.0, 0.0, 0.0, 0.0, 0.0);
             for i in 0..G * G {
                 wfe += fc[i].0 / fc[i].2;
