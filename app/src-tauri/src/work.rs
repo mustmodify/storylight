@@ -1823,6 +1823,32 @@ mod tests {
         crate::mcp_calls::end_conn(conn);
     }
 
+    /// #986 flip: what one `rank_in` costs when a job is queued, with the switch off (today's lane) and on (the place function), over the
+    /// focus of a real-sized screen. Runs only when BENCH_OUT names a file; nothing is asserted about the time.
+    #[test]
+    #[ignore = "bench: run with BENCH_OUT set"]
+    fn rank_cost_per_job_off_and_on() {
+        let Ok(out) = std::env::var("BENCH_OUT") else { return };
+        let _own = lock(&FOCUS_TEST);
+        let f = focus_for_rank();
+        let (want, world) = (Want::default(), storylight_metrics::place::World::default());
+        let photos: Vec<(String, &str)> = (0..64).map(|i| (format!("c:/a3rank/{}/{}.cr3", if i % 4 == 3 { "b" } else { "a" }, i), if i % 4 == 3 { "c:/a3rank/b" } else { "c:/a3rank/a" })).collect();
+        let n = 200_000usize;
+        let run = |ranked: bool| {
+            let t0 = std::time::Instant::now();
+            let mut sink = 0u64;
+            for i in 0..n {
+                let (p, c) = &photos[i % photos.len()];
+                let (lane, order) = rank_in(Some(&f), p, c, Lane::Collection, i as u64, ranked.then_some((&want, &world)));
+                sink = sink.wrapping_add(order).wrapping_add(lane as u64);
+            }
+            std::hint::black_box(sink);
+            t0.elapsed().as_nanos() as f64 / n as f64
+        };
+        let (off, on) = (run(false), run(true));
+        std::fs::write(out, format!("rank_in per job: off {off:.1} ns, on {on:.1} ns\n")).unwrap();
+    }
+
     /// #986 A3-5: each place has its priority, and a worker is back at the lowest once its job is over, however the job ended.
     #[test]
     fn a_job_runs_at_its_places_priority_and_the_worker_goes_back_to_the_lowest() {
