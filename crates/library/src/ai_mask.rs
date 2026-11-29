@@ -934,6 +934,99 @@ mod tests {
         }
     }
 
+    /// #861 (measure only, ignored): how much of the full-size precise matte a stored raster keeps. For each picture of `SL_861_FRAMES`
+    /// (`;` between them): solve the precise matte at 4096 px as the app does (`make_precise`'s steps), then store it the way the app does
+    /// (bilinear cut to a long side `n`, 8 bits) at n = 1024 (today), 2048 and 4096, sample it back to 4096 with the bilinear the GPU uses,
+    /// and compare with the solve. Numbers only: `SL_861_OUT` names a text file to append to; no picture is written.
+    #[test]
+    #[ignore]
+    fn stored_precise_matte_against_the_full_size_solve() {
+        use storylight_vision::{matting, refine};
+        let Ok(list) = std::env::var("SL_861_FRAMES") else { return };
+        let mut report = String::new();
+        for file in list.split(';').filter(|f| !f.is_empty()) {
+            let t = std::time::Instant::now();
+            let picture = picture_at(file, PRECISE_WORK_LONG).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let model = if picture.width() >= picture.height() { LANDSCAPE_MODEL } else { PORTRAIT_MODEL };
+            let dir = crate::subjects::models_dir_for(model).expect("the region model");
+            let map = label_sky(&dir, &picture).expect("the sky map").0;
+            let (w, h) = (picture.width() as usize, picture.height() as usize);
+            let p = refine::resize_bilinear(&map, w, h);
+            let radius = refine::sky_key_radius(picture.width().max(picture.height()));
+            let key = refine::colour_key(&picture, &p, radius, refine::SKY_KEY_SIGMA);
+            let trimap = matting::hybrid_trimap(&key, &p, 3);
+            let (full, stats) = matting::solve(&picture, &trimap, Some(&key), &matting::Options::default());
+            let solve_s = t.elapsed().as_secs_f64();
+            let stem = std::path::Path::new(file).file_name().unwrap().to_string_lossy().to_string();
+            let n = w * h;
+            // the edge band: where the full-size matte is neither sky nor not-sky
+            let band: Vec<usize> = (0..n).filter(|&i| full.v[i] > 0.02 && full.v[i] < 0.98).collect();
+            // thin foreground in sky (twigs, wires, hair-fine leaves): a pixel the solve holds clearly out (< 0.2) with sky (> 0.9) within 8 px
+            let thin: Vec<usize> = {
+                let r = 8usize;
+                // a running max over the row then the column: the strongest sky within r px
+                let mut rowmax = vec![0f32; n];
+                for y in 0..h {
+                    for x in 0..w {
+                        let (x0, x1) = (x.saturating_sub(r), (x + r).min(w - 1));
+                        rowmax[y * w + x] = full.v[y * w + x0..=y * w + x1].iter().cloned().fold(0.0, f32::max);
+                    }
+                }
+                let mut near = vec![0f32; n];
+                for y in 0..h {
+                    let (y0, y1) = (y.saturating_sub(r), (y + r).min(h - 1));
+                    for x in 0..w {
+                        near[y * w + x] = (y0..=y1).map(|yy| rowmax[yy * w + x]).fold(0.0, f32::max);
+                    }
+                }
+                (0..n).filter(|&i| full.v[i] < 0.2 && near[i] > 0.9).collect()
+            };
+            report += &format!(
+                "{stem}: {w}x{h}, solve+decode {solve_s:.1} s, unknown {:.1}% ({} px), edge band {:.2}% of the picture ({} px), thin foreground within 8 px of sky {:.2}% ({} px)\n",
+                100.0 * stats.unknown as f64 / n as f64,
+                stats.unknown,
+                100.0 * band.len() as f64 / n as f64,
+                band.len(),
+                100.0 * thin.len() as f64 / n as f64,
+                thin.len()
+            );
+            for long in [1024u32, 2048, 4096] {
+                let (sw, sh) = work_size(picture.width(), picture.height(), long);
+                let small = refine::resize_bilinear(&full, sw as usize, sh as usize);
+                let stored: Vec<u8> = small.v.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect();
+                let back = Map { w: sw as usize, h: sh as usize, v: stored.iter().map(|&b| b as f32 / 255.0).collect() };
+                let up = refine::resize_bilinear(&back, w, h);
+                let err = |idx: &[usize]| -> (f64, f32, f64, f64) {
+                    if idx.is_empty() {
+                        return (0.0, 0.0, 0.0, 0.0);
+                    }
+                    let mut e: Vec<f32> = idx.iter().map(|&i| (up.v[i] - full.v[i]).abs()).collect();
+                    let mean = e.iter().map(|&v| v as f64).sum::<f64>() / e.len() as f64;
+                    let over = e.iter().filter(|&&v| v > 0.1).count() as f64 / e.len() as f64;
+                    let signed = idx.iter().map(|&i| (up.v[i] - full.v[i]) as f64).sum::<f64>() / idx.len() as f64;
+                    e.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                    (mean, e[((e.len() as f64 * 0.95) as usize).min(e.len() - 1)], over, signed)
+                };
+                let (bm, b95, bover, _) = err(&band);
+                let (tm, t95, tover, tsigned) = err(&thin);
+                let all: Vec<usize> = (0..n).collect();
+                let (am, _, aover, _) = err(&all);
+                report += &format!(
+                    "  stored {sw}x{sh} ({:.2} MB): whole picture mean |error| {am:.4}, {:.2}% of pixels off by > 0.1; edge band mean {bm:.3}, p95 {b95:.2}, {:.0}% off by > 0.1; thin foreground mean {tm:.3} (p95 {t95:.2}, {:.0}% off by > 0.1), sky leaking into it {tsigned:+.3}\n",
+                    stored.len() as f64 / 1e6,
+                    100.0 * aover,
+                    100.0 * bover,
+                    100.0 * tover
+                );
+            }
+        }
+        eprintln!("{report}");
+        if let Ok(out) = std::env::var("SL_861_OUT") {
+            use std::io::Write;
+            std::fs::OpenOptions::new().create(true).append(true).open(out).unwrap().write_all(report.as_bytes()).unwrap();
+        }
+    }
+
     fn no_fog(map: &Map) -> Map {
         Map { w: map.w, h: map.h, v: vec![0.0; map.v.len()] }
     }

@@ -63,3 +63,50 @@ fn a_raster_is_written_once_sized_right_and_goes_with_its_photo() {
     conn.execute_batch("PRAGMA foreign_keys=ON; DELETE FROM photos WHERE id=1;").unwrap();
     assert!(cat.mask_raster_get("r1").unwrap().is_none(), "a deleted photo takes its rasters with it");
 }
+
+/// #861 (measure only, ignored): what a precise-edges raster costs the catalog at 1024, 2048 and 4096 px long side (3:2 pictures): the
+/// bytes it adds to the file, the time to write it and to read it back. Numbers go to stderr; `SL_861_OUT` names a text file to append to.
+#[test]
+#[ignore]
+fn raster_cost_at_1024_2048_4096() {
+    use std::time::Instant;
+    let db = tmp("mask-raster-861");
+    v17_catalog(&db);
+    let (cat, _) = Catalog::open_at(&db, None).unwrap();
+    let size_of = |p: &std::path::Path| {
+        let wal = std::path::PathBuf::from(format!("{}-wal", p.display()));
+        std::fs::metadata(p).map(|m| m.len()).unwrap_or(0) + std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0)
+    };
+    let mut report = String::new();
+    for (i, long) in [1024u32, 2048, 4096].into_iter().enumerate() {
+        let (w, h) = (long, long * 2 / 3);
+        // a smooth sky with a hard edge and some grain: the bytes are stored as they are, whatever they hold
+        let alpha: Vec<u8> = (0..w as usize * h as usize).map(|k| ((k % w as usize) * 255 / w as usize) as u8 ^ ((k * 2654435761) >> 29) as u8 & 3).collect();
+        let before = size_of(&db);
+        let t = Instant::now();
+        cat.mask_raster_put(&format!("m{i}"), 1, w, h, &alpha, "861").unwrap();
+        let put_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let grown = size_of(&db) - before;
+        let mut gets = Vec::new();
+        for _ in 0..9 {
+            let t = Instant::now();
+            let row = cat.mask_raster_get(&format!("m{i}")).unwrap().unwrap();
+            gets.push(t.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(row.alpha.len(), alpha.len());
+        }
+        gets.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        report += &format!(
+            "{w}x{h}: raw {:.2} MB, catalog file grew {:.2} MB, put {put_ms:.1} ms, get p50 {:.1} ms (min {:.1}, max {:.1}; the first reads are warm: the file was just written)\n",
+            alpha.len() as f64 / 1e6,
+            grown as f64 / 1e6,
+            gets[4],
+            gets[0],
+            gets[8]
+        );
+    }
+    eprintln!("{report}");
+    if let Ok(out) = std::env::var("SL_861_OUT") {
+        use std::io::Write;
+        std::fs::OpenOptions::new().create(true).append(true).open(out).unwrap().write_all(report.as_bytes()).unwrap();
+    }
+}
