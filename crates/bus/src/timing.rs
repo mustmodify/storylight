@@ -51,6 +51,9 @@ pub struct Timed {
     /// joined, the one being handled included: 0 is "first in line", 3 is "4th in line" (#765).
     pub lane: String,
     pub ahead: usize,
+    /// How long the request sat in its lane before its handler began, and how long the handler ran, in milliseconds (#1025). STUB: 0.
+    pub wait_ms: u64,
+    pub run_ms: u64,
     /// `initiated`, `sent`, `received`, whatever the handler recorded, `handled`,
     /// `replied`, each with its stamp (sort by stamp for the order they happened:
     /// the catalog's writer events are handed over when the command ends). One
