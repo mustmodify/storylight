@@ -18778,6 +18778,36 @@
         r2.done();
       }
 
+      // --- "Auto color still coming" on the open photo (#995) ------------------------------------------------------------
+      try {
+        const emit = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });
+        const line = () => document.getElementById("auto-pending-line");
+        const shown = () => !!line() && !line().hidden;
+        const a = "E:/Auto-Pending/a.cr3", b = "E:/Auto-Pending/b.cr3";
+        ok("no line while nothing is waiting", !shown());
+        emit("auto.pending", { add: [a], remove: [] });
+        paintAutoPending(a);
+        ok("a photo that is waiting shows the line, with the placeholder words", shown() && line().textContent === "Auto color still coming", line() && line().outerHTML);
+        paintAutoPending(b);
+        ok("...and a photo that is not waiting does not", !shown());
+        paintAutoPending("e:\\auto-pending\\A.CR3");
+        ok("...the same photo spelled another way is the same photo", shown());
+        ok("...the line is out of the layout flow, so showing it moves nothing", getComputedStyle(line()).position === "fixed" && line().getAttribute("role") === "status");
+        emit("develop.changed", { path: a, edit: {} });
+        paintAutoPending(a);
+        ok("its Auto landing (develop.changed) takes the line away", !shown());
+        emit("auto.pending", { add: [a, b], remove: [] });
+        paintAutoPending(a);
+        ok("...and it comes back if the photo is waiting again", shown());
+        emit("auto.pending", { add: [], remove: [a] });
+        paintAutoPending(a);
+        ok("the backend saying the photo is no longer waiting takes the line away", !shown());
+        emit("auto.pending", { add: [], remove: [b] });
+        ok("when nothing waits any more, nothing is kept", autoPendingCount() === 0);
+      } catch (e) {
+        results.push({ name: "auto color still coming (threw)", pass: false, detail: String((e && e.stack) || e) });
+      }
+
       // ---- Settings > Organize > Words for photos
       const section = () => $("describe-words-section");
       window.__SL_CANNED.describe_words_get = { available: false, words: [], defaults: [] };

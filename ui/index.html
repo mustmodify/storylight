@@ -1085,6 +1085,9 @@
     /* Full-view (#605): the whole window, a sheet over the drawer tier (STYLE.md: 200). */
     .fullview { position: fixed; inset: 0; z-index: calc(var(--z-drawer) + 5); background: #050408; display: flex; align-items: center; justify-content: center; }
     .fullview[hidden] { display: none; }
+    /* #995: one quiet line over the bottom edge of Develop and full-view while the open photo's Auto color is still coming. Fixed, so showing it moves nothing. */
+    .auto-pending-line { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: calc(var(--z-drawer) + 6); pointer-events: none; padding: 2px 10px; border-radius: 10px; font-size: 11px; color: var(--muted, #9a96a8); background: rgba(5, 4, 8, 0.55); }
+    .auto-pending-line[hidden] { display: none; }
     /* The flag glow (#614): around the picture itself, not the window. A drop-shadow follows the
        drawn pixels, so the letterbox is left alone and the photo's own pixels are untouched.
        Both full-view and preview-view, when the setting is on (flagGlowPaint). */
@@ -2883,6 +2886,7 @@
   <script src="./previewview.js"></script>
   <script src="./renderfill.js"></script>
   <script src="./marks.js"></script>
+  <script src="./auto-pending.js"></script>
   <script src="./hdr.js"></script>
   <script src="./export.js"></script>
   <script src="./gantt.js"></script>
