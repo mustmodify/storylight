@@ -20,7 +20,7 @@ fn main() -> anyhow::Result<()> {
         vp.load_decoded(&d)?;
         vp.params = PipelineParams::default();
         vp.demosaic_method = DemosaicMethod::Mhc;
-        if let Some((w, h, levels, ms, bytes)) = vp.mip_cost(15) {
+        if let (Some((w, h, levels, ms, bytes)), false) = (vp.mip_cost(15), std::env::var("NOMIPS").is_ok()) {
             let one = (0..levels).map(|l| ((w >> l).max(1) as u64) * ((h >> l).max(1) as u64) * 2).sum::<u64>();
             println!("MIPS\t{name}\t{w}x{h}\tlevels={levels}\tmip_chain_rebuild_ms={ms:.2}\tRGBA16F_chain_MB={:.1}\tR16F_max_chain_MB={:.1}", bytes as f64 / 1048576.0, one as f64 / 1048576.0);
         }
@@ -30,21 +30,22 @@ fn main() -> anyhow::Result<()> {
             let (w, h) = (f.w as usize, f.h as usize);
             let bright: Vec<bool> = f.rgb.chunks_exact(3).map(|p| p[0] >= 250 || p[1] >= 250 || p[2] >= 250).collect();
             for r in [0usize, 2, 8] {
-                let mut n = 0usize;
+                // MIXED: the window holds both a bright and a not-bright pixel (a window of all white needs one tap; only a mix differs from a single tap)
+                let (mut n, mut any) = (0usize, 0usize);
                 for y in 0..h {
                     for x in 0..w {
                         let (x0, x1, y0, y1) = (x.saturating_sub(r), (x + r).min(w - 1), y.saturating_sub(r), (y + r).min(h - 1));
-                        'f: for yy in y0..=y1 {
+                        let (mut b, mut d) = (false, false);
+                        for yy in y0..=y1 {
                             for xx in x0..=x1 {
-                                if bright[yy * w + xx] {
-                                    n += 1;
-                                    break 'f;
-                                }
+                                if bright[yy * w + xx] { b = true } else { d = true }
                             }
                         }
+                        n += (b && d) as usize;
+                        any += b as usize;
                     }
                 }
-                println!("SHARE\t{name}\tradius={r}\tshare_of_pane={:.4}", n as f64 / (w * h) as f64);
+                println!("SHARE\t{name}\tradius={r}\tmixed_share_of_pane={:.4}\tany_bright_share={:.4}", n as f64 / (w * h) as f64, any as f64 / (w * h) as f64);
             }
         }
         if std::env::var("SKIPDRAW").is_ok() {
