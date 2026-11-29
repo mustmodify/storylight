@@ -698,10 +698,10 @@
     new PerformanceObserver((list) => {
       for (const e of list.getEntries()) {
         // A stall of 2 s or more is also a freeze: said to the backend when it ends, for the pill's hover text and the Tasks panel (#960).
-        if (e.duration >= FREEZE_MS) { try { window.Bus.publish("ui.freeze", { ms: Math.round(e.duration), ended_ms: Date.now() }); } catch (_) {} }
+        if (e.duration >= FREEZE_MS) { try { window.Bus.publish("ui.freeze", freezeReport(e)); } catch (_) {} } // (freezeReport: dialogs.js, which says if a dialog was open, #1013)
         if (e.duration < LONGTASK_MS || performance.now() - lastLongTask < 1000) continue;
         lastLongTask = performance.now();
-        try { if (typeof EvLog !== "undefined") EvLog.event("ui.longtask", { ms: Math.round(e.duration), extra: { start: Math.round(e.startTime), name: e.name } }); } catch (_) {}
+        try { if (typeof EvLog !== "undefined") EvLog.event("ui.longtask", { ms: Math.round(e.duration), extra: { start: Math.round(e.startTime), name: e.name, dialog: dialogOverlaps(e.startTime, e.startTime + e.duration) } }); } catch (_) {}
       }
     }).observe({ type: "longtask", buffered: false });
   } catch (e) {
