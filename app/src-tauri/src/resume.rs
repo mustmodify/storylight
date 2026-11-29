@@ -201,6 +201,7 @@ fn wait_for_task(id: u64) {
 pub fn backfill_after_download() {
     let Some(cat) = CATALOG.get().cloned() else { return };
     let _ = spawn_named("embed-backfill", Kind::Place(Place::Elsewhere), Prio::Lower, move || {
+        crate::tasks::wait_after_splash_unless_red(); // Elsewhere work: after the splash, and not while the processor is red (#983 D2c)
         let n = backfill_embeddings(&cat, &HashSet::new());
         crate::applog::proc(&format!("words model installed: {n} photo(s) queued for their embedding"));
     });
@@ -237,10 +238,18 @@ pub fn spawn_after_startup(cat: Arc<Catalog>) {
 
 #[cfg(test)]
 mod startup_wait_tests {
+    /// #983 D2c: the one-time embedding backfill is Elsewhere work: it waits for the splash and rests while red, like resume.
+    #[test]
+    fn the_embedding_backfill_settles_on_the_splash_and_the_band() {
+        let src = include_str!("resume.rs").replace("\r\n", "\n");
+        let body = src.split("pub fn backfill_after_download(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(body.contains("wait_after_splash_unless_red()"), "it settles first");
+    }
+
     /// #983 D2c-2: the resume thread waits for a condition (the splash gone, the processor not red), never a fixed number of seconds.
     #[test]
     fn resume_waits_for_the_splash_and_not_red_not_for_a_fixed_time() {
-        let src = include_str!("resume.rs");
+        let src = include_str!("resume.rs").replace("\r\n", "\n");
         let body = src.split("pub fn spawn_after_startup(").nth(1).unwrap().split("\n}\n").next().unwrap();
         assert!(body.contains("wait_after_splash_unless_red()"), "it settles on the splash and the band");
         assert!(!body.contains("thread::sleep"), "and does not sleep a fixed time");
