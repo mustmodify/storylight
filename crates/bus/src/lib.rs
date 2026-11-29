@@ -81,7 +81,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{channel, sync_channel, Receiver as ChanReceiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -319,7 +319,7 @@ pub struct Receiver {
 /// ahead of it when it joined.
 #[derive(Clone)]
 struct Lane {
-    tx: Sender<(Message, usize)>,
+    tx: Sender<(Message, usize, Instant)>,
     gauge: Arc<Gauge>,
 }
 
@@ -563,7 +563,7 @@ impl Bus {
         topics: &[&str],
         mut handler: impl FnMut(&Message) -> Reply + Send + 'static,
     ) -> Vec<Receiver> {
-        let (inbox_tx, inbox) = channel::<(Message, usize)>();
+        let (inbox_tx, inbox) = channel::<(Message, usize, Instant)>();
         let gauge = Arc::new(Gauge::default());
         let lane_name: Arc<str> = format!("lane:{}", topics.join("+")).into();
         let lane = Lane { tx: inbox_tx, gauge: gauge.clone() };
@@ -585,7 +585,8 @@ impl Bus {
         let timed = self.timed.clone();
         let busy = self.busy.clone();
         storylight_threads::spawn_named(&format!("storylight-recv:{name}"), storylight_threads::Kind::Infrastructure, storylight_threads::Prio::Normal, move || {
-                while let Ok((req, ahead)) = inbox.recv() {
+                while let Ok((req, ahead, enqueued)) = inbox.recv() {
+                    let waited = enqueued.elapsed(); // #1025: in the lane before the handler began
                     let t = req.topic.clone();
                     let received_at = timing::now();
                     let t0 = std::time::Instant::now();
@@ -636,6 +637,8 @@ impl Bus {
                             origin: req.origin,
                             lane: lane_name.to_string(),
                             ahead,
+                            wait_ms: waited.as_millis() as u64,
+                            run_ms: took.as_millis() as u64,
                             ok,
                             initiated_at: req.initiated_at.unwrap_or(received_at),
                             size,
@@ -673,7 +676,7 @@ impl Bus {
         self.publish(msg.clone());
         self.busy.add();
         let ahead = lane.gauge.join();
-        if lane.tx.send((msg, ahead)).is_err() {
+        if lane.tx.send((msg, ahead, Instant::now())).is_err() {
             lane.gauge.leave();
             self.busy.done();
             return Err(RequestError::NoReceiver(topic));
@@ -916,6 +919,28 @@ mod tests {
         assert!(timed.iter().all(|t| t.lane == "lane:line/do"));
         assert_eq!(bus.wait_idle(WAIT), 0);
         assert_eq!(lane(&bus).depth, 0, "idle: the lane's line is empty");
+    }
+
+    /// #1025: a request reports how long it waited in its lane and how long its handler ran. The second of two requests waits for the first.
+    #[test]
+    fn a_request_reports_its_wait_in_the_lane_and_its_run() {
+        let bus = Bus::new();
+        let _r = bus.receive("slowlane/do", |_| {
+            std::thread::sleep(Duration::from_millis(150));
+            Ok(Value::Null)
+        });
+        let (tx, rx) = channel::<Timed>();
+        let tx = Mutex::new(tx);
+        bus.on_timed(move |t| {
+            let _ = tx.lock().unwrap().send(t);
+        });
+        bus.request(Message::backend("slowlane/do", Value::Null)).unwrap();
+        bus.request(Message::backend("slowlane/do", Value::Null)).unwrap();
+        let first = rx.recv_timeout(WAIT).expect("answered");
+        let second = rx.recv_timeout(WAIT).expect("answered");
+        assert!(first.wait_ms < 100, "the first waited for nobody: {}", first.wait_ms);
+        assert!(first.run_ms >= 150, "it ran 150 ms: {}", first.run_ms);
+        assert!(second.wait_ms >= 100, "the second waited for the first: {}", second.wait_ms);
     }
 
     /// #765: an idle bus reports every line empty.
