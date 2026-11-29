@@ -633,7 +633,6 @@ pub fn strength(c: &Ctx) -> Result<Run, String> {
 
 #[cfg(test)]
 mod tests {
-    /// #933 S7b: Auto never sets Trained denoise: with every part on, what it puts on a photo is sliders, white balance and its own record, nothing else.
     /// #1017: the timing line says how the run's decodes were served: out of Develop's pool or read, any that found the photo's own decode still in flight,
     /// and the time waited for the ranked permit; that is the before/after of Auto taking its place.
     #[test]
@@ -665,6 +664,7 @@ mod tests {
         assert_eq!(timing_extra(1, 5.0, Some(10.0), &reports, 1.0, 6.0, &[])["texture"]["decode_and_engine"].as_f64(), Some(0.0), "never below 0");
     }
 
+    /// #933 S7b: Auto never sets Trained denoise: with every part on, what it puts on a photo is sliders, white balance and its own record, nothing else.
     #[test]
     fn auto_never_sets_trained_denoise() {
         let all = Parts { exposure: true, tone: true, colour: true, wb: true };
