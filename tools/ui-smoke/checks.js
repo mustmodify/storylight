@@ -19116,53 +19116,81 @@
           ok("starting a polygon shows its mask where", maskOverlay === developState.masks.length && lastWhich() === developState.masks.length);
           if (renderMasksPanel.poly) polyEnd(false); // (the drawing is over: Enter and Esc are the page's again)
 
-          // the slider grab (store 235)
-          toList(); host.querySelector('.mask-row[data-mask-row="0"]').click(); settleMasks();
-          const slider = host.querySelector("input[type=range]");
-          const pressedNow = () => host.querySelector(".mask-drill [data-mask-where]").getAttribute("aria-pressed") === "true";
-          ok("a slider is there to grab, with the mask shown", !!slider && maskOverlay === 1 && lastWhich() === 1);
-          slider.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-          ok("grabbing a slider hides the mask at once, and Show where stays pressed", lastWhich() === 0 && maskOverlay === 1 && pressedNow());
-          slider.dispatchEvent(new Event("input", { bubbles: true }));
-          await wait(8000);
-          ok("held down, it stays hidden however long", lastWhich() === 0 && maskOverlay === 1);
-          document.dispatchEvent(new Event("pointerup", { bubbles: true }));
-          await wait(6500);
-          ok("6.5 s after the slider is let go it is still hidden", lastWhich() === 0);
-          await wait(800);
-          ok("7 s after, it comes back, and Show where never moved", lastWhich() === 1 && maskOverlay === 1 && pressedNow());
-          // another change inside the wait pushes the return out
-          slider.dispatchEvent(new Event("input", { bubbles: true })); slider.dispatchEvent(new Event("change", { bubbles: true }));
-          await wait(3000);
-          slider.dispatchEvent(new Event("input", { bubbles: true })); slider.dispatchEvent(new Event("change", { bubbles: true }));
-          await wait(6500);
-          ok("a second change at +3 s moves the return to +10 s: still hidden at +9.5 s", lastWhich() === 0);
-          await wait(800);
-          ok("...and back at +10 s", lastWhich() === 1);
-          // pressing Show where in the wait brings it back at once, and ends the wait
-          slider.dispatchEvent(new Event("input", { bubbles: true })); slider.dispatchEvent(new Event("change", { bubbles: true }));
-          ok("(hidden again by a change)", lastWhich() === 0);
-          host.querySelector(".mask-drill [data-mask-where]").click(); // off ...
-          host.querySelector(".mask-drill [data-mask-where]").click(); // ... and on
-          ok("pressing Show where during the wait shows it at once", lastWhich() === 1 && maskOverlay === 1);
-          const n = sentTo("set_mask_overlay").length;
-          await wait(7500);
-          ok("...and the wait is over: nothing is sent when its time comes", sentTo("set_mask_overlay").length === n);
-          // leaving the tab cancels the wait
-          slider.dispatchEvent(new Event("input", { bubbles: true })); slider.dispatchEvent(new Event("change", { bubbles: true }));
-          setDevelopTab("light");
-          const m = sentTo("set_mask_overlay").length;
-          await wait(7500);
-          ok("leaving the tab in the wait cancels it (the mask stays off)", maskOverlay === 0 && sentTo("set_mask_overlay").length === m && lastWhich() === 0);
-          // leaving the photo cancels it too (the overlay is taken off as the photo changes)
-          setDevelopTab("masks"); toList(); host.querySelector('.mask-row[data-mask-row="0"]').click(); settleMasks();
-          const slider2 = host.querySelector("input[type=range]"); // (the card was drawn again: a new slider)
-          slider2.dispatchEvent(new Event("input", { bubbles: true })); slider2.dispatchEvent(new Event("change", { bubbles: true }));
-          ok("(hidden again by a change)", lastWhich() === 0 && maskOverlay === 1);
-          maskOverlayOff();
-          const p = sentTo("set_mask_overlay").length;
-          await wait(7500);
-          ok("leaving the photo in the wait cancels it: nothing is sent when its time comes", maskOverlay === 0 && sentTo("set_mask_overlay").length === p && lastWhich() === 0);
+          // the slider grab (store 235), on a fake clock: only the timer of MASK_BACK_MS is taken over, every other timer is the page's own
+          const realSet = window.setTimeout, realClear = window.clearTimeout;
+          const fake = { now: 0, seq: 0, timers: [] };
+          window.setTimeout = (fn, ms, ...rest) => {
+            if (ms !== MASK_BACK_MS) return realSet(fn, ms, ...rest);
+            const id = -(++fake.seq);
+            fake.timers.push({ id, at: fake.now + ms, fn });
+            return id;
+          };
+          window.clearTimeout = (id) => { if (id < 0) fake.timers = fake.timers.filter((x) => x.id !== id); else realClear(id); };
+          const advance = (ms) => {
+            const to = fake.now + ms;
+            for (;;) {
+              const due = fake.timers.filter((x) => x.at <= to).sort((p, q) => p.at - q.at)[0];
+              if (!due) break;
+              fake.timers = fake.timers.filter((x) => x !== due);
+              fake.now = due.at;
+              due.fn();
+            }
+            fake.now = to;
+          };
+          try {
+            ok("the wait is one named constant, 7 s", MASK_BACK_MS === 7000);
+            toList(); host.querySelector('.mask-row[data-mask-row="0"]').click(); settleMasks();
+            let slider = host.querySelector("input[type=range]");
+            const pressedNow = () => host.querySelector(".mask-drill [data-mask-where]").getAttribute("aria-pressed") === "true";
+            const change = () => { slider.dispatchEvent(new Event("input", { bubbles: true })); slider.dispatchEvent(new Event("change", { bubbles: true })); };
+            ok("a slider is there to grab, with the mask shown", !!slider && maskOverlay === 1 && lastWhich() === 1);
+            slider.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+            ok("grabbing a slider hides the mask at once, and Show where stays pressed", lastWhich() === 0 && maskOverlay === 1 && pressedNow());
+            slider.dispatchEvent(new Event("input", { bubbles: true }));
+            advance(60000);
+            ok("held down, it stays hidden however long", lastWhich() === 0 && maskOverlay === 1);
+            document.dispatchEvent(new Event("pointerup", { bubbles: true }));
+            advance(6500);
+            ok("6.5 s after the slider is let go it is still hidden", lastWhich() === 0);
+            advance(500);
+            ok("7 s after, it comes back, and Show where never moved", lastWhich() === 1 && maskOverlay === 1 && pressedNow());
+            // another change inside the wait pushes the return out
+            change();
+            advance(3000);
+            change();
+            advance(6500);
+            ok("a second change at +3 s moves the return to +10 s: still hidden at +9.5 s", lastWhich() === 0);
+            advance(500);
+            ok("...and back at +10 s", lastWhich() === 1);
+            // pressing Show where in the wait brings it back at once, and ends the wait
+            change();
+            ok("(hidden again by a change)", lastWhich() === 0);
+            host.querySelector(".mask-drill [data-mask-where]").click(); // off ...
+            host.querySelector(".mask-drill [data-mask-where]").click(); // ... and on
+            ok("pressing Show where during the wait shows it at once", lastWhich() === 1 && maskOverlay === 1);
+            const n = sentTo("set_mask_overlay").length;
+            advance(8000);
+            ok("...and the wait is over: nothing is sent when its time comes", sentTo("set_mask_overlay").length === n && fake.timers.length === 0);
+            // leaving the tab cancels the wait
+            change();
+            ok("(a wait is running)", fake.timers.length === 1);
+            setDevelopTab("light");
+            const m = sentTo("set_mask_overlay").length;
+            advance(8000);
+            ok("leaving the tab in the wait cancels it (the mask stays off)", maskOverlay === 0 && sentTo("set_mask_overlay").length === m && lastWhich() === 0 && fake.timers.length === 0);
+            // leaving the photo cancels it too (the overlay is taken off as the photo changes)
+            setDevelopTab("masks"); toList(); host.querySelector('.mask-row[data-mask-row="0"]').click(); settleMasks();
+            slider = host.querySelector("input[type=range]"); // (the card was drawn again: a new slider)
+            change();
+            ok("(hidden again by a change)", lastWhich() === 0 && maskOverlay === 1 && fake.timers.length === 1);
+            maskOverlayOff();
+            const p = sentTo("set_mask_overlay").length;
+            advance(8000);
+            ok("leaving the photo in the wait cancels it: nothing is sent when its time comes", maskOverlay === 0 && sentTo("set_mask_overlay").length === p && lastWhich() === 0 && fake.timers.length === 0);
+          } finally {
+            window.setTimeout = realSet;
+            window.clearTimeout = realClear;
+          }
         } finally {
           developState.masks = savedMasks;
           setMaskOverlay(savedOverlay);
