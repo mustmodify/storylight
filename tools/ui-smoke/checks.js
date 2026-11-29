@@ -11908,16 +11908,54 @@
         const mode = homeMixMode();
         const n = homeMixDrawn();
         ok("...screen_get is told the mix on screen, counted from what is drawn", n.recent + n.less_recent + n.older === tiers.length && !!mode && new RegExp(`${n.recent} from the most recent`).test(mode) && deriveScreen().mode === mode, JSON.stringify([n, mode]));
-        // a visit draws with a seed of its own
-        const seedsOf = () => window.__SL_CALLS.filter((c) => c.cmd === "home_data").map((c) => c.args.seed);
-        const before = seedsOf().length;
-        await showHome();
-        await showHome();
-        const seeds = seedsOf().slice(before);
-        ok("(#971) every visit of the run asks for Welcome with the SAME seed, so the tiles and their order are kept: the run's seed was chosen once", seeds.length === 2 && seeds.every((x) => Number.isSafeInteger(x) && x >= 0) && seeds[0] === seeds[1] && seeds[0] === homeRun.seed, JSON.stringify([seeds, homeRun.seed]));
-        const first = homeRun.seed;
-        await showHome();
-        ok("...and a third visit the same again (the seed is not drawn anew once chosen)", seedsOf().slice(-1)[0] === first && homeRun.seed === first);
+        // (#971, #1012) the run's first draw is the plan: later visits draw it as it is, and only what is gone is drawn again
+        const callsOf = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+        const wasRun = { ...homeRun }, wasCanned = { home_data: window.__SL_CANNED.home_data, home_gone: window.__SL_CANNED.home_gone };
+        try {
+          const planned = { ...data, recent_collections: [mk(1, "recent"), mk(3, "recent")], recent_photos: [] };
+          const moved = { ...data, recent_collections: [mk(4, "older"), mk(2, "less_recent"), mk(1, "recent")], recent_photos: [] };
+          const names = () => (homeNow().data.recent_collections || []).map((c) => c.path.split("/").pop()).join();
+          const tiles = () => [...document.querySelectorAll("#home-body .home-tile[data-t=coll]")];
+          Object.assign(homeRun, { seed: 0, plan: null, checking: false });
+          window.__SL_CANNED.home_data = planned;
+          window.__SL_CANNED.home_gone = [];
+          const h0 = callsOf("home_data").length, g0 = callsOf("home_gone").length;
+          await showHome();
+          await wait(40);
+          const seed = homeRun.seed;
+          ok("the run's first visit draws Welcome with a seed chosen once, and that answer is the plan", callsOf("home_data").length === h0 + 1 && Number.isSafeInteger(callsOf("home_data").slice(-1)[0].args.seed) && homeRun.plan !== null && names() === "recent1,recent3", names());
+          const firstTiles = tiles();
+          // the inputs move (a collection opened, a photo moved): a fresh draw would differ
+          window.__SL_CANNED.home_data = moved;
+          await showHome();
+          await showHome();
+          await wait(40);
+          ok("a later visit asks for no new draw, and shows the plan: the same tiles in the same order", callsOf("home_data").length === h0 + 1 && names() === "recent1,recent3" && homeRun.seed === seed, `${callsOf("home_data").length - h0} draws; ${names()}`);
+          ok("...and asks only what is gone, naming the plan's own collections and photos", callsOf("home_gone").length >= g0 + 1 && callsOf("home_gone").slice(-1)[0].args.collections.join() === "E:/Photography/Mix/recent1,E:/Photography/Mix/recent3" && callsOf("home_gone").slice(-1)[0].args.photos.length === 4, JSON.stringify(callsOf("home_gone").slice(-1)[0] && callsOf("home_gone").slice(-1)[0].args));
+          ok("...with nothing gone nothing is drawn again: the very same tile elements are still on the page", tiles().length === 2 && tiles().every((t, i) => t === firstTiles[i]));
+          // something is gone: one new plan, drawn once
+          window.__SL_CANNED.home_gone = ["E:/Photography/Mix/recent3"];
+          await showHome();
+          await wait(60);
+          ok("a visit that finds a collection gone draws the plan anew, once", callsOf("home_data").length === h0 + 2 && names() === "older4,less_recent2,recent1", `${callsOf("home_data").length - h0} draws; ${names()}`);
+          window.__SL_CANNED.home_gone = [];
+          await showHome();
+          await showHome();
+          await wait(40);
+          ok("...and that draw is the plan from then on", callsOf("home_data").length === h0 + 2 && names() === "older4,less_recent2,recent1");
+          // a check that fails leaves the plan
+          window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}) };
+          const keepPlan = homeRun.plan;
+          homeRun.checking = false;
+          window.__SL_CANNED.home_gone = null;
+          await showHome();
+          await wait(40);
+          ok("a gone check that comes back with nothing usable leaves the plan alone", homeRun.plan === keepPlan && callsOf("home_data").length === h0 + 2);
+        } finally {
+          Object.assign(homeRun, wasRun);
+          window.__SL_CANNED.home_data = wasCanned.home_data;
+          window.__SL_CANNED.home_gone = wasCanned.home_gone;
+        }
         // without tiers (an older answer, the stub's) the mix line says nothing
         SL.dispatch({ type: "fact/home.loaded", home: { ...data, recent_collections: [{ ...colls[0], tier: undefined }], recent_photos: [] } });
         renderHome();
@@ -12833,6 +12871,34 @@
       }
     } catch (e) {
       results.push({ name: "undo refreshes the open drawer (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #994: the raw check's rounds of quality/stale are one request, and none is dropped while a pass runs ---
+    try {
+      const savedColl = openCollection;
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      openCollection = { path: "E:/P/S", name: "S" };
+      const stale = (frames) => window.__SL_EMIT("bus://message", { topic: "quality/stale", payload: { collection: "E:/P/S", frames }, origin: "backend" });
+      const asks = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "library_quality" && c.args.path === "E:/P/S").map((c) => c.args.only);
+      qualityRunning.delete("E:/P/S");
+      const n0 = window.__SL_CALLS.length;
+      stale(["a.cr3"]); stale(["b.cr3"]); stale(["a.cr3", "c.cr3"]);
+      await sleep(300);
+      ok("#994: three stale rounds in a burst have not asked yet (they wait to be one request)", asks(n0).length === 0, JSON.stringify(asks(n0)));
+      await sleep(2000);
+      ok("...then they are ONE request over the union of their frames", asks(n0).length === 1 && JSON.stringify([...asks(n0)[0]].sort()) === '["a.cr3","b.cr3","c.cr3"]', JSON.stringify(asks(n0)));
+      const n1 = window.__SL_CALLS.length;
+      stale(["d.cr3"]);
+      await sleep(2000);
+      ok("a stale that arrives while that pass runs does not start a second one", asks(n1).length === 0, JSON.stringify(asks(n1)));
+      qualityDone("E:/P/S");
+      await sleep(10);
+      ok("...and is not dropped: it goes out when the pass ends", asks(n1).length === 1 && JSON.stringify(asks(n1)[0]) === '["d.cr3"]', JSON.stringify(asks(n1)));
+      qualityRunning.delete("E:/P/S");
+      qualityRerun.delete("E:/P/S");
+      openCollection = savedColl;
+    } catch (e) {
+      results.push({ name: "stale rounds (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the one preload-then-swap loader (review #40) --------------------
