@@ -343,11 +343,11 @@ async function importBasket() {
   const gs = basketGroups();
   if (!gs.length) return;
   if (!importBase()) {
-    alert("Choose where imports go first (Settings, Import).");
+    await alert("Choose where imports go first (Settings, Import).");
     return openSettings("import");
   }
   if (!basketNamed(gs)) {
-    alert("Name this import first — type its name at the top of the panel. The name becomes its folder.");
+    await alert("Name this import first — type its name at the top of the panel. The name becomes its folder.");
     const t = $("basket-title");
     if (t) t.focus();
     return;
@@ -358,7 +358,7 @@ async function importBasket() {
     // The same check the import makes, before anything is merged: a name Windows refuses is refused with its reason, here.
     const p = rename ? await invoke("ingest_rename_preview", { base: rename, shots: gs.flatMap((g) => importShots(g)) }).catch(() => null) : null;
     if (!rename || (p && p.error)) {
-      alert(!rename ? "Type a name for the images, or untick Rename images." : p.error);
+      await alert(!rename ? "Type a name for the images, or untick Rename images." : p.error);
       const t = $("basket-rename-text");
       if (t) t.focus();
       return;

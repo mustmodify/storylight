@@ -262,7 +262,7 @@ function drillIntoCard(g, stackEl) {
 /// files have moved, to clear whatever selection named them.
 async function moveToNewCollection(files, afterMove) {
   const n = files.length;
-  const name = prompt(`Name the new collection (${n} photos):`, "");
+  const name = await askName(`Name the new collection (${n} photos):`, "");
   if (!name || !name.trim()) return;
   const path = openCollection.path; // the user may leave while the move runs
   ownMoves++; // its own fact is not a reason to read again: this repaints itself below
