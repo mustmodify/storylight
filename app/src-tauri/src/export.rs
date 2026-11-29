@@ -145,12 +145,27 @@ fn take_engine() -> Result<Viewport, String> {
             return Ok(vp);
         }
     }
+    // A second graphics engine: its whole making is logged under its own name, so it is not mistaken for the window's viewport init (#996).
+    let t = Instant::now();
     let made = std::panic::catch_unwind(|| Viewport::new_offscreen(TILE, TILE, wgpu_rgba8()));
     match made {
-        Ok(Ok(vp)) => Ok(vp),
+        Ok(Ok(vp)) => {
+            crate::applog::sys(&engine_made_line(&vp.init_stages, vp.init_total_ms));
+            crate::applog::perf("offscreen engine (a second wgpu device)", t.elapsed().as_secs_f64() * 1000.0, ENGINE_INIT_BUDGET_MS);
+            Ok(vp)
+        }
         Ok(Err(e)) => Err(format!("{NO_GRAPHICS} ({e:#})")),
         Err(_) => Err(format!("{NO_GRAPHICS} (the graphics driver failed)")),
     }
+}
+
+/// Over this a second engine's making is a warning in the log: #996's step 1 says under 0.5 s needs no parked engine.
+const ENGINE_INIT_BUDGET_MS: f64 = 500.0;
+
+/// The log line for a second engine's making: its stages as the window's viewport init reports them, under its own name (#996).
+fn engine_made_line(stages: &[storylight_pipeline::InitStage], total_ms: f64) -> String {
+    let line = storylight_pipeline::init_report(stages, total_ms);
+    format!("offscreen engine · {}", line.strip_prefix("viewport init: ").unwrap_or(&line))
 }
 
 /// The deep-denoise task's engine (#933): the parked one or a new one, exactly as an export takes it. Give it back with [`park_engine`].
@@ -1726,5 +1741,20 @@ mod tests {
         let r = look_previews(&cat, &file.to_string_lossy(), &stop, &items, &mut |_, _| none += 1);
         assert!(r.is_err() && none == 0, "a stopped run makes nothing: {r:?}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod engine_log_tests {
+    use super::*;
+    use storylight_pipeline::InitStage;
+
+    /// #996: the second engine's making is logged as 'offscreen engine · ...' with every stage and the wall total, and never as 'viewport init'.
+    #[test]
+    fn a_second_engines_making_is_logged_under_its_own_name() {
+        let stages = [InitStage { name: "device".into(), ms: 127.0 }, InitStage { name: "display pipeline".into(), ms: 3126.0 }];
+        let line = engine_made_line(&stages, 3400.4);
+        assert_eq!(line, "offscreen engine · device 127 ms / display pipeline 3126 ms / total 3400 ms (wall, the passes run side by side)");
+        assert!(!line.contains("viewport init"), "{line}");
     }
 }
