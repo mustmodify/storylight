@@ -795,6 +795,11 @@ impl FrameHooks<'static> {
 
 /// The media files directly under `dir`, minus those whose canonical path is in
 /// `skip`: what an incremental pass has left to do.
+/// The files under `dir` whose camera data is still to be read (#1004: the work queue makes one job of each).
+pub fn exif_todo(dir: &str, skip: &std::collections::HashSet<String>) -> Vec<PathBuf> {
+    media_under(dir, skip)
+}
+
 fn media_under(dir: &str, skip: &std::collections::HashSet<String>) -> Vec<PathBuf> {
     walkdir::WalkDir::new(PathBuf::from(dir))
         .max_depth(1)
