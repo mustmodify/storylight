@@ -200,8 +200,8 @@ const MASK_WORDS = {
   listHead: "Masks",
   tilesHead: "Add a mask",
   tilesAi: "From the photo",
-  tilesFace: "Face", // PLACEHOLDER until JW rules on the face-part words (store 240, #937)
-  faceTip: "Makes one mask of this part for each face it finds (see Tasks)", // placeholder, as above
+  tilesFace: "Face", // JW approved these words (store 240, #937)
+  faceTip: "Makes one mask of this part for each face it finds (see Tasks)",
   tilesHand: "By hand",
   close: "Close",
   closeTip: "Close this mask and go back to the list (Esc)",
@@ -260,8 +260,8 @@ const MASK_ICONS = {
 };
 
 /// The tiles, 3 across: what a click makes. AI ones ask the model (the existing develop.mask.add path); the hand-made ones start a rule.
-/// The face parts (#937), in the order of the tiles: `id` is the develop.mask.add group, `label` the word on the tile. PLACEHOLDER WORDS until JW rules (store 240):
-/// his answer is a change to this list and to MASK_WORDS.tilesFace / faceTip, nowhere else.
+/// The face parts (#937), in the order of the tiles: `id` is the develop.mask.add group, `label` the word on the tile. JW approved these words (store 240):
+/// the words live here and in MASK_WORDS.tilesFace / faceTip, nowhere else.
 const MASK_FACE_PARTS = [
   { id: "lips", label: "Lips" },
   { id: "teeth", label: "Teeth" },
