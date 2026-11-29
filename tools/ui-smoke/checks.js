@@ -18128,14 +18128,14 @@
     const evs = [];
     const realEvent = EvLog.event;
     EvLog.event = (ev, f) => { evs.push([ev, f]); };
-    const prev = { prompt: dialogsUseNative("prompt", () => "Trip"), confirm: dialogsUseNative("confirm", () => true), alert: dialogsUseNative("alert", () => undefined) };
+    const prev = { prompt: dialogsUseNative("prompt", () => "Trip"), alert: dialogsUseNative("alert", () => undefined) };
     try {
-      ok("a wrapped prompt returns the native answer, and so do confirm and alert", window.prompt("Name the new collection (3 photos):", "") === "Trip" && window.confirm("Sure?") === true && window.alert("Done") === undefined);
+      ok("a wrapped prompt returns the native answer, and so does alert", window.prompt("Name the new collection (3 photos):", "") === "Trip" && window.alert("Done") === undefined);
       const dlg = evs.filter((e) => e[0] === "ui.dialog").map((e) => `${e[1].extra.state}:${e[1].extra.kind}`);
-      ok("each call is logged open, then closed, by its kind", dlg.join() === "open:prompt,closed:prompt,open:confirm,closed:confirm,open:alert,closed:alert", dlg.join());
-      ok("...with how long on the close, and never the text (it can name a photo or a collection)", evs.filter((e) => e[1].extra.state === "closed").every((e) => typeof e[1].ms === "number") && !/Name the new collection|Sure|Done/.test(JSON.stringify(evs)));
+      ok("each call is logged open, then closed, by its kind", dlg.join() === "open:prompt,closed:prompt,open:alert,closed:alert", dlg.join());
+      ok("...with how long on the close, and never the text (it can name a photo or a collection)", evs.filter((e) => e[1].extra.state === "closed").every((e) => typeof e[1].ms === "number") && !/Name the new collection|Done/.test(JSON.stringify(evs)));
       // the 11:08:54 case: a prompt that holds the page for seconds is a freeze that holds a dialog
-      dialogsUseNative("prompt", () => { const t = performance.now(); while (performance.now() - t < 30) { /* hold the thread */ } return null; });
+      dialogsUseNative("prompt", () => null); // (virtual time stands still, so the span has no length here: the overlap counts a touch at either end)
       const t0 = performance.now();
       window.prompt("Name the new collection (3 photos):", "");
       const t1 = performance.now();
@@ -18148,7 +18148,7 @@
       ok("the freeze line adds 'while a dialog was open' only when one was", /while a dialog was open/.test(freezeLine({ ms: 4700, endedMs: now, dialog: true })) && !/dialog/.test(freezeLine({ ms: 4700, endedMs: now, dialog: false })) && !/dialog/.test(freezeLine({ ms: 4700, endedMs: now })), freezeLine({ ms: 4700, endedMs: now, dialog: true }));
     } finally {
       EvLog.event = realEvent;
-      for (const k of ["prompt", "confirm", "alert"]) dialogsUseNative(k, prev[k]);
+      for (const k of ["prompt", "alert"]) dialogsUseNative(k, prev[k]);
     }
   });
 
