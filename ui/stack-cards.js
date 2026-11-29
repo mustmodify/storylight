@@ -898,11 +898,7 @@ function renderCollectionNow(keepLoupe = false) {
 /// The keys from `anchor` to `key` inclusive, in the order of `keys` (the cards as displayed), either way round; null
 /// when either is not among them, so a shift-click with no usable anchor acts as a plain click (#717).
 function gridRangeKeys(keys, anchor, key) {
-  const a = keys.indexOf(anchor);
-  const b = keys.indexOf(key);
-  if (a < 0 || b < 0) return null;
-  const [lo, hi] = a < b ? [a, b] : [b, a];
-  return keys.slice(lo, hi + 1);
+  return rangeBetween(keys, anchor, key);
 }
 
 /// What a click on a grid card does to the selection, by the drawer's rules (#717): a plain click selects just it and sets the
@@ -914,17 +910,20 @@ function gridClickSelect(key, e) {
   const range = e && e.shiftKey && !(e.ctrlKey || e.metaKey) && gridAnchor ? gridRangeKeys(shown, gridAnchor, key) : null;
   if (range) {
     for (const k of range) selectedGroupings.add(k);
+    gridFocus = key;
     return false;
   }
   if (e && (e.ctrlKey || e.metaKey)) {
     if (selectedGroupings.has(key)) selectedGroupings.delete(key);
     else selectedGroupings.add(key);
     gridAnchor = key;
+    gridFocus = key;
     return false;
   }
   selectedGroupings.clear();
   selectedGroupings.add(key);
   gridAnchor = key;
+  gridFocus = key;
   return true;
 }
 
