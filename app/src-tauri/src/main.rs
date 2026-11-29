@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod applog;
+mod auto_pending;
 mod bus_bridge;
 mod cache_keys;
 mod coalesce;
@@ -3207,6 +3208,7 @@ fn main() {
             dev_overview,
             ui_location_get,
             tasks_list,
+            auto_pending::auto_pending_list,
             bus_bridge::bus_publish,
             bus_bridge::bus_request,
             timing::timing_report,

@@ -360,6 +360,7 @@ pub fn apply_to_import(name: &str, paths: Vec<String>, sliders: bool, wb: bool, 
             return Err("cancelled".into());
         }
         if has_edit(path) || !cat.photo_exists(path).unwrap_or(false) {
+            crate::auto_pending::skip_path(path); // nothing is coming for it (#995)
             continue;
         }
         match crate::export::auto_reading_wb(cat, path, cancel) {
@@ -373,11 +374,14 @@ pub fn apply_to_import(name: &str, paths: Vec<String>, sliders: bool, wb: bool, 
                 readings.push((path.clone(), stat));
             }
             Err(Failure::Cancelled) => return Err("cancelled".into()),
-            Err(Failure::Failed(_)) => {} // a photo Auto cannot read is left as it is
+            Err(Failure::Failed(_)) => crate::auto_pending::skip_path(path), // a photo Auto cannot read is left as it is: nothing is coming (#995)
         }
     }
     // Look again right before the one change: an edit made while the readings ran wins as well.
     let keep: std::collections::HashSet<String> = without_edits(readings.iter().map(|(p, _)| p.clone()).collect(), has_edit).into_iter().collect();
+    for (p, _) in readings.iter().filter(|(p, _)| !keep.contains(p)) {
+        crate::auto_pending::skip_path(p); // an edit arrived while the readings ran: it wins, and nothing is coming (#995)
+    }
     readings.retain(|(p, _)| keep.contains(p));
     if readings.is_empty() {
         return Ok((0, total));
