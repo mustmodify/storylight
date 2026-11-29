@@ -2869,6 +2869,25 @@ pub fn init_report(stages: &[InitStage], total_ms: f64) -> String {
 }
 
 impl Viewport {
+    /// #1020 step 2 (measurement only, wt/rcd1001, never for main): (width, height, levels, median ms of rebuilding the working image's whole mip chain,
+    /// the GPU bytes the working image's RGBA16F chain holds) over `reps` rebuilds, each waited for. The cost of a pyramid pass over the same texels
+    /// (an upper bound for a one-channel max pyramid, which reads the same texels and writes a quarter of the bytes).
+    pub fn mip_cost(&self, reps: usize) -> Option<(u32, u32, u32, f64, u64)> {
+        let img = self.image.as_ref()?;
+        let (w, h) = (img.width, img.height);
+        let levels = img.texture.mip_level_count();
+        let mut ms = Vec::new();
+        for _ in 0..reps {
+            let t = Instant::now();
+            build_mips(&self.device, &self.mipgen, &img.texture, w, h, levels, &self.queue);
+            self.device.poll(wgpu::PollType::Wait).ok()?;
+            ms.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let bytes: u64 = (0..levels).map(|l| ((w >> l).max(1) as u64) * ((h >> l).max(1) as u64) * 8).sum();
+        Some((w, h, levels, ms[ms.len() / 2], bytes))
+    }
+
     /// Create a viewport rendering to a native Win32 window.
     ///
     /// # Safety contract

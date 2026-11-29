@@ -20,6 +20,36 @@ fn main() -> anyhow::Result<()> {
         vp.load_decoded(&d)?;
         vp.params = PipelineParams::default();
         vp.demosaic_method = DemosaicMethod::Mhc;
+        if let Some((w, h, levels, ms, bytes)) = vp.mip_cost(15) {
+            let one = (0..levels).map(|l| ((w >> l).max(1) as u64) * ((h >> l).max(1) as u64) * 2).sum::<u64>();
+            println!("MIPS\t{name}\t{w}x{h}\tlevels={levels}\tmip_chain_rebuild_ms={ms:.2}\tRGBA16F_chain_MB={:.1}\tR16F_max_chain_MB={:.1}", bytes as f64 / 1048576.0, one as f64 / 1048576.0);
+        }
+        // the share of a fit-size pane an adaptive supersample would touch: pixels within `r` pixels of an output pixel at/over 250 on all channels (the footprint of the taps; r = 8 is a whole GPU tile, the bound for a divergent branch)
+        {
+            let f = vp.export_fit_rgb8(1600)?;
+            let (w, h) = (f.w as usize, f.h as usize);
+            let bright: Vec<bool> = f.rgb.chunks_exact(3).map(|p| p[0] >= 250 || p[1] >= 250 || p[2] >= 250).collect();
+            for r in [0usize, 2, 8] {
+                let mut n = 0usize;
+                for y in 0..h {
+                    for x in 0..w {
+                        let (x0, x1, y0, y1) = (x.saturating_sub(r), (x + r).min(w - 1), y.saturating_sub(r), (y + r).min(h - 1));
+                        'f: for yy in y0..=y1 {
+                            for xx in x0..=x1 {
+                                if bright[yy * w + xx] {
+                                    n += 1;
+                                    break 'f;
+                                }
+                            }
+                        }
+                    }
+                }
+                println!("SHARE\t{name}\tradius={r}\tshare_of_pane={:.4}", n as f64 / (w * h) as f64);
+            }
+        }
+        if std::env::var("SKIPDRAW").is_ok() {
+            continue;
+        }
         for long in [800u32, 1600, 2400, 3200, 4096] {
             let _ = vp.export_fit_rgb8(long)?; // warm: the target, the pipelines
             let (mut r, mut b, mut mp) = (Vec::new(), Vec::new(), 0.0);
