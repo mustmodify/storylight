@@ -449,7 +449,7 @@ mod tests {
         let exif = src("exif_queue.rs");
         let (_, seed) = exif.split_once("pub fn seed_from_catalog(").unwrap();
         let (seed_head, _) = seed.split_once("collections_lacking_camera_info").unwrap();
-        assert!(seed_head.contains("crate::splash::wait()"), "the camera-info pass's launch seed waits for the splash");
+        assert!(seed_head.contains("crate::tasks::wait_after_splash_unless_red()"), "the camera-info pass's launch seed waits for the splash (and rests while red)");
         let main = src("main.rs");
         assert!(main.contains("splash::splash_done,") && main.contains("splash::splash_progress,") && !main.contains("splash::splash_loaded,"), "the page polls the launch's progress (one command, replacing splash_loaded) and says the splash has gone");
         assert!(main.contains("splash::step_start(\"catalog\")") && main.contains("splash::step_end(\"catalog\""), "the startup worker reports the catalog open as a step");
