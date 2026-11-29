@@ -908,4 +908,15 @@ mod tests {
         assert_eq!(pressure_of(Band::Red, false, false), Pressure::Red);
         assert_eq!(pressure_of(Band::Red, false, true), Pressure::Orange, "the photo in front goes on at Orange's pace");
     }
+
+    /// #1005: the thread that blocks on a GPU permit runs at normal while it holds it (`normal_while_held` right after the acquire, dropped right after the permit).
+    #[test]
+    fn the_deep_denoise_thread_is_normal_while_it_holds_the_gpu_permit() {
+        let src = include_str!("deep_worker.rs").replace("\r\n", "\n");
+        let at = src.find("normal_while_held()").expect("the holder is raised");
+        let acquire = src.find("acquire_as(").expect("takes a permit");
+        assert!(acquire < at, "raised after the permit is taken, not before the wait");
+        let tail = &src[at..];
+        assert!(tail.find("drop(permit)").unwrap() < tail.find("drop(raised)").unwrap(), "the permit goes first, then the thread is lowered");
+    }
 }
