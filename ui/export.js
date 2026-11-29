@@ -125,10 +125,10 @@ function exportHtml(st, recent) {
     <div class="export-where"><input type="text" id="export-dir" class="export-dir" list="export-recent" value="${esc(st.dir)}" placeholder="A folder outside your library" spellcheck="false" aria-label="Export folder"><datalist id="export-recent">${options}</datalist><button type="button" class="btn" id="export-choose">Choose…</button></div>
     <h3 class="export-h">Size</h3>
     <div class="mask-tiles export-tiles export-sizes" role="radiogroup" aria-label="Size">${EXPORT_SIZES.map(sizeTile).join("")}</div>
-    ${bad ? `<p class="export-warn" id="export-bad">The long edge is between ${EXPORT_CUSTOM_MIN} and ${EXPORT_CUSTOM_MAX} px.</p>` : ""}
+    <p class="export-warn" id="export-bad"${bad ? "" : " hidden"}>The long edge is between ${EXPORT_CUSTOM_MIN} and ${EXPORT_CUSTOM_MAX} px.</p>
     <p class="export-line" id="export-quality">${EXPORT_QUALITY_LINE}</p>
     <p class="export-line" id="export-names">Each file keeps its original name with .jpg. ${esc(names)}</p>
-    ${st.error ? `<p class="export-warn" id="export-error">${esc(st.error)}</p>` : ""}
+    <p class="export-warn" id="export-error"${st.error ? "" : " hidden"}>${esc(st.error)}</p>
     <div class="export-go"><button type="button" class="btn primary" id="export-run"${can ? "" : " disabled"}>Export ${n} photo${n === 1 ? "" : "s"}</button></div>
   </div>`;
 }
