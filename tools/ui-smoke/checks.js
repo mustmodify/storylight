@@ -22913,6 +22913,109 @@
       results.push({ name: "store batching on requestAnimationFrame (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // #1018: the page's frame meter: what it says about the frames a screen asks for, and that it changes nothing else
+    try {
+      const made = () => {
+        const out = [];
+        const timers = [];
+        let shown = true;
+        const meter = makeFrameMeter((e) => out.push(e), () => ({ screen: "stack", mode: "preview" }), (f, ms) => { timers.push({ f, ms, live: true }); return timers.length; }, (h) => { timers[h - 1].live = false; }, () => shown);
+        return { out, timers, meter, hide: (v) => { shown = !v; } };
+      };
+      // a bucket of 83 frames: 50 intervals of 8 ms, 30 of 16, one of 40 and one of 60 (980 ms in all)
+      const feed = (m, steps, t0 = 1000) => { let t = t0; m.meter.frame(t); for (const d of steps) { t += d; m.meter.frame(t); } return t; };
+      const steps = [...Array(50).fill(8), ...Array(30).fill(16), 40, 60];
+      let m = made();
+      const end = feed(m, steps);
+      ok("#1018: a bucket is still open until its second is over", m.out.length === 0 && m.timers.length === 1 && m.timers[0].ms === 1100, JSON.stringify(m.out));
+      m.timers[0].f(); // the timer: the last second of an animation is not lost
+      const e = m.out[0] || {};
+      ok("...the timer closes it with n frames, p50 / p90 / p99 / max, the intervals over 33 ms, and the screen word and mode", m.out.length === 1 && e.n === 83 && e.p50 === 8 && e.p90 === 16 && e.p99 === 60 && e.max === 60 && e.over33 === 2 && e.screen === "stack" && e.mode === "preview", JSON.stringify(e));
+      ok("...and says nothing else (no name of a collection, stack or photo)", Object.keys(e).sort().join() === "max,mode,n,over33,p50,p90,p99,screen", Object.keys(e).join());
+      m = made();
+      feed(m, [16, 16, 16], 5000);
+      m.meter.frame(5000 + 48); // a second callback of the same frame
+      m.meter.frame(5000 + 48);
+      m.timers[0].f();
+      ok("...callbacks that share a frame's timestamp count once", m.out[0] && m.out[0].n === 4 && m.out[0].max === 16, JSON.stringify(m.out));
+      m = made();
+      m.meter.frame(0);
+      m.meter.frame(2000); // a pause between animations, not a frame time
+      ok("...a gap over a second is idle time: no interval, and a lone frame says nothing", m.out.length === 0, JSON.stringify(m.out));
+      m.timers.filter((t) => t.live).forEach((t) => t.f());
+      ok("...and a bucket with no interval stays unsaid even when its timer fires", m.out.length === 0, JSON.stringify(m.out));
+      m = made();
+      ok("...no frames: nothing logged and no timer set", m.out.length === 0 && m.timers.length === 0);
+      m = made();
+      let t = 100;
+      m.meter.frame(t);
+      for (let i = 0; i < 150; i++) { t += 16; m.meter.frame(t); }
+      ok("...a long animation says one rollup per second, closed by the first frame after the second", m.out.length === 2 && m.out.every((x) => x.n >= 60 && x.over33 === 0) && m.timers.filter((x) => x.live).length === 1, JSON.stringify(m.out));
+      m = made();
+      m.hide(true);
+      feed(m, [16, 16, 16]);
+      ok("...a hidden page counts nothing", m.out.length === 0 && m.timers.length === 0);
+      // the wrapper: the page's own callbacks go to the real call untouched, and ONE meter callback rides each frame that has a request in it
+      {
+        const registered = [];
+        let nextId = 40;
+        const fakeReal = (f) => { registered.push(f); return ++nextId; };
+        const seen = [];
+        const wrapped = wrapFrameRequests(fakeReal, { frame: (ts) => seen.push(ts) });
+        const cbs = [() => {}, () => {}, () => {}, () => {}, () => {}];
+        const ids = cbs.map((c) => wrapped(c));
+        ok("#1018: every request goes to the real call as it came, and returns the real id", cbs.every((c) => registered.includes(c)) && ids.join() === [42, 43, 44, 45, 46].join(), ids.join() + " / " + registered.length);
+        ok("...with exactly one callback of the meter's in the frame, however many requests it holds", registered.length === 6 && registered[0] !== cbs[0], String(registered.length));
+        registered.splice(0).forEach((f) => f(500));
+        ok("...which reads the frame's timestamp once", seen.join() === "500", seen.join());
+        wrapped(() => {});
+        wrapped(() => {});
+        ok("...and the next frame with a request gets its own", registered.length === 3, String(registered.length));
+        registered.splice(0).forEach((f) => f(520));
+        ok("...so each frame is timed once", seen.join() === "500,520", seen.join());
+      }
+      // the real page: its requestAnimationFrame is the wrapper, and still calls back with a timestamp
+      const tsSeen = await new Promise((res) => {
+        const id = window.requestAnimationFrame((ts) => res({ ts, id }));
+        setTimeout(() => res(null), 1000);
+      });
+      if (!tsSeen) skip("#1018: the page's requestAnimationFrame calls back with the frame's timestamp and returns an id", "no frames were drawn: the page is probably not visible");
+      else ok("#1018: the page's requestAnimationFrame calls back with the frame's timestamp and returns an id", typeof tsSeen.ts === "number" && typeof tsSeen.id === "number", JSON.stringify(tsSeen));
+      let ran = false;
+      const idc = window.requestAnimationFrame(() => { ran = true; });
+      window.cancelAnimationFrame(idc);
+      await wait(50);
+      ok("...cancelAnimationFrame cancels a request", !ran);
+      // the cost: a lazy event does not start the quick flush (the page's own frame rollups are about too: the tests use their own event names). Four rollups a second apart make no backend call of their own for 10 s, then one call
+      {
+        const calls = window.__SL_CALLS;
+        const sentCalls = (from) => calls.slice(from).filter((c) => c.cmd === "log_events");
+        const frameEvents = (cs) => cs.reduce((n, c) => n + c.args.events.filter((e) => e.ev.startsWith("test.")).length, 0);
+        const onlyFrames = (cs) => cs.filter((c) => c.args.events.every((e) => e.ev.startsWith("test."))); // calls the rollups caused by themselves
+        EvLog.flush();
+        let mark = calls.length;
+        for (let i = 0; i < 4; i++) { EvLog.event("test.lazy", { n: 60, lazy: true }); await wait(1000); }
+        const during = onlyFrames(sentCalls(mark)).length;
+        await wait(8000);
+        const ownBefore = onlyFrames(sentCalls(mark)).length; // (an unrelated ordinary event may have flushed them already: then there is no call of their own at all)
+        EvLog.flush(); // whatever is still waiting for its slow timer (this test's last event)
+        const lazyCalls = sentCalls(mark);
+        ok("#1018: four lazy events a second apart cause no backend call of their own for 4 s, at most one call of their own in 12 s, and all four are delivered", during === 0 && ownBefore <= 1 && frameEvents(lazyCalls) === 4, `${during} during; ${ownBefore} own calls; ${frameEvents(lazyCalls)} events in ${lazyCalls.length} calls`);
+        mark = calls.length;
+        for (let i = 0; i < 4; i++) { EvLog.event("test.eager", { n: 60 }); await wait(1000); }
+        ok("...before this, the same four events made a call each (an ordinary event flushes 250 ms later)", onlyFrames(sentCalls(mark)).length >= 3 && frameEvents(sentCalls(mark)) === 4, `${onlyFrames(sentCalls(mark)).length} own calls, ${frameEvents(sentCalls(mark))} events`);
+        mark = calls.length;
+        EvLog.event("test.lazy", { n: 60, lazy: true });
+        await wait(300);
+        EvLog.event("open.stack", {});
+        await wait(300);
+        const together = sentCalls(mark);
+        ok("...and an ordinary event brings a waiting lazy one with it, after 250 ms", frameEvents(together) === 1 && together.some((c) => c.args.events.some((e) => e.ev.startsWith("test.")) && c.args.events.some((e) => e.ev === "open.stack")), JSON.stringify(together.map((c) => c.args.events.map((e) => e.ev))));
+      }
+    } catch (e) {
+      results.push({ name: "#1018 frame meter (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     WRITE_SETTLE_MS = settleWas;
     ok("no key event of the run was dispatched at the document or window, where a handler cannot read its target", documentKeyThrows <= KNOWN_DOCUMENT_KEY_THROWS, `${documentKeyThrows} > ${KNOWN_DOCUMENT_KEY_THROWS}`);
     window.__SL_END = results.length; // the end mark: the last statement of the suite was reached, after this many checks
