@@ -1973,6 +1973,7 @@ const CONVERT_BAND_BYTES: usize = 8 * 1024 * 1024;
 
 /// 256 buckets x 4 channels (R, G, B, luma), matching histogram.wgsl's
 /// `buckets` storage buffer layout exactly.
+#[derive(Clone)]
 pub struct HistogramData {
     pub r: [u32; 256],
     pub g: [u32; 256],
@@ -5515,6 +5516,30 @@ impl Viewport {
     /// render-hot-path frame during a drag). Fails while the histogram shader is
     /// still compiling after the viewport was created (a few seconds at most): ask again.
     pub fn histogram(&mut self) -> Result<HistogramData> {
+        if let Some(empty) = self.histogram_submit()? {
+            return Ok(empty);
+        }
+        let hp = self.histogram.as_ref().ok_or_else(|| anyhow!("no histogram pass"))?;
+        read_histogram(&self.device, &hp.staging_buf)
+    }
+
+    /// The same read without the wait (#1024): the pass is recorded and submitted here, and the wait for the GPU and the copy out happen on
+    /// the one histogram worker thread, which then calls `done` (on that thread; or at once, on this one, when there is nothing to read
+    /// and the answer is the empty histogram). The render thread never sleeps on the GPU for it. The caller keeps ONE read out at a time:
+    /// the staging buffer is shared, and a second submit while it is mapped would be a validation error.
+    pub fn histogram_start(&mut self, done: Box<dyn FnOnce(Result<HistogramData>) + Send>) -> Result<()> {
+        if let Some(empty) = self.histogram_submit()? {
+            done(Ok(empty));
+            return Ok(());
+        }
+        let hp = self.histogram.as_ref().ok_or_else(|| anyhow!("no histogram pass"))?;
+        let job = HistogramJob { device: self.device.clone(), staging: hp.staging_buf.clone(), done };
+        histogram_worker().send(job).map_err(|_| anyhow!("the histogram worker is gone"))
+    }
+
+    /// The first half of a histogram read: the params, the compute pass, the copy to the staging buffer, the submit. `Some` is the answer
+    /// when there is nothing to read (no pass or no photo: zeros); `None` means a read is on its way to the staging buffer.
+    fn histogram_submit(&mut self) -> Result<Option<HistogramData>> {
         // The params and Smooth's field first (the field is built with the viewport's own `&mut`): the histogram reads both as they are uploaded here.
         let prepared = self.image.as_ref().map(|img| {
             let orient = compose_quarter_turns(img.orientation, self.params.rotate_quarters);
@@ -5527,10 +5552,10 @@ impl Viewport {
             self.update_smooth();
         }
         let Some(hp) = &self.histogram else {
-            return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
+            return Ok(Some(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
         };
         let Some(img) = &self.image else {
-            return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
+            return Ok(Some(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
         };
         let Some(pipeline) = hp.pipeline.get() else {
             return Err(anyhow!("the histogram shader is still compiling"));
@@ -5548,7 +5573,7 @@ impl Viewport {
         self.queue.write_buffer(&hp.buckets_buf, 0, &[0u8; 1024 * 4]);
 
         let Some(bg) = &self.histogram_bind_group else {
-            return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
+            return Ok(Some(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] }));
         };
         let mut encoder = self
             .device
@@ -5570,22 +5595,47 @@ impl Viewport {
             (1024 * std::mem::size_of::<u32>()) as u64,
         );
         self.queue.submit([encoder.finish()]);
-
-        let slice = hp.staging_buf.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        self.device
-            .poll(wgpu::PollType::Wait)
-            .map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
-        let buckets: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
-        hp.staging_buf.unmap();
-
-        let mut out = HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] };
-        out.r.copy_from_slice(&buckets[0..256]);
-        out.g.copy_from_slice(&buckets[256..512]);
-        out.b.copy_from_slice(&buckets[512..768]);
-        out.luma.copy_from_slice(&buckets[768..1024]);
-        Ok(out)
+        Ok(None)
     }
+}
+
+/// One histogram read waiting on the GPU (#1024): the device, the staging buffer the pass was copied to, and who to tell.
+struct HistogramJob {
+    device: wgpu::Device,
+    staging: wgpu::Buffer,
+    done: Box<dyn FnOnce(Result<HistogramData>) + Send>,
+}
+
+/// The one long-lived thread that waits for histogram readbacks, so the render thread never does and no thread is made per read.
+fn histogram_worker() -> &'static std::sync::mpsc::Sender<HistogramJob> {
+    static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<HistogramJob>> = std::sync::OnceLock::new();
+    WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<HistogramJob>();
+        storylight_threads::spawn_named("histogram-read", storylight_threads::Kind::Infrastructure, storylight_threads::Prio::Normal, move || {
+            for job in rx {
+                let HistogramJob { device, staging, done } = job;
+                let answer = read_histogram(&device, &staging);
+                // a caller's closure that panics must not end the one thread every later read needs
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || done(answer)));
+            }
+        });
+        tx
+    })
+}
+
+/// Wait for the GPU, then copy the 1024 buckets out of the staging buffer and unmap it.
+fn read_histogram(device: &wgpu::Device, staging: &wgpu::Buffer) -> Result<HistogramData> {
+    let slice = staging.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    device.poll(wgpu::PollType::Wait).map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
+    let buckets: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
+    staging.unmap();
+    let mut out = HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] };
+    out.r.copy_from_slice(&buckets[0..256]);
+    out.g.copy_from_slice(&buckets[256..512]);
+    out.b.copy_from_slice(&buckets[512..768]);
+    out.luma.copy_from_slice(&buckets[768..1024]);
+    Ok(out)
 }
 
 /// EXIF orientation (1..8) read from the raw's metadata. The RawImage's own
