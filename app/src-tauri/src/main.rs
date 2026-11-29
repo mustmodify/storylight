@@ -2303,13 +2303,11 @@ fn tasks_list() -> Vec<tasks::TaskInfo> {
 /// by the bus topic `catalog.check_failed` when it arrives later.
 static CHECK_FAILED_NOTICE: Mutex<Option<String>> = Mutex::new(None);
 
-/// How long after the catalog opens the check waits, so the Library has painted and the first screen's own work is done.
-const CATALOG_CHECK_DELAY: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The whole-file `quick_check`, on a low-priority thread of its own after the launch (#949: it was 7.4 s of the open on a 319 MB catalog).
 fn spawn_catalog_check(db: std::path::PathBuf) {
     let _ = crate::spawn::spawn_named("catalog-check", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Lower, move || {
-        std::thread::sleep(CATALOG_CHECK_DELAY);
+        crate::tasks::wait_after_splash_unless_red(); // was a fixed 20 s (#983 D2c): after the splash, and not while the processor is red
         check_catalog(&db);
     });
 }
@@ -3984,6 +3982,18 @@ mod exit_overlay_tests {
         assert!(begin.contains("if !startup_is_done()"), "and only when the catalog is still opening");
         assert!(begin.contains("exit: process ending"), "the exit logs that the process is ending");
         assert_eq!(src.matches("w.show()").count() >= 1, true);
+    }
+}
+
+#[cfg(test)]
+mod catalog_check_start_tests {
+    /// #983 D2c: the catalog's background check (#949) is Upkeep: it waits for the splash and rests while red, not a fixed 20 s.
+    #[test]
+    fn the_catalog_check_settles_on_the_splash_and_the_band_not_a_fixed_delay() {
+        let src = include_str!("main.rs").replace("\r\n", "\n");
+        let body = src.split("fn spawn_catalog_check(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(body.contains("wait_after_splash_unless_red()"), "it settles first");
+        assert!(!body.contains("thread::sleep"), "and does not sleep a fixed time");
     }
 }
 
