@@ -483,11 +483,16 @@ fn kind_of(want: &Want) -> storylight_metrics::place::Kind {
 /// Jobs of tiles in view that the gates let run at red go in the `Open` lane behind the open stack's (#986 A3-2).
 const RED_VISIBLE_ORDER: u64 = 1 << 40;
 
-/// Whether the work queue (and, in later slices, the gates, the camera-data pass and the fill) follow the place function this launch
-/// (#986 A3): `STORYLIGHT_RANKED_WORK` set to `1` or `true`. Read once at start; default off until its own sha turns it on.
+/// Whether the work queue, the camera-data pass and the fill follow the place function this launch (#986 A3). ON unless
+/// `STORYLIGHT_RANKED_WORK` is `0`, `false` or `off` (the rollback, no rebuild). Read once at start.
 pub fn ranked_work_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::ranked_gate::switch_from(std::env::var("STORYLIGHT_RANKED_WORK").ok().as_deref()))
+    *ON.get_or_init(|| ranked_work_from(std::env::var("STORYLIGHT_RANKED_WORK").ok().as_deref()))
+}
+
+/// The switch's reading: on when unset, empty or anything but an explicit off.
+fn ranked_work_from(value: Option<&str>) -> bool {
+    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "false" | "off"))
 }
 
 /// Jobs of the next photos sort after every tile in view of the `Visible` lane, and those an assistant waits on after those (#986 A3-1).
@@ -1821,6 +1826,13 @@ mod tests {
             assert_eq!(rank_in(Some(&f), photo, coll, Lane::Collection, 7, Some((&Want::default(), &storylight_metrics::place::World::default()))), rank_in(Some(&f), photo, coll, Lane::Collection, 7, None), "{photo}");
         }
         crate::mcp_calls::end_conn(conn);
+    }
+
+    /// #986 flip: the work switch is on unless it is told off, and the rollback is `STORYLIGHT_RANKED_WORK=0`.
+    #[test]
+    fn ranked_work_is_on_unless_it_is_told_off() {
+        assert!(ranked_work_from(None) && ranked_work_from(Some("")) && ranked_work_from(Some("1")) && ranked_work_from(Some("true")) && ranked_work_from(Some("on")));
+        assert!(!ranked_work_from(Some("0")) && !ranked_work_from(Some("false")) && !ranked_work_from(Some(" OFF ")));
     }
 
     /// #986 flip: what one `rank_in` costs when a job is queued, with the switch off (today's lane) and on (the place function), over the
