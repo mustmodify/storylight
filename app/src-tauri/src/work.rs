@@ -51,6 +51,8 @@ static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 fn runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| {
         let queue = WorkQueue::new();
+        // a queued job's place number, asked at the push, for the wait lines and the roll-up (#1016)
+        lib::work::set_place_hook(|photo, collection| shadow_place("photo", photo, collection).map_or(0, |p| p.number()));
         // No chores while the splash is up (splash.rs): the user's own lanes only, until it has gone. A thread of its own
         // waits for that, so the limit lifts whenever it happens, before this queue exists or after.
         if crate::splash::is_up() {
@@ -1594,6 +1596,7 @@ fn report_wait(job: &Job, w: &lib::work::WaitInfo, outcome: &StepOutcome, ran: D
         reason: &wait_reason(w, outcome),
         on_screen_start: Some(lane_on_screen(w.lane_at_push)),
         on_screen_end: Some(lane_on_screen(w.lane_at_pop)),
+        place_at_push: w.place_at_push,
         waited_ms: waited,
         ran_ms: Some((ms(ran) - ms(outcome.throttled)).max(0.0)),
     });
@@ -1907,6 +1910,7 @@ mod tests {
                 reason: "none",
                 on_screen_start: Some(true),
                 on_screen_end: Some(true),
+                place_at_push: 0,
                 waited_ms: 5.0,
                 ran_ms: None,
             });
@@ -3206,7 +3210,7 @@ mod tests {
     /// served first, or nothing.
     #[test]
     fn a_waits_reason_is_named_in_the_logs_words() {
-        let info = |limit, held, served| lib::work::WaitInfo { waited: Duration::from_millis(5), lane_at_push: Lane::Collection, lane_at_pop: Lane::Collection, limit, collection_held: held, served_meanwhile: served };
+        let info = |limit, held, served| lib::work::WaitInfo { waited: Duration::from_millis(5), lane_at_push: Lane::Collection, place_at_push: 0, lane_at_pop: Lane::Collection, limit, collection_held: held, served_meanwhile: served };
         let out = |ms| StepOutcome { kind: "stats", throttled: Duration::from_millis(ms) };
         assert_eq!(wait_reason(&info(Some("health"), false, 0), &out(0)), "health:red");
         assert_eq!(wait_reason(&info(Some("splash"), false, 0), &out(0)), "splash");
