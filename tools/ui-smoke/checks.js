@@ -13190,6 +13190,9 @@
       window.Bus.publish("histogram.ready", {});
       await wait(50);
       ok("...and histogram.ready asks for it once, which answers", count() - n0 === 2 && window.__SL_HISTOGRAM_FAIL === 0, `${count() - n0} requests`);
+      // #1024: every read says who asked, so the event log can count them by trigger
+      const asked = window.__SL_CALLS.filter((c) => c.cmd === "histogram").slice(n0).map((c) => c.args && c.args.why);
+      ok("a read asked for by histogram.ready says so", asked[1] === "ready", asked.join(","));
       // the fact arrives while the refused request is still out: it is read again at once, not lost
       window.__SL_HISTOGRAM_FAIL = 1;
       await wait(400);
@@ -13229,6 +13232,8 @@
       const after = count() - n0;
       ok("a drag reads the histogram on every third render, before it settles", during === 2, `${during} requests during six renders`);
       ok("...and once more after the 150 ms wait", after === 3, `${after} requests in all`);
+      const whys = window.__SL_CALLS.filter((c) => c.cmd === "histogram").slice(n0).map((c) => c.args && c.args.why).join(",");
+      ok("each read of a drag says who asked: the every-third rule twice, then the trailing one", whys === "third,third,trailing", whys);
       currentDevelopPath = pathWas;
     } catch (e) {
       results.push({ name: "histogram during a drag (threw)", pass: false, detail: String((e && e.stack) || e) });

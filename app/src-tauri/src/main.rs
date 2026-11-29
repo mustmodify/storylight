@@ -1979,7 +1979,8 @@ struct HistogramResult {
 /// every slider-drag tick the way `set_params` is. It is refused for the first seconds after the
 /// viewport is made, while the histogram shader compiles in the background (#598); the UI asks again.
 #[tauri::command]
-async fn histogram(app: tauri::AppHandle) -> Result<HistogramResult, String> {
+async fn histogram(app: tauri::AppHandle, why: Option<String>) -> Result<HistogramResult, String> {
+    frame_spans::spans().count_histogram_ask(why.as_deref().unwrap_or("other")); // #1024: who asked, counted in the roll-up
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.state::<AppState>().render.send(render::Msg::Histogram(tx));
     let h = render::await_reply("histogram", rx).await?;
