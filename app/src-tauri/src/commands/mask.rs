@@ -97,15 +97,29 @@ pub fn add(c: &Ctx) -> Result<Run, String> {
     let p = &c.msg.payload;
     let path = p.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("path is required: the photo to make the mask of.")?.to_string();
     let group = p.get("group").and_then(Value::as_str).ok_or_else(|| {
-        format!("group is required: what to select ({}).", storylight_library::ai_mask::GROUP_NAMES.join(", "))
+        format!("group is required: what to select ({}, or a face part: {}).", storylight_library::ai_mask::GROUP_NAMES.join(", "), storylight_library::face_parts::GROUPS.join(", "))
     })?.to_string();
-    storylight_library::ai_mask::check_group(&group)?;
-    if let Err(why) = storylight_library::ai_mask::availability(&group) {
+    // A face part (#937) is polygons from the face mesh, not a model's raster: its own task below.
+    let face_part = storylight_library::face_parts::is_group(&group);
+    let face = match p.get("face") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_u64().filter(|n| *n >= 1).ok_or("face is a number from 1: the biggest face is 1.")? as usize),
+    };
+    if face.is_some() && !face_part {
+        return Err("face only goes with a face part (lips, teeth, eyes, irises, face_skin).".to_string());
+    }
+    let available = if face_part {
+        storylight_library::face_parts::availability()
+    } else {
+        storylight_library::ai_mask::check_group(&group)?;
+        storylight_library::ai_mask::availability(&group)
+    };
+    if let Err(why) = available {
         static LOGGED: std::sync::Once = std::sync::Once::new();
         LOGGED.call_once(|| crate::applog::warn("models", &why));
         return Err(why);
     }
-    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| default_name(&group));
+    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| if face_part { storylight_library::face_parts::default_name(&group, 1, 1) } else { default_name(&group) });
     if !c.cat.photo_exists(&path).map_err(|e| e.to_string())? {
         return Err(format!("Not made: {path} is not in the catalog."));
     }
@@ -126,6 +140,9 @@ pub fn add(c: &Ctx) -> Result<Run, String> {
     let task = tasks::spawn_job_task(spec, move |task| {
         let cat = crate::CATALOG.get().ok_or_else(|| anyhow::anyhow!("the catalog is not ready"))?;
         tasks::progress(task, 0);
+        if face_part {
+            return add_face_parts(cat, task, &path, &job_group, face, &name, actor, seq);
+        }
         let made = storylight_library::ai_mask::make(&path, &job_group).map_err(anyhow::Error::msg)?;
         tasks::progress(task, 2);
         let id = made.id();
@@ -149,6 +166,48 @@ pub fn add(c: &Ctx) -> Result<Run, String> {
         Ok(name.clone())
     });
     Ok(Run::Done(json!({ "task": task, "group": group })))
+}
+
+/// What a photo's edit may hold, from the pipeline's own limits.
+fn face_limits() -> storylight_library::face_parts::Limits {
+    use storylight_pipeline::masks as m;
+    storylight_library::face_parts::Limits { masks: m::MAX_MASKS, components: m::MAX_COMPONENTS, polygon_points: m::MAX_POLYGON_POINTS, pool_points: m::POLY_POOL_POINTS }
+}
+
+/// The masks a face-part request adds to `masks` (the photo's masks now): one per face, with ids no mask of the photo has. Pure but for the clock the ids use.
+fn face_masks(masks: &[Value], made: &[storylight_library::face_parts::PartMask], group: &str, name: &str, stamp: u128) -> Vec<Value> {
+    use storylight_library::face_parts as fp;
+    let mut out: Vec<Value> = Vec::new();
+    for pm in made {
+        let mut id = format!("face-{group}-{}-{stamp:x}", pm.face);
+        while masks.iter().chain(&out).any(|m| m.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+            id.push('x');
+        }
+        let shown = if made.len() > 1 { format!("{name} {}", pm.face) } else { name.to_string() };
+        out.push(fp::mask_json(&id, &shown, &pm.components));
+    }
+    out
+}
+
+/// The task of a face-part request (#937): the faces' parts from the mesh, checked against what the photo can hold, added as ONE change.
+#[allow(clippy::too_many_arguments)]
+fn add_face_parts(cat: &storylight_catalog::Catalog, task: u64, path: &str, group: &str, face: Option<usize>, name: &str, actor: Option<Value>, seq: Option<Value>) -> anyhow::Result<String> {
+    let made = storylight_library::face_parts::make(path, group, face).map_err(anyhow::Error::msg)?;
+    tasks::progress(task, 2);
+    // The masks as they are NOW: the user may have changed them while the models ran.
+    let mut masks = masks_of(cat, path).map_err(anyhow::Error::msg)?;
+    storylight_library::face_parts::check_room(&masks, &made, face_limits()).map_err(anyhow::Error::msg)?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let added = face_masks(&masks, &made, group, name, stamp);
+    masks.extend(added);
+    let mut payload = json!({ "paths": [path], "settings": { "masks": masks }, "mode": "set" });
+    for (k, v) in [("actor", actor), ("seq", seq)] {
+        if let Some(v) = v {
+            payload[k] = v;
+        }
+    }
+    storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(30)).map_err(anyhow::Error::msg)?;
+    Ok(name.to_string())
 }
 
 /// The key of a sky selection in a mask's `rasters`: `clear`, `clear+precise`, `whole`, `whole+precise`.
@@ -281,6 +340,44 @@ pub fn sky(c: &Ctx) -> Result<Run, String> {
 
 #[cfg(test)]
 mod tests {
+
+    /// #937: a face-part mask goes through the edit's own parse and the pipeline's own mask evaluation: the lips are selected, the mouth opening and the skin
+    /// round them are not; teeth are the opening's bright pixels only; a face's second mask has its own id.
+    #[test]
+    fn a_face_part_mask_selects_what_its_polygons_and_ops_say() {
+        use storylight_library::face_parts as fp;
+        use storylight_pipeline::masks::Pixel;
+        // a mouth in percent of the picture: outer 40..60 x 50..58, opening 45..55 x 53..55
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        let poly = |op: &str, pts: Vec<[f64; 2]>| json!({ "op": op, "invert": false, "kind": "polygon", "points": pts, "polygon_feather": 0.0 });
+        let lips = fp::PartMask { face: 1, components: vec![poly("add", rect(40.0, 50.0, 60.0, 58.0)), poly("subtract", rect(45.0, 53.0, 55.0, 55.0))] };
+        let teeth = fp::PartMask {
+            face: 1,
+            components: vec![poly("add", rect(45.0, 53.0, 55.0, 55.0)), json!({ "op": "intersect", "invert": false, "kind": "luminance", "lo": 45.0, "lo_feather": 0.0, "hi": 100.0, "hi_feather": 0.0 })],
+        };
+        let alpha_at = |mask: &Value, x: f32, y: f32, luma: f32| {
+            let edit: crate::DevelopEdit = serde_json::from_value(json!({ "masks": [mask] })).expect("the edit reads the mask");
+            assert_eq!(edit.masks.len(), 1);
+            edit.masks[0].to_pipeline().alpha(Pixel { luma, pos: [x / 100.0, y / 100.0], aspect: 1.5, ..Pixel::default() })
+        };
+        let lips_mask = fp::mask_json("face-lips-1-a", "Lips", &lips.components);
+        assert_eq!(alpha_at(&lips_mask, 42.0, 51.0, 0.4), 1.0, "the lip");
+        assert_eq!(alpha_at(&lips_mask, 50.0, 54.0, 0.4), 0.0, "the mouth opening is not the lips");
+        assert_eq!(alpha_at(&lips_mask, 50.0, 70.0, 0.4), 0.0, "the chin is not");
+        let teeth_mask = fp::mask_json("face-teeth-1-a", "Teeth", &teeth.components);
+        assert_eq!(alpha_at(&teeth_mask, 50.0, 54.0, 0.8), 1.0, "a bright tooth in the opening");
+        assert_eq!(alpha_at(&teeth_mask, 50.0, 54.0, 0.1), 0.0, "the dark of the mouth in the opening is not");
+        assert_eq!(alpha_at(&teeth_mask, 42.0, 51.0, 0.8), 0.0, "a bright lip outside the opening is not");
+        // the masks a request adds: one per face, named for the face when there are several, ids nobody has
+        let two = [lips.clone(), fp::PartMask { face: 2, ..lips }];
+        let taken = [json!({ "id": "face-lips-1-7" })];
+        let added = face_masks(&taken, &two, "lips", "Lips", 7);
+        let ids: Vec<&str> = added.iter().map(|m| m["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["face-lips-1-7x", "face-lips-2-7"], "the first id was taken");
+        assert_eq!(added.iter().map(|m| m["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Lips 1", "Lips 2"]);
+        let limits = face_limits();
+        assert_eq!((limits.masks, limits.components, limits.polygon_points, limits.pool_points), (16, 16, 256, 2048), "the pipeline's limits, which the room check is made against");
+    }
     use super::*;
 
     /// #862, #860: a sky mask has up to four selections; the plan says what a change needs, and applying one keeps the others by key.
