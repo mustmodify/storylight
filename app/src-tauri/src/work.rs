@@ -2404,6 +2404,73 @@ mod tests {
         workers.stop();
     }
 
+    /// #1004 measurement (not a test): the camera data of the files listed in EXIF_BENCH_LIST (one path a line), read as today (EXIF_BENCH_MODE=off:
+    /// the folder pass's parallel reader) or as queue jobs (on: the real workers; the last 20 files are the screenful, at the Open lane; red: the
+    /// band held red, so only those 20 run). Prints seconds to the first 20 files read (off), to the screenful (on/red) and to all.
+    #[test]
+    #[ignore = "measurement: set EXIF_BENCH_LIST and EXIF_BENCH_MODE"]
+    fn exif_bench() {
+        let (Ok(list), Ok(mode)) = (std::env::var("EXIF_BENCH_LIST"), std::env::var("EXIF_BENCH_MODE")) else { return };
+        let files: Vec<PathBuf> = std::fs::read_to_string(list).unwrap().lines().filter(|l| !l.trim().is_empty()).map(PathBuf::from).collect();
+        let screen: HashSet<String> = files.iter().rev().take(20).map(|p| p.to_string_lossy().into_owned()).collect();
+        let t0 = Instant::now();
+        let line = if mode == "off" {
+            let first20 = Mutex::new(None::<f64>);
+            let n = lib::exif_read_files(&files, &|n| {
+                if n == 20 {
+                    *first20.lock().unwrap() = Some(t0.elapsed().as_secs_f64());
+                }
+            });
+            format!("off: {} files, first 20 read at {:.2} s, all {} read at {:.2} s", files.len(), first20.lock().unwrap().unwrap_or(f64::NAN), n, t0.elapsed().as_secs_f64())
+        } else {
+            let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+            let mut env = stub_env(&published, &measured);
+            let screen_left = Arc::new(AtomicUsize::new(screen.len()));
+            let screen_at = Arc::new(Mutex::new(None::<f64>));
+            let (sl, sa, sc) = (screen_left.clone(), screen_at.clone(), screen.clone());
+            env.read_exif = Box::new(move |p| {
+                let f = std::panic::catch_unwind(|| storylight_ingest::capture::read_exif(p)).unwrap_or(None);
+                if sc.contains(&*p.to_string_lossy()) && sl.fetch_sub(1, SeqCst) == 1 {
+                    *sa.lock().unwrap() = Some(t0.elapsed().as_secs_f64());
+                }
+                f
+            });
+            let (q, env) = (WorkQueue::new(), Arc::new(env));
+            if mode == "red" {
+                apply_band(&q, Band::Red, false);
+            }
+            let dir = files[0].parent().unwrap().to_string_lossy().into_owned();
+            let rx = std::cell::RefCell::new(begin_exif(&q, &dir, &files, 10_043, Box::new(|_| {}), Box::new(|| {})));
+            q.reprioritise(|j| if screen.contains(&j.photo) { (Lane::Open, 0) } else { (Lane::Collection, j.order) });
+            let workers = Workers::start(&q, lib::work::default_workers(), {
+                let env = env.clone();
+                move |j| {
+                    step(&j, &env);
+                }
+            });
+            let t = Instant::now();
+            while screen_at.lock().unwrap().is_none() && t.elapsed() < Duration::from_secs(600) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let at = screen_at.lock().unwrap().unwrap_or(f64::NAN);
+            let all = if mode == "red" {
+                f64::NAN
+            } else {
+                while rx.borrow_mut().try_recv().is_err() && t.elapsed() < Duration::from_secs(900) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                t0.elapsed().as_secs_f64()
+            };
+            workers.stop();
+            format!("{mode}: {} files, the screenful (20) read at {at:.2} s, all read at {all:.2} s", files.len())
+        };
+        println!("EXIF_BENCH {line}");
+        if let Ok(out) = std::env::var("EXIF_BENCH_OUT") {
+            use std::io::Write;
+            let _ = writeln!(std::fs::OpenOptions::new().create(true).append(true).open(out).unwrap(), "{line}");
+        }
+    }
+
     /// #1004: with the switch off the camera data is read as today (one pass, `exif_pass`), not as queue jobs.
     #[test]
     fn exif_goes_through_the_queue_only_with_the_switch_on() {
