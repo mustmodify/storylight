@@ -483,7 +483,20 @@ fn rank_in(f: Option<&Focus>, photo: &str, collection: &str, base: Lane, order: 
 /// moves to the front.
 pub fn render_rank(photo: &str, collection: &str, order: u64) -> (Lane, u64) {
     let focus = lock(&FOCUS);
-    rank_in(focus.as_ref(), photo, collection, Lane::Collection, order, None) // the fill follows the place function in its own slice (A3-4)
+    let ranked = ranked_work_on();
+    let world = if ranked { Some(world_now()) } else { None };
+    let want = Want::default(); // nothing measured: no red lift for a draw (the fill's own gate is `fill::hold_fill_for`)
+    rank_in(focus.as_ref(), photo, collection, Lane::Collection, order, world.as_ref().map(|w| (&want, w)))
+}
+
+/// The place a photo's draw stands in now (#986 A3-4), for the fill's gate: the one ladder, assistant calls included. `Upkeep` before the
+/// page has reported anything.
+pub fn fill_place(photo: &str, collection: &str) -> storylight_metrics::place::Place {
+    let focus = lock(&FOCUS);
+    let Some(f) = focus.as_ref() else { return storylight_metrics::place::Place::Upkeep };
+    let key = canon(photo);
+    let in_open = f.collection.as_ref().map_or(true, |c| *c == canon(collection));
+    ladder(f, &key, collection, in_open, true).0
 }
 
 /// The lane a collection's queued work belongs in when the user is not on it: the
@@ -1750,6 +1763,24 @@ mod tests {
         crate::mcp_calls::end_conn(conn);
     }
 
+    /// #986 A3-4: the place a draw stands in is the one ladder's: a hole the page shows is place 1, the open stack and tiles place 2, the rest of the
+    /// collection place 5; and with the switch off nothing reads it (the fill keeps `hold_fill`).
+    #[test]
+    fn the_fill_place_is_the_ladders() {
+        use storylight_metrics::place::Place::*;
+        let _own = lock(&FOCUS_TEST);
+        *lock(&FOCUS) = None;
+        assert_eq!(fill_place("C:/a3fill/a/1.cr3", "C:/a3fill/a"), Upkeep, "before the page has reported anything");
+        set_focus(&json!({ "screen": "library", "open": ["C:/a3fill/a/1.cr3"], "visible": ["C:/a3fill/a/5.cr3"], "collection": "C:/a3fill/a" }));
+        set_waiting(&json!({ "paths": ["C:/a3fill/a/8.cr3"] }));
+        assert_eq!(fill_place("C:/a3fill/a/8.cr3", "C:/a3fill/a"), Now);
+        assert_eq!(fill_place("C:/a3fill/a/1.cr3", "C:/a3fill/a"), OnScreen);
+        assert_eq!(fill_place("C:/a3fill/a/5.cr3", "C:/a3fill/a"), OnScreen);
+        assert_eq!(fill_place("C:/a3fill/a/9.cr3", "C:/a3fill/a"), ThisCollection);
+        assert_eq!(fill_place("C:/a3fill/b/9.cr3", "C:/a3fill/b"), Elsewhere);
+        *lock(&FOCUS) = None;
+    }
+
     /// #986 A3-2: the kinds' classes are one table, and a job is as free as its least-measured want allows.
     #[test]
     fn a_jobs_kind_is_its_least_measured_want() {
@@ -1789,13 +1820,6 @@ mod tests {
         assert_eq!(r(&scan, &red, "c:/a3rank/a/9.cr3"), (Lane::Collection, 7), "the rest of the collection waits at red (§11.4 rules for now)");
         assert_eq!(r(&quality, &red, "c:/a3rank/a/8.cr3"), (Lane::Open, 7), "place 1 runs at red whatever the kind");
         assert_eq!(r(&quality, &red, "c:/a3rank/a/1.cr3"), (Lane::Open, 7), "the open stack too");
-    }
-
-    /// #986 A3-1: the fill keeps today's rule until its own slice, switch or not.
-    #[test]
-    fn the_render_rank_ignores_the_switch_until_the_fill_has_its_slice() {
-        let f = focus_for_rank();
-        assert_eq!(rank_in(Some(&f), "c:/a3rank/a/2.cr3", "c:/a3rank/a", Lane::Collection, 7, None), (Lane::Collection, 7));
     }
 
     #[test]
