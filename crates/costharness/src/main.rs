@@ -23,6 +23,14 @@ fn main() {
     if args.first().map(String::as_str) == Some("--burn") {
         let n: usize = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(1);
         let secs: u64 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(60);
+        // the burner's own priority class and throttling state, after its opt-out, for the harness's process-state.txt (#1007 relies on both staying Normal)
+        if let Ok(path) = std::env::var("STORYLIGHT_BURN_STATE") {
+            let line = storylight_costharness::eco::read().map_or("burner: state unreadable".to_string(), |s| format!("burner pid {}: priority class 0x{:X}, throttling control {} state {}, throttled {}", std::process::id(), s.priority_class, s.control, s.state, s.throttled()));
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                use std::io::Write;
+                let _ = writeln!(f, "{line}");
+            }
+        }
         storylight_costharness::burn::burn(n, Duration::from_secs(secs));
         return;
     }
@@ -139,7 +147,7 @@ fn main() {
     }
     let gpu_raw = photos.as_ref().and_then(|p| p.first_raw());
     let s = if a.selftest {
-        Settings { runs: 2, items: 30, baseline: Duration::from_secs(1), build_cmd: None, red_cmd: None, out_dir: out_dir.clone(), working_path: scratch.clone(), catalog: None, low_priority: false, disk_files: Vec::new(), gpu_raw: None, warmup: Duration::from_millis(200), run_offset: 0 }
+        Settings { runs: 2, items: 30, baseline: Duration::from_secs(1), build_cmd: None, red_cmd: None, out_dir: out_dir.clone(), working_path: scratch.clone(), catalog: None, priority: storylight_costharness::cli::Priority::Normal, disk_files: Vec::new(), gpu_raw: None, warmup: Duration::from_millis(200), run_offset: 0 }
     } else {
         Settings {
             runs: a.runs,
@@ -150,13 +158,14 @@ fn main() {
             out_dir: out_dir.clone(),
             working_path: scratch.clone(),
             catalog: catalog.clone(),
-            low_priority: a.low_priority,
+            priority: a.priority,
             disk_files,
             gpu_raw,
             warmup: Duration::from_secs(15),
             run_offset: a.run_offset,
         }
     };
+    std::env::set_var("STORYLIGHT_BURN_STATE", out_dir.join("burner-state.txt"));
     match run_all(&kinds, &s) {
         Ok(_) => {
             // the harness process's own throttling state at start and now (the burner child opts out the same way, in its own process)

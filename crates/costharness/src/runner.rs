@@ -39,7 +39,7 @@ pub struct StepConfig {
     /// The throwaway catalog, when this run has one: the catalog read probe runs against it beside the frame probe.
     pub catalog: Option<std::sync::Arc<storylight_catalog::Catalog>>,
     /// Run the kinds' workers at the priority the app's chore pool runs at (the lowest), which is how the app does its background work.
-    pub low_priority: bool,
+    pub priority: crate::cli::Priority,
     /// Files the per-disk read probe reads small blocks from (their drives are the disks it reports); none, no disk probe.
     pub disk_files: Vec<std::path::PathBuf>,
     /// A raw for the reference Develop frame on the GPU; none, no GPU frame probe.
@@ -82,7 +82,7 @@ pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<R
     let app_at_start = storylight_running();
     let began = Instant::now();
     let (item_ms, errors, finish_s) = match kind {
-        Some(k) => run_items(k, step.slice, k.max_items().map_or(cfg.items, |m| cfg.items.min(m)), cfg.low_priority),
+        Some(k) => run_items(k, step.slice, k.max_items().map_or(cfg.items, |m| cfg.items.min(m)), cfg.priority),
         None => {
             std::thread::sleep(cfg.baseline);
             (Vec::new(), 0, Vec::new())
@@ -152,7 +152,7 @@ pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<R
 }
 
 /// Run `items` items of `slice` on the kind's workers; the items' own times, and how many failed.
-fn run_items(kind: &dyn Kind, slice: usize, items: usize, low_priority: bool) -> (Vec<f64>, usize, Vec<f64>) {
+fn run_items(kind: &dyn Kind, slice: usize, items: usize, priority: crate::cli::Priority) -> (Vec<f64>, usize, Vec<f64>) {
     let began = Instant::now();
     let finished = Mutex::new(Vec::with_capacity(items));
     let next = AtomicUsize::new(0);
@@ -161,8 +161,10 @@ fn run_items(kind: &dyn Kind, slice: usize, items: usize, low_priority: bool) ->
     std::thread::scope(|scope| {
         for _ in 0..kind.workers().max(1) {
             scope.spawn(|| {
-                if low_priority {
-                    storylight_library::lowest_current_thread_priority();
+                match priority {
+                    crate::cli::Priority::Lowest => storylight_library::lowest_current_thread_priority(),
+                    crate::cli::Priority::BelowNormal => storylight_pipeline::lower_current_thread_priority(),
+                    crate::cli::Priority::Normal => {}
                 }
                 let mut mine = Vec::new();
                 loop {
@@ -235,11 +237,11 @@ mod tests {
             }
         }
         let k = Prio(Mutex::new(Vec::new()));
-        run_items(&k, 0, 20, true);
+        run_items(&k, 0, 20, crate::cli::Priority::Lowest);
         assert_eq!(k.0.lock().unwrap().len(), 20);
         assert!(k.0.lock().unwrap().iter().all(|p| *p <= -2), "lowest: {:?}", k.0.lock().unwrap());
         let n = Prio(Mutex::new(Vec::new()));
-        run_items(&n, 0, 20, false);
+        run_items(&n, 0, 20, crate::cli::Priority::Normal);
         assert!(n.0.lock().unwrap().iter().all(|p| *p == 0), "normal: {:?}", n.0.lock().unwrap());
     }
 
@@ -281,7 +283,7 @@ mod tests {
     }
 
     fn cfg(items: usize) -> StepConfig {
-        StepConfig { items, baseline: Duration::from_millis(300), working_path: std::env::temp_dir(), catalog: None, low_priority: false, disk_files: Vec::new(), gpu_raw: None }
+        StepConfig { items, baseline: Duration::from_millis(300), working_path: std::env::temp_dir(), catalog: None, priority: crate::cli::Priority::Normal, disk_files: Vec::new(), gpu_raw: None }
     }
 
     fn get(rows: &[Row], m: &str) -> Option<f64> {
