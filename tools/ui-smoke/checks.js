@@ -243,7 +243,16 @@
       ok("on a JPEG, TIFF or PNG it is disabled and says 'Raw photos only'", box().disabled && line() === "Raw photos only");
       paintTrained.info = { raw: true, model: false, state: "idle" };
       paintTrained();
-      ok("with the model file missing it is disabled and says 'Model not installed'", box().disabled && line() === "Model not installed");
+      ok("with the model file missing the whole checkbox is hidden (#933: it did nothing)", box().closest(".dev-trained").hidden === true && getComputedStyle(box().closest(".dev-trained")).display === "none");
+      developState.trained_denoise = true;
+      paintTrained();
+      ok("...unless this photo's edit already has it on: then it stays, so it can be switched off", box().closest(".dev-trained").hidden === false && line() === "Model not installed");
+      developState.trained_denoise = false;
+      paintTrained.info = { raw: false, model: true, state: "idle" };
+      paintTrained();
+      ok("...and it is back as soon as the model is there (a JPEG still gets it disabled, shown)", box().closest(".dev-trained").hidden === false);
+      paintTrained.info = { raw: true, model: false, state: "idle" };
+      paintTrained();
       paintTrained.info = { raw: true, model: true, state: "idle" };
       paintTrained();
       ok("on a raw with the model it can be ticked", !box().disabled && line() === "");
