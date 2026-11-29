@@ -849,7 +849,10 @@ pub struct DecodeNote {
 }
 
 thread_local! {
-    /// The notes of this thread's Auto decodes since the last [`take_decode_notes`] (an Auto task runs on one thread).
+    /// The notes of this thread's Auto decodes since the last [`take_decode_notes`]. Thread-local is enough because an Auto task is one sequential
+    /// loop on its own blocking thread: `read_all` and `texture_all` (commands/auto.rs, auto_texture.rs) visit the photos one after another with no
+    /// rayon or spawned thread, and `decode_with` pushes its note on the thread that asked for the decode (whatever the decoder does inside, the call
+    /// returns here). A photo read on another thread would lose its note from the log line, nothing else.
     static DECODE_NOTES: std::cell::RefCell<Vec<DecodeNote>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
