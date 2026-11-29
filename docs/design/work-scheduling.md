@@ -674,6 +674,21 @@ switches per row either (JW 215): the behaviours below are derived from these fa
     say which frames JW sees come from where: the page's frames are drawn by WebView2's own processes, which our thread
     priorities do not reach, and only Develop's viewport is drawn by our render thread. Any change to the window or
     render thread's priority goes to the Code Reviewer as a plan and to JW before it is built.
+    **Measured (#1006, Dev-1; E:\research\1002\2026-11-22-frameprio, map E:\research\1006\frame-thread-map.md):** at
+    red, a frame thread at above normal holds its idle p99 (CPU probe 2.5-4 ms against 33-75 at normal; the GPU
+    reference frame about 7 ms against 37-84). What follows, in order:
+    1. **Plan: the render thread at above normal** (Develop's viewport, the one frame thread that is ours). The plan
+       lists every job the render thread runs and how long each holds it; anything long (whole-frame renders,
+       exports, Trained denoise) moves off it or is shown to be short, because a busy thread above normal takes the
+       machine from everything at normal, JW's other programs included. It keeps "Low while splash". It measures the
+       real viewport's present wait at red, and the render thread's CPU share during a slider drag. To the Code
+       Reviewer, then JW; nothing built before his yes.
+    2. **The window (main) thread: not now.** Not before 1 is seen working in JW's app.
+    3. **The page (WebView2), most of what JW sees: measure first, no plan yet.** A test page with a frame probe
+       (requestAnimationFrame gaps) in a harness-hosted WebView2, never the app's exe, at red: first at normal, to
+       see whether the page suffers at all, then with its processes' class raised. A plan follows only if the first
+       shows a cost and the second removes it. Changing Microsoft's processes' class goes to JW as its own question.
+    This does not change place 2's test: the Library is drawn by the page, so its cost is still counted.
   - **Our builds** (FPA 3796 point 5): running cargo below normal would make this morning's kind of red ours to
     avoid, not his. It changes the build script, so it is JW's call (the Code Reviewer's question 254).
   **Waiting on JW (store question 230): the gates and our own load.** The data say the holds should read the machine's
