@@ -490,6 +490,12 @@ pub fn ranked_work_on() -> bool {
     *ON.get_or_init(|| crate::ranked_gate::switch_from(std::env::var("STORYLIGHT_RANKED_WORK").ok().as_deref()))
 }
 
+/// Whether the camera-data pass is queued per photo on the place function (#1004): only with the ranked switch on; off, `exif_pass` reads
+/// the folder as it always did.
+pub fn exif_via_queue() -> bool {
+    ranked_work_on()
+}
+
 /// Jobs of the next photos sort after every tile in view of the `Visible` lane, and those an assistant waits on after those (#986 A3-1).
 const NEXT_ORDER: u64 = 1 << 24;
 const ASSISTANT_ORDER: u64 = 1 << 28;
@@ -577,6 +583,14 @@ trait Run: Send + Sync {
     /// Take `photo`'s measurement if this pass still wants that photo. Returns
     /// whether it was taken and whether the pass is now over.
     fn record(&self, photo: &str, m: &lib::Measured, env: &Env) -> (bool, bool);
+    /// Whether it is a camera-data pass (#1004): its jobs read a photo's facts.
+    fn wants_exif(&self) -> bool {
+        false
+    }
+    /// Take `photo`'s camera facts (`None`: unreadable, which still counts as done): whether it was taken, whether the pass is over.
+    fn record_exif(&self, _photo: &str, _facts: Option<storylight_ingest::capture::ExifFacts>) -> (bool, bool) {
+        (false, false)
+    }
     /// The pass is over (called once): store, announce, start what follows.
     fn complete(&self, env: &Env);
     /// Where its jobs sit in a lane, before the photo's place in the pass: the
@@ -729,6 +743,8 @@ fn launch(queue: &WorkQueue, run: Arc<dyn Run>, files: &[PathBuf]) -> u64 {
 fn queue_jobs(queue: &WorkQueue, run: &Arc<dyn Run>, files: &[PathBuf]) {
     let want = if run.wants_fingerprint() {
         Want { signature: true, ..Default::default() }
+    } else if run.wants_exif() {
+        Want { exif: true, ..Default::default() }
     } else {
         Want { sharp: true, stats: true, blown: true, subjects: true, ..Default::default() }
     };
@@ -798,6 +814,118 @@ fn end_pass(run: &Arc<dyn Run>, env: &Env) {
     all.remove(i);
     drop(all);
     run.complete(env);
+}
+
+// ---- the camera-data pass (#1004)
+
+/// Rows of camera data stored in one transaction (the rest when the pass ends).
+const EXIF_BATCH: usize = 50;
+
+/// One camera-data pass of a collection on the place function: a job per photo (`Want.exif`), so the photos on screen get theirs first.
+/// Facts are held and stored in batches of [`EXIF_BATCH`]; `after` runs once at the end (the work the pass did at its end), and `done`
+/// carries how many photos were read.
+struct ExifRun {
+    collection: String,
+    task: u64,
+    state: Mutex<ExifState>,
+    store: Box<dyn Fn(Vec<(String, storylight_ingest::capture::ExifFacts)>) + Send + Sync>,
+    after: Box<dyn Fn() + Send + Sync>,
+    done: Mutex<Option<tokio::sync::oneshot::Sender<usize>>>,
+}
+
+struct ExifState {
+    total: usize,
+    todo: HashSet<String>,
+    held: Vec<(String, storylight_ingest::capture::ExifFacts)>,
+    read: usize,
+}
+
+impl Run for ExifRun {
+    fn kind(&self) -> &'static str {
+        "exif"
+    }
+    fn collection(&self) -> &str {
+        &self.collection
+    }
+    fn task(&self) -> u64 {
+        self.task
+    }
+    fn lane(&self) -> Lane {
+        Lane::Collection
+    }
+    fn wants_exif(&self) -> bool {
+        true
+    }
+    fn record(&self, _photo: &str, _m: &lib::Measured, _env: &Env) -> (bool, bool) {
+        (false, false)
+    }
+    fn record_exif(&self, photo: &str, facts: Option<storylight_ingest::capture::ExifFacts>) -> (bool, bool) {
+        let (was, over, batch) = {
+            let mut st = lock(&self.state);
+            let was = st.todo.remove(photo);
+            if was {
+                if let Some(f) = facts {
+                    st.held.push((photo.to_string(), f));
+                    st.read += 1;
+                }
+            }
+            let batch = (st.held.len() >= EXIF_BATCH).then(|| std::mem::take(&mut st.held));
+            if was && st.todo.len() % 10 == 0 {
+                tasks::progress(self.task, st.total - st.todo.len());
+            }
+            (was, st.todo.is_empty(), batch)
+        };
+        if let Some(rows) = batch {
+            (self.store)(rows);
+        }
+        (was, was && over)
+    }
+    fn complete(&self, _env: &Env) {
+        let (rows, read) = {
+            let mut st = lock(&self.state);
+            (std::mem::take(&mut st.held), st.read)
+        };
+        if !rows.is_empty() {
+            (self.store)(rows);
+        }
+        (self.after)();
+        if let Some(tx) = lock(&self.done).take() {
+            let _ = tx.send(read);
+        }
+    }
+}
+
+/// Queue a camera-data job for each of `files` and say how many were read when the last is in (#1004, only with the ranked switch on).
+/// `store` takes the facts in batches; `after` runs once at the end. The task is `task` (its row in the Tasks panel).
+pub fn start_exif(
+    collection: &str,
+    files: &[PathBuf],
+    task: u64,
+    store: Box<dyn Fn(Vec<(String, storylight_ingest::capture::ExifFacts)>) + Send + Sync>,
+    after: Box<dyn Fn() + Send + Sync>,
+) -> tokio::sync::oneshot::Receiver<usize> {
+    begin_exif(&runtime().queue, collection, files, task, store, after)
+}
+
+fn begin_exif(
+    queue: &WorkQueue,
+    collection: &str,
+    files: &[PathBuf],
+    task: u64,
+    store: Box<dyn Fn(Vec<(String, storylight_ingest::capture::ExifFacts)>) + Send + Sync>,
+    after: Box<dyn Fn() + Send + Sync>,
+) -> tokio::sync::oneshot::Receiver<usize> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let run = Arc::new(ExifRun {
+        collection: collection.to_string(),
+        task,
+        state: Mutex::new(ExifState { total: files.len(), todo: files.iter().map(|p| p.to_string_lossy().into_owned()).collect(), held: Vec::new(), read: 0 }),
+        store,
+        after,
+        done: Mutex::new(Some(tx)),
+    });
+    launch(queue, run, files);
+    rx
 }
 
 // ---- the quality pass
@@ -1317,6 +1445,8 @@ struct Env {
     raw_clip: Box<dyn Fn(&Path) -> Option<lib::RawClip> + Send + Sync>,
     /// Fingerprints a frame (a grouping scan's job).
     fingerprint: Box<dyn Fn(&Path) -> Option<(lib::Frame, lib::Signature)> + Send + Sync>,
+    /// Reads a frame's camera facts (an exif job, #1004).
+    read_exif: Box<dyn Fn(&Path) -> Option<storylight_ingest::capture::ExifFacts> + Send + Sync>,
 }
 
 impl Env {
@@ -1329,6 +1459,7 @@ impl Env {
             publish: Box::new(crate::bus_bridge::publish),
             raw_clip: Box::new(|path| std::panic::catch_unwind(|| lib::raw_clip_job(path)).unwrap_or(None)),
             fingerprint: Box::new(lib::fingerprint_frame),
+            read_exif: Box::new(|path| std::panic::catch_unwind(|| storylight_ingest::capture::read_exif(path)).unwrap_or(None)),
         }
     }
 }
@@ -1441,19 +1572,20 @@ fn step(job: &Job, env: &Env) -> Option<StepOutcome> {
     } else {
         Vec::new()
     };
+    let exifs: Vec<Arc<dyn Run>> = if job.want.exif { registry().iter().filter(|r| r.wants_exif() && canon(r.collection()) == key).cloned().collect() } else { Vec::new() };
     let (scans, chores): (Vec<_>, Vec<_>) = runs.into_iter().partition(|r| r.wants_fingerprint());
     let scans = if job.want.signature { scans } else { Vec::new() };
     let chores = if wants_measure { chores } else { Vec::new() };
-    if scans.is_empty() && chores.is_empty() && !job.want.raw_blown {
+    if scans.is_empty() && chores.is_empty() && exifs.is_empty() && !job.want.raw_blown {
         return None;
     }
-    let kind = scans.first().or(chores.first()).map_or("rawcheck", |r| r.kind());
+    let kind = scans.first().or(chores.first()).or(exifs.first()).map_or("rawcheck", |r| r.kind());
     let mut throttled = Duration::ZERO;
     // The user is waiting for an Action or Open job: the health trickle holds
     // back background work, not that (principle 3).
     if job.lane > Lane::Open {
         let t = Instant::now();
-        (env.throttle)(scans.first().or(chores.first()).map_or(0, |r| r.task()));
+        (env.throttle)(scans.first().or(chores.first()).or(exifs.first()).map_or(0, |r| r.task()));
         throttled = t.elapsed();
     }
     if job.want.raw_blown {
@@ -1470,6 +1602,15 @@ fn step(job: &Job, env: &Env) -> Option<StepOutcome> {
         let item = (env.fingerprint)(Path::new(&job.photo));
         for run in scans {
             let (taken, over) = run.record_fingerprint(&job.photo, &item);
+            if taken && over {
+                finish(&run, env);
+            }
+        }
+    }
+    if !exifs.is_empty() {
+        let facts = (env.read_exif)(Path::new(&job.photo));
+        for run in exifs {
+            let (taken, over) = run.record_exif(&job.photo, facts.clone());
             if taken && over {
                 finish(&run, env);
             }
@@ -2056,6 +2197,7 @@ mod tests {
             publish: Box::new(move |_, v| published.lock().unwrap().push(v)),
             raw_clip: Box::new(|_| None),
             fingerprint: Box::new(|_| None),
+            read_exif: Box::new(|_| None),
         }
     }
 
@@ -2192,6 +2334,148 @@ mod tests {
         );
         eventually("the backlog to finish", || measured.load(SeqCst) == 60);
         workers.stop();
+    }
+
+    /// #1004: the camera-data pass is a job per photo: every photo is read once, the facts are stored in batches of 50 and the rest at the end,
+    /// the end work runs once, and the count is what was read (an unreadable photo is done, not stalled, and is not counted).
+    #[test]
+    fn exif_jobs_read_each_photo_store_in_batches_and_end_once() {
+        let names: Vec<String> = (0..120).map(|i| format!("e{i:03}.jpg")).collect();
+        let dir = folder("exifjobs", &names.iter().map(String::as_str).collect::<Vec<_>>());
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let mut env = stub_env(&published, &measured);
+        let r = reads.clone();
+        env.read_exif = Box::new(move |p| {
+            r.fetch_add(1, SeqCst);
+            (!p.to_string_lossy().ends_with("e007.jpg")).then(storylight_ingest::capture::ExifFacts::default)
+        });
+        let (q, env) = (WorkQueue::new(), Arc::new(env));
+        let (batches, ends) = (Arc::new(Mutex::new(Vec::<usize>::new())), Arc::new(AtomicUsize::new(0)));
+        let (b, e) = (batches.clone(), ends.clone());
+        let files: Vec<PathBuf> = names.iter().map(|n| Path::new(&dir).join(n)).collect();
+        let rx = std::cell::RefCell::new(begin_exif(&q, &dir, &files, 10_041, Box::new(move |rows| b.lock().unwrap().push(rows.len())), Box::new(move || {
+            e.fetch_add(1, SeqCst);
+        })));
+        let workers = Workers::start(&q, 2, {
+            let env = env.clone();
+            move |j| {
+                step(&j, &env);
+            }
+        });
+        eventually("the pass to end", || rx.borrow_mut().try_recv().map(|n| assert_eq!(n, 119, "119 read, the unreadable one not counted")).is_ok());
+        assert_eq!(reads.load(SeqCst), 120, "each photo read once");
+        assert_eq!(*batches.lock().unwrap(), vec![50, 50, 19], "batches of 50, the rest at the end");
+        assert_eq!(ends.load(SeqCst), 1, "the end work ran once");
+        workers.stop();
+    }
+
+    /// #1004: the photo on screen has its camera data read ahead of a backlog of the collection (by position, not time: #998).
+    #[test]
+    fn an_on_screen_photo_has_its_exif_read_ahead_of_the_backlog() {
+        const WORKERS: usize = 2;
+        let names: Vec<String> = (0..60).map(|i| format!("x{i:02}.jpg")).collect();
+        let dir = folder("exifahead", &names.iter().map(String::as_str).collect::<Vec<_>>());
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let taken = Arc::new(Mutex::new(Vec::<String>::new()));
+        let mut env = stub_env(&published, &measured);
+        let order = taken.clone();
+        env.read_exif = Box::new(move |p| {
+            order.lock().unwrap().push(p.file_name().unwrap().to_string_lossy().into_owned());
+            std::thread::sleep(Duration::from_millis(20));
+            Some(storylight_ingest::capture::ExifFacts::default())
+        });
+        let (q, env) = (WorkQueue::new(), Arc::new(env));
+        let files: Vec<PathBuf> = names.iter().map(|n| Path::new(&dir).join(n)).collect();
+        let rx = std::cell::RefCell::new(begin_exif(&q, &dir, &files, 10_042, Box::new(|_| {}), Box::new(|| {})));
+        let workers = Workers::start(&q, WORKERS, {
+            let env = env.clone();
+            move |j| {
+                step(&j, &env);
+            }
+        });
+        eventually("the backlog to be going", || taken.lock().unwrap().len() >= 4);
+        let before = taken.lock().unwrap().len();
+        q.reprioritise(|j| if j.photo.ends_with("x59.jpg") { (Lane::Open, 0) } else { (Lane::Collection, j.order) });
+        eventually("the on-screen photo to be read", || taken.lock().unwrap().iter().any(|n| n == "x59.jpg"));
+        let at = taken.lock().unwrap().iter().position(|n| n == "x59.jpg").unwrap();
+        assert!(at < before + 2 * WORKERS, "the on-screen photo was read {at}th, after {before} were already read (59th at the back of the line)");
+        eventually("the backlog to finish", || rx.borrow_mut().try_recv().is_ok());
+        workers.stop();
+    }
+
+    /// #1004 measurement (not a test): the camera data of the files listed in EXIF_BENCH_LIST (one path a line), read as today (EXIF_BENCH_MODE=off:
+    /// the folder pass's parallel reader) or as queue jobs (on: the real workers; the last 20 files are the screenful, at the Open lane; red: the
+    /// band held red, so only those 20 run). Prints seconds to the first 20 files read (off), to the screenful (on/red) and to all.
+    #[test]
+    #[ignore = "measurement: set EXIF_BENCH_LIST and EXIF_BENCH_MODE"]
+    fn exif_bench() {
+        let (Ok(list), Ok(mode)) = (std::env::var("EXIF_BENCH_LIST"), std::env::var("EXIF_BENCH_MODE")) else { return };
+        let files: Vec<PathBuf> = std::fs::read_to_string(list).unwrap().lines().filter(|l| !l.trim().is_empty()).map(PathBuf::from).collect();
+        let screen: HashSet<String> = files.iter().rev().take(20).map(|p| p.to_string_lossy().into_owned()).collect();
+        let t0 = Instant::now();
+        let line = if mode == "off" {
+            let first20 = Mutex::new(None::<f64>);
+            let n = lib::exif_read_files(&files, &|n| {
+                if n == 20 {
+                    *first20.lock().unwrap() = Some(t0.elapsed().as_secs_f64());
+                }
+            });
+            format!("off: {} files, first 20 read at {:.2} s, all {} read at {:.2} s", files.len(), first20.lock().unwrap().unwrap_or(f64::NAN), n, t0.elapsed().as_secs_f64())
+        } else {
+            let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+            let mut env = stub_env(&published, &measured);
+            let screen_left = Arc::new(AtomicUsize::new(screen.len()));
+            let screen_at = Arc::new(Mutex::new(None::<f64>));
+            let (sl, sa, sc) = (screen_left.clone(), screen_at.clone(), screen.clone());
+            env.read_exif = Box::new(move |p| {
+                let f = std::panic::catch_unwind(|| storylight_ingest::capture::read_exif(p)).unwrap_or(None);
+                if sc.contains(&*p.to_string_lossy()) && sl.fetch_sub(1, SeqCst) == 1 {
+                    *sa.lock().unwrap() = Some(t0.elapsed().as_secs_f64());
+                }
+                f
+            });
+            let (q, env) = (WorkQueue::new(), Arc::new(env));
+            if mode == "red" {
+                apply_band(&q, Band::Red, false);
+            }
+            let dir = files[0].parent().unwrap().to_string_lossy().into_owned();
+            let rx = std::cell::RefCell::new(begin_exif(&q, &dir, &files, 10_043, Box::new(|_| {}), Box::new(|| {})));
+            q.reprioritise(|j| if screen.contains(&j.photo) { (Lane::Open, 0) } else { (Lane::Collection, j.order) });
+            let workers = Workers::start(&q, lib::work::default_workers(), {
+                let env = env.clone();
+                move |j| {
+                    step(&j, &env);
+                }
+            });
+            let t = Instant::now();
+            while screen_at.lock().unwrap().is_none() && t.elapsed() < Duration::from_secs(600) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let at = screen_at.lock().unwrap().unwrap_or(f64::NAN);
+            let all = if mode == "red" {
+                f64::NAN
+            } else {
+                while rx.borrow_mut().try_recv().is_err() && t.elapsed() < Duration::from_secs(900) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                t0.elapsed().as_secs_f64()
+            };
+            workers.stop();
+            format!("{mode}: {} files, the screenful (20) read at {at:.2} s, all read at {all:.2} s", files.len())
+        };
+        println!("EXIF_BENCH {line}");
+        if let Ok(out) = std::env::var("EXIF_BENCH_OUT") {
+            use std::io::Write;
+            let _ = writeln!(std::fs::OpenOptions::new().create(true).append(true).open(out).unwrap(), "{line}");
+        }
+    }
+
+    /// #1004: with the switch off the camera data is read as today (one pass, `exif_pass`), not as queue jobs.
+    #[test]
+    fn exif_goes_through_the_queue_only_with_the_switch_on() {
+        assert!(!ranked_work_on(), "tests run with the switch off");
+        assert!(!exif_via_queue());
     }
 
     /// #382: a nearly-full disk keeps the queue's chores back exactly as red does (every pass writes the catalog or the caches), with the
