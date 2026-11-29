@@ -65,6 +65,7 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("dev_overview", Effects { reads: &[Store::Logs], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("ui_location_get", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("tasks_list", Effects { reads: &[Store::Tasks], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
+    ("auto_pending_list", Effects { reads: &[Store::Tasks], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("bus_publish", Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::PhotoFiles, Store::Window], kept: Kept::Decision, undo: Undo::Undoable }),
     ("bus_request", Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::PhotoFiles, Store::Window], kept: Kept::Decision, undo: Undo::Undoable }),
     ("timing_report", Effects { reads: &[], writes: &[Store::Logs], kept: Kept::Recomputable, undo: Undo::Not }),
