@@ -54,6 +54,9 @@ fn main() -> anyhow::Result<()> {
         }
         vp.load_decoded(&d)?;
         vp.params = PipelineParams::default();
+        if let Ok(ev) = std::env::var("EV") {
+            vp.params.exposure_ev = ev.parse().unwrap_or(0.0); // darken both renders so nothing clips
+        }
         for (label, m) in [("mhc", DemosaicMethod::Mhc), ("rcd", DemosaicMethod::Rcd)] {
             vp.demosaic_method = m;
             let fit = vp.export_fit_rgb8(FIT)?;
