@@ -3274,6 +3274,7 @@ fn main() {
             library_cmds::library_brackets,
             library_cmds::library_search,
             library_cmds::home_data,
+            library_cmds::home_gone,
             library_cmds::collection_image_counts,
             library_cmds::library_quality,
             library_cmds::library_exif,
