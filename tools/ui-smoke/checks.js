@@ -11968,6 +11968,10 @@
         const rows = [...document.querySelectorAll("#health-dropdown .hd-score")].map((e) => e.textContent);
         ok("a tick with no readable score blanks the open dropdown, not leaving the last numbers", rows.length === 4 && rows.every((t) => t === "\u2014"), JSON.stringify(rows));
         ok("...and the tooltip", /CPU \u2014 \u00b7 Memory \u2014/.test($("health-label").title), $("health-label").title);
+        // #993 (JW 284): the row that shows how much of the graphics card's memory Storylight uses is called "Graphics memory", in the dropdown and the hover text
+        const names = [...document.querySelectorAll("#health-dropdown .hd-name")].map((e) => e.textContent.trim());
+        ok("#993: the health menu's graphics row is 'Graphics memory', not 'GPU'", names.includes("Graphics memory") && !names.includes("GPU"), JSON.stringify(names));
+        ok("#993: ...and the hover text says Graphics memory", /Graphics memory \u2014/.test($("health-label").title) && !/GPU/.test($("health-label").title), $("health-label").title);
       } finally {
         $("health-dropdown").hidden = ddHiddenWas;
         lastHealthTick = tickWas;
