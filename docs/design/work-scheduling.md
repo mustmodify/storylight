@@ -621,18 +621,26 @@ switches per row either (JW 215): the behaviours below are derived from these fa
     own viewport, and `rendered://` (full view, 100% windows) has no red gate. A stale tile at red is left only for an
     edit that did not pass through Develop's viewport.
   The rules, at red:
-  - **A work-pool job's thread priority follows its place: place 1 normal; place 2 below normal until measured; place 3
-    below normal; places 4 to 7 as today** (the work pool's lowest priority, background mode where a chore has it).
-    Today every sl-work job runs at the lowest priority, whatever its place, so the open collection's own exif,
-    sharpness and previews crawl at red. The priority is set per job from its place when a worker takes it, and goes
-    back to the lowest when the job ends, the way decodes.rs already runs the current photo at normal and far entries
-    below normal. One table, one line per place. Behind STORYLIGHT_RANKED_WORK, so the flip is one change.
-    **Place 2's line is set by a measurement, not by this text** (Code Reviewer, 12-12): at normal, #1002 measured
-    +16 ms on the frame probe's p99 at red, about one frame at 60 Hz, which JW would see while scrolling. The harness
-    runs place 2's FREE kinds at below normal at red. Below normal is kept if the open collection's first screenful of
-    exif, sharpness and previews is done within JW 235's one to two seconds, and normal is chosen only if below normal
-    still crawls. Below normal is the safer default meanwhile. On-screen thumbnails through `thumb://` already decode at normal priority
-    (below normal only while the splash is up) and are unchanged: the +16 ms scrolling at red already has today.
+  - **A work-pool job's thread priority follows its place, with two real values: level with the other load (normal)
+    or under it (lowest).** Windows runs threads by strict priority, so against normal-priority load that fills the
+    machine, below normal gets the leftovers just as lowest does (FPA 3796; measured: sharpness at below normal at red
+    1.45 a second and 48 in 33 s, against 1.2 a second and 40 s at lowest; previews 1.1 against 1.0;
+    E:\research\1002\prio-below-normal\2026-11-22-1057). Below normal differs from lowest only against our own lowest
+    work, so the table does not use it.
+    - **Place 1: normal.** The photo in front, or one JW is waiting on: one job at a time, bounded.
+    - **Place 2: lowest (today) until normal is measured, then normal if it passes.** Today every sl-work job runs at
+      the lowest priority, so the open collection's own sharpness and previews crawl at red: 33-44 s for a screenful
+      of 48, against 4.4-4.9 s idle. Exif is fine either way (0.23 s for 48 at red). None of these draws a tile: sharpness
+      feeds the stacks' order and covers, and the preview makes opening a photo instant. So the test is against each
+      kind's own idle time, not JW 235's two seconds, which is about thumbnails and is met already (`thumb://` decodes
+      at normal: 48 in 0.4 s at red). **The test** (one harness window at red, 10 burners, 48 items, 3 runs; through
+      the Code Reviewer): sharpness and previews at normal. Normal is taken if a screenful finishes within twice its
+      idle time (about 10 s), at a frame-probe cost no worse than the thumbnail path's +16 ms on p99. Otherwise place 2
+      stays at lowest and the open collection's analysis waits for the band like the rest.
+    - **Places 3 to 7: lowest**, as today (background mode where a chore has it).
+    The priority is set per job when a worker takes it, and goes back to lowest when the job ends (a test pins it).
+    One table, one line per place; behind STORYLIGHT_RANKED_WORK, so the flip is one change. Until the test, the
+    table differs from today only in place 1.
   - **FREE and LIGHT kinds in places 3 to 7 run** at their lower priority: slowly at red, which is the point (another
     program asked for the machine).
   - **HEAVY in place 1 runs, one at a time; HEAVY in place 2 waits for yellow or better**, as today. Held at red, the
@@ -643,6 +651,20 @@ switches per row either (JW 215): the behaviours below are derived from these fa
     a tile at red, the cap is the fix: urgent items only, one at a time.
   - **Drawing, not band: not settled.** The harness always draws, so it can measure cost per frame but not whether JW
     is looking. The band gate stays; the idea is kept for when a measurement can tell.
+  - **A lock is held at normal** (FPA 3796 point 4). A lowest-priority job that holds the catalog writer
+    (`WriterGuard`) or a `tasks` permit stops running at red, and JW's own command or a place-1 job waits behind it;
+    Windows lifts a starved thread only after seconds, and the catalog's busy timeout is 5 s. Whoever holds the writer
+    or a permit runs at normal while holding it: raised on acquire, put back on drop, in one place each. A log line for
+    a write that waited over 100 ms (waited_ms, the band) comes first, so the before and after are on record. Today's
+    logs have no such line.
+  - **The frame over the load, not the work under it: measure first** (FPA 3796 point 3). At red the 10 burners cost
+    the frame probe 31-46 ms on p99; our place-2 work adds up to 16. The harness runs the probe thread at above normal
+    against the burners; if its red p99 falls near the idle 3 ms, raising our render thread is worth a plan. A plan must
+    say which frames JW sees come from where: the page's frames are drawn by WebView2's own processes, which our thread
+    priorities do not reach, and only Develop's viewport is drawn by our render thread. Any change to the window or
+    render thread's priority goes to the Code Reviewer as a plan and to JW before it is built.
+  - **Our builds** (FPA 3796 point 5): running cargo below normal would make this morning's kind of red ours to
+    avoid, not his. It changes the build script, so it is JW's call (the Code Reviewer's question 254).
   **Waiting on JW (store question 230): the gates and our own load.** The data say the holds should read the machine's
   load less Storylight's own share (own_cpu, in health.sample since A2), or the fill holds itself and cycles. He would
   notice it: background drawing and analysis would carry on while the pill is red, when the red is Storylight's own
