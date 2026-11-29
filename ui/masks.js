@@ -331,6 +331,7 @@ function newMaskOfKind(kind, masks) {
 /// Draw mask `which` (1-based; 0 = none) over the photo, as the view choice says (Off draws nothing).
 function setMaskOverlay(which) {
   maskOverlay = which;
+  maskGrab.cancel(); // any change of what is shown ends the wait (Show where pressed, the tab or the photo left): the real value goes out below
   renderMasksPanel.coverage = null;
   invoke("set_mask_overlay_style", { style: maskViewBits() }).catch(() => {});
   invoke("set_mask_overlay", { which: renderMasksPanel.view.mode === "off" ? 0 : which }).catch(() => {});
@@ -343,6 +344,38 @@ function setMaskOverlay(which) {
   });
   document.querySelectorAll(".mask-row[data-mask-row]").forEach((r) => r.classList.toggle("shown", +r.dataset.maskRow + 1 === maskOverlay));
 }
+
+const MASK_BACK_MS = 7000; // how long after the last slider change the shown mask comes back (JW 2026-11-29, store 235)
+
+/// A slider grabbed in the Masks tab hides the shown mask at once, without un-pressing Show where, and it comes back MASK_BACK_MS after the change is
+/// applied (the slider let go, or the value committed); another change inside the wait keeps it hidden and restarts the wait. Pressing Show where, or
+/// leaving the tab or the photo, ends the wait (setMaskOverlay does: it sends the real value). The wait is private to this closure; nothing is stored.
+/// Only the Masks tab's own sliders: the other tabs' have no overlay showing, as it goes off when the tab is left (develop.js).
+const maskGrab = (() => {
+  let timer = 0;
+  let hidden = false;
+  let held = false; // the pointer is down on a slider: no wait runs until it is let go
+  const sendBack = () => invoke("set_mask_overlay", { which: renderMasksPanel.view.mode === "off" ? 0 : maskOverlay }).catch(() => {});
+  const mine = (e) => {
+    const el = e.target;
+    return el && el.matches && el.matches("input[type=range], input[type=number]") && !!el.closest("#develop-controls") && developTab === "masks";
+  };
+  const stop = () => { clearTimeout(timer); timer = 0; };
+  const arm = () => {
+    stop();
+    timer = setTimeout(() => { timer = 0; if (hidden) { hidden = false; if (maskOverlay) sendBack(); } }, MASK_BACK_MS);
+  };
+  const grab = () => {
+    stop();
+    if (!maskOverlay) return;
+    if (!hidden) { hidden = true; invoke("set_mask_overlay", { which: 0 }).catch(() => {}); }
+  };
+  document.addEventListener("pointerdown", (e) => { if (mine(e)) { held = true; grab(); } }, true);
+  document.addEventListener("input", (e) => { if (mine(e)) { grab(); if (!held) arm(); } }, true);
+  document.addEventListener("change", (e) => { if (mine(e) && hidden && !held) arm(); }, true);
+  document.addEventListener("pointerup", () => { if (held) { held = false; if (hidden) arm(); } }, true);
+  return { cancel() { stop(); hidden = false; held = false; }, waiting: () => hidden };
+})();
 
 /// Hovering a row of the list shows that mask's overlay while the pointer is on it (JW 150 B); `which` is 1-based, 0 = the pointer left, back to
 /// the one pinned by Show where (or none). Nothing is stored: `maskOverlay` is the pinned one only.
@@ -671,25 +704,23 @@ function maskCardInner(m, i, head) {
     toolRowHtml(maskTools(m, i, head), maskToolRowOpts(i));
 }
 
-/// The tools of a mask's card, in this place's order (the first is the last to collapse): the list's row has the eye and the trash, the open card's
-/// header the eye, Show where, the trash and the X, which never collapses (JW 210, #903: the trash is in the header too, as in the list).
-/// (Show where, the overlay, stays a button there until JW settles the icons he asked about.)
+/// The tools of a mask's card, in this place's order (the first is the last to collapse, so with room for one icon it is Show where, #1010): Show where
+/// (the overlay), the eye (the mask's effect on/off) and the trash, in the list's rows and in the open card's header alike; the header's X never collapses
+/// (JW 210, #903: the trash is in the header too, as in the list). The eye keeps its meaning (JW 2026-11-29, store 234).
 function maskTools(m, i, head) {
   const live = m.enabled !== false;
   return [
+    { id: "where", icon: MASK_ICONS.where, label: MASK_WORDS.showWhere, pressedLabel: MASK_WORDS.hideWhere, tip: MASK_WORDS.showWhereTip, pressed: i + 1 === maskOverlay, attrs: `data-mask-where="${i}"`, cls: " mask-where" },
     { id: "eye", icon: live ? MASK_ICONS.eye : MASK_ICONS.eyeOff, label: live ? MASK_WORDS.eyeItemOn : MASK_WORDS.eyeItemOff, tip: live ? MASK_WORDS.eyeOn : MASK_WORDS.eyeOff, pressed: live, attrs: `data-mask-eye="${i}"`, cls: live ? " mask-eye" : " mask-eye off" },
-    head
-      ? { id: "where", icon: MASK_ICONS.where, label: MASK_WORDS.showWhere, pressedLabel: MASK_WORDS.hideWhere, tip: MASK_WORDS.showWhereTip, pressed: i + 1 === maskOverlay, attrs: `data-mask-where="${i}"`, cls: " mask-where" }
-      : null,
     { id: "del", icon: MASK_ICONS.trash, label: MASK_WORDS.delItem, tip: MASK_WORDS.trashTip, danger: true, attrs: `data-mask-del="${i}"` },
     ...(head ? [{ id: "close", icon: MASK_ICONS.close, label: MASK_WORDS.close, tip: MASK_WORDS.closeTip, pin: true, attrs: `id="mask-back"`, cls: " mask-close" }] : []),
-  ].filter(Boolean);
+  ];
 }
 
 const maskToolRowOpts = (i) => ({ id: String(i), rowCls: "mask-card-ctl", btnCls: "mask-ibtn", more: { attrs: `data-mask-more="${i}"`, cls: " mask-more", tip: MASK_WORDS.moreTip, icon: MASK_ICONS.more } });
 
 /// Wire the tool rows under `scope` (the list's rows, or the open card's header): the dots, and the icons that do not fit going into them. The
-/// menu's own items are Rename and Invert, with Show where first in the list (it has no icon there) and Delete mask last in the header.
+/// menu's own items are Rename and Invert (Show where is an icon in both places, and goes under the dots with the others when there is no room).
 function maskToolRows(scope, host) {
   scope.querySelectorAll("[data-toolrow]").forEach((root) => {
     const i = +root.dataset.toolrow;
@@ -700,7 +731,7 @@ function maskToolRows(scope, host) {
       fit: ".mask-card-bar",
       flex: ".mask-card-text",
       minFlex: 92, // 'Bright rocks' in full
-      max: head ? undefined : 2, // the list: two icons, then the dots (JW 150 B)
+      max: head ? undefined : 3, // the list: Show where, the eye and the trash, as many as fit, then the dots (JW 150 B, #1010)
       menuCls: "mask-menu",
       actAttr: "data-mask-act",
       items: () => maskMenuItems((developState.masks || [])[i] || m, i, head, host),
@@ -712,7 +743,6 @@ function maskToolRows(scope, host) {
 function maskMenuItems(m, i, head, host) {
   const run = (act) => () => maskMenuAct(act, i, head, host);
   return [
-    ...(head ? [] : [{ act: "where", label: i + 1 === maskOverlay ? MASK_WORDS.hideWhere : MASK_WORDS.showWhere, icon: MASK_ICONS.where, tip: MASK_WORDS.showWhereTip, run: run("where") }]),
     { act: "rename", label: MASK_WORDS.rename, icon: MASK_ICONS.rename, run: run("rename") },
     { act: "invert", label: MASK_WORDS.invertItem, icon: MASK_ICONS.invert, tip: MASK_WORDS.invertItemTip, checked: !!m.invert, run: run("invert") },
     ...(m.components.length > 1 ? [{ act: "flatten", label: MASK_WORDS.flatten, icon: MASK_ICONS.rename, tip: MASK_WORDS.flattenTip, run: run("flatten") }] : []),
@@ -722,7 +752,6 @@ function maskMenuItems(m, i, head, host) {
 function maskMenuAct(act, i, head, host) {
   const masks = developState.masks || [];
   if (!masks[i]) return;
-  if (act === "where") return setMaskOverlay(i + 1 === maskOverlay ? 0 : i + 1);
   if (act === "rename") {
     const input = host.querySelector(head ? ".mask-card-name[data-mk=name]" : `.mask-row-name[data-row-name="${i}"]`);
     if (input) { input.focus(); input.select(); }
@@ -845,6 +874,7 @@ function renderMasksPanel(host) {
   // a mask the AI made while the panel was open: it was asked for by a tile, so the panel opens it (#853)
   if (renderMasksPanel.pendingFrom != null && masks.length > renderMasksPanel.pendingFrom) {
     renderMasksPanel.drill = masks.length - 1;
+    setMaskOverlay(masks.length); // an opened mask shows where by default (#1010)
     renderMasksPanel.pendingFrom = null;
     renderMasksPanel.go = { from: null };
   }
@@ -1176,6 +1206,7 @@ function wireMasksPanel(host) {
       replaceMasks([...masks, newMaskOfKind(t.dataset.maskNew, masks)]);
       if (t.dataset.maskNew === "polygon") polyStart(developState.masks.length - 1, 0);
       renderMasksPanel.drill = developState.masks.length - 1;
+      setMaskOverlay(developState.masks.length); // a new mask shows where by default (#1010)
       renderMasksPanel.go = { from: t };
       renderMasksPanel(host);
     };
@@ -1189,6 +1220,7 @@ function wireMasksPanel(host) {
       if (e.target.closest("button, input")) return;
       maskHover(0);
       renderMasksPanel.drill = i;
+      setMaskOverlay(i + 1); // a picked mask shows where by default; Show where hides it (#1010)
       renderMasksPanel.go = { from: row };
       renderMasksPanel(host);
     });
