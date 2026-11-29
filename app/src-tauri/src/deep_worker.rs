@@ -374,8 +374,10 @@ impl Resources for Real {
         self.engine()?;
         // the GPU permit is held around the demosaic and the readback only, never across a tile
         let permit = tauri::async_runtime::block_on(tasks::acquire_as(tasks::Resource::GpuDecode, "deep-denoise", Some(&path)));
+        let raised = storylight_threads::normal_while_held(); // the holder of the GPU permit runs at normal while it holds it (#1005)
         let out = self.vp.as_ref().expect("engine made").demosaic_strip(rect);
         drop(permit);
+        drop(raised);
         out.ok_or_else(|| anyhow!("the graphics card could not make a strip of the raw"))
     }
 

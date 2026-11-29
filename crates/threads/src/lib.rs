@@ -137,9 +137,203 @@ pub fn restore_current_thread_priority() {
 #[cfg(not(windows))]
 pub fn restore_current_thread_priority() {}
 
+/// What [`normal_while_held`] puts back.
+enum Undo {
+    Nothing,
+    /// The ordinary priority the thread had (below normal -1, lowest -2).
+    Priority(i32),
+    /// The thread was in background mode (low CPU and I/O priority): the ordinary priority it has outside the mode.
+    Background(i32),
+}
+
+/// The calling thread's OS priority as Windows numbers it (-15 in background mode, -2 lowest, -1 below normal, 0 normal), for tests and logs; 0 elsewhere.
+#[cfg(windows)]
+pub fn current_priority() -> i32 {
+    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+    // SAFETY: GetCurrentThread is a pseudo-handle to the calling thread.
+    unsafe { GetThreadPriority(GetCurrentThread()) }
+}
+
+#[cfg(not(windows))]
+pub fn current_priority() -> i32 {
+    0
+}
+
+/// A thread that holds something others wait for (the catalog's writer, a tasks permit) runs at normal while it holds it, then goes back to
+/// what it was (#1005, §11.4): a lowest-priority job holding the lock otherwise stops running when the machine is busy, and whoever waits for the
+/// lock (JW's command, a place-1 job) waits behind it; Windows only boosts a starved thread after seconds, and the catalog's busy timeout is 5 s.
+///
+/// It reads the thread's own priority and puts THAT back, never a fixed lowest. A thread already at normal or above is left alone (so nested holds
+/// are no-ops). A thread in background mode has the mode ended for the hold and begun again after it. Dropped out of order (an outer raised guard
+/// before an inner no-op guard) it restores early; the guards are scoped, so the two call sites do not.
+pub struct NormalWhileHeld {
+    undo: Undo,
+}
+
+#[cfg(windows)]
+pub fn normal_while_held() -> NormalWhileHeld {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_MODE_BACKGROUND_END, THREAD_PRIORITY, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL,
+    };
+    // SAFETY: GetCurrentThread is a pseudo-handle to the calling thread; reading and setting its priority is always valid.
+    unsafe {
+        let me = GetCurrentThread();
+        let p = GetThreadPriority(me);
+        // THREAD_PRIORITY_ERROR_RETURN is i32::MAX: leave it alone, as at normal and above
+        if p >= THREAD_PRIORITY_NORMAL.0 {
+            return NormalWhileHeld { undo: Undo::Nothing };
+        }
+        if p < THREAD_PRIORITY_LOWEST.0 {
+            // background mode reports idle (-15): end it, which gives back the priority the thread had before it began
+            if SetThreadPriority(me, THREAD_MODE_BACKGROUND_END).is_err() {
+                return NormalWhileHeld { undo: Undo::Nothing };
+            }
+            let p0 = GetThreadPriority(me);
+            if p0 < THREAD_PRIORITY_NORMAL.0 {
+                let _ = SetThreadPriority(me, THREAD_PRIORITY_NORMAL);
+            }
+            return NormalWhileHeld { undo: Undo::Background(p0) };
+        }
+        let _ = SetThreadPriority(me, THREAD_PRIORITY_NORMAL);
+        NormalWhileHeld { undo: Undo::Priority(p) }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn normal_while_held() -> NormalWhileHeld {
+    NormalWhileHeld { undo: Undo::Nothing }
+}
+
+impl Drop for NormalWhileHeld {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_PRIORITY};
+            // SAFETY: as in normal_while_held.
+            unsafe {
+                let me = GetCurrentThread();
+                match self.undo {
+                    Undo::Nothing => {}
+                    Undo::Priority(p) => {
+                        let _ = SetThreadPriority(me, THREAD_PRIORITY(p));
+                    }
+                    Undo::Background(p0) => {
+                        let _ = SetThreadPriority(me, THREAD_PRIORITY(p0));
+                        let _ = SetThreadPriority(me, THREAD_MODE_BACKGROUND_BEGIN);
+                    }
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = &self.undo;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The calling thread's OS priority: -15 in background mode, -2 lowest, -1 below normal, 0 normal.
+    #[cfg(windows)]
+    fn priority_now() -> i32 {
+        use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+        // SAFETY: a pseudo-handle to the calling thread.
+        unsafe { GetThreadPriority(GetCurrentThread()) }
+    }
+
+    #[cfg(windows)]
+    fn on_a_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::spawn(f).join().unwrap()
+    }
+
+    /// #1005: a lowest thread runs at normal while it holds, and is lowest again after (its own value back, not a fixed one).
+    #[cfg(windows)]
+    #[test]
+    fn a_lowest_thread_holding_runs_at_normal_and_goes_back_to_lowest() {
+        let (before, inside, after) = on_a_thread(|| {
+            lowest_current_thread_priority();
+            let before = priority_now();
+            let g = normal_while_held();
+            let inside = priority_now();
+            drop(g);
+            (before, inside, priority_now())
+        });
+        assert_eq!((before, inside, after), (-2, 0, -2));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_below_normal_thread_goes_back_to_below_normal_not_to_lowest() {
+        let (inside, after) = on_a_thread(|| {
+            lower_current_thread_priority();
+            let g = normal_while_held();
+            let inside = priority_now();
+            drop(g);
+            (inside, priority_now())
+        });
+        assert_eq!((inside, after), (0, -1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_normal_thread_is_left_alone() {
+        let (inside, after) = on_a_thread(|| {
+            let g = normal_while_held();
+            let inside = priority_now();
+            drop(g);
+            (inside, priority_now())
+        });
+        assert_eq!((inside, after), (0, 0));
+    }
+
+    /// A background-mode thread (a chore thread: low CPU and I/O priority) has the mode ended for the hold and begun again after it.
+    #[cfg(windows)]
+    #[test]
+    fn a_background_mode_thread_is_ordinary_while_it_holds_and_in_the_mode_after() {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END};
+        let (before, inside, after) = on_a_thread(|| {
+            // SAFETY: a pseudo-handle to the calling thread.
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+            }
+            let before = priority_now();
+            let g = normal_while_held();
+            let inside = priority_now();
+            drop(g);
+            let after = priority_now();
+            // SAFETY: as above.
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+            }
+            (before, inside, after)
+        });
+        assert!(before < -2, "in background mode it reads idle: {before}");
+        assert_eq!(inside, 0, "ordinary and normal while it holds");
+        assert!(after < -2, "in the mode again after: {after}");
+    }
+
+    /// Nested holds: the inner one is a no-op, and the thread goes back to its own priority only when the outer one drops.
+    #[cfg(windows)]
+    #[test]
+    fn nested_holds_restore_at_the_outer_drop() {
+        let (inner_in, after_inner, after_outer) = on_a_thread(|| {
+            lowest_current_thread_priority();
+            let outer = normal_while_held();
+            let inner = normal_while_held();
+            let inner_in = priority_now();
+            drop(inner);
+            let after_inner = priority_now();
+            drop(outer);
+            (inner_in, after_inner, priority_now())
+        });
+        assert_eq!((inner_in, after_inner, after_outer), (0, 0, -2));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_guard_is_a_no_op_elsewhere() {
+        drop(normal_while_held());
+    }
 
     #[test]
     fn a_thread_gets_its_name_and_runs_its_work_and_hands_back_its_result() {

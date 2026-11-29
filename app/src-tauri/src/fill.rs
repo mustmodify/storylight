@@ -216,9 +216,11 @@ fn worker(cat: Arc<Catalog>) {
         if !item.urgent {
             tasks::trickle_for_item(tasks::Resource::GpuDecode);
         }
+        let raised = storylight_threads::normal_while_held(); // the holder of the GPU permit runs at normal while it holds it (#1005)
         let drawing = Instant::now();
         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rendered::render(&cat, &item.photo, rendered::LONG_EDGE)));
         drop(permit);
+        drop(raised);
         if item.urgent {
             // How long an edited photo's tile waited, and for what (#699): the log is where this gets measured.
             let (total, drew) = (item.queued.elapsed().as_millis(), drawing.elapsed().as_millis());

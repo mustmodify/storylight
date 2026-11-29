@@ -1497,6 +1497,8 @@ struct WriterGuard<'a> {
     checkpointer: &'a checkpoint::Checkpointer,
     /// The flight recorder's span (#763): how long the write connection was held.
     _held: storylight_flight::Guard,
+    /// The holder runs at normal while it holds (#1005); LAST, so it drops after the lock is released and the thread is never lowered while it still holds it.
+    _raised: storylight_threads::NormalWhileHeld,
 }
 
 impl std::ops::Deref for WriterGuard<'_> {
@@ -2100,7 +2102,7 @@ impl Catalog {
         drop(line);
         timing::note_wait(waiting_since.elapsed()); // #1005
         timing::acquired(asked);
-        WriterGuard { guard, checkpointer: &self.checkpointer, _held: storylight_flight::span("catalog.write", "catalog") }
+        WriterGuard { guard, checkpointer: &self.checkpointer, _held: storylight_flight::span("catalog.write", "catalog"), _raised: storylight_threads::normal_while_held() }
     }
 
     /// The write connection's guard, recovered if a panic inside a transaction
@@ -6220,6 +6222,32 @@ mod slow_write_tests {
     use std::sync::{Arc, Mutex};
 
     static SEEN: Mutex<Vec<timing::SlowWrite>> = Mutex::new(Vec::new());
+
+    /// #1005: a lowest-priority thread holding the catalog writer runs at normal while it holds it and at lowest again after: its own value, not a fixed one.
+    #[test]
+    fn a_low_priority_thread_runs_at_normal_while_it_holds_the_writer() {
+        let dir = std::env::temp_dir().join(format!("sl-raise-writer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("c.slcat"), None).unwrap();
+        let cat = Arc::new(cat);
+        let c2 = cat.clone();
+        let seen = std::thread::spawn(move || {
+            storylight_threads::lowest_current_thread_priority();
+            let before = storylight_threads::current_priority();
+            let w = c2.writer();
+            let inside = storylight_threads::current_priority();
+            drop(w);
+            (before, inside, storylight_threads::current_priority())
+        })
+        .join()
+        .unwrap();
+        if cfg!(windows) {
+            assert_eq!(seen, (-2, 0, -2), "lowest before, normal while it holds, lowest after");
+        }
+        drop(cat);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// #1005: a thread that waits over 100 ms for the writer is reported through the hook, with its own name; one that gets the lock at once
     /// is not. The hook is the process's, set only here.
