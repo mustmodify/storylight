@@ -18957,6 +18957,15 @@
           const m = sentTo("set_mask_overlay").length;
           await wait(7500);
           ok("leaving the tab in the wait cancels it (the mask stays off)", maskOverlay === 0 && sentTo("set_mask_overlay").length === m && lastWhich() === 0);
+          // leaving the photo cancels it too (the overlay is taken off as the photo changes)
+          setDevelopTab("masks"); toList(); host.querySelector('.mask-row[data-mask-row="0"]').click(); settleMasks();
+          const slider2 = host.querySelector("input[type=range]"); // (the card was drawn again: a new slider)
+          slider2.dispatchEvent(new Event("input", { bubbles: true })); slider2.dispatchEvent(new Event("change", { bubbles: true }));
+          ok("(hidden again by a change)", lastWhich() === 0 && maskOverlay === 1);
+          maskOverlayOff();
+          const p = sentTo("set_mask_overlay").length;
+          await wait(7500);
+          ok("leaving the photo in the wait cancels it: nothing is sent when its time comes", maskOverlay === 0 && sentTo("set_mask_overlay").length === p && lastWhich() === 0);
         } finally {
           developState.masks = savedMasks;
           setMaskOverlay(savedOverlay);
