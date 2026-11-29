@@ -245,6 +245,7 @@ fn set_waiting(id: u64, waiting: bool, reason: Option<&'static str>) {
                 reason: why,
                 on_screen_start: started_on_screen,
                 on_screen_end: on_screen(),
+                place_at_push: 0,
                 waited_ms: since.elapsed().as_secs_f64() * 1000.0,
                 ran_ms: None,
             });
@@ -613,6 +614,7 @@ pub async fn acquire_as(resource: Resource, kind: &'static str, photo: Option<&s
                     reason: "permit-busy",
                     on_screen_start,
                     on_screen_end,
+                    place_at_push: 0,
                     waited_ms,
                     ran_ms: None,
                 });
