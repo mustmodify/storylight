@@ -78,6 +78,16 @@ carries on. Every chunk writes when it started into its tables.md and run.json, 
 keeps the rows it wrote; its folder name is its start. Then `--merge folder1,folder2,folder3 --out E:\research\980` reads their results.csv
 and writes one `<stamp>-merged` folder with the rows together, one tables.md that lists each chunk, and the classes of the whole.
 
+## A red condition (#1002)
+
+`--red-burners N` (N CPU burner threads in a child process of the harness, normal priority) or `--red-cmd "<command>"` (looped like `--build-cmd`) add a third
+condition, `red`, after idle and build. Every step prints the machine's busy % and the processor band; a run's red steps are labelled `red` only when its
+probe-only baseline read red (the health score's own processor term, `storylight_metrics::processor_band`, red from about 76% busy); otherwise they are
+labelled `notred` and must never be read as red. tables.md has machine-busy % and own-CPU % columns. Items at red are slow (the kinds are starved at the lowest
+priority): use `--items 60` or fewer for the slow kinds. Each run folder also has `process-state.txt` (the harness's priority class and Windows power-throttling
+state before and after it opts out of Efficiency mode, and the count of powershell.exe processes) and every step has a `storylight_running` row (1 when JW's
+own storylight.exe ran during it: rerun that chunk).
+
 ## Adding a kind, and when to re-run
 
 A kind is a type that implements `Kind` (`runner.rs`): its name, how many workers it runs with in the app, and `run_item(i)`, which does
