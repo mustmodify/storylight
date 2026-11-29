@@ -11215,16 +11215,24 @@
           const anim = d ? d.querySelector(".loupe-scroll").getAnimations()[0] : null;
           samples.push({ open: !!d && document.body.classList.contains("loupe-open"), op: d ? parseFloat(getComputedStyle(d.querySelector(".loupe-scroll")).opacity) : -1, anim: anim ? { from: anim.effect.getKeyframes()[0].opacity, to: anim.effect.getKeyframes()[1].opacity, ms: anim.effect.getTiming().duration } : null, h: d ? d.getBoundingClientRect().height : -1, top: d ? d.getBoundingClientRect().top - gridTop() : -1, title: d ? d.querySelector(".loupe-title")?.textContent : "" });
         }, 8);
+        // the fade-in is an animation the page starts on the drawer's scroll box: take it when it is made (#1015). Polling for a running animation missed a
+        // 200 ms fade on a loaded machine (twice more in 12-13 runs); the call is there whatever the machine is doing.
+        const madeAnims = [];
+        const realAnimate = Element.prototype.animate;
+        Element.prototype.animate = function (keyframes, options) {
+          if (this.classList && this.classList.contains("loupe-scroll")) madeAnims.push({ from: keyframes[0].opacity, to: keyframes[keyframes.length - 1].opacity, ms: typeof options === "number" ? options : options && options.duration });
+          return realAnimate.call(this, keyframes, options);
+        };
         click("s1");
         // the fade-in is a running animation: wait for it, then let it finish
-        // read the animation the moment the wait sees it: the 8 ms sampler can miss a 200 ms fade on a loaded machine (#693)
         let seen = null;
         for (let i = 0; i < 150 && !seen; i++) {
           const an = drawer() ? drawer().querySelector(".loupe-scroll").getAnimations()[0] : null;
           if (an) seen = { from: an.effect.getKeyframes()[0].opacity, to: an.effect.getKeyframes()[1].opacity, ms: an.effect.getTiming().duration };
           else await wait(10);
         }
-        const fadeIn = seen ? { anim: seen } : samples.find((x) => x.anim);
+        Element.prototype.animate = realAnimate;
+        const fadeIn = madeAnims.length ? { anim: madeAnims[madeAnims.length - 1] } : seen ? { anim: seen } : samples.find((x) => x.anim);
         drawer().querySelector(".loupe-scroll").getAnimations().forEach((a) => a.finish());
         await wait(100);
         clearInterval(sampler);
