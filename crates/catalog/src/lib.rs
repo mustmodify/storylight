@@ -2095,8 +2095,10 @@ impl Catalog {
     fn writer(&self) -> WriterGuard<'_> {
         let asked = timing::requested();
         let line = timing::WriterWait::join();
+        let waiting_since = std::time::Instant::now();
         let guard = self.lock_conn();
         drop(line);
+        timing::note_wait(waiting_since.elapsed()); // #1005
         timing::acquired(asked);
         WriterGuard { guard, checkpointer: &self.checkpointer, _held: storylight_flight::span("catalog.write", "catalog") }
     }
@@ -6210,4 +6212,38 @@ fn failed_check_marker(db_path: &Path) -> PathBuf {
     let mut s = db_path.as_os_str().to_owned();
     s.push(".check-failed");
     PathBuf::from(s)
+}
+
+#[cfg(test)]
+mod slow_write_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    static SEEN: Mutex<Vec<timing::SlowWrite>> = Mutex::new(Vec::new());
+
+    /// #1005: a thread that waits over 100 ms for the writer is reported through the hook, with its own name; one that gets the lock at once
+    /// is not. The hook is the process's, set only here.
+    #[test]
+    fn a_slow_wait_for_the_writer_is_reported_with_the_waiting_threads_name() {
+        timing::set_slow_write_hook(|s| SEEN.lock().unwrap().push(s.clone()));
+        let dir = std::env::temp_dir().join(format!("sl-slow-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("c.slcat"), None).unwrap();
+        let cat = Arc::new(cat);
+        let _ = cat.writer(); // no wait: nothing is reported
+        assert!(SEEN.lock().unwrap().iter().all(|s| s.thread != "slow-writer-waiter"));
+        let held = cat.writer();
+        let c2 = cat.clone();
+        let waiter = std::thread::Builder::new().name("slow-writer-waiter".into()).spawn(move || { let _g = c2.writer(); }).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        drop(held);
+        waiter.join().unwrap();
+        let seen = SEEN.lock().unwrap().clone();
+        let mine: Vec<_> = seen.iter().filter(|s| s.thread == "slow-writer-waiter").collect();
+        assert_eq!(mine.len(), 1, "{seen:?}");
+        assert!(mine[0].waited_ms >= 200.0, "{:?}", mine[0]);
+        drop(cat);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

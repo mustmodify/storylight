@@ -44,6 +44,39 @@ impl Drop for WriterWait {
     }
 }
 
+/// A wait for the writer longer than this is reported (#1005: a low-priority job holding the lock, and a command or a place-1 job waiting behind it).
+pub const SLOW_WRITE_MS: f64 = 100.0;
+
+/// One slow wait for the writer: how long, and which thread waited.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlowWrite {
+    pub waited_ms: f64,
+    pub thread: String,
+}
+
+static SLOW_WRITE_HOOK: std::sync::OnceLock<Box<dyn Fn(&SlowWrite) + Send + Sync>> = std::sync::OnceLock::new();
+
+/// What the app does with a slow wait (it writes the `catalog.write.wait` line, adding the health band). Once per process. The catalog keeps no
+/// dependency on the log or the health monitor.
+pub fn set_slow_write_hook(hook: impl Fn(&SlowWrite) + Send + Sync + 'static) {
+    let _ = SLOW_WRITE_HOOK.set(Box::new(hook));
+}
+
+/// The report for a wait of `waited` by the thread called `thread`, when it is over [`SLOW_WRITE_MS`].
+pub(crate) fn slow_write(waited: std::time::Duration, thread: Option<&str>) -> Option<SlowWrite> {
+    let waited_ms = waited.as_secs_f64() * 1000.0;
+    (waited_ms > SLOW_WRITE_MS).then(|| SlowWrite { waited_ms, thread: thread.unwrap_or("?").to_string() })
+}
+
+/// `Catalog::writer` calls this with how long it waited for the lock: one comparison unless the wait was slow.
+pub(crate) fn note_wait(waited: std::time::Duration) {
+    if let Some(s) = slow_write(waited, std::thread::current().name()) {
+        if let Some(h) = SLOW_WRITE_HOOK.get() {
+            h(&s);
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Slot {
     requested_at: f64,
@@ -124,5 +157,16 @@ mod tests {
         drop(b);
         let (after, _) = writer_line(true);
         assert!(after < during, "they left the line: {after} after, {during} during");
+    }
+
+    /// #1005: only a wait over 100 ms is reported, with the waiting thread's name.
+    #[test]
+    fn only_a_wait_over_100_ms_is_a_slow_write() {
+        use std::time::Duration;
+        assert_eq!(slow_write(Duration::from_millis(100), Some("a")), None, "exactly the limit is not over it");
+        assert_eq!(slow_write(Duration::from_millis(5), None), None);
+        let s = slow_write(Duration::from_millis(250), Some("sl-work-2")).expect("over the limit");
+        assert_eq!((s.thread.as_str(), s.waited_ms.round() as u64), ("sl-work-2", 250));
+        assert_eq!(slow_write(Duration::from_millis(250), None).unwrap().thread, "?");
     }
 }
