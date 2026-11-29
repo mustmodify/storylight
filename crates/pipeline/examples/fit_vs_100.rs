@@ -1,0 +1,92 @@
+//! #1020 (measurement only, not for main): why is the fit picture 2-4% brighter than the 100% render of a dark frame?
+//!
+//! The same raw, default parameters, drawn as the fit picture (one pass, `export_fit_rgb8`) and at full size (`export_rgb8`), each with MHC
+//! and RCD. NO resampling is used to compare them: each picture is cut into the same 32 x 32 grid of cells (by fraction of the frame) and
+//! every cell is summed twice, as the 8-bit values the screen shows (`enc`) and as light (`lin`, the sRGB curve undone). Cells are binned
+//! by the fit picture's cell brightness, so the table says whether the gap grows with darkness, and whether it is a gap in light or only in
+//! the encoded numbers (averaging encoded values of a high-contrast cell is darker than averaging its light).
+//!
+//! Usage (through build.ps1): run --release -p storylight-pipeline --example fit_vs_100 -- <raw>...
+
+use storylight_pipeline::{CancelFlag, DemosaicMethod, PipelineParams, Viewport};
+
+const FIT: u32 = 1600;
+const G: usize = 32;
+/// Cell brightness bins on the fit picture (encoded luma, 0-255).
+const BINS: [(f64, f64); 5] = [(0.0, 8.0), (8.0, 24.0), (24.0, 64.0), (64.0, 128.0), (128.0, 256.0)];
+
+fn lin(v: u8) -> f64 {
+    let c = v as f64 / 255.0;
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+fn enc(l: f64) -> f64 {
+    let c = if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+    c * 255.0
+}
+
+/// Per cell: (sum of encoded G channel... no: of luma, sum of linear luma, pixel count).
+fn cells(rgb: &[u8], w: usize, h: usize) -> Vec<(f64, f64, f64)> {
+    let mut out = vec![(0.0, 0.0, 0.0); G * G];
+    for y in 0..h {
+        let cy = y * G / h;
+        for x in 0..w {
+            let p = &rgb[(y * w + x) * 3..][..3];
+            let e = 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+            let l = 0.2126 * lin(p[0]) + 0.7152 * lin(p[1]) + 0.0722 * lin(p[2]);
+            let c = &mut out[cy * G + x * G / w];
+            c.0 += e;
+            c.1 += l;
+            c.2 += 1.0;
+        }
+    }
+    out
+}
+
+fn main() -> anyhow::Result<()> {
+    let mut vp = Viewport::new_offscreen(FIT, FIT, wgpu::TextureFormat::Rgba8Unorm)?;
+    println!("file\tdemosaic\tbin_enc_luma\tcells\tfit_enc\tfull_enc\tenc_ratio\tfit_light\tfull_light\tlight_ratio\twhole_fit_enc\twhole_full_enc\twhole_fit_light\twhole_full_light");
+    for path in std::env::args().skip(1) {
+        let name = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("?").to_string();
+        let d = Viewport::decode_raw(std::path::Path::new(&path), None, &CancelFlag::default(), true)?;
+        vp.load_decoded(&d)?;
+        vp.params = PipelineParams::default();
+        for (label, m) in [("mhc", DemosaicMethod::Mhc), ("rcd", DemosaicMethod::Rcd)] {
+            vp.demosaic_method = m;
+            let fit = vp.export_fit_rgb8(FIT)?;
+            let fc = cells(&fit.rgb, fit.w as usize, fit.h as usize);
+            let full = vp.export_rgb8(2048, storylight_pipeline::EXPORT_TILE_MARGIN, &mut |_, _| true)?;
+            let uc = cells(&full.rgb, full.w as usize, full.h as usize);
+            let (mut wfe, mut wue, mut wfl, mut wul, mut n) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            for i in 0..G * G {
+                wfe += fc[i].0 / fc[i].2;
+                wue += uc[i].0 / uc[i].2;
+                wfl += fc[i].1 / fc[i].2;
+                wul += uc[i].1 / uc[i].2;
+                n += 1.0;
+            }
+            for (lo, hi) in BINS {
+                let (mut a, mut b, mut c2, mut d2, mut k) = (0.0, 0.0, 0.0, 0.0, 0.0);
+                for i in 0..G * G {
+                    let fe = fc[i].0 / fc[i].2;
+                    if fe >= lo && fe < hi {
+                        a += fe;
+                        b += uc[i].0 / uc[i].2;
+                        c2 += fc[i].1 / fc[i].2;
+                        d2 += uc[i].1 / uc[i].2;
+                        k += 1.0;
+                    }
+                }
+                if k == 0.0 {
+                    continue;
+                }
+                println!(
+                    "{name}\t{label}\t{lo}-{hi}\t{k}\t{:.2}\t{:.2}\t{:.4}\t{:.5}\t{:.5}\t{:.4}\t{:.2}\t{:.2}\t{:.5}\t{:.5}",
+                    a / k, b / k, b / a, c2 / k, d2 / k, d2 / c2, wfe / n, wue / n, wfl / n, wul / n
+                );
+            }
+            let _ = enc(0.5);
+        }
+    }
+    Ok(())
+}
