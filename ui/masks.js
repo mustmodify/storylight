@@ -200,6 +200,8 @@ const MASK_WORDS = {
   listHead: "Masks",
   tilesHead: "Add a mask",
   tilesAi: "From the photo",
+  tilesFace: "Face", // PLACEHOLDER until JW rules on the face-part words (store 240, #937)
+  faceTip: "Makes one mask of this part for each face it finds (see Tasks)", // placeholder, as above
   tilesHand: "By hand",
   close: "Close",
   closeTip: "Close this mask and go back to the list (Esc)",
@@ -249,10 +251,25 @@ const MASK_ICONS = {
   rename: maskIcon('<path d="M4 20h4l10.500 -10.500a2.828 2.828 0 1 0 -4 -4l-10.500 10.500v4"/><path d="M13.500 6.500l4 4"/>'),
   invert: maskIcon('<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>'),
   backdrop: maskIcon('<path d="M3 6h18"/><path d="M3 12q3 -3 6 0t6 0t6 0"/><path d="M3 18h18"/>'),
+  lips: maskIcon('<path d="M3 12q4 -5 9 -2q5 -3 9 2q-4 6 -9 6q-5 0 -9 -6z"/><path d="M3 12h18"/>'),
+  teeth: maskIcon('<path d="M4 8h16v4a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"/><path d="M9 8v6"/><path d="M12 8v6"/><path d="M15 8v6"/>'),
+  eyes: maskIcon('<path d="M2 12q10 -9 20 0q-10 9 -20 0z"/><circle cx="12" cy="12" r="2.500"/>'),
+  irises: maskIcon('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>'),
+  face_skin: maskIcon('<ellipse cx="12" cy="12" rx="7" ry="9"/><path d="M9 10h.01"/><path d="M15 10h.01"/><path d="M9.500 16q2.500 1.500 5 0"/>'),
   raster: maskIcon('<circle cx="12" cy="12" r="3"/><path d="M4 8v-2a2 2 0 0 1 2 -2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/>'),
 };
 
 /// The tiles, 3 across: what a click makes. AI ones ask the model (the existing develop.mask.add path); the hand-made ones start a rule.
+/// The face parts (#937), in the order of the tiles: `id` is the develop.mask.add group, `label` the word on the tile. PLACEHOLDER WORDS until JW rules (store 240):
+/// his answer is a change to this list and to MASK_WORDS.tilesFace / faceTip, nowhere else.
+const MASK_FACE_PARTS = [
+  { id: "lips", label: "Lips" },
+  { id: "teeth", label: "Teeth" },
+  { id: "eyes", label: "Eyes" },
+  { id: "irises", label: "Iris and pupil" },
+  { id: "face_skin", label: "Face skin" },
+];
+
 const MASK_TILES = [
   { id: "sky", label: "Sky", ai: true },
   { id: "subject", label: "Subject", ai: true },
@@ -262,6 +279,7 @@ const MASK_TILES = [
   { id: "building", label: "Building", ai: true },
   { id: "ground", label: "Ground", ai: true },
   { id: "backdrop", label: SMOOTH_BACKDROP_LABEL, ai: true }, // not a group of the model: one command makes the mask and puts Smooth on it (#908)
+  ...MASK_FACE_PARTS.map((f) => ({ id: f.id, label: f.label, ai: true, face: true })), // one mask per face, from the face mesh (#937)
   { id: "luminance", label: "Brightness" },
   { id: "hue", label: "Colour" },
   { id: "linear", label: "Linear gradient" },
@@ -910,10 +928,11 @@ function paintMasksPanel(host, masks, drill) {
   const full = masks.length >= MASK_MAX;
   const tile = (t) => {
     const noOther = t.id === "mask" && !masks.length;
-    return `<button type="button" class="mask-tile" data-mask-${t.ai ? "ai" : "new"}="${t.id}" data-tile="${t.id}"${full || noOther ? " disabled" : ""} title="${esc(full ? MASK_WORDS.tileFull : noOther ? MASK_WORDS.needMask : t.id === "backdrop" ? MASK_WORDS.backdropTip : t.ai ? MASK_WORDS.aiTip : MASK_WORDS.addTip)}">${MASK_ICONS[t.id] || ""}<span class="mask-tile-word">${esc(t.label)}</span><span class="mask-tile-note"></span></button>`;
+    return `<button type="button" class="mask-tile" data-mask-${t.ai ? "ai" : "new"}="${t.id}" data-tile="${t.id}"${full || noOther ? " disabled" : ""} title="${esc(full ? MASK_WORDS.tileFull : noOther ? MASK_WORDS.needMask : t.id === "backdrop" ? MASK_WORDS.backdropTip : t.face ? MASK_WORDS.faceTip : t.ai ? MASK_WORDS.aiTip : MASK_WORDS.addTip)}">${MASK_ICONS[t.id] || ""}<span class="mask-tile-word">${esc(t.label)}</span><span class="mask-tile-note"></span></button>`;
   };
   const tiles = `<div class="mask-tiles-wrap"><div class="mask-section-head">${MASK_WORDS.tilesHead}</div>` +
-    `<div class="mask-tiles-sub">${MASK_WORDS.tilesAi}</div><div class="mask-tiles">${MASK_TILES.filter((t) => t.ai).map(tile).join("")}</div>` +
+    `<div class="mask-tiles-sub">${MASK_WORDS.tilesAi}</div><div class="mask-tiles">${MASK_TILES.filter((t) => t.ai && !t.face).map(tile).join("")}</div>` +
+    `<div class="mask-tiles-sub">${MASK_WORDS.tilesFace}</div><div class="mask-tiles">${MASK_TILES.filter((t) => t.face).map(tile).join("")}</div>` +
     `<div class="mask-tiles-sub">${MASK_WORDS.tilesHand}</div><div class="mask-tiles">${MASK_TILES.filter((t) => !t.ai).map(tile).join("")}</div></div>`;
   host.innerHTML = MASKS_LIST_FIRST ? list + tiles : tiles + list;
   wireMasksPanel(host);

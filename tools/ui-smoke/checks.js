@@ -1952,7 +1952,7 @@
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
       ok("Masks is a group of Develop, with a dot only when the photo has masks", DEVELOP_TABS.some((t) => t.id === "masks") && !tabDirty("masks"));
-      ok("with none, the tab says so and offers the tiles (#853)", /No masks/.test(host.textContent) && !!host.querySelector('[data-mask-new="luminance"]') && host.querySelectorAll(".mask-tile").length === 14);
+      ok("with none, the tab says so and offers the tiles (#853)", /No masks/.test(host.textContent) && !!host.querySelector('[data-mask-new="luminance"]') && host.querySelectorAll(".mask-tile").length === 19);
 
       host.querySelector('[data-mask-new="luminance"]').click(); settleMasks();
       ok("The Brightness tile makes a brightness-range mask and opens it in the photo's edit: the highlights, with a soft edge, nothing adjusted yet",
@@ -2082,7 +2082,7 @@
       const host = document.getElementById("develop-controls");
       const tile = (id) => host.querySelector(`.mask-tile[data-tile="${id}"]`);
       const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); };
-      ok("fourteen tiles, three across: eight AI (the seven groups, then Smooth backdrop #908), six by hand (the order is the spec's)", host.querySelectorAll(".mask-tile").length === 14 && [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.selectorText === ".mask-tiles" && /repeat\(3,/.test(r.style.gridTemplateColumns)); } catch (e) { return false; } }) && ["sky", "subject", "person", "plants", "water", "building", "ground", "backdrop", "luminance", "hue", "linear", "radial", "polygon", "mask"].every((id, i) => host.querySelectorAll(".mask-tile")[i].dataset.tile === id));
+      ok("nineteen tiles, three across: eight AI (the seven groups, then Smooth backdrop #908), five face parts (#937), six by hand (the order is the spec's)", host.querySelectorAll(".mask-tile").length === 19 && [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => r.selectorText === ".mask-tiles" && /repeat\(3,/.test(r.style.gridTemplateColumns)); } catch (e) { return false; } }) && ["sky", "subject", "person", "plants", "water", "building", "ground", "backdrop", "lips", "teeth", "eyes", "irises", "face_skin", "luminance", "hue", "linear", "radial", "polygon", "mask"].every((id, i) => host.querySelectorAll(".mask-tile")[i].dataset.tile === id));
       ok("every tile has an icon and a word", [...host.querySelectorAll(".mask-tile")].every((t) => !!t.querySelector("svg.mask-ico") && t.querySelector(".mask-tile-word").textContent.trim().length > 0));
       ok("the list is above the tiles (one constant says which)", MASKS_LIST_FIRST === (host.querySelector(".mask-list").compareDocumentPosition(host.querySelector(".mask-tiles-wrap")) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
       ok("Combine masks is off while the photo has no mask", tile("mask").disabled);
@@ -2505,7 +2505,7 @@
       setDevelopTab("masks");
       const host = document.getElementById("develop-controls");
       const aiTile = (v) => host.querySelector(`.mask-tile[data-mask-ai="${v}"]`);
-      ok("the Masks tab has a tile for each of the seven AI groups, and the Smooth backdrop one (#908)", [...host.querySelectorAll(".mask-tile[data-mask-ai]")].map((t) => t.dataset.maskAi).join() === "sky,subject,person,plants,water,building,ground,backdrop");
+      ok("the Masks tab has a tile for each of the seven AI groups, and the Smooth backdrop one (#908)", [...host.querySelectorAll(".mask-tile[data-mask-ai]")].map((t) => t.dataset.maskAi).join() === "sky,subject,person,plants,water,building,ground,backdrop,lips,teeth,eyes,irises,face_skin");
       const b0 = sentTo("develop.backdrop.smooth.run").length, g0 = sentTo("develop.mask.add").length;
       aiTile("backdrop").click();
       const asked = sentTo("develop.backdrop.smooth.run").slice(b0);
@@ -2517,6 +2517,19 @@
       ok("a tile asks for that group of the open photo, once", sent.length === 1 && sent[0].args.payload.path === "E:/x/a.cr3" && sent[0].args.payload.group === "plants", JSON.stringify(sent));
       ok("...and the panel opens the new mask when it arrives", renderMasksPanel.pendingFrom === 0);
       renderMasksPanel.pendingFrom = null;
+      // #937: the face parts, under their own head, ask for their group of every face (no face number), once each
+      {
+        const heads = [...host.querySelectorAll(".mask-tiles-sub")].map((h) => h.textContent);
+        ok("#937: the face parts have a head of their own between the photo's groups and the hand-made ones", heads.join("|") === `${MASK_WORDS.tilesAi}|${MASK_WORDS.tilesFace}|${MASK_WORDS.tilesHand}`, heads.join("|"));
+        ok("...with the words from the one list that holds them (a ruling is a one-line change)", MASK_FACE_PARTS.map((f) => f.id).join() === "lips,teeth,eyes,irises,face_skin" && MASK_FACE_PARTS.every((f) => aiTile(f.id).querySelector(".mask-tile-word").textContent === f.label) && MASK_FACE_PARTS.map((f) => f.label).join() === "Lips,Teeth,Eyes,Iris and pupil,Face skin");
+        for (const f of MASK_FACE_PARTS) {
+          const k0 = sentTo("develop.mask.add").length;
+          aiTile(f.id).click();
+          const got = sentTo("develop.mask.add").slice(k0);
+          ok(`...${f.label} asks for that part of the open photo, once, for all its faces`, got.length === 1 && got[0].args.payload.path === "E:/x/a.cr3" && got[0].args.payload.group === f.id && got[0].args.payload.face === undefined, JSON.stringify(got));
+          renderMasksPanel.pendingFrom = null;
+        }
+      }
       currentDevelopPath = null;
       const n1 = sentTo("develop.mask.add").length;
       aiTile("sky").click();
