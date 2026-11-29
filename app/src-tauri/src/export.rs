@@ -48,6 +48,13 @@ static GATE: Mutex<Gate> = Mutex::new(Gate { held: None });
 static GATE_FREE: Condvar = Condvar::new();
 /// A taker that has waited this long gets a plain "busy" error, never an endless wait.
 const GATE_WAIT_CAP: Duration = Duration::from_secs(30);
+/// The shared command lane (every bus command is served by one thread, "lane:...") must not stall behind a long holder: flag presses and undo wait
+/// behind it. A lane taker (Auto on up to 3 photos, the WB eyedropper, a look match) waits this long, then gets an EXTRA engine that is dropped, not
+/// parked, when it is done, so the steady state stays one.
+#[cfg(not(test))]
+const LANE_PATIENCE: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const LANE_PATIENCE: Duration = Duration::from_millis(400);
 /// A wait for the gate over this is a log line naming the waiter and the holder.
 const GATE_LOG_MS: u128 = 100;
 
@@ -55,6 +62,8 @@ const GATE_LOG_MS: u128 = 100;
 /// cancel), the engine is parked again and the gate opens, so a taker can never leave it shut.
 pub(crate) struct EngineGuard {
     vp: Option<Viewport>,
+    /// Whether this guard holds the gate. A lane taker that ran out of patience holds an extra engine and not the gate.
+    owns: bool,
 }
 
 impl std::ops::Deref for EngineGuard {
@@ -70,17 +79,25 @@ impl std::ops::DerefMut for EngineGuard {
 }
 impl Drop for EngineGuard {
     fn drop(&mut self) {
-        if let Some(vp) = self.vp.take() {
-            park(vp);
+        match self.vp.take() {
+            Some(vp) if self.owns => park(vp),
+            Some(vp) => dropped("an extra engine made beside the held one, for a taker that could not wait", &vp),
+            None => {}
         }
-        open_gate();
+        if self.owns {
+            open_gate();
+        }
     }
 }
 impl EngineGuard {
     /// Hand the engine, still holding the photo `key`, to the window's keeper (full-view's next window reuses it); then the gate opens.
     fn keep_for_window(mut self, key: String) {
         if let Some(vp) = self.vp.take() {
-            keep_window_engine(key, vp);
+            if self.owns {
+                keep_window_engine(key, vp);
+            } else {
+                dropped("an extra engine made beside the held one, for a taker that could not wait", &vp);
+            }
         }
     }
 }
@@ -92,11 +109,13 @@ fn open_gate() {
 
 /// Wait for the engine to be free, then be its holder. A taker that already holds it on this thread (Auto Texture inside Auto, an export inside a
 /// render) would wait on itself forever, so it is refused by name instead. A wait over [`GATE_LOG_MS`] is logged with both names.
-fn acquire(kind: &'static str) -> Result<(), String> {
+fn acquire(kind: &'static str) -> Result<bool, String> {
     let me = std::thread::current().id();
     let t = Instant::now();
     let mut g = GATE.lock().unwrap_or_else(|e| e.into_inner());
     let mut last_holder = "";
+    let lane = std::thread::current().name().is_some_and(|n| n.starts_with("lane:"));
+    let patience = if lane { LANE_PATIENCE } else { GATE_WAIT_CAP };
     loop {
         match g.held {
             None => break,
@@ -105,7 +124,11 @@ fn acquire(kind: &'static str) -> Result<(), String> {
                     return Err(format!("the graphics engine is already held by {held_kind} on this thread; {kind} asked for it again (a nested take would wait on itself)"));
                 }
                 last_holder = held_kind;
-                let Some(left) = GATE_WAIT_CAP.checked_sub(t.elapsed()) else {
+                let Some(left) = patience.checked_sub(t.elapsed()) else {
+                    if lane {
+                        crate::applog::sys(&format!("offscreen engine: {kind} (on the command lane) waited {} ms for {held_kind} and makes an extra engine rather than stall every command", t.elapsed().as_millis()));
+                        return Ok(false);
+                    }
                     crate::applog::sys(&format!("offscreen engine: {kind} gave up after {} s waiting for {held_kind}", GATE_WAIT_CAP.as_secs()));
                     return Err(format!("{NO_GRAPHICS}: the graphics engine is busy with {held_kind}"));
                 };
@@ -119,7 +142,7 @@ fn acquire(kind: &'static str) -> Result<(), String> {
     if waited.as_millis() >= GATE_LOG_MS {
         crate::applog::sys(&format!("offscreen engine: {kind} waited {} ms for {last_holder}", waited.as_millis()));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// MB the engine's device holds, for the log ("?" when the driver does not say).
@@ -248,10 +271,12 @@ fn take_for(kind: &'static str, key: Option<&str>) -> Result<(EngineGuard, bool)
     assert_engine_lock_held();
     #[cfg(test)]
     trace("take_engine");
-    acquire(kind)?;
-    let mut guard = EngineGuard { vp: None }; // opens the gate again on any way out below
+    let owns = acquire(kind)?;
+    let mut guard = EngineGuard { vp: None, owns }; // opens the gate again on any way out below
     // both slots under both locks (KEPT first, as everywhere): a move from one to the other cannot be seen half done
-    let (kept, parked) = {
+    let (kept, parked) = if !owns {
+        (None, None) // an extra engine: the held one stays where it is
+    } else {
         let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
         let mut parked = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
         (kept.take(), parked.take())
@@ -1740,6 +1765,29 @@ mod tests {
         assert_eq!(ENGINES_MADE.load(SeqCst) - made0, 1, "one engine remade, once");
         drop(take_engine("again").expect("reused"));
         assert_eq!(ENGINES_MADE.load(SeqCst) - made0, 1, "and then reused");
+    }
+
+    /// #996: the shared command lane never stalls behind a long holder: after its patience it gets an EXTRA engine, which is dropped (not parked)
+    /// when it is done, so one engine is parked at the end and the holder is untouched.
+    #[test]
+    fn a_taker_on_the_command_lane_does_not_wait_forever_and_leaves_one_engine() {
+        let _own = engine_test_lock();
+        if !gpu_or_skip("a lane taker") {
+            return;
+        }
+        let holder = take_engine("long holder").expect("an engine");
+        let lane = std::thread::Builder::new().name("lane:test".into()).spawn(|| {
+            let t = Instant::now();
+            let extra = take_engine("lane taker").expect("an extra engine, not an error");
+            let waited = t.elapsed();
+            drop(extra);
+            waited
+        }).unwrap();
+        let waited = lane.join().unwrap();
+        assert!(waited >= LANE_PATIENCE && waited < Duration::from_secs(10), "it waited its patience, not the 30 s: {waited:?}");
+        assert!(!engine_parked(), "the extra engine was not parked beside the held one");
+        drop(holder);
+        assert!(engine_parked(), "the holder's engine is the one parked");
     }
 
     /// #996: two takers at once make ONE engine; the second waits for the first to give it back and then reuses it.
