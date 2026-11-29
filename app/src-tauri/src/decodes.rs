@@ -1105,6 +1105,7 @@ mod tests {
             disk_free: metric("disk_free", Score::from_points(4.0)),
             vram_pressure: metric("vram_pressure", Score::Unknown),
             available_memory,
+            cpu: Default::default(),
         };
         assert_eq!(available_from(None), UNSAMPLED_AVAILABLE, "no sample yet");
         assert_eq!(available_from(Some(&health(Score::Unknown, 0))), UNSAMPLED_AVAILABLE, "memory could not be read");

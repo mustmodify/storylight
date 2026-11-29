@@ -651,7 +651,7 @@ trait ScoreFor {
 impl ScoreFor for Health {
     fn score_for(&self, resource: Resource) -> Score {
         let own = match resource {
-            Resource::IndexCpu => self.processor.score,
+            Resource::IndexCpu => self.holds_processor_score(), // the machine less our own share (#1008)
             Resource::GpuDecode => self.vram_pressure.score,
             // A catalog write and plain I/O are bounded by the disk, not the CPU/GPU.
             Resource::CatalogWrite | Resource::Io => self.disk_free.score,
@@ -1448,7 +1448,18 @@ mod throttle_tests {
             disk_free: metric("disk_free", 4.0),
             vram_pressure: metric("vram_pressure", 4.0),
             available_memory: 0,
+            cpu: Default::default(),
         }
+    }
+    /// #1008: the holds' processor band is the machine less our own share; the whole machine's band is unchanged.
+    #[test]
+    fn the_chores_band_leaves_out_our_own_processor_share() {
+        let mut h = health(0.0, 3.65); // the machine alone is red
+        h.cpu = storylight_metrics::CpuShares { busy: 90.0, own: 40.0, own_page: 0.0, holds_read_others: true };
+        assert_ne!(band_in(&h, Resource::IndexCpu), Band::Red);
+        assert_eq!(h.processor.score.band(), Band::Red);
+        h.cpu.holds_read_others = false;
+        assert_eq!(band_in(&h, Resource::IndexCpu), Band::Red, "switch off: today's gate");
     }
     #[test]
     fn admits_when_healthy() {

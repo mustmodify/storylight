@@ -11972,6 +11972,14 @@
         const names = [...document.querySelectorAll("#health-dropdown .hd-name")].map((e) => e.textContent.trim());
         ok("#993: the health menu's graphics row is 'Graphics memory', not 'GPU'", names.includes("Graphics memory") && !names.includes("GPU"), JSON.stringify(names));
         ok("#993: ...and the hover text says Graphics memory", /Graphics memory \u2014/.test($("health-label").title) && !/GPU/.test($("health-label").title), $("health-label").title);
+        // #1008 (JW 291a): the CPU row says how much of the processor is Storylight's and how much is other programs'
+        const sub8 = (p, d) => ({ score: { points: p }, detail: d });
+        updateHealthPill({ score: 1.0, health: { processor: sub8(1.0, "80% busy across 12 cores"), memory: sub8(3.4, "ok"), disk_free: sub8(3.9, "ok"), vram_pressure: sub8(3.5, "ok"), cpu: { busy: 80, own: 30, own_page: 8, holds_read_others: true } } });
+        const cpuRow = [...document.querySelectorAll("#health-dropdown .hd-row")].find((r) => r.querySelector(".hd-name").textContent.trim() === "CPU");
+        ok("#1008: the CPU row reads 'Storylight N%, other programs M%'", cpuRow && cpuRow.querySelector(".hd-detail").textContent === "Storylight 38%, other programs 42%", cpuRow && cpuRow.querySelector(".hd-detail").textContent);
+        updateHealthPill({ score: 1.0, health: { processor: sub8(1.0, "80% busy across 12 cores"), memory: sub8(3.4, "ok"), disk_free: sub8(3.9, "ok"), vram_pressure: sub8(3.5, "ok") } });
+        const cpuRow0 = [...document.querySelectorAll("#health-dropdown .hd-row")].find((r) => r.querySelector(".hd-name").textContent.trim() === "CPU");
+        ok("#1008: ...and a tick without the split keeps the old detail", cpuRow0 && cpuRow0.querySelector(".hd-detail").textContent === "80% busy across 12 cores", cpuRow0 && cpuRow0.querySelector(".hd-detail").textContent);
       } finally {
         $("health-dropdown").hidden = ddHiddenWas;
         lastHealthTick = tickWas;
