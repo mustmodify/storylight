@@ -926,6 +926,10 @@ function paintTrained() {
   const why = !paintTrained.info.raw ? "Raw photos only" : !paintTrained.info.model ? "Model not installed" : "";
   box.checked = on;
   box.disabled = !!why && !on;
+  // The whole block is hidden while the model file is not on this machine (JW ticked it with no model and nothing happened); it comes back by itself
+  // once the model is bundled (the backend then says model: true). A photo whose saved edit already has it ON keeps it, so it can be switched off.
+  const block = box.closest(".dev-trained");
+  if (block) block.hidden = !paintTrained.info.model && !on;
   const line = document.getElementById("trained-line");
   if (!line) return;
   const states = { working: "Working on it…", waiting: "Waiting its turn…", ready: "Done", idle: why || "Starting…" };
