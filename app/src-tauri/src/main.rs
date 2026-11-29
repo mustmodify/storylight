@@ -3042,7 +3042,7 @@ fn main() {
                 {
                     let cat = catalog.clone();
                     let _ = crate::spawn::spawn_named("backup-age-check", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Normal, move || {
-                        std::thread::sleep(std::time::Duration::from_secs(45));
+                        crate::tasks::wait_after_splash_unless_red(); // was a fixed 45 s (#983 D2c): after the splash, and not while the processor is red
                         let age = cat.newest_backup_age();
                         let line = match age {
                             Some(a) => format!("newest catalog backup is {:.1} h old", a.as_secs_f64() / 3600.0),
@@ -3992,6 +3992,18 @@ mod catalog_check_start_tests {
     fn the_catalog_check_settles_on_the_splash_and_the_band_not_a_fixed_delay() {
         let src = include_str!("main.rs").replace("\r\n", "\n");
         let body = src.split("fn spawn_catalog_check(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(body.contains("wait_after_splash_unless_red()"), "it settles first");
+        assert!(!body.contains("thread::sleep"), "and does not sleep a fixed time");
+    }
+}
+
+#[cfg(test)]
+mod backup_age_start_tests {
+    /// #983 D2c: the startup backup-age check is Upkeep: it waits for the splash and rests while red, not a fixed 45 s.
+    #[test]
+    fn the_backup_age_check_settles_on_the_splash_and_the_band_not_a_fixed_delay() {
+        let src = include_str!("main.rs").replace("\r\n", "\n");
+        let body = src.split("\"backup-age-check\"").nth(1).unwrap().split("cat.newest_backup_age()").next().unwrap();
         assert!(body.contains("wait_after_splash_unless_red()"), "it settles first");
         assert!(!body.contains("thread::sleep"), "and does not sleep a fixed time");
     }
