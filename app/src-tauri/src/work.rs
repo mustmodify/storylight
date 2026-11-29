@@ -190,7 +190,7 @@ pub fn photo_on_screen(path: &str) -> Option<bool> {
     })
 }
 
-/// The place number (1 to 7) a photo's work stands in now, for the wait roll-up's `by_place` (#1014: a thumbnail's wait carried none, so every one counted as 0); 0 when
+/// The place number (1 to 7) a photo's work stands in now, for the wait roll-up's `by_place` (#1016: a thumbnail's wait carried none, so every one counted as 0); 0 when
 /// the page has not reported yet or there is no photo. The photo's collection is not known at a permit, so a photo that is not in front, in view, next
 /// or named by an assistant counts as place 6 (places 5 and 6 are not told apart there). Allocation-free: it is read on the hot path of every thumbnail request.
 pub fn photo_place_number(path: Option<&str>) -> u8 {
@@ -423,6 +423,15 @@ pub fn collection_on_screen(path: &str) -> Option<bool> {
 /// collection being looked at; a Develop message names its photo and leaves the
 /// collection as it was; a message for the home screen clears the collection. A
 /// message with none of these clears the open stack. Returns whether it changed.
+/// For tests in other modules that need a screen: the lock every test that sets the focus takes, and the page's report as the one place it is set.
+#[cfg(test)]
+pub(crate) static FOCUS_TEST: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn set_focus_for_test(payload: &serde_json::Value) {
+    set_focus(payload);
+}
+
 fn set_focus(payload: &serde_json::Value) -> bool {
     let list = |a: &serde_json::Value| -> Vec<String> {
         a.as_array().map(|v| v.iter().filter_map(|p| p.as_str()).map(canon).collect()).unwrap_or_default()
@@ -1830,7 +1839,7 @@ mod tests {
     /// The tests that set the process-wide focus take this, so they don't see each
     /// other's: that is every test that calls `set_focus` or `begin_scan` (which sets the
     /// focused collection), or its jobs are ranked against another test's screen (#603).
-    static FOCUS_TEST: Mutex<()> = Mutex::new(());
+    use super::FOCUS_TEST;
 
     /// #985 (A2): the page's report, read as A1's place function reads it: the Develop photo is Now, the open stack's frames and the tiles in
     /// view are on screen, the rest of the open collection is "this collection", any other is "elsewhere", work with no subject is upkeep.
@@ -2247,7 +2256,7 @@ mod tests {
         assert!(!canon_eq("c:/a", "c:/b") && !canon_eq("c:/a/b", "c:/a"));
     }
 
-    /// #1014: a thumbnail's wait is counted with the place of its photo: 2 on screen, 0 before the page reports or with no photo.
+    /// #1016: a thumbnail's wait is counted with the place of its photo: 2 on screen, 0 before the page reports or with no photo.
     #[test]
     fn the_place_number_of_a_photo_is_read_for_the_roll_up() {
         let _own = lock(&FOCUS_TEST);
