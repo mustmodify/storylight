@@ -1333,6 +1333,137 @@
   });
 
 
+  // --- #1011 (JW 12-13): Shift+arrows select a range, from the anchor, in the collection view's cards and in the drawer's frames ---
+  section("Shift+arrows select a range in the collection view", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, filter: flagFilter, sel: [...selectedGroupings], anchor: gridAnchor, libWas: onScreen("library") };
+    try {
+      setScreen("library");
+      openCollection = { path: "E:/x", name: "x" };
+      groupings = Array.from({ length: 12 }, (_, i) => ({ key: `g${i}`, uuid: `u-g${i}`, count: 1, seed: 1, frames: [{ filename: `g${i}-0.cr3`, path: `E:/x/g${i}-0.cr3` }] }));
+      setFlags({});
+      flagFilter = "all";
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      groupings.forEach((g) => wireGrouping(g));
+      selectedGroupings.clear();
+      gridAnchor = null;
+      const keys = () => [...selectedGroupings].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1))).join(",");
+      const key = (k, shift) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey: !!shift, bubbles: true, cancelable: true }));
+      const click = (k) => {
+        const stack = body.querySelector(`.grouping[data-key="${k}"] .stack`);
+        const at = { button: 0, pointerId: 31, bubbles: true, cancelable: true, clientX: 5, clientY: 5 };
+        stack.dispatchEvent(new PointerEvent("pointerdown", at));
+        stack.dispatchEvent(new PointerEvent("pointerup", at));
+      };
+      click("g2");
+      key("ArrowRight", true); key("ArrowRight", true); key("ArrowRight", true);
+      ok("#1011: click a card, Shift+Right x3 selects it and the three after it", keys() === "g2,g3,g4,g5", keys());
+      ok("...and the anchor stays where the click put it", gridAnchor === "g2");
+      key("ArrowLeft", true);
+      ok("Shift+Left once shrinks the range to three", keys() === "g2,g3,g4", keys());
+      key("ArrowLeft", true); key("ArrowLeft", true); key("ArrowLeft", true); key("ArrowLeft", true);
+      ok("past the anchor the range goes the other way round, from the anchor", keys() === "g0,g1,g2", keys());
+      key("ArrowRight");
+      ok("a plain arrow after a range leaves one card selected and moves the anchor to it", keys() === "g1" && gridAnchor === "g1", keys());
+      key("ArrowRight");
+      ok("a plain arrow moves one card, in the collection view too", keys() === "g2", keys());
+      click("g0");
+      key("ArrowLeft", true);
+      ok("Shift+Left at the first card stays put", keys() === "g0", keys());
+      click("g11");
+      key("ArrowRight", true);
+      ok("Shift+Right at the last card stays put", keys() === "g11", keys());
+      // Down: the card below, by the row the cards are laid out in
+      const cards = [...body.querySelectorAll(".grouping")];
+      const top0 = cards[0].getBoundingClientRect().top;
+      const cols = cards.findIndex((c) => Math.abs(c.getBoundingClientRect().top - top0) > 1);
+      if (cols > 0) {
+        click("g0");
+        key("ArrowDown", true);
+        const below = [...body.querySelectorAll(".grouping")].filter((c) => Math.abs(c.getBoundingClientRect().top - cards[cols].getBoundingClientRect().top) < 2);
+        const mid = (c) => c.getBoundingClientRect().left + c.getBoundingClientRect().width / 2;
+        const want = below.reduce((a, c) => (Math.abs(mid(c) - mid(cards[0])) < Math.abs(mid(a) - mid(cards[0])) ? c : a)).dataset.key;
+        const wantIdx = Number(want.slice(1));
+        ok("Shift+Down selects through the card below, a whole row", keys() === Array.from({ length: wantIdx + 1 }, (_, i) => `g${i}`).join(","), keys() + " want to " + want);
+        key("ArrowUp", true);
+        ok("Shift+Up back shrinks it to the anchor alone", keys() === "g0", keys());
+      } else {
+        ok("(the cards fit one row here: no Down check)", true);
+      }
+      // no anchor: Shift+arrow starts from the card the arrows are on
+      selectedGroupings.clear();
+      gridAnchor = null;
+      key("ArrowRight", true);
+      ok("with nothing selected Shift+Right selects the first card", keys() === "g0", keys());
+      // a flag filter: the range is the cards shown
+      for (const f of [...groupings[3].frames, ...groupings[4].frames]) flagMap[pathKey(f.path)] = -1;
+      flagFilter = "keep";
+      body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      groupings.forEach((g) => wireGrouping(g));
+      click("g2");
+      key("ArrowRight", true); key("ArrowRight", true);
+      ok("with a filter on, Shift+Right skips the hidden cards", keys() === "g2,g5,g6", keys());
+    } finally {
+      setFlags({});
+      flagFilter = saved.filter;
+      groupings = saved.groupings;
+      body.innerHTML = saved.html;
+      openCollection = saved.coll;
+      selectedGroupings.clear();
+      for (const k of saved.sel) selectedGroupings.add(k);
+      gridAnchor = saved.anchor;
+      if (!saved.libWas) setScreen("home");
+    }
+  });
+
+  section("Shift+arrows select a range in the drawer", () => {
+    const prevView = activeViewName();
+    const names = ["a", "b", "c", "d", "e", "f", "g"].map((n) => `${n}.cr3`);
+    const saved = { frames: loupeFrames, focus: focusFile, sel: frameSelection, anchor: frameAnchor };
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;left:0;top:0;width:450px;z-index:2147483000";
+    host.innerHTML = `<div class="stack-loupe"><div class="frame-panel"><div class="frame-grid" style="display:flex;flex-wrap:wrap;width:450px">${names
+      .map((n) => `<figure data-file="${n}" data-path="E:/x/${n}" style="width:100px;height:60px;flex:none;margin:0"></figure>`)
+      .join("")}</div></div></div>`;
+    document.body.appendChild(host);
+    try {
+      showView("library");
+      loupeFrames = names.map((n) => ({ filename: n, path: `E:/x/${n}` }));
+      const sel = () => names.filter((n) => frameSelection.has(n)).map((n) => n[0]).join("");
+      const key = (k, shift) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey: !!shift, bubbles: true }));
+      const start = (n) => { focusFile = n; frameSelection = new Set([n]); frameAnchor = n; };
+      start("b.cr3");
+      key("ArrowRight", true); key("ArrowRight", true); key("ArrowRight", true);
+      ok("#1011: Shift+Right x3 from b selects b, c, d, e", sel() === "bcde" && focusFile === "e.cr3", sel());
+      ok("...and the anchor stays on b", frameAnchor === "b.cr3");
+      key("ArrowLeft", true);
+      ok("Shift+Left once shrinks it to b, c, d", sel() === "bcd", sel());
+      start("b.cr3");
+      key("ArrowDown", true);
+      ok("Shift+Down from b selects through the frame below (rows are a b c d / e f g, so b..f)", sel() === "bcdef" && focusFile === "f.cr3", sel());
+      key("ArrowUp", true);
+      ok("Shift+Up shrinks it back to b alone", sel() === "b", sel());
+      key("ArrowRight", true); key("ArrowRight", true);
+      key("ArrowRight");
+      ok("a plain arrow leaves one frame selected and moves the anchor to it", sel().length === 1 && frameAnchor === focusFile, sel());
+      start("a.cr3");
+      key("ArrowLeft", true);
+      ok("Shift+Left at the first frame changes nothing", sel() === "a", sel());
+      start("g.cr3");
+      key("ArrowRight", true);
+      ok("Shift+Right at the last frame changes nothing", sel() === "g", sel());
+      frameAnchor = null; focusFile = "c.cr3"; frameSelection = new Set(["c.cr3"]);
+      key("ArrowRight", true);
+      ok("with no anchor Shift+arrow starts from the frame the cursor is on", sel() === "cd", sel());
+    } finally {
+      host.remove();
+      loupeFrames = saved.frames; focusFile = saved.focus; frameSelection = saved.sel; frameAnchor = saved.anchor;
+      if (prevView) showView(prevView);
+    }
+  });
+
   // --- the grid: shift-click selects the range, and the menu moves the selection to a new collection (#717) ---
   section("grid range select and move", () => {
     const body = document.getElementById("library-body");
@@ -11783,16 +11914,54 @@
         const mode = homeMixMode();
         const n = homeMixDrawn();
         ok("...screen_get is told the mix on screen, counted from what is drawn", n.recent + n.less_recent + n.older === tiers.length && !!mode && new RegExp(`${n.recent} from the most recent`).test(mode) && deriveScreen().mode === mode, JSON.stringify([n, mode]));
-        // a visit draws with a seed of its own
-        const seedsOf = () => window.__SL_CALLS.filter((c) => c.cmd === "home_data").map((c) => c.args.seed);
-        const before = seedsOf().length;
-        await showHome();
-        await showHome();
-        const seeds = seedsOf().slice(before);
-        ok("(#971) every visit of the run asks for Welcome with the SAME seed, so the tiles and their order are kept: the run's seed was chosen once", seeds.length === 2 && seeds.every((x) => Number.isSafeInteger(x) && x >= 0) && seeds[0] === seeds[1] && seeds[0] === homeRun.seed, JSON.stringify([seeds, homeRun.seed]));
-        const first = homeRun.seed;
-        await showHome();
-        ok("...and a third visit the same again (the seed is not drawn anew once chosen)", seedsOf().slice(-1)[0] === first && homeRun.seed === first);
+        // (#971, #1012) the run's first draw is the plan: later visits draw it as it is, and only what is gone is drawn again
+        const callsOf = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+        const wasRun = { ...homeRun }, wasCanned = { home_data: window.__SL_CANNED.home_data, home_gone: window.__SL_CANNED.home_gone };
+        try {
+          const planned = { ...data, recent_collections: [mk(1, "recent"), mk(3, "recent")], recent_photos: [] };
+          const moved = { ...data, recent_collections: [mk(4, "older"), mk(2, "less_recent"), mk(1, "recent")], recent_photos: [] };
+          const names = () => (homeNow().data.recent_collections || []).map((c) => c.path.split("/").pop()).join();
+          const tiles = () => [...document.querySelectorAll("#home-body .home-tile[data-t=coll]")];
+          Object.assign(homeRun, { seed: 0, plan: null, checking: false });
+          window.__SL_CANNED.home_data = planned;
+          window.__SL_CANNED.home_gone = [];
+          const h0 = callsOf("home_data").length, g0 = callsOf("home_gone").length;
+          await showHome();
+          await wait(40);
+          const seed = homeRun.seed;
+          ok("the run's first visit draws Welcome with a seed chosen once, and that answer is the plan", callsOf("home_data").length === h0 + 1 && Number.isSafeInteger(callsOf("home_data").slice(-1)[0].args.seed) && homeRun.plan !== null && names() === "recent1,recent3", names());
+          const firstTiles = tiles();
+          // the inputs move (a collection opened, a photo moved): a fresh draw would differ
+          window.__SL_CANNED.home_data = moved;
+          await showHome();
+          await showHome();
+          await wait(40);
+          ok("a later visit asks for no new draw, and shows the plan: the same tiles in the same order", callsOf("home_data").length === h0 + 1 && names() === "recent1,recent3" && homeRun.seed === seed, `${callsOf("home_data").length - h0} draws; ${names()}`);
+          ok("...and asks only what is gone, naming the plan's own collections and photos", callsOf("home_gone").length >= g0 + 1 && callsOf("home_gone").slice(-1)[0].args.collections.join() === "E:/Photography/Mix/recent1,E:/Photography/Mix/recent3" && callsOf("home_gone").slice(-1)[0].args.photos.length === 4, JSON.stringify(callsOf("home_gone").slice(-1)[0] && callsOf("home_gone").slice(-1)[0].args));
+          ok("...with nothing gone nothing is drawn again: the very same tile elements are still on the page", tiles().length === 2 && tiles().every((t, i) => t === firstTiles[i]));
+          // something is gone: one new plan, drawn once
+          window.__SL_CANNED.home_gone = ["E:/Photography/Mix/recent3"];
+          await showHome();
+          await wait(60);
+          ok("a visit that finds a collection gone draws the plan anew, once", callsOf("home_data").length === h0 + 2 && names() === "older4,less_recent2,recent1", `${callsOf("home_data").length - h0} draws; ${names()}`);
+          window.__SL_CANNED.home_gone = [];
+          await showHome();
+          await showHome();
+          await wait(40);
+          ok("...and that draw is the plan from then on", callsOf("home_data").length === h0 + 2 && names() === "older4,less_recent2,recent1");
+          // a check that fails leaves the plan
+          window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}) };
+          const keepPlan = homeRun.plan;
+          homeRun.checking = false;
+          window.__SL_CANNED.home_gone = null;
+          await showHome();
+          await wait(40);
+          ok("a gone check that comes back with nothing usable leaves the plan alone", homeRun.plan === keepPlan && callsOf("home_data").length === h0 + 2);
+        } finally {
+          Object.assign(homeRun, wasRun);
+          window.__SL_CANNED.home_data = wasCanned.home_data;
+          window.__SL_CANNED.home_gone = wasCanned.home_gone;
+        }
         // without tiers (an older answer, the stub's) the mix line says nothing
         SL.dispatch({ type: "fact/home.loaded", home: { ...data, recent_collections: [{ ...colls[0], tier: undefined }], recent_photos: [] } });
         renderHome();
@@ -12708,6 +12877,34 @@
       }
     } catch (e) {
       results.push({ name: "undo refreshes the open drawer (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #994: the raw check's rounds of quality/stale are one request, and none is dropped while a pass runs ---
+    try {
+      const savedColl = openCollection;
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      openCollection = { path: "E:/P/S", name: "S" };
+      const stale = (frames) => window.__SL_EMIT("bus://message", { topic: "quality/stale", payload: { collection: "E:/P/S", frames }, origin: "backend" });
+      const asks = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "library_quality" && c.args.path === "E:/P/S").map((c) => c.args.only);
+      qualityRunning.delete("E:/P/S");
+      const n0 = window.__SL_CALLS.length;
+      stale(["a.cr3"]); stale(["b.cr3"]); stale(["a.cr3", "c.cr3"]);
+      await sleep(300);
+      ok("#994: three stale rounds in a burst have not asked yet (they wait to be one request)", asks(n0).length === 0, JSON.stringify(asks(n0)));
+      await sleep(2000);
+      ok("...then they are ONE request over the union of their frames", asks(n0).length === 1 && JSON.stringify([...asks(n0)[0]].sort()) === '["a.cr3","b.cr3","c.cr3"]', JSON.stringify(asks(n0)));
+      const n1 = window.__SL_CALLS.length;
+      stale(["d.cr3"]);
+      await sleep(2000);
+      ok("a stale that arrives while that pass runs does not start a second one", asks(n1).length === 0, JSON.stringify(asks(n1)));
+      qualityDone("E:/P/S");
+      await sleep(10);
+      ok("...and is not dropped: it goes out when the pass ends", asks(n1).length === 1 && JSON.stringify(asks(n1)[0]) === '["d.cr3"]', JSON.stringify(asks(n1)));
+      qualityRunning.delete("E:/P/S");
+      qualityRerun.delete("E:/P/S");
+      openCollection = savedColl;
+    } catch (e) {
+      results.push({ name: "stale rounds (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the one preload-then-swap loader (review #40) --------------------

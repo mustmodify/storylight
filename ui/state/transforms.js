@@ -23,7 +23,7 @@
         stack: null, // the open stack's key
         view: "stacks", // "stacks" (the collection as stacks), "grid" or "bento" (#900: the drawer on the synthetic Grid stack, every photo the Filter lets through, laid out as a grid or a bento); kept in step with `stack` by lib() below
         photo: null, // the cursor (focusFile today); the previewed photo at level 3
-        selection: { stacks: [], photos: [], anchor: null, stackAnchor: null }, // anchor: the photo a range starts from; stackAnchor: the card a range of cards starts from
+        selection: { stacks: [], photos: [], anchor: null, stackAnchor: null, stackFocus: null }, // anchor: the photo a range starts from; stackAnchor: the card a range of cards starts from; stackFocus: the card the arrow keys are on (#1011)
         size: "m",
         sort: { collection: "time", stack: "time" },
         flagFilter: "all",
@@ -235,16 +235,17 @@
     // a different collection starts at the grid with nothing selected; the same one changes nothing
     v.library.collection === uuid
       ? same(v, d)
-      : same(lib(v, { collection: uuid, level: 1, stack: null, photo: null, selection: { stacks: [], photos: [], anchor: null, stackAnchor: null } }), d)
+      : same(lib(v, { collection: uuid, level: 1, stack: null, photo: null, selection: { stacks: [], photos: [], anchor: null, stackAnchor: null, stackFocus: null } }), d)
   );
   def("library.photo.move", (v, d, { path }) => same(lib(v, { photo: path }), d));
-  def("library.select", (v, d, { stacks, photos, anchor, stackAnchor }) => {
+  def("library.select", (v, d, { stacks, photos, anchor, stackAnchor, stackFocus }) => {
     const cur = v.library.selection;
     const next = with_(cur, {
       stacks: stacks === undefined || sameList(cur.stacks, stacks) ? cur.stacks : stacks.slice(),
       photos: photos === undefined || sameList(cur.photos, photos) ? cur.photos : photos.slice(),
       anchor: anchor === undefined ? cur.anchor : anchor,
       stackAnchor: stackAnchor === undefined ? cur.stackAnchor : stackAnchor,
+      stackFocus: stackFocus === undefined ? cur.stackFocus : stackFocus,
     });
     return same(lib(v, { selection: next }), d);
   });
