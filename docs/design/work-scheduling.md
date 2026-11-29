@@ -604,33 +604,47 @@ switches per row either (JW 215): the behaviours below are derived from these fa
   2026-08-23 rule ("no chores at red") in two ways: places 1 and 2 run at red (JW 235; how, decided from measurement
   per JW 211), and FREE and LIGHT kinds in places 3 to 7 run at red, LIGHT paced (JW's point 7). HEAVY kinds in places
   3 to 7 still wait at red.
-  **The rules for now: today's behaviour kept, plus JW 235. Red is not yet measured** (Tech Lead 2026-11-22, corrected
-  after the Fresh Perspective Agent's review, board 3768). #980's 12-12 run (E:\research\980\slice5-notes.md) had no
-  red condition: its "build" condition ran at 31% busy against 28% idle, both green (red needs about 76%). What it
-  does show, at green: thumbnail, preview, exif, sharpness, fingerprint and the catalog writes are FREE; Develop's decode
-  and the render fill are HEAVY (21-24 ms on the frame probe, about the same in both conditions); thumbnails are FREE up
-  to 4 workers, LIGHT at 6, HEAVY from 8. Until the real-red run (#1002), at red:
-  - **FREE kinds in places 1 and 2 run**, at today's 4 decode workers (D1 raises the count only at teal or green).
-    This is what meets JW 235: thumbnails arrive in the first second or two even at red.
-  - **HEAVY kinds in place 1 run, one at a time**: the photo JW is looking at or waiting on (Develop's decode, its
-    render). He asked for it; holding it would be the wait he complained of.
-  - **HEAVY kinds in place 2 wait** for yellow or better: the render fill of tiles on screen, which shows the camera's
-    own picture meanwhile. This is today's behaviour (the fill holds at red), kept, not yet backed by a red measurement.
-  - **Unclassified kinds keep today's gate**: stack scoring (bimodal in the run: HEAVY in half its idle runs, quiet in
-    the others) and Trained denoise (#933; not in the harness table; it takes its permit per strip, so one at a time is
-    not a two-minute hold).
-  **Open points for #1002 to settle** (FPA 3768):
-  - **Our own load.** The HEAVY kinds drive the band red by themselves (develop-decode 93-95% busy with its own share
-    62-64%; render-fill 82-83%, own 48-51%), so a place-2 gate on the band holds the fill on its own load and cycles.
-    The gate should probably read the machine's load less Storylight's own share (A2 put own_cpu in health.sample).
-  - **Drawing, not band.** The fill costs a frame about 22 ms whenever it runs, at green as much as at red. Gating
-    place-2 HEAVY on whether the page is drawing (a scroll or drag in the last few hundred ms, the shape
-    `develop_input::wait_for_quiet` has) in every band may fit the cost better than the band does.
-  - **A cap on the place-2 wait.** For an edited photo the tile shows the camera's picture without the edit for as long
-    as red lasts, and red can last minutes from other programs. After some seconds a waiting place-2 fill should run, one
-    at a time, unless an edited tile repaints on demand through `rendered://` anyway (to check).
-  Other limits: processor load only (red from memory, a full disk or the graphics card not measured); a hot cache on one
-  drive (E:). A rule change from #1002 that JW would notice goes to him as a question first.
+  **The determination, from the real-red run** (Tech Lead 2026-11-22, from #1002: E:\research\1002\notes.md, board
+  3788). Load: 10 normal-priority burner threads, the machine 98-100% busy, red on the processor score; the harness
+  refused the red label to any step whose own baseline was not red. #980's 12-12 run had no red (31% busy) and is read
+  for green only. What red showed:
+  - **FREE stays FREE at red, but starves at the lowest priority.** Thumbnail, preview, exif, sharpness and fingerprint
+    cost the frame next to nothing at red (probe p99 within about 0 to +14 ms of the red baseline). At the work pool's
+    lowest thread priority they crawl: thumbnails 6-15 a second (204 idle), the first 48 in 3-13 s; previews and
+    sharpness about 1 a second. The same thumbnails at normal priority: 112 a second, the first 48 in 0.4 s, +16 ms on
+    the probe's p99 while they run (LIGHT, briefly). The starving is the priority, not the work.
+  - **HEAVY stays HEAVY.** Develop's decode and the render fill: +13 to +16 ms on the probe at red, about what they cost
+    at green (#980: +22 ms); 5 and 19 s an item at red (1.2 and 3.2 s idle).
+  - **Our own load is a large part of red.** Alone on an idle machine, develop-decode reads 87% busy (own 39%), the fill
+    89% (own 37%), sharpness and preview 33% own: red by themselves. Less their own share the machine reads about 50%.
+  - **Edited tiles don't wait on the fill** (fill.rs, #699): an edit in Develop repaints its tile at once from Develop's
+    own viewport, and `rendered://` (full view, 100% windows) has no red gate. A stale tile at red is left only for an
+    edit that did not pass through Develop's viewport.
+  The rules, at red:
+  - **Places 1 and 2 run at normal thread priority; place 3 below normal; places 4 to 7 as today** (the work pool's
+    lowest priority, background mode where a chore has it). Today every sl-work job runs at the lowest priority,
+    whatever its place, so the open collection's own exif, sharpness and previews crawl at red. The priority is set per
+    job from its place when a worker takes it, the way decodes.rs already runs the current photo at normal and far
+    entries below normal. Places 1 and 2 are bounded (a screenful, the photo in front), so the cost is the measured
+    +16 ms for well under a second. On-screen thumbnails through `thumb://` already decode at normal priority (below
+    normal only while the splash is up) and are unchanged. Behind STORYLIGHT_RANKED_WORK, so the flip is one change.
+  - **FREE and LIGHT kinds in places 3 to 7 run** at their lower priority: slowly at red, which is the point (another
+    program asked for the machine).
+  - **HEAVY in place 1 runs, one at a time; HEAVY in place 2 waits for yellow or better**, as today. Held at red, the
+    fill would take about 19 s a tile and cost the frame what it costs anywhere.
+  - **Unclassified kinds keep today's gate**: stack scoring (still noisy: +47 ms on a baseline that moved) and Trained
+    denoise (not measured; it takes its permit per strip).
+  - **No cap on the place-2 wait.** The edited-tile case it guarded is narrow (above). If JW sees an edit missing from
+    a tile at red, the cap is the fix: urgent items only, one at a time.
+  - **Drawing, not band: not settled.** The harness always draws, so it can measure cost per frame but not whether JW
+    is looking. The band gate stays; the idea is kept for when a measurement can tell.
+  **Waiting on JW (store question 230): the gates and our own load.** The data say the holds should read the machine's
+  load less Storylight's own share (own_cpu, in health.sample since A2), or the fill holds itself and cycles. He would
+  notice it: background drawing and analysis would carry on while the pill is red, when the red is Storylight's own
+  doing. Recommended: the holds look at other programs' load; the pill keeps showing the whole machine. Until his
+  answer, the holds read the whole machine, as today.
+  Other limits: processor load only (red from memory, a full disk or the graphics card not measured); one load shape (a
+  build is burstier); a hot cache on one drive (E:); small samples (2-3 runs).
 - **Decoration is not work.** The splash's field is not in the line. (Home's aurora is gone: #990, JW 12-11.)
 - **Step 0's verdict per kind (§10)** still holds and maps onto the places: exif and sharpness for what is open are
   place 2; stats for elsewhere is place 6; the sweeps are place 7.
