@@ -621,13 +621,18 @@ switches per row either (JW 215): the behaviours below are derived from these fa
     own viewport, and `rendered://` (full view, 100% windows) has no red gate. A stale tile at red is left only for an
     edit that did not pass through Develop's viewport.
   The rules, at red:
-  - **Places 1 and 2 run at normal thread priority; place 3 below normal; places 4 to 7 as today** (the work pool's
-    lowest priority, background mode where a chore has it). Today every sl-work job runs at the lowest priority,
-    whatever its place, so the open collection's own exif, sharpness and previews crawl at red. The priority is set per
-    job from its place when a worker takes it, the way decodes.rs already runs the current photo at normal and far
-    entries below normal. Places 1 and 2 are bounded (a screenful, the photo in front), so the cost is the measured
-    +16 ms for well under a second. On-screen thumbnails through `thumb://` already decode at normal priority (below
-    normal only while the splash is up) and are unchanged. Behind STORYLIGHT_RANKED_WORK, so the flip is one change.
+  - **A work-pool job's thread priority follows its place: place 1 normal; place 2 below normal until measured; place 3
+    below normal; places 4 to 7 as today** (the work pool's lowest priority, background mode where a chore has it).
+    Today every sl-work job runs at the lowest priority, whatever its place, so the open collection's own exif,
+    sharpness and previews crawl at red. The priority is set per job from its place when a worker takes it, and goes
+    back to the lowest when the job ends, the way decodes.rs already runs the current photo at normal and far entries
+    below normal. One table, one line per place. Behind STORYLIGHT_RANKED_WORK, so the flip is one change.
+    **Place 2's line is set by a measurement, not by this text** (Code Reviewer, 12-12): at normal, #1002 measured
+    +16 ms on the frame probe's p99 at red, about one frame at 60 Hz, which JW would see while scrolling. The harness
+    runs place 2's FREE kinds at below normal at red. Below normal is kept if the open collection's first screenful of
+    exif, sharpness and previews is done within JW 235's one to two seconds, and normal is chosen only if below normal
+    still crawls. Below normal is the safer default meanwhile. On-screen thumbnails through `thumb://` already decode at normal priority
+    (below normal only while the splash is up) and are unchanged: the +16 ms scrolling at red already has today.
   - **FREE and LIGHT kinds in places 3 to 7 run** at their lower priority: slowly at red, which is the point (another
     program asked for the machine).
   - **HEAVY in place 1 runs, one at a time; HEAVY in place 2 waits for yellow or better**, as today. Held at red, the
