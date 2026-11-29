@@ -1800,6 +1800,11 @@
       const sent = sentTo("set_params").slice(-1)[0];
       ok("the render is sent the masks with the rest of the edit", !!sent && Array.isArray(sent.args.edit.masks) && sent.args.edit.masks.length === 1 && sent.args.edit.masks[0].local.exposure === 1.25, JSON.stringify(sent && sent.args.edit.masks));
 
+      // #1010: the eye is Show where, and a mask that was just added already shows where (the default); the eye turns it off and on
+      const ov0 = sentTo("set_mask_overlay").slice(-1)[0];
+      ok("a new mask shows where at once (the first mask is 1), with the eye pressed", maskOverlay === 1 && !!ov0 && ov0.args.which === 1 && host.querySelector("[data-mask-where]").classList.contains("on") && host.querySelector("[data-mask-where]").getAttribute("aria-pressed") === "true");
+      host.querySelector("[data-mask-where]").click();
+      ok("the eye turns Show where off: the backend is told no mask", maskOverlay === 0 && sentTo("set_mask_overlay").slice(-1)[0].args.which === 0 && host.querySelector("[data-mask-where]").getAttribute("aria-pressed") === "false");
       host.querySelector("[data-mask-where]").click();
       const ov = sentTo("set_mask_overlay").slice(-1)[0];
       ok("Show where draws the mask red (the first mask is 1), and the button is pressed", maskOverlay === 1 && !!ov && ov.args.which === 1 && host.querySelector("[data-mask-where]").classList.contains("on") && host.querySelector("[data-mask-where]").getAttribute("aria-pressed") === "true");
@@ -1819,7 +1824,8 @@
           ok("a shown mask starts as the heat map with the photo under it greyed", renderMasksPanel.view.mode === "heat" && renderMasksPanel.view.grey === true && maskViewBits() === 3, JSON.stringify(renderMasksPanel.view));
           renderMasksPanel(host);
           ok("...and the list shows the switch with its legend (heat only)", host.querySelectorAll(".mask-view [data-mv]").length === 3 && !!host.querySelector(".mask-legend") && !!host.querySelector("[data-mv-grey]:checked"));
-          menuAct(host.querySelector('.mask-row[data-mask-row="0"] [data-mask-more]'), "where");
+          setMaskOverlay(0); // (an opened mask shows where by default, #1010; here the list starts with nothing pinned)
+          host.querySelector('.mask-row[data-mask-row="0"] [data-mask-where]').click();
           ok("Show where sends the style (heat + grey = 3) and the mask", style() === 3 && shownWhich() === 1, `${style()} ${shownWhich()}`);
           host.querySelector('[data-mv="solid"]').click();
           ok("Solid sends style 0 (the plain red) for the mask still shown, and the legend goes", style() === 0 && shownWhich() === 1 && !host.querySelector(".mask-legend"), `${style()} ${shownWhich()}`);
@@ -1958,9 +1964,10 @@
       nameBox.dispatchEvent(new Event("change", { bubbles: true }));
       ok("a name is edited in the list", developState.masks[0].name === "Highlights");
       const row0 = host.querySelector('.mask-row[data-mask-row="0"]');
-      ok("a list row is its thumbnail, name and kind, then the eye, the trash and the three dots, and no Show button", !!row0.querySelector("[data-mask-eye]") && !!row0.querySelector("[data-mask-del]") && !!row0.querySelector("[data-mask-more]") && !row0.querySelector("[data-mask-where], [data-mask-show]") && !/\bShow\b/.test(row0.textContent));
+      ok("a list row is its thumbnail, name and kind, then the eye (Show where), the trash and the three dots; the on/off switch is under the dots (#1010)", !!row0.querySelector("[data-mask-where]") && !!row0.querySelector("[data-mask-del]") && !!row0.querySelector("[data-mask-more]") && !!row0.querySelector("[data-mask-eye]") && !row0.querySelector("[data-mask-show]") && [...row0.querySelectorAll("[data-tr]")].map((b) => b.dataset.tr).join() === "where,del,eye", [...row0.querySelectorAll("[data-tr]")].map((b) => b.dataset.tr + (b.hidden ? "(hidden)" : "")).join());
       // hovering a row shows that mask's overlay while the pointer is on it, and puts back what was pinned when it leaves
       const ovs = () => sentTo("set_mask_overlay");
+      setMaskOverlay(0); // (a mask just opened shows where by default, #1010: this is about hovering with nothing pinned)
       const nov = ovs().length;
       row0.dispatchEvent(new Event("mouseenter"));
       ok("hovering a row draws that mask's overlay (1 for the first), and pins nothing", ovs().length === nov + 1 && ovs().slice(-1)[0].args.which === 1 && maskOverlay === 0);
@@ -1969,7 +1976,7 @@
       // the three dots: the list's menu holds Show where, Rename and Invert
       row0.querySelector("[data-mask-more]").click();
       const items = () => [...document.querySelectorAll(".mask-menu [data-mask-act]")].map((b) => b.dataset.maskAct).join();
-      ok("a row's three dots open a menu of Show where, Rename and Invert", items() === "where,rename,invert" && document.querySelectorAll(".mask-menu").length === 1 && row0.querySelector("[data-mask-more]").getAttribute("aria-expanded") === "true", items());
+      ok("a row's three dots open a menu of Rename and Invert (Show where is the eye; the on/off switch joins them when the row is narrow)", items() === "rename,invert" && document.querySelectorAll(".mask-menu").length === 1 && row0.querySelector("[data-mask-more]").getAttribute("aria-expanded") === "true", items());
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       ok("Esc closes the menu and nothing else", !document.querySelector(".mask-menu") && !!host.querySelector(".mask-list") && renderMasksPanel.drill === -1);
       row0.querySelector("[data-mask-more]").click();
@@ -1978,12 +1985,11 @@
       row0.querySelector("[data-mask-more]").click();
       row0.querySelector("[data-mask-more]").click();
       ok("the dots again close it", !document.querySelector(".mask-menu"));
-      menuAct(row0.querySelector("[data-mask-more]"), "where");
-      ok("Show where in the menu pins the overlay on that mask, and the row says so", maskOverlay === 1 && host.querySelector('.mask-row[data-mask-row="0"]').classList.contains("shown"));
-      row0.querySelector("[data-mask-more]").click();
-      ok("...and the item then reads Hide where", /Hide where/.test(document.querySelector('.mask-menu [data-mask-act="where"]').textContent));
-      document.querySelector('.mask-menu [data-mask-act="where"]').click();
-      ok("Hide where takes it off again", maskOverlay === 0);
+      row0.querySelector("[data-mask-where]").click();
+      ok("the row's eye pins the overlay on that mask, and the row says so", maskOverlay === 1 && host.querySelector('.mask-row[data-mask-row="0"]').classList.contains("shown") && host.querySelector('.mask-row[data-mask-row="0"] [data-mask-where]').getAttribute("aria-pressed") === "true");
+      ok("...the eye is open and the mask still applies (the eye is not the on/off switch)", developState.masks[0].enabled !== false && host.querySelector('.mask-row[data-mask-row="0"] [data-mask-where]').innerHTML.includes("M22 12c-2.667") && !host.querySelector('.mask-row[data-mask-row="0"]').classList.contains("off"));
+      host.querySelector('.mask-row[data-mask-row="0"] [data-mask-where]').click();
+      ok("the eye again takes it off", maskOverlay === 0 && !host.querySelector('.mask-row[data-mask-row="0"]').classList.contains("shown"));
       const wasInv = developState.masks[0].invert;
       menuAct(host.querySelector('.mask-row[data-mask-row="0"] [data-mask-more]'), "invert");
       ok("Invert in the menu inverts the mask, in one step", developState.masks[0].invert === !wasInv);
@@ -2030,6 +2036,106 @@
   });
 
   // --- masks that use other masks (#150, docs/design/mask-reference.md) -------------------------
+  // --- #1010: the eye is Show where; the effect on/off is its own switch; an opened mask shows where by default ----------------
+  section("the eye shows where (#1010)", () => {
+    const sentTo = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+    const wasTab = developTab;
+    const savedMasks = developState.masks;
+    const savedOverlay = maskOverlay;
+    try {
+      developState.masks = [];
+      maskOverlay = 0;
+      setDevelopTab("masks");
+      const host = document.getElementById("develop-controls");
+      const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); settleMasks(); };
+      const shownNow = () => (sentTo("set_mask_overlay").slice(-1)[0] || { args: {} }).args.which;
+
+      // adding a mask opens it showing where
+      host.querySelector('[data-mask-new="luminance"]').click(); settleMasks();
+      ok("a mask just added shows where at once", maskOverlay === 1 && shownNow() === 1);
+      const tools = () => [...host.querySelectorAll(".mask-drill [data-tr]")].map((b) => b.dataset.tr).join();
+      ok("the open card's header is the eye, the on/off switch, the trash and the X, with no crosshair button", tools() === "where,eye,del,close" && !host.querySelector(".mask-drill .mask-where svg path[d='M12 3v2']"), tools());
+      ok("...the eye is open and pressed, and the switch is on", host.querySelector(".mask-drill [data-mask-where]").getAttribute("aria-pressed") === "true" && host.querySelector(".mask-drill [data-mask-eye]").getAttribute("aria-pressed") === "true");
+
+      // the switch: effect on/off, one change, the overlay untouched
+      const was = developState.masks;
+      host.querySelector(".mask-drill [data-mask-eye]").click(); settleMasks();
+      ok("the switch turns what the mask does off, in one change, and the overlay stays", developState.masks[0].enabled === false && developState.masks !== was && was[0].enabled !== false && sentTo("set_params").slice(-1)[0].args.edit.masks[0].enabled === false && maskOverlay === 1);
+      ok("...the switch reads off and the eye still reads open", host.querySelector(".mask-drill [data-mask-eye]").getAttribute("aria-pressed") === "false" && host.querySelector(".mask-drill [data-mask-where]").getAttribute("aria-pressed") === "true");
+      host.querySelector(".mask-drill [data-mask-eye]").click(); settleMasks();
+      ok("...and on again", developState.masks[0].enabled !== false);
+
+      // the eye: Show where only
+      host.querySelector(".mask-drill [data-mask-where]").click();
+      ok("the eye turns the overlay off and leaves the mask applying", maskOverlay === 0 && shownNow() === 0 && developState.masks[0].enabled !== false);
+      host.querySelector(".mask-drill [data-mask-where]").click();
+      ok("...and on again", maskOverlay === 1 && shownNow() === 1);
+
+      // the list: the eye first, then the trash, the switch under the dots; opening a row shows where
+      toList();
+      setMaskOverlay(0);
+      const row0 = host.querySelector('.mask-row[data-mask-row="0"]');
+      ok("a list row's tools are the eye, the trash and the switch (the switch goes under the dots when the row is narrow)", [...row0.querySelectorAll("[data-tr]")].map((b) => b.dataset.tr).join() === "where,del,eye");
+      const before = JSON.stringify(developState.masks);
+      row0.querySelector("[data-mask-where]").click();
+      ok("the row's eye shows where, and changes nothing in the edit", maskOverlay === 1 && JSON.stringify(developState.masks) === before);
+      row0.querySelector("[data-mask-where]").click();
+      setMaskOverlay(0);
+      row0.click(); settleMasks();
+      ok("opening a mask from the list shows where", renderMasksPanel.drill === 0 && maskOverlay === 1 && shownNow() === 1);
+
+      // leaving the tab or the photo takes it off; nothing is remembered, so the next open shows it again
+      setDevelopTab("light");
+      ok("leaving the tab takes the overlay off", maskOverlay === 0 && shownNow() === 0);
+      setDevelopTab("masks"); toList();
+      ok("...and coming back does not show it until a mask is opened (nothing is remembered)", maskOverlay === 0);
+      host.querySelector('.mask-row[data-mask-row="0"]').click(); settleMasks();
+      ok("...then the next open shows it again", maskOverlay === 1);
+
+      // a polygon starts with its overlay
+      toList(); setMaskOverlay(0);
+      host.querySelector('[data-mask-new="polygon"]').click(); settleMasks();
+      ok("starting a polygon shows its mask where, the one just made", maskOverlay === developState.masks.length);
+
+      // the AI's mask opening by itself
+      toList(); setMaskOverlay(0);
+      renderMasksPanel.pendingFrom = developState.masks.length;
+      developState.masks = [...developState.masks, newLuminanceMask(9)];
+      renderMasksPanel(host); settleMasks();
+      ok("a mask the AI made opens showing where", renderMasksPanel.drill === developState.masks.length - 1 && maskOverlay === developState.masks.length);
+
+      // nothing shifts: the tools keep their boxes whichever way the eye and the switch are
+      toList();
+      const box = document.createElement("div");
+      box.style.cssText = "position:fixed;left:0;top:0;width:420px;visibility:hidden";
+      document.body.appendChild(box);
+      try {
+        const html = () => maskDrillHtml(developState.masks, 0);
+        const boxes = (b) => [...b.querySelectorAll("[data-tr]")].map((x) => { const r = x.getBoundingClientRect(); return [x.dataset.tr, Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)].join(":"); }).join("|");
+        const draw = (over, live) => {
+          maskOverlay = over ? 1 : 0;
+          developState.masks = developState.masks.map((m, k) => (k === 0 ? { ...m, enabled: live } : m));
+          box.innerHTML = html();
+          maskToolRows(box, box);
+          return boxes(box);
+        };
+        const a = draw(true, true), b = draw(false, true), c = draw(true, false), d = draw(false, false);
+        ok("the tools sit in the same boxes with the eye open or shut and the switch on or off", a === b && a === c && a === d && /where:/.test(a), [a, b, c, d].join(" / "));
+        maskOverlay = 1;
+        box.innerHTML = html(); maskToolRows(box, box);
+        const x1 = boxes(box);
+        setMaskOverlay(0); // the live swap of the eye's drawing
+        ok("...and the live swap of the eye's drawing moves nothing", boxes(box) === x1);
+      } finally {
+        box.remove();
+      }
+    } finally {
+      developState.masks = savedMasks;
+      setMaskOverlay(savedOverlay);
+      setDevelopTab(wasTab);
+    }
+  });
+
   // --- the tool row (#867): a shared component, the masks' list row and header its first users ----------------------------------
   section("the tool row", () => {
     // the pure fit: how many of the collapsible tools show for a width, with the dots and the pinned ones always there
@@ -2069,15 +2175,15 @@
       maskOverlay = 0;
       const at300 = place(272, () => maskDrillHtml(developState.masks, 0));
       const nm = at300.querySelector(".mask-card-name");
-      ok("at 300 px the header shows the eye, the dots and the X, and Show where waits in the menu", shown(at300, ".tr-row > *").join() === "eye,more,close" && at300.querySelector('[data-tr="where"]').hidden, shown(at300, ".tr-row > *").join());
+      ok("at 300 px the header shows the eye (Show where), the dots and the X, and the on/off switch waits in the menu", shown(at300, ".tr-row > *").join() === "where,more,close" && at300.querySelector('[data-tr="eye"]').hidden, shown(at300, ".tr-row > *").join());
       ok("...and 'Bright rocks' shows in full (its text is not wider than its field)", nm.scrollWidth <= nm.clientWidth + 1 && nm.clientWidth > 60, `${nm.scrollWidth} ${nm.clientWidth}`);
       ok("...in one line: the icons beside the name, inside the frame", at300.querySelector(".mask-card-bar").getBoundingClientRect().height < 60);
       at300.remove();
       const wide = place(420, () => maskDrillHtml(developState.masks, 0));
-      ok("in a wide header every icon shows: the eye, Show where, the trash, the dots and the X", shown(wide, ".tr-row > *").join() === "eye,where,del,more,close", shown(wide, ".tr-row > *").join());
+      ok("in a wide header every icon shows: the eye (Show where), the on/off switch, the trash, the dots and the X", shown(wide, ".tr-row > *").join() === "where,eye,del,more,close", shown(wide, ".tr-row > *").join());
       wide.remove();
       const rows = place(272, rowsHtml);
-      ok("a list row at 300 px shows the eye, the trash and the dots, as before", shown(rows.querySelector(".mask-row"), ".tr-row > *").join() === "eye,del,more", shown(rows.querySelector(".mask-row"), ".tr-row > *").join());
+      ok("a list row at 300 px shows the eye (Show where), the trash and the dots, the switch under them", shown(rows.querySelector(".mask-row"), ".tr-row > *").join() === "where,del,more", shown(rows.querySelector(".mask-row"), ".tr-row > *").join());
       rows.remove();
       const narrow = place(190, rowsHtml);
       const left = shown(narrow.querySelector(".mask-row"), ".tr-row > *");
@@ -2088,7 +2194,7 @@
       const b3 = place(272, () => maskDrillHtml(developState.masks, 0));
       b3.querySelector("[data-mask-more]").click();
       const acts = () => [...document.querySelectorAll(".mask-menu [data-mask-act]")].map((x) => x.dataset.maskAct).join();
-      ok("the narrow header's menu holds Show where first, then Delete mask (the collapsed trash), Rename and Invert", acts() === "where,del,rename,invert" && /Show where/.test(document.querySelector('.mask-menu [data-mask-act="where"]').textContent), acts());
+      ok("the narrow header's menu holds the on/off switch first (it says what it does), then Delete mask (the collapsed trash), Rename and Invert", acts() === "eye,del,rename,invert" && /Turn what it does off/.test(document.querySelector('.mask-menu [data-mask-act="eye"]').textContent), acts());
       ok("...Delete mask is red", !!document.querySelector(".mask-menu .tr-menu-item.danger"));
       const items = [...document.querySelectorAll(".mask-menu .tr-menu-item")];
       ok("...the first item has the focus", document.activeElement === items[0]);
@@ -2101,9 +2207,9 @@
       ok("Home goes to the first", document.activeElement === items[0]);
       // a collapsed tool run from the menu is its own button's click
       const clicks = [];
-      b3.querySelector('[data-tr="where"]').addEventListener("click", () => clicks.push("where"));
-      document.querySelector('.mask-menu [data-mask-act="where"]').click();
-      ok("choosing a collapsed tool in the menu clicks that tool's own button, and the menu closes", clicks.join() === "where" && !document.querySelector(".mask-menu"));
+      b3.querySelector('[data-tr="eye"]').addEventListener("click", () => clicks.push("eye"));
+      document.querySelector('.mask-menu [data-mask-act="eye"]').click();
+      ok("choosing a collapsed tool in the menu clicks that tool's own button, and the menu closes", clicks.join() === "eye" && !document.querySelector(".mask-menu"));
       b3.remove();
     } finally {
       toolMenuClose();

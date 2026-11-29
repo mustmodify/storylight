@@ -244,7 +244,8 @@ const MASK_ICONS = {
   eyeOff: maskIcon('<path d="M10.585 10.587a2 2 0 0 0 2.829 2.828"/><path d="M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.600 0 -6.600 -2 -9 -6c1.272 -2.120 2.712 -3.678 4.320 -4.674m2.860 -1.146a9.055 9.055 0 0 1 1.820 -.180c3.600 0 6.600 2 9 6c-.666 1.110 -1.379 2.067 -2.138 2.870"/><path d="M3 3l18 18"/>'),
   trash: maskIcon('<path d="M4 7h16"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12"/><path d="M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3"/>'),
   close: maskIcon('<path d="M18 6l-12 12"/><path d="M6 6l12 12"/>'),
-  where: maskIcon('<circle cx="12" cy="12" r="1"/><circle cx="12" cy="12" r="5"/><path d="M12 3v2"/><path d="M12 19v2"/><path d="M3 12h2"/><path d="M19 12h2"/>'),
+  switchOn: maskIcon('<circle cx="16" cy="12" r="2"/><rect x="2" y="6" width="20" height="12" rx="6"/>'),
+  switchOff: maskIcon('<circle cx="8" cy="12" r="2"/><rect x="2" y="6" width="20" height="12" rx="6"/>'),
   more: maskIcon('<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>'),
   rename: maskIcon('<path d="M4 20h4l10.500 -10.500a2.828 2.828 0 1 0 -4 -4l-10.500 10.500v4"/><path d="M13.500 6.500l4 4"/>'),
   invert: maskIcon('<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>'),
@@ -340,6 +341,7 @@ function setMaskOverlay(which) {
     const on = +b.dataset.maskWhere + 1 === maskOverlay;
     b.classList.toggle("on", on);
     b.setAttribute("aria-pressed", on ? "true" : "false");
+    b.innerHTML = on ? MASK_ICONS.eye : MASK_ICONS.eyeOff; // the eye is open while this mask's overlay shows (#1010); same size, nothing moves
   });
   document.querySelectorAll(".mask-row[data-mask-row]").forEach((r) => r.classList.toggle("shown", +r.dataset.maskRow + 1 === maskOverlay));
 }
@@ -671,25 +673,24 @@ function maskCardInner(m, i, head) {
     toolRowHtml(maskTools(m, i, head), maskToolRowOpts(i));
 }
 
-/// The tools of a mask's card, in this place's order (the first is the last to collapse): the list's row has the eye and the trash, the open card's
-/// header the eye, Show where, the trash and the X, which never collapses (JW 210, #903: the trash is in the header too, as in the list).
-/// (Show where, the overlay, stays a button there until JW settles the icons he asked about.)
+/// The tools of a mask's card, in this place's order (the first is the last to collapse): the list's row has the eye (Show where: the overlay) and the
+/// trash, with the on/off switch under the three dots; the open card's header the eye, the switch, the trash and the X, which never collapses (JW 210, #903:
+/// the trash is in the header too, as in the list). The eye is Show where, not 'does it apply' (JW 2026-11-29, #1010: "I'm expecting 'show where'"); the
+/// effect on/off is its own toggle switch. Every tool keeps its slot and size when toggled: only the drawing and the pressed state change (#973).
 function maskTools(m, i, head) {
   const live = m.enabled !== false;
-  return [
-    { id: "eye", icon: live ? MASK_ICONS.eye : MASK_ICONS.eyeOff, label: live ? MASK_WORDS.eyeItemOn : MASK_WORDS.eyeItemOff, tip: live ? MASK_WORDS.eyeOn : MASK_WORDS.eyeOff, pressed: live, attrs: `data-mask-eye="${i}"`, cls: live ? " mask-eye" : " mask-eye off" },
-    head
-      ? { id: "where", icon: MASK_ICONS.where, label: MASK_WORDS.showWhere, pressedLabel: MASK_WORDS.hideWhere, tip: MASK_WORDS.showWhereTip, pressed: i + 1 === maskOverlay, attrs: `data-mask-where="${i}"`, cls: " mask-where" }
-      : null,
-    { id: "del", icon: MASK_ICONS.trash, label: MASK_WORDS.delItem, tip: MASK_WORDS.trashTip, danger: true, attrs: `data-mask-del="${i}"` },
-    ...(head ? [{ id: "close", icon: MASK_ICONS.close, label: MASK_WORDS.close, tip: MASK_WORDS.closeTip, pin: true, attrs: `id="mask-back"`, cls: " mask-close" }] : []),
-  ].filter(Boolean);
+  const shown = i + 1 === maskOverlay;
+  const eye = { id: "where", icon: shown ? MASK_ICONS.eye : MASK_ICONS.eyeOff, label: MASK_WORDS.showWhere, pressedLabel: MASK_WORDS.hideWhere, tip: MASK_WORDS.showWhereTip, pressed: shown, attrs: `data-mask-where="${i}"`, cls: " mask-where" };
+  const sw = { id: "eye", icon: live ? MASK_ICONS.switchOn : MASK_ICONS.switchOff, label: live ? MASK_WORDS.eyeItemOn : MASK_WORDS.eyeItemOff, tip: live ? MASK_WORDS.eyeOn : MASK_WORDS.eyeOff, pressed: live, attrs: `data-mask-eye="${i}"`, cls: live ? " mask-eye" : " mask-eye off" };
+  const del = { id: "del", icon: MASK_ICONS.trash, label: MASK_WORDS.delItem, tip: MASK_WORDS.trashTip, danger: true, attrs: `data-mask-del="${i}"` };
+  const close = { id: "close", icon: MASK_ICONS.close, label: MASK_WORDS.close, tip: MASK_WORDS.closeTip, pin: true, attrs: `id="mask-back"`, cls: " mask-close" };
+  return head ? [eye, sw, del, close] : [eye, del, sw];
 }
 
 const maskToolRowOpts = (i) => ({ id: String(i), rowCls: "mask-card-ctl", btnCls: "mask-ibtn", more: { attrs: `data-mask-more="${i}"`, cls: " mask-more", tip: MASK_WORDS.moreTip, icon: MASK_ICONS.more } });
 
 /// Wire the tool rows under `scope` (the list's rows, or the open card's header): the dots, and the icons that do not fit going into them. The
-/// menu's own items are Rename and Invert, with Show where first in the list (it has no icon there) and Delete mask last in the header.
+/// menu's own items are Rename and Invert (Show where is the eye, in both places).
 function maskToolRows(scope, host) {
   scope.querySelectorAll("[data-toolrow]").forEach((root) => {
     const i = +root.dataset.toolrow;
@@ -712,7 +713,6 @@ function maskToolRows(scope, host) {
 function maskMenuItems(m, i, head, host) {
   const run = (act) => () => maskMenuAct(act, i, head, host);
   return [
-    ...(head ? [] : [{ act: "where", label: i + 1 === maskOverlay ? MASK_WORDS.hideWhere : MASK_WORDS.showWhere, icon: MASK_ICONS.where, tip: MASK_WORDS.showWhereTip, run: run("where") }]),
     { act: "rename", label: MASK_WORDS.rename, icon: MASK_ICONS.rename, run: run("rename") },
     { act: "invert", label: MASK_WORDS.invertItem, icon: MASK_ICONS.invert, tip: MASK_WORDS.invertItemTip, checked: !!m.invert, run: run("invert") },
     ...(m.components.length > 1 ? [{ act: "flatten", label: MASK_WORDS.flatten, icon: MASK_ICONS.rename, tip: MASK_WORDS.flattenTip, run: run("flatten") }] : []),
@@ -722,7 +722,6 @@ function maskMenuItems(m, i, head, host) {
 function maskMenuAct(act, i, head, host) {
   const masks = developState.masks || [];
   if (!masks[i]) return;
-  if (act === "where") return setMaskOverlay(i + 1 === maskOverlay ? 0 : i + 1);
   if (act === "rename") {
     const input = host.querySelector(head ? ".mask-card-name[data-mk=name]" : `.mask-row-name[data-row-name="${i}"]`);
     if (input) { input.focus(); input.select(); }
@@ -845,6 +844,7 @@ function renderMasksPanel(host) {
   // a mask the AI made while the panel was open: it was asked for by a tile, so the panel opens it (#853)
   if (renderMasksPanel.pendingFrom != null && masks.length > renderMasksPanel.pendingFrom) {
     renderMasksPanel.drill = masks.length - 1;
+    setMaskOverlay(masks.length); // an opened mask shows where by default (#1010)
     renderMasksPanel.pendingFrom = null;
     renderMasksPanel.go = { from: null };
   }
@@ -1176,6 +1176,7 @@ function wireMasksPanel(host) {
       replaceMasks([...masks, newMaskOfKind(t.dataset.maskNew, masks)]);
       if (t.dataset.maskNew === "polygon") polyStart(developState.masks.length - 1, 0);
       renderMasksPanel.drill = developState.masks.length - 1;
+      setMaskOverlay(developState.masks.length); // a new mask shows where by default (#1010)
       renderMasksPanel.go = { from: t };
       renderMasksPanel(host);
     };
@@ -1189,6 +1190,7 @@ function wireMasksPanel(host) {
       if (e.target.closest("button, input")) return;
       maskHover(0);
       renderMasksPanel.drill = i;
+      setMaskOverlay(i + 1); // an opened mask shows where by default; the eye turns it off (#1010)
       renderMasksPanel.go = { from: row };
       renderMasksPanel(host);
     });
