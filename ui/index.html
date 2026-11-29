@@ -529,6 +529,13 @@
     .auto-split .auto-go { border-top-right-radius: 0; border-bottom-right-radius: 0; flex: 1; justify-content: center; }
     .auto-split .hmenu { display: flex; position: static; } /* the card sits under the whole bar, not under the arrow */
     .auto-split .auto-caret { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 6px 9px; }
+    /* working or failed (#1009): the wand's slot changes, the button keeps its size, so nothing moves (#973) */
+    .auto-go .auto-icon { position: relative; display: inline-flex; }
+    .auto-go[aria-busy="true"] .auto-icon svg, .auto-go[data-failed="true"] .auto-icon svg { visibility: hidden; }
+    .auto-go[aria-busy="true"] .auto-icon::after { content: ""; position: absolute; inset: 2px; border: 2px solid var(--faint); border-top-color: var(--accent); border-radius: 50%; animation: auto-spin 0.9s linear infinite; }
+    .auto-go[data-failed="true"] .auto-icon::after { content: "!"; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--bad); font-weight: 700; }
+    @keyframes auto-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .auto-go[aria-busy="true"] .auto-icon::after { animation: none; } }
     .auto-split .hbtn:disabled { opacity: .45; cursor: default; }
     .auto-split .hbtn:disabled:hover { border-color: var(--line); }
     .dev-autobar .hcard { left: 0; right: 0; min-width: 0; }
