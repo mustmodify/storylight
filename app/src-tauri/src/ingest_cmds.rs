@@ -814,7 +814,10 @@ fn start_auto_after_import(label: &str, paths: Vec<String>, color: bool, wb: boo
         writes_disk: false,
     };
     let name = label.to_string();
+    // These photos are waiting for their Auto from now to the end of the task, however it ends (#995); announced now, so an open photo says so.
+    let waiting = crate::auto_pending::Pending::begin(&paths);
     crate::tasks::spawn_job_task(spec, move |task| {
+        let _waiting = waiting;
         let cancel = storylight_pipeline::CancelFlag::default();
         crate::tasks::register_cancel(task, cancel.clone());
         crate::tasks::progress(task, 0);
