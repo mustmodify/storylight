@@ -448,3 +448,46 @@ fn texture_samples() {
         eprintln!("{label}: {}x{} done", src.w, src.h);
     }
 }
+
+/// #924 step 1a (measure only): which raws of a list have a hazy part and a clear part? Per raw, the dark channel (the minimum of R, G, B over a
+/// 9x9 patch, display-encoded) at its median over the top, middle and bottom third and the left and right half; a thumbnail beside it.
+/// `STORYLIGHT_ENC_LIST` a text file of raw paths, `STORYLIGHT_ENC_DIR` the output folder (outside the repo). Does nothing without them.
+#[test]
+fn encrisp_scan() {
+    let (Some(list), Some(dir)) = (std::env::var_os("STORYLIGHT_ENC_LIST"), std::env::var_os("STORYLIGHT_ENC_DIR")) else { return };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(dir.join("thumbs")).unwrap();
+    let mut tsv = String::from("n\tfile\ttop\tmid\tbottom\tleft\tright\tvert_gap\thoriz_gap\n");
+    for (n, line) in std::fs::read_to_string(list).unwrap().lines().map(str::trim).filter(|l| !l.is_empty()).enumerate() {
+        let Ok(src) = load_source(Path::new(line), 320) else { continue };
+        let (w, h) = (src.w as usize, src.h as usize);
+        let enc = |v: f32| base_tone::srgb_encode(v.max(0.0));
+        let min_ch: Vec<f32> = src.rgb.iter().map(|p| p[0].min(p[1]).min(p[2])).collect();
+        // 9x9 patch minimum, separable
+        let r = 4usize;
+        let mut tmp = vec![0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                tmp[y * w + x] = (x.saturating_sub(r)..=(x + r).min(w - 1)).map(|i| min_ch[y * w + i]).fold(f32::MAX, f32::min);
+            }
+        }
+        let mut dark = vec![0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                dark[y * w + x] = enc((y.saturating_sub(r)..=(y + r).min(h - 1)).map(|j| tmp[j * w + x]).fold(f32::MAX, f32::min));
+            }
+        }
+        let med = |x0: usize, x1: usize, y0: usize, y1: usize| {
+            let mut v: Vec<f32> = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).map(|(x, y)| dark[y * w + x]).collect();
+            v.sort_by(|a, b| a.total_cmp(b));
+            v[v.len() / 2]
+        };
+        let (t, m, b) = (med(0, w, 0, h / 3), med(0, w, h / 3, 2 * h / 3), med(0, w, 2 * h / 3, h));
+        let (l, rr) = (med(0, w / 2, 0, h), med(w / 2, w, 0, h));
+        let name = Path::new(line).file_stem().unwrap().to_string_lossy().to_string();
+        tsv += &format!("{n}\t{name}\t{t:.3}\t{m:.3}\t{b:.3}\t{l:.3}\t{rr:.3}\t{:.3}\t{:.3}\n", (t - b).abs(), (l - rr).abs());
+        let rgb8: Vec<u8> = src.rgb.iter().flat_map(|p| p.map(|c| (enc(c) * 255.0).round() as u8)).collect();
+        image::RgbImage::from_raw(w as u32, h as u32, rgb8).unwrap().save(dir.join("thumbs").join(format!("{n:03}.jpg"))).unwrap();
+    }
+    std::fs::write(dir.join("scan.tsv"), tsv).unwrap();
+}
