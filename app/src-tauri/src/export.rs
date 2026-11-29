@@ -838,9 +838,78 @@ fn with_photo<T>(
     with_photo_edit(cat, src, cancel, edit_override, &mut |vp, _| work(vp))
 }
 
+/// How one decode of Auto's was served (#1017), for `auto.timing`: out of Develop's pool (`held`), or read from the file (`read`); and whether the
+/// photo's own decode was still being made in the pool when it was asked for (a press right after opening: it reads the file twice), and how long it
+/// waited for its ranked permit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DecodeNote {
+    pub held: bool,
+    pub in_flight: bool,
+    pub permit_wait_ms: f64,
+}
+
+thread_local! {
+    /// The notes of this thread's Auto decodes since the last [`take_decode_notes`]. Thread-local is enough because an Auto task is one sequential
+    /// loop on its own blocking thread: `read_all` and `texture_all` (commands/auto.rs, auto_texture.rs) visit the photos one after another with no
+    /// rayon or spawned thread, and `decode_with` pushes its note on the thread that asked for the decode (whatever the decoder does inside, the call
+    /// returns here). A photo read on another thread would lose its note from the log line, nothing else.
+    static DECODE_NOTES: std::cell::RefCell<Vec<DecodeNote>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The notes of this thread's Auto decodes since the last call, and none after.
+pub fn take_decode_notes() -> Vec<DecodeNote> {
+    DECODE_NOTES.with(|n| std::mem::take(&mut *n.borrow_mut()))
+}
+
+/// One decode as `who` asks for it (#1017). `who` None is every other caller: just `read`, as it always was. Some (Auto): first what Develop's pool
+/// already holds (`peek`: no file is read at all); if it is not held, a ranked permit is taken first (`permit`: None while the ranked gate is off,
+/// so with the switch off Auto is unthrottled as before), held across the read only, and dropped when it is done. Returns the note for the log.
+fn decode_with<D, P>(
+    who: Option<&str>,
+    peek: impl FnOnce() -> crate::decodes::Peek<D>,
+    permit: impl FnOnce() -> Option<P>,
+    read: impl FnOnce() -> anyhow::Result<D>,
+) -> (anyhow::Result<D>, Option<DecodeNote>) {
+    use crate::decodes::Peek;
+    if who.is_none() {
+        return (read(), None);
+    }
+    let mut note = DecodeNote::default();
+    match peek() {
+        Peek::Held(d) => {
+            note.held = true;
+            return (Ok(d), Some(note));
+        }
+        Peek::InFlight => note.in_flight = true,
+        Peek::Absent => {}
+    }
+    let asked = Instant::now();
+    let held = permit();
+    if held.is_some() {
+        note.permit_wait_ms = asked.elapsed().as_secs_f64() * 1000.0;
+    }
+    let decoded = read();
+    drop(held);
+    (decoded, Some(note))
+}
+
 /// [`with_photo`] whose `work` is also given the edit that was loaded (the override, else the stored one), so a caller that needs it
 /// does not read the catalog again.
 fn with_photo_edit<T>(
+    cat: &Catalog,
+    src: &str,
+    cancel: &CancelFlag,
+    edit_override: Option<crate::DevelopEdit>,
+    work: &mut dyn FnMut(&mut storylight_pipeline::Viewport, &crate::DevelopEdit) -> anyhow::Result<T>,
+) -> Result<T, Failure> {
+    with_photo_as(None, cat, src, cancel, edit_override, work)
+}
+
+/// [`with_photo_edit`] for `who` (#1017): Auto passes `Some("auto")` and so reuses Develop's decode and, with ranked permits on, waits for its permit as
+/// the photo in Develop (place Now, ahead of every thumbnail). The permit is taken on this thread (Auto's own blocking thread, as `fill.rs` does), never
+/// on the window's or the page's.
+fn with_photo_as<T>(
+    who: Option<&'static str>,
     cat: &Catalog,
     src: &str,
     cancel: &CancelFlag,
@@ -854,7 +923,16 @@ fn with_photo_edit<T>(
     // A profile only means something to a raw.
     let raw_photo = crate::decodes_as_raw(Path::new(src));
     let profile = edit.profile.clone().filter(|_| raw_photo);
-    let decoded = crate::decode_guarded(src, profile.as_deref(), cancel, true).map_err(|e| match e.downcast_ref::<Cancelled>() {
+    let (decoded, note) = decode_with(
+        who,
+        || crate::decodes::app_peek(src, profile.as_deref()),
+        || who.filter(|_| crate::ranked_gate::ranked_on()).and_then(|w| tauri::async_runtime::block_on(crate::tasks::acquire_as(crate::tasks::Resource::GpuDecode, w, Some(src)))),
+        || crate::decode_guarded(src, profile.as_deref(), cancel, true),
+    );
+    if let Some(note) = note {
+        DECODE_NOTES.with(|n| n.borrow_mut().push(note));
+    }
+    let decoded = decoded.map_err(|e| match e.downcast_ref::<Cancelled>() {
         Some(_) => Failure::Cancelled,
         None => failed(format!("{e:#}")),
     })?;
@@ -1166,7 +1244,7 @@ pub fn auto_reading(cat: &Catalog, src: &str, cancel: &CancelFlag) -> Result<f32
 pub fn auto_reading_wb(cat: &Catalog, src: &str, cancel: &CancelFlag) -> Result<(f32, Option<f32>), Failure> {
     let stored = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
     let flat = crate::DevelopEdit { exposure: 0.0, contrast: 0.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0, vibrance: 0.0, saturation: 0.0, ..stored };
-    with_photo(cat, src, cancel, Some(flat), &mut |vp| {
+    with_photo_as(Some("auto"), cat, src, cancel, Some(flat), &mut |vp, _| {
         let img = vp.export_fit_rgb8(LOOK_EDGE)?;
         let stat = storylight_pipeline::auto::log_mean(&img.rgb).ok_or_else(|| anyhow::anyhow!("the picture has no pixels to read"))?;
         Ok((stat, vp.as_shot_kelvin()))
@@ -1206,7 +1284,7 @@ pub const TEXTURE_FIT: u32 = 1700;
 /// made before), the whole upright picture (no crop, straighten, quarter turn or flip: the raster lives in the picture's own space), Texture at 0.
 /// One decode for all five renders.
 pub fn auto_texture_shots(cat: &Catalog, src: &str, edit: crate::DevelopEdit, cancel: &CancelFlag) -> Result<TextureShots, Failure> {
-    with_photo(cat, src, cancel, Some(edit), &mut |vp| {
+    with_photo_as(Some("auto"), cat, src, cancel, Some(edit), &mut |vp, _| {
         vp.params.crop_x = 0.0;
         vp.params.crop_y = 0.0;
         vp.params.crop_w = 1.0;
@@ -1756,5 +1834,106 @@ mod engine_log_tests {
         let line = engine_made_line(&stages, 3400.4);
         assert_eq!(line, "offscreen engine · device 127 ms / display pipeline 3126 ms / total 3400 ms (wall, the passes run side by side)");
         assert!(!line.contains("viewport init"), "{line}");
+    }
+}
+
+/// #1017: Auto's decode is Develop's when Develop holds it, and otherwise waits for its permit before it reads, as the photo in Develop.
+#[cfg(test)]
+mod decode_with_tests {
+    use super::*;
+    use crate::decodes::Peek;
+    use std::cell::RefCell;
+
+    /// A permit that says, in the shared log, when it was taken and when it was let go.
+    struct Held<'a>(&'a RefCell<Vec<&'static str>>);
+    impl Drop for Held<'_> {
+        fn drop(&mut self) {
+            self.0.borrow_mut().push("permit dropped");
+        }
+    }
+
+    #[test]
+    fn a_decode_develop_holds_is_used_without_a_permit_or_a_read() {
+        let log = RefCell::new(Vec::new());
+        let (got, note) = decode_with(
+            Some("auto"),
+            || Peek::Held(7u32),
+            || {
+                log.borrow_mut().push("permit");
+                Some(Held(&log))
+            },
+            || {
+                log.borrow_mut().push("read");
+                Ok(1)
+            },
+        );
+        assert_eq!(got.unwrap(), 7, "Develop's decode, not a new read");
+        assert!(log.borrow().is_empty(), "no permit asked for and no file read: {:?}", log.borrow());
+        assert_eq!(note, Some(DecodeNote { held: true, in_flight: false, permit_wait_ms: 0.0 }));
+    }
+
+    #[test]
+    fn a_miss_takes_the_permit_before_it_reads_and_holds_it_across_the_read_only() {
+        let log = RefCell::new(Vec::new());
+        let (got, note) = decode_with(
+            Some("auto"),
+            || Peek::Absent,
+            || {
+                log.borrow_mut().push("permit");
+                std::thread::sleep(Duration::from_millis(15));
+                Some(Held(&log))
+            },
+            || {
+                log.borrow_mut().push("read");
+                Ok(1u32)
+            },
+        );
+        assert_eq!(got.unwrap(), 1);
+        assert_eq!(*log.borrow(), ["permit", "read", "permit dropped"], "permit, then read, then let go");
+        let note = note.unwrap();
+        assert!(!note.held && !note.in_flight && note.permit_wait_ms >= 10.0, "the wait for the permit is counted: {note:?}");
+    }
+
+    #[test]
+    fn with_the_ranked_gate_off_no_permit_is_taken_and_a_photo_still_being_decoded_is_noted() {
+        let log = RefCell::new(Vec::new());
+        let (got, note) = decode_with(Some("auto"), || Peek::InFlight, || None::<Held>, || {
+            log.borrow_mut().push("read");
+            Ok(3u32)
+        });
+        assert_eq!(got.unwrap(), 3);
+        assert_eq!(*log.borrow(), ["read"]);
+        assert_eq!(note, Some(DecodeNote { held: false, in_flight: true, permit_wait_ms: 0.0 }), "the double read is on the record");
+    }
+
+    #[test]
+    fn every_other_caller_reads_as_it_always_did() {
+        let log = RefCell::new(Vec::new());
+        let (got, note) = decode_with(
+            None,
+            || {
+                log.borrow_mut().push("peek");
+                Peek::Held(9u32)
+            },
+            || {
+                log.borrow_mut().push("permit");
+                Some(Held(&log))
+            },
+            || {
+                log.borrow_mut().push("read");
+                Ok(2)
+            },
+        );
+        assert_eq!(got.unwrap(), 2);
+        assert_eq!(*log.borrow(), ["read"], "no look in the pool, no permit");
+        assert_eq!(note, None);
+    }
+
+    #[test]
+    fn a_failed_read_still_lets_the_permit_go() {
+        let log = RefCell::new(Vec::new());
+        let (got, _) = decode_with(Some("auto"), || Peek::<u32>::Absent, || Some(Held(&log)), || anyhow::bail!("bad file"));
+        assert!(got.is_err());
+        assert_eq!(*log.borrow(), ["permit dropped"]);
     }
 }
