@@ -60,7 +60,7 @@ fn main() -> anyhow::Result<()> {
             if std::env::var("SWEEP").is_ok() {
                 // the fit picture at growing sizes: where does it meet the full-size render? (bright cells = fit-size cell luma >= 128)
                 let bright: Vec<usize> = (0..G * G).filter(|&i| fc[i].0 / fc[i].2 >= 128.0).collect();
-                let (mut u_light, mut u_n) = (0.0, 0.0);
+                let (mut u_light, mut u_n) = (0.0f64, 0.0f64);
                 for &i in &bright {
                     u_light += uc[i].1 / uc[i].2;
                     u_n += 1.0;
