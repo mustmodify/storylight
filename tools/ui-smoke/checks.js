@@ -61,6 +61,13 @@
     for (let e = el; e; e = e.parentElement) if (getComputedStyle(e).display === "none") return e.tagName + "#" + e.id + "." + e.className;
     return "laid out";
   };
+  // The boxes around an element (its parent, its siblings, its parent's siblings) as one string, for "did anything move when this line changed" (#973).
+  // The element's own box is left out: it is the line that changed.
+  const around = (el) => {
+    const p = el.parentElement;
+    const box = (n) => { const b = n.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(","); };
+    return [box(p), ...[...p.children].filter((c) => c !== el).map(box), ...(p.parentElement ? [...p.parentElement.children].filter((c) => c !== p).map(box) : [])].join("|");
+  };
   const inView = (el, fn) => {
     const v = el.closest(".view");
     const n = v ? v.id.replace(/^view-/, "") : "";
@@ -555,11 +562,13 @@
       ok("(#807) there is no Check sharpness button on the collection's header", !document.getElementById("check-sharpness") && !/Check sharpness/.test(head().textContent), head().textContent.slice(0, 160));
       ok("...and no 'Sharpness ✓' either", !/Sharpness ✓|Checking sharpness/.test(head().textContent));
       ok("with no soft frame the meta line says nothing about it", !document.getElementById("soft-count") && !/soft/.test(head().querySelector(".event-meta").textContent), head().querySelector(".event-meta").textContent);
+      const metaNone = around(head().querySelector(".event-meta"));
       // two frames at 2 and one at 0, the cut of the drawer's badges (they round to 0-2); 2.4 rounds to 2, 2.6 to 3
       setQuality({ "a.cr3": score(4), "b.cr3": score(2.4), "c.cr3": score(3), "d.cr3": score(0), "e.cr3": score(2.6), "f.cr3": score(4) });
       paintQualityBadges();
       const soft = document.getElementById("soft-count");
       ok("with soft frames it says how many, in the meta line", !!soft && soft.textContent === "2 soft" && !!head().querySelector(".event-meta #soft-count"), soft && soft.textContent);
+      ok("#973: the collection header does not move when 'N soft' joins its meta line", around(head().querySelector(".event-meta")) === metaNone, metaNone + " vs " + around(head().querySelector(".event-meta")));
       setQuality({ "a.cr3": score(1), "b.cr3": score(2.4), "c.cr3": score(2), "d.cr3": score(0), "e.cr3": score(2.6), "f.cr3": score(0.4) });
       paintQualityBadges();
       ok("...and follows the scores as they arrive", document.getElementById("soft-count")?.textContent === "5 soft", document.getElementById("soft-count")?.textContent);
@@ -2027,6 +2036,12 @@
           renderMasksPanel.coverage = { which: 1, max: 0, share: 0 };
           paintMaskNotes();
           ok("a mask that selects nothing says so on its list row", !!note() && !note().hidden && /No match/.test(note().textContent), note() && note().textContent);
+          const noteShown = around(note());
+          renderMasksPanel.coverage = { which: 1, max: 1, share: 0.5 };
+          paintMaskNotes();
+          ok("#973: the mask list row does not move when 'No match' comes and goes", noteShown === around(note()), noteShown + " vs " + around(note()));
+          renderMasksPanel.coverage = { which: 1, max: 0, share: 0 };
+          paintMaskNotes();
           renderMasksPanel.drill = 0;
           renderMasksPanel(host);
           paintMaskNotes();
@@ -2462,12 +2477,15 @@
       ok("a mask made by hand has none of them", !tick() && !radio("whole"));
       drill(0);
       const n0 = sentTo("develop.mask.sky.set").length;
+      const unfold = () => host.querySelector(".mask-precise-note").closest(".mask-sec").classList.remove("folded"); // (the sky options sit in a section; measure it open)
+      const skyBefore = inView(host, () => { unfold(); return around(host.querySelector(".mask-precise-note")); });
       radio("whole").checked = true;
       radio("whole").dispatchEvent(new Event("change", { bubbles: true }));
       const sent = sentTo("develop.mask.sky.set").slice(n0);
       ok("choosing Whole sky asks the backend once, for that photo and mask, mode whole and nothing else", sent.length === 1 && sent[0].args.payload.path === "E:/x/a.cr3" && sent[0].args.payload.mask === "ai-sky" && sent[0].args.payload.mode === "whole" && !("precise" in sent[0].args.payload), JSON.stringify(sent));
       ok("...and the panel holds the controls until the edit changes", renderMasksPanel.skyPending["ai-sky"] && renderMasksPanel.skyPending["ai-sky"].mode === "whole");
       renderMasksPanel(host);
+      ok("#973: the sky options do not move when 'Finding the fine edges' replaces the precise note", inView(host, () => { unfold(); return host.querySelector(".mask-precise-note").getBoundingClientRect().width > 0 && around(host.querySelector(".mask-precise-note")) === skyBefore; }), skyBefore + " vs " + inView(host, () => around(host.querySelector(".mask-precise-note"))));
       ok("(held while it is made)", radio("whole").disabled && tick().disabled && /Making that choice/.test(host.textContent));
       // the edit changes (the swap landed): whole is chosen, the hold is gone
       developState.masks = [{ ...developState.masks[0], sky_mode: "whole", rasters: { clear: "rk1", whole: "rk2" } }, ...developState.masks.slice(1)];
@@ -8465,12 +8483,14 @@
           window.__SL_BUS_REPLY = { "library.sync.run": { task: 51, by: "req-51" }, "task.cancel": { cancelled: true } };
           const b = document.getElementById("sync-library");
           ok("the Library has a visible Synchronize button", !!b && b.textContent === "Synchronize", b && b.textContent);
+          const syncIdle = around(b);
           b.click();
           await sleep(30);
           ok("it sends library.sync.run, and the button turns into Cancel", requests("library.sync.run").length === 1 && /^Cancel/.test(b.textContent), b.textContent);
           tasksList = [{ id: 51, kind: "sync", label: "Synchronize", state: "running", done: 2, total: 5 }];
           paintSyncButton();
           ok("...with the folder it is on", /folder 3 of 5/.test(b.textContent), b.textContent);
+          ok("#973: the Synchronize button's neighbours stay put when it reads 'Cancel · folder 3 of 5'", b.getBoundingClientRect().width > 0 && around(b) === syncIdle, syncIdle + " vs " + around(b));
           b.click();
           await sleep(30);
           ok("a second press cancels that task", JSON.stringify(requests("task.cancel")) === JSON.stringify([{ task: 51 }]), JSON.stringify(requests("task.cancel")));
@@ -11875,9 +11895,12 @@
         for (const g of groupings) if (g.key !== "n5") for (const f of g.frames) flagMap[f.path.toLowerCase()] = 1;
         flagFilter = "picks";
         ok("(the filter hides n5)", !visibleStacks(groupings, flagFilter).some((g) => g.key === "n5"));
+        const sub43 = document.querySelector(".stack-loupe:not(.leaving) .loupe-sub");
+        const sub43Before = sub43 && around(sub43);
         ctrl("ArrowRight");
         await wait(500);
         ok("at the last visible stack Ctrl+Right stops: nothing changes and it says so", openGrouping === "n4" && /last stack/i.test((document.querySelector(".key-hint")?.textContent || "") + (drawer()?.querySelector(".loupe-sub")?.textContent || "")), `${openGrouping} ${document.querySelector(".key-hint")?.textContent}`);
+        ok("#973: the drawer header does not move when its sub line says 'last stack'", !!sub43 && sub43.getBoundingClientRect().width > 0 && around(sub43) === sub43Before, sub43Before + " vs " + (sub43 && around(sub43)));
         flagFilter = "all";
         Object.keys(flagMap).forEach((k) => delete flagMap[k]);
         for (const g of groupings) if (g.key !== "n3") for (const f of g.frames) flagMap[f.path.toLowerCase()] = 1;
@@ -12227,7 +12250,7 @@
           document.querySelector("#tasks-btn .spin") === spin && /2 tasks$/.test($("tasks-btn").textContent.trim()), $("tasks-btn").innerHTML);
         tasksList = [];
         renderTasksButton();
-        ok("with nothing running the button says Tasks and the spinner is hidden", $("tasks-btn").textContent.trim() === "Tasks" && spin.style.display === "none");
+        ok("with nothing running the button says Tasks and the spinner is hidden", $("tasks-btn").textContent.trim() === "Tasks" && spin.style.visibility === "hidden");
       } finally {
         tasksList = tasksWas;
         renderTasksButton();
@@ -13180,6 +13203,26 @@
       window.Bus.publish("histogram.ready", {});
       await wait(50);
       ok("...and histogram.ready asks for it once, which answers", count() - n0 === 2 && window.__SL_HISTOGRAM_FAIL === 0, `${count() - n0} requests`);
+      // #1024: every read says who asked, so the event log can count them by trigger
+      const asked = window.__SL_CALLS.filter((c) => c.cmd === "histogram").slice(n0).map((c) => c.args && c.args.why);
+      ok("a read asked for by histogram.ready says so", asked[1] === "ready", asked.join(","));
+      const modeReady = window.__SL_CALLS.filter((c) => c.cmd === "histogram").slice(n0).map((c) => c.args && c.args.sampled);
+      ok("a read at rest (histogram.ready) is exact", modeReady[1] === false, modeReady.join(","));
+      // #1024: a read the app dropped as overtaken is "superseded": not a refusal, so no 5 s retry is set; any other refusal still retries once
+      clearTimeout(histogramTimer);
+      histogramTimer = null;
+      histogramRetries = 0;
+      window.__SL_HISTOGRAM_FAIL_WITH = "superseded";
+      window.__SL_HISTOGRAM_FAIL = 1;
+      await refreshHistogram("other");
+      ok("a superseded histogram read sets no retry timer", histogramTimer === null, String(histogramTimer));
+      window.__SL_HISTOGRAM_FAIL_WITH = null;
+      window.__SL_HISTOGRAM_FAIL = 1;
+      await refreshHistogram("other");
+      ok("...while any other refusal still retries once", histogramTimer !== null);
+      clearTimeout(histogramTimer);
+      histogramTimer = null;
+      window.__SL_HISTOGRAM_FAIL = 0;
       // the fact arrives while the refused request is still out: it is read again at once, not lost
       window.__SL_HISTOGRAM_FAIL = 1;
       await wait(400);
@@ -13219,6 +13262,11 @@
       const after = count() - n0;
       ok("a drag reads the histogram on every third render, before it settles", during === 2, `${during} requests during six renders`);
       ok("...and once more after the 150 ms wait", after === 3, `${after} requests in all`);
+      const whys = window.__SL_CALLS.filter((c) => c.cmd === "histogram").slice(n0).map((c) => c.args && c.args.why).join(",");
+      ok("each read of a drag says who asked: the every-third rule twice, then the trailing one", whys === "third,third,trailing", whys);
+      // #1024 cut 2: the frames of a drag read a sample; the one that follows the last frame, and every other read, is exact
+      const modes = window.__SL_CALLS.filter((c) => c.cmd === "histogram").slice(n0).map((c) => c.args && c.args.sampled).join(",");
+      ok("a drag's reads are sampled and the read after the last frame is exact", modes === "true,true,false", modes);
       currentDevelopPath = pathWas;
     } catch (e) {
       results.push({ name: "histogram during a drag (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -16229,9 +16277,11 @@
         views.library.style.overflowY = "scroll"; // a scrollbar that appears when the tiles grow shifts the centred grid by half its width, which depends on the runner's window (#733)
         await wait(40);
         ok("the header reads importing 0 of 40", document.getElementById("import-status")?.textContent === "importing 0 of 40", document.getElementById("import-status")?.textContent);
+        const impA = around(document.getElementById("import-status"));
         ok("opening a collection that is being imported into starts no scan", calls("stacking.ensure") === 0);
         window.__SL_EMIT("ingest://progress", { key: "k-imp", phase: "copy", done: 12, total: 40, current: "x", bytes_done: 1, bytes_verified: 0, bytes_total: 2 });
         ok("the header follows the copy's progress", document.getElementById("import-status")?.textContent === "importing 12 of 40", document.getElementById("import-status")?.textContent);
+        ok("#973: the header does not move when 'importing 0 of 40' becomes 'importing 12 of 40'", around(document.getElementById("import-status")) === impA, impA + " vs " + around(document.getElementById("import-status")));
 
         // Photos land: the tiles are appended at the end, and the first never moves.
         landed(names(1, 2));
@@ -18411,6 +18461,23 @@
     }
   }
 
+  // --- #973 slice B: the lines slice A could not call: measured, and fixed where they moved -------------------------------------------------
+  { // the Tasks button: its label goes from 'Tasks' to '12 tasks'
+    const b = $("tasks-btn");
+    const wasTasks = tasksList;
+    try {
+      tasksList = [];
+      renderTasksButton();
+      const idle = around(b);
+      tasksList = Array.from({ length: 12 }, (_, i) => ({ id: i + 1, kind: "x", label: "x", state: "running", done: 0, total: 1 }));
+      renderTasksButton();
+      ok("#973: the Tasks button's neighbours stay put whether no task runs or twelve do", b.getBoundingClientRect().width > 0 && around(b) === idle, idle + " vs " + around(b));
+    } finally {
+      tasksList = wasTasks;
+      renderTasksButton();
+    }
+  }
+
   // --- #1009: Develop's Auto button shows that it is working, and when it has finished ---------------------------------------------------------
   { // (a block, not section(): section() does not await an async body)
     const mark = window.__SL_CALLS.length;
@@ -19433,8 +19500,12 @@
       const s0 = setCalls().length;
       $("describe-words").value = "waterfall | 2 |\nfog | 4 | thick fog; mist\n\n";
       window.__SL_CANNED.describe_words_set = [{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }];
+      const dwPane = $("describe-words-note").closest(".settings-pane");
+      if (dwPane) showSettingsSection(dwPane.dataset.section); // (the box is on its own Settings page)
+      const dwBefore = inView($("describe-words-note"), () => around($("describe-words-note")));
       $("describe-words-save").click();
       await wait(60);
+      ok("#973: the describe-words buttons do not move when 'Saved. The tags are being written again.' appears", inView($("describe-words-note"), () => $("describe-words-note").getBoundingClientRect().width > 0 && around($("describe-words-note")) === dwBefore), dwBefore + " vs " + inView($("describe-words-note"), () => around($("describe-words-note"))));
       ok("saving sends the list as parsed and shows what was kept", setCalls().length === s0 + 1 && JSON.stringify(setCalls()[s0].args.words) === JSON.stringify([{ word: "waterfall", cut: 2, phrases: [] }, { word: "fog", cut: 4, phrases: ["thick fog", "mist"] }]) && /Saved/.test($("describe-words-note").textContent), JSON.stringify(setCalls().slice(s0)));
       $("describe-words").value = "oops | many";
       $("describe-words-save").click();
@@ -22053,8 +22124,13 @@
         renderExport();
         ok("with no folder there is nothing to export into", $("export-run").disabled);
         exportScreen.dir = "E:/out/c";
+        exportScreen.clashes = 0;
+        renderExport();
+        const goTop = () => $("export-run").getBoundingClientRect().top;
+        const goFree = goTop();
         exportScreen.clashes = 2;
         renderExport();
+        ok("#973: the Export button does not move when the names line says some names are taken", goFree > 0 && Math.abs(goTop() - goFree) <= 1, goFree + " vs " + goTop());
         ok("the screen says how many names are already in the folder, and that they are numbered, never overwritten", /2 of these names are already in that folder/.test($("export-names").textContent) && /-2, -3/.test($("export-names").textContent));
         exportScreen.clashes = 0;
         renderExport();
@@ -22633,10 +22709,10 @@
         ok("a photo with an issue shows it in the Info card, with its score", !row.hidden && /slightly soft/.test(v.textContent) && /3\.2\/4/.test(v.textContent), v.textContent);
         setQuality({ "a.cr3": { score: 4, rank_score: 4, issues: [] } });
         paintQualityBadges();
-        ok("...and the row follows when the scores change: a clean photo has none", $("info-quality-row").hidden);
+        ok("...and the row follows when the scores change: a clean photo has a dash, in no warning colour", $("info-quality").textContent === "–" && !$("info-quality").classList.contains("info-warn") && !$("info-quality-row").hidden);
         setQuality({});
         paintQualityBadges();
-        ok("...and a photo not measured has none", $("info-quality-row").hidden);
+        ok("...and a photo not measured has a dash too", $("info-quality").textContent === "–" && !$("info-quality-row").hidden);
         { // #973 slice A: the Quality row keeps its line, so the row below does not move when it fills or empties
           const labelTop = () => $("info-card").getBoundingClientRect().height; // (the card's height: the scrolled panel keeps what is in view still, so a position below the row would not show it)
           let qShown = false;
@@ -22647,7 +22723,7 @@
             setQuality({ "a.cr3": { score: 3.2, rank_score: 3.2, issues: [{ kind: "soft", score: 3.2, detail: "slightly soft" }] } });
             paintQualityBadges();
             const b = labelTop();
-            qShown = !$("info-quality-row").hidden;
+            qShown = $("info-quality").textContent !== "–";
             setQuality({});
             paintQualityBadges();
             return [a, b];

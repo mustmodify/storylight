@@ -321,6 +321,9 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         }
         // The work queue holds its chores back at red (work.rs): tell it, once per sample.
         crate::tasks::observe_health(&health);
+        if health.vram_pressure.score.band() == Band::Red {
+            crate::export::drop_engines_for_pressure(); // a parked graphics engine gives way (#996)
+        }
         crate::tasks::note_decode_band(crate::tasks::band_in(&health, crate::tasks::Resource::IndexCpu));
         crate::work::on_health(crate::tasks::band_in(&health, crate::tasks::Resource::IndexCpu), crate::tasks::disk_full());
 

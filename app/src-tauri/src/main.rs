@@ -1978,10 +1978,13 @@ struct HistogramResult {
 /// which reads it only when nothing else is queued — rather than call it on
 /// every slider-drag tick the way `set_params` is. It is refused for the first seconds after the
 /// viewport is made, while the histogram shader compiles in the background (#598); the UI asks again.
+/// `sampled` (#1024 cut 2) takes a point sample of the picture, about 1/16 of the GPU work, for the frames of a drag; absent, or false, reads
+/// every texel, as every histogram at rest does. The read is sampled only when every ask waiting for it took one.
 #[tauri::command]
-async fn histogram(app: tauri::AppHandle) -> Result<HistogramResult, String> {
+async fn histogram(app: tauri::AppHandle, why: Option<String>, sampled: Option<bool>) -> Result<HistogramResult, String> {
+    frame_spans::spans().count_histogram_ask(why.as_deref().unwrap_or("other")); // #1024: who asked, counted in the roll-up
     let (tx, rx) = tokio::sync::oneshot::channel();
-    app.state::<AppState>().render.send(render::Msg::Histogram(tx));
+    app.state::<AppState>().render.send(render::Msg::Histogram { reply: tx, sampled: sampled.unwrap_or(false) });
     let h = render::await_reply("histogram", rx).await?;
     Ok(HistogramResult { r: h.r.to_vec(), g: h.g.to_vec(), b: h.b.to_vec(), luma: h.luma.to_vec() })
 }
