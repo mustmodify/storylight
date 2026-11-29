@@ -626,8 +626,16 @@ function sayStackEnd(dir) {
   const sub = document.querySelector(".stack-loupe:not(.leaving) .loupe-sub");
   if (!sub) return;
   const was = sub.innerHTML;
-  sub.textContent = text.toLowerCase();
-  setTimeout(() => { if (sub.isConnected && sub.textContent === text.toLowerCase()) sub.innerHTML = was; }, 1500);
+  // the line keeps its width while the new words show (they may run a little over into the free room), so the header does not shift (#973)
+  const lower = text.toLowerCase();
+  const w = sub.getBoundingClientRect().width;
+  sub.style.cssText += `;display:inline-block;width:${w}px;white-space:nowrap`;
+  sub.textContent = lower;
+  setTimeout(() => {
+    if (!sub.isConnected || sub.textContent !== lower) return;
+    sub.innerHTML = was;
+    sub.style.display = sub.style.width = sub.style.whiteSpace = "";
+  }, 1500);
 }
 
 /// Ctrl+Right / Ctrl+Left: to the next / previous stack from the drawer, preview-view or full-view (#657). The drawer

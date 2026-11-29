@@ -835,7 +835,7 @@ function maskSkyHtml(m) {
     ${radio("whole", MASK_WORDS.skyWhole, MASK_WORDS.skyWholeNote)}
     <div class="mask-line mask-precise" data-precise="${esc(m.id)}">
       <label title="${esc(MASK_WORDS.preciseNote)}"><input type="checkbox" data-mk-precise${m.precise ? " checked" : ""}${dis}> ${MASK_WORDS.precise}</label>
-      <span class="mask-precise-note">${esc(busy ? MASK_WORDS.skyBusy : MASK_WORDS.preciseNote)}</span>
+      <span class="mask-precise-note"><span${busy ? " class=\"off\" aria-hidden=\"true\"" : ""}>${esc(MASK_WORDS.preciseNote)}</span><span${busy ? "" : " class=\"off\" aria-hidden=\"true\""}>${esc(MASK_WORDS.skyBusy)}</span></span>
     </div>
   </div>`;
 }

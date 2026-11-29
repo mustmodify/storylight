@@ -2972,11 +2972,11 @@ function renderTasksButton() {
   let spin = btn.querySelector(".spin");
   let label = btn.querySelector(".tasks-label");
   if (!spin || !label) {
-    btn.innerHTML = `<span class="spin" style="display:none"></span><span class="tasks-label">Tasks</span>`;
+    btn.innerHTML = `<span class="spin" style="visibility:hidden"></span><span class="tasks-label">Tasks</span>`;
     spin = btn.querySelector(".spin");
     label = btn.querySelector(".tasks-label");
   }
-  spin.style.display = running ? "" : "none";
+  spin.style.visibility = running ? "" : "hidden"; // (it keeps its room: the button does not change width when a task starts, #973)
   label.textContent = running ? `${running} task${running === 1 ? "" : "s"}` : "Tasks";
   const panel = $("tasks-panel");
   if (panel && !panel.hidden) renderTasksPanel();
