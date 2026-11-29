@@ -23,6 +23,7 @@ impl GpuFrameProbe {
         let flag = stop.clone();
         let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
         let handle = std::thread::spawn(move || {
+            crate::probe::raise_this_frame_thread();
             let frame = |v: &mut Viewport, i: usize| -> anyhow::Result<f64> {
                 v.params.clarity = 0.4;
                 v.params.texture = 0.3;
