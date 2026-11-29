@@ -3442,11 +3442,11 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
         "develop.mask.add" => {
             let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
             let file = text("filename").ok_or("filename is required: the photo to make the mask of (see frame_list).")?;
-            let group = text("group").ok_or("group is required: sky, plants, person, water, building, ground or subject.")?;
+            let group = text("group").ok_or("group is required: sky, plants, person, water, building, ground or subject, or a face part: lips, teeth, eyes, irises or face_skin.")?;
             let source = frame_file(&dir, file).ok_or_else(|| format!("Not found in this collection: {file}. Use frame_list."))?;
             let reply = bus_request(
                 crate::commands::mask::ADD,
-                json!({ "path": source.to_string_lossy(), "group": group, "name": text("name"), "actor": Actor::Assistant }),
+                json!({ "path": source.to_string_lossy(), "group": group, "name": text("name"), "face": args.and_then(|a| a.get("face")).cloned(), "actor": Actor::Assistant }),
             )?;
             let task = reply.get("task").and_then(Value::as_u64).unwrap_or(0);
             Ok(text_reply(format!(
@@ -4307,9 +4307,7 @@ pub fn serve_pipe(ctx: McpCtx) {
         // when the client disconnects closes this instance.
         let file = unsafe { std::fs::File::from_raw_handle(handle.0 as _) };
         let conn_ctx = ctx.clone();
-        let spawned = std::thread::Builder::new()
-            .name("mcp-conn".into())
-            .spawn(move || serve_conn(file, &conn_ctx));
+        let spawned = crate::spawn::spawn_named("mcp-conn", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || serve_conn(file, &conn_ctx));
         if let Err(e) = spawned {
             crate::applog::warn("sys", &format!("MCP connection thread failed: {e}"));
         }
@@ -4437,7 +4435,7 @@ fn serve_lines_watched(reader: impl std::io::BufRead, writer: impl Write + Send 
                     crate::work::assistant_calls_changed(); // its photos are place 4 now (#986 A3-1; a no-op with the switch off)
                 }
                 idle.call_started();
-                let spawned = std::thread::Builder::new().name("mcp-call".into()).spawn(move || {
+                let spawned = crate::spawn::spawn_named("mcp-call", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
                     let reply = respond_cancellable(&msg, &ctx, &flag, task.as_ref().map(|t| t.id()));
                     running.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
                     if let Some(task) = task {

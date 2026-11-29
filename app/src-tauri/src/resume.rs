@@ -17,7 +17,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::spawn::{spawn_named, Kind, Prio};
 use storylight_catalog::Catalog;
+use storylight_metrics::place::Place;
 use storylight_library as lib;
 
 /// How many of the most recently opened collections are picked up again.
@@ -198,8 +200,8 @@ fn wait_for_task(id: u64) {
 /// The Words model has just been installed: the one-time embedding of every photo starts on its own, off the caller's thread.
 pub fn backfill_after_download() {
     let Some(cat) = CATALOG.get().cloned() else { return };
-    let _ = std::thread::Builder::new().name("embed-backfill".into()).spawn(move || {
-        storylight_pipeline::lower_current_thread_priority();
+    let _ = spawn_named("embed-backfill", Kind::Place(Place::Elsewhere), Prio::Lower, move || {
+        crate::tasks::wait_after_splash_unless_red(); // Elsewhere work: after the splash, and not while the processor is red (#983 D2c)
         let n = backfill_embeddings(&cat, &HashSet::new());
         crate::applog::proc(&format!("words model installed: {n} photo(s) queued for their embedding"));
     });
@@ -212,7 +214,7 @@ pub fn run(cat: &Arc<Catalog>, steps: &[Step]) {
         if step.has_stats_work() {
             let task = crate::work::start_stats(cat.clone(), &step.collection, &step.skip_stats);
             let step = step.clone();
-            let _ = std::thread::Builder::new().name("embed-tried".into()).spawn(move || {
+            let _ = spawn_named("embed-tried", Kind::Infrastructure, Prio::Normal, move || {
                 wait_for_task(task);
                 mark_if_done(task, &step);
             });
@@ -224,8 +226,7 @@ pub fn run(cat: &Arc<Catalog>, steps: &[Step]) {
 /// At startup, a moment after the window is up: pick the recent collections' work up again.
 pub fn spawn_after_startup(cat: Arc<Catalog>) {
     let _ = CATALOG.set(cat.clone());
-    let _ = std::thread::Builder::new().name("resume".into()).spawn(move || {
-        storylight_pipeline::lower_current_thread_priority();
+    let _ = spawn_named("resume", Kind::Place(Place::ThisCollection), Prio::Lower, move || {
         crate::tasks::wait_after_splash_unless_red(); // was a fixed 20 s (#983 D2c-2): after the splash, and not while the processor is red
         let steps = plan(&cat, COLLECTIONS);
         run(&cat, &steps);
@@ -237,10 +238,18 @@ pub fn spawn_after_startup(cat: Arc<Catalog>) {
 
 #[cfg(test)]
 mod startup_wait_tests {
+    /// #983 D2c: the one-time embedding backfill is Elsewhere work: it waits for the splash and rests while red, like resume.
+    #[test]
+    fn the_embedding_backfill_settles_on_the_splash_and_the_band() {
+        let src = include_str!("resume.rs").replace("\r\n", "\n");
+        let body = src.split("pub fn backfill_after_download(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(body.contains("wait_after_splash_unless_red()"), "it settles first");
+    }
+
     /// #983 D2c-2: the resume thread waits for a condition (the splash gone, the processor not red), never a fixed number of seconds.
     #[test]
     fn resume_waits_for_the_splash_and_not_red_not_for_a_fixed_time() {
-        let src = include_str!("resume.rs");
+        let src = include_str!("resume.rs").replace("\r\n", "\n");
         let body = src.split("pub fn spawn_after_startup(").nth(1).unwrap().split("\n}\n").next().unwrap();
         assert!(body.contains("wait_after_splash_unless_red()"), "it settles on the splash and the band");
         assert!(!body.contains("thread::sleep"), "and does not sleep a fixed time");

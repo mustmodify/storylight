@@ -550,11 +550,11 @@ function refreshImportWaitLines() {
 
 // The last time the screen froze for 2 s or more, kept ten minutes by the backend and sent with each health tick (#960). The wording is
 // one place, placeholder until JW rules: "The screen froze for 3.2 s at 10:41". Never "page"; shown in the pill's hover text and the Tasks
-// panel, never as a line in or beside the pill (it would change the pill's size).
+// panel, never as a line in or beside the pill (it would change the pill's size). "while a dialog was open" (#1013) when a native dialog stopped the page: placeholder too.
 function freezeLine(f) {
   if (!f || typeof f.ms !== "number" || typeof f.endedMs !== "number") return "";
   const at = new Date(f.endedMs - f.ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  return `The screen froze for ${(f.ms / 1000).toFixed(1)} s at ${at}`;
+  return `The screen froze for ${(f.ms / 1000).toFixed(1)} s at ${at}${f.dialog ? " while a dialog was open" : ""}`;
 }
 function updateHealthPill(h) {
   lastHealthTick = h;
@@ -578,7 +578,7 @@ function updateHealthPill(h) {
   if (label) {
     label.title =
       "Whole-machine health = the worst subsystem (0 worst … 4 best)\n" +
-      `CPU ${grade(m && m.processor)} · Memory ${grade(m && m.memory)} · Storage ${grade(m && m.disk_free)} · GPU ${grade(m && m.vram_pressure)}` +
+      `CPU ${grade(m && m.processor)} · Memory ${grade(m && m.memory)} · Storage ${grade(m && m.disk_free)} · Graphics memory ${grade(m && m.vram_pressure)}` +
       (freezeLine(h && h.lastFreeze) ? `\n${freezeLine(h.lastFreeze)}` : "");
   }
   if (score == null) {
@@ -703,7 +703,7 @@ const HEALTH_ROWS = [
   ["processor", "CPU"],
   ["memory", "Memory"],
   ["disk_free", "Storage"],
-  ["vram_pressure", "GPU"],
+  ["vram_pressure", "Graphics memory"],
 ];
 // Build identity for the dropdown footer — which git branch + when this exe was
 // built, so a worktree build and the main-checkout build (same name, different
@@ -1616,7 +1616,7 @@ async function runImport(g, root, extraCopy, finishInto = null, opts = {}) {
     if (!dest) return;
   } else if (!finishInto) {
     if (!importBase()) {
-      alert("Choose where imports go first (Settings, Import).");
+      await alert("Choose where imports go first (Settings, Import).");
       return openSettings("import");
     }
     if (!g.name) {

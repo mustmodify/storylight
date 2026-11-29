@@ -324,6 +324,7 @@
     .basket-after { border: 0; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
     .basket-after legend { color: var(--dim); font-size: 12px; padding: 0; margin-bottom: 2px; }
     .basket-note { color: var(--faint); font-size: 11.5px; margin: 2px 0 10px 24px; }
+    #basket-rename-preview { min-height: 1lh; } /* #973: the line is there, empty, so the text arriving moves nothing */
     .basket-rename-text { width: 100%; box-sizing: border-box; margin: 4px 0 2px; }
     .basket-note.bad { color: var(--bad, #e57373); }
     .basket-field { display: block; color: var(--dim); font-size: 12px; margin-bottom: 4px; }
@@ -529,6 +530,13 @@
     .auto-split .auto-go { border-top-right-radius: 0; border-bottom-right-radius: 0; flex: 1; justify-content: center; }
     .auto-split .hmenu { display: flex; position: static; } /* the card sits under the whole bar, not under the arrow */
     .auto-split .auto-caret { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 6px 9px; }
+    /* working or failed (#1009): the wand's slot changes, the button keeps its size, so nothing moves (#973) */
+    .auto-go .auto-icon { position: relative; display: inline-flex; }
+    .auto-go[aria-busy="true"] .auto-icon svg, .auto-go[data-failed="true"] .auto-icon svg { visibility: hidden; }
+    .auto-go[aria-busy="true"] .auto-icon::after { content: ""; position: absolute; inset: 2px; border: 2px solid var(--faint); border-top-color: var(--accent); border-radius: 50%; animation: auto-spin 0.9s linear infinite; }
+    .auto-go[data-failed="true"] .auto-icon::after { content: "!"; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--bad); font-weight: 700; }
+    @keyframes auto-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .auto-go[aria-busy="true"] .auto-icon::after { animation: none; } }
     .auto-split .hbtn:disabled { opacity: .45; cursor: default; }
     .auto-split .hbtn:disabled:hover { border-color: var(--line); }
     .dev-autobar .hcard { left: 0; right: 0; min-width: 0; }
@@ -628,11 +636,13 @@
     .dev-reset:hover { color: var(--text); }
     .dev-section-body { padding: 2px 0 12px; display: flex; flex-direction: column; gap: 11px; }
     .dev-note { color: var(--faint); font-size: 11.5px; line-height: 1.4; }
+    #trained-line { min-height: 1lh; } /* #973 */
     .dev-auto { margin: 0 0 10px; }
     .dev-auto[hidden], .dev-auto-shown[hidden] { display: none; }
     .dev-auto label { display: flex; justify-content: space-between; font-size: 12px; }
     .dev-auto input[type=range] { width: 100%; }
     .dev-auto-note, .dev-auto-shown { color: var(--faint); font-size: 11.5px; line-height: 1.4; min-height: 0; }
+    .dev-auto-note { min-height: 1lh; } /* #973: "edited [show auto]" comes and goes in its own line */
     /* Crop & rotate: the controls that aren't sliders. */
     .geo-row { display: flex; gap: 6px; align-items: center; margin: 0 0 8px; }
     .geo-btn { flex: 1; cursor: pointer; padding: 5px 0; font-size: 13px; line-height: 1.2;
@@ -1085,6 +1095,9 @@
     /* Full-view (#605): the whole window, a sheet over the drawer tier (STYLE.md: 200). */
     .fullview { position: fixed; inset: 0; z-index: calc(var(--z-drawer) + 5); background: #050408; display: flex; align-items: center; justify-content: center; }
     .fullview[hidden] { display: none; }
+    /* #995: one quiet line over the bottom edge of Develop and full-view while the open photo's Auto color is still coming. Fixed, so showing it moves nothing. */
+    .auto-pending-line { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: calc(var(--z-drawer) + 6); pointer-events: none; padding: 2px 10px; border-radius: 10px; font-size: 11px; color: var(--muted, #9a96a8); background: rgba(5, 4, 8, 0.55); }
+    .auto-pending-line[hidden] { display: none; }
     /* The flag glow (#614): around the picture itself, not the window. A drop-shadow follows the
        drawn pixels, so the letterbox is left alone and the photo's own pixels are untouched.
        Both full-view and preview-view, when the setting is on (flagGlowPaint). */
@@ -1472,7 +1485,8 @@
     .settings-pane { max-width: 640px; }
     .settings-pane h2 { font-size: 17px; font-weight: 600; margin-bottom: 4px; }
     .settings-pane p.hint { color: var(--dim); margin-bottom: 16px; }
-    .field-error { color: #e07a6b; margin-top: 6px; }
+    .field-error { color: #e07a6b; margin-top: 6px; min-height: 1lh; }
+    .field-error[hidden] { display: block; visibility: hidden; } /* #973: an error line that is not showing still holds its line */
     .border-setting { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0 0; }
     .border-setting > label { width: 130px; margin: 0; }
     .border-setting input[type=number] { width: 64px; }
@@ -1728,7 +1742,8 @@
     .export-where { display: flex; gap: 8px; }
     .export-dir { flex: 1; min-width: 0; background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; }
     .export-line { margin: 8px 0 0; font-size: 12px; color: var(--dim); }
-    .export-warn { margin: 8px 0 0; font-size: 12px; color: #e0a040; }
+    .export-warn { margin: 8px 0 0; font-size: 12px; color: #e0a040; min-height: 1lh; }
+    .export-warn[hidden] { display: block; visibility: hidden; } /* #973 */
     .export-go { display: flex; gap: 8px; margin-top: 18px; }
     .export-now { max-width: 320px; max-height: 240px; border-radius: 6px; display: block; }
     .export-nowname { font-size: 12px; color: var(--dim); margin: 4px 0 10px; }
@@ -1781,6 +1796,7 @@
     .mask-tile-word { text-align: center; line-height: 1.2; }
     .mask-tile-note { font-size: 10px; color: var(--dim); min-height: 0; }
     .mask-tile-note:empty { display: none; }
+    .mask-tile[data-mask-ai] .mask-tile-note { display: block; min-height: 2lh; } /* #973: the AI tiles hold room for their note ("not in this build" takes two lines in a tile) */
     .mask-view { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 2px 0 6px; font-size: 12px; }
     .mask-view .mv { background: transparent; border: 1px solid var(--line, #444); color: var(--text); border-radius: 6px; padding: 2px 8px; font: inherit; font-size: 12px; cursor: pointer; }
     .mask-view .mv.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
@@ -2846,6 +2862,7 @@
   <script src="./sort.js"></script>
   <script src="./zoompct.js"></script>
   <script src="./header-menus.js"></script>
+  <script src="./dialogs.js"></script>
   <script src="./bus.js"></script>
   <script src="./evlog.js"></script>
   <!-- the store and the navigation come first: main.js and the rest ask them (onScreen, SL) from timers and IPC replies that can arrive between two scripts -->
@@ -2883,6 +2900,7 @@
   <script src="./previewview.js"></script>
   <script src="./renderfill.js"></script>
   <script src="./marks.js"></script>
+  <script src="./auto-pending.js"></script>
   <script src="./hdr.js"></script>
   <script src="./export.js"></script>
   <script src="./gantt.js"></script>

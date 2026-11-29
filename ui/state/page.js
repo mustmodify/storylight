@@ -616,6 +616,15 @@
     },
   });
 
+  // gridFocus: the card the arrow keys are on in the collection view (#1011); a Shift+arrow range runs from gridAnchor to it.
+  Object.defineProperty(window, "gridFocus", {
+    configurable: true,
+    get: () => SL.getState().view.library.selection.stackFocus,
+    set: (key) => {
+      SL.dispatch({ type: "library.select", stackFocus: key ?? null });
+    },
+  });
+
   // frameSelection and frameAnchor: the selected photos of the open stack. The code holds FILE NAMES (a Set of them, and the anchor's); the
   // store holds PATHS (view.library.selection.photos and .anchor), as the Tech Lead ruled for the cursor. A name that no frame of the
   // open collection has is dropped, with the same dev-mode warning as the cursor's.

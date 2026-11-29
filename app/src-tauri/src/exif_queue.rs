@@ -122,6 +122,13 @@ impl Queue {
     /// The next paused pass to run, if now is the time: the collection on screen has finished its pass and its scan (or none
     /// is open), no other pass is still running or finishing its last file, and no paused pass is already being resumed.
     pub fn next_resume(&mut self) -> Option<(String, Arc<AtomicBool>)> {
+        self.next_resume_by(&|_| false)
+    }
+
+    /// [`Queue::next_resume`] with the place function's say (#986 A3-3): a paused collection that an assistant's outstanding call names (`named`,
+    /// place 4) goes before the others, which stay in their order (this collection first, then newest left first). When it is time is unchanged:
+    /// the collection on screen and any running pass are never kept waiting by it, and one pass runs at a time.
+    pub fn next_resume_by(&mut self, named: &dyn Fn(&str) -> bool) -> Option<(String, Arc<AtomicBool>)> {
         let ready = match &self.open {
             None => true,
             Some(_) => self.open_exif_done && self.open_scan_done,
@@ -129,7 +136,8 @@ impl Queue {
         if !ready || self.resuming.is_some() || self.paused.is_empty() || !self.running.is_empty() {
             return None;
         }
-        let path = self.paused.remove(0);
+        let first = self.paused.iter().position(|p| named(p)).unwrap_or(0);
+        let path = self.paused.remove(first);
         let k = key(&path);
         self.resuming = Some(k.clone());
         let stop = self.start(k, &path);
@@ -195,12 +203,13 @@ fn with<R>(f: impl FnOnce(&mut Queue) -> R) -> R {
 /// capture times, no brackets): 5,023 of JW's raws were in that state. Reads the catalog off the caller's thread.
 pub fn seed_from_catalog() {
     let Some(cat) = CATALOG.get().cloned() else { return };
-    std::thread::spawn(move || {
-        // Not while the splash is up (splash.rs): at the 12-11 launch this pass read raws on the spinning M: drive at once.
+    let _ = crate::spawn::spawn_named("exif-reader", crate::spawn::Kind::Place(crate::spawn::Place::Elsewhere), crate::spawn::Prio::Normal, move || {
+        // Not while the splash is up (splash.rs): at the 12-11 launch this pass read raws on the spinning M: drive at once. And not
+        // while the processor is red: it is Elsewhere work (#983 D2c).
         let waiting_since = Instant::now();
-        crate::splash::wait();
+        crate::tasks::wait_after_splash_unless_red();
         let waited_ms = waiting_since.elapsed().as_secs_f64() * 1000.0;
-        crate::sched_wait::record(&crate::sched_wait::Wait { kind: "exif", subject_kind: "none", subject: "", collection: "", place: "none", reason: "splash", on_screen_start: None, on_screen_end: None, waited_ms, ran_ms: None }); // #976
+        crate::sched_wait::record(&crate::sched_wait::Wait { kind: "exif", subject_kind: "none", subject: "", collection: "", place: "none", reason: "splash", on_screen_start: None, on_screen_end: None, place_at_push: 0, waited_ms, ran_ms: None }); // #976
         match cat.collections_lacking_camera_info() {
         Ok(paths) => {
             if !paths.is_empty() {
@@ -243,7 +252,8 @@ pub fn idle() {
 
 /// Run the next paused pass, if it is time. Each resumed pass asks again when it ends, so they run one at a time.
 fn resume_next() {
-    let Some((path, stop)) = with(|q| q.next_resume()) else { return };
+    let ranked = crate::work::ranked_work_on();
+    let Some((path, stop)) = with(|q| q.next_resume_by(&|p| ranked && crate::mcp_calls::names_collection(p))) else { return };
     // how long this collection's pass sat on the paused list (#976); not on screen when it was paused, perhaps by now
     if let Some(waited) = with(|q| q.take_paused_wait(&path, Instant::now())) {
         crate::sched_wait::record(&crate::sched_wait::Wait {
@@ -255,6 +265,7 @@ fn resume_next() {
             reason: "paused-behind-open",
             on_screen_start: Some(false),
             on_screen_end: crate::work::collection_on_screen(&path),
+            place_at_push: 0,
             waited_ms: waited.as_secs_f64() * 1000.0,
             ran_ms: None,
         });
@@ -277,11 +288,47 @@ fn resume_next() {
 }
 
 #[cfg(test)]
+mod startup_wait_tests {
+    /// #983 D2c: the exif reader is Elsewhere work: it waits for the splash and rests while the processor is red, as one condition.
+    #[test]
+    fn the_reader_settles_on_the_splash_and_the_band() {
+        let src = include_str!("exif_queue.rs");
+        let body = src.split("pub fn seed_from_catalog(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(body.contains("wait_after_splash_unless_red()"), "it waits for the splash and not red");
+        assert!(!body.contains("splash::wait()"), "not for the splash alone");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     fn stopped(f: &Arc<AtomicBool>) -> bool {
         f.load(Ordering::Relaxed)
+    }
+
+    /// #986 A3-3: a paused collection an assistant's call names runs first; the rest keep their order; with nothing named it is today's order; and
+    /// it is never resumed before it is time (the open collection's pass and scan come first).
+    #[test]
+    fn a_paused_collection_an_assistant_names_is_resumed_first() {
+        let mut q = Queue::default();
+        let a = q.opened("E:/Photography/2025/A");
+        let b = q.opened("E:/Photography/2025/B");
+        let c = q.opened("E:/Photography/2025/C"); // paused: B, A (newest left first)
+        q.finished("E:/Photography/2025/A", &a, false); // the stopped passes end between files
+        q.finished("E:/Photography/2025/B", &b, false);
+        q.seed(&["E:/Photography/2025/D".to_string()]); // paused: B, A, D
+        let named_d = |p: &str| p.ends_with("/D");
+        assert!(q.next_resume_by(&named_d).is_none(), "the open collection is still reading: nothing resumes, named or not");
+        q.finished("E:/Photography/2025/C", &c, true);
+        q.scan_done("E:/Photography/2025/C");
+        let (first, stop) = q.next_resume_by(&named_d).expect("it is time");
+        assert_eq!(first, "E:/Photography/2025/D", "the one a call names goes before B and A");
+        q.finished(&first, &stop, true);
+        let (second, stop) = q.next_resume_by(&|_| false).expect("next");
+        assert_eq!(second, "E:/Photography/2025/B", "the others keep today's order");
+        q.finished(&second, &stop, true);
+        assert_eq!(q.paused(), vec!["E:/Photography/2025/A"]);
     }
 
     /// Opening a collection stops the other passes and lists their collections, the one left last first, once each.

@@ -56,6 +56,22 @@
   const setScreen = (n) => { noHistory(); SL.dispatch({ type: "screen.set", screen: n }); }; // (a check that moves between screens starts with no places to go back to: #877)
   const clearScreen = (n) => { if (onScreen(n)) setScreen(""); };
   const toggleScreen = (n, on) => (on ? setScreen(n) : clearScreen(n));
+  // Measure something in its own screen: a check on a line place needs the screen laid out (an element in a screen that is not up has no size). The screen goes back as it was.
+  const whyHidden = (el) => {
+    for (let e = el; e; e = e.parentElement) if (getComputedStyle(e).display === "none") return e.tagName + "#" + e.id + "." + e.className;
+    return "laid out";
+  };
+  const inView = (el, fn) => {
+    const v = el.closest(".view");
+    const n = v ? v.id.replace(/^view-/, "") : "";
+    const was = !n || onScreen(n);
+    if (!was) setScreen(n);
+    try {
+      return fn();
+    } finally {
+      if (!was) clearScreen(n);
+    }
+  };
   const setFlags = (m) => SL.dispatch({ type: "fact/flags.loaded", flags: m || {} });
 
   // Synchronous bodies only: nothing awaits the result, so checks after an
@@ -237,13 +253,35 @@
       changeTrained.on = false;
       setDevelopTab("detail");
       ok("the Detail tab has a 'Trained denoise' checkbox under the noise sliders, off by default", !!box() && !box().checked && /Trained denoise/.test(box().parentElement.textContent));
+      { // #973 slice A: the status line keeps its place whether it says something or not
+        const tl = document.getElementById("trained-line");
+        const blockH = () => tl.closest(".dev-trained").getBoundingClientRect().height;
+        const [h0, h1] = inView(tl, () => {
+          tl.textContent = "";
+          const a = blockH();
+          tl.textContent = "Waiting its turn…";
+          const b = blockH();
+          tl.textContent = "";
+          return [a, b];
+        });
+        ok("#973: the trained-denoise status line keeps its place: saying something or nothing does not move what is below", h0 > 0 && Math.abs(h1 - h0) <= 1, `${h0} -> ${h1}`);
+      }
       ok("...with the note, and no time claim", /Cleans noise with a trained model\. Runs in the background\./.test(box().closest(".dev-trained").textContent) && !/minute|second/.test(box().closest(".dev-trained").textContent));
       paintTrained.info = { raw: false, model: true, state: "idle" };
       paintTrained();
       ok("on a JPEG, TIFF or PNG it is disabled and says 'Raw photos only'", box().disabled && line() === "Raw photos only");
       paintTrained.info = { raw: true, model: false, state: "idle" };
       paintTrained();
-      ok("with the model file missing it is disabled and says 'Model not installed'", box().disabled && line() === "Model not installed");
+      ok("with the model file missing the whole checkbox is hidden (#933: it did nothing)", box().closest(".dev-trained").hidden === true && getComputedStyle(box().closest(".dev-trained")).display === "none");
+      developState.trained_denoise = true;
+      paintTrained();
+      ok("...unless this photo's edit already has it on: then it stays, so it can be switched off", box().closest(".dev-trained").hidden === false && line() === "Model not installed");
+      developState.trained_denoise = false;
+      paintTrained.info = { raw: false, model: true, state: "idle" };
+      paintTrained();
+      ok("...and it is back as soon as the model is there (a JPEG still gets it disabled, shown)", box().closest(".dev-trained").hidden === false);
+      paintTrained.info = { raw: true, model: false, state: "idle" };
+      paintTrained();
       paintTrained.info = { raw: true, model: true, state: "idle" };
       paintTrained();
       ok("on a raw with the model it can be ticked", !box().disabled && line() === "");
@@ -289,6 +327,20 @@
       applyDevelop({ exposure: 0.8, contrast: 40, highlights: -20, shadows: 10, vibrance: 30, auto: { proposed, strength: 100 } });
       const row = document.getElementById("dev-auto");
       ok("a stored proposal shows the row at its strength, not edited", !row.hidden && document.getElementById("dev-auto-out").textContent === "100%" && document.getElementById("dev-auto-note").textContent === "", document.getElementById("dev-auto-note").textContent);
+      { // #973 slice A: the "edited [show auto]" line keeps its place
+        const dn = document.getElementById("dev-auto-note");
+        const keep = dn.innerHTML;
+        const rowH = () => row.getBoundingClientRect().height;
+        const [h0, h1] = inView(dn, () => {
+          dn.textContent = "";
+          const a = rowH();
+          dn.innerHTML = 'edited <button type="button" class="link">show auto</button>';
+          const b = rowH();
+          dn.innerHTML = keep;
+          return [a, b];
+        });
+        ok("#973: the Auto strength row keeps its height whether the 'edited [show auto]' line is there or not", h0 > 0 && Math.abs(h1 - h0) <= 1, `${h0} -> ${h1}`);
+      }
       developState.contrast = 41;
       paintAuto();
       ok("one slider moved by hand reads 'edited [show auto]'", /edited/.test(document.getElementById("dev-auto-note").textContent) && !!document.getElementById("dev-auto-show"));
@@ -1333,6 +1385,137 @@
   });
 
 
+  // --- #1011 (JW 12-13): Shift+arrows select a range, from the anchor, in the collection view's cards and in the drawer's frames ---
+  section("Shift+arrows select a range in the collection view", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, filter: flagFilter, sel: [...selectedGroupings], anchor: gridAnchor, libWas: onScreen("library") };
+    try {
+      setScreen("library");
+      openCollection = { path: "E:/x", name: "x" };
+      groupings = Array.from({ length: 12 }, (_, i) => ({ key: `g${i}`, uuid: `u-g${i}`, count: 1, seed: 1, frames: [{ filename: `g${i}-0.cr3`, path: `E:/x/g${i}-0.cr3` }] }));
+      setFlags({});
+      flagFilter = "all";
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      groupings.forEach((g) => wireGrouping(g));
+      selectedGroupings.clear();
+      gridAnchor = null;
+      const keys = () => [...selectedGroupings].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1))).join(",");
+      const key = (k, shift) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey: !!shift, bubbles: true, cancelable: true }));
+      const click = (k) => {
+        const stack = body.querySelector(`.grouping[data-key="${k}"] .stack`);
+        const at = { button: 0, pointerId: 31, bubbles: true, cancelable: true, clientX: 5, clientY: 5 };
+        stack.dispatchEvent(new PointerEvent("pointerdown", at));
+        stack.dispatchEvent(new PointerEvent("pointerup", at));
+      };
+      click("g2");
+      key("ArrowRight", true); key("ArrowRight", true); key("ArrowRight", true);
+      ok("#1011: click a card, Shift+Right x3 selects it and the three after it", keys() === "g2,g3,g4,g5", keys());
+      ok("...and the anchor stays where the click put it", gridAnchor === "g2");
+      key("ArrowLeft", true);
+      ok("Shift+Left once shrinks the range to three", keys() === "g2,g3,g4", keys());
+      key("ArrowLeft", true); key("ArrowLeft", true); key("ArrowLeft", true); key("ArrowLeft", true);
+      ok("past the anchor the range goes the other way round, from the anchor", keys() === "g0,g1,g2", keys());
+      key("ArrowRight");
+      ok("a plain arrow after a range leaves one card selected and moves the anchor to it", keys() === "g1" && gridAnchor === "g1", keys());
+      key("ArrowRight");
+      ok("a plain arrow moves one card, in the collection view too", keys() === "g2", keys());
+      click("g0");
+      key("ArrowLeft", true);
+      ok("Shift+Left at the first card stays put", keys() === "g0", keys());
+      click("g11");
+      key("ArrowRight", true);
+      ok("Shift+Right at the last card stays put", keys() === "g11", keys());
+      // Down: the card below, by the row the cards are laid out in
+      const cards = [...body.querySelectorAll(".grouping")];
+      const top0 = cards[0].getBoundingClientRect().top;
+      const cols = cards.findIndex((c) => Math.abs(c.getBoundingClientRect().top - top0) > 1);
+      if (cols > 0) {
+        click("g0");
+        key("ArrowDown", true);
+        const below = [...body.querySelectorAll(".grouping")].filter((c) => Math.abs(c.getBoundingClientRect().top - cards[cols].getBoundingClientRect().top) < 2);
+        const mid = (c) => c.getBoundingClientRect().left + c.getBoundingClientRect().width / 2;
+        const want = below.reduce((a, c) => (Math.abs(mid(c) - mid(cards[0])) < Math.abs(mid(a) - mid(cards[0])) ? c : a)).dataset.key;
+        const wantIdx = Number(want.slice(1));
+        ok("Shift+Down selects through the card below, a whole row", keys() === Array.from({ length: wantIdx + 1 }, (_, i) => `g${i}`).join(","), keys() + " want to " + want);
+        key("ArrowUp", true);
+        ok("Shift+Up back shrinks it to the anchor alone", keys() === "g0", keys());
+      } else {
+        ok("(the cards fit one row here: no Down check)", true);
+      }
+      // no anchor: Shift+arrow starts from the card the arrows are on
+      selectedGroupings.clear();
+      gridAnchor = null;
+      key("ArrowRight", true);
+      ok("with nothing selected Shift+Right selects the first card", keys() === "g0", keys());
+      // a flag filter: the range is the cards shown
+      for (const f of [...groupings[3].frames, ...groupings[4].frames]) flagMap[pathKey(f.path)] = -1;
+      flagFilter = "keep";
+      body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      groupings.forEach((g) => wireGrouping(g));
+      click("g2");
+      key("ArrowRight", true); key("ArrowRight", true);
+      ok("with a filter on, Shift+Right skips the hidden cards", keys() === "g2,g5,g6", keys());
+    } finally {
+      setFlags({});
+      flagFilter = saved.filter;
+      groupings = saved.groupings;
+      body.innerHTML = saved.html;
+      openCollection = saved.coll;
+      selectedGroupings.clear();
+      for (const k of saved.sel) selectedGroupings.add(k);
+      gridAnchor = saved.anchor;
+      if (!saved.libWas) setScreen("home");
+    }
+  });
+
+  section("Shift+arrows select a range in the drawer", () => {
+    const prevView = activeViewName();
+    const names = ["a", "b", "c", "d", "e", "f", "g"].map((n) => `${n}.cr3`);
+    const saved = { frames: loupeFrames, focus: focusFile, sel: frameSelection, anchor: frameAnchor };
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;left:0;top:0;width:450px;z-index:2147483000";
+    host.innerHTML = `<div class="stack-loupe"><div class="frame-panel"><div class="frame-grid" style="display:flex;flex-wrap:wrap;width:450px">${names
+      .map((n) => `<figure data-file="${n}" data-path="E:/x/${n}" style="width:100px;height:60px;flex:none;margin:0"></figure>`)
+      .join("")}</div></div></div>`;
+    document.body.appendChild(host);
+    try {
+      showView("library");
+      loupeFrames = names.map((n) => ({ filename: n, path: `E:/x/${n}` }));
+      const sel = () => names.filter((n) => frameSelection.has(n)).map((n) => n[0]).join("");
+      const key = (k, shift) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey: !!shift, bubbles: true }));
+      const start = (n) => { focusFile = n; frameSelection = new Set([n]); frameAnchor = n; };
+      start("b.cr3");
+      key("ArrowRight", true); key("ArrowRight", true); key("ArrowRight", true);
+      ok("#1011: Shift+Right x3 from b selects b, c, d, e", sel() === "bcde" && focusFile === "e.cr3", sel());
+      ok("...and the anchor stays on b", frameAnchor === "b.cr3");
+      key("ArrowLeft", true);
+      ok("Shift+Left once shrinks it to b, c, d", sel() === "bcd", sel());
+      start("b.cr3");
+      key("ArrowDown", true);
+      ok("Shift+Down from b selects through the frame below (rows are a b c d / e f g, so b..f)", sel() === "bcdef" && focusFile === "f.cr3", sel());
+      key("ArrowUp", true);
+      ok("Shift+Up shrinks it back to b alone", sel() === "b", sel());
+      key("ArrowRight", true); key("ArrowRight", true);
+      key("ArrowRight");
+      ok("a plain arrow leaves one frame selected and moves the anchor to it", sel().length === 1 && frameAnchor === focusFile, sel());
+      start("a.cr3");
+      key("ArrowLeft", true);
+      ok("Shift+Left at the first frame changes nothing", sel() === "a", sel());
+      start("g.cr3");
+      key("ArrowRight", true);
+      ok("Shift+Right at the last frame changes nothing", sel() === "g", sel());
+      frameAnchor = null; focusFile = "c.cr3"; frameSelection = new Set(["c.cr3"]);
+      key("ArrowRight", true);
+      ok("with no anchor Shift+arrow starts from the frame the cursor is on", sel() === "cd", sel());
+    } finally {
+      host.remove();
+      loupeFrames = saved.frames; focusFile = saved.focus; frameSelection = saved.sel; frameAnchor = saved.anchor;
+      if (prevView) showView(prevView);
+    }
+  });
+
   // --- the grid: shift-click selects the range, and the menu moves the selection to a new collection (#717) ---
   section("grid range select and move", () => {
     const body = document.getElementById("library-body");
@@ -1800,6 +1983,12 @@
       const sent = sentTo("set_params").slice(-1)[0];
       ok("the render is sent the masks with the rest of the edit", !!sent && Array.isArray(sent.args.edit.masks) && sent.args.edit.masks.length === 1 && sent.args.edit.masks[0].local.exposure === 1.25, JSON.stringify(sent && sent.args.edit.masks));
 
+      // #1010: a mask just added already shows where (the default); Show where hides it and shows it again
+      const ov0 = sentTo("set_mask_overlay").slice(-1)[0];
+      // (the sliders dragged above stepped the shown mask aside, so it is the state that is checked here, not the last message)
+      ok("a new mask shows where at once (the first mask is 1), with Show where pressed", maskOverlay === 1 && !!ov0 && host.querySelector("[data-mask-where]").getAttribute("aria-pressed") === "true");
+      host.querySelector("[data-mask-where]").click();
+      ok("Show where, pressed, hides it: the backend is told no mask", maskOverlay === 0 && sentTo("set_mask_overlay").slice(-1)[0].args.which === 0 && host.querySelector("[data-mask-where]").getAttribute("aria-pressed") === "false");
       host.querySelector("[data-mask-where]").click();
       const ov = sentTo("set_mask_overlay").slice(-1)[0];
       ok("Show where draws the mask red (the first mask is 1), and the button is pressed", maskOverlay === 1 && !!ov && ov.args.which === 1 && host.querySelector("[data-mask-where]").classList.contains("on") && host.querySelector("[data-mask-where]").getAttribute("aria-pressed") === "true");
@@ -1819,7 +2008,8 @@
           ok("a shown mask starts as the heat map with the photo under it greyed", renderMasksPanel.view.mode === "heat" && renderMasksPanel.view.grey === true && maskViewBits() === 3, JSON.stringify(renderMasksPanel.view));
           renderMasksPanel(host);
           ok("...and the list shows the switch with its legend (heat only)", host.querySelectorAll(".mask-view [data-mv]").length === 3 && !!host.querySelector(".mask-legend") && !!host.querySelector("[data-mv-grey]:checked"));
-          menuAct(host.querySelector('.mask-row[data-mask-row="0"] [data-mask-more]'), "where");
+          setMaskOverlay(0); // (an opened mask shows where by default, #1010; here the list starts with nothing pinned)
+          host.querySelector('.mask-row[data-mask-row="0"] [data-mask-where]').click();
           ok("Show where sends the style (heat + grey = 3) and the mask", style() === 3 && shownWhich() === 1, `${style()} ${shownWhich()}`);
           host.querySelector('[data-mv="solid"]').click();
           ok("Solid sends style 0 (the plain red) for the mask still shown, and the legend goes", style() === 0 && shownWhich() === 1 && !host.querySelector(".mask-legend"), `${style()} ${shownWhich()}`);
@@ -1958,9 +2148,10 @@
       nameBox.dispatchEvent(new Event("change", { bubbles: true }));
       ok("a name is edited in the list", developState.masks[0].name === "Highlights");
       const row0 = host.querySelector('.mask-row[data-mask-row="0"]');
-      ok("a list row is its thumbnail, name and kind, then the eye, the trash and the three dots, and no Show button", !!row0.querySelector("[data-mask-eye]") && !!row0.querySelector("[data-mask-del]") && !!row0.querySelector("[data-mask-more]") && !row0.querySelector("[data-mask-where], [data-mask-show]") && !/\bShow\b/.test(row0.textContent));
+      ok("a list row is its thumbnail, name and kind, then Show where, the eye, the trash and the three dots (#1010)", [...row0.querySelectorAll("[data-tr]")].map((b) => b.dataset.tr).join() === "where,eye,del" && !!row0.querySelector("[data-mask-more]"));
       // hovering a row shows that mask's overlay while the pointer is on it, and puts back what was pinned when it leaves
       const ovs = () => sentTo("set_mask_overlay");
+      setMaskOverlay(0); // (a mask just opened shows where by default, #1010: this is about hovering with nothing pinned)
       const nov = ovs().length;
       row0.dispatchEvent(new Event("mouseenter"));
       ok("hovering a row draws that mask's overlay (1 for the first), and pins nothing", ovs().length === nov + 1 && ovs().slice(-1)[0].args.which === 1 && maskOverlay === 0);
@@ -1969,7 +2160,7 @@
       // the three dots: the list's menu holds Show where, Rename and Invert
       row0.querySelector("[data-mask-more]").click();
       const items = () => [...document.querySelectorAll(".mask-menu [data-mask-act]")].map((b) => b.dataset.maskAct).join();
-      ok("a row's three dots open a menu of Show where, Rename and Invert", items() === "where,rename,invert" && document.querySelectorAll(".mask-menu").length === 1 && row0.querySelector("[data-mask-more]").getAttribute("aria-expanded") === "true", items());
+      ok("a row's three dots open a menu of Rename and Invert (Show where is an icon; it joins them only when the row is narrow)", items() === "rename,invert" && document.querySelectorAll(".mask-menu").length === 1 && row0.querySelector("[data-mask-more]").getAttribute("aria-expanded") === "true", items());
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       ok("Esc closes the menu and nothing else", !document.querySelector(".mask-menu") && !!host.querySelector(".mask-list") && renderMasksPanel.drill === -1);
       row0.querySelector("[data-mask-more]").click();
@@ -1978,12 +2169,10 @@
       row0.querySelector("[data-mask-more]").click();
       row0.querySelector("[data-mask-more]").click();
       ok("the dots again close it", !document.querySelector(".mask-menu"));
-      menuAct(row0.querySelector("[data-mask-more]"), "where");
-      ok("Show where in the menu pins the overlay on that mask, and the row says so", maskOverlay === 1 && host.querySelector('.mask-row[data-mask-row="0"]').classList.contains("shown"));
-      row0.querySelector("[data-mask-more]").click();
-      ok("...and the item then reads Hide where", /Hide where/.test(document.querySelector('.mask-menu [data-mask-act="where"]').textContent));
-      document.querySelector('.mask-menu [data-mask-act="where"]').click();
-      ok("Hide where takes it off again", maskOverlay === 0);
+      row0.querySelector("[data-mask-where]").click();
+      ok("the row's Show where pins the overlay on that mask, and the row says so", maskOverlay === 1 && host.querySelector('.mask-row[data-mask-row="0"]').classList.contains("shown") && row0.querySelector("[data-mask-where]").getAttribute("aria-pressed") === "true");
+      row0.querySelector("[data-mask-where]").click();
+      ok("...and pressed again it takes it off", maskOverlay === 0 && !host.querySelector('.mask-row[data-mask-row="0"]').classList.contains("shown"));
       const wasInv = developState.masks[0].invert;
       menuAct(host.querySelector('.mask-row[data-mask-row="0"] [data-mask-more]'), "invert");
       ok("Invert in the menu inverts the mask, in one step", developState.masks[0].invert === !wasInv);
@@ -2069,15 +2258,15 @@
       maskOverlay = 0;
       const at300 = place(272, () => maskDrillHtml(developState.masks, 0));
       const nm = at300.querySelector(".mask-card-name");
-      ok("at 300 px the header shows the eye, the dots and the X, and Show where waits in the menu", shown(at300, ".tr-row > *").join() === "eye,more,close" && at300.querySelector('[data-tr="where"]').hidden, shown(at300, ".tr-row > *").join());
+      ok("at 300 px the header shows Show where, the dots and the X, and the eye waits in the menu", shown(at300, ".tr-row > *").join() === "where,more,close" && at300.querySelector('[data-tr="eye"]').hidden, shown(at300, ".tr-row > *").join());
       ok("...and 'Bright rocks' shows in full (its text is not wider than its field)", nm.scrollWidth <= nm.clientWidth + 1 && nm.clientWidth > 60, `${nm.scrollWidth} ${nm.clientWidth}`);
       ok("...in one line: the icons beside the name, inside the frame", at300.querySelector(".mask-card-bar").getBoundingClientRect().height < 60);
       at300.remove();
       const wide = place(420, () => maskDrillHtml(developState.masks, 0));
-      ok("in a wide header every icon shows: the eye, Show where, the trash, the dots and the X", shown(wide, ".tr-row > *").join() === "eye,where,del,more,close", shown(wide, ".tr-row > *").join());
+      ok("in a wide header every icon shows: Show where, the eye, the trash, the dots and the X", shown(wide, ".tr-row > *").join() === "where,eye,del,more,close", shown(wide, ".tr-row > *").join());
       wide.remove();
       const rows = place(272, rowsHtml);
-      ok("a list row at 300 px shows the eye, the trash and the dots, as before", shown(rows.querySelector(".mask-row"), ".tr-row > *").join() === "eye,del,more", shown(rows.querySelector(".mask-row"), ".tr-row > *").join());
+      ok("a list row at 300 px shows Show where, the eye and the dots, the trash under them", shown(rows.querySelector(".mask-row"), ".tr-row > *").join() === "where,eye,more", shown(rows.querySelector(".mask-row"), ".tr-row > *").join());
       rows.remove();
       const narrow = place(190, rowsHtml);
       const left = shown(narrow.querySelector(".mask-row"), ".tr-row > *");
@@ -2088,7 +2277,7 @@
       const b3 = place(272, () => maskDrillHtml(developState.masks, 0));
       b3.querySelector("[data-mask-more]").click();
       const acts = () => [...document.querySelectorAll(".mask-menu [data-mask-act]")].map((x) => x.dataset.maskAct).join();
-      ok("the narrow header's menu holds Show where first, then Delete mask (the collapsed trash), Rename and Invert", acts() === "where,del,rename,invert" && /Show where/.test(document.querySelector('.mask-menu [data-mask-act="where"]').textContent), acts());
+      ok("the narrow header's menu holds the eye first (it says what it does), then Delete mask (the collapsed trash), Rename and Invert", acts() === "eye,del,rename,invert" && /Turn what it does off/.test(document.querySelector('.mask-menu [data-mask-act="eye"]').textContent), acts());
       ok("...Delete mask is red", !!document.querySelector(".mask-menu .tr-menu-item.danger"));
       const items = [...document.querySelectorAll(".mask-menu .tr-menu-item")];
       ok("...the first item has the focus", document.activeElement === items[0]);
@@ -2101,9 +2290,9 @@
       ok("Home goes to the first", document.activeElement === items[0]);
       // a collapsed tool run from the menu is its own button's click
       const clicks = [];
-      b3.querySelector('[data-tr="where"]').addEventListener("click", () => clicks.push("where"));
-      document.querySelector('.mask-menu [data-mask-act="where"]').click();
-      ok("choosing a collapsed tool in the menu clicks that tool's own button, and the menu closes", clicks.join() === "where" && !document.querySelector(".mask-menu"));
+      b3.querySelector('[data-tr="eye"]').addEventListener("click", () => clicks.push("eye"));
+      document.querySelector('.mask-menu [data-mask-act="eye"]').click();
+      ok("choosing a collapsed tool in the menu clicks that tool's own button, and the menu closes", clicks.join() === "eye" && !document.querySelector(".mask-menu"));
       b3.remove();
     } finally {
       toolMenuClose();
@@ -2406,6 +2595,21 @@
       maskModels = { regions: { id: "regions", installed: false, bytes: 38625002 }, subject: { id: "subject", installed: false, bytes: 224005088 } };
       paintAiList(host);
       ok("the region choices say this build cannot make them, and are off", opt("sky").disabled && /not in this build/.test(opt("sky").textContent) && opt("ground").disabled);
+      { // #973 slice A: a tile's note line keeps its place, so the tiles do not grow when the model list arrives
+        const sky = opt("sky");
+        const nt = sky.querySelector(".mask-tile-note");
+        const notes = [...host.querySelectorAll(".mask-tile-note")];
+        const tileH = () => sky.parentElement.getBoundingClientRect().height;
+        const [withNote, without] = inView(sky, () => {
+          const a = tileH();
+          const said = notes.map((n) => n.textContent);
+          notes.forEach((n) => (n.textContent = ""));
+          const b = tileH();
+          notes.forEach((n, i) => (n.textContent = said[i]));
+          return [a, b];
+        });
+        ok("#973: an AI tile is as tall with its note empty as with the note filled in", withNote > 0 && Math.abs(withNote - without) <= 1, `${withNote} vs ${without}`);
+      }
       ok("the subject says what its download costs", /download 224 MB/.test(opt("subject").textContent) && !opt("subject").disabled, opt("subject").textContent);
         } finally {
       window.__SL_CALLS.push(...window.__SL_CALLS.splice(mark).filter((c) => c.cmd === "set_params"));
@@ -2650,6 +2854,7 @@
       const u0 = sentTo("develop.auto.run").length;
       autoTone();
       const au = sentTo("develop.auto.run").slice(u0);
+      autoBusyDrop(["E:/x/a.cr3"]); // its reply has not come (a sync check): it counts as ended, or a later check's press on this photo is held (#1009)
       ok("Auto on the open photo is ONE request for that photo, with no pooled flag", au.length === 1 && JSON.stringify(au[0].args.payload.paths) === '["E:/x/a.cr3"]' && au[0].args.payload.pooled === undefined, JSON.stringify(au));
       ok("...and it says where it was asked from, for the record (#864): the Utilities menu", au.length === 1 && au[0].args.payload.source === "utilities", JSON.stringify(au));
     } finally {
@@ -4949,8 +5154,10 @@
 
   section("hidden really hides", () => {
     // Everything marked hidden right now.
+    // (#973: a Settings error line and an Export warning line keep their line when they are not showing: invisible, not undrawn)
+    const keepsLine = (el) => el.matches(".field-error, .export-warn") && getComputedStyle(el).visibility === "hidden";
     const leaking = [...document.querySelectorAll("[hidden]")]
-      .filter((el) => getComputedStyle(el).display !== "none")
+      .filter((el) => getComputedStyle(el).display !== "none" && !keepsLine(el))
       .map((el) => (el.id ? `#${el.id}` : `${el.tagName.toLowerCase()}.${[...el.classList].join(".")}`));
     ok("every element marked hidden is not drawn", leaking.length === 0, leaking.join(", "));
     // And every element the UI toggles with `.hidden`, whatever state it is in
@@ -6758,6 +6965,7 @@
       let a0 = autoCalls().length;
       card.querySelector('[data-act="auto-stack"]').click();
       const whole = autoCalls().slice(a0);
+      autoBusyDrop(names.map((n) => `E:/x/${n}.cr3`)); // the first request's reply has not come (a sync check): it counts as ended, or the next press is held (#1009)
       ok("Auto: whole stack is ONE request for every frame, pooled", whole.length === 1 && whole[0].args.payload.pooled === true && JSON.stringify(whole[0].args.payload.paths) === JSON.stringify(names.map((n) => `E:/x/${n}.cr3`)), JSON.stringify(whole.map((c) => c.args.payload)));
       ok("...and at 100% it sends no strength", whole[0].args.payload.strength === undefined);
       ok("...and says it was asked from the drawer (#864)", whole[0].args.payload.source === "drawer", JSON.stringify(whole[0].args.payload));
@@ -6766,6 +6974,7 @@
       ok("moving the slider shows its percent", /40%/.test(card.querySelector('[data-util="auto-strength-out"]').textContent));
       card.querySelector('[data-act="auto-stack"]').click();
       const at40 = autoCalls().slice(a0 + 1);
+      autoBusyDrop(names.map((n) => `E:/x/${n}.cr3`));
       ok("...and Auto fix then sends that strength in the same single request", at40.length === 1 && at40[0].args.payload.strength === 40 && at40[0].args.payload.paths.length === names.length, JSON.stringify(at40.map((c) => c.args.payload)));
       strengthIn.value = "100";
       strengthIn.dispatchEvent(new Event("input", { bubbles: true }));
@@ -10100,24 +10309,28 @@
 
     // --- #485: "Move to a new collection" is one bus request, so it is one history step -----------------------------------------------------
     {
-      const saved = { coll: openCollection, prompt: window.prompt, alert: window.alert, read: readAfterMove, paint: paintKeepingOpenStack, reply: window.__SL_BUS_REPLY, groupings };
+      const saved = { coll: openCollection, alert: window.alert, read: readAfterMove, paint: paintKeepingOpenStack, reply: window.__SL_BUS_REPLY, groupings };
       const alerts = [];
       try {
         openCollection = { name: "c485", path: "E:/c485" };
-        window.prompt = () => "  Birds ";
         window.alert = (m) => alerts.push(String(m));
         readAfterMove = async () => groupings;
         paintKeepingOpenStack = () => {};
         window.__SL_BUS_REPLY = { ...(saved.reply || {}), "photo.collection.set": { count: 2, name: "Birds", to: "E:/lib/2026/Birds", from: "E:/c485", collection: { name: "Birds", count: 2, path: "E:/lib/2026/Birds" } } };
         const n0 = window.__SL_CALLS.length;
-        await moveToNewCollection(["a.CR3", "b.CR3"], () => {});
+        const moving = moveToNewCollection(["a.CR3", "b.CR3"], () => {});
+        const askBox = document.getElementById("say-dialog"); // #1019: the name is asked in the in-page box
+        ok("#1019: the new collection's name is asked in the in-page box, with the words as before", !!askBox && askBox.open && askBox.querySelector("#say-text").textContent === "Name the new collection (2 photos):");
+        askBox.querySelector("#say-input").value = "  Birds ";
+        askBox.querySelector("#say-ok").click();
+        await moving;
         const calls = window.__SL_CALLS.slice(n0);
         const req = calls.filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.collection.set").map((c) => c.args.payload);
         ok("#485: the move is ONE bus request, photo.collection.set, from the open collection, with the files and the trimmed name and no `to`", req.length === 1 && req[0].from === "E:/c485" && JSON.stringify(req[0].files) === JSON.stringify(["a.CR3", "b.CR3"]) && req[0].name === "Birds" && !("to" in req[0]), JSON.stringify(req));
         ok("...and it no longer calls the old invoke (nothing outside the bus moves photos)", !calls.some((c) => c.cmd === "library_new_collection"));
         ok("...and says what moved, from the reply", alerts.length === 1 && /Moved 2 photos to .Birds./.test(alerts[0]), alerts.join("|"));
       } finally {
-        openCollection = saved.coll; window.prompt = saved.prompt; window.alert = saved.alert; readAfterMove = saved.read; paintKeepingOpenStack = saved.paint; window.__SL_BUS_REPLY = saved.reply;
+        openCollection = saved.coll; window.alert = saved.alert; readAfterMove = saved.read; paintKeepingOpenStack = saved.paint; window.__SL_BUS_REPLY = saved.reply;
         groupings = saved.groupings;
       }
     }
@@ -11066,16 +11279,27 @@
           const anim = d ? d.querySelector(".loupe-scroll").getAnimations()[0] : null;
           samples.push({ open: !!d && document.body.classList.contains("loupe-open"), op: d ? parseFloat(getComputedStyle(d.querySelector(".loupe-scroll")).opacity) : -1, anim: anim ? { from: anim.effect.getKeyframes()[0].opacity, to: anim.effect.getKeyframes()[1].opacity, ms: anim.effect.getTiming().duration } : null, h: d ? d.getBoundingClientRect().height : -1, top: d ? d.getBoundingClientRect().top - gridTop() : -1, title: d ? d.querySelector(".loupe-title")?.textContent : "" });
         }, 8);
-        click("s1");
+        // the fade-in is an animation the page starts on the drawer's scroll box: take it when it is made (#1015). Polling for a running animation missed a
+        // 200 ms fade on a loaded machine (twice more in 12-13 runs); the call is there whatever the machine is doing.
+        const madeAnims = [];
+        const realAnimate = Element.prototype.animate;
+        Element.prototype.animate = function (keyframes, options) {
+          if (this.classList && this.classList.contains("loupe-scroll")) madeAnims.push({ from: keyframes[0].opacity, to: keyframes[keyframes.length - 1].opacity, ms: typeof options === "number" ? options : options && options.duration });
+          return realAnimate.call(this, keyframes, options);
+        };
         // the fade-in is a running animation: wait for it, then let it finish
-        // read the animation the moment the wait sees it: the 8 ms sampler can miss a 200 ms fade on a loaded machine (#693)
         let seen = null;
-        for (let i = 0; i < 150 && !seen; i++) {
-          const an = drawer() ? drawer().querySelector(".loupe-scroll").getAnimations()[0] : null;
-          if (an) seen = { from: an.effect.getKeyframes()[0].opacity, to: an.effect.getKeyframes()[1].opacity, ms: an.effect.getTiming().duration };
-          else await wait(10);
+        try {
+          click("s1");
+          for (let i = 0; i < 150 && !seen; i++) {
+            const an = drawer() ? drawer().querySelector(".loupe-scroll").getAnimations()[0] : null;
+            if (an) seen = { from: an.effect.getKeyframes()[0].opacity, to: an.effect.getKeyframes()[1].opacity, ms: an.effect.getTiming().duration };
+            else await wait(10);
+          }
+        } finally {
+          Element.prototype.animate = realAnimate; // (a throw above must not leave animate wrapped for the checks after)
         }
-        const fadeIn = seen ? { anim: seen } : samples.find((x) => x.anim);
+        const fadeIn = madeAnims.length ? { anim: madeAnims[madeAnims.length - 1] } : seen ? { anim: seen } : samples.find((x) => x.anim);
         drawer().querySelector(".loupe-scroll").getAnimations().forEach((a) => a.finish());
         await wait(100);
         clearInterval(sampler);
@@ -11774,16 +11998,54 @@
         const mode = homeMixMode();
         const n = homeMixDrawn();
         ok("...screen_get is told the mix on screen, counted from what is drawn", n.recent + n.less_recent + n.older === tiers.length && !!mode && new RegExp(`${n.recent} from the most recent`).test(mode) && deriveScreen().mode === mode, JSON.stringify([n, mode]));
-        // a visit draws with a seed of its own
-        const seedsOf = () => window.__SL_CALLS.filter((c) => c.cmd === "home_data").map((c) => c.args.seed);
-        const before = seedsOf().length;
-        await showHome();
-        await showHome();
-        const seeds = seedsOf().slice(before);
-        ok("(#971) every visit of the run asks for Welcome with the SAME seed, so the tiles and their order are kept: the run's seed was chosen once", seeds.length === 2 && seeds.every((x) => Number.isSafeInteger(x) && x >= 0) && seeds[0] === seeds[1] && seeds[0] === homeRun.seed, JSON.stringify([seeds, homeRun.seed]));
-        const first = homeRun.seed;
-        await showHome();
-        ok("...and a third visit the same again (the seed is not drawn anew once chosen)", seedsOf().slice(-1)[0] === first && homeRun.seed === first);
+        // (#971, #1012) the run's first draw is the plan: later visits draw it as it is, and only what is gone is drawn again
+        const callsOf = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+        const wasRun = { ...homeRun }, wasCanned = { home_data: window.__SL_CANNED.home_data, home_gone: window.__SL_CANNED.home_gone };
+        try {
+          const planned = { ...data, recent_collections: [mk(1, "recent"), mk(3, "recent")], recent_photos: [] };
+          const moved = { ...data, recent_collections: [mk(4, "older"), mk(2, "less_recent"), mk(1, "recent")], recent_photos: [] };
+          const names = () => (homeNow().data.recent_collections || []).map((c) => c.path.split("/").pop()).join();
+          const tiles = () => [...document.querySelectorAll("#home-body .home-tile[data-t=coll]")];
+          Object.assign(homeRun, { seed: 0, plan: null, checking: false });
+          window.__SL_CANNED.home_data = planned;
+          window.__SL_CANNED.home_gone = [];
+          const h0 = callsOf("home_data").length, g0 = callsOf("home_gone").length;
+          await showHome();
+          await wait(40);
+          const seed = homeRun.seed;
+          ok("the run's first visit draws Welcome with a seed chosen once, and that answer is the plan", callsOf("home_data").length === h0 + 1 && Number.isSafeInteger(callsOf("home_data").slice(-1)[0].args.seed) && homeRun.plan !== null && names() === "recent1,recent3", names());
+          const firstTiles = tiles();
+          // the inputs move (a collection opened, a photo moved): a fresh draw would differ
+          window.__SL_CANNED.home_data = moved;
+          await showHome();
+          await showHome();
+          await wait(40);
+          ok("a later visit asks for no new draw, and shows the plan: the same tiles in the same order", callsOf("home_data").length === h0 + 1 && names() === "recent1,recent3" && homeRun.seed === seed, `${callsOf("home_data").length - h0} draws; ${names()}`);
+          ok("...and asks only what is gone, naming the plan's own collections and photos", callsOf("home_gone").length >= g0 + 1 && callsOf("home_gone").slice(-1)[0].args.collections.join() === "E:/Photography/Mix/recent1,E:/Photography/Mix/recent3" && callsOf("home_gone").slice(-1)[0].args.photos.length === 4, JSON.stringify(callsOf("home_gone").slice(-1)[0] && callsOf("home_gone").slice(-1)[0].args));
+          ok("...with nothing gone nothing is drawn again: the very same tile elements are still on the page", tiles().length === 2 && tiles().every((t, i) => t === firstTiles[i]));
+          // something is gone: one new plan, drawn once
+          window.__SL_CANNED.home_gone = ["E:/Photography/Mix/recent3"];
+          await showHome();
+          await wait(60);
+          ok("a visit that finds a collection gone draws the plan anew, once", callsOf("home_data").length === h0 + 2 && names() === "older4,less_recent2,recent1", `${callsOf("home_data").length - h0} draws; ${names()}`);
+          window.__SL_CANNED.home_gone = [];
+          await showHome();
+          await showHome();
+          await wait(40);
+          ok("...and that draw is the plan from then on", callsOf("home_data").length === h0 + 2 && names() === "older4,less_recent2,recent1");
+          // a check that fails leaves the plan
+          window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}) };
+          const keepPlan = homeRun.plan;
+          homeRun.checking = false;
+          window.__SL_CANNED.home_gone = null;
+          await showHome();
+          await wait(40);
+          ok("a gone check that comes back with nothing usable leaves the plan alone", homeRun.plan === keepPlan && callsOf("home_data").length === h0 + 2);
+        } finally {
+          Object.assign(homeRun, wasRun);
+          window.__SL_CANNED.home_data = wasCanned.home_data;
+          window.__SL_CANNED.home_gone = wasCanned.home_gone;
+        }
         // without tiers (an older answer, the stub's) the mix line says nothing
         SL.dispatch({ type: "fact/home.loaded", home: { ...data, recent_collections: [{ ...colls[0], tier: undefined }], recent_photos: [] } });
         renderHome();
@@ -11968,6 +12230,10 @@
         const rows = [...document.querySelectorAll("#health-dropdown .hd-score")].map((e) => e.textContent);
         ok("a tick with no readable score blanks the open dropdown, not leaving the last numbers", rows.length === 4 && rows.every((t) => t === "\u2014"), JSON.stringify(rows));
         ok("...and the tooltip", /CPU \u2014 \u00b7 Memory \u2014/.test($("health-label").title), $("health-label").title);
+        // #993 (JW 284): the row that shows how much of the graphics card's memory Storylight uses is called "Graphics memory", in the dropdown and the hover text
+        const names = [...document.querySelectorAll("#health-dropdown .hd-name")].map((e) => e.textContent.trim());
+        ok("#993: the health menu's graphics row is 'Graphics memory', not 'GPU'", names.includes("Graphics memory") && !names.includes("GPU"), JSON.stringify(names));
+        ok("#993: ...and the hover text says Graphics memory", /Graphics memory \u2014/.test($("health-label").title) && !/GPU/.test($("health-label").title), $("health-label").title);
       } finally {
         $("health-dropdown").hidden = ddHiddenWas;
         lastHealthTick = tickWas;
@@ -12695,6 +12961,34 @@
       }
     } catch (e) {
       results.push({ name: "undo refreshes the open drawer (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #994: the raw check's rounds of quality/stale are one request, and none is dropped while a pass runs ---
+    try {
+      const savedColl = openCollection;
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      openCollection = { path: "E:/P/S", name: "S" };
+      const stale = (frames) => window.__SL_EMIT("bus://message", { topic: "quality/stale", payload: { collection: "E:/P/S", frames }, origin: "backend" });
+      const asks = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "library_quality" && c.args.path === "E:/P/S").map((c) => c.args.only);
+      qualityRunning.delete("E:/P/S");
+      const n0 = window.__SL_CALLS.length;
+      stale(["a.cr3"]); stale(["b.cr3"]); stale(["a.cr3", "c.cr3"]);
+      await sleep(300);
+      ok("#994: three stale rounds in a burst have not asked yet (they wait to be one request)", asks(n0).length === 0, JSON.stringify(asks(n0)));
+      await sleep(2000);
+      ok("...then they are ONE request over the union of their frames", asks(n0).length === 1 && JSON.stringify([...asks(n0)[0]].sort()) === '["a.cr3","b.cr3","c.cr3"]', JSON.stringify(asks(n0)));
+      const n1 = window.__SL_CALLS.length;
+      stale(["d.cr3"]);
+      await sleep(2000);
+      ok("a stale that arrives while that pass runs does not start a second one", asks(n1).length === 0, JSON.stringify(asks(n1)));
+      qualityDone("E:/P/S");
+      await sleep(10);
+      ok("...and is not dropped: it goes out when the pass ends", asks(n1).length === 1 && JSON.stringify(asks(n1)[0]) === '["d.cr3"]', JSON.stringify(asks(n1)));
+      qualityRunning.delete("E:/P/S");
+      qualityRerun.delete("E:/P/S");
+      openCollection = savedColl;
+    } catch (e) {
+      results.push({ name: "stale rounds (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the one preload-then-swap loader (review #40) --------------------
@@ -15299,6 +15593,15 @@
         await wait(30);
         window.alert = alertWas;
         ok("an import with no name asks for one and imports nothing", told.some((m) => /Name this import/.test(m)) && window.__SL_CALLS.filter((x) => x.cmd === "ingest_import").length === n1, JSON.stringify(told));
+        { // #1019: with the real box, the name field is focused once the box is closed (the page behind a modal box cannot take focus)
+          panel().querySelector("[data-basket-import]").click();
+          await wait(30);
+          const bx = document.getElementById("say-dialog");
+          ok("#1019: ...the real alert is a box, and the page behind it has not taken the focus yet", !!bx && bx.open && /Name this import/.test(bx.textContent) && document.activeElement !== $("basket-title"));
+          bx.querySelector("#say-ok").click();
+          await wait(30);
+          ok("...and the name field has the focus when it is closed", !bx.open && document.activeElement === $("basket-title"), String(document.activeElement && document.activeElement.id));
+        }
       } finally {
         basketClear();
         if (saved.scan === undefined) delete CANNED.ingest_scan; else CANNED.ingest_scan = saved.scan;
@@ -15465,6 +15768,8 @@
         box.checked = true;
         box.dispatchEvent(new Event("change", { bubbles: true }));
         ok("ticking it shows the name field", basketState().renameOn === true && !!panel().querySelector("#basket-rename-text"));
+        const pvEmpty = inView(panel(), () => panel().querySelector("#basket-rename-preview").getBoundingClientRect().height); // #973 slice A: the preview line is there, empty, with its line's height
+        ok("#973: the rename preview line has its line's height before anything is typed", pvEmpty >= parseFloat(getComputedStyle(panel().querySelector("#basket-rename-preview")).fontSize), String(pvEmpty));
         // typing shows the first and last names the backend gives
         let n0 = window.__SL_CALLS.length;
         const field = () => panel().querySelector("#basket-rename-text");
@@ -15474,6 +15779,7 @@
         const asked = calls("ingest_rename_preview", n0).slice(-1)[0];
         ok("the preview asks the backend with the text and the files", !!asked && asked.args.base === "colors" && asked.args.shots.length === 3, JSON.stringify(asked && asked.args.base));
         ok("...and shows the first and last names", /colors-1\.CR3 … colors-3\.CR3 \(3 files\)/.test(panel().querySelector("#basket-rename-preview").textContent), panel().querySelector("#basket-rename-preview").textContent);
+        ok("#973: ...and it is no taller with the names in it than it was empty", Math.abs(inView(panel(), () => panel().querySelector("#basket-rename-preview").getBoundingClientRect().height) - pvEmpty) <= 1, String(pvEmpty));
         // a name Windows refuses is shown with its reason, and the import is not made
         CANNED.ingest_rename_preview = { error: "A name can't contain \"/\".", first: "", last: "", count: 0 };
         field().value = "a/b";
@@ -17406,6 +17712,22 @@
         await settle();
         ok("a new name is one label.name.set request with the colour and the trimmed name", sent().length === 1 && sent()[0].color === "red" && sent()[0].name === "Keepers", JSON.stringify(sent()));
         ok("...and the field shows the name", rows()[0].value === "Keepers" && err.hidden);
+        { // #973 slice A: a Settings field-error line keeps its place
+          const boxH = () => err.parentElement.getBoundingClientRect().height;
+          const wasSection = localStorage.getItem("settingsSection");
+          showSettingsSection("culling"); // the card is on the Culling page
+          const [h0, h1] = inView(err, () => {
+            const a = boxH();
+            err.hidden = false;
+            err.textContent = "Names must differ";
+            const b = boxH();
+            err.textContent = "";
+            err.hidden = true;
+            return [a, b];
+          });
+          if (wasSection) showSettingsSection(wasSection);
+          ok("#973: the label-names error line keeps its place: the card is as tall without the error as with it", h0 > 0 && Math.abs(h1 - h0) <= 1, `${h0} -> ${h1} ${whyHidden(err)}`);
+        }
 
         type(rows()[0], "Keepers");
         await settle();
@@ -17916,6 +18238,8 @@
       ok("Auto runs on this photo with the saved options: Tone is left out, as 'parts', and the source is the button", calls.length === 1 && JSON.stringify(calls[0].paths) === '["E:/x/a.cr3"]' && JSON.stringify(calls[0].parts) === '{"exposure":true,"tone":false,"colour":true,"wb":false}' && calls[0].texture === false && calls[0].source === "button", JSON.stringify(calls));
       ok("...and the arrow's card closed with it", card().hidden);
       // the drawer's Auto fix and the Utilities rows read the SAME options
+      const settle = () => autoBusyDrop(["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/c.cr3"]); // each request's reply has not come (a sync check): count it as ended, or the next press is held (#1009)
+      settle();
       const n0 = sent().length;
       autoRun(["E:/x/b.cr3", "E:/x/c.cr3"], true, "drawer");
       const d = sent().slice(n0)[0];
@@ -17925,12 +18249,14 @@
       box("tone").dispatchEvent(new Event("change", { bubbles: true }));
       box("texture").checked = true;
       box("texture").dispatchEvent(new Event("change", { bubbles: true }));
+      settle();
       const n1 = sent().length;
       autoRun(["E:/x/a.cr3"], false, "utilities");
       const t = sent().slice(n1)[0];
       ok("with all three slider parts on and Texture ticked, the request says so: parts all on (White balance off, as it was left) and texture: true", !!t && JSON.stringify(t.parts) === '{"exposure":true,"tone":true,"colour":true,"wb":false}' && t.texture === true, JSON.stringify(t));
       box("wb").checked = true;
       box("wb").dispatchEvent(new Event("change", { bubbles: true }));
+      settle();
       const n3 = sent().length;
       autoRun(["E:/x/a.cr3"], false, "button");
       ok("the card has White balance (#739): its box, with what it does, and ticking it sends wb: true", !!box("wb") && /White balance/.test(card().textContent) && /3200 K/.test(card().textContent) && sent().slice(n3)[0].parts.wb === true, JSON.stringify(sent().slice(n3)));
@@ -17942,6 +18268,7 @@
       for (const k of ["exposure", "tone", "colour", "wb", "texture"]) { box(k).checked = false; box(k).dispatchEvent(new Event("change", { bubbles: true })); }
       const go = document.getElementById("dev-auto-go");
       ok("with every box off the Auto button is off, with the reason as its tip", go.disabled && go.title === "Nothing chosen in Auto", go.title);
+      settle();
       const n2 = sent().length;
       autoRun(["E:/x/a.cr3"], false, "drawer");
       ok("...and the drawer's Auto fix sends nothing either", sent().length === n2);
@@ -17979,6 +18306,174 @@
       toggleScreen("develop", wasDevelop);
     }
   });
+
+  // --- #1019: alert and askName are in-page boxes that never stop the page (#1013 found a native prompt held the page 4.7 s) ----------------------------------
+  { // (a block, not section(): section() does not await an async body)
+    const evs = [];
+    const realEvent = EvLog.event;
+    EvLog.event = (ev, f) => { evs.push([ev, f]); };
+    const back = document.createElement("button");
+    document.body.appendChild(back);
+    try {
+      const box = () => document.getElementById("say-dialog");
+      const text = () => box().querySelector("#say-text").textContent;
+      const input = () => box().querySelector("#say-input");
+      const press = (id) => box().querySelector(id).click();
+      const esc = () => box().dispatchEvent(new Event("cancel", { cancelable: true }));
+      back.focus();
+      let after = false;
+      window.alert("Line one\nLine two");
+      after = true;
+      ok("#1019: alert returns at once (the page is not stopped) and puts up one box with the words exactly as given", after && !!box() && box().open && text() === "Line one\nLine two", box() && text());
+      ok("...the line break is kept, there is no field and no Cancel (as the native alert)", getComputedStyle(box().querySelector("#say-text")).whiteSpace === "pre-wrap" && input().hidden && box().querySelector("#say-cancel").hidden);
+      window.alert("second");
+      window.alert("third");
+      ok("...a second alert waits behind the first", text() === "Line one\nLine two");
+      press("#say-ok");
+      ok("...OK shows the next one, in order", box().open && text() === "second", text());
+      esc();
+      ok("...Escape closes it and the third follows", box().open && text() === "third", text());
+      press("#say-ok");
+      ok("...the last OK closes the box and focus goes back to what had it", !box().open && document.activeElement === back);
+      const opened = evs.filter((e) => e[0] === "ui.dialog").map((e) => e[1].extra.state + ":" + e[1].extra.kind);
+      ok("...each box is logged open then closed by its kind, never its text", opened.join() === "open:alert,closed:alert,open:alert,closed:alert,open:alert,closed:alert" && !JSON.stringify(evs).includes("Line one"), opened.join());
+      // an alert you can wait for
+      let closed = false;
+      const waited = window.alert("wait for me");
+      ok("...alert hands back a promise that is still waiting while the box is up", waited && typeof waited.then === "function");
+      waited.then(() => { closed = true; });
+      await wait(10);
+      ok("...so a caller that awaits it does not run on before the box is closed", closed === false);
+      press("#say-ok");
+      await wait(10);
+      ok("...and does once it is", closed === true && !box().open);
+      // askName: the prompt's replacement
+      back.focus();
+      let name = "unset";
+      askName("Name the new collection (3 photos):", "").then((v) => { name = v; });
+      ok("#1019: askName shows the question as given with a field and Cancel", box().open && text() === "Name the new collection (3 photos):" && !input().hidden && !box().querySelector("#say-cancel").hidden && document.activeElement === input());
+      input().value = "Trip";
+      press("#say-ok");
+      await wait(10);
+      ok("...OK answers what was typed", name === "Trip" && !box().open, String(name));
+      askName("q", "").then((v) => { name = v; });
+      esc();
+      await wait(10);
+      ok("...Escape answers null, as a cancelled prompt did", name === null && !box().open, String(name));
+      askName("q", "").then((v) => { name = v; });
+      press("#say-cancel");
+      await wait(10);
+      ok("...Cancel answers null", name === null);
+      askName("q", "").then((v) => { name = v; });
+      press("#say-ok");
+      await wait(10);
+      ok("...an empty field answers an empty string (the caller treats it as no name, as before)", name === "");
+      askName("q", "Birds").then((v) => { name = v; });
+      ok("...the default is in the field", input().value === "Birds");
+      input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await wait(10);
+      ok("...Enter in the field answers it", name === "Birds" && !box().open, String(name));
+      // an alert and a question share the one queue
+      let q2 = "unset";
+      window.alert("note");
+      askName("after the note", "").then((v) => { q2 = v; });
+      ok("...a question waits behind an alert", text() === "note");
+      press("#say-ok");
+      ok("...and is asked when it is closed", text() === "after the note" && !input().hidden);
+      press("#say-cancel");
+      await wait(10);
+      // the native dialogs are only the fallback now: with no box possible, the native one is used
+      const natAlert = dialogsUseNative("alert", (m) => { nativeSaw = m; });
+      let nativeSaw = null;
+      dialogsBoxOff(true);
+      try { window.alert("startup words"); } finally { dialogsBoxOff(false); dialogsUseNative("alert", natAlert); }
+      ok("#1019: with no page body to build the box in (startup), alert falls back to the native one and does not throw", nativeSaw === "startup words");
+      // the import with no name: the focus goes to the name field AFTER the box is closed (a modal box makes the page behind inert)
+      // (see "an import with no name asks for one": it runs with the page's alert stubbed; this is the same with the box)
+    } finally {
+      EvLog.event = realEvent;
+      back.remove();
+      const bx = document.getElementById("say-dialog");
+      if (bx && bx.open) bx.close();
+    }
+  }
+
+  // --- #1009: Develop's Auto button shows that it is working, and when it has finished ---------------------------------------------------------
+  { // (a block, not section(): section() does not await an async body)
+    const mark = window.__SL_CALLS.length;
+    const wasTab = developTab, wasPath = currentDevelopPath, wasParts = { ...autoParts }, wasDevelop = onScreen("develop");
+    const wasReply = window.__SL_BUS_REPLY, wasFail = window.__SL_BUS_FAIL;
+    const sent = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.auto.run").map((c) => c.args.payload);
+    const emit = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });
+    try {
+      await wait(80); // the earlier checks' requests are answered with the reply that stood then, before this one sets its own
+      setScreen("develop");
+      currentDevelopPath = "E:/x/busy.cr3";
+      setAutoParts({ exposure: true, tone: true, colour: true, wb: false, texture: false });
+      setDevelopTab("light");
+      window.__SL_BUS_FAIL = {};
+      const go = () => document.getElementById("dev-auto-go");
+      const busy = () => go().getAttribute("aria-busy") === "true";
+      const failed = () => go().getAttribute("data-failed") === "true";
+      const rects = () => ["dev-auto-go", "menu-develop-auto", "group-bypass", "develop-controls"].map((id) => { const e = document.getElementById(id); if (!e) return "none"; const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].join(","); }).join("|");
+      const idle = rects();
+      ok("Auto is not busy and not failed to begin with", !busy() && !failed());
+      window.__SL_BUS_REPLY = { ...(wasReply || {}), "develop.auto.run": { task: 5151, photos: 1 } };
+      go().click();
+      await wait(30);
+      ok("pressing Auto puts the button in a busy state, with words for it", busy() && /working/i.test(go().title), go().outerHTML);
+      ok("...and nothing on the page moves: the button, its arrow, Before and the sliders keep their rects", rects() === idle, `${idle} -> ${rects()}`);
+      go().click();
+      await wait(30);
+      ok("pressing it again while it works sends no second request", sent().length === 1, String(sent().length));
+      autoRun(["E:/x/busy.cr3"], false, "utilities");
+      await wait(30);
+      ok("...nor does another way into Auto on the same photo (Utilities, the stack drawer)", sent().length === 1, String(sent().length));
+      window.__SL_BUS_REPLY["develop.auto.run"] = { task: 5153, photos: 1 };
+      autoRun(["E:/x/other.cr3"], false, "drawer");
+      await wait(30);
+      ok("...while another photo's Auto is not held up by it", sent().length === 2, String(sent().length));
+      emit("task/done", { id: 5153, detail: "Auto applied to 1 photos" });
+      emit("task/done", { id: 5151, detail: "Auto applied to 1 photos" });
+      await wait(30);
+      ok("the task ending clears the busy state, and nothing moved", !busy() && !failed() && rects() === idle, `${busy()} ${rects()}`);
+      // a failure shows on the same spot
+      window.__SL_BUS_REPLY["develop.auto.run"] = { task: 5152, photos: 1 };
+      const n1 = sent().length;
+      go().click();
+      await wait(30);
+      ok("a second run starts after the first ended", sent().length === n1 + 1 && busy());
+      emit("task/error", { id: 5152, detail: "the raw could not be read" });
+      await wait(30);
+      ok("a task that fails clears the busy state and says so on the button itself, with the reason", !busy() && failed() && /could not be read/.test(go().title), go().outerHTML);
+      ok("...nothing moved for it either", rects() === idle, `${idle} -> ${rects()}`);
+      const n2 = sent().length;
+      go().click();
+      await wait(30);
+      ok("the next press clears the failure and works again", sent().length === n2 + 1 && busy() && !failed());
+      emit("task/error", { id: 5152, detail: "cancelled" });
+      await wait(30);
+      ok("a cancelled task is not a failure", !busy() && !failed());
+      // a request that is refused outright
+      window.__SL_BUS_FAIL["develop.auto.run"] = "Not applied: no";
+      go().click();
+      await wait(30);
+      ok("a request that is refused shows the failure on the button and is not left busy", !busy() && failed() && /Not applied/.test(go().title), go().outerHTML);
+      delete window.__SL_BUS_FAIL["develop.auto.run"];
+      // another photo shows nothing of it
+      currentDevelopPath = "E:/x/elsewhere.cr3";
+      paintAutoBar();
+      ok("the failure belongs to its photo: another photo's button is clean", !busy() && !failed());
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      window.__SL_BUS_REPLY = wasReply;
+      window.__SL_BUS_FAIL = wasFail;
+      setAutoParts(wasParts);
+      setDevelopTab(wasTab);
+      currentDevelopPath = wasPath;
+      toggleScreen("develop", wasDevelop);
+    }
+  }
 
   // --- #853 slice 2: into a mask and back out of it is one transition -----------------------------------------------------------
     // The clicked row grows into the header (a layout rect measured before anything moves), the panel slides away and the mask's own panel
@@ -18764,6 +19259,148 @@
         window.__SL_CANNED.library_words_search = [];
         window.__SL_CANNED.library_search = [];
         r2.done();
+      }
+
+      // --- "Auto color still coming" on the open photo (#995) ------------------------------------------------------------
+      try {
+        const emit = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });
+        const line = () => document.getElementById("auto-pending-line");
+        const shown = () => !!line() && !line().hidden;
+        const a = "E:/Auto-Pending/a.cr3", b = "E:/Auto-Pending/b.cr3";
+        ok("no line while nothing is waiting", !shown());
+        emit("auto.pending", { add: [a], remove: [] });
+        paintAutoPending(a);
+        ok("a photo that is waiting shows the line, with the placeholder words", shown() && line().textContent === "Auto color still coming", line() && line().outerHTML);
+        paintAutoPending(b);
+        ok("...and a photo that is not waiting does not", !shown());
+        paintAutoPending("e:\\auto-pending\\A.CR3");
+        ok("...the same photo spelled another way is the same photo", shown());
+        ok("...the line is out of the layout flow, so showing it moves nothing", getComputedStyle(line()).position === "fixed" && line().getAttribute("role") === "status");
+        emit("develop.changed", { path: a, edit: {} });
+        paintAutoPending(a);
+        ok("its Auto landing (develop.changed) takes the line away", !shown());
+        emit("auto.pending", { add: [a, b], remove: [] });
+        paintAutoPending(a);
+        ok("...and it comes back if the photo is waiting again", shown());
+        emit("auto.pending", { add: [], remove: [a] });
+        paintAutoPending(a);
+        ok("the backend saying the photo is no longer waiting takes the line away", !shown());
+        emit("auto.pending", { add: [], remove: [b] });
+        ok("when nothing waits any more, nothing is kept", autoPendingCount() === 0);
+      } catch (e) {
+        results.push({ name: "auto color still coming (threw)", pass: false, detail: String((e && e.stack) || e) });
+      }
+
+      // --- #1010: Show where first, a picked mask shows where, and the shown mask steps aside while a slider moves ----------------
+      try {
+        const sentTo = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+        const lastWhich = () => (sentTo("set_mask_overlay").slice(-1)[0] || { args: {} }).args.which;
+        const wasTab = developTab, savedMasks = developState.masks, savedOverlay = maskOverlay;
+        try {
+          developState.masks = [];
+          maskOverlay = 0;
+          setDevelopTab("masks");
+          const host = document.getElementById("develop-controls");
+          const toList = () => { renderMasksPanel.drill = -1; renderMasksPanel(host); settleMasks(); };
+          host.querySelector('[data-mask-new="luminance"]').click(); settleMasks();
+          ok("a mask just added shows where at once, and Show where reads pressed", maskOverlay === 1 && lastWhich() === 1 && host.querySelector(".mask-drill [data-mask-where]").getAttribute("aria-pressed") === "true");
+          ok("the open card's tools are Show where, the eye, the trash and the X, in that order", [...host.querySelectorAll(".mask-drill [data-tr]")].map((b) => b.dataset.tr).join() === "where,eye,del,close");
+          const was = developState.masks;
+          host.querySelector(".mask-drill [data-mask-eye]").click(); settleMasks();
+          ok("the eye still turns what the mask does off, in one change, and leaves the overlay alone", developState.masks[0].enabled === false && developState.masks !== was && was[0].enabled !== false && maskOverlay === 1);
+          host.querySelector(".mask-drill [data-mask-eye]").click(); settleMasks();
+          toList(); setMaskOverlay(0);
+          host.querySelector('.mask-row[data-mask-row="0"]').click(); settleMasks();
+          ok("picking a mask from the list shows where", renderMasksPanel.drill === 0 && maskOverlay === 1 && lastWhich() === 1);
+          setDevelopTab("light"); setDevelopTab("masks");
+          ok("leaving the tab took it off, and nothing is remembered: it is off until the next pick", maskOverlay === 0 && lastWhich() === 0);
+          toList(); setMaskOverlay(0);
+          host.querySelector('[data-mask-new="polygon"]').click(); settleMasks();
+          ok("starting a polygon shows its mask where", maskOverlay === developState.masks.length && lastWhich() === developState.masks.length);
+          if (renderMasksPanel.poly) polyEnd(false); // (the drawing is over: Enter and Esc are the page's again)
+
+          // the slider grab (store 235), on a fake clock: only the timer of MASK_BACK_MS is taken over, every other timer is the page's own
+          const realSet = window.setTimeout, realClear = window.clearTimeout;
+          const fake = { now: 0, seq: 0, timers: [] };
+          window.setTimeout = (fn, ms, ...rest) => {
+            if (ms !== MASK_BACK_MS) return realSet(fn, ms, ...rest);
+            const id = -(++fake.seq);
+            fake.timers.push({ id, at: fake.now + ms, fn });
+            return id;
+          };
+          window.clearTimeout = (id) => { if (id < 0) fake.timers = fake.timers.filter((x) => x.id !== id); else realClear(id); };
+          const advance = (ms) => {
+            const to = fake.now + ms;
+            for (;;) {
+              const due = fake.timers.filter((x) => x.at <= to).sort((p, q) => p.at - q.at)[0];
+              if (!due) break;
+              fake.timers = fake.timers.filter((x) => x !== due);
+              fake.now = due.at;
+              due.fn();
+            }
+            fake.now = to;
+          };
+          try {
+            ok("the wait is one named constant, 7 s", MASK_BACK_MS === 7000);
+            toList(); host.querySelector('.mask-row[data-mask-row="0"]').click(); settleMasks();
+            let slider = host.querySelector("input[type=range]");
+            const pressedNow = () => host.querySelector(".mask-drill [data-mask-where]").getAttribute("aria-pressed") === "true";
+            const change = () => { slider.dispatchEvent(new Event("input", { bubbles: true })); slider.dispatchEvent(new Event("change", { bubbles: true })); };
+            ok("a slider is there to grab, with the mask shown", !!slider && maskOverlay === 1 && lastWhich() === 1);
+            slider.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+            ok("grabbing a slider hides the mask at once, and Show where stays pressed", lastWhich() === 0 && maskOverlay === 1 && pressedNow());
+            slider.dispatchEvent(new Event("input", { bubbles: true }));
+            advance(60000);
+            ok("held down, it stays hidden however long", lastWhich() === 0 && maskOverlay === 1);
+            document.dispatchEvent(new Event("pointerup", { bubbles: true }));
+            advance(6500);
+            ok("6.5 s after the slider is let go it is still hidden", lastWhich() === 0);
+            advance(500);
+            ok("7 s after, it comes back, and Show where never moved", lastWhich() === 1 && maskOverlay === 1 && pressedNow());
+            // another change inside the wait pushes the return out
+            change();
+            advance(3000);
+            change();
+            advance(6500);
+            ok("a second change at +3 s moves the return to +10 s: still hidden at +9.5 s", lastWhich() === 0);
+            advance(500);
+            ok("...and back at +10 s", lastWhich() === 1);
+            // pressing Show where in the wait brings it back at once, and ends the wait
+            change();
+            ok("(hidden again by a change)", lastWhich() === 0);
+            host.querySelector(".mask-drill [data-mask-where]").click(); // off ...
+            host.querySelector(".mask-drill [data-mask-where]").click(); // ... and on
+            ok("pressing Show where during the wait shows it at once", lastWhich() === 1 && maskOverlay === 1);
+            const n = sentTo("set_mask_overlay").length;
+            advance(8000);
+            ok("...and the wait is over: nothing is sent when its time comes", sentTo("set_mask_overlay").length === n && fake.timers.length === 0);
+            // leaving the tab cancels the wait
+            change();
+            ok("(a wait is running)", fake.timers.length === 1);
+            setDevelopTab("light");
+            const m = sentTo("set_mask_overlay").length;
+            advance(8000);
+            ok("leaving the tab in the wait cancels it (the mask stays off)", maskOverlay === 0 && sentTo("set_mask_overlay").length === m && lastWhich() === 0 && fake.timers.length === 0);
+            // leaving the photo cancels it too (the overlay is taken off as the photo changes)
+            setDevelopTab("masks"); toList(); host.querySelector('.mask-row[data-mask-row="0"]').click(); settleMasks();
+            slider = host.querySelector("input[type=range]"); // (the card was drawn again: a new slider)
+            change();
+            ok("(hidden again by a change)", lastWhich() === 0 && maskOverlay === 1 && fake.timers.length === 1);
+            maskOverlayOff();
+            const p = sentTo("set_mask_overlay").length;
+            advance(8000);
+            ok("leaving the photo in the wait cancels it: nothing is sent when its time comes", maskOverlay === 0 && sentTo("set_mask_overlay").length === p && lastWhich() === 0 && fake.timers.length === 0);
+          } finally {
+            window.setTimeout = realSet;
+            window.clearTimeout = realClear;
+          }
+        } finally {
+          developState.masks = savedMasks;
+          setMaskOverlay(savedOverlay);
+          setDevelopTab(wasTab);
+        }
+      } catch (e) {
+        results.push({ name: "Show where and the slider grab (threw)", pass: false, detail: String((e && e.stack) || e) });
       }
 
       // ---- Settings > Organize > Words for photos
@@ -21380,6 +22017,25 @@
         px.value = "3000";
         px.dispatchEvent(new Event("input"));
         ok("a custom size of 3000 px is accepted and remembered", !$("export-run").disabled && localStorage.getItem(EXPORT_CUSTOM_KEY) === "3000");
+        { // #973 slice A: the export screen's two warning lines keep their places
+          const qTop = () => $("export-quality").getBoundingClientRect().top;
+          const top0 = qTop();
+          const px2 = $("export-custom-px");
+          px2.value = "50";
+          px2.dispatchEvent(new Event("input"));
+          const top1 = qTop();
+          $("export-custom-px").value = "3000";
+          $("export-custom-px").dispatchEvent(new Event("input"));
+          ok("#973: the quality line does not move when 'The long edge is between ...' shows and goes", top0 > 0 && Math.abs(top1 - top0) <= 1, `${top0} -> ${top1}`);
+          const eTop = () => $("export-run").getBoundingClientRect().top;
+          const e0 = eTop();
+          exportScreen.error = "The folder is not writable";
+          renderExport();
+          const e1 = eTop();
+          exportScreen.error = "";
+          renderExport();
+          ok("#973: the Export button does not move when 'Export refused' shows and goes", e0 > 0 && Math.abs(e1 - e0) <= 1, `${e0} -> ${e1}`);
+        }
         exportScreen.dir = "";
         renderExport();
         ok("with no folder there is nothing to export into", $("export-run").disabled);
@@ -21968,6 +22624,24 @@
         setQuality({});
         paintQualityBadges();
         ok("...and a photo not measured has none", $("info-quality-row").hidden);
+        { // #973 slice A: the Quality row keeps its line, so the row below does not move when it fills or empties
+          const labelTop = () => $("info-card").getBoundingClientRect().height; // (the card's height: the scrolled panel keeps what is in view still, so a position below the row would not show it)
+          let qShown = false;
+          const wasInfoTab = developTab;
+          setDevelopTab("info"); // the card is only shown on the Info tab
+          const [t0, t1] = inView($("info-label"), () => {
+            const a = labelTop();
+            setQuality({ "a.cr3": { score: 3.2, rank_score: 3.2, issues: [{ kind: "soft", score: 3.2, detail: "slightly soft" }] } });
+            paintQualityBadges();
+            const b = labelTop();
+            qShown = !$("info-quality-row").hidden;
+            setQuality({});
+            paintQualityBadges();
+            return [a, b];
+          });
+          setDevelopTab(wasInfoTab);
+          ok("#973: the Info card is as tall with the Quality row filled as empty, so nothing below it moves", qShown && t0 > 0 && Math.abs(t1 - t0) <= 1, `shown ${qShown}: ${t0} -> ${t1} ${whyHidden($("info-label"))}`);
+        }
       } finally {
         setQuality(savedQ);
         developContext = savedCtx;

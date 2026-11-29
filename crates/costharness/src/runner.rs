@@ -39,7 +39,7 @@ pub struct StepConfig {
     /// The throwaway catalog, when this run has one: the catalog read probe runs against it beside the frame probe.
     pub catalog: Option<std::sync::Arc<storylight_catalog::Catalog>>,
     /// Run the kinds' workers at the priority the app's chore pool runs at (the lowest), which is how the app does its background work.
-    pub low_priority: bool,
+    pub priority: crate::cli::Priority,
     /// Files the per-disk read probe reads small blocks from (their drives are the disks it reports); none, no disk probe.
     pub disk_files: Vec<std::path::PathBuf>,
     /// A raw for the reference Develop frame on the GPU; none, no GPU frame probe.
@@ -82,7 +82,7 @@ pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<R
     let app_at_start = storylight_running();
     let began = Instant::now();
     let (item_ms, errors, finish_s) = match kind {
-        Some(k) => run_items(k, step.slice, k.max_items().map_or(cfg.items, |m| cfg.items.min(m)), cfg.low_priority),
+        Some(k) => run_items(k, step.slice, k.max_items().map_or(cfg.items, |m| cfg.items.min(m)), cfg.priority),
         None => {
             std::thread::sleep(cfg.baseline);
             (Vec::new(), 0, Vec::new())
@@ -152,17 +152,34 @@ pub fn run_step(kind: Option<&dyn Kind>, step: &Step, cfg: &StepConfig) -> Vec<R
 }
 
 /// Run `items` items of `slice` on the kind's workers; the items' own times, and how many failed.
-fn run_items(kind: &dyn Kind, slice: usize, items: usize, low_priority: bool) -> (Vec<f64>, usize, Vec<f64>) {
+/// How many of a kind's workers stay at normal priority whatever `--priority` says (`--normal-workers`, #1002): the first N to start. The Tech Lead's
+/// "workers at normal" test: 1, 2 or 5 at normal and the rest at the lowest.
+pub static NORMAL_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+/// The priority worker number `w` (0-based, in the order they start) runs at.
+pub fn priority_of_worker(w: usize, normal_workers: usize, priority: crate::cli::Priority) -> crate::cli::Priority {
+    if w < normal_workers {
+        crate::cli::Priority::Normal
+    } else {
+        priority
+    }
+}
+
+fn run_items(kind: &dyn Kind, slice: usize, items: usize, priority: crate::cli::Priority) -> (Vec<f64>, usize, Vec<f64>) {
     let began = Instant::now();
     let finished = Mutex::new(Vec::with_capacity(items));
     let next = AtomicUsize::new(0);
     let errors = AtomicUsize::new(0);
     let times = Mutex::new(Vec::with_capacity(items));
+    let started = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for _ in 0..kind.workers().max(1) {
             scope.spawn(|| {
-                if low_priority {
-                    storylight_library::lowest_current_thread_priority();
+                let w = started.fetch_add(1, Relaxed);
+                match priority_of_worker(w, NORMAL_WORKERS.load(Relaxed), priority) {
+                    crate::cli::Priority::Lowest => storylight_library::lowest_current_thread_priority(),
+                    crate::cli::Priority::BelowNormal => storylight_pipeline::lower_current_thread_priority(),
+                    crate::cli::Priority::Normal => {}
                 }
                 let mut mine = Vec::new();
                 loop {
@@ -235,12 +252,21 @@ mod tests {
             }
         }
         let k = Prio(Mutex::new(Vec::new()));
-        run_items(&k, 0, 20, true);
+        run_items(&k, 0, 20, crate::cli::Priority::Lowest);
         assert_eq!(k.0.lock().unwrap().len(), 20);
         assert!(k.0.lock().unwrap().iter().all(|p| *p <= -2), "lowest: {:?}", k.0.lock().unwrap());
         let n = Prio(Mutex::new(Vec::new()));
-        run_items(&n, 0, 20, false);
+        run_items(&n, 0, 20, crate::cli::Priority::Normal);
         assert!(n.0.lock().unwrap().iter().all(|p| *p == 0), "normal: {:?}", n.0.lock().unwrap());
+    }
+
+    #[test]
+    fn the_first_n_workers_stay_at_normal_and_the_rest_take_the_priority() {
+        use crate::cli::Priority::*;
+        let got: Vec<_> = (0..5).map(|w| priority_of_worker(w, 2, Lowest)).collect();
+        assert_eq!(got, vec![Normal, Normal, Lowest, Lowest, Lowest]);
+        assert_eq!(priority_of_worker(0, 0, Lowest), Lowest, "none by default");
+        assert_eq!(priority_of_worker(4, 5, BelowNormal), Normal, "all five at normal");
     }
 
     #[test]
@@ -281,7 +307,7 @@ mod tests {
     }
 
     fn cfg(items: usize) -> StepConfig {
-        StepConfig { items, baseline: Duration::from_millis(300), working_path: std::env::temp_dir(), catalog: None, low_priority: false, disk_files: Vec::new(), gpu_raw: None }
+        StepConfig { items, baseline: Duration::from_millis(300), working_path: std::env::temp_dir(), catalog: None, priority: crate::cli::Priority::Normal, disk_files: Vec::new(), gpu_raw: None }
     }
 
     fn get(rows: &[Row], m: &str) -> Option<f64> {

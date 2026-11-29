@@ -59,22 +59,24 @@ pub const FREEZE_MIN_MS: u64 = 2000;
 /// How long the last freeze is kept for the UI.
 pub const FREEZE_KEEP_MS: u64 = 10 * 60 * 1000;
 
-/// One freeze: how long the screen did not answer, and when it did again (unix ms).
+/// One freeze: how long the screen did not answer, and when it did again (unix ms), and whether a native dialog (alert, confirm, prompt) was open on
+/// the page meanwhile (#1013): a dialog stops the page's thread by itself, so such a freeze is the user's own, not the page's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Freeze {
     pub ms: u64,
     pub ended_unix_ms: u64,
+    pub dialog: bool,
 }
 
 static LAST_FREEZE: Mutex<Option<Freeze>> = Mutex::new(None);
 
 /// Keep a freeze the page reported, if it is long enough to count; a shorter one is ignored. Returns whether it was kept.
-pub fn note_freeze(ms: u64, ended_unix_ms: u64) -> bool {
+pub fn note_freeze(ms: u64, ended_unix_ms: u64, dialog: bool) -> bool {
     if ms < FREEZE_MIN_MS {
         return false;
     }
     if let Ok(mut g) = LAST_FREEZE.lock() {
-        *g = Some(Freeze { ms, ended_unix_ms });
+        *g = Some(Freeze { ms, ended_unix_ms, dialog });
     }
     true
 }
@@ -92,9 +94,23 @@ fn unix_ms() -> u64 {
 fn freeze_field() -> serde_json::Value {
     let last = LAST_FREEZE.lock().ok().and_then(|g| *g);
     match fresh_freeze(last, unix_ms()) {
-        Some(f) => serde_json::json!({ "ms": f.ms, "endedMs": f.ended_unix_ms }),
+        Some(f) => freeze_json(f),
         None => serde_json::Value::Null,
     }
+}
+
+/// A freeze as the tick carries it: `{ms, endedMs, dialog}`. Pure.
+fn freeze_json(f: Freeze) -> serde_json::Value {
+    serde_json::json!({ "ms": f.ms, "endedMs": f.ended_unix_ms, "dialog": f.dialog })
+}
+
+/// What the page's `ui.freeze` says: how long, when it ended (unix ms; `now` when it does not say) and whether a dialog was open (false from a page
+/// that does not say). Pure.
+fn freeze_report(payload: &serde_json::Value, now_unix_ms: u64) -> (u64, u64, bool) {
+    let ms = payload.get("ms").and_then(|v| v.as_f64()).unwrap_or(0.0) as u64;
+    let ended = payload.get("ended_ms").and_then(|v| v.as_f64()).map(|v| v as u64).unwrap_or(now_unix_ms);
+    let dialog = payload.get("dialog").and_then(|v| v.as_bool()).unwrap_or(false);
+    (ms, ended, dialog)
 }
 
 /// How long the page has been silent, in whole seconds, while that is over [`FREEZE_MIN_MS`]: a stall going on now. Pure.
@@ -105,10 +121,10 @@ pub fn stalled_secs(silent_ms: Option<u64>) -> Option<u64> {
 /// Listen for the page's `ui.freeze`. Call once from `init`.
 fn listen_for_freezes() {
     std::mem::forget(storylight_bus::bus().subscribe(storylight_bus::Filter::exact("ui.freeze"), |m| {
-        let ms = m.payload.get("ms").and_then(|v| v.as_f64()).unwrap_or(0.0) as u64;
-        let ended = m.payload.get("ended_ms").and_then(|v| v.as_f64()).map(|v| v as u64).unwrap_or_else(unix_ms);
-        if note_freeze(ms, ended) {
-            crate::applog::warn("ui", &format!("the screen froze for {:.1} s (ended {} ms ago)", ms as f64 / 1000.0, unix_ms().saturating_sub(ended)));
+        let (ms, ended, dialog) = freeze_report(&m.payload, unix_ms());
+        if note_freeze(ms, ended, dialog) {
+            let why = if dialog { " while a dialog was open" } else { "" };
+            crate::applog::warn("ui", &format!("the screen froze for {:.1} s{why} (ended {} ms ago)", ms as f64 / 1000.0, unix_ms().saturating_sub(ended)));
         }
     }));
 }
@@ -118,10 +134,9 @@ fn listen_for_freezes() {
 /// tick. Call once, from `setup`.
 pub fn init(app: tauri::AppHandle, working_path: std::path::PathBuf) {
     listen_for_freezes();
+    crate::sched_wait::install_catalog_write_wait_line(); // #1005
     crate::tasks::adopt_throttle_gauges();
-    std::thread::Builder::new()
-        .name("storylight-health".into())
-        .spawn(move || run(app, working_path))
+    crate::spawn::spawn_named("storylight-health", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || run(app, working_path))
         .expect("spawn storylight-health monitor");
 }
 
@@ -489,11 +504,24 @@ mod event_log_tests {
     /// #960: a freeze under 2 s is not one; a longer one is kept, and is shown for ten minutes after it ended, then not.
     #[test]
     fn a_freeze_is_kept_for_ten_minutes_and_a_short_stall_is_not_one() {
-        assert!(!note_freeze(1_999, 5), "under 2 s is not a freeze");
-        let f = Freeze { ms: 3_200, ended_unix_ms: 1_000_000 };
+        assert!(!note_freeze(1_999, 5, false), "under 2 s is not a freeze");
+        let f = Freeze { ms: 3_200, ended_unix_ms: 1_000_000, dialog: false };
         assert_eq!(fresh_freeze(Some(f), 1_000_000 + FREEZE_KEEP_MS), Some(f), "still shown at ten minutes");
         assert_eq!(fresh_freeze(Some(f), 1_000_000 + FREEZE_KEEP_MS + 1), None, "gone after");
         assert_eq!(fresh_freeze(None, 5), None);
+    }
+
+    /// #1013: a freeze says whether a dialog was open on the page; a page that does not say is "no dialog". The tick carries it.
+    #[test]
+    fn a_freeze_while_a_dialog_was_open_says_so() {
+        let during = serde_json::json!({ "ms": 4700.0, "ended_ms": 1_500_000.0, "dialog": true });
+        assert_eq!(freeze_report(&during, 9), (4700, 1_500_000, true), "the Name the new collection prompt: the page was stopped by its own dialog");
+        let plain = serde_json::json!({ "ms": 2500.0, "ended_ms": 7.0 });
+        assert_eq!(freeze_report(&plain, 9), (2500, 7, false), "an older page does not say");
+        assert_eq!(freeze_report(&serde_json::json!({}), 9), (0, 9, false));
+        let tick = freeze_json(Freeze { ms: 4700, ended_unix_ms: 1_500_000, dialog: true });
+        assert_eq!((tick["ms"].as_u64(), tick["endedMs"].as_u64(), tick["dialog"].as_bool()), (Some(4700), Some(1_500_000), Some(true)));
+        assert_eq!(freeze_json(Freeze { ms: 2000, ended_unix_ms: 1, dialog: false })["dialog"].as_bool(), Some(false));
     }
 
     /// #960: a stall going on now is a whole number of seconds once it is over 2 s, and clears when the page answers.

@@ -93,6 +93,7 @@ available, and rename that one, which is not always the newest.
 | Name | For | JW's ruling |
 |---|---|---|
 | **stack** (stack retired) | a run of near-duplicate frames grouped in a collection | item 150, 2026-09-13: "stack it is" / "stack everywhere". The reason to remember: P is Pick, so the key is S for stack (#589). The rename everywhere is #590 |
+| **Graphics memory** (the health menu's row; was "GPU") | the health menu's fourth row and its hover text: how much of the graphics card's memory Storylight uses (`vram_pressure`), not how busy the card is; the wait line says "graphics memory is nearly full". "Storage" stays. The key `vram_pressure` is unchanged | item 284, 2026-11-21: "yes" (#993) |
 | **debug build** | the unoptimised build (Cargo profile `dev`) | item 137, 2026-09-13 (§3) |
 | **Developer mode** | the setting that shows the `<dev>` tab (and, with #586, the build in the title bar) | kept, item 137 |
 | **Smooth** | a mask's local slider (0..100) that flattens the broad, low-frequency luminance of what the mask selects (creases and ridges in a paper backdrop, about 5 to 300 px at 1440 wide) and keeps the grain, colour and falloff; built per edit as a coarse field (`crates/pipeline/src/smooth.rs`, its GPU twin `smooth.wgsl`) | #907, JW 177 and 3247: "that worked pretty well". The one word for it in the UI, the code (`Local.smooth`, `smooth_flatten`) and the palette; not "Backdrop smooth" (that is the menu item Dev-2 builds on it) |

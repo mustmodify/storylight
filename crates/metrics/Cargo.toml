@@ -14,6 +14,8 @@ serde = { version = "1", features = ["derive"] }
 # The report-card letter rule shared with the photo rubrics; it depends on
 # nothing, so this crate still pulls no other workspace code in.
 storylight-grade = { path = "../grade" }
+# Place, the §11 place a piece of work stands at, lives in the thread helper's leaf crate (#983 D2b); re-exported from place.rs.
+storylight-threads = { path = "../threads" }
 sysinfo = "0.33"
 
 # GPU health on Windows: DXGI VRAM budget via IDXGIAdapter3. Windows-only so the

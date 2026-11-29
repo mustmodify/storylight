@@ -6,6 +6,7 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 storylight-flight = { path = "../flight" }
+storylight-threads = { path = "../threads" }
 anyhow = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 # float_roundtrip: a stored f64 (the analysis record's measurements) reads back

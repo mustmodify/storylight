@@ -926,6 +926,10 @@ function paintTrained() {
   const why = !paintTrained.info.raw ? "Raw photos only" : !paintTrained.info.model ? "Model not installed" : "";
   box.checked = on;
   box.disabled = !!why && !on;
+  // The whole block is hidden while the model file is not on this machine (JW ticked it with no model and nothing happened); it comes back by itself
+  // once the model is bundled (the backend then says model: true). A photo whose saved edit already has it ON keeps it, so it can be switched off.
+  const block = box.closest(".dev-trained");
+  if (block) block.hidden = !paintTrained.info.model && !on;
   const line = document.getElementById("trained-line");
   if (!line) return;
   const states = { working: "Working on it…", waiting: "Waiting its turn…", ready: "Done", idle: why || "Starting…" };
@@ -2139,7 +2143,7 @@ const AUTO_PART_ROWS = [
 function autoBarHtml() {
   const rows = AUTO_PART_ROWS.map(([k, name, note]) => `<label class="hrow auto-part"><input type="checkbox" data-auto-part="${k}"> <span>${esc(name)}<small>${esc(note)}</small></span></label>`).join("");
   return `<div class="auto-split">
-      <button type="button" class="hbtn auto-go" id="dev-auto-go">${HEADER_ICONS.wand}<span>Auto</span></button>
+      <button type="button" class="hbtn auto-go" id="dev-auto-go"><span class="auto-icon">${HEADER_ICONS.wand}</span><span>Auto</span></button>
       <div class="hmenu" data-menu="develop-auto">
         <button type="button" class="hbtn auto-caret" id="menu-develop-auto" aria-haspopup="true" aria-expanded="false" title="What Auto changes">${HEADER_ICONS.caret || "\u25be"}</button>
         <div class="hcard" id="card-develop-auto" role="group" aria-label="What Auto changes" hidden>
@@ -2187,7 +2191,13 @@ function paintAutoBar() {
   const go = $("dev-auto-go");
   const any = autoPartsAny();
   go.disabled = !any;
-  go.title = any ? "Run Auto on this photo with the parts ticked in its card (the arrow)" : AUTO_WORDS.nothing;
+  // working or failed (#1009): the wand's own slot shows it (CSS on these two attributes), so nothing on the page moves
+  const busy = autoBusyHas(currentDevelopPath);
+  const why = busy ? null : autoFailedWhy(currentDevelopPath);
+  if (go.getAttribute("aria-busy") !== String(busy)) go.setAttribute("aria-busy", String(busy));
+  if (go.getAttribute("data-failed") !== String(!!why)) go.setAttribute("data-failed", String(!!why));
+  const tip = !any ? AUTO_WORDS.nothing : busy ? AUTO_WORDS.working : why ? AUTO_WORDS.failed(why) : "Run Auto on this photo with the parts ticked in its card (the arrow)";
+  if (go.title !== tip) go.title = tip;
   const slider = $("dev-auto-card-strength");
   if (slider && document.activeElement !== slider) slider.value = String(autoFixStrength);
   $("dev-auto-card-out").textContent = `${autoFixStrength}%`;

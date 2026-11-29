@@ -51,12 +51,14 @@ static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 fn runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| {
         let queue = WorkQueue::new();
+        // a queued job's place number, asked at the push, for the wait lines and the roll-up (#1016)
+        lib::work::set_place_hook(|photo, collection| shadow_place("photo", photo, collection).map_or(0, |p| p.number()));
         // No chores while the splash is up (splash.rs): the user's own lanes only, until it has gone. A thread of its own
         // waits for that, so the limit lifts whenever it happens, before this queue exists or after.
         if crate::splash::is_up() {
             queue.set_limit("splash", Lane::Open);
             let q = queue.clone();
-            let _ = std::thread::Builder::new().name("splash-lift".into()).spawn(move || {
+            let _ = crate::spawn::spawn_named("splash-lift", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
                 crate::splash::wait();
                 q.set_limit("splash", Lane::Background);
             });
@@ -190,6 +192,13 @@ pub fn photo_on_screen(path: &str) -> Option<bool> {
     })
 }
 
+/// The place number (1 to 7) a photo's work stands in now, for the wait roll-up's `by_place` (#1016: a thumbnail's wait carried none, so every one counted as 0); 0 when
+/// the page has not reported yet or there is no photo. The photo's collection is not known at a permit, so a photo that is not in front, in view, next
+/// or named by an assistant counts as place 6 (places 5 and 6 are not told apart there). Allocation-free: it is read on the hot path of every thumbnail request.
+pub fn photo_place_number(path: Option<&str>) -> u8 {
+    path.and_then(|p| shadow_place("photo", p, "")).map_or(0, |pl| pl.number())
+}
+
 /// What A1's place function (storylight_metrics::place) says about a piece of work now, for the shadow log (#985): computed from the
 /// page's last report, never acted on. `subject_kind` is as `sched_wait::Wait` names it ("photo", "stack", "collection", "none"); a photo
 /// or a stack job's `subject` is its photo's canonical key. What the page does not report yet (visible waits, the next photo) and the
@@ -298,6 +307,113 @@ pub fn assistant_calls_changed() {
     }
 }
 
+/// The OS thread priority a job runs at (#986 A3-5, §11.4 Tech Lead ruling): what its place gets. #1002 measured that at the lowest priority
+/// a FREE kind starves at red (thumbnails 15/s against 112/s at normal) while at normal one costs the frame about +16 ms at p99.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Priority {
+    Normal,
+    BelowNormal,
+    Lowest,
+}
+
+/// The priority table (Tech Lead, §11.4, ruling 3843), one line per place: places 1 and 2 normal, places 3 to 7 the lowest, as the workers are
+/// today. Place 2 is capped by `AT_MOST_RAISED` below.
+const PRIORITY_OF_PLACE: [Priority; 7] = [
+    Priority::Normal,      // 1 Now
+    Priority::Normal,      // 2 OnScreen (at most 2 at a time, see AT_MOST_RAISED)
+    Priority::Lowest,      // 3 Next
+    Priority::Lowest,      // 4 AssistantCall
+    Priority::Lowest,      // 5 ThisCollection
+    Priority::Lowest,      // 6 Elsewhere
+    Priority::Lowest,      // 7 Upkeep
+];
+
+/// How many jobs of one place may run above the lowest at once (Tech Lead 3843: #1002 measured 2 place-2 jobs at normal at +7.6/+4.3 ms frame p99,
+/// 5 at +19/+26 ms). A job over the cap runs at the lowest. `None`: no cap.
+const AT_MOST_RAISED: [Option<usize>; 7] = [None, Some(2), None, None, None, None, None];
+
+/// How many jobs of each place hold a raised priority right now.
+struct Raised([std::sync::atomic::AtomicUsize; 7]);
+
+impl Raised {
+    const fn new() -> Raised {
+        use std::sync::atomic::AtomicUsize as A;
+        Raised([A::new(0), A::new(0), A::new(0), A::new(0), A::new(0), A::new(0), A::new(0)])
+    }
+}
+
+static RAISED: Raised = Raised::new();
+
+fn priority_for(place: storylight_metrics::place::Place) -> Priority {
+    PRIORITY_OF_PLACE[place.number() as usize - 1]
+}
+
+/// The place a queued job stands in now, for its priority: the one ladder, assistant calls included. `Upkeep` (the lowest) before the page has
+/// reported anything or for a job with no photo.
+fn job_place(photo: &str, collection: &str) -> storylight_metrics::place::Place {
+    if photo.is_empty() {
+        return storylight_metrics::place::Place::Upkeep;
+    }
+    fill_place(photo, collection)
+}
+
+/// A worker thread at a raised priority for one job: dropped (the job ended, or panicked) it returns the thread to the lowest, which is what a
+/// work-queue worker is at between jobs, so a worker never carries a raised priority into the next job. It also frees its place's slot under the cap.
+struct PriorityGuard<'a> {
+    lowered_on_drop: bool,
+    slot: Option<&'a std::sync::atomic::AtomicUsize>,
+    priority: Priority,
+}
+
+impl PriorityGuard<'static> {
+    fn set(p: Priority) -> PriorityGuard<'static> {
+        PriorityGuard::raise(p, None)
+    }
+}
+
+impl<'a> PriorityGuard<'a> {
+    fn raise(p: Priority, slot: Option<&'a std::sync::atomic::AtomicUsize>) -> PriorityGuard<'a> {
+        match p {
+            Priority::Normal => storylight_pipeline::restore_current_thread_priority(),
+            Priority::BelowNormal => lib::lower_current_thread_priority(),
+            Priority::Lowest => {}
+        }
+        PriorityGuard { lowered_on_drop: p != Priority::Lowest, slot, priority: p }
+    }
+
+    /// The guard of a job in `place`: its table priority, unless the place's cap is full, then the lowest.
+    fn for_place(place: storylight_metrics::place::Place, raised: &'a Raised) -> PriorityGuard<'a> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let index = place.number() as usize - 1;
+        let wanted = priority_for(place);
+        if wanted == Priority::Lowest {
+            return PriorityGuard::raise(wanted, None);
+        }
+        let count = &raised.0[index];
+        let Some(cap) = AT_MOST_RAISED[index] else { return PriorityGuard::raise(wanted, None) };
+        match count.fetch_update(SeqCst, SeqCst, |n| (n < cap).then_some(n + 1)) {
+            Ok(_) => PriorityGuard::raise(wanted, Some(count)),
+            Err(_) => PriorityGuard::raise(Priority::Lowest, None),
+        }
+    }
+}
+
+impl Drop for PriorityGuard<'_> {
+    fn drop(&mut self) {
+        if self.lowered_on_drop {
+            lib::lowest_current_thread_priority();
+        }
+        if let Some(count) = self.slot {
+            count.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+/// The priority guard of a job, or nothing at all when the switch is off (no priority change, no count).
+fn guard_for_job<'a>(on: bool, photo: &str, collection: &str, raised: &'a Raised) -> Option<PriorityGuard<'a>> {
+    on.then(|| PriorityGuard::for_place(job_place(photo, collection), raised))
+}
+
 /// Whether the collection at `path` is the one the user is looking at. `None` before the page has reported anything.
 pub fn collection_on_screen(path: &str) -> Option<bool> {
     let key = canon(path);
@@ -309,6 +425,15 @@ pub fn collection_on_screen(path: &str) -> Option<bool> {
 /// collection being looked at; a Develop message names its photo and leaves the
 /// collection as it was; a message for the home screen clears the collection. A
 /// message with none of these clears the open stack. Returns whether it changed.
+/// For tests in other modules that need a screen: the lock every test that sets the focus takes, and the page's report as the one place it is set.
+#[cfg(test)]
+pub(crate) static FOCUS_TEST: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn set_focus_for_test(payload: &serde_json::Value) {
+    set_focus(payload);
+}
+
 fn set_focus(payload: &serde_json::Value) -> bool {
     let list = |a: &serde_json::Value| -> Vec<String> {
         a.as_array().map(|v| v.iter().filter_map(|p| p.as_str()).map(canon).collect()).unwrap_or_default()
@@ -426,11 +551,22 @@ fn kind_of(want: &Want) -> storylight_metrics::place::Kind {
 /// Jobs of tiles in view that the gates let run at red go in the `Open` lane behind the open stack's (#986 A3-2).
 const RED_VISIBLE_ORDER: u64 = 1 << 40;
 
-/// Whether the work queue (and, in later slices, the gates, the camera-data pass and the fill) follow the place function this launch
-/// (#986 A3): `STORYLIGHT_RANKED_WORK` set to `1` or `true`. Read once at start; default off until its own sha turns it on.
+/// Whether the work queue, the camera-data pass and the fill follow the place function this launch (#986 A3). ON unless
+/// `STORYLIGHT_RANKED_WORK` is `0`, `false` or `off` (the rollback, no rebuild). Read once at start.
 pub fn ranked_work_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::ranked_gate::switch_from(std::env::var("STORYLIGHT_RANKED_WORK").ok().as_deref()))
+    *ON.get_or_init(|| ranked_work_from(std::env::var("STORYLIGHT_RANKED_WORK").ok().as_deref()))
+}
+
+/// The switch's reading: on when unset, empty or anything but an explicit off.
+fn ranked_work_from(value: Option<&str>) -> bool {
+    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "false" | "off"))
+}
+
+/// Whether the camera-data pass is queued per photo on the place function (#1004): only with the ranked switch on; off, `exif_pass` reads
+/// the folder as it always did.
+pub fn exif_via_queue() -> bool {
+    ranked_work_on()
 }
 
 /// Jobs of the next photos sort after every tile in view of the `Visible` lane, and those an assistant waits on after those (#986 A3-1).
@@ -520,6 +656,14 @@ trait Run: Send + Sync {
     /// Take `photo`'s measurement if this pass still wants that photo. Returns
     /// whether it was taken and whether the pass is now over.
     fn record(&self, photo: &str, m: &lib::Measured, env: &Env) -> (bool, bool);
+    /// Whether it is a camera-data pass (#1004): its jobs read a photo's facts.
+    fn wants_exif(&self) -> bool {
+        false
+    }
+    /// Take `photo`'s camera facts (`None`: unreadable, which still counts as done): whether it was taken, whether the pass is over.
+    fn record_exif(&self, _photo: &str, _facts: Option<storylight_ingest::capture::ExifFacts>) -> (bool, bool) {
+        (false, false)
+    }
     /// The pass is over (called once): store, announce, start what follows.
     fn complete(&self, env: &Env);
     /// Where its jobs sit in a lane, before the photo's place in the pass: the
@@ -672,6 +816,8 @@ fn launch(queue: &WorkQueue, run: Arc<dyn Run>, files: &[PathBuf]) -> u64 {
 fn queue_jobs(queue: &WorkQueue, run: &Arc<dyn Run>, files: &[PathBuf]) {
     let want = if run.wants_fingerprint() {
         Want { signature: true, ..Default::default() }
+    } else if run.wants_exif() {
+        Want { exif: true, ..Default::default() }
     } else {
         Want { sharp: true, stats: true, blown: true, subjects: true, ..Default::default() }
     };
@@ -706,7 +852,7 @@ fn finish(run: &Arc<dyn Run>, env: &Env) {
             if body.go_idle() {
                 run.on_idle();
                 let run = run.clone();
-                let _ = std::thread::Builder::new().name("storylight-linger".into()).spawn(move || {
+                let _ = crate::spawn::spawn_named("storylight-linger", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
                     let mut wait = linger;
                     loop {
                         std::thread::sleep(wait);
@@ -741,6 +887,118 @@ fn end_pass(run: &Arc<dyn Run>, env: &Env) {
     all.remove(i);
     drop(all);
     run.complete(env);
+}
+
+// ---- the camera-data pass (#1004)
+
+/// Rows of camera data stored in one transaction (the rest when the pass ends).
+const EXIF_BATCH: usize = 50;
+
+/// One camera-data pass of a collection on the place function: a job per photo (`Want.exif`), so the photos on screen get theirs first.
+/// Facts are held and stored in batches of [`EXIF_BATCH`]; `after` runs once at the end (the work the pass did at its end), and `done`
+/// carries how many photos were read.
+struct ExifRun {
+    collection: String,
+    task: u64,
+    state: Mutex<ExifState>,
+    store: Box<dyn Fn(Vec<(String, storylight_ingest::capture::ExifFacts)>) + Send + Sync>,
+    after: Box<dyn Fn() + Send + Sync>,
+    done: Mutex<Option<tokio::sync::oneshot::Sender<usize>>>,
+}
+
+struct ExifState {
+    total: usize,
+    todo: HashSet<String>,
+    held: Vec<(String, storylight_ingest::capture::ExifFacts)>,
+    read: usize,
+}
+
+impl Run for ExifRun {
+    fn kind(&self) -> &'static str {
+        "exif"
+    }
+    fn collection(&self) -> &str {
+        &self.collection
+    }
+    fn task(&self) -> u64 {
+        self.task
+    }
+    fn lane(&self) -> Lane {
+        Lane::Collection
+    }
+    fn wants_exif(&self) -> bool {
+        true
+    }
+    fn record(&self, _photo: &str, _m: &lib::Measured, _env: &Env) -> (bool, bool) {
+        (false, false)
+    }
+    fn record_exif(&self, photo: &str, facts: Option<storylight_ingest::capture::ExifFacts>) -> (bool, bool) {
+        let (was, over, batch) = {
+            let mut st = lock(&self.state);
+            let was = st.todo.remove(photo);
+            if was {
+                if let Some(f) = facts {
+                    st.held.push((photo.to_string(), f));
+                    st.read += 1;
+                }
+            }
+            let batch = (st.held.len() >= EXIF_BATCH).then(|| std::mem::take(&mut st.held));
+            if was && st.todo.len() % 10 == 0 {
+                tasks::progress(self.task, st.total - st.todo.len());
+            }
+            (was, st.todo.is_empty(), batch)
+        };
+        if let Some(rows) = batch {
+            (self.store)(rows);
+        }
+        (was, was && over)
+    }
+    fn complete(&self, _env: &Env) {
+        let (rows, read) = {
+            let mut st = lock(&self.state);
+            (std::mem::take(&mut st.held), st.read)
+        };
+        if !rows.is_empty() {
+            (self.store)(rows);
+        }
+        (self.after)();
+        if let Some(tx) = lock(&self.done).take() {
+            let _ = tx.send(read);
+        }
+    }
+}
+
+/// Queue a camera-data job for each of `files` and say how many were read when the last is in (#1004, only with the ranked switch on).
+/// `store` takes the facts in batches; `after` runs once at the end. The task is `task` (its row in the Tasks panel).
+pub fn start_exif(
+    collection: &str,
+    files: &[PathBuf],
+    task: u64,
+    store: Box<dyn Fn(Vec<(String, storylight_ingest::capture::ExifFacts)>) + Send + Sync>,
+    after: Box<dyn Fn() + Send + Sync>,
+) -> tokio::sync::oneshot::Receiver<usize> {
+    begin_exif(&runtime().queue, collection, files, task, store, after)
+}
+
+fn begin_exif(
+    queue: &WorkQueue,
+    collection: &str,
+    files: &[PathBuf],
+    task: u64,
+    store: Box<dyn Fn(Vec<(String, storylight_ingest::capture::ExifFacts)>) + Send + Sync>,
+    after: Box<dyn Fn() + Send + Sync>,
+) -> tokio::sync::oneshot::Receiver<usize> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let run = Arc::new(ExifRun {
+        collection: collection.to_string(),
+        task,
+        state: Mutex::new(ExifState { total: files.len(), todo: files.iter().map(|p| p.to_string_lossy().into_owned()).collect(), held: Vec::new(), read: 0 }),
+        store,
+        after,
+        done: Mutex::new(Some(tx)),
+    });
+    launch(queue, run, files);
+    rx
 }
 
 // ---- the quality pass
@@ -1260,6 +1518,8 @@ struct Env {
     raw_clip: Box<dyn Fn(&Path) -> Option<lib::RawClip> + Send + Sync>,
     /// Fingerprints a frame (a grouping scan's job).
     fingerprint: Box<dyn Fn(&Path) -> Option<(lib::Frame, lib::Signature)> + Send + Sync>,
+    /// Reads a frame's camera facts (an exif job, #1004).
+    read_exif: Box<dyn Fn(&Path) -> Option<storylight_ingest::capture::ExifFacts> + Send + Sync>,
 }
 
 impl Env {
@@ -1272,6 +1532,7 @@ impl Env {
             publish: Box::new(crate::bus_bridge::publish),
             raw_clip: Box::new(|path| std::panic::catch_unwind(|| lib::raw_clip_job(path)).unwrap_or(None)),
             fingerprint: Box::new(lib::fingerprint_frame),
+            read_exif: Box::new(|path| std::panic::catch_unwind(|| storylight_ingest::capture::read_exif(path)).unwrap_or(None)),
         }
     }
 }
@@ -1281,6 +1542,9 @@ impl Env {
 fn run(job: Job) {
     static ENV: OnceLock<Env> = OnceLock::new();
     let wait = lib::work::take_wait(); // set by the pop that gave this worker the job
+    // With the queue following the place function, the job runs at the thread priority of its place and the worker goes back to the lowest
+    // when it ends, however it ends (#986 A3-5)
+    let _priority = guard_for_job(ranked_work_on(), &job.photo, &job.collection, &RAISED);
     let started = Instant::now();
     let outcome = step(&job, ENV.get_or_init(Env::real));
     if let (Some(wait), Some(outcome)) = (wait, outcome) {
@@ -1332,6 +1596,7 @@ fn report_wait(job: &Job, w: &lib::work::WaitInfo, outcome: &StepOutcome, ran: D
         reason: &wait_reason(w, outcome),
         on_screen_start: Some(lane_on_screen(w.lane_at_push)),
         on_screen_end: Some(lane_on_screen(w.lane_at_pop)),
+        place_at_push: w.place_at_push,
         waited_ms: waited,
         ran_ms: Some((ms(ran) - ms(outcome.throttled)).max(0.0)),
     });
@@ -1381,19 +1646,20 @@ fn step(job: &Job, env: &Env) -> Option<StepOutcome> {
     } else {
         Vec::new()
     };
+    let exifs: Vec<Arc<dyn Run>> = if job.want.exif { registry().iter().filter(|r| r.wants_exif() && canon(r.collection()) == key).cloned().collect() } else { Vec::new() };
     let (scans, chores): (Vec<_>, Vec<_>) = runs.into_iter().partition(|r| r.wants_fingerprint());
     let scans = if job.want.signature { scans } else { Vec::new() };
     let chores = if wants_measure { chores } else { Vec::new() };
-    if scans.is_empty() && chores.is_empty() && !job.want.raw_blown {
+    if scans.is_empty() && chores.is_empty() && exifs.is_empty() && !job.want.raw_blown {
         return None;
     }
-    let kind = scans.first().or(chores.first()).map_or("rawcheck", |r| r.kind());
+    let kind = scans.first().or(chores.first()).or(exifs.first()).map_or("rawcheck", |r| r.kind());
     let mut throttled = Duration::ZERO;
     // The user is waiting for an Action or Open job: the health trickle holds
     // back background work, not that (principle 3).
     if job.lane > Lane::Open {
         let t = Instant::now();
-        (env.throttle)(scans.first().or(chores.first()).map_or(0, |r| r.task()));
+        (env.throttle)(scans.first().or(chores.first()).or(exifs.first()).map_or(0, |r| r.task()));
         throttled = t.elapsed();
     }
     if job.want.raw_blown {
@@ -1410,6 +1676,15 @@ fn step(job: &Job, env: &Env) -> Option<StepOutcome> {
         let item = (env.fingerprint)(Path::new(&job.photo));
         for run in scans {
             let (taken, over) = run.record_fingerprint(&job.photo, &item);
+            if taken && over {
+                finish(&run, env);
+            }
+        }
+    }
+    if !exifs.is_empty() {
+        let facts = (env.read_exif)(Path::new(&job.photo));
+        for run in exifs {
+            let (taken, over) = run.record_exif(&job.photo, facts.clone());
             if taken && over {
                 finish(&run, env);
             }
@@ -1567,7 +1842,7 @@ mod tests {
     /// The tests that set the process-wide focus take this, so they don't see each
     /// other's: that is every test that calls `set_focus` or `begin_scan` (which sets the
     /// focused collection), or its jobs are ranked against another test's screen (#603).
-    static FOCUS_TEST: Mutex<()> = Mutex::new(());
+    use super::FOCUS_TEST;
 
     /// #985 (A2): the page's report, read as A1's place function reads it: the Develop photo is Now, the open stack's frames and the tiles in
     /// view are on screen, the rest of the open collection is "this collection", any other is "elsewhere", work with no subject is upkeep.
@@ -1635,6 +1910,7 @@ mod tests {
                 reason: "none",
                 on_screen_start: Some(true),
                 on_screen_end: Some(true),
+                place_at_push: 0,
                 waited_ms: 5.0,
                 ran_ms: None,
             });
@@ -1763,6 +2039,157 @@ mod tests {
         crate::mcp_calls::end_conn(conn);
     }
 
+    /// #986 flip: what one `rank_in` costs when a job is queued, with the switch off (today's lane) and on (the place function), over the
+    /// focus of a real-sized screen. Runs only when BENCH_OUT names a file; nothing is asserted about the time.
+    #[test]
+    #[ignore = "bench: run with BENCH_OUT set"]
+    fn rank_cost_per_job_off_and_on() {
+        let Ok(out) = std::env::var("BENCH_OUT") else { return };
+        let _own = lock(&FOCUS_TEST);
+        let f = focus_for_rank();
+        let (want, world) = (Want::default(), storylight_metrics::place::World::default());
+        let photos: Vec<(String, &str)> = (0..64).map(|i| (format!("c:/a3rank/{}/{}.cr3", if i % 4 == 3 { "b" } else { "a" }, i), if i % 4 == 3 { "c:/a3rank/b" } else { "c:/a3rank/a" })).collect();
+        let n = 200_000usize;
+        let run = |ranked: bool| {
+            let t0 = std::time::Instant::now();
+            let mut sink = 0u64;
+            for i in 0..n {
+                let (p, c) = &photos[i % photos.len()];
+                let (lane, order) = rank_in(Some(&f), p, c, Lane::Collection, i as u64, ranked.then_some((&want, &world)));
+                sink = sink.wrapping_add(order).wrapping_add(lane as u64);
+            }
+            std::hint::black_box(sink);
+            t0.elapsed().as_nanos() as f64 / n as f64
+        };
+        let (off, on) = (run(false), run(true));
+        std::fs::write(out, format!("rank_in per job: off {off:.1} ns, on {on:.1} ns\n")).unwrap();
+    }
+
+    /// #986 flip: the work switch is on unless it is told off, and the rollback is `STORYLIGHT_RANKED_WORK=0`.
+    #[test]
+    fn ranked_work_is_on_unless_it_is_told_off() {
+        assert!(ranked_work_from(None) && ranked_work_from(Some("")) && ranked_work_from(Some("1")) && ranked_work_from(Some("true")) && ranked_work_from(Some("on")));
+        assert!(!ranked_work_from(Some("0")) && !ranked_work_from(Some("false")) && !ranked_work_from(Some(" OFF ")));
+    }
+
+    /// #986 A3-5: each place has its priority, and a worker is back at the lowest once its job is over, however the job ended.
+    #[test]
+    fn a_job_runs_at_its_places_priority_and_the_worker_goes_back_to_the_lowest() {
+        use storylight_metrics::place::Place::*;
+        assert_eq!(priority_for(Now), Priority::Normal);
+        assert_eq!(priority_for(OnScreen), Priority::Normal, "place 2 is normal, at most 2 at a time");
+        assert_eq!([Next, AssistantCall, ThisCollection, Elsewhere, Upkeep].map(priority_for), [Priority::Lowest; 5]);
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL};
+            // SAFETY: the pseudo-handle of the calling thread is always valid.
+            let now = || unsafe { GetThreadPriority(GetCurrentThread()) };
+            std::thread::spawn(move || {
+                lib::lowest_current_thread_priority(); // a worker between jobs
+                assert_eq!(now(), THREAD_PRIORITY_LOWEST.0);
+                {
+                    let _g = PriorityGuard::set(Priority::Normal);
+                    assert_eq!(now(), THREAD_PRIORITY_NORMAL.0, "place 1");
+                }
+                assert_eq!(now(), THREAD_PRIORITY_LOWEST.0, "back to the lowest when the job ends");
+                {
+                    let _g = PriorityGuard::set(Priority::BelowNormal);
+                    assert_eq!(now(), THREAD_PRIORITY_BELOW_NORMAL.0, "a table line may name below normal");
+                }
+                assert_eq!(now(), THREAD_PRIORITY_LOWEST.0);
+                {
+                    let _g = PriorityGuard::set(Priority::Lowest);
+                    assert_eq!(now(), THREAD_PRIORITY_LOWEST.0, "places 4 to 7: as today");
+                }
+                // a job that panics: the guard drops while unwinding
+                let _ = std::panic::catch_unwind(|| {
+                    let _g = PriorityGuard::set(Priority::Normal);
+                    panic!("a job panicked");
+                });
+                assert_eq!(now(), THREAD_PRIORITY_LOWEST.0, "even after a panic");
+            })
+            .join()
+            .unwrap();
+        }
+    }
+
+    /// #986 §11.4 (Tech Lead 3843): at most 2 place-2 jobs run at normal at once; a third runs at the lowest; the slot is freed when a job ends,
+    /// also by a panic; the other places are not counted; with the switch off nothing changes.
+    #[test]
+    fn at_most_two_place_2_jobs_run_at_normal() {
+        use storylight_metrics::place::Place::*;
+        let raised = Raised::new();
+        let count = |n: usize| raised.0[n].load(std::sync::atomic::Ordering::SeqCst);
+        let a = PriorityGuard::for_place(OnScreen, &raised);
+        let b = PriorityGuard::for_place(OnScreen, &raised);
+        let c = PriorityGuard::for_place(OnScreen, &raised);
+        assert_eq!([a.priority, b.priority, c.priority], [Priority::Normal, Priority::Normal, Priority::Lowest], "the third is lowest");
+        assert_eq!(count(1), 2);
+        drop(c);
+        assert_eq!(count(1), 2, "a job that was never raised frees nothing");
+        drop(a);
+        assert_eq!(count(1), 1, "freed when the job ends");
+        let d = PriorityGuard::for_place(OnScreen, &raised);
+        assert_eq!(d.priority, Priority::Normal, "the freed slot is used again");
+        drop((b, d));
+        assert_eq!(count(1), 0);
+        // a panic frees the slot, the guard's Drop
+        let r = &raised;
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = PriorityGuard::for_place(OnScreen, r);
+            assert_eq!(count(1), 1);
+            panic!("a job panicked");
+        }));
+        assert_eq!(count(1), 0, "freed by a panic too");
+        // the other places: place 1 is not capped, the rest are the lowest and never counted
+        let ones: Vec<_> = (0..4).map(|_| PriorityGuard::for_place(Now, &raised)).collect();
+        assert!(ones.iter().all(|g| g.priority == Priority::Normal), "place 1 has no cap");
+        let rest: Vec<_> = [Next, AssistantCall, ThisCollection, Elsewhere, Upkeep].map(|p| PriorityGuard::for_place(p, &raised)).into();
+        assert!(rest.iter().all(|g| g.priority == Priority::Lowest));
+        assert_eq!((0..7).map(count).sum::<usize>(), 0, "no slot is held by places 1, 3 to 7");
+        drop((ones, rest));
+        // the switch off: no guard, no count
+        assert!(guard_for_job(false, "C:/cap/a/1.cr3", "C:/cap/a", &raised).is_none());
+        assert_eq!((0..7).map(count).sum::<usize>(), 0);
+    }
+
+    /// The same on real threads: the third place-2 job's worker stays at the lowest.
+    #[cfg(windows)]
+    #[test]
+    fn the_third_place_2_job_stays_at_the_lowest_thread_priority() {
+        use storylight_metrics::place::Place::OnScreen;
+        use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL};
+        static RAISED_HERE: Raised = Raised::new();
+        // SAFETY: the pseudo-handle of the calling thread is always valid.
+        let now = || unsafe { GetThreadPriority(GetCurrentThread()) };
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let go_rx = std::sync::Arc::new(std::sync::Mutex::new(go_rx));
+        let holders: Vec<_> = (0..2)
+            .map(|_| {
+                let (held_tx, go_rx) = (held_tx.clone(), go_rx.clone());
+                std::thread::spawn(move || {
+                    lib::lowest_current_thread_priority();
+                    let _g = PriorityGuard::for_place(OnScreen, &RAISED_HERE);
+                    held_tx.send(now()).unwrap();
+                    let _ = go_rx.lock().unwrap().recv();
+                })
+            })
+            .collect();
+        assert_eq!([held_rx.recv().unwrap(), held_rx.recv().unwrap()], [THREAD_PRIORITY_NORMAL.0; 2]);
+        std::thread::spawn(move || {
+            lib::lowest_current_thread_priority();
+            let _g = PriorityGuard::for_place(OnScreen, &RAISED_HERE);
+            assert_eq!(now(), THREAD_PRIORITY_LOWEST.0, "the third place-2 job runs at the lowest");
+        })
+        .join()
+        .unwrap();
+        drop(go_tx);
+        for h in holders {
+            h.join().unwrap();
+        }
+    }
+
     /// #986 A3-4: the place a draw stands in is the one ladder's: a hole the page shows is place 1, the open stack and tiles place 2, the rest of the
     /// collection place 5; and with the switch off nothing reads it (the fill keeps `hold_fill`).
     #[test]
@@ -1831,6 +2258,18 @@ mod tests {
             assert!(!canon_eq(raw, &format!("{b}x")), "{raw:?}");
         }
         assert!(!canon_eq("c:/a", "c:/b") && !canon_eq("c:/a/b", "c:/a"));
+    }
+
+    /// #1016: a thumbnail's wait is counted with the place of its photo: 2 on screen, 0 before the page reports or with no photo.
+    #[test]
+    fn the_place_number_of_a_photo_is_read_for_the_roll_up() {
+        let _own = lock(&FOCUS_TEST);
+        *lock(&FOCUS) = None;
+        assert_eq!(photo_place_number(Some("c:/p1014/a/1.cr3")), 0, "the page has not reported");
+        set_focus(&json!({ "screen": "library", "collection": "C:/p1014/a", "open": ["C:/p1014/a/1.cr3"] }));
+        assert_eq!(photo_place_number(Some("C:\\p1014\\a\\1.cr3")), 2, "on screen, in another spelling");
+        assert_eq!(photo_place_number(Some("c:/p1014/a/9.cr3")), 6, "not on screen: the collection is not known here, so places 5 and 6 are not told apart");
+        assert_eq!(photo_place_number(None), 0, "no photo");
     }
 
     #[test]
@@ -1929,6 +2368,7 @@ mod tests {
             publish: Box::new(move |_, v| published.lock().unwrap().push(v)),
             raw_clip: Box::new(|_| None),
             fingerprint: Box::new(|_| None),
+            read_exif: Box::new(|_| None),
         }
     }
 
@@ -2065,6 +2505,150 @@ mod tests {
         );
         eventually("the backlog to finish", || measured.load(SeqCst) == 60);
         workers.stop();
+    }
+
+    /// #1004: the camera-data pass is a job per photo: every photo is read once, the facts are stored in batches of 50 and the rest at the end,
+    /// the end work runs once, and the count is what was read (an unreadable photo is done, not stalled, and is not counted).
+    #[test]
+    fn exif_jobs_read_each_photo_store_in_batches_and_end_once() {
+        let names: Vec<String> = (0..120).map(|i| format!("e{i:03}.jpg")).collect();
+        let dir = folder("exifjobs", &names.iter().map(String::as_str).collect::<Vec<_>>());
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let mut env = stub_env(&published, &measured);
+        let r = reads.clone();
+        env.read_exif = Box::new(move |p| {
+            r.fetch_add(1, SeqCst);
+            (!p.to_string_lossy().ends_with("e007.jpg")).then(storylight_ingest::capture::ExifFacts::default)
+        });
+        let (q, env) = (WorkQueue::new(), Arc::new(env));
+        let (batches, ends) = (Arc::new(Mutex::new(Vec::<usize>::new())), Arc::new(AtomicUsize::new(0)));
+        let (b, e) = (batches.clone(), ends.clone());
+        let files: Vec<PathBuf> = names.iter().map(|n| Path::new(&dir).join(n)).collect();
+        let rx = std::cell::RefCell::new(begin_exif(&q, &dir, &files, 10_041, Box::new(move |rows| b.lock().unwrap().push(rows.len())), Box::new(move || {
+            e.fetch_add(1, SeqCst);
+        })));
+        let workers = Workers::start(&q, 2, {
+            let env = env.clone();
+            move |j| {
+                step(&j, &env);
+            }
+        });
+        eventually("the pass to end", || rx.borrow_mut().try_recv().map(|n| assert_eq!(n, 119, "119 read, the unreadable one not counted")).is_ok());
+        assert_eq!(reads.load(SeqCst), 120, "each photo read once");
+        assert_eq!(*batches.lock().unwrap(), vec![50, 50, 19], "batches of 50, the rest at the end");
+        assert_eq!(ends.load(SeqCst), 1, "the end work ran once");
+        workers.stop();
+    }
+
+    /// #1004: the photo on screen has its camera data read ahead of a backlog of the collection (by position, not time: #998).
+    #[test]
+    fn an_on_screen_photo_has_its_exif_read_ahead_of_the_backlog() {
+        const WORKERS: usize = 2;
+        let names: Vec<String> = (0..60).map(|i| format!("x{i:02}.jpg")).collect();
+        let dir = folder("exifahead", &names.iter().map(String::as_str).collect::<Vec<_>>());
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let taken = Arc::new(Mutex::new(Vec::<String>::new()));
+        let mut env = stub_env(&published, &measured);
+        let order = taken.clone();
+        env.read_exif = Box::new(move |p| {
+            order.lock().unwrap().push(p.file_name().unwrap().to_string_lossy().into_owned());
+            std::thread::sleep(Duration::from_millis(20));
+            Some(storylight_ingest::capture::ExifFacts::default())
+        });
+        let (q, env) = (WorkQueue::new(), Arc::new(env));
+        let files: Vec<PathBuf> = names.iter().map(|n| Path::new(&dir).join(n)).collect();
+        let rx = std::cell::RefCell::new(begin_exif(&q, &dir, &files, 10_042, Box::new(|_| {}), Box::new(|| {})));
+        let workers = Workers::start(&q, WORKERS, {
+            let env = env.clone();
+            move |j| {
+                step(&j, &env);
+            }
+        });
+        eventually("the backlog to be going", || taken.lock().unwrap().len() >= 4);
+        let before = taken.lock().unwrap().len();
+        q.reprioritise(|j| if j.photo.ends_with("x59.jpg") { (Lane::Open, 0) } else { (Lane::Collection, j.order) });
+        eventually("the on-screen photo to be read", || taken.lock().unwrap().iter().any(|n| n == "x59.jpg"));
+        let at = taken.lock().unwrap().iter().position(|n| n == "x59.jpg").unwrap();
+        assert!(at < before + 2 * WORKERS, "the on-screen photo was read {at}th, after {before} were already read (59th at the back of the line)");
+        eventually("the backlog to finish", || rx.borrow_mut().try_recv().is_ok());
+        workers.stop();
+    }
+
+    /// #1004 measurement (not a test): the camera data of the files listed in EXIF_BENCH_LIST (one path a line), read as today (EXIF_BENCH_MODE=off:
+    /// the folder pass's parallel reader) or as queue jobs (on: the real workers; the last 20 files are the screenful, at the Open lane; red: the
+    /// band held red, so only those 20 run). Prints seconds to the first 20 files read (off), to the screenful (on/red) and to all.
+    #[test]
+    #[ignore = "measurement: set EXIF_BENCH_LIST and EXIF_BENCH_MODE"]
+    fn exif_bench() {
+        let (Ok(list), Ok(mode)) = (std::env::var("EXIF_BENCH_LIST"), std::env::var("EXIF_BENCH_MODE")) else { return };
+        let files: Vec<PathBuf> = std::fs::read_to_string(list).unwrap().lines().filter(|l| !l.trim().is_empty()).map(PathBuf::from).collect();
+        let screen: HashSet<String> = files.iter().rev().take(20).map(|p| p.to_string_lossy().into_owned()).collect();
+        let t0 = Instant::now();
+        let line = if mode == "off" {
+            let first20 = Mutex::new(None::<f64>);
+            let n = lib::exif_read_files(&files, &|n| {
+                if n == 20 {
+                    *first20.lock().unwrap() = Some(t0.elapsed().as_secs_f64());
+                }
+            });
+            format!("off: {} files, first 20 read at {:.2} s, all {} read at {:.2} s", files.len(), first20.lock().unwrap().unwrap_or(f64::NAN), n, t0.elapsed().as_secs_f64())
+        } else {
+            let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+            let mut env = stub_env(&published, &measured);
+            let screen_left = Arc::new(AtomicUsize::new(screen.len()));
+            let screen_at = Arc::new(Mutex::new(None::<f64>));
+            let (sl, sa, sc) = (screen_left.clone(), screen_at.clone(), screen.clone());
+            env.read_exif = Box::new(move |p| {
+                let f = std::panic::catch_unwind(|| storylight_ingest::capture::read_exif(p)).unwrap_or(None);
+                if sc.contains(&*p.to_string_lossy()) && sl.fetch_sub(1, SeqCst) == 1 {
+                    *sa.lock().unwrap() = Some(t0.elapsed().as_secs_f64());
+                }
+                f
+            });
+            let (q, env) = (WorkQueue::new(), Arc::new(env));
+            if mode == "red" {
+                apply_band(&q, Band::Red, false);
+            }
+            let dir = files[0].parent().unwrap().to_string_lossy().into_owned();
+            let rx = std::cell::RefCell::new(begin_exif(&q, &dir, &files, 10_043, Box::new(|_| {}), Box::new(|| {})));
+            q.reprioritise(|j| if screen.contains(&j.photo) { (Lane::Open, 0) } else { (Lane::Collection, j.order) });
+            let workers = Workers::start(&q, lib::work::default_workers(), {
+                let env = env.clone();
+                move |j| {
+                    step(&j, &env);
+                }
+            });
+            let t = Instant::now();
+            while screen_at.lock().unwrap().is_none() && t.elapsed() < Duration::from_secs(600) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let at = screen_at.lock().unwrap().unwrap_or(f64::NAN);
+            let all = if mode == "red" {
+                f64::NAN
+            } else {
+                while rx.borrow_mut().try_recv().is_err() && t.elapsed() < Duration::from_secs(900) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                t0.elapsed().as_secs_f64()
+            };
+            workers.stop();
+            format!("{mode}: {} files, the screenful (20) read at {at:.2} s, all read at {all:.2} s", files.len())
+        };
+        println!("EXIF_BENCH {line}");
+        if let Ok(out) = std::env::var("EXIF_BENCH_OUT") {
+            use std::io::Write;
+            let _ = writeln!(std::fs::OpenOptions::new().create(true).append(true).open(out).unwrap(), "{line}");
+        }
+    }
+
+    /// #1004: the camera data goes through the queue exactly when the switch is on (on by default since the flip); told off
+    /// (`STORYLIGHT_RANKED_WORK=0`) it is read as before, one pass (`exif_pass`).
+    #[test]
+    fn exif_goes_through_the_queue_only_with_the_switch_on() {
+        assert_eq!(exif_via_queue(), ranked_work_on());
+        assert!(exif_via_queue(), "on by default");
+        assert!(!ranked_work_from(Some("0")), "told off, the queue is not used");
     }
 
     /// #382: a nearly-full disk keeps the queue's chores back exactly as red does (every pass writes the catalog or the caches), with the
@@ -2626,7 +3210,7 @@ mod tests {
     /// served first, or nothing.
     #[test]
     fn a_waits_reason_is_named_in_the_logs_words() {
-        let info = |limit, held, served| lib::work::WaitInfo { waited: Duration::from_millis(5), lane_at_push: Lane::Collection, lane_at_pop: Lane::Collection, limit, collection_held: held, served_meanwhile: served };
+        let info = |limit, held, served| lib::work::WaitInfo { waited: Duration::from_millis(5), lane_at_push: Lane::Collection, place_at_push: 0, lane_at_pop: Lane::Collection, limit, collection_held: held, served_meanwhile: served };
         let out = |ms| StepOutcome { kind: "stats", throttled: Duration::from_millis(ms) };
         assert_eq!(wait_reason(&info(Some("health"), false, 0), &out(0)), "health:red");
         assert_eq!(wait_reason(&info(Some("splash"), false, 0), &out(0)), "splash");

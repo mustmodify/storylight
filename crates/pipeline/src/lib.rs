@@ -36,41 +36,8 @@ pub use cancel::{CancelFlag, Cancelled};
 /// The texture format an offscreen viewport draws into (`Viewport::new_offscreen`).
 pub use wgpu::TextureFormat;
 
-/// Drop the calling thread to below-normal OS priority. Used for startup/index
-/// chores (the DCP scan warm-up) so they yield their core to any interactive
-/// open — principle 4 (chores yield to actions) and principle 2 (a good
-/// neighbour to the machine). Non-fatal if it fails; the thread just keeps
-/// normal priority.
-#[cfg(windows)]
-pub fn lower_current_thread_priority() {
-    use windows::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
-    };
-    // SAFETY: GetCurrentThread is a pseudo-handle to the calling thread; calling
-    // SetThreadPriority on it is always valid.
-    unsafe {
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    }
-}
-
-#[cfg(not(windows))]
-pub fn lower_current_thread_priority() {}
-
-/// Return the calling thread to normal OS priority, for a thread that is below
-/// normal for some of its work ([`lower_current_thread_priority`]) and normal
-/// for the rest (a decoder that takes an entry the user is waiting for after one
-/// they are not). Non-fatal if it fails.
-#[cfg(windows)]
-pub fn restore_current_thread_priority() {
-    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_NORMAL};
-    // SAFETY: as in lower_current_thread_priority.
-    unsafe {
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
-    }
-}
-
-#[cfg(not(windows))]
-pub fn restore_current_thread_priority() {}
+/// The thread priority functions: the one copy is in `storylight-threads` (#983 D2b); library had its own.
+pub use storylight_threads::{lower_current_thread_priority, restore_current_thread_priority};
 
 use std::num::NonZeroIsize;
 use std::path::Path;
@@ -1843,9 +1810,7 @@ fn crop_worker() -> &'static std::sync::mpsc::Sender<CropJob> {
     static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<CropJob>> = std::sync::OnceLock::new();
     WORKER.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<CropJob>();
-        std::thread::Builder::new()
-            .name("fill-crop".into())
-            .spawn(move || {
+        storylight_threads::spawn_named("fill-crop", storylight_threads::Kind::Infrastructure, storylight_threads::Prio::Normal, move || {
                 for job in rx {
                     let CropJob { device, buffer, scratch, w, h, padded, done } = job;
                     let answer = (|| -> Result<(u32, u32, Vec<f32>)> {
@@ -2125,9 +2090,7 @@ impl HistogramPass {
         let pipeline = std::sync::Arc::new(std::sync::OnceLock::new());
         {
             let (device, bind_layout, pipeline) = (device.clone(), bind_layout.clone(), pipeline.clone());
-            std::thread::Builder::new()
-                .name("histogram-pipeline".into())
-                .spawn(move || {
+            storylight_threads::spawn_named("histogram-pipeline", storylight_threads::Kind::Infrastructure, storylight_threads::Prio::Normal, move || {
                     let t = std::time::Instant::now();
                     let _ = pipeline.set(histogram_pipeline(&device, &bind_layout));
                     report_stage(&InitStage { name: "histogram pipeline compile (own thread)".into(), ms: t.elapsed().as_secs_f64() * 1000.0 });

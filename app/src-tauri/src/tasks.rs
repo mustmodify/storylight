@@ -95,7 +95,7 @@ fn emit(force: bool) {
     match EMITS.step(now_ms(), force) {
         Step::Send => send_changed(),
         Step::Trail(wait) => {
-            let _ = std::thread::Builder::new().name("tasks-emit".into()).spawn(move || {
+            let _ = crate::spawn::spawn_named("tasks-emit", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
                 std::thread::sleep(Duration::from_millis(wait));
                 EMITS.trail_done(now_ms()); // stamps the time first, so an emit arriving now is inside the window, and only then lets another trailing one be asked for
                 send_list();
@@ -245,6 +245,7 @@ fn set_waiting(id: u64, waiting: bool, reason: Option<&'static str>) {
                 reason: why,
                 on_screen_start: started_on_screen,
                 on_screen_end: on_screen(),
+                place_at_push: 0,
                 waited_ms: since.elapsed().as_secs_f64() * 1000.0,
                 ran_ms: None,
             });
@@ -442,7 +443,7 @@ impl Drop for Active {
 static GPU_DECODE_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 /// A decode permit, from whichever gate this launch uses (#987): the plain semaphore, or the ranked gate when
-/// `STORYLIGHT_RANKED_PERMITS=1`. Held for the decode and dropped; nothing reads inside it.
+/// `STORYLIGHT_RANKED_PERMITS` (on unless `0`/`false`/`off`). Held for the decode and dropped; nothing reads inside it.
 #[allow(dead_code)]
 pub enum Admission {
     Plain(tokio::sync::SemaphorePermit<'static>),
@@ -613,11 +614,12 @@ pub async fn acquire_as(resource: Resource, kind: &'static str, photo: Option<&s
                     reason: "permit-busy",
                     on_screen_start,
                     on_screen_end,
+                    place_at_push: 0,
                     waited_ms,
                     ran_ms: None,
                 });
             } else {
-                crate::sched_wait::count(kind, on_screen_start, on_screen_end, waited_ms);
+                crate::sched_wait::count_at(kind, on_screen_start, on_screen_end, waited_ms, crate::work::photo_place_number(photo)); // with its place (#1016)
             }
             permit
         }
@@ -1837,6 +1839,35 @@ mod graphics_gate_tests {
             assert!(render.is_ok(), "and the render gets the other one at once");
             drop(render);
             drop(strip);
+        });
+    }
+
+    /// #1016: with the ranked permits on, a thumbnail the user is looking at gets the next freed decode permit ahead of an off-screen one that asked
+    /// first (the wiring from the photo to its place: tasks -> ranked gate -> work::permit_rank).
+    #[test]
+    fn an_on_screen_thumbnail_is_served_before_an_off_screen_one_that_asked_first() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _focus = crate::work::FOCUS_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        crate::work::set_focus_for_test(&serde_json::json!({ "screen": "library", "collection": "C:/t1016", "open": ["C:/t1016/on.cr3"] }));
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_time().build().unwrap();
+        rt.block_on(async {
+            let mut held = Vec::new();
+            for _ in 0..DECODE_FLOOR {
+                held.push(acquire_ranked("thumb", None).await);
+            }
+            let off = tokio::spawn(acquire_ranked("thumb", Some("C:/elsewhere1016/off.cr3")));
+            tokio::time::sleep(Duration::from_millis(50)).await; // the off-screen one is in the line first
+            let on = tokio::spawn(acquire_ranked("thumb", Some("C:\\t1016\\on.cr3")));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            held.pop(); // one permit frees
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(on.is_finished() && !off.is_finished(), "the one on screen got it, the one that asked first still waits");
+            drop(on.await);
+            held.pop(); // another frees: now the off-screen one is served
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(off.is_finished(), "and the other follows when the next permit frees");
+            drop(off.await);
+            drop(held);
         });
     }
 
