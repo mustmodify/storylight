@@ -2,8 +2,8 @@
 // priorities, so the question "does the page's frame time degrade when the machine is busy, and on which screens?" needs numbers from JW's own
 // sessions. This is that measurement and nothing else: no behaviour of the page changes.
 //
-// Every frame the page ASKS for is timed: `requestAnimationFrame` is wrapped so each callback's own timestamp (the frame's, shared by all the
-// callbacks of one frame) goes to a meter. There is no loop of our own, so a screen that is not animating or scrolling requests no frames and
+// Every frame the page ASKS for is timed: `requestAnimationFrame` is wrapped so that a frame with a request in it also carries one callback
+// of the meter's, which reads the frame's own timestamp (shared by all the callbacks of one frame). There is no loop of our own, so a screen that is not animating or scrolling requests no frames and
 // logs nothing. The meter keeps a bucket of one second; when the bucket closes it says, as one `ui.page.frames` event (EvLog, so it lands in the
 // event log beside `develop.frame.rollup` and the health seconds): n frames, the interval between frames p50 / p90 / p99 / max in ms, how many
 // intervals were over 33 ms (a missed frame at 30 fps), and the screen WORD and mode on show (never a collection, stack or photo name).
@@ -81,8 +81,29 @@ const { makeFrameMeter } = (() => {
   return { makeFrameMeter };
 })();
 
-// Installed at load. The wrapper changes nothing a caller can see: the same timestamp, `this` and
-// arguments reach the callback, the same id comes back, `cancelAnimationFrame` cancels it; a callback that is not a function goes to the real call.
+// Installed at load. The page's own callbacks are NOT wrapped (no closure is made per request, and nothing a caller gets back or is called with
+// changes): the wrapper passes every request straight to the real `requestAnimationFrame` and, when no frame is being timed yet, adds ONE callback
+// of the meter's to the same frame. That callback is always first in the frame's list, so it reads the frame's own timestamp, and asks nothing
+// more: a frame nobody asked for is never timed.
+const { wrapFrameRequests } = (() => {
+  /// `real` is the page's `requestAnimationFrame`; `meter` a frame meter. Returns the function to put in its place.
+  function wrapFrameRequests(real, meter) {
+    let timing = false; // the meter's callback is in the next frame's list already
+    const tick = (ts) => {
+      timing = false;
+      meter.frame(ts);
+    };
+    return function requestAnimationFrame(cb) {
+      if (!timing) {
+        timing = true;
+        real(tick);
+      }
+      return real(cb);
+    };
+  }
+  return { wrapFrameRequests };
+})();
+
 (() => {
   const real = typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame.bind(window) : null;
   if (!real) return;
@@ -94,18 +115,10 @@ const { makeFrameMeter } = (() => {
     try {
       if (typeof EvLog !== "undefined") {
         const { n, ...extra } = f;
-        EvLog.event("page.frames", { n, extra });
+        EvLog.event("page.frames", { n, extra, lazy: true });
       }
     } catch (_) {}
   };
   const meter = makeFrameMeter(emit, where, (f, ms) => window.setTimeout(f, ms), (h) => window.clearTimeout(h), () => document.visibilityState !== "hidden");
-  window.requestAnimationFrame = function (cb) {
-    if (typeof cb !== "function") return real(cb);
-    return real(function (ts) {
-      try {
-        meter.frame(ts);
-      } catch (_) {}
-      return cb.apply(this, arguments);
-    });
-  };
+  window.requestAnimationFrame = wrapFrameRequests(real, meter);
 })();

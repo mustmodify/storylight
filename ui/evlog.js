@@ -9,11 +9,13 @@
 
 const EvLog = (() => {
   const FLUSH_MS = 250;
+  const LAZY_FLUSH_MS = 10000;
   const MAX_QUEUE = 400;
   const CLICK_KEEP_MS = 30000;
   let queue = [];
   let dropped = 0;
   let timer = 0;
+  let lazyTimer = false; // the pending flush timer is the slow one of a lazy event (#1018)
   let seq = 0;
   let current = null; // the latest click: { id, t0 (performance.now), at (unix ms) }
   const seen = new Set(); // "click id|where|photo": a photo is visible once per click and place
@@ -31,6 +33,7 @@ const EvLog = (() => {
   function flush() {
     clearTimeout(timer);
     timer = 0;
+    lazyTimer = false;
     if (!queue.length && !dropped) return;
     const events = queue;
     queue = [];
@@ -45,19 +48,34 @@ const EvLog = (() => {
     }
   }
 
-  function push(e) {
+  function push(e, lazy) {
     if (queue.length >= MAX_QUEUE) {
       queue.shift();
       dropped++;
     }
     queue.push(e);
+    if (lazy) {
+      // a lazy event (the page's frame rollup, #1018) never starts the quick flush: it rides the next one an ordinary event starts, or goes by
+      // itself after LAZY_FLUSH_MS, so measuring a busy page does not add a backend call a second to it
+      if (!timer) {
+        timer = setTimeout(flush, LAZY_FLUSH_MS);
+        lazyTimer = true;
+      }
+      return;
+    }
+    if (timer && lazyTimer) {
+      clearTimeout(timer); // an ordinary event brings the flush forward: the lazy ones go with it
+      timer = 0;
+      lazyTimer = false;
+    }
     if (!timer) timer = setTimeout(flush, FLUSH_MS);
   }
 
-  /// An event now (or at `at`, performance.now time). The latest live click's id is on it unless `id` is given.
+  /// An event now (or at `at`, performance.now time). The latest live click's id is on it unless `id` is given. `lazy: true` leaves it to ride the next
+  /// flush (see `push`), for measurements that must not add backend calls of their own.
   function event(ev, f = {}) {
     const c = live();
-    push(clean({ ev, at: f.at !== undefined ? unixAt(f.at) : Date.now(), ms: f.ms, id: f.id || (c && c.id), path: f.path, n: f.n, photo: f.photo, extra: f.extra }));
+    push(clean({ ev, at: f.at !== undefined ? unixAt(f.at) : Date.now(), ms: f.ms, id: f.id || (c && c.id), path: f.path, n: f.n, photo: f.photo, extra: f.extra }), f.lazy === true);
   }
 
   /// A click or keypress: its own event, and the id the events after it carry. Returns the id.
