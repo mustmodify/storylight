@@ -1725,6 +1725,44 @@ pub async fn home_data(cat: tauri::State<'_, CatalogState>, seed: Option<u64>) -
     crate::tasks::blocking(move || Ok(home_data_now(&cat, seed))).await
 }
 
+/// Which of what Welcome's plan draws is gone (#1012): a collection that is no longer in the catalog or no longer a folder, or that Welcome must now leave
+/// out (Archived, Sensitive or Locked: #707, it leaves at once, not at the next launch), and a photo whose file is not there or that lies in such a
+/// collection. Read-only and stat only: no photo is opened. The page asks with the plan's own paths, so it is bounded by what Welcome draws.
+#[tauri::command]
+pub async fn home_gone(cat: tauri::State<'_, CatalogState>, collections: Vec<String>, photos: Vec<String>) -> Result<Vec<String>, String> {
+    let cat = CatalogState(cat.0.clone());
+    crate::tasks::blocking(move || {
+        let known: std::collections::HashSet<String> = cat.0.collections().unwrap_or_default().iter().map(|(p, ..)| ing::pathkey::canon(p)).collect();
+        let hidden = crate::privacy::hidden_from_home(&cat.0.collection_privacy_all().unwrap_or_default());
+        Ok(home_gone_of(&known, &hidden, &|p| std::path::Path::new(p).exists(), &|p| std::path::Path::new(p).is_dir(), &collections, &photos))
+    })
+    .await
+}
+
+/// [`home_gone`] with what it reads passed in, for the tests: `known` (canonical collection paths), `hidden` (canonical paths Welcome leaves out),
+/// and the two stats.
+fn home_gone_of(
+    known: &std::collections::HashSet<String>,
+    hidden: &std::collections::HashSet<String>,
+    file_exists: &dyn Fn(&str) -> bool,
+    is_dir: &dyn Fn(&str) -> bool,
+    collections: &[String],
+    photos: &[String],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in collections {
+        if !known.contains(&ing::pathkey::canon(c)) || !is_dir(c) || crate::privacy::is_hidden(c, hidden) {
+            out.push(c.clone());
+        }
+    }
+    for p in photos {
+        if !file_exists(p) || crate::privacy::is_hidden(p, hidden) {
+            out.push(p.clone());
+        }
+    }
+    out
+}
+
 /// One collection's photos for the filler tiles, best first (#919): the photos recently viewed in it (only a RECENT collection's), its picks, the
 /// first photo of each of its stacks, the scene nominees, then any photo; never a reject.
 fn filler_candidates(cat: &CatalogState, dir: &str, files: &[lib::MediaEntry], stacks: &[&ing::GroupingStack], viewed: &[String], recent_tier: bool, rng: &mut home_mix::Rng) -> Vec<String> {
@@ -4436,5 +4474,32 @@ mod home_mix_tests {
             assert!(d.recent_photos[0].path.ends_with("p07.jpg"), "seed {seed}: {:?}", d.recent_photos.first().map(|p| &p.path));
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod home_gone_tests {
+    use super::home_gone_of;
+    use std::collections::HashSet;
+
+    fn set(v: &[&str]) -> HashSet<String> {
+        v.iter().map(|s| storylight_ingest::pathkey::canon(s)).collect()
+    }
+
+    /// #1012: what Welcome's plan draws is named gone when its collection is out of the catalog or not a folder, when its photo's file is missing, and
+    /// when its collection has become Archived, Sensitive or Locked (so it leaves at once); everything else is left alone.
+    #[test]
+    fn welcome_names_what_is_gone_and_a_hidden_collection_leaves_at_once() {
+        let known = set(&["E:/h/a", "E:/h/b", "E:/h/secret", "E:/h/nodir"]);
+        let hidden = set(&["E:/h/secret"]);
+        let exists = |p: &str| !p.ends_with("missing.cr3");
+        let is_dir = |p: &str| !p.ends_with("nodir");
+        let colls: Vec<String> = ["E:/h/a", "E:/h/b", "E:/h/removed", "E:/h/secret", "E:/h/nodir"].map(String::from).into();
+        let photos: Vec<String> = ["E:/h/a/1.cr3", "E:/h/a/missing.cr3", "E:/h/secret/2.cr3"].map(String::from).into();
+        let gone = home_gone_of(&known, &hidden, &exists, &is_dir, &colls, &photos);
+        assert_eq!(gone, ["E:/h/removed", "E:/h/secret", "E:/h/nodir", "E:/h/a/missing.cr3", "E:/h/secret/2.cr3"], "the removed one, the hidden one and its photo, the folder that is no folder, the missing file");
+        assert!(home_gone_of(&known, &hidden, &exists, &is_dir, &colls[..2], &photos[..1]).is_empty(), "nothing gone: nothing named");
+        let spelled = home_gone_of(&known, &hidden, &exists, &is_dir, &["e:\\H\\SECRET".to_string()], &[]);
+        assert_eq!(spelled.len(), 1, "a collection is the same collection spelled another way");
     }
 }
