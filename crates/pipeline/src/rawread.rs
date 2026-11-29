@@ -289,6 +289,34 @@ pub fn channel_whites(raw: &RawImage) -> [u32; 3] {
     }
 }
 
+/// #1000: where a body's data REALLY tops out, as a raw sample value, when it is linear above the white level the file states. The Canon EOS R5
+/// states 14008 (ISO 100) or 14888 (every other ISO) but its samples go on to 16382/16383, and they stay linear on the way: measured on 243 R5 raws
+/// of E:\research\1000 (step1.md; R/G and B/G against each frame's own reference below the stated white, 1.000 = linear). ISO 125 to 12800 (137
+/// frames): 0.994 to 1.005 through 15500-15999, within 1% to 16000. ISO 100 (59 frames): 1.003 just under the stated white, 1.010 at 14500-14999
+/// (the last bin within 1%), 1.014 at 15000, 1.019 at 15500-15999: so 15000. The stated white tells the band (ISO is not on the decoded raw), so a
+/// raw whose white is neither is not an R5 band we measured. Highlight reconstruction treats a channel as clipped from here, not from the stated
+/// white: 0.10 EV more highlight at ISO 100 and 0.12 EV at ISO 125 and up that used to be flattened (the sensor's pile-up would give 0.16 to 0.23,
+/// but the last stretch is not measured). Any other body, the 5D III included (its pile-up is 0.02 EV above its white), has none and is
+/// clipped as before. Held for JW's say (store 228): a highlight change is a picture change.
+pub fn real_top(make: &str, model: &str, stated_white: u32) -> Option<u32> {
+    let canon = make.trim().eq_ignore_ascii_case("canon");
+    let r5 = model.trim().trim_start_matches("Canon").trim().eq_ignore_ascii_case("EOS R5");
+    match (canon && r5, stated_white) {
+        (true, 14008) => Some(15000),
+        (true, 14888) => Some(16000),
+        _ => None,
+    }
+}
+
+/// [`real_top`] in the demosaic's normalised units ((value - black) / (white - black)): above 1.0 for a body with an entry, 0.0 for one without (the
+/// shader and [`crate::reconstruct_highlights_at`] read anything not above 1.0 as "the stated white").
+pub fn top_in_units(make: &str, model: &str, white: f32, black: f32) -> f32 {
+    match real_top(make, model, white as u32) {
+        Some(top) if white > black => (top as f32 - black) / (white - black),
+        _ => 0.0,
+    }
+}
+
 /// `v' = black + (v - black) / mult[colour]` over a `w` x `h` plane; `colour_at` is 0 red, 2 blue, anything else green.
 fn unbake_plane(
     data: &mut [u16],
@@ -457,6 +485,22 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    /// #1000: the R5's real top by band (its stated white tells the band: 14008 is ISO 100, 14888 every other ISO), from the measured linearity (E:\research\1000\step1.md);
+    /// any other body, and an R5 whose stated white is neither, has none, so it is clipped exactly as before.
+    #[test]
+    fn the_r5_has_a_real_top_per_band_and_no_other_body_does() {
+        assert_eq!(real_top("Canon", "EOS R5", 14008), Some(15000), "ISO 100: linear within 1% to 15000");
+        assert_eq!(real_top("Canon", "EOS R5", 14888), Some(16000), "ISO 125 and up: linear within 1% to 16000");
+        assert_eq!(real_top("Canon", "EOS 5D Mark III", 11900), None, "the 5D III is unchanged (0.02 EV, nothing to gain)");
+        assert_eq!(real_top("Canon", "EOS R5", 12000), None, "an R5 with another white level: not measured");
+        assert_eq!(real_top("NIKON CORPORATION", "NIKON Z 8", 14008), None);
+        let u = top_in_units("Canon", "EOS R5", 14008.0, 512.0);
+        assert!((u - (15000.0 - 512.0) / (14008.0 - 512.0)).abs() < 1e-6, "ISO 100 in the demosaic's units: {u}");
+        let u = top_in_units("Canon", "EOS R5", 14888.0, 2048.0);
+        assert!((u - (16000.0 - 2048.0) / (14888.0 - 2048.0)).abs() < 1e-6, "ISO 125+ in the demosaic's units: {u}");
+        assert_eq!(top_in_units("Canon", "EOS 5D Mark III", 11900.0, 1024.0), 0.0, "no entry reads as 0: the shader takes 0 as 1.0");
+    }
+
     use super::testing::*;
     use super::*;
     use crate::Cancelled;
