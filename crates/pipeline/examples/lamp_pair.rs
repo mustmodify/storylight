@@ -91,7 +91,7 @@ fn main() -> anyhow::Result<()> {
         let d = Viewport::decode_raw(std::path::Path::new(&path), None, &CancelFlag::default(), true)?;
         vp.load_decoded(&d)?;
         vp.params = PipelineParams::default();
-        vp.demosaic_method = DemosaicMethod::Mhc;
+        vp.demosaic_method = if std::env::var("DEMOSAIC").is_ok_and(|v| v == "rcd") { DemosaicMethod::Rcd } else { DemosaicMethod::Mhc }; // the full-size draw (the fit draw has no demosaic choice)
         let t = std::time::Instant::now();
         let today = vp.export_fit_rgb8(edge)?;
         let fit_ms = t.elapsed().as_secs_f64() * 1e3;
