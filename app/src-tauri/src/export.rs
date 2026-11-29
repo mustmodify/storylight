@@ -55,6 +55,12 @@ const GATE_WAIT_CAP: Duration = Duration::from_secs(30);
 const LANE_PATIENCE: Duration = Duration::from_secs(3);
 #[cfg(test)]
 const LANE_PATIENCE: Duration = Duration::from_millis(400);
+/// What JW is waiting on in front of him (Develop's 1:1 window, Auto on the open photo: place 1) waits this long for the engine, then gets an extra one
+/// (#996 step 2c: "two only when JW is waiting"). Anything else waits for the gate up to [`GATE_WAIT_CAP`].
+#[cfg(not(test))]
+const PLACE1_PATIENCE: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const PLACE1_PATIENCE: Duration = Duration::from_millis(300);
 /// A wait for the gate over this is a log line naming the waiter and the holder.
 const GATE_LOG_MS: u128 = 100;
 
@@ -115,7 +121,11 @@ fn acquire(kind: &'static str) -> Result<bool, String> {
     let mut g = GATE.lock().unwrap_or_else(|e| e.into_inner());
     let mut last_holder = "";
     let lane = std::thread::current().name().is_some_and(|n| n.starts_with("lane:"));
-    let patience = if lane { LANE_PATIENCE } else { GATE_WAIT_CAP };
+    // JW is waiting on place-1 work (the 1:1 window, Auto on the open photo) and the command lane serves everyone: neither waits long for a holder
+    let place1 = matches!(kind, "window" | "Auto");
+    let patience = if place1 { PLACE1_PATIENCE } else if lane { LANE_PATIENCE } else { GATE_WAIT_CAP };
+    let on_lane = lane;
+    let lane = lane || place1; // both fall back to an extra engine instead of an error
     loop {
         match g.held {
             None => break,
@@ -126,7 +136,7 @@ fn acquire(kind: &'static str) -> Result<bool, String> {
                 last_holder = held_kind;
                 let Some(left) = patience.checked_sub(t.elapsed()) else {
                     if lane {
-                        crate::applog::sys(&format!("offscreen engine: {kind} (on the command lane) waited {} ms for {held_kind} and makes an extra engine rather than stall every command", t.elapsed().as_millis()));
+                        crate::applog::sys(&format!("offscreen engine: {kind}{} waited {} ms for {held_kind} and makes an extra engine rather than make JW wait", if on_lane { " (on the command lane)" } else { "" }, t.elapsed().as_millis()));
                         return Ok(false);
                     }
                     crate::applog::sys(&format!("offscreen engine: {kind} gave up after {} s waiting for {held_kind}", GATE_WAIT_CAP.as_secs()));
@@ -1786,6 +1796,31 @@ mod tests {
         let waited = lane.join().unwrap();
         assert!(waited >= LANE_PATIENCE && waited < Duration::from_secs(10), "it waited its patience, not the 30 s: {waited:?}");
         assert!(!engine_parked(), "the extra engine was not parked beside the held one");
+        drop(holder);
+        assert!(engine_parked(), "the holder's engine is the one parked");
+    }
+
+    /// #996 step 2c: a place-1 taker (Develop's 1:1 window, Auto) behind a long holder gets an engine after about a second, not after 30 s; the extra one is
+    /// dropped when it is done and the holder's is the one parked.
+    #[test]
+    fn a_place_1_taker_behind_a_long_holder_gets_an_engine_in_about_a_second() {
+        let _own = engine_test_lock();
+        if !gpu_or_skip("a place-1 taker") {
+            return;
+        }
+        let holder = take_engine("export").expect("an engine");
+        for kind in ["window", "Auto"] {
+            let w = std::thread::Builder::new().name(format!("engine-{kind}")).spawn(move || {
+                let t = Instant::now();
+                let extra = take_engine(kind).expect("an extra engine, not an error");
+                let waited = t.elapsed();
+                drop(extra);
+                waited
+            }).unwrap();
+            let waited = w.join().unwrap();
+            assert!(waited >= PLACE1_PATIENCE && waited < Duration::from_secs(10), "{kind} waited its patience, not the 30 s: {waited:?}");
+        }
+        assert!(!engine_parked(), "the extra engines were dropped, not parked beside the held one");
         drop(holder);
         assert!(engine_parked(), "the holder's engine is the one parked");
     }
