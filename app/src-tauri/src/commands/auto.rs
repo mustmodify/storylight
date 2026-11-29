@@ -589,6 +589,17 @@ pub fn strength(c: &Ctx) -> Result<Run, String> {
 
 #[cfg(test)]
 mod tests {
+    /// #933 S7b: Auto never sets Trained denoise: with every part on, what it puts on a photo is sliders, white balance and its own record, nothing else.
+    #[test]
+    fn auto_never_sets_trained_denoise() {
+        let all = Parts { exposure: true, tone: true, colour: true, wb: true };
+        for stat in [0.05f32, 0.4, 0.9] {
+            let m = settings_of(stat, 100.0, &all, Some(5200.0));
+            assert!(!m.contains_key("trained_denoise"), "{:?}", m.keys().collect::<Vec<_>>());
+            assert!(m.keys().all(|k| k == "auto" || matches!(k.as_str(), "exposure" | "contrast" | "highlights" | "shadows" | "whites" | "blacks" | "vibrance" | "saturation" | "temp" | "tint")), "{:?}", m.keys().collect::<Vec<_>>());
+        }
+    }
+
     use super::*;
 
     fn edit_with_auto(extra: Value) -> crate::DevelopEdit {
