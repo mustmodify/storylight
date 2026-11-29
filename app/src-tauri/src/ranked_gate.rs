@@ -7,8 +7,8 @@
 //! cap so no waiter is held back for ever (`storylight_metrics::place::next_waiter`). Only the ORDER changes: the number of permits, and
 //! every other gate (the health band, the splash), are as they were.
 //!
-//! The switch is read once per launch ([`ranked_on`]): the old semaphore is what runs unless `STORYLIGHT_RANKED_PERMITS=1`, so two gates
-//! never both hand out permits for one resource. No setting for it: it is an internal flag until the Code Reviewer says to remove the old path.
+//! The switch is read once per launch ([`ranked_on`]): the ranked gates run unless `STORYLIGHT_RANKED_PERMITS` is `0`, `false` or `off` (the old
+//! semaphore then runs), so two gates never both hand out permits for one resource. On by default since #1016 (Tech Lead 3879). No setting for it: it is an internal flag until the Code Reviewer says to remove the old path.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Mutex, OnceLock};
@@ -16,7 +16,7 @@ use std::time::Instant;
 use storylight_metrics::place::{next_waiter, Place, Waiter};
 use tokio::sync::oneshot;
 
-/// Whether the ranked gates are in use this launch: `STORYLIGHT_RANKED_PERMITS` set to `1` or `true`. Read once; default off.
+/// Whether the ranked gates are in use this launch: on unless `STORYLIGHT_RANKED_PERMITS` is `0`, `false` or `off` (any case). Read once; default ON (#1016).
 pub fn ranked_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| switch_from(std::env::var("STORYLIGHT_RANKED_PERMITS").ok().as_deref()))
@@ -24,7 +24,7 @@ pub fn ranked_on() -> bool {
 
 /// The switch's value for an environment variable's text (pure, for the test).
 pub fn switch_from(value: Option<&str>) -> bool {
-    matches!(value.map(str::trim), Some("1") | Some("true") | Some("TRUE") | Some("True"))
+    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "false" | "off"))
 }
 
 /// A request's place and its order within the place, from its photo (a path, any spelling), read live each time a permit frees.
@@ -213,9 +213,10 @@ mod tests {
     }
 
     #[test]
-    fn the_switch_is_off_unless_the_variable_says_one_or_true() {
-        assert!(!switch_from(None) && !switch_from(Some("")) && !switch_from(Some("0")) && !switch_from(Some("off")));
-        assert!(switch_from(Some("1")) && switch_from(Some("true")) && switch_from(Some(" 1 ")));
+    fn the_switch_is_on_unless_the_variable_says_zero_false_or_off() {
+        // #1016 (Tech Lead 3879): on unless it is explicitly turned off; 0, false or off (any case, spaces round it) roll it back
+        assert!(switch_from(None) && switch_from(Some("")) && switch_from(Some("1")) && switch_from(Some("true")) && switch_from(Some(" 1 ")) && switch_from(Some("yes")));
+        assert!(!switch_from(Some("0")) && !switch_from(Some("off")) && !switch_from(Some("false")) && !switch_from(Some("OFF")) && !switch_from(Some(" False ")));
     }
 
     /// With a permit free, no one waits; at the limit the next one does, and a freed permit lets it through.
