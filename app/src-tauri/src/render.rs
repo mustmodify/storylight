@@ -394,9 +394,7 @@ where
     R: FnMut() + Send + 'static,
 {
     let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("render".into())
-        .spawn(move || run(rx, make, place, reset))
+    crate::spawn::spawn_named("render", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || run(rx, make, place, reset))
         .expect("spawn the render thread");
     Render { tx }
 }

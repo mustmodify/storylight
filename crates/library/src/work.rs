@@ -431,10 +431,7 @@ impl Workers {
         let handles = (0..n.max(2))
             .map(|i| {
                 let (queue, run) = (queue.clone(), run.clone());
-                std::thread::Builder::new()
-                    .name(format!("sl-work-{i}"))
-                    .spawn(move || {
-                        crate::lowest_current_thread_priority();
+                storylight_threads::spawn_named(&format!("sl-work-{i}"), storylight_threads::Kind::Worker, storylight_threads::Prio::Lowest, move || {
                         ON_WORKER.with(|w| w.set(true));
                         while let Some(job) = queue.pop() {
                             BACKGROUND_JOB.with(|b| b.set(job.lane >= Lane::Collection));

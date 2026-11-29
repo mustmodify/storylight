@@ -56,7 +56,7 @@ fn runtime() -> &'static Runtime {
         if crate::splash::is_up() {
             queue.set_limit("splash", Lane::Open);
             let q = queue.clone();
-            let _ = std::thread::Builder::new().name("splash-lift".into()).spawn(move || {
+            let _ = crate::spawn::spawn_named("splash-lift", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
                 crate::splash::wait();
                 q.set_limit("splash", Lane::Background);
             });
@@ -706,7 +706,7 @@ fn finish(run: &Arc<dyn Run>, env: &Env) {
             if body.go_idle() {
                 run.on_idle();
                 let run = run.clone();
-                let _ = std::thread::Builder::new().name("storylight-linger".into()).spawn(move || {
+                let _ = crate::spawn::spawn_named("storylight-linger", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
                     let mut wait = linger;
                     loop {
                         std::thread::sleep(wait);

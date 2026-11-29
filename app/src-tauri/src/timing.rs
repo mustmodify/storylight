@@ -420,9 +420,7 @@ pub fn init() {
     if COLLECTOR.set(c).is_err() {
         return;
     }
-    let _ = std::thread::Builder::new()
-        .name("storylight-timing".into())
-        .spawn(move || run(rx, || DB.lock().ok().and_then(|d| d.clone())));
+    let _ = crate::spawn::spawn_named("storylight-timing", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || run(rx, || DB.lock().ok().and_then(|d| d.clone())));
     storylight_bus::bus().on_timed(|t| {
         if let Some(c) = COLLECTOR.get() {
             c.report(t);
@@ -446,7 +444,7 @@ pub fn configure(s: &storylight_devtools::DevSettings) {
     storylight_flight::set_enabled(true);
     if let Some(db) = db {
         let cutoff = storylight_bus::timing::now() - KEEP_DAYS * 86_400.0;
-        let _ = std::thread::Builder::new().name("storylight-timing-purge".into()).spawn(move || {
+        let _ = crate::spawn::spawn_named("storylight-timing-purge", crate::spawn::Kind::Place(crate::spawn::Place::Upkeep), crate::spawn::Prio::Normal, move || {
             if let Err(e) = storylight_devtools::purge_timings(&db, cutoff) {
                 crate::applog::warn("proc", &format!("old command timings not purged: {e}"));
             }

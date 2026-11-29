@@ -102,7 +102,7 @@ pub fn wait() {
 
 /// Start the safety net: the hold lifts after [`MAX_HOLD`] whatever the page does. Called once, at launch.
 pub fn start() {
-    let _ = std::thread::Builder::new().name("splash-hold".into()).spawn(|| {
+    let _ = crate::spawn::spawn_named("splash-hold", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, || {
         std::thread::sleep(MAX_HOLD);
         done("no word from the page in 20 s");
     });
@@ -121,7 +121,7 @@ pub const SHOW_BY: Duration = Duration::from_millis(2500);
 /// window (JW 2026-11-21, after a launch that showed 2.2 s of black). The page shows it once the still is in place (`splash_shown`);
 /// this shows it at SHOW_BY if that never comes. Showing a shown window does nothing.
 pub fn show_by_deadline(app: tauri::AppHandle) {
-    let _ = std::thread::Builder::new().name("splash-show".into()).spawn(move || {
+    let _ = crate::spawn::spawn_named("splash-show", crate::spawn::Kind::Infrastructure, crate::spawn::Prio::Normal, move || {
         std::thread::sleep(SHOW_BY);
         if let Some(w) = tauri::Manager::get_webview_window(&app, "main") {
             if !w.is_visible().unwrap_or(true) {
@@ -449,7 +449,7 @@ mod tests {
         let exif = src("exif_queue.rs");
         let (_, seed) = exif.split_once("pub fn seed_from_catalog(").unwrap();
         let (seed_head, _) = seed.split_once("collections_lacking_camera_info").unwrap();
-        assert!(seed_head.contains("crate::splash::wait()"), "the camera-info pass's launch seed waits for the splash");
+        assert!(seed_head.contains("crate::tasks::wait_after_splash_unless_red()"), "the camera-info pass's launch seed waits for the splash (and rests while red)");
         let main = src("main.rs");
         assert!(main.contains("splash::splash_done,") && main.contains("splash::splash_progress,") && !main.contains("splash::splash_loaded,"), "the page polls the launch's progress (one command, replacing splash_loaded) and says the splash has gone");
         assert!(main.contains("splash::step_start(\"catalog\")") && main.contains("splash::step_end(\"catalog\""), "the startup worker reports the catalog open as a step");

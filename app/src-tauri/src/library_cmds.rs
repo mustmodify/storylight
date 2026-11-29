@@ -1006,7 +1006,7 @@ pub(crate) async fn scan_job(
         let (buf, tick_path, tick_params) = (buf.clone(), path.clone(), params.clone());
         let tick_cat = cat_for_ticker;
         let tick_paused = paused.clone();
-        std::thread::spawn(move || {
+        let _ = crate::spawn::spawn_named("stacking-ticker", crate::spawn::Kind::Place(crate::spawn::Place::ThisCollection), crate::spawn::Prio::Normal, move || {
             let started = std::time::Instant::now();
             let mut last_partial = std::time::Instant::now();
             let mut last_frames = 0usize;
@@ -2126,10 +2126,7 @@ pub fn offer_raw_clip(path: &str, decoded: &std::sync::Arc<storylight_pipeline::
     static TX: std::sync::OnceLock<Option<SyncSender<Offer>>> = std::sync::OnceLock::new();
     let tx = TX.get_or_init(|| {
         let (tx, rx) = sync_channel::<Offer>(1);
-        std::thread::Builder::new()
-            .name("sl-raw-clip".into())
-            .spawn(move || {
-                storylight_pipeline::lower_current_thread_priority();
+        crate::spawn::spawn_named("sl-raw-clip", crate::spawn::Kind::Place(crate::spawn::Place::ThisCollection), crate::spawn::Prio::Lower, move || {
                 for (path, d) in rx {
                     if lib::rawcheck::has_own_raw_count(&path) {
                         continue;
