@@ -287,3 +287,35 @@ fn a_colour_fringe_closes_with_the_profile_on() {
     let fixed = render(Some(lens)).expect("same GPU");
     assert!(spread(&fixed) <= 0.5, "with the profile on the fringe is {} px", spread(&fixed));
 }
+
+/// #1024: a read started without waiting (`histogram_start`, answered by the worker thread) gives the same 1024 numbers as the blocking
+/// `histogram()`, and a second one started after the first answered does too (one staging buffer, one read at a time).
+#[test]
+fn a_started_histogram_read_gives_the_numbers_of_the_blocking_one() {
+    let (img, _lens) = vignetted_wall();
+    let Some(mut vp) = test_viewport(64, 64) else {
+        crate::tests::no_gpu("GPU window");
+        return;
+    };
+    vp.load_decoded_image(&img).expect("load");
+    let mut tries = 0;
+    let blocking = loop {
+        match vp.histogram() {
+            Ok(h) => break h,
+            Err(e) => {
+                tries += 1;
+                assert!(tries < 200, "the histogram never came ready: {e}");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    };
+    for round in 0..2 {
+        let (tx, rx) = std::sync::mpsc::channel();
+        vp.histogram_start(Box::new(move |r| {
+            let _ = tx.send(r);
+        }))
+        .expect("started");
+        let started = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the worker answered").expect("a histogram");
+        assert!(started.r == blocking.r && started.g == blocking.g && started.b == blocking.b && started.luma == blocking.luma, "round {round}: the same numbers");
+    }
+}

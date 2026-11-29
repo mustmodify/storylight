@@ -13193,6 +13193,21 @@
       // #1024: every read says who asked, so the event log can count them by trigger
       const asked = window.__SL_CALLS.filter((c) => c.cmd === "histogram").slice(n0).map((c) => c.args && c.args.why);
       ok("a read asked for by histogram.ready says so", asked[1] === "ready", asked.join(","));
+      // #1024: a read the app dropped as overtaken is "superseded": not a refusal, so no 5 s retry is set; any other refusal still retries once
+      clearTimeout(histogramTimer);
+      histogramTimer = null;
+      histogramRetries = 0;
+      window.__SL_HISTOGRAM_FAIL_WITH = "superseded";
+      window.__SL_HISTOGRAM_FAIL = 1;
+      await refreshHistogram("other");
+      ok("a superseded histogram read sets no retry timer", histogramTimer === null, String(histogramTimer));
+      window.__SL_HISTOGRAM_FAIL_WITH = null;
+      window.__SL_HISTOGRAM_FAIL = 1;
+      await refreshHistogram("other");
+      ok("...while any other refusal still retries once", histogramTimer !== null);
+      clearTimeout(histogramTimer);
+      histogramTimer = null;
+      window.__SL_HISTOGRAM_FAIL = 0;
       // the fact arrives while the refused request is still out: it is read again at once, not lost
       window.__SL_HISTOGRAM_FAIL = 1;
       await wait(400);

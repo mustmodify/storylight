@@ -2946,10 +2946,14 @@ async function refreshHistogram(why = "other") {
   histogramBusy = true;
   let h;
   let refused = false;
+  let superseded = false;
   try {
     h = await invoke("histogram", { why });
-  } catch {
+  } catch (e) {
     refused = true;
+    // The app dropped a read that was overtaken (the photo changed under it): not a failure, and nothing to retry on a timer: the
+    // trailing read after the next frame, or the open's own, follows (#1024).
+    superseded = String(e) === "superseded";
   } finally {
     histogramBusy = false;
   }
@@ -2960,7 +2964,7 @@ async function refreshHistogram(why = "other") {
     if (histogramAgain) {
       histogramAgain = false;
       refreshHistogram("again");
-    } else if (histogramRetries++ < 1) {
+    } else if (!superseded && histogramRetries++ < 1) {
       histogramTimer = setTimeout(() => refreshHistogram("retry"), 5000);
     }
     return;
