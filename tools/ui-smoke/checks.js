@@ -2650,6 +2650,7 @@
       const u0 = sentTo("develop.auto.run").length;
       autoTone();
       const au = sentTo("develop.auto.run").slice(u0);
+      autoBusyDrop(["E:/x/a.cr3"]); // its reply has not come (a sync check): it counts as ended, or a later check's press on this photo is held (#1009)
       ok("Auto on the open photo is ONE request for that photo, with no pooled flag", au.length === 1 && JSON.stringify(au[0].args.payload.paths) === '["E:/x/a.cr3"]' && au[0].args.payload.pooled === undefined, JSON.stringify(au));
       ok("...and it says where it was asked from, for the record (#864): the Utilities menu", au.length === 1 && au[0].args.payload.source === "utilities", JSON.stringify(au));
     } finally {
@@ -6758,6 +6759,7 @@
       let a0 = autoCalls().length;
       card.querySelector('[data-act="auto-stack"]').click();
       const whole = autoCalls().slice(a0);
+      autoBusyDrop(names.map((n) => `E:/x/${n}.cr3`)); // the first request's reply has not come (a sync check): it counts as ended, or the next press is held (#1009)
       ok("Auto: whole stack is ONE request for every frame, pooled", whole.length === 1 && whole[0].args.payload.pooled === true && JSON.stringify(whole[0].args.payload.paths) === JSON.stringify(names.map((n) => `E:/x/${n}.cr3`)), JSON.stringify(whole.map((c) => c.args.payload)));
       ok("...and at 100% it sends no strength", whole[0].args.payload.strength === undefined);
       ok("...and says it was asked from the drawer (#864)", whole[0].args.payload.source === "drawer", JSON.stringify(whole[0].args.payload));
@@ -6766,6 +6768,7 @@
       ok("moving the slider shows its percent", /40%/.test(card.querySelector('[data-util="auto-strength-out"]').textContent));
       card.querySelector('[data-act="auto-stack"]').click();
       const at40 = autoCalls().slice(a0 + 1);
+      autoBusyDrop(names.map((n) => `E:/x/${n}.cr3`));
       ok("...and Auto fix then sends that strength in the same single request", at40.length === 1 && at40[0].args.payload.strength === 40 && at40[0].args.payload.paths.length === names.length, JSON.stringify(at40.map((c) => c.args.payload)));
       strengthIn.value = "100";
       strengthIn.dispatchEvent(new Event("input", { bubbles: true }));
@@ -17920,6 +17923,8 @@
       ok("Auto runs on this photo with the saved options: Tone is left out, as 'parts', and the source is the button", calls.length === 1 && JSON.stringify(calls[0].paths) === '["E:/x/a.cr3"]' && JSON.stringify(calls[0].parts) === '{"exposure":true,"tone":false,"colour":true,"wb":false}' && calls[0].texture === false && calls[0].source === "button", JSON.stringify(calls));
       ok("...and the arrow's card closed with it", card().hidden);
       // the drawer's Auto fix and the Utilities rows read the SAME options
+      const settle = () => autoBusyDrop(["E:/x/a.cr3", "E:/x/b.cr3", "E:/x/c.cr3"]); // each request's reply has not come (a sync check): count it as ended, or the next press is held (#1009)
+      settle();
       const n0 = sent().length;
       autoRun(["E:/x/b.cr3", "E:/x/c.cr3"], true, "drawer");
       const d = sent().slice(n0)[0];
@@ -17929,12 +17934,14 @@
       box("tone").dispatchEvent(new Event("change", { bubbles: true }));
       box("texture").checked = true;
       box("texture").dispatchEvent(new Event("change", { bubbles: true }));
+      settle();
       const n1 = sent().length;
       autoRun(["E:/x/a.cr3"], false, "utilities");
       const t = sent().slice(n1)[0];
       ok("with all three slider parts on and Texture ticked, the request says so: parts all on (White balance off, as it was left) and texture: true", !!t && JSON.stringify(t.parts) === '{"exposure":true,"tone":true,"colour":true,"wb":false}' && t.texture === true, JSON.stringify(t));
       box("wb").checked = true;
       box("wb").dispatchEvent(new Event("change", { bubbles: true }));
+      settle();
       const n3 = sent().length;
       autoRun(["E:/x/a.cr3"], false, "button");
       ok("the card has White balance (#739): its box, with what it does, and ticking it sends wb: true", !!box("wb") && /White balance/.test(card().textContent) && /3200 K/.test(card().textContent) && sent().slice(n3)[0].parts.wb === true, JSON.stringify(sent().slice(n3)));
@@ -17946,6 +17953,7 @@
       for (const k of ["exposure", "tone", "colour", "wb", "texture"]) { box(k).checked = false; box(k).dispatchEvent(new Event("change", { bubbles: true })); }
       const go = document.getElementById("dev-auto-go");
       ok("with every box off the Auto button is off, with the reason as its tip", go.disabled && go.title === "Nothing chosen in Auto", go.title);
+      settle();
       const n2 = sent().length;
       autoRun(["E:/x/a.cr3"], false, "drawer");
       ok("...and the drawer's Auto fix sends nothing either", sent().length === n2);
@@ -17983,6 +17991,83 @@
       toggleScreen("develop", wasDevelop);
     }
   });
+
+  // --- #1009: Develop's Auto button shows that it is working, and when it has finished ---------------------------------------------------------
+  { // (a block, not section(): section() does not await an async body)
+    const mark = window.__SL_CALLS.length;
+    const wasTab = developTab, wasPath = currentDevelopPath, wasParts = { ...autoParts }, wasDevelop = onScreen("develop");
+    const wasReply = window.__SL_BUS_REPLY, wasFail = window.__SL_BUS_FAIL;
+    const sent = () => window.__SL_CALLS.slice(mark).filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.auto.run").map((c) => c.args.payload);
+    const emit = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });
+    try {
+      await wait(80); // the earlier checks' requests are answered with the reply that stood then, before this one sets its own
+      setScreen("develop");
+      currentDevelopPath = "E:/x/busy.cr3";
+      setAutoParts({ exposure: true, tone: true, colour: true, wb: false, texture: false });
+      setDevelopTab("light");
+      window.__SL_BUS_FAIL = {};
+      const go = () => document.getElementById("dev-auto-go");
+      const busy = () => go().getAttribute("aria-busy") === "true";
+      const failed = () => go().getAttribute("data-failed") === "true";
+      const rects = () => ["dev-auto-go", "menu-develop-auto", "group-bypass", "develop-controls"].map((id) => { const e = document.getElementById(id); if (!e) return "none"; const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].join(","); }).join("|");
+      const idle = rects();
+      ok("Auto is not busy and not failed to begin with", !busy() && !failed());
+      window.__SL_BUS_REPLY = { ...(wasReply || {}), "develop.auto.run": { task: 5151, photos: 1 } };
+      go().click();
+      await wait(30);
+      ok("pressing Auto puts the button in a busy state, with words for it", busy() && /working/i.test(go().title), go().outerHTML);
+      ok("...and nothing on the page moves: the button, its arrow, Before and the sliders keep their rects", rects() === idle, `${idle} -> ${rects()}`);
+      go().click();
+      await wait(30);
+      ok("pressing it again while it works sends no second request", sent().length === 1, String(sent().length));
+      autoRun(["E:/x/busy.cr3"], false, "utilities");
+      await wait(30);
+      ok("...nor does another way into Auto on the same photo (Utilities, the stack drawer)", sent().length === 1, String(sent().length));
+      window.__SL_BUS_REPLY["develop.auto.run"] = { task: 5153, photos: 1 };
+      autoRun(["E:/x/other.cr3"], false, "drawer");
+      await wait(30);
+      ok("...while another photo's Auto is not held up by it", sent().length === 2, String(sent().length));
+      emit("task/done", { id: 5153, detail: "Auto applied to 1 photos" });
+      emit("task/done", { id: 5151, detail: "Auto applied to 1 photos" });
+      await wait(30);
+      ok("the task ending clears the busy state, and nothing moved", !busy() && !failed() && rects() === idle, `${busy()} ${rects()}`);
+      // a failure shows on the same spot
+      window.__SL_BUS_REPLY["develop.auto.run"] = { task: 5152, photos: 1 };
+      const n1 = sent().length;
+      go().click();
+      await wait(30);
+      ok("a second run starts after the first ended", sent().length === n1 + 1 && busy());
+      emit("task/error", { id: 5152, detail: "the raw could not be read" });
+      await wait(30);
+      ok("a task that fails clears the busy state and says so on the button itself, with the reason", !busy() && failed() && /could not be read/.test(go().title), go().outerHTML);
+      ok("...nothing moved for it either", rects() === idle, `${idle} -> ${rects()}`);
+      const n2 = sent().length;
+      go().click();
+      await wait(30);
+      ok("the next press clears the failure and works again", sent().length === n2 + 1 && busy() && !failed());
+      emit("task/error", { id: 5152, detail: "cancelled" });
+      await wait(30);
+      ok("a cancelled task is not a failure", !busy() && !failed());
+      // a request that is refused outright
+      window.__SL_BUS_FAIL["develop.auto.run"] = "Not applied: no";
+      go().click();
+      await wait(30);
+      ok("a request that is refused shows the failure on the button and is not left busy", !busy() && failed() && /Not applied/.test(go().title), go().outerHTML);
+      delete window.__SL_BUS_FAIL["develop.auto.run"];
+      // another photo shows nothing of it
+      currentDevelopPath = "E:/x/elsewhere.cr3";
+      paintAutoBar();
+      ok("the failure belongs to its photo: another photo's button is clean", !busy() && !failed());
+    } finally {
+      window.__SL_CALLS.splice(mark);
+      window.__SL_BUS_REPLY = wasReply;
+      window.__SL_BUS_FAIL = wasFail;
+      setAutoParts(wasParts);
+      setDevelopTab(wasTab);
+      currentDevelopPath = wasPath;
+      toggleScreen("develop", wasDevelop);
+    }
+  }
 
   // --- #853 slice 2: into a mask and back out of it is one transition -----------------------------------------------------------
     // The clicked row grows into the header (a layout rect measured before anything moves), the panel slides away and the mask's own panel
