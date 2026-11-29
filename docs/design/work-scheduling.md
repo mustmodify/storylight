@@ -691,11 +691,13 @@ switches per row either (JW 215): the behaviours below are derived from these fa
     This does not change place 2's test: the Library is drawn by the page, so its cost is still counted.
   - **Our builds** (FPA 3796 point 5): running cargo below normal would make this morning's kind of red ours to
     avoid, not his. It changes the build script, so it is JW's call (the Code Reviewer's question 254).
-  **Waiting on JW (store question 230): the gates and our own load.** The data say the holds should read the machine's
-  load less Storylight's own share (own_cpu, in health.sample since A2), or the fill holds itself and cycles. He would
-  notice it: background drawing and analysis would carry on while the pill is red, when the red is Storylight's own
-  doing. Recommended: the holds look at other programs' load; the pill keeps showing the whole machine. Until his
-  answer, the holds read the whole machine, as today.
+  **The gates and our own load: decided (JW 291, store 230: "291a let's try it, but try to get visibility into it so
+  we can understand how much of the processor use is us and how much is the rest of the system if that's feasible").**
+  The holds on Storylight's background work read the processor band from the machine's load less Storylight's own
+  share (one function; memory, storage and graphics memory unchanged), so the fill no longer holds itself and cycles.
+  The pill keeps showing the whole machine. Its dropdown and the wait line show both shares, and the log records each
+  time the two bands disagree (#1008). Storylight's own share alone was 37-39% in #1002; the rest of that run's
+  87-89% was our builds beside it, so the case is a machine already about half busy.
   Other limits: processor load only (red from memory, a full disk or the graphics card not measured); one load shape (a
   build is burstier); a hot cache on one drive (E:); small samples (2-3 runs).
 - **Decoration is not work.** The splash's field is not in the line. (Home's aurora is gone: #990, JW 12-11.)
