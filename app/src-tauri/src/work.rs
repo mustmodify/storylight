@@ -298,6 +298,63 @@ pub fn assistant_calls_changed() {
     }
 }
 
+/// The OS thread priority a job runs at (#986 A3-5, §11.4 Tech Lead ruling): what its place gets. #1002 measured that at the lowest priority
+/// a FREE kind starves at red (thumbnails 15/s against 112/s at normal) while at normal one costs the frame about +16 ms at p99.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Priority {
+    Normal,
+    BelowNormal,
+    Lowest,
+}
+
+/// The priority table (Tech Lead, §11.4 re-ruled, d1376b6b), one line per place: place 1 normal; place 2 the lowest until it is measured (#1002's
+/// priority window moves it with one line); places 3 to 7 the lowest, as the workers are today.
+const PRIORITY_OF_PLACE: [Priority; 7] = [
+    Priority::Normal,      // 1 Now
+    Priority::Lowest,      // 2 OnScreen (until measured)
+    Priority::Lowest,      // 3 Next
+    Priority::Lowest,      // 4 AssistantCall
+    Priority::Lowest,      // 5 ThisCollection
+    Priority::Lowest,      // 6 Elsewhere
+    Priority::Lowest,      // 7 Upkeep
+];
+
+fn priority_for(place: storylight_metrics::place::Place) -> Priority {
+    PRIORITY_OF_PLACE[place.number() as usize - 1]
+}
+
+/// The place a queued job stands in now, for its priority: the one ladder, assistant calls included. `Upkeep` (the lowest) before the page has
+/// reported anything or for a job with no photo.
+fn job_place(photo: &str, collection: &str) -> storylight_metrics::place::Place {
+    if photo.is_empty() {
+        return storylight_metrics::place::Place::Upkeep;
+    }
+    fill_place(photo, collection)
+}
+
+/// A worker thread at a raised priority for one job: dropped (the job ended, or panicked) it returns the thread to the lowest, which is what a
+/// work-queue worker is at between jobs, so a worker never carries a raised priority into the next job.
+struct PriorityGuard(bool);
+
+impl PriorityGuard {
+    fn set(p: Priority) -> PriorityGuard {
+        match p {
+            Priority::Normal => storylight_pipeline::restore_current_thread_priority(),
+            Priority::BelowNormal => lib::lower_current_thread_priority(),
+            Priority::Lowest => {}
+        }
+        PriorityGuard(p != Priority::Lowest)
+    }
+}
+
+impl Drop for PriorityGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            lib::lowest_current_thread_priority();
+        }
+    }
+}
+
 /// Whether the collection at `path` is the one the user is looking at. `None` before the page has reported anything.
 pub fn collection_on_screen(path: &str) -> Option<bool> {
     let key = canon(path);
@@ -1281,6 +1338,9 @@ impl Env {
 fn run(job: Job) {
     static ENV: OnceLock<Env> = OnceLock::new();
     let wait = lib::work::take_wait(); // set by the pop that gave this worker the job
+    // With the queue following the place function, the job runs at the thread priority of its place and the worker goes back to the lowest
+    // when it ends, however it ends (#986 A3-5)
+    let _priority = ranked_work_on().then(|| PriorityGuard::set(priority_for(job_place(&job.photo, &job.collection))));
     let started = Instant::now();
     let outcome = step(&job, ENV.get_or_init(Env::real));
     if let (Some(wait), Some(outcome)) = (wait, outcome) {
@@ -1761,6 +1821,47 @@ mod tests {
             assert_eq!(rank_in(Some(&f), photo, coll, Lane::Collection, 7, Some((&Want::default(), &storylight_metrics::place::World::default()))), rank_in(Some(&f), photo, coll, Lane::Collection, 7, None), "{photo}");
         }
         crate::mcp_calls::end_conn(conn);
+    }
+
+    /// #986 A3-5: each place has its priority, and a worker is back at the lowest once its job is over, however the job ended.
+    #[test]
+    fn a_job_runs_at_its_places_priority_and_the_worker_goes_back_to_the_lowest() {
+        use storylight_metrics::place::Place::*;
+        assert_eq!(priority_for(Now), Priority::Normal);
+        assert_eq!([OnScreen, Next].map(priority_for), [Priority::Lowest; 2], "place 2 stays at the lowest until it is measured");
+        assert_eq!([AssistantCall, ThisCollection, Elsewhere, Upkeep].map(priority_for), [Priority::Lowest; 4]);
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL};
+            // SAFETY: the pseudo-handle of the calling thread is always valid.
+            let now = || unsafe { GetThreadPriority(GetCurrentThread()) };
+            std::thread::spawn(move || {
+                lib::lowest_current_thread_priority(); // a worker between jobs
+                assert_eq!(now(), THREAD_PRIORITY_LOWEST.0);
+                {
+                    let _g = PriorityGuard::set(Priority::Normal);
+                    assert_eq!(now(), THREAD_PRIORITY_NORMAL.0, "place 1");
+                }
+                assert_eq!(now(), THREAD_PRIORITY_LOWEST.0, "back to the lowest when the job ends");
+                {
+                    let _g = PriorityGuard::set(Priority::BelowNormal);
+                    assert_eq!(now(), THREAD_PRIORITY_BELOW_NORMAL.0, "a table line may name below normal");
+                }
+                assert_eq!(now(), THREAD_PRIORITY_LOWEST.0);
+                {
+                    let _g = PriorityGuard::set(Priority::Lowest);
+                    assert_eq!(now(), THREAD_PRIORITY_LOWEST.0, "places 4 to 7: as today");
+                }
+                // a job that panics: the guard drops while unwinding
+                let _ = std::panic::catch_unwind(|| {
+                    let _g = PriorityGuard::set(Priority::Normal);
+                    panic!("a job panicked");
+                });
+                assert_eq!(now(), THREAD_PRIORITY_LOWEST.0, "even after a panic");
+            })
+            .join()
+            .unwrap();
+        }
     }
 
     /// #986 A3-4: the place a draw stands in is the one ladder's: a hole the page shows is place 1, the open stack and tiles place 2, the rest of the
