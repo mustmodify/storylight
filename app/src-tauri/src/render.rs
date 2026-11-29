@@ -605,6 +605,7 @@ where
         last_replace: None,
         tell: false,
     };
+    crate::frame_spans::calibrate_cycles(); // before the first message, so none pays for it (#1006)
     k.ensure();
     let mut s: State<T> = State { histograms: Vec::new(), loaded_gen: 0, blank_shown: None, deep_announced: false };
     let mut carry: Option<Msg<T>> = None;
@@ -639,6 +640,7 @@ where
             apply_batch(batch, &mut k.target, &mut place, &mut k.size, &mut s, &mut quit)
         }));
         drop(painting);
+        crate::frame_spans::sample_render_cpu();
         if let Err(p) = outcome {
             applog::error(
                 "render",
@@ -661,6 +663,7 @@ where
         match rx.try_recv() {
             Ok(m) => carry = Some(m),
             Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => {
+                let _held = crate::frame_spans::MsgTimer::new(msg_kind_named("histogram"));
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match k.target.as_mut() {
                     Some(t) => t.histogram().map_err(|e| e.to_string()),
                     None => Err("viewport not ready".to_string()),
@@ -692,6 +695,36 @@ where
     }
 }
 
+/// The index of a message's kind in `frame_spans::MSG_KINDS` (#1006).
+fn msg_kind<T: Target>(m: &Msg<T>) -> usize {
+    msg_kind_named(match m {
+        Msg::Rect { .. } => "rect",
+        Msg::Blank => "blank",
+        Msg::Preview { .. } => "preview",
+        Msg::Redraw => "redraw",
+        Msg::Load { .. } => "load",
+        Msg::Params { .. } => "params",
+        Msg::CropTool { .. } => "crop_tool",
+        Msg::Lens { .. } => "lens",
+        Msg::MaskOverlay(_) => "mask_overlay",
+        Msg::MaskOverlayStyle(_) => "mask_overlay_style",
+        Msg::MaskCoverage(_) => "mask_coverage",
+        Msg::MaskThumbs { .. } => "mask_thumbs",
+        Msg::Panes(_) => "panes",
+        Msg::Histogram(_) => "histogram",
+        Msg::Tile { .. } => "tile",
+        Msg::Fills { .. } => "fills",
+        Msg::Crop { .. } => "crop",
+        Msg::Frame(_) => "frame",
+        Msg::DeepSource { .. } => "deep_source",
+        Msg::Quit => "frame",
+    })
+}
+
+fn msg_kind_named(name: &str) -> usize {
+    crate::frame_spans::MSG_KINDS.iter().position(|k| *k == name).unwrap_or(0)
+}
+
 fn apply_batch<T, P>(
     batch: Vec<Msg<T>>,
     target: &mut Option<T>,
@@ -721,6 +754,8 @@ fn apply_batch<T, P>(
     let mut slider = String::new();
     let mut blanked = false;
     for (i, msg) in batch.into_iter().enumerate() {
+        // #1006: how long each kind of message holds this thread (a drop at the end of the turn, `continue` and the early return included)
+        let _held = crate::frame_spans::MsgTimer::new(msg_kind(&msg));
         match msg {
             Msg::Quit => {
                 *quit = true;
@@ -893,6 +928,7 @@ fn apply_batch<T, P>(
 
     // After the frame, so the tile shows every edit of this batch; it never makes a frame of its own.
     let answer_tiles = |target: &mut Option<T>, tiles: Vec<(u32, Reply<TilePixels>)>| {
+        let _held = (!tiles.is_empty()).then(|| crate::frame_spans::MsgTimer::new(msg_kind_named("tile")));
         for (long_edge, reply) in tiles {
             let _ = reply.send(match target.as_mut() {
                 Some(t) => t.tile(long_edge).map_err(|e| e.to_string()),
@@ -950,6 +986,7 @@ fn apply_batch<T, P>(
     }
     answer_tiles(target, tiles);
     // after the frame too: the coverage is of the mask as every edit of this batch leaves it (#855)
+    let _held = (!coverages.is_empty()).then(|| crate::frame_spans::MsgTimer::new(msg_kind_named("mask_coverage")));
     for reply in coverages {
         let _ = reply.send(match target.as_mut() {
             Some(t) => t.mask_coverage().map_err(|e| e.to_string()),
@@ -957,12 +994,15 @@ fn apply_batch<T, P>(
         });
     }
     // and the thumbnails of the rule masks likewise: each is the mask as every edit of this batch leaves it (#865)
+    drop(_held);
+    let _held = (!mask_thumbs.is_empty()).then(|| crate::frame_spans::MsgTimer::new(msg_kind_named("mask_thumbs")));
     for (which, reply) in mask_thumbs {
         let _ = reply.send(match target.as_mut() {
             Some(t) => t.mask_thumbs(&which).map_err(|e| e.to_string()),
             None => Err("viewport not ready".to_string()),
         });
     }
+    drop(_held);
     for (reply, stats, queue_ms, t0) in p.loads {
         // the event log (#818): a photo's picture drawn in Develop: how long it waited for the render thread and how long it took
         crate::page_events::event(crate::applog::Event::new("develop.photo.drawn").ms(t0.elapsed().as_secs_f64() * 1000.0).extra(serde_json::json!({
