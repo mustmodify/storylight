@@ -795,6 +795,16 @@ impl FrameHooks<'static> {
 
 /// The media files directly under `dir`, minus those whose canonical path is in
 /// `skip`: what an incremental pass has left to do.
+/// The files under `dir` whose camera data is still to be read (#1004: the work queue makes one job of each).
+pub fn exif_todo(dir: &str, skip: &std::collections::HashSet<String>) -> Vec<PathBuf> {
+    media_under(dir, skip)
+}
+
+/// Read the camera facts of exactly these files on the index pool, as the folder pass does (the #1004 measurement's "today" side).
+pub fn exif_read_files(todo: &[PathBuf], after: &(dyn Fn(usize) + Sync)) -> usize {
+    read_exif_paths(todo, &|p: &Path| storylight_ingest::capture::read_exif(p), &|| false, after).0.len()
+}
+
 fn media_under(dir: &str, skip: &std::collections::HashSet<String>) -> Vec<PathBuf> {
     walkdir::WalkDir::new(PathBuf::from(dir))
         .max_depth(1)
