@@ -7,6 +7,7 @@
 //! 3. `histogram_start()`: the call itself (what the render thread pays now) and the time until its answer arrives
 //! 4. a `render()` called right after a `histogram_start()`, while its wait is out on the worker: the frame's wall against (1) says
 //!    whether the worker's `device.poll(Wait)` and the frame's submit/present contend on the one device
+//! 5. the same two with the SAMPLED read (#1024 cut 2: one texel in 4 x 4, about 1/16 of the work)
 //!
 //! each with the plain edit and with the drag's heavy sliders (clarity, texture, dehaze: the pass runs the same grading chain).
 //! Prints numbers only; no picture is written.
@@ -82,9 +83,9 @@ fn heavy(v: &mut Viewport, on: bool) {
     v.params.dehaze = if on { 0.2 } else { 0.0 };
 }
 
-fn started(v: &mut Viewport) -> anyhow::Result<std::sync::mpsc::Receiver<anyhow::Result<storylight_pipeline::HistogramData>>> {
+fn started(v: &mut Viewport, sampled: bool) -> anyhow::Result<std::sync::mpsc::Receiver<anyhow::Result<storylight_pipeline::HistogramData>>> {
     let (tx, rx) = std::sync::mpsc::channel();
-    v.histogram_start(Box::new(move |r| {
+    v.histogram_start(sampled, Box::new(move |r| {
         let _ = tx.send(r);
     }))?;
     Ok(rx)
@@ -112,6 +113,7 @@ fn main() -> anyhow::Result<()> {
                 histogram_when_ready(&mut v)?;
             }
             let (mut frame, mut blocking, mut call, mut answer, mut frame_behind) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let (mut s_answer, mut s_behind) = (Vec::new(), Vec::new());
             for i in 0..60 {
                 v.params.exposure_ev = ((i % 20) as f32 - 10.0) / 20.0;
                 let t = Instant::now();
@@ -121,15 +123,24 @@ fn main() -> anyhow::Result<()> {
                 histogram_when_ready(&mut v)?;
                 blocking.push(ms(t));
                 let t = Instant::now();
-                let rx = started(&mut v)?;
+                let rx = started(&mut v, false)?;
                 call.push(ms(t));
                 rx.recv_timeout(Duration::from_secs(10))??;
                 answer.push(ms(t));
                 // a frame submitted while the read's wait is out on the worker
-                let rx = started(&mut v)?;
+                let rx = started(&mut v, false)?;
                 let t = Instant::now();
                 v.render()?;
                 frame_behind.push(ms(t));
+                rx.recv_timeout(Duration::from_secs(10))??;
+                let t = Instant::now();
+                let rx = started(&mut v, true)?;
+                rx.recv_timeout(Duration::from_secs(10))??;
+                s_answer.push(ms(t));
+                let rx = started(&mut v, true)?;
+                let t = Instant::now();
+                v.render()?;
+                s_behind.push(ms(t));
                 rx.recv_timeout(Duration::from_secs(10))??;
                 pump();
             }
@@ -138,6 +149,8 @@ fn main() -> anyhow::Result<()> {
             stats(&format!("{label}: histogram_start() call"), call);
             stats(&format!("{label}: start to answer"), answer);
             stats(&format!("{label}: render() while a read is out"), frame_behind);
+            stats(&format!("{label}: SAMPLED start to answer"), s_answer);
+            stats(&format!("{label}: render() while a SAMPLED read is out"), s_behind);
         }
     }
     unsafe {
