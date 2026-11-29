@@ -294,8 +294,31 @@ pub fn record(w: &Wait) {
     }
 }
 
+/// The fields of a `catalog.write.wait` line (#1005): who waited for the catalog writer, and the catalog-write band at that moment. The line
+/// carries the wait as its `ms`. Pure.
+pub fn catalog_write_wait_extra(s: &storylight_catalog::timing::SlowWrite, band: storylight_metrics::Band) -> serde_json::Value {
+    serde_json::json!({ "waiter": s.thread, "band": band })
+}
+
+/// Writes `catalog.write.wait` whenever a thread waited over 100 ms for the catalog writer (#1005): before the writer is raised for its holder, the
+/// numbers come from JW's launches. Once, at startup. The hook runs on the waiting thread and only queues a log line.
+pub fn install_catalog_write_wait_line() {
+    storylight_catalog::timing::set_slow_write_hook(|s| {
+        let band = crate::tasks::band_for(crate::tasks::Resource::CatalogWrite);
+        crate::applog::event(&crate::applog::Event::new("catalog.write.wait").ms(s.waited_ms).extra(catalog_write_wait_extra(s, band)));
+    });
+}
+
 #[cfg(test)]
 mod tests {
+    /// #1005: the line names the waiter and the band.
+    #[test]
+    fn a_catalog_write_wait_line_names_the_waiter_and_the_band() {
+        let s = storylight_catalog::timing::SlowWrite { waited_ms: 420.0, thread: "sl-work-1".into() };
+        let x = super::catalog_write_wait_extra(&s, storylight_metrics::Band::Red);
+        assert_eq!((x["waiter"].as_str(), x["band"].as_str()), (Some("sl-work-1"), Some("red")), "{x}");
+    }
+
     use super::*;
 
     fn w<'a>(kind: &'a str, waited_ms: f64) -> Wait<'a> {
