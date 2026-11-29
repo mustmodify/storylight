@@ -1497,6 +1497,10 @@ struct WriterGuard<'a> {
     checkpointer: &'a checkpoint::Checkpointer,
     /// The flight recorder's span (#763): how long the write connection was held.
     _held: storylight_flight::Guard,
+    /// Who took the writer and where (#1014); the last holder to let go is what a slow wait names.
+    hold: timing::Hold,
+    /// A hold over 100 ms is reported when this drops, after the lock is let go (it is the last field).
+    report: timing::HoldReport,
 }
 
 impl std::ops::Deref for WriterGuard<'_> {
@@ -1515,6 +1519,7 @@ impl std::ops::DerefMut for WriterGuard<'_> {
 impl Drop for WriterGuard<'_> {
     fn drop(&mut self) {
         self.checkpointer.note_write();
+        self.report = self.hold.release();
     }
 }
 
@@ -2092,7 +2097,9 @@ impl Catalog {
 
     /// The write connection. Every INSERT/UPDATE/DELETE and every transaction
     /// goes through here; the mutex serializes writers (WAL permits only one).
+    #[track_caller]
     fn writer(&self) -> WriterGuard<'_> {
+        let site = std::panic::Location::caller();
         let asked = timing::requested();
         let line = timing::WriterWait::join();
         let waiting_since = std::time::Instant::now();
@@ -2100,7 +2107,13 @@ impl Catalog {
         drop(line);
         timing::note_wait(waiting_since.elapsed()); // #1005
         timing::acquired(asked);
-        WriterGuard { guard, checkpointer: &self.checkpointer, _held: storylight_flight::span("catalog.write", "catalog") }
+        WriterGuard {
+            guard,
+            checkpointer: &self.checkpointer,
+            _held: storylight_flight::span("catalog.write", "catalog"),
+            hold: timing::Hold::begin(site),
+            report: timing::HoldReport::none(site),
+        }
     }
 
     /// The write connection's guard, recovered if a panic inside a transaction
@@ -3099,6 +3112,7 @@ impl Catalog {
     /// which *is* the depth-1 catalog-write serialization the task design wants —
     /// so the closure only ever sees `&CatalogTx`, never `&Catalog`, making a
     /// re-entrant-lock deadlock unrepresentable.
+    #[track_caller]
     pub fn transaction<T>(&self, f: impl FnOnce(&CatalogTx) -> Result<T>) -> Result<T> {
         let mut conn = self.writer();
         // IMMEDIATE: take the write lock at BEGIN, where the busy timeout waits for it. A
@@ -3139,6 +3153,7 @@ impl Catalog {
     /// A chunk that fails ends the write; the earlier chunks stay committed, which is fine
     /// for rows that arrive a few at a time anyway (EXIF, stats, capture times, loose
     /// placement).
+    #[track_caller]
     fn in_chunks<T>(&self, rows: &[T], size: usize, mut write: impl FnMut(&CatalogTx, &T) -> Result<()>) -> Result<()> {
         for (i, chunk) in rows.chunks(size.max(1)).enumerate() {
             if i > 0 {
@@ -6246,6 +6261,76 @@ mod slow_write_tests {
         let mine: Vec<_> = seen.iter().filter(|s| s.thread == "slow-writer-waiter").collect();
         assert_eq!(mine.len(), 1, "{seen:?}");
         assert!(mine[0].waited_ms >= 200.0, "{:?}", mine[0]);
+        drop(cat);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    static HELD: Mutex<Vec<timing::SlowHold>> = Mutex::new(Vec::new());
+
+    fn open_tmp(tag: &str) -> (Arc<Catalog>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("sl-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("c.slcat"), None).unwrap();
+        (Arc::new(cat), dir)
+    }
+
+    /// #1014: a slow wait names the LAST holder (its thread, the call site and how long it held), read after the hand-over; a hold over 100 ms
+    /// is reported once through the hold hook, after the writer is let go, and a short one is not. The hooks are the process's, set only here.
+    #[test]
+    fn a_slow_wait_names_the_last_holder_and_a_slow_hold_is_reported() {
+        timing::set_slow_write_hook(|s| SEEN.lock().unwrap().push(s.clone()));
+        timing::set_slow_hold_hook(|s| HELD.lock().unwrap().push(s.clone()));
+        let (cat, dir) = open_tmp("holder");
+        let (c1, c2) = (cat.clone(), cat.clone());
+        let (taken, has_it) = std::sync::mpsc::channel();
+        let (go, let_go) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::Builder::new()
+            .name("holder-1014".into())
+            .spawn(move || {
+                let _g = c1.writer();
+                taken.send(()).unwrap();
+                let_go.recv().unwrap();
+            })
+            .unwrap();
+        has_it.recv().unwrap();
+        let (asking, about_to_ask) = std::sync::mpsc::channel();
+        let waiter = std::thread::Builder::new().name("waiter-1014".into()).spawn(move || { asking.send(()).unwrap(); let _g = c2.writer(); }).unwrap();
+        about_to_ask.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        go.send(()).unwrap();
+        holder.join().unwrap();
+        waiter.join().unwrap();
+        let seen = SEEN.lock().unwrap().clone();
+        let mine: Vec<_> = seen.iter().filter(|s| s.thread == "waiter-1014").collect();
+        assert_eq!(mine.len(), 1, "{seen:?}");
+        let last = mine[0].last_holder.as_ref().expect("a wait over 100 ms names the last holder");
+        assert_eq!(last.thread, "holder-1014", "{last:?}");
+        assert!(last.site.starts_with("lib.rs:"), "{last:?}");
+        assert!(last.held_ms >= 200.0, "it held while the waiter waited: {last:?}");
+        let held = HELD.lock().unwrap().clone();
+        let mine: Vec<_> = held.iter().filter(|h| h.thread == "holder-1014").collect();
+        assert_eq!(mine.len(), 1, "one slow hold, reported once: {held:?}");
+        assert!(mine[0].held_ms >= 200.0 && mine[0].site == last.site, "{:?} vs {last:?}", mine[0]);
+        assert!(held.iter().all(|h| h.thread != "waiter-1014"), "the waiter's own hold was short: {held:?}");
+        drop(cat);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1014: the site a hold reports is the catalog method that asked for the writer, also when the write went through `in_chunks` or
+    /// `transaction`, not the helper inside them.
+    #[test]
+    fn a_chunked_write_reports_the_catalog_method_not_the_chunk_helper() {
+        let (cat, dir) = open_tmp("site");
+        let src = include_str!("lib.rs");
+        let line_after = |needle: &str| src.lines().position(|l| l.contains(needle)).expect(needle) as u32 + 2;
+        cat.set_stats_rows(&[StatsRow { path: "e:/a.cr3".into(), stats_json: "{}".into() }]).unwrap();
+        let site = || timing::MY_LAST_SITE.with(|c| c.get()).expect("a write was made on this thread");
+        let site_str = |l: &std::panic::Location<'_>| format!("{}:{}", l.file().rsplit(['/', '\\']).next().unwrap(), l.line());
+        assert_eq!(site_str(site()), format!("lib.rs:{}", line_after("pub fn set_stats_rows")), "set_stats_rows, not in_chunks");
+        cat.transaction(|_| Ok(())).unwrap();
+        let here = site_str(site());
+        assert!(here.starts_with("lib.rs:") && here != format!("lib.rs:{}", line_after("pub fn set_stats_rows")), "the transaction's own caller, this test: {here}");
         drop(cat);
         let _ = std::fs::remove_dir_all(&dir);
     }
