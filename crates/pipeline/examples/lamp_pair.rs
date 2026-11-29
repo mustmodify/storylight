@@ -130,7 +130,16 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             let (_, x0, y0) = best;
-            let refc = crop(&full.rgb, fw, x0, y0, cw, ch);
+            // the reference is drawn the way the app's 100% window draws it (`export_window_rgb8`, #636), and compared with the same area cut from the full-size draw
+            let win = vp.export_window_rgb8([x0 as f32 / fw as f32, y0 as f32 / fh as f32, cw as f32 / fw as f32, ch as f32 / fh as f32])?;
+            let cut = crop(&full.rgb, fw, x0, y0, cw, ch);
+            if (win.w as usize, win.h as usize) == (cw, ch) {
+                let diff = win.rgb.iter().zip(&cut).filter(|(a, b)| a != b).count();
+                println!("# {stem}: window draw vs crop of the full draw: {diff} of {} values differ", cut.len());
+            } else {
+                println!("# {stem}: window draw is {}x{} (asked {cw}x{ch}); not compared", win.w, win.h);
+            }
+            let (cw, ch, refc) = (win.w as usize, win.h as usize, win.rgb);
             // the same area of the two stills, enlarged by the shrink factor with nearest (no new colour), so the three crops are the same size
             let k = fw as f64 / tw as f64;
             let (sx0, sy0, sw, sh) = ((x0 as f64 / k) as usize, (y0 as f64 / k) as usize, (cw as f64 / k).round() as usize, (ch as f64 / k).round() as usize);
