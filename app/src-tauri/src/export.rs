@@ -347,6 +347,14 @@ pub(crate) fn engine_for_task() -> Result<EngineGuard, String> {
     take_engine("trained denoise")
 }
 
+/// The demosaic of an export that is drawn at full size (every one over [`FIT_MAX`], and none under it): Settings > Image quality's
+/// choice for exports, whatever the size asked for (#1001). Until then (#711) a size under the frame's own was pinned to Malvar-He-Cutler so
+/// that it "came out as it always did", and that band kept MHC's green and cyan rims round small bright lights; JW's answer 238 moved it to
+/// RCD with the rest. `frame` is the full frame's size once the photo is loaded.
+fn full_draw_demosaic(rcd: bool, _long_edge: Option<u32>, _frame: Option<(u32, u32)>) -> storylight_pipeline::DemosaicMethod {
+    demosaic_for(rcd)
+}
+
 /// The demosaic a 100% window or a full-size export uses when its setting is `on` (#711).
 fn demosaic_for(on: bool) -> storylight_pipeline::DemosaicMethod {
     if on {
@@ -633,14 +641,7 @@ fn develop_photo_edit(
         match long_edge {
         Some(le) if le <= FIT_MAX => vp.export_fit_rgb8(le),
         _ => {
-            // RCD for an export at full size or larger only (#711): a smaller one is drawn at full size and shrunk, and
-            // that must come out as it always did
-            let full = match (long_edge, vp.export_frame_size()) {
-                (None, _) => true,
-                (Some(le), Some((fw, fh))) => le >= fw.max(fh),
-                (Some(_), None) => false,
-            };
-            vp.demosaic_method = demosaic_for(rcd && full);
+            vp.demosaic_method = full_draw_demosaic(rcd, long_edge, vp.export_frame_size());
             vp.export_rgb8(TILE, EXPORT_TILE_MARGIN, progress)
         }
         }
@@ -1728,6 +1729,19 @@ pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1001 (JW 238): a full-size draw uses RCD when the setting is on, in every size band: under the frame's own size (4097 to the frame:
+    /// MHC until now, which kept the green and cyan rims round small lights), at it, over it and with no size. Off means MHC everywhere.
+    #[test]
+    fn every_full_size_export_band_takes_the_rcd_setting() {
+        use storylight_pipeline::DemosaicMethod::{Mhc, Rcd};
+        let frame = Some((8192, 5464)); // a 45 MP R5 frame
+        for long_edge in [None, Some(4097), Some(6000), Some(8191), Some(8192), Some(12000)] {
+            assert_eq!(full_draw_demosaic(true, long_edge, frame), Rcd, "setting on, size {long_edge:?}");
+            assert_eq!(full_draw_demosaic(false, long_edge, frame), Mhc, "setting off, size {long_edge:?}");
+        }
+        assert_eq!(full_draw_demosaic(true, Some(5000), None), Rcd, "and before the frame's size is known");
+    }
     /// #996: a taker that asks again while it holds the engine is refused by name (it would wait on itself), and the first still works.
     #[test]
     fn a_nested_take_is_refused_by_name_not_deadlocked() {

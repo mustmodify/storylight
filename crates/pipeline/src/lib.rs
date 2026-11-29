@@ -9635,6 +9635,67 @@ mod tests {
         r
     }
 
+    /// A raw that is a dark field with one small bright disc (a lamp) in the middle, its edge soft over about 1.5 photosites as a lens makes it,
+    /// every photosite of the disc at the sensor's white. The white balance multipliers are a daylight camera's, so the disc clips in all three
+    /// channels and the rim is where the three colours' photosites are sampled at different places.
+    fn lamp_raw(side: u32, radius: f32) -> DecodedRaw {
+        let mut r = synthetic_raw_wh(side, side);
+        r.uniform.wb = [2.1, 1.0, 1.4, 1.0];
+        let c = side as f32 / 2.0 - 0.5;
+        r.bayer = (0..side * side)
+            .map(|i| {
+                let (x, y) = ((i % side) as f32, (i / side) as f32);
+                let d = ((x - c).powi(2) + (y - c).powi(2)).sqrt();
+                (200.0 + 3800.0 * ((radius - d) / 1.5 + 0.5).clamp(0.0, 1.0)) as u16
+            })
+            .collect();
+        r
+    }
+
+    /// The share of the pixels in the ring around the lamp's edge (`radius - 3` to `radius + 4`) that are green or cyan: green over red by 20 levels
+    /// or more, the colour MHC leaves round a small bright light (#1001). The lamp is white and the field grey, so no pixel there should be.
+    fn green_cyan_rim_share(img: &ExportImage, radius: f32) -> f32 {
+        let c = img.w as f32 / 2.0 - 0.5;
+        let (mut ring, mut bad) = (0usize, 0usize);
+        for y in 0..img.h {
+            for x in 0..img.w {
+                let d = (((x as f32 - c).powi(2)) + ((y as f32 - c).powi(2))).sqrt();
+                if d < radius - 3.0 || d > radius + 4.0 {
+                    continue;
+                }
+                let i = ((y * img.w + x) * 3) as usize;
+                ring += 1;
+                if img.rgb[i + 1] as i32 - img.rgb[i] as i32 >= 20 {
+                    bad += 1;
+                }
+            }
+        }
+        bad as f32 / ring.max(1) as f32
+    }
+
+    /// #1001: through the full-size draw a small white lamp has (almost) no green or cyan rim with RCD, and has more with Malvar-He-Cutler.
+    /// This is what every full-size band gets once the middle band takes the RCD setting (the app's `full_draw_demosaic`), and what the
+    /// flagged fit-size exports get from E (#1020).
+    #[test]
+    fn a_small_white_lamp_has_no_green_or_cyan_rim_through_the_full_size_draw_with_rcd() {
+        let Ok(mut vp) = Viewport::new_offscreen(128, 128, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let radius = 9.0;
+        vp.load_decoded(&lamp_raw(128, radius)).expect("load");
+        let mut shares = Vec::new();
+        for method in [DemosaicMethod::Mhc, DemosaicMethod::Rcd] {
+            vp.params = PipelineParams::default();
+            vp.demosaic_method = method;
+            let img = vp.export_rgb8(64, EXPORT_TILE_MARGIN, &mut |_, _| true).expect("full-size draw");
+            shares.push(green_cyan_rim_share(&img, radius));
+        }
+        eprintln!("green/cyan rim share: MHC {:.4}, RCD {:.4}", shares[0], shares[1]);
+        assert!(shares[1] < 0.01, "RCD leaves {:.2}% of the lamp's rim green or cyan", shares[1] * 100.0);
+        assert!(shares[0] > shares[1], "and Malvar-He-Cutler leaves more ({:.2}%), so the test sees the rim at all", shares[0] * 100.0);
+    }
+
     /// The mean display luma (levels of 255) of the columns `from..to` (fractions of the width) of an export.
     fn band_level(img: &ExportImage, from: f32, to: f32) -> f32 {
         let (x0, x1) = ((from * img.w as f32) as u32, (to * img.w as f32) as u32);
