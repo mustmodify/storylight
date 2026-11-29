@@ -6235,7 +6235,10 @@ mod slow_write_tests {
         assert!(SEEN.lock().unwrap().iter().all(|s| s.thread != "slow-writer-waiter"));
         let held = cat.writer();
         let c2 = cat.clone();
-        let waiter = std::thread::Builder::new().name("slow-writer-waiter".into()).spawn(move || { let _g = c2.writer(); }).unwrap();
+        // The waiter says it is about to ask; the 250 ms count from then, so a thread that is slow to start (a loaded machine) still waits the whole time.
+        let (asking, about_to_ask) = std::sync::mpsc::channel();
+        let waiter = std::thread::Builder::new().name("slow-writer-waiter".into()).spawn(move || { asking.send(()).unwrap(); let _g = c2.writer(); }).unwrap();
+        about_to_ask.recv().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(250));
         drop(held);
         waiter.join().unwrap();
