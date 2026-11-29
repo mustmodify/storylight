@@ -10249,24 +10249,28 @@
 
     // --- #485: "Move to a new collection" is one bus request, so it is one history step -----------------------------------------------------
     {
-      const saved = { coll: openCollection, prompt: window.prompt, alert: window.alert, read: readAfterMove, paint: paintKeepingOpenStack, reply: window.__SL_BUS_REPLY, groupings };
+      const saved = { coll: openCollection, alert: window.alert, read: readAfterMove, paint: paintKeepingOpenStack, reply: window.__SL_BUS_REPLY, groupings };
       const alerts = [];
       try {
         openCollection = { name: "c485", path: "E:/c485" };
-        window.prompt = () => "  Birds ";
         window.alert = (m) => alerts.push(String(m));
         readAfterMove = async () => groupings;
         paintKeepingOpenStack = () => {};
         window.__SL_BUS_REPLY = { ...(saved.reply || {}), "photo.collection.set": { count: 2, name: "Birds", to: "E:/lib/2026/Birds", from: "E:/c485", collection: { name: "Birds", count: 2, path: "E:/lib/2026/Birds" } } };
         const n0 = window.__SL_CALLS.length;
-        await moveToNewCollection(["a.CR3", "b.CR3"], () => {});
+        const moving = moveToNewCollection(["a.CR3", "b.CR3"], () => {});
+        const askBox = document.getElementById("say-dialog"); // #1019: the name is asked in the in-page box
+        ok("#1019: the new collection's name is asked in the in-page box, with the words as before", !!askBox && askBox.open && askBox.querySelector("#say-text").textContent === "Name the new collection (2 photos):");
+        askBox.querySelector("#say-input").value = "  Birds ";
+        askBox.querySelector("#say-ok").click();
+        await moving;
         const calls = window.__SL_CALLS.slice(n0);
         const req = calls.filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.collection.set").map((c) => c.args.payload);
         ok("#485: the move is ONE bus request, photo.collection.set, from the open collection, with the files and the trimmed name and no `to`", req.length === 1 && req[0].from === "E:/c485" && JSON.stringify(req[0].files) === JSON.stringify(["a.CR3", "b.CR3"]) && req[0].name === "Birds" && !("to" in req[0]), JSON.stringify(req));
         ok("...and it no longer calls the old invoke (nothing outside the bus moves photos)", !calls.some((c) => c.cmd === "library_new_collection"));
         ok("...and says what moved, from the reply", alerts.length === 1 && /Moved 2 photos to .Birds./.test(alerts[0]), alerts.join("|"));
       } finally {
-        openCollection = saved.coll; window.prompt = saved.prompt; window.alert = saved.alert; readAfterMove = saved.read; paintKeepingOpenStack = saved.paint; window.__SL_BUS_REPLY = saved.reply;
+        openCollection = saved.coll; window.alert = saved.alert; readAfterMove = saved.read; paintKeepingOpenStack = saved.paint; window.__SL_BUS_REPLY = saved.reply;
         groupings = saved.groupings;
       }
     }
@@ -11215,16 +11219,24 @@
           const anim = d ? d.querySelector(".loupe-scroll").getAnimations()[0] : null;
           samples.push({ open: !!d && document.body.classList.contains("loupe-open"), op: d ? parseFloat(getComputedStyle(d.querySelector(".loupe-scroll")).opacity) : -1, anim: anim ? { from: anim.effect.getKeyframes()[0].opacity, to: anim.effect.getKeyframes()[1].opacity, ms: anim.effect.getTiming().duration } : null, h: d ? d.getBoundingClientRect().height : -1, top: d ? d.getBoundingClientRect().top - gridTop() : -1, title: d ? d.querySelector(".loupe-title")?.textContent : "" });
         }, 8);
+        // the fade-in is an animation the page starts on the drawer's scroll box: take it when it is made (#1015). Polling for a running animation missed a
+        // 200 ms fade on a loaded machine (twice more in 12-13 runs); the call is there whatever the machine is doing.
+        const madeAnims = [];
+        const realAnimate = Element.prototype.animate;
+        Element.prototype.animate = function (keyframes, options) {
+          if (this.classList && this.classList.contains("loupe-scroll")) madeAnims.push({ from: keyframes[0].opacity, to: keyframes[keyframes.length - 1].opacity, ms: typeof options === "number" ? options : options && options.duration });
+          return realAnimate.call(this, keyframes, options);
+        };
         click("s1");
         // the fade-in is a running animation: wait for it, then let it finish
-        // read the animation the moment the wait sees it: the 8 ms sampler can miss a 200 ms fade on a loaded machine (#693)
         let seen = null;
         for (let i = 0; i < 150 && !seen; i++) {
           const an = drawer() ? drawer().querySelector(".loupe-scroll").getAnimations()[0] : null;
           if (an) seen = { from: an.effect.getKeyframes()[0].opacity, to: an.effect.getKeyframes()[1].opacity, ms: an.effect.getTiming().duration };
           else await wait(10);
         }
-        const fadeIn = seen ? { anim: seen } : samples.find((x) => x.anim);
+        Element.prototype.animate = realAnimate;
+        const fadeIn = madeAnims.length ? { anim: madeAnims[madeAnims.length - 1] } : seen ? { anim: seen } : samples.find((x) => x.anim);
         drawer().querySelector(".loupe-scroll").getAnimations().forEach((a) => a.finish());
         await wait(100);
         clearInterval(sampler);
@@ -15518,6 +15530,15 @@
         await wait(30);
         window.alert = alertWas;
         ok("an import with no name asks for one and imports nothing", told.some((m) => /Name this import/.test(m)) && window.__SL_CALLS.filter((x) => x.cmd === "ingest_import").length === n1, JSON.stringify(told));
+        { // #1019: with the real box, the name field is focused once the box is closed (the page behind a modal box cannot take focus)
+          panel().querySelector("[data-basket-import]").click();
+          await wait(30);
+          const bx = document.getElementById("say-dialog");
+          ok("#1019: ...the real alert is a box, and the page behind it has not taken the focus yet", !!bx && bx.open && /Name this import/.test(bx.textContent) && document.activeElement !== $("basket-title"));
+          bx.querySelector("#say-ok").click();
+          await wait(30);
+          ok("...and the name field has the focus when it is closed", !bx.open && document.activeElement === $("basket-title"), String(document.activeElement && document.activeElement.id));
+        }
       } finally {
         basketClear();
         if (saved.scan === undefined) delete CANNED.ingest_scan; else CANNED.ingest_scan = saved.scan;
@@ -18204,34 +18225,96 @@
     }
   });
 
-  // --- #1013: the page's native dialogs are logged, and a freeze that held one says so ---------------------------------------------------------
-  section("native dialogs are logged and a freeze that held one says so", () => {
+  // --- #1019: alert and askName are in-page boxes that never stop the page (#1013 found a native prompt held the page 4.7 s) ----------------------------------
+  { // (a block, not section(): section() does not await an async body)
     const evs = [];
     const realEvent = EvLog.event;
     EvLog.event = (ev, f) => { evs.push([ev, f]); };
-    const prev = { prompt: dialogsUseNative("prompt", () => "Trip"), alert: dialogsUseNative("alert", () => undefined) };
+    const back = document.createElement("button");
+    document.body.appendChild(back);
     try {
-      ok("a wrapped prompt returns the native answer, and so does alert", window.prompt("Name the new collection (3 photos):", "") === "Trip" && window.alert("Done") === undefined);
-      const dlg = evs.filter((e) => e[0] === "ui.dialog").map((e) => `${e[1].extra.state}:${e[1].extra.kind}`);
-      ok("each call is logged open, then closed, by its kind", dlg.join() === "open:prompt,closed:prompt,open:alert,closed:alert", dlg.join());
-      ok("...with how long on the close, and never the text (it can name a photo or a collection)", evs.filter((e) => e[1].extra.state === "closed").every((e) => typeof e[1].ms === "number") && !/Name the new collection|Done/.test(JSON.stringify(evs)));
-      // the 11:08:54 case: a prompt that holds the page for seconds is a freeze that holds a dialog
-      dialogsUseNative("prompt", () => null); // (virtual time stands still, so the span has no length here: the overlap counts a touch at either end)
-      const t0 = performance.now();
-      window.prompt("Name the new collection (3 photos):", "");
-      const t1 = performance.now();
-      const during = freezeReport({ startTime: t0 - 4000, duration: 4700 }); // a 4.7 s stall that began 4 s before the prompt closed... and holds it
-      ok("a 4.7 s freeze that holds the 'Name the new collection' prompt says so, with its length", during.dialog === true && during.ms === 4700 && typeof during.ended_ms === "number", JSON.stringify(during));
-      ok("...and a freeze that ended before the dialog opened, or began after it closed, does not", freezeReport({ startTime: t0 - 6000, duration: 2500 }).dialog === false && freezeReport({ startTime: t1 + 100, duration: 2500 }).dialog === false);
-      ok("the overlap is the span's: a stall that touches it for a moment counts", dialogOverlaps(t0 - 5, t0 + 1) === true && dialogOverlaps(t1 + 50, t1 + 60) === false);
-      // the words
-      const now = Date.now();
-      ok("the freeze line adds 'while a dialog was open' only when one was", /while a dialog was open/.test(freezeLine({ ms: 4700, endedMs: now, dialog: true })) && !/dialog/.test(freezeLine({ ms: 4700, endedMs: now, dialog: false })) && !/dialog/.test(freezeLine({ ms: 4700, endedMs: now })), freezeLine({ ms: 4700, endedMs: now, dialog: true }));
+      const box = () => document.getElementById("say-dialog");
+      const text = () => box().querySelector("#say-text").textContent;
+      const input = () => box().querySelector("#say-input");
+      const press = (id) => box().querySelector(id).click();
+      const esc = () => box().dispatchEvent(new Event("cancel", { cancelable: true }));
+      back.focus();
+      let after = false;
+      window.alert("Line one\nLine two");
+      after = true;
+      ok("#1019: alert returns at once (the page is not stopped) and puts up one box with the words exactly as given", after && !!box() && box().open && text() === "Line one\nLine two", box() && text());
+      ok("...the line break is kept, there is no field and no Cancel (as the native alert)", getComputedStyle(box().querySelector("#say-text")).whiteSpace === "pre-wrap" && input().hidden && box().querySelector("#say-cancel").hidden);
+      window.alert("second");
+      window.alert("third");
+      ok("...a second alert waits behind the first", text() === "Line one\nLine two");
+      press("#say-ok");
+      ok("...OK shows the next one, in order", box().open && text() === "second", text());
+      esc();
+      ok("...Escape closes it and the third follows", box().open && text() === "third", text());
+      press("#say-ok");
+      ok("...the last OK closes the box and focus goes back to what had it", !box().open && document.activeElement === back);
+      const opened = evs.filter((e) => e[0] === "ui.dialog").map((e) => e[1].extra.state + ":" + e[1].extra.kind);
+      ok("...each box is logged open then closed by its kind, never its text", opened.join() === "open:alert,closed:alert,open:alert,closed:alert,open:alert,closed:alert" && !JSON.stringify(evs).includes("Line one"), opened.join());
+      // an alert you can wait for
+      let closed = false;
+      const waited = window.alert("wait for me");
+      ok("...alert hands back a promise that is still waiting while the box is up", waited && typeof waited.then === "function");
+      waited.then(() => { closed = true; });
+      await wait(10);
+      ok("...so a caller that awaits it does not run on before the box is closed", closed === false);
+      press("#say-ok");
+      await wait(10);
+      ok("...and does once it is", closed === true && !box().open);
+      // askName: the prompt's replacement
+      back.focus();
+      let name = "unset";
+      askName("Name the new collection (3 photos):", "").then((v) => { name = v; });
+      ok("#1019: askName shows the question as given with a field and Cancel", box().open && text() === "Name the new collection (3 photos):" && !input().hidden && !box().querySelector("#say-cancel").hidden && document.activeElement === input());
+      input().value = "Trip";
+      press("#say-ok");
+      await wait(10);
+      ok("...OK answers what was typed", name === "Trip" && !box().open, String(name));
+      askName("q", "").then((v) => { name = v; });
+      esc();
+      await wait(10);
+      ok("...Escape answers null, as a cancelled prompt did", name === null && !box().open, String(name));
+      askName("q", "").then((v) => { name = v; });
+      press("#say-cancel");
+      await wait(10);
+      ok("...Cancel answers null", name === null);
+      askName("q", "").then((v) => { name = v; });
+      press("#say-ok");
+      await wait(10);
+      ok("...an empty field answers an empty string (the caller treats it as no name, as before)", name === "");
+      askName("q", "Birds").then((v) => { name = v; });
+      ok("...the default is in the field", input().value === "Birds");
+      input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await wait(10);
+      ok("...Enter in the field answers it", name === "Birds" && !box().open, String(name));
+      // an alert and a question share the one queue
+      let q2 = "unset";
+      window.alert("note");
+      askName("after the note", "").then((v) => { q2 = v; });
+      ok("...a question waits behind an alert", text() === "note");
+      press("#say-ok");
+      ok("...and is asked when it is closed", text() === "after the note" && !input().hidden);
+      press("#say-cancel");
+      await wait(10);
+      // the native dialogs are only the fallback now: with no box possible, the native one is used
+      const natAlert = dialogsUseNative("alert", (m) => { nativeSaw = m; });
+      let nativeSaw = null;
+      dialogsBoxOff(true);
+      try { window.alert("startup words"); } finally { dialogsBoxOff(false); dialogsUseNative("alert", natAlert); }
+      ok("#1019: with no page body to build the box in (startup), alert falls back to the native one and does not throw", nativeSaw === "startup words");
+      // the import with no name: the focus goes to the name field AFTER the box is closed (a modal box makes the page behind inert)
+      // (see "an import with no name asks for one": it runs with the page's alert stubbed; this is the same with the box)
     } finally {
       EvLog.event = realEvent;
-      for (const k of ["prompt", "alert"]) dialogsUseNative(k, prev[k]);
+      back.remove();
+      const bx = document.getElementById("say-dialog");
+      if (bx && bx.open) bx.close();
     }
-  });
+  }
 
   // --- #1009: Develop's Auto button shows that it is working, and when it has finished ---------------------------------------------------------
   { // (a block, not section(): section() does not await an async body)

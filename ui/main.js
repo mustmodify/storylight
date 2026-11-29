@@ -1616,7 +1616,7 @@ async function runImport(g, root, extraCopy, finishInto = null, opts = {}) {
     if (!dest) return;
   } else if (!finishInto) {
     if (!importBase()) {
-      alert("Choose where imports go first (Settings, Import).");
+      await alert("Choose where imports go first (Settings, Import).");
       return openSettings("import");
     }
     if (!g.name) {
