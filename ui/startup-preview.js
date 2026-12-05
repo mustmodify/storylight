@@ -4,7 +4,7 @@
 // the nav button and the CSS (#startup-menu) when JW says the notices are right.
 //
 // The splash it shows is stamped from the same markup as the launch's (index.html's #sl-loading) and drawn by the same field program
-// (fieldProgram in loading.js), on this thread; the notice card is the launch's own (makeNoticeCard).
+// (fieldProgram in loading.js), on this thread; the status card is the launch's own (makeNoticeCard and makeChecklist hand it entries; #1029).
 (function () {
   "use strict";
   const btn = document.getElementById("tab-startup");
@@ -13,7 +13,7 @@
   const MARKUP =
     '<canvas id="sl-field"></canvas>' +
     '<div class="sl-splash"><div class="sl-mark">story<span>light</span></div><div class="sl-sub">Elevating Photography</div>' +
-    '<div class="sl-status" id="sl-status">Preparing your library</div><div class="sl-steps" id="sl-steps"></div><div class="sl-notices" id="sl-notices"></div></div>';
+    '<div class="sl-status" id="sl-status">Preparing your library</div></div>';
 
   // One entry per situation: its menu label, how long the splash runs (ms), and what happens when. `at` entries run at their time.
   const SITUATIONS = [
@@ -42,7 +42,9 @@
     if (!live) return;
     const l = live; live = null;
     l.timers.forEach(clearTimeout);
-    if (l.card) slCarryOverHome(l.card.pending()); // a notice that needs his OK outlives the preview, like the launch's
+    if (l.list) l.list.close();
+    if (l.card) l.card.settle(); // a notice that needs his OK outlives the preview, like the launch's
+    StatusCard.place("corner");
     document.removeEventListener("keydown", l.onKey, true);
     try { l.field.stop(); } catch (_) {}
     l.host.remove();
@@ -73,7 +75,8 @@
     const field = fieldProgram(s.choppy ? slow : window, false);
     const mode = ["aurora", "caustics", "waves", "prism"][(Math.random() * 4) | 0];
     field.init({ canvas: host.querySelector("#sl-field"), theme, mode, still: reduce || !!s.error, w: Math.max(1, innerWidth), h: Math.max(1, innerHeight), dpr: 1 });
-    const card = makeNoticeCard(host.querySelector(".sl-notices"));
+    StatusCard.place("splash");
+    const card = makeNoticeCard();
     const l = { host, field, timers: [], onKey: null };
     l.onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); end(); } };
     document.addEventListener("keydown", l.onKey, true);
@@ -93,7 +96,8 @@
     }
     l.timers.push(setTimeout(() => { const st = host.querySelector(".sl-status"); if (st) st.textContent = "Reading the catalog"; }, 900));
     if (s.steps) {
-      const list = makeChecklist(host.querySelector(".sl-steps")), t0 = performance.now();
+      const list = makeChecklist(), t0 = performance.now();
+      l.list = list;
       const paint = () => list.update(s.steps(performance.now() - t0));
       paint();
       l.timers.push(setInterval(paint, 250)); // (clearTimeout clears an interval too)
