@@ -288,7 +288,7 @@ function slNotice(id, args) {
 /// DRAFT FOR JW. "develop" is listed only while the backend reports it (the GPU viewport loads during the splash: store question 204, 24a).
 const SL_STEPS = [
   { id: "catalog", label: "Opening the catalog", hint: "Checking the catalog is intact and bringing it up to date; slow after a crash or on the first launch of a new version." },
-  { id: "services", label: "Starting the background services", hint: "Starting the programs that run behind the screen (the sidecar writer, the log keeper, the helper pipe); quick unless the machine is busy." },
+  { id: "services", label: "Starting background services", hint: "Starting the programs that run behind the screen (the sidecar writer, the log keeper, the helper pipe); quick unless the machine is busy." },
   { id: "window", label: "Preparing the window", hint: "Waiting for the window to make the surface the pictures are drawn on; slow while the machine is busy." },
   { id: "home", label: "Reading Home", hint: "Asking the catalog for Home's collections and counts; slow while the catalog is busy." },
   { id: "pictures", label: "Drawing Home's first pictures", hint: "Loading the pictures on Home's visible tiles; slow the first time, after the picture cache was cleared, or from a slow drive." },
@@ -296,7 +296,7 @@ const SL_STEPS = [
 ];
 
 /// The card's title on the splash (the Tech Lead's to pick; #1029).
-const SL_TITLE = "Storylight is starting";
+const SL_TITLE = "Starting up";
 
 /// The checklist on the splash: one line per step with its state (waiting, running, done, failed) and its time. `update` takes the steps
 /// as { id, state, ms }; a step it is not given is shown waiting, except "develop", which is listed only when given. `show(true)` fades it in.
