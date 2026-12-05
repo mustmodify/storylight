@@ -51,17 +51,29 @@ Start-Sleep -Milliseconds 300  # let the file locks release before cargo touches
 # Sky mask says it has no model. Any other checkout only warns.
 if ((Split-Path -Leaf (Split-Path -Parent $PSScriptRoot)) -eq 'green') { $env:STORYLIGHT_BUNDLE_MODELS = '1' }
 
-# jobs = 2 comes from .cargo/config.toml (#278); hold a build lease first.
-if ($CargoArgs) { cargo build @CargoArgs } else { cargo build }
-$built = $LASTEXITCODE
-
-if ($built -eq 0) {
-    if (Get-Command cargo-sweep -ErrorAction SilentlyContinue) {
-        # Run from the repo root so it sweeps this checkout's target/.
-        Push-Location (Split-Path -Parent $PSScriptRoot)
-        try { cargo sweep --time $SweepDays } finally { Pop-Location }
-    } else {
-        Write-Host "cargo-sweep is not installed, so target/ was not pruned (cargo install cargo-sweep)."
-    }
+# #1007 (JW 254): our builds run in the IDLE priority class, so JW's Storylight gets the machine first; cargo and
+# the test binaries inherit it. Only the cost harness keeps its own priority (its runs measure load on purpose).
+# The class this process had is put back when the script ends: run from a long-lived shell, the script runs in that shell's own process.
+$priorClass = $null
+if (-not ($CargoArgs | Where-Object { "$_" -like '*storylight-costharness*' })) {
+    try { $priorClass = (Get-Process -Id $PID).PriorityClass; (Get-Process -Id $PID).PriorityClass = 'Idle' } catch { Write-Host "could not lower the priority: $($_.Exception.Message)" }
 }
-exit $built
+
+try {
+    # jobs = 2 comes from .cargo/config.toml (#278); hold a build lease first.
+    if ($CargoArgs) { cargo build @CargoArgs } else { cargo build }
+    $built = $LASTEXITCODE
+
+    if ($built -eq 0) {
+        if (Get-Command cargo-sweep -ErrorAction SilentlyContinue) {
+            # Run from the repo root so it sweeps this checkout's target/.
+            Push-Location (Split-Path -Parent $PSScriptRoot)
+            try { cargo sweep --time $SweepDays } finally { Pop-Location }
+        } else {
+            Write-Host "cargo-sweep is not installed, so target/ was not pruned (cargo install cargo-sweep)."
+        }
+    }
+    exit $built
+} finally {
+    if ($priorClass) { try { (Get-Process -Id $PID).PriorityClass = $priorClass } catch {} }
+}

@@ -24,13 +24,26 @@ if ($cargoArgs.Count -ge 2 -and $cargoArgs[0] -eq 'example') {
 }
 $cargoArgs = @($cargoArgs | Where-Object { $null -ne $_ })
 
-Write-Host "cargo $($cargoArgs -join ' ')"
-if ($env:SL_TEST_DRYRUN) { exit 0 }
-# Once JW has installed the build enforcement (#709), the rustc wrapper refuses a cargo that build.ps1 did not start: go through it.
-$installed = 'C:\ProgramData\StorylightBuild\build.ps1'
-if (Test-Path $installed) {
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $installed @cargoArgs
-    exit $LASTEXITCODE
+# #1007 (JW 254): tests run in the IDLE priority class, so JW's Storylight gets the machine first; what is started below
+# inherits it (the installed build.ps1 lowers its own process too). Only the cost harness keeps its own priority.
+# The class this process had, put back when the script ends: a dev calls this from a long-lived shell (the script then runs in that
+# shell's own process), which must not stay Idle afterwards.
+$priorClass = $null
+if (-not ($cargoArgs | Where-Object { "$_" -like '*storylight-costharness*' })) {
+    try { $priorClass = (Get-Process -Id $PID).PriorityClass; (Get-Process -Id $PID).PriorityClass = 'Idle' } catch { Write-Host "could not lower the priority: $($_.Exception.Message)" }
 }
-& cargo @cargoArgs
-exit $LASTEXITCODE
+
+try {
+    Write-Host "cargo $($cargoArgs -join ' ')"
+    if ($env:SL_TEST_DRYRUN) { exit 0 }
+    # Once JW has installed the build enforcement (#709), the rustc wrapper refuses a cargo that build.ps1 did not start: go through it.
+    $installed = 'C:\ProgramData\StorylightBuild\build.ps1'
+    if (Test-Path $installed) {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $installed @cargoArgs
+        exit $LASTEXITCODE
+    }
+    & cargo @cargoArgs
+    exit $LASTEXITCODE
+} finally {
+    if ($priorClass) { try { (Get-Process -Id $PID).PriorityClass = $priorClass } catch {} }
+}

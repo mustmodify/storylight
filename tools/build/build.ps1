@@ -394,6 +394,16 @@ $env:STORYLIGHT_BUILD_RUN = $Token
 
 $cargoArgs = @(if ($rest.Count) { $rest } else { 'build' })   # @(...): a single word must stay an array, or it splats letter by letter
 Say "build.ps1: $Agent, lease $Lease, cargo $($cargoArgs -join ' ')"
+# #1007 (JW 254, store 231: "YES! Good idea!"): JW's Storylight and everything else he uses gets the machine first, so a build
+# or test runs in the IDLE priority class. Everything started below this point (lease-run, cargo, the compilers, the linkers,
+# the test binaries) inherits it. Only the cost harness keeps its own priority: its runs measure load on purpose.
+# The class this process had is put back when the script ends (the outer finally below): run in a long-lived shell, the script is that
+# shell's own process, which must not stay Idle afterwards.
+$priorClass = $null
+if (-not ($cargoArgs | Where-Object { "$_" -like '*storylight-costharness*' })) {
+    try { $priorClass = (Get-Process -Id $PID).PriorityClass; (Get-Process -Id $PID).PriorityClass = 'Idle'; Say 'build.ps1: running at idle priority (JW 254)' } catch { Say "build.ps1: could not lower the priority: $($_.Exception.Message)" }
+}
+try {
 try {
     & $mcp lease-run --agent $Agent -- cargo @cargoArgs
     $built = $LASTEXITCODE
@@ -415,3 +425,6 @@ if ($built -eq 0) {
 $after = [math]::Round(([SlSize]::Total($Top + '\target')) / 1GB, 1)
 Log ("{0} lease {1} {2} cargo {3} exit {4}; Storylight folders {5} GB before; this target {6} GB after; build folders {7}; deleted: {8}" -f $Agent, $Lease, $Top, ($cargoArgs -join ' '), $built, $gb, $after, $count, ($script:Deleted -join ','))
 exit $built
+} finally {
+    if ($priorClass) { try { (Get-Process -Id $PID).PriorityClass = $priorClass } catch {} }
+}

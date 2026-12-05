@@ -6,7 +6,7 @@
 # Take a build lease for the checkout you run it from first (it builds the rustc wrapper and a tiny crate, as a build does).
 # The sandbox is a git repo with a dev store, worktrees with fake target\ folders, a copy of tools/build as the
 # "installed" folder (its own config.json with a tiny size limit), and the rustc wrapper built from tools/rustc-wrapper.
-param([string]$RustcWrapper = '')
+param([string]$RustcWrapper = '', [string]$BuildScript = '')   # -BuildScript: test another copy of build.ps1 (a red run against the one before a change)
 # Continue, not Stop: cargo writes its progress to stderr, which Stop would turn into an error.
 $ErrorActionPreference = 'Continue'
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -39,6 +39,7 @@ Copy-Item $RustcWrapper "$inst\rustc-wrapper.exe"
 
 # --- the "installed" folder: the real script and hook, a test config ---------------------------------------------
 foreach ($f in 'build.ps1', 'hook.ps1') { Copy-Item (Join-Path $repoRoot "tools\build\$f") "$inst\$f" }
+if ($BuildScript) { Copy-Item $BuildScript "$inst\build.ps1" -Force }
 function Write-Config([int]$limit) {
     @{ roots = @($main, $wt); limit_gb = $limit } | ConvertTo-Json | Set-Content "$inst\config.json" -Encoding ascii
 }
@@ -52,8 +53,16 @@ New-Item -ItemType Directory -Force -Path src, .cargo, scripts | Out-Null
 '[package]
 name = "hello"
 version = "0.1.0"
-edition = "2021"' | Set-Content Cargo.toml
-'fn main() { println!("hi"); }' | Set-Content src\main.rs
+edition = "2021"
+
+[workspace]
+members = ["costharness"]' | Set-Content Cargo.toml
+$mainRs = 'fn main() { if std::env::args().nth(1).as_deref() == Some("class") { let o = std::process::Command::new("powershell").args(["-NoProfile", "-Command", "(Get-Process -Id $PID).PriorityClass"]).output().unwrap(); print!("class={}", String::from_utf8_lossy(&o.stdout).trim()); } else { println!("hi"); } }'
+$mainRs | Set-Content src\main.rs
+# #1007: a second package named like the cost harness, which keeps its own priority
+New-Item -ItemType Directory -Force -Path costharness\src | Out-Null
+$mainRs | Set-Content costharness\src\main.rs
+"[package]`nname = `"storylight-costharness`"`nversion = `"0.1.0`"`nedition = `"2021`"" | Set-Content costharness\Cargo.toml
 "[build]`nrustc-wrapper = `"$($inst -replace '\\','\\')\\rustc-wrapper.exe`"`njobs = 2" | Set-Content .cargo\config.toml
 '/target' | Set-Content .gitignore
 # worktree.cmd seed is a no-op here: a worktree without target\ would call it.
@@ -125,6 +134,30 @@ $meta = & cargo metadata --format-version 1 --no-deps 2>&1 | Out-String; Check '
 Pop-Location
 $r = Build $t1 @('-Lease', "$l1", 'build'); Check 'the same build through build.ps1 passes' ($r.Code -eq 0 -and (Test-Path "$t1\target\debug\hello.exe")) $r.Out
 Release $l1 'Dev-2'
+
+# 2b. #1007 (JW 254): a build runs at idle priority, and so does everything it starts; the cost harness keeps its own
+$l1b = Lease 'Dev-2' $t1
+Add-Content "$t1\src\main.rs" '// touch'; Add-Content "$t1\costharness\src\main.rs" '// touch'
+$proc = Start-Process powershell -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $B, '-Lease', "$l1b", 'build') -WorkingDirectory $t1 -PassThru -WindowStyle Hidden
+$seen = @{}
+while (-not $proc.HasExited) {
+    # only this tree's compilers: other sessions' builds run on the same machine (and not yet at Idle) while this one does
+    foreach ($q in (Get-CimInstance Win32_Process -Filter "Name='rustc.exe'" -ErrorAction SilentlyContinue)) {
+        if ([string]$q.CommandLine -notlike "*$t1*") { continue }
+        try { $seen["$($q.ProcessId)"] = [string](Get-Process -Id $q.ProcessId -ErrorAction Stop).PriorityClass } catch {}
+    }
+    Start-Sleep -Milliseconds 20
+}
+$classes = @($seen.Values | Sort-Object -Unique)
+Check 'every rustc of a build through build.ps1 reads the Idle class' ($seen.Count -gt 0 -and $classes.Count -eq 1 -and $classes[0] -eq 'Idle') ("seen $($seen.Count) rustc: " + ($classes -join ','))
+Release $l1b 'Dev-2'
+$l1c = Lease 'Dev-2' $t1
+$r = Build $t1 @('-Lease', "$l1c", 'run', '-p', 'hello', '--', 'class'); Check 'a program run by a build inherits the Idle class' ($r.Code -eq 0 -and $r.Out -match 'class=Idle') $r.Out
+$r = Build $t1 @('-Lease', "$l1c", 'run', '-p', 'storylight-costharness', '--', 'class'); Check 'the cost harness keeps its own priority (not lowered)' ($r.Code -eq 0 -and $r.Out -match 'class=Normal') $r.Out
+# a caller that runs the script inside its own long-lived shell (& script, not -File) gets that shell back at the class it had
+$r = Run-Ps $t1 @('-Command', "& '$B' -Lease $l1c check; 'after=' + (Get-Process -Id `$PID).PriorityClass")
+Check 'run inside the caller''s own shell, build.ps1 puts the shell back to the class it had' ($r.Out -match 'after=Normal') $r.Out
+Release $l1c 'Dev-2'
 
 # 3. the size limit
 $t2 = New-Tree 'two'; Fake-Target $t2 0 3
