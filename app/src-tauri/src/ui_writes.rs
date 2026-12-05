@@ -110,6 +110,10 @@ pub fn validate_settings(s: &storylight_ingest::Settings) -> Result<(), String> 
     if !(1..=240).contains(&s.unlock_minutes) {
         return Err("unlock_minutes: between 1 and 240 minutes".into());
     }
+    // After how many seconds of waiting the waiting card shows (#970)
+    if !(1..=60).contains(&s.wait_card_secs) {
+        return Err("wait_card_secs: between 1 and 60 seconds".into());
+    }
     Ok(())
 }
 
@@ -226,6 +230,9 @@ mod tests {
         // the privacy unlock window (#707): 1-240 minutes
         assert!(refused(&|s| s.unlock_minutes = 0).starts_with("unlock_minutes:"));
         assert!(refused(&|s| s.unlock_minutes = 241).contains("240"));
+        // the waiting card (#970): after 1-60 seconds
+        assert!(refused(&|s| s.wait_card_secs = 0).starts_with("wait_card_secs:"));
+        assert!(refused(&|s| s.wait_card_secs = 61).contains("60"));
         assert_eq!(cat.settings().library_root, here, "the settings in force are as they were");
         assert_eq!(cat.settings().gap_secs, 3600);
         // empty folders are allowed (nothing chosen yet), and so is a folder pattern with subfolders

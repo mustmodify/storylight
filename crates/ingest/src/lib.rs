@@ -2907,6 +2907,11 @@ pub struct Settings {
     pub allow_sensitive: bool,
     #[serde(default)]
     pub allow_locked: bool,
+    /// The waiting card (#970): whether it may show, and after how many seconds of waiting (1..=60, default 5: JW's "starting at 5s", store 234).
+    #[serde(default = "yes")]
+    pub wait_card: bool,
+    #[serde(default = "wait_card_secs")]
+    pub wait_card_secs: u32,
     /// How long a Locked collection stays open after its password is entered, in minutes (1..=240, default 10). The window is held in the
     /// app's memory only: a restart locks everything again.
     #[serde(default = "unlock_minutes")]
@@ -2959,6 +2964,10 @@ fn unlock_minutes() -> u32 {
     10
 }
 
+fn wait_card_secs() -> u32 {
+    5
+}
+
 // #914 (JW 2026-11-15): a pick's green was too thin on a warm, light photo, so a flag is 2 px, and a selected or active photo 3 px (heavier than a flag)
 /// The border-width defaults now in force (see [`Settings::border_defaults_v`]).
 pub const BORDER_DEFAULTS_V: u8 = 2;
@@ -3006,6 +3015,8 @@ impl Default for Settings {
             allow_sensitive: true,
             allow_locked: false,
             unlock_minutes: unlock_minutes(),
+            wait_card: true,
+            wait_card_secs: wait_card_secs(),
             overflow: Vec::new(),
             folders: None,
             import_destination: String::new(),
@@ -3563,6 +3574,18 @@ mod settings_tests {
         let off = Settings { store_auto_training: false, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
         assert!(!back.store_auto_training, "off is kept");
+    }
+
+    /// #970: the waiting card is on and shows after 5 s by default, a settings blob from before reads the same, and a choice survives a round trip.
+    #[test]
+    fn the_waiting_card_settings_default_on_at_five_seconds_and_survive_a_round_trip() {
+        let d = Settings::default();
+        assert!(d.wait_card && d.wait_card_secs == 5, "on, after 5 s");
+        let old: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
+        assert!(old.wait_card && old.wait_card_secs == 5, "a blob from before reads as on, 5 s");
+        let set = Settings { wait_card: false, wait_card_secs: 20, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&set).unwrap()).unwrap();
+        assert!(!back.wait_card && back.wait_card_secs == 20, "a choice survives");
     }
 
     #[test]
