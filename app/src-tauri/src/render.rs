@@ -54,9 +54,73 @@ static MAX_TEXTURE_SIDE: AtomicU32 = AtomicU32::new(16384);
 /// the viewport reads it before each frame, so a change rebuilds an open 100% window at once.
 static DEVELOP_RCD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// Note the demosaic settings in force: at startup and whenever Settings is saved.
+/// Settings > Develop > "Draw Develop's photo above normal priority" (`render_above_normal`, #1028): the render thread reads it before each
+/// batch of messages, so a change takes hold at once.
+static RENDER_ABOVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Note the settings in force that the viewport reads: at startup and whenever Settings is saved.
 pub fn note_settings(s: &storylight_ingest::Settings) {
     DEVELOP_RCD.store(s.rcd_develop, Relaxed);
+    RENDER_ABOVE.store(s.render_above_normal, Relaxed);
+}
+
+/// The OS priority the render thread draws at (#1028).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderLevel {
+    Normal,
+    Above,
+}
+
+/// What the render thread's priority should be for the next batch, and why when it is not raised. Raised above normal, so Develop's
+/// picture stays smooth while the machine is busy, EXCEPT: when the setting is off; while the splash is up (the splash's animation is drawn
+/// first); and for a batch that holds a load, the one long kind (CPU p99 45 ms, against 4 ms for every other kind, #1006): a load at
+/// above normal would crowd the page and the other normal-priority work for tens of milliseconds. Decided per batch BEFORE it is applied,
+/// so a panic inside the batch cannot leave the thread at the wrong level.
+pub fn render_level(setting_on: bool, splash_up: bool, load_in_batch: bool) -> (RenderLevel, &'static str) {
+    if !setting_on {
+        (RenderLevel::Normal, "setting off")
+    } else if splash_up {
+        (RenderLevel::Normal, "splash")
+    } else if load_in_batch {
+        (RenderLevel::Normal, "load")
+    } else {
+        (RenderLevel::Above, "frames")
+    }
+}
+
+/// The render thread's own record of the level it has set, so the OS is asked only when the level changes (a syscall of microseconds,
+/// on this thread alone) and the log says so only then: never per frame, and not for the drop around each load and the return from it,
+/// which are as routine as the loads.
+struct RenderPrio {
+    level: RenderLevel,
+    /// Why it is at `level`.
+    why: &'static str,
+}
+
+impl RenderPrio {
+    /// The thread starts at normal.
+    fn new() -> Self {
+        RenderPrio { level: RenderLevel::Normal, why: "start" }
+    }
+
+    fn set(&mut self, want: (RenderLevel, &'static str)) {
+        let (level, why) = want;
+        if level == self.level {
+            self.why = why;
+            return;
+        }
+        match level {
+            RenderLevel::Above => storylight_threads::raise_current_thread_priority(),
+            RenderLevel::Normal => storylight_threads::restore_current_thread_priority(),
+        }
+        let routine = why == "load" || self.why == "load";
+        self.level = level;
+        self.why = why;
+        if !routine {
+            let actual = if storylight_threads::current_thread_is_above_normal() { "above normal" } else { "normal" };
+            applog::sys(&format!("render.priority {actual} ({why})"));
+        }
+    }
 }
 
 /// See [`MAX_TEXTURE_SIDE`].
@@ -1147,6 +1211,17 @@ mod tests {
         }
     }
 
+    /// #1028: what the OS says the render thread's priority is, read inside the fake target's calls: (what was called, above normal).
+    static SEEN: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+
+    fn seen_take() -> Vec<(String, bool)> {
+        std::mem::take(&mut *SEEN.lock().unwrap())
+    }
+
+    fn seen_push(what: &str) {
+        SEEN.lock().unwrap().push((what.to_string(), storylight_threads::current_thread_is_above_normal()));
+    }
+
     struct Fake {
         log: Log,
         /// Each render sleeps this long, standing in for the GPU.
@@ -1205,6 +1280,7 @@ mod tests {
         }
         fn set_lens(&mut self, _: Option<LensProfile>) {}
         fn load(&mut self, _: &(), path: &str) -> anyhow::Result<u32> {
+            seen_push(&format!("load {path}"));
             if path == "panic" {
                 panic!("load panicked");
             }
@@ -1216,6 +1292,7 @@ mod tests {
             Ok(7)
         }
         fn apply(&mut self, edit: &DevelopEdit) {
+            seen_push("apply");
             self.log.push(format!("apply {}", edit.exposure));
         }
         fn crop_tool(&mut self, active: bool, _: Option<u32>) {
@@ -1351,6 +1428,58 @@ mod tests {
     /// Held by every test that opens a photo: they share the global OPEN_GEN,
     /// and one bumping it would supersede another's open. The lock is the
     /// crate's, as main.rs's open tests bump it too.
+    /// #1028: raised above normal except with the setting off, while the splash is up, and for a batch that holds a load.
+    #[test]
+    fn the_render_level_is_above_normal_except_off_splash_and_load() {
+        use RenderLevel::{Above, Normal};
+        assert_eq!(render_level(true, false, false), (Above, "frames"));
+        assert_eq!(render_level(false, false, false), (Normal, "setting off"));
+        assert_eq!(render_level(true, true, false), (Normal, "splash"));
+        assert_eq!(render_level(true, false, true), (Normal, "load"));
+        assert_eq!(render_level(false, true, true).0, Normal, "off wins over everything");
+    }
+
+    /// #1028: the OS's own read-back: edits are drawn above normal, a load at normal, edits above normal again after it, and a panic inside
+    /// the load's batch does not leave the thread at the load's level or anywhere else wrong: the level is decided per batch before it runs.
+    #[test]
+    fn the_thread_is_raised_for_edits_lowered_for_a_load_and_raised_again_even_after_a_panic() {
+        let _g = gen_lock();
+        note_settings(&storylight_ingest::Settings::default());
+        let (r, _log) = start(0);
+        rect(&r, 10.0, 10.0);
+        let gen = OPEN_GEN.load(SeqCst);
+        seen_take();
+        assert!(wait(params(&r, 1.0)).is_ok());
+        let (tx, load) = oneshot::channel();
+        r.send(Msg::Load { gen, path: "a".into(), decoded: (), lens: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
+        let _ = load.blocking_recv();
+        assert!(wait(params(&r, 2.0)).is_ok());
+        let (tx, load) = oneshot::channel();
+        r.send(Msg::Load { gen, path: "panic".into(), decoded: (), lens: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
+        let _ = load.blocking_recv();
+        after_backoff();
+        assert!(wait(params(&r, 3.0)).is_ok());
+        let seen = seen_take();
+        let want: Vec<(&str, bool)> = vec![("apply", true), ("load a", false), ("apply", true), ("load panic", false), ("apply", true)];
+        let got: Vec<(&str, bool)> = seen.iter().map(|(w, b)| (w.as_str(), *b)).collect();
+        assert_eq!(got, want, "(call, above normal) as the OS reports it");
+    }
+
+    /// #1028: the setting turns it off at once, no restart, and on again.
+    #[test]
+    fn the_setting_takes_the_raise_away_at_once_and_gives_it_back() {
+        let _g = gen_lock();
+        let (r, _log) = start(0);
+        rect(&r, 10.0, 10.0);
+        seen_take();
+        note_settings(&storylight_ingest::Settings { render_above_normal: false, ..Default::default() });
+        assert!(wait(params(&r, 1.0)).is_ok());
+        note_settings(&storylight_ingest::Settings::default());
+        assert!(wait(params(&r, 2.0)).is_ok());
+        let got: Vec<bool> = seen_take().into_iter().map(|(_, b)| b).collect();
+        assert_eq!(got, vec![false, true], "off: drawn at normal; on again: above normal");
+    }
+
     fn gen_lock() -> std::sync::MutexGuard<'static, ()> {
         crate::open_gen_lock()
     }
