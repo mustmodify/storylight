@@ -985,16 +985,12 @@ fn stops(a: f32, b: f32) -> f32 {
 /// The person-box and face measures of one frame, from its decoded (stored,
 /// unrotated) preview. `None` when there are no detectors or a model run
 /// fails.
-pub(crate) fn measure(path: &str, rgb: &RgbImage) -> Option<Subjects> {
-    measure_timed(path, rgb).0
-}
-
 pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, StageMs) {
     let (outcome, ms) = measure_outcome(path, rgb);
     (if let Outcome::Measured(s) = outcome { Some(s) } else { None }, ms)
 }
 
-/// [`measure`], saying why when there is nothing (#370): the analysis pass records a failure only for the frame's own.
+/// [`measure_timed`], saying why when there is nothing (#370): the analysis pass records a failure only for the frame's own.
 pub(crate) fn measure_outcome(path: &str, rgb: &RgbImage) -> (Outcome, StageMs) {
     let _span = storylight_flight::span("subjects.detect", "analysis"); // the flight recorder (#763)
     let mut t_ms = StageMs::default();
