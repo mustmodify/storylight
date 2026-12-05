@@ -17,8 +17,31 @@ use std::path::PathBuf;
 
 use crate::{pathkey, write_atomic};
 
-/// What a picture was drawn by. Bump it when the pipeline changes a photo's look.
-pub const RENDER_VERSION: u32 = 1;
+/// What a picture was drawn by. Bump it when the pipeline changes a photo's look: the look fingerprint test (`crates/pipeline/src/tests/look_fingerprint.rs`
+/// for the raw path and `app/src-tauri/src/rendered.rs` for the whole cache path) fails with "the look changed: raise RENDER_VERSION and update the table"
+/// when a synthetic frame's picture differs from [`LOOK_TABLE`], so a look change cannot land without the bump (#1038).
+/// 2: raised on 12-13 (it had stood at 1 since 09-20 through 44 shader commits and #1000 step 2's R5 highlights).
+pub const RENDER_VERSION: u32 = 2;
+
+/// The look fingerprint (#1038): for each synthetic frame and edit of the tests named at [`RENDER_VERSION`], a hash of the picture it draws (8-bit,
+/// as [`look_hash`] makes it). A picture that changes with no change to this table is a look change that did not raise [`RENDER_VERSION`]. Update the
+/// table, and raise the version, in the same commit as the change that moves a pixel; a change that moves none (a refactor, a comment) leaves it alone.
+/// The `table:` rows hash the DATA of the camera-keyed tables the render path reads (what they answer), not their source text.
+pub const LOOK_TABLE: &[(&str, &str)] = &[];
+
+/// The hash of a drawn picture: its size and 8-bit pixels, the first 16 hex digits of a blake3.
+pub fn look_hash(w: u32, h: u32, rgb: &[u8]) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&w.to_le_bytes());
+    hasher.update(&h.to_le_bytes());
+    hasher.update(rgb);
+    hasher.finalize().to_hex().to_string()[..16].to_string()
+}
+
+/// The expected hash of the row `name` in [`LOOK_TABLE`].
+pub fn look_expected(name: &str) -> Option<&'static str> {
+    LOOK_TABLE.iter().find(|(n, _)| *n == name).map(|(_, h)| *h)
+}
 
 /// How large the folder may grow before a sweep trims it: a 2560 px picture of a 45 MP R5 frame is
 /// about 1.6 MB at the quality it is kept at (measured, #645: 1,576 KB), so 1,000 photos are ~1.6 GB
@@ -35,6 +58,11 @@ pub fn rendered_dir() -> PathBuf {
 /// The key of the picture of `path` with the stored edit `edit` (the Develop JSON as saved; empty
 /// for a photo with none) at `long_edge` pixels. None when the file cannot be read.
 pub fn rendered_key(path: &str, edit: &str, long_edge: u32) -> Option<String> {
+    rendered_key_at(RENDER_VERSION, path, edit, long_edge)
+}
+
+/// [`rendered_key`] as a build of `version` would make it (the test of what a bump does).
+pub(crate) fn rendered_key_at(version: u32, path: &str, edit: &str, long_edge: u32) -> Option<String> {
     let md = fs::metadata(path).ok()?;
     let mtime = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     let mut h = blake3::Hasher::new();
@@ -44,7 +72,7 @@ pub fn rendered_key(path: &str, edit: &str, long_edge: u32) -> Option<String> {
     h.update(&(edit.len() as u64).to_le_bytes());
     h.update(edit.as_bytes());
     h.update(&long_edge.to_le_bytes());
-    h.update(&RENDER_VERSION.to_le_bytes());
+    h.update(&version.to_le_bytes());
     if let Some(m) = crate::multiexp::marker(path) {
         h.update(&m);
     }
