@@ -179,10 +179,15 @@ impl Default for StackingParams {
 /// How far a frame may be from the frame just before it to join its stack when it
 /// is not close to the stack as a whole (a burst: each frame next to the last, the
 /// stack drifting). Much smaller than [`StackingParams::max_distance`]: with both
-/// at 22 a slowly drifting sequence kept joining until the cap cut it, and stacks
+/// at 22 a slowly drifting sequence kept joining until a cap cut it (gone since #1026), and stacks
 /// came out as runs of 12 with different compositions in them (#580, JW
 /// 2026-09-12: stacks are to be VERY similar).
 const NEIGHBOUR: f32 = 6.0;
+
+/// How many times [`StackingParams::max_distance`] a frame joined by the neighbour rule may be from its stack as a whole (#1026:
+/// with no cap on a stack's size this is what keeps a slow drift, each step small, from chaining into one stack; the tech lead's
+/// starting value, to be moved only by what the stack_stats run on real collections shows).
+const DRIFT_REACH: f32 = 2.0;
 
 /// Is this a media file we group? Re-exported from `storylight_ingest`, which
 /// owns the one definition — this predicate had five copies across the
@@ -1141,49 +1146,9 @@ fn fingerprint_in(cache: &Path, p: &Path) -> Option<(Frame, Signature)> {
     ))
 }
 
-/// How many pictures a stack may hold by lookalike matching (JW, 2026-09-05: the
-/// point of a stack is to pick the best one, which is hard with 50; 2026-09-12:
-/// "really really close images, but no more than 12 ... even 10 here is too many
-/// so maybe I should have said 8", #580). A ceiling, not a chunk size: a run that
-/// outgrows it is cut where the look changes most ([`split_run`]), not at the cap,
-/// and a stack of true duplicates (everything within [`IDENTICAL`] of its centroid)
-/// may exceed it. The user can still merge stacks by hand. It counts pictures: an
-/// exposure bracket (3 raws and a JPG) is one.
-pub const MAX_STACK: usize = 8;
-
-/// Cut a run of pictures over [`MAX_STACK`] into parts of at most that many, each
-/// time at the step where the look changes most (the largest distance between
-/// neighbours; the step nearest the middle among equals, so a uniform drift halves),
-/// until every part fits or is a stack of true duplicates, which stays whole.
-fn split_run(run: Vec<Unit>) -> Vec<Vec<Unit>> {
-    let sigs: Vec<Signature> = run.iter().map(|u| u.rep).collect();
-    let c = centroid(&sigs);
-    if run.len() <= MAX_STACK || sigs.iter().all(|s| distance(&c, s) <= IDENTICAL) {
-        return vec![run];
-    }
-    let mid = run.len() as f32 / 2.0;
-    let (cut, _) = (1..run.len())
-        .map(|k| (k, distance(&sigs[k - 1], &sigs[k])))
-        .max_by(|a, b| {
-            let equal = std::cmp::Ordering::Equal;
-            a.1.partial_cmp(&b.1)
-                .unwrap_or(equal)
-                .then_with(|| (b.0 as f32 - mid).abs().partial_cmp(&(a.0 as f32 - mid).abs()).unwrap_or(equal))
-        })
-        .expect("a run over the cap has steps");
-    let mut run = run;
-    let tail = run.split_off(cut);
-    let mut parts = split_run(run);
-    parts.extend(split_run(tail));
-    parts
-}
-
-/// "Basically identical", on the same 0..64 scale as `max_distance` (12).
-const IDENTICAL: f32 = 4.0;
-
 /// One thing the clustering places: a loose frame, or a whole exposure bracket
 /// (HDR WP2). A bracket is one picture, so it is placed as one: by its Base
-/// frame's look, never split across stacks, counting once toward `MAX_STACK`.
+/// frame's look, never split across stacks, counting as one picture.
 struct Unit {
     /// In capture order; one member for a loose frame.
     members: Vec<(Frame, Signature)>,
@@ -1258,6 +1223,18 @@ fn cluster_with_reps_at(
     params: &StackingParams,
     neighbour: f32,
 ) -> Vec<(Grouping, Vec<PictureRep>)> {
+    cluster_traced(dir, items, params, neighbour, None)
+}
+
+/// [`cluster_with_reps_at`], and with `trace` given each decision of the two passes is written to it as a line (which frame, the
+/// distances it was judged by, and what was decided): for `examples/stack_trace.rs`, to say why a frame is or is not in a stack.
+fn cluster_traced(
+    dir: &str,
+    items: Vec<(Frame, Signature)>,
+    params: &StackingParams,
+    neighbour: f32,
+    mut trace: Option<&mut Vec<String>>,
+) -> Vec<(Grouping, Vec<PictureRep>)> {
     let units = collapse_brackets(items);
 
     let threshold = params.max_distance as f32;
@@ -1274,12 +1251,33 @@ fn cluster_with_reps_at(
                     false
                 } else {
                     // Close to the stack as a whole, or very close to the frame
-                    // just before it (a burst) — either is enough, so one odd
-                    // frame cannot split a run, but a drift cannot chain.
-                    distance(&centroid(sigs), &unit.rep) <= threshold || distance(&prev.rep, &unit.rep) <= neighbour
+                    // just before it (a burst) and still within twice that of the
+                    // stack as a whole: either is enough, so one odd frame cannot
+                    // split a run. There is no cap on how many pictures a stack
+                    // holds (#1026), so the second bound is what stops a drift:
+                    // each step is small, but the stack's look has to stay put.
+                    let from_stack = distance(&centroid(sigs), &unit.rep);
+                    let from_prev = distance(&prev.rep, &unit.rep);
+                    let join = from_stack <= threshold || (from_prev <= neighbour && from_stack <= threshold * DRIFT_REACH);
+                    if let Some(t) = trace.as_deref_mut() {
+                        let why = if join {
+                            "joins the run"
+                        } else if from_prev <= neighbour {
+                            "starts a run: close to the frame before but over twice the centroid reach from the run"
+                        } else {
+                            "starts a run: over the centroid reach from the run and over the neighbour reach from the frame before"
+                        };
+                        t.push(format!("pass1 {} {} to-frame-before {:.1} to-run-centroid {:.1} ({} in the run): {}", unit.members[0].0.filename, unit.members[0].0.captured, from_prev, from_stack, sigs.len(), why));
+                    }
+                    join
                 }
             }
-            _ => false,
+            _ => {
+                if let Some(t) = trace.as_deref_mut() {
+                    t.push(format!("pass1 {} {} starts a run (first, or after a gap in time)", unit.members[0].0.filename, unit.members[0].0.captured));
+                }
+                false
+            }
         };
         if !joins {
             runs.push(Vec::new());
@@ -1288,24 +1286,15 @@ fn cluster_with_reps_at(
         run_sigs.last_mut().unwrap().push(unit.rep);
         runs.last_mut().unwrap().push(unit);
     }
-    // A run over the cap is cut where the look changes most, not at the cap.
-    let runs: Vec<Vec<Unit>> = runs.into_iter().flat_map(split_run).collect();
-    let run_sigs: Vec<Vec<Signature>> = runs.iter().map(|r| r.iter().map(|u| u.rep).collect()).collect();
 
     // --- pass 2: merge lookalike runs that are near each other in time ----
     // This is what lets a stack hold non-consecutive frames: you turn away and
     // come back to the same subject, and both runs land in one stack.
     let cents: Vec<Signature> = run_sigs.iter().map(|s| centroid(s)).collect();
     let mut parent: Vec<usize> = (0..runs.len()).collect();
-    let mut size: Vec<usize> = runs.iter().map(|r| r.len()).collect(); // by root
-    // A run of true duplicates (every member basically identical to its
-    // centroid) may grow past the cap; one with variety may not, even if its
-    // centroid happens to match another's.
-    let mut tight: Vec<bool> = run_sigs
-        .iter()
-        .zip(&cents)
-        .map(|(sigs, c)| sigs.iter().all(|s| distance(c, s) <= IDENTICAL))
-        .collect(); // by root
+    // Every picture's signature in each group (by root): a run joins a group by the look of the whole group, not of one of its runs,
+    // so a chain of runs each near the next cannot become one stack (#1026: there is no cap to stop it).
+    let mut group_sigs: Vec<Vec<Signature>> = run_sigs.clone();
     fn find(parent: &mut Vec<usize>, i: usize) -> usize {
         if parent[i] != i {
             let r = find(parent, parent[i]);
@@ -1325,10 +1314,25 @@ fn cluster_with_reps_at(
             let d = distance(&cents[i], &cents[j]);
             if d <= threshold {
                 let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
-                if ri != rj && (size[ri] + size[rj] <= MAX_STACK || (d <= IDENTICAL && tight[ri] && tight[rj])) {
+                let group_d = if ri != rj { distance(&centroid(&group_sigs[ri]), &centroid(&group_sigs[rj])) } else { 0.0 };
+                if let Some(t) = trace.as_deref_mut() {
+                    let what = if ri == rj { "already one group" } else if group_d <= threshold { "merged" } else { "kept apart: the groups' centroids are over the reach" };
+                    t.push(format!(
+                        "pass2 run of {} ({}) and run of {} ({}): run centroids {:.1} apart, groups' centroids {:.1}: {}",
+                        runs[i][0].members[0].0.filename, runs[i].len(), runs[j][0].members[0].0.filename, runs[j].len(), d, group_d, what
+                    ));
+                }
+                if ri != rj && group_d <= threshold {
                     parent[ri] = rj;
-                    size[rj] += size[ri];
-                    tight[rj] = tight[rj] && tight[ri];
+                    let moved = std::mem::take(&mut group_sigs[ri]);
+                    group_sigs[rj].extend(moved);
+                }
+            } else if d <= threshold * DRIFT_REACH {
+                if let Some(t) = trace.as_deref_mut() {
+                    t.push(format!(
+                        "pass2 run of {} ({}) and run of {} ({}): run centroids {:.1} apart: over the reach, not joined",
+                        runs[i][0].members[0].0.filename, runs[i].len(), runs[j][0].members[0].0.filename, runs[j].len(), d
+                    ));
                 }
             }
         }
@@ -2656,6 +2660,26 @@ pub fn stack_stats_probe(dir: &str, max_distance: u32, neighbour: Option<f32>) -
         .collect()
 }
 
+/// For the `stack_trace` example (#1026): the folder clustered as [`stack_stats_probe`] does, and the decisions of both passes as lines of
+/// text (which frame, the distances it was judged by, what was decided). Not used by the app.
+#[doc(hidden)]
+pub fn stack_trace_probe(dir: &str) -> Vec<String> {
+    let paths: Vec<PathBuf> = walkdir::WalkDir::new(dir)
+        .max_depth(1)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file() && is_media(e.path()))
+        .map(|e| e.into_path())
+        .collect();
+    let items: Vec<(Frame, Signature)> = index_pool().install(|| paths.par_iter().filter_map(fingerprint_one).collect());
+    let mut lines = Vec::new();
+    let out = cluster_traced(dir, items, &StackingParams::default(), NEIGHBOUR, Some(&mut lines));
+    for (g, reps) in out {
+        lines.push(format!("stack of {} pictures: {}", reps.len(), g.frames.iter().map(|f| f.filename.as_str()).collect::<Vec<_>>().join(" ")));
+    }
+    lines
+}
+
 /// For tests outside this crate: store `s` as the frame's people and face
 /// detections, as a detector run would ([`analysis`]'s record). Not used by
 /// the app.
@@ -2975,14 +2999,61 @@ mod stacking_key_tests {
         assert_eq!(run_of(50, |_| Signature::default()), vec![50]);
     }
 
-    /// Frames that are alike (within the grouping threshold) but not duplicates
-    /// stop joining a stack once it holds MAX_STACK.
+    /// #1026 (JW 2026-11-29: "get rid of that number"). A burst of 30 near-duplicates, each a small jitter of one look (no frame
+    /// more than 4.8 from another), is ONE stack: there is no ceiling on how many alike pictures a stack holds.
     #[test]
-    fn similar_frames_stop_joining_at_the_cap() {
-        // Two looks ~12 apart on the 0..64 scale, alternating.
-        let sizes = run_of(30, |i| Signature { dhash: if i % 2 == 0 { 0 } else { (1u64 << 20) - 1 }, color: [0; 48] });
-        assert_eq!(sizes.iter().sum::<usize>(), 30);
-        assert!(sizes.iter().all(|&n| n <= MAX_STACK), "{sizes:?}");
+    fn a_burst_of_thirty_near_duplicates_is_one_stack() {
+        let sizes = run_of(30, |i| Signature { dhash: if i % 2 == 0 { 0 } else { (1u64 << 8) - 1 }, color: [0; 48] });
+        assert_eq!(sizes, vec![30]);
+    }
+
+    /// #1026. Twenty alike frames and then a clearly different scene are two stacks, cut at the scene change (not at 8, not in
+    /// the middle of the twenty).
+    #[test]
+    fn twenty_alike_frames_then_another_scene_are_two_stacks() {
+        let sizes = run_of(26, |i| {
+            if i < 20 {
+                Signature { dhash: if i % 2 == 0 { 0 } else { (1u64 << 8) - 1 }, color: [0; 48] }
+            } else {
+                look_y()
+            }
+        });
+        assert_eq!(sizes, vec![20, 6]);
+    }
+
+    /// #1026. With no cap, only the look stops a stack. A steady drift from one scene to a clearly different one (40 frames, each
+    /// about 1.6 further along the 0..64 scale, the two ends about 62 apart) must not chain into one stack through the neighbour
+    /// rule (each step is far under its reach of 6) or through pass 2 (each run's centroid is within reach of the next): it breaks
+    /// where the look has left the stack. Where it breaks is printed.
+    #[test]
+    fn a_slow_drift_between_two_scenes_still_breaks_into_stacks() {
+        let sizes = run_of(40, |i| Signature { dhash: (1u64 << ((i * 8 / 5).min(63))) - 1, color: [i as u8; 48] });
+        eprintln!("40-frame drift breaks as {sizes:?}");
+        assert_eq!(sizes.iter().sum::<usize>(), 40);
+        assert!(sizes.len() >= 2, "one chained stack: {sizes:?}");
+        assert!(sizes[0] >= 10, "the first stack is not cut early: {sizes:?}");
+    }
+
+    /// #1026, pass 2. Four runs, each 10 along from the last (alike enough to pair: within 12) but the ends 30 apart, a gap of
+    /// time between them: the pairs may join, the whole chain must not (a group is judged by all its pictures, not by one run).
+    #[test]
+    fn runs_that_are_each_near_the_next_do_not_chain_in_pass_two() {
+        let look = |k: i64| Signature { dhash: (1u64 << (17 * k)) - 1, color: [0; 48] }; // 10.2 apart each
+        let items: Vec<(Frame, Signature)> = (0..4)
+            .flat_map(|k| (0..3).map(move |i| (k, i)))
+            .map(|(k, i)| {
+                let name = format!("IMG_{k}{i}.CR3");
+                (frame(&name, 1_000 + k * 130 + i, true, None), look(k))
+            })
+            .collect();
+        let gs = cluster_items("c:/x", items, &StackingParams::default());
+        let sizes: Vec<usize> = gs.iter().map(|g| g.frames.len()).collect();
+        assert!(gs.len() >= 2, "one chained stack: {sizes:?}");
+        assert!(
+            !gs.iter().any(|g| g.frames.iter().any(|f| f.filename == "IMG_00.CR3") && g.frames.iter().any(|f| f.filename == "IMG_30.CR3")),
+            "the ends joined through the middle: {:?}",
+            gs.iter().map(names).collect::<Vec<_>>()
+        );
     }
 
     /// #580. Stacks are VERY similar: two looks 16 apart on the 0..64 scale (a
@@ -2997,45 +3068,18 @@ mod stacking_key_tests {
         assert_eq!(sizes, vec![3, 3], "alike frames only");
     }
 
-    /// #580 step 3. A run that outgrows the cap (a burst chained frame to frame) is
-    /// cut where the look changes most, not at the cap: 20 frames, 1.8 apart but for
-    /// one step of 4.8 between the 10th and the 11th, make stacks that end at that
-    /// step, none over the cap. The cap used to cut at 12 and start again, so the
-    /// step fell in the middle of a stack.
-    #[test]
-    fn a_run_over_the_cap_is_cut_where_the_look_changes_most() {
-        let sig = |i: i64| {
-            let bits = if i < 10 { 3 * i } else { 27 + 8 + 3 * (i - 10) };
-            Signature { dhash: (1u64 << bits) - 1, color: [0; 48] }
-        };
-        let items: Vec<(Frame, Signature)> = (0..20)
-            .map(|i| {
-                let name = format!("IMG_{i:03}.CR3");
-                (frame(&name, 1_000 + i, true, None), sig(i))
-            })
-            .collect();
-        let gs = cluster_items("c:/x", items, &StackingParams::default());
-        let sizes: Vec<usize> = gs.iter().map(|g| g.frames.len()).collect();
-        assert_eq!(sizes.iter().sum::<usize>(), 20, "{sizes:?}");
-        assert!(sizes.iter().all(|&n| n <= MAX_STACK), "{sizes:?}");
-        let together = gs.iter().any(|g| {
-            g.frames.iter().any(|f| f.filename == "IMG_009.CR3") && g.frames.iter().any(|f| f.filename == "IMG_010.CR3")
-        });
-        assert!(!together, "the biggest step is between 9 and 10: {:?}", gs.iter().map(names).collect::<Vec<_>>());
-    }
-
     /// #580. A burst, each frame a nudge from the last (about 2.4 apart), stays one
     /// stack although its ends are 20 apart: the neighbour rule keeps it together.
     #[test]
     fn a_burst_of_near_duplicates_stays_one_stack_though_its_ends_differ() {
         let burst = |n: i64| run_of(n, |i| Signature { dhash: (1u64 << (4 * i)) - 1, color: [0; 48] });
-        assert_eq!(burst(MAX_STACK as i64), vec![MAX_STACK], "a burst up to the cap is one stack");
-        assert_eq!(burst(10), vec![5, 5], "a longer one is halved at the cap, not cut 8 and 2");
+        assert_eq!(burst(8), vec![8]);
+        assert_eq!(burst(10), vec![10], "a longer one is still one stack (#1026)");
     }
 
     /// #580. A drift, each frame about 8 from the last (13 bits of the hash), cannot
     /// chain into one stack: 8 is further than the neighbour rule's reach, so a
-    /// stack ends where the look has left it. It used to chain, to the cap.
+    /// stack ends where the look has left it.
     #[test]
     fn a_drift_does_not_chain_into_one_stack() {
         let sizes = run_of(5, |i| Signature { dhash: (1u64 << (13 * i)) - 1, color: [0; 48] });
@@ -3137,33 +3181,24 @@ mod stacking_key_tests {
         ids.len()
     }
 
-    /// MAX_STACK brackets of alike-but-not-identical sets make one stack (4 files
-    /// each); one more makes two, cut in the middle (the cap counts pictures, not
-    /// files, and cuts where the look changes, not at the cap).
+    /// #1026. Twelve brackets of alike-but-not-identical sets (4 files each) make ONE stack of 48 files, and loose frames
+    /// alike to them join it: no ceiling on pictures, of either kind.
     #[test]
-    fn max_stack_counts_pictures_not_files() {
+    fn many_alike_brackets_are_one_stack() {
         let set = |n: i64| {
             let sig = if n % 2 == 0 { look_x() } else { look_near_x() };
             bracketed(&format!("B{n:02}"), 1_000 + n * 10, true, sig, sig)
         };
-        let sizes = |n: i64| {
-            let items: Vec<_> = (0..n).flat_map(set).collect();
-            cluster_items("c:/x", items, &StackingParams::default()).iter().map(|g| g.frames.len()).collect::<Vec<_>>()
-        };
-        assert_eq!(sizes(MAX_STACK as i64), vec![4 * MAX_STACK]);
-        let mut s = sizes(MAX_STACK as i64 + 1);
-        s.sort();
-        assert_eq!(s.len(), 2, "{s:?}");
-        assert_eq!(s.iter().sum::<usize>(), 4 * (MAX_STACK + 1), "{s:?}");
-        assert!(s.iter().all(|&n| n <= 4 * MAX_STACK), "{s:?}");
-        assert!(s[0] >= 4 * (MAX_STACK / 2 - 1), "cut near the middle, not into 8 and 1: {s:?}");
+        let items: Vec<_> = (0..12).flat_map(set).collect();
+        let sizes: Vec<usize> =
+            cluster_items("c:/x", items, &StackingParams::default()).iter().map(|g| g.frames.len()).collect();
+        assert_eq!(sizes, vec![48]);
 
-        // The cap counts loose frames in the same units.
         let mut items: Vec<_> = (0..10).flat_map(set).collect();
         items.extend((0..5).map(|i| loose(&format!("L{i}"), 1_200 + i * 10, if i % 2 == 0 { look_x() } else { look_near_x() })));
         let gs = cluster_items("c:/x", items, &StackingParams::default());
-        assert!(gs.len() >= 2, "{:?}", gs.iter().map(names).collect::<Vec<_>>());
-        assert!(gs.iter().all(|g| pictures(g) <= MAX_STACK), "{:?}", gs.iter().map(pictures).collect::<Vec<_>>());
+        assert_eq!(gs.len(), 1, "{:?}", gs.iter().map(names).collect::<Vec<_>>());
+        assert_eq!(pictures(&gs[0]), 15);
     }
 
     /// The scan clusters every second or so while frames are still arriving: a

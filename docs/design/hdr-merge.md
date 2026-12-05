@@ -120,7 +120,7 @@ section 9).
 | Stack drawer | [library.js](../../ui/library.js): `bracketMap`, `loadBrackets`, `drawerFrames`, `bracketBadge` | A bracket shows as its base frame with an `HDR 3+1` badge (top centre). The badge toggles the other frames. Flagging a bracket flags all its frames (`withBracketMates`). |
 | Stack cover | `stackSheets` in library.js | The cover is the bracket's base, never a wing. |
 | Display-time fusion | `fuseBrackets` in library.js | Draft stacks that share a bracket are merged for display. **A stopgap, and a harmful one**: nothing is saved, hand-made stacks are skipped, and stored stacks still hold the split underneath. Measured 2026-09-05 on "Juniper Picnic 91, 2026" (a scan with the current clustering, brackets approximated by filename sets of four): clustering alone gives 41 stacks of at most 12, but every one of the 40 sets is spread across 3 or 4 stacks, because the dark, normal and bright exposures look different and cluster with their own kind. Fusing stacks that share a set then chains them into **3 stacks of 4, 20 and 137 frames**, which defeats the cap. Phase 1 replaces it; until then consider turning it off. |
-| Cluster cap | `MAX_STACK = 8`, `IDENTICAL = 4.0` in [lib.rs](../../crates/library/src/lib.rs) | A ceiling on a stack, in pictures (a bracket is one): a run that outgrows it is cut where the look changes most (`split_run`), a stack of true duplicates (all within `IDENTICAL` of its centroid) may exceed it. Was 12 and cut runs at the cap before #580 (2026-09-13). |
+| No cluster cap | `DRIFT_REACH = 2` in [lib.rs](../../crates/library/src/lib.rs) | A stack has no ceiling on its pictures (a bracket is one) since #1026 (JW 2026-11-29); a slow drift is kept from chaining by the centroid bounds: the neighbour way in needs the run's centroid within 2 x `max_distance`, and pass 2 joins by the whole group's centroid. The cap was 12 before #580 and 8 until #1026. |
 | Prototype | `C:\Users\jw\Downloads\hdr_merge_layout_demo.html` | Single-file demo with real photos embedded. Copy it into the repo if you want it versioned; it is not there yet. Also `hdr_merge_simulator.html` (the original, top layout, not height-fitted). |
 
 ## 4. The merge screen
@@ -275,7 +275,7 @@ Each phase ends in something JW can see. Do them in order unless noted.
   have yet. Decide where that comes from (read it during fingerprinting, or have
   the scan wait for the EXIF pass); this is the real design question of the phase.
 - Cluster brackets as **units**: a bracket's signature is its base frame's, and
-  the 12-photo cap (`MAX_STACK`) counts brackets, not files.
+  a stack counts brackets, not files (there is no cap since #1026).
 - Show the bracket on the collection's **stack tile** too (the badge exists only
   in the open stack today).
 - Remove `fuseBrackets` once the data is right. Existing saved stacks that split a

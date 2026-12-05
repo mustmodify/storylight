@@ -27,6 +27,7 @@ const MASK_LOCALS = [
   { k: "tint", label: "Tint", min: -100, max: 100, step: 1 },
   { k: "saturation", label: "Saturation", min: -100, max: 100, step: 1 },
   { k: "vibrance", label: "Vibrance", min: -100, max: 100, step: 1 },
+  { k: "hue", label: "Hue", min: -180, max: 180, step: 1, tip: "turn the colour of what the mask selects round the colour wheel, keeping its brightness and richness (degrees)" },
   { k: "texture", label: "Texture", min: -100, max: 500, step: 1 },
   { k: "clarity", label: "Clarity", min: -100, max: 100, step: 1 },
   { k: "smooth", label: "Smooth", min: 0, max: 100, step: 1, tip: "flatten creases and broad ridges in what the mask selects (paper backdrop, floor), keeping the grain, the colour and the light falloff" },
