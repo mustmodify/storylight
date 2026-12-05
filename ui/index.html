@@ -1110,10 +1110,16 @@
     .wait-card { position: fixed; right: 16px; bottom: 16px; width: 280px; z-index: calc(var(--z-popover) + 1); background: var(--panel, #1c1c22); color: var(--text, #e8e8e8); border: 1px solid var(--line, #3a3a44); border-radius: 8px; padding: 10px 12px; box-shadow: 0 8px 24px #0009; font-size: 12px; opacity: 0; transform: translateY(10px); transition: opacity .25s, transform .25s; pointer-events: none; }
     .wait-card.on { opacity: 1; transform: none; pointer-events: auto; }
     .wait-card[hidden] { display: none; }
-    .wait-card .wc-row { display: flex; gap: 8px; align-items: baseline; margin: 3px 0; }
-    .wait-card .wc-what { flex: 1 1 auto; }
-    .wait-card .wc-state, .wait-card .wc-time { color: var(--muted, #9aa); font-variant-numeric: tabular-nums; }
-    .wait-card .wc-row.warn .wc-what { color: #f0b060; }
+    /* #1029: the card's rows are a grid of icon / label (wraps in its own column) / time; the warning has no icon and starts at the card's left edge, in the top section */
+    .wait-card .wc-row { display: grid; grid-template-columns: 14px 1fr auto; gap: 8px; align-items: baseline; margin: 3px 0; }
+    .wait-card .wc-icon { color: var(--muted, #9aa); text-align: center; }
+    .wait-card .wc-row.done .wc-icon { color: var(--accent, #b98cff); }
+    .wait-card .wc-row.failed, .wait-card .wc-row.slow { color: #f0b060; }
+    .wait-card .wc-time { color: var(--muted, #9aa); font-variant-numeric: tabular-nums; }
+    .wait-card .wc-warning { margin: 0 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line, #3a3a44); color: #f0b060; }
+    .wait-card .wc-warning[hidden] { display: none; }
+    .wait-card .wc-warn { margin: 2px 0; }
+    .wait-card .wc-ok { margin-left: 8px; }
     .wait-card .wc-health { margin-top: 6px; color: var(--muted, #9aa); min-height: 1lh; }
     .wait-card .wc-actions { display: flex; gap: 6px; margin-top: 8px; }
     @media (prefers-reduced-motion: reduce) { .wait-card { transition: opacity .25s; transform: none; } }
@@ -2951,6 +2957,8 @@
   <script src="./marks.js"></script>
   <script src="./auto-pending.js"></script>
   <script src="./processing.js"></script>
+  <script src="./status.js"></script>
+  <script src="./status-card.js"></script>
   <script src="./waitcard.js"></script>
   <script src="./hdr.js"></script>
   <script src="./export.js"></script>
