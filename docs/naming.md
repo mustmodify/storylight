@@ -17,9 +17,17 @@ what was decided"). Rust and JS function, type, constant and module names
 follow the conventions (§2, §4) without asking. Each new one goes on the list
 in §7, so JW can review what was decided.
 
+**Everyday words don't wait either** (JW 2026-11-29, store 232: "I said I
+wanted to be involved in word choice but I meant for the important, reused
+pieces of the code, not every menu. Go ahead and pick things. I'll let you know
+if it's an issue."). Menu items, labels, help lines, setting labels, card and
+toast text: the Tech Lead picks them, following §2 (grep first, one word one
+concept), and lists the new ones in §7 so JW can review them.
+
 **These still go to JW first:** a new large concept (a new kind of thing in the
-app, like stack, Winnow or draft), and anything user-visible: a label, a
-command, an MCP tool, a setting, or a bus topic. Ask as a question before it is
+app, like stack, Winnow or draft), and the important, reused names: the app's
+own nouns (stack, collection, look, vibe, place), and names many screens,
+commands or MCP tools share. Ask as a question before it is
 built: one question at a time, with a number from the Code Reviewer, a line on
 what the thing does, and the grep result (below). Until he answers, use a
 working name and say it is one. When JW asks for options, give them, each

@@ -358,6 +358,19 @@ fn linear_from_oklab(lab: vec3<f32>) -> vec3<f32> {
     );
 }
 
+// A mask's Hue (#938; masks.rs rotate_hue is the CPU twin): the colour's OKLCH hue turned by `deg` degrees, lightness and chroma kept. 0 is skipped outright,
+// so a picture with no Hue anywhere draws the bytes it always drew.
+fn hue_rotate(c: vec3<f32>, deg: f32) -> vec3<f32> {
+    if (abs(deg) < 0.0001) {
+        return c;
+    }
+    let lab = oklab_from_linear(max(c, vec3<f32>(0.0)));
+    let k = radians(deg);
+    let cs = cos(k);
+    let sn = sin(k);
+    return max(linear_from_oklab(vec3<f32>(lab.x, lab.y * cs - lab.z * sn, lab.y * sn + lab.z * cs)), vec3<f32>(0.0));
+}
+
 // A band's value from a pair of rows: bands 0..3 are in the first, 4..7 in the second.
 fn hsl_band_value(a: vec4<f32>, b: vec4<f32>, i: u32) -> f32 {
     return select(b[i - 4u], a[i], i < 4u);
@@ -719,7 +732,7 @@ struct MaskBlock {
     l2: vec4<f32>, // whites, blacks, temp, tint
     l3: vec4<f32>, // saturation, vibrance, texture, clarity
     comps: array<vec4<f32>, 32>,
-    l4: vec4<f32>, // smooth (#907: read by the smooth field's pass, not by the per-pixel adds)
+    l4: vec4<f32>, // x: smooth (#907: read by the smooth field's pass, not by the per-pixel adds), y: hue (#938, degrees)
 }
 struct MaskSet {
     blocks: array<MaskBlock, 16>,
@@ -764,9 +777,9 @@ fn raster_alpha_hi(slot: i32, p: vec2<f32>, size: vec2<f32>) -> f32 {
 // What the masks add to the global sliders at this pixel.
 struct LocalAdj {
     ev: f32, contrast: f32, hi: f32, sh: f32, wh: f32, bl: f32,
-    temp: f32, tint: f32, sat: f32, vib: f32, tex: f32, cla: f32, smooth_w: f32,
+    temp: f32, tint: f32, sat: f32, vib: f32, tex: f32, cla: f32, smooth_w: f32, hue: f32,
 }
-var<private> G_LOCAL: LocalAdj = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+var<private> G_LOCAL: LocalAdj = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 // What the range masks read of this pixel (see apply_masks): luminance, hue in degrees, saturation.
 var<private> G_MASK_V: f32 = 0.0;
 var<private> G_MASK_H: f32 = 0.0;
@@ -951,7 +964,7 @@ fn mask_alpha(i: u32, v: f32, h: f32, s: f32) -> f32 {
 // pixel's colour after the global white balance and Exposure, as the screen encodes it (luminance, hue,
 // saturation): a range mask does not move when its own local sliders change the pixel.
 fn apply_masks(raw: vec3<f32>) {
-    G_LOCAL = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    G_LOCAL = LocalAdj(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     let n = min(u32(params.masks.x), 16u);
     if (n == 0u) {
         return;
@@ -983,6 +996,7 @@ fn apply_masks(raw: vec3<f32>) {
             G_LOCAL.tex = G_LOCAL.tex + a * b.l3.z;
             G_LOCAL.cla = G_LOCAL.cla + a * b.l3.w;
             G_LOCAL.smooth_w = G_LOCAL.smooth_w + a * b.l4.x;
+            G_LOCAL.hue = G_LOCAL.hue + a * b.l4.y;
         }
     }
 }
@@ -1171,6 +1185,7 @@ fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
     c = color_boost(c, select(params.orient_wb_sat.w + G_LOCAL.sat, 0.0, raw_look), select(params.vib_tone.x + G_LOCAL.vib, 0.0, raw_look));
     // (A raw's HSL and colour grading run in `display_encode`, after its look, next to its Saturation and Vibrance.)
     if (!raw_look) {
+        c = hue_rotate(c, G_LOCAL.hue);
         c = hsl_grade(c);
     }
     return max(c, vec3<f32>(0.0));
@@ -1256,6 +1271,7 @@ fn display_encode(c: vec3<f32>) -> vec3<f32> {
             + lr_effect(LR_ROW_CONTRAST, params.ev_contrast.y + G_LOCAL.contrast, yb);
         col = lr_lift(col, lift);
         col = lr_colour(col, params.vib_tone.x + G_LOCAL.vib, params.orient_wb_sat.w + G_LOCAL.sat);
+        col = hue_rotate(col, G_LOCAL.hue);
         col = hsl_grade(col);
         // The parametric curve, on the tone the pixel now has (a JPEG's runs in `graded_color`, where its tone already is the displayed one) (#489)
         col = parametric_curve(col, params.blacks_curve.y, params.blacks_curve.z, params.blacks_curve.w, params.curve_vig.x);
