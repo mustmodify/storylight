@@ -1,4 +1,4 @@
-//! The 18 tools of the MCP server that are not commands of [`super::COMMANDS`] (#988 sha 4): each answers from the app's own state through an arm
+//! The 20 tools of the MCP server that are not commands of [`super::COMMANDS`] (#988 sha 4): each answers from the app's own state through an arm
 //! of `mcp.rs`'s `tools/call` match (a screen, a render, a contact sheet), so it is no row, but it states what it reads and writes
 //! the way a row does. The tool's name, description and argument schema are written here once; `crates/mcp-proxy/tools.json` (which the relay
 //! compiles in as its while-the-app-is-down fallback) is what [`tools_json`] writes, and a test makes the file equal it, so the two cannot drift.
@@ -32,6 +32,19 @@ pub fn tools_json() -> serde_json::Value {
 }
 
 pub const TOOLS: &[McpTool] = &[
+    McpTool {
+        name: "processing_start",
+        about: r"Put a 'processing' cover over a photo while you work on it: the person sees the photo blurred with a label (by default 'Storylight is working on this photo', or your `label`) instead of watching it change, and can close it with a click on its x or Esc. Leave collection_id and filename out to cover the photo open in the app. Call processing_end when you are done; the cover also comes down by itself two minutes after your last processing call, so renew it with another processing_start on a long job. If the person closed the cover, your next call says so and raises nothing: carry on without it. No photo and no edit is touched, and the app stays usable under the cover. The person can turn the cover off in Settings; then this does nothing and says so.",
+        params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo's filename within the collection."},"label":{"type":"string","description":"What to say over the photo instead of the default (a few words, shown as plain text)."}},"required":["collection_id","filename"],"additionalProperties":false}"#,
+        effects: Effects::WINDOW_ONLY,
+    },
+    McpTool {
+        name: "processing_end",
+        about: r"Take the 'processing' cover down (see processing_start). Safe to call when none is up. If the person closed the cover meanwhile, the reply says so.",
+        params: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+        effects: Effects::WINDOW_ONLY,
+    },
+
     McpTool {
         name: "screen_get",
         about: r"Report which screen the running Storylight app is currently showing: 'welcome' (Home), 'import', 'collections' (the library root list), 'collection' (one collection open), 'stack' (a stack drawer open over a collection; the answer then says which part, after the detail: 'stack (Elk Falls): drawer' (just the drawer), ': preview' (the picture beside the drawer), ': full view', ': winnow' or ': shortlist'), 'develop', 'analysis' (the measurements of the open photo), 'hdr' (the merge screen of an exposure bracket), or 'dev' (the dev-mode tab that lists todos, claims and status posts). Returns 'unknown' with the reason when the app is not running or has not reported yet. Under the screen it says where the user is: the open collection (name and collection_id), the open stack, the photo in front (the CURRENT photo: a per-photo tool such as develop_get, histogram_get or frame_render called with collection_id and filenames left out acts on it) and the selected photos (a count and the first names). A locked collection that is shut is named and nothing more.",

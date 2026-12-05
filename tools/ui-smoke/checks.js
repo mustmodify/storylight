@@ -1709,6 +1709,30 @@
       fullView.cx = 0.25;
       fullView.level = 2;
       ok("...a write to the object's index, level or centre is a write to the store", SL.getState().view.library.full.cx === 0.25 && SL.getState().view.library.full.level === 2 && fullView.cx === 0.25);
+      // the "processing" cover over the photo shown in full-view (#939): over the photo's box, Esc closes it first and leaves full-view alone
+      try {
+        const emitP = (payload) => window.__SL_EMIT("bus://message", { topic: "processing.changed", payload, origin: "backend" });
+        const cov = () => document.getElementById("processing-cover-layer");
+        const showing = () => !!cov() && !cov().hidden;
+        emitP({ path: "E:/x/a.cr3", label: null, gen: 1, ttl_ms: 120000 });
+        paintProcessing();
+        ok("a cover on another photo is not over this one", !showing());
+        emitP({ path: "e:\\x\\B.CR3", label: "Fixing the sky", gen: 2, ttl_ms: 120000 });
+        paintProcessing();
+        ok("a cover on the photo shown (spelled another way) is over full-view, with the agent's label", showing() && processingShown() === "full" && cov().querySelector(".pc-label").textContent === "Fixing the sky", cov() && cov().outerHTML.slice(0, 200));
+        const fvr = document.getElementById("fullview").getBoundingClientRect(), cr = cov().getBoundingClientRect();
+        ok("...laid over the sheet's whole box", Math.abs(cr.width - fvr.width) < 1 && Math.abs(cr.height - fvr.height) < 1);
+        ok("...it takes no clicks but its x", getComputedStyle(cov()).pointerEvents === "none" && getComputedStyle(cov().querySelector(".pc-close")).pointerEvents === "auto");
+        press("Escape");
+        ok("Esc closes the cover and does not leave full-view", !showing() && !processingUp() && fullViewIsOpen(), JSON.stringify({ showing: showing(), up: processingUp(), fv: fullViewIsOpen(), shown: processingShown() }));
+        ok("...and the backend is told, so the agent's next call hears of it", window.__SL_CALLS.some((c) => c.cmd === "processing_close"));
+        const lv0 = fullView.level;
+        press("Escape");
+        ok("...and the next Esc is full-view's own again (it zooms out first, then leaves)", !fullViewIsOpen() || fullView.level !== lv0, `${fullViewIsOpen()} ${lv0} -> ${fullViewIsOpen() ? fullView.level : "-"}`);
+        fullViewOpen("E:/x/b.cr3", g);
+      } catch (e) {
+        results.push({ name: "processing cover in full-view (threw)", pass: false, detail: String((e && e.stack) || e) });
+      }
       press("Enter");
       ok("closing it clears the store's full-view", SL.getState().view.library.full === null, JSON.stringify(SL.getState().view.library.full));
       fullViewOpen("E:/x/b.cr3", g);
@@ -1990,7 +2014,8 @@
       host.querySelector('[data-mask-new="luminance"]').click(); settleMasks();
       ok("The Brightness tile makes a brightness-range mask and opens it in the photo's edit: the highlights, with a soft edge, nothing adjusted yet",
         developState.masks.length === 1 && developState.masks[0].components[0].kind === "luminance" && developState.masks[0].components[0].lo === 50 && developState.masks[0].amount === 100 && Object.values(developState.masks[0].local).every((v) => v === 0), JSON.stringify(developState.masks));
-      ok("...drawn as a card with its range and local sliders, and the tab's dot is on", host.querySelectorAll(".mask-card").length === 1 && host.querySelectorAll("[data-lk]").length === 13 && !!host.querySelector("[data-lk=smooth]") && host.querySelector("[data-lk=smooth]").min === "0" && host.querySelectorAll("[data-ck]").length >= 4 && tabDirty("masks"));
+      ok("...drawn as a card with its range and local sliders, and the tab's dot is on", host.querySelectorAll(".mask-card").length === 1 && host.querySelectorAll("[data-lk]").length === 14 && !!host.querySelector("[data-lk=smooth]") && host.querySelector("[data-lk=smooth]").min === "0" && host.querySelectorAll("[data-ck]").length >= 4 && tabDirty("masks"));
+      ok("#938: a mask has a Hue slider of -180 to 180 degrees, among the colour sliders", (() => { const hue = host.querySelector("[data-lk=hue]"), ks = [...host.querySelectorAll("[data-lk]")].map((e) => e.dataset.lk); return !!hue && hue.min === "-180" && hue.max === "180" && ks.indexOf("hue") > ks.indexOf("saturation") && ks.indexOf("hue") < ks.indexOf("texture"); })());
 
       const first = developState.masks;
       const slider = (attr, key) => host.querySelector(`[data-${attr}="${key}"]`);
@@ -8240,7 +8265,7 @@
       const homes = {
         "lib-root": "import", tmpl: "import", gap: "import", verify: "import", "show-flag-in-preview": "organize", "advance-on-flag": "culling", "hdr-confirm-undo": "develop", "store-auto-training": "develop", "auto-runs-delete": "develop",
         "tech-order-editor": "develop", "rcd-preview-view": "quality", "rcd-develop": "quality", "rcd-export": "quality", "export-folder": "export", "palette-edge": "keyboard", "xmp-sidecars": "integrations",
-        "lensfun-folder": "integrations", "claude-setup": "integrations", "dev-mode": "advanced", "dev-repo": "advanced", "dev-wt-root": "advanced", "dev-max-builds": "advanced",
+        "lensfun-folder": "integrations", "claude-setup": "integrations", "dev-mode": "advanced", "dev-repo": "advanced", "dev-wt-root": "advanced", "dev-max-builds": "advanced", "processing-cover": "advanced",
       };
       const wrong = Object.entries(homes).filter(([id, sec]) => where(id).join() !== sec).map(([id]) => `${id}: ${where(id)}`);
       ok("every setting is in exactly one section, the one it was given", wrong.length === 0, wrong.join("; "));
@@ -12376,6 +12401,14 @@
         const names = [...document.querySelectorAll("#health-dropdown .hd-name")].map((e) => e.textContent.trim());
         ok("#993: the health menu's graphics row is 'Graphics memory', not 'GPU'", names.includes("Graphics memory") && !names.includes("GPU"), JSON.stringify(names));
         ok("#993: ...and the hover text says Graphics memory", /Graphics memory \u2014/.test($("health-label").title) && !/GPU/.test($("health-label").title), $("health-label").title);
+        // #1008 (JW 291a): the CPU row says how much of the processor is Storylight's and how much is other programs'
+        const sub8 = (p, d) => ({ score: { points: p }, detail: d });
+        updateHealthPill({ score: 1.0, health: { processor: sub8(1.0, "80% busy across 12 cores"), memory: sub8(3.4, "ok"), disk_free: sub8(3.9, "ok"), vram_pressure: sub8(3.5, "ok"), cpu: { busy: 80, own: 30, own_page: 8, holds_read_others: true } } });
+        const cpuRow = [...document.querySelectorAll("#health-dropdown .hd-row")].find((r) => r.querySelector(".hd-name").textContent.trim() === "CPU");
+        ok("#1008: the CPU row reads 'Storylight N%, other programs M%'", cpuRow && cpuRow.querySelector(".hd-detail").textContent === "Storylight 38%, other programs 42%", cpuRow && cpuRow.querySelector(".hd-detail").textContent);
+        updateHealthPill({ score: 1.0, health: { processor: sub8(1.0, "80% busy across 12 cores"), memory: sub8(3.4, "ok"), disk_free: sub8(3.9, "ok"), vram_pressure: sub8(3.5, "ok") } });
+        const cpuRow0 = [...document.querySelectorAll("#health-dropdown .hd-row")].find((r) => r.querySelector(".hd-name").textContent.trim() === "CPU");
+        ok("#1008: ...and a tick without the split keeps the old detail", cpuRow0 && cpuRow0.querySelector(".hd-detail").textContent === "80% busy across 12 cores", cpuRow0 && cpuRow0.querySelector(".hd-detail").textContent);
       } finally {
         $("health-dropdown").hidden = ddHiddenWas;
         lastHealthTick = tickWas;
@@ -18612,7 +18645,7 @@
         ok("...a request pending 4.9 s shows no card", !on());
         fake.now += 200;
         WaitCard.check();
-        ok("...at 5.1 s the card is up, with the row in plain words, its state and its time", on() && /grouping photos/.test(rowsText()) && /working/.test(rowsText()) && /5 s/.test(rowsText()), rowsText());
+        ok("...at 5.1 s the card is up, with the row in plain words and its time", on() && /grouping photos/.test(rowsText()) && /5 s/.test(rowsText()), rowsText());
         ok("...and it is an overlay: fixed, so it is not in the layout flow", getComputedStyle(card()).position === "fixed");
         ok("...with one timer, once", spin.made === 1, String(spin.made));
         const before = [...document.body.children].filter((c) => c.id !== "wait-card").map((c) => { const b = c.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(","); }).join("|");
@@ -18705,6 +18738,75 @@
         WaitCard.reset();
       }
       ok("#970: the card made no request to the backend (it reads what the page already knows)", window.__SL_CALLS.slice(was.calls).filter((c) => c.cmd === "bus_request" && !/ingest\.settings\.set/.test(JSON.stringify(c.args))).length === 0);
+    }
+  }
+
+  // --- #1029 S1: one status model, drawn by the card and the toast -----------------------------------------------------------------------------
+  { // (a block, not section(): section() does not await an async body)
+    if (typeof StatusModel === "undefined" || typeof StatusCard === "undefined") {
+      ok("#1029: the status model and its card exist", false, "StatusModel/StatusCard is not defined");
+    } else {
+      const fake = { now: 5_000_000 };
+      const wasClock = StatusModel.clock(() => fake.now);
+      const card = () => document.getElementById("wait-card");
+      const rect = (e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(","); };
+      const rowsRects = () => [...card().querySelectorAll(".wc-row")].map(rect).join("|");
+      try {
+        StatusModel.reset();
+        ok("#1029: the routing table sends tasks, steps and warnings to the card and news to the toast", JSON.stringify(StatusModel.routes()) === JSON.stringify({ task: "card", step: "card", warning: "card", news: "toast" }));
+        let heard = 0;
+        const off = StatusModel.subscribe(() => heard++);
+        StatusModel.put({ id: "t1", kind: "task", text: "Opening your catalog" });
+        StatusModel.put({ id: "t1", kind: "task", text: "Opening your catalog" });
+        ok("...a subscriber hears of a change once, and not of a put that changes nothing", heard === 1, String(heard));
+        let bad = "";
+        try { StatusModel.put({ id: "x", kind: "bogus", text: "a" }); } catch (e) { bad = String(e.message); }
+        ok("...a mistyped kind is an error naming it, never a message nobody sees", /bogus/.test(bad), bad);
+        StatusModel.put({ id: "s1", kind: "step", text: "Opening the catalog", state: "running", started: fake.now - 3000 });
+        StatusModel.put({ id: "s2", kind: "step", text: "Reading Home", state: "waiting" });
+        ok("...a step's time is its owner's start to now while it runs, and none when its owner gave no start", StatusModel.time(StatusModel.get("s1")) === 3000 && StatusModel.time(StatusModel.get("s2")) === null);
+        StatusModel.finish("s1", true, fake.now - 2956);
+        ok("...and a finished step's time is its own work (44 ms), whatever the clock says now", StatusModel.time(StatusModel.get("s1")) === 44, String(StatusModel.time(StatusModel.get("s1"))));
+        // the card: title, rows in three columns, time only where the owner gave a start
+        const c = card();
+        ok("#1029: the card is up with the task as its title and one row per step", !!c && c.classList.contains("on") && /Opening your catalog/.test(c.querySelector(".wc-title").textContent) && c.querySelectorAll(".wc-row").length === 2);
+        const r0 = c.querySelector(".wc-row");
+        ok("...a row has an icon, a label and a time column; the done step shows its 44 ms as 0 s and a tick", !!r0.querySelector(".wc-icon") && !!r0.querySelector(".wc-what") && !!r0.querySelector(".wc-time") && r0.querySelector(".wc-icon").textContent === "\u2713");
+        ok("...and the step with no start shows no time", card().querySelectorAll(".wc-row")[1].querySelector(".wc-time").textContent === "");
+        // the warning: no icon, at the card's left edge, in the top section; the title and rows do not move
+        const title0 = rect(c.querySelector(".wc-title")), rows0 = rowsRects(), bottom0 = Math.round(c.getBoundingClientRect().bottom);
+        StatusModel.put({ id: "w1", kind: "warning", text: "Lightroom is open: its catalog waits" });
+        const wEl = c.querySelector(".wc-warning");
+        ok("...a warning shows in the card's top section, before the title, with no icon", !wEl.hidden && /Lightroom is open/.test(wEl.textContent) && !wEl.querySelector(".wc-icon") && !!(wEl.compareDocumentPosition(c.querySelector(".wc-title")) & Node.DOCUMENT_POSITION_FOLLOWING));
+        ok("...its text starts at the card's left padding edge, as the title does", Math.abs(wEl.querySelector(".wc-warn-text").getBoundingClientRect().left - c.querySelector(".wc-title").getBoundingClientRect().left) <= 1);
+        ok("...the title and every row stay exactly where they were when it came (the card grew upward)", rect(c.querySelector(".wc-title")) === title0 && rowsRects() === rows0 && Math.round(c.getBoundingClientRect().bottom) === bottom0);
+        StatusModel.drop("w1");
+        ok("...and again when it went", rect(c.querySelector(".wc-title")) === title0 && rowsRects() === rows0 && wEl.hidden);
+        // an OK warning
+        StatusModel.put({ id: "w2", kind: "warning", text: "The catalog was damaged", ack: true });
+        ok("...a warning that needs it has an OK, which takes it away", !!c.querySelector(".wc-ok"));
+        c.querySelector(".wc-ok").click();
+        ok("...(OK pressed)", !StatusModel.get("w2") && c.querySelector(".wc-warning").hidden);
+        // news goes to the toast, not the card
+        const nrows = c.querySelectorAll(".wc-row").length;
+        StatusModel.news("Exported 3 photos");
+        ok("#1029: news goes to the toast (the .key-hint) and not into the card", /Exported 3 photos/.test(document.querySelector(".key-hint")?.textContent || "") && c.querySelectorAll(".wc-row").length === nrows);
+        document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+        showKeyHint("Nothing to flag");
+        ok("...showKeyHint is a producer of news now, and looks as before", /Nothing to flag/.test(document.querySelector(".key-hint")?.textContent || "") && getComputedStyle(document.querySelector(".key-hint")).position === "fixed");
+        document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+        // the card goes when the last entry goes
+        StatusModel.reset();
+        ok("...the card goes when the model has no card entry", !card().classList.contains("on"));
+        off();
+        // no producer touches the card's or the toast's DOM
+        const offenders = [...document.querySelectorAll("script[data-from]")].filter((s) => s.dataset.from !== "status-card.js" && /class(Name)?\s*=\s*["'`](key-hint|wait-card)|createElement\([^)]*\)[^;]*wc-/.test(s.textContent)).map((s) => s.dataset.from);
+        ok("#1029: no producer builds the card's or the toast's elements; only ui/status-card.js does", offenders.length === 0, offenders.join(", "));
+      } finally {
+        StatusModel.clock(wasClock);
+        StatusModel.reset();
+        StatusCard.reset();
+      }
     }
   }
 
@@ -22661,6 +22763,108 @@
       }
     } catch (e) {
       results.push({ name: "overlay over the photo (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the "processing" cover in Develop (#939): the native photo steps aside, a blurred thumbnail stands in, and every way out gives it back ---
+    try {
+      const wasDevelop = onScreen("develop");
+      const prev = activeViewName();
+      const savedPath = currentDevelopPath;
+      showView("develop");
+      viewportOverlays.clear();
+      currentDevelopPath = "E:/x/a.cr3";
+      const emitP = (payload) => window.__SL_EMIT("bus://message", { topic: "processing.changed", payload, origin: "backend" });
+      const rect = () => window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_rect").slice(-1)[0]?.args;
+      const stills = () => window.__SL_CALLS.filter((c) => c.cmd === "develop_still").length;
+      const cov = () => document.getElementById("processing-cover-layer");
+      const showing = () => !!cov() && !cov().hidden;
+      const sameAsPlaceholder = () => { const v = viewportEl.getBoundingClientRect(); const r = rect(); return !!r && r.w === v.width && r.h === v.height && r.x === v.x && r.y === v.y; };
+      const closes = () => window.__SL_CALLS.filter((c) => c.cmd === "processing_close").length;
+      const fact = (extra = {}) => ({ path: "E:/x/a.cr3", label: null, gen: 1, ttl_ms: 120000, ...extra });
+      const keep = { w: viewportEl.style.width };
+      const s0 = stills();
+      const words = PROCESSING_WORDS;
+      ok("(placeholder words, in one place: the label, the setting and the x)", /working on this photo/.test(words.label) && /cover while an agent/.test(words.setting) && !!words.close && document.getElementById("processing-cover-label").textContent === words.setting);
+      try {
+        emitP(fact());
+        paintProcessing();
+        await wait(60);
+        ok("the cover is over Develop's photo with the default label, and the native photo has stepped aside", showing() && processingShown() === "develop" && cov().querySelector(".pc-label").textContent === words.label && rect().w === 0 && rect().h === 0, JSON.stringify(rect()));
+        ok("...no still is asked of the renderer: the cover brings its own picture", stills() === s0 && $("viewport-still").hidden);
+        const v = viewportEl.getBoundingClientRect(), cr = cov().getBoundingClientRect();
+        ok("...it lies over the photo's own box", Math.abs(cr.left - v.left) < 1 && Math.abs(cr.top - v.top) < 1 && Math.abs(cr.width - v.width) < 1 && Math.abs(cr.height - v.height) < 1);
+        ok("...it shows the blurred copy of the thumbnail, and takes no clicks but its x", /blur=1/.test(cov().querySelector(".pc-img").src) && getComputedStyle(cov()).pointerEvents === "none" && getComputedStyle(cov().querySelector(".pc-close")).pointerEvents === "auto" && cov().querySelector(".pc-close").title === words.close);
+        cov().querySelector(".pc-img").dispatchEvent(new Event("error"));
+        ok("a thumbnail that does not come leaves a plain dark cover with the label, never a blank", showing() && cov().querySelector(".pc-img").hidden && cov().querySelector(".pc-label").textContent.length > 0);
+        // the placeholder resized while covered: the photo comes back at the NEW size, not the remembered one
+        viewportEl.style.width = `${Math.floor(v.width / 2)}px`;
+        await wait(450); // the cover follows the box within a tick (400 ms) at the latest
+        const v2 = viewportEl.getBoundingClientRect();
+        ok("(the placeholder really was resized)", Math.abs(v2.width - v.width) > 20, `${v.width} -> ${v2.width}`);
+        ok("a placeholder resized under the cover keeps the photo aside, and the cover follows its box", rect().w === 0 && Math.abs(cov().getBoundingClientRect().width - v2.width) < 1, JSON.stringify(rect()));
+        emitP({ path: null, label: null, gen: 2, ttl_ms: 120000 });
+        await wait(60);
+        ok("the agent's end hides the cover and gives the photo back at the new size, the placeholder's own rectangle", !showing() && sameAsPlaceholder() && rect().w === v2.width, JSON.stringify(rect()));
+        viewportEl.style.width = keep.w;
+        await wait(60);
+        // each other way out gives the window back through the same function
+        const ways = {
+          "the x": () => cov().querySelector(".pc-close").click(),
+          "Esc": () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })),
+        };
+        for (const [name, go] of Object.entries(ways)) {
+          emitP(fact());
+          paintProcessing();
+          await wait(40);
+          const c0 = closes();
+          ok(`(${name}: the cover is up and the photo aside)`, showing() && rect().w === 0);
+          go();
+          await wait(60);
+          ok(`${name} closes the cover, gives the photo back at the placeholder's rectangle, and tells the backend`, !showing() && !processingUp() && sameAsPlaceholder() && closes() === c0 + 1, JSON.stringify(rect()));
+        }
+        emitP(fact());
+        paintProcessing();
+        await wait(40);
+        currentDevelopPath = "E:/x/other.cr3"; // another photo is open now
+        paintProcessing();
+        await wait(40);
+        ok("switching to another photo hides the cover and gives the photo back, with the cover still wanted", !showing() && processingUp() && sameAsPlaceholder(), JSON.stringify(rect()));
+        currentDevelopPath = "E:/x/a.cr3";
+        paintProcessing();
+        await wait(40);
+        ok("...and it is over the photo again when that photo is back", showing() && rect().w === 0);
+        showView("library");
+        paintProcessing();
+        await wait(40);
+        ok("leaving Develop hides the cover (the photo window stays hidden with the screen)", !showing() && rect().w === 0 && viewportOverlays.size === 0, JSON.stringify([...viewportOverlays.keys()]));
+        showView("develop");
+        paintProcessing();
+        await wait(40);
+        ok("...and coming back, the cover is over the photo again", showing());
+        // the setting off hides it at the next look, and the page's own clock ends one the backend never ended
+        settings = { ...(settings || {}), processing_cover: false };
+        paintProcessing();
+        await wait(40);
+        ok("turning the setting off hides the cover and gives the photo back", !showing() && sameAsPlaceholder(), JSON.stringify(rect()));
+        settings = { ...settings, processing_cover: true };
+        paintProcessing();
+        ok("...and on again, it is back while the agent still wants it", showing());
+        // the page's fallback: no end and no further fact
+        emitP(fact({ ttl_ms: 50 }));
+        await wait(5200); // ttl + the page's 5 s
+        ok("a cover the backend never ended clears itself, five seconds after the backend's own limit, and the photo is back", !showing() && !processingUp() && sameAsPlaceholder(), JSON.stringify(rect()));
+      } finally {
+        emitP({ path: null, label: null, gen: 99, ttl_ms: 120000 });
+        viewportEl.style.width = keep.w;
+        settings = { ...(settings || {}), processing_cover: true };
+        currentDevelopPath = savedPath;
+        viewportOverlays.clear();
+        syncViewportRect();
+        if (prev && prev !== "develop") showView(prev);
+        if (!wasDevelop) clearScreen("develop");
+      }
+    } catch (e) {
+      results.push({ name: "processing cover in Develop (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- Develop's Utilities card is an overlay over the photo (#681) ---

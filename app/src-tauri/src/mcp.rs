@@ -3948,6 +3948,15 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     }
                     Ok(text_reply(said))
                 }
+                // #939: the "processing" cover over one photo while the agent works on it (the photo in front when no ids are given, #906)
+                Some("processing_start") => match (text("collection_id"), text("filename")) {
+                    (Some(cid), Some(file)) => collection_dir(&ctx.catalog, cid).and_then(|dir| {
+                        let path = frame_file(&dir, file).ok_or_else(|| format!("Not found in this collection: {file}. Use frame_list."))?;
+                        Ok(text_reply(crate::processing::tool_start(ctx.catalog.settings().processing_cover, &path.to_string_lossy(), text("label"))))
+                    }),
+                    _ => Err("collection_id and filename are required (see collection_list and frame_list); leave both out to cover the photo open in the app.".into()),
+                },
+                Some("processing_end") => Ok(text_reply(crate::processing::tool_end(ctx.catalog.settings().processing_cover))),
                 Some("collection_list") => collection_list(
                     &ctx.catalog,
                     &ctx.privacy,
@@ -6133,6 +6142,92 @@ mod tests {
         assert!(!t.contains("was damaged"), "dismissed: said no more: {t}");
         drop(ctx);
         drop(cat);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #939: the "processing" cover. The agent's two tools raise and lower it over one photo (the photo in front when no ids are given), the
+    /// person's close is told to the agent's next call, the setting off makes both a no-op that says so, and each change is one
+    /// `processing.changed` fact for the page.
+    #[test]
+    fn the_processing_cover_tools_raise_lower_and_tell_the_agent_when_the_person_closed_it() {
+        let _l = crate::processing::test_lock();
+        let root = std::env::temp_dir().join(format!("sl-mcp-processing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        for n in ["a.png", "b.png"] {
+            image::RgbImage::from_fn(60, 40, |x, _| image::Rgb([(x % 250) as u8, 90, 90])).save(coll.join(n)).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default(), privacy: Default::default() };
+        let facts = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let facts_in = facts.clone();
+        let _watch = storylight_bus::bus().subscribe(storylight_bus::Filter::exact(crate::processing::TOPIC), move |m| facts_in.lock().unwrap().push(m.payload.clone()));
+        // The bus delivers on its own thread (and other tests share it): wait for the next fact, not for an idle bus.
+        let seen = std::cell::Cell::new(0usize);
+        let settle = || {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while facts.lock().unwrap().len() <= seen.get() && std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            seen.set(facts.lock().unwrap().len());
+        };
+        let a = pathkey::canon_keep_case(&coll.join("a.png").to_string_lossy());
+        let b = pathkey::canon_keep_case(&coll.join("b.png").to_string_lossy());
+
+        // raised on a named photo, with the agent's label
+        let (t, e) = call(&ctx, "processing_start", json!({"collection_id": cid, "filename": "a.png", "label": "Cleaning the sky"}));
+        assert!(!e && t.contains("cover is up"), "{t}");
+        settle();
+        {
+            let f = facts.lock().unwrap();
+            assert_eq!(f.len(), 1, "one fact: {f:?}");
+            assert_eq!((pathkey::canon(f[0]["path"].as_str().unwrap()), f[0]["label"].as_str()), (pathkey::canon(&a), Some("Cleaning the sky")));
+        }
+        assert!(crate::processing::is_up());
+        // lowered
+        let (t, e) = call(&ctx, "processing_end", json!({}));
+        assert!(!e && t.contains("cover is down"), "{t}");
+        settle();
+        assert!(facts.lock().unwrap().last().unwrap()["path"].is_null() && !crate::processing::is_up());
+
+        // no ids: the photo in front (#906)
+        *ctx.screen.lock().unwrap() = Some(json!({"screen": "develop", "detail": null, "mode": null, "place": {"collection": null, "stack": null, "photo": b, "selection": [], "selected": 0}}).to_string());
+        let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"processing_start","arguments":{}}});
+        let r = respond(&msg, &ctx).unwrap();
+        let t: String = r["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
+        assert!(r["result"]["isError"] != json!(true) && t.contains("b.png") && t.contains("cover is up"), "the note names the photo it used, then the reply: {t}");
+        settle();
+        assert_eq!(pathkey::canon(facts.lock().unwrap().last().unwrap()["path"].as_str().unwrap()), pathkey::canon(&b));
+
+        // a file that is not in the collection is refused, and nothing is raised for it
+        let (t, e) = call(&ctx, "processing_start", json!({"collection_id": cid, "filename": "../x.png"}));
+        assert!(e && t.contains("Not found"), "{t}");
+
+        // the person closes it: the agent's next call is told, and raises nothing; the call after is an ordinary start
+        assert!(crate::processing::close(std::time::Instant::now()).is_some());
+        let (t, e) = call(&ctx, "processing_start", json!({"collection_id": cid, "filename": "b.png"}));
+        assert!(!e && t.contains("closed by the user"), "{t}");
+        assert!(!crate::processing::is_up(), "and it was not raised again");
+        let (t, _) = call(&ctx, "processing_start", json!({"collection_id": cid, "filename": "b.png"}));
+        assert!(t.contains("cover is up"), "{t}");
+
+        // the setting off: both tools say so and show nothing
+        let mut off = cat.settings();
+        off.processing_cover = false;
+        cat.save_settings(&off).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300)); // the last start's fact is still on its way
+        let n = facts.lock().unwrap().len();
+        let (t, e) = call(&ctx, "processing_start", json!({"collection_id": cid, "filename": "a.png"}));
+        assert!(!e && t.contains("turned off in Settings"), "{t}");
+        let (t, e) = call(&ctx, "processing_end", json!({}));
+        assert!(!e && t.contains("turned off in Settings"), "{t}");
+        storylight_bus::bus().wait_idle(std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(facts.lock().unwrap().len(), n, "no fact while it is off");
         let _ = std::fs::remove_dir_all(&root);
     }
 

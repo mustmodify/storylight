@@ -27,6 +27,7 @@ mod mcp_pipe;
 mod ranked_gate;
 mod units;
 mod previews;
+mod processing;
 mod process_lock;
 mod rendered;
 mod fill;
@@ -1343,6 +1344,8 @@ pub(crate) struct LocalEdit {
     clarity: f32,
     /// Smooth (#907): 0..100, how much of the mask's creases and broad ridges is flattened.
     smooth: f32,
+    /// Hue (#938): -180..180 degrees the selected pixels' hue is turned in OKLCH, times the mask's alpha. 0 when an edit has none.
+    hue: f32,
 }
 
 impl MaskEdit {
@@ -1416,6 +1419,7 @@ impl MaskEdit {
                 texture: (l.texture / 100.0).clamp(-1.0, storylight_pipeline::TEXTURE_MAX),
                 clarity: n(l.clarity),
                 smooth: (l.smooth / 100.0).clamp(0.0, 1.0),
+                hue: if l.hue.is_finite() { l.hue.clamp(-180.0, 180.0) } else { 0.0 },
             },
         };
         // a mask with its eye shut adds nothing: its sliders are zero in the render (zero is exactly "nothing", the tests of #147), while
@@ -1435,6 +1439,13 @@ pub(crate) fn mask_limit_problem(masks: &[MaskEdit]) -> Option<String> {
     let (max_masks, max_comps) = (storylight_pipeline::masks::MAX_MASKS, storylight_pipeline::masks::MAX_COMPONENTS);
     if masks.len() > max_masks {
         return Some(format!("a photo has {} masks; at most {max_masks}; delete one first", masks.len()));
+    }
+    // #938: Hue is a turn of -180..180 degrees; outside that is refused by name (the edit changes nothing), not clamped
+    for (i, m) in masks.iter().enumerate() {
+        if !m.local.hue.is_finite() || m.local.hue.abs() > 180.0 {
+            let label = if m.name.trim().is_empty() { format!("mask {}", i + 1) } else { format!("mask '{}'", m.name.trim()) };
+            return Some(format!("{label} has a Hue of {}; Hue is -180 to 180 degrees", m.local.hue));
+        }
     }
     for (i, m) in masks.iter().enumerate() {
         if m.components.len() > max_comps {
@@ -3212,6 +3223,8 @@ fn main() {
             ui_location_get,
             tasks_list,
             auto_pending::auto_pending_list,
+            processing::processing_current,
+            processing::processing_close,
             bus_bridge::bus_publish,
             bus_bridge::bus_request,
             timing::timing_report,
@@ -3542,6 +3555,24 @@ mod mask_tests {
     use super::*;
 
     /// #147: a mask rides in the edit as JSON, in UI units, and reaches the pipeline in its own.
+    /// #938: Hue is in degrees both ways, an old edit has none (0), it survives a save and a load, and one past 180 is refused by name.
+    #[test]
+    fn a_masks_hue_defaults_to_zero_survives_a_round_trip_and_is_refused_past_180() {
+        let old: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{ "local": { "exposure": 0.5 } }] })).unwrap();
+        assert_eq!(old.masks[0].to_pipeline().local.hue, 0.0, "an edit written before Hue reads 0");
+        let set: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{ "name": "Lips", "local": { "hue": 45 } }] })).unwrap();
+        assert_eq!(set.masks[0].to_pipeline().local.hue, 45.0, "degrees stay degrees");
+        let back: DevelopEdit = serde_json::from_str(&serde_json::to_string(&set).unwrap()).unwrap();
+        assert_eq!(back.masks[0].to_pipeline().local.hue, 45.0, "saved and loaded");
+        assert!(mask_limit_problem(&set.masks).is_none(), "45 is in range");
+        let edge: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{ "local": { "hue": 180 } }, { "local": { "hue": -180 } }] })).unwrap();
+        assert!(mask_limit_problem(&edge.masks).is_none(), "both ends are allowed");
+        let past: DevelopEdit = serde_json::from_value(serde_json::json!({ "masks": [{}, { "name": "Lips", "local": { "hue": 200 } }] })).unwrap();
+        let why = mask_limit_problem(&past.masks).expect("refused");
+        assert!(why.contains("mask 'Lips'") && why.contains("Hue") && why.contains("-180 to 180"), "{why}");
+        assert_eq!(past.masks[1].to_pipeline().local.hue, 180.0, "the render clamps if one ever got through");
+    }
+
     #[test]
     fn a_mask_in_an_edit_reaches_the_pipeline_in_its_units() {
         let edit: DevelopEdit = serde_json::from_value(serde_json::json!({
