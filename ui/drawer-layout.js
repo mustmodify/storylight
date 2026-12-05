@@ -212,10 +212,14 @@ function unseatPhotos(grid) {
 /// `win` is the view's width, `over` the column's width less its content width (padding, scrollbar), `gap` between tiles. Pure, so a window sweep is a loop.
 const FRAME_COLUMNS_MAX = 24; // (#842: a bound on the loop, far above what a window holds)
 const FRAME_SHARE_FULL = 0.45, FRAME_SHARE_NARROW = 0.4, FRAME_WIN_FULL = 2000, FRAME_WIN_NARROW = 1200;
-function frameColumnPlan({ room, over, card, s, gap, win }) {
+function frameColumnPlan({ room, over, card, s, gap, win, mine }) {
   const k = Math.max(0, Math.min(1, (win - FRAME_WIN_NARROW) / (FRAME_WIN_FULL - FRAME_WIN_NARROW)));
   const share = FRAME_SHARE_NARROW + (FRAME_SHARE_FULL - FRAME_SHARE_NARROW) * (Number.isFinite(k) ? k : 1);
-  const w = Math.max(Math.floor(room * share), Math.ceil(over + Math.max(0, s))); // outer width: the share, and never under today's one column
+  const floor = Math.ceil(over + Math.max(0, s)); // never under today's one column
+  let w = Math.max(Math.floor(room * share), floor); // outer width: the share, and never under today's one column
+  // #932: a width the user dragged this stack to, kept as a share of the VIEW's width (so it still fits after the window is resized): within the
+  // floor above and leaving the picture at least FC_MIN_PANE of the view
+  if (mine > 0 && win > 0) w = frameColumnDragged(mine, win, room, floor);
   const inner = w - over;
   const min = card > 0 ? Math.floor(card) : Math.floor(s);
   let n = 1;
@@ -223,6 +227,47 @@ function frameColumnPlan({ room, over, card, s, gap, win }) {
   // count is capped whatever the numbers are
   if (min > 0 && inner > 0) while (n < FRAME_COLUMNS_MAX && (n + 1) * min + n * gap <= inner) n++;
   return { n, c: Math.max(0, Math.floor((inner - (n - 1) * gap) / n)), w, share };
+}
+
+// ---- the frame column's width, dragged and remembered per stack (#932) -----------------------------------------------------------------
+/// The picture pane keeps at least this share of the view's width.
+const FC_MIN_PANE = 0.4;
+/// The column's outer width for a stored/dragged share `mine` of the view's width `win`: clamped to [floor, room less the picture's share].
+function frameColumnDragged(mine, win, room, floor) {
+  const hi = Math.max(floor, Math.floor(room - FC_MIN_PANE * win));
+  return Math.max(floor, Math.min(hi, Math.round(mine * win)));
+}
+/// A width in pixels as a share of the view's width (what is stored): four decimals.
+const frameColumnShareOf = (px, win) => (win > 0 ? Math.round((px / win) * 10000) / 10000 : 0);
+// The remembered shares, per stack (its uuid, else its key), in the browser's storage like the drawer's size (a per-viewer convenience).
+// The newest 300 are kept.
+const FC_STORE = "frameColShares";
+const FC_STORE_MAX = 300;
+function frameColumnSharesRead() {
+  try { const m = JSON.parse(localStorage.getItem(FC_STORE) || "{}"); return m && typeof m === "object" ? m : {}; } catch (e) { return {}; }
+}
+function frameColumnShareGet(id) {
+  const v = id ? frameColumnSharesRead()[id] : 0;
+  return typeof v === "number" && v > 0 && v < 1 ? v : 0;
+}
+function frameColumnShareSet(id, share) {
+  if (!id) return;
+  try {
+    const m = frameColumnSharesRead();
+    delete m[id]; // re-inserted last: the newest are kept
+    if (share > 0 && share < 1) m[id] = share;
+    const keys = Object.keys(m);
+    for (const k of keys.slice(0, Math.max(0, keys.length - FC_STORE_MAX))) delete m[k];
+    localStorage.setItem(FC_STORE, JSON.stringify(m));
+  } catch (e) {}
+}
+/// The open stack's id for that store.
+const frameColumnStackId = () => (typeof openLoupeG !== "undefined" && openLoupeG ? openLoupeG.uuid || openLoupeG.key || "" : "");
+/// The share to lay out with: the one being dragged (kept on the handle: DOM bookkeeping), else the stack's remembered one.
+function frameColumnShareNow() {
+  const h = typeof document !== "undefined" ? document.getElementById("fc-handle") : null;
+  const live = h && h.dataset.live ? parseFloat(h.dataset.live) : 0;
+  return live > 0 ? live : frameColumnShareGet(frameColumnStackId());
 }
 
 /// The Bento (#900): every photo the Filter lets through, no stacks, packed as a bento grid of tiles of different sizes. The rule, kept simple:
@@ -291,7 +336,7 @@ function layoutDrawer() {
     // room from the drawer's CSS left, not its box: the slide-in's transform moves the box, not the place it is going to
     const winW = views.library.getBoundingClientRect().width;
     const card = parseFloat(document.body.style.getPropertyValue("--sc-card")) || 0;
-    const plan = frameColumnPlan({ room: views.library.getBoundingClientRect().right - (parseFloat(getComputedStyle(loupe3).left) || lr.left), over, card, s: Math.floor(sc - over), gap: SC_GAP_X, win: winW });
+    const plan = frameColumnPlan({ room: views.library.getBoundingClientRect().right - (parseFloat(getComputedStyle(loupe3).left) || lr.left), over, card, s: Math.floor(sc - over), gap: SC_GAP_X, win: winW, mine: frameColumnShareNow() });
     // always set: the column is the share, not the stack column's width, even for one across (the whole stack looks the same at one window size)
     loupe3.style.setProperty("--fc-w", `${Math.ceil(plan.w)}px`);
     placePreviewView(); // the picture starts where the (now wider) frame column ends
@@ -564,7 +609,7 @@ if (window.Bus) window.Bus.on("library/collections.found", (p) => {
 // raw: re-read the open collection's scores. ensureQuality skips a pass already
 // in flight.
 if (window.Bus) window.Bus.on("quality/stale", (p) => {
-  if (p && openCollection && openCollection.path === p.collection) ensureQuality(p.collection, Array.isArray(p.frames) && p.frames.length ? p.frames : undefined);
+  if (p && openCollection && openCollection.path === p.collection) noteQualityStale(p.collection, p.frames); // gathered into one request (#994)
 });
 
 /// The stack Ctrl+Right (dir 1) or Ctrl+Left (dir -1) goes to from `fromKey`: the next one in the grid's order, among
@@ -626,8 +671,16 @@ function sayStackEnd(dir) {
   const sub = document.querySelector(".stack-loupe:not(.leaving) .loupe-sub");
   if (!sub) return;
   const was = sub.innerHTML;
-  sub.textContent = text.toLowerCase();
-  setTimeout(() => { if (sub.isConnected && sub.textContent === text.toLowerCase()) sub.innerHTML = was; }, 1500);
+  // the line keeps its width while the new words show (they may run a little over into the free room), so the header does not shift (#973)
+  const lower = text.toLowerCase();
+  const w = sub.getBoundingClientRect().width;
+  sub.style.cssText += `;display:inline-block;width:${w}px;white-space:nowrap`;
+  sub.textContent = lower;
+  setTimeout(() => {
+    if (!sub.isConnected || sub.textContent !== lower) return;
+    sub.innerHTML = was;
+    sub.style.display = sub.style.width = sub.style.whiteSpace = "";
+  }, 1500);
 }
 
 /// Ctrl+Right / Ctrl+Left: to the next / previous stack from the drawer, preview-view or full-view (#657). The drawer

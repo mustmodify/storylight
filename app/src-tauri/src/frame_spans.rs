@@ -50,6 +50,10 @@ pub const MSG_KINDS: [&str; 19] = [
     "mask_overlay_style", "deep_source", "tile", "mask_coverage", "mask_thumbs", "histogram",
 ];
 
+/// Who asked for a histogram read (#1024): the page's own triggers, by name, as `refreshHistogram` passes them. Anything else counts under
+/// the last entry. A read holds the render thread for tens of milliseconds, so the roll-up says how many each trigger asked for.
+pub const HISTOGRAM_WHY: [&str; 8] = ["third", "trailing", "again", "retry", "ready", "open", "profile", "other"];
+
 /// How a draw's own time split (what `Target::render` reports).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DrawSplit {
@@ -137,11 +141,13 @@ pub struct Spans {
     messages_cpu: [Stage; MSG_KINDS.len()],
     /// The render thread's own CPU time since the last roll-up, in 100 ns units (GetThreadTimes).
     render_cpu_100ns: AtomicU64,
+    /// How many histogram reads each trigger asked for since the last roll-up (by [`HISTOGRAM_WHY`]).
+    histogram_asks: [AtomicU32; HISTOGRAM_WHY.len()],
 }
 
 impl Spans {
     pub const fn new() -> Spans {
-        Spans { stages: [const { Stage::new() }; STAGES.len()], messages: [const { Stage::new() }; MSG_KINDS.len()], messages_cpu: [const { Stage::new() }; MSG_KINDS.len()], render_cpu_100ns: AtomicU64::new(0) }
+        Spans { stages: [const { Stage::new() }; STAGES.len()], messages: [const { Stage::new() }; MSG_KINDS.len()], messages_cpu: [const { Stage::new() }; MSG_KINDS.len()], render_cpu_100ns: AtomicU64::new(0), histogram_asks: [const { AtomicU32::new(0) }; HISTOGRAM_WHY.len()] }
     }
 
     /// Count one render-thread message of `kind` (an index into [`MSG_KINDS`]) that held the thread for `wall_ms`, of which the thread
@@ -149,6 +155,12 @@ impl Spans {
     pub fn count_message(&self, kind: usize, wall_ms: f32, cpu_ms: f32) {
         self.messages[kind].count_one(wall_ms);
         self.messages_cpu[kind].count_one(cpu_ms);
+    }
+
+    /// Count one histogram read asked for by `why` (a name from [`HISTOGRAM_WHY`]; any other counts as "other"). One relaxed add.
+    pub fn count_histogram_ask(&self, why: &str) {
+        let i = HISTOGRAM_WHY.iter().position(|w| *w == why).unwrap_or(HISTOGRAM_WHY.len() - 1);
+        self.histogram_asks[i].fetch_add(1, Relaxed);
     }
 
     /// Add the render thread's CPU time since its last reading.
@@ -203,10 +215,17 @@ impl Spans {
         }
         // 100 ns units to ms
         let render_cpu_ms = self.render_cpu_100ns.swap(0, Relaxed) as f64 / 10_000.0;
-        if stages.is_empty() && messages.is_empty() {
+        let mut asks = serde_json::Map::new();
+        for (name, n) in HISTOGRAM_WHY.iter().zip(&self.histogram_asks) {
+            let n = n.swap(0, Relaxed);
+            if n > 0 {
+                asks.insert((*name).to_string(), n.into());
+            }
+        }
+        if stages.is_empty() && messages.is_empty() && asks.is_empty() {
             return None;
         }
-        Some(serde_json::json!({ "span_ms": span.as_millis() as u64, "stages": stages, "messages": messages, "render_cpu_ms": render_cpu_ms }))
+        Some(serde_json::json!({ "span_ms": span.as_millis() as u64, "stages": stages, "messages": messages, "histogram_asks": asks, "render_cpu_ms": render_cpu_ms }))
     }
 }
 
@@ -397,6 +416,32 @@ mod tests {
         assert!(line["messages"].get("rect").is_none(), "a kind that did not occur is left out");
         assert_eq!(line["render_cpu_ms"], 2500.0);
         assert!(s.take_rollup(Duration::from_millis(1000)).is_none(), "everything was zeroed");
+    }
+
+    #[test]
+    fn each_histogram_read_is_counted_under_who_asked_and_what_is_not_a_known_trigger_is_other() {
+        let s = Spans::new();
+        for _ in 0..3 {
+            s.count_histogram_ask("third");
+        }
+        s.count_histogram_ask("trailing");
+        s.count_histogram_ask("not a trigger");
+        let line = s.take_rollup(Duration::from_millis(1000)).expect("asks alone make a roll-up");
+        assert_eq!(line["histogram_asks"]["third"], 3);
+        assert_eq!(line["histogram_asks"]["trailing"], 1);
+        assert_eq!(line["histogram_asks"]["other"], 1, "an unknown name is counted, not dropped");
+        assert!(line["histogram_asks"].get("ready").is_none(), "a trigger that did not ask is left out");
+        assert!(s.take_rollup(Duration::from_millis(1000)).is_none(), "everything was zeroed");
+    }
+
+    #[test]
+    fn every_trigger_the_page_names_has_its_own_count() {
+        for why in ["third", "trailing", "again", "retry", "ready", "open", "profile"] {
+            let s = Spans::new();
+            s.count_histogram_ask(why);
+            let line = s.take_rollup(Duration::from_millis(1000)).unwrap();
+            assert_eq!(line["histogram_asks"][why], 1, "{why}");
+        }
     }
 
     #[cfg(windows)]

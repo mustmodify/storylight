@@ -287,3 +287,148 @@ fn a_colour_fringe_closes_with_the_profile_on() {
     let fixed = render(Some(lens)).expect("same GPU");
     assert!(spread(&fixed) <= 0.5, "with the profile on the fringe is {} px", spread(&fixed));
 }
+
+/// #1024: a read started without waiting (`histogram_start`, answered by the worker thread) gives the same 1024 numbers as the blocking
+/// `histogram()`, and a second one started after the first answered does too (one staging buffer, one read at a time).
+#[test]
+fn a_started_histogram_read_gives_the_numbers_of_the_blocking_one() {
+    let (img, _lens) = vignetted_wall();
+    let Some(mut vp) = test_viewport(64, 64) else {
+        crate::tests::no_gpu("GPU window");
+        return;
+    };
+    vp.load_decoded_image(&img).expect("load");
+    let mut tries = 0;
+    let blocking = loop {
+        match vp.histogram() {
+            Ok(h) => break h,
+            Err(e) => {
+                tries += 1;
+                assert!(tries < 200, "the histogram never came ready: {e}");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    };
+    for round in 0..2 {
+        let (tx, rx) = std::sync::mpsc::channel();
+        vp.histogram_start(false, Box::new(move |r| {
+            let _ = tx.send(r);
+        }))
+        .expect("started");
+        let started = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the worker answered").expect("a histogram");
+        assert!(started.r == blocking.r && started.g == blocking.g && started.b == blocking.b && started.luma == blocking.luma, "round {round}: the same numbers");
+    }
+}
+
+/// A histogram of `img` read the exact way or the sampled way (#1024 cut 2), waiting for the answer.
+fn read_histogram_of(vp: &mut Viewport, sampled: bool) -> crate::HistogramData {
+    let mut tries = 0;
+    loop {
+        let (tx, rx) = std::sync::mpsc::channel();
+        match vp.histogram_start(sampled, Box::new(move |r| {
+            let _ = tx.send(r);
+        })) {
+            Ok(()) => return rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the worker answered").expect("a histogram"),
+            Err(e) => {
+                tries += 1;
+                assert!(tries < 200, "the histogram never came ready: {e}");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+fn rgba_image(w: u32, h: u32, px: impl Fn(u32, u32) -> [u8; 3]) -> DecodedImage {
+    let mut out = vec![255u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            out[i..i + 3].copy_from_slice(&px(x, y));
+        }
+    }
+    DecodedImage { samples: Samples::Rgba8(out), w, h, full_w: w, full_h: h, orientation: 1, decode_ms: 0.0 }
+}
+
+/// #1024 cut 2: a sampled read counts the one texel at the middle of each 4 x 4 block (a point sample of the full-size image) and
+/// multiplies by the block's area: a texel off that lattice is not seen, one on it counts sixteen times, and the total is the exact one.
+#[test]
+fn a_sampled_histogram_counts_the_texel_at_the_middle_of_each_block_scaled_by_the_blocks_area() {
+    let Some(mut vp) = test_viewport(64, 64) else {
+        crate::tests::no_gpu("GPU window");
+        return;
+    };
+    // grey, with a white texel off the lattice (1, 1) and one on it (2, 2): the lattice is 4k + 2
+    let img = rgba_image(64, 64, |x, y| if (x, y) == (1, 1) || (x, y) == (2, 2) { [255; 3] } else { [90; 3] });
+    vp.load_decoded_image(&img).expect("load");
+    let exact = read_histogram_of(&mut vp, false);
+    let sampled = read_histogram_of(&mut vp, true);
+    let white = (0..256).filter(|i| exact.luma[*i] == 2).count();
+    assert_eq!(white, 1, "the exact read sees both white texels in one bucket");
+    let b = (0..256).find(|i| exact.luma[*i] == 2).unwrap();
+    assert_eq!(sampled.luma[b], 16, "only the white texel on the lattice is seen, and it counts for its 4 x 4 block");
+    let total = |h: &crate::HistogramData| h.luma.iter().sum::<u32>();
+    assert_eq!((total(&exact), total(&sampled)), (4096, 4096), "the same total");
+    // an exact read right after a sampled one, with no params write in between, is exact: the stride is written on every read
+    let again = read_histogram_of(&mut vp, false);
+    assert!(again.luma == exact.luma && again.r == exact.r, "the exact read after a sampled one is the exact one");
+}
+
+/// #1024 cut 2: a picture under 16 blocks wide or high (here 40 texels) is read exactly even when a sample was asked for: it costs
+/// nothing, and a sample of a few texels could land on none of them.
+#[test]
+fn a_picture_too_small_to_sample_is_read_exactly() {
+    let Some(mut vp) = test_viewport(64, 64) else {
+        crate::tests::no_gpu("GPU window");
+        return;
+    };
+    let img = rgba_image(40, 40, |x, y| if (x, y) == (1, 1) { [255; 3] } else { [90; 3] });
+    vp.load_decoded_image(&img).expect("load");
+    let exact = read_histogram_of(&mut vp, false);
+    let sampled = read_histogram_of(&mut vp, true);
+    assert_eq!(sampled.luma.iter().sum::<u32>(), 1600, "every texel counted");
+    assert!(sampled.luma == exact.luma, "the same as the exact read, the texel off the lattice included");
+}
+
+/// #1024 cut 2: a flat picture reads the same sampled and exact, bucket by bucket.
+#[test]
+fn a_flat_picture_gives_the_same_buckets_sampled_and_exact() {
+    let Some(mut vp) = test_viewport(64, 64) else {
+        crate::tests::no_gpu("GPU window");
+        return;
+    };
+    vp.load_decoded_image(&rgba_image(64, 64, |_, _| [120, 60, 200])).expect("load");
+    let exact = read_histogram_of(&mut vp, false);
+    let sampled = read_histogram_of(&mut vp, true);
+    assert!(exact.r == sampled.r && exact.g == sampled.g && exact.b == sampled.b && exact.luma == sampled.luma);
+}
+
+/// #1024 cut 2: on a varied picture the sampled curve is the exact one to within a small distance (half the sum of the differences of the
+/// two curves normalised to sum 1: 0 identical, 1 disjoint).
+#[test]
+fn a_sampled_histogram_is_close_to_the_exact_one_on_a_varied_picture() {
+    let Some(mut vp) = test_viewport(64, 64) else {
+        crate::tests::no_gpu("GPU window");
+        return;
+    };
+    // smooth fields with film-grain-like noise from a hash of the position (a photograph is not a ramp: a pure ramp would put one value
+    // in every fourth bucket and no sample of it could look like the whole)
+    let img = rgba_image(1024, 768, |x, y| {
+        let h = (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663)).wrapping_mul(2_654_435_761);
+        let grain = |k: u32| ((h >> k) & 63) as f32 - 31.5;
+        let wave = (x as f32 * 0.021).sin() * (y as f32 * 0.013).cos();
+        let ch = |base: f32, k: u32| (base + 70.0 * wave + grain(k)).clamp(0.0, 255.0) as u8;
+        [ch(x as f32 * 0.25, 0), ch(y as f32 * 0.33, 8), ch(128.0 - x as f32 * 0.1 + y as f32 * 0.1, 16)]
+    });
+    vp.load_decoded_image(&img).expect("load");
+    let exact = read_histogram_of(&mut vp, false);
+    let sampled = read_histogram_of(&mut vp, true);
+    let distance = |a: &[u32; 256], b: &[u32; 256]| {
+        let (sa, sb) = (a.iter().sum::<u32>() as f32, b.iter().sum::<u32>() as f32);
+        a.iter().zip(b).map(|(x, y)| (*x as f32 / sa - *y as f32 / sb).abs()).sum::<f32>() / 2.0
+    };
+    let worst = [distance(&exact.r, &sampled.r), distance(&exact.g, &sampled.g), distance(&exact.b, &sampled.b), distance(&exact.luma, &sampled.luma)]
+        .into_iter()
+        .fold(0.0, f32::max);
+    eprintln!("sampled vs exact distance: {worst:.4}");
+    assert!(worst < 0.06, "the sampled curve is {worst:.3} from the exact one");
+}

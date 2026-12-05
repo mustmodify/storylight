@@ -437,7 +437,7 @@ async function setProfile(name, fromHistory = false) {
     slog(`colour profile: ${name}`);
     // This open may have overtaken the photo's first one, which then skipped
     // its histogram and the neighbours' edit reads; do them here.
-    refreshHistogram();
+    refreshHistogram("profile");
     if (typeof prefetchNeighbors === "function") prefetchNeighbors();
   } catch (e) {
     if (e === OPEN_SUPERSEDED) return;
@@ -926,6 +926,10 @@ function paintTrained() {
   const why = !paintTrained.info.raw ? "Raw photos only" : !paintTrained.info.model ? "Model not installed" : "";
   box.checked = on;
   box.disabled = !!why && !on;
+  // The whole block is hidden while the model file is not on this machine (JW ticked it with no model and nothing happened); it comes back by itself
+  // once the model is bundled (the backend then says model: true). A photo whose saved edit already has it ON keeps it, so it can be switched off.
+  const block = box.closest(".dev-trained");
+  if (block) block.hidden = !paintTrained.info.model && !on;
   const line = document.getElementById("trained-line");
   if (!line) return;
   const states = { working: "Working on it…", waiting: "Waiting its turn…", ready: "Done", idle: why || "Starting…" };
@@ -1704,7 +1708,7 @@ function renderInfoCard(ctx) {
         `</span>`
       )}
       ${row("Flag", `<span id="info-flag">${esc(flagWord(frame.path))}</span>`)}
-      <div class="info-row" id="info-quality-row" hidden><span class="info-k">Quality</span><span class="info-v info-warn" id="info-quality"></span></div>
+      <div class="info-row" id="info-quality-row"><span class="info-k">Quality</span><span class="info-v" id="info-quality">–</span></div>
       ${row("Color label", `<span id="info-label">${esc(labelOf(frame.path) || "none")}</span>`)}
       ${verifyFailedOf(frame.path) ? row("Copy check", `<span class="info-warn" title="The copy made at import did not match what came off the card. It is still the file you have; Copy again is on the Import screen.">Did not match the card (${esc(verifyFailedOf(frame.path))})</span>`) : ""}
       ${row("Caption", `<textarea id="info-caption" class="info-caption" rows="2" maxlength="2000" placeholder="Add a caption" title="A line about this photo: kept in the catalog, searchable, and written to the sidecar for Lightroom"></textarea>`)}
@@ -1755,8 +1759,12 @@ function paintInfoQuality() {
   const frame = developContext && developContext.frames[developContext.index];
   const q = frame && typeof qualityOf === "function" ? qualityOf(frame) : null;
   const issues = ((q && q.issues) || []).filter((i) => i && i.detail);
-  row.hidden = !issues.length;
-  if (!issues.length) return;
+  const v = $("info-quality");
+  v.classList.toggle("info-warn", issues.length > 0);
+  if (!issues.length) {
+    v.textContent = "–"; // the row keeps its line when there is nothing to say (#973)
+    return;
+  }
   const s = q.score;
   const shown = typeof s === "number" ? `${Number.isInteger(s) ? s : s.toFixed(1)}/4 — ` : "";
   $("info-quality").textContent = shown + issues.map((i) => i.detail).join("; ");
@@ -2139,7 +2147,7 @@ const AUTO_PART_ROWS = [
 function autoBarHtml() {
   const rows = AUTO_PART_ROWS.map(([k, name, note]) => `<label class="hrow auto-part"><input type="checkbox" data-auto-part="${k}"> <span>${esc(name)}<small>${esc(note)}</small></span></label>`).join("");
   return `<div class="auto-split">
-      <button type="button" class="hbtn auto-go" id="dev-auto-go">${HEADER_ICONS.wand}<span>Auto</span></button>
+      <button type="button" class="hbtn auto-go" id="dev-auto-go"><span class="auto-icon">${HEADER_ICONS.wand}</span><span>Auto</span></button>
       <div class="hmenu" data-menu="develop-auto">
         <button type="button" class="hbtn auto-caret" id="menu-develop-auto" aria-haspopup="true" aria-expanded="false" title="What Auto changes">${HEADER_ICONS.caret || "\u25be"}</button>
         <div class="hcard" id="card-develop-auto" role="group" aria-label="What Auto changes" hidden>
@@ -2187,7 +2195,13 @@ function paintAutoBar() {
   const go = $("dev-auto-go");
   const any = autoPartsAny();
   go.disabled = !any;
-  go.title = any ? "Run Auto on this photo with the parts ticked in its card (the arrow)" : AUTO_WORDS.nothing;
+  // working or failed (#1009): the wand's own slot shows it (CSS on these two attributes), so nothing on the page moves
+  const busy = autoBusyHas(currentDevelopPath);
+  const why = busy ? null : autoFailedWhy(currentDevelopPath);
+  if (go.getAttribute("aria-busy") !== String(busy)) go.setAttribute("aria-busy", String(busy));
+  if (go.getAttribute("data-failed") !== String(!!why)) go.setAttribute("data-failed", String(!!why));
+  const tip = !any ? AUTO_WORDS.nothing : busy ? AUTO_WORDS.working : why ? AUTO_WORDS.failed(why) : "Run Auto on this photo with the parts ticked in its card (the arrow)";
+  if (go.title !== tip) go.title = tip;
   const slider = $("dev-auto-card-strength");
   if (slider && document.activeElement !== slider) slider.value = String(autoFixStrength);
   $("dev-auto-card-out").textContent = `${autoFixStrength}%`;
@@ -2915,11 +2929,13 @@ let histogramAgain = false;
 function scheduleHistogram() {
   clearTimeout(histogramTimer);
   histogramRetries = 0;
-  if (++histogramFrames % 3 === 0 && !histogramBusy) refreshHistogram();
-  histogramTimer = setTimeout(refreshHistogram, 150);
+  if (++histogramFrames % 3 === 0 && !histogramBusy) refreshHistogram("third", true); // a drag's frames read a sample (1/16 of the GPU work); the trailing read below is exact (#1024)
+  histogramTimer = setTimeout(() => refreshHistogram("trailing"), 150);
 }
 
-async function refreshHistogram() {
+// `why` says which of the page's own triggers asked (third, trailing, again, retry, ready, open, profile): it goes to the app with the
+// read and is counted there (#1024), so the log says who asks for the reads that hold the render thread.
+async function refreshHistogram(why = "other", sampled = false) {
   const canvas = $("histogram");
   if (!canvas || !currentDevelopPath) return;
   if (histogramBusy) {
@@ -2930,10 +2946,14 @@ async function refreshHistogram() {
   histogramBusy = true;
   let h;
   let refused = false;
+  let superseded = false;
   try {
-    h = await invoke("histogram");
-  } catch {
+    h = await invoke("histogram", { why, sampled });
+  } catch (e) {
     refused = true;
+    // The app dropped a read that was overtaken (the photo changed under it): not a failure, and nothing to retry on a timer: the
+    // trailing read after the next frame, or the open's own, follows (#1024).
+    superseded = String(e) === "superseded";
   } finally {
     histogramBusy = false;
   }
@@ -2943,16 +2963,16 @@ async function refreshHistogram() {
     // this request was out, it asked for another read: do it now. One slow retry covers a viewport that was not there at all.
     if (histogramAgain) {
       histogramAgain = false;
-      refreshHistogram();
-    } else if (histogramRetries++ < 1) {
-      histogramTimer = setTimeout(refreshHistogram, 5000);
+      refreshHistogram("again");
+    } else if (!superseded && histogramRetries++ < 1) {
+      histogramTimer = setTimeout(() => refreshHistogram("retry"), 5000);
     }
     return;
   }
   drawHistogram(canvas, h);
   if (histogramAgain) {
     histogramAgain = false;
-    refreshHistogram();
+    refreshHistogram("again");
   }
 }
 
@@ -2963,7 +2983,7 @@ if (window.Bus) {
     if (!currentDevelopPath) return;
     clearTimeout(histogramTimer);
     histogramRetries = 0;
-    refreshHistogram();
+    refreshHistogram("ready");
   });
 }
 

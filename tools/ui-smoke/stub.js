@@ -184,6 +184,7 @@ const CANNED = {
   frames_tags: {}, // the palette's tag search; a check sets __SL_CANNED.frames_tags
   crop_hints: {}, // where the eyes, faces and heads are (#758); a check sets __SL_CANNED.crop_hints
   library_search: [], // the palette's elsewhere tier; a check sets __SL_CANNED.library_search
+  home_gone: [],
   home_data: { recent_collections: [], random_stacks: [], recent_photos: [], has_any: false, versions: {} },
   collection_image_counts: [],
   library_undecodable: {},
@@ -388,7 +389,7 @@ window.__TAURI__ = {
       // is still compiling (#598); set by a check.
       if (cmd === "histogram" && window.__SL_HISTOGRAM_FAIL > 0) {
         window.__SL_HISTOGRAM_FAIL--;
-        return Promise.reject("the histogram shader is still compiling");
+        return Promise.reject(window.__SL_HISTOGRAM_FAIL_WITH || "the histogram shader is still compiling");
       }
       // crop_hints (#758): answers after __SL_CROP_DELAY ms when a check sets it
       if (cmd === "crop_hints" && window.__SL_CROP_DELAY) return new Promise((r) => setTimeout(() => r(CANNED.crop_hints), window.__SL_CROP_DELAY));

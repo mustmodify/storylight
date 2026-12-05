@@ -396,6 +396,35 @@ pub fn apply_to_import(name: &str, paths: Vec<String>, sliders: bool, wb: bool, 
 }
 
 /// `develop.auto.run`.
+/// The steps of one Auto run, in milliseconds, for the one log line a run leaves (#1009, measure only): the reading of every photo (decode, the engine, the
+/// render at 256 px), Auto Texture's own steps summed over the photos (the working-size render, the four fit renders, the region model, the rule) and what is left
+/// of its wall time (the decode, the engine, the stored picture: `decode_and_engine`, never below 0), the change put on the library, and the whole.
+fn timing_extra(photos: usize, read_ms: f64, texture_wall_ms: Option<f64>, reports: &std::collections::HashMap<String, Value>, apply_ms: f64, total_ms: f64, decodes: &[crate::export::DecodeNote]) -> Value {
+    let round = |x: f64| (x * 10.0).round() / 10.0;
+    let sum = |key: &str| reports.values().filter_map(|r| r["ms"][key].as_f64()).sum::<f64>();
+    let mut out = json!({ "photos": photos, "read_ms": round(read_ms), "apply_ms": round(apply_ms), "total_ms": round(total_ms) });
+    // #1017: how the run's decodes were served: out of Develop's pool (`held`), or read from the file (`read`), how many of those found the photo's own decode
+    // still in flight in the pool (a press right after opening: the file is read twice), and the time spent waiting for the ranked permit.
+    out["decode"] = json!({
+        "held": decodes.iter().filter(|d| d.held).count(),
+        "read": decodes.iter().filter(|d| !d.held).count(),
+        "in_flight": decodes.iter().filter(|d| d.in_flight).count(),
+        "permit_wait_ms": round(decodes.iter().map(|d| d.permit_wait_ms).sum::<f64>()),
+    });
+    if let Some(wall) = texture_wall_ms {
+        let own = ["render_big", "renders_fit", "region_model", "rule"].map(sum);
+        out["texture"] = json!({
+            "wall_ms": round(wall),
+            "render_big": round(own[0]),
+            "renders_fit": round(own[1]),
+            "region_model": round(own[2]),
+            "rule": round(own[3]),
+            "decode_and_engine": round((wall - own.iter().sum::<f64>()).max(0.0)),
+        });
+    }
+    out
+}
+
 pub fn run(c: &Ctx) -> Result<Run, String> {
     let p = &c.msg.payload;
     let list: Vec<String> = p.get("paths").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
@@ -439,13 +468,18 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
             let cancel = CancelFlag::default();
             crate::tasks::register_cancel(task, cancel.clone());
             crate::tasks::progress(task, 0);
+            let began = std::time::Instant::now();
+            crate::export::take_decode_notes(); // this thread's, from the start of this run
             let (readings, shots) = read_all(cat, &list, parts.wb, &cancel, &mut |n| crate::tasks::progress(task, n)).map_err(|e| {
                 if e == "cancelled" { anyhow::Error::new(storylight_pipeline::Cancelled) } else { anyhow::anyhow!(e) }
             })?;
+            let read_ms = began.elapsed().as_secs_f64() * 1000.0;
             let (mut payload, _) = plan(&list, &readings, pooled, strength, &parts, &shots, actor.as_ref(), seq.as_ref());
             let mut with_texture = 0;
             let mut decided = std::collections::HashMap::new();
+            let mut texture_wall_ms = None;
             if texture {
+                let texture_began = std::time::Instant::now();
                 let done = readings.len();
                 let (masks, reports) = texture_all(cat, &readings, pooled, strength, &parts, &shots, &cancel, true, &mut |n| crate::tasks::progress(task, done + n)).map_err(|e| {
                     if e == "cancelled" { anyhow::Error::new(storylight_pipeline::Cancelled) } else { anyhow::anyhow!(e) }
@@ -458,8 +492,14 @@ pub fn run(c: &Ctx) -> Result<Run, String> {
                 with_texture = masks.len();
                 add_masks(&mut payload, &masks);
                 decided = reports;
+                texture_wall_ms = Some(texture_began.elapsed().as_secs_f64() * 1000.0);
             }
+            let apply_began = std::time::Instant::now();
             storylight_bus::bus().call(storylight_bus::Message::backend(develop::TOPIC, payload), std::time::Duration::from_secs(60)).map_err(anyhow::Error::msg)?;
+            let apply_ms = apply_began.elapsed().as_secs_f64() * 1000.0;
+            // one line for the run, its steps in milliseconds (#1009; measure only, no photo is named)
+            let total_ms = began.elapsed().as_secs_f64() * 1000.0;
+            crate::applog::event(&crate::applog::Event::new("auto.timing").ms(total_ms).extra(timing_extra(readings.len(), read_ms, texture_wall_ms, &decided, apply_ms, total_ms, &crate::export::take_decode_notes())));
             record(cat, run_rows(&readings, pooled, strength, &parts, &shots, source, texture, &decided));
             Ok(if texture { format!("Auto applied to {} photos, Auto Texture on {with_texture}", readings.len()) } else { format!("Auto applied to {} photos", readings.len()) })
         });
@@ -593,6 +633,37 @@ pub fn strength(c: &Ctx) -> Result<Run, String> {
 
 #[cfg(test)]
 mod tests {
+    /// #1017: the timing line says how the run's decodes were served: out of Develop's pool or read, any that found the photo's own decode still in flight,
+    /// and the time waited for the ranked permit; that is the before/after of Auto taking its place.
+    #[test]
+    fn the_timing_of_a_run_says_how_its_decodes_were_served() {
+        use crate::export::DecodeNote;
+        let none = timing_extra(1, 5.0, None, &std::collections::HashMap::new(), 1.0, 6.0, &[]);
+        assert_eq!(none["decode"], json!({ "held": 0, "read": 0, "in_flight": 0, "permit_wait_ms": 0.0 }));
+        let notes = [
+            DecodeNote { held: true, in_flight: false, permit_wait_ms: 0.0 },
+            DecodeNote { held: false, in_flight: true, permit_wait_ms: 12.34 },
+            DecodeNote { held: false, in_flight: false, permit_wait_ms: 3.0 },
+        ];
+        let t = timing_extra(3, 5.0, None, &std::collections::HashMap::new(), 1.0, 6.0, &notes);
+        assert_eq!(t["decode"], json!({ "held": 1, "read": 2, "in_flight": 1, "permit_wait_ms": 15.3 }));
+    }
+
+    /// #1009: the one timing line an Auto run leaves carries each step, and the rest of Auto Texture's time is what its own steps do not count.
+    #[test]
+    fn the_timing_of_a_run_names_each_step_and_the_rest_of_the_texture_time() {
+        let mut reports = std::collections::HashMap::new();
+        reports.insert("a".to_string(), json!({ "ms": { "render_big": 400.0, "renders_fit": 300.0, "region_model": 100.0, "rule": 10.0 } }));
+        reports.insert("b".to_string(), json!({ "skipped": "no" }));
+        let t = timing_extra(2, 1200.0, Some(2000.0), &reports, 30.0, 3300.0, &[]);
+        assert_eq!((t["photos"].as_u64(), t["read_ms"].as_f64(), t["apply_ms"].as_f64(), t["total_ms"].as_f64()), (Some(2), Some(1200.0), Some(30.0), Some(3300.0)));
+        let x = &t["texture"];
+        assert_eq!([x["wall_ms"].as_f64(), x["render_big"].as_f64(), x["renders_fit"].as_f64(), x["region_model"].as_f64(), x["rule"].as_f64()], [Some(2000.0), Some(400.0), Some(300.0), Some(100.0), Some(10.0)]);
+        assert_eq!(x["decode_and_engine"].as_f64(), Some(1190.0), "the wall time less what the four steps count");
+        assert!(timing_extra(1, 5.0, None, &reports, 1.0, 6.0, &[]).get("texture").is_none(), "a run without Auto Texture has no texture steps");
+        assert_eq!(timing_extra(1, 5.0, Some(10.0), &reports, 1.0, 6.0, &[])["texture"]["decode_and_engine"].as_f64(), Some(0.0), "never below 0");
+    }
+
     /// #933 S7b: Auto never sets Trained denoise: with every part on, what it puts on a photo is sliders, white balance and its own record, nothing else.
     #[test]
     fn auto_never_sets_trained_denoise() {

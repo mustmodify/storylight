@@ -127,7 +127,7 @@ async function loadDevelopPhoto(path) {
     statsEl.textContent =
       `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms` +
       (res.notice ? `\n${res.notice}` : "");
-    refreshHistogram();
+    refreshHistogram("open");
     prefetchNeighbors(); // their stored edits, so stepping finds the sliders ready (#251)
   } catch (e) {
     // Overtaken by a newer open: that one owns the screen and the stats line,

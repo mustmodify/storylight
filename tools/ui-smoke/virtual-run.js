@@ -15,7 +15,7 @@ const args = process.argv.slice(2);
 const motionAt = args.indexOf("--motion"); // the whole run with motion on (stub.js): the real FLIP path, at its first frame under virtual time
 const motion = motionAt >= 0 && args.splice(motionAt, 1).length === 1;
 const budgetAt = args.indexOf("--budget");
-const budget = budgetAt >= 0 ? Number(args.splice(budgetAt, 2)[1]) : 280000; // 200000 until the startup previews' timed checks (#966, #967) needed more
+const budget = budgetAt >= 0 ? Number(args.splice(budgetAt, 2)[1]) : 320000; // 280000 until the frame meter (#1018) added 17 s of event-flush waits; 200000 until the startup previews' timed checks (#966, #967) needed more
 const page = path.resolve(args[0] || "");
 const browser = args[1] || "C:/Program Files/Google/Chrome/Application/chrome.exe";
 if (!args[0] || !fs.existsSync(page)) {

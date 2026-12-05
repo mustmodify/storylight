@@ -489,6 +489,16 @@ function keyLabel(k) {
   return names[k.toLowerCase()] || k.toUpperCase();
 }
 
+/// The items from `anchor` to `target` inclusive, in the order of `order` (as displayed), either way round; null when either is not in it. ONE rule
+/// for shift-click (#717) and Shift+arrow (#1011), in the drawer's frames and the collection's cards.
+function rangeBetween(order, anchor, target) {
+  const a = order.indexOf(anchor);
+  const b = order.indexOf(target);
+  if (a < 0 || b < 0) return null;
+  const [lo, hi] = a < b ? [a, b] : [b, a];
+  return order.slice(lo, hi + 1);
+}
+
 /// The key of a keydown as the keymap spells it: "p", "ArrowLeft", or with Ctrl or Alt held "ctrl+shift+c" (Shift
 /// counts only with one of those: Shift+P is the P key). Null for a modifier on its own.
 function keyOf(e) {

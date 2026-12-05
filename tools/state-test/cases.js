@@ -78,6 +78,8 @@ const cases = [
     expect: (o, b) => { eq([o.view.library.selection.stacks, o.view.library.selection.anchor], [["a", "b"], "a"]); is(o.view.library.selection.photos === b.view.library.selection.photos, "photos keep their identity"); } },
   { type: "library.select", name: "the stacks' anchor is its own and leaves the photos' anchor alone", before: state((s) => { s.view.library.selection.anchor = "e:/x/a1.cr3"; }),
     args: { stackAnchor: "k3" }, touches: ["view.library"], expect: (o) => { eq([o.view.library.selection.stackAnchor, o.view.library.selection.anchor], ["k3", "e:/x/a1.cr3"]); } },
+  { type: "library.select", name: "the arrow keys' card (#1011) is its own and leaves both anchors alone", before: state((s) => { s.view.library.selection.anchor = "e:/x/a1.cr3"; s.view.library.selection.stackAnchor = "k1"; }),
+    args: { stackFocus: "k4" }, touches: ["view.library"], expect: (o) => { eq([o.view.library.selection.stackFocus, o.view.library.selection.stackAnchor, o.view.library.selection.anchor], ["k4", "k1", "e:/x/a1.cr3"]); } },
   { type: "library.select", name: "selecting what is already selected changes nothing", before: state((s) => { withStacks(s); s.view.library.selection.stacks = ["a"]; }), args: { stacks: ["a"] }, touches: [], expect: (o, b) => { is(o.view === b.view); } },
   { type: "library.columnScroll.set", name: "remembers the column's scroll for one collection, in whole pixels, and keeps the others", before: state((s) => { s.view.library.columnScroll = { "e:/a": 40 }; }), args: { path: "E:/B", top: 120.4 }, touches: ["view.library"],
     expect: (o) => { eq(o.view.library.columnScroll, { "e:/a": 40, "e:/b": 120 }); } },
