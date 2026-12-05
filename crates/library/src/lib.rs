@@ -1223,6 +1223,18 @@ fn cluster_with_reps_at(
     params: &StackingParams,
     neighbour: f32,
 ) -> Vec<(Grouping, Vec<PictureRep>)> {
+    cluster_traced(dir, items, params, neighbour, None)
+}
+
+/// [`cluster_with_reps_at`], and with `trace` given each decision of the two passes is written to it as a line (which frame, the
+/// distances it was judged by, and what was decided): for `examples/stack_trace.rs`, to say why a frame is or is not in a stack.
+fn cluster_traced(
+    dir: &str,
+    items: Vec<(Frame, Signature)>,
+    params: &StackingParams,
+    neighbour: f32,
+    mut trace: Option<&mut Vec<String>>,
+) -> Vec<(Grouping, Vec<PictureRep>)> {
     let units = collapse_brackets(items);
 
     let threshold = params.max_distance as f32;
@@ -1245,10 +1257,27 @@ fn cluster_with_reps_at(
                     // holds (#1026), so the second bound is what stops a drift:
                     // each step is small, but the stack's look has to stay put.
                     let from_stack = distance(&centroid(sigs), &unit.rep);
-                    from_stack <= threshold || (distance(&prev.rep, &unit.rep) <= neighbour && from_stack <= threshold * DRIFT_REACH)
+                    let from_prev = distance(&prev.rep, &unit.rep);
+                    let join = from_stack <= threshold || (from_prev <= neighbour && from_stack <= threshold * DRIFT_REACH);
+                    if let Some(t) = trace.as_deref_mut() {
+                        let why = if join {
+                            "joins the run"
+                        } else if from_prev <= neighbour {
+                            "starts a run: close to the frame before but over twice the centroid reach from the run"
+                        } else {
+                            "starts a run: over the centroid reach from the run and over the neighbour reach from the frame before"
+                        };
+                        t.push(format!("pass1 {} {} to-frame-before {:.1} to-run-centroid {:.1} ({} in the run): {}", unit.members[0].0.filename, unit.members[0].0.captured, from_prev, from_stack, sigs.len(), why));
+                    }
+                    join
                 }
             }
-            _ => false,
+            _ => {
+                if let Some(t) = trace.as_deref_mut() {
+                    t.push(format!("pass1 {} {} starts a run (first, or after a gap in time)", unit.members[0].0.filename, unit.members[0].0.captured));
+                }
+                false
+            }
         };
         if !joins {
             runs.push(Vec::new());
@@ -1285,10 +1314,25 @@ fn cluster_with_reps_at(
             let d = distance(&cents[i], &cents[j]);
             if d <= threshold {
                 let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
-                if ri != rj && distance(&centroid(&group_sigs[ri]), &centroid(&group_sigs[rj])) <= threshold {
+                let group_d = if ri != rj { distance(&centroid(&group_sigs[ri]), &centroid(&group_sigs[rj])) } else { 0.0 };
+                if let Some(t) = trace.as_deref_mut() {
+                    let what = if ri == rj { "already one group" } else if group_d <= threshold { "merged" } else { "kept apart: the groups' centroids are over the reach" };
+                    t.push(format!(
+                        "pass2 run of {} ({}) and run of {} ({}): run centroids {:.1} apart, groups' centroids {:.1}: {}",
+                        runs[i][0].members[0].0.filename, runs[i].len(), runs[j][0].members[0].0.filename, runs[j].len(), d, group_d, what
+                    ));
+                }
+                if ri != rj && group_d <= threshold {
                     parent[ri] = rj;
                     let moved = std::mem::take(&mut group_sigs[ri]);
                     group_sigs[rj].extend(moved);
+                }
+            } else if d <= threshold * DRIFT_REACH {
+                if let Some(t) = trace.as_deref_mut() {
+                    t.push(format!(
+                        "pass2 run of {} ({}) and run of {} ({}): run centroids {:.1} apart: over the reach, not joined",
+                        runs[i][0].members[0].0.filename, runs[i].len(), runs[j][0].members[0].0.filename, runs[j].len(), d
+                    ));
                 }
             }
         }
@@ -2614,6 +2658,26 @@ pub fn stack_stats_probe(dir: &str, max_distance: u32, neighbour: Option<f32>) -
             (g.frames.len(), g.frames[0].filename.clone(), pictures)
         })
         .collect()
+}
+
+/// For the `stack_trace` example (#1026): the folder clustered as [`stack_stats_probe`] does, and the decisions of both passes as lines of
+/// text (which frame, the distances it was judged by, what was decided). Not used by the app.
+#[doc(hidden)]
+pub fn stack_trace_probe(dir: &str) -> Vec<String> {
+    let paths: Vec<PathBuf> = walkdir::WalkDir::new(dir)
+        .max_depth(1)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file() && is_media(e.path()))
+        .map(|e| e.into_path())
+        .collect();
+    let items: Vec<(Frame, Signature)> = index_pool().install(|| paths.par_iter().filter_map(fingerprint_one).collect());
+    let mut lines = Vec::new();
+    let out = cluster_traced(dir, items, &StackingParams::default(), NEIGHBOUR, Some(&mut lines));
+    for (g, reps) in out {
+        lines.push(format!("stack of {} pictures: {}", reps.len(), g.frames.iter().map(|f| f.filename.as_str()).collect::<Vec<_>>().join(" ")));
+    }
+    lines
 }
 
 /// For tests outside this crate: store `s` as the frame's people and face
