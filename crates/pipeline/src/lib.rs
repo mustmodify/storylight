@@ -8601,6 +8601,147 @@ mod tests {
         Some(vp.export_rgb8(w.max(h), EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export"))
     }
 
+    /// #938: a flat colour picture developed after `setup`.
+    fn develop_flat(w: u32, h: u32, rgb: [u8; 3], setup: impl FnOnce(&mut Viewport)) -> Option<ExportImage> {
+        let mut vp = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm).ok()?;
+        let px: Vec<u8> = (0..w * h).flat_map(|_| [rgb[0], rgb[1], rgb[2], 255]).collect();
+        let d = DecodedImage { samples: Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation: 1, decode_ms: 0.0 };
+        vp.load_decoded_image(&d).expect("load");
+        setup(&mut vp);
+        Some(vp.export_rgb8(w.max(h), EXPORT_TILE_MARGIN, &mut |_, _| true).expect("export"))
+    }
+
+    fn turn_mask(amount: f32, hue: f32) -> masks::Mask {
+        masks::Mask {
+            invert: false,
+            amount,
+            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Luminance { lo: 0.0, lo_feather: 0.0, hi: 1.0, hi_feather: 0.0 } }],
+            points: Vec::new(),
+            local: masks::Local { hue, ..Default::default() },
+        }
+    }
+
+    fn srgb_to_lin(b: u8) -> f32 {
+        let v = b as f32 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    }
+
+    /// OKLCH of a linear colour: (L, chroma, hue degrees).
+    fn lch(c: [f32; 3]) -> (f32, f32, f32) {
+        let l = masks::oklab_from_linear(c);
+        (l[0], (l[1] * l[1] + l[2] * l[2]).sqrt(), l[2].atan2(l[1]).to_degrees().rem_euclid(360.0))
+    }
+
+    /// #938: +180 on a red patch is the complement at the same OKLCH lightness and chroma; 0 is no rotation; the angle adds.
+    #[test]
+    fn rotating_the_hue_in_oklch_keeps_lightness_and_chroma() {
+        let red = [1.0f32, 0.0, 0.0];
+        let (l0, c0, h0) = lch(red);
+        let (l1, c1, h1) = lch(masks::rotate_hue(red, 180.0));
+        assert!((l1 - l0).abs() < 1e-3 && (c1 - c0).abs() < 1e-3, "lightness {l0} -> {l1}, chroma {c0} -> {c1}");
+        assert!(((h1 - h0).rem_euclid(360.0) - 180.0).abs() < 0.05, "hue {h0} -> {h1}: the complement");
+        assert_eq!(masks::rotate_hue([0.3, 0.5, 0.2], 0.0), [0.3, 0.5, 0.2], "0 degrees is exactly no change");
+        let c = [0.4f32, 0.2, 0.1];
+        let twice = masks::rotate_hue(masks::rotate_hue(c, 40.0), 50.0);
+        let once = masks::rotate_hue(c, 90.0);
+        assert!((0..3).all(|i| (twice[i] - once[i]).abs() < 1e-4), "{twice:?} vs {once:?}");
+        let grey = masks::rotate_hue([0.2, 0.2, 0.2], 120.0);
+        assert!((0..3).all(|i| (grey[i] - 0.2).abs() < 1e-4), "a grey has no hue to turn: {grey:?}");
+    }
+
+    /// #938: the hue goes in the tail vec4 of its mask's block, second slot, and nothing else moves.
+    #[test]
+    fn a_masks_hue_packs_into_the_tail_vec4_and_moves_nothing_else() {
+        let a = masks::pack(&[turn_mask(1.0, 0.0)]);
+        let b = masks::pack(&[turn_mask(1.0, 120.0)]);
+        let diff: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+        assert_eq!(diff, vec![masks::BLOCK_TAIL + 1], "only the tail's second float changes");
+        assert_eq!(b[masks::BLOCK_TAIL + 1], 120.0);
+        assert_eq!(a.len(), b.len(), "the buffer does not grow");
+    }
+
+    /// #938: through the real shader a mask's Hue turns the colour like the CPU rotation, half the angle at half strength, and 0 changes nothing.
+    #[test]
+    fn a_masks_hue_turns_the_picture_like_the_cpu_rotation_at_every_alpha() {
+        let rgb = [180u8, 90, 90];
+        let Some(base) = develop_flat(32, 32, rgb, |_| {}) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let at = |img: &ExportImage| [img.rgb[0], img.rgb[1], img.rgb[2]];
+        let lin = |p: [u8; 3]| [srgb_to_lin(p[0]), srgb_to_lin(p[1]), srgb_to_lin(p[2])];
+        let enc = |c: [f32; 3]| c.map(|v| (base_tone::srgb_encode(v.max(0.0).min(1.0)) * 255.0).round() as i32);
+        let none = develop_flat(32, 32, rgb, |vp| vp.masks = vec![turn_mask(1.0, 0.0)]).unwrap();
+        assert_eq!(none.rgb, base.rgb, "a mask with hue 0 changes nothing");
+        for (amount, hue, turned) in [(1.0f32, 180.0f32, 180.0f32), (0.5, 180.0, 90.0), (1.0, -60.0, -60.0)] {
+            let got = develop_flat(32, 32, rgb, |vp| vp.masks = vec![turn_mask(amount, hue)]).unwrap();
+            let want = enc(masks::rotate_hue(lin(at(&base)), turned));
+            let g = at(&got);
+            assert!((0..3).any(|i| (g[i] as i32 - at(&base)[i] as i32).abs() > 10), "the hue turn must change the picture: {g:?} vs {:?}", at(&base));
+            assert!((0..3).all(|i| (g[i] as i32 - want[i]).abs() <= 2), "amount {amount} hue {hue}: got {g:?}, want {want:?} (a {turned} degree turn)");
+        }
+    }
+
+    /// #938, measure only (env STORYLIGHT_HUE_COST = a file to write the numbers to): the GPU's wall per frame of a 1920x1080 view of a 4096x2731 picture with one full mask, Hue 45 against 0
+    /// (the other sliders as they are), 20 frames each, p50 and p95. A no-op without the variable.
+    #[test]
+    fn what_a_masks_hue_costs_a_frame() {
+        let Some(out) = std::env::var_os("STORYLIGHT_HUE_COST") else { return };
+        let Ok(mut vp) = Viewport::new_offscreen(1920, 1080, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let (w, h) = (4096u32, 2731u32);
+        let px: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i % 241) as u8, 90, 255]).collect();
+        vp.load_decoded_image(&DecodedImage { samples: Samples::Rgba8(px), w, h, full_w: w, full_h: h, orientation: 1, decode_ms: 0.0 }).expect("load");
+        let mut rows = Vec::new();
+        for round in 0..2 {
+            for hue in [0.0f32, 45.0] {
+                let mut m = turn_mask(1.0, hue);
+                m.local.exposure = 0.05; // the mask is live either way
+                vp.masks = vec![m];
+                let mut ms = Vec::new();
+                for i in 0..(8 + 20) {
+                    vp.params.exposure_ev = (i % 5) as f32 * 0.01; // a different frame each time
+                    let t = Instant::now();
+                    vp.render().expect("render");
+                    vp.device.poll(wgpu::PollType::Wait).expect("poll");
+                    if i >= 8 {
+                        ms.push(t.elapsed().as_secs_f64() * 1000.0);
+                    }
+                }
+                ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                rows.push(format!("round {round} hue {hue:>4}: p50 {:.2} ms  p95 {:.2} ms", ms[ms.len() / 2], ms[(ms.len() as f64 * 0.95) as usize - 1]));
+            }
+        }
+        std::fs::write(out, format!("{} adapter\n{}\n", if vp.is_software { "software" } else { "hardware" }, rows.join("\n"))).unwrap();
+    }
+
+    /// #938: the pin. These renders (colours, a mask with sliders but no Hue) were taken BEFORE the shader learned to turn hue, and a mask whose hue is 0
+    /// must keep drawing exactly these bytes, so every existing edit is byte-identical.
+    #[test]
+    fn a_mask_with_hue_zero_draws_the_same_bytes_as_before_hue_existed() {
+        let mut hash = 0xcbf29ce484222325u64;
+        for rgb in [[180u8, 90, 90], [40, 160, 220], [250, 240, 60], [20, 20, 25]] {
+            let Some(img) = develop_flat(32, 32, rgb, |vp| {
+                let mut m = turn_mask(0.8, 0.0);
+                m.local.saturation = 0.3;
+                m.local.exposure = 0.2;
+                m.local.temp = 0.1;
+                vp.masks = vec![m];
+            }) else {
+                crate::tests::no_gpu("GPU adapter");
+                return;
+            };
+            for b in img.rgb {
+                hash = (hash ^ b as u64).wrapping_mul(0x100000001b3);
+            }
+        }
+        eprintln!("HUE0 PIN {hash:#x}");
+        // the pin was printed by the code as it was before the shader learned to turn hue
+        assert_eq!(hash, 0x785df0419c3c5b25, "a hue-0 mask no longer draws the bytes it drew before Hue existed");
+    }
+
     fn lum_mask(lo: f32, lof: f32, hi: f32, hif: f32, exposure: f32) -> masks::Mask {
         masks::Mask {
             invert: false,
