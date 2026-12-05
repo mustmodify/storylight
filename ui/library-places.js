@@ -449,6 +449,25 @@ Bus.on("task/", (payload, msg) => {
   if (!openCollection && onScreen("library")) renderLibraryRoot();
 });
 
+/// Remove the open collection from Storylight's list (#1049, the palette's "remove collection"): ask first; the files stay on disk and Ctrl+Z brings it
+/// back. Then the Library list shows, as the Library tab does.
+async function removeOpenCollection() {
+  if (!openCollection) return false;
+  const { path, name } = openCollection;
+  if (!(await askUser(`Remove the collection "${name}" from Storylight?\n\nIts photos stay on disk, and Ctrl+Z brings it back.`, { title: "Remove collection", okLabel: "Remove", cancelLabel: "Cancel" }))) return false;
+  try {
+    await Bus.request("collection.remove", { path, actor: "user" });
+  } catch (e) {
+    alert(`Could not remove the collection: ${e}`);
+    return false;
+  }
+  if (openCollection && samePath(openCollection.path, path)) {
+    if (typeof closeLoupe === "function") closeLoupe();
+    if (tabs && tabs.library && tabs.library.onclick) tabs.library.onclick();
+  }
+  return true;
+}
+
 function wireAddCollection() {
   const sync = $("sync-library");
   if (sync) {
