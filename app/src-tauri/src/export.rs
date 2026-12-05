@@ -530,7 +530,7 @@ fn file_stem_as_stored(src: &str) -> String {
 /// A long edge up to this is drawn in one pass from the working image (Develop's fit view); a
 /// bigger one, or none, goes through the full-resolution tiles. The working image is half the
 /// sensor: 4096 for a 45 MP R5.
-const FIT_MAX: u32 = 4096;
+pub(crate) const FIT_MAX: u32 = 4096;
 
 /// A photo developed: its pixels and what goes into the file besides them.
 pub struct Developed {
@@ -1913,6 +1913,64 @@ mod tests {
         let helper = std::thread::Builder::new().name("a-pool-thread".into()).spawn(|| std::panic::catch_unwind(assert_engine_lock_held).is_ok()).unwrap().join().unwrap();
         assert!(helper, "a thread of no test is let through while a test holds the lock");
         drop(own);
+    }
+
+    /// The look fingerprint of the cache's own path (#1038): synthetic pictures made in code, each developed through `develop_photo` (a stored edit,
+    /// the fit branch) at 256 px as the rendered-picture cache draws them, hashed at 8 bits and compared with `LOOK_TABLE` beside `RENDER_VERSION`
+    /// (`crates/ingest/src/rendered.rs`). A difference means the look changed: raise `RENDER_VERSION` and update the table. The raw path has its
+    /// own (`crates/pipeline/src/tests/look_fingerprint.rs`).
+    #[test]
+    fn the_cache_path_look_matches_the_fingerprint_table() {
+        let _own = engine_test_lock();
+        if skip_without_gpu() {
+            return;
+        }
+        let f = fixture("look");
+        let ramp = f.dir.join("ramp.png");
+        image::RgbImage::from_fn(600, 400, |x, y| {
+            let v = (x * 255 / 599) as u8;
+            image::Rgb([v, (v as u32 * (400 - y) / 400) as u8, v / 2])
+        })
+        .save(&ramp)
+        .unwrap();
+        let chart = f.dir.join("chart.png");
+        image::RgbImage::from_fn(600, 400, |x, y| {
+            let (px, py) = (x * 8 / 600, y * 8 / 400);
+            image::Rgb([((px * 37 + py * 11) % 8 * 36) as u8, ((px * 5 + py * 29) % 8 * 36) as u8, ((px * 13 + py * 3) % 8 * 36) as u8])
+        })
+        .save(&chart)
+        .unwrap();
+        let edits: &[(&str, &str)] = &[
+            ("defaults", ""),
+            ("exposure+1", r#"{"exposure":1.0}"#),
+            ("hsl", r#"{"hsl_hue_red":50,"hsl_sat_green":40,"hsl_lum_blue":-30}"#),
+            ("mask", r#"{"masks":[{"id":"m1","name":"m","amount":100,"components":[{"op":"add","kind":"linear","x0":0,"y0":0,"x1":100,"y1":0}],"local":{"exposure":1.0}}]}"#),
+            ("crop", r#"{"crop_left":0.1,"crop_right":0.3,"crop_top":0.2,"crop_bottom":0.1}"#),
+        ];
+        let mut rows = Vec::new();
+        for (frame, path) in [("ramp", &ramp), ("chart", &chart)] {
+            let src = storylight_ingest::pathkey::canon(&path.to_string_lossy());
+            for (name, json) in edits {
+                if json.is_empty() {
+                    let _ = f.cat.develop_set(&src, "{}");
+                } else {
+                    f.cat.develop_set(&src, json).unwrap();
+                }
+                let dev = develop_photo(&f.cat, &src, Some(256), &CancelFlag::default(), &mut no_progress()).unwrap_or_else(|e| panic!("{frame}/{name}: {}", e.message()));
+                rows.push((format!("app/{frame}/{name}"), storylight_ingest::rendered::look_hash(dev.image.w, dev.image.h, &dev.image.rgb)));
+            }
+        }
+        // the edits really move the picture: every row of a frame differs from the others, or the test would pass whatever the shaders did
+        for frame in ["ramp", "chart"] {
+            let mine: Vec<&String> = rows.iter().filter(|(n, _)| n.starts_with(&format!("app/{frame}/"))).map(|(_, h)| h).collect();
+            let mut unique = mine.clone();
+            unique.sort();
+            unique.dedup();
+            assert_eq!(unique.len(), mine.len(), "{frame}: two edits drew the same picture, so one of them does nothing here");
+        }
+        if let Some(why) = storylight_ingest::rendered::look_mismatch(&rows, "cache path") {
+            panic!("{why}");
+        }
     }
 
     /// The whole path on a JPEG source: the stored edit's crop sets the size, the flag is in the
