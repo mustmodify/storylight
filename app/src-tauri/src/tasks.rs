@@ -438,22 +438,16 @@ impl Drop for Active {
 // used; the rest are uncapped until the scheduler adds per-resource queues
 // (design §7 / TODO #45).
 
-/// Cold GPU/raw decodes in flight at once. 4 keeps a first-scroll burst of ~40
-/// tiles from saturating disk and CPU; cache hits acquire nothing.
-static GPU_DECODE_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-
-/// A decode permit, from whichever gate this launch uses (#987): the plain semaphore, or the ranked gate when
-/// `STORYLIGHT_RANKED_PERMITS` (on unless `0`/`false`/`off`). Held for the decode and dropped; nothing reads inside it.
+/// A decode permit from a ranked gate (#987). Held for the decode and dropped; nothing reads inside it.
 #[allow(dead_code)]
 pub enum Admission {
-    Plain(tokio::sync::SemaphorePermit<'static>),
     Ranked(crate::ranked_gate::RankedPermit),
     /// A deep-denoise strip: its place in the one-at-a-time deep line, and the graphics permit it holds while it runs (#987 B4).
     Deep(crate::ranked_gate::RankedPermit, crate::ranked_gate::RankedPermit),
 }
 
-/// The same four permits as [`GPU_DECODE_SEM`], handed to the best-placed waiter instead of the first (#987). Used instead of it, never
-/// beside it, so there are never more than four.
+/// Cold GPU/raw decodes in flight at once: four permits (the floor), handed to the best-placed waiter, not the first in line (#987). Four keeps a
+/// first-scroll burst of ~40 tiles from saturating disk and CPU; cache hits acquire nothing.
 static GPU_RANKED: crate::ranked_gate::RankedGate =
     crate::ranked_gate::RankedGate::new_with(DECODE_FLOOR, crate::work::permit_rank, storylight_metrics::place::PASS_OVER_CAP, Some(decode_limit_now));
 
@@ -463,7 +457,6 @@ static GPU_RANKED: crate::ranked_gate::RankedGate =
 pub const GRAPHICS_PERMITS: usize = 2;
 
 /// The graphics gate: its own permits, so a run of fills and renders never holds the ones thumbnails wait for (and the other way round).
-/// Used only when [`crate::ranked_gate::ranked_on`]; with the switch off the one plain semaphore of four serves both, as before.
 static GRAPHICS_RANKED: crate::ranked_gate::RankedGate = crate::ranked_gate::RankedGate::new(GRAPHICS_PERMITS, crate::work::permit_rank, storylight_metrics::place::PASS_OVER_CAP);
 
 /// How many deep-denoise strips hold graphics permits at once. A strip holds its permit for a long time, so two of them would leave the
@@ -473,7 +466,7 @@ pub const DEEP_PERMITS: usize = 1;
 /// The deep-denoise line: a strip takes a place here BEFORE it asks the graphics gate, so at most [`DEEP_PERMITS`] of the graphics permits are ever held by strips.
 static DEEP_RANKED: crate::ranked_gate::RankedGate = crate::ranked_gate::RankedGate::new(DEEP_PERMITS, crate::work::permit_rank, storylight_metrics::place::PASS_OVER_CAP);
 
-/// A permit from the ranked gates for `kind` (the switch is on): deep denoise through its own line first, everything else through its gate.
+/// A permit from the ranked gates for `kind`: deep denoise through its own line first, everything else through its gate.
 async fn acquire_ranked(kind: &str, photo: Option<&str>) -> Admission {
     if kind == "deep-denoise" {
         let deep = DEEP_RANKED.acquire(photo).await;
@@ -533,9 +526,6 @@ fn decode_limit_now(photo: Option<&str>) -> usize {
 pub fn note_decode_band(band: Band) {
     let healthy = matches!(band, Band::Teal | Band::Green);
     let was = DECODE_HEALTHY.swap(healthy, std::sync::atomic::Ordering::SeqCst);
-    if !crate::ranked_gate::ranked_on() {
-        return; // the switch is off: nothing here changes what runs, so nothing is logged
-    }
     if let Some(line) = decode_limit_note(was, healthy) {
         applog::sys(&line); // once per band change, so the log shows when the ceiling was in use
     }
@@ -595,11 +585,7 @@ pub async fn acquire_as(resource: Resource, kind: &'static str, photo: Option<&s
             if let Some(p) = photo {
                 crate::sched_wait::note_run(kind, p); // #985: a cold decode of this kind for this photo, and was it done before
             }
-            let permit = if crate::ranked_gate::ranked_on() {
-                Some(acquire_ranked(kind, photo).await)
-            } else {
-                GPU_DECODE_SEM.acquire().await.ok().map(Admission::Plain)
-            };
+            let permit = Some(acquire_ranked(kind, photo).await);
             storylight_flight::record_over("queue.gpu-decode", "wait", queued, QUEUE_SPAN_MIN_US); // the timeline's Waiting lane (#817)
             let waited_ms = began.elapsed().as_secs_f64() * 1000.0;
             let on_screen_end = photo.and_then(crate::work::photo_on_screen);

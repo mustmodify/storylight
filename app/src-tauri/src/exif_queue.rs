@@ -223,13 +223,19 @@ pub fn seed_from_catalog() {
     });
 }
 
-/// The collection at `path` is on screen and starts its pass.
-pub fn opened_once(path: &str) -> Option<Arc<AtomicBool>> {
-    with(|q| q.opened_once(path))
-}
-
-pub fn opened(path: &str) -> Arc<AtomicBool> {
-    with(|q| q.opened(path))
+/// The collection at `path` is on screen and starts its camera-data pass: `pass` runs it (the work queue's per-photo jobs, #1004), and the
+/// queue is told when it ends, so the paused collections go on (one at a time). A pass of this collection already running (a quick second open,
+/// #994) means no second one: `Ok(0)`. The one runner of `library_exif`; the resumed passes of [`resume_next`] end the same way.
+pub async fn run_one<F, Fut>(path: &str, pass: F) -> Result<usize, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<usize, String>>,
+{
+    let Some(stop) = with(|q| q.opened_once(path)) else { return Ok(0) };
+    let r = pass().await;
+    // The queue's jobs are never stopped part way (a collection left behind just waits in its lane), so a pass that ends has read what it had.
+    finished(path, &stop, true);
+    r
 }
 
 /// A pass ended; start the next paused one if it is time.
@@ -252,8 +258,7 @@ pub fn idle() {
 
 /// Run the next paused pass, if it is time. Each resumed pass asks again when it ends, so they run one at a time.
 fn resume_next() {
-    let ranked = crate::work::ranked_work_on();
-    let Some((path, stop)) = with(|q| q.next_resume_by(&|p| ranked && crate::mcp_calls::names_collection(p))) else { return };
+    let Some((path, stop)) = with(|q| q.next_resume_by(&|p| crate::mcp_calls::names_collection(p))) else { return };
     // how long this collection's pass sat on the paused list (#976); not on screen when it was paused, perhaps by now
     if let Some(waited) = with(|q| q.take_paused_wait(&path, Instant::now())) {
         crate::sched_wait::record(&crate::sched_wait::Wait {
@@ -276,14 +281,12 @@ fn resume_next() {
     };
     tauri::async_runtime::spawn(async move {
         crate::applog::proc(&format!("exif pass RESUMED: {}", crate::applog::base(&path)));
-        let complete = match crate::library_cmds::exif_pass(cat, path.clone(), stop.clone()).await {
-            Ok((_, complete)) => complete,
-            Err(e) => {
-                crate::applog::warn("proc", &format!("resumed exif pass failed for {path}: {e}"));
-                true // do not loop on a failing pass
-            }
-        };
-        finished(&path, &stop, complete);
+        // On the work queue like the open collection's own pass (#1004): per photo, in the lane of its place (a collection that is not open waits
+        // behind the one that is), not a whole-folder pass on the index pool.
+        if let Err(e) = crate::library_cmds::exif_ranked(cat, path.clone()).await {
+            crate::applog::warn("proc", &format!("resumed exif pass failed for {path}: {e}"));
+        }
+        finished(&path, &stop, true); // complete either way: do not loop on a failing pass
     });
 }
 
@@ -402,6 +405,47 @@ mod tests {
         let stop = first.unwrap();
         q.finished("E:/x/A", &stop, true);
         assert!(q.opened_once("E:/x/A").is_some(), "after it ended, an open starts a pass again");
+    }
+
+    /// #1047 (the ranked switch's off-branch went, and with it the only caller of `opened_once`): an open of a collection whose camera-data pass is
+    /// still running starts no second one (#994), through the one runner both `library_exif` and the resumed passes use; the pass that ran is
+    /// finished in the queue so the next paused one can go, and a pass that failed is too (it must not block the list).
+    #[test]
+    fn the_runner_starts_one_pass_per_collection_and_finishes_it_in_the_queue() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let path = "E:/runner-test/A";
+            let (go_tx, go_rx) = tokio::sync::oneshot::channel::<()>();
+            let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let r1 = ran.clone();
+            let first = tokio::spawn(async move {
+                run_one(path, || async move {
+                    r1.fetch_add(1, Ordering::SeqCst);
+                    let _ = go_rx.await;
+                    Ok(5)
+                })
+                .await
+            });
+            while ran.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+            let r2 = ran.clone();
+            let second = run_one("e:/runner-test/a", || async move {
+                r2.fetch_add(1, Ordering::SeqCst);
+                Ok(9)
+            })
+            .await;
+            assert_eq!(second, Ok(0), "the second open of the same collection starts none while that one runs");
+            assert_eq!(ran.load(Ordering::SeqCst), 1);
+            go_tx.send(()).unwrap();
+            assert_eq!(first.await.unwrap(), Ok(5));
+            assert!(with(|q| q.running.iter().all(|p| p.key != key(path))), "it is finished in the queue when it ends");
+            let again = run_one(path, || async { Ok(2) }).await;
+            assert_eq!(again, Ok(2), "after it ended, an open starts a pass again");
+            let failed = run_one(path, || async { Err("no drive".to_string()) }).await;
+            assert_eq!(failed, Err("no drive".to_string()));
+            assert!(with(|q| q.running.iter().all(|p| p.key != key(path))), "a failed pass does not stay in the queue's running list");
+        });
     }
 
     /// With nothing open (Home, Develop) the paused passes run at once; a pass still finishing its last file is waited for.

@@ -66,8 +66,8 @@ fn runtime() -> &'static Runtime {
         let workers = Workers::start(&queue, lib::work::default_workers(), run);
         let wq = queue.clone();
         let waiting = storylight_bus::bus().subscribe(Filter::exact(WAITING), move |m| {
-            // A hole the page shows is place 1 when the queue follows the place function (#986 A3-1); otherwise shadow only (#985).
-            if set_waiting(&m.payload) && ranked_work_on() {
+            // A hole the page shows is place 1 (#986 A3-1).
+            if set_waiting(&m.payload) {
                 wq.reprioritise(|j| rank(&j.photo, &j.collection, base_lane(&j.collection), j.order, j.want));
             }
         });
@@ -114,7 +114,7 @@ pub fn on_health(band: Band, disk_full: bool) {
     let Some(rt) = RUNTIME.get() else { return };
     let red = apply_band(&rt.queue, band, disk_full);
     // The tiles in view whose kind the gates let run at red sit in the user's lane only while the band is red (#986 A3-2): re-rank when it flips.
-    if ranked_work_on() && RED_SEEN.swap(band == Band::Red, std::sync::atomic::Ordering::Relaxed) != (band == Band::Red) {
+    if RED_SEEN.swap(band == Band::Red, std::sync::atomic::Ordering::Relaxed) != (band == Band::Red) {
         rt.queue.reprioritise(|j| rank(&j.photo, &j.collection, base_lane(&j.collection), j.order, j.want));
     }
     let waiting = red && !rt.queue.is_empty();
@@ -296,12 +296,8 @@ fn ladder(f: &Focus, k: &str, collection: &str, in_open: bool, assistant: bool) 
     (place, order)
 }
 
-/// An assistant's call that names a subject began or ended: with the queue following the place function, its photos move to or from place 4
-/// (#986 A3-1). A no-op when the switch is off or the queue has not started.
+/// An assistant's call that names a subject began or ended: its photos move to or from place 4 (#986 A3-1). A no-op when the queue has not started.
 pub fn assistant_calls_changed() {
-    if !ranked_work_on() {
-        return;
-    }
     if let Some(rt) = RUNTIME.get() {
         rt.queue.reprioritise(|j| rank(&j.photo, &j.collection, base_lane(&j.collection), j.order, j.want));
     }
@@ -409,9 +405,9 @@ impl Drop for PriorityGuard<'_> {
     }
 }
 
-/// The priority guard of a job, or nothing at all when the switch is off (no priority change, no count).
-fn guard_for_job<'a>(on: bool, photo: &str, collection: &str, raised: &'a Raised) -> Option<PriorityGuard<'a>> {
-    on.then(|| PriorityGuard::for_place(job_place(photo, collection), raised))
+/// The priority guard of a job: the thread priority of its place, for as long as the job runs.
+fn guard_for_job<'a>(photo: &str, collection: &str, raised: &'a Raised) -> PriorityGuard<'a> {
+    PriorityGuard::for_place(job_place(photo, collection), raised)
 }
 
 /// Whether the collection at `path` is the one the user is looking at. `None` before the page has reported anything.
@@ -484,9 +480,8 @@ fn set_waiting(payload: &serde_json::Value) -> bool {
 /// in (`base`) in the order it was queued (`order`).
 fn rank(photo: &str, collection: &str, base: Lane, order: u64, want: Want) -> (Lane, u64) {
     let focus = lock(&FOCUS);
-    let ranked = ranked_work_on();
-    let world = if ranked { Some(world_now()) } else { None };
-    rank_in(focus.as_ref(), photo, collection, base, order, ranked.then(|| (&want, world.as_ref().unwrap())))
+    let world = world_now();
+    rank_in(focus.as_ref(), photo, collection, base, order, (&want, &world))
 }
 
 /// The gates' view of the machine now (A1's `World`): the processor's band (the one the chores follow), the splash, a nearly full disk. Nothing
@@ -553,24 +548,6 @@ const RED_VISIBLE_ORDER: u64 = 1 << 40;
 /// The open collection's own stacking at red (#1044): after every tile in view ([`RED_VISIBLE_ORDER`]), in the order it was queued.
 const RED_COLLECTION_ORDER: u64 = 1 << 44;
 
-/// Whether the work queue, the camera-data pass and the fill follow the place function this launch (#986 A3). ON unless
-/// `STORYLIGHT_RANKED_WORK` is `0`, `false` or `off` (the rollback, no rebuild). Read once at start.
-pub fn ranked_work_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| ranked_work_from(std::env::var("STORYLIGHT_RANKED_WORK").ok().as_deref()))
-}
-
-/// The switch's reading: on when unset, empty or anything but an explicit off.
-fn ranked_work_from(value: Option<&str>) -> bool {
-    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "false" | "off"))
-}
-
-/// Whether the camera-data pass is queued per photo on the place function (#1004): only with the ranked switch on; off, `exif_pass` reads
-/// the folder as it always did.
-pub fn exif_via_queue() -> bool {
-    ranked_work_on()
-}
-
 /// Jobs of the next photos sort after every tile in view of the `Visible` lane, and those an assistant waits on after those (#986 A3-1).
 const NEXT_ORDER: u64 = 1 << 24;
 const ASSISTANT_ORDER: u64 = 1 << 28;
@@ -580,49 +557,36 @@ fn is_stacking_scan(want: &Want) -> bool {
     want.signature && !want.sharp && !want.stats && !want.blown && !want.subjects && !want.raw_blown && !want.exif
 }
 
-/// [`rank`] for a given focus. With `ranked` off this is today's rule: `Open` for the open stack's photos, `Visible` in tile order, `Background`
-/// for another collection, else the pass's lane. With it on the place function decides (the one [`ladder`]): the photo in front or one the page
-/// shows a hole for is `Open` (place 1); the open stack and the tiles in view as above (place 2); the photos around the one in front go behind
-/// the tiles in the `Visible` lane, in their step order (place 3), then those an assistant's outstanding call names (place 4); the rest of the
-/// open collection in its pass's lane (5); another collection in `Background` (6). It changes the ORDER only: the lanes the gates hold at red
-/// (`Open` runs, everything below waits) are the same ones.
-fn rank_in(f: Option<&Focus>, photo: &str, collection: &str, base: Lane, order: u64, ranked: Option<(&Want, &storylight_metrics::place::World)>) -> (Lane, u64) {
+/// [`rank`] for a given focus: the place function decides (the one [`ladder`]): the photo in front or one the page shows a hole for is `Open`
+/// (place 1); the open stack and the tiles in view (place 2); the photos around the one in front go behind the tiles in the `Visible` lane, in
+/// their step order (place 3), then those an assistant's outstanding call names (place 4); the rest of the open collection in its pass's lane
+/// (5); another collection in `Background` (6). It changes the ORDER only: the lanes the gates hold at red (`Open` runs, everything below
+/// waits) are the same ones.
+fn rank_in(f: Option<&Focus>, photo: &str, collection: &str, base: Lane, order: u64, ranked: (&Want, &storylight_metrics::place::World)) -> (Lane, u64) {
     use storylight_metrics::place::{gate, Gate, Place, Screen};
     let Some(f) = f else { return (base, order) };
     let key = canon(photo);
     let in_open = f.collection.as_ref().map_or(true, |c| *c == canon(collection));
-    if let Some((want, world)) = ranked {
-        return match ladder(f, &key, collection, in_open, true) {
-            (Place::Now, _) => (Lane::Open, order),
-            (Place::OnScreen, 0) => (Lane::Open, order),
-            // a tile merely in view: the Visible lane, unless the gates let its kind run now (a FREE kind at red, §11.4: the same answer the
-            // lanes give at green) and then the user's own lane, which the red limit does not hold
-            (Place::OnScreen, tile) if gate(Place::OnScreen, Screen::Visible, &kind_of(want), world) == Gate::Run && world.bands.cpu == storylight_metrics::Band::Red => {
-                (Lane::Open, RED_VISIBLE_ORDER + tile - 1)
-            }
-            (Place::OnScreen, tile) => (Lane::Visible, tile - 1),
-            (Place::Next, step) => (Lane::Visible, NEXT_ORDER + step),
-            (Place::AssistantCall, _) => (Lane::Visible, ASSISTANT_ORDER + order),
-            _ if !in_open => (Lane::Background, order),
-            // The open collection's own stacking (#1044): the user opened it and is waiting for its tiles to gather, so at red it runs in the
-            // user's lane, after the tiles in view (health holds background work only). Scoring and the rest still wait; a splash or a full
-            // disk still holds it.
-            _ if is_stacking_scan(want) && world.bands.cpu == storylight_metrics::Band::Red && !world.splash_up && !world.disk_nearly_full => {
-                (Lane::Open, RED_COLLECTION_ORDER + order)
-            }
-            _ => (base, order),
-        };
-    }
-    if f.open.contains(&key) {
-        return (Lane::Open, order);
-    }
-    if let Some(&place) = f.visible.get(&key) {
-        return (Lane::Visible, place);
-    }
-    if in_open {
-        (base, order)
-    } else {
-        (Lane::Background, order)
+    let (want, world) = ranked;
+    match ladder(f, &key, collection, in_open, true) {
+        (Place::Now, _) => (Lane::Open, order),
+        (Place::OnScreen, 0) => (Lane::Open, order),
+        // a tile merely in view: the Visible lane, unless the gates let its kind run now (a FREE kind at red, §11.4: the same answer the
+        // lanes give at green) and then the user's own lane, which the red limit does not hold
+        (Place::OnScreen, tile) if gate(Place::OnScreen, Screen::Visible, &kind_of(want), world) == Gate::Run && world.bands.cpu == storylight_metrics::Band::Red => {
+            (Lane::Open, RED_VISIBLE_ORDER + tile - 1)
+        }
+        (Place::OnScreen, tile) => (Lane::Visible, tile - 1),
+        (Place::Next, step) => (Lane::Visible, NEXT_ORDER + step),
+        (Place::AssistantCall, _) => (Lane::Visible, ASSISTANT_ORDER + order),
+        _ if !in_open => (Lane::Background, order),
+        // The open collection's own stacking (#1044): the user opened it and is waiting for its tiles to gather, so at red it runs in the
+        // user's lane, after the tiles in view (health holds background work only). Scoring and the rest still wait; a splash or a full
+        // disk still holds it.
+        _ if is_stacking_scan(want) && world.bands.cpu == storylight_metrics::Band::Red && !world.splash_up && !world.disk_nearly_full => {
+            (Lane::Open, RED_COLLECTION_ORDER + order)
+        }
+        _ => (base, order),
     }
 }
 
@@ -632,10 +596,9 @@ fn rank_in(f: Option<&Focus>, photo: &str, collection: &str, base: Lane, order: 
 /// moves to the front.
 pub fn render_rank(photo: &str, collection: &str, order: u64) -> (Lane, u64) {
     let focus = lock(&FOCUS);
-    let ranked = ranked_work_on();
-    let world = if ranked { Some(world_now()) } else { None };
+    let world = world_now();
     let want = Want::default(); // nothing measured: no red lift for a draw (the fill's own gate is `fill::hold_fill_for`)
-    rank_in(focus.as_ref(), photo, collection, Lane::Collection, order, world.as_ref().map(|w| (&want, w)))
+    rank_in(focus.as_ref(), photo, collection, Lane::Collection, order, (&want, &world))
 }
 
 /// The place a photo's draw stands in now (#986 A3-4), for the fill's gate: the one ladder, assistant calls included. `Upkeep` before the
@@ -1563,9 +1526,8 @@ impl Env {
 fn run(job: Job) {
     static ENV: OnceLock<Env> = OnceLock::new();
     let wait = lib::work::take_wait(); // set by the pop that gave this worker the job
-    // With the queue following the place function, the job runs at the thread priority of its place and the worker goes back to the lowest
-    // when it ends, however it ends (#986 A3-5)
-    let _priority = guard_for_job(ranked_work_on(), &job.photo, &job.collection, &RAISED);
+    // The job runs at the thread priority of its place and the worker goes back to the lowest when it ends, however it ends (#986 A3-5)
+    let _priority = guard_for_job(&job.photo, &job.collection, &RAISED);
     let started = Instant::now();
     let outcome = step(&job, ENV.get_or_init(Env::real));
     if let (Some(wait), Some(outcome)) = (wait, outcome) {
@@ -2104,26 +2066,19 @@ mod tests {
         }
     }
 
-    /// #986 A3-1: with the switch off the order is today's: the page's holes, the next photos and an assistant's calls change nothing.
+    /// Before the page has reported anything every photo keeps its pass's lane and order.
     #[test]
-    fn ranked_work_off_is_todays_order() {
-        let f = focus_for_rank();
-        let r = |photo: &str, coll: &str| rank_in(Some(&f), photo, coll, Lane::Collection, 7, None);
-        assert_eq!(r("C:/A3Rank/a/1.cr3", "c:/a3rank/a"), (Lane::Open, 7), "the open stack");
-        assert_eq!(r("c:/a3rank/a/6.cr3", "c:/a3rank/a"), (Lane::Visible, 1), "a tile in view");
-        assert_eq!(r("c:/a3rank/a/8.cr3", "c:/a3rank/a"), (Lane::Collection, 7), "a hole the page shows is not looked at");
-        assert_eq!(r("c:/a3rank/a/2.cr3", "c:/a3rank/a"), (Lane::Collection, 7), "nor is the next photo");
-        assert_eq!(r("c:/a3rank/b/1.cr3", "c:/a3rank/b"), (Lane::Background, 7), "another collection");
-        assert_eq!(rank_in(None, "c:/x.cr3", "c:/", Lane::Collection, 7, Some((&Want::default(), &storylight_metrics::place::World::default()))), (Lane::Collection, 7), "before the page has reported anything");
+    fn before_the_page_has_reported_a_photo_keeps_its_passs_lane() {
+        assert_eq!(rank_in(None, "c:/x.cr3", "c:/", Lane::Collection, 7, (&Want::default(), &storylight_metrics::place::World::default())), (Lane::Collection, 7));
     }
 
-    /// #986 A3-1: with it on, the place function decides: a hole the page shows is first, the next photos follow the tiles in view, an assistant's
+    /// #986 A3-1: the place function decides: a hole the page shows is first, the next photos follow the tiles in view, an assistant's
     /// call's photos follow those, then the rest of the collection, then the other collections. What does not move for any photo that is none of
     /// those three is checked against the switch-off order.
     #[test]
-    fn ranked_work_on_follows_the_place_function() {
+    fn the_queue_follows_the_place_function() {
         let f = focus_for_rank();
-        let r = |photo: &str, coll: &str| rank_in(Some(&f), photo, coll, Lane::Collection, 7, Some((&Want::default(), &storylight_metrics::place::World::default())));
+        let r = |photo: &str, coll: &str| rank_in(Some(&f), photo, coll, Lane::Collection, 7, (&Want::default(), &storylight_metrics::place::World::default()));
         assert_eq!(r("c:/a3rank/a/8.cr3", "c:/a3rank/a"), (Lane::Open, 7), "place 1: a hole the page shows");
         assert_eq!(r("c:/a3rank/a/1.cr3", "c:/a3rank/a"), (Lane::Open, 7), "place 2: the open stack");
         assert_eq!(r("c:/a3rank/a/6.cr3", "c:/a3rank/a"), (Lane::Visible, 1), "place 2: a tile in view, in tile order");
@@ -2145,44 +2100,7 @@ mod tests {
         assert_eq!(r("c:/a3rank/a/1.cr3", "c:/a3rank/a"), (Lane::Open, 7), "calls out never move what is on screen");
         drop((photo_call, whole_call));
         assert_eq!(r("c:/a3rank/b/2.cr3", "c:/a3rank/b"), (Lane::Background, 7), "the call ended");
-        // the switch changes none of the others
-        for (photo, coll) in [("c:/a3rank/a/1.cr3", "c:/a3rank/a"), ("c:/a3rank/a/5.cr3", "c:/a3rank/a"), ("c:/a3rank/a/9.cr3", "c:/a3rank/a"), ("c:/a3rank/b/1.cr3", "c:/a3rank/b")] {
-            assert_eq!(rank_in(Some(&f), photo, coll, Lane::Collection, 7, Some((&Want::default(), &storylight_metrics::place::World::default()))), rank_in(Some(&f), photo, coll, Lane::Collection, 7, None), "{photo}");
-        }
         crate::mcp_calls::end_conn(conn);
-    }
-
-    /// #986 flip: what one `rank_in` costs when a job is queued, with the switch off (today's lane) and on (the place function), over the
-    /// focus of a real-sized screen. Runs only when BENCH_OUT names a file; nothing is asserted about the time.
-    #[test]
-    #[ignore = "bench: run with BENCH_OUT set"]
-    fn rank_cost_per_job_off_and_on() {
-        let Ok(out) = std::env::var("BENCH_OUT") else { return };
-        let _own = lock(&FOCUS_TEST);
-        let f = focus_for_rank();
-        let (want, world) = (Want::default(), storylight_metrics::place::World::default());
-        let photos: Vec<(String, &str)> = (0..64).map(|i| (format!("c:/a3rank/{}/{}.cr3", if i % 4 == 3 { "b" } else { "a" }, i), if i % 4 == 3 { "c:/a3rank/b" } else { "c:/a3rank/a" })).collect();
-        let n = 200_000usize;
-        let run = |ranked: bool| {
-            let t0 = std::time::Instant::now();
-            let mut sink = 0u64;
-            for i in 0..n {
-                let (p, c) = &photos[i % photos.len()];
-                let (lane, order) = rank_in(Some(&f), p, c, Lane::Collection, i as u64, ranked.then_some((&want, &world)));
-                sink = sink.wrapping_add(order).wrapping_add(lane as u64);
-            }
-            std::hint::black_box(sink);
-            t0.elapsed().as_nanos() as f64 / n as f64
-        };
-        let (off, on) = (run(false), run(true));
-        std::fs::write(out, format!("rank_in per job: off {off:.1} ns, on {on:.1} ns\n")).unwrap();
-    }
-
-    /// #986 flip: the work switch is on unless it is told off, and the rollback is `STORYLIGHT_RANKED_WORK=0`.
-    #[test]
-    fn ranked_work_is_on_unless_it_is_told_off() {
-        assert!(ranked_work_from(None) && ranked_work_from(Some("")) && ranked_work_from(Some("1")) && ranked_work_from(Some("true")) && ranked_work_from(Some("on")));
-        assert!(!ranked_work_from(Some("0")) && !ranked_work_from(Some("false")) && !ranked_work_from(Some(" OFF ")));
     }
 
     /// #986 A3-5: each place has its priority, and a worker is back at the lowest once its job is over, however the job ended.
@@ -2261,9 +2179,6 @@ mod tests {
         assert!(rest.iter().all(|g| g.priority == Priority::Lowest));
         assert_eq!((0..7).map(count).sum::<usize>(), 0, "no slot is held by places 1, 3 to 7");
         drop((ones, rest));
-        // the switch off: no guard, no count
-        assert!(guard_for_job(false, "C:/cap/a/1.cr3", "C:/cap/a", &raised).is_none());
-        assert_eq!((0..7).map(count).sum::<usize>(), 0);
     }
 
     /// The same on real threads: the third place-2 job's worker stays at the lowest.
@@ -2304,7 +2219,7 @@ mod tests {
     }
 
     /// #986 A3-4: the place a draw stands in is the one ladder's: a hole the page shows is place 1, the open stack and tiles place 2, the rest of the
-    /// collection place 5; and with the switch off nothing reads it (the fill keeps `hold_fill`).
+    /// collection place 5.
     #[test]
     fn the_fill_place_is_the_ladders() {
         use storylight_metrics::place::Place::*;
@@ -2345,7 +2260,7 @@ mod tests {
         let scan = Want { signature: true, ..Default::default() };
         let quality = Want { sharp: true, ..Default::default() };
         let world = |cpu: B| World { bands: Bands { cpu, ..Bands::default() }, ..World::default() };
-        let r = |w: &Want, world: &World, photo: &str| rank_in(Some(&f), photo, "c:/a3rank/a", Lane::Collection, 7, Some((w, world)));
+        let r = |w: &Want, world: &World, photo: &str| rank_in(Some(&f), photo, "c:/a3rank/a", Lane::Collection, 7, (w, world));
         let red = world(B::Red);
         assert_eq!(r(&scan, &red, "c:/a3rank/a/6.cr3"), (Lane::Open, RED_VISIBLE_ORDER + 1), "a tile in view, FREE kind, red: the user's lane, in tile order");
         assert_eq!(r(&scan, &red, "c:/a3rank/a/5.cr3").1, RED_VISIBLE_ORDER);
@@ -2362,7 +2277,7 @@ mod tests {
         assert_eq!(r(&scan, &splash, "c:/a3rank/a/9.cr3"), (Lane::Collection, 7), "the splash still holds it");
         assert_eq!(r(&scan, &full, "c:/a3rank/a/9.cr3"), (Lane::Collection, 7), "a full disk still holds it");
         // another collection's stacking is background work: held at red as before
-        let other = |photo: &str| rank_in(Some(&f), photo, "c:/a3rank/b", Lane::Collection, 7, Some((&scan, &red)));
+        let other = |photo: &str| rank_in(Some(&f), photo, "c:/a3rank/b", Lane::Collection, 7, (&scan, &red));
         assert_eq!(other("c:/a3rank/b/1.cr3"), (Lane::Background, 7), "a background collection's stacking still waits");
         assert_eq!(r(&quality, &red, "c:/a3rank/a/8.cr3"), (Lane::Open, 7), "place 1 runs at red whatever the kind");
         assert_eq!(r(&quality, &red, "c:/a3rank/a/1.cr3"), (Lane::Open, 7), "the open stack too");
@@ -2375,7 +2290,7 @@ mod tests {
         let f = focus_for_rank();
         let scan = Want { signature: true, ..Default::default() };
         let red = World { bands: Bands { cpu: storylight_metrics::Band::Red, ..Bands::default() }, ..World::default() };
-        let r = |photo: &str, order: u64| rank_in(Some(&f), photo, "c:/a3rank/a", Lane::Collection, order, Some((&scan, &red)));
+        let r = |photo: &str, order: u64| rank_in(Some(&f), photo, "c:/a3rank/a", Lane::Collection, order, (&scan, &red));
         let (front, open_stack, tile, rest) = (r("c:/a3rank/a/8.cr3", 5), r("c:/a3rank/a/1.cr3", 5), r("c:/a3rank/a/6.cr3", 5), r("c:/a3rank/a/9.cr3", 0));
         assert!(front < rest && open_stack < rest, "place 1 and the open stack run first, even against the earliest-queued stacking job: {front:?} {open_stack:?} {rest:?}");
         assert!(tile < rest, "a tile in view runs before the rest: {tile:?} {rest:?}");
@@ -2391,7 +2306,7 @@ mod tests {
         let red = World { bands: Bands { cpu: storylight_metrics::Band::Red, ..Bands::default() }, ..World::default() };
         let lane_of = |photo: &str, coll: &str| {
             let focus = lock(&FOCUS);
-            rank_in(focus.as_ref(), photo, coll, Lane::Collection, 3, Some((&scan, &red))).0
+            rank_in(focus.as_ref(), photo, coll, Lane::Collection, 3, (&scan, &red)).0
         };
         assert!(set_focus(&json!({ "screen": "library", "collection": "c:/b1044/a", "open": [], "visible": [] })));
         assert_eq!(lane_of("c:/b1044/a/1.cr3", "c:/b1044/a"), Lane::Open, "A is open: its stacking runs");
@@ -2793,15 +2708,6 @@ mod tests {
             use std::io::Write;
             let _ = writeln!(std::fs::OpenOptions::new().create(true).append(true).open(out).unwrap(), "{line}");
         }
-    }
-
-    /// #1004: the camera data goes through the queue exactly when the switch is on (on by default since the flip); told off
-    /// (`STORYLIGHT_RANKED_WORK=0`) it is read as before, one pass (`exif_pass`).
-    #[test]
-    fn exif_goes_through_the_queue_only_with_the_switch_on() {
-        assert_eq!(exif_via_queue(), ranked_work_on());
-        assert!(exif_via_queue(), "on by default");
-        assert!(!ranked_work_from(Some("0")), "told off, the queue is not used");
     }
 
     /// #382: a nearly-full disk keeps the queue's chores back exactly as red does (every pass writes the catalog or the caches), with the

@@ -1082,7 +1082,7 @@ fn with_photo_as<T>(
     let (decoded, note) = decode_with(
         who,
         || crate::decodes::app_peek(src, profile.as_deref()),
-        || who.filter(|_| crate::ranked_gate::ranked_on()).and_then(|w| tauri::async_runtime::block_on(crate::tasks::acquire_as(crate::tasks::Resource::GpuDecode, w, Some(src)))),
+        || who.and_then(|w| tauri::async_runtime::block_on(crate::tasks::acquire_as(crate::tasks::Resource::GpuDecode, w, Some(src)))),
         || crate::decode_guarded(src, profile.as_deref(), cancel, true),
     );
     if let Some(note) = note {
