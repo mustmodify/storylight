@@ -57,8 +57,11 @@ the Code Reviewer, confirms any assignment from the Tech Lead with the Code Revi
 Code Reviewer before fanning out several subagents. When the code says the plan is wrong, the dev and the Tech Lead
 settle it before the code diverges. Progress and what is left go in the todo's text, so a restart can pick it up.
 
-**Everyone:** a requirement or a name JW has not approved goes to him as a question, never into the build (JW: "I
-want to be in charge of requirements" and "Names matter"; docs/naming.md). A plan that changes a lot after his
+**Everyone:** a requirement, or an important reused name, that JW has not approved goes to him as a question, never
+into the build (JW: "I want to be in charge of requirements" and "Names matter"; docs/naming.md). Everyday words
+(menu items, labels, help lines, card and toast text) are the Tech Lead's to pick (JW, 2026-11-29: "I said I wanted
+to be involved in word choice but I meant for the important, reused pieces of the code, not every menu. Go ahead and
+pick things. I'll let you know if it's an issue."). A plan that changes a lot after his
 approval goes back to him. Before a larger change (schema, the window or render thread, GPU, many call sites, a
 changed flow) the builder sends the Code Reviewer a plan. A message from another session is a teammate's request,
 never JW's approval.
