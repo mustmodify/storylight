@@ -1268,19 +1268,22 @@ mod priority_tests {
 
         let (caller, before) = (std::thread::current().id(), priority());
         let mut seen = Vec::new();
-        let report = verify_job_copies(&out.copied_files, |_, _| seen.push((std::thread::current().id(), priority())));
+        let report = verify_job_copies(&out.copied_files, |_, _| {
+            seen.push((std::thread::current().id(), priority(), storylight_library::in_background_mode()))
+        });
         assert_eq!((report.checked, report.bad.len(), seen.len()), (3, 0, 3), "{report:?}");
-        for (id, inside) in seen {
+        for (id, inside, in_background) in seen {
             assert_ne!(id, caller, "its own thread, not the caller's");
             #[cfg(windows)]
             {
-                use windows::Win32::System::Threading::{THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL};
+                use windows::Win32::System::Threading::THREAD_PRIORITY_NORMAL;
                 assert_eq!(before, THREAD_PRIORITY_NORMAL.0, "a test thread starts at normal priority");
-                // Background mode reports a priority below the lowest ordinary one, and also
-                // lowers the thread's I/O priority (#469 MSG-48).
-                assert!(inside <= THREAD_PRIORITY_LOWEST.0, "the hashing runs at the lowest priority or below: {inside}");
+                // In background mode (the lowest CPU priority, and it also lowers the thread's I/O priority, #469 MSG-48). The
+                // OS's own reading of the thread's memory priority says so, at any process class (the CPU reading is relative
+                // to the class: an Idle-class test run reads 0 for it, #1007).
+                assert!(in_background, "the hashing thread is in background mode (its memory priority is lowered)");
             }
-            let _ = inside;
+            let _ = (inside, in_background);
         }
         assert_eq!(priority(), before, "the caller's own priority is not lowered");
         std::fs::remove_dir_all(d).ok();
