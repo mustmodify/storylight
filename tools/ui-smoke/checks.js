@@ -3444,7 +3444,7 @@
         ok("#932: the frame column has a drag handle on its right edge", !!h && !h.hidden && Math.abs(h.getBoundingClientRect().left + 3 - loupe().getBoundingClientRect().right) <= 2, h ? `${h.getBoundingClientRect().left} vs ${loupe().getBoundingClientRect().right}` : "none");
         if (h) {
           const wid = () => Math.round(loupe().getBoundingClientRect().width);
-          const base = wid(), left = loupe().getBoundingClientRect().left, id = frameColumnStackId();
+          const base = wid(), left = loupe().getBoundingClientRect().left, id = frameColumnStackId(), cur = openLoupeG; // cur: the stack open now (not the one the block began with)
           const pe = (type, x, tgt = h) => tgt.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 7, clientX: x, clientY: 300 }));
           frameColumnShareSet(id, 0);
           pe("pointerdown", left + base);
@@ -3466,11 +3466,33 @@
           loupe().classList.remove("entering"); loupe().getAnimations().forEach((a) => a.finish());
           previewViewOpen(other.frames[2].path, other); layoutDrawer();
           ok("#932: another stack keeps the default width", Math.abs(wid() - base) <= 2, `${wid()} vs ${base}`);
-          previewViewClose(); removeLoupe(); expandStack(g, null);
+          previewViewClose(); removeLoupe(); expandStack(cur, null);
           loupe().classList.remove("entering"); loupe().getAnimations().forEach((a) => a.finish());
-          previewViewOpen(g.frames[2].path, g); layoutDrawer();
+          previewViewOpen(cur.frames[2].path, cur); layoutDrawer();
           ok("#932: coming back to the stack finds its width", Math.abs(wid() - 700) <= 2, `${wid()}`);
           document.getElementById("fc-handle").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+          // the share math (pure): clamps, and a window resize keeps the share
+          {
+            const sh = frameColumnShareOf(700, 2000);
+            ok("#932: a share is the width over the view, four decimals", sh === 0.35, String(sh));
+            ok("#932: the same share in a narrower window is the same share of it", frameColumnDragged(sh, 1000, 1000, 300) === 350 && frameColumnDragged(sh, 1600, 1600, 300) === 560, `${frameColumnDragged(sh, 1000, 1000, 300)} ${frameColumnDragged(sh, 1600, 1600, 300)}`);
+            ok("#932: too small a share stops at the floor", frameColumnDragged(0.01, 2000, 2000, 300) === 300);
+            ok("#932: too big a share leaves the picture 40% of the view", frameColumnDragged(0.95, 2000, 2000, 300) === 1200, String(frameColumnDragged(0.95, 2000, 2000, 300)));
+            ok("#932: a floor above the room still wins (a tiny window)", frameColumnDragged(0.5, 500, 500, 450) === 450);
+          }
+          // no layout thrash: 30 pointer moves in one task queue ONE frame, and none of them lays the drawer out
+          {
+            const realLayout = layoutDrawer, realRaf = window.requestAnimationFrame;
+            let lays = 0, rafs = 0;
+            layoutDrawer = () => { lays++; return realLayout(); };
+            window.requestAnimationFrame = (cb) => { rafs++; return realRaf.call(window, cb); };
+            try {
+              pe("pointerdown", left + base);
+              for (let i = 0; i < 30; i++) pe("pointermove", left + base + i * 3);
+              ok("#932: thirty pointer moves queue one frame and lay out nothing yet", rafs === 1 && lays === 0, `rafs ${rafs} lays ${lays}`);
+              document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+            } finally { layoutDrawer = realLayout; window.requestAnimationFrame = realRaf; }
+          }
           ok("#932: a double click on the edge forgets it", Math.abs(wid() - base) <= 2 && frameColumnShareGet(id) === 0, `${wid()}`);
         }
       }
