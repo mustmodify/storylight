@@ -53,6 +53,11 @@ pub struct RawClip {
     pub largest_all: f32,
     /// The largest connected region of `any` quads.
     pub largest_any: f32,
+    /// The version of the rule for where a photosite counts as clipped this was counted under (`storylight_ingest::rawwhite::WHITE_RULES`): 0 for
+    /// every count made before the stamp, when all bodies were clipped at the stated white. An R5's count under rule 0 is stale (#1000): it
+    /// counted samples between the stated white and the real top as blown.
+    #[serde(default)]
+    pub rules: u8,
 }
 
 impl RawClip {
@@ -84,6 +89,12 @@ pub fn channel_whites(raw: &rawler::RawImage) -> [u32; 3] {
         [_, r, g, b] => [*r, *g, *b],
         _ => [w.first().copied().unwrap_or(u16::MAX as u32); 3],
     }
+}
+
+/// The clip point of each colour of a decoded raw for the count: [`channel_whites`], moved up to the body's real top where it has one (#1000), as
+/// the pipeline's `rawread::clip_points` does for Develop's decode.
+pub fn clip_points(raw: &rawler::RawImage) -> [u32; 3] {
+    storylight_ingest::rawwhite::clip_points(&raw.camera.make, &raw.camera.model, channel_whites(raw))
 }
 
 /// [`count_clipped`] with a clip point of its own for red, green and blue.
@@ -183,6 +194,7 @@ pub fn count_clipped_by_channel(
         any: frac(any),
         largest_all: largest(mask(&cell_all)),
         largest_any: largest(mask(&cell_any)),
+        rules: storylight_ingest::rawwhite::WHITE_RULES,
     })
 }
 
@@ -201,7 +213,7 @@ pub(crate) fn clip_of_image(raw: &rawler::RawImage) -> Option<RawClip> {
         .unwrap_or([0, 0, raw.width, raw.height]);
     let cfa = &raw.camera.cfa;
     let pattern = [[cfa.color_at(0, 0), cfa.color_at(0, 1)], [cfa.color_at(1, 0), cfa.color_at(1, 1)]];
-    count_clipped_by_channel(data, raw.width, raw.height, crop, channel_whites(raw), pattern)
+    count_clipped_by_channel(data, raw.width, raw.height, crop, clip_points(raw), pattern)
 }
 
 /// Decode `path`'s sensor plane and count it. `None` for a file that isn't a
@@ -241,6 +253,24 @@ pub(crate) mod tests {
     /// A `w` x `h` plane at `v`, with `f(row, col)` overriding it.
     fn plane(w: usize, h: usize, f: impl Fn(usize, usize) -> Option<u16>) -> Vec<u16> {
         (0..h).flat_map(|y| (0..w).map(move |x| (y, x))).map(|(y, x)| f(y, x).unwrap_or(1000)).collect()
+    }
+
+    /// #1000: an R5 sample between the stated white (14888) and the real top (16000) is linear light, not clipped: a frame there is not flagged;
+    /// a frame at the pile-up (16383) is. A 5D III keeps its stated white (11900), so a sample just above it still counts as clipped.
+    #[test]
+    fn a_frame_between_the_stated_and_real_white_is_not_clipped_and_one_at_the_pile_up_is() {
+        let between = plane(64, 64, |_, _| Some(15500));
+        let pile_up = plane(64, 64, |_, _| Some(16383));
+        let r5 = storylight_ingest::rawwhite::clip_points("Canon", "EOS R5", [14888; 3]);
+        let count = |d: &[u16], whites: [u32; 3]| count_clipped_by_channel(d, 64, 64, [0, 0, 64, 64], whites, RGGB).unwrap();
+        assert_eq!(count(&between, r5).all, 0.0, "15500 is below the R5's real top");
+        assert_eq!(count(&between, r5).any, 0.0);
+        assert_eq!(count(&pile_up, r5).all, 1.0, "16383 is at the pile-up");
+        assert_eq!(count(&between, [14888; 3]).all, 1.0, "counted at the stated white it was (wrongly) blown: the change");
+        let iii = storylight_ingest::rawwhite::clip_points("Canon", "EOS 5D Mark III", [11900; 3]);
+        assert_eq!(iii, [11900; 3]);
+        assert_eq!(count(&plane(64, 64, |_, _| Some(11950)), iii).all, 1.0, "the 5D III is unchanged");
+        assert_eq!(count(&pile_up, r5).rules, storylight_ingest::rawwhite::WHITE_RULES, "a new count carries the rule it was made under");
     }
 
     #[test]
@@ -294,7 +324,8 @@ pub(crate) mod tests {
     #[test]
     fn nothing_near_white_is_nothing_clipped() {
         let d = plane(16, 16, |_, _| None);
-        assert_eq!(count_clipped(&d, 16, 16, [0, 0, 16, 16], 16383, RGGB), Some(RawClip::default()));
+        let stamped = RawClip { rules: storylight_ingest::rawwhite::WHITE_RULES, ..RawClip::default() };
+        assert_eq!(count_clipped(&d, 16, 16, [0, 0, 16, 16], 16383, RGGB), Some(stamped), "nothing clipped, under today's rule");
     }
 
     #[test]

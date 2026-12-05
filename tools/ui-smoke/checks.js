@@ -5060,6 +5060,30 @@
       ok("a pan stops at the frame's edge", near(panes[2].win.x + panes[2].win.w, 1), JSON.stringify(panes[2].win));
       ok("...and drags its parent along so the outline stays on it", inside(panes[2].win, panes[1].win), JSON.stringify([panes[1].win, panes[2].win]));
 
+      // #1027: with a place behind Develop in the history (#877) Back still steps out one zoom level first, from the page's button and from the native
+      // photo window's event, and only the whole photo goes back to the place. (navBack is stood in for: it says a place was there and counts the asks.)
+      {
+        const realNavBack = navBack;
+        let placeAsked = 0;
+        navBack = () => { placeAsked++; return true; };
+        try {
+          const levels = zoomCentres.length;
+          ok("(#1027: zoomed twice, a place behind Develop)", levels === 2 && onScreen("develop"), `${levels} levels`);
+          goBack();
+          ok("#1027: Back with a place behind steps out one zoom level and does not take the place", zoomCentres.length === 1 && placeAsked === 0, `levels ${zoomCentres.length}, places asked ${placeAsked}`);
+          window.__SL_EMIT("viewport://mouse-back", null);
+          ok("#1027: the native photo window's Back does the same: the whole photo, no place taken", zoomCentres.length === 0 && placeAsked === 0, `levels ${zoomCentres.length}, places asked ${placeAsked}`);
+          goBack();
+          ok("#1027: at the whole photo Back goes to the previous place", placeAsked === 1, `places asked ${placeAsked}`);
+        } finally {
+          navBack = realNavBack;
+        }
+        zoomPoppedAt = -Infinity;
+        ptr("dblclick", 750, 600);
+        ptr("dblclick", 750, 600);
+        ok("(#1027: zoomed twice again for the checks that follow)", zoomCentres.length === 2, `${zoomCentres.length} levels`);
+      }
+
       // Mouse Back while zoomed twice: one level out, not out of Develop.
       ok("Back zooms out one level", legacyBack() === undefined && zoomCentres.length === 1, `${zoomCentres.length} levels`);
       ptr("dblclick", 750, 600);
