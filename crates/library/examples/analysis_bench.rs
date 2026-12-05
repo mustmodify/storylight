@@ -40,7 +40,6 @@ fn main() {
 
         let t = Instant::now();
         let issues = lib::frame_issues(f);
-        let stats = lib::image_stats_under(&dir.to_string_lossy(), &Default::default());
         let one = t.elapsed();
 
         let t = Instant::now();
@@ -48,14 +47,13 @@ fn main() {
         let warm = t.elapsed();
 
         println!(
-            "{src}\n  three decodes {:>6.0} ms | shared decode {:>6.0} ms | warm {:>4.1} ms\n  old sharp {:?}\n  issues {:?}\n  old stats {:?}\n  new stats {:?}\n  rank {:?}",
+            "{src}\n  three decodes {:>6.0} ms | shared decode {:>6.0} ms | warm {:>4.1} ms\n  old sharp {:?}\n  issues {:?}\n  old stats {:?}\n  rank {:?}",
             three.as_secs_f64() * 1e3,
             one.as_secs_f64() * 1e3,
             warm.as_secs_f64() * 1e3,
             old_sharp,
             issues.iter().map(|i| (&i.kind, i.score)).collect::<Vec<_>>(),
             old_stats,
-            stats.first().map(|(_, s)| s),
             rank,
         );
         // The stored record, to compare with "old sharp" exactly.

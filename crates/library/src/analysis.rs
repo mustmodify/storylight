@@ -1018,13 +1018,12 @@ pub(crate) mod tests {
         assert_eq!(decodes_of(&p), 2, "stored after the first ask");
     }
 
-    /// The standard background chore (`analyse_folder`) measures blown area in
+    /// The standard background chore (the stats job's `Want`: sharpness, stats, blown area, subjects) measures blown area in
     /// the decode it already makes, and costs no second one.
     #[test]
     fn the_standard_chore_measures_blown_area_in_its_one_decode() {
         let p = frame("chore-blown");
-        let dir = p.parent().unwrap().to_string_lossy().into_owned();
-        assert_eq!(crate::analyse_folder(&dir), 1);
+        measure(&p, Want { sharp: true, stats: true, blown: true, subjects: true });
         assert_eq!(decodes_of(&p), 1);
         let m = measure(&p, Want { blown: true, ..ALL });
         assert!(m.blown.is_some(), "the chore stored it");
