@@ -478,7 +478,7 @@ function wireGrouping(g, card) {
   });
   // Selection is by rubber-band drag over the grid (see the marquee handler),
   // not a per-card checkbox — the checkbox was removed.
-  root.classList.toggle("selected", selectedGroupings.has(g.key));
+  root.classList.toggle("selected", stackLooksSelected(g));
 }
 
 /// Wire the figures inside an open stack loupe: click/shift/ctrl selection (which
@@ -591,7 +591,7 @@ function clearFrameSelection() {
 // one class from the store's selection count: `multi` on #library-body for stack cards, on every .stack-loupe for photos.
 function syncMulti() {
   const lb = document.getElementById("library-body");
-  if (lb) lb.classList.toggle("multi", selectedGroupings.size >= 2);
+  if (lb) lb.classList.toggle("multi", stackKeysSelectedNow().size >= 2);
   document.querySelectorAll(".stack-loupe").forEach((l) => l.classList.toggle("multi", frameSelection.size >= 2));
 }
 function paintFrameSelection(panel) {

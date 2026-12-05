@@ -173,6 +173,7 @@ function exportBack() {
   exportScreen.run = null;
   exportScreen.status = null;
   showLibrary(); // the collection that was open
+  if (typeof openCollection !== "undefined" && openCollection && onScreen("library")) setWindowTitle(openCollection.name); // not "Export photos" any more (#1043)
 }
 
 function exportWire(host) {
@@ -281,10 +282,11 @@ async function exportPoll() {
 }
 
 /// Open the screen for the open collection (the Utilities card's Export photos...).
-function openExportScreen() {
+/// `source` ("selected", from a menu's "Export N photos…", #1043) starts on that tile when it has photos; else the default tile.
+function openExportScreen(source) {
   const st = exportScreen;
   st.lists = exportListsNow();
-  st.source = exportDefaultSource(st.lists);
+  st.source = source && st.lists[source] && st.lists[source].length ? source : exportDefaultSource(st.lists);
   st.size = "original";
   try { st.custom = Number(localStorage.getItem(EXPORT_CUSTOM_KEY)) || 4096; } catch (_) { st.custom = 4096; }
   st.dir = (typeof settings !== "undefined" && settings && settings.export_folder) || "";

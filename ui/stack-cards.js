@@ -669,9 +669,10 @@ function renderGridCards(grid, shown, only = null) {
     const g = byKey.get(n.dataset.key);
     if (g) wireGrouping(g, n);
   }
+  const looks = stackKeysSelectedNow(); // #1042
   for (const n of grid.children) {
-    n.classList.toggle("selected", selectedGroupings.has(n.dataset.key));
-    n.parentElement.closest("#library-body")?.classList.toggle("multi", selectedGroupings.size >= 2);
+    n.classList.toggle("selected", looks.has(n.dataset.key));
+    n.parentElement.closest("#library-body")?.classList.toggle("multi", looks.size >= 2);
     if (n.__away) {
       n.__away = false; // a stack that was taken out for a merge and is still here (the merge was undone)
       n.style.display = "";

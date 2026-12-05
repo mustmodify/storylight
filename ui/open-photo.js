@@ -618,8 +618,9 @@ document.addEventListener(
         select: (k) => selectedGroupings.add(k),
         deselect: (k) => selectedGroupings.delete(k),
         onChange: () => {
+          const looks = stackKeysSelectedNow(); // #1042
           nowGrid().querySelectorAll(".grouping").forEach((el) => {
-            el.classList.toggle("selected", selectedGroupings.has(el.dataset.key));
+            el.classList.toggle("selected", looks.has(el.dataset.key));
           });
           syncMulti();
           updateGroupingMergeBar();

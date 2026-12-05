@@ -432,14 +432,8 @@ function paintGridFlagsInPlace(onlyKeys) {
 /// Flag every frame in the given grouping keys (default: the grid selection) as
 /// pick (1), reject (-1) or clear (0), and persist. Optimistic like applyFlag.
 async function applyGridFlag(flag, keys) {
-  const sel = keys && keys.length ? keys : [...selectedGroupings];
-  if (!sel.length) return;
-  const byKey = new Map(groupings.map((g) => [g.key, g]));
-  const paths = [];
-  for (const k of sel) {
-    const g = byKey.get(k);
-    if (g) for (const f of g.frames) paths.push(f.path);
-  }
+  // the picked photos that are shown now (#1042); `keys` names cards, for a caller that flags whole cards by key
+  const paths = keys && keys.length ? [...new Set(groupings.filter((g) => keys.includes(g.key)).flatMap((g) => g.frames.map((f) => f.path)))] : selectedPhotoPaths();
   if (!paths.length) return;
   flagSet(paths, flag, "grid flag set");
   slog(`flag ${flag === 1 ? "pick" : flag === -1 ? "reject" : "clear"}: ${paths.length} frame${paths.length === 1 ? "" : "s"} (grid)`);
@@ -525,17 +519,20 @@ window.addEventListener("keydown", (e) => {
 function showGridMenu(x, y, g) {
   hideFrameMenu();
   // Right-clicking a card outside the current selection selects just it.
-  if (!selectedGroupings.has(g.key)) {
+  if (!stackKeysSelectedNow().has(g.key)) {
     selectedGroupings.clear();
     selectedGroupings.add(g.key);
     paintGroupingSelection();
     updateGroupingMergeBar();
   }
-  const n = selectedGroupings.size;
+  // What the flags take is the picked photos that are shown now (#1042): "2 stacks" while nothing of them is hidden, else the photos.
+  const words = selectionWords();
+  const n = words.stacks;
   const noun = n === 1 ? (g.count === 1 ? "photo" : "stack") : "stacks";
+  const flagWhat = words.hidden || !words.whole ? plural(words.photos, "photo") : `${n} ${noun}`;
   const items = [
-    { label: `Pick ${n} ${noun}`, act: "pick" },
-    { label: `Reject ${n} ${noun}`, act: "reject" },
+    { label: `Pick ${flagWhat}`, act: "pick" },
+    { label: `Reject ${flagWhat}`, act: "reject" },
     { label: "Unflag", act: "unflag" },
   ];
   // One card selected: it can be named from here (a single photo too, JW 2026-11-08: "name stack should only be an option for one
@@ -545,10 +542,11 @@ function showGridMenu(x, y, g) {
   // The photos inside the selected stacks, not the stacks: the same move as the drawer's frame menu (#717).
   const photos = gridSelectedFiles();
   // The shortlist is for photos: offered only when every selected card is a single photo (#873); a stack is not shortlisted as a whole.
-  const allSingles = [...selectedGroupings].every((k) => { const c = groupings.find((x) => x.key === k); return c && c.count === 1; });
+  const allSingles = [...stackKeysSelectedNow()].every((k) => { const c = groupings.find((x) => x.key === k); return c && c.count === 1; });
   items.push({ sep: true }, { label: `Move ${photos.length} photo${photos.length === 1 ? "" : "s"} to a new collection…`, act: "collection" });
   if (allSingles) items.push({ label: gridShortlistMenuLabel(gridLabelPaths()), act: "shortlist" });
   items.push({ label: copyPathLabel(gridSelectedPaths().length, openCollection && openCollection.offline), act: "copypath" });
+  items.push({ label: `Export ${plural(photos.length, "photo")}…`, act: "export" }); // #1043: the selected photos (those shown now), on the Export screen
   items.push(...removeMenuItems(photos.length));
   const menu = document.createElement("div");
   menu.id = "frame-menu";
@@ -569,6 +567,7 @@ function showGridMenu(x, y, g) {
   const shortlistBtn = menu.querySelector('[data-mact="shortlist"]');
   if (shortlistBtn) shortlistBtn.onclick = () => { hideFrameMenu(); applyGridShortlist(); };
   menu.querySelector('[data-mact="copypath"]').onclick = () => { hideFrameMenu(); copyPathsToClipboard(gridSelectedPaths()); };
+  menu.querySelector('[data-mact="export"]').onclick = () => { hideFrameMenu(); openExportScreen("selected"); };
   menu.querySelector('[data-mact="remove"]').onclick = () => {
     hideFrameMenu();
     removeFromStorylight(photos, () => {
@@ -594,7 +593,7 @@ function showGridMenu(x, y, g) {
   if (mergeBtn) mergeBtn.onclick = async () => {
     hideFrameMenu();
     try {
-      await mergeAndActivate([...selectedGroupings]);
+      await mergeAndActivate([...stackKeysSelectedNow()]);
     } catch (e) {
       alert(`Could not merge these stacks: ${e}`);
     }

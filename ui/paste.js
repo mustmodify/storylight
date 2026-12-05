@@ -172,12 +172,7 @@ function pasteTargets() {
   const drawer = document.querySelector(".stack-loupe:not(.leaving)");
   if (drawer && frameSelection.size) return { kind: "photos", paths: selectedFramePaths() }; // paths, not the Set's file names
   if (selectedGroupings.size) {
-    const paths = [];
-    for (const k of selectedGroupings) {
-      const g = groupings.find((x) => x.key === k);
-      if (g) for (const f of g.frames || []) paths.push(f.path);
-    }
-    return { kind: "stacks", stacks: selectedGroupings.size, paths };
+    return { kind: "stacks", stacks: stackKeysSelectedNow().size, paths: selectedPhotoPaths() }; // the picked photos shown now (#1042)
   }
   return null;
 }

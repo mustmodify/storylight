@@ -605,7 +605,7 @@
   SL.StoreSet = StoreSet;
   SL.selectedStacks = new StoreSet(
     () => SL.getState().view.library.selection.stacks,
-    (stacks) => SL.dispatch({ type: "library.select", stacks })
+    (stacks) => SL.dispatch({ type: "library.select", stacks, picked: pickedAfter(stacks) }) // #1042: the photos picked follow the cards (ui/library-base.js)
   );
   // gridAnchor: the card a shift-click range starts from.
   Object.defineProperty(window, "gridAnchor", {

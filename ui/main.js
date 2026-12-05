@@ -856,6 +856,8 @@ function showView(name) {
     loadDevices().catch((e) => slog(`looking for cards failed: ${e}`, "error")); // each visit looks again (#675)
   }
   else if (name === "settings") setWindowTitle("Settings");
+  // #1043: leaving the Export screen for the collection: the title names the collection again, not "Export photos"
+  else if (name === "library" && titleParts.length === 1 && titleParts[0] === "Export photos" && typeof openCollection !== "undefined" && openCollection) setWindowTitle(openCollection.name);
   // A key capture armed in Keyboard dies with the tab (#408).
   if (name !== "settings" && typeof keymapCapture !== "undefined") keymapCapture = null;
   // The analysis view draws the open photo's report each time it is shown.
