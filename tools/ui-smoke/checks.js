@@ -18647,7 +18647,7 @@
         const wasTick = lastHealthTick;
         lastHealthTick = { score: 62, waitLine: "Waiting: the computer is busy (processor at 95%)." };
         WaitCard.check();
-        ok("...with the computer's own line and the score under it", /computer is busy/.test(card().querySelector(".wc-health").textContent) && /62/.test(card().querySelector(".wc-health").textContent), card().querySelector(".wc-health").textContent);
+        ok("...with the computer's own line and the score under it", /computer is busy/.test(card().querySelector(".wc-health").textContent) && /health score 62/.test(card().querySelector(".wc-health").textContent), card().querySelector(".wc-health").textContent);
         lastHealthTick = wasTick;
         // it goes 2 s after the last piece clears
         pend = [];

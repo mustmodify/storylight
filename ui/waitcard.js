@@ -22,7 +22,7 @@ const { WaitCard, waitCardClock } = (() => {
   const SLOW_MS = 10000; // a request that has waited this long is "slow"
   const OUT_MS = 260; // the slide-out, after which the card is taken out of the page
 
-  // The plain words for what a request is for. A topic not here is "something in the app". (The words are JW's to approve: store question for #970.)
+  // The plain words for what a request is for. A topic not here is "something in the app". (JW approved these words: store 242.)
   const TOPIC_WORDS = {
     "stacking.ensure": "grouping photos",
     "library.sync.run": "synchronizing the library",
@@ -55,7 +55,7 @@ const { WaitCard, waitCardClock } = (() => {
     off: "Don't show this",
     more: "Wait longer",
     ok: "OK",
-    score: (n) => `score ${n}`,
+    score: (n) => `health score ${n}`,
   };
 
   let clock = () => Date.now();
