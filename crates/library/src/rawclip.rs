@@ -324,7 +324,8 @@ pub(crate) mod tests {
     #[test]
     fn nothing_near_white_is_nothing_clipped() {
         let d = plane(16, 16, |_, _| None);
-        assert_eq!(count_clipped(&d, 16, 16, [0, 0, 16, 16], 16383, RGGB), Some(RawClip::default()));
+        let stamped = RawClip { rules: storylight_ingest::rawwhite::WHITE_RULES, ..RawClip::default() };
+        assert_eq!(count_clipped(&d, 16, 16, [0, 0, 16, 16], 16383, RGGB), Some(stamped), "nothing clipped, under today's rule");
     }
 
     #[test]
