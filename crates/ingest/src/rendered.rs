@@ -59,6 +59,16 @@ pub const LOOK_TABLE: &[(&str, &str)] = &[
     ("raw/other-14888-highlights/defaults/full-mhc", "703af5f6336996a1"),
     ("raw/other-14888-highlights/defaults/full-rcd", "b1916bd096f2e723"),
     ("table:rawwhite", "a9119e6319d1c2f8"),
+    ("app/ramp/defaults", "7169b4f45b47306d"),
+    ("app/ramp/exposure+1", "b7acb9927b92c2b4"),
+    ("app/ramp/hsl", "b5f6fed2476775c9"),
+    ("app/ramp/mask", "5eb84b7c47c3a789"),
+    ("app/ramp/crop", "9855767861b34c5d"),
+    ("app/chart/defaults", "f7ddeabaee964b36"),
+    ("app/chart/exposure+1", "b663b2fdeefb71b5"),
+    ("app/chart/hsl", "ef1125ba11c4a94d"),
+    ("app/chart/mask", "c78ac4c9e6faa9a9"),
+    ("app/chart/crop", "5ad98625964994eb"),
 ];
 
 /// The hash of a drawn picture: its size and 8-bit pixels, the first 16 hex digits of a blake3.
@@ -193,6 +203,29 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// #1038: a build with another `RENDER_VERSION` misses every picture an older one kept, and the same version finds its own.
+    #[test]
+    fn a_changed_render_version_misses_the_cache() {
+        let d = scratch("version");
+        let file = d.join("a.jpg");
+        fs::write(&file, b"pixels").unwrap();
+        let p = file.to_string_lossy().into_owned();
+        let (old, now) = (rendered_key_at(RENDER_VERSION - 1, &p, "{}", 2560).unwrap(), rendered_key(&p, "{}", 2560).unwrap());
+        assert_ne!(old, now, "raising the version is a new key for every photo");
+        assert_eq!(now, rendered_key_at(RENDER_VERSION, &p, "{}", 2560).unwrap(), "the same version finds its own");
+    }
+
+    /// #1038: the look table has each row once, and the version is the one the table was made under or later (it was 1 until 12-13).
+    #[test]
+    fn the_look_table_has_each_row_once() {
+        let mut names: Vec<&str> = LOOK_TABLE.iter().map(|(n, _)| *n).collect();
+        let n = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), n, "a row twice");
+        assert!(n > 0 && RENDER_VERSION >= 2);
     }
 
     #[test]
