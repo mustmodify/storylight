@@ -27,6 +27,7 @@ mod mcp_pipe;
 mod ranked_gate;
 mod units;
 mod previews;
+mod processing;
 mod process_lock;
 mod rendered;
 mod fill;
@@ -3212,6 +3213,8 @@ fn main() {
             ui_location_get,
             tasks_list,
             auto_pending::auto_pending_list,
+            processing::processing_current,
+            processing::processing_close,
             bus_bridge::bus_publish,
             bus_bridge::bus_request,
             timing::timing_report,
