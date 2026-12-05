@@ -351,6 +351,11 @@ pub fn picture_at(path: &str, long: u32) -> Result<RgbImage, String> {
 /// the photo's own size is still a line.
 pub const PRECISE_WORK_LONG: u32 = 4096;
 
+/// The long side a PRECISE-edges raster is stored at (#861, Tech Lead 3949): twice the usual [`RASTER_LONG`]. Measured on the frames of
+/// E:\random: at 1024 the matte loses about half of a two-texel twig, at 2048 about a fifth of that, at 4096 nothing (research/861). The pipeline keeps
+/// such a raster at its own size in its hi tier. Old precise rasters, stored at 1024, are read as they are.
+pub const PRECISE_RASTER_LONG: u32 = 2048;
+
 /// The SKY mask with PRECISE EDGES (#860): the colour key, the hybrid trimap it makes, and the closed-form matting solve of what is
 /// left in doubt, at [`PRECISE_WORK_LONG`], cut to the usual stored raster. Seconds to tens of seconds (Church _T1A1363: 15 s at 4096), so
 /// it runs in a task; `progress` is told how many of its 4 stages are done (decoded, labelled, keyed, solved).
@@ -369,9 +374,9 @@ pub fn make_precise(path: &str, progress: &mut dyn FnMut(usize)) -> Result<AiRas
     progress(3);
     let (alpha, _) = storylight_vision::matting::solve(&picture, &trimap, Some(&key), &storylight_vision::matting::Options::default());
     progress(4);
-    let (w, h, bytes) = cut(&picture, &alpha);
+    let (w, h, bytes) = cut_to(&picture, &alpha, PRECISE_RASTER_LONG);
     let source = format!(
-        "model={model} group=sky precise matting key sigma={} trimap=closeness>0.85&p>={} work={PRECISE_WORK_LONG} raster={RASTER_LONG} fog cue v2",
+        "model={model} group=sky precise matting key sigma={} trimap=closeness>0.85&p>={} work={PRECISE_WORK_LONG} raster={PRECISE_RASTER_LONG} fog cue v2",
         storylight_vision::refine::SKY_KEY_SIGMA,
         storylight_vision::matting::SKY_P_MIN
     );
@@ -522,7 +527,12 @@ pub fn refine_full_to_raster(picture: &RgbImage, map: &Map) -> (u32, u32, Vec<u8
 }
 
 fn cut(picture: &RgbImage, refined: &Map) -> (u32, u32, Vec<u8>) {
-    let (w, h) = work_size(picture.width(), picture.height(), RASTER_LONG);
+    cut_to(picture, refined, RASTER_LONG)
+}
+
+/// [`cut`] to a long side of `long`.
+fn cut_to(picture: &RgbImage, refined: &Map, long: u32) -> (u32, u32, Vec<u8>) {
+    let (w, h) = work_size(picture.width(), picture.height(), long);
     let small = storylight_vision::refine::resize_bilinear(refined, w as usize, h as usize);
     let alpha = small.v.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect();
     (w, h, alpha)
@@ -652,7 +662,7 @@ pub fn refine_whole_sky_to_raster(picture: &RgbImage, map: &Map, fog: &Map, prec
     let p = storylight_vision::refine::resize_bilinear(map, picture.width() as usize, picture.height() as usize);
     let f = storylight_vision::refine::resize_bilinear(fog, picture.width() as usize, picture.height() as usize);
     let alpha = whole_sky_alpha(picture, &p, &f, precise);
-    cut(picture, &alpha)
+    cut_to(picture, &alpha, if precise { PRECISE_RASTER_LONG } else { RASTER_LONG })
 }
 
 /// One of the Sky mask's four selections (#862, #860): `whole` the whole sky or the clear sky (clouds weaker), `precise` with the
@@ -679,10 +689,11 @@ pub fn make_sky(path: &str, whole: bool, precise: bool, progress: &mut dyn FnMut
     let (w, h, alpha) = refine_whole_sky_to_raster(&picture, &map, &fog, precise);
     progress(3);
     let source = format!(
-        "model={model} group=sky whole sky{} band={} key sigma={} work={long} raster={RASTER_LONG} fog cue v2",
+        "model={model} group=sky whole sky{} band={} key sigma={} work={long} raster={} fog cue v2",
         if precise { " precise matting" } else { " guided" },
         whole_sky_band(picture.width().max(picture.height())),
-        storylight_vision::refine::SKY_KEY_SIGMA
+        storylight_vision::refine::SKY_KEY_SIGMA,
+        if precise { PRECISE_RASTER_LONG } else { RASTER_LONG }
     );
     Ok(AiRaster { w, h, alpha, source })
 }
@@ -987,6 +998,24 @@ mod tests {
         // a twig well inside the sky stays a twig in Whole sky too (the colour key calls it surely not sky, so it is not solid)
         assert!(at(&whole, 100, 115) <= 0.2, "the twig inside the region is not solid in Whole sky: {}", at(&whole, 100, 115));
         assert!(at(&whole, twig_in_band.0, twig_in_band.1) < 0.5 && at(&clear, twig_in_band.0, twig_in_band.1) < 0.5, "the twig is keyed out near the boundary in both: {} / {}", at(&whole, twig_in_band.0, twig_in_band.1), at(&clear, twig_in_band.0, twig_in_band.1));
+    }
+
+    /// #861: a precise-edges raster is stored 2048 on its long side (the usual ones 1024), whatever the picture's shape, and never upscaled.
+    #[test]
+    fn a_precise_raster_is_cut_to_2048_on_its_long_side_and_the_usual_to_1024() {
+        let map = |w: usize, h: usize| Map { w, h, v: vec![0.5; w * h] };
+        for (pw, ph) in [(4096u32, 2732u32), (2732, 4096), (3000, 3000)] {
+            let picture = RgbImage::from_pixel(pw, ph, image::Rgb([10, 20, 30]));
+            let m = map(pw as usize, ph as usize);
+            let (w, h, a) = cut_to(&picture, &m, PRECISE_RASTER_LONG);
+            assert_eq!(w.max(h), 2048, "{pw}x{ph}");
+            assert_eq!(a.len(), (w * h) as usize);
+            let (w1, h1, _) = cut(&picture, &m);
+            assert_eq!(w1.max(h1), 1024, "{pw}x{ph}");
+            assert_eq!((w * ph).abs_diff(h * pw) <= pw.max(ph), true, "the shape is the picture's: {w}x{h} of {pw}x{ph}");
+        }
+        let small = RgbImage::from_pixel(800, 500, image::Rgb([1, 2, 3]));
+        assert_eq!(cut_to(&small, &map(800, 500), PRECISE_RASTER_LONG).0, 800, "a small picture is not upscaled");
     }
 
     /// #862 + #860: Whole sky with Precise edges: the band along the boundary is solved by the matting, the interior stays solid. (A twig the
