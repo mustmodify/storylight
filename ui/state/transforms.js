@@ -27,6 +27,7 @@
         size: "m",
         sort: { collection: "time", stack: "time" },
         flagFilter: "all",
+        filters: {}, // each collection's own last filter (its path key -> letters), for the session; "all" is not stored (#1044)
         winnow: { on: false, page: 0, pass: 1, id: null, title: "", details: false }, // winnow-view: on while it is open; page and pass are where it is
         full: null,
         menu: null, // the open header menu's id (filter, sort, stack, utilities, develop-utilities), or null
@@ -257,6 +258,14 @@
   });
   def("library.size.set", (v, d, { size }) => same(lib(v, { size }), d));
   def("library.flagFilter.set", (v, d, { filter }) => same(lib(v, { flagFilter: filter }), d));
+  def("library.filterOf.set", (v, d, { key, filter }) => {
+    // remember `filter` as the collection's own (#1044); "all" forgets it
+    const cur = v.library.filters;
+    if (!key || (cur[key] || "all") === filter) return same(v, d);
+    const next = Object.assign({}, cur);
+    if (filter === "all") delete next[key]; else next[key] = filter;
+    return same(lib(v, { filters: next }), d);
+  });
   def("library.collectionSet.set", (v, d, { set }) => same(lib(v, { set: set === "archived" || set === "sensitive" ? set : "library" }), d));
   def("library.menu.set", (v, d, { id }) => same(lib(v, { menu: id || null }), d));
   def("library.drawerOrder.set", (v, d, { names }) => same(lib(v, { drawerOrder: sameList(v.library.drawerOrder, names) ? v.library.drawerOrder : names.slice() }), d));

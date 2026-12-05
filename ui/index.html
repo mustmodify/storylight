@@ -679,6 +679,7 @@
       grid-auto-flow: dense;
     }
     .home-tile { cursor: pointer; width: 176px; }
+    .home-tile.home-blank { visibility: hidden; pointer-events: none; } /* #1041: a place whose tile went with nothing left to put in it keeps its box */
     .home-tile .art {
       width: 176px; height: 176px; border-radius: 10px; background: #131315;
       border: 1px solid var(--line); overflow: hidden; position: relative;
@@ -1423,8 +1424,10 @@
     .loupe-head .hmenu .hbtn { padding: 3px 9px; font-size: 12px; }
     .loupe-head .hmenu .hcard { left: auto; right: 0; }
     .filtered-out { display: none !important; }
-    #library-body.all-filtered::after { content: "Nothing matches this filter."; display: block;
-      padding: 40px 0; text-align: center; color: var(--dim); }
+    #library-body.all-filtered:not(.no-flags)::after { content: none; }
+    #library-body.all-filtered.no-flags::after { display: block; padding: 40px 0; text-align: center; color: var(--dim); }
+    .filter-empty { padding: 40px 0; text-align: center; color: var(--dim); }
+    .filter-empty-btn { margin-top: 12px; }
     #library-body.all-filtered.no-flags::after { content: "No flags chosen: showing everything in " var(--empty-secs, "7") " s. Tick Picked, Unflagged or Rejected in Filter to choose."; }
     /* Condensed collection header, shown once the real one scrolls away.
        Fixed rather than sticky: a sticky bar stays in flow, so revealing it

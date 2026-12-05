@@ -550,6 +550,8 @@ fn kind_of(want: &Want) -> storylight_metrics::place::Kind {
 
 /// Jobs of tiles in view that the gates let run at red go in the `Open` lane behind the open stack's (#986 A3-2).
 const RED_VISIBLE_ORDER: u64 = 1 << 40;
+/// The open collection's own stacking at red (#1044): after every tile in view ([`RED_VISIBLE_ORDER`]), in the order it was queued.
+const RED_COLLECTION_ORDER: u64 = 1 << 44;
 
 /// Whether the work queue, the camera-data pass and the fill follow the place function this launch (#986 A3). ON unless
 /// `STORYLIGHT_RANKED_WORK` is `0`, `false` or `off` (the rollback, no rebuild). Read once at start.
@@ -572,6 +574,11 @@ pub fn exif_via_queue() -> bool {
 /// Jobs of the next photos sort after every tile in view of the `Visible` lane, and those an assistant waits on after those (#986 A3-1).
 const NEXT_ORDER: u64 = 1 << 24;
 const ASSISTANT_ORDER: u64 = 1 << 28;
+
+/// Whether a job is only the fingerprint scan that stacking is made of (#1044): nothing else is wanted of the photo.
+fn is_stacking_scan(want: &Want) -> bool {
+    want.signature && !want.sharp && !want.stats && !want.blown && !want.subjects && !want.raw_blown && !want.exif
+}
 
 /// [`rank`] for a given focus. With `ranked` off this is today's rule: `Open` for the open stack's photos, `Visible` in tile order, `Background`
 /// for another collection, else the pass's lane. With it on the place function decides (the one [`ladder`]): the photo in front or one the page
@@ -597,6 +604,12 @@ fn rank_in(f: Option<&Focus>, photo: &str, collection: &str, base: Lane, order: 
             (Place::Next, step) => (Lane::Visible, NEXT_ORDER + step),
             (Place::AssistantCall, _) => (Lane::Visible, ASSISTANT_ORDER + order),
             _ if !in_open => (Lane::Background, order),
+            // The open collection's own stacking (#1044): the user opened it and is waiting for its tiles to gather, so at red it runs in the
+            // user's lane, after the tiles in view (health holds background work only). Scoring and the rest still wait; a splash or a full
+            // disk still holds it.
+            _ if is_stacking_scan(want) && world.bands.cpu == storylight_metrics::Band::Red && !world.splash_up && !world.disk_nearly_full => {
+                (Lane::Open, RED_COLLECTION_ORDER + order)
+            }
             _ => (base, order),
         };
     }
@@ -2344,9 +2357,49 @@ mod tests {
         assert_eq!(r(&scan, &splash, "c:/a3rank/a/6.cr3"), (Lane::Visible, 1), "the splash still holds it");
         let full = World { disk_nearly_full: true, ..red };
         assert_eq!(r(&scan, &full, "c:/a3rank/a/6.cr3"), (Lane::Visible, 1), "a full disk still holds it");
-        assert_eq!(r(&scan, &red, "c:/a3rank/a/9.cr3"), (Lane::Collection, 7), "the rest of the collection waits at red (§11.4 rules for now)");
+        assert_eq!(r(&scan, &red, "c:/a3rank/a/9.cr3"), (Lane::Open, RED_COLLECTION_ORDER + 7), "#1044: the open collection's own stacking runs at red, after the tiles in view");
+        assert_eq!(r(&quality, &red, "c:/a3rank/a/9.cr3"), (Lane::Collection, 7), "the rest of its work (scoring) still waits at red");
+        assert_eq!(r(&scan, &splash, "c:/a3rank/a/9.cr3"), (Lane::Collection, 7), "the splash still holds it");
+        assert_eq!(r(&scan, &full, "c:/a3rank/a/9.cr3"), (Lane::Collection, 7), "a full disk still holds it");
+        // another collection's stacking is background work: held at red as before
+        let other = |photo: &str| rank_in(Some(&f), photo, "c:/a3rank/b", Lane::Collection, 7, Some((&scan, &red)));
+        assert_eq!(other("c:/a3rank/b/1.cr3"), (Lane::Background, 7), "a background collection's stacking still waits");
         assert_eq!(r(&quality, &red, "c:/a3rank/a/8.cr3"), (Lane::Open, 7), "place 1 runs at red whatever the kind");
         assert_eq!(r(&quality, &red, "c:/a3rank/a/1.cr3"), (Lane::Open, 7), "the open stack too");
+    }
+
+    /// #1044: the open collection's stacking at red never goes ahead of the photo in front or the open stack, and a tile in view stays ahead of it.
+    #[test]
+    fn the_open_collections_stacking_at_red_runs_after_place_1_and_the_tiles_in_view() {
+        use storylight_metrics::place::{Bands, World};
+        let f = focus_for_rank();
+        let scan = Want { signature: true, ..Default::default() };
+        let red = World { bands: Bands { cpu: storylight_metrics::Band::Red, ..Bands::default() }, ..World::default() };
+        let r = |photo: &str, order: u64| rank_in(Some(&f), photo, "c:/a3rank/a", Lane::Collection, order, Some((&scan, &red)));
+        let (front, open_stack, tile, rest) = (r("c:/a3rank/a/8.cr3", 5), r("c:/a3rank/a/1.cr3", 5), r("c:/a3rank/a/6.cr3", 5), r("c:/a3rank/a/9.cr3", 0));
+        assert!(front < rest && open_stack < rest, "place 1 and the open stack run first, even against the earliest-queued stacking job: {front:?} {open_stack:?} {rest:?}");
+        assert!(tile < rest, "a tile in view runs before the rest: {tile:?} {rest:?}");
+    }
+
+    /// #1044: opening another collection moves the old one's stacking out of the user's lane and the new one's in (the queue re-ranks on every
+    /// attention change that changes the focus, and the collection is part of the focus).
+    #[test]
+    fn changing_the_open_collection_moves_whose_stacking_is_the_users() {
+        use storylight_metrics::place::{Bands, World};
+        let _own = lock(&FOCUS_TEST);
+        let scan = Want { signature: true, ..Default::default() };
+        let red = World { bands: Bands { cpu: storylight_metrics::Band::Red, ..Bands::default() }, ..World::default() };
+        let lane_of = |photo: &str, coll: &str| {
+            let focus = lock(&FOCUS);
+            rank_in(focus.as_ref(), photo, coll, Lane::Collection, 3, Some((&scan, &red))).0
+        };
+        assert!(set_focus(&json!({ "screen": "library", "collection": "c:/b1044/a", "open": [], "visible": [] })));
+        assert_eq!(lane_of("c:/b1044/a/1.cr3", "c:/b1044/a"), Lane::Open, "A is open: its stacking runs");
+        assert_eq!(lane_of("c:/b1044/b/1.cr3", "c:/b1044/b"), Lane::Background, "B waits");
+        assert!(set_focus(&json!({ "screen": "library", "collection": "c:/b1044/b", "open": [], "visible": [] })), "a changed collection is a changed focus: the queue re-ranks");
+        assert_eq!(lane_of("c:/b1044/a/1.cr3", "c:/b1044/a"), Lane::Background, "A is left behind");
+        assert_eq!(lane_of("c:/b1044/b/1.cr3", "c:/b1044/b"), Lane::Open, "B is open now");
+        *lock(&FOCUS) = None;
     }
 
     #[test]
@@ -3293,7 +3346,7 @@ mod tests {
     /// buffer (so the lookup allocates nothing after a thread's first): the same answer for any spelling of the path.
     #[test]
     fn a_photo_is_on_screen_when_it_is_open_or_visible_whatever_the_spelling() {
-        let _g = FOCUS_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let _own = lock(&FOCUS_TEST);
         set_focus(&json!({ "screen": "library", "collection": "C:/Shoot", "open": ["C:/Shoot/1.CR3"], "visible": ["C:/Shoot/2.CR3"] }));
         assert_eq!(photo_on_screen("c:\\shoot\\1.cr3"), Some(true), "open, in another spelling");
         assert_eq!(photo_on_screen("C:/Shoot/2.CR3"), Some(true), "visible");
