@@ -10,6 +10,80 @@
 // `groupings`, the open collection's stacks, is an accessor over the store (ui/state/page.js).
 // `openGrouping`, the open stack's key, is an accessor over view.library.stack (ui/state/page.js).
 const selectedGroupings = SL.selectedStacks; // the selected cards' keys: view.library.selection.stacks in the store, with the Set calls this file makes
+
+// #1042 (JW 341): the grid's selection is a set of PHOTOS, made of what is shown when a card is selected. A filter change never changes it
+// (widening it adds nothing; narrowing it drops nothing, the photos are kept unseen), and an action takes the picked photos that are shown NOW:
+// picked ∩ shown. `view.library.selection.picked` holds the photos (paths); `selection.stacks` stays for the stack-level actions (Merge, naming)
+// and for the cards' own look. Every action that takes photos asks `selectedPhotoPaths()`, and nothing else.
+const lcPath = (p) => String(p).toLowerCase();
+const pickedSet = () => new Set(SL.getState().view.library.selection.picked.map(lcPath)); // (empty while nothing is selected: the common case is free)
+/// Does this card look selected: it is selected and a photo of it that is shown now is picked. `g` is the card as drawn (its frames are the shown ones).
+const stackLooksSelected = (g) => {
+  if (!selectedGroupings.has(g.key)) return false;
+  const picked = pickedSet();
+  return (g.frames || []).some((f) => picked.has(lcPath(f.path)) && framePassesFilter(flagFilter, f.path));
+};
+/// The picked photos after the selected cards become `stacks`: a card that stays keeps the photos picked in it, a card that leaves takes its
+/// photos with it, and a card that arrives brings the photos of it that are shown now (and none that the filter hides).
+function pickedAfter(stacks) {
+  const sel = SL.getState().view.library.selection;
+  const now = new Set(stacks);
+  const was = new Set(sel.stacks);
+  const kept = pickedSet();
+  const out = [];
+  for (const g of groupings) {
+    if (!now.has(g.key)) continue;
+    const stays = was.has(g.key);
+    for (const f of g.frames || []) if (stays ? kept.has(lcPath(f.path)) : framePassesFilter(flagFilter, f.path)) out.push(f.path);
+  }
+  return out;
+}
+/// The photos an action takes: the picked photos of the selected cards that the filter shows now, in the frames' order, or with `coverFirst` each
+/// card's cover first (what "copy path" lists).
+function selectedPhotoPaths({ coverFirst = false } = {}) {
+  const picked = pickedSet();
+  if (!picked.size) return [];
+  const sel = new Set(selectedGroupings);
+  const out = [];
+  for (const g of groupings) {
+    if (!sel.has(g.key)) continue;
+    const mine = (g.frames || []).filter((f) => picked.has(lcPath(f.path)) && framePassesFilter(flagFilter, f.path)).map((f) => f.path);
+    if (!mine.length) continue;
+    const sheets = coverFirst && typeof stackCardSheets === "function" ? stackCardSheets(g) : [];
+    const cover = sheets.length ? sheets[sheets.length - 1] : null;
+    if (cover && mine.includes(cover)) out.push(cover);
+    for (const p of mine) if (p !== cover) out.push(p);
+  }
+  return out;
+}
+/// What the selection bar and the menus say the selection is: "N stacks" when every selected card has all its shown photos picked, else "N photos"
+/// (the picked photos shown now, #1042), with the counts.
+function selectionWords() {
+  const keys = stackKeysSelectedNow();
+  const photos = selectedPhotoPaths();
+  const picked = new Set(photos.map(lcPath));
+  let whole = true;
+  let hidden = false; // the filter hides a photo of a selected card
+  for (const g of groupings) {
+    if (!keys.has(g.key)) continue;
+    for (const f of g.frames || []) {
+      if (!framePassesFilter(flagFilter, f.path)) hidden = true;
+      else if (!picked.has(lcPath(f.path))) whole = false;
+    }
+  }
+  return { stacks: keys.size, photos: photos.length, whole, hidden, text: whole ? plural(keys.size, "stack") : plural(photos.length, "photo") };
+}
+/// The selected cards that have a picked photo shown now: the cards that LOOK selected, and the ones a stack action (Merge) takes.
+function stackKeysSelectedNow() {
+  const picked = pickedSet();
+  const out = new Set();
+  if (!picked.size) return out;
+  const sel = new Set(selectedGroupings);
+  for (const g of groupings) {
+    if (sel.has(g.key) && (g.frames || []).some((f) => picked.has(lcPath(f.path)) && framePassesFilter(flagFilter, f.path))) out.add(g.key);
+  }
+  return out;
+}
 /// The slider fills this in. Its start must equal the library's default
 /// (`StackingParams::default()`; a test checks it): this is what every scan sends.
 // (stackingParams is data.library.params)

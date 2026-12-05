@@ -124,7 +124,7 @@ record("reconcile with 1,797 selected photos after a merge takes under 1 ms", ()
   const before = state((s) => {
     s.data.stacks = stacksA;
     s.data.stackOf = S.stackOfFrom(stacksA);
-    s.view.library.selection = { stacks: Object.keys(stacksA), photos: paths.slice(), anchor: "s0" };
+    s.view.library.selection = { stacks: Object.keys(stacksA), photos: paths.slice(), picked: paths.slice(), anchor: "s0" };
     s.view.library.level = 2;
     s.view.library.stack = "s5";
     s.view.library.photo = stacksA.s5.photos[0];
@@ -271,7 +271,7 @@ record("the dev action log gets the type, the time and the frame of every dispat
     is(!("winnow" in R.identity(view({ stack: "s1", level: 2, winnow: { on: false, page: 2, pass: 2 } }), "E:/c")));
   });
   record("restore: selection, scroll and frames are never in the blob", () => {
-    const b = R.identity(view({ stack: "s1", level: 2, photo: "E:/c/a.cr3", selection: { stacks: ["s1"], photos: ["E:/c/a.cr3"], anchor: "x", stackAnchor: "y" }, scroll: 99 }), "E:/c");
+    const b = R.identity(view({ stack: "s1", level: 2, photo: "E:/c/a.cr3", selection: { stacks: ["s1"], photos: ["E:/c/a.cr3"], picked: [], anchor: "x", stackAnchor: "y" }, scroll: 99 }), "E:/c");
     is(JSON.stringify(Object.keys(b).sort()) === JSON.stringify(["level", "path", "photo", "stack", "v"]), "extra keys: " + Object.keys(b));
   });
   record("restore: parse takes a string, an object, an old {path} blob and garbage", () => {
