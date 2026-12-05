@@ -550,6 +550,8 @@ fn kind_of(want: &Want) -> storylight_metrics::place::Kind {
 
 /// Jobs of tiles in view that the gates let run at red go in the `Open` lane behind the open stack's (#986 A3-2).
 const RED_VISIBLE_ORDER: u64 = 1 << 40;
+/// The open collection's own stacking at red (#1044): after every tile in view ([`RED_VISIBLE_ORDER`]), in the order it was queued.
+const RED_COLLECTION_ORDER: u64 = 1 << 44;
 
 /// Whether the work queue, the camera-data pass and the fill follow the place function this launch (#986 A3). ON unless
 /// `STORYLIGHT_RANKED_WORK` is `0`, `false` or `off` (the rollback, no rebuild). Read once at start.
@@ -572,6 +574,11 @@ pub fn exif_via_queue() -> bool {
 /// Jobs of the next photos sort after every tile in view of the `Visible` lane, and those an assistant waits on after those (#986 A3-1).
 const NEXT_ORDER: u64 = 1 << 24;
 const ASSISTANT_ORDER: u64 = 1 << 28;
+
+/// Whether a job is only the fingerprint scan that stacking is made of (#1044): nothing else is wanted of the photo.
+fn is_stacking_scan(want: &Want) -> bool {
+    want.signature && !want.sharp && !want.stats && !want.blown && !want.subjects && !want.raw_blown && !want.exif
+}
 
 /// [`rank`] for a given focus. With `ranked` off this is today's rule: `Open` for the open stack's photos, `Visible` in tile order, `Background`
 /// for another collection, else the pass's lane. With it on the place function decides (the one [`ladder`]): the photo in front or one the page
@@ -597,6 +604,12 @@ fn rank_in(f: Option<&Focus>, photo: &str, collection: &str, base: Lane, order: 
             (Place::Next, step) => (Lane::Visible, NEXT_ORDER + step),
             (Place::AssistantCall, _) => (Lane::Visible, ASSISTANT_ORDER + order),
             _ if !in_open => (Lane::Background, order),
+            // The open collection's own stacking (#1044): the user opened it and is waiting for its tiles to gather, so at red it runs in the
+            // user's lane, after the tiles in view (health holds background work only). Scoring and the rest still wait; a splash or a full
+            // disk still holds it.
+            _ if is_stacking_scan(want) && world.bands.cpu == storylight_metrics::Band::Red && !world.splash_up && !world.disk_nearly_full => {
+                (Lane::Open, RED_COLLECTION_ORDER + order)
+            }
             _ => (base, order),
         };
     }
@@ -833,13 +846,21 @@ fn queue_jobs(queue: &WorkQueue, run: &Arc<dyn Run>, files: &[PathBuf]) {
 /// total grows. The task of the pass, or `None` when there is no such pass (a user's action is never a chore's pass, so it never joins one).
 fn join_running(queue: &WorkQueue, kind: &str, collection: &str, files: &[PathBuf]) -> Option<u64> {
     let key = canon(collection);
-    let all = registry();
-    let run = all.iter().find(|r| r.kind() == kind && r.linger().is_some() && canon(r.collection()) == key)?.clone();
-    let new = run.absorb(files);
-    if !new.is_empty() {
-        if let Some(body) = run.body() {
-            body.resume();
+    let (run, new) = {
+        // The registry is held only to find the pass and take the photos into it (and to wake it, so the linger timer sees work and a pass that
+        // is ending is not joined). It is let go BEFORE the queue's lock is taken, as `launch` does: `reprioritise` holds the queue's lock and
+        // its rank closure takes the registry (`base_lane`), so holding the registry here while queueing could freeze the queue for good (#1037).
+        let all = registry();
+        let run = all.iter().find(|r| r.kind() == kind && r.linger().is_some() && canon(r.collection()) == key)?.clone();
+        let new = run.absorb(files);
+        if !new.is_empty() {
+            if let Some(body) = run.body() {
+                body.resume();
+            }
         }
+        (run, new)
+    };
+    if !new.is_empty() {
         queue_jobs(queue, &run, &new);
     }
     Some(run.task())
@@ -1844,6 +1865,98 @@ mod tests {
     /// focused collection), or its jobs are ranked against another test's screen (#603).
     use super::FOCUS_TEST;
 
+    /// A pass that lingers, whose `absorb` waits for the test (it is called with the registry held, as `join_running` calls it).
+    struct HangRun {
+        body: Body,
+        entered: std::sync::mpsc::Sender<()>,
+        go: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl Run for HangRun {
+        fn kind(&self) -> &'static str {
+            "stats"
+        }
+        fn collection(&self) -> &str {
+            &self.body.collection
+        }
+        fn task(&self) -> u64 {
+            self.body.task
+        }
+        fn lane(&self) -> Lane {
+            Lane::Collection
+        }
+        fn linger(&self) -> Option<std::time::Duration> {
+            Some(std::time::Duration::from_secs(3600))
+        }
+        fn body(&self) -> Option<&Body> {
+            Some(&self.body)
+        }
+        fn absorb(&self, files: &[PathBuf]) -> Vec<PathBuf> {
+            let _ = self.entered.send(()); // the registry is held now
+            let _ = lock(&self.go).recv_timeout(std::time::Duration::from_secs(10));
+            files.to_vec()
+        }
+        fn complete(&self, _env: &Env) {}
+        fn record(&self, _photo: &str, _m: &lib::Measured, _env: &Env) -> (bool, bool) {
+            (false, false)
+        }
+    }
+
+    /// #1037 (FPA 3997): `join_running` took the registry and then the queue's lock, while `reprioritise` holds the queue's lock and its rank
+    /// closure (`base_lane`) takes the registry: two threads, each holding the one the other wants. The test holds `join_running` inside the
+    /// registry (in the pass's `absorb`) until `reprioritise` is inside the queue's lock, then lets both go: on the old order they wait on each
+    /// other for good; here they must both end inside the time given.
+    #[test]
+    fn joining_a_lingering_pass_does_not_deadlock_with_reprioritising_the_queue() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::Duration;
+        let _own = lock(&FOCUS_TEST);
+        let coll = "c:/lock1037/coll";
+        let (entered_tx, entered_rx) = channel();
+        let (go_tx, go_rx) = channel();
+        let run: Arc<dyn Run> = Arc::new(HangRun {
+            body: Body::new("stats", "Testing", coll, &[]),
+            entered: entered_tx,
+            go: Mutex::new(go_rx),
+        });
+        let task = run.task();
+        registry().push(run.clone());
+        let queue = WorkQueue::new();
+        queue.push(Job { lane: Lane::Collection, photo: "c:/lock1037/coll/seed.cr3".into(), collection: coll.into(), want: Want::default(), order: 1 });
+
+        let (done_tx, done_rx) = channel();
+        let (b_queue, b_done) = (queue.clone(), done_tx.clone());
+        let joiner = std::thread::spawn(move || {
+            let r = join_running(&b_queue, "stats", coll, &[PathBuf::from("c:/lock1037/coll/new.cr3")]);
+            let _ = b_done.send(("join", r.is_some()));
+        });
+        entered_rx.recv_timeout(Duration::from_secs(10)).expect("join_running reached the pass with the registry held");
+        let (inside_tx, inside_rx) = channel();
+        let (a_queue, a_done) = (queue.clone(), done_tx);
+        let reprioritiser = std::thread::spawn(move || {
+            a_queue.reprioritise(|j| {
+                let _ = inside_tx.send(()); // the queue's lock is held now
+                (base_lane(&j.collection), j.order)
+            });
+            let _ = a_done.send(("reprioritise", true));
+        });
+        inside_rx.recv_timeout(Duration::from_secs(10)).expect("reprioritise is inside the queue's lock");
+        go_tx.send(()).unwrap();
+        let mut ended = Vec::new();
+        for _ in 0..2 {
+            match done_rx.recv_timeout(Duration::from_secs(5)) {
+                Ok((who, _)) => ended.push(who),
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
+                    panic!("deadlock: the registry and the queue's lock are each held by one of join_running and reprioritise; ended: {ended:?}")
+                }
+            }
+        }
+        joiner.join().unwrap();
+        reprioritiser.join().unwrap();
+        let mut all = registry();
+        all.retain(|r| r.task() != task);
+    }
+
     /// #985 (A2): the page's report, read as A1's place function reads it: the Develop photo is Now, the open stack's frames and the tiles in
     /// view are on screen, the rest of the open collection is "this collection", any other is "elsewhere", work with no subject is upkeep.
     #[test]
@@ -2244,9 +2357,49 @@ mod tests {
         assert_eq!(r(&scan, &splash, "c:/a3rank/a/6.cr3"), (Lane::Visible, 1), "the splash still holds it");
         let full = World { disk_nearly_full: true, ..red };
         assert_eq!(r(&scan, &full, "c:/a3rank/a/6.cr3"), (Lane::Visible, 1), "a full disk still holds it");
-        assert_eq!(r(&scan, &red, "c:/a3rank/a/9.cr3"), (Lane::Collection, 7), "the rest of the collection waits at red (§11.4 rules for now)");
+        assert_eq!(r(&scan, &red, "c:/a3rank/a/9.cr3"), (Lane::Open, RED_COLLECTION_ORDER + 7), "#1044: the open collection's own stacking runs at red, after the tiles in view");
+        assert_eq!(r(&quality, &red, "c:/a3rank/a/9.cr3"), (Lane::Collection, 7), "the rest of its work (scoring) still waits at red");
+        assert_eq!(r(&scan, &splash, "c:/a3rank/a/9.cr3"), (Lane::Collection, 7), "the splash still holds it");
+        assert_eq!(r(&scan, &full, "c:/a3rank/a/9.cr3"), (Lane::Collection, 7), "a full disk still holds it");
+        // another collection's stacking is background work: held at red as before
+        let other = |photo: &str| rank_in(Some(&f), photo, "c:/a3rank/b", Lane::Collection, 7, Some((&scan, &red)));
+        assert_eq!(other("c:/a3rank/b/1.cr3"), (Lane::Background, 7), "a background collection's stacking still waits");
         assert_eq!(r(&quality, &red, "c:/a3rank/a/8.cr3"), (Lane::Open, 7), "place 1 runs at red whatever the kind");
         assert_eq!(r(&quality, &red, "c:/a3rank/a/1.cr3"), (Lane::Open, 7), "the open stack too");
+    }
+
+    /// #1044: the open collection's stacking at red never goes ahead of the photo in front or the open stack, and a tile in view stays ahead of it.
+    #[test]
+    fn the_open_collections_stacking_at_red_runs_after_place_1_and_the_tiles_in_view() {
+        use storylight_metrics::place::{Bands, World};
+        let f = focus_for_rank();
+        let scan = Want { signature: true, ..Default::default() };
+        let red = World { bands: Bands { cpu: storylight_metrics::Band::Red, ..Bands::default() }, ..World::default() };
+        let r = |photo: &str, order: u64| rank_in(Some(&f), photo, "c:/a3rank/a", Lane::Collection, order, Some((&scan, &red)));
+        let (front, open_stack, tile, rest) = (r("c:/a3rank/a/8.cr3", 5), r("c:/a3rank/a/1.cr3", 5), r("c:/a3rank/a/6.cr3", 5), r("c:/a3rank/a/9.cr3", 0));
+        assert!(front < rest && open_stack < rest, "place 1 and the open stack run first, even against the earliest-queued stacking job: {front:?} {open_stack:?} {rest:?}");
+        assert!(tile < rest, "a tile in view runs before the rest: {tile:?} {rest:?}");
+    }
+
+    /// #1044: opening another collection moves the old one's stacking out of the user's lane and the new one's in (the queue re-ranks on every
+    /// attention change that changes the focus, and the collection is part of the focus).
+    #[test]
+    fn changing_the_open_collection_moves_whose_stacking_is_the_users() {
+        use storylight_metrics::place::{Bands, World};
+        let _own = lock(&FOCUS_TEST);
+        let scan = Want { signature: true, ..Default::default() };
+        let red = World { bands: Bands { cpu: storylight_metrics::Band::Red, ..Bands::default() }, ..World::default() };
+        let lane_of = |photo: &str, coll: &str| {
+            let focus = lock(&FOCUS);
+            rank_in(focus.as_ref(), photo, coll, Lane::Collection, 3, Some((&scan, &red))).0
+        };
+        assert!(set_focus(&json!({ "screen": "library", "collection": "c:/b1044/a", "open": [], "visible": [] })));
+        assert_eq!(lane_of("c:/b1044/a/1.cr3", "c:/b1044/a"), Lane::Open, "A is open: its stacking runs");
+        assert_eq!(lane_of("c:/b1044/b/1.cr3", "c:/b1044/b"), Lane::Background, "B waits");
+        assert!(set_focus(&json!({ "screen": "library", "collection": "c:/b1044/b", "open": [], "visible": [] })), "a changed collection is a changed focus: the queue re-ranks");
+        assert_eq!(lane_of("c:/b1044/a/1.cr3", "c:/b1044/a"), Lane::Background, "A is left behind");
+        assert_eq!(lane_of("c:/b1044/b/1.cr3", "c:/b1044/b"), Lane::Open, "B is open now");
+        *lock(&FOCUS) = None;
     }
 
     #[test]
@@ -3193,7 +3346,7 @@ mod tests {
     /// buffer (so the lookup allocates nothing after a thread's first): the same answer for any spelling of the path.
     #[test]
     fn a_photo_is_on_screen_when_it_is_open_or_visible_whatever_the_spelling() {
-        let _g = FOCUS_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let _own = lock(&FOCUS_TEST);
         set_focus(&json!({ "screen": "library", "collection": "C:/Shoot", "open": ["C:/Shoot/1.CR3"], "visible": ["C:/Shoot/2.CR3"] }));
         assert_eq!(photo_on_screen("c:\\shoot\\1.cr3"), Some(true), "open, in another spelling");
         assert_eq!(photo_on_screen("C:/Shoot/2.CR3"), Some(true), "visible");
