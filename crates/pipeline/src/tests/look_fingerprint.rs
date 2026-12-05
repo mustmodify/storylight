@@ -15,7 +15,7 @@ use super::*;
 use rawler::decoders::Camera;
 use rawler::pixarray::PixU16;
 use rawler::rawimage::{RawPhotometricInterpretation, WhiteLevel};
-use storylight_ingest::rendered::{look_expected, look_hash};
+use storylight_ingest::rendered::look_hash;
 
 const SIDE: usize = 256;
 
@@ -121,17 +121,10 @@ fn rows() -> Option<Vec<(String, String)>> {
 }
 
 /// The look changed: a row differs from `LOOK_TABLE`. Says which, and prints the new table to paste.
-pub(crate) fn check(rows: &[(String, String)], what: &str) {
-    let wrong: Vec<String> = rows
-        .iter()
-        .filter(|(n, h)| look_expected(n) != Some(h.as_str()))
-        .map(|(n, h)| format!("{n}: table has {:?}, drawn {h}", look_expected(n)))
-        .collect();
-    if wrong.is_empty() {
-        return;
+fn check(rows: &[(String, String)], what: &str) {
+    if let Some(why) = storylight_ingest::rendered::look_mismatch(rows, what) {
+        panic!("{why}");
     }
-    let table: String = rows.iter().map(|(n, h)| format!("    (\"{n}\", \"{h}\"),\n")).collect();
-    panic!("the look changed: raise RENDER_VERSION and update the table ({what}). Differing rows:\n  {}\nThe new rows for LOOK_TABLE (this file's):\n{table}", wrong.join("\n  "));
 }
 
 #[test]

@@ -70,6 +70,21 @@ pub fn look_hash(w: u32, h: u32, rgb: &[u8]) -> String {
     hasher.finalize().to_hex().to_string()[..16].to_string()
 }
 
+/// The look fingerprint's verdict on `rows` (`(name, hash)` as a test drew them): None when each is the table's, else the message that fails the test,
+/// with every differing row and the rows to paste. `what` names the test.
+pub fn look_mismatch(rows: &[(String, String)], what: &str) -> Option<String> {
+    let wrong: Vec<String> = rows
+        .iter()
+        .filter(|(n, h)| look_expected(n) != Some(h.as_str()))
+        .map(|(n, h)| format!("{n}: table has {:?}, drawn {h}", look_expected(n)))
+        .collect();
+    if wrong.is_empty() {
+        return None;
+    }
+    let table: String = rows.iter().map(|(n, h)| format!("    (\"{n}\", \"{h}\"),\n")).collect();
+    Some(format!("the look changed: raise RENDER_VERSION and update the table ({what}). Differing rows:\n  {}\nThe rows for LOOK_TABLE (replace this test's):\n{table}", wrong.join("\n  ")))
+}
+
 /// The expected hash of the row `name` in [`LOOK_TABLE`].
 pub fn look_expected(name: &str) -> Option<&'static str> {
     LOOK_TABLE.iter().find(|(n, _)| *n == name).map(|(_, h)| *h)
