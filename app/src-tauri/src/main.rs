@@ -20,6 +20,7 @@ mod cutout;
 mod decodes;
 mod devtools;
 mod export;
+mod export_room;
 mod health;
 mod mcp;
 mod mcp_calls;
@@ -3310,6 +3311,7 @@ fn main() {
             library_cmds::library_recycle_file,
             export::photo_export_run,
             export::export_name_clashes,
+            export_room::export_room,
             export::export_status,
         ])
         .build(tauri::generate_context!())

@@ -145,6 +145,7 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("library_verify_dismiss", Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not }),
     ("library_recycle_file", Effects { reads: &[Store::PhotoFiles], writes: &[Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Not }),
     ("photo_export_run", Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Models, Store::Cache], writes: &[Store::PhotoFiles, Store::Cache, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not }),
+    ("export_room", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("export_name_clashes", Effects { reads: &[Store::PhotoFiles, Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("export_status", Effects { reads: &[Store::Tasks], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
 ];
