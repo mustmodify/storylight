@@ -228,15 +228,24 @@ function libraryPlaceSwitchHtml(place) {
 function libraryRootHeadHtml(place = "") {
   // The name is the collection-set-view showing (#707): Library, Archived or Sensitive; Utilities > View Collections switches it.
   return (
-    `<div class="screen-head"><h2 class="screen-name">${esc(collectionSetLabel(currentCollectionSet()))}</h2>` +
+    `<div class="screen-head" id="library-root-head"><h2 class="screen-name">${esc(collectionSetLabel(currentCollectionSet()))}</h2>` +
     // The everyday actions on the left, Utilities alone at the right end of the row, as on every screen (#804, STYLE.md).
-    `<div class="actions actions-split"><div class="actions-main"><button class="btn" id="add-collection">+ Add collection</button>` +
-    `<button class="btn" id="sync-library">Synchronize</button>` +
+    `<div class="actions actions-split"><div class="actions-main">` +
     headerMenuHtml("library-view", "View", "view", libraryViewCardHtml(libraryViewOf(currentCollectionSet()))) +
     `</div>` +
-    `<div class="actions-more">${headerMenuHtml("library-utilities", "Utilities", "utilities", viewCollectionsCardHtml())}</div>` +
+    `<div class="actions-more">${headerMenuHtml("library-utilities", "Utilities", "utilities", libraryUtilitiesCardHtml())}</div>` +
     `</div></div>` +
     libraryPlaceSwitchHtml(place)
+  );
+}
+
+/// The Library root's Utilities card (JW 336, #1035): Add collection and Synchronize, which are not everyday actions, then View Collections.
+/// The buttons keep their ids (`add-collection`, `sync-library`); the root itself is marked by `library-root-head`, not by them.
+function libraryUtilitiesCardHtml() {
+  return (
+    `<button type="button" class="btn hrow-btn" id="add-collection">Add collection…</button>` +
+    `<button type="button" class="btn hrow-btn" id="sync-library">Synchronize</button>` +
+    viewCollectionsCardHtml()
   );
 }
 
@@ -443,12 +452,16 @@ Bus.on("task/", (payload, msg) => {
 function wireAddCollection() {
   const sync = $("sync-library");
   if (sync) {
-    sync.onclick = syncLibrary;
+    sync.onclick = () => {
+      closeHeaderMenus();
+      syncLibrary();
+    };
     paintSyncButton();
   }
   const b = $("add-collection");
   if (!b) return;
   b.onclick = async () => {
+    closeHeaderMenus();
     const dir = await open({ directory: true, title: "Choose a folder of photos to add as a collection" });
     if (!dir) return;
     try {

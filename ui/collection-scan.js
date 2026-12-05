@@ -453,7 +453,7 @@ async function enterImporting(c) {
 // A collection added, renamed or removed from anywhere (the list's own button, Claude, an undo): the Library list, if it is
 // what is showing, reads again (#55). Inside a collection nothing moves under the user; the list is read when it is next shown.
 if (window.Bus) window.Bus.on("collection.changed", () => {
-  if (onScreen("library") && !openCollection && $("add-collection")) renderLibraryRoot();
+  if (onScreen("library") && !openCollection && $("library-root-head")) renderLibraryRoot();
 });
 
 // Photos moved between collections from anywhere but this page's own move (Ctrl+Z or Ctrl+Y of a move, Claude's `photo.collection.set`):
@@ -464,7 +464,7 @@ let ownMoves = 0;
 if (window.Bus) window.Bus.on("photo.collection.changed", (p) => {
   if (ownMoves > 0 || !p || !onScreen("library")) return;
   if (!openCollection) {
-    if ($("add-collection")) renderLibraryRoot();
+    if ($("library-root-head")) renderLibraryRoot();
     return;
   }
   const here = openCollection.path;
