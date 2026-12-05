@@ -423,6 +423,23 @@ fn rasters_texture(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) 
     (texture, view)
 }
 
+/// The hi tier of the masks' rasters (#861): [`masks::HI_LAYERS`] layers of [`masks::HI_RASTER_SIZE`] square, one byte a texel (8 MB). A raster
+/// is kept in a layer's top left corner at its own size.
+fn hi_rasters_texture(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mask-rasters-hi"),
+        size: wgpu::Extent3d { width: masks::HI_RASTER_SIZE, height: masks::HI_RASTER_SIZE, depth_or_array_layers: masks::HI_LAYERS as u32 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+    (texture, view)
+}
+
 /// The fade field's texture: [`masks::FADE_SIZE`] square, one byte a texel, all clear (#855).
 fn fade_texture(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -1673,6 +1690,7 @@ impl SmoothPass {
                 tex(5, true, d2),
                 uniform_entry(6, false),
                 tex(7, true, wgpu::TextureViewDimension::D2Array),
+                tex(11, true, wgpu::TextureViewDimension::D2Array),
                 tex(8, false, d2),
                 tex(20, false, d2),
                 tex(21, false, d2),
@@ -1728,6 +1746,7 @@ struct SmoothInputs<'a> {
     base: &'a wgpu::TextureView,
     masks: &'a wgpu::Buffer,
     rasters: &'a wgpu::TextureView,
+    rasters_hi: &'a wgpu::TextureView,
     lr: &'a wgpu::TextureView,
     /// The working image's size and mip count: a grid texel's input is read at the mip whose texel is as big.
     width: u32,
@@ -1911,6 +1930,7 @@ fn build_smooth(device: &wgpu::Device, queue: &wgpu::Queue, pass: &SmoothPass, p
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(inp.base) },
                 wgpu::BindGroupEntry { binding: 6, resource: inp.masks.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(inp.rasters) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(inp.rasters_hi) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(inp.lr) },
                 wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(read(0)) },
                 wgpu::BindGroupEntry { binding: 21, resource: wgpu::BindingResource::TextureView(read(1)) },
@@ -2052,6 +2072,17 @@ impl HistogramPass {
                 // The mask rasters, as the display's binding 7.
                 wgpu::BindGroupLayoutEntry {
                     binding: 7,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                // The hi tier of the mask rasters (#861), as the display's binding 11.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 11,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -2579,6 +2610,17 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
                 },
                 count: None,
             },
+            // The hi tier of the masks' rasters (#861).
+            wgpu::BindGroupLayoutEntry {
+                binding: 11,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
             // Lightroom's measured slider effects (`lr_tone`), read with textureLoad.
             wgpu::BindGroupLayoutEntry {
                 binding: 8,
@@ -2716,6 +2758,11 @@ pub struct Viewport {
     /// The masks' rasters: [`masks::MAX_RASTERS`] layers of [`masks::RASTER_SIZE`] square, one byte each.
     rasters_tex: wgpu::Texture,
     rasters_view: wgpu::TextureView,
+    /// The hi tier of the rasters (#861): [`masks::HI_LAYERS`] layers of [`masks::HI_RASTER_SIZE`] square, a raster at its own size in the corner.
+    rasters_hi_tex: wgpu::Texture,
+    rasters_hi_view: wgpu::TextureView,
+    /// Which raster layers are in the hi tier: slot, and the raster's own width and height (what `masks::pack_tiered` writes).
+    raster_hi: masks::HiSlots,
     /// How dark each place goes while the shown mask is a small selection ([`masks::fade_field`]), written by [`Viewport::mask_coverage`];
     /// `mask_fade_for` is the mask (counting from 1) it was measured for, 0 = none, so a field never fades another mask's photo.
     fade_tex: wgpu::Texture,
@@ -3041,10 +3088,11 @@ impl Viewport {
                     });
                     queue.write_buffer(&masks_buf, 0, bytemuck::cast_slice(&masks::pack(&[])));
                     let (rasters_tex, rasters_view) = rasters_texture(&device);
+                    let (rasters_hi_tex, rasters_hi_view) = hi_rasters_texture(&device);
                     let (fade_tex, fade_view) = fade_texture(&device);
                     let (smooth_tex, smooth_view) = smooth_plane(&device).ok_or_else(|| anyhow!("the GPU refused Smooth's plane"))?;
                     let lr_view = lr_table_view(&device, &queue);
-                    Ok((sampler, params_buf, masks_buf, rasters_tex, rasters_view, fade_tex, fade_view, smooth_tex, smooth_view, lr_view))
+                    Ok((sampler, params_buf, masks_buf, rasters_tex, rasters_view, rasters_hi_tex, rasters_hi_view, fade_tex, fade_view, smooth_tex, smooth_view, lr_view))
                 });
                 Ok((bind_layout, pipeline, resources?, display_stage, buffers_stage))
             })();
@@ -3052,7 +3100,7 @@ impl Viewport {
             (main_part, passes)
         });
         let (bind_layout, pipeline, resources, display_stage, buffers_stage) = main_part?;
-        let (sampler, params_buf, masks_buf, rasters_tex, rasters_view, fade_tex, fade_view, smooth_tex, smooth_view, lr_view) = resources;
+        let (sampler, params_buf, masks_buf, rasters_tex, rasters_view, rasters_hi_tex, rasters_hi_view, fade_tex, fade_view, smooth_tex, smooth_view, lr_view) = resources;
         // the stages in the order of the report (each was already reported as it ended)
         clock.add(display_stage);
         clock.add(buffers_stage);
@@ -3117,6 +3165,9 @@ impl Viewport {
             masks_buf,
             rasters_tex,
             rasters_view,
+            rasters_hi_tex,
+            rasters_hi_view,
+            raster_hi: [None; masks::MAX_RASTERS],
             fade_tex,
             fade_view,
             smooth_tex,
@@ -3681,6 +3732,7 @@ impl Viewport {
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base) },
                 wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&self.rasters_hi_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&self.fade_view) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&self.smooth_view) },
@@ -4444,6 +4496,7 @@ impl Viewport {
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base_view) },
                     wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&self.rasters_hi_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&self.smooth_view) },
                 ],
@@ -4559,6 +4612,7 @@ impl Viewport {
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(base_view) },
                     wgpu::BindGroupEntry { binding: 6, resource: self.masks_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&self.rasters_view) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&self.rasters_hi_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.lr_view) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&self.smooth_view) },
                 ],
@@ -5343,6 +5397,30 @@ impl Viewport {
             return;
         }
         self.raster_tags[layer] = tag.to_string();
+        // #861: a raster over 1024 on its long side (a precise-edges matte, stored 2048) is kept at its own size in the hi tier, when there is a
+        // slot for it: no resample, bilinear in the shader as on the CPU. Over the tier's layers, or over its size, it is resampled to a 1024 layer.
+        let hi_slot = if w.max(h) > masks::RASTER_SIZE && w.max(h) <= masks::HI_RASTER_SIZE {
+            let taken: Vec<u32> = self.raster_hi.iter().enumerate().filter(|(l, _)| *l != layer).filter_map(|(_, s)| s.map(|(slot, _, _)| slot)).collect();
+            (0..masks::HI_LAYERS as u32).find(|slot| !taken.contains(slot))
+        } else {
+            None
+        };
+        if let Some(slot) = hi_slot {
+            self.raster_hi[layer] = Some((slot, w, h));
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.rasters_hi_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: slot },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &alpha[..(w as usize) * (h as usize)],
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: Some(h) },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            return;
+        }
+        self.raster_hi[layer] = None;
         let n = masks::RASTER_SIZE;
         let mut out = vec![0u8; (n * n) as usize];
         for ty in 0..n {
@@ -5362,6 +5440,11 @@ impl Viewport {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n), rows_per_image: Some(n) },
             wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 1 },
         );
+    }
+
+    /// The hi slot layer `layer`'s raster is kept in (#861), `None` when it is in the 1024 array (or nothing is there).
+    pub fn mask_raster_slot(&self, layer: usize) -> Option<u32> {
+        self.raster_hi.get(layer).copied().flatten().map(|(slot, _, _)| slot)
     }
 
     /// What layer `layer` of the masks' rasters holds, by the tag it was set with ("" when nothing).
@@ -5401,6 +5484,7 @@ impl Viewport {
             base,
             masks: &self.masks_buf,
             rasters: &self.rasters_view,
+            rasters_hi: &self.rasters_hi_view,
             lr: &self.lr_view,
             width: img.width,
             height: img.height,
@@ -5505,7 +5589,7 @@ impl Viewport {
         };
         data.extend_from_slice(&[mask_count as f32, if preview { 0.0 } else { (masks::overlay_block(&self.masks, self.mask_overlay) + 256 * (self.mask_overlay_style | if self.mask_overlay != 0 && self.mask_fade_for == self.mask_overlay { masks::OVERLAY_FADE } else { 0 })) as f32 }, exif, exif_aspect]);
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
-        self.queue.write_buffer(&self.masks_buf, 0, bytemuck::cast_slice(&masks::pack(&self.masks)));
+        self.queue.write_buffer(&self.masks_buf, 0, bytemuck::cast_slice(&masks::pack_tiered(&self.masks, &self.raster_hi)));
     }
 
     /// Compute a 256-bucket RGB+luma histogram of the current image under the
@@ -6488,6 +6572,7 @@ mod tests {
         );
         let no_base = no_base_view(device, queue);
         let no_rasters = rasters_texture(device);
+        let no_rasters_hi = hi_rasters_texture(device);
         let no_lr = lr_table_view(device, queue);
         let no_fade = fade_texture(device).1;
         let no_masks = device.create_buffer(&wgpu::BufferDescriptor {
@@ -6547,6 +6632,7 @@ mod tests {
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&no_base) },
                 wgpu::BindGroupEntry { binding: 6, resource: no_masks.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&no_rasters.1) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&no_rasters_hi.1) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&no_lr) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&no_fade) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&no_base) },
@@ -9469,6 +9555,137 @@ mod tests {
         eprintln!("raster mask, GPU against the CPU mirror: worst {worst} levels over {partial} eased samples");
         assert!(partial > 100, "the raster has a ramp");
         assert!(worst <= 3, "raster mask differs from the CPU mirror by {worst} levels");
+    }
+
+    /// A mask lighting its raster's layer `layer` by one stop (so the picture shows the raster).
+    fn light_by_raster(layer: u32) -> masks::Mask {
+        masks::Mask {
+            invert: false,
+            amount: 1.0,
+            components: vec![masks::Component { op: masks::Op::Add, invert: false, kind: masks::Kind::Raster { layer } }],
+            points: Vec::new(),
+            local: masks::Local { exposure: 1.0, ..Default::default() },
+        }
+    }
+
+    /// #861: a sky raster 2048 wide whose twig is two texels wide (a dark line in the sky, columns 1023 and 1024), shown at the picture's own
+    /// 2048 px: how much of the lit sky's brightness the twig keeps out (1 = the twig stays as dark as the picture with no mask).
+    fn twig_contrast(vp_setup: impl FnOnce(&mut Viewport)) -> Option<f64> {
+        let (w, h) = (2048u32, 1024u32);
+        let plain = develop_with(w, h, |_, _| 100, |_| {})?;
+        let lit = develop_with(w, h, |_, _| 100, vp_setup)?;
+        let at = |img: &ExportImage, x: u32| -> f64 { (200..800).map(|y| img.rgb[((y * w + x) * 3) as usize] as f64).sum::<f64>() / 600.0 };
+        let (base, sky) = (at(&plain, 100), at(&lit, 300));
+        let twig = (at(&lit, 1023) + at(&lit, 1024)) / 2.0;
+        assert!(sky - base > 20.0, "the sky is lit: {sky} against {base}");
+        Some((sky - twig) / (sky - base))
+    }
+
+    /// #861 (Tech Lead 3949: 2048 for precise edges): a raster with a two-texel twig keeps it (>= 80% of the contrast) when it is stored 2048
+    /// wide, where the same twig stored at 1024 (the app's bilinear cut of it) is half lost.
+    #[test]
+    fn a_two_texel_twig_in_a_2048_raster_keeps_its_contrast_and_at_1024_it_does_not() {
+        let twig2048: Vec<u8> = (0..1024u32).flat_map(|_| (0..2048u32).map(|x| if x == 1023 || x == 1024 { 0 } else { 255 })).collect();
+        // the app's cut to a long side of 1024: a 2 x 2 average (the bilinear cut of an exact halving)
+        let twig1024: Vec<u8> = (0..512u32)
+            .flat_map(|_| {
+                let row = &twig2048;
+                (0..1024usize).map(move |x| ((row[2 * x] as u32 + row[2 * x + 1] as u32 + 1) / 2) as u8)
+            })
+            .collect();
+        let hi = twig_contrast(|vp| {
+            vp.set_mask_raster(0, "twig", 2048, 1024, &twig2048);
+            vp.masks = vec![light_by_raster(0)];
+        });
+        let Some(hi) = hi else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let lo = twig_contrast(|vp| {
+            vp.set_mask_raster(0, "twig", 1024, 512, &twig1024);
+            vp.masks = vec![light_by_raster(0)];
+        })
+        .expect("render");
+        eprintln!("twig contrast: stored 2048 {hi:.3}, stored 1024 {lo:.3}");
+        assert!(lo < 0.6, "the 1024 raster loses the twig: {lo}");
+        assert!(hi >= 0.8, "the 2048 raster keeps the twig: {hi}");
+    }
+
+    /// #861: a raster over 1024 takes the lowest free hi slot; a third finds none and stays in the 1024 array; a layer given a small raster
+    /// again gives its slot back, and the next big one takes it.
+    #[test]
+    fn hi_slots_are_taken_in_order_given_back_and_a_third_hi_raster_has_none() {
+        let Ok(mut vp) = Viewport::new_offscreen(64, 64, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let big = vec![255u8; 2048 * 1366];
+        let small = vec![255u8; 1024 * 683];
+        vp.set_mask_raster(0, "p0", 2048, 1366, &big);
+        vp.set_mask_raster(1, "p1", 2048, 1366, &big);
+        vp.set_mask_raster(2, "p2", 2048, 1366, &big);
+        vp.set_mask_raster(3, "old", 1024, 683, &small);
+        assert_eq!([0, 1, 2, 3].map(|l| vp.mask_raster_slot(l)), [Some(0), Some(1), None, None], "two hi slots, then the 1024 array");
+        vp.set_mask_raster(0, "p0-small", 1024, 683, &small);
+        assert_eq!(vp.mask_raster_slot(0), None, "a small raster on the layer gives its slot back");
+        vp.set_mask_raster(2, "p2", 2048, 1366, &big);
+        assert_eq!(vp.mask_raster_slot(2), Some(0), "and the next big one takes it");
+        vp.set_mask_raster(1, "p1-again", 2048, 1366, &big);
+        assert_eq!(vp.mask_raster_slot(1), Some(1), "a layer set again keeps its own slot");
+        assert_eq!(vp.mask_raster_tag(2), "p2");
+    }
+
+    /// #861 (measure, ignored): what `set_mask_raster` costs the calling thread (the render thread, from `sync_mask_rasters`): a 2048 raster
+    /// in the hi tier (a copy at its own size) against a 1024 raster in the 1024 tier (the CPU resample to the square, as it always was).
+    #[test]
+    #[ignore]
+    fn set_mask_raster_cost_hi_against_low() {
+        let Ok(mut vp) = Viewport::new_offscreen(256, 256, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let med = |v: &mut Vec<f64>| {
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[v.len() / 2]
+        };
+        for (w, h, what) in [(1024u32, 683u32, "low 1024 x 683 (today)"), (2048, 1366, "hi 2048 x 1366"), (2048, 2048, "hi 2048 x 2048")] {
+            let alpha: Vec<u8> = (0..w * h).map(|i| (i * 7 % 251) as u8).collect();
+            let mut ms = Vec::new();
+            for k in 0..15 {
+                let t = std::time::Instant::now();
+                vp.set_mask_raster(k % 2, &format!("t{k}"), w, h, &alpha);
+                ms.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            let max = ms.iter().cloned().fold(0.0, f64::max);
+            eprintln!("set_mask_raster {what}: median {:.2} ms, max {max:.2} ms", med(&mut ms));
+        }
+    }
+
+    /// #861: a raster 2048 on its long side goes to the hi tier; two of them hold two different rasters at once (A lights the left half, B the
+    /// right half), a third beyond the tier's layers (C, the top half) is still drawn (resampled to a 1024 layer, as every raster was before),
+    /// and a 1024 raster beside them (D, nothing lit) is not disturbed.
+    #[test]
+    fn two_hi_rasters_a_third_hi_that_falls_back_and_a_low_one_are_each_drawn_by_their_own_alpha() {
+        let half = |left: bool, rw: u32, rh: u32| -> Vec<u8> { (0..rh).flat_map(|_| (0..rw).map(move |x| if (x < rw / 2) == left { 255 } else { 0 })).collect() };
+        let top = |rw: u32, rh: u32| -> Vec<u8> { (0..rh).flat_map(|y| (0..rw).map(move |_| if y < rh / 2 { 255 } else { 0 })).collect() };
+        let (w, h) = (64u32, 32u32);
+        let Some(img) = develop_with(w, h, |_, _| 100, |vp| {
+            vp.set_mask_raster(0, "A", 2048, 1024, &half(true, 2048, 1024));
+            vp.set_mask_raster(1, "B", 2048, 1024, &half(false, 2048, 1024));
+            vp.set_mask_raster(2, "C", 2048, 1024, &top(2048, 1024)); // the third hi: no slot, drawn from a 1024 layer
+            vp.set_mask_raster(3, "D", 1024, 512, &vec![0u8; 1024 * 512]);
+            vp.masks = (0..4).map(light_by_raster).collect();
+        }) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        let at = |x: u32, y: u32| img.rgb[((y * w + x) * 3) as usize] as i32;
+        // (x, y): left/right quarter points, upper/lower: A or B lights one stop everywhere in its half, C adds one stop in the top half
+        let (lt, lb, rt, rb) = (at(16, 6), at(16, 26), at(48, 6), at(48, 26));
+        eprintln!("left top {lt}, left bottom {lb}, right top {rt}, right bottom {rb}");
+        assert!((lt - rt).abs() <= 2 && (lb - rb).abs() <= 2, "A and B light their halves alike: {lt} {rt} / {lb} {rb}");
+        assert_eq!(lb, lit_byte(100, 1.0, 1.0), "one stop where only A or B says so");
+        assert_eq!(lt, lit_byte(100, 1.0, 2.0), "two stops where C says so as well");
     }
 
     /// #749 slice 3: Auto Texture is a raster mask carrying a Texture local of the slider's top (+500), the raster being amount / 500. That is only the

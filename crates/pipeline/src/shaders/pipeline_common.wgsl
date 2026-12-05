@@ -742,6 +742,8 @@ struct MaskSet {
 @group(0) @binding(6) var<uniform> mask_set: MaskSet;
 // The AI masks' rasters (masks.rs `Kind::Raster`): one 1024 x 1024 layer each over the picture's own space.
 @group(0) @binding(7) var mask_rasters: texture_2d_array<f32>;
+// The hi tier (#861, masks.rs HI_*): a raster stored 2048 on its long side, kept at its own size in the top left corner of a 2048 x 2048 layer.
+@group(0) @binding(11) var mask_rasters_hi: texture_2d_array<f32>;
 
 // A raster layer at `p` in the picture's own space, bilinear between texel centres (masks.rs `sample_raster`).
 fn raster_alpha(layer: i32, p: vec2<f32>) -> f32 {
@@ -754,6 +756,21 @@ fn raster_alpha(layer: i32, p: vec2<f32>) -> f32 {
     let b = textureLoad(mask_rasters, vec2<i32>(i1.x, i0.y), layer, 0).r;
     let c = textureLoad(mask_rasters, vec2<i32>(i0.x, i1.y), layer, 0).r;
     let d = textureLoad(mask_rasters, i1, layer, 0).r;
+    return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
+}
+
+// A hi raster slot at `p` in the picture's own space, bilinear between its own texel centres: the same arithmetic as masks.rs `sample_raster`,
+// on a raster of `size` texels held in the corner of the layer.
+fn raster_alpha_hi(slot: i32, p: vec2<f32>, size: vec2<f32>) -> f32 {
+    let s = max(size, vec2<f32>(1.0));
+    let f = clamp(p * s - vec2<f32>(0.5), vec2<f32>(0.0), s - vec2<f32>(1.0));
+    let i0 = vec2<i32>(floor(f));
+    let i1 = min(i0 + vec2<i32>(1), vec2<i32>(s) - vec2<i32>(1));
+    let t = f - vec2<f32>(i0);
+    let a = textureLoad(mask_rasters_hi, i0, slot, 0).r;
+    let b = textureLoad(mask_rasters_hi, vec2<i32>(i1.x, i0.y), slot, 0).r;
+    let c = textureLoad(mask_rasters_hi, vec2<i32>(i0.x, i1.y), slot, 0).r;
+    let d = textureLoad(mask_rasters_hi, i1, slot, 0).r;
     return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
 }
 
@@ -912,6 +929,9 @@ fn mask_alpha(i: u32, v: f32, h: f32, s: f32) -> f32 {
             // (a layer past the last is nothing: a mask whose raster is not on one selects nothing)
             if (ca.w < 7.5) {
                 w = raster_alpha(i32(ca.w + 0.5), G_POS);
+            } else if (ca.w < 9.5) {
+                // the hi tier (#861): slot `ca.w - 8`, the raster's own size in `cb.zw`
+                w = raster_alpha_hi(i32(ca.w + 0.5) - 8, G_POS, cb.zw);
             }
         } else if (ca.z < 5.5) {
             // another mask (#150): the alpha of the block `ca.w`, which the host packed before this one (255: none)
