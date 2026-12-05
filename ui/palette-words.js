@@ -47,6 +47,10 @@ const PALETTE_WORDS = [
   { words: ["undo"], command: "history.undo", params: { scope: "library" }, label: "Undo", takes: "none", generic: true },
   { words: ["redo"], command: "history.redo", params: { scope: "library" }, label: "Redo", takes: "none", generic: true },
   { words: ["synchronize", "sync"], command: "library.sync.run", params: {}, label: "Synchronize", takes: "none", generic: true },
+  // The agent's collection.remove and develop.look.run, for the person too (#1049, JW 248: what the agent can press the person can press). Each sends the
+  // same row; "remove collection" typed with its space reads as the first word (ui/palette.js), so `remove` stays the photos' word.
+  { words: ["removecollection", "forgetcollection"], command: "collection.remove", params: {}, label: "Remove collection…", takes: "none", generic: true, needs: "collection" },
+  { words: ["match", "matchlook"], command: "develop.look.run", params: {}, label: "Match look…", takes: "photo", value: "text", generic: true, needs: "develop" },
   { words: ["search", "s"], view: "search", label: "Search this stack or collection", takes: "none", value: "text" , needs: "collection" },
   { words: ["winnow", "survey"], view: "winnow", label: "Winnow the open stack", takes: "none" , needs: "collection" },
   { words: ["preview", "prev"], view: "previewView", label: "Preview-view of the focused photo", takes: "none" , needs: "collection" },

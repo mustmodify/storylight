@@ -6611,6 +6611,46 @@
     } finally { r.done(); }
   });
 
+  section("/match is the agent's develop.look.run for the person too, and the registry has both words' rows (#1049)", () => {
+    const r = paletteRig();
+    const savedReply = window.__SL_BUS_REPLY;
+    const dev = typeof currentDevelopPath === "undefined" ? undefined : currentDevelopPath;
+    try {
+      r.open("");
+      // the two words are registry commands the agent has as tools: the topics are rows of the registry the page loaded
+      ok("#1049: both words are in the palette's table", ["collection.remove", "develop.look.run"].every((id) => PALETTE_WORDS.some((w) => w.command === id)));
+      ok("#1049: the labels say Remove collection… and Match look…", PALETTE_WORDS.some((w) => w.command === "collection.remove" && w.label === "Remove collection…") && PALETTE_WORDS.some((w) => w.command === "develop.look.run" && w.label === "Match look…"));
+      ok("/remove still means the photos' word", paletteRankCommands("remove").some((e) => e.view === "removeFiles"));
+      // Match look: Develop only, names the photo to look like, the open photo takes it
+      ok("Match look is not offered outside Develop", !paletteEntries().some((e) => e.command === "develop.look.run"));
+      setScreen("develop");
+      currentDevelopPath = "E:/x/_T1A5811.CR3";
+      ok("...and is offered in Develop", paletteEntries().some((e) => e.command === "develop.look.run"));
+      const l0 = sent("develop.look.run").length;
+      r.open("match _T1A5812");
+      r.key("Enter");
+      const m = sent("develop.look.run").slice(l0);
+      ok("/match <photo> sends develop.look.run: the open photo takes that photo's look", m.length === 1 && m[0].args.payload.from === "E:/x/_T1A5812.CR3" && JSON.stringify(m[0].args.payload.paths) === '["E:/x/_T1A5811.CR3"]' && m[0].args.payload.actor === "user" && !("strength" in m[0].args.payload), JSON.stringify(m.map((c) => c.args.payload)));
+      r.open("match _T1A5812 60");
+      r.key("Enter");
+      ok("...with how much, when given", sent("develop.look.run").slice(-1)[0].args.payload.strength === 60);
+      const l1 = sent("develop.look.run").length;
+      r.open("match");
+      r.key("Enter");
+      ok("with no photo named it asks which, and sends nothing", sent("develop.look.run").length === l1 && /what\?/.test(r.status()), r.status());
+      r.open("match _T1A5811");
+      r.key("Enter");
+      ok("matching the open photo to itself is refused", sent("develop.look.run").length === l1 && /open photo/.test(r.status()), r.status());
+      r.open("match _T1A5812 101");
+      r.key("Enter");
+      ok("a strength outside 0 to 100 is refused", sent("develop.look.run").length === l1 && /0 to 100/.test(r.status()), r.status());
+    } finally {
+      window.__SL_BUS_REPLY = savedReply;
+      if (dev !== undefined) currentDevelopPath = dev;
+      r.done();
+    }
+  });
+
   section("a photo token reaches only the open stack, else the open collection", () => {
     const r = paletteRig();
     try {
@@ -8768,6 +8808,29 @@
             ok("#1035: the Add collection row asks for a folder and adds it (collection.add), and the card closes",
               window.__SL_OPENS.length === 1 && window.__SL_OPENS[0].directory === true && JSON.stringify(requests("collection.add").slice(before)) === JSON.stringify([{ path: "E:/photos/new-shoot", actor: "user" }]) && $("card-library-utilities").hidden, JSON.stringify(window.__SL_OPENS) + JSON.stringify(requests("collection.add")));
             window.__SL_OPEN_ANSWER = savedAnswer;
+          }
+          // #1049: the palette's "remove collection" asks first (its photos stay on disk), then sends collection.remove for the open collection
+          {
+            const savedColl = openCollection, savedConfirm = window.__SL_CONFIRM_ANSWER;
+            const sentRows = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+            openCollection = { path: "E:/x", name: "x" };
+            window.__SL_BUS_REPLY = { "collection.remove": { ok: true } };
+            window.__SL_CONFIRMS = [];
+            window.__SL_CONFIRM_ANSWER = false;
+            const c0 = sentRows("collection.remove").length;
+            try {
+              await removeOpenCollection();
+              ok("#1049: remove collection asks first, naming that the photos stay on disk, and a no sends nothing", window.__SL_CONFIRMS.length === 1 && /stay on disk/.test(window.__SL_CONFIRMS[0].message) && sentRows("collection.remove").length === c0, JSON.stringify(window.__SL_CONFIRMS));
+              window.__SL_CONFIRM_ANSWER = true;
+              await removeOpenCollection();
+              const got = sentRows("collection.remove").slice(c0);
+              ok("...and a yes sends collection.remove for the open collection, as the person", got.length === 1 && JSON.stringify(got[0]) === '{"path":"E:/x","actor":"user"}', JSON.stringify(got));
+              ok("#1049: the registry the page loaded has both rows", (await invoke("command_list")).filter((c) => c.id === "collection.remove" || c.id === "develop.look.run").length === 2);
+              { openCollection = { path: "E:/x", name: "x" }; const was = SL.getState().view.screen; setScreen("library"); let dbg = ""; let good = false; try { const c = paletteCompute("remove collection"); good = !!c.plan && typeof c.plan.run === "function" && !!c.entry && c.entry.command === "collection.remove"; dbg = JSON.stringify({ plan: Object.keys(c.plan || {}), err: c.plan && c.plan.error, entry: c.entry && c.entry.words, screen: was }); } finally { setScreen(was); } ok("the palette's remove collection runs that function", good, dbg); }
+            } finally {
+              openCollection = savedColl;
+              window.__SL_CONFIRM_ANSWER = savedConfirm;
+            }
           }
         } finally {
           window.__SL_BUS_REPLY = savedReply;
