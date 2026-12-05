@@ -4210,7 +4210,7 @@ impl Viewport {
         let (look_data, _) = pack_look(&prof);
         let uniform = demosaic_uniform(&raw, w, h, &prof);
         let bayer_2x2 = is_bayer_2x2(&raw.camera.cfa);
-        let white = rawread::channel_whites(&raw);
+        let white = rawread::clip_points(&raw); // the clip counts of Develop's decode use the real top, as the raw check does (#1000)
         let crop = raw
             .crop_area
             .or(raw.active_area)

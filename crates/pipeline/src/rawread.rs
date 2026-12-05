@@ -289,23 +289,17 @@ pub fn channel_whites(raw: &RawImage) -> [u32; 3] {
     }
 }
 
-/// #1000: where a body's data REALLY tops out, as a raw sample value, when it is linear above the white level the file states. The Canon EOS R5
-/// states 14008 (ISO 100) or 14888 (every other ISO) but its samples go on to 16382/16383, and they stay linear on the way: measured on 243 R5 raws
-/// of E:\research\1000 (step1.md; R/G and B/G against each frame's own reference below the stated white, 1.000 = linear). ISO 125 to 12800 (137
-/// frames): 0.994 to 1.005 through 15500-15999, within 1% to 16000. ISO 100 (59 frames): 1.003 just under the stated white, 1.010 at 14500-14999
-/// (the last bin within 1%), 1.014 at 15000, 1.019 at 15500-15999: so 15000. The stated white tells the band (ISO is not on the decoded raw), so a
-/// raw whose white is neither is not an R5 band we measured. Highlight reconstruction treats a channel as clipped from here, not from the stated
-/// white: 0.10 EV more highlight at ISO 100 and 0.12 EV at ISO 125 and up that used to be flattened (the sensor's pile-up would give 0.16 to 0.23,
-/// but the last stretch is not measured). Any other body, the 5D III included (its pile-up is 0.02 EV above its white), has none and is
-/// clipped as before. Held for JW's say (store 228): a highlight change is a picture change.
+/// #1000: where a body's data REALLY tops out when it is linear above the white level the file states (the Canon EOS R5's 15000 / 16000, evidence
+/// and the table in `storylight_ingest::rawwhite::real_top`, which the library's clip counts share). Highlight reconstruction treats a channel as
+/// clipped from here, not from the stated white. Held for JW's say (store 228): a highlight change is a picture change.
 pub fn real_top(make: &str, model: &str, stated_white: u32) -> Option<u32> {
-    let canon = make.trim().eq_ignore_ascii_case("canon");
-    let r5 = model.trim().trim_start_matches("Canon").trim().eq_ignore_ascii_case("EOS R5");
-    match (canon && r5, stated_white) {
-        (true, 14008) => Some(15000),
-        (true, 14888) => Some(16000),
-        _ => None,
-    }
+    storylight_ingest::rawwhite::real_top(make, model, stated_white)
+}
+
+/// The clip point of each colour of a decoded raw, for counting its clipped photosites: [`channel_whites`], moved up to [`real_top`] where the body
+/// has one, as the library's raw check counts them (`storylight_ingest::rawwhite::clip_points`).
+pub fn clip_points(raw: &RawImage) -> [u32; 3] {
+    storylight_ingest::rawwhite::clip_points(&raw.camera.make, &raw.camera.model, channel_whites(raw))
 }
 
 /// [`real_top`] in the demosaic's normalised units ((value - black) / (white - black)): above 1.0 for a body with an entry, 0.0 for one without (the

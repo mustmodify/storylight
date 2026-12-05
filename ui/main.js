@@ -558,6 +558,7 @@ function freezeLine(f) {
 }
 function updateHealthPill(h) {
   lastHealthTick = h;
+  WaitCard.check(); // the waiting card looks at what waits, on the tick the page already gets (#970)
   machineWaitHistory.note(h);
   if (typeof refreshAnalysisWaitLine === "function") refreshAnalysisWaitLine(); // a measuring skeleton shows the machine's line (#535)
   refreshImportWaitLines();
@@ -2140,6 +2141,8 @@ function fillSettingsForm() {
   $("allow-sensitive").checked = settings.allow_sensitive !== false;
   $("allow-locked").checked = settings.allow_locked === true;
   $("unlock-minutes").value = String(Number.isFinite(settings.unlock_minutes) ? settings.unlock_minutes : 10);
+  $("wait-card-on").checked = settings.wait_card !== false;
+  $("wait-card-secs").value = String(Number.isFinite(settings.wait_card_secs) ? settings.wait_card_secs : 5);
   $("advance-on-flag-help").textContent = advanceHelpText();
   for (const key of Object.keys(BORDER_FIELDS)) $(BORDER_FIELDS[key][0]).value = String(borderValue(key));
   $("export-folder").value = settings.export_folder || "";
@@ -2664,6 +2667,8 @@ function settingsFromForm() {
     allow_sensitive: $("allow-sensitive").checked,
     allow_locked: $("allow-locked").checked,
     unlock_minutes: Number($("unlock-minutes").value),
+    wait_card: $("wait-card-on").checked,
+    wait_card_secs: Number($("wait-card-secs").value),
     border_flagged: Number($("border-flagged").value),
     border_selected: Number($("border-selected").value),
     border_active: Number($("border-active").value),
@@ -2713,7 +2718,7 @@ function saveSettings() {
   });
   return settingsSaving;
 }
-for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "store-auto-training", "show-flag-in-preview", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash", "allow-archiving", "allow-sensitive", "allow-locked", "unlock-minutes"]) {
+for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "store-auto-training", "show-flag-in-preview", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash", "allow-archiving", "allow-sensitive", "allow-locked", "unlock-minutes", "wait-card-on", "wait-card-secs"]) {
   $(id).addEventListener("change", saveSettings);
 }
 async function saveDevSettings() {
