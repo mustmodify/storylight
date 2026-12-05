@@ -749,7 +749,7 @@ function photoToCopy() {
     return frame ? { path: frame.path } : {};
   }
   // the collection: one selected photo, or one selected stack (the picture on its tile)
-  const keys = [...selectedGroupings];
+  const keys = [...stackKeysSelectedNow()];
   if (keys.length > 1) return { many: true };
   const g = keys.length ? groupings.find((x) => x.key === keys[0]) : null;
   if (!g || !g.frames.length) return {};

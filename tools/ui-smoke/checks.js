@@ -3938,6 +3938,9 @@
     cards.innerHTML = '<div class="grouping selected" data-key="wA"><div class="stack" style="position:relative;width:100px;height:80px"></div></div><div class="grouping selected" data-key="wB"><div class="stack" style="position:relative;width:100px;height:80px"></div></div>';
     body.appendChild(cards);
     const savedG = [...selectedGroupings];
+    const savedStacks = groupings;
+    // the two cards are stacks of the open collection (a selected card brings its shown photos, #1042)
+    groupings = ["wA", "wB"].map((k) => ({ key: k, uuid: `u-${k}`, count: 1, seed: 1, frames: [{ filename: `${k}.cr3`, path: `E:/x/${k}.cr3` }] }));
     let libraryWas = true;
     try {
       openCollection = openCollection || { name: "c", path: "E:/x" };
@@ -3965,6 +3968,7 @@
       ok("back to one card: the wash goes", !body.classList.contains("multi") && !washed(c1));
     } finally {
       frameSelection.clear(); selectedGroupings.clear();
+      groupings = savedStacks;
       savedG.forEach((k) => selectedGroupings.add(k));
       cards.remove();
       toggleScreen("library", libraryWas);
@@ -10606,6 +10610,109 @@
         ok("...and the photo has left the grid: the collection is read again and repainted without it", painted === 0 && groupings.length === 0, String(painted));
       } finally {
         openCollection = saved.coll; window.alert = saved.alert; confirmRemoval = saved.confirm; readAfterMove = saved.read; paintKeepingOpenStack = saved.paint; window.__SL_BUS_REPLY = saved.reply; groupings = saved.groupings;
+      }
+    }
+
+    // --- #1042 (JW 339-341): a selection is the photos shown when it was made; an action takes the picked photos that are shown NOW ----------------
+    {
+      const saved = { coll: openCollection, alert: window.alert, confirm: confirmRemoval, read: readAfterMove, paint: paintKeepingOpenStack, reply: window.__SL_BUS_REPLY, groupings, filter: flagFilter, map: { ...shortlistMap }, html: $("library-body").innerHTML, flags: { ...flagMap } };
+      const wasLib = onScreen("library");
+      const bus = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+      try {
+        setScreen("library");
+        openCollection = { name: "c1042", path: "E:/c1042" };
+        const mkf = (n) => ({ filename: `${n}.CR3`, path: `E:/c1042/${n}.CR3`, captured: "10:00", epoch: 1000 });
+        const mkg = (key, names) => ({ key, uuid: `u-${key}`, is_stack: true, count: names.length, start: 0, end: 0, name: "", frames: names.map(mkf) });
+        groupings = [mkg("e1", ["a", "b", "c", "d"]), mkg("e2", ["e", "f", "g", "h"])]; // Elk Falls' shape: two stacks of four, one shortlisted photo in each
+        setFlags({});
+        for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+        shortlistMap[pathKey("E:/c1042/a.CR3")] = true;
+        shortlistMap[pathKey("E:/c1042/e.CR3")] = true;
+        window.alert = () => {};
+        confirmRemoval = async () => true;
+        readAfterMove = async () => groupings;
+        paintKeepingOpenStack = () => {};
+        window.__SL_BUS_REPLY = { ...(saved.reply || {}), "photo.delete.run": { skipped: [] }, "photo.remove.run": {} };
+        const body = $("library-body");
+        const render = () => { body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`; tagGroupingFrames(); };
+        const names = () => gridSelectedFiles().join();
+        const menu = () => { showGridMenu(0, 0, visibleStacks(groupings, flagFilter)[0]); const t = [...document.querySelectorAll("#frame-menu button")].map((b) => b.textContent).join(" | "); hideFrameMenu(); return t; };
+        const ALL = "a.CR3,b.CR3,c.CR3,d.CR3,e.CR3,f.CR3,g.CR3,h.CR3";
+
+        // (a) selected while the shortlist filter shows 2 of the 8: the selection is those 2, and stays those 2 when the filter is cleared
+        flagFilter = "purs"; render(); selectedGroupings.clear();
+        selectedGroupings.add("e1"); selectedGroupings.add("e2");
+        ok("#1042 (a): two stacks selected under the shortlist filter: the selection is the 2 shown photos", names() === "a.CR3,e.CR3" && gridSelectedPaths().length === 2, names());
+        const m1 = menu();
+        ok("...the menu counts them: Move 2, Copy 2 paths, Remove 2, Delete 2, Pick 2 photos", /Move 2 photos/.test(m1) && /Copy 2 file paths/.test(m1) && /Remove 2 photos from Storylight/.test(m1) && /Delete 2 photos from disk/.test(m1) && /Pick 2 photos/.test(m1) && !/8 photos/.test(m1), m1);
+        ok("...and Export's Selected says 2", exportListsNow().selected.length === 2);
+        ok("#1043: the grid menu offers 'Export 2 photos…'", /Export 2 photos…/.test(m1), m1);
+        showGridMenu(0, 0, visibleStacks(groupings, flagFilter)[0]);
+        document.querySelector('#frame-menu [data-mact="export"]').click();
+        ok("...it opens the Export screen on the Selected tile, with the 2", onScreen("export") && exportScreen.source === "selected" && exportScreen.lists.selected.length === 2, String(exportScreen.source));
+        ok("...the window title says Export photos there", titleParts.join() === "Export photos", titleParts.join());
+        exportBack();
+        ok("#1043: leaving the Export screen puts the collection's name back in the title", titleParts.join() === "c1042" && !onScreen("export"), titleParts.join());
+        setScreen("library");
+        flagFilter = "all"; render();
+        ok("(a) clearing the filter does not add the stacks' other photos: still the same 2", names() === "a.CR3,e.CR3" && exportListsNow().selected.length === 2 && /Delete 2 photos from disk/.test(menu()), names());
+        const n0 = window.__SL_CALLS.length;
+        await deleteFromDisk(gridSelectedFiles(), () => {});
+        const del = bus("photo.delete.run").slice(-1)[0];
+        ok("(a) Delete from disk names exactly those 2 files", !!del && JSON.stringify(del.files) === JSON.stringify(["a.CR3", "e.CR3"]) && del.collection === "E:/c1042", JSON.stringify(del));
+        await removeFromStorylight(gridSelectedFiles(), () => {});
+        const rem = bus("photo.remove.run").slice(-1)[0];
+        ok("...and Remove from Storylight names exactly those 2", !!rem && JSON.stringify(rem.files) === JSON.stringify(["a.CR3", "e.CR3"]), JSON.stringify(rem));
+
+        // (b) selected with no filter (all 8), then the filter narrows to the shortlist: only the 2 shown act; back to no filter: all 8 again
+        flagFilter = "all"; render(); selectedGroupings.clear();
+        selectedGroupings.add("e1"); selectedGroupings.add("e2");
+        ok("#1042 (b): no filter, both stacks selected: 8 photos", names() === ALL && exportListsNow().selected.length === 8, names());
+        ok("...the menu says 2 stacks", /Pick 2 stacks/.test(menu()) && /Delete 8 photos from disk/.test(menu()), menu());
+        flagFilter = "purs"; render();
+        ok("(b) narrowed to the shortlist: the menu says 2 and the selection bar counts photos", /Delete 2 photos from disk/.test(menu()) && /Pick 2 photos/.test(menu()) && !/8 photos/.test(menu()), menu());
+        ok("...Export's Selected follows: 2", exportListsNow().selected.length === 2 && names() === "a.CR3,e.CR3", names());
+        await deleteFromDisk(gridSelectedFiles(), () => {});
+        const del2 = bus("photo.delete.run").slice(-1)[0];
+        ok("(b) Delete from disk then names exactly the 2 shown", !!del2 && JSON.stringify(del2.files) === JSON.stringify(["a.CR3", "e.CR3"]), JSON.stringify(del2));
+        flagFilter = "all"; render();
+        ok("(b) back to no filter: all 8 are selected again", names() === ALL && exportListsNow().selected.length === 8, names());
+
+        // the flags take the same photos (JW 341, the Tech Lead's ruling): P under the shortlist filter flags the 2, with no filter the 8
+        flagFilter = "purs"; render();
+        const f0 = bus("photo.flag.set").length;
+        applyGridFlag(1);
+        const fl = bus("photo.flag.set").slice(f0);
+        ok("P under the shortlist filter flags the 2 shown photos, once", fl.length === 1 && JSON.stringify(fl[0].paths) === JSON.stringify(["E:/c1042/a.CR3", "E:/c1042/e.CR3"]), JSON.stringify(fl));
+        flagFilter = "all"; render();
+        applyGridFlag(0);
+        const fl2 = bus("photo.flag.set").slice(f0 + 1);
+        ok("...and with no filter the 8", fl2.length === 1 && fl2[0].paths.length === 8, JSON.stringify(fl2));
+
+        // selecting AFTER the filter changed, then changing it: the stack's other photos stay out (JW's first case)
+        selectedGroupings.clear(); flagFilter = "purs"; render();
+        selectedGroupings.add("e1");
+        flagFilter = "all"; render();
+        ok("#1042: selected under the filter, then widened: only the photo that was shown is selected", names() === "a.CR3", names());
+        // #1044: the collection's own filter being set (setFlagFilter) never changes who is picked; opening a collection empties the selection
+        selectedGroupings.clear(); setFlagFilter("purs"); selectedGroupings.add("e1"); setFlagFilter("all");
+        ok("#1042/#1044: setFlagFilter after selecting leaves the picked photos alone (only a)", names() === "a.CR3", names());
+        selectedGroupings.clear();
+        ok("...and clearing the selection (what opening another collection does) leaves nothing picked", names() === "" && SL.getState().view.library.selection.picked.length === 0, names());
+        selectedGroupings.clear(); flagFilter = "purs"; render(); selectedGroupings.add("e1"); flagFilter = "all"; render();
+        paintGroupingSelection();
+        ok("...the card looks selected (a photo of it that is shown is picked)", document.querySelector('.grouping[data-key="e1"]').classList.contains("selected"));
+        selectedGroupings.add("e2"); paintGroupingSelection();
+        const bar = document.getElementById("gmerge-bar");
+        ok("...two cards selected but only one photo picked in e1 and all shown of e2: the bar counts the photos ('5 photos selected'), and Merge stays", !!bar && /5 photos selected/.test(bar.textContent) && /Merge/.test(bar.textContent), bar && bar.textContent);
+      } finally {
+        openCollection = saved.coll; window.alert = saved.alert; confirmRemoval = saved.confirm; readAfterMove = saved.read; paintKeepingOpenStack = saved.paint; window.__SL_BUS_REPLY = saved.reply;
+        groupings = saved.groupings; flagFilter = saved.filter; selectedGroupings.clear();
+        for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+        Object.assign(shortlistMap, saved.map);
+        setFlags(saved.flags);
+        $("library-body").innerHTML = saved.html;
+        toggleScreen("library", wasLib);
       }
     }
 
@@ -22459,6 +22566,29 @@
     }
 
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
+    // --- #1042: every action on the grid's photos takes them from ONE function (selectedPhotoPaths), never from the selected stacks' frames ---
+    section("the grid's photo actions share one selection function (#1042)", () => {
+      const src = {};
+      for (const sc of document.querySelectorAll("script[data-from]")) src[sc.getAttribute("data-from")] = sc.textContent;
+      // the functions that say which photos an action on the grid's selection takes: each must go through selectedPhotoPaths
+      const takers = { "frame-actions.js": ["gridSelectedPaths", "gridSelectedFiles"], "labels.js": ["gridLabelPaths"], "palette.js": ["paletteSelectedPaths"], "paste.js": ["pasteTargets"], "frame-flags.js": ["applyGridFlag"] };
+      const bad = [];
+      for (const [file, fns] of Object.entries(takers)) {
+        for (const fn of fns) {
+          const at = (src[file] || "").search(new RegExp(`function ${fn}\\(`));
+          if (at < 0) { bad.push(`${file}:${fn} missing`); continue; }
+          const rest = src[file].slice(at);
+          const end = rest.search(/\n\}\n/);
+          if (!/selectedPhotoPaths\(|gridSelectedPaths\(/.test(rest.slice(0, end < 0 ? rest.length : end))) bad.push(`${file}:${fn}`);
+        }
+      }
+      ok("gridSelectedPaths, gridSelectedFiles, gridLabelPaths, paletteSelectedPaths, pasteTargets and applyGridFlag each take their photos from selectedPhotoPaths", bad.length === 0, bad.join(", "));
+      // reading the selected cards is for the files that build or paint the selection and for the stack actions; a photo action's file is not among them
+      const ALLOWED = ["library-base.js", "stack-cards.js", "stack-quality.js", "frame-actions.js", "frame-flags.js", "open-photo.js", "home.js", "drawer-layout.js", "fullview.js", "collection-open.js", "collection-scan.js", "palette.js", "paste.js"];
+      const reads = Object.keys(src).filter((f) => !f.startsWith("state/") && f !== "index.html" && !f.startsWith("vendor/") && /selectedGroupings/.test(src[f]) && !ALLOWED.includes(f));
+      ok("only the allowed files read selectedGroupings (labels, scores, shortlist, export and the rest reach the photos through selectedPhotoPaths): " + ALLOWED.join(" "), reads.length === 0, reads.join(", "));
+    });
+
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.

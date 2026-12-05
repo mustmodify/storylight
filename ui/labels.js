@@ -71,15 +71,9 @@ function applyLabel(word) {
   sendLabel(paths, labelToggled(paths, word), "label set");
 }
 
-/// The grid's targets: every frame of the selected stacks and singles.
+/// The grid's targets: the picked photos that are shown now (#1042).
 function gridLabelPaths() {
-  const byKey = new Map(groupings.map((g) => [g.key, g]));
-  const paths = [];
-  for (const k of selectedGroupings) {
-    const g = byKey.get(k);
-    if (g) for (const f of g.frames) paths.push(f.path);
-  }
-  return paths;
+  return selectedPhotoPaths();
 }
 
 function applyGridLabel(word) {

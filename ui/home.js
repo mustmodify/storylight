@@ -885,14 +885,15 @@ function paletteSelection() {
     const byFile = new Map(open.frames.map((f) => [f.filename, f.path]));
     return { stacks: [], frames: withBracketMates(files).map((f) => byFile.get(f)).filter(Boolean) };
   }
-  return { stacks: [...selectedGroupings], frames: [] };
+  return { stacks: [...stackKeysSelectedNow()], frames: [] }; // the cards that have a picked photo shown now (#1042)
 }
 
 /// The stack a stack command means by ".": the open one, else the selected ones.
 function paletteStacks() {
   const open = paletteOpenStack();
   if (open) return [open];
-  return groupings.filter((g) => selectedGroupings.has(g.key));
+  const now = stackKeysSelectedNow();
+  return groupings.filter((g) => now.has(g.key));
 }
 
 /// Border the tiles for these photo paths and scroll the first into view; none clears.

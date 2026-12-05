@@ -157,9 +157,8 @@ const paletteStem = (name) => String(name).replace(/\.[^.]*$/, "");
 /// every frame of a selected stack, exactly as P/X/U do on the grid (applyGridFlag).
 function paletteSelectedPaths() {
   const sel = paletteSelection();
-  const byKey = new Map(groupings.map((g) => [g.key, g]));
   const paths = [...sel.frames];
-  for (const k of sel.stacks) for (const f of (byKey.get(k) || { frames: [] }).frames) paths.push(f.path);
+  if (sel.stacks.length) paths.push(...selectedPhotoPaths()); // the picked photos shown now (#1042)
   return [...new Set(paths)];
 }
 
