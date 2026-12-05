@@ -122,21 +122,44 @@ pub(crate) fn put_current_for_test(cat: &Catalog, path: &str, jpeg: &[u8]) {
     rendered_last_set(path, &key);
 }
 
-/// The stored edit as the cache keys it: the Develop JSON as saved, or empty for none.
-fn stored_text(cat: &Catalog, path: &str) -> String {
-    let json = cat.develop_get(path).ok().flatten().map(|(json, _)| json).unwrap_or_default();
-    if !storylight_ingest::is_raw_path(std::path::Path::new(path)) {
-        return json;
-    }
-    // A raw's picture depends on whether its lens correction is on (#688): an unedited photo follows the setting,
-    // so flipping the setting must not find the old picture.
-    let own = serde_json::from_str::<crate::DevelopEdit>(&json).ok().and_then(|e| e.lens_correction);
-    format!("{json}|lens={}", crate::lens::wanted(cat, own))
+/// Whether the photo's Trained-denoise frame is in `cache` now: the render is drawn from it when it is, and without it when it is not
+/// (`Use::IfReady`), so the picture differs with it (#1038, FPA item c).
+fn deep_ready_in(cache: &storylight_ingest::deepcache::DeepCache, path: &str) -> bool {
+    crate::deep_worker::key_for(std::path::Path::new(path)).map(|k| cache.has(&k)).unwrap_or(false)
 }
 
-/// A rendered picture's key for `path` as it is now (its file and its stored edit).
+/// What a picture is made with that is not in the file or the edit's JSON (#1038), as text the key hashes: a raw's lens correction (#688: an
+/// unedited photo follows the setting), whether its Trained-denoise frame is ready when the edit asks for one, and, for a size past the fit
+/// branch (which draws with the demosaic setting; the fit branch never chooses one), the demosaic setting in force.
+fn look_context(lens: Option<bool>, deep: Option<bool>, rcd: Option<bool>) -> String {
+    let mut out = String::new();
+    if let Some(l) = lens {
+        out += &format!("|lens={l}");
+    }
+    if let Some(d) = deep {
+        out += &format!("|deep={}", if d { "ready" } else { "none" });
+    }
+    if let Some(r) = rcd {
+        out += &format!("|rcd={r}");
+    }
+    out
+}
+
+/// The stored edit as the cache keys it: the Develop JSON as saved, or empty for none, and what the picture is made with beyond it
+/// ([`look_context`]) for a picture `long_edge` pixels long.
+fn stored_text(cat: &Catalog, path: &str, long_edge: u32) -> String {
+    let json = cat.develop_get(path).ok().flatten().map(|(json, _)| json).unwrap_or_default();
+    let raw = storylight_ingest::is_raw_path(std::path::Path::new(path));
+    let edit = serde_json::from_str::<crate::DevelopEdit>(&json).ok();
+    let lens = raw.then(|| crate::lens::wanted(cat, edit.as_ref().and_then(|e| e.lens_correction)));
+    let deep = (raw && edit.as_ref().is_some_and(|e| e.trained_denoise)).then(|| deep_ready_in(crate::deep_worker::cache(), path));
+    let rcd = (long_edge > crate::export::FIT_MAX).then(|| cat.settings().rcd_export);
+    format!("{json}{}", look_context(lens, deep, rcd))
+}
+
+/// A rendered picture's key for `path` as it is now (its file, its stored edit and what it is made with).
 fn key_for(cat: &Catalog, path: &str, long_edge: u32) -> Option<String> {
-    rendered_key(path, &stored_text(cat, path), long_edge)
+    rendered_key(path, &stored_text(cat, path, long_edge), long_edge)
 }
 
 /// The longest side of a window picture: past it the window is shrunk (a very large screen at
@@ -244,6 +267,49 @@ mod tests {
 
     fn picture(path: &std::path::Path, w: u32, h: u32) {
         image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, 90])).save(path).unwrap();
+    }
+
+    /// #1038: what a picture is made with, beyond the file and the edit, is in its key: lens, Trained-denoise frame, demosaic past the fit branch.
+    #[test]
+    fn the_key_carries_what_the_picture_is_made_with() {
+        let all = look_context(Some(true), Some(false), Some(true));
+        assert_ne!(look_context(Some(false), Some(false), Some(true)), all, "lens");
+        assert_ne!(look_context(Some(true), Some(true), Some(true)), all, "the denoised frame being ready");
+        assert_ne!(look_context(Some(true), Some(false), Some(false)), all, "the demosaic setting");
+        assert_ne!(look_context(Some(true), None, Some(true)), look_context(Some(true), Some(false), Some(true)), "an edit without Trained denoise is not 'none ready'");
+        assert_eq!(look_context(None, None, None), "", "a non-raw at a fit size has nothing beyond its edit");
+    }
+
+    /// #1038: the demosaic setting is in the key for a size past the fit branch and only there (the fit branch never reads it).
+    #[test]
+    fn a_size_past_the_fit_branch_is_keyed_by_the_demosaic_setting_and_a_fit_size_is_not() {
+        let (root, cat, coll) = fixture("rcdkey");
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        picture(&coll.join("a.png"), 400, 200);
+        let a = coll.join("a.png").to_string_lossy().into_owned();
+        let big = crate::export::FIT_MAX + 1;
+        let (fit_on, big_on) = (key_for(&cat, &a, LONG_EDGE).unwrap(), key_for(&cat, &a, big).unwrap());
+        cat.save_settings(&storylight_ingest::Settings { rcd_export: false, ..cat.settings() }).unwrap();
+        assert_eq!(key_for(&cat, &a, LONG_EDGE).unwrap(), fit_on, "the fit branch's picture does not depend on the setting");
+        assert_ne!(key_for(&cat, &a, big).unwrap(), big_on, "a full-size draw does");
+    }
+
+    /// #1038 (FPA item c): a picture drawn before the Trained-denoise frame existed is not the one drawn after.
+    #[test]
+    fn the_denoised_frame_becoming_ready_is_a_new_key() {
+        let root = std::env::temp_dir().join(format!("sl-rendered-deep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let raw = root.join("a.cr3");
+        std::fs::write(&raw, b"raw bytes").unwrap();
+        let p = raw.to_string_lossy().into_owned();
+        let cache = storylight_ingest::deepcache::DeepCache::new(root.join("deep"), 1 << 30);
+        assert!(!deep_ready_in(&cache, &p), "nothing made yet");
+        let key = crate::deep_worker::key_for(&raw).unwrap();
+        let mut w = cache.writer(&key, 2, 1).unwrap();
+        w.write_rows(&[0.1; 6]).unwrap();
+        w.finish().unwrap();
+        assert!(deep_ready_in(&cache, &p), "its frame is in the cache");
     }
 
     #[test]

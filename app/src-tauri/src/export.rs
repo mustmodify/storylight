@@ -530,7 +530,7 @@ fn file_stem_as_stored(src: &str) -> String {
 /// A long edge up to this is drawn in one pass from the working image (Develop's fit view); a
 /// bigger one, or none, goes through the full-resolution tiles. The working image is half the
 /// sensor: 4096 for a 45 MP R5.
-const FIT_MAX: u32 = 4096;
+pub(crate) const FIT_MAX: u32 = 4096;
 
 /// A photo developed: its pixels and what goes into the file besides them.
 pub struct Developed {
