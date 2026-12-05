@@ -5698,7 +5698,9 @@ fn demosaic_uniform(
     u.wb = [wr * gain, gain, wb_ * gain, 0.0];
     // A float raw's samples reach the GPU as half floats (`DecodedRaw::bayer`).
     let float = matches!(raw.data, rawler::RawImageData::Float(_)) as u32 as f32;
-    u.black_range = [black, 1.0 / range, float, 0.0];
+    // an R5's data is linear above its stated white (#1000): the clip test of highlight reconstruction starts at its real top instead
+    let top = if float > 0.5 { 0.0 } else { rawread::top_in_units(&raw.camera.make, &raw.camera.model, white, black) };
+    u.black_range = [black, 1.0 / range, float, top];
     u.cfa_dims = [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), half_w, half_h];
     u
 }
@@ -5939,10 +5941,17 @@ fn smoothstep01(e0: f32, e1: f32, x: f32) -> f32 {
 ///
 /// Mirrored exactly in `demosaic.wgsl`; the GPU/CPU parity tests enforce it.
 pub(crate) fn reconstruct_highlights(cam: [f32; 3], raw: [f32; 3]) -> [f32; 3] {
+    reconstruct_highlights_at(cam, raw, 1.0)
+}
+
+/// [`reconstruct_highlights`] with the clip point `top` in the same units as `raw` (1.0 = the stated white). A body whose data is linear above its stated white
+/// (the R5, #1000) passes its real top, so a channel between the stated white and the top keeps its own value. A `top` not above 1.0 is 1.0.
+pub(crate) fn reconstruct_highlights_at(cam: [f32; 3], raw: [f32; 3], top: f32) -> [f32; 3] {
+    let top = if top > 1.0 { top } else { 1.0 };
     let peak = cam[0].max(cam[1]).max(cam[2]);
     let mut out = cam;
     for c in 0..3 {
-        let w = smoothstep01(0.95, 1.0, raw[c]);
+        let w = smoothstep01(0.95 * top, top, raw[c]);
         out[c] = cam[c] * (1.0 - w) + peak * w;
     }
     out
@@ -5981,6 +5990,7 @@ pub fn demosaic_half_with(
     let black = raw.blacklevel.levels.first().map(|b| b.as_f32()).unwrap_or(0.0);
     let white = raw.whitelevel.0.first().copied().unwrap_or(u16::MAX as u32) as f32;
     let range = (white - black).max(1.0);
+    let top = rawread::top_in_units(&raw.camera.make, &raw.camera.model, white, black); // #1000: the R5's real top, 0.0 for any other body
 
     // White balance from camera as-shot multipliers, normalized to green.
     let wb = raw.wb_coeffs;
@@ -6025,7 +6035,7 @@ pub fn demosaic_half_with(
             let cam = if matches!(raw.data, RawImageData::Float(_)) {
                 [r * wr, gval * wg, b * wb_]
             } else {
-                reconstruct_highlights([r * wr, gval * wg, b * wb_], [r, gval, b])
+                reconstruct_highlights_at([r * wr, gval * wg, b * wb_], [r, gval, b], top)
             };
             let srgb = profile.apply(cam);
             out[i] = srgb[0];
@@ -10837,6 +10847,85 @@ mod tests {
     /// The GPU pass must match the CPU demosaic math for every CFA layout:
     /// black subtraction, range normalization, clamping at both ends, green
     /// averaging, and WB gains.
+    #[test]
+    fn an_r5_channel_between_the_stated_white_and_the_real_top_keeps_its_own_value() {
+        // R is above the stated white (1.0) but under the real top 1.074; G sits exactly at the stated white (real light, not clipped); B is low
+        let raw = [1.05f32, 1.0, 0.6];
+        let cam = [raw[0] * 2.0, raw[1], raw[2] * 1.5];
+        let old = reconstruct_highlights(cam, raw);
+        assert!(old[0] == cam[0] && old[1] > cam[1], "the old rule lifts a channel at the stated white to the peak: {old:?}");
+        let new = reconstruct_highlights_at(cam, raw, 1.074);
+        assert_eq!(new[1], cam[1], "the real top leaves it alone: {new:?}");
+        // below the lift zone (0.95 * top) nothing is lifted at all
+        let low = reconstruct_highlights_at([0.9, 0.5, 0.4], [0.9, 0.5, 0.4], 1.074);
+        assert_eq!(low, [0.9, 0.5, 0.4]);
+        // a ramp in one channel from 0.9 to the top: strictly increasing output until the lift zone, then lifts only in the last 5%
+        let mut last = -1.0f32;
+        for i in 0..=100 {
+            let r = 0.9 + (1.074 - 0.9) * i as f32 / 100.0;
+            let out = reconstruct_highlights_at([r * 2.0, 0.8, 0.7], [r, 0.8, 0.7], 1.074);
+            assert!(out[0] >= last, "the ramp never falls: {r} -> {}", out[0]);
+            last = out[0];
+            if r < 0.95 * 1.074 {
+                assert_eq!(out[1], 0.8, "below 0.95 of the top nothing is lifted: r {r}");
+            }
+        }
+        // top = 1.0 is bit-identical to the old rule
+        for raw in [[1.0f32, 1.0, 1.0], [0.97, 0.9, 1.1], [0.2, 0.3, 0.4]] {
+            let cam = [raw[0] * 2.0, raw[1], raw[2] * 1.4];
+            assert_eq!(reconstruct_highlights_at(cam, raw, 1.0), reconstruct_highlights(cam, raw));
+        }
+    }
+
+    /// The GPU pass must match the CPU math also with a real top (black_range.w) above 1.0.
+    #[test]
+    fn gpu_demosaic_matches_cpu_math_with_a_real_top() {
+        let Some((device, queue)) = gpu_device() else {
+            crate::tests::no_gpu("DX12 adapter");
+            return;
+        };
+        let (full_w, full_h) = (8u32, 6u32);
+        let (w, h) = (full_w / 2, full_h / 2);
+        let data: Vec<u16> = (0..full_w * full_h).map(|i| (i * 137 % 5000) as u16).collect();
+        let (black, range, top) = (100.0f32, 3900.0f32, 1.15f32);
+        let (wr, wg, wb_) = (2.1f32, 1.0f32, 1.4f32);
+        let cfa = rawler::CFA::new("RGGB");
+        let (r_off, b_off) = cfa_quad_offsets(&cfa);
+        let uniform = DemosaicUniform {
+            wb: [wr, wg, wb_, 0.0],
+            black_range: [black, 1.0 / range, 0.0, top],
+            cfa_dims: [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), w, h],
+            cam_to_srgb: color::ColorProfile::passthrough().to_uniform_rows(),
+            ..<DemosaicUniform as bytemuck::Zeroable>::zeroed()
+        };
+        let gpu = run_gpu_demosaic(&device, &queue, &data, full_w, full_h, uniform, &[]);
+        let norm = |v: u16| ((v as f32 - black) / range).max(0.0);
+        let px = |dx: u32, dy: u32, x: u32, y: u32| data[((y * 2 + dy) * full_w + x * 2 + dx) as usize];
+        let mut lifted_between = 0;
+        for y in 0..h {
+            for x in 0..w {
+                let r = norm(px(r_off.0, r_off.1, x, y));
+                let b = norm(px(b_off.0, b_off.1, x, y));
+                let mut gsum = 0.0;
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    if (dx, dy) != (r_off.0, r_off.1) && (dx, dy) != (b_off.0, b_off.1) {
+                        gsum += norm(px(dx, dy, x, y));
+                    }
+                }
+                let g = gsum * 0.5;
+                if [r, g, b].iter().any(|v| *v > 1.0 && *v < 0.95 * top) {
+                    lifted_between += 1;
+                }
+                let expect = reconstruct_highlights_at([r * wr, g * wg, b * wb_], [r, g, b], top);
+                let i = ((y * w + x) * 4) as usize;
+                for c in 0..3 {
+                    assert!((gpu[i + c] - expect[c]).abs() <= 0.002, "pixel ({x},{y}) ch{c}: gpu {} vs cpu {}", gpu[i + c], expect[c]);
+                }
+            }
+        }
+        assert!(lifted_between > 0, "the data has samples between the stated white and the real top, or the test proves nothing");
+    }
+
     #[test]
     fn gpu_demosaic_matches_cpu_math() {
         let Some((device, queue)) = gpu_device() else {
