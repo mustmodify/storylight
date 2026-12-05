@@ -1654,6 +1654,19 @@ pub struct HomeData {
     pub versions: std::collections::BTreeMap<String, i64>,
     /// How the tiles drawn from split by how recently their collections were shot (#919).
     pub mix: HomeMix,
+    /// A few more of each kind, drawn after the plan's own lists from the same mix, for the page to put in the place of a tile that goes (#1041):
+    /// a collection that is archived, made sensitive, locked, removed or emptied during the run leaves Welcome at once, and ITS slot takes the next
+    /// of its kind from here, so no other tile changes and nothing is asked of the catalog.
+    pub reserve: HomeReserve,
+}
+
+/// What stands ready to take the place of a tile that goes (#1041). Never a hidden (Archived, Sensitive, Locked) collection or a photo of one; not a
+/// tile of the plan.
+#[derive(serde::Serialize, Default)]
+pub struct HomeReserve {
+    pub collections: Vec<CollCard>,
+    pub stacks: Vec<StackCard>,
+    pub photos: Vec<PhotoCard>,
 }
 
 /// The mix of what Welcome was given to draw (#919), for Claude's `screen_get` and the tests: how many tiles came from a RECENT collection (one of
@@ -1714,6 +1727,8 @@ fn spread_indices(n: usize, k: usize) -> Vec<usize> {
 const HOME_COLLECTIONS: usize = 10;
 const HOME_STACKS: usize = 10;
 const HOME_PHOTOS: usize = 48;
+/// How many more of each kind are drawn after the plan, for the places of tiles that go (#1041).
+const HOME_RESERVE: usize = 3;
 
 /// What Welcome shows: a mix of collections shot recently, less recently and long ago (#919), by the date of each collection's newest photo,
 /// not by what was opened last. Read-only; missing files/folders are skipped so the home screen never shows dead tiles. `seed` is the visit's:
@@ -1857,7 +1872,7 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
     let mut recent_collections: Vec<CollCard> = Vec::new();
     let mut tiled: std::collections::HashSet<usize> = std::collections::HashSet::new(); // a collection has one tile of its own
     mixer.new_list();
-    for k in 0..HOME_COLLECTIONS {
+    for k in 0..HOME_COLLECTIONS + HOME_RESERVE {
         let Some((i, tier)) = mixer.pick(home_mix::slot_tier(k), |i| !tiled.contains(&i) && listing(i, &mut listings) > 0) else { break };
         tiled.insert(i);
         let p = &dirs[i];
@@ -1892,6 +1907,7 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
         recent_collections.push(card);
     }
 
+    let reserve_collections = recent_collections.split_off(recent_collections.len().min(HOME_COLLECTIONS));
     // Kept stacks (the user's own, not the scan's draft suggestions: those are always the newest and would crowd them out, #300) of the
     // collections Welcome draws from, a stack of more than one photo. Each collection gives its stacks in this visit's random order.
     let all_stacks = cat.0.kept_stacks_all().unwrap_or_default();
@@ -1902,7 +1918,7 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
     let mut stack_left: std::collections::HashMap<usize, Vec<(&ing::GroupingStack, Vec<String>)>> = std::collections::HashMap::new();
     let mut random_stacks: Vec<StackCard> = Vec::new();
     mixer.new_list();
-    for k in 0..HOME_STACKS {
+    for k in 0..HOME_STACKS + HOME_RESERVE {
         let wanted = home_mix::slot_tier(k);
         let picked = mixer.pick(wanted, |i| {
             let left = stack_left.entry(i).or_insert_with(|| {
@@ -1943,13 +1959,15 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
         random_stacks.push(StackCard { collection: dir.clone(), collection_name: name_of(&dir), name, count: p.files.len(), sample, tier: tier.name() });
     }
 
+    let reserve_stacks = random_stacks.split_off(random_stacks.len().min(HOME_STACKS));
+
     // The filler photos (the grid fills with them after the collections and the stacks): from each chosen collection its best, never a reject.
     // The photos viewed recently still come, but only from a RECENT collection and under the same cap (#919).
     let viewed: Vec<String> = cat.0.recents("photo", 60).unwrap_or_default();
     let mut left: std::collections::HashMap<usize, std::collections::VecDeque<String>> = std::collections::HashMap::new();
     let mut recent_photos: Vec<PhotoCard> = Vec::new();
     mixer.new_list();
-    for k in 0..HOME_PHOTOS {
+    for k in 0..HOME_PHOTOS + HOME_RESERVE {
         let wanted = home_mix::slot_tier(k);
         let picked = mixer.pick(wanted, |i| {
             if !left.contains_key(&i) {
@@ -1973,6 +1991,7 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
         });
     }
 
+    let reserve_photos = recent_photos.split_off(recent_photos.len().min(HOME_PHOTOS));
     let count = |t: &str| recent_collections.iter().map(|c| c.tier).chain(random_stacks.iter().map(|s| s.tier)).chain(recent_photos.iter().map(|p| p.tier)).filter(|x| *x == t).count();
     let mix = HomeMix {
         recent: count("recent"),
@@ -1983,7 +2002,8 @@ fn home_data_now(cat: &CatalogState, seed: u64) -> HomeData {
     };
     let has_any = !known.is_empty();
     let unfinished_imports = crate::resume::unfinished_imports(&cat.0).len();
-    HomeData { recent_collections, random_stacks, recent_photos, has_any, unfinished_imports, versions, mix }
+    let reserve = HomeReserve { collections: reserve_collections, stacks: reserve_stacks, photos: reserve_photos };
+    HomeData { recent_collections, random_stacks, recent_photos, has_any, unfinished_imports, versions, mix, reserve }
 }
 
 /// Image count per collection for the whole catalog, counted **on disk** — the
@@ -2199,23 +2219,16 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
     if crate::reach::is_offline(&cat.0, &path) {
         return Ok(0);
     }
-    // With the ranked switch on each photo's camera data is a job on the work queue, placed like any other work (#1004); off, the pass below.
-    if crate::work::exif_via_queue() {
-        return exif_ranked(cat.0.clone(), path).await;
-    }
-    // This collection is the one on screen: the passes of the others give way to it and wait their turn (#692).
-    // Its own pass already running (a quick second open): that one reads the folder, no second (#994).
-    let Some(stop) = crate::exif_queue::opened_once(&path) else { return Ok(0) };
-    let r = exif_pass(cat.0.clone(), path.clone(), stop.clone()).await;
-    crate::exif_queue::finished(&path, &stop, r.as_ref().map(|(_, complete)| *complete).unwrap_or(true));
-    r.map(|(n, _)| n)
+    // Each photo's camera data is a job on the work queue, placed like any other work (#1004). This collection is the one on screen: the
+    // others wait their turn behind it (#692). Its own pass already running (a quick second open): that one reads the folder, no second (#994).
+    crate::exif_queue::run_one(&path, || exif_ranked(cat.0.clone(), path.clone())).await
 }
 
-/// #1004: the camera-data pass as one job per photo on the work queue (the ranked switch on): the photos on screen are read first, the rest of
+/// #1004: the camera-data pass as one job per photo on the work queue: the photos on screen are read first, the rest of
 /// the collection behind them, another collection after both, and no pass-start throttle: each job passes the queue's gates (its lane, the
-/// per-job trickle). What the pass did at its end is the same as `exif_pass` does: the multi-exposure markers, the capture times put back,
+/// per-job trickle). What the pass does at its end: the multi-exposure markers, the capture times put back,
 /// the search tags. Returns how many photos it read.
-async fn exif_ranked(catalog: std::sync::Arc<storylight_catalog::Catalog>, path: String) -> Result<usize, String> {
+pub(crate) async fn exif_ranked(catalog: std::sync::Arc<storylight_catalog::Catalog>, path: String) -> Result<usize, String> {
     let label = crate::applog::base(&path).to_string();
     let t0 = std::time::Instant::now();
     let spec = crate::tasks::Spec {
@@ -2276,74 +2289,6 @@ async fn exif_ranked(catalog: std::sync::Arc<storylight_catalog::Catalog>, path:
     active.finish("done");
     crate::applog::proc(&format!("exif pass DONE: {label} — {n} new in {:.0} ms (per photo)", t0.elapsed().as_secs_f64() * 1000.0));
     Ok(n)
-}
-
-/// One EXIF pass over `path` that stops between files when `stop` is set: how many frames it read, and whether it read
-/// them all. What it read is stored either way; the next pass skips those files.
-pub async fn exif_pass(catalog: std::sync::Arc<storylight_catalog::Catalog>, path: String, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<(usize, bool), String> {
-    let label = crate::applog::base(&path).to_string();
-    crate::applog::proc(&format!("exif pass START: {label}"));
-    let t0 = std::time::Instant::now();
-    let dir = path.clone();
-    let (n, complete) = crate::tasks::run_job_task_noting(
-        crate::tasks::Spec {
-            kind: "exif",
-            label: format!("Reading camera info {label}"),
-            resource: crate::tasks::Resource::IndexCpu,
-            class: crate::tasks::Class::Chore,
-            total: 0,
-            writes_disk: true,
-        },
-        move |task| {
-            // Decide by the stored dimensions (v12), not exif: images indexed before
-            // v12 have exif but no width, so this re-reads them once to backfill.
-            crate::tasks::set_subject(task, &dir); // for the health pause's "on screen" (#976)
-            let skip = catalog.paths_with_dims(&dir).unwrap_or_default();
-            // Count and progress only: this pass shares the index pool with
-            // grouping, so it takes no per-frame throttle (see `lib::FrameHooks`).
-            let (read, complete) = lib::read_exif_under_stoppable(&dir, &skip, &|n| crate::tasks::set_total(task, n), &|n| crate::tasks::progress(task, n), &|| stop.load(std::sync::atomic::Ordering::Relaxed));
-            // Photos the camera blended from several exposures: their picture keys take a marker (#716).
-            storylight_ingest::multiexp::mark(read.iter().filter(|(_, f)| f.multi_exposure).map(|(p, _)| p));
-            let rows: Vec<storylight_catalog::ExifRow> = read
-                .into_iter()
-                .map(|(p, f)| storylight_catalog::ExifRow {
-                    model: f.model.clone(),
-                    captured_at: f.captured_at,
-                    width: f.width,
-                    height: f.height,
-                    exif_json: serde_json::to_string(&f).ok(),
-                    path: p,
-                })
-                .collect();
-            let n = rows.len();
-            if !rows.is_empty() {
-                if let Err(e) = catalog.set_exif_rows(&rows) {
-                    crate::applog::warn("proc", &format!("persist exif failed: {e}"));
-                }
-            }
-            // #165(a): put back EXIF capture times the grouping scan overwrote
-            // with its mtime guess before load_image stopped doing that. Runs
-            // even when nothing was new, because the damaged rows are exactly
-            // the ones this pass skips (they already have a width). Catalog
-            // only, no file reads.
-            match catalog.restore_exif_capture_times(&dir) {
-                Ok(0) => {}
-                Ok(k) => crate::applog::proc(&format!("restored {k} EXIF capture times under {dir}")),
-                Err(e) => crate::applog::warn("proc", &format!("restore capture times failed: {e}")),
-            }
-            // the camera facts are tags too: put them in the search index's tags line (#697)
-            crate::tag_index::refresh_under(&catalog, &dir);
-            Ok((n, complete))
-        },
-        |(n, complete)| if *complete { "done".to_string() } else { format!("paused after {n} files: waiting for the collection on screen") },
-    )
-    .await?;
-    crate::applog::proc(&format!(
-        "exif pass {}: {label} — {n} new in {:.0} ms",
-        if complete { "DONE" } else { "PAUSED" },
-        t0.elapsed().as_secs_f64() * 1000.0
-    ));
-    Ok((n, complete))
 }
 
 /// `library_exif_idle`: no collection is on screen any more (the Library was left); the paused passes may run.
@@ -4462,6 +4407,50 @@ mod home_mix_tests {
             }
             // the picks come first inside a collection: a pick is drawn before any other photo of its shoot
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1041: the reserve holds up to 3 of each kind after the plan's own, none of them in the plan, none from an Archived, Sensitive or Locked collection, and
+    /// the plan itself is what it was without a reserve (the first 10, 10 and 48 are unchanged).
+    #[test]
+    fn the_reserve_is_three_more_of_each_kind_never_hidden_and_never_in_the_plan() {
+        let (cat, root, dirs) = world("reserve", 30, 12);
+        cat.0.set_collection_privacy(&dirs[0], false, true).unwrap(); // Sensitive
+        cat.0.set_collection_privacy(&dirs[1], true, false).unwrap(); // Archived
+        let hidden = [ing::pathkey::canon(&dirs[0]), ing::pathkey::canon(&dirs[1])];
+        for seed in 0..5 {
+            let d = home_data_now(&cat, seed);
+            assert_eq!(d.recent_collections.len(), HOME_COLLECTIONS, "seed {seed}: the plan keeps its 10");
+            assert_eq!(d.reserve.collections.len(), HOME_RESERVE, "seed {seed}: three collections in reserve");
+            assert_eq!(d.reserve.photos.len(), HOME_RESERVE, "seed {seed}: three photos in reserve");
+            assert!(d.random_stacks.len() <= HOME_STACKS && d.reserve.stacks.len() <= HOME_RESERVE);
+            let plan: std::collections::HashSet<String> = d.recent_collections.iter().map(|c| ing::pathkey::canon(&c.path)).collect();
+            assert!(d.reserve.collections.iter().all(|c| !plan.contains(&ing::pathkey::canon(&c.path))), "seed {seed}: a reserve collection is already a tile");
+            let plan_photos: std::collections::HashSet<String> = d.recent_photos.iter().map(|p| ing::pathkey::canon(&p.path)).collect();
+            assert!(d.reserve.photos.iter().all(|p| !plan_photos.contains(&ing::pathkey::canon(&p.path))), "seed {seed}: a reserve photo is already a tile");
+            for c in &d.reserve.collections {
+                assert!(!hidden.contains(&ing::pathkey::canon(&c.path)), "seed {seed}: a hidden collection is in the reserve");
+            }
+            for p in &d.reserve.photos {
+                assert!(!hidden.contains(&ing::pathkey::canon(&p.collection)) && !hidden.iter().any(|h| ing::pathkey::canon(&p.path).starts_with(h.as_str())), "seed {seed}: a photo of a hidden collection is in the reserve");
+            }
+            for s in &d.reserve.stacks {
+                assert!(!hidden.contains(&ing::pathkey::canon(&s.collection)), "seed {seed}: a stack of a hidden collection is in the reserve");
+            }
+            // each reserve photo and strip is covered by a version, as every drawn photo is
+            for p in &d.reserve.photos {
+                assert!(d.versions.contains_key(&ing::pathkey::canon(&p.path)), "a reserve photo has its version");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_small_catalog_has_no_reserve_and_loses_nothing() {
+        let (cat, root, _) = world("noreserve", 3, 12);
+        let d = home_data_now(&cat, 3);
+        assert_eq!((d.reserve.collections.len(), d.reserve.stacks.len(), d.reserve.photos.len()), (0, 0, 0), "everything is already drawn: nothing is left over");
+        assert_eq!((d.recent_collections.len(), d.random_stacks.len(), d.recent_photos.len()), (3, 3, 36));
         let _ = std::fs::remove_dir_all(&root);
     }
 

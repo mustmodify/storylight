@@ -40,7 +40,7 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("mask_flatten", Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not }),
     ("set_zoom_panes", Effects::WINDOW_ONLY),
     ("list_profiles", Effects { reads: &[Store::Cache], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
-    ("photo_shot_info", Effects { reads: &[Store::PhotoFiles, Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
+    ("photo_shot_info", Effects { reads: &[Store::PhotoFiles], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }), // reads the file only, as its row photo.shot.get (#1047)
     ("set_window_title", Effects::WINDOW_ONLY),
     ("set_viewport_cursor", Effects::WINDOW_ONLY),
     ("histogram", Effects { reads: &[Store::Window], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
@@ -66,6 +66,8 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("ui_location_get", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("tasks_list", Effects { reads: &[Store::Tasks], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("auto_pending_list", Effects { reads: &[Store::Tasks], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
+    ("processing_current", Effects::WINDOW_ONLY),
+    ("processing_close", Effects::WINDOW_ONLY),
     ("bus_publish", Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::PhotoFiles, Store::Window], kept: Kept::Decision, undo: Undo::Undoable }),
     ("bus_request", Effects { reads: &[Store::Catalog], writes: &[Store::Catalog, Store::PhotoFiles, Store::Window], kept: Kept::Decision, undo: Undo::Undoable }),
     ("timing_report", Effects { reads: &[], writes: &[Store::Logs], kept: Kept::Recomputable, undo: Undo::Not }),
@@ -141,8 +143,9 @@ pub const HANDLERS: &[(&str, Effects)] = &[
     ("library_undecodable", Effects { reads: &[Store::Cache], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("library_verify_failures", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("library_verify_dismiss", Effects { reads: &[Store::Catalog], writes: &[Store::Catalog], kept: Kept::Decision, undo: Undo::Not }),
-    ("library_recycle_file", Effects { reads: &[Store::PhotoFiles], writes: &[Store::PhotoFiles], kept: Kept::Decision, undo: Undo::Not }),
-    ("photo_export_run", Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Models, Store::Cache], writes: &[Store::PhotoFiles, Store::Cache, Store::Tasks], kept: Kept::Recomputable, undo: Undo::Not }),
+    ("library_recycle_file", Effects { reads: &[Store::PhotoFiles], writes: &[Store::PhotoFiles, Store::Catalog], kept: Kept::Decision, undo: Undo::Not }), // the Recycle Bin restores the file; the catalog forgets the photo (#1047)
+    ("photo_export_run", Effects { reads: &[Store::Catalog, Store::PhotoFiles, Store::Models, Store::Cache], writes: &[Store::Catalog, Store::PhotoFiles, Store::Cache, Store::Tasks], kept: Kept::Decision, undo: Undo::Undoable }), // as its row: one history step (#1047)
+    ("export_room", Effects { reads: &[Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("export_name_clashes", Effects { reads: &[Store::PhotoFiles, Store::Catalog], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
     ("export_status", Effects { reads: &[Store::Tasks], writes: &[], kept: Kept::Recomputable, undo: Undo::Not }),
 ];

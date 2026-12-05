@@ -545,6 +545,23 @@ mod tests {
         }
     }
 
+    /// #1047: four entries said what the code does not (found by the 12-13 review, each checked against its code): the export records one
+    /// library history step (`photo_export::record`: undoable, a catalog write and a decision, as every undoable entry is), a recycle forgets the
+    /// photo in the catalog (`photo_forget`), and a handler states what its twin row states when both call the same function.
+    #[test]
+    fn the_export_the_recycle_and_the_shot_info_say_what_they_do() {
+        let row = find("photo.export.run").expect("the agent's export row");
+        let handler = |name: &str| handlers::HANDLERS.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("handler {name}")).1;
+        let (export, recycle, shot) = (handler("photo_export_run"), handler("library_recycle_file"), handler("photo_shot_info"));
+        for (who, e) in [("photo.export.run", row.effects), ("photo_export_run", export)] {
+            assert_eq!((e.undo, e.kept), (Undo::Undoable, Kept::Decision), "{who} records a history step the user can undo");
+            assert!(e.writes.contains(&Store::Catalog) && e.writes.contains(&Store::PhotoFiles), "{who} writes the files and the history step");
+        }
+        assert!(recycle.writes.contains(&Store::PhotoFiles) && recycle.writes.contains(&Store::Catalog), "a recycle drops the photo from the catalog too");
+        let twin = find("photo.shot.get").expect("the shot row").effects;
+        assert_eq!((shot.reads, shot.writes, shot.kept, shot.undo), (twin.reads, twin.writes, twin.kept, twin.undo), "photo_shot_info and photo.shot.get call one function");
+    }
+
     /// #988: a row that reaches a catalog call that dirties a sidecar (the flag, a develop edit, a label, a label's name, a caption, moved files:
     /// each sets `xmp_dirty`, and the writer rewrites the .xmp beside the photo at its next drain) lists PhotoFiles. Keyed on the CAUSE, read from the
     /// source of each command module, not on the topic's prefix: a row named otherwise (a label, a caption, an Auto) dirties sidecars as well.

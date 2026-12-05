@@ -1709,6 +1709,30 @@
       fullView.cx = 0.25;
       fullView.level = 2;
       ok("...a write to the object's index, level or centre is a write to the store", SL.getState().view.library.full.cx === 0.25 && SL.getState().view.library.full.level === 2 && fullView.cx === 0.25);
+      // the "processing" cover over the photo shown in full-view (#939): over the photo's box, Esc closes it first and leaves full-view alone
+      try {
+        const emitP = (payload) => window.__SL_EMIT("bus://message", { topic: "processing.changed", payload, origin: "backend" });
+        const cov = () => document.getElementById("processing-cover-layer");
+        const showing = () => !!cov() && !cov().hidden;
+        emitP({ path: "E:/x/a.cr3", label: null, gen: 1, ttl_ms: 120000 });
+        paintProcessing();
+        ok("a cover on another photo is not over this one", !showing());
+        emitP({ path: "e:\\x\\B.CR3", label: "Fixing the sky", gen: 2, ttl_ms: 120000 });
+        paintProcessing();
+        ok("a cover on the photo shown (spelled another way) is over full-view, with the agent's label", showing() && processingShown() === "full" && cov().querySelector(".pc-label").textContent === "Fixing the sky", cov() && cov().outerHTML.slice(0, 200));
+        const fvr = document.getElementById("fullview").getBoundingClientRect(), cr = cov().getBoundingClientRect();
+        ok("...laid over the sheet's whole box", Math.abs(cr.width - fvr.width) < 1 && Math.abs(cr.height - fvr.height) < 1);
+        ok("...it takes no clicks but its x", getComputedStyle(cov()).pointerEvents === "none" && getComputedStyle(cov().querySelector(".pc-close")).pointerEvents === "auto");
+        press("Escape");
+        ok("Esc closes the cover and does not leave full-view", !showing() && !processingUp() && fullViewIsOpen(), JSON.stringify({ showing: showing(), up: processingUp(), fv: fullViewIsOpen(), shown: processingShown() }));
+        ok("...and the backend is told, so the agent's next call hears of it", window.__SL_CALLS.some((c) => c.cmd === "processing_close"));
+        const lv0 = fullView.level;
+        press("Escape");
+        ok("...and the next Esc is full-view's own again (it zooms out first, then leaves)", !fullViewIsOpen() || fullView.level !== lv0, `${fullViewIsOpen()} ${lv0} -> ${fullViewIsOpen() ? fullView.level : "-"}`);
+        fullViewOpen("E:/x/b.cr3", g);
+      } catch (e) {
+        results.push({ name: "processing cover in full-view (threw)", pass: false, detail: String((e && e.stack) || e) });
+      }
       press("Enter");
       ok("closing it clears the store's full-view", SL.getState().view.library.full === null, JSON.stringify(SL.getState().view.library.full));
       fullViewOpen("E:/x/b.cr3", g);
@@ -3914,6 +3938,9 @@
     cards.innerHTML = '<div class="grouping selected" data-key="wA"><div class="stack" style="position:relative;width:100px;height:80px"></div></div><div class="grouping selected" data-key="wB"><div class="stack" style="position:relative;width:100px;height:80px"></div></div>';
     body.appendChild(cards);
     const savedG = [...selectedGroupings];
+    const savedStacks = groupings;
+    // the two cards are stacks of the open collection (a selected card brings its shown photos, #1042)
+    groupings = ["wA", "wB"].map((k) => ({ key: k, uuid: `u-${k}`, count: 1, seed: 1, frames: [{ filename: `${k}.cr3`, path: `E:/x/${k}.cr3` }] }));
     let libraryWas = true;
     try {
       openCollection = openCollection || { name: "c", path: "E:/x" };
@@ -3941,6 +3968,7 @@
       ok("back to one card: the wash goes", !body.classList.contains("multi") && !washed(c1));
     } finally {
       frameSelection.clear(); selectedGroupings.clear();
+      groupings = savedStacks;
       savedG.forEach((k) => selectedGroupings.add(k));
       cards.remove();
       toggleScreen("library", libraryWas);
@@ -5571,8 +5599,18 @@
       // the Library list: the name row, then the actions row
       $("library-crumbs").innerHTML = "";
       body.innerHTML = libraryRootHeadHtml() + '<div class="collections"><div class="coll-card">x</div></div>';
-      ok("the Library list has a name row, then an actions row with Add collection, then the cards",
-        above(R(".screen-name"), R(".screen-head .actions")) && above(R(".screen-head .actions"), R(".collections")) && !!R("#add-collection", body.querySelector(".actions")), "");
+      ok("the Library list has a name row, then an actions row, then the cards",
+        above(R(".screen-name"), R(".screen-head .actions")) && above(R(".screen-head .actions"), R(".collections")), "");
+      // #1035 (JW 336): Add collection and Synchronize are not everyday actions: they sit in the Utilities card, not in the row
+      ok("#1035: the Library row has View on the left and Utilities at the right end, and no Add collection or Synchronize button",
+        !body.querySelector(".actions-main #add-collection") && !body.querySelector(".actions-main #sync-library") && !!body.querySelector(".actions-main #menu-library-view") && !!body.querySelector(".actions-more #menu-library-utilities"), "");
+      ok("#1035: the Utilities card holds Add collection and Synchronize above View Collections",
+        (() => {
+          const card = body.querySelector("#card-library-utilities");
+          const kids = [...card.children].map((c) => c.id || c.className);
+          return !!card && kids[0] === "add-collection" && kids[1] === "sync-library" && kids.indexOf("hrow-title") === 2 && /Add collection/.test(card.children[0].textContent);
+        })(), "");
+      ok("#1035: the root is marked by its own head, not by a button in a closed menu", !!$("library-root-head") && $("card-library-utilities").hidden, "");
       ok("...and no breadcrumbs above it", $("library-crumbs").textContent === "");
 
       // a collection: breadcrumbs, name, metadata, actions, content
@@ -6194,8 +6232,8 @@
     const cmds = window.__SL_CALLS.map((c) => c.cmd);
     const later = ["home_data", "log_ui", "build_info"].map((c) => cmds.indexOf(c)).filter((i) => i >= 0);
     ok("the page shows the hidden window as soon as the still is in place: splash_shown comes before Home's data and loading.js's calls", shown >= 0 && later.every((i) => shown < i), `at ${shown} of ${cmds.slice(0, 6).join(",")}`);
-    const first = document.querySelector("script[data-from]");
-    ok("loading.js is the page's first script file, right after the splash's markup: the field starts before the rest of the page is read", !!first && first.getAttribute("data-from") === "loading.js", first && first.getAttribute("data-from"));
+    const firsts = [...document.querySelectorAll("script[data-from]")].slice(0, 3).map((s) => s.getAttribute("data-from"));
+    ok("loading.js is the page's first script file but for the status model and card it draws with (#1029, two small files with no DOM at load), right after the splash's markup: the field starts before the rest of the page is read", firsts.join(",") === "status.js,status-card.js,loading.js", firsts.join(","));
     const calls = [];
     const gate = window.makeStartupGate((cmd) => { calls.push(cmd); return cmd === "startup_error" ? new Promise(() => {}) : Promise.resolve(null); });
     gate.invoke("splash_done");
@@ -8241,7 +8279,7 @@
       const homes = {
         "lib-root": "import", tmpl: "import", gap: "import", verify: "import", "show-flag-in-preview": "organize", "advance-on-flag": "culling", "hdr-confirm-undo": "develop", "store-auto-training": "develop", "auto-runs-delete": "develop",
         "tech-order-editor": "develop", "rcd-preview-view": "quality", "rcd-develop": "quality", "rcd-export": "quality", "export-folder": "export", "palette-edge": "keyboard", "xmp-sidecars": "integrations",
-        "lensfun-folder": "integrations", "claude-setup": "integrations", "dev-mode": "advanced", "dev-repo": "advanced", "dev-wt-root": "advanced", "dev-max-builds": "advanced",
+        "lensfun-folder": "integrations", "claude-setup": "integrations", "dev-mode": "advanced", "dev-repo": "advanced", "dev-wt-root": "advanced", "dev-max-builds": "advanced", "processing-cover": "advanced",
       };
       const wrong = Object.entries(homes).filter(([id, sec]) => where(id).join() !== sec).map(([id]) => `${id}: ${where(id)}`);
       ok("every setting is in exactly one section, the one it was given", wrong.length === 0, wrong.join("; "));
@@ -8589,15 +8627,23 @@
         try {
           window.__SL_BUS_REPLY = { "library.sync.run": { task: 51, by: "req-51" }, "task.cancel": { cancelled: true } };
           const b = document.getElementById("sync-library");
-          ok("the Library has a visible Synchronize button", !!b && b.textContent === "Synchronize", b && b.textContent);
+          // the button is a row of the Utilities card (#1035): the card is opened to see it, and closes when the row is pressed
+          const openUtil = () => {
+            if ($("card-library-utilities").hidden) $("menu-library-utilities").click();
+          };
+          openUtil();
+          ok("the Library's Utilities card has a visible Synchronize row", !!b && b.textContent === "Synchronize" && b.getBoundingClientRect().width > 0, b && b.textContent);
           const syncIdle = around(b);
           b.click();
           await sleep(30);
           ok("it sends library.sync.run, and the button turns into Cancel", requests("library.sync.run").length === 1 && /^Cancel/.test(b.textContent), b.textContent);
+          ok("#1035: pressing the row closes the Utilities card", $("card-library-utilities").hidden, "");
+          openUtil();
           tasksList = [{ id: 51, kind: "sync", label: "Synchronize", state: "running", done: 2, total: 5 }];
           paintSyncButton();
           ok("...with the folder it is on", /folder 3 of 5/.test(b.textContent), b.textContent);
           ok("#973: the Synchronize button's neighbours stay put when it reads 'Cancel · folder 3 of 5'", b.getBoundingClientRect().width > 0 && around(b) === syncIdle, syncIdle + " vs " + around(b));
+          openUtil();
           b.click();
           await sleep(30);
           ok("a second press cancels that task", JSON.stringify(requests("task.cancel")) === JSON.stringify([{ task: 51 }]), JSON.stringify(requests("task.cancel")));
@@ -8609,6 +8655,20 @@
           ok("when it ends the toast says what was new", hint === "Synchronize: 41 new folders, 12,804 new photos", hint);
           ok("...and the button is Synchronize again", syncTask === null && document.getElementById("sync-library").textContent === "Synchronize");
           ok("the palette has the word synchronize for the command", PALETTE_WORDS.some((w) => w.words.includes("synchronize") && w.command === "library.sync.run"));
+          // #1035: the Add collection row asks for a folder, sends collection.add for it, and closes the card
+          {
+            const savedAnswer = window.__SL_OPEN_ANSWER;
+            window.__SL_OPENS = [];
+            window.__SL_OPEN_ANSWER = "E:/photos/new-shoot";
+            window.__SL_BUS_REPLY = { "collection.add": { ok: true } };
+            const before = requests("collection.add").length;
+            openUtil();
+            document.getElementById("add-collection").click();
+            await sleep(60);
+            ok("#1035: the Add collection row asks for a folder and adds it (collection.add), and the card closes",
+              window.__SL_OPENS.length === 1 && window.__SL_OPENS[0].directory === true && JSON.stringify(requests("collection.add").slice(before)) === JSON.stringify([{ path: "E:/photos/new-shoot", actor: "user" }]) && $("card-library-utilities").hidden, JSON.stringify(window.__SL_OPENS) + JSON.stringify(requests("collection.add")));
+            window.__SL_OPEN_ANSWER = savedAnswer;
+          }
         } finally {
           window.__SL_BUS_REPLY = savedReply;
           tasksList = savedTasks;
@@ -9593,6 +9653,92 @@
       results.push({ name: "stack tile focus (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the filter is the collection's own (#1044) ---------------------------------------------
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const saved = { coll: openCollection, groupings, scan: scanActive, filter: flagFilter, canned: { ...window.__SL_CANNED }, filters: SL.getState().view.library.filters };
+      try {
+        const g = { key: "k-f1", uuid: "u-f1", count: 3, seed: 1, name: "S", frames: [1, 2, 3].map((i) => ({ filename: `f${i}.cr3`, path: `E:/Photography/FilterA/f${i}.cr3` })) };
+        window.__SL_CANNED.library_open = [g];
+        window.__SL_CANNED["stacking.ensure"] = [g];
+        flagFilter = "all";
+        for (const k of Object.keys(SL.getState().view.library.filters)) SL.dispatch({ type: "library.filterOf.set", key: k, filter: "all" });
+        const A = { path: "E:/Photography/FilterA", name: "FilterA", count: 3 };
+        const B = { path: "E:/Photography/FilterB", name: "FilterB", count: 3 };
+        await enterCollection(A);
+        await wait(50);
+        setFlagFilter("ps"); // the shortlist filter, on A
+        await wait(30);
+        const box = document.querySelector("#library-body .filter-empty");
+        const btn = box && box.querySelector("button");
+        ok("a filter that shows 0 of N says so and offers one button", !!btn && /Show all 3 photos/.test(btn.textContent) && /0 of 3/.test(box.textContent), box ? box.textContent : "no box");
+        if (btn) btn.click();
+        await wait(30);
+        ok("...which clears the filter", flagFilter === "all" && !document.querySelector("#library-body .filter-empty"), `filter=${flagFilter}`);
+        setFlagFilter("ps");
+        await enterCollection(B);
+        await wait(50);
+        ok("another collection opens with none of A's filter", flagFilter === "all", `filter=${flagFilter}`);
+        ok("...and shows no empty-filter box", !document.querySelector("#library-body .filter-empty"));
+        await enterCollection(A);
+        await wait(50);
+        ok("coming back to A restores the filter it was left with", flagFilter === "ps", `filter=${flagFilter}`);
+      } finally {
+        for (const k of ["library_open", "stacking.ensure"]) {
+          if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k]; else delete window.__SL_CANNED[k];
+        }
+        for (const k of Object.keys(SL.getState().view.library.filters)) SL.dispatch({ type: "library.filterOf.set", key: k, filter: saved.filters[k] || "all" });
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+        flagFilter = saved.filter;
+        removeLoupe();
+        openGrouping = null;
+      }
+    } catch (e) {
+      results.push({ name: "per-collection filter (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- changing collection clears the selection bar and the docked header at once (#1044) ----
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const saved = { coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED } };
+      try {
+        const mk = (n, dir) => ({ key: `k-s${n}`, uuid: `u-s${n}`, count: 2, seed: n, name: `S${n}`, frames: [1, 2].map((i) => ({ filename: `s${n}${i}.cr3`, path: `E:/Photography/${dir}/s${n}${i}.cr3` })) });
+        window.__SL_CANNED.library_open = [mk(1, "SelA"), mk(2, "SelA")];
+        window.__SL_CANNED["stacking.ensure"] = [mk(1, "SelA"), mk(2, "SelA")];
+        await enterCollection({ path: "E:/Photography/SelA", name: "SelA", count: 4 });
+        await wait(60);
+        selectedGroupings.add("k-s1");
+        selectedGroupings.add("k-s2");
+        updateGroupingMergeBar();
+        ok("(set-up) two stacks selected shows the merge bar and A's docked header", !!document.getElementById("gmerge-bar") && /SelA/.test((document.querySelector(".coll-compact") || {}).textContent || ""));
+        // B's scan has not answered: nothing of B is drawn yet
+        let finish;
+        Object.defineProperty(window.__SL_CANNED, "stacking.ensure", { configurable: true, enumerable: true, get: () => new Promise((r) => { finish = r; }) });
+        window.__SL_CANNED.library_open = [];
+        const visit = enterCollection({ path: "E:/Photography/SelB", name: "SelB", count: 4 });
+        await wait(40);
+        ok("opening another collection takes the old merge bar away at once", !document.getElementById("gmerge-bar") && selectedGroupings.size === 0, `bar=${!!document.getElementById("gmerge-bar")} n=${selectedGroupings.size}`);
+        ok("...and the old collection's name leaves the docked header", !/SelA/.test((document.querySelector(".coll-compact") || {}).textContent || ""), (document.querySelector(".coll-compact") || {}).textContent);
+        finish([]);
+        await visit;
+      } finally {
+        for (const k of ["library_open", "stacking.ensure"]) {
+          if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k]; else delete window.__SL_CANNED[k];
+        }
+        selectedGroupings.clear();
+        updateGroupingMergeBar();
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+        removeLoupe();
+        openGrouping = null;
+      }
+    } catch (e) {
+      results.push({ name: "collection change resets selection and header (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- Ctrl+C copies the current photo to the clipboard (#682) ------------------------------
     try {
       {
@@ -10090,7 +10236,7 @@
         await wait(60);
         tabs.library.onclick();
         await wait(300);
-        const onList = () => onScreen("library") && !openCollection && !stackOpen() && !previewViewIsOpen() && !fullViewIsOpen() && !!$("add-collection");
+        const onList = () => onScreen("library") && !openCollection && !stackOpen() && !previewViewIsOpen() && !fullViewIsOpen() && !!$("library-root-head");
         ok("#947: the Library tab from Develop shows the collections list (it used to return to the drawer)", onList(), `${SL.getState().view.screen} coll=${!!openCollection} stack=${stackOpen()} preview=${previewViewIsOpen()}`);
         // ...and Back from Develop still returns to the drawer (#850): the tab no longer does, Back keeps it
         openCollection = coll947; removeLoupe(); grid();
@@ -10496,6 +10642,165 @@
         ok("...and the photo has left the grid: the collection is read again and repainted without it", painted === 0 && groupings.length === 0, String(painted));
       } finally {
         openCollection = saved.coll; window.alert = saved.alert; confirmRemoval = saved.confirm; readAfterMove = saved.read; paintKeepingOpenStack = saved.paint; window.__SL_BUS_REPLY = saved.reply; groupings = saved.groupings;
+      }
+    }
+
+    // --- #1042 (JW 339-341): a selection is the photos shown when it was made; an action takes the picked photos that are shown NOW ----------------
+    {
+      const saved = { coll: openCollection, alert: window.alert, confirm: confirmRemoval, read: readAfterMove, paint: paintKeepingOpenStack, reply: window.__SL_BUS_REPLY, groupings, filter: flagFilter, map: { ...shortlistMap }, html: $("library-body").innerHTML, flags: { ...flagMap } };
+      const wasLib = onScreen("library");
+      const bus = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+      try {
+        setScreen("library");
+        openCollection = { name: "c1042", path: "E:/c1042" };
+        const mkf = (n) => ({ filename: `${n}.CR3`, path: `E:/c1042/${n}.CR3`, captured: "10:00", epoch: 1000 });
+        const mkg = (key, names) => ({ key, uuid: `u-${key}`, is_stack: true, count: names.length, start: 0, end: 0, name: "", frames: names.map(mkf) });
+        groupings = [mkg("e1", ["a", "b", "c", "d"]), mkg("e2", ["e", "f", "g", "h"])]; // Elk Falls' shape: two stacks of four, one shortlisted photo in each
+        setFlags({});
+        for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+        shortlistMap[pathKey("E:/c1042/a.CR3")] = true;
+        shortlistMap[pathKey("E:/c1042/e.CR3")] = true;
+        window.alert = () => {};
+        confirmRemoval = async () => true;
+        readAfterMove = async () => groupings;
+        paintKeepingOpenStack = () => {};
+        window.__SL_BUS_REPLY = { ...(saved.reply || {}), "photo.delete.run": { skipped: [] }, "photo.remove.run": {} };
+        const body = $("library-body");
+        const render = () => { body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`; tagGroupingFrames(); };
+        const names = () => gridSelectedFiles().join();
+        const menu = () => { showGridMenu(0, 0, visibleStacks(groupings, flagFilter)[0]); const t = [...document.querySelectorAll("#frame-menu button")].map((b) => b.textContent).join(" | "); hideFrameMenu(); return t; };
+        const ALL = "a.CR3,b.CR3,c.CR3,d.CR3,e.CR3,f.CR3,g.CR3,h.CR3";
+
+        // (a) selected while the shortlist filter shows 2 of the 8: the selection is those 2, and stays those 2 when the filter is cleared
+        flagFilter = "purs"; render(); selectedGroupings.clear();
+        selectedGroupings.add("e1"); selectedGroupings.add("e2");
+        ok("#1042 (a): two stacks selected under the shortlist filter: the selection is the 2 shown photos", names() === "a.CR3,e.CR3" && gridSelectedPaths().length === 2, names());
+        const m1 = menu();
+        ok("...the menu counts them: Move 2, Copy 2 paths, Remove 2, Delete 2, Pick 2 photos", /Move 2 photos/.test(m1) && /Copy 2 file paths/.test(m1) && /Remove 2 photos from Storylight/.test(m1) && /Delete 2 photos from disk/.test(m1) && /Pick 2 photos/.test(m1) && !/8 photos/.test(m1), m1);
+        ok("...and Export's Selected says 2", exportListsNow().selected.length === 2);
+        ok("#1043: the grid menu offers 'Export 2 photos…'", /Export 2 photos…/.test(m1), m1);
+        showGridMenu(0, 0, visibleStacks(groupings, flagFilter)[0]);
+        document.querySelector('#frame-menu [data-mact="export"]').click();
+        ok("...it opens the Export screen on the Selected tile, with the 2", onScreen("export") && exportScreen.source === "selected" && exportScreen.lists.selected.length === 2, String(exportScreen.source));
+        ok("...the window title says Export photos there", titleParts.join() === "Export photos", titleParts.join());
+        exportBack();
+        ok("#1043: leaving the Export screen puts the collection's name back in the title", titleParts.join() === "c1042" && !onScreen("export"), titleParts.join());
+        setScreen("library");
+        flagFilter = "all"; render();
+        ok("(a) clearing the filter does not add the stacks' other photos: still the same 2", names() === "a.CR3,e.CR3" && exportListsNow().selected.length === 2 && /Delete 2 photos from disk/.test(menu()), names());
+        const n0 = window.__SL_CALLS.length;
+        await deleteFromDisk(gridSelectedFiles(), () => {});
+        const del = bus("photo.delete.run").slice(-1)[0];
+        ok("(a) Delete from disk names exactly those 2 files", !!del && JSON.stringify(del.files) === JSON.stringify(["a.CR3", "e.CR3"]) && del.collection === "E:/c1042", JSON.stringify(del));
+        await removeFromStorylight(gridSelectedFiles(), () => {});
+        const rem = bus("photo.remove.run").slice(-1)[0];
+        ok("...and Remove from Storylight names exactly those 2", !!rem && JSON.stringify(rem.files) === JSON.stringify(["a.CR3", "e.CR3"]), JSON.stringify(rem));
+
+        // (b) selected with no filter (all 8), then the filter narrows to the shortlist: only the 2 shown act; back to no filter: all 8 again
+        flagFilter = "all"; render(); selectedGroupings.clear();
+        selectedGroupings.add("e1"); selectedGroupings.add("e2");
+        ok("#1042 (b): no filter, both stacks selected: 8 photos", names() === ALL && exportListsNow().selected.length === 8, names());
+        ok("...the menu says 2 stacks", /Pick 2 stacks/.test(menu()) && /Delete 8 photos from disk/.test(menu()), menu());
+        flagFilter = "purs"; render();
+        ok("(b) narrowed to the shortlist: the menu says 2 and the selection bar counts photos", /Delete 2 photos from disk/.test(menu()) && /Pick 2 photos/.test(menu()) && !/8 photos/.test(menu()), menu());
+        ok("...Export's Selected follows: 2", exportListsNow().selected.length === 2 && names() === "a.CR3,e.CR3", names());
+        await deleteFromDisk(gridSelectedFiles(), () => {});
+        const del2 = bus("photo.delete.run").slice(-1)[0];
+        ok("(b) Delete from disk then names exactly the 2 shown", !!del2 && JSON.stringify(del2.files) === JSON.stringify(["a.CR3", "e.CR3"]), JSON.stringify(del2));
+        flagFilter = "all"; render();
+        ok("(b) back to no filter: all 8 are selected again", names() === ALL && exportListsNow().selected.length === 8, names());
+
+        // the flags take the same photos (JW 341, the Tech Lead's ruling): P under the shortlist filter flags the 2, with no filter the 8
+        flagFilter = "purs"; render();
+        const f0 = bus("photo.flag.set").length;
+        applyGridFlag(1);
+        const fl = bus("photo.flag.set").slice(f0);
+        ok("P under the shortlist filter flags the 2 shown photos, once", fl.length === 1 && JSON.stringify(fl[0].paths) === JSON.stringify(["E:/c1042/a.CR3", "E:/c1042/e.CR3"]), JSON.stringify(fl));
+        flagFilter = "all"; render();
+        applyGridFlag(0);
+        const fl2 = bus("photo.flag.set").slice(f0 + 1);
+        ok("...and with no filter the 8", fl2.length === 1 && fl2[0].paths.length === 8, JSON.stringify(fl2));
+
+        // selecting AFTER the filter changed, then changing it: the stack's other photos stay out (JW's first case)
+        selectedGroupings.clear(); flagFilter = "purs"; render();
+        selectedGroupings.add("e1");
+        flagFilter = "all"; render();
+        ok("#1042: selected under the filter, then widened: only the photo that was shown is selected", names() === "a.CR3", names());
+        // #1044: the collection's own filter being set (setFlagFilter) never changes who is picked; opening a collection empties the selection
+        selectedGroupings.clear(); setFlagFilter("purs"); selectedGroupings.add("e1"); setFlagFilter("all");
+        ok("#1042/#1044: setFlagFilter after selecting leaves the picked photos alone (only a)", names() === "a.CR3", names());
+        selectedGroupings.clear();
+        ok("...and clearing the selection (what opening another collection does) leaves nothing picked", names() === "" && SL.getState().view.library.selection.picked.length === 0, names());
+        selectedGroupings.clear(); flagFilter = "purs"; render(); selectedGroupings.add("e1"); flagFilter = "all"; render();
+        paintGroupingSelection();
+        ok("...the card looks selected (a photo of it that is shown is picked)", document.querySelector('.grouping[data-key="e1"]').classList.contains("selected"));
+        selectedGroupings.add("e2"); paintGroupingSelection();
+        const bar = document.getElementById("gmerge-bar");
+        ok("...two cards selected but only one photo picked in e1 and all shown of e2: the bar counts the photos ('5 photos selected'), and Merge stays", !!bar && /5 photos selected/.test(bar.textContent) && /Merge/.test(bar.textContent), bar && bar.textContent);
+      } finally {
+        openCollection = saved.coll; window.alert = saved.alert; confirmRemoval = saved.confirm; readAfterMove = saved.read; paintKeepingOpenStack = saved.paint; window.__SL_BUS_REPLY = saved.reply;
+        groupings = saved.groupings; flagFilter = saved.filter; selectedGroupings.clear();
+        for (const k of Object.keys(shortlistMap)) delete shortlistMap[k];
+        Object.assign(shortlistMap, saved.map);
+        setFlags(saved.flags);
+        $("library-body").innerHTML = saved.html;
+        toggleScreen("library", wasLib);
+      }
+    }
+
+    // --- #1050 (JW 335): the Export screen says what the export needs and whether the folder's drive has room; Export is off when it does not -------------
+    {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const saved = { screen: SL.getState().view.screen, lists: exportScreen.lists, source: exportScreen.source, size: exportScreen.size, dir: exportScreen.dir, run: exportScreen.run, status: exportScreen.status, room: exportScreen.room, hook: window.__SL_EXPORT_ROOM, settings: SL.getState().data.settings };
+      try {
+        const list = (n) => Array.from({ length: n }, (_, i) => `E:/x/R${i}.cr2`);
+        Object.assign(exportScreen, { lists: { selected: [], shortlist: list(30), picks: [], unrejected: [] }, source: "shortlist", size: "original", dir: "E:/out/room", run: null, status: null, clashes: 0, error: "", room: null });
+        const asked = [];
+        let reply = (a) => ({ need: 1.4e9, avail: 62e9, fits: true, line: "About 1.4 GB · 62 GB free on E:" });
+        window.__SL_EXPORT_ROOM = (a) => { asked.push(a); return reply(a); };
+        showView("export");
+        renderExport();
+        exportCheckRoom();
+        await wait(220);
+        ok("#1050: the Export screen asks for the room with the photos, the folder and the size", asked.length === 1 && asked[0].paths.length === 30 && asked[0].outDir === "E:/out/room" && asked[0].longEdge === null, JSON.stringify(asked[0]));
+        ok("...a fit shows a quiet line under the folder and Export stays on", $("export-room") && $("export-room").className === "export-line" && $("export-room").textContent === "About 1.4 GB · 62 GB free on E:" && !$("export-run").disabled);
+        reply = (a) => (a.longEdge === 1024 ? { need: 2e8, avail: 62e9, fits: true, line: "About 190 MB · 62 GB free on E:" } : { need: 90e9, avail: 62e9, fits: false, line: "Not enough room on E:. This export needs about 84 GB and 58 GB is free. Pick another folder or free up space." });
+        exportScreen.size = "original"; exportCheckRoom();
+        await wait(220);
+        ok("...no room: the line is a warning with the sentence, and Export is off", $("export-room").className === "export-warn" && /^Not enough room on E:\. This export needs about 84 GB and 58 GB is free\. Pick another folder or free up space\.$/.test($("export-room").textContent) && $("export-run").disabled);
+        $("export-body").querySelector('[data-export-size="small"]').click();
+        ok("choosing another size clears the old line at once (it describes a choice that is gone)", !$("export-room").textContent && !$("export-run").disabled);
+        await wait(220);
+        ok("...and asks again with the new long edge: the line changes and Export is back on", asked[asked.length - 1].longEdge === 1024 && $("export-room").className === "export-line" && /190 MB/.test($("export-room").textContent) && !$("export-run").disabled, JSON.stringify(asked[asked.length - 1]));
+        const before = asked.length;
+        const dir = $("export-dir");
+        dir.value = "F:/other"; dir.oninput(); dir.onchange();
+        await wait(220);
+        ok("changing the folder asks again with that folder", asked.length > before && asked[asked.length - 1].outDir === "F:/other", JSON.stringify(asked[asked.length - 1]));
+        // an answer for a choice that has since changed is dropped
+        let release;
+        reply = (a) => (a.outDir === "F:/other" ? new Promise((r) => { release = () => r({ need: 9e11, avail: 1e9, fits: false, line: "Not enough room on F:. LATE" }); }) : { need: 1e6, avail: 5e10, fits: true, line: "About 1 MB · 50 GB free on E:" });
+        dir.value = "F:/other"; dir.onchange();
+        await wait(220); // the F: question is in the air
+        dir.value = "E:/out/room"; dir.oninput(); dir.onchange();
+        await wait(220);
+        release();
+        await wait(50);
+        ok("an answer that arrives late for an older choice is dropped", $("export-room") && /About 1 MB/.test($("export-room").textContent) && !$("export-run").disabled, $("export-room") && $("export-room").textContent);
+        // a disk that cannot be read: no line, nothing refused
+        reply = () => null;
+        exportCheckRoom();
+        await wait(220);
+        ok("a disk that cannot be read says nothing and does not stop Export", (!$("export-room") || $("export-room").hidden || !$("export-room").textContent) && !$("export-run").disabled);
+        // the run's own refusal is shown as the error line
+        exportScreen.error = "Not enough room on E:. This export needs about 84 GB and 58 GB is free. Pick another folder or free up space.";
+        renderExport();
+        ok("the run's refusal (the same sentence) shows as the export error", /Not enough room on E:/.test($("export-error").textContent) && !$("export-error").hidden);
+      } finally {
+        window.__SL_EXPORT_ROOM = saved.hook;
+        Object.assign(exportScreen, { lists: saved.lists, source: saved.source, size: saved.size, dir: saved.dir, run: saved.run, status: saved.status, room: saved.room, error: "" });
+        clearTimeout(exportScreen.roomTimer);
+        showView(saved.screen);
       }
     }
 
@@ -12145,7 +12450,9 @@
         const callsOf = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
         const wasRun = { ...homeRun }, wasCanned = { home_data: window.__SL_CANNED.home_data, home_gone: window.__SL_CANNED.home_gone };
         try {
-          const planned = { ...data, recent_collections: [mk(1, "recent"), mk(3, "recent")], recent_photos: [] };
+          const reserveColls = [mk(7, "recent"), mk(8, "older")];
+          for (const c of reserveColls) c.sample.forEach((x) => thumbStatus.set(x, "ok"));
+          const planned = { ...data, recent_collections: [mk(1, "recent"), mk(3, "recent")], recent_photos: [], reserve: { collections: reserveColls, stacks: [], photos: [] } };
           const moved = { ...data, recent_collections: [mk(4, "older"), mk(2, "less_recent"), mk(1, "recent")], recent_photos: [] };
           const names = () => (homeNow().data.recent_collections || []).map((c) => c.path.split("/").pop()).join();
           const tiles = () => [...document.querySelectorAll("#home-body .home-tile[data-t=coll]")];
@@ -12166,16 +12473,74 @@
           ok("a later visit asks for no new draw, and shows the plan: the same tiles in the same order", callsOf("home_data").length === h0 + 1 && names() === "recent1,recent3" && homeRun.seed === seed, `${callsOf("home_data").length - h0} draws; ${names()}`);
           ok("...and asks only what is gone, naming the plan's own collections and photos", callsOf("home_gone").length >= g0 + 1 && callsOf("home_gone").slice(-1)[0].args.collections.join() === "E:/Photography/Mix/recent1,E:/Photography/Mix/recent3" && callsOf("home_gone").slice(-1)[0].args.photos.length === 4, JSON.stringify(callsOf("home_gone").slice(-1)[0] && callsOf("home_gone").slice(-1)[0].args));
           ok("...with nothing gone nothing is drawn again: the very same tile elements are still on the page", tiles().length === 2 && tiles().every((t, i) => t === firstTiles[i]));
-          // something is gone: one new plan, drawn once
+          // #1041: something is gone: ONLY its tile changes, in place, from the reserve; and it is the FACT that asks, whenever it comes
+          const hasPatch = typeof homeApplyGone === "function" && typeof homePatchPlan === "function";
+          const rectOf = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round).join(","); };
+          const capOf = (e) => (e.querySelector(".cap") || {}).textContent;
+          const before = { other: tiles()[0], otherRect: tiles()[0] && rectOf(tiles()[0]), goneTile: tiles()[1], goneStyle: tiles()[1] && tiles()[1].getAttribute("style"), goneRect: tiles()[1] && rectOf(tiles()[1]) };
+          let muts = -1;
+          const mo = new MutationObserver(() => {});
+          if (before.other) mo.observe(before.other, { subtree: true, childList: true, attributes: true, characterData: true });
+          // the archive lands 1.5 s after the visit: the fact asks, not the visit
+          await wait(1500);
           window.__SL_CANNED.home_gone = ["E:/Photography/Mix/recent3"];
+          const g1 = callsOf("home_gone").length;
+          window.__SL_FACT("collection.privacy.changed", { path: "E:/Photography/Mix/recent3", archived: true, sensitive: false });
+          await wait(400);
+          muts = mo.takeRecords().length;
+          mo.disconnect();
+          ok("#1041: an archive fact 1.5 s after the visit asks again, and the tile goes at once", hasPatch && callsOf("home_gone").length === g1 + 1 && names() === "recent1,recent7", names());
+          ok("...its place takes the next reserve collection, in the same box (the same grid span), and the old tile is out of the page", hasPatch && tiles().length === 2 && !!tiles()[1] && tiles()[1] !== before.goneTile && !before.goneTile.isConnected && /recent 7/.test(capOf(tiles()[1]) || "") && tiles()[1].getAttribute("style") === before.goneStyle && rectOf(tiles()[1]) === before.goneRect, tiles().map(capOf).join("|"));
+          ok("...every other tile is the very same element, in the same box, and nothing in it was touched", hasPatch && tiles()[0] === before.other && rectOf(tiles()[0]) === before.otherRect && muts === 0, "mutations: " + muts);
+          ok("...no new draw was asked, and the reserve is one shorter", hasPatch && callsOf("home_data").length === h0 + 1 && homeRun.plan.reserve.collections.length === 1);
+          // a gone photo in a strip rebuilds only that tile
+          const second = tiles()[1];
+          const first1 = tiles()[0];
+          const photoGone = "E:/Photography/Mix/recent1/b.jpg";
+          window.__SL_CANNED.home_gone = [photoGone];
+          const rect1 = rectOf(second);
           await showHome();
-          await wait(60);
-          ok("a visit that finds a collection gone draws the plan anew, once", callsOf("home_data").length === h0 + 2 && names() === "older4,less_recent2,recent1", `${callsOf("home_data").length - h0} draws; ${names()}`);
-          window.__SL_CANNED.home_gone = [];
+          await wait(80);
+          ok("#1041: a photo gone from one collection's strip takes only that tile to be drawn again, without it", hasPatch && !(homeRun.plan.recent_collections[0].sample || []).includes(photoGone) && tiles()[1] === second && rectOf(second) === rect1 && tiles()[0] !== first1, JSON.stringify(homeRun.plan.recent_collections[0].sample));
+          // the facts arrive while Welcome is not showing: the next visit asks (the dirty flag)
+          window.__SL_CANNED.home_gone = ["E:/Photography/Mix/recent7"];
+          clearScreen("home");
+          const g2 = callsOf("home_gone").length;
+          window.__SL_FACT("collection.changed", { path: "E:/Photography/Mix/recent7", removed: true });
+          await wait(400);
+          ok("#1041: a fact while Welcome is not showing asks nothing, and leaves the dirty flag", hasPatch && callsOf("home_gone").length === g2 && homeRun.dirty === true);
           await showHome();
-          await showHome();
-          await wait(40);
-          ok("...and that draw is the plan from then on", callsOf("home_data").length === h0 + 2 && names() === "older4,less_recent2,recent1");
+          await wait(80);
+          ok("...and the next visit asks and puts the last reserve collection in its place", hasPatch && callsOf("home_gone").length > g2 && names() === "recent1,older8" && homeRun.dirty === false, names());
+          // the reserve is empty now: a blank, in the same box
+          window.__SL_CANNED.home_gone = ["E:/Photography/Mix/older8"];
+          const rect8 = rectOf(tiles()[1]);
+          const tiles0 = tiles()[0];
+          window.__SL_FACT("collection.privacy.changed", { path: "E:/Photography/Mix/older8", archived: false, sensitive: true });
+          await wait(400);
+          ok("#1041: with the reserve empty the slot stays, empty, in the same box, and the other tile is unchanged", hasPatch && !!document.querySelector("#home-body .home-blank[data-t=coll]") && rectOf(document.querySelector("#home-body .home-blank[data-t=coll]")) === rect8 && tiles()[0] === tiles0, String(document.querySelector("#home-body .home-blank") && rectOf(document.querySelector("#home-body .home-blank"))));
+          ok("#1041: a full draw of the patched plan gives the same tiles (a re-render after a thumbnail check does not undo it)", hasPatch && (renderHome(), names() === "recent1,older8" && !!document.querySelector("#home-body .home-blank[data-t=coll]") && document.querySelectorAll("#home-body .home-coll").length === 1), names());
+          // the patch, as a pure function: stacks, fillers and the reserve's own gone entries
+          if (hasPatch) {
+            const C = (n) => ({ path: "E:/P/" + n, name: n, sample: ["E:/P/" + n + "/1.jpg", "E:/P/" + n + "/2.jpg"], stacks: [], tier: "recent" });
+            const S = (n) => ({ collection: "E:/P/" + n, collection_name: n, name: n, count: 3, sample: ["E:/P/" + n + "/s1.jpg"], tier: "recent" });
+            const Ph = (n, f) => ({ path: "E:/P/" + n + "/" + f + ".jpg", filename: f + ".jpg", collection: "E:/P/" + n, tier: "recent" });
+            const plan = { recent_collections: [C("a"), C("b")], random_stacks: [S("a"), S("c")], recent_photos: [Ph("a", "x"), Ph("c", "y")], reserve: { collections: [C("gone1"), C("r1")], stacks: [S("r2")], photos: [Ph("r3", "z"), Ph("r4", "w")] } };
+            const size = () => ({ tier: "small" });
+            const out = homePatchPlan(plan, ["E:/P/a", "E:/P/a/x.jpg", "E:/P/gone1", "E:/P/a/s1.jpg", "E:/P/c/y.jpg"].concat(["E:/P/a/1.jpg", "E:/P/a/2.jpg", "E:/P/a/s1.jpg"]), ["E:/P/a/x.jpg", "E:/P/c/y.jpg", "E:/P/b/1.jpg"], size);
+            ok("#1041: a gone collection's tile takes the next reserve collection that is not itself gone, and keeps its size", out.plan.recent_collections.map((c) => c.name).join() === "r1,b" && out.slotSize.get(0).tier === "small" && !out.slotSize.has(1));
+            ok("...every stack that came from it is replaced from the stack reserve, and the next with none left is blank", out.plan.random_stacks[0].name === "r2" && out.plan.random_stacks[1].name === "c" && out.changes.filter((c) => c.kind === "stack").length === 1);
+            ok("...each gone filler's place takes the next reserve photo, and a filler that is not gone stays where it is", out.fillers.join() === "E:/P/r3/z.jpg,E:/P/r4/w.jpg,E:/P/b/1.jpg", out.fillers.join());
+            ok("...a photo is never put on screen twice", new Set(out.fillers.filter(Boolean)).size === out.fillers.filter(Boolean).length);
+            const C4 = (n) => ({ ...C(n), sample: [1, 2, 3, 4].map((k) => "E:/P/" + n + "/" + k + ".jpg") });
+            const empty = { collections: [], stacks: [], photos: [] };
+            const none = homePatchPlan({ ...plan, recent_collections: [C4("a"), C4("b")], reserve: empty }, ["E:/P/a/x.jpg"], ["E:/P/a/x.jpg", "E:/P/b/1.jpg"], size);
+            ok("...with no reserve a filler takes a photo of a shown collection that is not on screen", none.fillers[0] === "E:/P/a/3.jpg" && none.fillers[1] === "E:/P/b/1.jpg", none.fillers.join());
+            const blank = homePatchPlan({ ...plan, reserve: empty }, ["E:/P/a/x.jpg"], ["E:/P/a/x.jpg", "E:/P/b/1.jpg"], size);
+            ok("...and with none, the place stays, empty", blank.fillers[0] === "" && blank.fillers[1] === "E:/P/b/1.jpg", blank.fillers.join());
+          } else {
+            ok("#1041: the plan is patched by a pure function (homePatchPlan) that replaces collections, stacks and fillers from the reserve", false, "homePatchPlan is not defined");
+          }
           // a check that fails leaves the plan
           window.__SL_BUS_FAIL = { ...(window.__SL_BUS_FAIL || {}) };
           const keepPlan = homeRun.plan;
@@ -12183,7 +12548,7 @@
           window.__SL_CANNED.home_gone = null;
           await showHome();
           await wait(40);
-          ok("a gone check that comes back with nothing usable leaves the plan alone", homeRun.plan === keepPlan && callsOf("home_data").length === h0 + 2);
+          ok("a gone check that comes back with nothing usable leaves the plan alone", homeRun.plan === keepPlan && callsOf("home_data").length === h0 + 1);
         } finally {
           Object.assign(homeRun, wasRun);
           window.__SL_CANNED.home_data = wasCanned.home_data;
@@ -14357,8 +14722,11 @@
     // --- the startup notice card and the temporary Startup menu (#966, #967; docs/design/startup-notices.md) ------------------------
     try {
       const host = () => document.getElementById("sl-loading");
-      const cardEl = () => (host() ? host().querySelector(".sl-notices") : null);
-      const cardTexts = () => Array.from((cardEl() || document.createElement("div")).querySelectorAll(".sl-notice")).map((e) => e.textContent.trim());
+      // #1029 S2: the splash's notices are warnings in the status card (ui/status-card.js), centred under the wordmark; every check guards for the model itself
+      const cardEl = () => document.getElementById("wait-card");
+      const cardTexts = () => Array.from((cardEl() || document.createElement("div")).querySelectorAll(".wc-warn-text")).map((e) => e.textContent.trim());
+      const cardOn = () => !!cardEl() && cardEl().classList.contains("on") && !cardEl().hidden;
+      const modelThere = typeof StatusModel !== "undefined" && typeof StatusCard !== "undefined";
       const menuBtn = document.getElementById("tab-startup");
       ok("(#966) the top nav has a temporary Startup menu", !!menuBtn && /Startup/.test(menuBtn.textContent), menuBtn && menuBtn.outerHTML);
       const items = () => Array.from(document.querySelectorAll("[data-startup]")).map((e) => e.dataset.startup);
@@ -14370,17 +14738,18 @@
       // a normal launch: the splash over the app, no card
       play("normal");
       await wait(700);
-      ok("(#966) a normal-launch preview puts the splash over the running app, with no notice card showing", !!host() && getComputedStyle(host()).zIndex === "9000" && !!cardEl() && !cardEl().classList.contains("on") && cardTexts().length === 0, host() ? host().outerHTML.slice(0, 200) : "no splash");
+      ok("(#966) a normal-launch preview puts the splash over the running app, with no notice card showing", !!host() && getComputedStyle(host()).zIndex === "9000" && !cardOn() && cardTexts().length === 0, host() ? host().outerHTML.slice(0, 200) : "no splash");
       await leave();
       ok("(#966) Esc ends a preview and takes the splash away", !host());
       // a busy machine
       play("busy");
       await wait(1000);
       const busy = cardTexts();
-      ok("(#966) the busy-machine preview shows the busy notice in the card", busy.length === 1 && /Your computer is busy/.test(busy[0]) && cardEl().classList.contains("on"), busy.join(" | "));
+      ok("(#966) the busy-machine preview shows the busy notice in the card", modelThere && busy.length === 1 && /Your computer is busy/.test(busy[0]) && cardOn() && cardEl().classList.contains("in-splash") && Math.abs(cardEl().getBoundingClientRect().left + cardEl().getBoundingClientRect().width / 2 - innerWidth / 2) <= 1, busy.join(" | "));
+      ok("(#1029) on the splash the card is centred under the wordmark, above the splash, and the warning is its BOTTOM section", modelThere && cardOn() && getComputedStyle(cardEl()).position === "fixed" && +getComputedStyle(cardEl()).zIndex > +getComputedStyle(host()).zIndex && cardEl().querySelector(".wc-warning").getBoundingClientRect().top >= cardEl().querySelector(".wc-title").getBoundingClientRect().bottom - 1, cardEl() && cardEl().className);
       const cardBg = getComputedStyle(cardEl()).backgroundColor;
       ok("(#964) the card's background is solid: its alpha is 1, so the field behind it does not show through", /^rgb\(/.test(cardBg) || /,\s*1\)$/.test(cardBg), cardBg);
-      ok("(#966) a warning notice has the amber mark", !!cardEl().querySelector(".sl-notice.warn"));
+      ok("(#966) a warning has no icon and starts at the card's left edge, as the title does", modelThere && !cardEl().querySelector(".wc-warning .wc-icon") && Math.abs(cardEl().querySelector(".wc-warn-text").getBoundingClientRect().left - cardEl().querySelector(".wc-title").getBoundingClientRect().left) <= 1);
       await wait(4400);
       ok("(#966) the busy preview clears the notice at 4.8 s: 1 s later it is still showing", cardTexts().length === 1, cardTexts().join(" | "));
       await wait(1900);
@@ -14396,16 +14765,14 @@
       await leave();
       play("drive-offline");
       await wait(700);
-      ok("(#966) the drive-offline preview names the drive and has an OK", cardTexts().length === 1 && /Drive M: isn't connected/.test(cardTexts()[0]) && !!cardEl().querySelector(".sl-notice-ok"), cardTexts().join(" | "));
+      ok("(#966) the drive-offline preview names the drive and has an OK", modelThere && cardTexts().length === 1 && /Drive M: isn't connected/.test(cardTexts()[0]) && !!cardEl().querySelector(".wc-ok"), cardTexts().join(" | "));
       await wait(6200);
       ok("(#966) it is still there when the preview's splash would have gone: it waits for his OK", !host() || cardTexts().length === 1, cardTexts().join(" | "));
       await leave();
-      const overHome = () => document.getElementById("sl-notices-home");
-      ok("(#966) after the splash it is a small card over the app, with the same OK", !!overHome() && overHome().classList.contains("on") && /Drive M: isn't connected/.test(overHome().textContent) && !!overHome().querySelector(".sl-notice-ok") && getComputedStyle(overHome()).position === "fixed", overHome() && overHome().outerHTML.slice(0, 200));
-      overHome().querySelector(".sl-notice-ok").click();
+      ok("(#966) after the splash it is the corner card over the app, with the same OK", modelThere && cardOn() && !cardEl().classList.contains("in-splash") && /Drive M: isn't connected/.test(cardEl().textContent) && !!cardEl().querySelector(".wc-ok") && getComputedStyle(cardEl()).position === "fixed", cardEl() && cardEl().className);
+      if (cardEl() && cardEl().querySelector(".wc-ok")) cardEl().querySelector(".wc-ok").click();
       await wait(400);
-      ok("(#966) OK on the card over the app takes it away", !overHome().classList.contains("on") && overHome().querySelectorAll(".sl-notice").length === 0);
-      overHome().remove();
+      ok("(#966) OK on the card over the app takes it away", modelThere && !cardOn() && StatusModel.list("card").length === 0);
       // a startup error: today's error text and OK; OK closes the preview instead of quitting
       play("error");
       await wait(200);
@@ -14423,19 +14790,18 @@
       // a preview calls nothing in the backend at all
       const own = window.__SL_CALLS.slice(calls0).filter((c) => /^(splash_|log_ui$|health|startup_|quit_app$)/.test(c.cmd)); // the page's own background work (heartbeat, frame report, another check's bus requests) runs whatever a preview does
       ok("(#966) no preview called the backend's splash, log, health, startup or quit commands", own.length === 0, own.map((c) => c.cmd).join(","));
-      // the card itself
-      const holder = document.createElement("div");
-      holder.className = "sl-notices";
-      document.body.appendChild(holder);
-      const card = makeNoticeCard(holder);
+      // the card itself (the producer's list: at most three, by id, fading 2 s after its source clears it)
+      if (!modelThere) { ok("(#966) the notice card hands the status model its warnings", false, "StatusModel is not defined"); }
+      else {
+      const card = makeNoticeCard("t966");
+      const shown = () => StatusModel.owned("t966").map((e) => e.text);
       card.notice({ id: "a", text: "first info", level: "info" });
       card.notice({ id: "b", text: "second info", level: "info" });
       card.notice({ id: "c", text: "a warning", level: "warn" });
       card.notice({ id: "d", text: "fourth", level: "info" });
-      const shown = () => Array.from(holder.querySelectorAll(".sl-notice")).map((e) => e.textContent.trim());
       ok("(#966) at most three notices show: a fourth replaces the oldest info one", JSON.stringify(shown()) === JSON.stringify(["second info", "a warning", "fourth"]), shown().join(" | "));
       card.notice({ id: "c", text: "the warning, updated", level: "warn", detail: "why" });
-      ok("(#966) a source updates its own notice by id, and the detail is the hover text", shown().includes("the warning, updated") && shown().length === 3 && holder.querySelector('.sl-notice[data-id="c"]').title === "why", shown().join(" | "));
+      ok("(#966) a source updates its own notice by id, and the detail is the hover text", shown().includes("the warning, updated") && shown().length === 3 && StatusModel.get("t966:c").hint === "why" && document.querySelector('#wait-card .wc-warn[data-key="t966:c"]').title === "why", shown().join(" | "));
       card.clearNotice("c"); card.clearNotice("b", 0); card.clearNotice("d", 0);
       await wait(1000);
       ok("(#966) clearing a notice leaves it showing: it fades 2 s later, not at once", shown().includes("the warning, updated"), shown().join(" | "));
@@ -14444,15 +14810,16 @@
       ok("(#966) a notice its source says again while it lingers stays (the fade is cancelled)", shown().includes("the warning, again"), shown().join(" | "));
       card.clearNotice("c");
       await wait(2500);
-      ok("(#966) a cleared notice is gone 2 s after (the card then fades out)", shown().length === 0, shown().join(" | "));
+      ok("(#966) a cleared notice is gone 2 s after", shown().length === 0, shown().join(" | "));
       card.notice({ id: "drive", text: "Drive M: isn't connected", level: "warn", ack: true });
       card.clearNotice("drive", 0);
       await wait(100);
-      ok("(#966) an acknowledge-notice stays when its source clears it, with an OK", shown().length === 1 && !!holder.querySelector(".sl-notice-ok"), shown().join(" | "));
-      holder.querySelector(".sl-notice-ok").click();
-      await wait(400);
-      ok("(#966) OK takes it away", shown().length === 0 && !holder.classList.contains("on"), holder.className);
-      holder.remove();
+      ok("(#966) an acknowledge-notice stays when its source clears it, with an OK", shown().length === 1 && !!document.querySelector('#wait-card .wc-warn[data-key="t966:drive"] .wc-ok'), shown().join(" | "));
+      document.querySelector('#wait-card .wc-warn[data-key="t966:drive"] .wc-ok').click();
+      await wait(100);
+      ok("(#966) OK takes it away", shown().length === 0 && card.pending().length === 0);
+      card.settle();
+      }
     } catch (e) {
       results.push({ name: "the startup notice card and the Startup menu (threw)", pass: false, detail: String((e && e.stack) || e) });
       const h = document.getElementById("sl-loading"); if (h) h.remove();
@@ -14464,7 +14831,7 @@
       const probe = (make) => { const holder = document.createElement("div"); holder.style.cssText = "position:fixed;left:-9999px;top:0"; document.body.appendChild(holder); const el = make(holder); const cs = getComputedStyle(el); const r = { bg: cs.backgroundColor, bf: cs.backdropFilter || cs.webkitBackdropFilter || "none" }; holder.remove(); return r; };
       const plain = (cls) => probe((h) => { const d = document.createElement("div"); d.className = cls; h.appendChild(d); return d; });
       const menus = { "ctx-menu": plain("ctx-menu"), "decode-menu": plain("decode-menu"), "tr-menu": plain("tr-menu"), "hcard": plain("hcard"), "palette": plain("palette"), "health-dropdown": probe((h) => { const d = document.createElement("div"); d.id = "health-dropdown"; h.appendChild(d); return d; }),
-        "startup-menu": probe((h) => { const d = document.createElement("div"); d.id = "startup-menu"; h.appendChild(d); return d; }), "sl-notices": plain("sl-notices"), "coll-compact": plain("coll-compact"),
+        "startup-menu": probe((h) => { const d = document.createElement("div"); d.id = "startup-menu"; h.appendChild(d); return d; }), "wait-card": plain("wait-card"), "coll-compact": plain("coll-compact"),
         "pv-flagmenu": probe((h) => { const v = document.createElement("div"); v.className = "preview-view"; const d = document.createElement("div"); d.className = "pv-flagmenu"; v.appendChild(d); h.appendChild(v); return d; }),
         "select": probe((h) => { const s = document.createElement("select"); s.innerHTML = "<option>a</option>"; h.appendChild(s); return s; }),
         "select option": probe((h) => { const s = document.createElement("select"); s.innerHTML = "<option>a</option>"; h.appendChild(s); return s.firstChild; }),
@@ -14516,38 +14883,57 @@
 
     // --- the checklist (#967): its lines, and the Slow step preview ------------------------------------------------------------------
     try {
-      const holder = document.createElement("div");
-      document.body.appendChild(holder);
-      const list = makeChecklist(holder);
+      if (typeof StatusModel === "undefined") { ok("(#967) the checklist hands the status model its steps", false, "StatusModel is not defined"); throw new Error("no model"); }
+      const fake = { now: 7_000_000 };
+      const wasClock = StatusModel.clock(() => fake.now);
+      const list = makeChecklist("t967");
+      list.show(true);
       list.update([
         { id: "catalog", state: "done", ms: 62 },
+        { id: "services", state: "done", ms: 410 },
+        { id: "window", state: "running", ms: 1300 },
         { id: "home", state: "running", ms: 4200 },
         { id: "pictures", state: "waiting", ms: 0 },
         { id: "develop", state: "failed", ms: 9100 },
       ]);
-      const row = (id) => holder.querySelector(`.sl-step[data-id="${id}"]`);
-      ok("(#967) the checklist has a line per step with its words", row("catalog").textContent.includes("Opening the catalog") && row("home").textContent.includes("Reading Home") && row("pictures").textContent.includes("Drawing Home's first pictures") && row("develop").textContent.includes("Getting Develop ready"), holder.textContent);
-      ok("(#967) each line shows its state: waiting, running, done, failed", ["waiting", "running", "done", "failed"].every((s, i) => row(["pictures", "home", "catalog", "develop"][i]).dataset.state === s));
-      ok("(#967) a running or finished step shows its time so far, a waiting one shows none", /4\.2 s/.test(row("home").textContent) && /0\.1 s|62 ms/.test(row("catalog").textContent) && /9\.1 s/.test(row("develop").textContent) && !/\d s|ms/.test(row("pictures").querySelector(".sl-step-ms").textContent));
+      const ent = (id) => StatusModel.get("t967:" + id);
+      const row = (id) => document.querySelector('#wait-card .wc-row[data-key="t967:' + id + '"]');
+      ok("(#967) the checklist has a line per step with its words, the catalog's own step first, then the services, then the window", row("catalog") && row("catalog").textContent.includes("Opening the catalog") && row("services").textContent.includes("Starting background services") && row("window").textContent.includes("Preparing the window") && row("home").textContent.includes("Reading Home") && row("pictures").textContent.includes("Drawing Home's first pictures") && row("develop").textContent.includes("Getting Develop ready") && ["catalog", "services", "window", "home"].every((id, i, a) => !i || row(a[i - 1]).compareDocumentPosition(row(id)) & Node.DOCUMENT_POSITION_FOLLOWING), document.getElementById("wait-card") && document.getElementById("wait-card").textContent);
+      ok("(#967) each line shows its state: waiting, running, done, failed", ["pictures", "home", "catalog", "develop"].every((id, i) => ent(id).state === ["waiting", "running", "done", "failed"][i]) && row("catalog").classList.contains("done") && row("develop").classList.contains("failed"));
+      ok("(#967) a step's time is its own: 62 ms for the catalog, a waiting one shows none", row("catalog").querySelector(".wc-time").textContent === "62 ms" && row("services").querySelector(".wc-time").textContent === "410 ms" && row("home").querySelector(".wc-time").textContent === "4 s" && row("develop").querySelector(".wc-time").textContent === "9 s" && row("pictures").querySelector(".wc-time").textContent === "");
       ok("(#967) a line's hover text says what the step is doing and why it can be slow", /intact/.test(row("catalog").title) && row("home").title.length > 20 && row("develop").title.length > 20, row("catalog").title);
+      ok("(#1029) the card's title is the task, \"Starting up\"", /Starting up/.test(document.querySelector("#wait-card .wc-title").textContent));
+      // nothing above the free edge moves when a warning comes and goes (splash: top-anchored, the warning at the bottom)
+      StatusCard.place("splash");
+      const cardEl2 = document.getElementById("wait-card");
+      const pos = () => [...cardEl2.querySelectorAll(".wc-title, .wc-row")].map((e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(","); }).join("|");
+      const before = pos(), top0 = Math.round(cardEl2.getBoundingClientRect().top);
+      StatusModel.put({ id: "t967:w", kind: "warning", text: "Your computer is busy, so this may take a while.", owner: "t967w" });
+      ok("(#1029) a warning joining the splash card moves neither its top edge, its title nor any row", pos() === before && Math.round(cardEl2.getBoundingClientRect().top) === top0 && cardEl2.querySelector(".wc-warning").getBoundingClientRect().top >= row("develop").getBoundingClientRect().bottom - 1, pos());
+      StatusModel.drop("t967:w");
+      ok("(#1029) ...and again when it goes", pos() === before && Math.round(cardEl2.getBoundingClientRect().top) === top0);
+      StatusCard.place("corner");
       list.update([{ id: "catalog", state: "done", ms: 62 }]);
-      ok("(#967) a step the backend does not report (Getting Develop ready) is not listed", !row("develop"), holder.textContent);
-      holder.remove();
+      ok("(#967) a step the backend does not report (Getting Develop ready) is not listed", !row("develop"), document.getElementById("wait-card").textContent);
+      list.close();
+      ok("(#1029) closing the checklist takes its rows and title out of the card", StatusModel.owned("t967").length === 0);
+      StatusModel.clock(wasClock);
       // the Slow step preview: the checklist appears at 5 s; Getting Develop ready runs to 11 s
       const menuBtn2 = document.getElementById("tab-startup");
       menuBtn2.click();
       ok("(#967) the Startup menu has a Slow step item", !!document.querySelector('[data-startup="slow"]'));
       document.querySelector('[data-startup="slow"]').click();
       await wait(4200);
-      const sh = () => document.querySelector("#sl-loading .sl-steps");
-      ok("(#967) in the Slow step preview the checklist is not up at 4 s", !!sh() && !sh().classList.contains("on"));
+      const sh = () => document.getElementById("wait-card");
+      const shOn = () => !!sh() && sh().classList.contains("on") && !sh().hidden && sh().querySelectorAll(".wc-row").length > 0;
+      ok("(#967) in the Slow step preview the checklist is not up at 4 s", typeof StatusModel !== "undefined" && !shOn());
       await wait(1300);
-      ok("(#967) ...and it fades in at 5 s", sh().classList.contains("on") && sh().querySelectorAll(".sl-step").length >= 3, sh().textContent);
+      ok("(#967) ...and it fades in at 5 s, in the splash's card", shOn() && sh().classList.contains("in-splash") && sh().querySelectorAll(".wc-row").length >= 3, sh() && sh().textContent);
       await wait(3000);
-      const dev = () => sh().querySelector('.sl-step[data-id="develop"]');
-      ok("(#967) Getting Develop ready is still running at 8.5 s", !!dev() && dev().dataset.state === "running", dev() && dev().outerHTML.slice(0, 120));
+      const dev = () => (sh() && sh().querySelector('.wc-row[data-key$=":develop"]'));
+      ok("(#967) Getting Develop ready is still running at 8.5 s", !!dev() && !dev().classList.contains("done"), dev() && dev().outerHTML.slice(0, 120));
       await wait(3600);
-      ok("(#967) ...and done by 12 s, when the preview's splash ends", !document.getElementById("sl-loading") || (dev() && dev().dataset.state === "done"), dev() && dev().dataset.state);
+      ok("(#967) ...and done by 12 s, when the preview's splash ends", !document.getElementById("sl-loading") || (dev() && dev().classList.contains("done")), dev() && dev().className);
       await wait(1500);
       ok("(#967) the Slow step preview ends with the outro", !document.getElementById("sl-loading"));
     } catch (e) {
@@ -22268,6 +22654,29 @@
     }
 
     // --- loose state is a ratchet (VS7): every top-level mutable declaration in ui/ says why it is not in the store, and the counts may only go down ---
+    // --- #1042: every action on the grid's photos takes them from ONE function (selectedPhotoPaths), never from the selected stacks' frames ---
+    section("the grid's photo actions share one selection function (#1042)", () => {
+      const src = {};
+      for (const sc of document.querySelectorAll("script[data-from]")) src[sc.getAttribute("data-from")] = sc.textContent;
+      // the functions that say which photos an action on the grid's selection takes: each must go through selectedPhotoPaths
+      const takers = { "frame-actions.js": ["gridSelectedPaths", "gridSelectedFiles"], "labels.js": ["gridLabelPaths"], "palette.js": ["paletteSelectedPaths"], "paste.js": ["pasteTargets"], "frame-flags.js": ["applyGridFlag"] };
+      const bad = [];
+      for (const [file, fns] of Object.entries(takers)) {
+        for (const fn of fns) {
+          const at = (src[file] || "").search(new RegExp(`function ${fn}\\(`));
+          if (at < 0) { bad.push(`${file}:${fn} missing`); continue; }
+          const rest = src[file].slice(at);
+          const end = rest.search(/\n\}\n/);
+          if (!/selectedPhotoPaths\(|gridSelectedPaths\(/.test(rest.slice(0, end < 0 ? rest.length : end))) bad.push(`${file}:${fn}`);
+        }
+      }
+      ok("gridSelectedPaths, gridSelectedFiles, gridLabelPaths, paletteSelectedPaths, pasteTargets and applyGridFlag each take their photos from selectedPhotoPaths", bad.length === 0, bad.join(", "));
+      // reading the selected cards is for the files that build or paint the selection and for the stack actions; a photo action's file is not among them
+      const ALLOWED = ["library-base.js", "stack-cards.js", "stack-quality.js", "frame-actions.js", "frame-flags.js", "open-photo.js", "home.js", "drawer-layout.js", "fullview.js", "collection-open.js", "collection-scan.js", "palette.js", "paste.js"];
+      const reads = Object.keys(src).filter((f) => !f.startsWith("state/") && f !== "index.html" && !f.startsWith("vendor/") && /selectedGroupings/.test(src[f]) && !ALLOWED.includes(f));
+      ok("only the allowed files read selectedGroupings (labels, scores, shortlist, export and the rest reach the photos through selectedPhotoPaths): " + ALLOWED.join(" "), reads.length === 0, reads.join(", "));
+    });
+
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
@@ -22739,6 +23148,108 @@
       }
     } catch (e) {
       results.push({ name: "overlay over the photo (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the "processing" cover in Develop (#939): the native photo steps aside, a blurred thumbnail stands in, and every way out gives it back ---
+    try {
+      const wasDevelop = onScreen("develop");
+      const prev = activeViewName();
+      const savedPath = currentDevelopPath;
+      showView("develop");
+      viewportOverlays.clear();
+      currentDevelopPath = "E:/x/a.cr3";
+      const emitP = (payload) => window.__SL_EMIT("bus://message", { topic: "processing.changed", payload, origin: "backend" });
+      const rect = () => window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_rect").slice(-1)[0]?.args;
+      const stills = () => window.__SL_CALLS.filter((c) => c.cmd === "develop_still").length;
+      const cov = () => document.getElementById("processing-cover-layer");
+      const showing = () => !!cov() && !cov().hidden;
+      const sameAsPlaceholder = () => { const v = viewportEl.getBoundingClientRect(); const r = rect(); return !!r && r.w === v.width && r.h === v.height && r.x === v.x && r.y === v.y; };
+      const closes = () => window.__SL_CALLS.filter((c) => c.cmd === "processing_close").length;
+      const fact = (extra = {}) => ({ path: "E:/x/a.cr3", label: null, gen: 1, ttl_ms: 120000, ...extra });
+      const keep = { w: viewportEl.style.width };
+      const s0 = stills();
+      const words = PROCESSING_WORDS;
+      ok("(placeholder words, in one place: the label, the setting and the x)", /working on this photo/.test(words.label) && /cover while an agent/.test(words.setting) && !!words.close && document.getElementById("processing-cover-label").textContent === words.setting);
+      try {
+        emitP(fact());
+        paintProcessing();
+        await wait(60);
+        ok("the cover is over Develop's photo with the default label, and the native photo has stepped aside", showing() && processingShown() === "develop" && cov().querySelector(".pc-label").textContent === words.label && rect().w === 0 && rect().h === 0, JSON.stringify(rect()));
+        ok("...no still is asked of the renderer: the cover brings its own picture", stills() === s0 && $("viewport-still").hidden);
+        const v = viewportEl.getBoundingClientRect(), cr = cov().getBoundingClientRect();
+        ok("...it lies over the photo's own box", Math.abs(cr.left - v.left) < 1 && Math.abs(cr.top - v.top) < 1 && Math.abs(cr.width - v.width) < 1 && Math.abs(cr.height - v.height) < 1);
+        ok("...it shows the blurred copy of the thumbnail, and takes no clicks but its x", /blur=1/.test(cov().querySelector(".pc-img").src) && getComputedStyle(cov()).pointerEvents === "none" && getComputedStyle(cov().querySelector(".pc-close")).pointerEvents === "auto" && cov().querySelector(".pc-close").title === words.close);
+        cov().querySelector(".pc-img").dispatchEvent(new Event("error"));
+        ok("a thumbnail that does not come leaves a plain dark cover with the label, never a blank", showing() && cov().querySelector(".pc-img").hidden && cov().querySelector(".pc-label").textContent.length > 0);
+        // the placeholder resized while covered: the photo comes back at the NEW size, not the remembered one
+        viewportEl.style.width = `${Math.floor(v.width / 2)}px`;
+        await wait(450); // the cover follows the box within a tick (400 ms) at the latest
+        const v2 = viewportEl.getBoundingClientRect();
+        ok("(the placeholder really was resized)", Math.abs(v2.width - v.width) > 20, `${v.width} -> ${v2.width}`);
+        ok("a placeholder resized under the cover keeps the photo aside, and the cover follows its box", rect().w === 0 && Math.abs(cov().getBoundingClientRect().width - v2.width) < 1, JSON.stringify(rect()));
+        emitP({ path: null, label: null, gen: 2, ttl_ms: 120000 });
+        await wait(60);
+        ok("the agent's end hides the cover and gives the photo back at the new size, the placeholder's own rectangle", !showing() && sameAsPlaceholder() && rect().w === v2.width, JSON.stringify(rect()));
+        viewportEl.style.width = keep.w;
+        await wait(60);
+        // each other way out gives the window back through the same function
+        const ways = {
+          "the x": () => cov().querySelector(".pc-close").click(),
+          "Esc": () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })),
+        };
+        for (const [name, go] of Object.entries(ways)) {
+          emitP(fact());
+          paintProcessing();
+          await wait(40);
+          const c0 = closes();
+          ok(`(${name}: the cover is up and the photo aside)`, showing() && rect().w === 0);
+          go();
+          await wait(60);
+          ok(`${name} closes the cover, gives the photo back at the placeholder's rectangle, and tells the backend`, !showing() && !processingUp() && sameAsPlaceholder() && closes() === c0 + 1, JSON.stringify(rect()));
+        }
+        emitP(fact());
+        paintProcessing();
+        await wait(40);
+        currentDevelopPath = "E:/x/other.cr3"; // another photo is open now
+        paintProcessing();
+        await wait(40);
+        ok("switching to another photo hides the cover and gives the photo back, with the cover still wanted", !showing() && processingUp() && sameAsPlaceholder(), JSON.stringify(rect()));
+        currentDevelopPath = "E:/x/a.cr3";
+        paintProcessing();
+        await wait(40);
+        ok("...and it is over the photo again when that photo is back", showing() && rect().w === 0);
+        showView("library");
+        paintProcessing();
+        await wait(40);
+        ok("leaving Develop hides the cover (the photo window stays hidden with the screen)", !showing() && rect().w === 0 && viewportOverlays.size === 0, JSON.stringify([...viewportOverlays.keys()]));
+        showView("develop");
+        paintProcessing();
+        await wait(40);
+        ok("...and coming back, the cover is over the photo again", showing());
+        // the setting off hides it at the next look, and the page's own clock ends one the backend never ended
+        settings = { ...(settings || {}), processing_cover: false };
+        paintProcessing();
+        await wait(40);
+        ok("turning the setting off hides the cover and gives the photo back", !showing() && sameAsPlaceholder(), JSON.stringify(rect()));
+        settings = { ...settings, processing_cover: true };
+        paintProcessing();
+        ok("...and on again, it is back while the agent still wants it", showing());
+        // the page's fallback: no end and no further fact
+        emitP(fact({ ttl_ms: 50 }));
+        await wait(5200); // ttl + the page's 5 s
+        ok("a cover the backend never ended clears itself, five seconds after the backend's own limit, and the photo is back", !showing() && !processingUp() && sameAsPlaceholder(), JSON.stringify(rect()));
+      } finally {
+        emitP({ path: null, label: null, gen: 99, ttl_ms: 120000 });
+        viewportEl.style.width = keep.w;
+        settings = { ...(settings || {}), processing_cover: true };
+        currentDevelopPath = savedPath;
+        viewportOverlays.clear();
+        syncViewportRect();
+        if (prev && prev !== "develop") showView(prev);
+        if (!wasDevelop) clearScreen("develop");
+      }
+    } catch (e) {
+      results.push({ name: "processing cover in Develop (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- Develop's Utilities card is an overlay over the photo (#681) ---

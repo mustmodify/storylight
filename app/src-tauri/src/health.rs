@@ -248,16 +248,6 @@ fn sample_event(k: SampleKey, band: Band) -> serde_json::Value {
         "mcp_calls": k.mcp_calls })
 }
 
-/// Whether the background holds read the processor load less Storylight's own share (#1008, JW 291a). On unless STORYLIGHT_HOLDS_OTHERS_ONLY
-/// is 0/off/false: off is the whole machine, as before.
-fn holds_read_others() -> bool {
-    holds_read_others_from(std::env::var("STORYLIGHT_HOLDS_OTHERS_ONLY").ok().as_deref())
-}
-
-fn holds_read_others_from(v: Option<&str>) -> bool {
-    !matches!(v.map(|s| s.trim().to_ascii_lowercase()).as_deref(), Some("0" | "off" | "false" | "no"))
-}
-
 /// The band the holds read for the processor and the band of the whole machine, when they differ: the line to log (#1008), else `None`.
 fn holds_band_note(h: &Health) -> Option<String> {
     let (holds, machine) = (h.holds_processor_score().band(), h.processor.score.band());
@@ -314,7 +304,7 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         crate::timing::queues(storylight_bus::timing::now(), lines);
 
         let mut health = mon.sample();
-        health.cpu.holds_read_others = holds_read_others(); // #1008: the holds read the machine less our own share (the pill keeps the whole machine)
+        health.cpu.holds_read_others = true; // #1008: the holds read the machine less our own share (the pill keeps the whole machine)
         let load = mon.read_load(); // #975: this thread only; a counter that fails reads None
         crate::sched_wait::flush_if_due(); // #976: the waits' roll-up, at most once a second
         crate::frame_spans::flush_if_due(); // #920: the Develop frames' roll-up, likewise
@@ -425,15 +415,6 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
 mod event_log_tests {
     use super::*;
     use storylight_metrics::{Metric, Score};
-
-    #[test]
-    fn the_holds_switch_is_on_unless_turned_off() {
-        assert!(holds_read_others_from(None));
-        assert!(holds_read_others_from(Some("1")));
-        for off in ["0", "off", "false", " OFF "] {
-            assert!(!holds_read_others_from(Some(off)), "{off}");
-        }
-    }
 
     #[test]
     fn a_line_is_written_only_when_the_holds_and_the_machine_read_different_bands() {

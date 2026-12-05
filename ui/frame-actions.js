@@ -140,17 +140,9 @@ function drawerSelectedPaths() {
   const every = openLoupeG ? openLoupeG.frames : loupeFrames;
   return every.filter((f) => frameSelection.has(f.filename)).map((f) => f.path);
 }
-/// The paths of the photos in the selected stack cards, each stack's cover first (#916).
+/// The paths of the photos an action on the grid's selection takes, each stack's cover first (#916): the picked photos that are shown now (#1042).
 function gridSelectedPaths() {
-  const out = [];
-  for (const g of groupings) {
-    if (!selectedGroupings.has(g.key)) continue;
-    const sheets = stackCardSheets(g);
-    const cover = sheets.length ? sheets[sheets.length - 1] : null;
-    if (cover) out.push(cover);
-    for (const f of g.frames) if (f.path !== cover) out.push(f.path);
-  }
-  return out;
+  return selectedPhotoPaths({ coverFirst: true });
 }
 
 /// A one-item right-click menu (#916): "Copy file path" on the preview-view's photo and on the Collections view's photos, "Copy folder path" on its
@@ -193,6 +185,7 @@ function showFrameMenu(x, y, g) {
     { label: `Move ${n} photo${n === 1 ? "" : "s"} to a new collection…`, act: "collection" },
     { label: shortlistMenuLabel(drawerLabelPaths()), act: "shortlist" },
     { label: copyPathLabel(n, openCollection && openCollection.offline), act: "copypath" },
+    { label: `Export ${plural(n, "photo")}…`, act: "export" }, // #1043
     { sep: true },
     { label: n === 1 ? "Edit this photo" : "Edit first selected", act: "edit" },
     { label: "Clear selection", act: "clear" },
@@ -220,6 +213,7 @@ function showFrameMenu(x, y, g) {
   };
   menu.querySelector('[data-mact="shortlist"]').onclick = () => { hideFrameMenu(); applyShortlist(); };
   menu.querySelector('[data-mact="copypath"]').onclick = () => { hideFrameMenu(); copyPathsToClipboard(drawerSelectedPaths()); };
+  menu.querySelector('[data-mact="export"]').onclick = () => { hideFrameMenu(); openExportScreen("selected"); };
   menu.querySelector('[data-mact="collection"]').onclick = () => {
     hideFrameMenu();
     moveToNewCollection(files, clearFrameSelection);
@@ -288,10 +282,11 @@ async function moveToNewCollection(files, afterMove) {
   }
 }
 
-/// The file names of every photo inside the selected stack cards, in the grid's order: what the grid menu moves (#717).
+/// The file names of the photos an action on the grid's selection takes (the picked photos shown now, #1042), in the grid's order: what the grid menu moves (#717).
 function gridSelectedFiles() {
+  const take = new Set(selectedPhotoPaths().map(lcPath));
   const files = [];
-  for (const g of groupings) if (selectedGroupings.has(g.key)) for (const f of g.frames) files.push(f.filename);
+  for (const g of groupings) for (const f of g.frames) if (take.has(lcPath(f.path))) files.push(f.filename);
   return files;
 }
 
@@ -932,8 +927,9 @@ function beginLoupeRename(g, loupe) {
 /// Repaint the selection outline on every card and refresh the merge bar.
 function paintGroupingSelection() {
   syncMulti();
+  const looks = stackKeysSelectedNow(); // a card looks selected while a photo of it that is shown now is picked (#1042)
   document.querySelectorAll("#library-body .grouping").forEach((el) => {
-    el.classList.toggle("selected", selectedGroupings.has(el.dataset.key));
+    el.classList.toggle("selected", looks.has(el.dataset.key));
   });
   updateGroupingMergeBar();
 }
@@ -941,7 +937,8 @@ function paintGroupingSelection() {
 function updateGroupingMergeBar() {
   if (typeof updatePasteBar === "function") updatePasteBar(); // copied settings can go on the selected stacks (#647)
   let bar = $("gmerge-bar");
-  if (selectedGroupings.size < 2) {
+  const words = selectionWords();
+  if (words.stacks < 2) {
     if (bar) bar.remove();
     return;
   }
@@ -955,11 +952,11 @@ function updateGroupingMergeBar() {
     document.body.appendChild(bar);
   }
   bar.innerHTML =
-    `<span>${plural(selectedGroupings.size, "stack")} selected</span>` +
+    `<span>${words.text} selected</span>` +
     '<button class="btn" id="do-gmerge">Merge</button>' +
     '<button class="link" id="clear-gmerge">Cancel</button>';
   $("do-gmerge").onclick = async () => {
-    await mergeAndActivate([...selectedGroupings]);
+    await mergeAndActivate([...stackKeysSelectedNow()]); // a stack action: the stacks as a whole
   };
   $("clear-gmerge").onclick = () => {
     selectedGroupings.clear();

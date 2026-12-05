@@ -427,7 +427,7 @@ tabs.library.onclick = async () => {
   showView("library"); // leaving Develop here is the way every other route out takes, so its edit (stored as it is made) stays
   if (stackOpen()) closeLoupeByUser();
   // the list, as Back from a collection shows it: the same set, and a list already on screen is left as it is
-  if (openCollection || !$("add-collection")) await renderLibraryRoot();
+  if (openCollection || !$("library-root-head")) await renderLibraryRoot();
 };
 
 // What the Library tab was before #947: from Develop or the HDR screen back to the drawer (and preview-view) that was open (#850). History's
@@ -618,8 +618,9 @@ document.addEventListener(
         select: (k) => selectedGroupings.add(k),
         deselect: (k) => selectedGroupings.delete(k),
         onChange: () => {
+          const looks = stackKeysSelectedNow(); // #1042
           nowGrid().querySelectorAll(".grouping").forEach((el) => {
-            el.classList.toggle("selected", selectedGroupings.has(el.dataset.key));
+            el.classList.toggle("selected", looks.has(el.dataset.key));
           });
           syncMulti();
           updateGroupingMergeBar();

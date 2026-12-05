@@ -128,8 +128,17 @@ function startEmptyFilter() {
   }, 1000);
 }
 
+/// Each collection's own last filter (#1044), by path key, for the session: opening another collection shows ITS filter, or none, so a shortlist
+/// filter set on one shoot never carries into the next and shows "0 of 21".
+function rememberCollectionFilter(v) {
+  if (openCollection) SL.dispatch({ type: "library.filterOf.set", key: pathKey(openCollection.path), filter: v });
+}
+/// The filter `c` was last left with, "all" when it had none.
+const filterOfCollection = (c) => SL.getState().view.library.filters[pathKey(c.path)] || "all";
+
 function setFlagFilter(v) {
   flagFilter = v;
+  rememberCollectionFilter(v);
   if (emptyFlagFilter(v)) startEmptyFilter();
   else stopEmptyFilter();
   // The grid is drawn from the stacks that pass; so is an open drawer (#591).
@@ -153,6 +162,7 @@ function applyFlagFilter() {
   if (empty) {
     const anyVisible = !!empty.querySelector(".grouping");
     empty.classList.toggle("all-filtered", !anyVisible && filterOn());
+    paintShowAll(empty, !anyVisible && filterOn() && !emptyFlagFilter(flagFilter));
     empty.classList.toggle("no-flags", emptyFlagFilter(flagFilter)); // nothing chosen: the empty state says so (index.html)
   }
   paintFilterCounts(flagCounts()); // a flag changed (or a stack arrived): the card's counts follow
@@ -162,6 +172,27 @@ function applyFlagFilter() {
     const letters = FILTER_LETTERS[flagFilter] || flagFilter;
     slCard.querySelectorAll("input[data-flag]").forEach((i) => (i.checked = String(letters).includes(i.dataset.flag)));
   }
+}
+
+/// The empty state of a filter that leaves nothing shown (#1044): says so and offers one button, "Show all N photos", which clears the
+/// filter. `want` is whether it is up.
+function paintShowAll(body, want) {
+  let box = body.querySelector(":scope > .filter-empty");
+  const total = groupings.reduce((n, g) => n + g.frames.length, 0);
+  if (!want || !total) {
+    if (box) box.remove();
+    return;
+  }
+  const label = `Show all ${total} photo${total === 1 ? "" : "s"}`;
+  if (!box) {
+    box = document.createElement("div");
+    box.className = "filter-empty";
+    box.innerHTML = `<div class="filter-empty-msg">0 of ${total} photos shown: nothing matches this filter.</div><button type="button" class="filter-empty-btn"></button>`;
+    box.querySelector("button").onclick = () => setFlagFilter("all");
+    body.appendChild(box);
+  }
+  box.querySelector(".filter-empty-msg").textContent = `0 of ${total} photos shown: nothing matches this filter.`;
+  box.querySelector("button").textContent = label;
 }
 
 /// The collection header's photo count: "312 of 1797 photos shown" while a filter is
@@ -401,14 +432,8 @@ function paintGridFlagsInPlace(onlyKeys) {
 /// Flag every frame in the given grouping keys (default: the grid selection) as
 /// pick (1), reject (-1) or clear (0), and persist. Optimistic like applyFlag.
 async function applyGridFlag(flag, keys) {
-  const sel = keys && keys.length ? keys : [...selectedGroupings];
-  if (!sel.length) return;
-  const byKey = new Map(groupings.map((g) => [g.key, g]));
-  const paths = [];
-  for (const k of sel) {
-    const g = byKey.get(k);
-    if (g) for (const f of g.frames) paths.push(f.path);
-  }
+  // the picked photos that are shown now (#1042); `keys` names cards, for a caller that flags whole cards by key
+  const paths = keys && keys.length ? [...new Set(groupings.filter((g) => keys.includes(g.key)).flatMap((g) => g.frames.map((f) => f.path)))] : selectedPhotoPaths();
   if (!paths.length) return;
   flagSet(paths, flag, "grid flag set");
   slog(`flag ${flag === 1 ? "pick" : flag === -1 ? "reject" : "clear"}: ${paths.length} frame${paths.length === 1 ? "" : "s"} (grid)`);
@@ -494,17 +519,20 @@ window.addEventListener("keydown", (e) => {
 function showGridMenu(x, y, g) {
   hideFrameMenu();
   // Right-clicking a card outside the current selection selects just it.
-  if (!selectedGroupings.has(g.key)) {
+  if (!stackKeysSelectedNow().has(g.key)) {
     selectedGroupings.clear();
     selectedGroupings.add(g.key);
     paintGroupingSelection();
     updateGroupingMergeBar();
   }
-  const n = selectedGroupings.size;
+  // What the flags take is the picked photos that are shown now (#1042): "2 stacks" while nothing of them is hidden, else the photos.
+  const words = selectionWords();
+  const n = words.stacks;
   const noun = n === 1 ? (g.count === 1 ? "photo" : "stack") : "stacks";
+  const flagWhat = words.hidden || !words.whole ? plural(words.photos, "photo") : `${n} ${noun}`;
   const items = [
-    { label: `Pick ${n} ${noun}`, act: "pick" },
-    { label: `Reject ${n} ${noun}`, act: "reject" },
+    { label: `Pick ${flagWhat}`, act: "pick" },
+    { label: `Reject ${flagWhat}`, act: "reject" },
     { label: "Unflag", act: "unflag" },
   ];
   // One card selected: it can be named from here (a single photo too, JW 2026-11-08: "name stack should only be an option for one
@@ -514,10 +542,11 @@ function showGridMenu(x, y, g) {
   // The photos inside the selected stacks, not the stacks: the same move as the drawer's frame menu (#717).
   const photos = gridSelectedFiles();
   // The shortlist is for photos: offered only when every selected card is a single photo (#873); a stack is not shortlisted as a whole.
-  const allSingles = [...selectedGroupings].every((k) => { const c = groupings.find((x) => x.key === k); return c && c.count === 1; });
+  const allSingles = [...stackKeysSelectedNow()].every((k) => { const c = groupings.find((x) => x.key === k); return c && c.count === 1; });
   items.push({ sep: true }, { label: `Move ${photos.length} photo${photos.length === 1 ? "" : "s"} to a new collection…`, act: "collection" });
   if (allSingles) items.push({ label: gridShortlistMenuLabel(gridLabelPaths()), act: "shortlist" });
   items.push({ label: copyPathLabel(gridSelectedPaths().length, openCollection && openCollection.offline), act: "copypath" });
+  items.push({ label: `Export ${plural(photos.length, "photo")}…`, act: "export" }); // #1043: the selected photos (those shown now), on the Export screen
   items.push(...removeMenuItems(photos.length));
   const menu = document.createElement("div");
   menu.id = "frame-menu";
@@ -538,6 +567,7 @@ function showGridMenu(x, y, g) {
   const shortlistBtn = menu.querySelector('[data-mact="shortlist"]');
   if (shortlistBtn) shortlistBtn.onclick = () => { hideFrameMenu(); applyGridShortlist(); };
   menu.querySelector('[data-mact="copypath"]').onclick = () => { hideFrameMenu(); copyPathsToClipboard(gridSelectedPaths()); };
+  menu.querySelector('[data-mact="export"]').onclick = () => { hideFrameMenu(); openExportScreen("selected"); };
   menu.querySelector('[data-mact="remove"]').onclick = () => {
     hideFrameMenu();
     removeFromStorylight(photos, () => {
@@ -563,7 +593,7 @@ function showGridMenu(x, y, g) {
   if (mergeBtn) mergeBtn.onclick = async () => {
     hideFrameMenu();
     try {
-      await mergeAndActivate([...selectedGroupings]);
+      await mergeAndActivate([...stackKeysSelectedNow()]);
     } catch (e) {
       alert(`Could not merge these stacks: ${e}`);
     }

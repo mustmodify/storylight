@@ -530,7 +530,7 @@ fn file_stem_as_stored(src: &str) -> String {
 /// A long edge up to this is drawn in one pass from the working image (Develop's fit view); a
 /// bigger one, or none, goes through the full-resolution tiles. The working image is half the
 /// sensor: 4096 for a 45 MP R5.
-const FIT_MAX: u32 = 4096;
+pub(crate) const FIT_MAX: u32 = 4096;
 
 /// A photo developed: its pixels and what goes into the file besides them.
 pub struct Developed {
@@ -683,9 +683,37 @@ fn source_thumbnail_is_black(src: &str) -> bool {
 /// The engine keeps the photo between windows ([`Kept`]): a window of the photo the last one drew,
 /// with the same stored edit, skips the raw decode and the upload.
 pub fn develop_window(cat: &Catalog, src: &str, win: [f32; 4], max_edge: u32, cancel: &CancelFlag) -> Result<storylight_pipeline::ExportImage, Failure> {
+    let ready = crate::stored_edit(cat, src).map_err(failed)?.is_some_and(|e| e.trained_denoise) && crate::decodes_as_raw(Path::new(src)) && crate::deep_export::is_ready(src);
+    develop_window_with(
+        cat,
+        src,
+        win,
+        max_edge,
+        cancel,
+        ready,
+        // a window never MAKES the denoise (a 1:1 peek must not start a model run): a result that is there, else the picture as before
+        &mut |s, on, cancel| crate::deep_export::prepare(s, on, crate::deep_export::Use::IfReady, cancel, &mut |_, _| true),
+        &mut |s, removals, vp| crate::fills_job::apply_to_export(s, removals, vp),
+    )
+}
+
+/// [`develop_window`] with its two steps handed in (the app's own, or a test's stand-ins): `deep_ready` says the photo's Trained-denoise frame is in
+/// the cache (it is part of what the kept engine's key says), `deep_of` fetches it, `fills` puts the photo's Remove fills on the engine. A window
+/// has what the full render has (#1039): the denoised frame first, then the fills made from and drawn on it, as [`develop_with_deep`] orders them.
+pub(crate) fn develop_window_with(
+    cat: &Catalog,
+    src: &str,
+    win: [f32; 4],
+    max_edge: u32,
+    cancel: &CancelFlag,
+    deep_ready: bool,
+    deep_of: &mut dyn FnMut(&str, bool, &CancelFlag) -> Result<Option<Arc<dyn storylight_pipeline::deep::DeepSource>>, Failure>,
+    fills: &mut dyn FnMut(&str, &[serde_json::Value], &mut storylight_pipeline::Viewport) -> anyhow::Result<()>,
+) -> Result<storylight_pipeline::ExportImage, Failure> {
     let gen = KEPT_GEN.load(SeqCst);
     let edit = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
-    let key = format!("{}\n{}", storylight_ingest::pathkey::canon(src), serde_json::to_string(&edit).map_err(failed)?);
+    // the denoised frame being there or not is part of what is on the engine: a window drawn before it existed is not the one after
+    let key = format!("{}\n{}|deep={}", storylight_ingest::pathkey::canon(src), serde_json::to_string(&edit).map_err(failed)?, if deep_ready { "ready" } else { "none" });
     // What the last window left: this photo as it is now (draw on it, no decode), or not. The decode below runs BEFORE the engine is taken, so a
     // window waiting for the engine has its pixels ready and the engine is held only for the draw.
     let reusable_guess = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|k| k.key == key && k.vp.lost().is_none());
@@ -716,6 +744,28 @@ pub fn develop_window(cat: &Catalog, src: &str, win: [f32; 4], max_edge: u32, ca
             // As Develop shows it: a raw's lens correction goes on too.
             vp.set_lens_profile(raw_photo.then(|| crate::lens::profile_for_choice(cat, src, edit.lens_correction)).flatten());
             crate::apply_edit(&mut vp, &edit);
+            // The denoised frame first (the fills are made from it), then the fills. Neither may take the 100% view away: a frame that cannot come in
+            // or a fill that cannot be made is logged and the window is drawn without it (an export keeps its hard error).
+            if deep_ready {
+                match deep_of(src, edit.trained_denoise, cancel) {
+                    Ok(Some(source)) => {
+                        vp.set_deep_source(Some(source));
+                        let settled = vp.settle_deep().and_then(|_| if vp.deep_base_applied() { Ok(()) } else { Err(anyhow::anyhow!("the denoised picture is not this photo's (its size differs)")) });
+                        if let Err(e) = settled {
+                            vp.set_deep_source(None);
+                            crate::applog::warn("export", &format!("{src}: the 100% window is drawn without the Trained denoise: {e:#}"));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(Failure::Cancelled) => return Err(anyhow::Error::new(Cancelled)),
+                    Err(Failure::Failed(why)) => crate::applog::warn("export", &format!("{src}: the 100% window is drawn without the Trained denoise: {why}")),
+                }
+            }
+            if !edit.removals.is_empty() {
+                if let Err(e) = fills(src, &edit.removals, &mut vp) {
+                    crate::applog::warn("export", &format!("{src}: the 100% window is drawn without the Remove fills: {e:#}"));
+                }
+            }
         }
         // the 100% window of preview-view and full-view (#711): RCD when Settings > Image quality says so
         vp.demosaic_method = demosaic_for(cat.settings().rcd_preview_view);
@@ -1082,7 +1132,7 @@ fn with_photo_as<T>(
     let (decoded, note) = decode_with(
         who,
         || crate::decodes::app_peek(src, profile.as_deref()),
-        || who.filter(|_| crate::ranked_gate::ranked_on()).and_then(|w| tauri::async_runtime::block_on(crate::tasks::acquire_as(crate::tasks::Resource::GpuDecode, w, Some(src)))),
+        || who.and_then(|w| tauri::async_runtime::block_on(crate::tasks::acquire_as(crate::tasks::Resource::GpuDecode, w, Some(src)))),
         || crate::decode_guarded(src, profile.as_deref(), cancel, true),
     );
     if let Some(note) = note {
@@ -1590,6 +1640,13 @@ pub const EXPORT_LONG_EDGE_MAX: u32 = 20_000;
 /// when it is unset or relative ("Choose a folder to export into.": the UI asks for one first)
 /// or inside the photo library (an export never lands among the originals).
 fn export_dest(cat: &Catalog, out_dir: Option<&str>) -> Result<PathBuf, String> {
+    let dest = export_dest_path(cat, out_dir)?;
+    std::fs::create_dir_all(&dest).map_err(|e| format!("Could not create the folder {}: {e}", dest.display()))?;
+    Ok(dest)
+}
+
+/// [`export_dest`]'s checks without making the folder (the room check reads the volume before anything is made, #1050).
+pub(crate) fn export_dest_path(cat: &Catalog, out_dir: Option<&str>) -> Result<PathBuf, String> {
     let dest = PathBuf::from(out_dir.map(str::trim).filter(|d| !d.is_empty()).unwrap_or(cat.settings().export_folder.trim()));
     if !dest.is_absolute() {
         return Err("Choose a folder to export into.".into());
@@ -1597,7 +1654,6 @@ fn export_dest(cat: &Catalog, out_dir: Option<&str>) -> Result<PathBuf, String> 
     crate::mcp::refuse_library_dir(cat, &dest).map_err(|_| {
         format!("The export folder {} is inside the photo library. Choose a folder outside it: an export could replace an original.", dest.display())
     })?;
-    std::fs::create_dir_all(&dest).map_err(|e| format!("Could not create the folder {}: {e}", dest.display()))?;
     Ok(dest)
 }
 
@@ -1653,6 +1709,8 @@ pub fn start_export(cat: Arc<Catalog>, paths: Vec<String>, out_dir: Option<&str>
     if paths.is_empty() {
         return Err("Choose at least one photo to export.".into());
     }
+    // Is there room? Asked before the folder is made or a task started, by the user's Export and Claude's alike (#1050): the same sentence both ways.
+    crate::export_room::refuse_if_no_room(&cat, &paths, &export_dest_path(&cat, out_dir)?, long_edge)?;
     let dest_dir = export_dest(&cat, out_dir)?;
     let label = match paths.as_slice() {
         [one] => format!("Export {}", crate::applog::base(one)),
@@ -1915,6 +1973,64 @@ mod tests {
         drop(own);
     }
 
+    /// The look fingerprint of the cache's own path (#1038): synthetic pictures made in code, each developed through `develop_photo` (a stored edit,
+    /// the fit branch) at 256 px as the rendered-picture cache draws them, hashed at 8 bits and compared with `LOOK_TABLE` beside `RENDER_VERSION`
+    /// (`crates/ingest/src/rendered.rs`). A difference means the look changed: raise `RENDER_VERSION` and update the table. The raw path has its
+    /// own (`crates/pipeline/src/tests/look_fingerprint.rs`).
+    #[test]
+    fn the_cache_path_look_matches_the_fingerprint_table() {
+        let _own = engine_test_lock();
+        if skip_without_gpu() {
+            return;
+        }
+        let f = fixture("look");
+        let ramp = f.dir.join("ramp.png");
+        image::RgbImage::from_fn(600, 400, |x, y| {
+            let v = (x * 255 / 599) as u8;
+            image::Rgb([v, (v as u32 * (400 - y) / 400) as u8, v / 2])
+        })
+        .save(&ramp)
+        .unwrap();
+        let chart = f.dir.join("chart.png");
+        image::RgbImage::from_fn(600, 400, |x, y| {
+            let (px, py) = (x * 8 / 600, y * 8 / 400);
+            image::Rgb([((px * 37 + py * 11) % 8 * 36) as u8, ((px * 5 + py * 29) % 8 * 36) as u8, ((px * 13 + py * 3) % 8 * 36) as u8])
+        })
+        .save(&chart)
+        .unwrap();
+        let edits: &[(&str, &str)] = &[
+            ("defaults", ""),
+            ("exposure+1", r#"{"exposure":1.0}"#),
+            ("hsl", r#"{"hsl_hue_red":50,"hsl_sat_green":40,"hsl_lum_blue":-30}"#),
+            ("mask", r#"{"masks":[{"id":"m1","name":"m","amount":100,"components":[{"op":"add","kind":"linear","x0":0,"y0":0,"x1":100,"y1":0}],"local":{"exposure":1.0}}]}"#),
+            ("crop", r#"{"crop_left":0.1,"crop_right":0.3,"crop_top":0.2,"crop_bottom":0.1}"#),
+        ];
+        let mut rows = Vec::new();
+        for (frame, path) in [("ramp", &ramp), ("chart", &chart)] {
+            let src = storylight_ingest::pathkey::canon(&path.to_string_lossy());
+            for (name, json) in edits {
+                if json.is_empty() {
+                    let _ = f.cat.develop_set(&src, "{}");
+                } else {
+                    f.cat.develop_set(&src, json).unwrap();
+                }
+                let dev = develop_photo(&f.cat, &src, Some(256), &CancelFlag::default(), &mut no_progress()).unwrap_or_else(|e| panic!("{frame}/{name}: {}", e.message()));
+                rows.push((format!("app/{frame}/{name}"), storylight_ingest::rendered::look_hash(dev.image.w, dev.image.h, &dev.image.rgb)));
+            }
+        }
+        // the edits really move the picture: every row of a frame differs from the others, or the test would pass whatever the shaders did
+        for frame in ["ramp", "chart"] {
+            let mine: Vec<&String> = rows.iter().filter(|(n, _)| n.starts_with(&format!("app/{frame}/"))).map(|(_, h)| h).collect();
+            let mut unique = mine.clone();
+            unique.sort();
+            unique.dedup();
+            assert_eq!(unique.len(), mine.len(), "{frame}: two edits drew the same picture, so one of them does nothing here");
+        }
+        if let Some(why) = storylight_ingest::rendered::look_mismatch(&rows, "cache path") {
+            panic!("{why}");
+        }
+    }
+
     /// The whole path on a JPEG source: the stored edit's crop sets the size, the flag is in the
     /// file, the engine is kept for the next export, and a second export never replaces the first.
     #[test]
@@ -1939,6 +2055,35 @@ mod tests {
         let b = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, None, &cancel, &mut no_progress()).expect("exported again");
         assert_eq!(b.path.file_name().unwrap(), "IMG_0001-2.jpg", "the first file is left alone");
         assert_eq!(std::fs::read(&a.path).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// #1050's measurement, not a check: `STORYLIGHT_1050_PHOTOS` names copies (a ";"-separated list of files, from E:\random), `STORYLIGHT_1050_OUT` a folder for the
+    /// CSV. Each photo is exported with its default edit at the original size, 2048 and 1024; one line per export: name, kind, width, height, bytes. Run it with
+    /// `--ignored`; it needs the GPU and writes only into the temp folder and the CSV.
+    #[test]
+    #[ignore]
+    fn measure_export_bytes_per_pixel_1050() {
+        let _own = engine_test_lock();
+        if skip_without_gpu() {
+            return;
+        }
+        let (Ok(list), Ok(out)) = (std::env::var("STORYLIGHT_1050_PHOTOS"), std::env::var("STORYLIGHT_1050_OUT")) else { return };
+        let f = fixture("measure1050");
+        let mut csv = String::from("photo,edge,width,height,bytes\n");
+        for p in list.split(';').filter(|p| !p.is_empty()) {
+            let src = storylight_ingest::pathkey::canon(p);
+            for edge in [None, Some(2048u32), Some(1024u32)] {
+                let _ = std::fs::remove_dir_all(&f.dest);
+                std::fs::create_dir_all(&f.dest).unwrap();
+                let name = Path::new(p).file_name().unwrap().to_string_lossy().into_owned();
+                match export_photo(&f.cat, &src, &f.dest, JPEG_QUALITY, edge, &CancelFlag::default(), &mut no_progress()) {
+                    Ok(e) => csv.push_str(&format!("{name},{},{},{},{}\n", edge.map_or("original".to_string(), |e| e.to_string()), e.width, e.height, e.bytes)),
+                    Err(_) => csv.push_str(&format!("{name},{},failed,,\n", edge.map_or("original".to_string(), |e| e.to_string()))),
+                }
+            }
+        }
+        std::fs::write(Path::new(&out).join("bytes-per-pixel.csv"), csv).unwrap();
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 

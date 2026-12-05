@@ -3502,6 +3502,12 @@ impl Viewport {
         }];
         let t_render = Instant::now();
         self.render()?;
+        // a deep-denoised photo: that draw built a new 100 % window that waits for the denoised texels (#1039): settle it and draw again over it,
+        // as the tiles of `export_rgb8` do
+        if self.deep.is_some() && !self.deep_settled() {
+            self.settle_deep()?;
+            self.render()?;
+        }
         let render_ms = t_render.elapsed().as_secs_f64() * 1e3;
         let t_read = Instant::now();
         let pixels = self.read_offscreen()?;
@@ -6137,6 +6143,7 @@ mod tests {
 
     mod lens_correction;
     mod float_raw;
+    mod look_fingerprint;
     mod non_raw_open;
     mod raw_reads;
     mod slider_strips;
@@ -8554,6 +8561,51 @@ mod tests {
         assert!(vp.export_window_rgb8([0.5, 0.5, 0.0, 0.2]).is_err(), "an empty window is refused");
         let edge = vp.export_window_rgb8([0.9, 0.9, 0.5, 0.5]).expect("a window off the edge is cut at the edge");
         assert_eq!((edge.w, edge.h), (fw - (0.9 * fw as f32).floor() as u32, fh - (0.9 * fh as f32).floor() as u32));
+    }
+
+    /// A deep source that hands any window, and the working image of `w` x `h`, a flat red (camera RGB 1, 0, 0).
+    struct RedAnywhere(u32, u32);
+    impl crate::deep::DeepSource for RedAnywhere {
+        fn window(&self, rect: [u32; 4]) -> Option<std::sync::Arc<Vec<u16>>> {
+            let n = rect[2] as usize * rect[3] as usize;
+            Some(std::sync::Arc::new((0..n).flat_map(|_| [0x3c00u16, 0, 0, 0x3c00]).collect()))
+        }
+        fn base(&self) -> Option<(u32, u32, std::sync::Arc<Vec<u16>>)> {
+            let n = self.0 as usize * self.1 as usize;
+            Some((self.0, self.1, std::sync::Arc::new((0..n).flat_map(|_| [0x3c00u16, 0, 0, 0x3c00]).collect())))
+        }
+    }
+
+    /// #1039: the 100% window of a photo with a deep-denoised frame shows the frame's texels, not the demosaic: the draw that builds the window
+    /// waits for the texels, so the window settles them and draws again (as the tiles of a full export do). Without a source the same window
+    /// is the demosaic, so the red is the source's.
+    #[test]
+    fn the_export_window_shows_the_deep_texels() {
+        let Ok(mut vp) = Viewport::new_offscreen(1024, 1024, wgpu::TextureFormat::Rgba8Unorm) else {
+            crate::tests::no_gpu("GPU adapter");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(2048)).expect("load");
+        let mean = |img: &ExportImage| -> [f64; 3] {
+            let n = (img.w * img.h) as f64;
+            let mut m = [0.0f64; 3];
+            for p in img.rgb.chunks_exact(3) {
+                for c in 0..3 {
+                    m[c] += p[c] as f64 / n;
+                }
+            }
+            m
+        };
+        let plain = mean(&vp.export_window_rgb8([0.25, 0.25, 0.25, 0.25]).expect("window"));
+        assert!(!(plain[0] > 200.0 && plain[1] < 40.0 && plain[2] < 40.0), "the control is not red: {plain:?}");
+        let (bw, bh) = vp.export_frame_size().map(|(w, h)| (w / 2, h / 2)).expect("a frame"); // the working image is the 2 x 2 mean of the frame
+        vp.set_deep_source(Some(std::sync::Arc::new(RedAnywhere(bw, bh))));
+        vp.settle_deep().expect("the working image takes the source's base");
+        let deep = mean(&vp.export_window_rgb8([0.25, 0.25, 0.25, 0.25]).expect("window with the source"));
+        assert!(deep[0] > 200.0 && deep[1] < 40.0 && deep[2] < 40.0, "the window shows the source's red, not the demosaic: {deep:?}");
+        // a second window, elsewhere: the same
+        let again = mean(&vp.export_window_rgb8([0.5, 0.5, 0.25, 0.25]).expect("another window"));
+        assert!(again[0] > 200.0 && again[1] < 40.0 && again[2] < 40.0, "{again:?}");
     }
 
     /// #650: an 8-bit grey picture `w` x `h` (`grey(x, y)` a byte) developed with these Highlights

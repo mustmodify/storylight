@@ -682,8 +682,9 @@ fn index_pool() -> &'static rayon::ThreadPool {
 /// the shared pool would keep a just-opened collection on "Grouping 0/N"
 /// until the chore was nearly done. These threads run at the lowest OS
 /// priority, in background mode. (The app's chores run on the work queue, which holds a
-/// collection's jobs back while a scan of it runs; this pool serves the library's own
-/// passes, the examples' and the tests'.)
+/// collection's jobs back while a scan of it runs. The library's own passes that ran here were deleted (#1047); what is left
+/// of the pool is the tests', which pin the claim machinery's thread priority and its rayon-join deadlock.)
+#[cfg(test)]
 fn chore_pool() -> &'static rayon::ThreadPool {
     use std::sync::OnceLock;
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
@@ -886,14 +887,20 @@ fn end_background_mode() {
     }
 }
 
-/// Whether the calling thread is in background mode (its I/O priority is lowered).
+/// Whether the calling thread is in background mode (its I/O priority is lowered): read from the OS, as its memory priority below the
+/// normal one (5; background mode makes it 1, and its I/O priority 0). Not from the thread's CPU priority: that reading is relative to the
+/// process's class, so in an Idle-class process (a test run at low priority, #1007) background mode reads 0 there, and the memory and I/O
+/// priorities are the same at every class (measured at Normal, BelowNormal, Idle).
 #[cfg(windows)]
-pub(crate) fn in_background_mode() -> bool {
-    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_LOWEST};
-    // SAFETY: as in begin_background_mode.
-    let p = unsafe { GetThreadPriority(GetCurrentThread()) };
-    // Background mode reports a priority below the lowest ordinary one (idle, -15).
-    p < THREAD_PRIORITY_LOWEST.0
+#[doc(hidden)]
+pub fn in_background_mode() -> bool {
+    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadInformation, ThreadMemoryPriority, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_NORMAL};
+    let mut info = MEMORY_PRIORITY_INFORMATION::default();
+    // SAFETY: GetCurrentThread is a pseudo-handle to the calling thread; `info` is the size the class asks for.
+    let read = unsafe {
+        GetThreadInformation(GetCurrentThread(), ThreadMemoryPriority, &mut info as *mut _ as *mut core::ffi::c_void, std::mem::size_of::<MEMORY_PRIORITY_INFORMATION>() as u32)
+    };
+    read.is_ok() && info.MemoryPriority.0 < MEMORY_PRIORITY_NORMAL.0
 }
 
 #[cfg(not(windows))]
@@ -905,7 +912,8 @@ fn begin_background_mode() -> bool {
 fn end_background_mode() {}
 
 #[cfg(not(windows))]
-pub(crate) fn in_background_mode() -> bool {
+#[doc(hidden)]
+pub fn in_background_mode() -> bool {
     false
 }
 
@@ -1826,76 +1834,12 @@ fn preview_full_rgb_inner(p: &Path) -> Option<image::RgbImage> {
     }
 }
 
-/// Read image stats for the media files directly under `dir` not in `skip`
-/// (canonical paths whose stored stats are current), on the lowest-priority chore
-/// pool ([`chore_pool`]; the app queues the same work on the work queue). Mirrors [`read_exif_under`]. A frame already measured is read from its
-/// analysis record; one whose stats aren't current is measured from its cached
-/// thumbnail; only a frame with neither is decoded (once, measuring the rest
-/// too). Returns `(canonical, stats)`.
-pub fn image_stats_under(
-    dir: &str,
-    skip: &std::collections::HashSet<String>,
-) -> Vec<(String, ImageStats)> {
-    image_stats_under_with(dir, skip, &FrameHooks::NONE)
-}
-
-/// As [`image_stats_under`], running `hooks` around each frame.
-pub fn image_stats_under_with(
-    dir: &str,
-    skip: &std::collections::HashSet<String>,
-    hooks: &FrameHooks,
-) -> Vec<(String, ImageStats)> {
-    let todo = media_under(dir, skip);
-    (hooks.total)(todo.len());
-    if todo.is_empty() {
-        return Vec::new();
-    }
-    let done = std::sync::atomic::AtomicUsize::new(0);
-    chore_pool().install(|| {
-        todo.par_iter()
-            .filter_map(|p| {
-                (hooks.before)();
-                let key = storylight_ingest::pathkey::key_from_path(p);
-                let want = analysis::Want { stats: true, blown: true, subjects: true, ..Default::default() };
-                let stats = analysis::measure(p, want).stats.map(|s| (key, s));
-                (hooks.after)(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
-                stats
-            })
-            .collect()
-    })
-}
-
-/// Measure every media file directly under `dir` with one preview decode each
-/// (thumbnail, sharpness, stats, rank inputs; #165), skipping frames already
-/// measured. Run right after an import, while the copied bytes are still in the
-/// OS file cache, so opening the collection afterwards finds everything stored.
-/// On the chore pool. Returns how many frames it looked at.
-pub fn analyse_folder(dir: &str) -> usize {
-    analyse_folder_with(dir, &FrameHooks::NONE)
-}
-
-/// As [`analyse_folder`], running `hooks` around each frame.
-pub fn analyse_folder_with(dir: &str, hooks: &FrameHooks) -> usize {
-    let paths = media_under(dir, &Default::default());
-    (hooks.total)(paths.len());
-    let want = analysis::Want { sharp: true, stats: true, blown: true, subjects: true };
-    let done = std::sync::atomic::AtomicUsize::new(0);
-    chore_pool().install(|| {
-        paths.par_iter().for_each(|p| {
-            (hooks.before)();
-            analysis::measure(p, want);
-            (hooks.after)(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
-        })
-    });
-    paths.len()
-}
-
 // ------------------------------------------------------------- sharpness score
 
 /// What the quality pass and the MCP metrics read for a frame: its sharpness
 /// and the rank's tone inputs, from the analysis record (decoding only a frame
 /// nothing has measured yet). The person and face detectors run in the quality
-/// pass (`detect`), the image-stats chore, the post-import `analyse_folder`, and
+/// pass (`detect`), the image-stats chore, and
 /// the Analysis view and MCP `frame_analysis_get` (through
 /// `presenter::FrameFacts::gather`, which asks for them): the last two are
 /// actions, so they can wait ~0.35 s a frame for them, or for a chore holding the
@@ -2688,51 +2632,12 @@ pub fn put_subjects_probe(path: &str, s: subjects::Subjects) -> bool {
     analysis::put_subjects(Path::new(path), s)
 }
 
-/// Overall quality for every frame in a collection: the worst issue wins.
-/// Every frame is judged alone; [`collection_quality_in_stacks`] weighs closed
-/// eyes against the frames beside them.
-pub fn collection_quality(dir: &str) -> std::collections::BTreeMap<String, FrameQuality> {
-    collection_quality_in_stacks(dir, &[], &FrameHooks::NONE)
-}
-
 /// One frame of a stack, for judging it in its burst: its file name and its
 /// capture time, unix seconds (`None` until the catalog has read it).
 pub type StackFrame = (String, Option<i64>);
 
-/// As [`collection_quality`], with the collection's `stacks`: a frame in a stack
-/// is judged in its burst (the stack's frames a second or less apart,
-/// [`rubric::face::burst_at`]), so lowered lids held across the burst are a
-/// pose and a brief blink is penalised; a frame in no stack, or with no
-/// neighbours, is judged alone. Runs `hooks` around each frame measured. Runs
-/// on the chore pool. The burst reads only
-/// what the frames' records hold: no decode beyond the per-frame one.
-pub fn collection_quality_in_stacks(
-    dir: &str,
-    stacks: &[Vec<StackFrame>],
-    hooks: &FrameHooks,
-) -> std::collections::BTreeMap<String, FrameQuality> {
-    use std::sync::atomic::Ordering::Relaxed;
-    let paths = media_under(dir, &Default::default());
-    (hooks.total)(paths.len());
-    let done = std::sync::atomic::AtomicUsize::new(0);
-
-    let measured: std::collections::BTreeMap<String, analysis::Measured> = chore_pool().install(|| {
-        paths
-            .par_iter()
-            .filter_map(|p| {
-                (hooks.before)();
-                let name = p.file_name()?.to_string_lossy().into_owned();
-                let m = quality_inputs(p, true);
-                (hooks.after)(done.fetch_add(1, Relaxed) + 1);
-                Some((name, m))
-            })
-            .collect()
-    });
-    quality_in_stacks(&measured, stacks)
-}
-
 /// Each measured frame's quality, judged in its burst when one of `stacks`
-/// holds it (see [`collection_quality_in_stacks`]).
+/// holds it (a frame in no stack, or with no neighbours, is judged alone).
 fn quality_in_stacks(
     measured: &std::collections::BTreeMap<String, analysis::Measured>,
     stacks: &[Vec<StackFrame>],
@@ -2773,7 +2678,7 @@ pub fn measure_frame(path: &Path) -> Measured {
 /// time by whoever runs the jobs (the work queue's workers). It hands back each
 /// frame's quality as soon as it is final: a stack's frames together when the
 /// last of them is recorded (a burst is judged from the stack's own records, so
-/// that is the same answer [`collection_quality_in_stacks`] gives), a frame in no
+/// that is the same answer [`quality_in_stacks`] gives), a frame in no
 /// stack alone.
 pub struct QualityPass {
     measured: std::collections::BTreeMap<String, Measured>,
@@ -3397,31 +3302,9 @@ mod frame_hook_tests {
         let t = |n: usize| {
             counted.store(n, SeqCst);
         };
-        let b = || {
-            before.fetch_add(1, SeqCst);
-        };
         let a = |n: usize| {
             last.fetch_max(n, SeqCst);
         };
-        let hooks = FrameHooks { total: &t, before: &b, after: &a };
-        let reset = || {
-            before.store(0, SeqCst);
-            last.store(0, SeqCst);
-            counted.store(0, SeqCst);
-        };
-        let seen = |pass: &str| {
-            assert_eq!((counted.load(SeqCst), before.load(SeqCst), last.load(SeqCst)), (3, 3, 3), "{pass}: counted 3, throttle before each frame, progress to 3 of 3")
-        };
-
-        assert_eq!(image_stats_under_with(&dir, &none, &hooks).len(), 3);
-        seen("stats");
-        reset();
-        assert_eq!(collection_quality_in_stacks(&dir, &[], &hooks).len(), 3);
-        seen("quality");
-        reset();
-        assert_eq!(analyse_folder_with(&dir, &hooks), 3);
-        seen("analysis");
-        reset();
         read_exif_under_with(&dir, &none, &t, &a);
         assert_eq!((counted.load(SeqCst), before.load(SeqCst), last.load(SeqCst)), (3, 0, 3), "exif: count and progress, no throttle on the shared index pool");
     }
@@ -3498,7 +3381,8 @@ mod quality_pass_tests {
         assert!(pass.is_done());
         assert!(pass.record(&names[0], m(&names[0])).is_empty(), "a frame recorded twice changes nothing");
 
-        let whole = collection_quality_in_stacks(&dir, &stacks, &FrameHooks::NONE);
+        let measured: std::collections::BTreeMap<String, Measured> = names.iter().map(|n| (n.clone(), m(n))).collect();
+        let whole = quality_in_stacks(&measured, &stacks);
         assert_eq!(out.len(), whole.len());
         for (n, q) in &whole {
             let got = &out[n];
@@ -3554,6 +3438,36 @@ mod measure_many_tests {
 #[cfg(all(test, windows))]
 mod background_mode_tests {
     use super::*;
+
+    /// #1007: the decision `subjects` makes from it (an action, not in background mode, goes ahead of the chores; a chore thread does not)
+    /// is the one the CPU-priority reading gave before, in a process of the Normal class, where that reading is an absolute one; and it
+    /// is made the same in any class (the reading it replaces was `GetThreadPriority < LOWEST`, which in an Idle-class process said
+    /// "an action" for a chore thread).
+    #[test]
+    fn what_subjects_decides_from_background_mode_is_the_old_decision_in_a_normal_class_process() {
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, GetPriorityClass, GetThreadPriority, NORMAL_PRIORITY_CLASS, THREAD_PRIORITY_LOWEST};
+        let old = || unsafe { GetThreadPriority(GetCurrentThread()) < THREAD_PRIORITY_LOWEST.0 };
+        let normal_class = unsafe { GetPriorityClass(GetCurrentProcess()) } == NORMAL_PRIORITY_CLASS.0;
+        if !normal_class {
+            eprintln!("the comparison with the old CPU-priority reading is made only in a Normal-class process (it is class-relative); the decision itself is checked below");
+        }
+        std::thread::spawn(move || {
+            let urgent = |_: ()| !in_background_mode();
+            assert!(urgent(()), "an action thread is urgent");
+            if normal_class {
+                assert_eq!(urgent(()), !old(), "as the old reading decided");
+            }
+            let guard = BackgroundMode::begin();
+            assert!(!urgent(()), "a chore thread in background mode is not urgent");
+            if normal_class {
+                assert_eq!(urgent(()), !old(), "as the old reading decided");
+            }
+            drop(guard);
+            assert!(urgent(()), "and an action again once out of it");
+        })
+        .join()
+        .unwrap();
+    }
 
     /// MSG-48: the guard puts the thread in background mode and takes it out again, back to
     /// the priority it had. Run on a thread of its own: it changes the thread's priority.

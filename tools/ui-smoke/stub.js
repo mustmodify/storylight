@@ -138,6 +138,7 @@ const CANNED = {
     rcd_export: true,
     store_auto_training: true,
     show_flag_in_preview: true,
+    processing_cover: true,
     advance_on_flag: false,
     border_flagged: 2,
     border_selected: 3,
@@ -180,6 +181,7 @@ const CANNED = {
   library_shortlist: [], // #839: the canonical paths on the collection's shortlist; a check sets __SL_CANNED.library_shortlist
   library_dims: {},
   export_name_clashes: 0, // #954: how many of the export's names are already in the folder; a check sets __SL_CANNED.export_name_clashes
+  export_room: null, // #1050: {need, avail, fits, line} for the export's photos, folder and size, or null; a check sets window.__SL_EXPORT_ROOM(args)
   export_status: null, // #954: the running export's progress
   photo_export_run: 7, // #954: the export task's id
   library_crops: {}, // #880: the edits that change a photo's shape, [l, t, r, b, quarter turns] by path; a check sets __SL_CANNED.library_crops
@@ -395,6 +397,9 @@ window.__TAURI__ = {
       }
       // crop_hints (#758): answers after __SL_CROP_DELAY ms when a check sets it
       if (cmd === "crop_hints" && window.__SL_CROP_DELAY) return new Promise((r) => setTimeout(() => r(CANNED.crop_hints), window.__SL_CROP_DELAY));
+      if (cmd === "export_room" && window.__SL_EXPORT_ROOM) { // #1050: the room check; a check sets __SL_EXPORT_ROOM(args) -> the answer (or a promise of it)
+        try { return Promise.resolve(window.__SL_EXPORT_ROOM(args)); } catch (e) { return Promise.reject(e); }
+      }
       if (cmd === "dev_overview" && window.__SL_DEV_OVERVIEW) {
         try { return Promise.resolve(window.__SL_DEV_OVERVIEW(args)); } catch (e) { return Promise.reject(e); }
       }

@@ -122,21 +122,44 @@ pub(crate) fn put_current_for_test(cat: &Catalog, path: &str, jpeg: &[u8]) {
     rendered_last_set(path, &key);
 }
 
-/// The stored edit as the cache keys it: the Develop JSON as saved, or empty for none.
-fn stored_text(cat: &Catalog, path: &str) -> String {
-    let json = cat.develop_get(path).ok().flatten().map(|(json, _)| json).unwrap_or_default();
-    if !storylight_ingest::is_raw_path(std::path::Path::new(path)) {
-        return json;
-    }
-    // A raw's picture depends on whether its lens correction is on (#688): an unedited photo follows the setting,
-    // so flipping the setting must not find the old picture.
-    let own = serde_json::from_str::<crate::DevelopEdit>(&json).ok().and_then(|e| e.lens_correction);
-    format!("{json}|lens={}", crate::lens::wanted(cat, own))
+/// Whether the photo's Trained-denoise frame is in `cache` now: the render is drawn from it when it is, and without it when it is not
+/// (`Use::IfReady`), so the picture differs with it (#1038, FPA item c).
+fn deep_ready_in(cache: &storylight_ingest::deepcache::DeepCache, path: &str) -> bool {
+    crate::deep_worker::key_for(std::path::Path::new(path)).map(|k| cache.has(&k)).unwrap_or(false)
 }
 
-/// A rendered picture's key for `path` as it is now (its file and its stored edit).
+/// What a picture is made with that is not in the file or the edit's JSON (#1038), as text the key hashes: a raw's lens correction (#688: an
+/// unedited photo follows the setting), whether its Trained-denoise frame is ready when the edit asks for one, and, for a size past the fit
+/// branch (which draws with the demosaic setting; the fit branch never chooses one), the demosaic setting in force.
+fn look_context(lens: Option<bool>, deep: Option<bool>, rcd: Option<bool>) -> String {
+    let mut out = String::new();
+    if let Some(l) = lens {
+        out += &format!("|lens={l}");
+    }
+    if let Some(d) = deep {
+        out += &format!("|deep={}", if d { "ready" } else { "none" });
+    }
+    if let Some(r) = rcd {
+        out += &format!("|rcd={r}");
+    }
+    out
+}
+
+/// The stored edit as the cache keys it: the Develop JSON as saved, or empty for none, and what the picture is made with beyond it
+/// ([`look_context`]) for a picture `long_edge` pixels long.
+fn stored_text(cat: &Catalog, path: &str, long_edge: u32) -> String {
+    let json = cat.develop_get(path).ok().flatten().map(|(json, _)| json).unwrap_or_default();
+    let raw = storylight_ingest::is_raw_path(std::path::Path::new(path));
+    let edit = serde_json::from_str::<crate::DevelopEdit>(&json).ok();
+    let lens = raw.then(|| crate::lens::wanted(cat, edit.as_ref().and_then(|e| e.lens_correction)));
+    let deep = (raw && edit.as_ref().is_some_and(|e| e.trained_denoise)).then(|| deep_ready_in(crate::deep_worker::cache(), path));
+    let rcd = (long_edge > crate::export::FIT_MAX).then(|| cat.settings().rcd_export);
+    format!("{json}{}", look_context(lens, deep, rcd))
+}
+
+/// A rendered picture's key for `path` as it is now (its file, its stored edit and what it is made with).
 fn key_for(cat: &Catalog, path: &str, long_edge: u32) -> Option<String> {
-    rendered_key(path, &stored_text(cat, path), long_edge)
+    rendered_key(path, &stored_text(cat, path, long_edge), long_edge)
 }
 
 /// The longest side of a window picture: past it the window is shrunk (a very large screen at
@@ -246,6 +269,49 @@ mod tests {
         image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, 90])).save(path).unwrap();
     }
 
+    /// #1038: what a picture is made with, beyond the file and the edit, is in its key: lens, Trained-denoise frame, demosaic past the fit branch.
+    #[test]
+    fn the_key_carries_what_the_picture_is_made_with() {
+        let all = look_context(Some(true), Some(false), Some(true));
+        assert_ne!(look_context(Some(false), Some(false), Some(true)), all, "lens");
+        assert_ne!(look_context(Some(true), Some(true), Some(true)), all, "the denoised frame being ready");
+        assert_ne!(look_context(Some(true), Some(false), Some(false)), all, "the demosaic setting");
+        assert_ne!(look_context(Some(true), None, Some(true)), look_context(Some(true), Some(false), Some(true)), "an edit without Trained denoise is not 'none ready'");
+        assert_eq!(look_context(None, None, None), "", "a non-raw at a fit size has nothing beyond its edit");
+    }
+
+    /// #1038: the demosaic setting is in the key for a size past the fit branch and only there (the fit branch never reads it).
+    #[test]
+    fn a_size_past_the_fit_branch_is_keyed_by_the_demosaic_setting_and_a_fit_size_is_not() {
+        let (root, cat, coll) = fixture("rcdkey");
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        picture(&coll.join("a.png"), 400, 200);
+        let a = coll.join("a.png").to_string_lossy().into_owned();
+        let big = crate::export::FIT_MAX + 1;
+        let (fit_on, big_on) = (key_for(&cat, &a, LONG_EDGE).unwrap(), key_for(&cat, &a, big).unwrap());
+        cat.save_settings(&storylight_ingest::Settings { rcd_export: false, ..cat.settings() }).unwrap();
+        assert_eq!(key_for(&cat, &a, LONG_EDGE).unwrap(), fit_on, "the fit branch's picture does not depend on the setting");
+        assert_ne!(key_for(&cat, &a, big).unwrap(), big_on, "a full-size draw does");
+    }
+
+    /// #1038 (FPA item c): a picture drawn before the Trained-denoise frame existed is not the one drawn after.
+    #[test]
+    fn the_denoised_frame_becoming_ready_is_a_new_key() {
+        let root = std::env::temp_dir().join(format!("sl-rendered-deep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let raw = root.join("a.cr3");
+        std::fs::write(&raw, b"raw bytes").unwrap();
+        let p = raw.to_string_lossy().into_owned();
+        let cache = storylight_ingest::deepcache::DeepCache::new(root.join("deep"), 1 << 30);
+        assert!(!deep_ready_in(&cache, &p), "nothing made yet");
+        let key = crate::deep_worker::key_for(&raw).unwrap();
+        let mut w = cache.writer(&key, 2, 1).unwrap();
+        w.write_rows(&[0.1; 6]).unwrap();
+        w.finish().unwrap();
+        assert!(deep_ready_in(&cache, &p), "its frame is in the cache");
+    }
+
     #[test]
     fn a_tile_is_made_from_the_render_and_keeps_the_old_one_while_an_edit_is_drawn() {
         let (root, cat, coll) = fixture("tile");
@@ -351,6 +417,142 @@ mod tests {
         assert!(!crate::export::window_engine_kept(), "an export-style user takes the engine over; who touched the engine last:\n{}", crate::export::trace_tail(30));
         render_window(&cat, &a, left).unwrap();
         assert_eq!(loads() - start, 6);
+        crate::export::release_window_engine();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A flat green fill, 40 x 40 px, at the middle of a 400 x 200 picture: what a stand-in model hands the engine.
+    fn green_fill() -> storylight_pipeline::fills::FillPatch {
+        storylight_pipeline::fills::FillPatch { rect: [0.45, 0.4, 0.55, 0.6], w: 40, h: 40, rgb: (0..40 * 40).flat_map(|_| [0.0, 1.0, 0.0]).collect(), alpha: vec![1.0; 40 * 40], seed: 7 }
+    }
+
+    const ONE_SPOT: &str = r#"{"removals":[{"kind":"circle","cx":0.5,"cy":0.5,"r":0.05,"feather":20.0}]}"#;
+
+    /// #1039: the 100% window has the photo's Remove fills, as the full render does. (A stand-in model hands the engine a green patch; the real model
+    /// is the same call with its own patches.) Without the fills the spot shows as the photo has it.
+    #[test]
+    fn a_window_has_the_remove_fills_of_the_photo() {
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("a_window_has_the_remove_fills") {
+            return;
+        }
+        let (root, cat, coll) = fixture("window-fills");
+        picture(&coll.join("a.png"), 400, 200);
+        let a = coll.join("a.png").to_string_lossy().into_owned();
+        cat.develop_set(&pathkey::canon(&a), ONE_SPOT).unwrap();
+        let cancel = CancelFlag::default();
+        crate::export::release_window_engine();
+        let mut asked = 0;
+        let with = crate::export::develop_window_with(&cat, &a, [0.0, 0.0, 1.0, 1.0], WINDOW_MAX_EDGE, &cancel, false, &mut |_, _, _| Ok(None), &mut |_, removals, vp| {
+            asked += 1;
+            assert_eq!(removals.len(), 1, "the photo's one spot");
+            vp.set_fills(11, vec![green_fill()]);
+            Ok(())
+        })
+        .expect("a window");
+        assert_eq!(asked, 1, "the window asked for the fills");
+        let at = |img: &storylight_pipeline::ExportImage, x: usize, y: usize| -> [u8; 3] {
+            let i = (y * img.w as usize + x) * 3;
+            [img.rgb[i], img.rgb[i + 1], img.rgb[i + 2]]
+        };
+        let mid = at(&with, 200, 100);
+        assert!(mid[1] > 200 && mid[0] < 80 && mid[2] < 80, "the spot shows the fill (green), not the photo: {mid:?}");
+        assert_eq!(at(&with, 20, 20), [20, 20, 90], "the rest of the photo is as it was");
+        // the window never takes the fills away from a view when they cannot be made: it is drawn without them, and the photo shows
+        crate::export::release_window_engine();
+        let without = crate::export::develop_window_with(&cat, &a, [0.0, 0.0, 1.0, 1.0], WINDOW_MAX_EDGE, &cancel, false, &mut |_, _, _| Ok(None), &mut |_, _, _| Err(anyhow::anyhow!("the removal model is not installed")))
+            .expect("a window all the same");
+        assert_eq!(at(&without, 200, 100), [200, 100, 90], "no fills: the photo as it is");
+        crate::export::release_window_engine();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1039: a photo with no spots and no denoise asks for neither (nothing on the hot path), and a kept window engine is not reused once the
+    /// denoised frame is there: it was drawn without it.
+    #[test]
+    fn a_plain_window_asks_for_nothing_and_a_denoise_that_arrived_is_not_forgotten() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("a_plain_window_asks_for_nothing") {
+            return;
+        }
+        let (root, cat, coll) = fixture("window-ready");
+        picture(&coll.join("a.png"), 400, 200);
+        let a = coll.join("a.png").to_string_lossy().into_owned();
+        let cancel = CancelFlag::default();
+        let loads = || crate::export::WINDOW_LOADS.load(SeqCst);
+        crate::export::release_window_engine();
+        let start = loads();
+        let (mut fills_asked, mut deep_asked) = (0, 0);
+        let mut win = |ready: bool, fills_asked: &mut i32, deep_asked: &mut i32| {
+            crate::export::develop_window_with(&cat, &a, [0.0, 0.0, 0.5, 0.5], WINDOW_MAX_EDGE, &cancel, ready, &mut |_, _, _| { *deep_asked += 1; Ok(None) }, &mut |_, _, _| { *fills_asked += 1; Ok(()) }).expect("a window")
+        };
+        let plain = win(false, &mut fills_asked, &mut deep_asked);
+        assert_eq!((fills_asked, deep_asked), (0, 0), "a photo with no spots and no frame ready asks for neither");
+        assert_eq!(plain.rgb, crate::export::develop_window(&cat, &a, [0.0, 0.0, 0.5, 0.5], WINDOW_MAX_EDGE, &cancel).unwrap().rgb, "...and is what the app's window draws");
+        win(false, &mut fills_asked, &mut deep_asked);
+        assert_eq!(loads() - start, 1, "the app's window and the stand-in one are the same photo and key: one load");
+        let before = loads();
+        win(true, &mut fills_asked, &mut deep_asked);
+        assert_eq!(loads() - before, 1, "the frame became ready: the kept engine drawn without it is loaded again");
+        assert_eq!(deep_asked, 1, "...and the frame was asked for once");
+        win(true, &mut fills_asked, &mut deep_asked);
+        assert_eq!(deep_asked, 1, "the next window of the same photo keeps what is on the engine");
+        crate::export::release_window_engine();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1039, the guard: a photo with no spots and no Trained denoise draws the window it drew before the fills and the denoise were routed through it
+    /// (these fingerprints were recorded by running this test on the code before the change, with the new steps switched off).
+    #[test]
+    fn a_window_with_no_spots_and_no_denoise_is_the_picture_it_was_before() {
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("a_window_with_no_spots") {
+            return;
+        }
+        let (root, cat, coll) = fixture("window-pin");
+        picture(&coll.join("a.png"), 400, 200);
+        let a = coll.join("a.png").to_string_lossy().into_owned();
+        let fnv = |b: &[u8]| b.iter().fold(0xcbf29ce484222325u64, |h, x| (h ^ *x as u64).wrapping_mul(0x100000001b3));
+        crate::export::release_window_engine();
+        let plain = crate::export::develop_window(&cat, &a, [0.25, 0.0, 0.5, 0.5], WINDOW_MAX_EDGE, &CancelFlag::default()).unwrap();
+        cat.develop_set(&pathkey::canon(&a), r#"{"exposure": 1.0, "contrast": 20}"#).unwrap();
+        let edited = crate::export::develop_window(&cat, &a, [0.0, 0.0, 1.0, 1.0], WINDOW_MAX_EDGE, &CancelFlag::default()).unwrap();
+        assert_eq!((fnv(&plain.rgb), fnv(&edited.rgb)), (0x722ac44117ef7e1d, 0xfe7e2c9f5333e5b1), "the window of a photo with no spots and no denoise changed");
+        crate::export::release_window_engine();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1039, measured, not a check: the 100% window of a photo with a spot that was never filled runs the real Remove model inside the draw. Prints the
+    /// window's time with the spots' fills not yet in the disk cache (the model runs) and again with them (a read). Needs the removal model installed.
+    /// `SL_REAL_PHOTO=<a photo> cargo test -p storylight --bin storylight window_with_a_never_filled_spot -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn window_with_a_never_filled_spot_on_the_real_model() {
+        let Ok(photo) = std::env::var("SL_REAL_PHOTO") else { return };
+        let _own = crate::export::engine_test_lock();
+        if !crate::export::gpu_or_skip("window_with_a_never_filled_spot") {
+            return;
+        }
+        if let Err(why) = crate::fills_job::availability() {
+            eprintln!("#1039 timing: the removal model is not installed ({why}); nothing measured");
+            return;
+        }
+        let (root, cat, _coll) = fixture("window-real-model");
+        let src = pathkey::canon(&photo);
+        // a spot at a place the user never filled: the position is made from the photo's own path so another run asks another spot
+        let h = src.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+        let (cx, cy) = (0.3 + (h % 40) as f64 / 100.0, 0.3 + ((h / 40) % 40) as f64 / 100.0);
+        cat.develop_set(&src, &format!(r#"{{"removals":[{{"kind":"circle","cx":{cx},"cy":{cy},"r":0.01,"feather":20.0}}]}}"#)).unwrap();
+        let cancel = CancelFlag::default();
+        for (what, release) in [("first window (the model runs)", true), ("same spot again, fresh engine (a disk-cache read)", true)] {
+            if release {
+                crate::export::release_window_engine();
+            }
+            let t = std::time::Instant::now();
+            let img = crate::export::develop_window(&cat, &src, [0.4, 0.4, 0.2, 0.2], WINDOW_MAX_EDGE, &cancel);
+            eprintln!("#1039 timing: {what}: {:.0} ms ({})", t.elapsed().as_secs_f64() * 1e3, img.map(|i| format!("{}x{}", i.w, i.h)).unwrap_or_else(|e| e.message()));
+        }
         crate::export::release_window_engine();
         let _ = std::fs::remove_dir_all(&root);
     }

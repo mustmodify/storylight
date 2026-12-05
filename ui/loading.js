@@ -288,45 +288,45 @@ function slNotice(id, args) {
 /// DRAFT FOR JW. "develop" is listed only while the backend reports it (the GPU viewport loads during the splash: store question 204, 24a).
 const SL_STEPS = [
   { id: "catalog", label: "Opening the catalog", hint: "Checking the catalog is intact and bringing it up to date; slow after a crash or on the first launch of a new version." },
+  { id: "services", label: "Starting background services", hint: "Starting the programs that run behind the screen (the sidecar writer, the log keeper, the helper pipe); quick unless the machine is busy." },
+  { id: "window", label: "Preparing the window", hint: "Waiting for the window to make the surface the pictures are drawn on; slow while the machine is busy." },
   { id: "home", label: "Reading Home", hint: "Asking the catalog for Home's collections and counts; slow while the catalog is busy." },
   { id: "pictures", label: "Drawing Home's first pictures", hint: "Loading the pictures on Home's visible tiles; slow the first time, after the picture cache was cleared, or from a slow drive." },
   { id: "develop", label: "Getting Develop ready", hint: "Starting the graphics that Develop draws with; slow the first time on this computer." },
 ];
 
+/// The card's title on the splash (the Tech Lead's to pick; #1029).
+const SL_TITLE = "Starting up";
+
 /// The checklist on the splash: one line per step with its state (waiting, running, done, failed) and its time. `update` takes the steps
 /// as { id, state, ms }; a step it is not given is shown waiting, except "develop", which is listed only when given. `show(true)` fades it in.
-function makeChecklist(holder) {
-  const rows = new Map();
-  const seconds = (ms) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
-  function row(def) {
-    let r = rows.get(def.id);
-    if (!r) {
-      const el = document.createElement("div");
-      el.className = "sl-step";
-      el.dataset.id = def.id;
-      el.title = def.hint;
-      el.innerHTML = '<span class="sl-step-mark"></span><span class="sl-step-label"></span><span class="sl-step-ms"></span>';
-      el.querySelector(".sl-step-label").textContent = def.label;
-      r = { el, mark: el.querySelector(".sl-step-mark"), ms: el.querySelector(".sl-step-ms") };
-      rows.set(def.id, r);
+function makeChecklist(owner = "splash:steps") {
+  let last = [], visible = false, closed = false;
+  const anchor = new Map(); // a step's start, fixed when first seen, so an unchanged step is an unchanged entry
+  function draw() {
+    if (closed || !visible) { StatusModel.sync(owner, []); return; }
+    const now = StatusModel.now();
+    const by = new Map(last.map((s) => [s.id, s]));
+    const list = [{ id: `${owner}:task`, kind: "task", text: SL_TITLE, state: "running" }];
+    for (const def of SL_STEPS) {
+      const s = by.get(def.id);
+      if (!s && def.id === "develop") continue;
+      const state = s ? s.state : "waiting";
+      const e = { id: `${owner}:${def.id}`, kind: "step", text: def.label, state, hint: def.hint };
+      if (s && state !== "waiting") {
+        if (!anchor.has(def.id)) anchor.set(def.id, Math.round(now - s.ms));
+        e.started = anchor.get(def.id);
+        if (state !== "running") e.done = e.started + Math.round(s.ms);
+      }
+      list.push(e);
     }
-    return r;
+    StatusModel.sync(owner, list);
   }
   return {
-    update(steps) {
-      const by = new Map((steps || []).map((s) => [s.id, s]));
-      holder.textContent = "";
-      for (const def of SL_STEPS) {
-        const s = by.get(def.id);
-        if (!s && def.id === "develop") continue;
-        const r = row(def), state = s ? s.state : "waiting";
-        r.el.dataset.state = state;
-        r.mark.textContent = state === "done" ? "\u2713" : state === "failed" ? "!" : "";
-        r.ms.textContent = s && state !== "waiting" ? seconds(s.ms) : "";
-        holder.appendChild(r.el);
-      }
-    },
-    show(on) { holder.classList.toggle("on", !!on); },
+    update(steps) { last = steps || []; draw(); },
+    show(on) { visible = !!on; draw(); },
+    /// The splash is over: its rows go.
+    close() { closed = true; draw(); },
   };
 }
 
@@ -337,38 +337,17 @@ function makeChecklist(holder) {
 /// JW 2026-11-21 (236): a notice that is no longer true (the machine is not busy, the catalog is rebuilt) FADES OUT `linger` ms (2 s) after its source clears
 /// it, and comes back at once if the source says it again; one that `ack` (a drive that is offline) stays until the user acknowledges it with OK,
 /// whatever its source says. `pending()` lists the unacknowledged ones, which outlive the splash (slCarryOverHome).
-function makeNoticeCard(holder, linger = 2000) {
+function makeNoticeCard(owner = "splash:notices", linger = 2000) {
   const list = [];
   const leaving = new Map();
-  let clearTimer = 0;
   function drop(id) {
     clearTimeout(leaving.get(id)); leaving.delete(id);
     const at = list.findIndex((x) => x.id === id);
     if (at >= 0) { list.splice(at, 1); paint(); }
   }
+  /// The list to the model, as warnings (the card draws them in its free section; ui/status-card.js).
   function paint() {
-    clearTimeout(clearTimer);
-    if (list.length) {
-      holder.textContent = "";
-      for (const n of list) {
-        const el = document.createElement("div");
-        el.className = `sl-notice ${n.level}`;
-        el.dataset.id = n.id;
-        el.textContent = n.text;
-        if (n.detail) el.title = n.detail;
-        if (n.ack) {
-          const ok = document.createElement("button");
-          ok.type = "button"; ok.className = "sl-notice-ok"; ok.textContent = "OK"; ok.title = "Got it";
-          ok.addEventListener("click", (e) => { e.stopPropagation(); drop(n.id); });
-          el.appendChild(ok);
-        }
-        holder.appendChild(el);
-      }
-      holder.classList.add("on");
-    } else {
-      holder.classList.remove("on");
-      clearTimer = setTimeout(() => { if (!list.length) holder.textContent = ""; }, 320); // after the fade
-    }
+    StatusModel.sync(owner, list.map((n) => ({ id: `${owner}:${n.id}`, kind: "warning", text: n.text, state: "running", ack: n.ack, hint: n.detail, onAck: () => drop(n.id) })));
   }
   return {
     notice(n) {
@@ -391,23 +370,14 @@ function makeNoticeCard(holder, linger = 2000) {
       if (after <= 0) drop(id); else leaving.set(id, setTimeout(() => drop(id), after));
     },
     pending() { return list.filter((x) => x.ack).map((x) => Object.assign({}, x)); },
+    /// The splash is over: what no longer matters goes; a notice that needs his OK stays in the card, which is in the corner now.
+    settle() {
+      for (const t of leaving.values()) clearTimeout(t);
+      leaving.clear();
+      for (let i = list.length - 1; i >= 0; i--) if (!list[i].ack) list.splice(i, 1);
+      paint();
+    },
   };
-}
-
-/// The notices that still need the user (an offline drive) outlive the splash: a small card over the app, with the same OK. One card, kept
-/// by id, so a second splash (a preview) adds to it rather than stacking another.
-function slCarryOverHome(recs) {
-  if (!recs || !recs.length) return null;
-  let holder = document.getElementById("sl-notices-home");
-  if (!holder) {
-    holder = document.createElement("div");
-    holder.id = "sl-notices-home";
-    holder.className = "sl-notices sl-over-home";
-    document.body.appendChild(holder);
-    holder._card = makeNoticeCard(holder);
-  }
-  for (const r of recs) holder._card.notice(r);
-  return holder._card;
 }
 
 (function () {
@@ -533,8 +503,9 @@ function slCarryOverHome(recs) {
   // ---- what the backend says about the launch (#966, #967) -----------------------------------------------------------
   // One poll, every 250 ms from the start (`splash_progress`: lock-free, no catalog, so the page's startup gate lets it through at once): the
   // backend's load steps with their times, whether the load work is done, its notices, and whether OTHER programs are busy.
-  const card = makeNoticeCard(document.getElementById("sl-notices") || document.createElement("div"));
-  const checklist = makeChecklist(document.getElementById("sl-steps") || document.createElement("div"));
+  StatusCard.place("splash"); // the status card (#1029) is drawn under the wordmark while the splash is up
+  const card = makeNoticeCard();
+  const checklist = makeChecklist();
   let backend = { steps: [], loaded: false, notices: [], others_busy: false };
   // Home's own two steps belong to the page: reading Home ends when Home has drawn (finish()), then its first pictures load.
   const pageSteps = { home: { state: "running", t0: performance.now(), t1: 0 }, pictures: { state: "waiting", t0: 0, t1: 0 } };
@@ -597,7 +568,9 @@ function slCarryOverHome(recs) {
   function cleanup() {
     if (done) return; done = true;
     clearInterval(statusTimer); clearTimeout(safetyTimer); clearInterval(pollTimer); clearTimeout(checklistTimer); clearInterval(picTimer); removeEventListener("resize", onResize);
-    slCarryOverHome(card.pending()); // an offline drive waits for his OK, over Home
+    checklist.close();
+    card.settle(); // an offline drive waits for his OK, in the corner card over Home
+    StatusCard.place("corner");
     logHowItRan().then(() => {
       if (worker) { try { worker.terminate(); } catch (_) {} worker = null; } else if (field) field.stop();
       if (host && host.parentNode) host.parentNode.removeChild(host);

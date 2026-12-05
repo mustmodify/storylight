@@ -207,6 +207,12 @@ Code Reviewer**; nobody else commits on main, and nothing is rebased.
    red between batch runs: run that test on the `green` tag first. Red there
    too is flaky (file a todo); green there means main broke it: post it with
    `status_add` and tell the Code Reviewer, don't fix it in your branch.
+   **A change that moves a pixel of a drawn picture** (a shader, a look rule, a camera table the render
+   path reads) fails the look fingerprint tests (`crates/pipeline/src/tests/look_fingerprint.rs`, and
+   `the_cache_path_look_matches_the_fingerprint_table` in the app) with "the look changed: raise
+   RENDER_VERSION and update the table" (#1038). In the same commit raise `RENDER_VERSION` and replace
+   the rows of `LOOK_TABLE` (both in `crates/ingest/src/rendered.rs`) with the rows the failure prints:
+   the rendered-picture cache then draws every photo again. A change that moves no pixel leaves them alone.
 2. **Send the sha to the Code Reviewer** with **things verified and how**
    (@CODING.md §5). `git diff --stat main wt/<name>` lists only your files.
 3. **Approved: the Code Reviewer fast-forwards main to your sha.** If main

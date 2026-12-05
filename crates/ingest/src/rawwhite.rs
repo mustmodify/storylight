@@ -32,6 +32,21 @@ pub fn has_real_top(make: &str, model: &str) -> bool {
     make.trim().eq_ignore_ascii_case("canon") && model.trim().trim_start_matches("Canon").trim().eq_ignore_ascii_case("EOS R5")
 }
 
+/// A digest of what the table answers (#1038), for the look fingerprint: [`real_top`] for every stated white from 0 to 20000 of an R5, and the
+/// body test for a few makes and models. The DATA the render path reads, not the source text: a comment or a refactor leaves it as it was.
+pub fn table_digest() -> String {
+    let mut text = String::new();
+    for w in 0..=20_000u32 {
+        if let Some(top) = real_top("Canon", "EOS R5", w) {
+            text += &format!("{w}->{top};");
+        }
+    }
+    for (make, model) in [("Canon", "EOS R5"), ("Canon", "Canon EOS R5"), ("Canon", "EOS 5D Mark III"), ("NIKON CORPORATION", "NIKON Z 8"), ("Sony", "ILCE-7M4")] {
+        text += &format!("{make}/{model}={};", has_real_top(make, model));
+    }
+    crate::rendered::look_hash(0, 0, text.as_bytes())
+}
+
 /// The clip point of each colour of a raw: its stated white, or [`real_top`] of it where the body has one. `[red, green, blue]`.
 pub fn clip_points(make: &str, model: &str, stated: [u32; 3]) -> [u32; 3] {
     stated.map(|w| real_top(make, model, w).unwrap_or(w))
