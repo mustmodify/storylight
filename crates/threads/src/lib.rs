@@ -140,7 +140,13 @@ pub fn restore_current_thread_priority() {}
 /// Raise the calling thread one step above normal OS priority (the render thread, #1028). [`restore_current_thread_priority`] brings it
 /// back. Non-fatal if it fails.
 #[cfg(windows)]
-pub fn raise_current_thread_priority() {}
+pub fn raise_current_thread_priority() {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+    // SAFETY: as in lower_current_thread_priority.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+}
 
 #[cfg(not(windows))]
 pub fn raise_current_thread_priority() {}
@@ -148,7 +154,9 @@ pub fn raise_current_thread_priority() {}
 /// Whether the calling thread is above normal OS priority now, read back from the OS (so a caller can show the change took).
 #[cfg(windows)]
 pub fn current_thread_is_above_normal() -> bool {
-    false
+    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+    // SAFETY: as in lower_current_thread_priority.
+    unsafe { GetThreadPriority(GetCurrentThread()) >= THREAD_PRIORITY_ABOVE_NORMAL.0 }
 }
 
 #[cfg(not(windows))]

@@ -763,6 +763,7 @@ where
     k.ensure();
     let mut s: State<T> = State { hist: HistState::new(), edits: 0, loaded_gen: 0, blank_shown: None, deep_announced: false };
     let mut carry: Option<Msg<T>> = None;
+    let mut prio = RenderPrio::new(); // #1028
     loop {
         let first = match carry.take() {
             Some(m) => m,
@@ -790,6 +791,8 @@ where
             k.ensure();
         }
         let mut quit = false;
+        // #1028: the thread's priority for this batch, decided before it runs (a panic inside it cannot leave the level wrong).
+        prio.set(render_level(RENDER_ABOVE.load(Relaxed), crate::splash::is_up(), batch.iter().any(|m| matches!(m, Msg::Load { .. }))));
         let painting = storylight_flight::span("viewport.batch", "render"); // the flight recorder (#763)
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             apply_batch(batch, &mut k.target, &mut place, &mut k.size, &mut s, &mut quit)
@@ -1460,9 +1463,14 @@ mod tests {
         after_backoff();
         assert!(wait(params(&r, 3.0)).is_ok());
         let seen = seen_take();
-        let want: Vec<(&str, bool)> = vec![("apply", true), ("load a", false), ("apply", true), ("load panic", false), ("apply", true)];
         let got: Vec<(&str, bool)> = seen.iter().map(|(w, b)| (w.as_str(), *b)).collect();
-        assert_eq!(got, want, "(call, above normal) as the OS reports it");
+        // The first edit is drawn above normal. A batch that holds a load runs at normal, the load's own edit with it; the edit sent after it
+        // is above normal again. The batch whose load panicked ran at normal too, and everything after it (the replaced viewport's edits and
+        // the last one) is above normal: the level was decided before the batch, so the panic left nothing behind.
+        assert_eq!(got[..4], [("apply", true), ("load a", false), ("apply", false), ("apply", true)], "(call, above normal) as the OS reports it: {got:?}");
+        let panic_at = got.iter().position(|(w, _)| *w == "load panic").expect("the panicking load ran");
+        assert_eq!(got[panic_at], ("load panic", false), "{got:?}");
+        assert!(panic_at >= 4 && got[panic_at + 1..].iter().all(|(w, up)| *w == "apply" && *up) && got.len() > panic_at + 1, "after the panic every edit is above normal: {got:?}");
     }
 
     /// #1028: the setting turns it off at once, no restart, and on again.
