@@ -1844,6 +1844,98 @@ mod tests {
     /// focused collection), or its jobs are ranked against another test's screen (#603).
     use super::FOCUS_TEST;
 
+    /// A pass that lingers, whose `absorb` waits for the test (it is called with the registry held, as `join_running` calls it).
+    struct HangRun {
+        body: Body,
+        entered: std::sync::mpsc::Sender<()>,
+        go: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl Run for HangRun {
+        fn kind(&self) -> &'static str {
+            "stats"
+        }
+        fn collection(&self) -> &str {
+            &self.body.collection
+        }
+        fn task(&self) -> u64 {
+            self.body.task
+        }
+        fn lane(&self) -> Lane {
+            Lane::Collection
+        }
+        fn linger(&self) -> Option<std::time::Duration> {
+            Some(std::time::Duration::from_secs(3600))
+        }
+        fn body(&self) -> Option<&Body> {
+            Some(&self.body)
+        }
+        fn absorb(&self, files: &[PathBuf]) -> Vec<PathBuf> {
+            let _ = self.entered.send(()); // the registry is held now
+            let _ = lock(&self.go).recv_timeout(std::time::Duration::from_secs(10));
+            files.to_vec()
+        }
+        fn complete(&self, _env: &Env) {}
+        fn record(&self, _photo: &str, _m: &lib::Measured, _env: &Env) -> (bool, bool) {
+            (false, false)
+        }
+    }
+
+    /// #1037 (FPA 3997): `join_running` took the registry and then the queue's lock, while `reprioritise` holds the queue's lock and its rank
+    /// closure (`base_lane`) takes the registry: two threads, each holding the one the other wants. The test holds `join_running` inside the
+    /// registry (in the pass's `absorb`) until `reprioritise` is inside the queue's lock, then lets both go: on the old order they wait on each
+    /// other for good; here they must both end inside the time given.
+    #[test]
+    fn joining_a_lingering_pass_does_not_deadlock_with_reprioritising_the_queue() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::Duration;
+        let _own = lock(&FOCUS_TEST);
+        let coll = "c:/lock1037/coll";
+        let (entered_tx, entered_rx) = channel();
+        let (go_tx, go_rx) = channel();
+        let run: Arc<dyn Run> = Arc::new(HangRun {
+            body: Body::new("stats", "Testing", coll, &[]),
+            entered: entered_tx,
+            go: Mutex::new(go_rx),
+        });
+        let task = run.task();
+        registry().push(run.clone());
+        let queue = WorkQueue::new();
+        queue.push(Job { lane: Lane::Collection, photo: "c:/lock1037/coll/seed.cr3".into(), collection: coll.into(), want: Want::default(), order: 1 });
+
+        let (done_tx, done_rx) = channel();
+        let (b_queue, b_done) = (queue.clone(), done_tx.clone());
+        let joiner = std::thread::spawn(move || {
+            let r = join_running(&b_queue, "stats", coll, &[PathBuf::from("c:/lock1037/coll/new.cr3")]);
+            let _ = b_done.send(("join", r.is_some()));
+        });
+        entered_rx.recv_timeout(Duration::from_secs(10)).expect("join_running reached the pass with the registry held");
+        let (inside_tx, inside_rx) = channel();
+        let (a_queue, a_done) = (queue.clone(), done_tx);
+        let reprioritiser = std::thread::spawn(move || {
+            a_queue.reprioritise(|j| {
+                let _ = inside_tx.send(()); // the queue's lock is held now
+                (base_lane(&j.collection), j.order)
+            });
+            let _ = a_done.send(("reprioritise", true));
+        });
+        inside_rx.recv_timeout(Duration::from_secs(10)).expect("reprioritise is inside the queue's lock");
+        go_tx.send(()).unwrap();
+        let mut ended = Vec::new();
+        for _ in 0..2 {
+            match done_rx.recv_timeout(Duration::from_secs(5)) {
+                Ok((who, _)) => ended.push(who),
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
+                    panic!("deadlock: the registry and the queue's lock are each held by one of join_running and reprioritise; ended: {ended:?}")
+                }
+            }
+        }
+        joiner.join().unwrap();
+        reprioritiser.join().unwrap();
+        let mut all = registry();
+        all.retain(|r| r.task() != task);
+    }
+
     /// #985 (A2): the page's report, read as A1's place function reads it: the Develop photo is Now, the open stack's frames and the tiles in
     /// view are on screen, the rest of the open collection is "this collection", any other is "elsewhere", work with no subject is upkeep.
     #[test]
