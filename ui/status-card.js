@@ -1,0 +1,194 @@
+// The status renderers (#1029): the CARD and the TOAST draw what ui/status.js (the model) routes to them. The only code that builds these elements;
+// a producer adds an entry to the model and never touches this DOM (a ui-smoke check scans the sources for it).
+//
+// THE CARD (the corner card of #970, its DOM unchanged where it can be): from the top, the WARNING section (only while there is a warning; no icon and
+// no bullet, its text at the card's left edge, with the OK button of an entry that needs acknowledging), the TITLE (the task entry's text, else "Still
+// waiting on:"), the CHECKLIST (a row per step in three columns: icon, label wrapping in its own column, time), and the owner's buttons. It is anchored
+// at the bottom-right of the window, so a warning arriving or going grows or shrinks the card UPWARD and the title and rows do not move (JW: "To avoid
+// text from jittering"). Overlay (position: fixed): showing it moves nothing in the page (#972); it slides in and out on transform and opacity only.
+// It is shown while the model holds any card entry, and slides out OUT_MS after the last goes.
+//
+// THE TOAST (frame-flags.js's showKeyHint is a producer of news now): the same look and the same 2.5 s as before, one at a time; a new one replaces the
+// one on screen.
+//
+// A time on a row is the model's `time(entry)`: the owner's start to the owner's end (or to now, while it runs), and nothing at all for an entry
+// whose owner gave no start.
+const StatusCard = (() => {
+  const OUT_MS = 260; // the slide-out, after which the card is taken out of the page
+  const TOAST_MS = 2500;
+  const TITLE = "Still waiting on:"; // (JW approved: store 242)
+  let el = null;
+  let shown = false;
+  let outTimer = 0;
+  let buttons = []; // the owner's buttons: [{ key, label, onclick }]
+
+  const seconds = (ms) => `${Math.max(0, Math.floor(ms / 1000))} s`;
+  /// Set a text node's text only when it differs: nothing in the card is touched on a repaint that changes nothing.
+  const put = (node, text) => {
+    if (node.textContent !== text) node.textContent = text;
+  };
+
+  function build() {
+    if (el && el.isConnected) return el;
+    if (!document.body) return null;
+    el = document.createElement("div");
+    el.id = "wait-card";
+    el.className = "wait-card";
+    el.setAttribute("role", "status");
+    el.setAttribute("aria-live", "polite");
+    el.hidden = true;
+    el.innerHTML = `<div class="wc-warning" hidden></div><strong class="wc-title"></strong><div class="wc-rows"></div><div class="wc-health"></div><div class="wc-actions"></div>`;
+    document.body.appendChild(el);
+    drawButtons();
+    return el;
+  }
+
+  function drawButtons() {
+    if (!el) return;
+    const host = el.querySelector(".wc-actions");
+    host.textContent = "";
+    for (const b of buttons) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.wc = b.key;
+      btn.textContent = b.label;
+      btn.onclick = b.onclick;
+      host.appendChild(btn);
+    }
+  }
+
+  /// Keep the rows of `host` in step with `want` ([{ key, make(li), patch(li) }]): a row stays (and is patched) while its key stays.
+  function keepRows(host, want, cls) {
+    const have = new Map([...host.children].map((c) => [c.dataset.key, c]));
+    for (const [k, c] of have) if (!want.some((w) => w.key === k)) c.remove();
+    want.forEach((w, i) => {
+      let li = have.get(w.key);
+      if (!li) {
+        li = document.createElement("div");
+        li.className = cls;
+        li.dataset.key = w.key;
+        w.make(li);
+        host.appendChild(li);
+      }
+      if (host.children[i] !== li) host.insertBefore(li, host.children[i] || null);
+      w.patch(li);
+    });
+  }
+
+  function paintCard() {
+    const list = StatusModel.list("card");
+    if (!list.length) return hideCard();
+    const card = build();
+    if (!card) return;
+    const task = list.find((e) => e.kind === "task");
+    put(card.querySelector(".wc-title"), task ? task.text : TITLE);
+    const warns = list.filter((e) => e.kind === "warning");
+    const wHost = card.querySelector(".wc-warning");
+    if (wHost.hidden !== (warns.length === 0)) wHost.hidden = warns.length === 0; // (setting the same value is still a mutation)
+    keepRows(wHost, warns.map((e) => ({
+      key: e.id,
+      make(li) {
+        li.innerHTML = `<span class="wc-warn-text"></span>`;
+      },
+      patch(li) {
+        put(li.querySelector(".wc-warn-text"), e.text);
+        let ok = li.querySelector(".wc-ok");
+        if (e.ack && !ok) {
+          ok = document.createElement("button");
+          ok.type = "button";
+          ok.className = "wc-ok";
+          ok.textContent = "OK";
+          ok.onclick = () => {
+            const cur = StatusModel.get(e.id);
+            StatusModel.drop(e.id);
+            if (cur && cur.onAck) cur.onAck(); // its owner is told, so it does not put it back
+          };
+          li.appendChild(ok);
+        }
+      },
+    })), "wc-warn");
+    keepRows(card.querySelector(".wc-rows"), list.filter((e) => e.kind === "step").map((e) => ({
+      key: e.id,
+      make(li) {
+        li.innerHTML = `<span class="wc-icon"></span><span class="wc-what"></span><span class="wc-time"></span>`;
+      },
+      patch(li) {
+        li.classList.toggle("done", e.state === "done");
+        li.classList.toggle("failed", e.state === "failed");
+        li.classList.toggle("slow", e.flag === "slow");
+        put(li.querySelector(".wc-icon"), e.state === "done" ? "✓" : e.state === "failed" ? "!" : "○");
+        put(li.querySelector(".wc-what"), e.text);
+        const ms = StatusModel.time(e);
+        put(li.querySelector(".wc-time"), ms == null ? "" : seconds(ms));
+      },
+    })), "wc-row");
+    revealCard(card);
+  }
+
+  function revealCard(card) {
+    clearTimeout(outTimer);
+    card.hidden = false;
+    if (!shown) {
+      shown = true;
+      void card.offsetWidth; // the slide starts from where it is
+      card.classList.add("on");
+    }
+  }
+
+  function hideCard() {
+    if (!shown) return;
+    shown = false;
+    if (el) {
+      el.classList.remove("on");
+      const gone = el;
+      outTimer = setTimeout(() => { if (!shown) gone.hidden = true; }, OUT_MS);
+    }
+  }
+
+  // ---- the toast ----
+  const toasted = new Set(); // news ids already drawn
+  function paintToast() {
+    const news = StatusModel.list("toast").filter((e) => !toasted.has(e.id));
+    if (!news.length) return;
+    const e = news[news.length - 1]; // a new message replaces the one on screen; older unseen ones are not worth showing late
+    for (const n of news) toasted.add(n.id);
+    if (!document.body) return;
+    document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+    const t = document.createElement("div");
+    t.className = "key-hint";
+    t.textContent = e.text;
+    document.body.appendChild(t);
+    setTimeout(() => {
+      t.remove();
+      for (const n of news) { StatusModel.drop(n.id); toasted.delete(n.id); }
+    }, TOAST_MS);
+  }
+
+  const Card = {
+    /// The owner's buttons under the checklist, e.g. the waiting card's "Don't show this" and "Wait longer".
+    actions(list) {
+      buttons = list;
+      drawButtons();
+    },
+    /// The owner's one line of context under the checklist (the waiting card's: what the computer is doing).
+    foot(text) {
+      if (el) put(el.querySelector(".wc-health"), text);
+      else if (text) { build(); put(el.querySelector(".wc-health"), text); }
+    },
+    state: () => ({ shown }),
+    /// A test's clean slate for the card element.
+    reset() {
+      clearTimeout(outTimer);
+      shown = false;
+      if (el) {
+        el.classList.remove("on");
+        el.hidden = true;
+      }
+    },
+  };
+  StatusModel.subscribe(() => {
+    paintCard();
+    paintToast();
+  });
+  return Card;
+})();

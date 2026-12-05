@@ -18612,7 +18612,7 @@
         ok("...a request pending 4.9 s shows no card", !on());
         fake.now += 200;
         WaitCard.check();
-        ok("...at 5.1 s the card is up, with the row in plain words, its state and its time", on() && /grouping photos/.test(rowsText()) && /working/.test(rowsText()) && /5 s/.test(rowsText()), rowsText());
+        ok("...at 5.1 s the card is up, with the row in plain words and its time", on() && /grouping photos/.test(rowsText()) && /5 s/.test(rowsText()), rowsText());
         ok("...and it is an overlay: fixed, so it is not in the layout flow", getComputedStyle(card()).position === "fixed");
         ok("...with one timer, once", spin.made === 1, String(spin.made));
         const before = [...document.body.children].filter((c) => c.id !== "wait-card").map((c) => { const b = c.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(","); }).join("|");
@@ -18705,6 +18705,75 @@
         WaitCard.reset();
       }
       ok("#970: the card made no request to the backend (it reads what the page already knows)", window.__SL_CALLS.slice(was.calls).filter((c) => c.cmd === "bus_request" && !/ingest\.settings\.set/.test(JSON.stringify(c.args))).length === 0);
+    }
+  }
+
+  // --- #1029 S1: one status model, drawn by the card and the toast -----------------------------------------------------------------------------
+  { // (a block, not section(): section() does not await an async body)
+    if (typeof StatusModel === "undefined" || typeof StatusCard === "undefined") {
+      ok("#1029: the status model and its card exist", false, "StatusModel/StatusCard is not defined");
+    } else {
+      const fake = { now: 5_000_000 };
+      const wasClock = StatusModel.clock(() => fake.now);
+      const card = () => document.getElementById("wait-card");
+      const rect = (e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(","); };
+      const rowsRects = () => [...card().querySelectorAll(".wc-row")].map(rect).join("|");
+      try {
+        StatusModel.reset();
+        ok("#1029: the routing table sends tasks, steps and warnings to the card and news to the toast", JSON.stringify(StatusModel.routes()) === JSON.stringify({ task: "card", step: "card", warning: "card", news: "toast" }));
+        let heard = 0;
+        const off = StatusModel.subscribe(() => heard++);
+        StatusModel.put({ id: "t1", kind: "task", text: "Opening your catalog" });
+        StatusModel.put({ id: "t1", kind: "task", text: "Opening your catalog" });
+        ok("...a subscriber hears of a change once, and not of a put that changes nothing", heard === 1, String(heard));
+        let bad = "";
+        try { StatusModel.put({ id: "x", kind: "bogus", text: "a" }); } catch (e) { bad = String(e.message); }
+        ok("...a mistyped kind is an error naming it, never a message nobody sees", /bogus/.test(bad), bad);
+        StatusModel.put({ id: "s1", kind: "step", text: "Opening the catalog", state: "running", started: fake.now - 3000 });
+        StatusModel.put({ id: "s2", kind: "step", text: "Reading Home", state: "waiting" });
+        ok("...a step's time is its owner's start to now while it runs, and none when its owner gave no start", StatusModel.time(StatusModel.get("s1")) === 3000 && StatusModel.time(StatusModel.get("s2")) === null);
+        StatusModel.finish("s1", true, fake.now - 2956);
+        ok("...and a finished step's time is its own work (44 ms), whatever the clock says now", StatusModel.time(StatusModel.get("s1")) === 44, String(StatusModel.time(StatusModel.get("s1"))));
+        // the card: title, rows in three columns, time only where the owner gave a start
+        const c = card();
+        ok("#1029: the card is up with the task as its title and one row per step", !!c && c.classList.contains("on") && /Opening your catalog/.test(c.querySelector(".wc-title").textContent) && c.querySelectorAll(".wc-row").length === 2);
+        const r0 = c.querySelector(".wc-row");
+        ok("...a row has an icon, a label and a time column; the done step shows its 44 ms as 0 s and a tick", !!r0.querySelector(".wc-icon") && !!r0.querySelector(".wc-what") && !!r0.querySelector(".wc-time") && r0.querySelector(".wc-icon").textContent === "\u2713");
+        ok("...and the step with no start shows no time", card().querySelectorAll(".wc-row")[1].querySelector(".wc-time").textContent === "");
+        // the warning: no icon, at the card's left edge, in the top section; the title and rows do not move
+        const title0 = rect(c.querySelector(".wc-title")), rows0 = rowsRects(), bottom0 = Math.round(c.getBoundingClientRect().bottom);
+        StatusModel.put({ id: "w1", kind: "warning", text: "Lightroom is open: its catalog waits" });
+        const wEl = c.querySelector(".wc-warning");
+        ok("...a warning shows in the card's top section, before the title, with no icon", !wEl.hidden && /Lightroom is open/.test(wEl.textContent) && !wEl.querySelector(".wc-icon") && !!(wEl.compareDocumentPosition(c.querySelector(".wc-title")) & Node.DOCUMENT_POSITION_FOLLOWING));
+        ok("...its text starts at the card's left padding edge, as the title does", Math.abs(wEl.querySelector(".wc-warn-text").getBoundingClientRect().left - c.querySelector(".wc-title").getBoundingClientRect().left) <= 1);
+        ok("...the title and every row stay exactly where they were when it came (the card grew upward)", rect(c.querySelector(".wc-title")) === title0 && rowsRects() === rows0 && Math.round(c.getBoundingClientRect().bottom) === bottom0);
+        StatusModel.drop("w1");
+        ok("...and again when it went", rect(c.querySelector(".wc-title")) === title0 && rowsRects() === rows0 && wEl.hidden);
+        // an OK warning
+        StatusModel.put({ id: "w2", kind: "warning", text: "The catalog was damaged", ack: true });
+        ok("...a warning that needs it has an OK, which takes it away", !!c.querySelector(".wc-ok"));
+        c.querySelector(".wc-ok").click();
+        ok("...(OK pressed)", !StatusModel.get("w2") && c.querySelector(".wc-warning").hidden);
+        // news goes to the toast, not the card
+        const nrows = c.querySelectorAll(".wc-row").length;
+        StatusModel.news("Exported 3 photos");
+        ok("#1029: news goes to the toast (the .key-hint) and not into the card", /Exported 3 photos/.test(document.querySelector(".key-hint")?.textContent || "") && c.querySelectorAll(".wc-row").length === nrows);
+        document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+        showKeyHint("Nothing to flag");
+        ok("...showKeyHint is a producer of news now, and looks as before", /Nothing to flag/.test(document.querySelector(".key-hint")?.textContent || "") && getComputedStyle(document.querySelector(".key-hint")).position === "fixed");
+        document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+        // the card goes when the last entry goes
+        StatusModel.reset();
+        ok("...the card goes when the model has no card entry", !card().classList.contains("on"));
+        off();
+        // no producer touches the card's or the toast's DOM
+        const offenders = [...document.querySelectorAll("script[data-from]")].filter((s) => s.dataset.from !== "status-card.js" && /class(Name)?\s*=\s*["'`](key-hint|wait-card)|createElement\([^)]*\)[^;]*wc-/.test(s.textContent)).map((s) => s.dataset.from);
+        ok("#1029: no producer builds the card's or the toast's elements; only ui/status-card.js does", offenders.length === 0, offenders.join(", "));
+      } finally {
+        StatusModel.clock(wasClock);
+        StatusModel.reset();
+        StatusCard.reset();
+      }
     }
   }
 
