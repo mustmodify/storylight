@@ -1990,7 +1990,8 @@
       host.querySelector('[data-mask-new="luminance"]').click(); settleMasks();
       ok("The Brightness tile makes a brightness-range mask and opens it in the photo's edit: the highlights, with a soft edge, nothing adjusted yet",
         developState.masks.length === 1 && developState.masks[0].components[0].kind === "luminance" && developState.masks[0].components[0].lo === 50 && developState.masks[0].amount === 100 && Object.values(developState.masks[0].local).every((v) => v === 0), JSON.stringify(developState.masks));
-      ok("...drawn as a card with its range and local sliders, and the tab's dot is on", host.querySelectorAll(".mask-card").length === 1 && host.querySelectorAll("[data-lk]").length === 13 && !!host.querySelector("[data-lk=smooth]") && host.querySelector("[data-lk=smooth]").min === "0" && host.querySelectorAll("[data-ck]").length >= 4 && tabDirty("masks"));
+      ok("...drawn as a card with its range and local sliders, and the tab's dot is on", host.querySelectorAll(".mask-card").length === 1 && host.querySelectorAll("[data-lk]").length === 14 && !!host.querySelector("[data-lk=smooth]") && host.querySelector("[data-lk=smooth]").min === "0" && host.querySelectorAll("[data-ck]").length >= 4 && tabDirty("masks"));
+      ok("#938: a mask has a Hue slider of -180 to 180 degrees, among the colour sliders", (() => { const hue = host.querySelector("[data-lk=hue]"), ks = [...host.querySelectorAll("[data-lk]")].map((e) => e.dataset.lk); return !!hue && hue.min === "-180" && hue.max === "180" && ks.indexOf("hue") > ks.indexOf("saturation") && ks.indexOf("hue") < ks.indexOf("texture"); })());
 
       const first = developState.masks;
       const slider = (attr, key) => host.querySelector(`[data-${attr}="${key}"]`);
