@@ -1848,6 +1848,30 @@
       }
       ok("a real column width still gets several columns", frameColumnPlan({ room: 1900, over: 48, s: 269, card: 190, gap: 18, win: 2000 }).n >= 2);
       ok("and the count is capped, whatever the room", frameColumnPlan({ room: 1e9, over: 0, s: 100, card: 100, gap: 1, win: 2000 }).n === FRAME_COLUMNS_MAX);
+      // #932: a dragged width, kept as a share of the view's width per stack
+      {
+        const b = { room: 1500, over: 48, s: 269, card: 190, gap: 18, win: 2000 };
+        const dflt = frameColumnPlan(b).w;
+        ok("no dragged width: the plan is the share of the room as before", dflt === frameColumnPlan({ ...b, mine: 0 }).w);
+        const wide = frameColumnPlan({ ...b, mine: 0.3 });
+        ok("a dragged share sets the column's outer width (0.3 of 2000 = 600)", wide.w === 600, String(wide.w));
+        ok("a dragged width gives more tiles across when wide enough", wide.n >= frameColumnPlan({ ...b, mine: 0.16 }).n);
+        ok("a dragged width never goes under the one-column floor", frameColumnPlan({ ...b, mine: 0.01 }).w === Math.ceil(b.over + b.s));
+        ok("a dragged width leaves the picture at least 40% of the view", frameColumnPlan({ ...b, mine: 0.95 }).w <= b.room - 0.4 * b.win, String(frameColumnPlan({ ...b, mine: 0.95 }).w));
+        ok("the same share after a window resize scales with the window", frameColumnPlan({ ...b, win: 1000, room: 750, mine: 0.35 }).w === 350);
+        ok("the share of a width is that width over the view's", frameColumnShareOf(600, 2000) === 0.3 && frameColumnShareOf(5, 0) === 0);
+        // the store: per stack, newest kept, 0 forgets
+        const was = localStorage.getItem("frameColShares");
+        try {
+          localStorage.removeItem("frameColShares");
+          frameColumnShareSet("s-a", 0.31); frameColumnShareSet("s-b", 0.22);
+          ok("each stack remembers its own share", frameColumnShareGet("s-a") === 0.31 && frameColumnShareGet("s-b") === 0.22 && frameColumnShareGet("s-c") === 0);
+          frameColumnShareSet("s-a", 0);
+          ok("a share of 0 forgets it (the double-click reset)", frameColumnShareGet("s-a") === 0 && frameColumnShareGet("s-b") === 0.22);
+          for (let i = 0; i < FC_STORE_MAX + 20; i++) frameColumnShareSet("n" + i, 0.2);
+          ok("only the newest are kept", Object.keys(frameColumnSharesRead()).length === FC_STORE_MAX && frameColumnShareGet("n" + (FC_STORE_MAX + 19)) === 0.2 && frameColumnShareGet("n0") === 0);
+        } finally { if (was === null) localStorage.removeItem("frameColShares"); else localStorage.setItem("frameColShares", was); }
+      }
 
       // The column's variables survive the Library being hidden, and come back right.
       showView("library");
@@ -3413,6 +3437,42 @@
         for (const f of grid().children) dimsMap[f.dataset.path.toLowerCase()] = [3000, 12000];
         layoutDrawer();
         ok("#885: a shape arriving late does not change the column", Math.abs(Math.round(loupe().getBoundingClientRect().width) - before) <= 1, `${before} vs ${loupe().getBoundingClientRect().width}`);
+      }
+      {
+        // #932: the frame column's right edge drags; the width is the stack's own, Esc cancels, a double click resets
+        const h = document.getElementById("fc-handle");
+        ok("#932: the frame column has a drag handle on its right edge", !!h && !h.hidden && Math.abs(h.getBoundingClientRect().left + 3 - loupe().getBoundingClientRect().right) <= 2, h ? `${h.getBoundingClientRect().left} vs ${loupe().getBoundingClientRect().right}` : "none");
+        if (h) {
+          const wid = () => Math.round(loupe().getBoundingClientRect().width);
+          const base = wid(), left = loupe().getBoundingClientRect().left, id = frameColumnStackId();
+          const pe = (type, x, tgt = h) => tgt.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 7, clientX: x, clientY: 300 }));
+          frameColumnShareSet(id, 0);
+          pe("pointerdown", left + base);
+          pe("pointermove", left + 640);
+          layoutDrawer();
+          ok("#932: dragging the edge sets the column's width as it moves", Math.abs(wid() - 640) <= 2, `${wid()} vs 640`);
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+          ok("#932: Esc during the drag puts the column back and remembers nothing", Math.abs(wid() - base) <= 2 && frameColumnShareGet(id) === 0, `${wid()} vs ${base}`);
+          pe("pointerdown", left + base);
+          pe("pointermove", left + 700);
+          pe("pointerup", left + 700);
+          layoutDrawer();
+          ok("#932: letting go keeps the width, remembered for this stack", Math.abs(wid() - 700) <= 2 && frameColumnShareGet(id) > 0, `${wid()}`);
+          ok("#932: a drag past the limits stays inside them (the picture keeps 40%)", (() => { pe("pointerdown", left + 700); pe("pointermove", left + 5000); layoutDrawer(); const w = wid(); document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); return w <= innerWidth * 0.6 && w >= base - 2; })());
+          layoutDrawer();
+          const other = { ...g, key: "pv-other932", uuid: "u-other932", frames: frames.map((f) => ({ ...f, path: f.path.replace("q", "o9") })) };
+          other.frames.forEach((f) => { dimsMap[f.path.toLowerCase()] = [4000, 6000]; });
+          previewViewClose(); removeLoupe(); expandStack(other, null);
+          loupe().classList.remove("entering"); loupe().getAnimations().forEach((a) => a.finish());
+          previewViewOpen(other.frames[2].path, other); layoutDrawer();
+          ok("#932: another stack keeps the default width", Math.abs(wid() - base) <= 2, `${wid()} vs ${base}`);
+          previewViewClose(); removeLoupe(); expandStack(g, null);
+          loupe().classList.remove("entering"); loupe().getAnimations().forEach((a) => a.finish());
+          previewViewOpen(g.frames[2].path, g); layoutDrawer();
+          ok("#932: coming back to the stack finds its width", Math.abs(wid() - 700) <= 2, `${wid()}`);
+          document.getElementById("fc-handle").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+          ok("#932: a double click on the edge forgets it", Math.abs(wid() - base) <= 2 && frameColumnShareGet(id) === 0, `${wid()}`);
+        }
       }
       previewViewClose();
       layoutDrawer();
@@ -21963,7 +22023,7 @@
     section("loose state in ui/", () => {
       const LOOSE_MAX = 143; // `// loose: reason` tags: bookkeeping that is not state (timers, tokens, caches, gestures in progress, wired-once markers)
       const LOOSE_STATE_MAX = 0; // `// loose-state: reason` tags: state that still has to move into the store (VS8). A sha that ADDS a tag says why in its message.
-      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY"];
+      const STORAGE_KEYS = ["storylight.pvInfo", "autoFixStrength", "autoParts", "COLLECTION_VIEW_STORE", "loupeSize", "numbers", "settingsSection", "sl.copyGroups", "ANALYSIS_CHIPS_KEY", "ANALYSIS_COLLAPSED_KEY", "DEV_TAB_KEY", "INFO_CARD_KEY", "MASK_VIEW_KEY", "PALETTE_RECENT_KEY", "PALETTE_SETTINGS_KEY", "SYNC_LAST_KEY", "TECH_CARD_KEY", "TECH_ORDER_KEY", "WINNOW_DETAILS_KEY", "EXPORT_CUSTOM_KEY", "frameColShares", "FC_STORE"];
       const DECL = /^(let|var) (\w+)|^const (\w+) = (new (Map|Set|WeakMap|WeakSet)\b|\[\]|\{\})/;
       let loose = 0, looseState = 0;
       const untagged = [];
