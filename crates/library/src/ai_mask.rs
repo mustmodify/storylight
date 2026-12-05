@@ -990,9 +990,9 @@ mod tests {
                 100.0 * thin.len() as f64 / n as f64,
                 thin.len()
             );
-            for long in [1024u32, 2048, 4096] {
+            for (long, area) in [(1024u32, false), (1024, true), (2048, false), (2048, true)] {
                 let (sw, sh) = work_size(picture.width(), picture.height(), long);
-                let small = refine::resize_bilinear(&full, sw as usize, sh as usize);
+                let small = if area { area_resize(&full, sw as usize, sh as usize) } else { refine::resize_bilinear(&full, sw as usize, sh as usize) };
                 let stored: Vec<u8> = small.v.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect();
                 let back = Map { w: sw as usize, h: sh as usize, v: stored.iter().map(|&b| b as f32 / 255.0).collect() };
                 let up = refine::resize_bilinear(&back, w, h);
@@ -1012,7 +1012,8 @@ mod tests {
                 let all: Vec<usize> = (0..n).collect();
                 let (am, _, aover, _) = err(&all);
                 report += &format!(
-                    "  stored {sw}x{sh} ({:.2} MB): whole picture mean |error| {am:.4}, {:.2}% of pixels off by > 0.1; edge band mean {bm:.3}, p95 {b95:.2}, {:.0}% off by > 0.1; thin foreground mean {tm:.3} (p95 {t95:.2}, {:.0}% off by > 0.1), sky leaking into it {tsigned:+.3}\n",
+                    "  stored {sw}x{sh} {} ({:.2} MB): whole picture mean |error| {am:.4}, {:.2}% of pixels off by > 0.1; edge band mean {bm:.3}, p95 {b95:.2}, {:.0}% off by > 0.1; thin foreground mean {tm:.3} (p95 {t95:.2}, {:.0}% off by > 0.1), sky leaking into it {tsigned:+.3}\n",
+                    if area { "AREA cut" } else { "bilinear cut" },
                     stored.len() as f64 / 1e6,
                     100.0 * aover,
                     100.0 * bover,
@@ -1025,6 +1026,35 @@ mod tests {
             use std::io::Write;
             std::fs::OpenOptions::new().create(true).append(true).open(out).unwrap().write_all(report.as_bytes()).unwrap();
         }
+    }
+
+    /// `src` shrunk to `w` x `h` by averaging every source pixel under each destination pixel (box filter, fractional edges weighted).
+    fn area_resize(src: &Map, w: usize, h: usize) -> Map {
+        let axis = |from: usize, to: usize| -> Vec<Vec<(usize, f32)>> {
+            let r = from as f32 / to as f32;
+            (0..to)
+                .map(|d| {
+                    let (a, b) = (d as f32 * r, (d as f32 + 1.0) * r);
+                    let (i0, i1) = (a.floor() as usize, (b.ceil() as usize).min(from));
+                    (i0..i1).map(|i| (i, ((i as f32 + 1.0).min(b) - (i as f32).max(a)).max(0.0) / r)).collect()
+                })
+                .collect()
+        };
+        let (xs, ys) = (axis(src.w, w), axis(src.h, h));
+        // rows first: each source row to the destination width
+        let mut rows = vec![0f32; src.h * w];
+        for y in 0..src.h {
+            for (x, taps) in xs.iter().enumerate() {
+                rows[y * w + x] = taps.iter().map(|&(i, k)| src.v[y * src.w + i] * k).sum();
+            }
+        }
+        let mut v = vec![0f32; w * h];
+        for (y, taps) in ys.iter().enumerate() {
+            for x in 0..w {
+                v[y * w + x] = taps.iter().map(|&(i, k)| rows[i * w + x] * k).sum();
+            }
+        }
+        Map { w, h, v }
     }
 
     fn no_fog(map: &Map) -> Map {
