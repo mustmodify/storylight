@@ -196,9 +196,8 @@ pub fn held_bytes() -> usize {
     store().held.values().map(|i| bytes_of(i)).sum()
 }
 
-/// The same four decoders as the plain gate in [`declare_page`], handed to the best-placed waiter when `STORYLIGHT_RANKED_PERMITS=1` (#987 B2):
-/// the page's own order (frames nearest the cursor first), so a frame the user moved away from while it waited goes last. Used instead of
-/// the plain gate, never beside it.
+/// The [`DECODERS`] four decoders of [`declare_page`], handed to the best-placed waiter (#987 B2): the page's own order (frames nearest the
+/// cursor first), so a frame the user moved away from while it waited goes last.
 static PREVIEW_GATE: crate::ranked_gate::RankedGate = crate::ranked_gate::RankedGate::new(DECODERS, preview_rank, storylight_metrics::place::PASS_OVER_CAP);
 
 /// Where a waiting preview stands now: its position in the page last declared (place on screen, order = position), or elsewhere when the
@@ -238,13 +237,7 @@ pub fn declare_page(paths: Vec<String>, available: usize, decode_held: usize) {
     }
     for (key, path) in todo {
         tauri::async_runtime::spawn(async move {
-            static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(DECODERS);
-            let _permit = if crate::ranked_gate::ranked_on() {
-                crate::tasks::Admission::Ranked(PREVIEW_GATE.acquire(Some(&key)).await)
-            } else {
-                let Ok(p) = GATE.acquire().await else { return };
-                crate::tasks::Admission::Plain(p)
-            };
+            let _permit = PREVIEW_GATE.acquire(Some(&key)).await;
             // The page may have moved on while this waited.
             if !store().page.contains(&key) {
                 return;

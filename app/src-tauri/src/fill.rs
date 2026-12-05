@@ -151,11 +151,6 @@ fn ensure_worker(cat: Arc<Catalog>) {
     });
 }
 
-/// Whether the drawing worker waits before the next picture: at red the machine has no room for a chore, a nearly-full disk has no room for
-/// the cache it writes (#382), and in Develop the decoder and the GPU are the photo being edited's, except for a photo whose edit just settled.
-fn hold_fill(band: Band, disk_full: bool, in_develop: bool, edited: bool) -> bool {
-    band == Band::Red || disk_full || (in_develop && !edited)
-}
 
 /// The fill as the gates see it (#986 A3-4): a HEAVY draw on the processor and the graphics card that waits while JW is in Develop. One table
 /// entry, so #1002's numbers move it with one line (#980: render-fill HEAVY).
@@ -164,7 +159,7 @@ pub const FILL_KIND: Kind = Kind {
     holds_for_develop: true,
 };
 
-/// [`hold_fill`] by the place function (`STORYLIGHT_RANKED_WORK`): whether the picture of a photo in `place` waits now. The gate table decides
+/// Whether the drawing worker waits before the next picture (#986 A3-4, #382), by the place function: whether the picture of a photo in `place` waits now. The gate table decides
 /// (§11.4, rules for now): in place 1 (the photo in front, or one JW is waiting on) a HEAVY draw runs at red, one at a time (this worker draws
 /// one); in place 2 it waits at red (a tile's camera picture shows meanwhile: every place-2 draw is taken as merely in view, the open stack's
 /// too, as today); behind that it waits at red. Develop holds it except for a photo whose edit just settled, and a nearly full disk always does
@@ -197,13 +192,9 @@ fn worker(cat: Arc<Catalog>) {
                 let edited = s.todo.iter().any(|i| i.urgent);
                 let (band, disk_full, in_develop) = (tasks::band_for(tasks::Resource::IndexCpu), tasks::disk_full(), work::user_in_develop());
                 let i = best(&s.todo, &|it| work::render_rank(&it.photo, &it.collection, it.order)).unwrap_or(0);
-                let held = if work::ranked_work_on() {
-                    // the best photo's place and the gate table decide (#986 A3-4); the photo is chosen first, so a photo JW waits on is drawn at red
-                    let it = &s.todo[i];
-                    hold_fill_for(work::fill_place(&it.photo, &it.collection), band, disk_full, in_develop, edited)
-                } else {
-                    hold_fill(band, disk_full, in_develop, edited)
-                };
+                // the best photo's place and the gate table decide (#986 A3-4); the photo is chosen first, so a photo JW waits on is drawn at red
+                let it = &s.todo[i];
+                let held = hold_fill_for(work::fill_place(&it.photo, &it.collection), band, disk_full, in_develop, edited);
                 if held {
                     s = fill().1.wait_timeout(s, Duration::from_millis(1500)).unwrap_or_else(|e| e.into_inner()).0;
                     continue;
@@ -309,20 +300,8 @@ pub fn rendered_refresh(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<S
 mod tests {
     use super::*;
 
-    /// #382: a nearly-full disk holds the drawing worker like red does (it writes the picture cache), including a just-edited photo; a disk
-    /// with room, a green machine and no Develop do not.
-    #[test]
-    fn drawing_waits_on_a_full_disk_as_it_does_at_red() {
-        assert!(!hold_fill(Band::Green, false, false, false));
-        assert!(hold_fill(Band::Green, true, false, false), "a full disk holds it with the processor green");
-        assert!(hold_fill(Band::Green, true, true, true), "even a photo whose edit just settled: the cache cannot be written");
-        assert!(hold_fill(Band::Red, false, false, false), "red still does");
-        assert!(hold_fill(Band::Green, false, true, false), "Develop still does");
-        assert!(!hold_fill(Band::Green, false, true, true), "and the edited photo is still the exception to Develop");
-    }
-
     /// #986 A3-4: by the place function, a draw in place 1 runs at red (§11.4) and every other place waits there; Develop and a full disk hold
-    /// as they do today; off the switch nothing here is read.
+    /// as they do today.
     #[test]
     fn the_fill_by_place_follows_the_gate_table() {
         use Place::*;

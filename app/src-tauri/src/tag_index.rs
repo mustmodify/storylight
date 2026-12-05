@@ -4,7 +4,7 @@
 //! catalog, the analysis record on disk, and the user's hand corrections. This turns them into one line of words per photo,
 //! written to the catalog (where a trigger puts it in the index) at the moments the inputs change:
 //!
-//! - a collection's camera-info pass ends ([`refresh_under`], called by `library_cmds::exif_pass`);
+//! - a collection's camera-info pass ends ([`refresh_under`], called by `library_cmds::exif_ranked`);
 //! - a collection's measuring pass ends (`quality/ranked` with `done`: the stats, sharpness and people and objects passes);
 //! - the user corrects a tag (`photo.tag.changed`);
 //! - at startup, for every collection with a measured photo and no line yet (the first run after the schema change).

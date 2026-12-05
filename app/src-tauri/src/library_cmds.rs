@@ -2219,23 +2219,16 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
     if crate::reach::is_offline(&cat.0, &path) {
         return Ok(0);
     }
-    // With the ranked switch on each photo's camera data is a job on the work queue, placed like any other work (#1004); off, the pass below.
-    if crate::work::exif_via_queue() {
-        return exif_ranked(cat.0.clone(), path).await;
-    }
-    // This collection is the one on screen: the passes of the others give way to it and wait their turn (#692).
-    // Its own pass already running (a quick second open): that one reads the folder, no second (#994).
-    let Some(stop) = crate::exif_queue::opened_once(&path) else { return Ok(0) };
-    let r = exif_pass(cat.0.clone(), path.clone(), stop.clone()).await;
-    crate::exif_queue::finished(&path, &stop, r.as_ref().map(|(_, complete)| *complete).unwrap_or(true));
-    r.map(|(n, _)| n)
+    // Each photo's camera data is a job on the work queue, placed like any other work (#1004). This collection is the one on screen: the
+    // others wait their turn behind it (#692). Its own pass already running (a quick second open): that one reads the folder, no second (#994).
+    crate::exif_queue::run_one(&path, || exif_ranked(cat.0.clone(), path.clone())).await
 }
 
-/// #1004: the camera-data pass as one job per photo on the work queue (the ranked switch on): the photos on screen are read first, the rest of
+/// #1004: the camera-data pass as one job per photo on the work queue: the photos on screen are read first, the rest of
 /// the collection behind them, another collection after both, and no pass-start throttle: each job passes the queue's gates (its lane, the
-/// per-job trickle). What the pass did at its end is the same as `exif_pass` does: the multi-exposure markers, the capture times put back,
+/// per-job trickle). What the pass does at its end: the multi-exposure markers, the capture times put back,
 /// the search tags. Returns how many photos it read.
-async fn exif_ranked(catalog: std::sync::Arc<storylight_catalog::Catalog>, path: String) -> Result<usize, String> {
+pub(crate) async fn exif_ranked(catalog: std::sync::Arc<storylight_catalog::Catalog>, path: String) -> Result<usize, String> {
     let label = crate::applog::base(&path).to_string();
     let t0 = std::time::Instant::now();
     let spec = crate::tasks::Spec {
@@ -2296,74 +2289,6 @@ async fn exif_ranked(catalog: std::sync::Arc<storylight_catalog::Catalog>, path:
     active.finish("done");
     crate::applog::proc(&format!("exif pass DONE: {label} — {n} new in {:.0} ms (per photo)", t0.elapsed().as_secs_f64() * 1000.0));
     Ok(n)
-}
-
-/// One EXIF pass over `path` that stops between files when `stop` is set: how many frames it read, and whether it read
-/// them all. What it read is stored either way; the next pass skips those files.
-pub async fn exif_pass(catalog: std::sync::Arc<storylight_catalog::Catalog>, path: String, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<(usize, bool), String> {
-    let label = crate::applog::base(&path).to_string();
-    crate::applog::proc(&format!("exif pass START: {label}"));
-    let t0 = std::time::Instant::now();
-    let dir = path.clone();
-    let (n, complete) = crate::tasks::run_job_task_noting(
-        crate::tasks::Spec {
-            kind: "exif",
-            label: format!("Reading camera info {label}"),
-            resource: crate::tasks::Resource::IndexCpu,
-            class: crate::tasks::Class::Chore,
-            total: 0,
-            writes_disk: true,
-        },
-        move |task| {
-            // Decide by the stored dimensions (v12), not exif: images indexed before
-            // v12 have exif but no width, so this re-reads them once to backfill.
-            crate::tasks::set_subject(task, &dir); // for the health pause's "on screen" (#976)
-            let skip = catalog.paths_with_dims(&dir).unwrap_or_default();
-            // Count and progress only: this pass shares the index pool with
-            // grouping, so it takes no per-frame throttle (see `lib::FrameHooks`).
-            let (read, complete) = lib::read_exif_under_stoppable(&dir, &skip, &|n| crate::tasks::set_total(task, n), &|n| crate::tasks::progress(task, n), &|| stop.load(std::sync::atomic::Ordering::Relaxed));
-            // Photos the camera blended from several exposures: their picture keys take a marker (#716).
-            storylight_ingest::multiexp::mark(read.iter().filter(|(_, f)| f.multi_exposure).map(|(p, _)| p));
-            let rows: Vec<storylight_catalog::ExifRow> = read
-                .into_iter()
-                .map(|(p, f)| storylight_catalog::ExifRow {
-                    model: f.model.clone(),
-                    captured_at: f.captured_at,
-                    width: f.width,
-                    height: f.height,
-                    exif_json: serde_json::to_string(&f).ok(),
-                    path: p,
-                })
-                .collect();
-            let n = rows.len();
-            if !rows.is_empty() {
-                if let Err(e) = catalog.set_exif_rows(&rows) {
-                    crate::applog::warn("proc", &format!("persist exif failed: {e}"));
-                }
-            }
-            // #165(a): put back EXIF capture times the grouping scan overwrote
-            // with its mtime guess before load_image stopped doing that. Runs
-            // even when nothing was new, because the damaged rows are exactly
-            // the ones this pass skips (they already have a width). Catalog
-            // only, no file reads.
-            match catalog.restore_exif_capture_times(&dir) {
-                Ok(0) => {}
-                Ok(k) => crate::applog::proc(&format!("restored {k} EXIF capture times under {dir}")),
-                Err(e) => crate::applog::warn("proc", &format!("restore capture times failed: {e}")),
-            }
-            // the camera facts are tags too: put them in the search index's tags line (#697)
-            crate::tag_index::refresh_under(&catalog, &dir);
-            Ok((n, complete))
-        },
-        |(n, complete)| if *complete { "done".to_string() } else { format!("paused after {n} files: waiting for the collection on screen") },
-    )
-    .await?;
-    crate::applog::proc(&format!(
-        "exif pass {}: {label} — {n} new in {:.0} ms",
-        if complete { "DONE" } else { "PAUSED" },
-        t0.elapsed().as_secs_f64() * 1000.0
-    ));
-    Ok((n, complete))
 }
 
 /// `library_exif_idle`: no collection is on screen any more (the Library was left); the paused passes may run.
