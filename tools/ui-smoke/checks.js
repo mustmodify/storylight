@@ -6218,8 +6218,8 @@
     const cmds = window.__SL_CALLS.map((c) => c.cmd);
     const later = ["home_data", "log_ui", "build_info"].map((c) => cmds.indexOf(c)).filter((i) => i >= 0);
     ok("the page shows the hidden window as soon as the still is in place: splash_shown comes before Home's data and loading.js's calls", shown >= 0 && later.every((i) => shown < i), `at ${shown} of ${cmds.slice(0, 6).join(",")}`);
-    const first = document.querySelector("script[data-from]");
-    ok("loading.js is the page's first script file, right after the splash's markup: the field starts before the rest of the page is read", !!first && first.getAttribute("data-from") === "loading.js", first && first.getAttribute("data-from"));
+    const firsts = [...document.querySelectorAll("script[data-from]")].slice(0, 3).map((s) => s.getAttribute("data-from"));
+    ok("loading.js is the page's first script file but for the status model and card it draws with (#1029, two small files with no DOM at load), right after the splash's markup: the field starts before the rest of the page is read", firsts.join(",") === "status.js,status-card.js,loading.js", firsts.join(","));
     const calls = [];
     const gate = window.makeStartupGate((cmd) => { calls.push(cmd); return cmd === "startup_error" ? new Promise(() => {}) : Promise.resolve(null); });
     gate.invoke("splash_done");
@@ -14441,8 +14441,11 @@
     // --- the startup notice card and the temporary Startup menu (#966, #967; docs/design/startup-notices.md) ------------------------
     try {
       const host = () => document.getElementById("sl-loading");
-      const cardEl = () => (host() ? host().querySelector(".sl-notices") : null);
-      const cardTexts = () => Array.from((cardEl() || document.createElement("div")).querySelectorAll(".sl-notice")).map((e) => e.textContent.trim());
+      // #1029 S2: the splash's notices are warnings in the status card (ui/status-card.js), centred under the wordmark; every check guards for the model itself
+      const cardEl = () => document.getElementById("wait-card");
+      const cardTexts = () => Array.from((cardEl() || document.createElement("div")).querySelectorAll(".wc-warn-text")).map((e) => e.textContent.trim());
+      const cardOn = () => !!cardEl() && cardEl().classList.contains("on") && !cardEl().hidden;
+      const modelThere = typeof StatusModel !== "undefined" && typeof StatusCard !== "undefined";
       const menuBtn = document.getElementById("tab-startup");
       ok("(#966) the top nav has a temporary Startup menu", !!menuBtn && /Startup/.test(menuBtn.textContent), menuBtn && menuBtn.outerHTML);
       const items = () => Array.from(document.querySelectorAll("[data-startup]")).map((e) => e.dataset.startup);
@@ -14454,17 +14457,18 @@
       // a normal launch: the splash over the app, no card
       play("normal");
       await wait(700);
-      ok("(#966) a normal-launch preview puts the splash over the running app, with no notice card showing", !!host() && getComputedStyle(host()).zIndex === "9000" && !!cardEl() && !cardEl().classList.contains("on") && cardTexts().length === 0, host() ? host().outerHTML.slice(0, 200) : "no splash");
+      ok("(#966) a normal-launch preview puts the splash over the running app, with no notice card showing", !!host() && getComputedStyle(host()).zIndex === "9000" && !cardOn() && cardTexts().length === 0, host() ? host().outerHTML.slice(0, 200) : "no splash");
       await leave();
       ok("(#966) Esc ends a preview and takes the splash away", !host());
       // a busy machine
       play("busy");
       await wait(1000);
       const busy = cardTexts();
-      ok("(#966) the busy-machine preview shows the busy notice in the card", busy.length === 1 && /Your computer is busy/.test(busy[0]) && cardEl().classList.contains("on"), busy.join(" | "));
+      ok("(#966) the busy-machine preview shows the busy notice in the card", modelThere && busy.length === 1 && /Your computer is busy/.test(busy[0]) && cardOn() && cardEl().classList.contains("in-splash") && Math.abs(cardEl().getBoundingClientRect().left + cardEl().getBoundingClientRect().width / 2 - innerWidth / 2) <= 1, busy.join(" | "));
+      ok("(#1029) on the splash the card is centred under the wordmark, above the splash, and the warning is its BOTTOM section", modelThere && cardOn() && getComputedStyle(cardEl()).position === "fixed" && +getComputedStyle(cardEl()).zIndex > +getComputedStyle(host()).zIndex && cardEl().querySelector(".wc-warning").getBoundingClientRect().top >= cardEl().querySelector(".wc-title").getBoundingClientRect().bottom - 1, cardEl() && cardEl().className);
       const cardBg = getComputedStyle(cardEl()).backgroundColor;
       ok("(#964) the card's background is solid: its alpha is 1, so the field behind it does not show through", /^rgb\(/.test(cardBg) || /,\s*1\)$/.test(cardBg), cardBg);
-      ok("(#966) a warning notice has the amber mark", !!cardEl().querySelector(".sl-notice.warn"));
+      ok("(#966) a warning has no icon and starts at the card's left edge, as the title does", modelThere && !cardEl().querySelector(".wc-warning .wc-icon") && Math.abs(cardEl().querySelector(".wc-warn-text").getBoundingClientRect().left - cardEl().querySelector(".wc-title").getBoundingClientRect().left) <= 1);
       await wait(4400);
       ok("(#966) the busy preview clears the notice at 4.8 s: 1 s later it is still showing", cardTexts().length === 1, cardTexts().join(" | "));
       await wait(1900);
@@ -14480,16 +14484,14 @@
       await leave();
       play("drive-offline");
       await wait(700);
-      ok("(#966) the drive-offline preview names the drive and has an OK", cardTexts().length === 1 && /Drive M: isn't connected/.test(cardTexts()[0]) && !!cardEl().querySelector(".sl-notice-ok"), cardTexts().join(" | "));
+      ok("(#966) the drive-offline preview names the drive and has an OK", modelThere && cardTexts().length === 1 && /Drive M: isn't connected/.test(cardTexts()[0]) && !!cardEl().querySelector(".wc-ok"), cardTexts().join(" | "));
       await wait(6200);
       ok("(#966) it is still there when the preview's splash would have gone: it waits for his OK", !host() || cardTexts().length === 1, cardTexts().join(" | "));
       await leave();
-      const overHome = () => document.getElementById("sl-notices-home");
-      ok("(#966) after the splash it is a small card over the app, with the same OK", !!overHome() && overHome().classList.contains("on") && /Drive M: isn't connected/.test(overHome().textContent) && !!overHome().querySelector(".sl-notice-ok") && getComputedStyle(overHome()).position === "fixed", overHome() && overHome().outerHTML.slice(0, 200));
-      overHome().querySelector(".sl-notice-ok").click();
+      ok("(#966) after the splash it is the corner card over the app, with the same OK", modelThere && cardOn() && !cardEl().classList.contains("in-splash") && /Drive M: isn't connected/.test(cardEl().textContent) && !!cardEl().querySelector(".wc-ok") && getComputedStyle(cardEl()).position === "fixed", cardEl() && cardEl().className);
+      if (cardEl() && cardEl().querySelector(".wc-ok")) cardEl().querySelector(".wc-ok").click();
       await wait(400);
-      ok("(#966) OK on the card over the app takes it away", !overHome().classList.contains("on") && overHome().querySelectorAll(".sl-notice").length === 0);
-      overHome().remove();
+      ok("(#966) OK on the card over the app takes it away", modelThere && !cardOn() && StatusModel.list("card").length === 0);
       // a startup error: today's error text and OK; OK closes the preview instead of quitting
       play("error");
       await wait(200);
@@ -14507,19 +14509,18 @@
       // a preview calls nothing in the backend at all
       const own = window.__SL_CALLS.slice(calls0).filter((c) => /^(splash_|log_ui$|health|startup_|quit_app$)/.test(c.cmd)); // the page's own background work (heartbeat, frame report, another check's bus requests) runs whatever a preview does
       ok("(#966) no preview called the backend's splash, log, health, startup or quit commands", own.length === 0, own.map((c) => c.cmd).join(","));
-      // the card itself
-      const holder = document.createElement("div");
-      holder.className = "sl-notices";
-      document.body.appendChild(holder);
-      const card = makeNoticeCard(holder);
+      // the card itself (the producer's list: at most three, by id, fading 2 s after its source clears it)
+      if (!modelThere) { ok("(#966) the notice card hands the status model its warnings", false, "StatusModel is not defined"); }
+      else {
+      const card = makeNoticeCard("t966");
+      const shown = () => StatusModel.owned("t966").map((e) => e.text);
       card.notice({ id: "a", text: "first info", level: "info" });
       card.notice({ id: "b", text: "second info", level: "info" });
       card.notice({ id: "c", text: "a warning", level: "warn" });
       card.notice({ id: "d", text: "fourth", level: "info" });
-      const shown = () => Array.from(holder.querySelectorAll(".sl-notice")).map((e) => e.textContent.trim());
       ok("(#966) at most three notices show: a fourth replaces the oldest info one", JSON.stringify(shown()) === JSON.stringify(["second info", "a warning", "fourth"]), shown().join(" | "));
       card.notice({ id: "c", text: "the warning, updated", level: "warn", detail: "why" });
-      ok("(#966) a source updates its own notice by id, and the detail is the hover text", shown().includes("the warning, updated") && shown().length === 3 && holder.querySelector('.sl-notice[data-id="c"]').title === "why", shown().join(" | "));
+      ok("(#966) a source updates its own notice by id, and the detail is the hover text", shown().includes("the warning, updated") && shown().length === 3 && StatusModel.get("t966:c").hint === "why" && document.querySelector('#wait-card .wc-warn[data-key="t966:c"]').title === "why", shown().join(" | "));
       card.clearNotice("c"); card.clearNotice("b", 0); card.clearNotice("d", 0);
       await wait(1000);
       ok("(#966) clearing a notice leaves it showing: it fades 2 s later, not at once", shown().includes("the warning, updated"), shown().join(" | "));
@@ -14528,15 +14529,16 @@
       ok("(#966) a notice its source says again while it lingers stays (the fade is cancelled)", shown().includes("the warning, again"), shown().join(" | "));
       card.clearNotice("c");
       await wait(2500);
-      ok("(#966) a cleared notice is gone 2 s after (the card then fades out)", shown().length === 0, shown().join(" | "));
+      ok("(#966) a cleared notice is gone 2 s after", shown().length === 0, shown().join(" | "));
       card.notice({ id: "drive", text: "Drive M: isn't connected", level: "warn", ack: true });
       card.clearNotice("drive", 0);
       await wait(100);
-      ok("(#966) an acknowledge-notice stays when its source clears it, with an OK", shown().length === 1 && !!holder.querySelector(".sl-notice-ok"), shown().join(" | "));
-      holder.querySelector(".sl-notice-ok").click();
-      await wait(400);
-      ok("(#966) OK takes it away", shown().length === 0 && !holder.classList.contains("on"), holder.className);
-      holder.remove();
+      ok("(#966) an acknowledge-notice stays when its source clears it, with an OK", shown().length === 1 && !!document.querySelector('#wait-card .wc-warn[data-key="t966:drive"] .wc-ok'), shown().join(" | "));
+      document.querySelector('#wait-card .wc-warn[data-key="t966:drive"] .wc-ok').click();
+      await wait(100);
+      ok("(#966) OK takes it away", shown().length === 0 && card.pending().length === 0);
+      card.settle();
+      }
     } catch (e) {
       results.push({ name: "the startup notice card and the Startup menu (threw)", pass: false, detail: String((e && e.stack) || e) });
       const h = document.getElementById("sl-loading"); if (h) h.remove();
@@ -14548,7 +14550,7 @@
       const probe = (make) => { const holder = document.createElement("div"); holder.style.cssText = "position:fixed;left:-9999px;top:0"; document.body.appendChild(holder); const el = make(holder); const cs = getComputedStyle(el); const r = { bg: cs.backgroundColor, bf: cs.backdropFilter || cs.webkitBackdropFilter || "none" }; holder.remove(); return r; };
       const plain = (cls) => probe((h) => { const d = document.createElement("div"); d.className = cls; h.appendChild(d); return d; });
       const menus = { "ctx-menu": plain("ctx-menu"), "decode-menu": plain("decode-menu"), "tr-menu": plain("tr-menu"), "hcard": plain("hcard"), "palette": plain("palette"), "health-dropdown": probe((h) => { const d = document.createElement("div"); d.id = "health-dropdown"; h.appendChild(d); return d; }),
-        "startup-menu": probe((h) => { const d = document.createElement("div"); d.id = "startup-menu"; h.appendChild(d); return d; }), "sl-notices": plain("sl-notices"), "coll-compact": plain("coll-compact"),
+        "startup-menu": probe((h) => { const d = document.createElement("div"); d.id = "startup-menu"; h.appendChild(d); return d; }), "wait-card": plain("wait-card"), "coll-compact": plain("coll-compact"),
         "pv-flagmenu": probe((h) => { const v = document.createElement("div"); v.className = "preview-view"; const d = document.createElement("div"); d.className = "pv-flagmenu"; v.appendChild(d); h.appendChild(v); return d; }),
         "select": probe((h) => { const s = document.createElement("select"); s.innerHTML = "<option>a</option>"; h.appendChild(s); return s; }),
         "select option": probe((h) => { const s = document.createElement("select"); s.innerHTML = "<option>a</option>"; h.appendChild(s); return s.firstChild; }),
@@ -14600,38 +14602,57 @@
 
     // --- the checklist (#967): its lines, and the Slow step preview ------------------------------------------------------------------
     try {
-      const holder = document.createElement("div");
-      document.body.appendChild(holder);
-      const list = makeChecklist(holder);
+      if (typeof StatusModel === "undefined") { ok("(#967) the checklist hands the status model its steps", false, "StatusModel is not defined"); throw new Error("no model"); }
+      const fake = { now: 7_000_000 };
+      const wasClock = StatusModel.clock(() => fake.now);
+      const list = makeChecklist("t967");
+      list.show(true);
       list.update([
         { id: "catalog", state: "done", ms: 62 },
+        { id: "services", state: "done", ms: 410 },
+        { id: "window", state: "running", ms: 1300 },
         { id: "home", state: "running", ms: 4200 },
         { id: "pictures", state: "waiting", ms: 0 },
         { id: "develop", state: "failed", ms: 9100 },
       ]);
-      const row = (id) => holder.querySelector(`.sl-step[data-id="${id}"]`);
-      ok("(#967) the checklist has a line per step with its words", row("catalog").textContent.includes("Opening the catalog") && row("home").textContent.includes("Reading Home") && row("pictures").textContent.includes("Drawing Home's first pictures") && row("develop").textContent.includes("Getting Develop ready"), holder.textContent);
-      ok("(#967) each line shows its state: waiting, running, done, failed", ["waiting", "running", "done", "failed"].every((s, i) => row(["pictures", "home", "catalog", "develop"][i]).dataset.state === s));
-      ok("(#967) a running or finished step shows its time so far, a waiting one shows none", /4\.2 s/.test(row("home").textContent) && /0\.1 s|62 ms/.test(row("catalog").textContent) && /9\.1 s/.test(row("develop").textContent) && !/\d s|ms/.test(row("pictures").querySelector(".sl-step-ms").textContent));
+      const ent = (id) => StatusModel.get("t967:" + id);
+      const row = (id) => document.querySelector('#wait-card .wc-row[data-key="t967:' + id + '"]');
+      ok("(#967) the checklist has a line per step with its words, the catalog's own step first, then the services, then the window", row("catalog") && row("catalog").textContent.includes("Opening the catalog") && row("services").textContent.includes("Starting background services") && row("window").textContent.includes("Preparing the window") && row("home").textContent.includes("Reading Home") && row("pictures").textContent.includes("Drawing Home's first pictures") && row("develop").textContent.includes("Getting Develop ready") && ["catalog", "services", "window", "home"].every((id, i, a) => !i || row(a[i - 1]).compareDocumentPosition(row(id)) & Node.DOCUMENT_POSITION_FOLLOWING), document.getElementById("wait-card") && document.getElementById("wait-card").textContent);
+      ok("(#967) each line shows its state: waiting, running, done, failed", ["pictures", "home", "catalog", "develop"].every((id, i) => ent(id).state === ["waiting", "running", "done", "failed"][i]) && row("catalog").classList.contains("done") && row("develop").classList.contains("failed"));
+      ok("(#967) a step's time is its own: 62 ms for the catalog, a waiting one shows none", row("catalog").querySelector(".wc-time").textContent === "62 ms" && row("services").querySelector(".wc-time").textContent === "410 ms" && row("home").querySelector(".wc-time").textContent === "4 s" && row("develop").querySelector(".wc-time").textContent === "9 s" && row("pictures").querySelector(".wc-time").textContent === "");
       ok("(#967) a line's hover text says what the step is doing and why it can be slow", /intact/.test(row("catalog").title) && row("home").title.length > 20 && row("develop").title.length > 20, row("catalog").title);
+      ok("(#1029) the card's title is the task, \"Starting up\"", /Starting up/.test(document.querySelector("#wait-card .wc-title").textContent));
+      // nothing above the free edge moves when a warning comes and goes (splash: top-anchored, the warning at the bottom)
+      StatusCard.place("splash");
+      const cardEl2 = document.getElementById("wait-card");
+      const pos = () => [...cardEl2.querySelectorAll(".wc-title, .wc-row")].map((e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(","); }).join("|");
+      const before = pos(), top0 = Math.round(cardEl2.getBoundingClientRect().top);
+      StatusModel.put({ id: "t967:w", kind: "warning", text: "Your computer is busy, so this may take a while.", owner: "t967w" });
+      ok("(#1029) a warning joining the splash card moves neither its top edge, its title nor any row", pos() === before && Math.round(cardEl2.getBoundingClientRect().top) === top0 && cardEl2.querySelector(".wc-warning").getBoundingClientRect().top >= row("develop").getBoundingClientRect().bottom - 1, pos());
+      StatusModel.drop("t967:w");
+      ok("(#1029) ...and again when it goes", pos() === before && Math.round(cardEl2.getBoundingClientRect().top) === top0);
+      StatusCard.place("corner");
       list.update([{ id: "catalog", state: "done", ms: 62 }]);
-      ok("(#967) a step the backend does not report (Getting Develop ready) is not listed", !row("develop"), holder.textContent);
-      holder.remove();
+      ok("(#967) a step the backend does not report (Getting Develop ready) is not listed", !row("develop"), document.getElementById("wait-card").textContent);
+      list.close();
+      ok("(#1029) closing the checklist takes its rows and title out of the card", StatusModel.owned("t967").length === 0);
+      StatusModel.clock(wasClock);
       // the Slow step preview: the checklist appears at 5 s; Getting Develop ready runs to 11 s
       const menuBtn2 = document.getElementById("tab-startup");
       menuBtn2.click();
       ok("(#967) the Startup menu has a Slow step item", !!document.querySelector('[data-startup="slow"]'));
       document.querySelector('[data-startup="slow"]').click();
       await wait(4200);
-      const sh = () => document.querySelector("#sl-loading .sl-steps");
-      ok("(#967) in the Slow step preview the checklist is not up at 4 s", !!sh() && !sh().classList.contains("on"));
+      const sh = () => document.getElementById("wait-card");
+      const shOn = () => !!sh() && sh().classList.contains("on") && !sh().hidden && sh().querySelectorAll(".wc-row").length > 0;
+      ok("(#967) in the Slow step preview the checklist is not up at 4 s", typeof StatusModel !== "undefined" && !shOn());
       await wait(1300);
-      ok("(#967) ...and it fades in at 5 s", sh().classList.contains("on") && sh().querySelectorAll(".sl-step").length >= 3, sh().textContent);
+      ok("(#967) ...and it fades in at 5 s, in the splash's card", shOn() && sh().classList.contains("in-splash") && sh().querySelectorAll(".wc-row").length >= 3, sh() && sh().textContent);
       await wait(3000);
-      const dev = () => sh().querySelector('.sl-step[data-id="develop"]');
-      ok("(#967) Getting Develop ready is still running at 8.5 s", !!dev() && dev().dataset.state === "running", dev() && dev().outerHTML.slice(0, 120));
+      const dev = () => (sh() && sh().querySelector('.wc-row[data-key$=":develop"]'));
+      ok("(#967) Getting Develop ready is still running at 8.5 s", !!dev() && !dev().classList.contains("done"), dev() && dev().outerHTML.slice(0, 120));
       await wait(3600);
-      ok("(#967) ...and done by 12 s, when the preview's splash ends", !document.getElementById("sl-loading") || (dev() && dev().dataset.state === "done"), dev() && dev().dataset.state);
+      ok("(#967) ...and done by 12 s, when the preview's splash ends", !document.getElementById("sl-loading") || (dev() && dev().classList.contains("done")), dev() && dev().className);
       await wait(1500);
       ok("(#967) the Slow step preview ends with the outro", !document.getElementById("sl-loading"));
     } catch (e) {
