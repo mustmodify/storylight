@@ -138,6 +138,7 @@ const CANNED = {
     rcd_export: true,
     store_auto_training: true,
     show_flag_in_preview: true,
+    processing_cover: true,
     advance_on_flag: false,
     border_flagged: 2,
     border_selected: 3,

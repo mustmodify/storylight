@@ -2143,6 +2143,7 @@ function fillSettingsForm() {
   paintAutoRuns();
   paintTrainedCache();
   $("show-flag-in-preview").checked = settings.show_flag_in_preview !== false;
+  $("processing-cover").checked = settings.processing_cover !== false; // on unless turned off (#939)
   $("advance-on-flag").checked = settings.advance_on_flag === true;
   $("allow-archiving").checked = settings.allow_archiving !== false;
   $("allow-sensitive").checked = settings.allow_sensitive !== false;
@@ -2669,6 +2670,7 @@ function settingsFromForm() {
     hdr_confirm_undo: $("hdr-confirm-undo").checked,
     store_auto_training: $("store-auto-training").checked,
     show_flag_in_preview: $("show-flag-in-preview").checked,
+    processing_cover: $("processing-cover").checked,
     advance_on_flag: $("advance-on-flag").checked,
     allow_archiving: $("allow-archiving").checked,
     allow_sensitive: $("allow-sensitive").checked,
@@ -2725,7 +2727,7 @@ function saveSettings() {
   });
   return settingsSaving;
 }
-for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "store-auto-training", "show-flag-in-preview", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash", "allow-archiving", "allow-sensitive", "allow-locked", "unlock-minutes", "wait-card-on", "wait-card-secs"]) {
+for (const id of ["lib-root", "tmpl", "gap", "verify", "xmp-sidecars", "hdr-confirm-undo", "store-auto-training", "show-flag-in-preview", "processing-cover", "export-folder", "lensfun-folder", "lens-correction-default", "rcd-preview-view", "rcd-develop", "rcd-export", "border-flagged", "border-selected", "border-active", "select-wash", "allow-archiving", "allow-sensitive", "allow-locked", "unlock-minutes", "wait-card-on", "wait-card-secs"]) {
   $(id).addEventListener("change", saveSettings);
 }
 async function saveDevSettings() {
@@ -2782,6 +2784,18 @@ function overlayOverPhoto(r) {
   return false;
 }
 
+/// Whether the photo's still is wanted for rectangle `r`: some overlay over the photo does not bring its own picture. An overlay whose element says
+/// `data-own-picture` (the "processing" cover, #939: a blurred thumbnail) stands in for the photo itself, so the renderer draws no still for it.
+function overlayNeedsStill(r) {
+  for (const el of viewportOverlays.values()) {
+    if (!el) return true;
+    if (el.hidden || el.dataset.ownPicture === "1") continue;
+    const b = el.getBoundingClientRect();
+    if (b.width > 0 && b.height > 0 && rectsOverlap(b, r)) return true;
+  }
+  return false;
+}
+
 /// The still of the picture that stands where the native photo was, while an overlay is over it (#718): the photo is a
 /// native window that paints above every HTML element, so it is taken out of the way, and this picture of it (one fit
 /// draw and readback on the render thread) is shown in its place so the photo seems to stay.
@@ -2828,7 +2842,8 @@ function syncViewportRect() {
   if (viewportOverlays.size && overlayOverPhoto(r)) {
     // An overlay is open over the photo: keep the native photo out of its way, and show a still of it.
     invoke("set_viewport_rect", { x: 0, y: 0, w: 0, h: 0 }).catch(() => {});
-    showViewportStill(r);
+    if (overlayNeedsStill(r)) showViewportStill(r);
+    else hideViewportStill();
     return;
   }
   hideViewportStill();
@@ -3063,10 +3078,11 @@ window.addEventListener("pointerdown", (e) => {
 });
 
 /// ONE rule for Esc (#847): whatever consumes an Esc says so, so no screen also goes back on the same key. A floating thing that is open
-/// (a header card, the health dropdown, the Tasks panel, the Copy settings or Vibes card) takes the Esc FIRST, here, in the capture
+/// (the "processing" cover, a header card, the health dropdown, the Tasks panel, the Copy settings or Vibes card) takes the Esc FIRST, here, in the capture
 /// phase, and stops it for every other handler; the screen's own back handlers (Develop, HDR, the drawer, preview-view, Winnow) never
 /// see that key. True when one closed. goBack asks it too, so the mouse's Back button closes the overlay before it leaves the screen.
 function closeTopOverlay() {
+  if (typeof processingShown === "function" && processingShown()) { closeProcessing(); return true; } // the "processing" cover (#939) is over everything else
   if (headerMenuOpen()) { closeHeaderMenus(); return true; }
   const dd = $("health-dropdown");
   if (dd && !dd.hidden) { closeHealthDropdown(); return true; }

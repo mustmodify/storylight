@@ -2850,6 +2850,10 @@ pub struct Settings {
     /// pick or a reject (#614; JW: "something you can disable in config"). Not shown in Develop.
     #[serde(default = "yes")]
     pub show_flag_in_preview: bool,
+    /// The "processing" cover: while an agent works on a photo, the photo is blurred under a label the person can close (#939; JW 2026-11-15:
+    /// "configurable, don't know if I will want that or not"). Settings > Advanced. Off: the agent's tools return ok and show nothing.
+    #[serde(default = "yes")]
+    pub processing_cover: bool,
     /// Move to the next photo after P or X (Settings > Culling, #701; it was the Auto-advance toolbar button, #83). Off
     /// unless turned on: a cursor that moves unasked is worse than one that stays. N and K always advance.
     #[serde(default)]
@@ -2998,6 +3002,7 @@ impl Default for Settings {
             hdr_confirm_undo: true,
             store_auto_training: true,
             show_flag_in_preview: true,
+            processing_cover: true,
             advance_on_flag: false,
             export_folder: String::new(),
             export_recent: Vec::new(),
@@ -3623,6 +3628,16 @@ mod settings_tests {
         let off = Settings { show_flag_in_preview: false, ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
         assert!(!back.show_flag_in_preview, "off is kept");
+    }
+
+    #[test]
+    fn the_processing_cover_setting_is_on_by_default_reads_on_from_an_old_blob_and_off_is_kept() {
+        assert!(Settings::default().processing_cover, "on unless turned off (#939)");
+        let old: Settings = serde_json::from_str(r#"{"library_root":"","folder_template":"{name}","gap_secs":60,"verify_after_copy":true}"#).unwrap();
+        assert!(old.processing_cover, "a settings blob from before the setting reads as on");
+        let off = Settings { processing_cover: false, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert!(!back.processing_cover, "off is kept");
     }
 
     #[test]
