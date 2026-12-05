@@ -3,7 +3,7 @@
 //!
 //! JW (2026-08-23): one history per image for Develop, kept across restarts
 //! (this absorbs TODO #81). The UI still saves live during a drag with the
-//! debounced `develop.edit.set` request on the `ui_writes` lane (not a history step);
+//! debounced `develop.edit.set` request, served on this command's own lane, in the order sent (not a history step; #1048);
 //! at the end of each gesture it sends this request
 //! with the state before and after. The receiver writes the "after" edit and
 //! records **only the settings that gesture changed**. Undo puts back just
@@ -819,6 +819,87 @@ mod tests {
         assert!(no_after.is_err(), "and a missing after");
         assert_eq!(cat.develop_get("c:/shoot/a.cr3").unwrap().unwrap().0, stored, "the stored edit is untouched by the refused ones");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The two lanes of the real wiring (the command lane and the ui-writes lane) on one catalog, with a photo in it.
+    fn both_lanes(name: &str) -> (&'static storylight_bus::Bus, std::sync::Arc<Catalog>, Vec<storylight_bus::Receiver>) {
+        let d = std::env::temp_dir().join(format!("sl-develop-lanes-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = std::sync::Arc::new(Catalog::open_at(&d.join("c.slcat"), None).unwrap().0);
+        cat.photo_add(&[("c:/shoot/a.cr3".into(), 1)]).unwrap();
+        let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
+        let mut lanes = crate::commands::init_on(bus, cat.clone());
+        lanes.extend(crate::ui_writes::init_on(bus, cat.clone()));
+        (bus, cat, lanes)
+    }
+
+    /// Hold the catalog's one writer for `ms` from a thread, as a slow row does (JW's log: `collection.privacy.set` held it 1238 ms), and return once it has it.
+    fn hold_writer(cat: &std::sync::Arc<Catalog>, ms: u64) -> std::thread::JoinHandle<()> {
+        let held = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let h = {
+            let (cat, held) = (cat.clone(), held.clone());
+            std::thread::spawn(move || {
+                cat.transaction(|_| {
+                    held.wait();
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                    Ok(())
+                })
+                .unwrap();
+            })
+        };
+        held.wait();
+        h
+    }
+
+    fn exposure_stored(cat: &Catalog) -> f64 {
+        let j = cat.develop_get("c:/shoot/a.cr3").unwrap().unwrap().0;
+        serde_json::from_str::<Value>(&j).unwrap()["exposure"].as_f64().unwrap()
+    }
+
+    /// #1048 step 1 (FPA's hypothesis, measured): the gesture's end (`develop.set`, before 0.0 after 0.5) waits behind a slow row; the next drag's save
+    /// (`develop.edit.set`, 0.9) is sent after it. Sent in that order, they are stored in that order: the newest edit is the stored one. (On two lanes
+    /// the save went through at once and the older gesture then replaced it: stored 0.5.)
+    #[test]
+    fn a_busy_command_lane_cannot_put_an_older_edit_over_a_newer_save() {
+        let (bus, cat, _lanes) = both_lanes("order");
+        cat.develop_set("c:/shoot/a.cr3", r#"{"exposure":0.0}"#).unwrap();
+        let writer = hold_writer(&cat, 400);
+        // a flag press is the row the lane is stuck on (it needs the writer), the gesture is queued behind it, the save comes after
+        bus.request(Message::backend("photo.flag.set", json!({"paths": ["c:/shoot/a.cr3"], "flag": "pick"}))).unwrap();
+                bus.request(Message::backend(TOPIC, json!({"path": "c:/shoot/a.cr3", "before": {"exposure": 0.0}, "after": {"exposure": 0.5}}))).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        bus.request(Message::backend("develop.edit.set", json!({"path": "c:/shoot/a.cr3", "edit": {"exposure": 0.9}}))).unwrap();
+        writer.join().unwrap();
+        assert_eq!(bus.wait_idle(std::time::Duration::from_secs(10)), 0);
+        let stored = exposure_stored(&cat);
+        assert!((stored - 0.9).abs() < 1e-6, "the older gesture's 0.5 replaced the newer save's 0.9: stored {stored}");
+        // the history keeps only the gesture's step, its keys before to after (#1048 (d)); the save is no step
+        let steps = cat.history_list("image:c:/shoot/a.cr3", 10).unwrap();
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        assert_eq!(steps[0].op, Op::SetDevelop { path: "c:/shoot/a.cr3".into(), keys: json!({"exposure": 0.5}).as_object().unwrap().clone() });
+        assert_eq!(steps[0].inverse, Op::SetDevelop { path: "c:/shoot/a.cr3".into(), keys: json!({"exposure": 0.0}).as_object().unwrap().clone() });
+    }
+
+    /// #1048 (b): a save still queued behind a slow row when the app quits is written before it goes: the exit waits for the lanes (`wait_idle`,
+    /// EXIT_LANE_WAIT 5 s), and this save is one of the things it waits for. Also measures what a busy lane adds to a save (printed).
+    #[test]
+    fn a_save_queued_behind_a_slow_row_is_written_before_the_app_exits() {
+        let (bus, cat, _lanes) = both_lanes("exit");
+        cat.develop_set("c:/shoot/a.cr3", r#"{"exposure":0.0}"#).unwrap();
+        // idle lane: the save's own round trip
+        let t = std::time::Instant::now();
+        bus.call(Message::backend("develop.edit.set", json!({"path": "c:/shoot/a.cr3", "edit": {"exposure": 0.2}})), std::time::Duration::from_secs(10)).unwrap();
+        let idle_ms = t.elapsed().as_millis();
+        // busy lane: a slow row ahead, then the save, then the app quits
+        let writer = hold_writer(&cat, 600);
+        bus.request(Message::backend("develop.edit.set", json!({"path": "c:/shoot/a.cr3", "edit": {"exposure": 0.7}}))).unwrap();
+        let t = std::time::Instant::now();
+        assert_eq!(bus.wait_idle(std::time::Duration::from_secs(5)), 0, "the exit's wait ended with the save still queued");
+        let busy_ms = t.elapsed().as_millis();
+        writer.join().unwrap();
+        assert!((exposure_stored(&cat) - 0.7).abs() < 1e-6, "the queued save was not written");
+        eprintln!("#1048 save delay: idle lane {idle_ms} ms; behind a 600 ms slow row, written {busy_ms} ms after it was sent");
     }
 
     /// A stored row with grain_amount / grain_size keys (no setting has them)

@@ -30,7 +30,8 @@ pub const RECENT_PHOTO_ADD: &str = "recent.photo.add";
 pub const LOCATION_SET: &str = "ui.location.set";
 /// The user's key bindings: `{json}`.
 pub const KEYMAP_SET: &str = "keymap.set";
-/// A photo's whole Develop edit, as the sliders hold it: `{path, edit}`.
+/// A photo's whole Develop edit, as the sliders hold it: `{path, edit}`. Served on the COMMAND lane, not this one (#1048): the gesture's
+/// `develop.set` and the next drag's save have to reach the catalog in the order the page sent them, and two lanes do not keep that.
 pub const DEVELOP_EDIT_SET: &str = "develop.edit.set";
 /// The import settings: `{settings}`.
 pub const INGEST_SETTINGS_SET: &str = "ingest.settings.set";
@@ -43,7 +44,6 @@ pub const TOPICS: &[&str] = &[
     RECENT_PHOTO_ADD,
     LOCATION_SET,
     KEYMAP_SET,
-    DEVELOP_EDIT_SET,
     INGEST_SETTINGS_SET,
     INGEST_NAME_SET,
 ];
@@ -117,6 +117,19 @@ pub fn validate_settings(s: &storylight_ingest::Settings) -> Result<(), String> 
     Ok(())
 }
 
+/// `develop.edit.set`: store the photo's whole edit as the sliders hold it, and say it was saved (`develop.saved`). Not a history step. Run by the
+/// command lane (`commands::list::init_on`), one lane with `develop.set`, so a save and a gesture are stored in the order the page sent them (#1048).
+pub fn develop_edit_set(cat: &Catalog, m: &Message) -> Result<Value, String> {
+    let path = text(m, "path")?;
+    // Through the struct, so a stored edit has every field and no unknown one.
+    let edit: crate::DevelopEdit = serde_json::from_value(m.payload.get("edit").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string(&edit).map_err(|e| e.to_string())?;
+    cat.develop_set(path, &json).map_err(|e| e.to_string())?;
+    // `trained_denoise` rides along: the deep-denoise worker starts or stops that photo's work on it (#933, `deep_worker::watch_edits`)
+    crate::bus_bridge::publish("develop.saved", json!({ "path": path, "trained_denoise": edit.trained_denoise }));
+    Ok(Value::Null)
+}
+
 fn handle(cat: &Arc<Catalog>, m: &Message) -> Result<Value, String> {
     let err = |e: anyhow::Error| e.to_string();
     match m.topic.as_str() {
@@ -132,16 +145,6 @@ fn handle(cat: &Arc<Catalog>, m: &Message) -> Result<Value, String> {
         }
         LOCATION_SET => cat.meta_set("ui_location", text(m, "json")?).map_err(err)?,
         KEYMAP_SET => cat.meta_set("keymap", text(m, "json")?).map_err(err)?,
-        DEVELOP_EDIT_SET => {
-            let path = text(m, "path")?;
-            // Through the struct, so a stored edit has every field and no unknown one.
-            let edit: crate::DevelopEdit =
-                serde_json::from_value(m.payload.get("edit").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
-            let json = serde_json::to_string(&edit).map_err(|e| e.to_string())?;
-            cat.develop_set(path, &json).map_err(err)?;
-            // `trained_denoise` rides along: the deep-denoise worker starts or stops that photo's work on it (#933, `deep_worker::watch_edits`)
-            crate::bus_bridge::publish("develop.saved", json!({ "path": path, "trained_denoise": edit.trained_denoise }));
-        }
         INGEST_SETTINGS_SET => {
             let mut settings: storylight_ingest::Settings =
                 serde_json::from_value(m.payload.get("settings").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
@@ -320,12 +323,8 @@ mod tests {
     /// are dropped and the ones it has are filled, as `develop_save` did.
     #[test]
     fn a_develop_edit_is_stored_through_the_struct() {
-        let (bus, cat, _lane) = lane("develop");
-        bus.call(
-            Message::backend(DEVELOP_EDIT_SET, json!({ "path": "c:/shoot/a.cr3", "edit": { "exposure": 0.5, "nonsense": 1 } })),
-            WAIT,
-        )
-        .unwrap();
+        let (_bus, cat, _lane) = lane("develop");
+        develop_edit_set(&cat, &Message::backend(DEVELOP_EDIT_SET, json!({ "path": "c:/shoot/a.cr3", "edit": { "exposure": 0.5, "nonsense": 1 } }))).unwrap();
         let (stored, _) = cat.develop_get("c:/shoot/a.cr3").unwrap().expect("stored");
         let v: Value = serde_json::from_str(&stored).unwrap();
         assert_eq!(v["exposure"], 0.5);
