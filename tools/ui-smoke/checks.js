@@ -9667,6 +9667,46 @@
       results.push({ name: "per-collection filter (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- changing collection clears the selection bar and the docked header at once (#1044) ----
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const saved = { coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED } };
+      try {
+        const mk = (n, dir) => ({ key: `k-s${n}`, uuid: `u-s${n}`, count: 2, seed: n, name: `S${n}`, frames: [1, 2].map((i) => ({ filename: `s${n}${i}.cr3`, path: `E:/Photography/${dir}/s${n}${i}.cr3` })) });
+        window.__SL_CANNED.library_open = [mk(1, "SelA"), mk(2, "SelA")];
+        window.__SL_CANNED["stacking.ensure"] = [mk(1, "SelA"), mk(2, "SelA")];
+        await enterCollection({ path: "E:/Photography/SelA", name: "SelA", count: 4 });
+        await wait(60);
+        selectedGroupings.add("k-s1");
+        selectedGroupings.add("k-s2");
+        updateGroupingMergeBar();
+        ok("(set-up) two stacks selected shows the merge bar and A's docked header", !!document.getElementById("gmerge-bar") && /SelA/.test((document.querySelector(".coll-compact") || {}).textContent || ""));
+        // B's scan has not answered: nothing of B is drawn yet
+        let finish;
+        Object.defineProperty(window.__SL_CANNED, "stacking.ensure", { configurable: true, enumerable: true, get: () => new Promise((r) => { finish = r; }) });
+        window.__SL_CANNED.library_open = [];
+        const visit = enterCollection({ path: "E:/Photography/SelB", name: "SelB", count: 4 });
+        await wait(40);
+        ok("opening another collection takes the old merge bar away at once", !document.getElementById("gmerge-bar") && selectedGroupings.size === 0, `bar=${!!document.getElementById("gmerge-bar")} n=${selectedGroupings.size}`);
+        ok("...and the old collection's name leaves the docked header", !/SelA/.test((document.querySelector(".coll-compact") || {}).textContent || ""), (document.querySelector(".coll-compact") || {}).textContent);
+        finish([]);
+        await visit;
+      } finally {
+        for (const k of ["library_open", "stacking.ensure"]) {
+          if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k]; else delete window.__SL_CANNED[k];
+        }
+        selectedGroupings.clear();
+        updateGroupingMergeBar();
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+        removeLoupe();
+        openGrouping = null;
+      }
+    } catch (e) {
+      results.push({ name: "collection change resets selection and header (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- Ctrl+C copies the current photo to the clipboard (#682) ------------------------------
     try {
       {

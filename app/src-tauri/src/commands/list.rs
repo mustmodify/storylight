@@ -1068,7 +1068,9 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     // seconds. It sends the lane its two quick steps (stack::RESET_BEGIN and
     // RESET_FINISH, which are not commands) and runs the scan on its own thread.
     let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| *id != "stack.reset").collect();
-    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH]);
+    // `develop.edit.set` (the page's debounced save, no history step) is served here too and not on the ui-writes lane: it and `develop.set` store the
+    // same whole edit, so they must be served in the order the page sent them (#1048: on two lanes a gesture queued behind a slow row was stored over a newer save).
+    ids.extend([stack::RESET_BEGIN, stack::RESET_FINISH, hdr::FINISH, crate::ui_writes::DEVELOP_EDIT_SET]);
     hdr::init(cat.clone());
     photo_export::init(cat.clone());
     sync::init(cat.clone());
@@ -1081,6 +1083,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
         stack::RESET_BEGIN => stack::reset_begin(&lane_cat, m),
         stack::RESET_FINISH => stack::reset_finish(&lane_cat, m),
         hdr::FINISH => hdr::finish(&lane_cat, m),
+        crate::ui_writes::DEVELOP_EDIT_SET => crate::ui_writes::develop_edit_set(&lane_cat, m),
         topic => match find(topic) {
             Some(spec) => execute(spec, &lane_cat, bus, m),
             None => Err(format!("{topic} is not a command")),

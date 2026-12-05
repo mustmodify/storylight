@@ -886,14 +886,20 @@ fn end_background_mode() {
     }
 }
 
-/// Whether the calling thread is in background mode (its I/O priority is lowered).
+/// Whether the calling thread is in background mode (its I/O priority is lowered): read from the OS, as its memory priority below the
+/// normal one (5; background mode makes it 1, and its I/O priority 0). Not from the thread's CPU priority: that reading is relative to the
+/// process's class, so in an Idle-class process (a test run at low priority, #1007) background mode reads 0 there, and the memory and I/O
+/// priorities are the same at every class (measured at Normal, BelowNormal, Idle).
 #[cfg(windows)]
-pub(crate) fn in_background_mode() -> bool {
-    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_LOWEST};
-    // SAFETY: as in begin_background_mode.
-    let p = unsafe { GetThreadPriority(GetCurrentThread()) };
-    // Background mode reports a priority below the lowest ordinary one (idle, -15).
-    p < THREAD_PRIORITY_LOWEST.0
+#[doc(hidden)]
+pub fn in_background_mode() -> bool {
+    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadInformation, ThreadMemoryPriority, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_NORMAL};
+    let mut info = MEMORY_PRIORITY_INFORMATION::default();
+    // SAFETY: GetCurrentThread is a pseudo-handle to the calling thread; `info` is the size the class asks for.
+    let read = unsafe {
+        GetThreadInformation(GetCurrentThread(), ThreadMemoryPriority, &mut info as *mut _ as *mut core::ffi::c_void, std::mem::size_of::<MEMORY_PRIORITY_INFORMATION>() as u32)
+    };
+    read.is_ok() && info.MemoryPriority.0 < MEMORY_PRIORITY_NORMAL.0
 }
 
 #[cfg(not(windows))]
@@ -905,7 +911,8 @@ fn begin_background_mode() -> bool {
 fn end_background_mode() {}
 
 #[cfg(not(windows))]
-pub(crate) fn in_background_mode() -> bool {
+#[doc(hidden)]
+pub fn in_background_mode() -> bool {
     false
 }
 
@@ -3554,6 +3561,36 @@ mod measure_many_tests {
 #[cfg(all(test, windows))]
 mod background_mode_tests {
     use super::*;
+
+    /// #1007: the decision `subjects` makes from it (an action, not in background mode, goes ahead of the chores; a chore thread does not)
+    /// is the one the CPU-priority reading gave before, in a process of the Normal class, where that reading is an absolute one; and it
+    /// is made the same in any class (the reading it replaces was `GetThreadPriority < LOWEST`, which in an Idle-class process said
+    /// "an action" for a chore thread).
+    #[test]
+    fn what_subjects_decides_from_background_mode_is_the_old_decision_in_a_normal_class_process() {
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, GetPriorityClass, GetThreadPriority, NORMAL_PRIORITY_CLASS, THREAD_PRIORITY_LOWEST};
+        let old = || unsafe { GetThreadPriority(GetCurrentThread()) < THREAD_PRIORITY_LOWEST.0 };
+        let normal_class = unsafe { GetPriorityClass(GetCurrentProcess()) } == NORMAL_PRIORITY_CLASS.0;
+        if !normal_class {
+            eprintln!("the comparison with the old CPU-priority reading is made only in a Normal-class process (it is class-relative); the decision itself is checked below");
+        }
+        std::thread::spawn(move || {
+            let urgent = |_: ()| !in_background_mode();
+            assert!(urgent(()), "an action thread is urgent");
+            if normal_class {
+                assert_eq!(urgent(()), !old(), "as the old reading decided");
+            }
+            let guard = BackgroundMode::begin();
+            assert!(!urgent(()), "a chore thread in background mode is not urgent");
+            if normal_class {
+                assert_eq!(urgent(()), !old(), "as the old reading decided");
+            }
+            drop(guard);
+            assert!(urgent(()), "and an action again once out of it");
+        })
+        .join()
+        .unwrap();
+    }
 
     /// MSG-48: the guard puts the thread in background mode and takes it out again, back to
     /// the priority it had. Run on a thread of its own: it changes the thread's priority.

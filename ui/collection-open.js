@@ -110,6 +110,8 @@ async function enterCollection(c, focusFrame) {
   armRememberedView(c); // a collection left in the Grid view opens in it again, once its shortlist and stacks are read (#839)
   sortKeys.collection = SORT_DEFAULTS.collection; // a collection opens by shoot time
   selectedGroupings.clear();
+  updateGroupingMergeBar(); // the old collection's "2 stacks selected · Merge" goes now, not when the new stacks are drawn (#1044)
+  unmountCompactHeader(); // and its docked header: the new one is mounted with the new stacks
   SL.dispatch({ type: "fact/quality.loaded", scores: {} });
   userScrolled = false; // re-enable auto-follow of the growing edge for this scan
   restoredLocation = true; // an explicit open supersedes any pending restore
